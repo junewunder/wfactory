@@ -122,6 +122,18 @@ describe("the private machines file: linked into each lane's clone", () => {
     laneDir("3");
     assert.equal(readOr(own), "mine\n");
   });
+  // A factory that tracks work/ in git: its clones keep their own work/, and the private
+  // machines file's link still stays out of git (a commit of it would publish the checkout's path).
+  test("with work/ tracked in git, a new clone still links it", () => {
+    git("add", "-f", "work/x"); land("work tracked");
+    laneDir("5");
+    assert.ok(fs.lstatSync(path.join(`${F}-lane5`, "work")).isDirectory());
+    assert.equal(fs.readlinkSync(path.join(`${F}-lane5`, "docs/machines.private.md")), pf);
+  });
+  test("  and git doesn't see it", () => {
+    assert.ok(excluded(`${F}-lane5`).includes("/docs/machines.private.md"));
+    assert.ok(!w.git(`${F}-lane5`, "status", "--porcelain").includes("machines.private"));
+  });
 });
 
 // Without an origin, lane 1 is the checkout itself, and there's no second lane.

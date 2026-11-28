@@ -81,7 +81,9 @@ can push to; on one machine, a bare repo on the same disk). Then:
   section there comes after its section in `docs/machines.md`. Each lane's
   clone gets a link to the checkout's file, as it does `.env`, and `just
   fleet start` copies the starting machine's file to every other machine's
-  checkout, so edit it on the machine the fleet starts from. `just fleet
+  checkout, so edit it on the machine the fleet starts from (a start from a
+  machine without one leaves the others' as they are), and refuses while git
+  doesn't ignore it. `just fleet
   lanes <machine> N` writes a private row's count there, uncommitted. Add
   `/docs/machines.private.md` to the factory's `.gitignore`.
 - A heartbeat keeps each machine's claims fresh: a machine asleep or offline

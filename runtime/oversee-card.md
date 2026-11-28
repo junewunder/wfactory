@@ -11,8 +11,8 @@ then, and when to `just fleet start`).
 
 ## Rules
 
-- Machines are only in `docs/machines.md` (and `.private.md`). What
-  the owner says of one goes there first, committed and pushed. One night's
+- Machines are only in `docs/machines.md` (and `.private.md`, never
+  committed). The owner's word on one goes there first, pushed. One night's
   count is `just fleet start <machine> --lanes N`, not an edit.
 - Never work a unit, never answer the owner's questions, never pass a gate.
   Record their answers: `just answer q/<slug> <key>`, `just pass <gate>`.

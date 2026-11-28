@@ -112,19 +112,23 @@ function dress(root: string, dir: string, who: string) {
 // The links are never committed: 'work/' in a .gitignore matches a folder, not a link, and a
 // tracked link pulled into the checkout replaces its real work/ (a factory once lost a laptop's work that way).
 function unlisted(root: string, dir: string) {
-  if (!(isLink(`${dir}/work`) || !exists(`${dir}/work`))) return;
   // (A worktree's is the checkout's own file: git says where.)
   const ex = path.resolve(dir, git(dir, "rev-parse", "--git-path", "info/exclude") ?? ".git/info/exclude");
-  for (const x of ["/work", "/.env", `/${PRIVATE}`]) {
-    let have = "";
-    try { have = fs.readFileSync(ex, "utf8"); } catch {}
-    if (!have.split("\n").includes(x)) { fs.mkdirSync(path.dirname(ex), { recursive: true }); fs.appendFileSync(ex, `${have && !have.endsWith("\n") ? "\n" : ""}${x}\n`); }
-  }
+  // The private machines file whatever work/ is (a factory that tracks work/ still keeps its
+  // machines out of git). A private machines file made after the clone was (a machine's row moved
+  // out of git) is linked in at its next start.
+  if (!isLink(`${dir}/${PRIVATE}`)) linkPrivate(root, dir);
+  if (isLink(`${dir}/${PRIVATE}`)) exclude(ex, `/${PRIVATE}`);
+  if (!(isLink(`${dir}/work`) || !exists(`${dir}/work`))) return;
+  for (const x of ["/work", "/.env"]) exclude(ex, x);
   // A pull that dropped a wrongly tracked link leaves the lane without one: link it again.
   if (!exists(`${dir}/work`) && !tracksWork(dir)) { fs.mkdirSync(`${root}/work`, { recursive: true }); link(`${root}/work`, `${dir}/work`); }
-  // A private machines file made after the clone was (a machine's row moved out of git) is linked
-  // in at its next start.
-  if (!isLink(`${dir}/${PRIVATE}`)) linkPrivate(root, dir);
+}
+// A line in a clone's info/exclude, once.
+function exclude(ex: string, x: string) {
+  let have = "";
+  try { have = fs.readFileSync(ex, "utf8"); } catch {}
+  if (!have.split("\n").includes(x)) { fs.mkdirSync(path.dirname(ex), { recursive: true }); fs.appendFileSync(ex, `${have && !have.endsWith("\n") ? "\n" : ""}${x}\n`); }
 }
 
 // lane.sh worktree, run in a git worktree of the factory's checkout: the checkout it's a worktree

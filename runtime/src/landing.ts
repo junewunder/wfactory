@@ -320,8 +320,9 @@ export class Landing {
     g("merge", "--abort");
     if (!raw("status", "--porcelain", "--", ".", ":!tracker").trim()) return;
     if (!g("add", "-A", "--", ".", ":!tracker")) { log("git: couldn't stage what the session left"); return; }
-    // Never the lane's links to the checkout's work/ and .env (lane.sh excludes them too).
-    for (const x of ["work", ".env"]) { try { if (fs.lstatSync(x).isSymbolicLink()) g("reset", "-q", "--", x); } catch {} }
+    // Never the lane's links to the checkout's work/, .env and private machines file (lane.sh
+    // excludes them too).
+    for (const x of ["work", ".env", "docs/machines.private.md"]) { try { if (fs.lstatSync(x).isSymbolicLink()) g("reset", "-q", "--", x); } catch {} }
     if (spawnSync("git", ["diff", "--cached", "--quiet"], { stdio: "ignore" }).status !== 0 && !g("commit", "-q", "--no-verify", "-m", msg)) log("git: couldn't commit what the session left");
   }
 

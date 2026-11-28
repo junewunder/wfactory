@@ -105,7 +105,7 @@ export function configure(o: Opts, env: NodeJS.ProcessEnv, host: string, lane: s
   { const why = openingOpen((a) => trWait(a, log)); if (why) { log(why); return 2; } }
   // Nor while the lanes are held off for work done by hand (`just fleet off`).
   { const why = lanesOff((a) => trWait(a, log)); if (why) { log(why); return 2; } }
-  for (const f of [spec, "docs/machines.md"]) {
+  for (const f of [spec, "docs/machines.md", "docs/machines.private.md"]) {
     if (/<fill[:>]/.test(read(f) ?? "")) { log(`${f} still has <fill: …> placeholders. Fill it in first (the wfactory skill's design questions).`); return 2; }
   }
   const check = spawnSync("just", ["--show", "check"], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] });

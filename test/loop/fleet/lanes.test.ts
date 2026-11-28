@@ -147,5 +147,14 @@ describe("fleet lanes on a row in docs/machines.private.md", () => {
   test("  the committed file keeps its count", () => { has(row(readOr(mf)), "| 1, 2 at night |"); });
   test("  nothing is committed or pushed", () => { w.git(F, "fetch", "-q", "origin"); assert.equal(w.git(F, "rev-parse", "origin/main"), head); });
   test("  fleet lanes alone reads the private row", () => { has(out(["lanes"]), `${HOST}: 3 lanes`); });
+  test("fleet start refuses while git doesn't ignore it", () => {
+    const gi = path.join(F, ".gitignore"), was = readOr(gi);
+    assert.match(was, /^\/docs\/machines\.private\.md$/m);
+    fs.writeFileSync(gi, was.replace(/^\/docs\/machines\.private\.md\n/m, ""));
+    let r: ReturnType<typeof fleet>;
+    try { r = fleet(["start", "--hours", "0.01", "--no-awake"]); } finally { fs.writeFileSync(gi, was); }
+    assert.equal(r.code, 2);
+    has(r.stdout, "docs/machines.private.md isn't ignored by git here");
+  });
   test("  and gone, the committed count is back", () => { fs.rmSync(pf); has(out(["lanes"]), `${HOST}: 1 lane by day and 2 at night`); });
 });
