@@ -99,6 +99,31 @@ describe("lane.sh worktree: a worker's worktree gets what a lane's clone gets", 
   test("  and its work/ is still its own folder", () => { assert.ok(fs.lstatSync(path.join(F, "work")).isDirectory()); });
 });
 
+// The machines table's private part (docs/machines.private.md, gitignored): linked into a new
+// clone like .env, and into an older clone at its next start.
+describe("the private machines file: linked into each lane's clone", () => {
+  const pf = path.join(F, "docs/machines.private.md");
+  test("a new clone links it to the checkout's", () => {
+    fs.mkdirSync(path.dirname(pf), { recursive: true });
+    fs.writeFileSync(pf, "| Machine | Lanes |\n|---|---|\n| tern | 2 |\n");
+    laneDir("4");
+    assert.equal(fs.readlinkSync(path.join(`${F}-lane4`, "docs/machines.private.md")), pf);
+  });
+  test("  a clone made before the file was gets it at its next start", () => {
+    assert.ok(!fs.existsSync(path.join(`${F}-lane2`, "docs/machines.private.md")));
+    laneDir("2");
+    assert.equal(fs.readlinkSync(path.join(`${F}-lane2`, "docs/machines.private.md")), pf);
+  });
+  test("  never committed", () => { assert.ok(excluded(`${F}-lane2`).includes("/docs/machines.private.md")); });
+  test("  a file of the lane's own there is left as it is", () => {
+    const own = path.join(`${F}-lane3`, "docs/machines.private.md");
+    fs.mkdirSync(path.dirname(own), { recursive: true });
+    fs.writeFileSync(own, "mine\n");
+    laneDir("3");
+    assert.equal(readOr(own), "mine\n");
+  });
+});
+
 // Without an origin, lane 1 is the checkout itself, and there's no second lane.
 describe("without an origin", () => {
   const n = w.at("noorigin");

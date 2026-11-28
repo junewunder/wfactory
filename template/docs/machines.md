@@ -10,7 +10,11 @@ before anything else happens.
 
 `init.sh` wrote the table from the owner's profile (`scripts/profile.sh
 machines` in the skill). One machine with one lane is the normal case; more
-machines are opt-in (the skill's docs/scaling-out.md).
+machines are opt-in (the skill's docs/scaling-out.md). A public factory can
+keep its machines out of git in `docs/machines.private.md` (gitignored), a
+file with a Lanes table of its own: a row there takes the place of this
+table's row for the same machine, and a machine's section there is read
+after its section here.
 
 ## Lanes
 

@@ -70,25 +70,37 @@ function findRoot(cwd: string, env: NodeJS.ProcessEnv) {
 
 // What each machine can do: docs/machines.md, the Lanes table's "Can" column
 // (FACTORY_CAPS overrides this machine's). A unit with `caps` goes only to a
-// machine that has all of them; one no machine can do isn't waited for.
+// machine that has all of them; one no machine can do isn't waited for. A row in
+// docs/machines.private.md (gitignored, beside it) takes the committed row's place,
+// as the runtime reads them (runtime/src/machines.ts).
 function machineCaps(root: string, heavy = new Map<string, number>()) {
   const out = new Map<string, Set<string>>();
-  let text = ""; try { text = fs.readFileSync(path.join(root, "docs", "machines.md"), "utf8"); } catch { return out; }
+  for (const f of ["machines.md", "machines.private.md"]) {
+    let text = ""; try { text = fs.readFileSync(path.join(root, "docs", f), "utf8"); } catch { continue; }
+    for (const [name, can, h] of capRows(text)) {
+      out.set(name, new Set(/^(—|-|none|)$/.test(can) ? [] : list(can)));
+      if (/^[1-9][0-9]*$/.test(h)) heavy.set(name, Number(h)); else heavy.delete(name);
+    }
+  }
+  return out;
+}
+
+// One machines file's rows: each machine's name, Can and Heavy.
+function capRows(text: string): [string, string, string][] {
+  const rows: [string, string, string][] = [];
   // (Under "## Lanes" if the file has that section, so another table above it isn't read.)
   const lanes = text.split("\n").findIndex((l) => /^## Lanes\s*$/i.test(l));
   let head: string[] | null = null;
   for (const line of text.split("\n").slice(Math.max(0, lanes))) {
-    if (!/^\s*\|/.test(line)) { if (head && out.size) break; continue; }
+    if (!/^\s*\|/.test(line)) { if (head && rows.length) break; continue; }
     const cells = line.split("|").slice(1, -1).map((c) => c.replace(/`/g, "").trim());
     // (By the header's names, any case and any order, as the runtime reads it: runtime/src/machines.ts.)
     if (!head) { if (cells.some((c) => c.toLowerCase() === "machine")) head = cells.map((c) => c.toLowerCase()); continue; }
     if (cells.every((c) => /^:?-*:?$/.test(c))) continue;
     const at = (col: string) => head!.includes(col) ? cells[head!.indexOf(col)] ?? "" : "";
-    const name = at("machine"), can = at("can"), h = at("heavy");
-    out.set(name, new Set(/^(—|-|none|)$/.test(can) ? [] : list(can)));
-    if (/^[1-9][0-9]*$/.test(h)) heavy.set(name, Number(h));
+    rows.push([at("machine"), at("can"), at("heavy")]);
   }
-  return out;
+  return rows;
 }
 
 export function makeContext(env: NodeJS.ProcessEnv = process.env, cmd: string | undefined = undefined, cwd: string = process.cwd()): Ctx {

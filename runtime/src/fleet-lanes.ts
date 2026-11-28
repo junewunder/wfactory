@@ -11,7 +11,7 @@ import { lanesOff, openingOpen, trWait } from "./tr.ts";
 import { project } from "./oversee.ts";
 import { CLONES, DROP_CLONE, PULL_CHECKOUT, PULL_LANE, SYNC_STATE, TIDY_LANE, TIDY_MACHINE } from "./fleet-scripts.ts";
 import { cat, chomp, chomp1, lines, say, timeAt } from "./fleet-util.ts";
-import { cellLanes, laneCount, setCell, showLanes, type LaneCount } from "./machines.ts";
+import { cellLanes, laneCount, rowFile, setCell, showLanes, type LaneCount } from "./machines.ts";
 import type { Fleet, Lane } from "./fleet-ctx.ts";
 
 // Each lane's own state (oversee.sh state), and the leases with a store. With capture, returned.
@@ -197,6 +197,17 @@ export function lanesCmd(f: Fleet, args: string[]): number {
     spawnSync("git", a, { encoding: "utf8", input: o.input, env: o.env ?? process.env, stdio: [o.input === undefined ? "ignore" : "pipe", "pipe", "pipe"] });
   const last = (r: { stdout: string; stderr: string }) => (r.stderr || r.stdout).trim().split("\n").pop() ?? "";
   setAsked(m, null);
+  // A row in the private machines file (gitignored) is written there and nowhere else: each
+  // machine's lanes read it at their next start, which copies it out (sharePrivate).
+  const PF = rowFile(m, MF);
+  if (PF !== MF) {
+    const text = fs.readFileSync(PF, "utf8"), out = edit(text);
+    if (out === null) { console.error(`fleet: ${PF}'s Lanes table has no Lanes cell for ${m}`); return 2; }
+    if (out === text) { say(`${PF}: ${m} runs ${showLanes(c)} already`); return 0; }
+    fs.writeFileSync(PF, out);
+    say(`${PF}: ${m} runs ${showLanes(c)} (written; it isn't in git, and the next fleet start copies it to the other machines)${then}`);
+    return 0;
+  }
   if (!hasOrigin) {
     let text: string;
     try { text = fs.readFileSync(MF, "utf8"); } catch { console.error(`fleet: no ${MF} here to write ${m}'s count in`); return 2; }

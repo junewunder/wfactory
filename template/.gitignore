@@ -5,6 +5,8 @@
 /work
 
 .env
+# the machines kept out of git, in a public factory (docs/machines.md, "Lanes")
+/docs/machines.private.md
 node_modules/
 .venv/
 __pycache__/

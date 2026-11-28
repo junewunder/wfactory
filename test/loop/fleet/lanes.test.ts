@@ -130,3 +130,22 @@ describe("fleet lanes: the file's count, written by the command the start names"
     assert.ok(fs.existsSync(path.join(lane(2), ".git")));
   });
 });
+
+// A machine's row in the private machines file (gitignored, for a public factory): fleet lanes
+// writes its count there, and commits nothing.
+describe("fleet lanes on a row in docs/machines.private.md", () => {
+  const pf = path.join(F, "docs/machines.private.md");
+  const row = (t: string) => t.split("\n").find((l) => l.startsWith(`| ${HOST} |`)) ?? "";
+  let said = "", head = "";
+  test("fleet lanes <machine> 3 writes the private file's row", () => {
+    fs.writeFileSync(pf, `# Private\n\n## Lanes\n\n| Machine | ssh | Lanes | Takes | Checkout |\n|---|---|---|---|---|\n| ${HOST} | ${HOST} | 2 | any | ${F} |\n`);
+    w.git(F, "fetch", "-q", "origin"); head = w.git(F, "rev-parse", "origin/main");
+    said = out(["lanes", HOST, "3"]);
+    has(row(readOr(pf)), "| 3 |");
+  });
+  test("  says so", () => { has(said, `docs/machines.private.md: ${HOST} runs 3 lanes (written; it isn't in git`); });
+  test("  the committed file keeps its count", () => { has(row(readOr(mf)), "| 1, 2 at night |"); });
+  test("  nothing is committed or pushed", () => { w.git(F, "fetch", "-q", "origin"); assert.equal(w.git(F, "rev-parse", "origin/main"), head); });
+  test("  fleet lanes alone reads the private row", () => { has(out(["lanes"]), `${HOST}: 3 lanes`); });
+  test("  and gone, the committed count is back", () => { fs.rmSync(pf); has(out(["lanes"]), `${HOST}: 1 lane by day and 2 at night`); });
+});

@@ -2,7 +2,8 @@
 import fs from "node:fs";
 import { expandHome, asksHelp } from "./sys.ts";
 
-export const HELP = `machines: read the Lanes table in docs/machines.md ($MACHINES_FILE).
+export const HELP = `machines: read the Lanes table in docs/machines.md ($MACHINES_FILE), and in
+docs/machines.private.md beside it if there is one.
 
   machines rows                  one line per machine: name, ssh, lanes, takes, checkout, can, cache, heavy,
                                  reserve, gpu (tab-separated)
@@ -19,6 +20,9 @@ case). A column it lacks reads as empty, which every script takes as that column
 is warned about once per command.
 A Lanes cell is one count ("2"), or a day count and a night count ("2, 4 at night"; when night
 is, the profile's "night" setting says).
+The private file (gitignored) is for what a public factory keeps out of git: its rows win over
+the committed file's for the same Machine, its other rows come after them, and a machine's
+section is the committed file's followed by the private file's.
 No machines file means one machine (this one) with one lane that takes any unit.
 Bash scripts that source factory/machines.sh get these as machine_rows, machine_get and
 expand_home.`;
@@ -44,10 +48,29 @@ const DEFAULTS: Record<Field, string> = {
 // A column already warned about, per file: once a process, however often the table is read.
 const warned = new Set<string>();
 
-// The first table with a "Machine" column, under "## Lanes" if the file has that section: each
-// row's cells in FIELDS' order, found by the header's names (any case, any order), "" for a
-// column the table lacks.
-export function machineRows(file = process.env.MACHINES_FILE || "docs/machines.md"): string[][] {
+// The machines file, and its private part beside it (docs/machines.private.md): gitignored, for
+// what a public factory keeps out of git (its hostnames, hardware, lane counts). Lane clones get a
+// link to the checkout's (lane.ts), and fleet start copies the starting machine's to the others'
+// checkouts (fleet-lanes.ts).
+export const machinesFile = () => process.env.MACHINES_FILE || "docs/machines.md";
+export const privateOf = (file: string) => file.replace(/\.md$/, "") + ".private.md";
+
+// Every machine's row: the committed table's, with a row of the private file's in place of the
+// committed one for the same Machine, and the private file's other rows after them.
+export function machineRows(file = machinesFile()): string[][] {
+  const rows = tableRows(file), mine = tableRows(privateOf(file));
+  const theirs = new Map(mine.map((r) => [r[0], r]));
+  return [...rows.map((r) => theirs.get(r[0]) ?? r), ...mine.filter((r) => !rows.some((c) => c[0] === r[0]))];
+}
+
+// The file a machine's row is read from: the private file if its table has that machine, else
+// the committed one.
+export const rowFile = (name: string, file = machinesFile()) => tableRows(privateOf(file)).some((r) => r[0] === name) ? privateOf(file) : file;
+
+// One file's table: the first with a "Machine" column, under "## Lanes" if the file has that
+// section: each row's cells in FIELDS' order, found by the header's names (any case, any order),
+// "" for a column the table lacks.
+function tableRows(file: string): string[][] {
   let text: string;
   try { text = fs.readFileSync(file, "utf8"); } catch { return []; }
   const lanes = mdSection(text, "Lanes");
@@ -160,9 +183,12 @@ export function mdSections(text: string, want: (heading: string) => boolean): st
   return out;
 }
 
-// The named machine's own section of the machines file ("## <name>"), for its sessions.
-export function machineSection(name: string, file = process.env.MACHINES_FILE || "docs/machines.md") {
-  try { return mdSection(fs.readFileSync(file, "utf8"), name); } catch { return null; }
+// The named machine's own section of the machines file ("## <name>"), for its sessions: the
+// committed file's, then the private file's, or null if neither has one.
+export function machineSection(name: string, file = machinesFile()) {
+  const parts = [file, privateOf(file)].map((f) => { try { return mdSection(fs.readFileSync(f, "utf8"), name); } catch { return null; } });
+  const have = parts.filter((p) => p !== null);
+  return have.length ? have.join("\n\n") : null;
 }
 
 export function machinesCli(args: string[]): number {
