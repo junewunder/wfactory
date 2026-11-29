@@ -53,7 +53,8 @@
   skips that for a command that barely uses either.
 - **GUI work uses the tool `docs/factory.md` names** (Resources, GUI), on a
   machine `docs/machines.md` says may do it.
-- **Machine facts live only in `docs/machines.md`:** accounts, what each
+- **Machine facts live only in `docs/machines.md`** (and its gitignored
+  part, `docs/machines.private.md`, if there is one): accounts, what each
   machine can do, lanes. Point there; don't restate them. Anything the owner
   says about a machine goes in that file first.
 

@@ -19,7 +19,8 @@ for another unit, `just log`). Don't guess IDs.
    about machines) and your card. Go straight to the work. Look up a rule in
    the rest of `{{SPEC}}` when the work needs one (`grep -n '^## ' {{SPEC}}`
    lists its sections; read the one you need), and another machine, or what
-   all machines share (its Lanes section), in `docs/machines.md`.
+   all machines share (its Lanes section), in `docs/machines.md` (and
+   `docs/machines.private.md`, its part kept out of git, if there is one).
 2. Work **that one unit** by the spec's loop: do it, check it
    with the oracle (`just check`, plus any independent check the spec asks
    for), record it, commit. Changes in the tree that you didn't make belong to

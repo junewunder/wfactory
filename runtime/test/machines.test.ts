@@ -8,7 +8,8 @@ import os from "node:os";
 import path from "node:path";
 import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
-import { machineGet, machineRows } from "../src/machines.ts";
+import { machineGet, machineRows, rowFile } from "../src/machines.ts";
+import { copyPrivate } from "../src/fleet-ctx.ts";
 import { budget } from "../src/heavy.ts";
 
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), "machines-"));
@@ -103,4 +104,54 @@ test("a Lanes table without a Machine column: no machines, and a warning", () =>
   assert.deepEqual(rows, []);
   assert.equal(said.length, 1);
   assert.match(said[0], /no Machine column/);
+});
+
+// The private part (docs/machines.private.md beside docs/machines.md, gitignored): a public
+// factory's machines kept out of git.
+test("a private file's row takes the committed one's place, and its other rows come after", () => {
+  const sub = fs.mkdtempSync(path.join(dir, "private-"));
+  const f = path.join(sub, "machines.md"), pf = path.join(sub, "machines.private.md");
+  const head = "## Lanes\n\n| Machine | ssh | Lanes | Takes | Checkout |\n|---|---|---|---|---|\n";
+  fs.writeFileSync(f, `${head}| wren | wren | 1 | any | ~/f |\n| tern | tern | 1 | any | ~/f |\n`);
+  let before: string[][] = [];
+  stderr(() => { before = machineRows(f); });
+  fs.writeFileSync(pf, `# Private\n\n${head}| heron | heron.lan | 2 | pinned | ~/g |\n| tern | tern.lan | 4 | any | ~/h |\n`);
+  let rows: string[][] = [];
+  const said = stderr(() => { rows = machineRows(f); });
+  assert.deepEqual(rows.map((r) => r.slice(0, 5)), [
+    ["wren", "wren", "1", "any", "~/f"],
+    ["tern", "tern.lan", "4", "any", "~/h"],
+    ["heron", "heron.lan", "2", "pinned", "~/g"],
+  ]);
+  assert.equal(machineGet("heron", "takes", f), "pinned");
+  assert.equal(rowFile("tern", f), pf);
+  assert.equal(rowFile("wren", f), f);
+  // Each file warns of its own missing columns, once.
+  assert.equal(said.filter((l) => l.includes(pf)).length, 5, said.join("\n"));
+  // Without the private file, the committed rows as they were.
+  fs.rmSync(pf);
+  assert.deepEqual(machineRows(f), before);
+  // A private file with only sections (no table) adds no rows and no warning.
+  fs.writeFileSync(pf, "# Private\n\n## hoard\n\nThe store.\n");
+  assert.deepEqual(stderr(() => { assert.deepEqual(machineRows(f), before); }).filter((l) => l.includes(pf)), []);
+});
+
+// fleet start's copy of the private file to another machine's checkout, over ssh's stdin: an ssh
+// that runs the command here, in a checkout of its own.
+test("copyPrivate writes the other checkout's private file, and leaves it alone when it's the same", () => {
+  const sub = fs.mkdtempSync(path.join(dir, "copy-"));
+  const bin = path.join(sub, "bin"), there = path.join(sub, "there");
+  fs.mkdirSync(bin); fs.mkdirSync(there);
+  // ssh [-o x]... <addr> <command>: the command, run by sh here.
+  fs.writeFileSync(path.join(bin, "ssh"), '#!/bin/sh\nwhile [ "$1" = -o ]; do shift 2; done\n[ "$1" = nowhere ] && exit 255\nshift\nexec sh -c "$1"\n', { mode: 0o755 });
+  const env = { ...process.env, PATH: `${bin}:${process.env.PATH}` };
+  const pf = path.join(there, "docs/machines.private.md");
+  assert.equal(copyPrivate("tern", there, "rows\n", env), "copied");
+  assert.equal(fs.readFileSync(pf, "utf8"), "rows\n");
+  assert.equal(copyPrivate("tern", there, "rows\n", env), "same");
+  assert.equal(copyPrivate("tern", there, "new rows\n", env), "copied");
+  assert.equal(fs.readFileSync(pf, "utf8"), "new rows\n");
+  assert.deepEqual(fs.readdirSync(path.dirname(pf)), ["machines.private.md"]);
+  assert.equal(copyPrivate("nowhere", there, "x\n", env), "unreachable");
+  assert.match(copyPrivate("tern", path.join(sub, "missing"), "x\n", env), /missing|No such/);
 });

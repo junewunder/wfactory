@@ -13,7 +13,8 @@ Every lane runs in a plain clone beside this checkout, \`<checkout>-lane<N>\`
 touching anyone else's index), so the checkout itself stays on main for the owner
 and the overseer. The clone is made from origin, so lanes meet on origin's
 main like machines do. Its \`work/\` is a link to this checkout's, so a laptop
-keeps one \`work/\`, and \`.env\` is linked too. Without an origin there's
+keeps one \`work/\`, and \`.env\` and \`docs/machines.private.md\` (the machines
+table's part kept out of git) are linked too. Without an origin there's
 nothing to clone from, and lane 1 is this checkout. A project that needs more in a fresh clone (a virtualenv, a build) puts
 it in an executable \`factory/lane-setup\`, run once in the new clone.
 
@@ -24,8 +25,8 @@ gets: \`work/\` and \`.env\` linked to this checkout's, the recipes, and
 
 Usage:
   factory/lane.sh dir <N>     print lane N's checkout, making the clone if it's missing
-  factory/lane.sh worktree    in a git worktree of the checkout: link its work/ and .env to
-                              the checkout's, and run factory/lane-setup there`;
+  factory/lane.sh worktree    in a git worktree of the checkout: link its work/, .env and
+                              docs/machines.private.md to the checkout's, and run factory/lane-setup there`;
 
 // git in a folder: its output (trimmed), or null if it failed.
 function git(dir: string, ...a: string[]) {
@@ -40,6 +41,17 @@ function link(target: string, at: string) {
   fs.symlinkSync(target, at);
 }
 const tracksWork = (dir: string) => !!git(dir, "ls-files", "work");
+
+// The private part of the machines file (runtime/src/machines.ts): gitignored, so a clone gets a
+// link to the checkout's, as it does .env. A file of that name tracked in git there, or one of its
+// own, is left as it is.
+const PRIVATE = "docs/machines.private.md";
+function linkPrivate(root: string, dir: string) {
+  const at = `${dir}/${PRIVATE}`;
+  if (!exists(`${root}/${PRIVATE}`) || (exists(at) && !isLink(at)) || git(dir, "ls-files", PRIVATE)) return;
+  fs.mkdirSync(path.dirname(at), { recursive: true });
+  link(`${root}/${PRIVATE}`, at);
+}
 
 // Lane N's checkout, made if it's missing: null (and why, on stderr) if it can't be.
 export function laneDir(root: string, n: number): string | null {
@@ -81,6 +93,7 @@ function dress(root: string, dir: string, who: string) {
     fs.symlinkSync(`${root}/work`, `${dir}/work`);
   }
   if (exists(`${root}/.env`)) link(`${root}/.env`, `${dir}/.env`);
+  linkPrivate(root, dir);
   // `just` there (lane-setup may use it) reads the same recipes as the checkout.
   let skill: string | null = null;
   try { skill = fs.readlinkSync(`${root}/.tracker/skill`); } catch {}
@@ -99,16 +112,23 @@ function dress(root: string, dir: string, who: string) {
 // The links are never committed: 'work/' in a .gitignore matches a folder, not a link, and a
 // tracked link pulled into the checkout replaces its real work/ (a factory once lost a laptop's work that way).
 function unlisted(root: string, dir: string) {
-  if (!(isLink(`${dir}/work`) || !exists(`${dir}/work`))) return;
   // (A worktree's is the checkout's own file: git says where.)
   const ex = path.resolve(dir, git(dir, "rev-parse", "--git-path", "info/exclude") ?? ".git/info/exclude");
-  for (const x of ["/work", "/.env"]) {
-    let have = "";
-    try { have = fs.readFileSync(ex, "utf8"); } catch {}
-    if (!have.split("\n").includes(x)) { fs.mkdirSync(path.dirname(ex), { recursive: true }); fs.appendFileSync(ex, `${have && !have.endsWith("\n") ? "\n" : ""}${x}\n`); }
-  }
+  // The private machines file whatever work/ is (a factory that tracks work/ still keeps its
+  // machines out of git). A private machines file made after the clone was (a machine's row moved
+  // out of git) is linked in at its next start.
+  if (!isLink(`${dir}/${PRIVATE}`)) linkPrivate(root, dir);
+  if (isLink(`${dir}/${PRIVATE}`)) exclude(ex, `/${PRIVATE}`);
+  if (!(isLink(`${dir}/work`) || !exists(`${dir}/work`))) return;
+  for (const x of ["/work", "/.env"]) exclude(ex, x);
   // A pull that dropped a wrongly tracked link leaves the lane without one: link it again.
   if (!exists(`${dir}/work`) && !tracksWork(dir)) { fs.mkdirSync(`${root}/work`, { recursive: true }); link(`${root}/work`, `${dir}/work`); }
+}
+// A line in a clone's info/exclude, once.
+function exclude(ex: string, x: string) {
+  let have = "";
+  try { have = fs.readFileSync(ex, "utf8"); } catch {}
+  if (!have.split("\n").includes(x)) { fs.mkdirSync(path.dirname(ex), { recursive: true }); fs.appendFileSync(ex, `${have && !have.endsWith("\n") ? "\n" : ""}${x}\n`); }
 }
 
 // lane.sh worktree, run in a git worktree of the factory's checkout: the checkout it's a worktree

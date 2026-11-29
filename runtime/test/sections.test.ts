@@ -54,6 +54,17 @@ test("a machine's section is its own, not another's or the Lanes table", () => {
   fs.rmSync(dir, { recursive: true });
 });
 
+test("a machine's section from the private machines file comes after the committed one's", () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "sections-"));
+  const f = path.join(dir, "machines.md"), pf = path.join(dir, "machines.private.md");
+  fs.writeFileSync(f, "## wren\n\n- public.\n\n## tern\n\n- tern's.\n");
+  fs.writeFileSync(pf, "## wren\n\n- private.\n\n## heron\n\n- only here.\n");
+  assert.equal(machineSection("wren", f), "## wren\n\n- public.\n\n## wren\n\n- private.");
+  assert.equal(machineSection("heron", f), "## heron\n\n- only here.");
+  assert.equal(machineSection("tern", f), "## tern\n\n- tern's.");
+  fs.rmSync(dir, { recursive: true });
+});
+
 test("the sections a test picks, in the file's order", () => {
   const t = "## Data rules (every session)\n\nNo game data in git.\n\n## Goal\n\nShip.\n\n## The loop\n\n1. Orient.\n";
   const want = (h: string) => h === "The loop" || /\(every session\)$/.test(h);

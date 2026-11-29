@@ -36,3 +36,24 @@ test("a table above the Lanes table with a Machine column isn't read in its plac
     assert.deepEqual([...c.MHEAVY], [["wren", 2]]);
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 });
+
+// docs/machines.private.md (gitignored, for a public factory's machines): its row takes the
+// committed one's place, and a machine only it has is read too.
+test("the private machines file's rows: in place of the committed ones, and after them", () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "tracker-machines-"));
+  try {
+    fs.mkdirSync(path.join(dir, "docs"));
+    fs.writeFileSync(path.join(dir, "docs/machines.md"), [
+      "| Machine | Can | Heavy |", "|---|---|---|", "| wren | gpu | 2 |", "| tern | — | 3 |", "",
+    ].join("\n"));
+    fs.writeFileSync(path.join(dir, "docs/machines.private.md"), [
+      "# Private", "", "## Lanes", "", "| Machine | Can |", "|---|---|", "| tern | steam |", "| heron | gpu |", "",
+    ].join("\n"));
+    const c = makeContext({ FACTORY_HOST: "wren", FACTORY_STATE: "local" }, "next", dir);
+    assert.deepEqual([...c.MCAPS.keys()], ["wren", "tern", "heron"]);
+    assert.deepEqual([...c.MCAPS.get("tern")!], ["steam"]);
+    assert.deepEqual([...c.MCAPS.get("heron")!], ["gpu"]);
+    // (tern's private row has no Heavy: its default, not the committed row's 3.)
+    assert.deepEqual([...c.MHEAVY], [["wren", 2]]);
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+});

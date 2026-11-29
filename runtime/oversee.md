@@ -33,10 +33,14 @@ way it says.
 
 ## Rules
 
-- **Machines are in `docs/machines.md`,** and nowhere else. Read it first.
+- **Machines are in `docs/machines.md`,** and nowhere else (with, in a
+  factory that keeps them out of git, `docs/machines.private.md` beside it:
+  gitignored, its rows in place of the committed ones). Read it first.
   When the owner says anything about a machine or an account, write it there,
   commit it and push it before doing anything else (this checkout stays on
-  main: the lanes work in their own clones beside it). A lane count for one
+  main: the lanes work in their own clones beside it). A fact about a
+  machine whose row is in the private file goes in the private file, not
+  committed; `just fleet start` copies it to the other machines. A lane count for one
   run ("2 lanes on <machine> tonight") isn't a fact about the machine: it's
   `just fleet start <machine> --lanes 2`, and the file keeps its count.
   Something you see that contradicts it is news for the owner (below).

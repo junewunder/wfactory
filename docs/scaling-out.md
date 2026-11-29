@@ -73,6 +73,19 @@ can push to; on one machine, a bare repo on the same disk). Then:
   every machine it starts and pulls its skill checkout; the overseer starts
   on its own machine and asks "Want <the others> too?" without waiting, and
   adds a machine only when the owner says.
+- **Machines kept out of git:** in a public repo, the rows (hostnames,
+  hardware, lane counts) can go in `docs/machines.private.md` instead, a
+  gitignored file with a Lanes table of its own (same columns; one it lacks
+  reads as its default), and any section a machine needs. A row there takes
+  the place of `docs/machines.md`'s row for the same machine; a machine's
+  section there comes after its section in `docs/machines.md`. Each lane's
+  clone gets a link to the checkout's file, as it does `.env`, and `just
+  fleet start` copies the starting machine's file to every other machine's
+  checkout, so edit it on the machine the fleet starts from (a start from a
+  machine without one leaves the others' as they are), and refuses while git
+  doesn't ignore it. `just fleet
+  lanes <machine> N` writes a private row's count there, uncommitted. Add
+  `/docs/machines.private.md` to the factory's `.gitignore`.
 - A heartbeat keeps each machine's claims fresh: a machine asleep or offline
   for 30 minutes loses its units and CI to the others (its unpushed work is
   lost to them).

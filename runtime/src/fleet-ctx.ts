@@ -4,7 +4,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { spawn, spawnSync } from "node:child_process";
-import { FIELDS, laneCount, laneMax, machineRows, type Field } from "./machines.ts";
+import { FIELDS, laneCount, laneMax, machineRows, privateOf, type Field } from "./machines.ts";
 import { answer, project, type Answer } from "./oversee.ts";
 import { expandHome, pwd, shq, ymdHm } from "./sys.ts";
 import { platform, remote } from "./os.ts";
@@ -26,6 +26,23 @@ export type Lane = { m: string; n: number; d: string };
 
 export type Fleet = Exclude<ReturnType<typeof openFleet>, number>;
 
+// The private machines file (machines.ts): gitignored, so the fleet copies it out.
+const PRIVATE = privateOf("docs/machines.md");
+
+// Send <text> to <checkout>'s private machines file on the machine ssh reaches at <addr>, over
+// ssh's stdin. Written through a temporary file and a rename, so a lane reading it never sees half
+// of it, and left alone when it's the same: "same", "copied", "unreachable", or why it failed.
+export function copyPrivate(addr: string, checkout: string, text: string, env: NodeJS.ProcessEnv = process.env): string {
+  const f = shq(PRIVATE);
+  const script = `cd ${checkout} && mkdir -p "$(dirname ${f})" && t=$(mktemp ${f}.XXXXXX) && cat > "$t" && if cmp -s "$t" ${f}; then rm -f "$t"; echo same; else mv "$t" ${f} && echo copied; fi`;
+  const r = spawnSync("ssh", ["-o", "BatchMode=yes", "-o", "ConnectTimeout=15", addr, script], { env, input: text, encoding: "utf8", timeout: 120_000 });
+  if (r.error) return (r.error as NodeJS.ErrnoException).code === "ETIMEDOUT" ? "unreachable" : String(r.error.message);
+  if (r.status === 255) return "unreachable";
+  const said = (r.stdout ?? "").trim();
+  if (r.status === 0 && (said === "same" || said === "copied")) return said;
+  return ((r.stderr ?? "").trim().split("\n").pop() || `exit ${r.status}`);
+}
+
 // The fleet for the loop <floop> ("" for the factory's one), or the exit code it refuses with.
 export function openFleet(env: NodeJS.ProcessEnv, floop: string) {
   const PWD = pwd(env);
@@ -34,9 +51,11 @@ export function openFleet(env: NodeJS.ProcessEnv, floop: string) {
   let rows = machineRows();
   const hasOrigin = spawnSync("git", ["remote", "get-url", "origin"], { stdio: "ignore" }).status === 0;
   if (rows.length === 0) rows = [[ME, ME, "1", "any", PWD]];   // no machines file: just this one
-  let mf = "";
-  try { mf = fs.readFileSync("docs/machines.md", "utf8"); } catch {}
-  if (/<fill[:>]/.test(mf)) { console.error("fleet: docs/machines.md still has <fill: …> placeholders"); return 2; }
+  for (const f of ["docs/machines.md", privateOf("docs/machines.md")]) {
+    let mf = "";
+    try { mf = fs.readFileSync(f, "utf8"); } catch {}
+    if (/<fill[:>]/.test(mf)) { console.error(`fleet: ${f} still has <fill: …> placeholders`); return 2; }
+  }
   const NAMES = rows.map((r) => r[0]);
   const known = (m: string) => NAMES.includes(m);
   const field = (m: string, k: Field) => rows.find((r) => r[0] === m)?.[FIELDS.indexOf(k)] ?? "";
@@ -118,8 +137,20 @@ export function openFleet(env: NodeJS.ProcessEnv, floop: string) {
     });
   };
 
+  // What a start or a restart says of the private machines file sent to <m>'s checkout (from this
+  // checkout's: the one the fleet read its rows from), or nothing when it's this machine, there's
+  // none here, or it was the same there.
+  const sharePrivate = (m: string): string[] => {
+    if (m === ME) return [];
+    let text: string;
+    try { text = fs.readFileSync(PRIVATE, "utf8"); } catch { return []; }
+    const r = copyPrivate(field(m, "ssh") || m, checkout(m), text, env);
+    // (One ssh can't reach is said of the skill's checkout, just after.)
+    return r === "same" || r === "unreachable" ? [] : [`=== ${m}: ${PRIVATE}: ${r === "copied" ? `copied from ${ME}'s (it was different there, or missing)` : `not copied: ${r}`}`];
+  };
+
   const updateSkill = (m: string): string[] => {
-    const said: string[] = [];
+    const said: string[] = [...sharePrivate(m)];
     let r = on(m, checkout(m), ["bash", "-c", PULL_SKILL], { out: "capture", err: "merge" });
     said.push(`=== ${m}: the skill's checkout: ${r.status === 0 ? chomp(r.out) : "unreachable over ssh: not updated"}`);
     if (m === ME && env.FACTORY_SKILL && !fromDeploy) {
