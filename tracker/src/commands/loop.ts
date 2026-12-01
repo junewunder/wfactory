@@ -7,7 +7,7 @@ import { load, loadCache, log, mutate, originLeases, readLog, saveCache, stateDi
 import { procStart } from "../proc.ts";
 import { NetError, die, list, now, parseArgs, plural, since, str, strs } from "../text.ts";
 import { MAX_NOTE, addNote, checkText, expand, fixIds, groupTitle, name, resolve } from "../names.ts";
-import { beatRecords, beatsHere, claimAlive, dataGroup, dropLease, groupData, newerIn, heldHere, landingMine, leaseAge, leaseOf, liveLease, lockHeld, takeLease } from "../machine.ts";
+import { beatRecords, beatsHere, claimAlive, dataGroup, dropLease, groupData, newerIn, heldHere, landingMine, leaseAge, leaseOf, leaseStale, liveLease, lockHeld, takeLease } from "../machine.ts";
 import { busyGroups, ciKeepsLease } from "../ci.ts";
 import { SETTLED, derive, hostOk, overruled, sentence } from "../status.ts";
 import { gaveBackLine } from "../sessions.ts";
@@ -349,7 +349,7 @@ function unclaim(T: State, o: ReturnType<typeof parseArgs>, did0: string) {
   const others = [...T.byId.values()].some((x) => x !== u && dataGroup(T, x) === g && x.record?.state === "claimed" && x.record.host === ctx.HOST && claimAlive(T, x.record));
   // (--keep-lease: the copy down here was refused over work the store never saw. The group stays
   // this machine's until someone says which copy counts, so no other machine starts from the store's.)
-  if (!kept && !o["keep-lease"] && l && l.host === ctx.HOST && (l.by === ctx.TAG || o["release-lease"]) && !others) dropLease(T, g!, o["release-lease"] ? "no room here for its data" : "its unit was given back");
+  if (!kept && !o["keep-lease"] && l && !l.hold && l.host === ctx.HOST && (l.by === ctx.TAG || o["release-lease"]) && !others) dropLease(T, g!, o["release-lease"] ? "no room here for its data" : "its unit was given back");
   return 0;
 }
 
@@ -466,10 +466,10 @@ C.overseer = (a) => {
 C.leases = (a) => {
   const o = parseArgs(a);
   const T = load();
-  if (o.json) { console.log(JSON.stringify(T.leases.map((l) => ({ ...l, stale: leaseAge(l) >= ctx.STALE_MS })))); return 0; }
+  if (o.json) { console.log(JSON.stringify(T.leases.map((l) => ({ ...l, stale: leaseStale(l) })))); return 0; }
   if (!T.leases.length) { console.log("no leases"); return 0; }
   const ago = (t: string) => { const m = Math.round((Date.now() - Date.parse(t)) / 60000); return m < 90 ? `${m} min ago` : `${Math.round(m / 60)} h ago`; };
-  for (const l of T.leases) console.log(`${groupTitle(T, l.id)} (${l.id}): ${l.host}, taken ${ago(l.at)}, heartbeat ${ago(l.beat || l.at)}${leaseAge(l) >= ctx.STALE_MS ? " (stale: another machine may take it over)" : ""}`);
+  for (const l of T.leases) console.log(`${groupTitle(T, l.id)} (${l.id}): ${l.host}, taken ${ago(l.at)}, heartbeat ${ago(l.beat || l.at)}${l.hold ? `, held by hand since ${ago(l.hold.at)} by ${l.hold.by} (never stale: \`just store give ${l.id}\` on ${l.host} gives it back)` : leaseStale(l) ? " (stale: another machine may take it over)" : ""}`);
   return 0;
 };
 
@@ -484,15 +484,19 @@ C.lease = (a) => {
       const g = known(gs[0] || die("lease holder <group> [--fresh]"));
       // --fresh: only an answer from origin as it is now (store.sh before writing the store).
       const fresh = o.fresh ? originLeases() : null;
-      if (fresh) { const l = fresh.find((x) => x.id === g && leaseAge(x) < STALE_MS); console.log(l ? l.host : ""); return 0; }
+      if (fresh) { const l = fresh.find((x) => x.id === g && !leaseStale(x)); console.log(l ? l.host : ""); return 0; }
       const l = liveLease(T, g); console.log(l ? l.host : ""); return 0;
     }
-    case "mine": for (const l of T.leases) if (l.host === HOST && (o.all || leaseAge(l) < STALE_MS)) console.log(l.id); return 0;
+    case "mine": for (const l of T.leases) if (l.host === HOST && (o.all || !leaseStale(l))) console.log(l.id); return 0;
+    // This machine's leases held by hand (store hold): the lanes leave them be, and only a give
+    // (store give, or release --held) ends one.
+    case "held": for (const l of T.leases) if (l.host === HOST && l.hold) console.log(l.id); return 0;
     case "idle": {
       // This machine's leases with nothing left for it here: no unit of the group in progress on this
       // machine, and none it could take now. The loop releases them once their data is on the store.
-      // CI running here, or due and runnable here, keeps it too: CI runs before the lease goes.
-      const out = T.leases.filter((l) => l.host === HOST && leaseAge(l) < STALE_MS).map((l) => l.id).filter((g) => !(T.groupById.get(g) && ciKeepsLease(T, T.groupById.get(g)!))).filter((g) => ![...T.byId.values()].some((u) => {
+      // CI running here, or due and runnable here, keeps it too: CI runs before the lease goes. A
+      // lease held by hand is never idle: it's given back by hand.
+      const out = T.leases.filter((l) => l.host === HOST && !l.hold && !leaseStale(l)).map((l) => l.id).filter((g) => !(T.groupById.get(g) && ciKeepsLease(T, T.groupById.get(g)!))).filter((g) => ![...T.byId.values()].some((u) => {
         if (dataGroup(T, u) !== g || u.kind === "gate") return false;
         const s = derive(T, u).s;
         if (s === "doing" && u.record!.host === HOST) return true;
@@ -522,11 +526,21 @@ C.lease = (a) => {
       } catch (e) { if (e instanceof NetError) return 0; throw e; }
     }
     case "take": {
-      const g = known(gs[0] || die("lease take <group>"));
-      return mutate((T2) => { const l = liveLease(T2, g); if (l && l.host !== HOST) die(`${groupTitle(T2, g)} is leased by ${l.host}`); if (!l) takeLease(T2, g); console.log(`${groupTitle(T2, g)}: leased by ${HOST}`); return 0; }, { strict: true });
+      // --hold: held by hand (store hold), so it never goes stale; a lease held here already is
+      // held from now on.
+      const g = known(gs[0] || die("lease take <group> [--hold]"));
+      return mutate((T2) => {
+        const l = liveLease(T2, g);
+        if (l && l.host !== HOST) die(`${groupTitle(T2, g)} is leased by ${l.host}${l.hold ? `, held by hand by ${l.hold.by}` : ""}`);
+        if (!l) takeLease(T2, g, !!o.hold);
+        else if (o.hold && !l.hold) { l.hold = { at: now(), by: ctx.TAG }; l.beat = l.hold.at; T2.dirty.add("leases"); log(T2, "lease", null, `${groupTitle(T2, g)}: held by hand on ${HOST}`, { more: { group: g } }); }
+        console.log(`${groupTitle(T2, g)}: leased by ${HOST}${o.hold ? ", held by hand until it's given back" : ""}`);
+        return 0;
+      }, { strict: true });
     }
     case "release": {
-      const ids = o.all ? T.leases.filter((l) => l.host === HOST).map((l) => l.id) : gs.map(known);
+      // A lease held by hand goes only with --held (store give says it); --all leaves those.
+      const ids = o.all ? T.leases.filter((l) => l.host === HOST && (!l.hold || o.held)).map((l) => l.id) : gs.map(known);
       if (!ids.length) return 0;
       // Strict: a release that didn't reach origin hasn't happened (store.sh says so, and the lease goes stale).
       try { return mutate((T2) => {
@@ -534,12 +548,13 @@ C.lease = (a) => {
           const l = leaseOf(T2, g);
           if (!l) continue;
           if (l.host !== HOST && !o.force) die(`${groupTitle(T2, g)} is ${l.host}'s lease; --force releases another machine's (only when it's gone for good: its data since the last copy back is lost)`);
+          if (l.host === HOST && l.hold && !o.held) die(`${groupTitle(T2, g)}'s lease is held by hand (by ${l.hold.by}): \`just store give ${g}\` copies its data back and gives it back; --held lets it go without copying anything back`);
           dropLease(T2, g, typeof o.why === "string" ? o.why : "");
         }
         return 0;
       }, { strict: true }); } catch (e) { if (!(e instanceof NetError)) throw e; console.error(e.message.replace(/\b(a|the) claim\b/, "the release")); return 1; }
     }
-    default: return die("lease holder|mine|idle|beat|take|release (`just tracker lease --help`)");
+    default: return die("lease holder|mine|held|idle|beat|take|release (`just tracker lease --help`)");
   }
 };
 C.dir = (a) => { if (a.includes("--sync")) syncNow(); console.log(stateDir()); return 0; };

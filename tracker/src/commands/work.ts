@@ -6,7 +6,7 @@ import { claimPid, procStart } from "../proc.ts";
 import { load, loadCache, log, mutate, readLog, saveCache, hasState, touch } from "../store.ts";
 import { NetError, die, list, now, parseArgs, plural, since, str, type Args } from "../text.ts";
 import { addNote, checkEvidence, checkNote, checkText, expand, findD, findQ, groupTitle, isOpen, matches, name, rankUnits, resolve, selected } from "../names.ts";
-import { beatsHere, dataGroup, landingOf, leaseAge, leasedHere, liveLease, resTitle, takeLease } from "../machine.ts";
+import { beatsHere, dataGroup, landingOf, leaseStale, leasedHere, liveLease, resTitle, takeLease } from "../machine.ts";
 import { applyProbe, describeProbe, probeDue, probeOf, probesFirst } from "../probes.ts";
 import { ciState, ciText } from "../ci.ts";
 import { applicableDecisions, card, decisionText, doneWhen, questionText, EFFECTS, hasEffects } from "../cards.ts";
@@ -259,7 +259,7 @@ C.status = (a) => {
   const busy = units.filter((u) => derive(T, u).s === "resource");
   if (busy.length) console.log(`Waiting for a resource: ${plural(busy.length, "unit")} (${[...new Set(busy.flatMap((u) => derive(T, u).busy!))].map((x) => resTitle(T, x)).join(", ")})`);
   const ls = T.leases.filter((l) => groups.some((g) => g.id === l.id));
-  if (ls.length) console.log(`Leases: ${ls.map((l) => `${groupTitle(T, l.id)} on ${l.host}${leaseAge(l) >= ctx.STALE_MS ? " (stale)" : ""}`).join(", ")}`);
+  if (ls.length) console.log(`Leases: ${ls.map((l) => `${groupTitle(T, l.id)} on ${l.host}${l.hold ? " (held by hand)" : leaseStale(l) ? " (stale)" : ""}`).join(", ")}`);
   const cs = groups.filter((g) => g.ci).map((g) => [g, ciState(T, g)] as const);
   const cis = cs.map(([g, c]) => [g, c.s] as const).filter(([, s]) => ["due", "running", "broken", "norun"].includes(s));
   if (cis.length) console.log(`CI: ${["broken", "norun", "running", "due"].map((k) => { const gs = cis.filter(([, s]) => s === k); return gs.length ? `${gs.length} ${k === "norun" ? "couldn't run" : k} (${gs.slice(0, 4).map(([g]) => g.title).join(", ")}${gs.length > 4 ? ", …" : ""})` : ""; }).filter(Boolean).join(", ")}`);

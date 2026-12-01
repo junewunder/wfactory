@@ -42,6 +42,11 @@ question while you work, but the foreman reads the message your turn ends on.
   and in a scratch copy where the project has a way to make one. Before
   writing a group's outputs in place, `just tracker busy --live` names the
   groups another worker is mid-way through: leave those.
+- **A group's data on the store** (`just tracker data <group>`): the
+  foreman holds it for this run and copies it to the store at the end.
+  Write it in `work/` as your unit must; run no store command, and take or
+  give back no lease. A claim refused because the group's data isn't
+  leased here: give the unit back and say so, and the foreman holds it.
 - **A resource one session at a time can drive** (your unit's `uses`;
   `docs/machines.md`) is yours only if your task says so. Otherwise do all
   that can be done without it, leave the rest to the unit that checks yours

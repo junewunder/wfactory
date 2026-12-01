@@ -218,7 +218,7 @@ C["ci-unclaim"] = (a) => mutate((T) => {
 function giveBackLease(T: State, g: Group, noRoom: boolean) {
   const dg = ciData(T, g), l = dg && leaseOf(T, dg);
   const others = [...T.byId.values()].some((x) => dataGroup(T, x) === dg && x.record?.state === "claimed" && x.record.host === ctx.HOST && claimAlive(T, x.record));
-  if (l && l.host === ctx.HOST && (l.by === ctx.TAG || noRoom) && !others) dropLease(T, dg!, noRoom ? "no room here for its data" : "its CI was given back");
+  if (l && !l.hold && l.host === ctx.HOST && (l.by === ctx.TAG || noRoom) && !others) dropLease(T, dg!, noRoom ? "no room here for its data" : "its CI was given back");
 }
 C["ci-retry"] = (a) => mutate((T) => {
   const g = ciGroup(T, a[0]);
