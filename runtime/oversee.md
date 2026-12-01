@@ -277,7 +277,12 @@ lands; say so, and that `just tracker merged --branch <branch>` clears it.
   for memory, so what it finished hasn't landed, and the lane reads as busy
   while doing nothing): `just heavy` on that machine says what holds the
   budget. Something of the factory's that's idle or done: end or release
-  it. Something the owner runs (an editor): tell them, in one line;
+  it. Something the owner runs (an editor): tell them, in one line. When
+  the event says it waited for its turn to land behind another lane's
+  landing (one runs at a time on a machine, from its check to its push),
+  nothing is stuck unless that landing is: `just fleet state` there shows
+  it. Many lanes and a long check make such waits; say so in one line, with
+  how many lanes wait;
 - a machine went down while its lanes ran: `resumed` (they're back; one
   line), `resume-refused` (it went down again soon after the last two
   resumes, so its lanes stay down: tell the owner, and have a subagent
@@ -444,6 +449,17 @@ end-of-run report sums them up in one line.
      silently.
    - **"ran its --max":** restart it (`just fleet start <machine>`); `just
      fleet start` sets a high `--max`, so this only follows a low one.
+   - **"nothing workable among … (--only)" or "(--units)":** a lane of a run
+     narrowed to some units (a sweep or a sprint run as lanes), and none of
+     them is left for it: that lane is done. If the reason names units they
+     wait on that aren't among them, tell the owner, who adds those to the
+     run or has them worked another way.
+   - **Any other stop in a narrowed run** (each lane's log says at its
+     start "this lane takes only …", with the words or the queue): where a
+     step here says `just fleet start <machine>` again, give it the run's
+     `--only "<words>"` or `--units <id>…` again, and `--lanes` for as many
+     lanes as the run had. Without them it starts the machine's usual lanes,
+     which take any unit.
    - **Only the owner's questions and gates are left:** post them
      (`just questions`), with a push notification if you can. When the owner
      answers, record it and `just fleet start <machine>` again.
@@ -562,7 +578,8 @@ them.
 | "stop at 9" | at the start, `--until 09:00`; later, `just fleet last-call <machine>` at your first wake after 8:30 | from the start: last call half an hour before, then the lanes stop at 9; later: as "wrap up and publish", so they stop once what's in flight has landed | until then |
 | "pick up the fix" (a fix to the skill is pushed) | `just fleet restart <machine>` (`--lane N` for one) | the newest pushed skill is deployed there; each running lane restarts on it when its own unit ends, or at once if it's waiting, without waiting for the others; nothing stops, and the stop time and leases carry on | the length of each lane's running unit |
 | "add / resume <machine>" | `just fleet start <machine> --until <the deadline>` | starts its lanes | a minute |
-| "N lanes on <machine> tonight" | `just fleet start <machine> --lanes N --until <the deadline>` | starts that many lanes for this run; `docs/machines.md` keeps its count, and a later start there without `--lanes` goes back to it. Lane clones past N that no loop runs in and that hold nothing origin lacks are deleted, so the next bigger start clones and builds them again | a minute |
+| "sweep <words> as lanes", "run this queue as lanes" | `just fleet start --only "<words>" --lanes N --until <the deadline>` (a queue: `--units <id>…` in its order) | lanes that take only the units with every one of the words (`just find <words> --open --every` lists them), or only the queue's in its order, beside their own merges and due CI, and stop when none is left; refused when no open unit has the words, an ID names no unit, or the queue is all done. A lane already running goes on as it was started, so pause those first; a lane of the run started again later needs the same `--only` or `--units`. N may pass `docs/machines.md`'s count: a lane past it takes a unit only while the machine's memory has room for another session | a minute |
+| "N lanes on <machine> tonight" | `just fleet start <machine> --lanes N --until <the deadline>` | starts that many lanes for this run; `docs/machines.md` keeps its count, and a later start there without `--lanes` goes back to it. A lane past the file's count takes a unit only while the machine's memory has room for another session (it waits between units otherwise, and says so). Lane clones past N that no loop runs in and that hold nothing origin lacks are deleted, so the next bigger start clones and builds them again | a minute |
 
 After "find a good pausing spot", "pause asap" or "wrap up and publish",
 once the lanes have stopped, check that machine's tidy record as in step 5.

@@ -51,7 +51,7 @@ For agents:
   queue [-n N] [--json]                 what each machine's lanes take next, and why
   show <id> [--full|--why-all] [--json] a unit, group, question or decision
                                         (--json on a decision: who made it, and whether it still stands)
-  find <words> [--open] [-n N]          units by words in their title or detail, best first
+  find <words> [--open] [--every] [-n N]  units by words in their title or detail, best first
   status [<group> | --all]              counts; a few lines at any scale
   questions [--all]                     what's waiting on the owner
   check <id> (just recheck <id>) | refresh [--group G] [--all] [--due]   run probes (computed units)
@@ -196,9 +196,16 @@ const UNIT_FLAGS = `Unit flags: --title "…" (60 characters at most) --detail "
   --data <group>|none|default (whose data it works on; default: its own group's, if that has data)
   --reads input:part,…|none|default (the read-only inputs it needs copied down; default: store.reads)`;
 export const HELP: Record<string, string> = {
-  next: `next [--claim] [--group G] [--skip-uses resource,…] [--skip-groups group,…] [--skip-units id,…] [--time-left S]
-  [--last-call-in S --last-call-groups group,… --last-call-uses resource,…] [--json]
+  next: `next [--claim] [--group G] [--only "<words>" | --units id,…] [--skip-uses resource,…] [--skip-groups group,…]
+  [--skip-units id,…] [--time-left S] [--last-call-in S --last-call-groups group,… --last-call-uses resource,…] [--json]
 The unit to work now, with its card. --claim claims it for this session.
+--only, --units: what a run of lanes is narrowed to (a sweep or a sprint run as lanes: \`just fleet
+start --only\`, \`--units\`). --only "<words>": no unit but those with every one of the words in
+its ID, title or detail (\`find <words> --every\` lists them), in the usual order. --units id,…: no
+unit but these, in this order, each once what it needs is done; an ID that names no unit is
+refused. With either, what's said when there's none to offer is of those units alone: the lane
+waits while one of them can still move (in progress elsewhere, a busy resource, a unit it needs in
+hand elsewhere), and stops once none can.
 --skip-uses: take no unit that uses any of these resources, not even an interrupted one (the
 loop keeps them free for CI); such units count as work still moving.
 --skip-groups: take no unit of these groups, nor one working on their data (in last call, the
@@ -253,9 +260,11 @@ every unit (by title: \`just decisions <words>\` gives one's why); --why-all giv
 --json (a unit): its status, notes and the decisions that apply, as JSON.
 --json (a decision): who made it (by, and the question or thread it came through), and whether
 it still stands (in_force; ended says how it ended), for a project's checks.`,
-  find: `find <words> [--open] [-n N]
+  find: `find <words> [--open] [--every] [-n N]
 Units whose ID, title or detail has these words, best match first (title and ID count most), with
-their status. --open: leave out done and dropped units. -n: how many (default 20).
+their status. --open: leave out done and dropped units. --every: only units with every one of the
+words (what lanes started with \`just fleet start --only "<words>"\` take), all of them, and it
+says which of the words are too short or too common to match by. -n: how many (default 20).
 Use it before guessing an ID, and before add-unit, in case the work is already filed.`,
   status: `status [<group> | all | --all]
 Counts, what's waiting on the owner, what's next. With loops, \`status <loop>\` or LOOP=<loop>.`,

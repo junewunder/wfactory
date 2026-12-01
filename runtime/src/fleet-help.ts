@@ -19,7 +19,7 @@ what it did, or why it couldn't. With FACTORY_SKILL set by hand, this
 machine's lanes run that copy instead, and nothing is deployed here.
 
 Usage:
-  factory/fleet.sh start [<machine>…] [--lanes N] [--strict] [loop.sh options…]
+  factory/fleet.sh start [<machine>…] [--lanes N] [--only "<words>" | --units <id>…] [--strict] [loop.sh options…]
                                           start its lanes (default: this machine; --max defaults
                                           to 1000 sessions, so --hours decides). --until <time>:
                                           the --hours from now to <time> ("09:00", "9am",
@@ -33,6 +33,22 @@ Usage:
                                           night count ("2, 4 at night") starts the more of them;
                                           a lane past the count for the time of day waits between
                                           units (the profile's "night"), and its clone stays.
+                                          N may be more than docs/machines.md's count: a lane
+                                          past it takes a unit only while the machine's memory
+                                          has room for another session (loop.sh --help), so the
+                                          memory, not the count, is the limit.
+                                          --only "<words>" or --units <id>… narrows the run (a
+                                          sweep or a sprint run as lanes: docs/sweep.md,
+                                          docs/sprint.md in the skill): the lanes it starts take
+                                          only the units with every one of the words (\`just find
+                                          <words> --open --every\` lists them), or only those
+                                          units in that order, each once what it needs is done;
+                                          beside them their own merges and due CI, as any lane.
+                                          Each stops when none is left. Refused when a queue ID
+                                          names no unit, the queue is all done, or no open unit
+                                          has the words. A lane already running goes on as it
+                                          was started; and a lane of the run started again
+                                          later needs the same --only or --units again.
                                           Before any lane, it prints the pre-flight's findings
                                           (preflight, below) for the machines it starts; they
                                           stop nothing unless --strict, which refuses (exit 2)
@@ -148,6 +164,8 @@ Examples:
   just fleet start --until 09:00       # this machine's lanes, until 9 tomorrow morning
   just fleet start laptop2 --hours 10  # add laptop2
   just fleet start laptop2 --lanes 2 --hours 10  # two lanes there, for this run only
+  just fleet start --only "shared code" --lanes 6 --until 18:00   # a sweep, run as six lanes
+  just fleet start --units mira/dash mira/jab --lanes 2           # a sprint's queue, as lanes
   just fleet wait                      # in the background; wakes the overseer
 
 Events. The lanes log what the overseer may need to hear to runs/events.log, one line
@@ -172,7 +190,10 @@ told once until it's back above it. The beat shows each machine's memory
 available and what holds its budget of heavy jobs (\`just heavy\` there). A lane's own
 heavy command (its landing check, a probe) that has waited 30 minutes for its turn in that
 budget holds its lane, finished work and all: its loop logs a \`landing-waits\` event, once,
-and the beat says so while it lasts.
+and the beat says so while it lasts. One landing runs at a time on a machine, from its check to
+its push: a lane whose finished unit has waited 30 minutes for its turn logs \`landing-waits\`
+too (the beat shows that lane as busy), and each such wait of a minute or more, once over, is a
+\`waited\` event for the morning summary, its minutes first ("<N> min for the landing lock: …").
 
 Without a machine, pause, pause-now, stop and state act on every machine in
 docs/machines.md. A machine ssh can't reach shows as "unreachable", never as
@@ -195,4 +216,4 @@ export const EVENTS_PROBLEM = `ci-broken ci-known-failing ci-checks-new ci-unrec
 // their line names a unit.
 export const EVENTS_OF_A_UNIT = `oom-kill stuck review-unrun stuck-merge stuck-merging stuck-branch inbox-unread silent land-check-unrun check-unrun
   land-check-timeout resume-refused resume-failed resume-skipped`.split(/\s+/);
-export const EVENTS_SUMMARY = "ci-republished ci-broken-noship ci-norun ci-known-failing-again store-aside store-aside-old store-aside-removed store-aside-kept lane-stop held-back restarted wrap-up wrapped-up factory-edits tracker-edits resume-skipped land-check-timeout gone-lane-merged".split(" ");
+export const EVENTS_SUMMARY = "ci-republished ci-broken-noship ci-norun ci-known-failing-again store-aside store-aside-old store-aside-removed store-aside-kept lane-stop held-back restarted wrap-up wrapped-up factory-edits tracker-edits resume-skipped land-check-timeout gone-lane-merged waited".split(" ");
