@@ -33,9 +33,9 @@ const mf = path.join(F, "docs/machines.md");
 const editMachines = (fn: (s: string) => string) => fs.writeFileSync(mf, fn(readOr(mf)));
 // fleet wait in the background, and the moment it has taken its first look at the lane's events
 // (so an event logged after is news to it).
-async function waitFor(args: string[]) {
+async function waitFor(args: string[], add: NodeJS.ProcessEnv = {}) {
   const read = readNext(path.join(L1, "runs/events.log"));
-  const b = bg(path.join(F, "factory/fleet.sh"), ["wait", ...args], { add: { FACTORY_WAIT_EVERY: "1" } });
+  const b = bg(path.join(F, "factory/fleet.sh"), ["wait", ...args], { add: { FACTORY_WAIT_EVERY: "1", ...add } });
   await read();
   return b;
 }
@@ -317,6 +317,30 @@ ${t} ${HOST} kernel: Out of memory: Killed process 4242 (GameThread) total-vm:1k
     fs.writeFileSync(meminfo, plenty);
     has(o, "woke: time");
   });
+  // A dip around the reserve once woke an overseer seven times in 17 minutes: news of a kind from a
+  // machine that woke it within 30 minutes is counted, not woken for (fleet-fold.ts; seven in 17
+  // minutes on a clock of its own: runtime/test/fleet-fold.test.ts).
+  test("back above it, then under it again within 30 minutes: not woken for again", async () => {
+    has((await (await waitFor(["--minutes", "0.05"])).end()).stdout, "woke: time");   // (back above)
+    const b = await waitFor(["--minutes", "0.25"]);
+    fs.writeFileSync(meminfo, "MemTotal:       33554432 kB\nMemAvailable:    1048576 kB\n");
+    r = await b.end();
+    fs.writeFileSync(meminfo, plenty);
+    has(r.stdout, "woke: time");
+  });
+  test("  the wake counts it", () => {
+    has(r.stdout, `--- not woken for, as repeats within 30 min of news of the same kind from the same machine:\nmemory-low on ${HOST} ×1, at `);
+    has(r.stdout, `\n  ${HOST} has 1.0 GB of memory available, under its 3.0 GB reserve`);
+    hasnt(r.stdout, "--- for the owner");
+  });
+  test("  news of another kind in between still wakes it", async () => {
+    const b = await waitFor(["--minutes", "0.25"]);
+    ev("ci-broken", "Group's CI broke at drill");
+    has((await b.end()).stdout, "woke: news: ci-broken");
+  });
+  test("  the one after doesn't count it again", async () => {
+    hasnt((await (await waitFor(["--minutes", "0.05"])).end()).stdout, "not woken for");
+  });
   test("  and fleet summary puts it with what went wrong, from the overseer's journal", () => {
     const o = out(["summary"]);
     has(o, "in the overseer's journal (");
@@ -326,10 +350,11 @@ ${t} ${HOST} kernel: Out of memory: Killed process 4242 (GameThread) total-vm:1k
   // The floor is each machine's own reserve, as \`just heavy\` reads it: Reserve and GPU, the
   // table's last two columns.
   const was = readOr(mf);
+  // (Not folded, though the dips above are within 30 minutes: it's the floor that's tested here.)
   test("the floor is the machine's Reserve and GPU in docs/machines.md", async () => {
     has((await (await waitFor(["--minutes", "0.05"])).end()).stdout, "woke: time");   // (back above: told again)
     editMachines((t) => t.split("\n").map((l) => l.startsWith(`| ${HOST} |`) ? l.replace(/\| [^|]* \| [^|]* \|$/, "| 5G | 1G |") : l).join("\n"));
-    const b = await waitFor(["--minutes", "1"]);
+    const b = await waitFor(["--minutes", "1"], { FACTORY_WAIT_FOLD: "0" });
     fs.writeFileSync(meminfo, "MemTotal:       33554432 kB\nMemAvailable:    4194304 kB\n");
     r = await b.end();
     fs.writeFileSync(meminfo, plenty);
