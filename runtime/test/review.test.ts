@@ -116,7 +116,9 @@ test("a branch sent back before: the prompt holds the review to the fixes asked 
   assert.match(p, /1\. The fixes that review asked for\. Each is made, or answered/);
   assert.match(p, /2\. What changed on the branch since that review, given below\. Nobody has reviewed that: read every hunk/);
   assert.match(p, /What that review read and didn't fault is not reopened/);
-  assert.ok(p.includes("What changed on the branch since that review (outside tracker/; where main changed one of these files meanwhile, its change shows too):\n\n```diff\n+two\n\n```"), p);
+  assert.ok(p.includes("What changed on the branch since that review (outside tracker/, and without what main's merges brought in):\n\n```diff\n+two\n\n```"), p);
+  assert.match(p, /The exceptions, anywhere in the diff: a bug that would break what main builds or runs or lose data, a secret, a test weakened to pass\./);
+  assert.match(p, /still counts where the Evidence now is shorter on it \("as before"\), for what the change since doesn't touch/);
   assert.ok(p.includes("+one\n+two"), "the whole diff is there too");
   assert.ok(p.includes("The Evidence that review read") && p.includes("ran the soak on three of five"));
   assert.match(p, /Answer "pass" unless something should be fixed before this lands \(in the fixes asked or the change since, on a branch reviewed before\):/);
@@ -150,15 +152,22 @@ const inRepo = <T>(root: string, fn: () => T): T => { const was = process.cwd();
 test("what changed on a branch since the commit a review read: the session's later work, not what main brought in", () => {
   const { root, sh } = branchRepo();
   const then = sh("git rev-parse HEAD");
-  // Main moves (a file the branch doesn't touch, and lines around nothing of its own), the branch
+  // Main moves (a file the branch doesn't touch, and another part of one it does), the branch
   // merges it, and the fixing session changes one file and its tracker record.
   sh(`git checkout -q main && echo moved > other.txt && echo new > main-only.txt && git add -A && git commit -qm 'main moves'
+    git checkout -q unit/g/a && printf 'a\nb\nc\nmine\n' > shared.txt && git commit -qam 'the work, on a file of main' && true`);
+  const then2 = sh("git rev-parse HEAD");
+  sh(`git checkout -q main && printf 'A\nb\nc\n' > shared.txt && git commit -qam 'main changes the same file'
     git checkout -q unit/g/a && git merge -q --no-edit main && echo second >> work.txt && echo '{"x":1}' > tracker/state.json && git add -A && git commit -qm 'the fix'`);
-  const since = inRepo(root, () => changeSince(then, "main"))!;
-  assert.match(since, /^\+second$/m);
-  assert.doesNotMatch(since, /other\.txt|main-only\.txt/, "main's own changes aren't the branch's");
-  assert.doesNotMatch(since, /tracker\//);
-  assert.doesNotMatch(since, /x\.lua/, "a file of the branch's the session left alone");
+  for (const t of [then, then2]) {
+    const since = inRepo(root, () => changeSince(t, "main"))!;
+    assert.match(since, /^\+second$/m);
+    assert.doesNotMatch(since, /other\.txt|main-only\.txt|^\+A$/m, "main's own changes aren't the branch's, even to a file it works on");
+    assert.doesNotMatch(since, /tracker\//);
+    assert.doesNotMatch(since, /x\.lua/, "a file of the branch's the session left alone");
+  }
+  assert.match(inRepo(root, () => changeSince(then, "main"))!, /^\+mine$/m);
+  assert.doesNotMatch(inRepo(root, () => changeSince(then2, "main"))!, /shared\.txt/, "read by that review already");
 });
 test("  only its record changed, and main merged in: nothing", () => {
   const { root, sh } = branchRepo();
@@ -175,7 +184,19 @@ test("  a removed line that starts with dashes, and a file deleted since, both s
   assert.match(since, /^--- a comment$/m);
   assert.match(since, /deleted file mode/);
 });
-test("  a commit that isn't under the branch (it was started again), or none: can't be worked out", () => {
+// (A comparison of each file's added and removed lines, tried first, saw none of these.)
+test("  a line moved, a binary changed again, a mode, a rename undone: each shows", () => {
+  const { root, sh } = branchRepo();
+  sh(`printf 'one\ntwo\nthree\n' > order.txt && printf '\\000\\001first' > blob.bin && echo run > tool.sh && git mv other.txt renamed.txt && git add -A && git commit -qm 'more work'`);
+  const then = sh("git rev-parse HEAD");
+  sh(`printf 'two\nthree\none\n' > order.txt && printf '\\000\\001second' > blob.bin && chmod +x tool.sh && git mv renamed.txt other.txt && git add -A && git commit -qm 'the fix'`);
+  const since = inRepo(root, () => changeSince(then, "main"))!;
+  assert.match(since, /^diff --git a\/order\.txt b\/order\.txt$/m);
+  assert.match(since, /Binary files a\/blob\.bin and b\/blob\.bin differ/);
+  assert.match(since, /^old mode 100644\nnew mode 100755$/m);
+  assert.match(since, /renamed\.txt/);
+});
+test("  a commit that isn't under the branch (it was started again), one on main already, or none: can't be worked out", () => {
   const { root, sh } = branchRepo();
   const then = sh("git rev-parse HEAD");
   sh("git checkout -q main && git branch -q -D unit/g/a && git checkout -q -b unit/g/a && echo again > work.txt && git add -A && git commit -qm 'started again'");
@@ -183,7 +204,20 @@ test("  a commit that isn't under the branch (it was started again), or none: ca
     assert.equal(changeSince(then, "main"), null);
     assert.equal(changeSince("", "main"), null);
     assert.equal(changeSince("not-a-commit", "main"), null);
+    assert.equal(changeSince(then, "no-such-main"), null);
   });
+  // Its round landed by hand, and the unit was opened again later: the old commit is under the new branch.
+  const landed = sh("git rev-parse HEAD");
+  sh("git checkout -q main && git merge -q --no-ff --no-edit unit/g/a && git checkout -q unit/g/a && git merge -q main && echo more >> work.txt && git commit -qam 'a new round'");
+  assert.equal(inRepo(root, () => changeSince(landed, "main")), null);
+});
+test("  main merged in with a conflict settled since: can't be told from the session's work, so a whole review", () => {
+  const { root, sh } = branchRepo();
+  sh("printf 'a\\nB\\nc\\n' > shared.txt && git commit -qam 'the work touches a shared line'");
+  const then = sh("git rev-parse HEAD");
+  sh(`git checkout -q main && printf 'a\nBB\nc\n' > shared.txt && git commit -qam 'main changes that line too'
+    git checkout -q unit/g/a && (git merge -q --no-edit main || true) && printf 'a\nB and BB\nc\n' > shared.txt && git add -A && git commit -qm 'Merge main, settled'`);
+  assert.equal(inRepo(root, () => changeSince(then, "main")), null);
 });
 test("what the tracker kept of an earlier review (state --sent-back), made what the next is given", () => {
   const { root, sh } = branchRepo();

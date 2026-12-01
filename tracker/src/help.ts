@@ -448,8 +448,9 @@ branch it's done by landed on main (empty if it isn't done, or is done some othe
 or reopened and done again without a landing). --overruled: the change whose
 review the overseer overruled and why, by a tab (empty if it didn't, or the unit was done again or
 sent back since): the loop lands that change unreviewed. --sent-back: what the loop's review read
-when it last sent the unit back, as JSON (commit: the branch's commit; evidence: the Evidence then),
-empty if it never did, didn't say which commit, or the unit has landed since: the loop narrows the
+when it last sent the unit back, as JSON (commit: the branch's commit; evidence: the Evidence then,
+as a card prints it), empty if it never did, didn't say which commit, its findings were too long to
+keep whole, or the unit has landed since: the loop narrows the
 branch's next review to the fixes asked and what changed since.`,
   merged: `merged <id>… | --branch <branch>
 loop.sh, after merging a unit's branch into main and pushing: the unit stops showing as merging,

@@ -14,7 +14,7 @@ import { spawnSync } from "node:child_process";
 import { setTimeout as sleep } from "node:timers/promises";
 import { netGit, reachesRemote } from "../../tracker/src/net.ts";
 import type { TrOut } from "./tr.ts";
-import type { ReviewInput, Verdict } from "./review.ts";
+import { NAMED_NONE, type ReviewInput, type Verdict } from "./review.ts";
 import { evidencePaths } from "./review-paths.ts";
 import { earlierReview } from "./review-since.ts";
 
@@ -166,7 +166,7 @@ export class Landing {
   why = "";     // why land() couldn't land a branch
   findings = ""; // what its review asked to fix, when land() returned 4
   fixedChange = ""; // the change (ownChange) that review saw, so an overrule holds for it alone
-  fixedCommit = ""; // the branch's commit that review read, so the next one is given what changed since
+  fixedCommit = ""; // the branch's commit that review read, so the next one is given what changed since ("" when it named no fix)
   // (why, when land() returned 5: the check before landing's last line; when it returned 6, why
   // the last review gave no verdict)
   reviewKey = ""; // the branch change whose review gave no verdict REVIEW_TRIES times (land() returned 6)
@@ -736,7 +736,7 @@ export class Landing {
       setReviewUnrun(key, null);
       return 0;
     }
-    if (v.verdict === "fix") { setReviewUnrun(key, null); this.findings = v.findings; this.fixedChange = this.ownChange(); this.fixedCommit = git("rev-parse", "HEAD") ?? ""; log(`review: ${t} needs fixes before it lands`); return 4; }
+    if (v.verdict === "fix") { setReviewUnrun(key, null); this.findings = v.findings; this.fixedChange = this.ownChange(); this.fixedCommit = v.findings === NAMED_NONE ? "" : git("rev-parse", "HEAD") ?? ""; log(`review: ${t} needs fixes before it lands`); return 4; }
     if (v.verdict === "wait") { this.why = v.why; log(`review: ${v.why}; ${t} waits`); return 2; }
     const now = Date.now(), tries = (reviewUnrun(key)?.tries ?? 0) + 1;
     setReviewUnrun(key, { at: now, tries });

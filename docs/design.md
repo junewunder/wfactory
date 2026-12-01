@@ -621,15 +621,19 @@ of context, which makes review the cheap place for a project's standards
   review is one more chance to be wrong the same way (lesson 47).
 - **A later review isn't a second first review.** Of one factory's 17
   reviews of a branch already sent back, 9 sent it back again, against 15
-  of 43 first reviews: the second read the same card and diff from the top
-  and asked for what the first hadn't, and a second fix is a stuck unit. So
-  a branch sent back before is reviewed for three things: the fixes that
-  review asked for (made, or answered with a reason that holds), what
-  changed on the branch since (`review-since.ts` works it out from the
-  commit that review read, which the tracker keeps with the Evidence it
-  read), and a bug that would break main. What the earlier review read and
-  let pass stands (lesson 48). A reviewer misses things, and this lets a
-  first review's miss land; so does a first review that passes.
+  of 43 first reviews. Three of the nine read the same card and diff from
+  the top and asked for what the first hadn't, and a second fix is a stuck
+  unit. So a branch sent back before is reviewed for two things, each in
+  full: the fixes that review asked for (made, or answered with a reason
+  that holds), and what the sessions changed on the branch since
+  (`review-since.ts`: the diff from the commit that review read, with
+  main's merges taken out; the tracker keeps that commit and the Evidence
+  it read). What the earlier review read and let pass stands, but for a
+  bug that would break main, a secret or a weakened test (lesson 48). A
+  reviewer misses things, and this lets a first review's miss land; so
+  does a first review that passes. Where the change since can't be worked
+  out (the branch was started again, a merge conflict was settled since,
+  the review named no fix), the review is a whole one.
 - **The reviewer is told what's there.** It has no shell, and Glob lists
   files, not folders, so before the review the loop looks up each path the
   Evidence cites (`review-paths.ts`) and gives it the results. A reviewer

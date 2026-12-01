@@ -405,7 +405,22 @@ describe("review-fix: the loop's review asks for fixes; back to ready on the bra
     ok(["review-fix", "unit/rv/three", "--findings", "- unnamed", "--change", "c3"]);
     assert.equal(read("rv/three"), "");
   });
+  test("  findings too long to keep whole: nothing, so the next review isn't held to a cut list", () => {
+    ok(["reopen", "rv/three"]);
+    ok(["claim", "rv/three"], B);
+    ok(["done", "rv/three", "--evidence", "all five ran, each with its result"], B);
+    ok(["review-fix", "unit/rv/three", "--findings", `- ${"a long finding ".repeat(300)}`, "--commit", "9999aaa"]);
+    assert.equal(read("rv/three"), "");
+  });
+  test("  the Evidence then reads as a card prints it: titles for the units it names", () => {
+    ok(["reopen", "rv/three"]);
+    ok(["claim", "rv/three"], B);
+    ok(["done", "rv/three", "--evidence", "the rest is {unit:rv/one}'s, as its card says"], B);
+    ok(["review-fix", "unit/rv/three", "--findings", "- named", "--commit", "8888bbb"]);
+    assert.equal(JSON.parse(read("rv/three")).evidence, "the rest is Reviewed unit one (rv/one)'s, as its card says");
+  });
   test("  landed: nothing", () => {
+    ok(["reopen", "rv/three"]);
     ok(["claim", "rv/three"], B);
     ok(["done", "rv/three", "--evidence", "all five ran, each with its result"], B);
     ok(["review-fix", "unit/rv/three", "--findings", "- again", "--commit", "0123abc"]);

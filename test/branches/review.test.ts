@@ -122,6 +122,11 @@ describe("a review that asks for fixes: not landed, back to ready on its branch;
     has(second, "The Evidence that review read");
     has(out, "reviewing Unit fx (g/fx) again (the fixes asked, and what changed since)");
   });
+  test("  what changed since is kept beside the diff, in the review's folder", () => {
+    const dir = /reviewing Unit fx \(g\/fx\) again[^\n]*: (runs\/review\/\S+)/.exec(out)![1];
+    assert.equal(fs.readFileSync(r.at(`${dir}/since.patch`), "utf8").split("\n").filter((l) => l.startsWith("+work on g/fx")).length, 1);
+    assert.equal(fs.readFileSync(r.at(`${dir}/diff.patch`), "utf8").split("\n").filter((l) => l.startsWith("+work on g/fx")).length, 2);
+  });
   test("  a second fix: stuck, for the overseer, not round again", () => {
     has(out, "review: Unit fx (g/fx) needs fixes before it lands");
     assert.equal(r.ok(["state", "g/fx"]), "stuck");

@@ -557,16 +557,18 @@ branch without reviewing it again; only a real one goes back, named.
 **What happened.** Over four lane nights the loop's review sent back 24 of
 the mod factory's 60 finished branches. Read as a set: six because the
 card the reviewer was given left the unit's Evidence out (fixed on the
-fourth night, and none after); eleven for a real defect or a check the session hadn't run; and seven that
-bought nothing or next to it. Three of those seven were second reviews. A
-branch's first review asked about one thing, the session answered it, and
-the second review, reading the same card and the same diff from the top,
-accepted the answer and sent the branch back for two others that the first
-had read and let pass. Another faulted the parts of the Evidence that the
-fixing session had cut to "rest as before". Reviews of a branch already
-sent back sent it back again 9 times in 17; first reviews, 15 in 43. Three
-more were sent back to have another group's build checked, which the
-session's prompt leaves to CI; the check found nothing each time.
+fourth night, and none after); eleven for a real defect or a check the
+session hadn't run; and seven that bought nothing or next to it. Three of
+those seven were second reviews. A branch's first review asked about one
+thing, the session answered it, and the second review, reading the same
+card and the same diff from the top, accepted the answer and sent the
+branch back for two others that the first had read and let pass. Another
+faulted the parts of the Evidence that the fixing session had cut to "rest
+as before". Reviews of a branch already sent back sent it back again 9
+times in 17 (these three, four of the six with no Evidence, and two for
+faults in new work); first reviews, 15 in 43. Three more of the seven were
+sent back to have another group's build checked, which the session's
+prompt leaves to CI; the check found nothing each time.
 
 Each review also cost about a dollar, and on the last night $3.70, for a
 diff of a kilobyte. The reviewer's tools are cut to Read, Grep and Glob,
@@ -582,13 +584,14 @@ those 60 reviews cost: 81,000 tokens a review while the account had four
 connectors, 425,000 once it had thirteen.
 
 **The rule.** A branch the review sent back before is reviewed for the
-fixes that review asked for, for what changed on the branch since (the
-loop works it out and gives it to the reviewer, with the Evidence that
-review read), and for a bug that would break main: not for anything else
-the earlier review read and let pass. The reviewer runs with no MCP
-servers. Read a factory's send-backs as a set before changing what the
-review asks: the kind that looked largest from the rate alone (missing
-Evidence) was already fixed, and the rate had hardly moved.
+fixes that review asked for and for what the sessions changed on it since,
+each in full (the loop works the change out and gives it to the reviewer,
+with the Evidence that review read): not for anything else the earlier
+review read and let pass, but a bug that would break main, a secret or a
+weakened test. The reviewer runs with no MCP servers. Read a factory's
+send-backs as a set before changing what the review asks: the kind that
+looked largest from the rate alone (missing Evidence) was already fixed,
+and the rate had hardly moved.
 
 ## The code
 

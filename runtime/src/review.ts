@@ -65,16 +65,16 @@ export const SYSTEM = `You are the factory's reviewer. A lane's session finished
 // what changed since, not a second reading from the top (review-since.ts).
 function again(e: Earlier, sinceFile: string): string {
   const since = !e.since.trim() ? "Nothing outside tracker/ has changed on the branch since that review: only its record has (the Evidence, notes, decisions)."
-    : `What changed on the branch since that review (outside tracker/; where main changed one of these files meanwhile, its change shows too)${e.since.length <= INLINE ? `:\n\n\`\`\`diff\n${e.since}\n\`\`\`` : ` is ${e.since.length} characters, too long to give here: it's in ${sinceFile}. Read it in pieces.`}`;
+    : `What changed on the branch since that review (outside tracker/, and without what main's merges brought in)${e.since.length <= INLINE ? `:\n\n\`\`\`diff\n${e.since}\n\`\`\`` : ` is ${e.since.length} characters, too long to give here: it's in ${sinceFile}. Read it in pieces.`}`;
   return [
     `This branch was reviewed before and sent back, for the fixes its card lists ("The loop's review asked for these fixes"), and a session has worked on it since. That review read this card and the whole diff as it was then, and asked for nothing else. So this review has two jobs, and each gets a full reading:
 
 1. The fixes that review asked for. Each is made, or answered: a session may answer one in place of making it, its Evidence, a note or a decision showing why the fix isn't needed or can't be done here. An answer that holds settles the fix, as the overseer's note on the card does where it sets one aside. A fix neither made nor answered is a finding; for an answer that doesn't hold, say what it gets wrong.
 2. What changed on the branch since that review, given below. Nobody has reviewed that: read every hunk of it as you would a first review's diff, for all that this prompt lists (a bug, the coding standards, a test weakened, what it does to other groups' builds, whether what the Evidence says of it holds).
 
-What that review read and didn't fault is not reopened: the card's check, its Evidence, how the work was split, another group's build, wherever those are now as they were when it read them. A second round on the same ground sends a finished unit back for what the first let pass, and leaves it stuck. The one exception, anywhere in the diff: a bug that would break what main builds or runs, or lose data.`,
+What that review read and didn't fault is not reopened: the card's check, its Evidence, how the work was split, another group's build, wherever those are now as they were when it read them. That holds over the paragraphs above too, which are for a first review. A second round on the same ground sends a finished unit back for what the first let pass, and leaves it stuck. The exceptions, anywhere in the diff: a bug that would break what main builds or runs or lose data, a secret, a test weakened to pass.`,
     since,
-    e.evidence ? `The Evidence that review read, which the session may have rewritten since. What it showed still counts where the Evidence now is shorter on it ("as before"):\n\n${e.evidence}` : "",
+    e.evidence ? `The Evidence that review read, which the session may have rewritten since. What it showed still counts where the Evidence now is shorter on it ("as before"), for what the change since doesn't touch:\n\n${e.evidence}` : "",
   ].filter(Boolean).join("\n\n");
 }
 
@@ -96,6 +96,10 @@ For "fix", list each finding on its own: the file and line, what's wrong, and wh
   ].filter(Boolean).join("\n\n") + "\n";
 }
 
+// What a fix that names no finding is sent back with. (The next review of such a branch is a
+// whole one: there's no fix asked to hold it to.)
+export const NAMED_NONE = "- The reviewer asked for fixes but named none: check the diff against the card and the coding standards before recording it again.";
+
 // The verdict in a review's stream-json transcript: the result's structured output, else JSON in
 // its text. null if there's none to be had.
 export function verdictOf(out: string): Verdict | null {
@@ -110,7 +114,7 @@ export function verdictOf(out: string): Verdict | null {
   const fs_ = (Array.isArray(v.findings) ? v.findings.map(str) : [str(v.findings)]).map((x) => x.trim()).filter(Boolean);
   if (v.verdict === "pass") return { verdict: "pass" };
   // A fix that names none is still a fix: the reviewer said it shouldn't land as it is.
-  if (v.verdict === "fix") return { verdict: "fix", findings: fs_.length ? fs_.map((x) => `- ${x}`).join("\n") : "- The reviewer asked for fixes but named none: check the diff against the card and the coding standards before recording it again." };
+  if (v.verdict === "fix") return { verdict: "fix", findings: fs_.length ? fs_.map((x) => `- ${x}`).join("\n") : NAMED_NONE };
   return null;
 }
 

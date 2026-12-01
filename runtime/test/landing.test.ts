@@ -9,7 +9,7 @@ import path from "node:path";
 import { spawnSync } from "node:child_process";
 import { CHECK_RETRY_MS, FIX_IDLE_MS, Landing, REVIEW_RETRY_MS, UNRUN_RETELL_MS, type LaneCtx } from "../src/landing.ts";
 import type { TrOut } from "../src/tr.ts";
-import type { ReviewInput, Verdict } from "../src/review.ts";
+import { NAMED_NONE, type ReviewInput, type Verdict } from "../src/review.ts";
 
 for (const [k, v] of Object.entries({ GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@t", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@t", GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1" })) process.env[k] = v;
 const home = process.cwd();
@@ -607,6 +607,24 @@ test("  reviewed again after its fix: the review is given what changed since the
   assert.equal(e.evidence, "wrote ag.txt");
   assert.match(f.reviews[1].diff, /^\+first$/m, "the whole diff still goes with it");
   assert.match(onOrigin(r, "ag.txt") ?? "", /second/);
+});
+test("  a fix that names no finding: no commit kept, so the next review is a whole one", async () => {
+  lane(); const [l, f] = landing({ review: () => ({ verdict: "fix", findings: NAMED_NONE }) });
+  f.states.set("g/nn", "done");
+  unitBranch("unit/g/nn", { "nn.txt": "x\n" });
+  await l.finishUnit("g/nn", "unit/g/nn", "Unit nn (g/nn)");
+  const fx = f.calls.find((c) => c[0] === "review-fix")!;
+  assert.ok(fx.includes("--change") && !fx.includes("--commit"), fx.join(" "));
+});
+test("  a branch started again since (the commit that review read isn't under it): reviewed as a first", async () => {
+  const r = lane(); const [l, f] = landing();
+  unitBranch("unit/g/old", { "old.txt": "x\n" });
+  const gone = r.here("git rev-parse HEAD");
+  r.here("git checkout -q main");
+  f.states.set("g/sa sent-back", JSON.stringify({ commit: gone, evidence: "the first attempt" }));
+  unitBranch("unit/g/sa", { "sa.txt": "y\n" });
+  assert.equal(await l.land("unit/g/sa", "Unit sa (g/sa)"), 0);
+  assert.equal(f.reviews[0].earlier, undefined);
 });
 
 // An overrule (tracker overrule) holds for the change the review sent back, and no other.
