@@ -24,16 +24,17 @@ mapping the rest of a language onto a harness.
 |---|---|---|
 | The tracker's settings | resources, the store's paths, CI steps, the hooks' commands | `just lint`: keys and names |
 | Each group | its data values, its machine, the units it waits for, its CI steps | `just lint`: names |
-| Each unit | what it uses, the capabilities it needs, its machine, whose data it works on, what it needs | `just lint`, and the same checks as it's filed |
+| Each unit | what it uses, the capabilities it needs, its machine, whose data it works on, what it needs | `just lint`: names; an unknown resource or need is refused as the unit is filed |
 | The machines file | lanes, capabilities, heavy slots, the memory kept back; accounts and devices in prose | the fleet refuses placeholders |
 | The spec | the unit's kinds, the oracle, the gates, the ramp, what must never be lost, all in prose | nothing |
 | Recipes and hooks | which locks a command takes, what it writes, what it leaves running | nothing |
 | The owner's decisions | where a group is meant to run, what a gate is for | nothing |
 
 The tracker's lint checks that names resolve, and it's good at it: a unit
-that uses a resource nobody defined, needs a unit that doesn't exist or
-names a data group that has no data is refused as it's filed (lesson 23 is
-the incident). But it reads the tracker alone, the first three rows. Four
+that uses a resource nobody defined or needs a unit that doesn't exist is
+refused as it's filed (lesson 23 is the incident), and one that names a
+data group with no data is broken data at the next lint. But it reads the
+tracker alone, the first three rows. Four
 of the five incidents below sit between two rows: a recipe and the
 settings, a unit and a folder, a gate and the groups behind it, a decision
 and a group.
@@ -277,11 +278,11 @@ types above.
 
 | Incident | Mark | From what |
 |---|---|---|
-| **A shared tool that is in fact a lock, and isn't declared a resource.** One factory's test runner plays its tests in the game. It holds the editor's lock file and a turn lock of its own, and units that run it are filed without the editor, by the spec's own rule. One night a build waited over two hours behind queued test calls. | Caught | **The first checker, as a warning; run.** A search of the recipes and scripts for lock files printed four that no resource names (the runner's turn lock among them, and one false alarm) and 15 files that take the lock of the one resource the tracker has. It can't say which units run them. The whole definition can: there the same lock is "taken through the test runner by eight kinds and steps, and the tracker has no such resource". |
+| **A shared tool that is in fact a lock, and isn't declared a resource.** One factory's test runner plays its tests in the game. It holds the editor's lock file and a turn lock of its own, and units that run it are filed without the editor, by the spec's own rule. One night a build waited over two hours behind queued test calls. | Caught | **The first checker, from its trace; run.** A search of the recipes, the scripts and the project's own source for lock files printed four that no resource names (the runner's turn lock among them, and one false alarm) and 15 files that take the lock of the one resource the tracker has. It can't say which units run them. The whole definition can: there the same lock is "taken through the test runner by eight kinds and steps, and the tracker has no such resource". |
 | **Units declared to use no data that write a group's data** (#33). | Caught | **At landing; not run.** A unit's `data` is already the declaration. Where a project has a check before landing (`ci.land`) and a store, the loop already looks in every group's folders for files written since the unit's round began; what's missing is saying so when the group isn't the unit's. To see it before a session runs needs a kind on the unit: of the 801 units of one factory's shared-code kind, 742 hold no group's data. |
 | **A lease that expired while its holder was still writing.** Work done by hand held a group's lease with nothing renewing it; a lane took the stale lease and copied the store's older copy over the fresh one. | Not checkable | It is a fact about the clock. A definition can say who should hold a lease, never that the holder is alive. What catches it is a check as the copy is made (the copy down that refuses to replace local work the store never saw, #44). |
 | **A gate whose side effects nobody listed.** Passing a gate that held 31 groups left CI ready to run in 24 of them, none worked on in two weeks, so every lane's queue would have opened with it; 15 minutes later an agent turned those 24 off one at a time. | Caught | **The first checker; not run on the incident.** What passing a gate frees, and whose CI can come due, follows from the tracker's `needs`. By the time of this spike the 24 groups' CI was off, so the checker had nothing to print; the tracker's log has the pass and the 24 edits. With the definition, the count the owner expects sits beside the computed one. |
-| **A group meant for one machine, not pinned.** | Caught | **The first checker, as a warning; run.** A group's machine is a field already. It was unset, while a decision and the machines file said in sentences where the group runs. The checker sees the trace: all 17 of the group's open units were pinned one by one. Before any unit is pinned only the sentences hold the intent, and no checker reads those. |
+| **A group meant for one machine, not pinned.** | Caught | **The first checker, from its trace; run.** A group's machine is a field already. It was unset, while a decision and the machines file said in sentences where the group runs. The checker sees the trace: all 17 of the group's open units were pinned one by one. Before any unit is pinned only the sentences hold the intent, and no checker reads those. |
 
 ### Lessons
 
@@ -291,7 +292,7 @@ types above.
 | The lost laptop-day (8) | Not checkable | Both losses were one-off steps a person ran by hand, outside any unit. `just rebuildable` already covers the standing half. |
 | Lanes on one machine share `work/` (9), and "main is red" with main fine (45) | Caught | **The whole definition; run.** What the project's check reads. For the mod factory the checker printed: it reads three places that sessions on the same machine write mid-unit, so its verdict is the machine's. For the recompiler factory, whose outputs are per clone, it printed one shared folder of fetched data. |
 | Shared code written twice (11) | Not checkable | Whether two units are the same work is meaning. `add-unit`'s warning about similar units is the heuristic. |
-| Heavy jobs take turns (12) | Caught | **The whole definition; run.** Each tool's memory. Nine kinds in one factory run a job of 8G or more through their tools and don't declare heavy, so a lane takes one with every slot held and sits queued. |
+| Heavy jobs take turns (12) | Caught | **The whole definition; run.** Each tool's memory. The lesson's own fault, heavy jobs running at once, the slots now prevent. The checker printed the other side of the same rule: nine kinds in one factory run a job of 8G or more through their tools and don't declare heavy, so a lane takes one with every slot held and sits queued. |
 | Whatever a lane starts, a lane stops (13) | Caught | **The whole definition; run.** Services, and what stops each. It found a warm game that the factory's tidy leaves running by design, and another program nothing stops. It missed a third, which the machines file records as holding 12G until someone stops it by hand: no tool in the definition starts it, and the checker knows only what the definition says. |
 | Publishing is CI, not a unit (15) | Not checkable | The incident was scheduling: publish units kept losing to other work. What a definition can flag is a kind that ships. The rule tried (a place outside the factory changed with no capability and no gate in front of it) flagged a measurement on the owner's device in one factory, and missed a first publish from inside a unit in the other, because that kind carries a capability for something else. |
 | A resource's title where its name belonged (23) | Caught | **Today.** The tracker refuses the write. The first checker is the same kind of check, over more than the tracker. |
@@ -311,8 +312,11 @@ commits on main), about the opening and the owner's calls, or about how a
 run is reported.
 
 Of the five incidents, four are caught: three by the first checker from
-what factories already have (two of them as warnings), and one at landing
-from a declaration that already exists. No definition catches the fifth.
+what factories already have, and one at landing from a declaration that
+already exists. Two of the first checker's three it catches from a trace
+(a lock file in a script, units pinned one by one), so a person still has
+to judge the finding; the gate's count is exact. No definition catches the
+fifth.
 Of the fifteen rows of lessons, eight are caught, six of them only by the
 whole definition; two need something the definition as written lacks; and
 five were never about shape.
@@ -330,9 +334,9 @@ declares nothing new.
 - **Placement.** A group whose open units are pinned one by one while the
   group isn't; a group with data whose open units are pinned to two
   machines; a group pinned to one machine and leased by another.
-- **Locks.** A lock file taken in a recipe or a script that nothing in the
-  tracker's resources mentions, and for one a resource does mention, how
-  many files take it.
+- **Locks.** A lock file taken in a recipe, a script or the project's own
+  source that nothing in the tracker's resources mentions, and for one a
+  resource does mention, how many files take it.
 - **Gates.** For each open gate: the open units passing it frees, and the
   groups whose CI can come due, with how many of those have had nothing
   open or done in 14 days. An open gate nothing needs: whatever it's meant
@@ -342,15 +346,16 @@ declares nothing new.
 Tried by hand (about 110 lines, read-only) on the two factories as they
 stood, it took 0.3 seconds on the larger tracker. On the mod factory these
 four rules printed six findings: the unpinned group; the test runner's two
-locks; two more locks nobody had named; and one false alarm (the tracker's
+locks; two more locks nobody had named; and one false alarm (the lanes'
 own lock folder, which a real checker knows). On the recompiler factory
 they printed two: the build lock, and an open gate nothing needs. They
 printed nothing about the gate incident, as the table says.
 
 A fifth rule was tried and left out: units that hold no group's data and
 name a group's folders, or a rebuild of a named group, in their own text.
-It counted 173 of 1,478 such units in the mod factory, and a search of
-titles can't say which of them wrote anything.
+In the mod factory it counted 173 of the 1,478 units that hold no group's
+data, and a search of a unit's title and detail can't say which of them
+wrote anything.
 
 - **To build:** one unit of work. The checks are joins over data the
   tracker already loads, plus a table read and a search of the recipes.
@@ -382,9 +387,9 @@ declaration exists already:
 - **The oracle.** A list of paths in the settings. A landing whose diff
   changes an existing test or baseline, with no decision naming the
   change, goes back. Exact, because git says what a branch changed, and
-  seconds. Lesson 4 puts a hook like this off "until an agent has actually
-  been caught gaming" the oracle, and the landing review already looks for
-  a weakened test. This spike read no such incident, so that stands.
+  seconds. Lesson 4 puts a hook like this off until "an agent has actually
+  been caught gaming it", and the landing review already looks for a
+  weakened test. This spike read no such incident, so that stands.
 
 The rest needs a kind on every unit: which places it may write in git,
 which tools it runs. The diff is exact for git. Folders shared by a
@@ -418,30 +423,38 @@ machine's, the ramp.
   a group's units get their machine from the group, and the group carries
   none. That group's work was dropped since, so nobody met it.
 - **What it found that nothing else did:** the memory a service keeps
-  while idle, what tidy doesn't stop, places written by more than the tool
-  that rebuilds them, a project's check whose verdict is the machine's, a
-  ramp step's size. A third of what it printed was noise.
+  while idle, what tidy doesn't stop, kinds that run heavy jobs without
+  saying so, places written by more than the tool that rebuilds them, a
+  project's check whose verdict is the machine's, a ramp step's size. A
+  third of what it printed was noise.
 
 ## Recommendation
 
 1. **Build the first checker now.** It is filed as a proposed issue (#60).
-   It catches three of the five incidents, two of them as warnings, it
+   It catches three of the five incidents, two of them from a trace, it
    costs a factory nothing to use, and it runs in under a second.
 2. **Report data written without a lease at landing,** as the fix for the
    open issue (#33). It is the one piece of declared effects whose
    declaration and whose scan both exist. Leave the oracle's paths where
    lesson 4 put them.
-3. **Don't build the whole definition as a file.** Most of what it alone
-   found comes from three facts, and each can be one more field where the
-   fact already lives, read by the first checker:
-   - a machine's memory, as a column of the machines table;
-   - a resource's lock file (its `named_by` already holds the words that
-     mean a unit runs the tool that takes it);
+3. **Don't build the whole definition as a file.** Three of the things it
+   found need one fact each, and each fact can be one more field where it
+   already lives, read by the first checker:
+   - a machine's memory, as a column of the machines file's table: with
+     each job's share, which the budget already measures, that gives the
+     jobs that can't start beside an idle service;
+   - a resource's lock file: with its `named_by`, which already holds the
+     words that mean a unit runs the tool that takes it, that gives the
+     units that take a lock without saying so;
    - what a factory leaves running, as lines its tidy answers for.
 
-   That keeps one copy of each fact. A file per factory would be the
-   second copy, and a third of what its checker says is noise until units
-   have kinds and the project's check has parts.
+   That keeps one copy of each fact. The other things it found (a folder
+   written by more than the tool that rebuilds it, a project's check that
+   reads what the machine holds, the size of a ramp step) are what design
+   questions 14, 11 and 12 ask in prose as a factory is set up. They are
+   the reason to come back to a definition, once units have kinds and the
+   project's check has parts: until then a file per factory is a second
+   copy of every fact, and a third of what its checker says is noise.
 4. **Don't add a kind to units yet.** It is what layers 2 and 3 both wait
    on, and it costs something at every unit filed. Decide it after the
    data report has run for a while: if units keep writing where their kind
@@ -454,10 +467,10 @@ machine's, the ramp.
 
 | Layer | To build | To use, per factory | Of the five incidents |
 |---|---|---|---|
-| The first checker | one unit of work | nothing | three caught, two of them as warnings |
+| The first checker | one unit of work | nothing | three caught, two of them from a trace |
 | Data written without a lease, at landing | one unit of work | nothing | one more caught |
 | A kind on every unit | a field, kinds in the settings, a rule at landing | a kind on each unit filed | the same one, before the session runs |
-| The whole definition | a checker several times the 200 lines tried, and a rule against drift | 150 to 200 lines, kept true by hand | none the others miss |
+| The whole definition | a checker several times the 200 lines tried, and a rule against drift | 150 to 220 lines, kept true by hand | none the others miss |
 
 The lease that expired under its holder is in no row: it is caught as the
 copy is made (#44).
