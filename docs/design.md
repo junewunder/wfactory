@@ -474,7 +474,7 @@ wake-ups.
   never goes stale: otherwise another machine would take the group over
   half an hour after this one's lanes stopped and start from the store's
   older copy. The cost is a hold that's forgotten: `fleet on` names it,
-  and `tracker leases` says so.
+  the pre-flight of `fleet start` does too, and `tracker leases` says so.
 - The loop copies the data down with a new lease (only when the stamps
   differ) and back after every unit, finished or not, and after every CI
   run that rebuilt some of it (lesson 31): CI runs main's code, so what it
