@@ -254,8 +254,11 @@ test("a merge the lane can't do: a merge unit for this lane, reopened, then stuc
 test("  why it failed names a unit by its bare ID: each write is made again with it as code, and one refused even so is logged", () => {
   lane(); const [l, f] = landing();
   const id = "merge/box-lane2-g-x", tr = l.c.tr;
-  const bare = (a: string[]) => a.some((x) => /(?<![\w/.{:-])g\/y\b/.test(x.replace(/`[^`]*`/g, "")));
-  l.c.tr = (a, add) => bare(a) ? (f.calls.push(a), { code: 2, out: "", err: "the detail names g/y by a bare ID, which the owner would see as code; nothing was recorded.\n" }) : tr(a, add);
+  // (As the tracker does: a note's bare IDs are written as {unit:…}, not refused; a note over 280
+  // characters is.)
+  const bare = (a: string[]) => a[0] !== "reopen" && a.some((x) => /(?<![\w/.{:-])g\/y\b/.test(x.replace(/`[^`]*`/g, "")));
+  l.c.tr = (a, add) => bare(a) ? (f.calls.push(a), { code: 2, out: "", err: "the detail names g/y by a bare ID, which the owner would see as code; nothing was recorded.\n" })
+    : a[0] === "reopen" && a[a.indexOf("--note") + 1].length > 280 ? (f.calls.push(a), { code: 2, out: "", err: "a note is at most 280 characters\n" }) : tr(a, add);
   const why = "1 check failed: g/y's rows don't match";
   l.fileMergeUnit("g/x", "unit/g/x", why);
   const adds = f.calls.filter((c) => c[0] === "add-unit");
@@ -264,9 +267,14 @@ test("  why it failed names a unit by its bare ID: each write is made again with
   assert.equal(f.states.get(id), "ready");
   assert.equal(fs.readFileSync("runs/.merge-unit", "utf8"), `${id}\n`);
   assert.deepEqual(f.logs.filter((s) => s.startsWith("tracker:")), []);
-  // Failing again: the update and the reopen go through the same way.
-  l.fileMergeUnit("g/x", "unit/g/x", why);
-  for (const verb of ["edit", "reopen"]) assert.ok(f.calls.some((c) => c[0] === verb && c.join(" ").includes("`1 check failed: g/y")), verb);
+  // Failing again, with a why longer than a note may be: the update goes through the same way, and
+  // the reopen's note is cut to fit.
+  const long = `${why}; ${"and more rows ".repeat(30)}`;
+  l.fileMergeUnit("g/x", "unit/g/x", long);
+  assert.ok(f.calls.some((c) => c[0] === "edit" && c.join(" ").includes("`1 check failed: g/y")));
+  const reopens = f.calls.filter((c) => c[0] === "reopen");
+  assert.equal(reopens.length, 1);
+  assert.ok(reopens[0][3].length <= 280 && reopens[0][3].startsWith(`Merging failed again: ${why}`), reopens[0][3]);
   // A write the tracker refuses whatever it says is logged, with its reason.
   l.c.tr = (a, add) => a[0] === "block" ? (f.calls.push(a), { code: 1, out: "", err: "tracker: no unit there\n" }) : tr(a, add);
   l.fileMergeUnit("g/x", "unit/g/x", why);
@@ -354,6 +362,18 @@ test("  the check's last line is text the tracker refuses: the unit is filed wit
   assert.match(adds[1].join(" "), /in Box lane 2's clone: main itself fails `just check`\. `runs\/main-check\.log` there has its output/);
   assert.equal(f.states.get(FIX), "ready");
   assert.equal(fs.readFileSync("runs/.merge-unit", "utf8"), `${FIX}\n`);
+});
+
+test("  refused without that line too: the log says so, with the tracker's reason", async () => {
+  const r = lane(); const [l, f] = landing();
+  const tr = l.c.tr;
+  l.c.tr = (a, add) => a[0] === "add-unit" ? (f.calls.push(a), { code: 1, out: "", err: "tracker: the state branch couldn't be pushed\n" }) : tr(a, add);
+  r.elsewhere("touch fail-check && git add fail-check && git commit -qm 'break main' && git push -q origin main");
+  f.states.set("g/w1", "merging");
+  unitBranch("unit/g/w1", { "w1.txt": "1\n" });
+  await l.finishUnit("g/w1", "unit/g/w1", "Unit w1 (g/w1)");
+  assert.equal(f.calls.filter((c) => c[0] === "add-unit").length, 2);
+  assert.ok(f.logs.includes(`tracker: couldn't add-unit ${FIX}: tracker: the state branch couldn't be pushed`), f.logs.join("\n"));
 });
 
 test("  what failed wasn't in git (a file left in work/): once that unit is done the waiting branch is checked again, and lands", async () => {

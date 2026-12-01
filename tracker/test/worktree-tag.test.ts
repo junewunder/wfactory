@@ -23,7 +23,8 @@ f.git("remote", "add", "origin", bare);
 f.ok(["state-branch"]);
 const wt = (n: string) => { const d = path.join(f.top, n); f.git("worktree", "add", "-q", "-b", `unit/${n}`, d); return d; };
 const one = wt("worker-one"), two = wt("worker-two");
-const run = (dir: string, a: string[]) => cmd(process.execPath, [TRACKER, ...a], { cwd: dir, env: f.env });
+// (Each fetches origin's state: another worktree may have written it a moment ago.)
+const run = (dir: string, a: string[], add: NodeJS.ProcessEnv = {}) => cmd(process.execPath, [TRACKER, ...a], { cwd: dir, env: { ...f.env, FACTORY_FETCH_EVERY: "0", ...add } });
 
 describe("workers in worktrees of one session", () => {
   test("one worker claims a unit", () => {
@@ -51,7 +52,22 @@ describe("workers in worktrees of one session", () => {
     const r = run(f.dir, ["claim", "ga/one"]);
     has(r.stderr, `is in progress in session ${SESSION.slice(0, 8)}-worker-one`);
   });
-  test("FACTORY_TAG, as a lane's sessions have it, is kept as it is", () => {
-    has(cmd(process.execPath, [TRACKER, "claim", "ga/one", "--branch"], { cwd: one, env: { ...f.env, FACTORY_TAG: "lane1" } }).stderr, `in progress in session ${SESSION.slice(0, 8)}-worker-one`);
+  test("the foreman's unclaim of a worker's unit is refused, saying to give it back in the worker's worktree", () => {
+    const r = run(f.dir, ["unclaim", "gb/one"]);
+    assert.notEqual(r.code, 0, r.stdout + r.stderr);
+    has(r.stderr, `claimed by session ${SESSION.slice(0, 8)}-worker-one, a worker of this session in its worktree worker-one: give it back there`);
+  });
+  test("  there, it's given back", () => {
+    const r = run(one, ["unclaim", "gb/one"]);
+    assert.equal(r.code, 0, r.stdout + r.stderr);
+    assert.deepEqual(run(f.dir, ["busy", "--live"]).stdout.trim().split(/\s+/), ["ga"]);
+  });
+  test("  another worker's unclaim of it is refused as before", () => {
+    has(run(two, ["unclaim", "ga/one"]).stderr, `isn't claimed by this session (${SESSION.slice(0, 8)}-worker-two)`);
+  });
+  test("FACTORY_TAG, as a lane's sessions have it, is kept as it is, in a worktree too", () => {
+    const r = run(one, ["claim", "gb/one"], { FACTORY_TAG: "lane1" });
+    assert.equal(r.code, 0, r.stdout + r.stderr);
+    has(run(f.dir, ["show", "gb/one"]).stdout, "session lane1");
   });
 });

@@ -582,7 +582,12 @@ export class Landing {
     // (The tracker refuses text naming a unit by its bare ID, which a check's last line may do:
     // such a write is made again without that line.)
     const plain = `main itself fails \`just check\`${this.busyWhy()}`;
-    const said = (args: (why: string) => string[]) => this.c.tr(args(why), LOOP).code === 0 || this.c.tr(args(plain), LOOP).code === 0;
+    const said = (args: (why: string) => string[]) => {
+      if (this.c.tr(args(why), LOOP).code === 0) return true;
+      const r = this.c.tr(args(plain), LOOP);
+      if (r.code !== 0) log(`tracker: couldn't ${args(plain)[0]} ${id}: ${(r.err || r.out).trim().split("\n").pop() || `exit ${r.code}`}`);
+      return r.code === 0;
+    };
     const detail = (why: string) => `\`just check\` fails on origin/${MAIN} itself in ${HOST} lane ${LANE}'s clone: ${why}. \`runs/main-check.log\` there has its output. Nothing lands on ${HOST} until it passes. That doesn't say ${MAIN}'s code is broken: the check also reads this machine. Run \`just check\` on this unit's branch (it starts from ${MAIN}) and find what fails. If it's ${MAIN}'s code, fix it on this branch. If it's something on this machine that isn't in git (a file a session left in work/, a stale recording or cache, a tool), put that right where it lies, or make the check cope with it. The outputs of units other lanes have in flight are theirs (\`factory/tracker busy\` names their groups): leave them, and if they're what fails, make that part of the check skip $FACTORY_BUSY_GROUPS (docs/factory.md, the oracle). If the tracker's own data is broken (\`just lint --broken\`), repair it with the tracker's commands. Never weaken the check so it passes. Once \`just check\` passes, commit what you changed and record this unit done; the loop then lands the branches that wait.`;
     if (["stuck", "you", "parked"].includes(st)) { this.redHow = st === "you" ? "waits on the owner" : st === "parked" ? "is parked" : "didn't put it right"; return "red"; }
     // Open already (another lane's here, or this lane's from before): it settles it.

@@ -114,10 +114,17 @@ function sessionTag(env: NodeJS.ProcessEnv, root: string) {
   return wt ? `${tag}-${wt}` : tag;
 }
 // A git worktree's name (its folder under the checkout's .git/worktrees/, one per worktree), or
-// null for a checkout or a clone (their .git is a folder).
+// null for a checkout or a clone (their .git is a folder). The .git is the first from the root up
+// (a factory's root may be a folder inside its repo).
 function worktreeName(root: string) {
-  let gitdir: string;
-  try { gitdir = /^gitdir:\s*(.+?)\s*$/m.exec(fs.readFileSync(path.join(root, ".git"), "utf8"))?.[1] ?? ""; } catch { return null; }
+  let gitdir = "";
+  for (let d = root; ; d = path.dirname(d)) {
+    let st: fs.Stats | undefined;
+    try { st = fs.statSync(path.join(d, ".git")); } catch {}
+    if (st?.isDirectory()) return null;
+    if (st) { try { gitdir = /^gitdir:\s*(.+?)\s*$/m.exec(fs.readFileSync(path.join(d, ".git"), "utf8"))?.[1] ?? ""; } catch {} break; }
+    if (path.dirname(d) === d) return null;
+  }
   return /[\\/]worktrees[\\/][^\\/]+[\\/]?$/.test(gitdir) ? path.basename(gitdir).replace(/[^A-Za-z0-9._-]+/g, "-").slice(0, 40) : null;
 }
 
