@@ -403,8 +403,8 @@ describe("checks newly failing in group CI", () => {
     hasnt(r.out, "Not understood");
   });
   test("a message's parts", () => {
-    assert.deepEqual(checksNew("Melee X (x): 1 check(s) newly fail in CI's check step at 1f0da56 (they passed at 306494c): just lint. Units landed since: g/one, g/two. What each said: work/logs/x/checks-check.tsv on box. Nothing is filed"),
-      { title: "Melee X", group: "x", step: "check", n: 1, names: ["just lint"] });
+    assert.deepEqual(checksNew("Group X (x): 1 check(s) newly fail in CI's check step at 1f0da56 (they passed at 306494c): just lint. Units landed since: g/one, g/two. What each said: work/logs/x/checks-check.tsv on box. Nothing is filed"),
+      { title: "Group X", group: "x", step: "check", n: 1, names: ["just lint"] });
     assert.deepEqual(checksNew("X (x): 2 check(s) newly fail in CI's mod step at 1ba8caf: move test x:a.b, move test x:c"), { title: "X", group: "x", step: "mod", n: 2, names: ["move test x:a.b", "move test x:c"] });
     assert.equal(checksNew("X (x): CI broke"), null);
   });
