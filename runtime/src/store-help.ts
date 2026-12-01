@@ -116,10 +116,11 @@ file), and that are newer than the store's copy (its stamp's time; a stamp with
 no time, from a copy back cut short, counts every such file). If there are any
 (work done by hand with no store command, say), the take is refused (exit 3)
 with nothing copied and the copy here left as it is. The lane gives its unit
-back and keeps the group's lease on this machine, so no other machine starts
-from the store's older copy; no unit or CI of the group starts here either
-while the refusal stands. An event (store-unseen) says how many files and how
-new the newest is, once for as long as that's the same. Nothing is copied back for it either: a newer file
+back and keeps the group's lease on this machine, and no unit or CI of the
+group starts here while the refusal stands. No other machine starts from the
+store's older copy while that lease is alive: like any lease, it goes stale
+half an hour after this machine's lanes stop. An event (store-unseen) says how
+many files and how new the newest is, once for as long as that's the same. Nothing is copied back for it either: a newer file
 doesn't show the copy here was made from the store's. Once refused, the copy
 stays refused, even after another machine's copy back has made the store's
 copy the newer one, until someone says which copy counts, on that machine,

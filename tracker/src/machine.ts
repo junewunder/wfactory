@@ -141,8 +141,10 @@ export function beatsHere<R extends Liveness>(T: State, r: R): R {
 // A copy down of the group's data was refused on this machine (store.sh: its mark, work/.store/
 // groups/<g>.refused): the copy here holds work the store never saw, and until someone says which
 // copy counts no unit of the group starts here, and no CI of it. The lease stays here meanwhile
-// (unclaim --keep-lease), so none starts on another machine from the store's older copy either.
-export const refusedHere = (g: string) => fs.existsSync(path.join(ctx.ROOT, "work/.store/groups", `${g}.refused`));
+// (unclaim --keep-lease), so none starts on another machine from the store's older copy either,
+// for as long as this machine's lanes keep that lease alive. (The mark is this machine's: seen as
+// another machine, `queue`, it says nothing.)
+export const refusedHere = (g: string) => !ctx.env.FACTORY_AS_ANOTHER && fs.existsSync(path.join(ctx.ROOT, "work/.store/groups", `${g}.refused`));
 // Leases decide whether this machine may take u: held here, or free and this lane may take new
 // ones (the loop sets FACTORY_LEASES=1, and FACTORY_NO_NEW_LEASE=1 when its cache has no room).
 export function leaseOk(T: State, u: Unit) {

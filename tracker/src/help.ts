@@ -379,9 +379,9 @@ unstarted. If git can't say what the session did, it refuses, and says to note a
 attempt's work keeping it interrupted. A lease the claim took is released with it; --release-lease
 releases this machine's lease of the group even if an earlier claim took it (unless another claim
 here is working on it). --keep-lease: the lease stays (loop.sh, when the copy down was refused
-because the group's data here holds work the store never saw: the group stays this machine's, and
-no unit of it starts here or anywhere else, until someone says which copy counts). A claim to
-check a unit in review puts it back in review.`,
+because the group's data here holds work the store never saw: no unit of the group starts here
+until someone says which copy counts, nor on another machine while this one's lanes keep the
+lease alive). A claim to check a unit in review puts it back in review.`,
   data: `data <group> | --unit <id> | --all   (JSON, for factory/store.sh)
 Where a group's data lives: the store (FACTORY_STORE, else project.json store.remote), each data path
 filled with the group's values, its priority, and the input parts a unit reads. Paths are directories.

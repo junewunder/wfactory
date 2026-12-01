@@ -400,4 +400,26 @@ describe("a store stamp with no time (another machine's copy back cut short)", (
   test("  and nothing says the torn copy was copied down", () => { hasnt(c.events(), "store-torn"); assert.equal(readOr(c.at("work/out/f8/old.txt")), "old work\n"); });
 });
 
+// A group's CI is due on a copy that holds work the store never saw: the loop gives the run back
+// as it does a unit, the lease kept, and the tracker offers that machine no CI of the group after.
+describe("a CI run's copy down, refused in the loop", () => {
+  let out = "";
+  test("the run is given back, the lease stays, and nothing says the store couldn't be reached", () => {
+    f.drop("f3/u1");
+    f.editMain("tracker/project.json", (j) => { j.ci = { steps: { drill: { cmd: "echo drilled" } } }; j.min_unit_minutes = 0; });
+    group("f15"); onStore("f15"); a.setup(["edit-group", "f15", "--ci", "drill"]);
+    add("f15/c1", "--reads", "none", "--data", "none"); a.setup(["done", "f15/c1", "--evidence", "test"]);
+    write(a.at("work/out/f15/pad.bin"), "built by hand\n");
+    out = a.loop(["--max", "1", "--hours", "0.004"]);
+    has(out, "ci: f15's data here holds work the store never saw; Fighter f15's CI waits until someone says which copy counts");
+    has(leases(), "f15=a");
+    hasnt(a.events(), "store-down");
+    assert.equal(readOr(a.at("work/out/f15/pad.bin")), "built by hand\n");
+  });
+  test("  once, not at each look: the tracker says why the CI doesn't run there", () => {
+    assert.equal(out.split("f15's data here holds work").length - 1, 1);
+    has(tr(a, ["ci-next", "--json"], { FACTORY_LEASES: "1" }).stdout, "its data on a holds work the store never saw");
+  });
+});
+
 f.notBroken();
