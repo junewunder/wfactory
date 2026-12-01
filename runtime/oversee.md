@@ -227,6 +227,12 @@ lands; say so, and that `just tracker merged --branch <branch>` clears it.
   while it lasts, and it goes in the report. If the
   reason names a cause outside the group (a shared tool, the factory's
   code), say so: that's the fix to ask for;
+- a `ci-checks-new` event (checks that passed at a group's CI step's last
+  run fail now, though the step may pass; the project's CI writes it): one
+  line to the owner: the group, the checks, and the units landed since they
+  last passed, where the event names them. Nothing is filed for it, and
+  filing a fix is the owner's call unless the cause is plain from a unit's
+  change;
 - a `silent` event (a session wrote nothing for 30 minutes with no tool
   call open, and the loop ended it; its unit is interrupted and the lane
   took the next unit, often the same one again): read the end of its

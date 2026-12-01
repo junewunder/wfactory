@@ -1,22 +1,40 @@
 // The scorecard's figures, worked out from its records (scorecard-read.ts) for a period: how each
 // session ended and what became of it, units claimed over and over, the review, waiting and CI,
-// and the cost of a finished unit; then its lines: first the sessions and units done, which add
-// up as they stand, then each with the share of the period's session cost or lane time it
-// accounts for, ranked by it. scorecard.ts prints them.
+// and the cost of a finished unit, the review's own cost, landing time and checks newly failing in
+// CI; then its lines: first the sessions and units done, which add up as they stand, then each
+// with the share of the period's session cost (or all its cost, the reviews' with it) or lane time
+// it accounts for, ranked by it. scorecard.ts prints them.
 import type { LogEntry } from "../../tracker/src/types.ts";
 import { gaveBackLine } from "../../tracker/src/sessions.ts";
 import { fill } from "../../tracker/src/templates.ts";
 import { startedAt, type Records, type Row } from "./scorecard-read.ts";
 import { ENDINGS, ENDING_SAID, OUTCOMES, type Ending, type Outcome } from "./scorecard-names.ts";
 
-// What the tracker writes for these (tracker/src/commands/loop.ts review-fix, probes.ts); a test
-// checks the tracker's source still writes them, so a change there shows.
+// What the tracker writes for these (tracker/src/commands/loop.ts review-fix, probes.ts), read on
+// lines from before they said it in fields too (tracker/src/types.ts, LogEntry: reason, done); a
+// test checks the tracker's source still writes them, so a change there shows.
 const SENT_BACK = /: back to ready: the loop's review asked for fixes$/;
 const SENT_BACK_TWICE = /: stuck: the loop's review asked for fixes a second time$/;
 const CHECK_DONE = /: now done \(its check passes\)$/;
+// The review sent the branch back (reopen), or a second time (block); the unit is done by its check.
+const sentBackLine = (e: LogEntry) => e.cmd === "reopen" && (e.reason !== undefined ? e.reason === "review-fix" : SENT_BACK.test(e.text));
+const sentBackTwiceLine = (e: LogEntry) => e.cmd === "block" && (e.reason !== undefined ? e.reason === "review-fix" : SENT_BACK_TWICE.test(e.text));
+const checkDone = (e: LogEntry) => e.cmd === "check" && (e.done !== undefined ? e.done === true : CHECK_DONE.test(e.text));
+const strs = (x: unknown) => (Array.isArray(x) ? x.filter((s): s is string => typeof s === "string") : null);
 
-// unrecorded: a line on what the records don't hold (`fleet summary` leaves it out).
-export interface Line { text: string; share: number | null; of: "cost" | "lane" | null; section: number; unrecorded?: boolean }
+// A ci-checks-new event's message, as a project's CI writes it (fleet-help.ts, Events): the group,
+// the step, how many checks and their names (the last may end "and N more").
+const CHECKS_NEW = /^(.*) \(([^()\s]+)\): (\d+) checks?(?:\(s\))? newly fails? in CI's (\S+) step at [^:]*: (.*)$/;
+export function checksNew(msg: string): { title: string; group: string; step: string; n: number; names: string[] } | null {
+  const m = CHECKS_NEW.exec(msg);
+  if (!m) return null;
+  const names = m[5].split(/\.(?: |$)/)[0].split(", ").map((x) => x.replace(/ and \d+ more$/, "").trim()).filter(Boolean);
+  return { title: m[1], group: m[2], step: m[4], n: Number(m[3]), names };
+}
+
+// unrecorded: a line on what the records don't hold (`fleet summary` leaves it out). of: what its
+// share is of: the sessions' cost, all cost (the sessions' and the reviews'), or lane time.
+export interface Line { text: string; share: number | null; of: "cost" | "all" | "lane" | null; section: number; unrecorded?: boolean }
 export interface UnitClaims { id: string; title: string; claims: number; endings: Partial<Record<Ending, number>>; cost: number }
 export interface GroupCost { id: string; title: string; count: number; median: number; total: number; flagged: boolean }
 export interface Card {
@@ -56,7 +74,7 @@ export function score(R: Records, since: number | null): Card {
     if (e.tag) (byTag.get(e.tag) ?? byTag.set(e.tag, []).get(e.tag)!).push(i);
     if (e.id) (byUnit.get(e.id) ?? byUnit.set(e.id, []).get(e.id)!).push(i);
   });
-  const finishes = (e: LogEntry) => ["done", "review", "drop"].includes(e.cmd) || (e.cmd === "check" && CHECK_DONE.test(e.text));
+  const finishes = (e: LogEntry) => ["done", "review", "drop"].includes(e.cmd) || checkDone(e);
   const claims: Claim[] = [];
   const claimAt = new Map<number, Claim>();
   log.forEach((e, i) => {
@@ -83,7 +101,7 @@ export function score(R: Records, since: number | null): Card {
       if (j <= i) continue;
       const e = log[j];
       if (e.cmd === "claim") return false;
-      if ((e.cmd === "reopen" && SENT_BACK.test(e.text)) || (e.cmd === "block" && SENT_BACK_TWICE.test(e.text))) return true;
+      if (sentBackLine(e) || sentBackTwiceLine(e)) return true;
     }
     return false;
   };
@@ -182,7 +200,7 @@ export function score(R: Records, since: number | null): Card {
   if (N) lines.push({ section: 0, of: null, share: null, text: `Sessions: ${N}, ${money(C)}: ${finished.length} finished their unit${fins.length ? ` (${fins.map(([w, x]) => `${x} ${w}`).join(", ")})` : ""}, ${noUnit.length} finished none${outs.length ? `: ${outs.map(([k, x]) => `${x} ${OUTCOMES[k].said}`).join(", ")}` : ""}${more ? `; ${more} more whose claim isn't in the tracker's log` : ""}` });
   // Units done: each once, every machine's (the log), and those this machine's sessions did.
   const doneUnits = new Set<string>();
-  log.forEach((e, i) => { if (e.id && inP(atOf(e)) && (e.cmd === "done" || (e.cmd === "check" && CHECK_DONE.test(e.text))) && !sentBackAfter(e.id, i)) doneUnits.add(e.id); });
+  log.forEach((e, i) => { if (e.id && inP(atOf(e)) && (e.cmd === "done" || checkDone(e)) && !sentBackAfter(e.id, i)) doneUnits.add(e.id); });
   const doneHere = new Set(finished.map((r) => ofRow.get(r)!).filter((c) => c.fin === "done" && doneUnits.has(c.unit)).map((c) => c.unit));
   figures["units.done.count"] = doneUnits.size;
   if (doneUnits.size || N) lines.push({ section: 0, of: null, share: null, text: `Units done: ${doneUnits.size} in the tracker's log (every machine, each once), ${doneHere.size} of them by this machine's sessions` });
@@ -225,7 +243,7 @@ export function score(R: Records, since: number | null): Card {
   log.forEach((e, i) => {
     if (!e.id) return;
     // (Not at a done the review sent back: the unit wasn't done.)
-    if (e.cmd === "add-unit" || ((e.cmd === "done" || (e.cmd === "check" && CHECK_DONE.test(e.text))) && !sentBackAfter(e.id, i))) open.set(e.id, []);
+    if (e.cmd === "add-unit" || ((e.cmd === "done" || checkDone(e)) && !sentBackAfter(e.id, i))) open.set(e.id, []);
     else if (e.cmd === "claim" && claimAt.has(i)) (open.get(e.id) ?? open.set(e.id, []).get(e.id)!).push(claimAt.get(i)!);
   });
   const units: UnitClaims[] = [];
@@ -252,8 +270,8 @@ export function score(R: Records, since: number | null): Card {
   // branch, whose events say which went without the review).
   const here = (e: LogEntry) => e.host === R.host && inP(atOf(e));
   const landed = new Set(log.filter((e) => e.cmd === "merged" && here(e)).map((e) => `${e.at}|${e.tag ?? ""}`)).size;
-  const first = log.filter((e) => e.cmd === "reopen" && SENT_BACK.test(e.text) && here(e)).length;
-  const twice = log.filter((e) => e.cmd === "block" && SENT_BACK_TWICE.test(e.text) && here(e)).length;
+  const first = log.filter((e) => sentBackLine(e) && here(e)).length;
+  const twice = log.filter((e) => sentBackTwiceLine(e) && here(e)).length;
   const unrev = R.events.filter((v) => v.kind === "review-skipped" && inP(v.t)).length;
   const reviewed = Math.max(0, landed - unrev) + first + twice;
   figures["review.landed.count"] = landed;
@@ -263,8 +281,31 @@ export function score(R: Records, since: number | null): Card {
   figures["review.sent_back_twice.count"] = twice;
   figures["review.unreviewed.count"] = unrev;
   if (landed || reviewed || unrev) lines.push({ section: 3, of: null, share: null, text: `The review, of this machine's landings: ${reviewed} branch${reviewed === 1 ? "" : "es"} reviewed, ${first + twice} sent back for fixes (${pct(share(first + twice, reviewed))}), ${twice} of them a second time; ${landed} landed, ${unrev} without a review` });
+  // Its own cost, on top of the sessions': each run's transcript here (runs/review/). A run that
+  // gave no verdict (a wait, a kill) still cost what it says; one with no result says nothing. A
+  // removed clone kept its run index and events, not its reviews: its sessions' reviews are said,
+  // not counted. (Not "reviewed" less the runs: a branch that changes nothing outside tracker/, or
+  // one the overseer overruled, lands with no review run, and counts as reviewed above.)
+  const revs = R.reviews.filter((r) => inP(r.started)), RC = r4(revs.reduce((s, r) => s + (r.cost ?? 0), 0)), all = r4(C + RC);
+  const noCost = revs.filter((r) => r.cost === null).length, gone = sessions.filter((r) => r.removed).length;
+  figures["review.runs.count"] = revs.length;
+  figures["review.runs.no_cost.count"] = noCost;
+  figures["review.cost"] = RC;
+  figures["review.cost_share"] = share(RC, all);
+  if (revs.length) lines.push({ section: 3, of: "all", share: share(RC, all), text: `The review's own cost, besides the sessions': ${n(revs.length, "review")} run here, ${money(RC)}${revs.length - noCost ? ` (about ${money(RC / (revs.length - noCost))} each)` : ""}${noCost ? `; ${noCost} whose transcript has no result, not counted` : ""}${gone ? `; not the reviews of the ${n(gone, "session")} a removed lane clone ran, whose transcripts it didn't keep` : ""}` });
 
-  // ------------------------------------------------ 4. waiting, and CI
+  // ------------------------------------------------ 4. landing, waiting, and CI
+  // Landing: what the loop did after each session, in the row's minutes but not the session's own
+  // time (its transcript's last line): the unit's check, the review, the merge, the data's copy
+  // back. A row's minutes are whole (cut down), so each is taken at its middle, half a minute on.
+  const timed = sessions.filter((r) => r.own !== null);
+  const landSecs = timed.reduce((s, r) => s + Math.max(0, r.minutes * 60 + 30 - r.own!), 0);
+  const landing = Math.round(landSecs / 60);
+  figures["landing.minutes"] = landing;
+  figures["landing.share"] = share(landing, laneMin);
+  figures["landing.sessions.count"] = timed.length;
+  figures["landing.unknown.count"] = sessions.length - timed.length;
+  if (timed.length) lines.push({ section: 4, of: "lane", share: share(landing, laneMin), text: `Landing, after a session ended (its unit's check, the review, the merge, its data copied back): ${minutes(landing)}${sessions.length > timed.length ? ` (${n(sessions.length - timed.length, "more session")} whose transcript doesn't say when it ended: not counted)` : ""}` });
   figures["wait.usage.minutes"] = usage;
   figures["wait.usage.share"] = share(usage, laneMin);
   figures["wait.nothing_workable.minutes"] = idle;
@@ -278,26 +319,32 @@ export function score(R: Records, since: number | null): Card {
   ];
   for (const [n, what, need] of NR) { figures[n] = null; notRecorded[n] = need; lines.push({ section: 4, of: null, share: null, unrecorded: true, text: `${what}: not recorded (${need})` }); }
 
-  // CI: runs and their steps from the tracker's log (every machine); time from this machine.
+  // CI: runs and their steps from the tracker's log (every machine); time from this machine. A
+  // line's group, steps and step are its fields (tracker/src/types.ts, LogEntry), else its words: a
+  // run is known by its group, or by the title its words start with (the group's id where a group
+  // has that title, so a run started before the fields and ended after is still one run).
   const stepNames = Object.keys(R.ciSteps);
   const titleCi = (t: string) => { const k = t.indexOf(": CI "); return k < 0 ? null : t.slice(0, k); };
+  const byTitle = new Map(R.groups.map((g) => [g.title, g.id]));
+  const groupCi = (e: LogEntry) => { if (typeof e.group === "string") return e.group; const t = titleCi(e.text); return t === null ? null : byTitle.get(t) ?? t; };
+  const stepsSaid = (e: LogEntry, re: RegExp) => strs(e.steps) ?? (re.exec(e.text)?.[1] ?? "").split(", ").filter(Boolean);
   const started = new Map<string, string[]>();
   const reach = new Map<string, number>(), fail = new Map<string, number>();
   const add = (m: Map<string, number>, s: string) => m.set(s, (m.get(s) ?? 0) + 1);
   let runs = 0, failed = 0;
   for (const e of log) {
     if (!e.cmd.startsWith("ci-")) continue;
-    const t = titleCi(e.text);
+    const t = groupCi(e);
     if (t === null) continue;
-    if (e.cmd === "ci-start") { started.set(t, (/: CI started \((.*)\)$/.exec(e.text)?.[1] ?? "").split(", ").filter(Boolean)); continue; }
+    if (e.cmd === "ci-start") { started.set(t, stepsSaid(e, /: CI started \((.*)\)$/)); continue; }
     if (!inP(atOf(e))) { if (e.cmd === "ci-pass" || e.cmd === "ci-fail" || e.cmd === "ci-unclaim" || e.cmd === "ci-norun") started.delete(t); continue; }
     if (e.cmd === "ci-pass") {
       runs++;
-      for (const s of (/: CI passed \((.*)\)$/.exec(e.text)?.[1] ?? "").split(", ").filter(Boolean)) add(reach, s);
+      for (const s of stepsSaid(e, /: CI passed \((.*)\)$/)) add(reach, s);
       started.delete(t);
     } else if (e.cmd === "ci-fail") {
       runs++; failed++;
-      const s = stepNames.find((x) => e.text.includes(`: CI failed: ${x} failed`)) ?? /: CI failed: (\S+) failed \(/.exec(e.text)?.[1];
+      const s = typeof e.step === "string" ? e.step : stepNames.find((x) => e.text.includes(`: CI failed: ${x} failed`)) ?? /: CI failed: (\S+) failed \(/.exec(e.text)?.[1];
       if (s) {
         const plan = started.get(t) ?? [];
         const k = plan.indexOf(s);
@@ -313,6 +360,26 @@ export function score(R: Records, since: number | null): Card {
   figures["ci.minutes"] = ciMinutes;
   figures["ci.share"] = share(ciMinutes, laneMin);
   if (runs || ciMinutes) lines.push({ section: 4, of: "lane", share: share(ciMinutes, laneMin), text: `Group CI: ${runs} run${runs === 1 ? "" : "s"}, ${failed} failed (${pct(share(failed, runs))}); ${minutes(ciMinutes)} of this machine's lane time` });
+  // Checks newly failing in a step of a group's CI, which may pass all the same (a project's CI
+  // that records its checks one by one: its ci-checks-new events here). Nothing is filed for them.
+  // By group, each check it names once (one found by two steps, or two runs, is one), and those an
+  // event counted without naming them ("and 2 more"), which can't be told apart, each.
+  const cn = R.events.filter((v) => v.kind === "ci-checks-new" && inP(v.t)).map((v) => checksNew(v.msg));
+  const said = cn.filter((x): x is NonNullable<typeof x> => !!x), unsaid = cn.length - said.length;
+  const byGroup = new Map<string, { title: string; names: Set<string>; unnamed: number }>();
+  for (const x of said) {
+    const g = byGroup.get(x.group) ?? byGroup.set(x.group, { title: x.title, names: new Set(), unnamed: 0 }).get(x.group)!;
+    for (const c of x.names) g.names.add(c);
+    g.unnamed += Math.max(0, x.n - x.names.length);
+  }
+  const gs = [...byGroup.entries()].map(([id, g]) => ({ id, ...g, count: g.names.size + g.unnamed })).sort((a, b) => b.count - a.count || a.id.localeCompare(b.id));
+  const checks = gs.reduce((s, g) => s + g.count, 0);
+  figures["ci.checks_new.events"] = cn.length;
+  figures["ci.checks_new.count"] = checks;
+  if (cn.length) {
+    const named = gs.map((g) => { const ns = [...g.names]; return `${g.title} (${g.id}), ${g.count}: ${ns.slice(0, 4).join(", ")}${g.count > 4 ? ` and ${g.count - Math.min(4, ns.length)} more` : ""}`; });
+    lines.push({ section: 4, of: null, share: null, text: `Checks newly failing in group CI, nothing filed for them: ${checks} in ${n(gs.length, "group")}, found by ${n(cn.length, "step run")}${gs.length ? `: ${named.join("; ")}` : ""}${unsaid ? `; ${unsaid} more run${unsaid === 1 ? "" : "s"} whose message doesn't name its checks` : ""}` });
+  }
   for (const s of [...new Set([...stepNames, ...reach.keys()])]) {
     const def = R.ciSteps[s]?.cmd;
     // The history keeps a CI step's run under a key of its own, which names the run's log and so
@@ -345,7 +412,7 @@ export function score(R: Records, since: number | null): Card {
   const since0 = new Map<string, number>();
   log.forEach((e, i) => {
     if (!e.id) return;
-    const done = e.cmd === "done" || (e.cmd === "check" && CHECK_DONE.test(e.text));
+    const done = e.cmd === "done" || checkDone(e);
     if (e.cmd === "add-unit") { since0.set(e.id, i); return; }
     // (A done the review sent back isn't a finished unit: its cost goes to the one that is.)
     if (!done || sentBackAfter(e.id, i)) return;
