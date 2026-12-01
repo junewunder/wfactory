@@ -20,6 +20,8 @@ const { platform } = await import("../src/os.ts");
 const mac = process.platform === "darwin";
 
 const N = `wf-os-test-${process.pid}`;
+// (Stopped too if this process dies before its hooks run.)
+(await import("../../test/lib/units.ts")).ownUnits(N);
 const names: string[] = [];
 const name = (s: string) => { const n = `${N}-${s}`; names.push(n); return n; };
 test.after(() => {
@@ -101,13 +103,18 @@ test("a job's output goes to its log", async () => {
 
 test("a stop that the job doesn't heed ends in a kill after its stop timeout", async () => {
   const n = name("stubborn");
-  assert.equal(platform.startJob(n, { PATH }, ["sh", "-c", "trap '' TERM; while :; do sleep 1; done"], { stopTimeout: 1, keepResult: true }), 0);
+  // (It ignores SIGABRT too, which a stop that times out sends first where the manager has an abort
+  // timeout: a core dump of each process, and a crash handler the manager starts for it, a
+  // thousand a day from this test. Its end is the SIGKILL that follows.)
+  assert.equal(platform.startJob(n, { PATH }, ["sh", "-c", "trap '' TERM ABRT; while :; do sleep 1; done"], { stopTimeout: 1, keepResult: true }), 0);
   assert.ok(await until(() => platform.jobPid(n) > 0));
   const t = Date.now();
   platform.stopJobs(n);
   assert.equal(platform.jobRunning(n), false);
   assert.ok(Date.now() - t < 15000);
   assert.equal(platform.jobResult(n), "timeout");
+  // Killed outright (SIGKILL), never ended by a SIGABRT and its core dump.
+  if (!mac) assert.equal(spawnSync("systemctl", ["--user", "show", "-p", "ExecMainStatus", "--value", `${n}.service`], { encoding: "utf8" }).stdout.trim(), "9");
 });
 
 test("the remote check of a job, as another machine's overseer runs it", async () => {
@@ -252,6 +259,35 @@ test("the daemon's service: started at boot by the crontab's check, and again on
   platform.stopJobs(n);
   check();
   assert.equal(platform.jobRunning(n), false, "a clean stop isn't restarted");
+});
+
+// A daemon-reload from the tests jammed the user's manager (nothing started for minutes), so the
+// daemon's install asks for one only when the manager holds an older copy. A systemctl first on
+// PATH notes each reload, and runs every other command (a reload never: this test makes none).
+const sdVersion = Number(/^systemd (\d+)/.exec(spawnSync("systemd-run", ["--version"], { encoding: "utf8" }).stdout ?? "")?.[1] ?? 0);
+test("the daemon's service: a new one starts without a daemon-reload; a changed one gets one", { skip: (mac || sdVersion < 250) && "a recent systemd's (an older one is reloaded for a new unit too)" }, async () => {
+  const n = name("svc"), d = path.join(tmp, "spy"), log = path.join(d, "calls");
+  const real = spawnSync("sh", ["-c", "command -v systemctl"], { encoding: "utf8" }).stdout.trim();
+  fs.mkdirSync(d, { recursive: true });
+  fs.writeFileSync(path.join(d, "systemctl"), `#!/bin/sh\ncase " $* " in *" daemon-reload "*) echo reload >> "${log}"; exit 0 ;; esac\nexec "${real}" "$@"\n`, { mode: 0o755 });
+  const unitDir = (await import("../../test/lib/units.ts")).TEST_UNIT_DIR;
+  const was = { PATH: process.env.PATH, FACTORY_DAEMON_UNIT_DIR: process.env.FACTORY_DAEMON_UNIT_DIR };
+  Object.assign(process.env, { PATH: `${d}:${PATH}`, FACTORY_DAEMON_UNIT_DIR: unitDir });
+  const reloads = () => fs.existsSync(log) ? fs.readFileSync(log, "utf8").split("\n").filter(Boolean).length : 0;
+  try {
+    platform.installService(n, "a test service", ["sleep", "300"], { PATH });
+    assert.equal(reloads(), 0, "a new service needs no reload");
+    platform.startService(n);
+    assert.ok(await until(() => platform.jobPid(n) > 0), "it starts");
+    platform.installService(n, "a test service", ["sleep", "300"], { PATH });
+    assert.equal(reloads(), 0, "nor one written as it was");
+    platform.installService(n, "a test service", ["sleep", "301"], { PATH });
+    assert.equal(reloads(), 1, "a changed one is reloaded");
+  } finally {
+    for (const [k, v] of Object.entries(was)) { if (v === undefined) delete process.env[k]; else process.env[k] = v; }
+    platform.stopJobs(n);
+    fs.rmSync(path.join(unitDir, `${n}.service`), { force: true });
+  }
 });
 
 test("staying awake: held while this process runs", { skip: !platform.canStayAwake() && "no way to stay awake here" }, async () => {

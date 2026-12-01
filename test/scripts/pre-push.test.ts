@@ -10,7 +10,7 @@ import { describe, test } from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
-import { workspace, cmd, has, hasnt, chomp, ROOT } from "../lib/index.ts";
+import { workspace, cmd, background, until, has, hasnt, chomp, ROOT } from "../lib/index.ts";
 
 const w = workspace();
 const C = w.at("wf"), O = w.at("origin.git");
@@ -135,5 +135,65 @@ describe("a failing test", () => {
     assert.equal(n.code, 0, n.stdout);
     hasnt(n.stdout, "pre-push:");
     assert.ok(!onOrigin("clean"));
+  });
+});
+
+// A test that hangs, noting its process in pidFile once it does.
+const hanging = (name: string, pidFile: string) => worktree(name, { "runtime/test/hangs.test.ts": `import { test } from "node:test";\nimport fs from "node:fs";\ntest("planted hang", () => new Promise(() => { fs.writeFileSync(${JSON.stringify(pidFile)}, String(process.pid)); setInterval(() => {}, 1000); }));\n` });
+const gone = (pid: number) => { try { process.kill(pid, 0); return false; } catch { return true; } };
+
+describe("a test that hangs", () => {
+  const pidFile = w.at("hangs.pid");
+  const d = hanging("hangs", pidFile);
+  const t0 = Date.now();
+  // (The type check, about a second, is under the same limit.)
+  const r = cmd("git", ["push", "-q", "origin", "HEAD"], { cwd: d, env: { ...w.env, PRE_PUSH_LIMIT: "10" }, merged: true, timeout: 150 });
+  const took = (Date.now() - t0) / 1000;
+  test("refuses the push once the time limit runs out", () => {
+    assert.notEqual(r.code, 0, r.stdout);
+    assert.ok(!onOrigin("hangs"));
+    // (The worktree and the type check come first, under their own limit.)
+    assert.ok(took < 90, `took ${took} s`);
+  });
+  test("saying the suites took longer than their limit, and how to skip it", () => {
+    has(r.stdout, "pre-push: the fast suites (node --test test/scripts/ runtime/test/ tracker/test/) took longer than its time limit (10 s, PRE_PUSH_LIMIT)");
+    has(r.stdout, "--no-verify");
+  });
+  test("and the hanging test's process is stopped with it", () => {
+    const pid = Number(fs.readFileSync(pidFile, "utf8"));
+    assert.ok(pid > 0);
+    assert.ok(gone(pid), "the planted test still runs");
+  });
+});
+
+describe("a Ctrl-C while the suites run", () => {
+  const pidFile = w.at("hangs2.pid");
+  const d = hanging("hangs2", pidFile);
+  test("stops them, and the push", async () => {
+    // As a terminal's Ctrl-C: SIGINT to the push's process group.
+    const b = background("git", ["push", "-q", "origin", "HEAD"], { cwd: d, env: w.env, group: true });
+    await until(() => fs.existsSync(pidFile), "the planted test hangs", 90);
+    const pid = Number(fs.readFileSync(pidFile, "utf8"));
+    process.kill(-b.pid!, "SIGINT");
+    await b.end(30);
+    await until(() => gone(pid), "the planted test is stopped", 20);
+    assert.ok(!onOrigin("hangs2"));
+  });
+});
+
+describe("a systemd manager that doesn't answer", { skip: process.platform !== "linux" && "systemd's" }, () => {
+  // A systemd-run that hangs, as a stuck manager's does.
+  fs.writeFileSync(w.at("bin/systemd-run"), "#!/bin/sh\nexec sleep 60\n", { mode: 0o755 });
+  const t0 = Date.now();
+  const r = push(worktree("stuck", { "notes.md": "stuck\n" }), "origin", "HEAD");
+  const took = (Date.now() - t0) / 1000;
+  fs.rmSync(w.at("bin/systemd-run"));
+  test("refuses the push at once, saying so", () => {
+    assert.notEqual(r.code, 0, r.stdout);
+    assert.ok(!onOrigin("stuck"));
+    has(r.stdout, "the user's systemd manager didn't start a scope within 5 s");
+    has(r.stdout, "--no-verify");
+    hasnt(r.stdout, "pre-push: the type check");
+    assert.ok(took < 30, `took ${took} s`);
   });
 });
