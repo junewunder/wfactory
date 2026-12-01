@@ -9,8 +9,8 @@
 //   (store-unseen.ts, the check a copy down refuses on): a copy down once replaced such work. The
 //   check is against the copy's own stamp, which reads nothing but the copy here; only a group it
 //   finds has the store's stamp read, to say which fix applies (store up while the store's copy is
-//   still the one here, take --keep or --replace once it has moved on). Other machines' copies
-//   aren't read.
+//   still the one here, take --keep or --replace once it has moved on) and what a copy down would
+//   do (refuse, or set the work aside). Other machines' copies aren't read.
 // - The lanes held off (fleet off), which start refuses on.
 // A finding stops nothing (fleet start --strict refuses on one) and wakes nobody: it's printed.
 // A resource a machine lacks isn't checked: the tracker never offers a machine a unit or CI
@@ -19,13 +19,13 @@ import fs from "node:fs";
 import { ctx, makeContext, setContext } from "../../tracker/src/ctx.ts";
 import { load } from "../../tracker/src/store.ts";
 import { derive, scopeGroups } from "../../tracker/src/status.ts";
-import { ciState } from "../../tracker/src/ci.ts";
+import { ciState, ciUnits } from "../../tracker/src/ci.ts";
 import type { State } from "../../tracker/src/types.ts";
 import { lanesOff, trWait } from "./tr.ts";
 import { profileFile } from "./profile.ts";
 import { groupsHere, localStamp, workedOn } from "./store-local.ts";
 import { unseen } from "./store-unseen.ts";
-import { remoteStamp } from "./store-remote.ts";
+import { code, listed, remoteStamp, rsync } from "./store-remote.ts";
 import type { Data } from "./store-util.ts";
 import { ymdHm } from "./sys.ts";
 import { say } from "./fleet-util.ts";
@@ -47,19 +47,24 @@ const tracker = (a: string[]) => trWait(a, (m) => console.error(`fleet: ${m}`));
 // finding of its own: the checks that read it didn't run.
 function withState<R>(fn: (T: State) => R, failed: Finding[]): R | null {
   const was = ctx;
-  try { setContext(makeContext(process.env, "preflight")); return fn(load()); } catch (e) {
-    if (!failed.some((x) => x.what.startsWith("the tracker's state couldn't be read")))
-      failed.push({ what: `the tracker's state couldn't be read here (${(e as Error)?.message ?? e}), so the group CI and queue checks didn't run`, fix: "`just tracker lint` says what's wrong with it" });
-    return null;
+  try {
+    let T: State;
+    try { setContext(makeContext(process.env, "preflight")); T = load(); } catch (e) {
+      if (!failed.some((x) => x.what.startsWith("the tracker's state couldn't be read")))
+        failed.push({ what: `the tracker's state couldn't be read here (${(e as Error)?.message ?? e}), so the group CI and queue checks didn't run`, fix: "`just tracker lint` says what's wrong with it" });
+      return null;
+    }
+    return fn(T);
   } finally { setContext(was); }
 }
 
-// Groups whose CI is due, or will be once its interval is up (stale), though none of their units
-// was done in the last `days` days, and none is open (anything but done, dropped or parked).
+// Groups whose CI is due though none of the units it covers (ciUnits: the group's own, and other
+// groups' working on its data) was done in the last `days` days, and none is open (anything but
+// done, dropped or parked). (Stale CI isn't one: it waits on such a unit still open.)
 export function idleCi(T: State, days: number, now = Date.now()): { id: string; title: string }[] {
   return scopeGroups(T).filter((g) => {
-    if (!g.ci || !["due", "stale"].includes(ciState(T, g).s)) return false;
-    const units = g.units.filter((u) => u.kind !== "gate");
+    if (!g.ci || ciState(T, g).s !== "due") return false;
+    const units = ciUnits(T, g);
     const open = units.some((u) => !["done", "dropped", "parked"].includes(derive(T, u).s));
     const done = units.some((u) => derive(T, u).s === "done" && now - Date.parse(u.record?.at ?? "") < days * DAY);
     return !open && !done;
@@ -77,10 +82,10 @@ export function ownerWords(env: NodeJS.ProcessEnv = process.env): string[] {
 }
 const esc = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 // Whether a card's text says only the owner can do it: "needs the owner's hands", "needs <name>",
-// "only <name> can" (not "doesn't need the owner's hands", "without the owner's hands").
+// "only <name> can" (not "doesn't need the owner's hands", "no longer needs the owner").
 export function needsOwner(text: string, words: string[]): boolean {
-  const w = `(?:${words.map(esc).join("|")})`;
-  return new RegExp(`(?<!(?:n't|not|never|no) need )(?<!without )\\b${w}(?:'s|’s) hands\\b|\\bneeds ${w}\\b|\\bonly ${w} can\\b`, "i").test(text);
+  const w = `(?:${words.map(esc).join("|")})`, not = "(?<!(?:n't|not|never|no longer|no) )";
+  return new RegExp(`${not}need(?:s|ed)? ${w}(?:'s|’s) hands\\b|(?<!(?:n't|not|never|no longer|no) need(?:s|ed)? )(?<!without )\\b${w}(?:'s|’s) hands\\b|${not}\\bneeds ${w}\\b|\\bonly ${w} can\\b`, "i").test(text);
 }
 
 // What's at the head of each machine's queue (of those named), and the heads that need the owner:
@@ -115,12 +120,18 @@ function unseenHere(): Finding[] {
     const ls = localStamp(g), un = unseen(g, d, ls);
     if (!un) continue;
     const what = `${g}'s copy here holds ${plural(un.files, "file")} the store never saw, and nothing marks it worked on (the newest, ${un.newest}, from ${ymdHm(new Date(un.at))})`;
-    const up = `\`just store up ${g} by-hand\` sends it (this machine must hold ${g}'s lease)`;
+    const up = `\`just tracker lease take ${g}\` (unless this machine holds it already), then \`just store up ${g} by-hand\` sends it`;
     const take = `\`just store take ${g} --new --keep\` if the work counts, \`just store take ${g} --new --replace\` if the store's copy does (the work is kept aside)`;
     const rs = remoteStamp(d.remote, g);
-    if (rs === null) out.push({ what: `${what}; the store can't be reached to say whether its copy has moved on`, fix: `${up}, while the store's copy is still the one here; once it has moved on, ${take}` });
-    else if (rs === ls) out.push({ what: `${what}; the store's copy is still the one here, so nothing has replaced it yet, and nothing will send it`, fix: up });
-    else out.push({ what: `${what}; the store's copy has moved on since, so a copy down here would refuse over it, and its lane give its unit back`, fix: take });
+    if (rs === null) { out.push({ what: `${what}; the store can't be reached to say whether its copy has moved on`, fix: `${up}, while the store's copy is still the one here; once it has moved on, ${take}` }); continue; }
+    if (rs === ls) { out.push({ what: `${what}; the store's copy is still the one here, so nothing has replaced it yet, and nothing will send it`, fix: up }); continue; }
+    // As the copy down judges it: against the store's stamp, over the paths the store holds.
+    const x = rsync(["--list-only", "--protect-args", `${d.remote}/groups/${g}/`], { err: "ignore" });
+    const there = code(x) === 0 || code(x) === 23 ? x.stdout : null;
+    const has = (name: string) => there === null || listed(there, name);
+    if (!unseen(g, d, ls, has)) continue;   // all of it in paths a copy down leaves alone
+    const refused = unseen(g, d, rs, has);
+    out.push({ what: `${what}; the store's copy has moved on since, so a copy down here would ${refused ? "refuse over it, and its lane give its unit back" : "set it aside (kept, as a set to check)"}`, fix: take });
   }
   return out;
 }

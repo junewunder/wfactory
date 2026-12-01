@@ -11,7 +11,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 import { originFactory, cmd, has, hasnt, ago, HOST } from "../lib/index.ts";
-import { needsOwner } from "../../runtime/src/fleet-preflight.ts";
+import { needsOwner, ownerWords } from "../../runtime/src/fleet-preflight.ts";
 
 const MONTH = 30 * 24;
 // A factory past its opening, with a CI step and a store whose groups keep work/out/<group>.
@@ -99,6 +99,14 @@ describe("group CI due for a group nobody works on any more", () => {
     has(s.stdout, "fleet: not started: 1 pre-flight finding (--strict)");
     hasnt(s.stdout, "asked for 0 lanes");
   });
+  test("a group whose data another group's open unit works on isn't one (its CI covers that unit)", () => {
+    f.group("user");
+    f.setup(["edit-group", "old", "--data", "x=1"]);
+    f.setup(["add-unit", "user/on-old", "--title", "Works on old's data", "--data", "old"]);
+    hasnt(f.run(["preflight"]).stdout, "Group old (old)");
+    f.setup(["drop", "user/on-old", "--why", "test"]);
+    has(f.run(["preflight"]).stdout, "Group old (old)");
+  });
   test("with its CI off, nothing is found", () => {
     f.setup(["edit-group", "old", "--ci", "none"]);
     assert.deepEqual(lines(f.run(["preflight"]).stdout), []);
@@ -117,7 +125,12 @@ describe("the first unit of a machine's queue needs the owner", () => {
     has(r.stdout, `pre-flight: the first unit ${HOST}'s lanes would take, Frame times while they play (g/hands), says it needs the owner. Fix: \`just tracker block g/hands --why "needs the owner's hands"\``);
   });
   test("  and the queue's head is listed", () => { has(r.stdout, `${HOST}: Frame times while they play (g/hands)`); });
-  test("fleet start prints it for a machine it starts lanes on", () => { has(f.run(["start", "--lanes", "0", "--strict"]).stdout, "asked for 0 lanes"); });
+  test("fleet start prints it for a machine it starts lanes on (--strict: refused before any lane)", () => {
+    const s = f.run(["start", "--lanes", "1", "--strict"]);
+    assert.equal(s.code, 2, s.stdout);
+    has(s.stdout, "says it needs the owner");
+    hasnt(s.stdout, `=== ${HOST} lane 1`);
+  });
   test("  not for one it starts none on (--lanes 0)", () => { hasnt(f.run(["start", "--lanes", "0"]).stdout, "pre-flight"); });
   test("behind due CI, it's still found", () => {
     f.ciGroup("c", 1);
@@ -146,6 +159,17 @@ test("a card that says it doesn't need the owner isn't taken for one that does",
   assert.ok(!needsOwner("This doesn't need the owner's hands.", w));
   assert.ok(!needsOwner("Done without the owner's hands.", w));
   assert.ok(!needsOwner("Samples need the build", w));
+  assert.ok(!needsOwner("It no longer needs the owner's hands.", w));
+  assert.ok(!needsOwner("It never needs Sam.", w));
+});
+test("the owner's words: the profile's Name, its first word, and \"Address me as\"; never a first word like \"the\"", () => {
+  const dir = fs.mkdtempSync(path.join(process.env.TMPDIR || "/tmp", "pf-"));
+  const p = path.join(dir, "profile.md");
+  fs.writeFileSync(p, "# wfactory profile\n\n- **Name:** Sam Doe\n- **Address me as:** the boss\n");
+  assert.deepEqual(ownerWords({ WFACTORY_PROFILE: p }), ["the owner", "Sam Doe", "Sam", "the boss"]);
+  fs.writeFileSync(p, "- **Name:** The Crew\n- **Address me as:** <fill: what agents call you>\n");
+  assert.deepEqual(ownerWords({ WFACTORY_PROFILE: p }), ["the owner", "The Crew"]);
+  fs.rmSync(dir, { recursive: true });
 });
 
 describe("a group's copy here holding work the store never saw", () => {
@@ -173,10 +197,10 @@ describe("a group's copy here holding work the store never saw", () => {
     has(r.stdout, "pre-flight: s's copy here holds 1 file the store never saw, and nothing marks it worked on (the newest, out/new.bin, from");
   });
   test("  the store's copy still the one here: the fix sends it", () => {
-    has(r.stdout, "the store's copy is still the one here, so nothing has replaced it yet, and nothing will send it. Fix: `just store up s by-hand` sends it (this machine must hold s's lease)");
+    has(r.stdout, "the store's copy is still the one here, so nothing has replaced it yet, and nothing will send it. Fix: `just tracker lease take s` (unless this machine holds it already), then `just store up s by-hand` sends it");
   });
-  test("  and once it has, nothing is found", () => {
-    f.setup(["lease", "take", "s"]);
+  test("  and once it has, as printed, nothing is found", () => {
+    f.setup(["lease", "take", "s"]);   // just tracker lease take s
     const u = cmd(path.join(f.F, "factory/store.sh"), ["up", "s", "by-hand"], { cwd: f.F, env: f.w.env, merged: true });
     assert.equal(u.code, 0, u.stdout);
     assert.ok(fs.existsSync(st("groups/s/out/new.bin")), "the work is on the store");
@@ -189,6 +213,17 @@ describe("a group's copy here holding work the store never saw", () => {
     const p = f.run(["preflight"]);
     has(p.stdout, "the store's copy has moved on since, so a copy down here would refuse over it");
     has(p.stdout, "Fix: `just store take s --new --keep` if the work counts, `just store take s --new --replace` if the store's copy does (the work is kept aside)");
+  });
+  test("  a store's copy newer than the work: a copy down would set it aside, not refuse", () => {
+    const stamp = fs.readFileSync(st("stamps/s.json"), "utf8");
+    fs.writeFileSync(st("stamps/s.json"), JSON.stringify({ host: "elsewhere", unit: "s/three", at: new Date(Date.now() + 3600e3).toISOString() }) + "\n");
+    has(f.run(["preflight"]).stdout, "so a copy down here would set it aside (kept, as a set to check)");
+    fs.writeFileSync(st("stamps/s.json"), stamp);
+  });
+  test("  and once the printed fix has run, nothing is found", () => {
+    const t = cmd(path.join(f.F, "factory/store.sh"), ["take", "s", "--new", "--keep"], { cwd: f.F, env: f.w.env, merged: true });
+    assert.equal(t.code, 0, t.stdout);
+    assert.deepEqual(lines(f.run(["preflight"]).stdout), []);
   });
   test("marked worked on (a session's mark), it's the store's to settle: nothing is found", () => {
     fs.writeFileSync(at("work/.store/groups/s.unsent"), "");
