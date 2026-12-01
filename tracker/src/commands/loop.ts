@@ -148,13 +148,13 @@ C["review-fix"] = (a) => {
       u.review = { fixes, at: now(), findings: text, sent: { evidence: r.evidence, by: r.by, host: r.host, branch: b, change }, ...(commit ? { read: { commit, evidence: r.evidence } } : {}) };
       if (fixes >= 2) {
         u.record = { state: "blocked", why: `the loop's review asked for fixes a second time, so it waits for the overseer rather than going round again: ${first.length > 300 ? first.slice(0, 299) + "…" : first}`, by: ctx.TAG, at: now() };
-        log(T, "block", u.id, `${u.title}: stuck: the loop's review asked for fixes a second time`);
+        log(T, "block", u.id, `${u.title}: stuck: the loop's review asked for fixes a second time`, { more: { reason: "review-fix", round: fixes } });
         console.log(`${name(u)} → stuck (the review asked for fixes a second time)`);
       } else {
         u.record = undefined;
         const pre = "The loop's review asked for fixes before landing (all on the card): ";
         addNote(T, u, pre + (pre.length + first.length > MAX_NOTE ? first.slice(0, MAX_NOTE - pre.length - 1) + "…" : first));
-        log(T, "reopen", u.id, `${u.title}: back to ready: the loop's review asked for fixes`);
+        log(T, "reopen", u.id, `${u.title}: back to ready: the loop's review asked for fixes`, { more: { reason: "review-fix", round: fixes } });
         console.log(`${name(u)} → ready, on its branch (the review asked for fixes)`);
       }
       touch(T, u);
@@ -519,7 +519,7 @@ C.lease = (a) => {
         return mutate((T2) => {
           const t = now(), recs2 = beatRecords(T2);
           for (const l of T2.leases) if (l.host === HOST) { l.beat = t; T2.dirty.add("leases"); }
-          for (const [r, g] of deadCi(T2, recs2)) { r.ended = t; T2.dirty.add("group:" + g.id); log(T2, "ci-lost", null, `${g.title}: CI's lane on ${HOST} is gone (session ${r.by})`); }
+          for (const [r, g] of deadCi(T2, recs2)) { r.ended = t; T2.dirty.add("group:" + g.id); log(T2, "ci-lost", null, `${g.title}: CI's lane on ${HOST} is gone (session ${r.by})`, { more: { group: g.id } }); }
           if (recs2.some(([r]) => claimAlive(T2, r))) { T2.hosts[HOST] = t; T2.dirty.add("leases"); }
           return 0;
         }, { strict: true });

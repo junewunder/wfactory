@@ -94,7 +94,7 @@ C["ci-pass"] = (a) => {
     const open = units.filter((u) => !done.includes(u.id) && u.record?.state !== "dropped").map((u) => u.id);
     g.ci!.passed = { commit: ciCommit(T, g, o), at, by: ctx.TAG, evidence, steps, done, open, cmds: ciCmds(T, g, steps), ...secsOf(o) };
     delete g.ci!.failed; delete g.ci!.running; delete g.ci!.cut; delete g.ci!.norun;
-    T.dirty.add("group:" + g.id); log(T, "ci-pass", null, `${g.title}: CI passed (${g.ci!.passed.steps.join(", ")})`);
+    T.dirty.add("group:" + g.id); log(T, "ci-pass", null, `${g.title}: CI passed (${g.ci!.passed.steps.join(", ")})`, { more: { group: g.id, steps: g.ci!.passed.steps } });
     console.log(`${g.title}: CI passed at ${short(g.ci!.passed.commit)}${fixed ? `. ${fixed}` : ""}`);
     return 0;
   });
@@ -105,7 +105,7 @@ function failed(T: State, g: Group, x: { step: string | null; evidence: string; 
   const ran = g.ci!.running?.at;   // when this run started
   g.ci!.failed = { commit: x.commit, at: now(), by: ctx.TAG, step: x.step || undefined, evidence: x.evidence, cmds: ciCmds(T, g, ciSteps(T, g)), ...(x.logp ? { log: x.logp, host: ctx.HOST } : {}), ...x.secs };
   delete g.ci!.running; delete g.ci!.cut; delete g.ci!.norun;
-  T.dirty.add("group:" + g.id); log(T, "ci-fail", null, `${g.title}: CI failed: ${x.evidence}`);
+  T.dirty.add("group:" + g.id); log(T, "ci-fail", null, `${g.title}: CI failed: ${x.evidence}`, { more: { group: g.id, ...(x.step ? { step: x.step } : {}) } });
   const fix = x.step ? ciFixUnit(T, g, x.step, x.commit, x.evidence, x.logp ?? null, was, ran) : "";
   return `${g.title}: CI broken. ${fix || "It's tried again once main moves and 6 hours pass, or now with `just tracker ci-retry " + g.id + "`."}`;
 }
@@ -153,7 +153,7 @@ C["ci-norun"] = (a) => {
     delete g.ci!.running; delete g.ci!.cut;
     T.dirty.add("group:" + g.id); T._memo = null;
     const held = kind !== "unmet" || n >= 2;
-    log(T, "ci-norun", null, `${g.title}: CI couldn't run (${step}${n > 1 ? `, ${n} runs in a row` : ""}): ${why}`);
+    log(T, "ci-norun", null, `${g.title}: CI couldn't run (${step}${n > 1 ? `, ${n} runs in a row` : ""}): ${why}`, { more: { group: g.id, step } });
     // Given back: the lease its claim took goes back too, as for a run not started (ci-unclaim).
     if (kind === "unmet") giveBackLease(T, g, false);
     console.log(held
@@ -209,7 +209,7 @@ C["ci-unclaim"] = (a) => mutate((T) => {
   const step = str(o.step);
   if (step && !(g.ci!.steps || []).includes(step)) die(`--step ${step}: ${g.title}'s CI has no such step (${(g.ci!.steps || []).join(", ")})`);
   if (cut) g.ci!.cut = { at: r!.at, by: r!.by, host: r!.host, ...(step ? { step } : {}), why: cut };
-  T.dirty.add("group:" + g.id); log(T, "ci-unclaim", null, cut ? `${g.title}: CI cut off${step ? ` at ${step}` : ""}: ${cut}` : `${g.title}: CI given back unstarted`);
+  T.dirty.add("group:" + g.id); log(T, "ci-unclaim", null, cut ? `${g.title}: CI cut off${step ? ` at ${step}` : ""}: ${cut}` : `${g.title}: CI given back unstarted`, { more: { group: g.id, ...(step ? { step } : {}) } });
   if (!o["keep-lease"]) giveBackLease(T, g, !!o["release-lease"]);
   return 0;
 });
@@ -226,7 +226,7 @@ C["ci-retry"] = (a) => mutate((T) => {
   if (!g.ci!.failed && !n) die(`${g.title}'s CI isn't broken (${ciText(T, g)})`);
   if (n) n.retry = n.at;
   if (g.ci!.failed) g.ci!.failed.retry = g.ci!.failed.at;
-  T.dirty.add("group:" + g.id); log(T, "ci-retry", null, `${g.title}: CI to be tried again`);
+  T.dirty.add("group:" + g.id); log(T, "ci-retry", null, `${g.title}: CI to be tried again`, { more: { group: g.id } });
   T._memo = null;
   console.log(`${g.title}: ${ciText(T, g)}`);
   return 0;
@@ -280,16 +280,17 @@ C["ci-affected"] = (a) => {
   const f = str(o.touches);
   const lines = f ? fs.readFileSync(f, "utf8").split("\n").map((l) => l.replace(/\r$/, "")).filter((l) => l.trim()) : [];
   return mutate((T) => {
-    const out: string[] = [], skipped: string[] = [], byWhy = new Map<string, string[]>();
+    const out: string[] = [], skipped: string[] = [], byWhy = new Map<string, Group[]>();
     for (const l of lines) {
       const [id, ...rest] = l.split("\t"), why = whyText(T, rest.join(" ").trim() || "a change outside the group");
       const g = T.groupById.get(id.trim());
       if (!g?.ci) { skipped.push(`${id.trim()} (${g ? "no CI" : "no such group"})`); continue; }
       ciTouch(T, g, why, nw, true);
       out.push(g.title);
-      byWhy.set(why, [...(byWhy.get(why) || []), g.title]);
+      byWhy.set(why, [...(byWhy.get(why) || []), g]);
     }
-    for (const [why, titles] of byWhy) log(T, "ci-touch", null, `${titles.join(", ")}: CI touched: ${why}`);
+    // (One line for the groups one change touched: their ids in groups, as the line's group would be.)
+    for (const [why, gs] of byWhy) log(T, "ci-touch", null, `${gs.map((x) => x.title).join(", ")}: CI touched: ${why}`, { more: { groups: gs.map((x) => x.id) } });
     const cur = T.project.ci_affected_at;
     const behind = cur && cur !== nw && git(["-C", ctx.SDIR, "merge-base", "--is-ancestor", nw, cur]).status === 0;
     if (!behind) { T.project.ci_affected_at = nw; T.dirty.add("project"); }
