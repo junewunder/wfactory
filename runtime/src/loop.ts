@@ -382,8 +382,9 @@ export class Loop {
       // stale. The time goes to the machine's last-call file, for its daemon (loop-clock.ts).
       if (!k.inLc && k.lastCall > 0) k.publish();
       if (!k.inLc && k.inLastCall()) {
-        // (A lane restarted in last call keeps when it began: the groups that ran since stay so.)
-        k.inLc = true; env.FACTORY_LAST_CALL = "1"; env.FACTORY_LAST_CALL_SINCE ||= String(epoch());
+        // (A lane restarted in last call keeps when it began, as does one the daemon brought back
+        // into it: the groups that ran since stay so.)
+        k.inLc = true; env.FACTORY_LAST_CALL = "1"; env.FACTORY_LAST_CALL_SINCE ||= String(exists("runs/.last-call") || k.lastCall <= 0 ? epoch() : Math.min(epoch(), k.lcAt()));
         this.heldBack();
         log(`last call${exists("runs/.last-call") ? " (just fleet last-call)" : `, stopping at ${hmAt(k.deadline)}`}: no new units${exists("runs/.last-call") ? "" : " that would make CI here run again"}; work in flight lands, then CI runs for every group whose CI is stale`);
       }

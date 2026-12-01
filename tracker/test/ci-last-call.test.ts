@@ -65,6 +65,20 @@ describe("the hold: with time to spare, due CI waits for the shared work in flig
     assert.equal(j.code, 1);
     has(j.why, "won't fit in the 20 min left before CI here runs (last call: it waits that long at most for shared work in flight)");
   });
+  test("  but not over a merge unit, nor a second check: those land work already done", () => {
+    const next = (args: string[] = []) => JSON.parse(t(["next", "--json", ...args], { FACTORY_LAST_CALL: "1", FACTORY_LAST_CALL_STOP: String(now() + 3 * 60 + 600 + 20 * 60) }).stdout);
+    setup(["add-group", "merge", "--title", "Stuck merges"]);
+    setup(["add-unit", "merge/hs-x", "--title", "Land Shared x", "--min-minutes", "60"]);
+    const merge = next(["--group", "merge"]);
+    setup(["drop", "merge/hs-x", "--why", "test"]);
+    setup(["add-unit", "hs/rev", "--title", "Shared reviewed", "--min-minutes", "60"]);
+    setup(["claim", "hs/rev"], { FACTORY_TAG: "far2", FACTORY_HOST: "far" });
+    setup(["review", "hs/rev", "--evidence", "x"], { FACTORY_TAG: "far2", FACTORY_HOST: "far" });
+    const check = next();
+    setup(["drop", "hs/rev", "--why", "test"]);
+    assert.equal(merge.id, "merge/hs-x");
+    assert.equal(check.id, "hs/rev");
+  });
   test("not in last call: it runs", () => { assert.equal(JSON.parse(ok(["ci-next", "--json"])).group, "ha"); });
   test("no stop time given: it runs", () => { assert.equal(lc(null).group, "ha"); });
   test("no ci.affected hook: it runs (nothing landing outside a group makes its CI due)", () => {

@@ -208,7 +208,8 @@ export function pick(T: State, groupFilter?: string, skip = new Set<string>(), s
   const lcHolds = (u: Unit) => !!lc && (inGroups(T, u, lc.groups) || (u.uses || []).some((r) => lc.uses.has(r)));
   const found = (u: Unit): Pick => ({ code: 0, unit: u, ...(lc ? { lcLate, lastCallIn: lc.in } : {}) });
   // Last call's hold on CI (ci.ts): no unit whose usual session runs past it, so the lane is free
-  // when the CI runs (ciHold: that, not the stop, is what time was left for).
+  // when the CI runs (ciHold: that, not the stop, is what time was left for). Not a merge unit nor
+  // a second check: those land work already done, maybe the very work the hold waits for.
   const until = ciHoldUntil(T), ciLeft = until === null ? undefined : Math.max(0, Math.floor((until - Date.now()) / 1000));
   const timeLeft = ciLeft === undefined ? notNow.timeLeft : notNow.timeLeft === undefined ? ciLeft : Math.min(ciLeft, notNow.timeLeft);
   const ciHold = ciLeft !== undefined && timeLeft === ciLeft;
@@ -216,8 +217,9 @@ export function pick(T: State, groupFilter?: string, skip = new Set<string>(), s
     // This session's own claim is never passed over.
     if (u.record?.state === "claimed" && u.record.by === TAG) return found(u);
     if (notNow.units?.has(u.id)) { gaveBack.push(u); continue; }
-    const secs = timeLeft === undefined ? null : u.minMinutes ? u.minMinutes * 60 : usualSecs(T, u);
-    if (secs !== null && secs > timeLeft!) { late.push({ unit: u, secs }); continue; }
+    const tl = T.groupOf.get(u.id)?.id === "merge" || st(u) === "review" ? notNow.timeLeft : timeLeft;
+    const secs = tl === undefined ? null : u.minMinutes ? u.minMinutes * 60 : usualSecs(T, u);
+    if (secs !== null && secs > tl!) { late.push({ unit: u, secs }); continue; }
     if (lcHolds(u)) { const need = leastSecs(T, u); if (need > lc!.in) { lcLate.push({ unit: u, secs: need }); continue; } }
     return found(u);
   }

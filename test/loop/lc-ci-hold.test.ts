@@ -22,7 +22,11 @@ const asB = { FACTORY_TAG: "b1", FACTORY_ACTOR: "session" };
 fs.writeFileSync(w.at("affected.sh"), `#!/bin/bash\nwhile read -r g; do [ -z "$g" ] || printf '%s\\tshared code changed\\n' "$g"; done < "${w.at("affected.groups")}"\n`, { mode: 0o755 });
 const touches = (...gs: string[]) => fs.writeFileSync(w.at("affected.groups"), gs.map((g) => `${g}\n`).join(""));
 touches();
-f.editMain("tracker/project.json", (p) => { p.ci.affected = `${w.at("affected.sh")} {old} {new}`; });
+f.editMain("tracker/project.json", (p) => {
+  p.ci.affected = `${w.at("affected.sh")} {old} {new}`;
+  // What a CI step's environment has (env -0, as the lanes' tests read it).
+  p.ci.steps.envdump = { cmd: `env -0 > ${w.at("ci-env.seen")}` };
+});
 // Lane b lands shared unit u: its code on origin's main, the unit done.
 const land = (u: string) => {
   b.git("pull", "-q", "--rebase", "origin", "main");
@@ -33,8 +37,8 @@ const land = (u: string) => {
 // The CI runs of each group (the lc step writes its group to lc.log).
 const runs = (g: string) => (readOr(w.at("lc.log")) ?? "").split("\n").filter((x) => x === g).length;
 // A group whose CI passed, its run having taken secs.
-const passed = (g: string, title: string, secs: number) => {
-  setup("add-group", g, "--title", title, "--ci", "lc");
+const passed = (g: string, title: string, secs: number, ci = "lc") => {
+  setup("add-group", g, "--title", title, "--ci", ci);
   setup("add-unit", `${g}/a`, "--title", `${title} unit`); setup("done", `${g}/a`, "--evidence", "x");
   setup("ci-pass", g, "--evidence", "x", "--secs", String(secs));
 };
@@ -89,14 +93,14 @@ describe("three groups due, shared work landing twice in last call: each group's
 
 // Group D's CI took 20 minutes last time. Shared work stays in flight on b past the stop. Last call
 // at 3600 s: D waits while more than its run and 10 minutes are left (until 5400 s), then runs.
-// Meanwhile lane a doesn't start Shared four, whose least session (60 min) would still be running
+// Meanwhile lane a doesn't start Shared four, whose least session (50 min) would still be running
 // then: the lane is free when the CI runs.
 describe("shared work still in flight with too little time left for a run after it: CI runs anyway, before the stop", () => {
   let r: Run, before = "";
   test("D's CI held, then run before the stop", async () => {
-    passed("gd", "Group D", 1200);
+    passed("gd", "Group D", 1200, "lc,envdump");
     setup("add-unit", "gs/three", "--title", "Shared three"); b.setup(["claim", "gs/three"], asB);
-    setup("add-unit", "gs/four", "--title", "Shared four", "--min-minutes", "60");
+    setup("add-unit", "gs/four", "--title", "Shared four", "--min-minutes", "50");
     touches("gd");
     r = await intoLastCall("d");
     await r.at(5300);
@@ -110,7 +114,7 @@ describe("shared work still in flight with too little time left for a run after 
     assert.equal(order(before, /ci: Group D \(gd\): lc/), "");
   });
   test("  the lane started no unit that would run past the hold, saying so", () => {
-    has(before, "1 unit whose usual session (60 min) won't fit in the 30 min left before CI here runs");
+    has(before, "1 unit whose usual session (50 min) won't fit in the 30 min left before CI here runs");
     assert.equal(state("gs/four"), "ready");
   });
   test("  then ran, with the shared work still in flight", () => {
@@ -118,7 +122,12 @@ describe("shared work still in flight with too little time left for a run after 
     assert.equal(runs("gd"), 1);
     assert.equal(state("gs/three"), "doing");
   });
-  test("  before the stop", () => { has(t("ci", "gd"), "passed (lc)"); });
+  test("  before the stop", () => { has(t("ci", "gd"), "passed (lc, envdump)"); });
+  test("  its steps saw last call, but not the stop time (the sessions' FACTORY_DEADLINE)", () => {
+    const env = (readOr(w.at("ci-env.seen")) ?? "").split("\0");
+    assert.ok(env.includes("FACTORY_LAST_CALL=1"), env.join(" "));
+    assert.ok(!env.some((x) => x.startsWith("FACTORY_DEADLINE=")), env.join(" "));
+  });
 });
 
 // The owner's last call (`just fleet last-call`) ends the night now: nothing is held, so due CI
