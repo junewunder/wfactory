@@ -4,8 +4,9 @@
 // Setup goes before a test's checks (or in an after() hook), so a failing check can't skip it.
 import { describe, test } from "node:test";
 import assert from "node:assert/strict";
+import fs from "node:fs";
 import path from "node:path";
-import { has, lastLine, readOr, until, HOST } from "../../lib/index.ts";
+import { cmd, has, killGroup, lastLine, readOr, until, HOST } from "../../lib/index.ts";
 import { fleetFactory } from "./helpers.ts";
 
 const f = fleetFactory("fattach");
@@ -39,12 +40,23 @@ describe("overseers attach: the newest one wins, and catches up from the journal
   test("  saying how a timer's wake checks", () => { has(o, "just fleet wait --check --as ovA"); });
   test("  the newest one waits as usual", () => { has(out(["wait", "--as", "ovB", "--minutes", "0.05"], { FACTORY_WAIT_EVERY: "1" }), "woke: time"); });
   test("  attached again while its wait runs: it says the wait runs, and not to start another", async () => {
-    const b = bg(path.join(F, "factory/fleet.sh"), ["wait", "--as", "ovB", "--minutes", "0.2"], { add: { FACTORY_WAIT_EVERY: "1" } });
     const lock = path.join(F, "runs/.wait-ovB.lock");
+    fs.rmSync(lock, { force: true });   // (the last wait's line is still in it)
+    const b = bg(path.join(F, "factory/fleet.sh"), ["wait", "--as", "ovB", "--minutes", "0.2"], { add: { FACTORY_WAIT_EVERY: "1" } });
     await until(() => readOr(lock).trim().split(" ").length === 3, "the wait has started", 30);
     const a = out(["attach", "--as", "ovB"]);
     await b.end();
     assert.match(lastLine(a), /^a wait for overseer ovB is running \(pid [0-9]+, since [0-9:]+\): it wakes you, so don't start another$/);
+  });
+  // A wait that hangs holds its lock, so "running" would keep the overseer from starting one.
+  test("  one long past its time: it says it hangs, and how to end it", async () => {
+    const lock = path.join(F, "runs/.wait-ovB.lock");
+    fs.writeFileSync(lock, `4242 01:00 ${Math.floor(Date.now() / 1000) - 3600}\n`);
+    const h = bg("flock", [lock, "sleep", "60"]);
+    await until(() => cmd("flock", ["-n", lock, "true"], { cwd: F, env: process.env }).code !== 0, "the lock is held", 30);
+    const a = out(["attach", "--as", "ovB"]);
+    killGroup(h.pid!);
+    assert.match(lastLine(a), /^the wait for overseer ovB \(pid 4242, since 01:00\) was due back by [0-9:]+ and hasn't returned: end it with `just fleet wait --check --as ovB`, then start one in the background: just fleet wait --as ovB$/);
   });
   test("a new overseer catches up from the journal", () => {
     fleet(["note", "--as", "ovB", "told the owner the editor needs a sign-in"]);

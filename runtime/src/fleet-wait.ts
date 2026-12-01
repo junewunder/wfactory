@@ -32,6 +32,9 @@ export function waitLine(as: string): string {
   const again = `just fleet wait --as ${as}`;
   const held = lockHeld(lockOf(as));
   const [pid = "?", since = "?", until = ""] = held ? chomp(cat(lockOf(as))).split(" ") : [];
+  // Past its time and not back (as a check finds it, above): it hangs, and a check ends it.
+  const due = Number(until) || 0;
+  if (held && due && epoch() > due + OVERDUE) return `the wait for overseer ${as} (pid ${pid}, since ${since}) was due back by ${hm(new Date(due * 1000))} and hasn't returned: end it with \`just fleet wait --check --as ${as}\`, then start one in the background: ${again}`;
   if (held && until !== "check") return `a wait for overseer ${as} is running (pid ${pid}, since ${since}): it wakes you, so don't start another`;
   return `no wait is running for overseer ${as}: once you've read the above, start one in the background: ${again}`;
 }
@@ -308,7 +311,7 @@ export async function wait(f: Fleet, args: string[]): Promise<number> {
     say("--- for the owner:");
     for (const l of news) { const f = l.split("\t"); say([...f.slice(0, 2), ...f.slice(3, 5)].join(" · ")); }
   }
-  if (folded.length) say(`not woken for, as repeats within ${win / 60} min of news of the same kind from the same machine (\`just fleet summary\` has them): ${folded.join("; ")}`);
+  if (folded.length) { say(`--- not woken for, as repeats within ${win / 60} min of news of the same kind from the same machine:`); for (const l of folded) say(l); }
   if (later) say(`(${later} more for the morning summary: \`just fleet summary\`)`);
   say(why);
   beat(f);

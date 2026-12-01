@@ -328,7 +328,8 @@ ${t} ${HOST} kernel: Out of memory: Killed process 4242 (GameThread) total-vm:1k
     has(r.stdout, "woke: time");
   });
   test("  the wake counts it", () => {
-    has(r.stdout, `not woken for, as repeats within 30 min of news of the same kind from the same machine (\`just fleet summary\` has them): memory-low on ${HOST} ×1, at `);
+    has(r.stdout, `--- not woken for, as repeats within 30 min of news of the same kind from the same machine:\nmemory-low on ${HOST} ×1, at `);
+    has(r.stdout, `\n  ${HOST} has 1.0 GB of memory available, under its 3.0 GB reserve`);
     hasnt(r.stdout, "--- for the owner");
   });
   test("  news of another kind in between still wakes it", async () => {
