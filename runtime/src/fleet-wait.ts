@@ -4,11 +4,12 @@
 import fs from "node:fs";
 import { setTimeout as sleep } from "node:timers/promises";
 import { spawnSync } from "node:child_process";
-import { epoch, expandHome, hm, tryLock, ymdHm } from "./sys.ts";
+import { epoch, expandHome, hm, lockHeld, tryLock, ymdHm } from "./sys.ts";
 import type { LaneAsk, MachineAsk, MachineSeen } from "./daemon.ts";
 import { QUIET_MINUTES, beat, beatOf, dur, stake } from "./fleet-beat.ts";
 import { state } from "./fleet-lanes.ts";
 import { cat, chomp, firstQuestions, gb, lines, say } from "./fleet-util.ts";
+import { FOLD_MINUTES, foldFile, folds, readFold, woke, writeFold } from "./fleet-fold.ts";
 import type { Fleet, Lane } from "./fleet-ctx.ts";
 
 // What a check left for the next one: each lane's job and event count, keyed as `key` below.
@@ -22,6 +23,21 @@ const safe = (as: string) => (as || "-").replace(/[^A-Za-z0-9._-]/g, "_");
 const tickFile = (as: string) => `runs/.tick-${safe(as)}`;
 // A wait this long past its time (seconds) hasn't returned and won't: a check ends it.
 const OVERDUE = 600;
+// The lock a wait (or a check) holds while it runs, which says who holds it (below).
+const lockOf = (as: string) => `runs/.wait-${safe(as)}.lock`;
+
+// What `fleet attach` says last: whether a wait for this overseer runs (a check is no wait), and
+// if none does, the command that starts one.
+export function waitLine(as: string): string {
+  const again = `just fleet wait --as ${as}`;
+  const held = lockHeld(lockOf(as));
+  const [pid = "?", since = "?", until = ""] = held ? chomp(cat(lockOf(as))).split(" ") : [];
+  // Past its time and not back (as a check finds it, above): it hangs, and a check ends it.
+  const due = Number(until) || 0;
+  if (held && due && epoch() > due + OVERDUE) return `the wait for overseer ${as} (pid ${pid}, since ${since}) was due back by ${hm(new Date(due * 1000))} and hasn't returned: end it with \`just fleet wait --check --as ${as}\`, then start one in the background: ${again}`;
+  if (held && until !== "check") return `a wait for overseer ${as} is running (pid ${pid}, since ${since}): it wakes you, so don't start another`;
+  return `no wait is running for overseer ${as}: once you've read the above, start one in the background: ${again}`;
+}
 
 // fleet wait [--minutes N | --check] [--as <id>].
 export async function wait(f: Fleet, args: string[]): Promise<number> {
@@ -36,7 +52,7 @@ export async function wait(f: Fleet, args: string[]): Promise<number> {
   if (check && mins) { console.error("fleet: --check doesn't wait, so it takes no --minutes"); return 2; }
   // One wait per overseer: a second would wake it twice, and outlive what it was for.
   fs.mkdirSync("runs", { recursive: true });
-  const lockFile = `runs/.wait-${safe(as)}.lock`;
+  const lockFile = lockOf(as);
   const who = as ? `overseer ${as}` : "this overseer";
   const again = `just fleet wait${as ? ` --as ${as}` : ""}`;
   let held = tryLock(lockFile), ended = "";
@@ -90,13 +106,19 @@ export async function wait(f: Fleet, args: string[]): Promise<number> {
   const ac = new AbortController();
   const stopped: string[] = [], news: string[] = [];
   let later = 0, replaced: { id: string; host: string; at: string } | null = null;
+  // Repeats (fleet-fold.ts): news of a kind from a machine that woke this overseer within the
+  // window is counted, not news. A check doesn't fold: the timer has woken the overseer already.
+  // (FACTORY_WAIT_FOLD: the window in minutes, 0 for none, for tests.)
+  const FOLD_FILE = foldFile(as), fold = readFold(FOLD_FILE);
+  const win = (env.FACTORY_WAIT_FOLD !== undefined && Number(env.FACTORY_WAIT_FOLD) >= 0 ? Number(env.FACTORY_WAIT_FOLD) : FOLD_MINUTES) * 60;
+  const wake = (l: string) => { if (check || !folds(fold, l, epoch(), win)) news.push(l); };
   // What a machine's answer says of its memory: kills since the last told, and falling under
   // the floor, as event lines (date, machine, lane "-", kind, message), by tier.
   const machineNews = (m: string, x: MachineSeen | undefined) => {
     if (!x) return;
     const put = (at: number, kind: string, text: string) => {
       const l = [ymdHm(new Date(at * 1000)), m, "-", kind, text].join("\t");
-      if (tier(kind) === "wake") news.push(l); else later++;
+      if (tier(kind) === "wake") wake(l); else later++;
       note(as, `${kind} on ${m}: ${text}`);
     };
     for (const k of x.ooms ?? []) {
@@ -122,7 +144,7 @@ export async function wait(f: Fleet, args: string[]): Promise<number> {
     if (now.count > s) {
       // A question another lane already logged isn't news, nor for the summary.
       const fresh = firstQuestions(lines(now.fresh ?? ""), toldQs).join("\n");
-      news.push(...onlyTier("wake", fresh));
+      onlyTier("wake", fresh).forEach(wake);
       later += onlyTier("summary", fresh).length;
     }
     seen.set(k, now.count);
@@ -254,6 +276,8 @@ export async function wait(f: Fleet, args: string[]): Promise<number> {
   }
   fs.writeFileSync(CHECK_FILE, JSON.stringify(next) + "\n");
   fs.writeFileSync(MEM_FILE, JSON.stringify(memSeen) + "\n");
+  const folded = woke(fold, news, epoch(), win);
+  writeFold(FOLD_FILE, fold);
   tell(toldQs);
   const r = replaced as { id: string; host: string; at: string } | null;
   // What it found comes first, and why it woke and the heartbeat last, so the end of its output
@@ -287,6 +311,7 @@ export async function wait(f: Fleet, args: string[]): Promise<number> {
     say("--- for the owner:");
     for (const l of news) { const f = l.split("\t"); say([...f.slice(0, 2), ...f.slice(3, 5)].join(" · ")); }
   }
+  if (folded.length) { say(`--- not woken for, as repeats within ${win / 60} min of news of the same kind from the same machine:`); for (const l of folded) say(l); }
   if (later) say(`(${later} more for the morning summary: \`just fleet summary\`)`);
   say(why);
   beat(f);
