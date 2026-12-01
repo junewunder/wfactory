@@ -8,10 +8,10 @@
 import { busyHere } from "./store-aside.ts";
 import { send } from "./store-copy.ts";
 import { here } from "./store-here.ts";
-import { due, gf, glock, localStamp, marks, ownTorn, remoteOf } from "./store-local.ts";
+import { due, gf, glock, listing, localStamp, marks, ownTorn, ready, remoteOf, retryOf, stamped, unchanged } from "./store-local.ts";
 import { code, gitShort } from "./store-remote.ts";
 import { take } from "./store-take.ts";
-import { fields, log, out, rm, who } from "./store-util.ts";
+import { fields, isFile, log, out, rm, who } from "./store-util.ts";
 import { data, heldHere, tr, uname } from "./store-tracker.ts";
 
 // The group's lease, if it's this machine's and held by hand: by which session, since when.
@@ -34,8 +34,10 @@ export function hold(g: string): number {
   if (!data([g])) return 2;
   const no = (why: string) => { console.error(`store: hold: ${g} not held: ${why}`); return 1; };
   const was = holdOf(g);
-  // Held already: marked again (a lane's look may have copied it back since), nothing copied.
-  if (was && heldHere(g)) {
+  // Held already, with a copy down under it finished and no refusal standing: marked again (a
+  // lane's look may have copied it back since), nothing copied. Short of that, the take below
+  // tries again (or is refused again).
+  if (was && ready(g) && !isFile(gf(g, "refused")) && heldHere(g)) {
     glock(g);
     due(g, byHand(was.by), gitShort());
     console.log(`${g}: held by hand on ${here.host} already (by ${was.by}, since ${was.at})`);
@@ -72,10 +74,13 @@ export function hold(g: string): number {
 // the hold stands (it says why and what to do); 2: failed (run it again).
 export function give(g: string): number {
   if (!g) { console.error("store: give <group>"); return 2; }
-  if (!data([g])) return 2;
+  const d = data([g]);
+  if (!d) return 2;
   glock(g);
   const no = (why: string) => { console.error(`store: give: ${g} not given back: ${why}`); return 1; };
   if (!heldHere(g)) return no(`${here.host} doesn't hold its lease, or origin can't say so (\`just tracker leases\`); only the lease holder's copy goes to the store`);
+  const h = holdOf(g);
+  if (!h) return no(`its lease here isn't held by hand: it's the lanes', and they copy it back and release it themselves (\`just store hold ${g}\` first, if a run by hand took it)`);
   const busy = busyHere(g);
   if (busy) return no(busy);
   const waiting = marks(g, "unmerged").map((f) => fields(f)?.[0] ?? "").map((u) => u ? uname(u) : "a unit");
@@ -83,8 +88,12 @@ export function give(g: string): number {
   const rs = remoteOf(g);
   if (rs === null) { console.error(`store: give: can't read the store; ${g} is still held`); return 2; }
   if (rs && rs !== localStamp(g) && !ownTorn(g, rs)) return no(`the store's copy has moved on since the copy here was its (${who(rs)}), and a copy back only goes over the copy it came from; the hold stands. \`just store take ${g} --new --keep\` brings the store's copy down under the work here and puts that work back on top; then \`just store give ${g}\``);
-  const h = holdOf(g);
-  if (send(g, byHand(h?.by ?? ""), gitShort()) !== 0) { console.error(`store: give: copying ${g} back failed; it's still held, and \`just store give ${g}\` tries again`); return 2; }
+  // Nothing written since the copy was the store's (each file as stamped, and no other copy back
+  // owed than the hold's): the store's copy and stamp stay as they are, so no other machine's
+  // copy stops being current for nothing.
+  const asWas = rs !== "" && rs === localStamp(g) && unchanged(g, d) && stamped(g).size === listing(d).length && !(isFile(gf(g, "unsent")) && retryOf(g).unit !== byHand(h.by));
+  if (asWas) { rm(gf(g, "unsent"), gf(g, "retry")); log(`${g}: nothing written since the copy here was the store's; nothing copied back`); }
+  else if (send(g, byHand(h.by), gitShort()) !== 0) { console.error(`store: give: copying ${g} back failed; it's still held, and \`just store give ${g}\` tries again`); return 2; }
   const r = tr(["lease", "release", g, "--held", "--why", "given back by hand"], "pipe");
   if (code(r) !== 0) { console.error(`store: give: ${g} is on the store, but its lease couldn't be given back (${out(r.stderr ?? "") || "origin unreachable"}): \`just store give ${g}\` again, or \`just tracker lease release ${g} --held\``); return 2; }
   rm(gf(g, "ready"));

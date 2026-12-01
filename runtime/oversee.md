@@ -623,9 +623,8 @@ with no store command, usually). Nothing was copied. The lane gave its unit
 back and kept the group's lease on that machine, so no unit or CI of the
 group starts there, nor on another machine while that lease is alive (it
 goes stale half an hour after that machine's lanes stop, and another
-machine would then start from the store's older copy; `just store hold
-<group>` there holds it until given back). So say which copy counts before
-the lanes there stop, with one command on that machine:
+machine would then start from the store's older copy). So say which copy
+counts before the lanes there stop, with one command on that machine:
 - `just store take <group> --new --keep`: the work there counts. The store's
   copy comes down under it and it goes to the store with the next copy
   back. This is the one to use unless you can show the files aren't work

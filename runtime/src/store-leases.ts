@@ -72,7 +72,7 @@ export function leave(now: boolean): number {
       try { fd = glock(g); failed = tend(g, true, true); } catch {} finally { if (fd !== null) unlock(fd); }
       if (failed) {
         log(`${g}: couldn't copy it back; keeping the lease`);
-        event("lease-kept", `${g}'s data on ${here.host} couldn't be copied back as the lanes stopped; its lease stays until ${here.host}'s lanes start again or it goes stale`);
+        event("lease-kept", `${g}'s data on ${here.host} couldn't be copied back as the lanes stopped; its lease stays ${held.has(g) ? `held by hand until \`just store give ${g}\` there` : `until ${here.host}'s lanes start again or it goes stale`}`);
         continue;
       }
     }

@@ -96,6 +96,7 @@ describe("held, written by hand, past the time a lease goes stale, then a lane's
     a.setup(["unclaim", "f1/u1", "--release-lease"]);
     has(leases(), "f1=a");
   });
+  test("  given back", () => { assert.equal(store(a, ["give", "f1"], FOREMAN).code, 0); hasnt(leases(), "f1="); });
 });
 
 // A hold's lease lost anyway (another machine forced it, its machine taken for gone): the next
@@ -111,6 +112,12 @@ describe("a held lease forced away, then a lane here takes the group with a new 
     assert.equal(r.code, 0, r.stderr);
     has(r.stderr, "f2: copied back after by hand (foreman1)");
     assert.deepEqual([storeCopy("f2"), copyOf(a, "f2"), asides(a, "f2")], [hand, hand, []]);
+  });
+  test("give refuses a lease that isn't held by hand: it's the lanes' (exit 1)", () => {
+    r = store(a, ["give", "f2"]);
+    assert.equal(r.code, 1); has(r.stderr, "its lease here isn't held by hand: it's the lanes'");
+    has(leases(), "f2=a");
+    assert.equal(tr(a, ["lease", "release", "f2"]).code, 0);
   });
 });
 
@@ -195,6 +202,11 @@ describe("store hold refuses", () => {
     assert.equal(readOr(a.at("work/out/f5/model.bin")), "work nobody marked\n");
     assert.equal(lease("f5")?.hold?.by, "foreman1");
   });
+  test("  held again with nothing settled: refused again, not \"held already\"", () => {
+    r = store(a, ["hold", "f5"], FOREMAN);
+    assert.equal(r.code, 3, r.stdout + r.stderr); hasnt(r.stdout, "already");
+    assert.equal(readOr(a.at("work/out/f5/model.bin")), "work nobody marked\n");
+  });
   test("  once someone says which copy counts, hold again holds it", () => {
     assert.equal(store(a, ["take", "f5", "--new", "--keep"]).code, 0);
     r = store(a, ["hold", "f5"], FOREMAN);
@@ -208,6 +220,32 @@ describe("store hold refuses", () => {
     assert.equal(r.code, 1); has(r.stderr, "f5 not held: Fighter f5 is leased by b");
     assert.equal(lease("f5")?.hold, undefined);
   });
+});
+
+// A hold whose run wrote nothing leaves the store's copy and stamp alone; one still held as the
+// last lane here stops is copied back, and stays held.
+describe("give with nothing written, and the lanes' leave under a hold", () => {
+  let r = { code: 0, stdout: "", stderr: "" };
+  test("hold and give with nothing written: the store's stamp is as it was", () => {
+    f.group("f6"); onStore("f6");
+    const was = readOr(st("stamps/f6.json"));
+    assert.equal(store(a, ["hold", "f6"], FOREMAN).code, 0);
+    r = store(a, ["give", "f6"], FOREMAN);
+    assert.equal(r.code, 0, r.stderr);
+    has(r.stderr, "nothing written since the copy here was the store's; nothing copied back");
+    assert.equal(readOr(st("stamps/f6.json")), was);
+    hasnt(leases(), "f6=");
+  });
+  test("held and written, the last lane here stops (leave): copied back, still held", () => {
+    assert.equal(store(a, ["hold", "f6"], FOREMAN).code, 0);
+    byHand(a, "f6");
+    r = store(a, ["leave"]);
+    assert.equal(r.code, 0, r.stderr);
+    has(r.stderr, "f6: held by hand; its lease stays until `just store give f6`");
+    assert.deepEqual(storeCopy("f6"), copyOf(a, "f6"));
+    assert.equal(lease("f6")?.hold?.by, "foreman1");
+  });
+  test("  then given back", () => { assert.equal(store(a, ["give", "f6"], FOREMAN).code, 0); hasnt(leases(), "f6="); });
 });
 
 f.notBroken();
