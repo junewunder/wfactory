@@ -164,7 +164,8 @@ When the owner says stop, the matching work runs out, or usage runs low
 1. Start nothing new. Offer to stop the newest and biggest workers; on a
    yes, stop each, read what it committed, and give its unit back with a
    note, from its worktree (`just tracker unclaim <id>` there: the tracker
-   knows each worker by its worktree, and reads there what it did). Keep merging what the rest finish. (A pause for a usage reset
+   knows each worker by its worktree, and reads there what it did; with
+   the worktree gone, `just reopen <id>`). Keep merging what the rest finish. (A pause for a usage reset
    isn't the end: refill when it rolls over.)
 2. With no worker running and no branch of this sweep open, `just capped
    just check` on main, once, for all the merges together. A failure is

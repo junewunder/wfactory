@@ -624,10 +624,11 @@ export class Landing {
     this.c.tr(["add-group", "merge", "--title", "Merges the loop couldn't do by itself", "--priority", "1000"]);
     if (!st) {
       // (Not filed: the lane goes on all the same, and the next landing that fails so files it.)
-      if (!said((why) => ["add-unit", id, "--title", title, "--detail", detail(why), "--lane", me, "--check", "recorded"])) { log(`tracker: couldn't file ${title} (${id})`); return "open"; }
+      if (!said((why) => ["add-unit", id, "--title", title, "--detail", detail(why), "--lane", me, "--check", "recorded"])) return "open";
     } else {
       said((why) => ["edit", id, "--detail", detail(why), "--lane", me]);
-      this.c.tr(["reopen", id, "--note", `\`just check\` still fails on ${HOST}: ${why}`.slice(0, 200)], LOOP);
+      const r = this.c.tr(["reopen", id, "--note", `\`just check\` still fails on ${HOST}: ${why}`.slice(0, 200)], LOOP);
+      if (r.code !== 0) log(`tracker: couldn't reopen ${id}: ${(r.err || r.out).trim().split("\n").pop() || `exit ${r.code}`}`);
     }
     fs.writeFileSync(tf, `${tries}\n`);
     fs.rmSync(FIX_IDLE, { force: true });

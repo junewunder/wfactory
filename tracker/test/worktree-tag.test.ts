@@ -6,6 +6,7 @@
 // Run: node --test tracker/test/
 import { describe, test } from "node:test";
 import assert from "node:assert/strict";
+import fs from "node:fs";
 import path from "node:path";
 import { trackerRepo, has, cmd, TRACKER } from "../../test/lib/index.ts";
 
@@ -55,19 +56,42 @@ describe("workers in worktrees of one session", () => {
   test("the foreman's unclaim of a worker's unit is refused, saying to give it back in the worker's worktree", () => {
     const r = run(f.dir, ["unclaim", "gb/one"]);
     assert.notEqual(r.code, 0, r.stdout + r.stderr);
-    has(r.stderr, `claimed by session ${SESSION.slice(0, 8)}-worker-one, a worker of this session in its worktree worker-one: give it back there`);
+    has(r.stderr, `claimed by session ${SESSION.slice(0, 8)}-worker-one, another worktree of this Claude session (a sweep's or a sprint's worker, or its foreman): give it back in that worktree (run this there), where what it did is; if that worktree is gone, \`just reopen gb/one\``);
   });
-  test("  there, it's given back", () => {
+  test("  another worker's is refused the same way", () => {
+    has(run(two, ["unclaim", "ga/one"]).stderr, `claimed by session ${SESSION.slice(0, 8)}-worker-one, another worktree of this Claude session`);
+  });
+  test("  in the worker's worktree, it's given back", () => {
     const r = run(one, ["unclaim", "gb/one"]);
     assert.equal(r.code, 0, r.stdout + r.stderr);
     assert.deepEqual(run(f.dir, ["busy", "--live"]).stdout.trim().split(/\s+/), ["ga"]);
   });
-  test("  another worker's unclaim of it is refused as before", () => {
-    has(run(two, ["unclaim", "ga/one"]).stderr, `isn't claimed by this session (${SESSION.slice(0, 8)}-worker-two)`);
+  test("  with the worktree gone, reopen from the checkout frees it", () => {
+    const r = run(f.dir, ["reopen", "ga/one"]);
+    assert.equal(r.code, 0, r.stdout + r.stderr);
+    assert.equal(run(f.dir, ["busy", "--live"]).stdout.trim(), "");
   });
   test("FACTORY_TAG, as a lane's sessions have it, is kept as it is, in a worktree too", () => {
     const r = run(one, ["claim", "gb/one"], { FACTORY_TAG: "lane1" });
     assert.equal(r.code, 0, r.stdout + r.stderr);
-    has(run(f.dir, ["show", "gb/one"]).stdout, "session lane1");
+    assert.match(run(f.dir, ["show", "gb/one"]).stdout, /\(session lane1 on testhost\)/);
+  });
+});
+
+// A factory whose root is a folder inside its repo: the worktree's .git is found from the root up.
+describe("a factory in a folder of its repo", () => {
+  const g = trackerRepo("nested", { CLAUDE_CODE_SESSION_ID: SESSION, FACTORY_EVIDENCE_MIN: "0", FACTORY_STATE: "local" });
+  const sub = path.join(g.dir, "factory-here");
+  const at = (dir: string, a: string[]) => cmd(process.execPath, [TRACKER, ...a], { cwd: dir, env: g.env });
+  test("a worker's claim in a worktree of it is by the worktree's session", () => {
+    fs.mkdirSync(sub);
+    assert.equal(at(sub, ["init", "--title", "Nested"]).code, 0);
+    at(sub, ["add-group", "gn", "--title", "Nested group"]); at(sub, ["add-unit", "gn/one", "--title", "N one"]);
+    g.git("add", "-A"); g.git("commit", "-qm", "a tracker in a folder");
+    const w = path.join(g.top, "nested-worker");
+    g.git("worktree", "add", "-q", "-b", "unit/nested", w);
+    const r = at(path.join(w, "factory-here"), ["claim", "gn/one"]);
+    assert.equal(r.code, 0, r.stdout + r.stderr);
+    assert.match(at(path.join(w, "factory-here"), ["show", "gn/one"]).stdout, new RegExp(`\\(session ${SESSION.slice(0, 8)}-nested-worker on testhost\\)`));
   });
 });
