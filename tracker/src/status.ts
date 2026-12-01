@@ -13,7 +13,7 @@ import { postponedBy } from "./postpone.ts";
 import { die, plural } from "./text.ts";
 import { expand, isOpen, matches, name, groupTitle } from "./names.ts";
 import { capsOk, capsSomewhere, claimAlive, dataGroup, heldHere, leaseOk, leasedHere, liveLease, lockHeld, refusedHere, resTitle, resourceBusy } from "./machine.ts";
-import { ciFirst, ciState } from "./ci.ts";
+import { ciFirst, ciHoldUntil, ciState } from "./ci.ts";
 import { coveredFixes } from "./checks.ts";
 import { leastSecs, usualSecs } from "./sessions.ts";
 import type { Derived, Group, MissingUnit, State, Status, Unit } from "./types.ts";
@@ -141,7 +141,7 @@ export function ciHolds(T: State, memo = new Map<string, Group | null>()) {
 
 export type Pick =
   | { code: 0; unit: Unit; lcLate?: Late[]; lastCallIn?: number }
-  | { code: 1 | 3; all: Unit[]; wait: boolean; held: Unit[]; skip: Set<string>; forCi?: Group[]; sharing?: Unit[]; heldBack?: Unit[]; backOf?: Group[]; gaveBack?: Unit[]; late?: Late[]; timeLeft?: number; lcLate?: Late[]; lastCallIn?: number };
+  | { code: 1 | 3; all: Unit[]; wait: boolean; held: Unit[]; skip: Set<string>; forCi?: Group[]; sharing?: Unit[]; heldBack?: Unit[]; backOf?: Group[]; gaveBack?: Unit[]; late?: Late[]; timeLeft?: number; ciHold?: boolean; lcLate?: Late[]; lastCallIn?: number };
 // A unit passed over for want of time, and the seconds it needs.
 export interface Late { unit: Unit; secs: number }
 // What a lane passes over for now (`next --skip-units`, `--time-left`, `--last-call-in`): units its
@@ -207,12 +207,17 @@ export function pick(T: State, groupFilter?: string, skip = new Set<string>(), s
   const lc = notNow.lastCall;
   const lcHolds = (u: Unit) => !!lc && (inGroups(T, u, lc.groups) || (u.uses || []).some((r) => lc.uses.has(r)));
   const found = (u: Unit): Pick => ({ code: 0, unit: u, ...(lc ? { lcLate, lastCallIn: lc.in } : {}) });
+  // Last call's hold on CI (ci.ts): no unit whose usual session runs past it, so the lane is free
+  // when the CI runs (ciHold: that, not the stop, is what time was left for).
+  const until = ciHoldUntil(T), ciLeft = until === null ? undefined : Math.max(0, Math.floor((until - Date.now()) / 1000));
+  const timeLeft = ciLeft === undefined ? notNow.timeLeft : notNow.timeLeft === undefined ? ciLeft : Math.min(ciLeft, notNow.timeLeft);
+  const ciHold = ciLeft !== undefined && timeLeft === ciLeft;
   for (const u of ranked(T, groupFilter, skip, skipGroups)) {
     // This session's own claim is never passed over.
     if (u.record?.state === "claimed" && u.record.by === TAG) return found(u);
     if (notNow.units?.has(u.id)) { gaveBack.push(u); continue; }
-    const secs = notNow.timeLeft === undefined ? null : u.minMinutes ? u.minMinutes * 60 : usualSecs(T, u);
-    if (secs !== null && secs > notNow.timeLeft!) { late.push({ unit: u, secs }); continue; }
+    const secs = timeLeft === undefined ? null : u.minMinutes ? u.minMinutes * 60 : usualSecs(T, u);
+    if (secs !== null && secs > timeLeft!) { late.push({ unit: u, secs }); continue; }
     if (lcHolds(u)) { const need = leastSecs(T, u); if (need > lc!.in) { lcLate.push({ unit: u, secs: need }); continue; } }
     return found(u);
   }
@@ -246,7 +251,7 @@ export function pick(T: State, groupFilter?: string, skip = new Set<string>(), s
     || (["ready", "broken", "review", "interrupted"].includes(st(x)) && capsSomewhere(x) && (st(x) === "ready" || st(x) === "review" || needsMet(T, x)) && (!hostOk(T, x) || !leaseOk(T, x) || (x.uses || []).some((r) => resourceBusy(T, r))))));
   const heldBack = back.filter((x) => hostOk(T, x) && laneOk(x));
   const backOf = [...new Set(heldBack.map((x) => { const g = T.groupOf.get(x.id)!; return skipGroups.has(g.id) ? g : T.groupById.get(dataGroup(T, x)!)!; }))];
-  return { code: ownerHolds && !moving ? 3 : 1, all, wait: moving, held, skip, forCi: [...new Set(forCi.map((x) => ciHeld(x)!))], sharing, heldBack, backOf, gaveBack, late, timeLeft: notNow.timeLeft, lcLate, lastCallIn: lc?.in };
+  return { code: ownerHolds && !moving ? 3 : 1, all, wait: moving, held, skip, forCi: [...new Set(forCi.map((x) => ciHeld(x)!))], sharing, heldBack, backOf, gaveBack, late, timeLeft, ciHold, lcLate, lastCallIn: lc?.in };
 }
 
 // "runs before X, after Y": where a unit sits in the order `next` offers ready units.
@@ -283,7 +288,7 @@ export function idleWhy(T: State, p: Extract<Pick, { code: 1 | 3 }>) {
   if (p.late?.length) {
     const m = (secs: number) => Math.round(secs / 60);
     const lens = [...new Set(p.late.map((x) => m(x.secs)))].sort((a, b) => a - b);
-    parts.push(`${plural(p.late.length, "unit")} whose usual session (${lens.length > 1 ? `${lens[0]} to ${lens.at(-1)}` : lens[0]} min) won't fit in the ${m(p.timeLeft!)} min left before the stop`);
+    parts.push(`${plural(p.late.length, "unit")} whose usual session (${lens.length > 1 ? `${lens[0]} to ${lens.at(-1)}` : lens[0]} min) won't fit in the ${m(p.timeLeft!)} min left before ${p.ciHold ? "CI here runs (last call: it waits that long at most for shared work in flight)" : "the stop"}`);
   }
   if (p.lcLate?.length) parts.push(lcLateWhy(T, p.lcLate, p.lastCallIn!));
   if (p.gaveBack?.length) parts.push(`${plural(p.gaveBack.length, "unit")} this lane's sessions gave back unstarted this run`);

@@ -372,8 +372,10 @@ with no CI of its own) makes groups' CI due again, so while any is still in
 flight anywhere, due CI on the machine waits for it to land and runs once
 after it, but only while the time left covers every run still to come
 there (by how long each took last time) and ten minutes more; after that
-it runs regardless. And a group that has run in this last call goes after
-every due group that hasn't. A lane that stops on time with CI not passed names those groups in its
+it runs regardless. Meanwhile the lane starts no unit whose usual session
+would still be running then, so it's free for the CI. Not in `just fleet
+last-call`, which ends the night now. And a group that has run in this last
+call goes after every due group that hasn't. A lane that stops on time with CI not passed names those groups in its
 stop reason, for the overseer's report. CI's steps get the resources they
 use (an editor): a session whose unit uses one CI here needs tonight is
 told in its prompt when it goes to CI (last call), so it can split what

@@ -9,8 +9,8 @@
 import { describe, test } from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
-import { has, readOr } from "../lib/index.ts";
-import { hold, hoursFor, nextSecond, type Run } from "./inproc.ts";
+import { has, hasnt, readOr } from "../lib/index.ts";
+import { hold, hoursFor, nextSecond, realSleep, type Run } from "./inproc.ts";
 import { loopFactory, order } from "./factory.ts";
 
 const f = loopFactory("lchold");
@@ -51,6 +51,8 @@ async function intoLastCall(name: string) {
   await r.at(3600);
   h.go();
   await r.until("loop: last call,");
+  // (Its look in last call at that moment: due CI waits.)
+  await r.until("loop: waiting: ");
   return r;
 }
 
@@ -87,11 +89,14 @@ describe("three groups due, shared work landing twice in last call: each group's
 
 // Group D's CI took 20 minutes last time. Shared work stays in flight on b past the stop. Last call
 // at 3600 s: D waits while more than its run and 10 minutes are left (until 5400 s), then runs.
+// Meanwhile lane a doesn't start Shared four, whose least session (60 min) would still be running
+// then: the lane is free when the CI runs.
 describe("shared work still in flight with too little time left for a run after it: CI runs anyway, before the stop", () => {
   let r: Run, before = "";
   test("D's CI held, then run before the stop", async () => {
     passed("gd", "Group D", 1200);
     setup("add-unit", "gs/three", "--title", "Shared three"); b.setup(["claim", "gs/three"], asB);
+    setup("add-unit", "gs/four", "--title", "Shared four", "--min-minutes", "60");
     touches("gd");
     r = await intoLastCall("d");
     await r.at(5300);
@@ -104,10 +109,37 @@ describe("shared work still in flight with too little time left for a run after 
     has(before, "last call: CI of Group D waits for shared work in flight to land (Shared three (gs/three) in progress on b)");
     assert.equal(order(before, /ci: Group D \(gd\): lc/), "");
   });
+  test("  the lane started no unit that would run past the hold, saying so", () => {
+    has(before, "1 unit whose usual session (60 min) won't fit in the 30 min left before CI here runs");
+    assert.equal(state("gs/four"), "ready");
+  });
   test("  then ran, with the shared work still in flight", () => {
     has(r.out().slice(before.length), "ci: Group D (gd): lc");
     assert.equal(runs("gd"), 1);
     assert.equal(state("gs/three"), "doing");
   });
   test("  before the stop", () => { has(t("ci", "gd"), "passed (lc)"); });
+});
+
+// The owner's last call (`just fleet last-call`) ends the night now: nothing is held, so due CI
+// runs at once though shared work is in flight on b.
+describe("in the owner's last call, due CI runs at once, shared work in flight or not", () => {
+  let r: Run;
+  test("the owner's last call with shared work in flight: CI runs", async () => {
+    passed("ge", "Group E", 60);
+    // (A touch in the same second as the pass isn't news to it.)
+    await realSleep(1100);
+    setup("ci-touch", "ge", "--why", "shared code changed");
+    fs.mkdirSync(a.at("runs"), { recursive: true }); fs.writeFileSync(a.at("runs/.last-call"), "");
+    // (A stop an hour away: in a timed last call, E would wait for the shared work until 49 min.)
+    r = loop(["--hours", hoursFor(3600)], {}, nextSecond() + 60);
+    await r.until("ci: Group E (ge): lc");
+    await r.at(3600);
+    await r.end();
+  });
+  test("  E's CI ran once, held by nothing", () => {
+    assert.equal(runs("ge"), 1);
+    hasnt(r.out(), "waits for shared work in flight");
+  });
+  test("  the shared work was still in flight", () => { assert.equal(state("gs/three"), "doing"); });
 });

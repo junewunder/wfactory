@@ -83,7 +83,7 @@ export function restart(l: Loop) {
   const SKILL = process.env.FACTORY_SKILL ?? "";
   // A deployed copy is looked up again (factory/skill: `current`); one chosen by hand is kept.
   const env: NodeJS.ProcessEnv = { ...process.env };
-  delete env.FACTORY_LAST_CALL; delete env.FACTORY_LAST_CALL_SINCE; delete env.FACTORY_DEADLINE; delete env.FACTORY_HOST_ONLY;
+  delete env.FACTORY_LAST_CALL; delete env.FACTORY_LAST_CALL_STOP; delete env.FACTORY_HOST_ONLY;
   if (process.env.FACTORY_SKILL_FROM === "deploy") { delete env.FACTORY_SKILL; delete env.FACTORY_SKILL_FROM; }
   // A copy that can't even start (none deployed, a broken copy) is no runner to restart on: go on here.
   const ok = spawnSync("bash", ["-c", '[ -x factory/loop.sh ] && . factory/skill && bash -n "$FACTORY_SKILL/runtime/loop.sh" && "$FACTORY_NODE" "$FACTORY_SKILL/runtime/main.mjs" loop --check'], { env, stdio: "ignore" }).status === 0;

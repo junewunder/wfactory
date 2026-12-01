@@ -591,7 +591,10 @@ fit before the stop (lesson 29). So due CI waits for shared work in flight
 `affected` hook, and whose groups can't be told before it lands) only
 while the time left covers the runs still to come on the machine, by how
 long each took last time, plus ten minutes; then it runs whatever is in
-flight. And a group that ran in this last call goes after every one that
+flight. Meanwhile a lane there starts no unit whose usual session would
+outlast the hold, or a session claimed just before it lapses would keep
+the lane from the CI. The owner's `fleet last-call` ends the night now,
+and holds nothing. And a group that ran in this last call goes after every one that
 hasn't, so each gets one run before any gets a second. Unlike the old
 reserve, the estimate moves nothing but when the hold lapses: last call
 starts when it did, and units are claimed as before. A group with no run

@@ -15,7 +15,7 @@ f.edit("tracker/project.json", (p) => { p.ci = { steps: { drill: { cmd: "just dr
 const now = () => Math.floor(Date.now() / 1000);
 // ci-next --json in last call, its stop s seconds away (none: no stop time given).
 const lc = (s: number | null, add: Record<string, string> = {}) => {
-  const r = t(["ci-next", "--json"], { FACTORY_LAST_CALL: "1", ...(s === null ? {} : { FACTORY_DEADLINE: String(now() + s) }), ...add });
+  const r = t(["ci-next", "--json"], { FACTORY_LAST_CALL: "1", ...(s === null ? {} : { FACTORY_LAST_CALL_STOP: String(now() + s) }), ...add });
   return JSON.parse(r.stdout);
 };
 // Three groups whose CI passed, each run taking 60 s, then touched by shared code landing: due.
@@ -47,6 +47,24 @@ describe("the hold: with time to spare, due CI waits for the shared work in flig
     assert.equal(lc(3 * 60 + 600 - 30).group, "ha");
   });
   test("just more: still held", () => { assert.equal(lc(3 * 60 + 600 + 60).code, 1); });
+  test("meanwhile next passes over a unit whose usual session runs past the hold, and takes one that fits", () => {
+    setup(["drop", "hs/one", "--why", "test"]);
+    setup(["add-unit", "hs/long", "--title", "Shared long", "--min-minutes", "60", "--priority", "10"]);
+    setup(["add-unit", "hs/short", "--title", "Shared short", "--min-minutes", "5"]);
+    const next = (s: number | null) => JSON.parse(t(["next", "--json"], { FACTORY_LAST_CALL: "1", ...(s === null ? {} : { FACTORY_LAST_CALL_STOP: String(now() + s) }) }).stdout);
+    // The hold lapses 20 minutes from now.
+    const held = next(3 * 60 + 600 + 20 * 60), free = next(null);
+    setup(["drop", "hs/long", "--why", "test"]); setup(["drop", "hs/short", "--why", "test"]);
+    assert.equal(held.id, "hs/short");
+    assert.equal(free.id, "hs/long");
+  });
+  test("  with only units that run past it: none, saying why", () => {
+    setup(["add-unit", "hs/long2", "--title", "Shared long two", "--min-minutes", "60"]);
+    const j = JSON.parse(t(["next", "--json"], { FACTORY_LAST_CALL: "1", FACTORY_LAST_CALL_STOP: String(now() + 3 * 60 + 600 + 20 * 60) }).stdout);
+    setup(["drop", "hs/long2", "--why", "test"]);
+    assert.equal(j.code, 1);
+    has(j.why, "won't fit in the 20 min left before CI here runs (last call: it waits that long at most for shared work in flight)");
+  });
   test("not in last call: it runs", () => { assert.equal(JSON.parse(ok(["ci-next", "--json"])).group, "ha"); });
   test("no stop time given: it runs", () => { assert.equal(lc(null).group, "ha"); });
   test("no ci.affected hook: it runs (nothing landing outside a group makes its CI due)", () => {
