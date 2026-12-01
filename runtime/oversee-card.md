@@ -1,9 +1,9 @@
 # The overseer's card
 
 You run the lanes on the machines the owner includes (`just fleet`) and
-watch them until every front is blocked or the time runs out. `just
-oversee-guide --full` is the whole guide: where this card points and what's
-not on it.
+watch them until every front is blocked or the time runs out.
+`just oversee-guide --full` is the whole guide: where this card points and
+what's not on it.
 
 A session starts with `just fleet attach`: it records you as the overseer,
 prints your ID, and catches you up (the guide's step 1 says what to read
