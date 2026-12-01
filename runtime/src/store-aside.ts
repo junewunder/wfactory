@@ -4,20 +4,21 @@ import path from "node:path";
 import { event } from "./events.ts";
 import { tryLock, unlock } from "./sys.ts";
 import { here } from "./store-here.ts";
-import { code, duh, rsync } from "./store-remote.ts";
-import { cat, count, isDir, isFile, L, log, ls, out, rebuilt, rm, rmrf, touch, walk, type Data } from "./store-util.ts";
-import { glock } from "./store-local.ts";
-import { landed, setData, storeOnly, tr, uname, ustate } from "./store-tracker.ts";
+import { code, duh, gitShort, remoteStamp, rsync, run } from "./store-remote.ts";
+import { cat, count, fields, isDir, isFile, L, log, ls, mkdirp, out, plural, rebuilt, rm, rmrf, sameBytes, stat, touch, walk, type Data } from "./store-util.ts";
+import { due, gf, glock, listing, localStamp, markLive, marks, stamped } from "./store-local.ts";
+import { data, heldHere, landed, setData, storeOnly, tr, uname, ustate } from "./store-tracker.ts";
 import { forgetAside } from "./store-copy.ts";
 
 // How what a copy down set aside compares with what replaced it: [replaced by newer, replaced
 // by same-time or older or not a plain file, deleted]. Only the first means an older copy.
-export function asideCounts(a: string, d: Data): [number, number, number] {
+// skip: files left out of the count, as <name>/<path>.
+export function asideCounts(a: string, d: Data, skip = new Set<string>()): [number, number, number] {
   let n = 0, o = 0, g = 0;
   for (const p of d.paths) {
     if (!isDir(`${a}/${p.name}`)) continue;
     for (const e of walk(`${a}/${p.name}`)) {
-      if (e.st.isDirectory()) continue;
+      if (e.st.isDirectory() || skip.has(`${p.name}/${e.rel}`)) continue;
       if (!e.st.isFile()) { o++; continue; }   // a link's time says nothing about what it points to
       const here = `${p.local}/${e.rel}`;
       if (!fs.existsSync(here)) { g++; continue; }
@@ -121,16 +122,116 @@ function retire() {
   for (const a of sets) if (!busy.includes(cat(`${a}/.unit`) ?? "")) rm(`${a}/.unit`, `${a}/.unfiled`);
 }
 
-// aside [sort | audit <set> | drop <set>]. print false: say nothing on stdout (release-idle's sort).
+// Putting a set's files back into the copy here (restore, for a unit's own; putBack, by hand).
+// A file of the set where the copy here has a folder (or the other way round) would stop the copy
+// partway: those paths, looked for before anything is copied.
+export const clashes = (a: string, d: Data) => d.paths.filter((p) => isDir(`${a}/${p.name}`)).flatMap((p) => [...walk(`${a}/${p.name}`)].filter((e) => {
+  const t = stat(`${p.local}/${e.rel}`);
+  return t && (t.isDirectory() !== e.st.isDirectory());
+}).map((e) => `${p.name}/${e.rel}`));
+// The set's files over the copy here, path by path, each as it was (its time, a link as a link).
+// "", or the folder here the copy into failed for (the copy here is then partly written).
+export function overlay(a: string, d: Data): string {
+  for (const p of d.paths) {
+    if (!isDir(`${a}/${p.name}`)) continue;
+    mkdirp(p.local);
+    if (code(run("cp", ["-a", "--", `${a}/${p.name}/.`, `${p.local}/`])) !== 0) return p.local;
+  }
+  return "";
+}
+
+// A set's files go back over the group's copy here, each as it was set aside, the set goes, and
+// the copy owes the store a copy back (as after <unit>), which the lease holder sends at its next
+// look (tend). The group's lock is held. "", or why not: a clash leaves everything as it was, a
+// copy that failed leaves the copy here partly written; either way the set is kept.
+export function putSet(a: string, g: string, d: Data, unit: string): string {
+  const clash = clashes(a, d);
+  if (clash.length) return `${clash.slice(0, 3).join(", ")} is a file in one and a folder in the other`;
+  const n = filesIn(a), sz = duh(a);
+  const failed = overlay(a, d);
+  if (failed) return `copying into ${failed} failed, and the copy here is partly written`;
+  due(g, unit, gitShort());
+  forgetAside(a);
+  rmrf(a);
+  log(`${g}: ${path.basename(a)} put back over the copy here (${plural(n, "file")}, ${sz}); it goes to the store with the next copy back`);
+  return "";
+}
+// Work kept by hand goes over a group's copy here, and from there to the store. What stops that
+// ("" if nothing does): a session or CI run working on the copy; and another machine's lease,
+// since only the lease holder's copy goes to the store (the lease is taken if nobody holds it,
+// so asked last, once nothing else stops it).
+export function busyHere(g: string): string {
+  const live = marks(g, "dirty").filter(markLive).map((f) => f.slice(f.lastIndexOf(".dirty.") + 7));
+  return live.length ? `a session or CI run in ${live.join(", ")} is working on ${g}'s copy here; once it has ended` : "";
+}
+export const leaseHere = (g: string) => heldHere(g) || (code(tr(["lease", "take", g], "ignore")) === 0 && heldHere(g)) ? ""
+  : `another machine holds ${g}'s lease, or origin can't say (\`just tracker leases\`), and only the lease holder's copy goes to the store`;
+// The files in the copy here that a set would go over and that are nowhere else: not as the copy
+// was stamped from the store (stamped), and not the set's own bytes already (a put-back cut short,
+// tried again). As <name>/<path>.
+function wouldLose(a: string, g: string, d: Data): string[] {
+  const was = new Map<string, string>(stamped(g)), lost: string[] = [];
+  const now = new Map<string, string>(listing(d).map((l) => { const f = l.split("\t"); return [`${f[0]}\t${f[1]}`, `${f[2]}\t${f[3]}`]; }));
+  for (const p of d.paths) {
+    if (!isDir(`${a}/${p.name}`)) continue;
+    for (const e of walk(`${a}/${p.name}`)) {
+      const key = `${p.name}\t${e.rel}`, cur = now.get(key);
+      if (e.st.isDirectory() || cur === undefined || was.get(key) === cur) continue;
+      if (!e.st.isFile() || !sameBytes(`${a}/${p.name}/${e.rel}`, `${p.local}/${e.rel}`)) lost.push(`${p.name}/${e.rel}`);
+    }
+  }
+  return lost;
+}
+
+// aside put-back <set>: someone has decided a set nothing accounts for (kind "check") is work to
+// keep. It goes back over the group's copy here (putSet), but only where nothing can be lost by
+// that and the copy back can follow: no session or CI run is working on the copy, no unit's
+// outputs wait to land in it and no copy back is owed already, the copy is the store's current
+// one, each file the set goes over is on the store too (as the copy was stamped) or the set's own
+// already, and this machine holds the group's lease (taken now if it's free). Files only the copy
+// has stay. Anything else is refused with nothing changed (1), saying why. 0: put back; 2: failed.
+function putBack(b: string): number {
+  const a = `${L}/aside/${b}`, g = setGroup(b);
+  glock(g);
+  const no = (why: string) => { console.error(`store: aside put-back: ${b} not put back: ${why}`); return 1; };
+  const k = (cat(`${a}/.kind`) ?? "").trim(), units = unitsOf(a).filter(Boolean).map(uname).join(", ");
+  if (k === "unmerged") return no(`it holds the unfinished outputs of ${units}, which go back by themselves when that unit is claimed on ${here.host} again`);
+  if (k !== "check") return no(k === "units" ? `it holds finished and unfinished outputs of ${units} that can't be told apart, and goes once each has landed or is dropped` : `it's a set of kind "${k}", and only one nothing accounts for (kind "check") is put back by hand`);
+  const d = data([g]);
+  if (!d) { console.error(`store: aside put-back: the tracker can't say where ${g}'s data lives now`); return 2; }
+  const stray = ls(a).filter((n) => !d.paths.some((p) => p.name === n));
+  if (stray.length) return no(`it holds ${stray.join(", ")}, which ${stray.length > 1 ? "aren't data paths" : "isn't a data path"} of ${g} any more`);
+  const busy = busyHere(g);
+  if (busy) return no(busy);
+  const waiting = marks(g, "unmerged").map((f) => fields(f)?.[0] ?? "").map((u) => u ? uname(u) : "a unit");
+  if (waiting.length) return no(`the copy here holds the outputs of ${waiting.join(", ")}, waiting to land, and the set would go in among them; once ${waiting.length > 1 ? "they have" : "it has"} landed and been copied back`);
+  if (isFile(gf(g, "unsent"))) return no(`the copy here owes the store a copy back already, and the set would go in with what that holds; once it has gone (\`just store release-idle\` sends it)`);
+  const rs = remoteStamp(d.remote, g);
+  if (rs === null) { console.error("store: aside put-back: can't read the store"); return 2; }
+  if (rs && rs !== localStamp(g)) return no(`the copy here isn't the store's current one, and a copy back only goes over the copy it came from; \`just store take ${g} --new\` first`);
+  const lost = wouldLose(a, g, d);
+  if (lost.length) return no(`it would go over ${plural(lost.length, "file")} here that changed since the copy was the store's (${lost.slice(0, 3).join(", ")}${lost.length > 3 ? ", …" : ""}), with nothing marking whose work that is`);
+  const clash = clashes(a, d);
+  if (clash.length) return no(`${clash.slice(0, 3).join(", ")} is a file in one and a folder in the other`);
+  const lease = leaseHere(g);
+  if (lease) return no(lease);
+  const why = putSet(a, g, d, `the put-back of ${b}`);
+  if (why) { console.error(`store: aside put-back: ${b}: ${why}; the set is kept`); return 2; }
+  return 0;
+}
+
+// aside [sort | audit <set> | drop <set> | put-back <set>]. print false: say nothing on stdout
+// (release-idle's sort).
 export function aside(args: string[], print = true): number {
   const sub = args[0] ?? "";
   let b = "";
-  if (sub === "audit" || sub === "drop") {
+  if (sub === "audit" || sub === "drop" || sub === "put-back") {
     b = args[1] ?? "";
     if (!b || b.includes("/") || b === "." || b === ".." || !isDir(`${L}/aside/${b}`)) {
       console.error(`store: aside ${sub} <set>: no set "${b}" in ${L}/aside/ (${ls(`${L}/aside`).join(" ")})`); return 2;
     }
-  } else if (!["", "sort", "clear"].includes(sub)) { console.error("store: aside [sort | audit <set> | drop <set>]"); return 2; }
+  } else if (!["", "sort", "clear"].includes(sub)) { console.error("store: aside [sort | audit <set> | drop <set> | put-back <set>]"); return 2; }
+  if (sub === "put-back") return putBack(b);
   if (sub === "drop") {
     glock(setGroup(b));
     const sz = duh(`${L}/aside/${b}`);

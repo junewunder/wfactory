@@ -64,6 +64,19 @@ describe("who runs CI on leased data", () => {
     a.ok(["ci-unclaim", "f5"], { FACTORY_TAG: "ac" });
     assert.equal(leases(), "");
   });
+  // A copy down refused over work the store never saw: the group stays this machine's.
+  test("  unless told to keep it (--keep-lease)", () => {
+    has(tr(a, ["ci-next", "--claim", "--json"], { FACTORY_LEASES: "1", FACTORY_TAG: "ad" }).stdout, '"group":"f5"');
+    a.ok(["ci-unclaim", "f5", "--keep-lease"], { FACTORY_TAG: "ad" });
+    assert.equal(leases(), "f5=a");
+  });
+  test("  and with the store's mark of that refusal there, the CI isn't run on that machine", () => {
+    fs.mkdirSync(a.at("work/.store/groups"), { recursive: true }); fs.writeFileSync(a.at("work/.store/groups/f5.refused"), "x\n");
+    const out = tr(a, ["ci-next", "--json"], { FACTORY_LEASES: "1" }).stdout;
+    fs.rmSync(a.at("work/.store/groups/f5.refused"));
+    has(out, "its data on a holds work the store never saw, and waits for someone to say which copy counts");
+    a.setup(["lease", "release", "f5"]);
+  });
 });
 
 // The loop's records (FACTORY_ACTOR=loop) live as long as its process: a sleep here, killed to kill

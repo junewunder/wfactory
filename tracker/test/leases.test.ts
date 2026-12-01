@@ -80,6 +80,29 @@ describe("leases by hand: --all, --force, --why; unclaim --release-lease; data -
   });
   test("saying why", () => { has(ok(["log", "-n", "1"]), "Lease A: released by testhost: no room here for its data"); });
   test("and the unit is ready again", () => { has(ok(["state", "la/u"]), "ready"); });
+  // A copy down refused over work the store never saw: the group stays this machine's.
+  test("--keep-lease keeps the lease the claim itself took", () => {
+    setup(["claim", "la/u"], { FACTORY_LEASES: "1", FACTORY_TAG: "la3" });
+    ok(["unclaim", "la/u", "--unstarted", "--keep-lease"], { FACTORY_TAG: "la3" });
+    has(holder("la"), "testhost");
+  });
+  test("  (without it, that lease goes with the unit)", () => {
+    setup(["lease", "release", "la"]);
+    setup(["claim", "la/u"], { FACTORY_LEASES: "1", FACTORY_TAG: "la4" });
+    ok(["unclaim", "la/u", "--unstarted"], { FACTORY_TAG: "la4" });
+    assert.equal(holder("la"), "");
+    setup(["lease", "take", "la"]);
+  });
+  const mark = () => f.at("work/.store/groups/la.refused");
+  test("with the store's mark of the refusal here, no unit of the group is offered on this machine", () => {
+    fs.mkdirSync(f.at("work/.store/groups"), { recursive: true }); fs.writeFileSync(mark(), "x\n");
+    assert.ok(!t(["next", "--json"], { FACTORY_LEASES: "1" }).stdout.includes('"id":"la/u"'));
+    has(t(["next", "--group", "la"], { FACTORY_LEASES: "1" }, { merged: true }).stdout, "1 unit of Lease A, whose data on testhost holds work the store never saw: none starts until someone says which copy counts");
+  });
+  test("  and it is again once the mark is gone", () => {
+    fs.rmSync(mark());
+    has(t(["next", "--json", "--group", "la"], { FACTORY_LEASES: "1" }).stdout, '"id":"la/u"');
+  });
   test("lease release --all: every lease of this machine's", () => {
     setup(["claim", "la/u"], { FACTORY_LEASES: "1" });
     setup(["lease", "take", "lb"]);

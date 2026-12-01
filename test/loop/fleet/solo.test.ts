@@ -5,7 +5,7 @@ import { describe, test } from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
-import { workspace, cmd, has, readOr } from "../../lib/index.ts";
+import { workspace, cmd, has, readOr, ownUnits } from "../../lib/index.ts";
 import { CLAUDE } from "../factory.ts";
 
 const w = workspace();
@@ -14,6 +14,7 @@ fs.mkdirSync(w.env.FACTORY_LOCKS!, { recursive: true });
 fs.writeFileSync(w.at("bin/claude"), CLAUDE, { mode: 0o755 });
 w.profile();
 const S = w.init(`solo${process.pid}-solo`);
+ownUnits(`factory-solo${process.pid}-solo`);   // (its lanes, should the file die before they end)
 const fill = (p: string, from: RegExp, to: string) => fs.writeFileSync(path.join(S, p), readOr(path.join(S, p)).replace(from, to));
 fill("docs/factory.md", /<fill[^>]*>/g, "filled"); fill("justfile", /@echo "TODO.*/g, "@true");
 w.setup(["pass", "opening/ready"], S);   // past its opening

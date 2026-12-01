@@ -182,9 +182,17 @@ export async function workUnit(l: Loop, u: Claimed): Promise<"next" | "stop"> {
       if (rc !== 0) {
         // No room: the lease goes too, even one an earlier claim here took (the copy here wasn't
         // current, so nothing in it is unsent), or every lane here would take it again at once.
-        l.locks.dropAll(); trWait(["unclaim", unit, "--unstarted", ...(rc === 1 ? ["--release-lease"] : [])], log, looper);
+        // Refused (3: the copy here holds work the store never saw): the lease stays here, so no
+        // other machine starts the group from the store's older copy.
+        l.locks.dropAll(); trWait(["unclaim", unit, "--unstarted", ...(rc === 1 ? ["--release-lease"] : rc === 3 ? ["--keep-lease"] : [])], log, looper);
         if (c.branches) l.land.toMain();
         l.i--;
+        if (rc === 3) {
+          // The store's own event has told the overseer (store-unseen), and the tracker offers no
+          // unit of the group here while the store's mark stands: nothing to wait for or to say again.
+          log(`${dg}'s data here holds work the store never saw; gave ${title} (${unit}) back, and no unit of ${dg} starts here until someone says which copy counts (the store-unseen event has the commands)`);
+          return "next";
+        }
         if (rc === 1) {
           // Units needing a new lease wait half an hour here, not a claim and a give-back every look.
           log(`no room in this machine's cache for ${dg}'s data; gave ${title} (${unit}) back; every lane here takes only units needing no new lease for 30 min`);
