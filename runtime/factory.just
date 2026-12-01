@@ -138,7 +138,7 @@ oversee *args:
 pause *args:
     @factory/oversee.sh pause "$@"
 
-# Every machine's lanes from one session (docs/machines.md): start | wait | summary | beat | state | events | pause | pause-now | off | on | restart | last-call | tell | stop | usage (factory/fleet.sh --help).
+# Every machine's lanes from one session (docs/machines.md): start | preflight | wait | summary | beat | state | events | pause | pause-now | off | on | restart | last-call | tell | stop | usage (factory/fleet.sh --help).
 [positional-arguments]
 fleet *args:
     @factory/fleet.sh "$@"

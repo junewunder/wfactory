@@ -53,6 +53,7 @@ describe("fleet on this machine: start, heartbeat, stop", () => {
     start = out(["start", "--hours", "0.05", "--no-awake"]);
     has(start, `=== ${HOST} lane 1`);
   });
+  test("  with no pre-flight finding, in a factory with none of the known traps (fleet-preflight.ts)", () => { hasnt(start, "pre-flight"); });
   test("  after updating the machine's skill checkout", () => { has(start, "the skill's checkout: updated"); });
   test("  with FACTORY_SKILL set, lanes run that and nothing is deployed", () => { has(start, "lanes run FACTORY_SKILL"); });
   test("  which has origin's fix", () => { assert.equal(git(w.at("skill"), "log", "--format=%s", "-1"), "a fix"); });
