@@ -36,7 +36,11 @@ export function copyPrivate(addr: string, checkout: string, text: string, env: N
   const f = shq(PRIVATE);
   const script = `cd ${checkout} && mkdir -p "$(dirname ${f})" && t=$(mktemp ${f}.XXXXXX) && cat > "$t" && if cmp -s "$t" ${f}; then rm -f "$t"; echo same; else mv "$t" ${f} && echo copied; fi`;
   const r = spawnSync("ssh", ["-o", "BatchMode=yes", "-o", "ConnectTimeout=15", addr, script], { env, input: text, encoding: "utf8", timeout: 120_000 });
-  if (r.error) return (r.error as NodeJS.ErrnoException).code === "ETIMEDOUT" ? "unreachable" : String(r.error.message);
+  // A broken pipe only says ssh (or the command it ran) was gone before it read all of <text>:
+  // it can't reach the machine, or the command failed first. Its exit status and stderr say which.
+  const code = (r.error as NodeJS.ErrnoException | undefined)?.code;
+  if (code === "ETIMEDOUT") return "unreachable";
+  if (r.error && code !== "EPIPE") return String(r.error.message);
   if (r.status === 255) return "unreachable";
   const said = (r.stdout ?? "").trim();
   if (r.status === 0 && (said === "same" || said === "copied")) return said;

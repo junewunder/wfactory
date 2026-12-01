@@ -416,6 +416,20 @@ is listed, and the lanes' CI proves it.
 - A copy down over a copy not proven to be on the store moves what it
   replaces into `work/.store/aside/`. That's how a migration deletes nothing
   locally.
+- A copy down never replaces work the store never saw (lesson 49): files
+  that `store.rebuilt` doesn't match, changed since the copy was last the
+  store's, and newer than the store's copy. It refuses, the lane gives its
+  unit back, and the overseer is woken to say which copy counts; until then
+  the copy stays refused, whatever the store's copy becomes. It goes by
+  file times, which lesson 8 says never to pick a winner by; it doesn't pick
+  one. A refusal deletes and copies nothing: a file only touched trips it,
+  and costs a person's look. Work with old times doesn't trip it, and gets
+  what every copy down gave before. Nothing is copied back on its strength
+  either: a newer file doesn't show the copy was made from the store's.
+- A set that stays (nothing recorded whose work it holds) keeps the files
+  `store.rebuilt` matches too. Left out, as they are from a set that goes,
+  the set couldn't be put back whole, and putting one back is the only way
+  out when it turns out to hold someone's work (`just store aside put-back`).
 - What's set aside is settled by a rule, with no unit and no question
   (lesson 41). A set is removed only when the store's own record names the
   units whose outputs it holds and the tracker's record says each has landed

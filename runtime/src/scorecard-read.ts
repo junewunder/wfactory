@@ -60,7 +60,7 @@ export const LOG_CMDS = new Set(`add add-group add-unit answer aside-set ask blo
 // review-skipped: from when a branch whose review gave no verdict landed unreviewed).
 // A project's own kinds (tracker/project.json "events") count too.
 export const EVENT_KINDS = new Set([...EVENTS_WAKE, ...EVENTS_SUMMARY, ...EVENTS_PROBLEM,
-  ..."overlong review-skipped store-aside-unfiled store-empty store-moved store-seeded store-up-retried usage-stop".split(" ")]);
+  ..."overlong review-skipped store-aside-unfiled store-empty store-moved store-seeded store-unseen store-up-retried usage-stop".split(" ")]);
 
 const read = (f: string): string | null => { try { return fs.readFileSync(f, "utf8"); } catch { return null; } };
 // A transcript's last result line (the CLI's stream-json: total_cost_usd is the whole run's), read

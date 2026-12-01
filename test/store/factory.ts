@@ -107,10 +107,12 @@ export function storeFactory(lanes: string[]) {
   const st = (p: string) => path.join(S, p);
   // The unit the store's copy of a group is stamped with ("" if none).
   const stamp = (g: string) => { try { return String(JSON.parse(fs.readFileSync(st(`stamps/${g}.json`), "utf8")).unit); } catch { return ""; } };
-  // Data put on the store by hand for a group: out/pad.bin, 100 KB, stamped as a seed from c.
+  // Data put on the store by hand for a group: out/pad.bin, 100 KB, stamped as a seed from c, the
+  // file a day older than its stamp (a store's copy is never newer than the stamp that follows it).
   const onStore = (g: string) => {
     fs.mkdirSync(st(`groups/${g}/out`), { recursive: true });
     fs.writeFileSync(st(`groups/${g}/out/pad.bin`), crypto.randomBytes(100000));
+    fs.utimesSync(st(`groups/${g}/out/pad.bin`), Date.parse("2025-12-31T00:00:00Z") / 1000, Date.parse("2025-12-31T00:00:00Z") / 1000);
     fs.writeFileSync(st(`stamps/${g}.json`), JSON.stringify({ unit: "seed", commit: "x", host: "c", at: "2026-01-01T00:00:00Z", bytes: 100000 }) + "\n");
   };
   // An hour passing, for the leases' and claims' heartbeats: every moment recorded in the tracker's
