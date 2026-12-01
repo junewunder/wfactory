@@ -114,10 +114,13 @@ store.rebuilt doesn't match, that aren't as the copy was last stamped (changed
 or added since; with no stamp, or one that didn't mirror the store, every
 file), and that are newer than the store's copy (its stamp's time; a stamp with
 no time, from a copy back cut short, counts every such file). If there are any
-(work done by hand with no store command, say), the take fails with nothing
-copied and the copy here left as it is, the lane gives its unit back, and an
-event (store-unseen) says how many files and how new the newest is, once for
-as long as that's the same. Nothing is copied back for it either: a newer file
+(work done by hand with no store command, say), the take is refused (exit 3)
+with nothing copied and the copy here left as it is. The lane gives its unit
+back and keeps the group's lease on this machine, and no unit or CI of the
+group starts here while the refusal stands. No other machine starts from the
+store's older copy while that lease is alive: like any lease, it goes stale
+half an hour after this machine's lanes stop. An event (store-unseen) says how
+many files and how new the newest is, once for as long as that's the same. Nothing is copied back for it either: a newer file
 doesn't show the copy here was made from the store's. Once refused, the copy
 stays refused, even after another machine's copy back has made the store's
 copy the newer one, until someone says which copy counts, on that machine,
@@ -155,8 +158,8 @@ Usage:
   factory/store.sh take <group> --unit <id> [--new] [--mark <unit> <pid>]  a claimed unit's data (--mark:
                                    then mark it as worked on by that session, as \`dirty\`): with --new (the claim
                                    took a new lease) make room and copy down unless current; then
-                                   the unit's inputs. Exit 1: no room; other non-zero: failed, or
-                                   refused over work the store never saw (above).
+                                   the unit's inputs. Exit 1: no room; 3: refused over work the
+                                   store never saw (above); other non-zero: failed.
   factory/store.sh take <group> --new (--keep | --replace)  by hand, after such a refusal: copy down
                                    anyway, and put the work here back on top of the store's copy
                                    (--keep) or keep it aside (--replace); see above

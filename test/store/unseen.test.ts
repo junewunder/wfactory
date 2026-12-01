@@ -13,11 +13,11 @@ import fs from "node:fs";
 import path from "node:path";
 import crypto from "node:crypto";
 import { has, hasnt, chomp, readOr } from "../lib/index.ts";
-import { EVENTS_SUMMARY } from "../../runtime/src/fleet-help.ts";
+import { EVENTS_PROBLEM, EVENTS_SUMMARY } from "../../runtime/src/fleet-help.ts";
 import { storeFactory } from "./factory.ts";
 
 const f = storeFactory(["a", "b", "c"]);
-const { add, store, state, leases, st, asides, write, touch, group } = f;
+const { add, store, state, leases, st, asides, write, touch, group, tr } = f;
 const [a, b, c] = f.lanes;
 type Lane = typeof a;
 const pid = String(process.pid);
@@ -61,11 +61,29 @@ f.anHourLater();
 add("f3/u1", "--reads", "none"); a.setup(["edit", "f3/u1", "--priority", "100"]);
 
 describe("a lease taken by hand, outputs written with no marks, the lease left stale, then a lane's take", () => {
+  let out = "";
+  // A lane claims the unit (taking the stale lease over) and asks for its data.
+  test("the lane's copy down is refused: the loop gives the unit back, and the group's lease stays on this machine", () => {
+    out = a.loop(["--max", "1", "--hours", "0.004"]);
+    has(out, "f3's data here holds work the store never saw; gave Unit u1 of f3 (f3/u1) back");
+    assert.equal(state("f3/u1"), "ready");
+    has(leases(), "f3=a");
+  });
+  test("  with no word of a store it couldn't reach: the store's own event told it", () => { hasnt(a.events(), "store-down"); });
+  test("  the lane is offered no unit of the group while the refusal stands: one give-back, not one each look", () => {
+    assert.equal(out.split("gave Unit u1 of f3").length - 1, 1);
+    const n = tr(a, ["next", "--json"], { FACTORY_LEASES: "1" });
+    hasnt(n.stdout, '"id":"f3/u1"'); has(n.stdout + n.stderr, "holds work the store never saw: none starts until someone says which copy counts");
+  });
+  test("  nor is another machine's lane, which would start from the store's older copy", () => {
+    const n = tr(b, ["next", "--json"], { FACTORY_LEASES: "1" });
+    hasnt(n.stdout, '"id":"f3/u1"'); has(n.stdout + n.stderr, "leased by a");
+  });
   let r = { code: 0, stdout: "", stderr: "" };
-  // As the loop runs it for a unit claimed with a new lease.
-  test("the take is refused, with the code the loop gives the unit back on", () => {
+  // The take as the loop runs it for a claimed unit, by itself, for its code and what it says.
+  test("the take is refused, with a code of its own", () => {
     r = store(a, ["take", "f3", "--unit", "f3/u1", "--mark", "f3/u1", pid, "--new"]);
-    assert.equal(r.code, 2, r.stderr);
+    assert.equal(r.code, 3, r.stderr);
   });
   test("  the outputs are still in work/, each as it was", () => { assert.deepEqual(copyOf(a, "f3"), hand); });
   test("  nothing is set aside, and nothing marks a session on the copy", () => { assert.deepEqual([asides(a, "f3"), marksOf(a, "f3")], [[], ["f3.refused"]]); });
@@ -75,21 +93,16 @@ describe("a lease taken by hand, outputs written with no marks, the lease left s
     has(a.events(), "the newest, out/sub/stage one.ok, is from 2026-06-02 08:30)");
   });
   test("  and the two ways out, on that machine", () => { has(a.events(), "`just store take f3 --new --keep` keeps that work"); has(a.events(), "`just store take f3 --new --replace` lets the store's copy replace it"); });
-  test("  which wakes the overseer", () => { assert.ok(!EVENTS_SUMMARY.includes("store-unseen")); });
+  test("  which wakes the overseer, and is listed with what went wrong", () => { assert.ok(!EVENTS_SUMMARY.includes("store-unseen")); assert.ok(EVENTS_PROBLEM.includes("store-unseen")); });
   test("  a CI run's take is refused the same way, and marks nothing", () => {
-    assert.equal(store(a, ["take", "f3", "--mark", "ci", pid, "--new"]).code, 2);
+    assert.equal(store(a, ["take", "f3", "--mark", "ci", pid, "--new"]).code, 3);
     assert.deepEqual([copyOf(a, "f3"), marksOf(a, "f3")], [hand, ["f3.refused"]]);
-  });
-  test("the loop gives the unit back", () => {
-    a.loop(["--max", "1", "--hours", "0.004"]);
-    has(a.events(), "store-down\tcouldn't copy f3's data down to a for Unit u1 of f3 (f3/u1)");
-    assert.equal(state("f3/u1"), "ready");
   });
   test("  with the outputs still as they were", () => { assert.deepEqual(copyOf(a, "f3"), hand); });
   test("  and the refusal told once, for as long as what it found is the same", () => { assert.equal(count(a.events(), "store-unseen"), 1); });
   test("  a file changed since is told again", () => {
     touch(a.at("work/out/f3/model.bin"), LAST + 60e3);
-    assert.equal(store(a, ["take", "f3", "--unit", "f3/u1", "--new"]).code, 2);
+    assert.equal(store(a, ["take", "f3", "--unit", "f3/u1", "--new"]).code, 3);
     assert.equal(count(a.events(), "store-unseen"), 2);
     touch(a.at("work/out/f3/model.bin"), WORK);
   });
@@ -113,7 +126,7 @@ describe("take --keep: the store's copy comes down under the work, which then go
   });
   test("  the copy is the work, each file as it was, with the file only the store had", () => { assert.deepEqual(copyOf(a, "f3"), onTop(hand, "f3")); });
   test("  nothing is left aside, and no event says anything was", () => { assert.deepEqual(asides(a, "f3"), []); assert.equal(count(a.events(), "store-aside"), 0); });
-  test("  this machine holds the group's lease, taken for it (the lane's went with its unit)", () => { has(leases(), "f3=a"); });
+  test("  this machine still holds the group's lease", () => { has(leases(), "f3=a"); });
   test("  and the copy owes the store a copy back, so nothing replaces it or releases the lease", () => {
     assert.ok(fs.existsSync(a.at("work/.store/groups/f3.unsent")));
     has(store(a, ["status"]).stdout, "worked on since its last copy back, leased here");
@@ -127,6 +140,11 @@ describe("take --keep: the store's copy comes down under the work, which then go
     const t = store(a, ["take", "f3", "--unit", "f3/u1", "--new"]);
     assert.equal(t.code, 0, t.stderr);
     assert.deepEqual(copyOf(a, "f3"), onTop(hand, "f3"));
+  });
+  test("  and once this machine's lanes have stopped and let the lease go, another machine is offered the unit", () => {
+    assert.equal(store(a, ["leave"]).code, 0);
+    hasnt(leases(), "f3=");
+    has(tr(b, ["next", "--json"], { FACTORY_LEASES: "1" }).stdout, '"id":"f3/u1"');
   });
 });
 
@@ -144,7 +162,7 @@ describe("take --keep over a copy the store has moved on from", () => {
     write(st(`stamps/${g}.json`), `{"unit":"${g}/other","commit":"y","host":"d","at":"2026-03-02T00:00:00Z","bytes":27}\n`);
     write(c.at(`work/out/${g}/hand.txt`), "written by hand since\n");
     if (mark) write(c.at(`work/.store/groups/${g}.unsent`), "");
-    assert.equal(store(c, ["take", g, "--new"]).code, 2);
+    assert.equal(store(c, ["take", g, "--new"]).code, 3);
     const r = store(c, ["take", g, "--new", "--keep"]);
     assert.equal(r.code, 0, r.stderr);
   };
@@ -206,7 +224,7 @@ describe("take --replace: the store's copy comes down, and all of what it replac
   test("refused first, as on any machine", () => {
     onStore("f2");
     hand2 = byHand(b, "f2");
-    assert.equal(store(b, ["take", "f2", "--new"]).code, 2);
+    assert.equal(store(b, ["take", "f2", "--new"]).code, 3);
     assert.deepEqual(copyOf(b, "f2"), hand2);
   });
   test("asked to replace it, the copy down goes ahead", () => {
@@ -328,16 +346,16 @@ describe("a copy that owes a copy back to a store that moved on", () => {
     write(c.at("work/.store/groups/f4.unsent"), "");
     write(st("stamps/f4.json"), '{"unit":"f4/z","commit":"x","host":"d","at":"2026-01-02T00:00:00Z","bytes":10}\n');
     const r = store(c, ["take", "f4", "--new"]);
-    assert.equal(r.code, 2, r.stderr); has(c.events(), "store-unseen\tf4's copy on c holds 1 file the store never saw");
+    assert.equal(r.code, 3, r.stderr); has(c.events(), "store-unseen\tf4's copy on c holds 1 file the store never saw");
   });
   test("  and stays refused at a take under the same lease (no --new), though the copy is worked on", () => {
     const r = store(c, ["take", "f4"]);
-    assert.equal(r.code, 2, r.stderr); hasnt(r.stderr, "the copy here is the newest");
+    assert.equal(r.code, 3, r.stderr); hasnt(r.stderr, "the copy here is the newest");
   });
   test("  the file and the copy back owed stay", () => { assert.equal(`${readOr(c.at("work/out/f4/late.txt")).length > 0} ${fs.existsSync(c.at("work/.store/groups/f4.unsent"))} ${asides(c, "f4").length}`, "true true 0"); });
   test("once refused it stays refused, though another machine's copy back makes the store's copy the newer one", () => {
     write(st("stamps/f4.json"), '{"unit":"f4/z","commit":"x","host":"d","at":"2031-01-01T00:00:00Z","bytes":10}\n');
-    assert.equal(store(c, ["take", "f4", "--new"]).code, 2);
+    assert.equal(store(c, ["take", "f4", "--new"]).code, 3);
     has(c.events(), "f4's copy on c holds work the store never saw (1 file when a copy down was first refused over it");
     has(c.events(), "the store's copy has been written again since: f4/z from d");
     assert.equal(`${readOr(c.at("work/out/f4/late.txt")).length > 0} ${asides(c, "f4").length}`, "true 0");
@@ -355,10 +373,11 @@ describe("a build by hand, refused, then overtaken by another machine's copy bac
   test("is still refused, and still there", () => {
     group("f14"); f.onStore("f14");
     write(c.at("work/out/f14/pad.bin"), "built by hand\n");
-    assert.equal(store(c, ["take", "f14", "--new"]).code, 2);
+    // (With no room in the cache for it either: refused first, so no other group's copy is deleted to make room.)
+    assert.equal(store(c, ["take", "f14", "--new"], { FACTORY_CACHE: "1K" }).code, 3);
     touch(st("groups/f14/out/pad.bin"), Date.parse("2030-12-31T00:00:00Z"));
     write(st("stamps/f14.json"), '{"unit":"f14/z","commit":"x","host":"d","at":"2031-01-01T00:00:00Z","bytes":10}\n');
-    assert.equal(store(c, ["take", "f14", "--new"]).code, 2);
+    assert.equal(store(c, ["take", "f14", "--new"]).code, 3);
     assert.equal(readOr(c.at("work/out/f14/pad.bin")), "built by hand\n");
   });
   test("  and kept when the copy down is asked for", () => {
@@ -376,9 +395,31 @@ describe("a store stamp with no time (another machine's copy back cut short)", (
     write(st("stamps/f8.json"), '{"copying":"f8/q","host":"d"}\n');
     write(c.at("work/out/f8/old.txt"), "old work\n"); touch(c.at("work/out/f8/old.txt"), OLD);
     const r = store(c, ["take", "f8", "--new"]);
-    assert.equal(r.code, 2, r.stderr); has(c.events(), "f8's copy on c holds 1 file the store never saw"); has(c.events(), "its stamp without a time");
+    assert.equal(r.code, 3, r.stderr); has(c.events(), "f8's copy on c holds 1 file the store never saw"); has(c.events(), "its stamp without a time");
   });
   test("  and nothing says the torn copy was copied down", () => { hasnt(c.events(), "store-torn"); assert.equal(readOr(c.at("work/out/f8/old.txt")), "old work\n"); });
+});
+
+// A group's CI is due on a copy that holds work the store never saw: the loop gives the run back
+// as it does a unit, the lease kept, and the tracker offers that machine no CI of the group after.
+describe("a CI run's copy down, refused in the loop", () => {
+  let out = "";
+  test("the run is given back, the lease stays, and nothing says the store couldn't be reached", () => {
+    f.drop("f3/u1");
+    f.editMain("tracker/project.json", (j) => { j.ci = { steps: { drill: { cmd: "echo drilled" } } }; j.min_unit_minutes = 0; });
+    group("f15"); onStore("f15"); a.setup(["edit-group", "f15", "--ci", "drill"]);
+    add("f15/c1", "--reads", "none", "--data", "none"); a.setup(["done", "f15/c1", "--evidence", "test"]);
+    write(a.at("work/out/f15/pad.bin"), "built by hand\n");
+    out = a.loop(["--max", "1", "--hours", "0.004"]);
+    has(out, "ci: f15's data here holds work the store never saw; Fighter f15's CI waits until someone says which copy counts");
+    has(leases(), "f15=a");
+    hasnt(a.events(), "store-down");
+    assert.equal(readOr(a.at("work/out/f15/pad.bin")), "built by hand\n");
+  });
+  test("  once, not at each look: the tracker says why the CI doesn't run there", () => {
+    assert.equal(out.split("f15's data here holds work").length - 1, 1);
+    has(tr(a, ["ci-next", "--json"], { FACTORY_LEASES: "1" }).stdout, "its data on a holds work the store never saw");
+  });
 });
 
 f.notBroken();
