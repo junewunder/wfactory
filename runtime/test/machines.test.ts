@@ -137,14 +137,19 @@ test("a private file's row takes the committed one's place, and its other rows c
 });
 
 // fleet start's copy of the private file to another machine's checkout, over ssh's stdin: an ssh
-// that runs the command here, in a checkout of its own.
-test("copyPrivate writes the other checkout's private file, and leaves it alone when it's the same", () => {
+// that runs the command here, in a checkout of its own, and exits 255 at once, reading nothing,
+// for the address "nowhere".
+function fakeSsh() {
   const sub = fs.mkdtempSync(path.join(dir, "copy-"));
   const bin = path.join(sub, "bin"), there = path.join(sub, "there");
   fs.mkdirSync(bin); fs.mkdirSync(there);
   // ssh [-o x]... <addr> <command>: the command, run by sh here.
   fs.writeFileSync(path.join(bin, "ssh"), '#!/bin/sh\nwhile [ "$1" = -o ]; do shift 2; done\n[ "$1" = nowhere ] && exit 255\nshift\nexec sh -c "$1"\n', { mode: 0o755 });
-  const env = { ...process.env, PATH: `${bin}:${process.env.PATH}` };
+  return { sub, there, env: { ...process.env, PATH: `${bin}:${process.env.PATH}` } };
+}
+
+test("copyPrivate writes the other checkout's private file, and leaves it alone when it's the same", () => {
+  const { sub, there, env } = fakeSsh();
   const pf = path.join(there, "docs/machines.private.md");
   assert.equal(copyPrivate("tern", there, "rows\n", env), "copied");
   assert.equal(fs.readFileSync(pf, "utf8"), "rows\n");
@@ -154,4 +159,14 @@ test("copyPrivate writes the other checkout's private file, and leaves it alone 
   assert.deepEqual(fs.readdirSync(path.dirname(pf)), ["machines.private.md"]);
   assert.equal(copyPrivate("nowhere", there, "x\n", env), "unreachable");
   assert.match(copyPrivate("tern", path.join(sub, "missing"), "x\n", env), /missing|No such/);
+});
+
+// An ssh that's gone before it reads its stdin (it can't reach the machine, or the command failed
+// first) breaks the pipe the rows go down. Rows far past a pipe's buffer make that happen every
+// time: what copyPrivate says still comes from ssh's exit status and stderr, not the broken pipe.
+test("copyPrivate says unreachable, or why the command failed, when ssh didn't read the rows", () => {
+  const { sub, env } = fakeSsh();
+  const rows = "| m | m | 1 | any | ~/f |\n".repeat(64 * 1024);   // 1.5 MB
+  assert.equal(copyPrivate("nowhere", sub, rows, env), "unreachable");
+  assert.match(copyPrivate("tern", path.join(sub, "missing"), rows, env), /missing|No such/);
 });
