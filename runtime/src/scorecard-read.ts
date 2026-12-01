@@ -20,11 +20,13 @@ import { host as hostOf } from "./sys.ts";
 // One row of a lane's runs/index.tsv: a session, or a group's CI run (ci). started is epoch
 // seconds; end is started plus its whole minutes. own: a session's own seconds, from its start to
 // its transcript's last line (what the loop did after it, landing its branch, is the rest of the
-// row's minutes); null without a transcript that says. removed: a removed clone's row, kept
-// without its transcripts or its reviews'.
+// row's minutes); null without a transcript that says. Read when first asked for, so a card for
+// a period reads only that period's transcripts. removed: a removed clone's row, kept without its
+// transcripts or its reviews'.
 export interface Row { lane: string; started: number; end: number; tag: string; unit: string; title: string; result: string; cost: number | null; minutes: number; ci: boolean; own: number | null; removed: boolean }
 // One run of the landing review on a lane here (runs/review/<when>-<unit>/): when it started
-// (epoch seconds), the unit as its folder names it, and what it cost (null: its transcript has no result).
+// (epoch seconds), the unit as its folder names it, and what it cost (null: its transcript has no
+// result), read when first asked for.
 export interface Review { lane: string; started: number; unit: string; cost: number | null }
 // One line of a lane's runs/events.log: t is epoch seconds (the minute it names), unit its sixth
 // field if it has one.
@@ -63,8 +65,8 @@ export const EVENT_KINDS = new Set([...EVENTS_WAKE, ...EVENTS_SUMMARY, ...EVENTS
 const read = (f: string): string | null => { try { return fs.readFileSync(f, "utf8"); } catch { return null; } };
 // A transcript's last result line (the CLI's stream-json: total_cost_usd is the whole run's), read
 // from the file's end, and when it was written: the line's written_at if it has one, else the file's
-// last change. null: no transcript, or no result in it.
-const TAIL = 1 << 20;
+// last change. null: no transcript, or no result in it. The end first (a result line is a few
+// kilobytes), then more of the file, then all of it.
 export function lastResult(f: string): { res: Record<string, unknown>; at: number } | null {
   let fd: number;
   try { fd = fs.openSync(f, "r"); } catch { return null; }
@@ -77,11 +79,20 @@ export function lastResult(f: string): { res: Record<string, unknown>; at: numbe
       for (let i = ls.length - 1; i >= 0; i--) if (ls[i].includes('"type":"result"')) { const r = parse<Record<string, unknown>>(ls[i]); if (r && r.type === "result") return r; }
       return null;
     };
-    const res = (st.size > TAIL ? find(st.size - TAIL) : null) ?? find(0);
+    let res: Record<string, unknown> | null = null;
+    for (const tail of [1 << 16, 1 << 20, Infinity]) {
+      res = find(Math.max(0, st.size - tail));
+      if (res || tail >= st.size) break;
+    }
     if (!res) return null;
     const w = typeof res.written_at === "string" ? Date.parse(res.written_at) : NaN;
     return { res, at: Math.floor((Number.isNaN(w) ? st.mtimeMs : w) / 1000) };
   } catch { return null; } finally { fs.closeSync(fd); }
+}
+// o[k], worked out by get the first time it's read.
+function lazy<T extends object, K extends keyof T>(o: T, k: K, get: () => T[K]) {
+  let v: T[K] | undefined, done = false;
+  Object.defineProperty(o, k, { enumerable: true, get: () => { if (!done) { v = get(); done = true; } return v as T[K]; } });
 }
 const parse = <T>(text: string | null): T | null => { if (text === null) return null; try { return JSON.parse(text) as T; } catch { return null; } };
 
@@ -149,17 +160,20 @@ export function readRecords(env: NodeJS.ProcessEnv, cwd: string): Records {
       const m = /^(.*) \(([^()]+)\)$/.exec(f[3]);
       const ci = f[4].startsWith("CI ") && f[5] === "" && f[6] === "";
       const cost = f[6] === "" ? null : Number(f[6]);
-      const done = ci ? null : lastResult(path.join(d, `${f[0]}-${f[1]}.jsonl`));
-      rows.push({ lane, started: t, end: t + mins * 60, tag: f[1], unit: ci ? "" : m?.[2] ?? "", title: m?.[1] ?? f[3], result: f[4], cost: Number.isFinite(cost) ? cost : null, minutes: mins, ci,
-        own: done && done.at >= t ? done.at - t : null, removed: wasRemoved });
+      const row: Row = { lane, started: t, end: t + mins * 60, tag: f[1], unit: ci ? "" : m?.[2] ?? "", title: m?.[1] ?? f[3], result: f[4], cost: Number.isFinite(cost) ? cost : null, minutes: mins, ci,
+        own: null, removed: wasRemoved };
+      const tf = path.join(d, `${f[0]}-${f[1]}.jsonl`);
+      if (!ci) lazy(row, "own", () => { const x = lastResult(tf); return x && x.at >= t ? x.at - t : null; });
+      rows.push(row);
     }
     let rd: string[] = [];
     try { rd = fs.readdirSync(path.join(d, "review")).sort(); } catch {}
     for (const r of rd) {
       const m = /^(\d{8}-\d{6})-(.+)$/.exec(r), t = m ? startedAt(m[1]) : null;
       if (!m || t === null) { unknown.push({ where: `${lane}'s reviews`, what: `a folder that isn't a review's (${r})` }); continue; }
-      const c = Number(lastResult(path.join(d, "review", r, "review.jsonl"))?.res.total_cost_usd);
-      reviews.push({ lane, started: t, unit: m[2], cost: Number.isFinite(c) ? c : null });
+      const rv: Review = { lane, started: t, unit: m[2], cost: null }, rf = path.join(d, "review", r, "review.jsonl");
+      lazy(rv, "cost", () => { const c = Number(lastResult(rf)?.res.total_cost_usd); return Number.isFinite(c) ? c : null; });
+      reviews.push(rv);
     }
     for (const l of (evs ?? "").split("\n")) {
       if (!l.trim()) continue;

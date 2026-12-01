@@ -292,7 +292,7 @@ that passed at its last run and fails now. A project's CI that records its
 checks one by one says so with a `ci-checks-new` event, a line it adds to
 the lane's `runs/events.log` as the lanes write theirs (time, host, lane,
 kind, message, tab-separated), with a message in this form, which `just
-scorecard` and `just fleet summary` read: `<group title> (<group>): <n>
+scorecard` reads (`just fleet summary` quotes it): `<group title> (<group>): <n>
 check(s) newly fail in CI's <step> step at <commit>: <check>, <check>.`,
 then anything else (where each check said why, the units landed since).
 Nothing is filed for it: it wakes the overseer, who tells the owner; `fleet

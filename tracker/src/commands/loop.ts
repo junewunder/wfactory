@@ -508,7 +508,7 @@ C.lease = (a) => {
         return mutate((T2) => {
           const t = now(), recs2 = beatRecords(T2);
           for (const l of T2.leases) if (l.host === HOST) { l.beat = t; T2.dirty.add("leases"); }
-          for (const [r, g] of deadCi(T2, recs2)) { r.ended = t; T2.dirty.add("group:" + g.id); log(T2, "ci-lost", null, `${g.title}: CI's lane on ${HOST} is gone (session ${r.by})`); }
+          for (const [r, g] of deadCi(T2, recs2)) { r.ended = t; T2.dirty.add("group:" + g.id); log(T2, "ci-lost", null, `${g.title}: CI's lane on ${HOST} is gone (session ${r.by})`, { more: { group: g.id } }); }
           if (recs2.some(([r]) => claimAlive(T2, r))) { T2.hosts[HOST] = t; T2.dirty.add("leases"); }
           return 0;
         }, { strict: true });

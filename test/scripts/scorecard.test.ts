@@ -389,6 +389,22 @@ describe("checks newly failing in group CI", () => {
     assert.deepEqual([j.figures["ci.checks_new.events"], j.figures["ci.checks_new.count"]], [3, 13]);
     has(run([], env, d).out, "13 in 2 groups, found by 3 step runs: Alpha (alpha), 10: a1, a2, a3, a4 and 6 more; Beta (beta), 3: test fine_one, test fine_two, lint");
   });
+  test("a group whose checks were counted but none named says so", () => {
+    const { d, env } = fixture();
+    fs.appendFileSync(path.join(d, "runs/events.log"), "2026-11-01 15:00\tfxhost\t1\tci-checks-new\tGamma (gamma): 5 check(s) newly fail in CI's test step at eeee555: and 5 more. Nothing is filed\n");
+    has(run([], env, d).out, "Gamma (gamma), 5: none named");
+  });
+  test("a card for a period reads only that period's transcripts", () => {
+    const { d, env } = fixture();
+    const reads: string[] = [];
+    const real = fs.openSync;
+    const m = mock.method(fs, "openSync", function (this: unknown, ...a: Parameters<typeof fs.openSync>) {
+      if (String(a[0]).endsWith(".jsonl")) reads.push(path.basename(String(a[0])));
+      return real.apply(this, a);
+    } as typeof fs.openSync);
+    try { run(["--json", "--since", "2026-11-01 13:00"], env, d); } finally { m.mock.restore(); }
+    assert.deepEqual(reads.sort(), ["20261101-131000-s10.jsonl", "20261101-145000-s11.jsonl", "review.jsonl", "review.jsonl"]);
+  });
   test("understood: not under unknown", () => {
     const { d, env } = fixture();
     const j = JSON.parse(run(["--json"], env, d).out);
@@ -403,9 +419,13 @@ describe("checks newly failing in group CI", () => {
     hasnt(r.out, "Not understood");
   });
   test("a message's parts", () => {
-    assert.deepEqual(checksNew("Group X (x): 1 check(s) newly fail in CI's check step at 1f0da56 (they passed at 306494c): just lint. Units landed since: g/one, g/two. What each said: work/logs/x/checks-check.tsv on box. Nothing is filed"),
-      { title: "Group X", group: "x", step: "check", n: 1, names: ["just lint"] });
-    assert.deepEqual(checksNew("X (x): 2 check(s) newly fail in CI's mod step at 1ba8caf: move test x:a.b, move test x:c"), { title: "X", group: "x", step: "mod", n: 2, names: ["move test x:a.b", "move test x:c"] });
+    assert.deepEqual(checksNew("Group X (x): 1 check(s) newly fail in CI's lint step at aaaa111 (they passed at bbbb222): make lint. Units landed since: g/one, g/two. What each said: work/logs/x/checks-lint.tsv on box. Nothing is filed"),
+      { title: "Group X", group: "x", step: "lint", n: 1, names: ["make lint"] });
+    assert.deepEqual(checksNew("X (x): 2 check(s) newly fail in CI's test step at cccc333: suite x:a.b, suite x:c"), { title: "X", group: "x", step: "test", n: 2, names: ["suite x:a.b", "suite x:c"] });
+    // (A name with ", " in it: more names than checks, so the list is one name.)
+    assert.deepEqual(checksNew("X (x): 1 check(s) newly fail in CI's test step at dddd444: test_add[1, 2]. Nothing is filed")!.names, ["test_add[1, 2]"]);
+    // (None named, only counted.)
+    assert.deepEqual(checksNew("X (x): 5 check(s) newly fail in CI's test step at dddd444: and 5 more.")!.names, []);
     assert.equal(checksNew("X (x): CI broke"), null);
   });
 });

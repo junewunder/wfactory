@@ -112,3 +112,14 @@ describe("group CI: group, steps, step", () => {
     assert.deepEqual(one("ci-touch").groups, ["cg", "ch"]);
   });
 });
+
+// Every group CI line, including those the tests above don't reach (ci-split, ci-known,
+// ci-fix-shared, a fix's ci-retry, ci-lost): each call that writes one passes its group.
+test("every ci-* line the tracker writes passes its group", async () => {
+  const fs = await import("node:fs"), path = await import("node:path");
+  const dir = path.join(import.meta.dirname, "..", "src");
+  const calls = fs.readdirSync(dir, { recursive: true }).map(String).filter((f) => f.endsWith(".ts"))
+    .flatMap((f) => fs.readFileSync(path.join(dir, f), "utf8").split("\n").filter((l) => /\blog\(T\w*, "ci-/.test(l)).map((l) => `${f}: ${l.trim()}`));
+  assert.ok(calls.length >= 14, calls.join("\n"));
+  assert.deepEqual(calls.filter((l) => !/more: \{ (group|groups): /.test(l)), []);
+});

@@ -22,14 +22,17 @@ const sentBackTwiceLine = (e: LogEntry) => e.cmd === "block" && (e.reason !== un
 const checkDone = (e: LogEntry) => e.cmd === "check" && (e.done !== undefined ? e.done === true : CHECK_DONE.test(e.text));
 const strs = (x: unknown) => (Array.isArray(x) ? x.filter((s): s is string => typeof s === "string") : null);
 
-// A ci-checks-new event's message, as a project's CI writes it (fleet-help.ts, Events): the group,
-// the step, how many checks and their names (the last may end "and N more").
+// A ci-checks-new event's message, as a project's CI writes it (docs/scaling-out.md, "Checks newly
+// failing"): the group, the step, how many checks and their names (the last may end "and N more").
+// More names than the count says (a name with ", " in it) can't be told apart: then the list is
+// one name, as it stands.
 const CHECKS_NEW = /^(.*) \(([^()\s]+)\): (\d+) checks?(?:\(s\))? newly fails? in CI's (\S+) step at [^:]*: (.*)$/;
 export function checksNew(msg: string): { title: string; group: string; step: string; n: number; names: string[] } | null {
   const m = CHECKS_NEW.exec(msg);
   if (!m) return null;
-  const names = m[5].split(/\.(?: |$)/)[0].split(", ").map((x) => x.replace(/ and \d+ more$/, "").trim()).filter(Boolean);
-  return { title: m[1], group: m[2], step: m[4], n: Number(m[3]), names };
+  const list = m[5].split(/\.(?: |$)/)[0], n = Number(m[3]);
+  const names = list.split(", ").map((x) => x.replace(/(?:^| )and \d+ more$/, "").trim()).filter(Boolean);
+  return { title: m[1], group: m[2], step: m[4], n, names: names.length > n ? [list.replace(/ and \d+ more$/, "")] : names };
 }
 
 // unrecorded: a line on what the records don't hold (`fleet summary` leaves it out). of: what its
@@ -377,7 +380,10 @@ export function score(R: Records, since: number | null): Card {
   figures["ci.checks_new.events"] = cn.length;
   figures["ci.checks_new.count"] = checks;
   if (cn.length) {
-    const named = gs.map((g) => { const ns = [...g.names]; return `${g.title} (${g.id}), ${g.count}: ${ns.slice(0, 4).join(", ")}${g.count > 4 ? ` and ${g.count - Math.min(4, ns.length)} more` : ""}`; });
+    const named = gs.map((g) => {
+      const ns = [...g.names].slice(0, 4), rest = g.count - ns.length;
+      return `${g.title} (${g.id}), ${g.count}: ${ns.length ? `${ns.join(", ")}${rest ? ` and ${rest} more` : ""}` : "none named"}`;
+    });
     lines.push({ section: 4, of: null, share: null, text: `Checks newly failing in group CI, nothing filed for them: ${checks} in ${n(gs.length, "group")}, found by ${n(cn.length, "step run")}${gs.length ? `: ${named.join("; ")}` : ""}${unsaid ? `; ${unsaid} more run${unsaid === 1 ? "" : "s"} whose message doesn't name its checks` : ""}` });
   }
   for (const s of [...new Set([...stepNames, ...reach.keys()])]) {
