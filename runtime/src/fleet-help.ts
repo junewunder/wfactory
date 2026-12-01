@@ -32,7 +32,20 @@ Usage:
                                           again, with a cold target/). A machine with a day and a
                                           night count ("2, 4 at night") starts the more of them;
                                           a lane past the count for the time of day waits between
-                                          units (the profile's "night"), and its clone stays
+                                          units (the profile's "night"), and its clone stays.
+                                          Before any lane, it prints the pre-flight's findings
+                                          (preflight, below) for the machines it starts; they
+                                          stop nothing unless --strict, which refuses (exit 2)
+  factory/fleet.sh preflight [<machine>…] [--days N]
+                                          the known traps before a night's start, a line each
+                                          with the command that fixes it: group CI due though
+                                          no unit of the group was done in N days (default 14)
+                                          or is open; a machine's first unit saying it needs
+                                          the owner (their hands, "only <name> can"); a group's
+                                          copy here holding work the store never saw with
+                                          nothing marking it worked on; the lanes held off. Then
+                                          what each machine's queue starts with. Wakes nothing.
+                                          Exit 0 with no findings, 1 with any
   factory/fleet.sh lanes [<machine> <count>]
                                           each machine's lane count in docs/machines.md, or one's
                                           set there ("2", "2, 4 at night"), committed and pushed
