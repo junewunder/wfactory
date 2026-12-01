@@ -19,13 +19,16 @@ type Lane = ReturnType<typeof f.lane>;
 const OLD = Date.parse("2001-01-01T00:00:00");
 const files = (d: string): string[] => (fs.existsSync(d) ? fs.readdirSync(d, { recursive: true, withFileTypes: true }).filter((e) => e.isFile()).map((e) => e.name).sort() : []);
 const take = (l: Lane, ...more: string[]) => { const r = store(l, ["take", "f2", "--unit", "f2/n1", "--new", ...more]); assert.equal(r.code, 0, r.stdout + r.stderr); return r; };
-// Another machine's copy back: pad.bin rebuilt, gone.bin no longer made, the stamp newer.
+// Another machine's copy back: pad.bin rebuilt, gone.bin no longer made, the stamp newer. Its time
+// is years from now: after anything these tests write here, as the store's copy is in each of them
+// (a file written here after the store's copy is work the store never saw, and the copy down is
+// refused: unseen.test.ts).
 let n = 0;
 const storeMovesOn = () => {
   n++;
   write(st("groups/f2/out/pad.bin"), `rebuilt ${n}\n`);
   fs.rmSync(st("groups/f2/out/gone.bin"), { force: true });
-  fs.writeFileSync(st("stamps/f2.json"), JSON.stringify({ unit: `f2/other${n}`, commit: "y", host: "z", at: `2026-02-0${n}T00:00:00Z`, bytes: 10 }) + "\n");
+  fs.writeFileSync(st("stamps/f2.json"), JSON.stringify({ unit: `f2/other${n}`, commit: "y", host: "z", at: `2031-02-0${n}T00:00:00Z`, bytes: 10 }) + "\n");
 };
 
 describe("files still as the copy was stamped aren't kept; a file changed here is", () => {
@@ -131,7 +134,7 @@ describe("an empty mirror's listing: a file made here since is kept, however old
   const dayAgo = Date.now() / 1000 - 86400;
   fs.utimesSync(l.at("work/out/f3/pad.bin"), dayAgo, dayAgo);
   write(st("groups/f3/out/pad.bin"), "made by another machine\n");
-  write(st("stamps/f3.json"), JSON.stringify({ unit: "f3/other", commit: "y", host: "z", at: "2026-02-01T00:00:00Z", bytes: 24 }) + "\n");
+  write(st("stamps/f3.json"), JSON.stringify({ unit: "f3/other", commit: "y", host: "z", at: "2031-02-01T00:00:00Z", bytes: 24 }) + "\n");
   take3();
   test("a copy down over it keeps the file made here", () => { has(f.asideRead(l, "f3", "out/pad.bin"), "unpacked here"); hasnt(l.events(), "store-aside-old"); });
 });

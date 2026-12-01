@@ -14,8 +14,9 @@ import { spawnSync } from "node:child_process";
 import { setTimeout as sleep } from "node:timers/promises";
 import { netGit, reachesRemote } from "../../tracker/src/net.ts";
 import type { TrOut } from "./tr.ts";
-import type { ReviewInput, Verdict } from "./review.ts";
+import { NAMED_NONE, type ReviewInput, type Verdict } from "./review.ts";
 import { evidencePaths } from "./review-paths.ts";
+import { earlierReview } from "./review-since.ts";
 
 export interface LaneCtx {
   MAIN: string;
@@ -165,6 +166,7 @@ export class Landing {
   why = "";     // why land() couldn't land a branch
   findings = ""; // what its review asked to fix, when land() returned 4
   fixedChange = ""; // the change (ownChange) that review saw, so an overrule holds for it alone
+  fixedCommit = ""; // the branch's commit that review read, so the next one is given what changed since ("" when it named no fix)
   // (why, when land() returned 5: the check before landing's last line; when it returned 6, why
   // the last review gave no verdict)
   reviewKey = ""; // the branch change whose review gave no verdict REVIEW_TRIES times (land() returned 6)
@@ -380,7 +382,7 @@ export class Landing {
   // the branch waits, and is reviewed again after REVIEW_RETRY_MS.
   async land(b: string, t: string): Promise<0 | 1 | 2 | 3 | 4 | 5 | 6> {
     const { log, event, MAIN, HOST, LANE, TDIR } = this.c;
-    this.why = ""; this.findings = ""; this.fixedChange = ""; this.reviewKey = "";
+    this.why = ""; this.findings = ""; this.fixedChange = ""; this.fixedCommit = ""; this.reviewKey = "";
     if (!g("checkout", "-q", b)) { this.why = `couldn't check out ${b}`; return 1; }
     this.commitLeft(`${t}: what the session left uncommitted`);
     if (!g("fetch", "-q", "origin", MAIN)) return 2;
@@ -580,7 +582,12 @@ export class Landing {
     // (The tracker refuses text naming a unit by its bare ID, which a check's last line may do:
     // such a write is made again without that line.)
     const plain = `main itself fails \`just check\`${this.busyWhy()}`;
-    const said = (args: (why: string) => string[]) => this.c.tr(args(why), LOOP).code === 0 || this.c.tr(args(plain), LOOP).code === 0;
+    const said = (args: (why: string) => string[]) => {
+      if (this.c.tr(args(why), LOOP).code === 0) return true;
+      const r = this.c.tr(args(plain), LOOP);
+      if (r.code !== 0) log(`tracker: couldn't ${args(plain)[0]} ${id}: ${(r.err || r.out).trim().split("\n").pop() || `exit ${r.code}`}`);
+      return r.code === 0;
+    };
     const detail = (why: string) => `\`just check\` fails on origin/${MAIN} itself in ${HOST} lane ${LANE}'s clone: ${why}. \`runs/main-check.log\` there has its output. Nothing lands on ${HOST} until it passes. That doesn't say ${MAIN}'s code is broken: the check also reads this machine. Run \`just check\` on this unit's branch (it starts from ${MAIN}) and find what fails. If it's ${MAIN}'s code, fix it on this branch. If it's something on this machine that isn't in git (a file a session left in work/, a stale recording or cache, a tool), put that right where it lies, or make the check cope with it. The outputs of units other lanes have in flight are theirs (\`factory/tracker busy\` names their groups): leave them, and if they're what fails, make that part of the check skip $FACTORY_BUSY_GROUPS (docs/factory.md, the oracle). If the tracker's own data is broken (\`just lint --broken\`), repair it with the tracker's commands. Never weaken the check so it passes. Once \`just check\` passes, commit what you changed and record this unit done; the loop then lands the branches that wait.`;
     if (["stuck", "you", "parked"].includes(st)) { this.redHow = st === "you" ? "waits on the owner" : st === "parked" ? "is parked" : "didn't put it right"; return "red"; }
     // Open already (another lane's here, or this lane's from before): it settles it.
@@ -617,10 +624,11 @@ export class Landing {
     this.c.tr(["add-group", "merge", "--title", "Merges the loop couldn't do by itself", "--priority", "1000"]);
     if (!st) {
       // (Not filed: the lane goes on all the same, and the next landing that fails so files it.)
-      if (!said((why) => ["add-unit", id, "--title", title, "--detail", detail(why), "--lane", me, "--check", "recorded"])) { log(`tracker: couldn't file ${title} (${id})`); return "open"; }
+      if (!said((why) => ["add-unit", id, "--title", title, "--detail", detail(why), "--lane", me, "--check", "recorded"])) return "open";
     } else {
       said((why) => ["edit", id, "--detail", detail(why), "--lane", me]);
-      this.c.tr(["reopen", id, "--note", `\`just check\` still fails on ${HOST}: ${why}`.slice(0, 200)], LOOP);
+      const r = this.c.tr(["reopen", id, "--note", `\`just check\` still fails on ${HOST}: ${why}`.slice(0, 200)], LOOP);
+      if (r.code !== 0) log(`tracker: couldn't reopen ${id}: ${(r.err || r.out).trim().split("\n").pop() || `exit ${r.code}`}`);
     }
     fs.writeFileSync(tf, `${tries}\n`);
     fs.rmSync(FIX_IDLE, { force: true });
@@ -725,15 +733,16 @@ export class Landing {
     // The other groups whose build the branch changes (its own group's is its own work).
     const own = u.split("/")[0];
     const affected = (await this.c.affectedBy(base, "HEAD")).split("\n").filter((l) => l.trim() && l.split("\t")[0].trim() !== own).join("\n");
-    // What's there of each path its Evidence cites, which the reviewer can't list itself.
-    const v = await this.c.review({ unit: u, title: t, card, diff, standards, affected, paths: evidencePaths(card) });
+    // What's there of each path its Evidence cites, which the reviewer can't list itself. A branch
+    // the review sent back before: what changed since, and the Evidence then (review-since.ts).
+    const v = await this.c.review({ unit: u, title: t, card, diff, standards, affected, paths: evidencePaths(card), earlier: earlierReview(this.out(["state", u, "--sent-back"]), this.om) });
     if (v.verdict === "pass") {
       log(`review: ${t} passed`);
       try { fs.writeFileSync("runs/.review-passed", [...passed.slice(-49), key].map((l) => l + "\n").join("")); } catch {}
       setReviewUnrun(key, null);
       return 0;
     }
-    if (v.verdict === "fix") { setReviewUnrun(key, null); this.findings = v.findings; this.fixedChange = this.ownChange(); log(`review: ${t} needs fixes before it lands`); return 4; }
+    if (v.verdict === "fix") { setReviewUnrun(key, null); this.findings = v.findings; this.fixedChange = this.ownChange(); this.fixedCommit = v.findings === NAMED_NONE ? "" : git("rev-parse", "HEAD") ?? ""; log(`review: ${t} needs fixes before it lands`); return 4; }
     if (v.verdict === "wait") { this.why = v.why; log(`review: ${v.why}; ${t} waits`); return 2; }
     const now = Date.now(), tries = (reviewUnrun(key)?.tries ?? 0) + 1;
     setReviewUnrun(key, { at: now, tries });
@@ -753,27 +762,38 @@ export class Landing {
   fileMergeUnit(u: string, b: string, why: string) {
     const { log, event, HOST, LANE, MAIN } = this.c;
     const t = `Merge main on ${HOST} lane ${LANE}`, id = `merge/${this.mergeSlug(u)}`;
-    const d = `Branch \`${b}\` holds {unit:${u}}, finished but not on main: ${why}. Merge origin/${MAIN} into that branch, settle the conflicts keeping both sides' intent, run \`just check\`, commit on the branch, then record this unit done. The loop merges the branch into main after you.`;
+    const d = (why: string) => `Branch \`${b}\` holds {unit:${u}}, finished but not on main: ${why}. Merge origin/${MAIN} into that branch, settle the conflicts keeping both sides' intent, run \`just check\`, commit on the branch, then record this unit done. The loop merges the branch into main after you.`;
     this.c.tr(["add-group", "merge", "--title", "Merges the loop couldn't do by itself", "--priority", "1000"]);
     if (!this.out(["state", id])) {
-      if (!this.ok(["add-unit", id, "--title", t, "--detail", d, "--branch", b, "--lane", `${HOST}/${LANE}`, "--check", "recorded"])) { log(`tracker: couldn't file the merge unit for ${u}`); return; }
+      if (!this.said(`file the merge unit for ${u}`, why, (w) => ["add-unit", id, "--title", t, "--detail", d(w), "--branch", b, "--lane", `${HOST}/${LANE}`, "--check", "recorded"])) return;
     } else {
       // The third failure is beyond the lanes: stuck, for the overseer, and the lane goes on with other work.
       const tf = `runs/.merge-tries-${id.replace(/\//g, "_")}`;
       const tries = (Number(cat(tf) ?? 0) || 0) + 1;
       fs.writeFileSync(tf, `${tries}\n`);
       if (tries >= 2) {
-        this.c.tr(["block", id, "--why", `Merging this branch failed three times: ${why}`]);
+        this.said(`block ${id}`, why, (w) => ["block", id, "--why", `Merging this branch failed three times: ${w}`]);
         event("stuck-merge", `${t}: merging branch ${b} into main failed three times (${why}); it waits, and the lane goes on with other work`);
         dropMergeUnits((x) => x === id);
         log(`git: ${b} failed to merge three times; ${id} is stuck, for the overseer`);
         return;
       }
-      this.c.tr(["edit", id, "--detail", d, "--branch", b]);
-      this.c.tr(["reopen", id, "--note", `Merging failed again: ${why}`]);
+      this.said(`update ${id}`, why, (w) => ["edit", id, "--detail", d(w), "--branch", b]);
+      // (A note is at most 280 characters.)
+      this.said(`reopen ${id}`, why.slice(0, 200), (w) => ["reopen", id, "--note", `Merging failed again: ${w}`]);
     }
     addMergeUnit(id);
     log(`git: ${b} couldn't be merged (${why}); filed ${t} (${id}), which this lane takes next`);
+  }
+  // A tracker write that says why, which may be a check's last line: the tracker refuses text
+  // naming a unit by its bare ID, and such a line may name one. Refused, it's made again with why
+  // as code (which may name anything); refused again, the log says so with the tracker's reason,
+  // where before the merge unit just wasn't filed and nothing said so (#37).
+  said(what: string, why: string, args: (why: string) => string[]) {
+    let r = this.c.tr(args(why));
+    if (r.code !== 0) r = this.c.tr(args(`\`${why.replace(/`/g, "'")}\``));
+    if (r.code !== 0) this.c.log(`tracker: couldn't ${what}: ${(r.err || r.out).trim().split("\n").pop() || `exit ${r.code}`}`);
+    return r.code === 0;
   }
 
   // After a session: land a finished unit, save an unfinished one.
@@ -802,7 +822,7 @@ export class Landing {
         // Its review asks for fixes: its branch goes up first, then its unit goes back to ready on it
         // (stuck the second time), so the next claim carries it on.
         this.saveBranch(u, b, t, "its review asks for fixes");
-        const r = this.c.tr(["review-fix", b, "--findings", this.findings, ...(this.fixedChange ? ["--change", this.fixedChange] : [])], LOOP);
+        const r = this.c.tr(["review-fix", b, "--findings", this.findings, ...(this.fixedChange ? ["--change", this.fixedChange] : []), ...(this.fixedCommit ? ["--commit", this.fixedCommit] : [])], LOOP);
         if (r.code !== 0) log(`tracker: couldn't record ${b}'s review (${r.out.trim() || r.err.trim()}); it's reviewed again at the next look`);
         else this.sentBack(u, b, r.out, "the loop's review asked for fixes a second time, so it waits for the overseer (`just show <unit>` has the findings)");
       }

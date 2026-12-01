@@ -13,7 +13,7 @@ import type { State } from "../types.ts";
 function onMachine<R>(T: State, m: string, fn: () => R): R {
   const c = ctx, here = m === c.HOST;
   const env: NodeJS.ProcessEnv = { ...c.env, FACTORY_LEASES: "1" };
-  if (!here) { delete env.FACTORY_LOCKS; delete env.FACTORY_NO_NEW_LEASE; delete env.FACTORY_HOST_ONLY; delete env.FACTORY_CAPS; }
+  if (!here) { delete env.FACTORY_LOCKS; delete env.FACTORY_NO_NEW_LEASE; delete env.FACTORY_HOST_ONLY; delete env.FACTORY_CAPS; env.FACTORY_AS_ANOTHER = "1"; }
   const resCache = new Map<string, boolean>(here ? [] : Object.keys(T.project.resources || {}).map((r) => [r, false]));
   // Another machine's lanes have tags of their own: none of this session's claims or reviews are theirs.
   setContext({ ...c, env, HOST: m, TAG: here ? c.TAG : `queue-${m}`, CAPS: here ? c.CAPS : c.MCAPS.get(m) || new Set(), heldCache: new Map(), resCache });

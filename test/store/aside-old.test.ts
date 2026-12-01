@@ -1,7 +1,8 @@
 // A first copy down over a copy that differs from the store's: same bytes with older times set
 // nothing aside; only older files (and files store.rebuilt matches) are deleted with an
 // older-copies-only event; anything else here (a file the store lacks, a link, same time but other
-// bytes, a rebuilt file a lane worked on) gets the full event. Run: node --test test/store/
+// bytes, a rebuilt file a lane worked on) gets the full event, and that set keeps the files
+// store.rebuilt matches too. Run: node --test test/store/
 // Setup goes before a test's checks (or in an after() hook), so a failing check can't skip it.
 import { describe, test } from "node:test";
 import assert from "node:assert/strict";
@@ -55,7 +56,17 @@ describe("store.rebuilt", () => {
   store(m, ["take", "f2", "--unit", "f2/n1", "--new"]);
   test("a file store.rebuilt matches isn't kept: the rest is older copies only", () => { has(m.events(), "older copies only, deleted"); });
   test("  nothing left aside", () => { assert.deepEqual(asideDir(m), []); });
-  test("  but is when a lane worked on the copy", () => {
+  // With it, the set is the whole of what the copy down replaced, and can be put back whole.
+  test("  but is when the set stays anyway (a file here the store lacks): a set nothing accounts for keeps all of it", () => {
+    const { l: o } = copyDown("o2", (l) => {
+      oldBuild(l); write(l.at("work/out/f2/names.gen"), "regenerated\n");
+      write(l.at("work/out/f2/old notes.txt"), "only here\n"); touch(l.at("work/out/f2/old notes.txt"), OLD);
+    });
+    assert.equal(`${asideRead(o, "f2", ".kind")}${asideRead(o, "f2", "out/names.gen")}${asideRead(o, "f2", "out/old notes.txt")}${asideRead(o, "f2", "out/pad.bin")}`, "check\nregenerated\nonly here\nan old build\n");
+    has(o.events(), "the copy down replaced or deleted 3 files");
+    has(o.events(), "1 of them ones a pipeline step rebuilds, kept with the rest");
+  });
+  test("  and when a lane worked on the copy", () => {
     const { l: n } = copyDown("n2", (l) => { write(l.at("work/out/f2/names.gen"), "hand work\n"); write(l.at("work/.store/groups/f2.dirty.n2-lane1"), ""); });
     has(asideRead(n, "f2", "out/names.gen"), "hand work");
   });

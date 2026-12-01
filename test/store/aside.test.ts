@@ -21,11 +21,12 @@ const ok = (l: typeof a, args: string[], env: NodeJS.ProcessEnv = {}) => { const
 const asideDir = (l: typeof a) => (fs.existsSync(l.at("work/.store/aside")) ? fs.readdirSync(l.at("work/.store/aside")) : []);
 // A unit's record in its group's file, as the tracker in that lane has it.
 const unitOf = (l: typeof a, id: string) => JSON.parse(readOr(path.join(chomp(tr(l, ["dir"]).stdout), `groups/${id.split("/")[0]}.json`)) || "{}").units?.find((x: any) => x.id === id);
-const NEWER = Date.parse("2099-01-01T00:00:00"), OLD = Date.parse("2001-01-01T00:00:00");
+// NEWER: after the store's file (factory.ts onStore: a day before its stamp), before its stamp.
+const NEWER = Date.parse("2025-12-31T12:00:00Z"), OLD = Date.parse("2001-01-01T00:00:00");
 
 describe("a first copy down over data the store doesn't have (a machine before the migration) keeps it aside", () => {
   test("a first copy down brings the store's copy", () => {
-    write(d.at("work/out/f2/mine.txt"), "only on d\n");
+    write(d.at("work/out/f2/mine.txt"), "only on d\n"); touch(d.at("work/out/f2/mine.txt"), OLD);   // from before the store had the group
     ok(d, ["take", "f2", "--unit", "f2/n1", "--new"]);
     assert.ok(fs.existsSync(d.at("work/out/f2/pad.bin")));
   });
@@ -35,7 +36,8 @@ describe("a first copy down over data the store doesn't have (a machine before t
 });
 
 // One that replaces a file newer here than the store's, or deletes one: nothing says whose work it
-// is, so it stays where it is, with no unit to sort it.
+// is, so it stays where it is, with no unit to sort it. (Newer than the store's file, though not
+// than the store's copy as a whole, its stamp: that one is refused, unseen.test.ts.)
 describe("a copy down that replaces a newer file", () => {
   write(h.at("work/out/f2/pad.bin"), "a newer build\n"); touch(h.at("work/out/f2/pad.bin"), NEWER);
   ok(h, ["take", "f2", "--unit", "f2/n1", "--new"]);

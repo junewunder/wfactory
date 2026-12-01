@@ -157,12 +157,15 @@ export class CiRun {
     const capped = platform.canCap() ? [process.execPath, path.join(l.here, "main.mjs"), "capped", "--name", o.name.replace(/[^A-Za-z0-9_-]+/g, "-").slice(0, 40), "--"] : [];
     const tf = `${logf}.secs`;
     // (Built-ins only: in a scope that's out of memory, a process may not start.)
-    const timed = ["bash", "-c", 'f=$1; shift; SECONDS=0; "$@"; rc=$?; echo "$SECONDS" > "$f"; exit $rc', "ci-step", tf];
+    // The timing file goes in the environment, not the command: `just capped` keeps a job's history
+    // by its command, and a step's runs add up under one key only if nothing of the run is in it
+    // (#13: each run's own key, so a step never learnt its peak and reserved the default each time).
+    const timed = ["bash", "-c", 'SECONDS=0; "$@"; rc=$?; echo "$SECONDS" > "$FACTORY_CI_SECS"; exit $rc', "ci-step"];
     const argv = [...capped, ...timed, "timeout", String(minutes * 60), "bash", "-c", cmd];
     const t0 = epoch();
     try {
       child = spawn(argv[0], argv.slice(1),
-        { stdio: ["ignore", fd, fd], env: { ...env, FACTORY_MEM: o.mem || "infinity", FACTORY_HEAVY_MAX_WAIT: String(turnWait(minutes)) } });
+        { stdio: ["ignore", fd, fd], env: { ...env, FACTORY_CI_SECS: tf, FACTORY_MEM: o.mem || "infinity", FACTORY_HEAVY_MAX_WAIT: String(turnWait(minutes)) } });
     } finally { fs.closeSync(fd); }
     l.fg = child;
     const done = new Promise<number>((resolve) => { child.on("exit", (code, signal) => resolve(status({ code, signal }))); child.on("error", () => resolve(127)); });
@@ -215,8 +218,11 @@ export class CiRun {
       const rc = await l.stoppable(["factory/store.sh", "take", dg, "--mark", "ci", String(process.pid), ...(j.newLease ? ["--new"] : [])]);
       if (rc !== 0) {
         l.locks.dropAll();
-        ciUnclaim(l, group, rc === 1 ? ["--release-lease"] : []);
+        ciUnclaim(l, group, rc === 1 ? ["--release-lease"] : rc === 3 ? ["--keep-lease"] : []);
         if (rc === 1) { log(`ci: no room in this machine's cache for ${dg}'s data; ${title}'s CI waits`); l.noRoom(); }
+        // Refused: the store's event has told the overseer, the lease stays here, and the tracker
+        // offers no CI of the group here while the store's mark stands.
+        else if (rc === 3) log(`ci: ${dg}'s data here holds work the store never saw; ${title}'s CI waits until someone says which copy counts (the store-unseen event has the commands)`);
         else {
           log(`ci: couldn't get ${dg}'s data ready for ${title}'s CI; looking again later`);
           l.event("store-down", `couldn't copy ${dg}'s data down to ${l.host} for ${title}'s CI; the lane tries again`);

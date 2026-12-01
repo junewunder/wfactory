@@ -183,6 +183,43 @@ reopened doesn't count, and neither does a set that lacks the store's own
 record of whose it is. Any other set stays where it is, costs no session,
 and gets one line in the morning summary for each run it outlasts.
 
+### 49. A copy down replaced a day's work done by hand (the mod factory, December)
+
+**What happened.** A sprint by hand, with the lanes off, built one group's
+outputs straight into `work/`, from 46 units. None of its sessions ran a
+store command, so nothing marked the copy as worked on, and the group's
+lease, taken by hand, went stale. That night a lane claimed a unit of the
+group and took the lease anew. The copy down compared the copy's stamp with
+the store's, found them different, and put the store's six-week-old copy
+over the day's build, replacing or deleting about 11,500 files. With no
+mark on the copy, the 5,529 of them that `store.rebuilt` matches were
+deleted, and the other 5,979 went into a set-aside copy that no rule removes
+and no command put back.
+
+**What it cost.** Three units ran on the old copy before the lanes were
+paused, and the two that noticed got stuck. The overseer put the set back
+with an rsync run by hand, which nobody is meant to do; the 5,529 deleted
+files weren't in it.
+
+**The rule.** A copy down never replaces work the store never saw. Before
+it replaces a copy, it looks for files outside `store.rebuilt`, changed
+since the copy was last the store's, and newer than the store's copy. If it
+finds any it refuses with nothing copied, the lane gives its unit back, and
+the overseer is woken with the group, the count and the newest file's time.
+The group's lease stays on that machine, and no unit of the group starts
+there, nor on another machine while that lease is alive: the three units
+here ran on the store's older copy.
+Once refused it stays refused, whatever the store's copy becomes. Nothing is
+copied back on that evidence: a newer file doesn't show the copy was made
+from the store's. The overseer says which copy counts with one
+command: `just store take <group> --new --keep` puts the store's copy under
+the work and sends the work on with the next copy back, and `--replace` lets
+the store's copy replace it, with all of it kept aside. A set that stays
+keeps its `store.rebuilt` files, so `just store aside put-back <set>` can
+put it back whole. The check goes by file times, which lesson 8 says never
+to pick a winner by, and it picks none: a file only touched costs a person's
+look, and work with old times gets what every copy down gave before.
+
 ### 45. "Main is red" with main fine (the mod factory, November)
 
 **What happened.** A lane whose landing check failed on the branch, and
@@ -551,6 +588,47 @@ sent back with, on its card. The overseer weighs each finding against that
 evidence and the files it cites before anything goes back: a finding that
 doesn't hold is overruled (`just tracker overrule`), and the loop lands the
 branch without reviewing it again; only a real one goes back, named.
+
+### 48. A second review that started from the top, and the owner's connectors in every review (the mod factory, November)
+
+**What happened.** Over four lane nights the loop's review sent back 24 of
+the mod factory's 60 finished branches. Read as a set: six because the
+card the reviewer was given left the unit's Evidence out (fixed on the
+fourth night, and none after); eleven for a real defect or a check the
+session hadn't run; and seven that bought nothing or next to it. Three of
+those seven were second reviews. A branch's first review asked about one
+thing, the session answered it, and the second review, reading the same
+card and the same diff from the top, accepted the answer and sent the
+branch back for two others that the first had read and let pass. Another
+faulted the parts of the Evidence that the fixing session had cut to "rest
+as before". Reviews of a branch already sent back sent it back again 9
+times in 17 (these three, four of the six with no Evidence, and two for
+faults in new work); first reviews, 15 in 43. Three more of the seven were
+sent back to have another group's build checked, which the session's
+prompt leaves to CI; the check found nothing each time.
+
+Each review also cost about a dollar, and on the last night $3.70, for a
+diff of a kilobyte. The reviewer's tools are cut to Read, Grep and Glob,
+which leaves out the CLI's tool search, and without it the CLI loads every
+tool of every connector on the owner's account in full: mail, calendar,
+documents, a hosting service with over 200 tools. None of them is a tool
+the reviewer may call. They finish connecting after the first request, so
+the second writes the whole context to the cache again.
+
+**What it cost.** A unit stuck for the overseer for each of the three
+second reviews, and a session each to answer them. About $50 of the $78
+those 60 reviews cost: 81,000 tokens a review while the account had four
+connectors, 425,000 once it had thirteen.
+
+**The rule.** A branch the review sent back before is reviewed for the
+fixes that review asked for and for what the sessions changed on it since,
+each in full (the loop works the change out and gives it to the reviewer,
+with the Evidence that review read): not for anything else the earlier
+review read and let pass, but a bug that would break main, a secret or a
+weakened test. The reviewer runs with no MCP servers. Read a factory's
+send-backs as a set before changing what the review asks: the kind that
+looked largest from the rate alone (missing Evidence) was already fixed,
+and the rate had hardly moved.
 
 ## The code
 

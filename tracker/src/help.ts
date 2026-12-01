@@ -86,7 +86,7 @@ For agents:
   ci-land <id> [--json]                 the checks the loop runs before a unit lands (ci.land), or why none
   ci-split <group>                      take a group out of another group's shared ci-fix
   ci-next [--claim] [--json] [--group G] the due CI this lane runs before any unit (the loop)
-  ci-unclaim <group> [--release-lease] [--cut "…" --step S]  give back CI the loop claimed and couldn't start or finish
+  ci-unclaim <group> [--release-lease|--keep-lease] [--cut "…" --step S]  give back CI the loop claimed and couldn't start or finish
   publish [on|off]                      whether CI runs the steps that ship
   log [--since 8h|2026-10-09] [--group G] [-n N]
 Setting up:
@@ -106,7 +106,7 @@ Setting up:
   rename <id> <new-id>                  updates every reference
   lint [--broken] | view | where <loop> | settle <id> (loop.sh, after a session)
   merged <id>… | --branch B             loop.sh: the unit's branch is on main now
-  review-fix <branch> --findings "…" [--change C]  loop.sh: its review asked for fixes; back to ready (stuck the 2nd time)
+  review-fix <branch> --findings "…" [--change C] [--commit S]  loop.sh: its review asked for fixes; back to ready (stuck the 2nd time)
   land-fail <branch> --evidence "…"    loop.sh: its check before landing failed; back to ready (stuck the 3rd time)
   review-none <branch> --why "…"       loop.sh: its review gave no verdict 3 times; stuck, for the overseer
   overrule <id> --why "…"              the overseer: the review's findings don't hold; it lands unreviewed
@@ -118,7 +118,7 @@ Setting up:
   leases | lease holder|mine|idle|beat|take|release   group data leases
   data <group> | --unit <id> | --all    where a group's data lives (factory/store.sh)
   rebuilt [add <glob> --why "…"]        files a pipeline step rebuilds: a copy down doesn't keep them
-  state <id> [--branch|--by|--host|--landed|--overruled]   one unit's status key, for scripts
+  state <id> [--branch|--by|--host|--landed|--overruled|--sent-back]   one unit's status key, for scripts
   aside-set <id> <set> | --clear        store.sh: where its unfinished outputs were set aside
   aside-retire [<id>…]                  store.sh: drop the units an older version filed to sort a set-aside copy
   busy [--except <id>] [--live]         groups with outputs here not on main yet (checks skip them)
@@ -161,7 +161,8 @@ ready for another machine), so a loop should look again later rather than
 stop.
 
 Environment: FACTORY_TAG (session tag; else $CLAUDE_CODE_SESSION_ID's first
-8, else "manual"), FACTORY_SESSION (full session ID, for resume),
+8, else "manual", and in a git worktree the worktree's name after it, so each
+worker of a sweep or a sprint is a session of its own), FACTORY_SESSION (full session ID, for resume),
 FACTORY_ACTOR (loop | oversee | session | owner), FACTORY_HOST (else the
 hostname), FACTORY_HOST_ONLY=1 (take only units whose host is this one, so a
 second machine leaves unpinned units to the first), FACTORY_PID (the process a
@@ -367,7 +368,7 @@ each one name: a value with / \\ or .. in it is refused.
   "edit-group": `edit-group <group> [--title "…"] [--host H|none] [--priority N] [--needs id,…] [--data k=v,…|none] [--ci s,…|none]
 Change a group. With --priority, says what its units now run before. --data adds or changes values.
 --ci sets its CI steps (keeping its CI history); none turns CI off.`,
-  unclaim: `unclaim <id> [--unstarted] [--release-lease]
+  unclaim: `unclaim <id> [--unstarted] [--release-lease|--keep-lease]
 Give back a unit this session claimed. A session that did work on it (commits on its branch since
 the claim, files changed in its tree, its group's data written) or picked it up after an earlier
 attempt hands it back with that work kept: its record keeps its branch and session, and once the
@@ -378,7 +379,10 @@ unstarted. If git can't say what the session did, it refuses, and says to note a
 --unstarted: loop.sh, before the session (no room for its data): given back as claimed, an earlier
 attempt's work keeping it interrupted. A lease the claim took is released with it; --release-lease
 releases this machine's lease of the group even if an earlier claim took it (unless another claim
-here is working on it). A claim to check a unit in review puts it back in review.`,
+here is working on it). --keep-lease: the lease stays (loop.sh, when the copy down was refused
+because the group's data here holds work the store never saw: no unit of the group starts here
+until someone says which copy counts, nor on another machine while this one's lanes keep the
+lease alive). A claim to check a unit in review puts it back in review.`,
   data: `data <group> | --unit <id> | --all   (JSON, for factory/store.sh)
 Where a group's data lives: the store (FACTORY_STORE, else project.json store.remote), each data path
 filled with the group's values, its priority, and the input parts a unit reads. Paths are directories.
@@ -440,14 +444,18 @@ store.sh, when it puts the store's copy back over an unfinished unit's outputs: 
 work/.store/aside/ they went to on this machine, the commit its branch was on (they were built from
 it) and the session; the unit's card says so. --mixed: the set holds other work too, so it's never
 put back. --clear: they're back in work/, or the set is gone.`,
-  state: `state <id> [--branch | --by | --host | --landed | --overruled]
+  state: `state <id> [--branch | --by | --host | --landed | --overruled | --sent-back]
 Print one unit's status key (ready, doing, interrupted, merging, done, …), for scripts.
 --branch: the branch its record names instead (empty if none). --by: the session its record names.
 --host: the machine it's pinned to, its own or its group's (empty if any). --landed: when the
 branch it's done by landed on main (empty if it isn't done, or is done some other way: by hand,
 or reopened and done again without a landing). --overruled: the change whose
 review the overseer overruled and why, by a tab (empty if it didn't, or the unit was done again or
-sent back since): the loop lands that change unreviewed.`,
+sent back since): the loop lands that change unreviewed. --sent-back: what the loop's review read
+when it last sent the unit back, as JSON (commit: the branch's commit; evidence: the Evidence then,
+as a card prints it), empty if it never did, didn't say which commit, its findings were too long to
+keep whole, or the unit has landed since: the loop narrows the
+branch's next review to the fixes asked and what changed since.`,
   merged: `merged <id>… | --branch <branch>
 loop.sh, after merging a unit's branch into main and pushing: the unit stops showing as merging,
 what needs it can start, and its record says when it landed (\`state --landed\`). Also
@@ -465,12 +473,14 @@ store.sh: drops the units an older version filed to sort a set-aside copy (the s
 copies by rule now, and no session works one): the open ones of the group aside pinned to this
 machine, and any named. One a session is working, or whose branch is landing, is printed and left
 for the next look. Writes nothing when there's none.`,
-  "review-fix": `review-fix <branch> --findings "…" [--change <hash>]
+  "review-fix": `review-fix <branch> --findings "…" [--change <hash>] [--commit <sha>]
 loop.sh, when its review of a finished branch asks for fixes before it lands: the units waiting to
 merge on it go back to ready with the findings on their card (and a note saying so), and the next
 claim carries the branch on. The second time for a unit, it's stuck for the overseer instead;
 \`reopen\` gives it two more rounds. A merge unit on the branch is done with it. --change: the
-loop's hash of what the branch changes, which an overrule holds for alone.`,
+loop's hash of what the branch changes, which an overrule holds for alone. --commit: the branch's
+commit the review read, kept with the Evidence it read (\`state --sent-back\`), so the next review
+of the branch is given what changed since and holds to the fixes this one asked for.`,
   overrule: `overrule <id> --why "…"
 The overseer, on a unit the loop's review left stuck (it asked for fixes twice), having read the
 findings, the Evidence the review sent back (on its card) and the files it cites, and found the
@@ -682,9 +692,9 @@ way to the CI for; and start: all it takes as it starts, which the loop starts n
 meanwhile; none for CI waiting only on a session here). With FACTORY_LAST_CALL=1 (the loop's last call) only a group's work in
 flight is left tonight (the loop starts no more of its units), so every changed group is due once that lands; wait: true while it may still land, and
 why names the units in flight it waits for.`,
-  "ci-unclaim": `ci-unclaim <group> [--release-lease] [--cut "…" [--step S]]
+  "ci-unclaim": `ci-unclaim <group> [--release-lease|--keep-lease] [--cut "…" [--step S]]
 Give back CI this session claimed (ci-next --claim) and couldn't start or finish; a lease the claim took goes
-too (--release-lease: whoever took it).
+too (--release-lease: whoever took it; --keep-lease: it stays, as for unclaim).
 --cut "why": the run had started and was cut off (paused asap, the lane stopped) at step S: kept
 until a pass or a failure, for \`ci --since\` and the view.`,
   "ci-retry": `ci-retry <group>
