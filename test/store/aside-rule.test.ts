@@ -226,7 +226,8 @@ describe("a set nothing accounts for is reported, never filed as a unit", () => 
   test("a copy down over files the store doesn't have sets them aside", () => {
     a.run("factory/tracker", ["lease", "release", "r10"]);
     for (const x of ["json", "list", "mirror", "ready"]) fs.rmSync(G(`r10.${x}`), { force: true });
-    write(a.at("work/out/r10/mine.txt"), "only here\n");
+    // From before the store's copy: a file newer than it would have the copy down refused (unseen.test.ts).
+    write(a.at("work/out/r10/mine.txt"), "only here\n"); fs.utimesSync(a.at("work/out/r10/mine.txt"), 978307200, 978307200);
     a.setup(["lease", "take", "r10"]); ok(["take", "r10", "--new"]);
     [set = ""] = asides(a, "r10");
     assert.equal(chomp(readOr(path.join(set, ".kind"))), "check");
