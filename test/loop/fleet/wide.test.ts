@@ -28,7 +28,10 @@ describe("fleet start --only \"<words>\" --lanes 4: four lanes that take only th
     WITH.forEach((id, i) => setup(["add-unit", id, "--title", `Shared code part ${i + 1}`]));
     setup(["add-unit", "g/page", "--title", "Coding standards page"]);
     const hs = WITH.map((id) => hold(id));
-    start = fleet(["start", "--only", "shared code", "--lanes", "4", "--hours", "0.2", "--no-awake", "--idle-wait", "0.05"]).stdout;
+    // (Each claim counts as memory in use for a minute after, and this machine has room for three
+    // such at once: not here, so the fourth lane needn't wait out the minute. test/loop/room.test.ts
+    // has that rule.)
+    start = fleet(["start", "--only", "shared code", "--lanes", "4", "--hours", "0.2", "--no-awake", "--idle-wait", "0.05"], { FACTORY_SESSION_SETTLE: "0" }).stdout;
     await Promise.all(hs.map((h) => h.held(120)));
     mid = [1, 2, 3, 4].map((n) => laneLog(n)); midOthers = WITHOUT.map(state);
     for (const h of hs) h.go();

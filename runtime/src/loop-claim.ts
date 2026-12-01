@@ -94,6 +94,10 @@ export function adoptMerges(l: Loop) {
   }
 }
 
+// What a wait for room is known by in the lane's log: its reason has the memory's figures, which
+// change from look to look.
+const NO_ROOM = "no room for another session";
+
 export async function look(l: Loop): Promise<Look> {
   const o = l.o, c = l.cfg, env = process.env, w = l.waiting;
   const claimEnv = (nolease: boolean) => ({ FACTORY_LEASES: c.store ? "1" : "0", FACTORY_NO_NEW_LEASE: nolease ? "1" : "0", FACTORY_TAG: l.tag, FACTORY_SESSION: l.uuid, FACTORY_PID: String(process.pid), FACTORY_ACTOR: "loop" });
@@ -214,12 +218,12 @@ export async function look(l: Loop): Promise<Look> {
   const skipu = [...narrowed(o), ...(skipg.length ? ["--skip-groups", skipg.join(",")] : []), ...(skipr.length ? ["--skip-uses", skipr.join(",")] : []), ...notNow, ...lcArgs];
   let code: number, nxt: Json | null;
   if (merge) { code = 0; nxt = merge; }
-  else if (roomFor) { code = 1; nxt = { why: noRoom, wait: true }; }
+  else if (roomFor) { code = 1; nxt = { why: noRoom, wait: true, gist: NO_ROOM }; }
   else if (lcNone) { code = 1; nxt = { why: lcNone }; }
   else {
     const r = tr(["next", ...(noRoom ? [] : ["--claim"]), "--json", ...skipu], claimEnv(nolease)); code = r.code; nxt = json(r.out);
     // A unit it would take, but for the room: it waits for that.
-    if (noRoom && code === 0) { code = 1; nxt = { why: noRoom, wait: true }; }
+    if (noRoom && code === 0) { code = 1; nxt = { why: noRoom, wait: true, gist: NO_ROOM }; }
   }
   // Units held back as too long for the time before last call: logged as their number changes,
   // and the latest goes to the morning summary once, as last call begins (loop.ts, heldBack).
@@ -248,7 +252,7 @@ export async function look(l: Loop): Promise<Look> {
       await l.pause(5); return { kind: "again" };
     }
     // (Under the claim lock still: the next lane to look here counts it.)
-    claimedRoom(l);
+    claimedRoom();
   }
   unclaim();
 
@@ -269,7 +273,9 @@ export async function look(l: Loop): Promise<Look> {
     if (!o.wait || nxt?.wait !== true) { l.stop(`${k.inLc ? "last call is over: " : ""}${why}${k.inLc ? ciUnrun(k.inLc) : ""}`); return { kind: "stop" }; }
     // Other work is still moving (another lane or machine, a busy resource): wait for it.
     if (!w.since) { w.since = epoch(); w.told = false; }
-    if (why !== w.why) { log(`waiting: ${why}; looking again every ${o.idleWait} min`); w.why = why; }
+    // (Said again when what it waits for changes: not when only the memory's figures have.)
+    const gist = nxt?.gist ? String(nxt.gist) : why;
+    if (gist !== w.why) { log(`waiting: ${why}; looking again every ${o.idleWait} min`); w.why = gist; }
     if (!w.told && epoch() - w.since >= Number(env.FACTORY_IDLE_TELL || 1800)) {
       l.event("idle", `lane ${l.lane} on ${l.host} has had nothing to do for ${Math.trunc((epoch() - w.since) / 60)} min: ${why}`); w.told = true;
     }

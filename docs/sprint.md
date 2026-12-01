@@ -42,7 +42,10 @@ answered within minutes, your read of a merge that no check proves, a queue
 recut as the work shows what it is. Wide has a limit of its own: a machine
 lands one unit at a time, from its check to its push, so where the
 project's check is long, more lanes only wait longer to land. Start fewer
-there, or lanes on more machines.
+there, or lanes on more machines. A session's own run of the check isn't in
+that line: where the check is heavy, see that sessions run it as a heavy
+job (`just capped`, which takes its turn in the machine's heavy-job slots)
+before starting many lanes.
 
 To run it wide, do steps 1 to 4 (the lanes off, the read, the hardening,
 which is what makes a card enough for a lane, and the cut), then in place

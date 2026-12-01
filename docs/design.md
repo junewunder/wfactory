@@ -440,7 +440,9 @@ the lanes, and a hold refuses its start as any other.
   wait ends as a wait for memory does (no verdict past an hour, the lane
   goes on), and each one of a minute or more is an event with its minutes,
   for the scorecard. Not the heavy-job slots: those are for jobs that run
-  long, and a landing check waits behind none of them on purpose.
+  long, and a landing check waits behind none of them on purpose. A
+  session's own run of the check isn't in this line either: it's the
+  session's heavy job, and the slots are what limit those.
 - **Past the table's count, memory is the limit.** The table's count is the
   owner's, sized for the machine; a count a start asks for above it isn't.
   A lane past it claims only while the memory available now would stay
@@ -450,7 +452,7 @@ the lanes, and a hold refuses its start as any other.
   starve the landing checks, which ask for more at a time, and a lane
   holding one across its look would wait on its own probes. A look alone
   would tell every lane started in the same minute the same room, their
-  sessions still small, so a claim made on it counts as in use for a
+  sessions still small, so every lane's claim counts as in use for a
   minute. With no room the tracker is still asked, without a claim: a lane
   with nothing left to take stops, and isn't left waiting for memory it has
   no use for.

@@ -263,7 +263,8 @@ it still stands (in_force; ended says how it ended), for a project's checks.`,
   find: `find <words> [--open] [--every] [-n N]
 Units whose ID, title or detail has these words, best match first (title and ID count most), with
 their status. --open: leave out done and dropped units. --every: only units with every one of the
-words (what lanes started with \`just fleet start --only "<words>"\` take). -n: how many (default 20).
+words (what lanes started with \`just fleet start --only "<words>"\` take), all of them, and it
+says which of the words are too short or too common to match by. -n: how many (default 20).
 Use it before guessing an ID, and before add-unit, in case the work is already filed.`,
   status: `status [<group> | all | --all]
 Counts, what's waiting on the owner, what's next. With loops, \`status <loop>\` or LOOP=<loop>.`,

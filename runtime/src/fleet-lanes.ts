@@ -123,7 +123,7 @@ function narrowSaid(loop: string[]): { say: string } | string {
     if (!open.length) return `every unit of the queue is done or dropped (${us.map(name).join(", ")}), so its lanes would stop at once`;
     return { say: `these lanes take only this queue, in this order, each unit once what it needs is done, and stop when none is left: ${us.map((u) => `${name(u)}${open.includes(u) ? "" : `, ${u.status} already`}`).join("; ")}` };
   }
-  const r = trWait(["find", ...loop[1].split(/\s+/), "--open", "--every", "-n", "100000"], quiet);
+  const r = trWait(["find", ...loop[1].split(/\s+/), "--open", "--every"], quiet);
   const n = r.out.split("\n").filter((l) => l.startsWith("- ")).length;
   if (r.code !== 0) return last(r) || "the tracker couldn't list the units with those words";
   if (!n) return `no open unit has every word of "${loop[1]}", so its lanes would stop at once (\`just find ${loop[1]} --open\` lists the units with some of them)`;

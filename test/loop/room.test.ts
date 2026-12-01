@@ -11,7 +11,7 @@ import { describe, test } from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import { has, hasnt } from "../lib/index.ts";
-import { run } from "./inproc.ts";
+import { run, waitFor } from "./inproc.ts";
 import { loopFactory, LOOP } from "./factory.ts";
 
 // Machine a runs 1 lane.
@@ -31,7 +31,9 @@ const f = loopFactory("room", { files: { "docs/machines.md": MACHINES } });
 const { setup, state, loop } = f;
 // Lane 2 on the same machine: past its count.
 const b = f.lane("a", { k: 2 });
-const loop2 = (args: string[], add: NodeJS.ProcessEnv = {}) => run({ dir: b.dir, envWith: b.envWith }, [...LOOP, ...args], add);
+// (A claim counts as memory in use for a minute after: not here, but where a test is about that,
+// so one test's claim doesn't hold up the next test's lane.)
+const loop2 = (args: string[], add: NodeJS.ProcessEnv = {}) => run({ dir: b.dir, envWith: b.envWith }, [...LOOP, ...args], { FACTORY_SESSION_SETTLE: "0", ...add });
 const meminfo = f.w.env.FACTORY_MEMINFO!;
 const available = (g: number) => fs.writeFileSync(meminfo, `MemTotal:       33554432 kB\nMemAvailable:   ${g * 1048576} kB\n`);
 const iterations = (out: string) => out.split("\n").filter((l) => /iteration [0-9]+: /.test(l)).length;
@@ -122,10 +124,40 @@ describe("its own merge waits for room too, and isn't given up for it", () => {
     available(16);
     await r.at(4);
     await r.until("iteration 1: Merge main on a lane 2");
+    // (Its session and its landing take real time: the clock stays put until they're over.)
+    await waitFor(() => state(MU) === "done", "the merge unit's branch has landed", 60);
     await r.at(3 * 3600 + 1);
     out = (await r.end()).out;
     assert.equal(mid, "ready");
   });
   test("  it didn't stop for want of anything to take", () => { hasnt(waiting, "loop: nothing workable"); });
-  test("  once there's room, it takes its merge first", () => { has(out, "iteration 1: Merge main on a lane 2"); });
+  test("  once there's room, it takes its merge first, and the branch lands", () => {
+    has(out, "iteration 1: Merge main on a lane 2");
+    assert.deepEqual([state(MU), state("g/fin")], ["done", "done"]);
+  });
+});
+
+describe("a claim counts as memory in use for a minute, while its session is still small", () => {
+  const taken = `${f.w.env.FACTORY_CPU_LOCKS}/room-taken`;
+  let waiting = "", out = "";
+  test("lane 1 has just claimed, with room for one session more and not two: lane 2 waits out the minute", async () => {
+    setup("add-unit", "g/t1", "--title", "Settle one");
+    fs.rmSync(taken, { force: true });
+    // 10G available: one session's 4G leaves the 3G reserve, two don't.
+    available(10);
+    const t0 = Math.ceil(Date.now() / 1000);
+    await loop(["--hours", "1", "--max", "1"], {}, t0).end();
+    setup("add-unit", "g/t2", "--title", "Settle two");
+    // Lane 2 looks ten seconds after lane 1's claim.
+    const r = run({ dir: b.dir, envWith: b.envWith }, [...LOOP, "--hours", "1"], {}, t0 + 10);
+    await r.until("with 4.0G for the session started in the last 60 s");
+    waiting = r.out();
+    // A minute after that claim, what its session uses is in what's available.
+    await r.at(55);
+    out = (await r.end()).out;
+    available(16);
+    has(waiting, "10G is available, and 4.0G more in use, with 4.0G for the session started in the last 60 s would leave less than the reserve of 3.0G");
+  });
+  test("  it takes nothing meanwhile", () => { assert.equal(iterations(waiting), 0); });
+  test("  then takes its unit", () => { has(out, "iteration 1: Settle two (g/t2)"); });
 });

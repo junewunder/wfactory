@@ -454,11 +454,12 @@ end-of-run report sums them up in one line.
      them is left for it: that lane is done. If the reason names units they
      wait on that aren't among them, tell the owner, who adds those to the
      run or has them worked another way.
-   - **Any other stop in a narrowed run** (its lanes' log starts "this lane
-     takes only …"): where a step here says `just fleet start <machine>`
-     again, give it the run's `--only` or `--units` and `--lanes` again (the
-     log's `==== … start` line has them). Without them it starts the
-     machine's usual lanes, which take any unit.
+   - **Any other stop in a narrowed run** (each lane's log says at its
+     start "this lane takes only …", with the words or the queue): where a
+     step here says `just fleet start <machine>` again, give it the run's
+     `--only "<words>"` or `--units <id>…` again, and `--lanes` for as many
+     lanes as the run had. Without them it starts the machine's usual lanes,
+     which take any unit.
    - **Only the owner's questions and gates are left:** post them
      (`just questions`), with a push notification if you can. When the owner
      answers, record it and `just fleet start <machine>` again.

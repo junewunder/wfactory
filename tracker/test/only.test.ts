@@ -56,6 +56,16 @@ describe("next --only: no unit but those with every one of the words", () => {
     has(j.why, 'nothing workable among the 4 units with the words "ui code" (--only; not matched by: "ui", too short or too common)');
   });
   test("find --every with no such unit says so", () => { has(ok(["find", "shared", "zebra", "--every"]), 'No unit has every word of "shared zebra"'); });
+  test("  and which of the words it couldn't match by, when that's why", () => {
+    has(ok(["find", "ui", "zebra", "--every"]), 'No unit has every word of "ui zebra". (not matched by: "ui", too short or too common)');
+  });
+  test("find --every lists every such unit, not a search's first 20", () => {
+    for (let i = 1; i <= 22; i++) setup(["add-unit", `g/many${i}`, "--title", `Bulk sprite sheet ${i}`]);
+    const every = ok(["find", "bulk", "sprite", "--every"]);
+    assert.equal(every.split("\n").filter((l) => l.startsWith("- ")).length, 22);
+    has(ok(["find", "bulk", "sprite"]), "(2 weaker matches left out; -n 22 shows them all)");
+    for (let i = 1; i <= 22; i++) setup(["drop", `g/many${i}`, "--why", "test"]);
+  });
   test("--claim takes only those: three claims, then none, with the others still ready", () => {
     const got = ["a1", "a2", "a3"].map((tag) => claim(["--only", "shared code"], tag).id);
     assert.deepEqual(got, ["g/cam", "g/hud", "g/palette"]);

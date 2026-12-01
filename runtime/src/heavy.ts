@@ -392,9 +392,9 @@ export async function memoryTurn(what: string, cmds: string[], env: NodeJS.Proce
 // memory available now must stay above the reserve with it, the budget's reservations must leave
 // it room, and no job may be waiting for memory: what's free is that job's first.
 // A session takes a while to grow into its memory, so lanes that claim within a minute of each
-// other would all be told the same room: each claim made on a yes is noted (roomTaken: room-taken,
-// beside the budget), and for $FACTORY_SESSION_SETTLE seconds (default 60) counts as memory
-// already in use.
+// other would all be told the same room: each lane's claim is noted (roomTaken: room-taken, beside
+// the budget), and for $FACTORY_SESSION_SETTLE seconds (default 60) counts as memory already in
+// use.
 const settleMs = (env: NodeJS.ProcessEnv) => (env.FACTORY_SESSION_SETTLE && Number(env.FACTORY_SESSION_SETTLE) >= 0 ? Number(env.FACTORY_SESSION_SETTLE) : 60) * 1000;
 const takenLately = (env: NodeJS.ProcessEnv, now: number) => (readJson<{ at: number; mem: number }[]>(path.join(dir(env), "room-taken")) ?? []).filter((x) => x.at <= now && now - x.at < settleMs(env));
 export function roomTaken(mem: number, env: NodeJS.ProcessEnv = process.env) {

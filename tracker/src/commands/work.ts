@@ -237,9 +237,12 @@ C.find = (a) => {
   // --every: only the units with every one of the words, which is what lanes started with
   // --only "<words>" take (`next --only`).
   if (o.every) { const has = hasEveryWord(T, q); hits = hits.filter(([u]) => has(u)); }
-  if (!hits.length) { console.log(`No ${o.open ? "open " : ""}unit ${o.every ? `has every word of "${q}"` : `matches "${q}"`}.`); return 0; }
-  if (o.every && unmatched(q).length) console.log(`(not matched by: ${unmatched(q).map((w) => `"${w}"`).join(", ")}, too short or too common)`);
-  const n = Number(o.n) || 20;
+  // (A word too short or too common to match by narrows nothing: said, so it isn't taken to.)
+  const not = o.every && unmatched(q).length ? `(not matched by: ${unmatched(q).map((w) => `"${w}"`).join(", ")}, too short or too common)` : "";
+  if (!hits.length) { console.log(`No ${o.open ? "open " : ""}unit ${o.every ? `has every word of "${q}"` : `matches "${q}"`}.${not ? ` ${not}` : ""}`); return 0; }
+  if (not) console.log(not);
+  // (--every is a run's list of units, not a search's best guesses: all of it, unless -n says.)
+  const n = Number(o.n) || (o.every ? hits.length : 20);
   for (const [u] of hits.slice(0, n)) console.log(`- ${name(u)}: ${LABEL[derive(T, u).s]}`);
   if (hits.length > n) console.log(`(${hits.length - n} weaker matches left out; -n ${hits.length} shows them all)`);
   return 0;

@@ -4,8 +4,9 @@
 // branch with that in it. The check here notes each run, and an overlap if it starts while another
 // is running; it's held by the test, so the second lane is seen waiting its turn while the
 // first's check runs. Without the machine's landing lock, the second check starts under the
-// first: the overlap is noted and the wait never logged. With a lock let go of at the check's end,
-// the second lane checks a main the first is about to move, and checks again: three runs, not two. The loops are the real factory/loop.sh, each in its own clone.
+// first: the overlap is noted and the wait never logged. Without the merge of main once it has
+// its turn, the second lane checks its branch as it was, loses the push, and checks again: three
+// runs, not two. The loops are the real factory/loop.sh, each in its own clone.
 // Run: node --test test/loop/
 // (test/loop/land-lock.test.ts has the wait's record and its limit, on a mocked clock.)
 // Setup goes before a test's checks (or in an after() hook), so a failing check can't skip it.

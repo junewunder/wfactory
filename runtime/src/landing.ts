@@ -482,11 +482,11 @@ export class Landing {
       if (!mergeMain()) return 1;
       // main only gets what passes the oracle: checked here whatever the session did.
       if (!checked) {
-        // Its turn on the machine first (turn), kept until it has landed or can't. Main may have
-        // moved while it waited (the landing ahead of it): the tree is checked with that in it.
+        // Its turn on the machine first (turn), kept until it has pushed or can't. Main may have
+        // moved before it got it (the landing ahead of it): the tree is checked with that in it.
         const got = await this.turn("runs/land-check.log", t, u);
         if (got === "none") return this.unrun(b, t, "runs/land-check.log", unjudged(75)!);
-        if (got === "waited") { if (!g("fetch", "-q", "origin", MAIN)) return 2; if (!mergeMain()) return 1; }
+        if (got === "got") { if (!g("fetch", "-q", "origin", MAIN)) return 2; if (!mergeMain()) return 1; }
         this.busyNow(u);
         const rc = await this.c.check("runs/land-check.log", this.busy, t);
         // No verdict (out of time, killed, couldn't run): it says nothing of the branch or of main.
@@ -537,6 +537,8 @@ export class Landing {
       g("checkout", "-q", "-f", "-B", MAIN, this.om);
       if (!g("merge", "-q", "--no-ff", "--no-edit", "-m", `${t}: merged from ${HOST} lane ${LANE}`, b)) { g("checkout", "-q", "-f", b); this.why = "merging into main failed"; return 1; }
       if (g("push", "-q", "origin", MAIN)) {
+        // It's on main: the next landing's turn (what's left is the tracker's record and the CI hook).
+        this.letGo();
         for (const f of ["runs/.main-broken", "runs/.main-broken-told", `runs/.merge-tries-merge_${this.mergeSlug(u)}`]) fs.rmSync(f, { force: true });
         this.red = "";
         // The check passed here on a tree with main in it: a unit still open to make it pass is moot.
@@ -557,18 +559,18 @@ export class Landing {
   // project's whole suite, and with many lanes two side by side took a 24-core laptop to 99.9 °C;
   // and a check run while the landing ahead is still on its way to main is run again once that
   // lands. So a landing takes the machine's lock (LaneCtx.checkLock) before its check and keeps it
-  // until it has landed or can't (land lets go). It's taken before the check's turn in the memory
-  // budget, so a landing in line holds no memory, and held by this process, so it goes with the
-  // lane however that ends. "got": at once (or there's no lock here, or it's held already);
-  // "waited": after a wait, so main may have moved; "none": it waited the lock's limit and got
-  // none, said in <logf> as a check that never started (75, as when it gets no memory: unrun), so
-  // the lane goes on and the branch is checked again later.
+  // until it has pushed or can't (landIt and land let go). It's taken before the check's turn in
+  // the memory budget, so a landing in line holds no memory, and held by this process, so it goes
+  // with the lane however that ends. "got": it has the lock now, at once or after a wait (main may
+  // have moved before it did); "held": no lock to take (none here, or it's held already); "none":
+  // it waited the lock's limit and got none, said in <logf> as a check that never started (75, as
+  // when it gets no memory: unrun), so the lane goes on and the branch is checked again later.
   // A wait is logged as it begins and ends; one of a minute or more leaves a `waited` event with
   // its minutes (what the scorecard can add up); past lateAfter (half an hour) the overseer hears
   // once (`landing-waits`: finished work that hasn't landed).
-  private async turn(logf: string, t: string, u: string): Promise<"got" | "waited" | "none"> {
+  private async turn(logf: string, t: string, u: string): Promise<"got" | "held" | "none"> {
     const { log, event, HOST, LANE, checkLock: k } = this.c;
-    if (!k || this.checkFd !== null) return "got";
+    if (!k || this.checkFd !== null) return "held";
     const ONE = `one landing at a time on ${HOST}, from its check to its push`;
     const t0 = Date.now(), ahead = () => (cat(k.file) ?? "").split("\t")[0] || "another lane's landing";
     const waited = (ms: number, how: string) => {
@@ -597,8 +599,8 @@ export class Landing {
     if (!said) return "got";
     const ms = Date.now() - t0;
     log(`check: ${t}'s turn, after ${duration(ms)}`);
-    waited(ms, `landed after ${first}`);
-    return "waited";
+    waited(ms, `had its turn after ${first}`);
+    return "got";
   }
   // The machine's landing lock while this lane's landing has it, and giving it back: when the
   // landing ends (land), or when the lane is stopped under it (the loop's stopChildren: what it

@@ -72,7 +72,7 @@ describe("a lane's landing waits while another's is under way on the machine", (
   test("  the wait is on record: one event, its minutes first, with the unit it was", () => {
     const l = ev.split("\n").filter((x) => x.split("\t")[3] === "waited");
     assert.equal(l.length, 1, ev);
-    assert.deepEqual(l[0].split("\t").slice(3), ["waited", `30 min for the landing lock: Wait one (g/w1) landed after ${OTHER} (${ONE})`, "g/w1"]);
+    assert.deepEqual(l[0].split("\t").slice(3), ["waited", `30 min for the landing lock: Wait one (g/w1) had its turn after ${OTHER} (${ONE})`, "g/w1"]);
   });
   test("  the lock is let go of after its check", () => { assert.ok(!lockHeld(LOCK)); });
 });
@@ -119,5 +119,23 @@ describe("a check still waiting at its limit gives no verdict: the lane goes on,
     // (Its clock past the run before, which ended ten minutes ahead of the real one.)
     const o2 = (await loop(["--hours", "3", "--max", "0"], { FACTORY_CHECK_RETRY: "0" }, nextSecond() + 900).end()).out;
     assert.equal(state("g/w3"), "done", o2);
+  });
+});
+
+describe("a lane stopped under its landing check lets go of the machine's lock", () => {
+  // (The check waits while <locks>/hold-check is there, and notes that it's running.)
+  const g2 = loopFactory("landstop", { check: 'touch "$FACTORY_LOCKS/checking"; while [ -e "$FACTORY_LOCKS/hold-check" ]; do sleep 0.1; done' });
+  const LOCK2 = path.join(g2.w.env.FACTORY_CPU_LOCKS!, "landing.lock");
+  test("stopped while its check runs: the lock is free as its exit steps end, in this process, which lives on", async () => {
+    g2.setup("add-unit", "g/s1", "--title", "Stop one");
+    fs.writeFileSync(path.join(g2.a.locks, "hold-check"), "");
+    after(() => fs.rmSync(path.join(g2.a.locks, "hold-check"), { force: true }));
+    const r = g2.loop(["--hours", "3", "--max", "1"]);
+    await waitFor(() => fs.existsSync(path.join(g2.a.locks, "checking")), "its landing check is running");
+    const held = lockHeld(LOCK2);
+    process.emit("SIGTERM");
+    await r.end();
+    assert.ok(held, "the lock was held while its check ran");
+    assert.ok(!lockHeld(LOCK2), "the lock is free once the lane has stopped");
   });
 });

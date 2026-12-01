@@ -40,7 +40,10 @@ within minutes, your read of a merge that no check proves, units cut and
 filed as the work shows them. Wide has a limit of its own: a machine lands
 one unit at a time, from its check to its push, so where the project's
 check is long, more lanes only wait longer to land. Start fewer there, or
-lanes on more machines.
+lanes on more machines. A session's own run of the check isn't in that
+line: where the check is heavy, see that sessions run it as a heavy job
+(`just capped`, which takes its turn in the machine's heavy-job slots)
+before starting many lanes.
 
 To run it wide, do steps 1 and 2 (the lanes off, and the pick, which is
 where a card that isn't a brief yet gets fixed), then in place of steps 3
@@ -49,8 +52,8 @@ to 7:
 1. Make the words the pick. `just find <words> --open --every` lists what
    the lanes will take: every open unit with all of the words in its ID,
    title or detail (a word under three letters, or a common one like "the",
-   matches nothing, and it says so). Change the words until that list is
-   your queue. What
+   isn't matched by, and it says which). Change the words until that list
+   is your queue. What
    the tracker says can't start stays out by itself, and a unit that `uses`
    a resource may stay in: a lane locks it.
 2. `just fleet on`, then `just fleet start --only "<words>" --lanes <N>

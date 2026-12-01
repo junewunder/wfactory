@@ -102,7 +102,7 @@ One landing runs at a time on a machine, from its check to its push, whichever l
 whichever factory's (a lock beside the memory budget, taken before the check's turn in it): the
 check is the project's whole suite, and two side by side overheated a laptop; and a check run
 while the landing ahead is still on its way to main is only run again once that lands. A landing
-that waited merges main again before its check. One that waits says so in the log; a wait of a
+merges main again once it has its turn, before its check, and gives the turn up once it has pushed. One that waits says so in the log; a wait of a
 minute or more leaves a \`waited\` event with its minutes ("<N> min for the landing lock: …"),
 one of half an hour a \`landing-waits\` event, and past FACTORY_MEM_WAIT its check gives no
 verdict, as above, so the lane goes on.
@@ -205,8 +205,8 @@ hand elsewhere), and stops when none is left, saying what they wait on that it d
 A lane past its machine's count in docs/machines.md (a start's --lanes N asked for more) takes
 a merge or a unit only while the machine's memory has room for one more session: the memory
 available now would stay above the reserve with FACTORY_SESSION_ROOM more in use (a size,
-default 4G), that much of the budget is free, and no job waits for memory (\`just heavy\`). A
-claim made so counts as that much in use for FACTORY_SESSION_SETTLE seconds (default 60), while
+default 4G), that much of the budget is free, and no job waits for memory (\`just heavy\`). Any
+lane's claim counts as that much in use for FACTORY_SESSION_SETTLE seconds (default 60), while
 its session is still small. With no room it waits between units, as a lane waits for work, and
 still runs due CI; with nothing left to take it stops as any lane does.
 
