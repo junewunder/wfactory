@@ -582,6 +582,21 @@ due through the night and goes first at a resource, so the reserve wasn't
 what got it run. Last call is `last_call` minutes again, and what CI hasn't
 run by the stop is named for the morning.
 
+In last call each landing of shared work ran the CI of every group it
+touched again: one night 9 runs in 180 minutes, two groups three times
+each, and all five still due at the stop (#35, #48). Holding CI until
+nothing is in flight anywhere would end the repeats, but CI may then not
+fit before the stop (lesson 29). So due CI waits for shared work in flight
+(a unit of a group with no CI, which reaches CI only through the
+`affected` hook, and whose groups can't be told before it lands) only
+while the time left covers the runs still to come on the machine, by how
+long each took last time, plus ten minutes; then it runs whatever is in
+flight. And a group that ran in this last call goes after every one that
+hasn't, so each gets one run before any gets a second. Unlike the old
+reserve, the estimate moves nothing but when the hold lapses: last call
+starts when it did, and units are claimed as before. A group with no run
+time on record isn't held.
+
 A unit is claimed only if it fits. Sessions that claimed an editor unit 40
 minutes before last call read its card, saw it couldn't fit, and gave it
 back: five in five minutes that night. Before last call the loop now passes

@@ -180,7 +180,8 @@ for one), FACTORY_LEASE_STALE / FACTORY_LEASE_BEAT (seconds), FACTORY_STORE
 (the store, overriding project.json's), FACTORY_LAST_CALL=1 (loop.sh, in the
 last call before its stop time: no unit of a group whose CI runs here starts,
 so only its work in flight is left tonight, and CI comes due for every group
-whose CI is stale).`;
+whose CI is stale), with FACTORY_DEADLINE (its stop time) and FACTORY_LAST_CALL_SINCE
+(when its last call began), both epoch seconds, for ci-next's order and its hold on CI.`;
 
 // `<command> --help`: one command's usage.
 // What add-unit and edit print first: lanes grepped their flags out of --help (2026-10-23).
@@ -691,7 +692,10 @@ but its resources are busy, with uses: the busy ones, which a unit that gets one
 way to the CI for; and start: all it takes as it starts, which the loop starts no unit with
 meanwhile; none for CI waiting only on a session here). With FACTORY_LAST_CALL=1 (the loop's last call) only a group's work in
 flight is left tonight (the loop starts no more of its units), so every changed group is due once that lands; wait: true while it may still land, and
-why names the units in flight it waits for.`,
+why names the units in flight it waits for. In last call with a ci.affected hook, due CI waits (wait: true) while shared work is in
+flight anywhere (a unit of a group with no CI, nor on a CI group's data: in progress, in review or merging), but only while the time
+to the stop (FACTORY_DEADLINE) covers the runs still to come here, by how long each took last time, and 10 minutes more; a group with
+no run time on record isn't held. A group that ran in this last call (since FACTORY_LAST_CALL_SINCE) comes after every one that hasn't.`,
   "ci-unclaim": `ci-unclaim <group> [--release-lease|--keep-lease] [--cut "…" [--step S]]
 Give back CI this session claimed (ci-next --claim) and couldn't start or finish; a lease the claim took goes
 too (--release-lease: whoever took it; --keep-lease: it stays, as for unclaim).

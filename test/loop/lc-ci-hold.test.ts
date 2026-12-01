@@ -1,0 +1,113 @@
+// Group CI fits in last call (#48, #35): shared work landing elsewhere during last call made each
+// group's CI run again. Now, with a ci.affected hook, due CI waits while shared work (a unit of a
+// group with no CI) is in flight anywhere, so it runs once after the last landing; but only
+// while the runs still to come fit before the stop (by how long each took last time, and 10
+// minutes more), after which it runs regardless. The shared work here is another machine's (lane
+// b's claims, landed by the test). The loop runs in this process with its clock mocked
+// (inproc.ts). Run: node --test test/loop/
+// Setup goes before a test's checks (or in an after() hook), so a failing check can't skip it.
+import { describe, test } from "node:test";
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import { has, readOr } from "../lib/index.ts";
+import { hold, hoursFor, nextSecond, type Run } from "./inproc.ts";
+import { loopFactory, order } from "./factory.ts";
+
+const f = loopFactory("lchold");
+const { a, w, setup, t, state, loop } = f;
+// Another machine, whose sessions are the shared work in flight (no heartbeat: its claims live).
+const b = f.lane("b");
+const asB = { FACTORY_TAG: "b1", FACTORY_ACTOR: "session" };
+// The ci.affected hook: every range of main touches the groups in affected.groups.
+fs.writeFileSync(w.at("affected.sh"), `#!/bin/bash\nwhile read -r g; do [ -z "$g" ] || printf '%s\\tshared code changed\\n' "$g"; done < "${w.at("affected.groups")}"\n`, { mode: 0o755 });
+const touches = (...gs: string[]) => fs.writeFileSync(w.at("affected.groups"), gs.map((g) => `${g}\n`).join(""));
+touches();
+f.editMain("tracker/project.json", (p) => { p.ci.affected = `${w.at("affected.sh")} {old} {new}`; });
+// Lane b lands shared unit u: its code on origin's main, the unit done.
+const land = (u: string) => {
+  b.git("pull", "-q", "--rebase", "origin", "main");
+  fs.writeFileSync(b.at(`${u.replace("/", "-")}.txt`), `${u}\n`);
+  b.git("add", "-A"); b.git("commit", "-qm", `${u}: shared code`); b.git("push", "-q", "origin", "HEAD:main");
+  b.setup(["done", u, "--evidence", "landed"], asB);
+};
+// The CI runs of each group (the lc step writes its group to lc.log).
+const runs = (g: string) => (readOr(w.at("lc.log")) ?? "").split("\n").filter((x) => x === g).length;
+// A group whose CI passed, its run having taken secs.
+const passed = (g: string, title: string, secs: number) => {
+  setup("add-group", g, "--title", title, "--ci", "lc");
+  setup("add-unit", `${g}/a`, "--title", `${title} unit`); setup("done", `${g}/a`, "--evidence", "x");
+  setup("ci-pass", g, "--evidence", "x", "--secs", String(secs));
+};
+// The loop into a timed last call at 60 min (a stop in 2 hours, --last-call 60): a unit Z first,
+// held until then, whose landing moves main's code (so the hook touches its groups as last call
+// begins).
+async function intoLastCall(name: string) {
+  setup("add-group", `gz${name}`, "--title", `Group Z${name}`, "--priority", "10");
+  setup("add-unit", `gz${name}/wait`, "--title", `Z ${name}`);
+  const h = hold(a.locks, `gz${name}/wait`);
+  // (A minute ahead of real time: what the sessions record has a real time.)
+  const r = loop(["--hours", hoursFor(7200), "--last-call", "60"], {}, nextSecond() + 60);
+  await h.held();
+  await r.at(3600);
+  h.go();
+  await r.until("loop: last call,");
+  return r;
+}
+
+// Three groups' CI passed (a minute each); two shared units in progress on machine b. Last call at
+// 3600 s; Z's landing then makes all three due; b lands one shared unit at 3700 s, the other at
+// 3800 s. Before, each group's CI ran three times (after each landing).
+describe("three groups due, shared work landing twice in last call: each group's CI runs once, after the last landing", () => {
+  let r: Run, mid = "";
+  test("two shared landings in last call", async () => {
+    for (const [g, x] of [["ga", "A"], ["gb", "B"], ["gc", "C"]]) passed(g, `Group ${x}`, 60);
+    setup("add-group", "gs", "--title", "Shared code");
+    for (const n of ["one", "two"]) { setup("add-unit", `gs/${n}`, "--title", `Shared ${n}`); b.setup(["claim", `gs/${n}`], asB); }
+    touches("ga", "gb", "gc");
+    r = await intoLastCall("a");
+    land("gs/one");
+    await r.at(3700);
+    mid = r.out();
+    land("gs/two");
+    await r.at(3800);
+    await r.end();
+  });
+  test("  each group's CI ran once", () => { for (const g of ["ga", "gb", "gc"]) assert.equal(runs(g), 1, `${g}: ${readOr(w.at("lc.log"))}`); });
+  test("  none while shared work was in flight", () => { assert.equal(order(mid, /ci: Group [ABC] \(g[abc]\): lc/), ""); });
+  test("  the lane said why it waited", () => {
+    has(mid, "last call: CI of Group A, Group B, Group C waits for shared work in flight to land (Shared");
+    has(mid, "in progress on b");
+  });
+  test("  after the last landing", () => {
+    assert.equal(order(r.out().slice(mid.length), /ci: Group [ABC] \(g[abc]\): lc/), "ci: Group A (ga): lc,ci: Group B (gb): lc,ci: Group C (gc): lc");
+  });
+  test("  each passed", () => { for (const g of ["ga", "gb", "gc"]) has(t("ci", g), "passed (lc)"); });
+  test("  the lane stopped once all was done", () => { has(r.out(), "last call is over"); });
+});
+
+// Group D's CI took 20 minutes last time. Shared work stays in flight on b past the stop. Last call
+// at 3600 s: D waits while more than its run and 10 minutes are left (until 5400 s), then runs.
+describe("shared work still in flight with too little time left for a run after it: CI runs anyway, before the stop", () => {
+  let r: Run, before = "";
+  test("D's CI held, then run before the stop", async () => {
+    passed("gd", "Group D", 1200);
+    setup("add-unit", "gs/three", "--title", "Shared three"); b.setup(["claim", "gs/three"], asB);
+    touches("gd");
+    r = await intoLastCall("d");
+    await r.at(5300);
+    before = r.out();
+    await r.at(5500);
+    await r.at(7200);
+    await r.end();
+  });
+  test("  held while there was time", () => {
+    has(before, "last call: CI of Group D waits for shared work in flight to land (Shared three (gs/three) in progress on b)");
+    assert.equal(order(before, /ci: Group D \(gd\): lc/), "");
+  });
+  test("  then ran, with the shared work still in flight", () => {
+    has(r.out().slice(before.length), "ci: Group D (gd): lc");
+    assert.equal(runs("gd"), 1);
+    assert.equal(state("gs/three"), "doing");
+  });
+  test("  before the stop", () => { has(t("ci", "gd"), "passed (lc)"); });
+});

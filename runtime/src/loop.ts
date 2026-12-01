@@ -382,10 +382,13 @@ export class Loop {
       // stale. The time goes to the machine's last-call file, for its daemon (loop-clock.ts).
       if (!k.inLc && k.lastCall > 0) k.publish();
       if (!k.inLc && k.inLastCall()) {
-        k.inLc = true; env.FACTORY_LAST_CALL = "1";
+        k.inLc = true; env.FACTORY_LAST_CALL = "1"; env.FACTORY_LAST_CALL_SINCE = String(epoch());
         this.heldBack();
         log(`last call${exists("runs/.last-call") ? " (just fleet last-call)" : `, stopping at ${hmAt(k.deadline)}`}: no new units${exists("runs/.last-call") ? "" : " that would make CI here run again"}; work in flight lands, then CI runs for every group whose CI is stale`);
       }
+      // The stop time, for last call's hold on CI (tracker ci-next): CI waits for shared work in
+      // flight only while the runs still to come fit before it.
+      if (k.inLc) env.FACTORY_DEADLINE = String(k.deadline);
       if (this.mainRed()) break;
 
       // ---- a lane past its machine's count for the time of day waits for it (loop-lanes.ts)
