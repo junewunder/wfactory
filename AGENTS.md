@@ -94,6 +94,12 @@ everything else is the code those two run.
   text between them.
 - `docs/goal-ts.md` is the goal for the port to TypeScript and the daemon.
   Read it before working on the port.
+- `docs/factory-definition.md` is a design spike: a factory's setup written
+  as one typed value, what a checker over it would have caught among the
+  lessons, and what each layer of checker costs. Nothing in the runtime
+  reads it. `private/factory-definitions/` (gitignored, since it names
+  projects) holds the two definitions written by hand for it, and the
+  checkers tried on them.
 
 ## Tests
 
