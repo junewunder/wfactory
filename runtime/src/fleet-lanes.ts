@@ -301,6 +301,21 @@ export function restart(f: Fleet, args: string[]): number {
   return 0;
 }
 
+// fleet stop-at <time> [<machine>…]: move the lanes' stop time, earlier or later, without a
+// restart (oversee.sh stop-at, runs/.stop-at): last call moves with it. A time of day passed in
+// the last 12 hours is refused as past, not taken as tomorrow's.
+export function stopAt(f: Fleet, args: string[]): number {
+  const { takeMachines, each, NAMES } = f;
+  const at = args[0] ?? "";
+  const t = at.startsWith("-") ? null : timeAt(at, epoch(), 12 * 3600);
+  if (t === null) { console.error(`fleet: stop-at needs a time, e.g. 09:00 or "tomorrow 9am" (got '${at}'; to stop now, \`fleet last-call\` or \`fleet stop\`)`); return 2; }
+  if (t === "past") { console.error(`fleet: ${at} is already past: the stop time must be later than now (to stop now, \`fleet last-call\` or \`fleet stop\`)`); return 2; }
+  const { ms, rest } = takeMachines(args.slice(1));
+  if (rest.length) { console.error(`fleet: no machine ${rest[0]} in docs/machines.md (${NAMES.join(" ")})`); return 2; }
+  each(ms, ["stop-at", "--at", String(t)]);
+  return 0;
+}
+
 // fleet tell <machine>[/<lane>] | <unit id> <text…>: a message to the running sessions.
 export function tell(f: Fleet, args: string[]): number {
   const { known, loopArg, on, sh, allLanes } = f;

@@ -16,7 +16,7 @@ import type { Loop } from "./loop.ts";
 export interface Restarted {
   id: string;           // the restart that asked (one per `oversee.sh restart`)
   of: string;           // how many lanes it asked
-  start: number; deadline: number; i: number;   // the run's start, stop time and sessions so far
+  start: number; deadline: number; i: number;   // the run's start, stop time (as given: a moved one stays in runs/.stop-at) and sessions so far
   was: string;          // the copy it ran on before
   fd: string;           // a bash loop's lane-lock descriptor ("-" from a TypeScript one)
   holders: number[];    // the holders of its loop lock and lane lock (0: none)
@@ -100,7 +100,7 @@ export function restart(l: Loop) {
   // The new loop starts its own heartbeat and stay-awake holder. (This one's holder watches this
   // pid, which goes on: left alone, it would hold on beside the new one's until the lane stops.)
   l.stopBeat(); l.stopAwake();
-  env.FACTORY_RESTARTED = `${id} ${of} ${l.clock.start} ${l.clock.deadline} ${l.i} ${skillVer(SKILL).replace(/ /g, "_")} - ${[l.loopHolder, l.laneHolder].map((p) => p ?? 0).join(",")}`;
+  env.FACTORY_RESTARTED = `${id} ${of} ${l.clock.start} ${l.clock.given} ${l.i} ${skillVer(SKILL).replace(/ /g, "_")} - ${[l.loopHolder, l.laneHolder].map((p) => p ?? 0).join(",")}`;
   // (The holders' pids last: 0 for a lock it didn't hold.)
   const prog = path.resolve("factory/loop.sh");
   try { process.execve!(prog, [prog, ...l.args], env as Record<string, string>); } catch (e) {

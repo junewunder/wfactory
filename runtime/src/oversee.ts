@@ -8,6 +8,7 @@ import { NoInbox, put } from "./inbox.ts";
 import { dayHm, enterRoot, epoch, pwd, tail, tryLock, unlock, ymdHms, asksHelp } from "./sys.ts";
 import { platform } from "./os.ts";
 import { projectFile } from "./tracker-dir.ts";
+import { movedStop, STOP_AT } from "./loop-clock.ts";
 import { ask, dropRecord, ensureDaemon, look, lookMachine, recordLane, records, watch, writeRecord, type LaneAsk, type LaneSeen, type MachineAsk, type MachineSeen } from "./daemon.ts";
 
 export const HELP = `
@@ -26,6 +27,7 @@ Usage:
   factory/oversee.sh pause [<loop>] [--now]
   factory/oversee.sh restart [<loop>] [--id ID --of N]
   factory/oversee.sh last-call [<loop>]
+  factory/oversee.sh stop-at [<loop>] --at <epoch seconds>
   factory/oversee.sh tell [<loop>] [--unit <id>] -- <text…>
   factory/oversee.sh state [<loop>]
   factory/oversee.sh stop  [<loop>]
@@ -63,6 +65,9 @@ Commands:
           unit, lets the one in flight land (one that holds a resource CI needs is told
           to wrap up, and ended after "last_call_grace" minutes), runs CI for every group
           whose CI is stale, then stops (\`factory/loop.sh --help\`, "Last call").
+  stop-at Move the loop's stop time, earlier or later (writes runs/.stop-at), without
+          restarting it: last call moves with it, and the loop stops at it. A time
+          already past is refused. A restart keeps it; a fresh start forgets it.
   tell    Queue a message for the session running now (its inbox, factory/inbox.sh):
           it reads it after its next tool call. With --unit, only if that session works
           that unit. Exit 3 if no session (or none on that unit) is running.
@@ -250,6 +255,19 @@ export async function overseeCli(args: string[], env: NodeJS.ProcessEnv = proces
       else console.log(`${UNIT} isn't running (a \`just loop\` here takes last call too)`);
       return 0;
     }
+    case "stop-at": {
+      if (a[0] !== "--at" || !/^[0-9]+$/.test(a[1] ?? "") || a.length !== 2) { console.error("usage: oversee.sh stop-at [<loop>] --at <epoch seconds>"); return 2; }
+      const at = Number(a[1]);
+      const when = (t: number) => dayHm(new Date(t * 1000));
+      if (at <= epoch()) { console.error(`oversee: ${when(at)} is already past: a stop time must be later than now (to stop now, \`just fleet last-call\` or \`just fleet stop\`)`); return 2; }
+      const rec = records(env).find((r) => r.unit === UNIT);
+      const was = movedStop() ?? rec?.deadline;
+      mkRuns();
+      fs.writeFileSync(STOP_AT, `${at}\n`);
+      const owners = fs.existsSync("runs/.last-call") ? "; its last call (just fleet last-call) still holds" : "";
+      console.log(`${UNIT} stops at ${when(at)}${was ? ` (was ${when(was)})` : ""}, after last call${owners}${active() ? "" : "; it isn't running now"}`);
+      return 0;
+    }
     case "tell": {
       const usage = () => { console.error("usage: oversee.sh tell [<loop>] [--unit <id>] -- <text…>"); return 2; };
       let want = "";
@@ -302,7 +320,7 @@ export async function overseeCli(args: string[], env: NodeJS.ProcessEnv = proces
       return 0;
     }
     default:
-      console.error(`oversee: unknown command ${cmd} (start | wait | pause | restart | last-call | tell | state | stop | tidy)`);
+      console.error(`oversee: unknown command ${cmd} (start | wait | pause | restart | last-call | stop-at | tell | state | stop | tidy)`);
       return 2;
   }
 }

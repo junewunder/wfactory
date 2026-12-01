@@ -1,14 +1,14 @@
 // Every machine's lanes from one overseeing session (factory/fleet.sh): each lane is
 // factory/oversee.sh in its own clone, run here for this machine and over ssh for the others.
 // This is the CLI; what every command works from is fleet-ctx.ts, and the commands are in
-// fleet-lanes.ts (start, restart, stop and its tidy, tell…), fleet-hold.ts (off, on), fleet-wait.ts,
+// fleet-lanes.ts (start, restart, stop-at, stop and its tidy, tell…), fleet-hold.ts (off, on), fleet-wait.ts,
 // fleet-journal.ts (attach, note, summary, events) and fleet-beat.ts (the heartbeat).
 import { enterRoot, asksHelp } from "./sys.ts";
 import { HELP } from "./fleet-help.ts";
 import { openFleet } from "./fleet-ctx.ts";
 import { beat } from "./fleet-beat.ts";
 import { attach, events, noteCmd, summary } from "./fleet-journal.ts";
-import { lanesCmd, restart, start, state, tell, tidy, usage } from "./fleet-lanes.ts";
+import { lanesCmd, restart, start, state, stopAt, tell, tidy, usage } from "./fleet-lanes.ts";
 import { wait } from "./fleet-wait.ts";
 import { off, onAgain } from "./fleet-hold.ts";
 
@@ -42,6 +42,7 @@ export async function fleetCli(argv: string[], env: NodeJS.ProcessEnv = process.
     case "off": return off(f, args);
     case "on": return onAgain(f);
     case "restart": return restart(f, args);
+    case "stop-at": return stopAt(f, args);
     case "tell": return tell(f, args);
     case "stop": {
       const { ms } = takeMachines(args);
@@ -52,7 +53,7 @@ export async function fleetCli(argv: string[], env: NodeJS.ProcessEnv = process.
     case "usage": return usage(f, args);
     case "lanes": return lanesCmd(f, args);
     default:
-      console.error(`fleet: unknown command ${cmd} (start | attach | wait | note | summary | beat | state | events | pause | pause-now | off | on | restart | last-call | tell | stop | usage | lanes)`);
+      console.error(`fleet: unknown command ${cmd} (start | attach | wait | note | summary | beat | state | events | pause | pause-now | off | on | restart | last-call | stop-at | tell | stop | usage | lanes)`);
       return 2;
   }
 }

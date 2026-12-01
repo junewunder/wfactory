@@ -19,11 +19,14 @@ export const date = (when: string) => when.replace(/ /g, "") ? platform.readTime
 export const dateHm = (when: string) => { const t = date(when); return t === null ? null : ymdHm(new Date(t * 1000)); };
 // A stop time as people write it ("09:00", "9am", "tomorrow 9am"), in epoch seconds: a time of
 // day already past today means tomorrow's. "past" for any other time in the past, null for none.
-export function timeAt(at: string, now: number): number | "past" | null {
+// With pastWithin (seconds), a time of day passed today less than that long ago is "past" too:
+// a stop time moved to 13:00 at 14:00 is a slip, not tomorrow's (fleet stop-at).
+export function timeAt(at: string, now: number, pastWithin = 0): number | "past" | null {
   const t = at !== "now" ? date(at) : null;
   if (t === null) return null;
   if (t > now) return t;
   if (!/^[0-9]{1,2}(:[0-9]{2})? ?(am|pm)?$/.test(at.toLowerCase())) return "past";
+  if (now - t < pastWithin) return "past";
   const tm = date(`tomorrow ${at}`) ?? 0;
   return tm > now && tm <= now + 86400 ? tm : "past";
 }

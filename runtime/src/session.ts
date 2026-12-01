@@ -5,6 +5,7 @@ import { spawn, type ChildProcess } from "node:child_process";
 import { setTimeout as sleep } from "node:timers/promises";
 import { epoch, iec, status } from "./sys.ts";
 import { platform } from "./os.ts";
+import { stopTime } from "./loop-clock.ts";
 
 const p2 = (n: number) => String(n).padStart(2, "0");
 export const hms = (d = new Date()) => `${p2(d.getHours())}:${p2(d.getMinutes())}:${p2(d.getSeconds())}`;
@@ -19,7 +20,7 @@ export interface SessionOpts {
   stdin?: string;         // a file it reads on stdin (none: no stdin)
   env: NodeJS.ProcessEnv;
   stopFile?: string;      // "pause asap": the session is stopped at once when this appears
-  deadline?: number;      // the lane's stop time (epoch seconds)
+  deadline?: number;      // the lane's stop time (epoch seconds; the one the overseer moved it to, runs/.stop-at, if moved)
   tick?: () => boolean | Promise<boolean>;   // called at every poll; false stops the session
   tickWhy?: string;       // what the log says when the tick stops it (else: the wrap-up time is over)
   silent?: number;        // seconds of a silent stream, with no tool call open, that end it (0 or none: never)
@@ -101,7 +102,7 @@ export async function runSession(o: SessionOpts, running: (r: Running | null) =>
     }
     if (o.stopFile && fs.existsSync(o.stopFile)) { end(2, "pause asap: ending the session"); break; }
     // Not one that has posted its result: that one is finishing, and the grace below ends it.
-    if (!since && o.deadline && epoch() >= o.deadline + overrun) { end(3, "past the stop time: ending the session"); break; }
+    if (!since && o.deadline && epoch() >= stopTime(o.deadline) + overrun) { end(3, "past the stop time: ending the session"); break; }
     if (stream.look()) heard = epoch();
     if (!since && stream.result) since = epoch();
     // After the result check: a session that has just finished isn't cut short.
