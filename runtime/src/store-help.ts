@@ -204,7 +204,7 @@ Usage:
                                                  empty copy's (bytes 0), or it's leased here and the copy
                                                  here has files. Run again after a failure, it carries on:
                                                  stamps a move cut short, or copies down a seeded group
-  factory/store.sh status                        groups here: size, current, worked on, leased
+  factory/store.sh status                        groups here: size, current, worked on, leased (held by hand)
   factory/store.sh aside                         list what's set aside here, and what the rule says of each
   factory/store.sh aside sort                    apply the rule: delete older-only sets and each set whose
                                                  units have all landed or are dropped, and leave the rest;
@@ -223,6 +223,22 @@ Usage:
                                                  unit's outputs waiting to land and no copy back owed.
                                                  Exit 1: refused, nothing changed (it says why); 2: failed
                                                  (run again once what stopped it is fixed)
+  factory/store.sh hold <group>                  by hand, before a sweep's or a sprint's workers write the
+                                                 group's data (docs/sweep.md, docs/sprint.md): take its lease,
+                                                 held by hand so it never goes stale, copy the store's copy
+                                                 down as a lane's take does (only where nothing here is at
+                                                 stake: refused over work the store never saw), and mark the
+                                                 copy as owing the store a copy back, so a lane's take here
+                                                 copies it back first and nothing replaces it. Exit 1: not
+                                                 held (another machine's lease, a session on it), nothing
+                                                 changed; 3: held, but the copy down was refused (say which
+                                                 copy counts with take --keep or --replace, then hold again)
+  factory/store.sh give <group>                  the end of a hold: copy the group back, stamped "by hand
+                                                 (<session>)", and give its lease back. As up: the lease holder
+                                                 only, only over the copy it came from. Exit 1: refused, the
+                                                 hold stands (a session on it, a unit's outputs waiting to
+                                                 land, or the store moved on: take --new --keep, then give
+                                                 again); 2: failed (run it again)
   factory/store.sh init                          once, for a new store: make its stamps/ folder. A store
                                                  without one (a dataset not mounted, a wrong path) is
                                                  an outage, never "nothing there yet"

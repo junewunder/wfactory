@@ -614,6 +614,16 @@ put-back <set>` on that machine puts it back over the group's copy, and it
 reaches the store with the next copy back. Never copy into `work/` or the
 store by hand.
 
+A lease `just tracker leases` calls **held by hand** is a sweep's or a
+sprint's: its foreman took it with `just store hold <group>` before its
+workers wrote the group's data, and gives it back with `just store give
+<group>` as the run winds down. It never goes stale, so no other machine
+works on that group until it's given back; lanes on the holding machine may,
+and their first take of it copies the run's work to the store. A hold the
+run forgot is named by `just fleet on`; give it back on that machine once no
+worker there is writing the group's data. `just store give` refuses when
+the store moved on (it says what to run), and never loses the work.
+
 Act on `store-unseen` at once: a lane's copy down was refused, because the
 group's copy on that machine holds files the store never saw (newer than the
 store's copy and changed since the copy was the store's: work done by hand

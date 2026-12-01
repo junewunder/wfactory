@@ -109,6 +109,55 @@ describe("leases by hand: --all, --force, --why; unclaim --release-lease; data -
     ok(["lease", "release", "--all"]);
     assert.equal(ok(["lease", "mine", "--all"]).replace(/\n+$/, ""), "");
   });
+  // A lease held by hand (store hold, a sweep's or a sprint's): no lane beats it, and it never goes
+  // stale; only a give (store give: release --held) ends it.
+  const beatLongAgo = (g: string) => f.edit("tracker/leases.json", (L) => { const l = L.leases.find((x: { id: string }) => x.id === g); l.at = l.beat = "2026-01-01T00:00:00Z"; if (l.hold) l.hold.at = l.at; });
+  test("lease take --hold: held by hand, by this session", () => {
+    ok(["unclaim", "la/u", "--unstarted"]);
+    has(ok(["lease", "take", "la", "--hold"], { FACTORY_TAG: "foreman" }), "Lease A: leased by testhost, held by hand until it's given back");
+    has(ok(["log", "-n", "1"]), "Lease A: leased by testhost, held by hand");
+    assert.deepEqual(JSON.parse(ok(["leases", "--json"])).find((l: { id: string }) => l.id === "la").hold.by, "foreman");
+  });
+  test("  with no heartbeat for months it isn't stale: still this machine's", () => {
+    beatLongAgo("la");
+    assert.equal(holder("la"), "testhost");
+    assert.equal(mine(), "la");
+    assert.equal(JSON.parse(ok(["leases", "--json"])).find((l: { id: string }) => l.id === "la").stale, false);
+  });
+  test("  leases says it's held by hand, and how it's given back", () => { has(line(ok(["leases"]), "(la)"), "held by hand since"); has(line(ok(["leases"]), "(la)"), "by foreman (never stale: `just store give la` on testhost gives it back)"); });
+  test("  another machine can't take it over", () => {
+    const r = t(["lease", "take", "la"], { FACTORY_HOST: "otherbox" });
+    assert.notEqual(r.code, 0); has(r.stderr, "Lease A is leased by testhost, held by hand by foreman");
+    const c = t(["claim", "la/u"], { FACTORY_HOST: "otherbox", FACTORY_LEASES: "1", FACTORY_TAG: "other1" });
+    assert.notEqual(c.code, 0); has(c.stderr, "works on Lease A's data, which testhost leases");
+  });
+  test("  an unheld lease as old is stale, and is taken over", () => {
+    setup(["lease", "take", "lb"]); beatLongAgo("lb");
+    has(ok(["lease", "take", "lb"], { FACTORY_HOST: "otherbox" }), "leased by otherbox");
+    setup(["lease", "release", "lb", "--force"]);
+  });
+  test("  held lists it; idle never does", () => {
+    assert.equal(ok(["lease", "held"]), "la\n");
+    assert.equal(ok(["lease", "idle"]), "");
+  });
+  test("  a session here giving back a unit doesn't let it go, even with --release-lease", () => {
+    setup(["claim", "la/u"], { FACTORY_LEASES: "1", FACTORY_TAG: "worker2" });
+    ok(["unclaim", "la/u", "--release-lease"], { FACTORY_TAG: "worker2" });
+    assert.equal(holder("la"), "testhost");
+  });
+  test("  release refuses it without --held, saying how it's given back", () => {
+    const r = t(["lease", "release", "la"]);
+    assert.notEqual(r.code, 0); has(r.stderr, "Lease A's lease is held by hand (by foreman): `just store give la` copies its data back and gives it back");
+  });
+  test("  release --all leaves it", () => { ok(["lease", "release", "--all"]); assert.equal(holder("la"), "testhost"); });
+  test("  release --held lets it go", () => { ok(["lease", "release", "la", "--held"]); assert.equal(holder("la"), ""); });
+  test("lease take --hold over this machine's own lease holds it", () => {
+    setup(["lease", "take", "la"]);
+    has(ok(["lease", "take", "la", "--hold"], { FACTORY_TAG: "foreman" }), "held by hand");
+    assert.equal(ok(["lease", "held"]), "la\n");
+    has(ok(["log", "-n", "1"]), "Lease A: held by hand on testhost");
+    ok(["lease", "release", "la", "--held"]);
+  });
   after(() => {
     setup(["drop", "la/u", "--why", "test"]); setup(["drop", "lb/u", "--why", "test"]);
     for (const g of ["la", "lb", "lc"]) setup(["edit-group", g, "--data", "none"]);

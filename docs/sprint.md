@@ -110,11 +110,22 @@ time).
    and ID, the decisions that bind it, the files other workers own, and
    "Run `just worker-guide` and read `<the brief's path>` first, and follow
    both. When I say main moved, merge it into your branch."
-4. Start what can run now. One worker at a time holds a resource only one
+4. **The data first.** With a store (`tracker/project.json` "store"), a
+   worker writes a group's data into `work/` as a lane's session does, but
+   no loop copies it to the store. So before the first worker starts, `just
+   store hold <group>` for each group whose data the queue writes: it takes
+   the group's lease and holds it until you give it back (no lane beats it,
+   and a held lease never goes stale), copies the store's copy down unless
+   the copy here is already the newest, and marks the copy as owing the
+   store a copy back. Exit 1 says why it can't (another machine leases the
+   group: that unit is out); exit 3 means the copy here holds work the
+   store never saw: say which copy counts as it tells you, then hold again.
+   A group a later unit writes is held before its worker starts.
+5. Start what can run now. One worker at a time holds a resource only one
    session can drive, and memory decides how many run (`just heavy`).
 
-Done when every unit that can start has a worker, and the owner has a line
-per worker saying what runs and what waits on what.
+Done when every group the running workers write is held, every unit that
+can start has a worker, and the owner has a line per worker saying what runs and what waits on what.
 
 ## 6. Oversee
 
@@ -136,8 +147,10 @@ moved, then give the owner one plain sentence per running worker.
   unit. A conflict is yours to settle in a scratch worktree, keeping both
   sides' intent. Wrong or incomplete goes back to its worker.
 - **A stall or a miss.** Read the worker's thread, then nudge it, narrow
-  it, or stop it: `just note <id> "…"` with where it got to, and see that
-  the unit is ready again (`just reopen <id>` if it isn't).
+  it, or stop it: `just note <id> "…"` with where it got to, then give its
+  unit back from its worktree (`just tracker unclaim <id>` there: the
+  tracker knows each worker by its worktree, and reads there what it did;
+  with the worktree gone, `just reopen <id>`).
 - **Past the stop time, or spend at 90% of the cap.** Start nothing new,
   and let the running workers reach a clean stop.
 
@@ -157,12 +170,15 @@ Done when no worker runs and nothing in the queue can start.
 
 1. Walk each scenario from step 4 on the real build, as far as you can
    alone: works, doesn't, or can't be checked without the owner.
-2. Give back what you took: leases (`just tracker lease release <group>`),
-   build daemons, merged worktrees and branches.
+2. Give back what you took: each group you held (`just store give <group>`
+   copies its data to the store, stamped as your session's, and lets the
+   lease go; exit 1 says why not and what to run, and the hold stands
+   meanwhile), build daemons, merged worktrees and branches.
 3. `just fleet on`. It lets go of the hold and prints the lanes that were
    running, with the command that starts each machine's again. Run that
    command only if the owner said in step 4 that the lanes start again by
-   themselves; otherwise starting them is their call.
+   themselves; otherwise starting them is their call. It names any group
+   still held by hand: give it back first.
 
 Done when `just status all` counts no unit as merging and `just status`
 has no "Lanes: held off" line. Then one report:
