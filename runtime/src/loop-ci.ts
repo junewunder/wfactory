@@ -157,12 +157,15 @@ export class CiRun {
     const capped = platform.canCap() ? [process.execPath, path.join(l.here, "main.mjs"), "capped", "--name", o.name.replace(/[^A-Za-z0-9_-]+/g, "-").slice(0, 40), "--"] : [];
     const tf = `${logf}.secs`;
     // (Built-ins only: in a scope that's out of memory, a process may not start.)
-    const timed = ["bash", "-c", 'f=$1; shift; SECONDS=0; "$@"; rc=$?; echo "$SECONDS" > "$f"; exit $rc', "ci-step", tf];
+    // The timing file goes in the environment, not the command: `just capped` keeps a job's history
+    // by its command, and a step's runs add up under one key only if nothing of the run is in it
+    // (#13: each run's own key, so a step never learnt its peak and reserved the default each time).
+    const timed = ["bash", "-c", 'SECONDS=0; "$@"; rc=$?; echo "$SECONDS" > "$FACTORY_CI_SECS"; exit $rc', "ci-step"];
     const argv = [...capped, ...timed, "timeout", String(minutes * 60), "bash", "-c", cmd];
     const t0 = epoch();
     try {
       child = spawn(argv[0], argv.slice(1),
-        { stdio: ["ignore", fd, fd], env: { ...env, FACTORY_MEM: o.mem || "infinity", FACTORY_HEAVY_MAX_WAIT: String(turnWait(minutes)) } });
+        { stdio: ["ignore", fd, fd], env: { ...env, FACTORY_CI_SECS: tf, FACTORY_MEM: o.mem || "infinity", FACTORY_HEAVY_MAX_WAIT: String(turnWait(minutes)) } });
     } finally { fs.closeSync(fd); }
     l.fg = child;
     const done = new Promise<number>((resolve) => { child.on("exit", (code, signal) => resolve(status({ code, signal }))); child.on("error", () => resolve(127)); });

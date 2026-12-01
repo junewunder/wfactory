@@ -103,11 +103,36 @@ function capRows(text: string): [string, string, string][] {
   return rows;
 }
 
+// The session's tag: FACTORY_TAG, else the Claude session's first 8 characters, else "manual"; in
+// a git worktree, with the worktree's name after it. A sweep's or a sprint's workers are
+// subagents of the foreman's session, each in a worktree of its own, and with the session's tag
+// alone they were all one session to the tracker: `busy --live` didn't show them each other's
+// groups, and a second claim of a unit one of them had wasn't refused (#39).
+function sessionTag(env: NodeJS.ProcessEnv, root: string) {
+  if (env.FACTORY_TAG) return env.FACTORY_TAG;
+  const tag = (env.CLAUDE_CODE_SESSION_ID || "").slice(0, 8) || "manual", wt = worktreeName(root);
+  return wt ? `${tag}-${wt}` : tag;
+}
+// A git worktree's name (its folder under the checkout's .git/worktrees/, one per worktree), or
+// null for a checkout or a clone (their .git is a folder). The .git is the first from the root up
+// (a factory's root may be a folder inside its repo).
+function worktreeName(root: string) {
+  let gitdir = "";
+  for (let d = root; ; d = path.dirname(d)) {
+    let st: fs.Stats | undefined;
+    try { st = fs.statSync(path.join(d, ".git")); } catch {}
+    if (st?.isDirectory()) return null;
+    if (st) { try { gitdir = /^gitdir:\s*(.+?)\s*$/m.exec(fs.readFileSync(path.join(d, ".git"), "utf8"))?.[1] ?? ""; } catch {} break; }
+    if (path.dirname(d) === d) return null;
+  }
+  return /[\\/]worktrees[\\/][^\\/]+[\\/]?$/.test(gitdir) ? path.basename(gitdir).replace(/[^A-Za-z0-9._-]+/g, "-").slice(0, 40) : null;
+}
+
 export function makeContext(env: NodeJS.ProcessEnv = process.env, cmd: string | undefined = undefined, cwd: string = process.cwd()): Ctx {
-  const TAG = env.FACTORY_TAG || (env.CLAUDE_CODE_SESSION_ID || "").slice(0, 8) || "manual";
+  const ROOT = findRoot(cwd, env);
+  const TAG = sessionTag(env, ROOT);
   const HOST = env.FACTORY_HOST || os.hostname().split(".")[0];
   const ACTOR = env.FACTORY_ACTOR || (env.FACTORY_TAG ? "loop" : "session");
-  const ROOT = findRoot(cwd, env);
   const CDIR = path.join(ROOT, ".tracker");
   const MAIN = env.FACTORY_MAIN || "main";
   const STATE = env.FACTORY_STATE_BRANCH || "tracker-state";
