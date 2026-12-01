@@ -2,7 +2,8 @@
 
 One of the two modes in which the owner works the factory by hand, with the
 lanes off (SKILL.md, "Sweep and sprint"; the other is
-[sprint.md](sprint.md)). The owner states a kind of work once ("sweep
+[sprint.md](sprint.md)), or wide, as lanes that take only its units ("By
+hand, or wide", below). The owner states a kind of work once ("sweep
 shared work"), and this thread is the **foreman**: it keeps a full set of
 workers on matching units, each in a git worktree of its own, reads and
 merges every one's work itself, refills, and reports, until that work runs
@@ -18,6 +19,54 @@ It needs an origin (a worktree then reads the same tracker; a bare repo on
 the same disk will do, [scaling-out.md](scaling-out.md)) and a harness that
 runs a subagent in its own git worktree. Before the opening's gate is
 passed, run the opening's queue instead ([opening.md](opening.md)).
+
+## By hand, or wide
+
+The steps below run the sweep **by hand**: workers in worktrees, merged on
+your read. The same sweep can run **wide**, as lanes that take only its
+units: `just fleet start --only "<words>" --lanes <N>`. A lane gives each
+unit what a worker's doesn't get. It lands only after `just check` passes
+on it merged with main, a fresh session reviews it and the project's check
+before landing passes; a resource is a lock it takes, and a heavy job waits
+its turn in the machine's memory; a group's data is leased and copied by
+the loop; its session is on record, and it pauses for usage. It costs less
+too: in one sweep by hand that was measured, a worker cost about six times
+a lane's session, and the foreman's thread as much as six workers.
+
+Run it **wide** when each matching unit's card is enough to work it alone,
+as a lane works any unit. Run it **by hand** when the run needs what a card
+can't carry: a brief that grows as workers hit traps, a question answered
+within minutes, your read of a merge that no check proves, units cut and
+filed as the work shows them. Wide has a limit of its own: a machine lands
+one unit at a time, from its check to its push, so where the project's
+check is long, more lanes only wait longer to land. Start fewer there, or
+lanes on more machines. A session's own run of the check isn't in that
+line: where the check is heavy, see that sessions run it as a heavy job
+(`just capped`, which takes its turn in the machine's heavy-job slots)
+before starting many lanes.
+
+To run it wide, do steps 1 and 2 (the lanes off, and the pick, which is
+where a card that isn't a brief yet gets fixed), then in place of steps 3
+to 7:
+
+1. Make the words the pick. `just find <words> --open --every` lists what
+   the lanes will take: every open unit with all of the words in its ID,
+   title or detail. A word under three letters, or a common one like "the",
+   narrows nothing, and it says which. Change the words until that list is
+   your queue. What the tracker says can't start stays out by itself, and a
+   unit that `uses` a resource may stay in: a lane locks it.
+2. `just fleet on`, then `just fleet start --only "<words>" --lanes <N>
+   --until <time>`. N may be more than the machine's count in
+   `docs/machines.md`: a lane past it takes a unit only while the machine's
+   memory has room for another session, so the memory is the limit, not the
+   count. Each lane stops when no unit with the words is left.
+3. Oversee them as any lanes (`just oversee-guide`): attach, wait, and tell
+   the owner what landed. You merge nothing and answer no worker: a
+   session's question is `just ask`, and its unit waits on the owner.
+4. When the last lane has stopped, `just fleet summary` is the report.
+   A lane of this run that stopped early is started again with the same
+   `--only`. Starting the machines' usual lanes again, which take any unit,
+   is the owner's call, as in step 7.
 
 ## 1. Lanes off
 
@@ -45,8 +94,7 @@ worker starts before that.
      of heavy jobs (or give the resource to one worker at a time, in its
      task);
    - a unit whose group's data another machine leases (`just tracker
-     leases`). For data already here, `just tracker lease take <group>`
-     leases it and copies nothing.
+     leases`).
 4. Order them: what other units wait on first, then the queue's order.
    Units that fix one thing share a worker and a branch. Units touching the
    same files can run side by side: warn their workers, and the conflicts
@@ -77,6 +125,18 @@ finish its unit from its card, `just worker-guide` and the brief alone.
 
 ## 4. Launch
 
+**The data first.** With a store (`tracker/project.json` "store"), a
+worker writes a group's data into `work/` as a lane's session does, but no
+loop copies it to the store. So before the first worker starts, `just store
+hold <group>` for each group whose data the queue writes: it takes the
+group's lease and holds it until you give it back (no lane beats it, and a
+held lease never goes stale), copies the store's copy down unless the copy
+here is already the newest, and marks the copy as owing the store a copy
+back. Exit 1 says why it can't (another machine leases the group: leave its
+units out); exit 3 means the copy here holds work the store never saw: say
+which copy counts as it tells you, then hold again. A group that joins the
+queue later is held before its worker starts.
+
 Tell the owner in a few lines what you're starting, and start without
 waiting for a reply: as many workers as the machine's memory allows
 (`docs/machines.md`; `just heavy` shows what's available and the reserve
@@ -90,8 +150,8 @@ background). Its task: the unit's title and ID, any warning of its own, and
 "Run `just worker-guide` and read `<the brief's path>` first, and follow
 both."
 
-Done when every slot is full or the queue is empty, and the owner has a
-line per worker.
+Done when every group the running workers write is held, every slot is full
+or the queue is empty, and the owner has a line per worker.
 
 ## 5. Merge
 
@@ -170,9 +230,13 @@ When the owner says stop, the matching work runs out, or usage runs low
 2. With no worker running and no branch of this sweep open, `just capped
    just check` on main, once, for all the merges together. A failure is
    the report's first line, and a unit.
-3. `just fleet on` lets go of the hold and prints the lanes that were
+3. Give back each group you held: `just store give <group>` copies its data
+   to the store, stamped as your session's, and lets the lease go. Exit 1
+   says why not and what to run; the hold stands meanwhile.
+4. `just fleet on` lets go of the hold and prints the lanes that were
    running, with the command that starts each machine's. Run that only if
    the owner said up front to start them afterwards; else it's their call.
+   It names any group still held by hand: give it back first.
 
 Done when `just status all` counts no unit as merging and `just status`
 has no "Lanes: held off" line. Then one report:

@@ -98,6 +98,14 @@ same way after FACTORY_MEM_WAIT seconds, default 3600, half an hour after the ov
 of the wait), exit 79, or killed. The branch
 waits, pushed, and is checked again FACTORY_CHECK_RETRY seconds later (default 1800); the
 overseer hears (\`check-unrun\`) once, then every two hours while landings are held for it.
+One landing runs at a time on a machine, from its check to its push, whichever lane's and
+whichever factory's (a lock beside the memory budget, taken before the check's turn in it): the
+check is the project's whole suite, and two side by side overheated a laptop; and a check run
+while the landing ahead is still on its way to main is only run again once that lands. A landing
+merges main again once it has its turn, before its check, and gives the turn up once it has pushed. One that waits says so in the log; a wait of a
+minute or more leaves a \`waited\` event with its minutes ("<N> min for the landing lock: …"),
+one of half an hour a \`landing-waits\` event, and past FACTORY_MEM_WAIT its check gives no
+verdict, as above, so the lane goes on.
 Inside the check FACTORY_LANDING is set, and the tracker's lint fails there on no slip in a
 record: the records are main's, and no branch's. A refresh's probes wait for memory no longer
 than FACTORY_MEM_WAIT either, and are left for a later look; a settle's probe waits on.
@@ -188,6 +196,22 @@ through its inbox to commit what works, leave a note and end; "last_call_grace" 
 (default 15) the loop ends it like pause asap (its unit interrupted, its branch pushed) and goes
 on to CI. Both reach the overseer as events (wrap-up, wrapped-up).
 
+A narrowed run (--only "<words>", or --units <id>,…: a sweep or a sprint run as lanes, which
+\`just fleet start --only\` and \`--units\` start) takes no unit but those: the units with every
+one of the words (\`just find <words> --every\` lists them), in the tracker's order, or the
+queue's units in its order, each once what it needs is done. Everything else is a lane's as
+ever: its own merges first, due CI, the landing check and review, last call. It waits while one
+of its units can still move (in progress in another lane, a busy resource, a unit it needs in
+hand elsewhere), and stops when none is left, saying what they wait on that it doesn't take.
+
+A lane past its machine's count in docs/machines.md (a start's --lanes N asked for more) takes
+a merge or a unit only while the machine's memory has room for one more session: the memory
+available now would stay above the reserve with FACTORY_SESSION_ROOM more in use (a size,
+default 4G), that much of the budget is free, and no job waits for memory (\`just heavy\`). Any
+running lane's newest claim counts as that much in use for FACTORY_SESSION_SETTLE seconds
+(default 60), while its session is still small. With no room it waits between units, as a lane waits for work, and
+still runs due CI; with nothing left to take it stops as any lane does.
+
 With nothing to do, a lane waits: it sleeps a few minutes (--idle-wait), fetches
 and looks again, until its deadline. It stops when:
   - only the owner's questions and gates are left (nothing else can move), or
@@ -235,7 +259,8 @@ it; the overseer hears it once, from the first (fleet.sh, Events).
 
 Usage:
   factory/loop.sh [<loop>] [--max N] [--hours H] [--model M] [--effort E] [--mem SIZE]
-                  [--limit-wait MIN] [--idle-wait MIN] [--last-call MIN] [--lanes COUNT] [--no-wait] [--no-awake] [--dry-run]
+                  [--limit-wait MIN] [--idle-wait MIN] [--last-call MIN] [--lanes COUNT]
+                  [--only "<words>" | --units <id>,…] [--no-wait] [--no-awake] [--dry-run]
 
 Examples:
   just loop                       # until done/gated/stuck, up to 8 hours
@@ -265,6 +290,11 @@ Options:
                    passes it on): "2, 4 at night" makes a lane past the count for the time of
                    day wait between units until the count takes it in (the profile's "night",
                    default 22:00-07:00). One count, or none, never waits.
+  --only "WORDS"   Take no unit but those with every one of these words in their ID, title or
+                   detail (\`just find <words> --every\`), and stop when none is left (a
+                   narrowed run, above).
+  --units ID,…     Take no unit but these, in this order, each once what it needs is done, and
+                   stop when none is left. Not with --only.
   --no-wait        Stop when there's nothing to do instead of waiting.
   --no-awake       Don't keep the machine awake. By default the loop holds a
                    systemd-inhibit lock on sleep, idle and the lid switch while

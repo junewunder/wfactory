@@ -227,6 +227,12 @@ lands; say so, and that `just tracker merged --branch <branch>` clears it.
   while it lasts, and it goes in the report. If the
   reason names a cause outside the group (a shared tool, the factory's
   code), say so: that's the fix to ask for;
+- a `ci-checks-new` event (checks that passed at a group's CI step's last
+  run fail now, though the step may pass; the project's CI writes it): one
+  line to the owner: the group, the checks, and the units landed since they
+  last passed, where the event names them. Nothing is filed for it, and
+  filing a fix is the owner's call unless the cause is plain from a unit's
+  change;
 - a `silent` event (a session wrote nothing for 30 minutes with no tool
   call open, and the loop ended it; its unit is interrupted and the lane
   took the next unit, often the same one again): read the end of its
@@ -271,7 +277,12 @@ lands; say so, and that `just tracker merged --branch <branch>` clears it.
   for memory, so what it finished hasn't landed, and the lane reads as busy
   while doing nothing): `just heavy` on that machine says what holds the
   budget. Something of the factory's that's idle or done: end or release
-  it. Something the owner runs (an editor): tell them, in one line;
+  it. Something the owner runs (an editor): tell them, in one line. When
+  the event says it waited for its turn to land behind another lane's
+  landing (one runs at a time on a machine, from its check to its push),
+  nothing is stuck unless that landing is: `just fleet state` there shows
+  it. Many lanes and a long check make such waits; say so in one line, with
+  how many lanes wait;
 - a machine went down while its lanes ran: `resumed` (they're back; one
   line), `resume-refused` (it went down again soon after the last two
   resumes, so its lanes stay down: tell the owner, and have a subagent
@@ -318,7 +329,10 @@ end-of-run report sums them up in one line.
    thread still alive is told to stop at its next wait) and prints your ID;
    use it in every `just fleet wait` and `just fleet note`. It then shows
    what the lanes and the last overseer logged since that overseer's last
-   note, from every machine's journal it can reach, and a heartbeat. Read
+   note, from every machine's journal it can reach, and a heartbeat. Its
+   last line says whether a wait for you is running: none at first, so you
+   start one at step 3; when you attach again with your ID and one runs,
+   don't start another. Read
    `AGENTS.md`, `docs/machines.md` and the spec, then run
    `just status`, `just questions`, `just fleet usage` and `just fleet state`.
    `just fleet usage` gives each machine's reading with when it was taken,
@@ -345,7 +359,11 @@ end-of-run report sums them up in one line.
 2. **Start on this machine.** Settle the deadline: the owner's ("until 8am"),
    or 10 hours from now. Run `just fleet start --until <the deadline>`
    (`--until 08:00`: it works out the hours), or `--hours 10` without one
-   (plus any `--model`/`--effort` the owner asked for). The morning stop is "last
+   (plus any `--model`/`--effort` the owner asked for). Its first lines may be
+   `pre-flight:` findings (known traps: CI due for groups nobody works on, a
+   first unit only the owner can do, work here the store never saw): each
+   names its fix. Run the fix, or tell the owner why not, before the lanes
+   get far; `just fleet preflight` shows them again. The morning stop is "last
    call at T-30, stop at T": half an hour before the deadline (the project's
    `last_call`, plus the CI still to run and its wrap-up) the lanes stop
    taking units that would make CI run again (those of a group with CI on
@@ -374,7 +392,12 @@ end-of-run report sums them up in one line.
    hour your prompt cache lives. It always exits 0, and its last lines say
    why it woke, then the heartbeat, so the notice that it finished is
    enough to read. Post the heartbeat line, act, and start the next wait;
-   one beside another is refused (exit 2).
+   one beside another is refused (exit 2). News that comes again (the same
+   kind from the same machine within 30 minutes of news that woke you: a
+   machine's memory dipping and recovering, its lanes pausing for usage one
+   after another) doesn't wake you again; the next wake counts it on a line
+   "not woken for, as repeats …". That's not new news: the morning summary
+   has each one.
    In a T3 Code chat (its `schedule_task` tool is defined, perhaps
    deferred: search for it once), set a timer too, right after attaching,
    for the night you don't start the next wait or it dies: one interval
@@ -429,6 +452,17 @@ end-of-run report sums them up in one line.
      silently.
    - **"ran its --max":** restart it (`just fleet start <machine>`); `just
      fleet start` sets a high `--max`, so this only follows a low one.
+   - **"nothing workable among … (--only)" or "(--units)":** a lane of a run
+     narrowed to some units (a sweep or a sprint run as lanes), and none of
+     them is left for it: that lane is done. If the reason names units they
+     wait on that aren't among them, tell the owner, who adds those to the
+     run or has them worked another way.
+   - **Any other stop in a narrowed run** (each lane's log says at its
+     start "this lane takes only …", with the words or the queue): where a
+     step here says `just fleet start <machine>` again, give it the run's
+     `--only "<words>"` or `--units <id>…` again, and `--lanes` for as many
+     lanes as the run had. Without them it starts the machine's usual lanes,
+     which take any unit.
    - **Only the owner's questions and gates are left:** post them
      (`just questions`), with a push notification if you can. When the owner
      answers, record it and `just fleet start <machine>` again.
@@ -547,7 +581,8 @@ them.
 | "stop at 9", "run till noon" | at the start, `--until 09:00`; later, `just fleet stop-at 09:00 <machine>` | the running lanes stop at 9 instead (earlier or later than before), with last call half an hour before; nothing restarts, and a lane the daemon brings back keeps the new time. A timed last call already begun is off again if the new time is past it; the owner's (`just fleet last-call`) holds. A time of day already past today is refused: tomorrow's is `"tomorrow 09:00"` | until then |
 | "pick up the fix" (a fix to the skill is pushed) | `just fleet restart <machine>` (`--lane N` for one) | the newest pushed skill is deployed there; each running lane restarts on it when its own unit ends, or at once if it's waiting, without waiting for the others; nothing stops, and the stop time and leases carry on | the length of each lane's running unit |
 | "add / resume <machine>" | `just fleet start <machine> --until <the deadline>` | starts its lanes | a minute |
-| "N lanes on <machine> tonight" | `just fleet start <machine> --lanes N --until <the deadline>` | starts that many lanes for this run; `docs/machines.md` keeps its count, and a later start there without `--lanes` goes back to it. Lane clones past N that no loop runs in and that hold nothing origin lacks are deleted, so the next bigger start clones and builds them again | a minute |
+| "sweep <words> as lanes", "run this queue as lanes" | `just fleet start --only "<words>" --lanes N --until <the deadline>` (a queue: `--units <id>…` in its order) | lanes that take only the units with every one of the words (`just find <words> --open --every` lists them), or only the queue's in its order, beside their own merges and due CI, and stop when none is left; refused when no open unit has the words, an ID names no unit, or the queue is all done. A lane already running goes on as it was started, so pause those first; a lane of the run started again later needs the same `--only` or `--units`. N may pass `docs/machines.md`'s count: a lane past it takes a unit only while the machine's memory has room for another session | a minute |
+| "N lanes on <machine> tonight" | `just fleet start <machine> --lanes N --until <the deadline>` | starts that many lanes for this run; `docs/machines.md` keeps its count, and a later start there without `--lanes` goes back to it. A lane past the file's count takes a unit only while the machine's memory has room for another session (it waits between units otherwise, and says so). Lane clones past N that no loop runs in and that hold nothing origin lacks are deleted, so the next bigger start clones and builds them again | a minute |
 
 After "find a good pausing spot", "pause asap" or "wrap up and publish",
 once the lanes have stopped, check that machine's tidy record as in step 5.
@@ -608,6 +643,16 @@ someone needs (a unit finds its group's outputs gone), `just store aside
 put-back <set>` on that machine puts it back over the group's copy, and it
 reaches the store with the next copy back. Never copy into `work/` or the
 store by hand.
+
+A lease `just tracker leases` calls **held by hand** is a sweep's or a
+sprint's: its foreman took it with `just store hold <group>` before its
+workers wrote the group's data, and gives it back with `just store give
+<group>` as the run winds down. It never goes stale, so no other machine
+works on that group until it's given back; lanes on the holding machine may,
+and their first take of it copies the run's work to the store. A hold the
+run forgot is named by `just fleet on`; give it back on that machine once no
+worker there is writing the group's data. `just store give` refuses when
+the store moved on (it says what to run), and never loses the work.
 
 Act on `store-unseen` at once: a lane's copy down was refused, because the
 group's copy on that machine holds files the store never saw (newer than the

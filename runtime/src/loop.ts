@@ -2,7 +2,7 @@
 // `loop.sh --help`). This is the run, from start to its exit steps; its parts are its own modules:
 // how it starts (loop-start.ts), its clock (loop-clock.ts), what it takes next (loop-claim.ts), a
 // unit's session (loop-unit.ts), the review before a branch lands (review.ts), group CI (loop-ci.ts), out-of-memory kills (loop-oom.ts), its
-// locks (loop-locks.ts), its heartbeat (loop-beat.ts), the usage pause (loop-usage.ts), the day and night lane counts (loop-lanes.ts), the ci.affected hook (loop-affected.ts) and restarting on a newer copy (loop-restart.ts). Branches and landing are
+// locks (loop-locks.ts), its heartbeat (loop-beat.ts), the usage pause (loop-usage.ts), the day and night lane counts (loop-lanes.ts), room for a lane past its machine's count (loop-room.ts), the ci.affected hook (loop-affected.ts) and restarting on a newer copy (loop-restart.ts). Branches and landing are
 // landing.ts's; one session is session.ts's; the tracker runs in this process (tr.ts).
 import crypto from "node:crypto";
 import fs from "node:fs";
@@ -11,10 +11,10 @@ import { spawn, spawnSync, type ChildProcess, type StdioOptions } from "node:chi
 import { setTimeout as sleep } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { event as ev } from "./events.ts";
-import { Landing, g, git, type LaneCtx } from "./landing.ts";
+import { Landing, g, git, unitField, type LaneCtx } from "./landing.ts";
 import { log, type Running } from "./session.ts";
 import { enterRoot, epoch, host, pwd, status, tryLock, unlock } from "./sys.ts";
-import { memoryTurn, type MemTurn } from "./heavy.ts";
+import { landingLock, memoryTurn, type MemTurn } from "./heavy.ts";
 import { measured } from "./capped.ts";
 import { platform } from "./os.ts";
 import { dropRecord } from "./daemon.ts";
@@ -244,7 +244,9 @@ export class Loop {
   laneCtx(): LaneCtx {
     return {
       MAIN: this.cfg.main, HOST: this.host, LANE: this.lane, TDIR: this.cfg.tdir,
-      log, event: (k, m) => this.event(k, m), halt: this.halt,
+      log, event: (k, m, u) => this.event(k, m, u), halt: this.halt,
+      // One landing at a time on the machine, and no longer in line for it than for memory.
+      checkLock: { file: landingLock(), who: `the landing (${this.checkout})`, wait: () => this.memWait() },
       // A busy lock (another command held it past the tracker's wait) is waited out, never taken
       // for an answer: a merge unit read as gone, a merge unit not filed (#109).
       tr: (a, add) => trWait(a, log, add, () => this.stopping),
@@ -334,6 +336,12 @@ export class Loop {
     if (!rs) rm("runs/.main-broken", "runs/.main-check-idle");
     // The first lane to start here starts afresh (space may have been freed while the lanes were stopped).
     if (!rs && Locks.lastLane(this.checkout)) rm(this.noroom);
+
+    // A run narrowed to some units (a sweep or a sprint run as lanes) says so once, at its start.
+    if (!rs && (o.only || o.units)) {
+      const name = (id: string) => { const t = unitField(`${cfg.tdir}/groups/${id.split("/")[0]}.json`, id, "title"); return t ? `${t} (${id})` : id; };
+      log(`this lane takes only ${o.only ? `units with the words "${o.only}" (--only)` : `this queue, in this order (--units): ${o.units.split(",").map(name).join("; ")}`}, beside its own merges and due CI; it stops when none of them is left`);
+    }
 
     this.started = true;
     // Noted first, even once it's stopping (its session died of the same signal, say, and the loop
@@ -453,6 +461,7 @@ export class Loop {
     if (this.fg?.pid) killTree(this.fg.pid);
     if (s) spawnSync("factory/long.sh", ["stop-all", "--tag", this.tag], { stdio: "ignore" });
     for (const t of this.turns) t.give();
+    this.land?.letGo();
   }
   // The exit steps, for any stop once the loop runs: a last call ends with the lane stopping at its
   // end; after a crash or a --max, a restart carries on with it. Its first line tells `fleet beat`

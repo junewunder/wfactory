@@ -123,7 +123,11 @@ export const hasStore = (T: State) => !!T.project.store;
 export const dataGroup = (T: State, u: Unit): string | null => { if (!hasStore(T) || u.data === "none") return null; if (u.data) return u.data; const g = T.groupOf.get(u.id); return g?.data ? g.id : null; };
 export const leaseOf = (T: State, gid: string | null) => T.leases.find((l) => l.id === gid);
 export const leaseAge = (l: Lease) => Date.now() - Date.parse(l.beat || l.at);
-export const liveLease = (T: State, gid: string | null) => { const l = leaseOf(T, gid); return l && leaseAge(l) < ctx.STALE_MS ? l : null; };
+// A lease held by hand (a sweep's or a sprint's, `store hold`) never goes stale: nobody's lanes
+// beat it while the foreman holds it, and another machine taking it over half an hour after this
+// one's lanes stopped would start from the store's older copy. It lasts until it's given back.
+export const leaseStale = (l: Lease) => !l.hold && leaseAge(l) >= ctx.STALE_MS;
+export const liveLease = (T: State, gid: string | null) => { const l = leaseOf(T, gid); return l && !leaseStale(l) ? l : null; };
 export const leasedHere = (T: State, u: Unit) => { const g = dataGroup(T, u); return !!g && liveLease(T, g)?.host === ctx.HOST; };
 // A machine's own heartbeat (leases.json "hosts") is kept while its loop has claims or CI running
 // there; with its leases' heartbeats, it says the machine is still up.
@@ -155,14 +159,15 @@ export function leaseOk(T: State, u: Unit) {
   if (l) return l.host === ctx.HOST;
   return ctx.env.FACTORY_LEASES === "1" && ctx.env.FACTORY_NO_NEW_LEASE !== "1";
 }
-export function takeLease(T: State, gid: string) {
+// hold: held by hand (lease take --hold), so it never goes stale.
+export function takeLease(T: State, gid: string, hold = false) {
   const { HOST, TAG } = ctx;
   const old = leaseOf(T, gid), t = now();
-  const l: Lease = { id: gid, host: HOST, at: t, beat: t, by: TAG, ...(old && old.host !== HOST ? { from: old.host } : {}) };
+  const l: Lease = { id: gid, host: HOST, at: t, beat: t, by: TAG, ...(old && old.host !== HOST ? { from: old.host } : {}), ...(hold ? { hold: { at: t, by: TAG } } : {}) };
   T.leases = old ? T.leases.map((x) => (x === old ? l : x)) : [...T.leases, l];
   T.dirty.add("leases");
   const g = T.groupById.get(gid);
-  log(T, "lease", null, `${g ? g.title : gid}: leased by ${HOST}${old && old.host !== HOST ? ` (taken over from ${old.host}, whose lease went stale)` : ""}`, { more: { group: gid } });
+  log(T, "lease", null, `${g ? g.title : gid}: leased by ${HOST}${hold ? ", held by hand" : ""}${old && old.host !== HOST ? ` (taken over from ${old.host}, whose lease went stale)` : ""}`, { more: { group: gid } });
   return l;
 }
 export function dropLease(T: State, gid: string, why: string) {

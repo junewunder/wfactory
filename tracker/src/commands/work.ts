@@ -4,13 +4,13 @@ import { spawnSync } from "node:child_process";
 import { ctx, git } from "../ctx.ts";
 import { claimPid, procStart } from "../proc.ts";
 import { load, loadCache, log, mutate, readLog, saveCache, hasState, touch } from "../store.ts";
-import { NetError, die, list, now, parseArgs, plural, since, str, type Args } from "../text.ts";
-import { addNote, checkEvidence, checkNote, checkText, expand, findD, findQ, groupTitle, isOpen, matches, name, rankUnits, resolve, selected } from "../names.ts";
-import { beatsHere, dataGroup, landingOf, leaseAge, leasedHere, liveLease, resTitle, takeLease } from "../machine.ts";
+import { NetError, die, list, now, parseArgs, plural, since, str, unmatched, type Args } from "../text.ts";
+import { addNote, checkEvidence, checkNote, checkText, expand, findD, findQ, groupTitle, hasEveryWord, isOpen, matches, name, rankUnits, resolve, selected, stems } from "../names.ts";
+import { beatsHere, dataGroup, landingOf, leaseStale, leasedHere, liveLease, resTitle, takeLease } from "../machine.ts";
 import { applyProbe, describeProbe, probeDue, probeOf, probesFirst } from "../probes.ts";
 import { ciState, ciText } from "../ci.ts";
 import { applicableDecisions, card, decisionText, doneWhen, questionText, EFFECTS, hasEffects } from "../cards.ts";
-import { derive, groupOrderLine, idleWhy, LABEL, lcLateWhy, pick, scopeGroups, sentence, SETTLED, type Pick } from "../status.ts";
+import { derive, groupOrderLine, idleWhy, LABEL, lcLateWhy, pick, scopeGroups, sentence, SETTLED, type Only, type Pick } from "../status.ts";
 import { C } from "./registry.ts";
 import { ciWaitText, hasReadyHook, notReady, runReady } from "../checks.ts";
 import type { State, Status, Unit, UnitRecord } from "../types.ts";
@@ -32,11 +32,14 @@ C.next = (a) => {
   // looks again. vetted: the checks it passed this time. Past VET_TRIES hook runs, a check not
   // vetted is passed over this time (as --skip-units), never handed out unvetted.
   const vetting = { vetted: new Set<string>(), left: VET_TRIES };
-  let T = load(), p = pick(T, group, skip, skipGroups, notNow);
+  // --only, --units: the units this run of lanes is narrowed to (a unit filed since that has the
+  // words is one of them: read again with each state).
+  const only = narrowed(o);
+  let T = load(), p = pick(T, group, skip, skipGroups, notNow, only(T));
   while (p.code === 0 && unvetted(T, p.unit, vetting.vetted)) {
     if (vetting.left <= 0) notNow.units.add(p.unit.id);
     else if (vet(p.unit.id, vetting)) break;
-    T = load(); p = pick(T, group, skip, skipGroups, notNow);
+    T = load(); p = pick(T, group, skip, skipGroups, notNow, only(T));
   }
   // What --last-call-in passed over, for the loop's morning summary.
   const lcOut = (T0: State, q: Pick) => q.lcLate?.length ? { lc_late: q.lcLate.length, lc_why: lcLateWhy(T0, q.lcLate, q.lastCallIn!) } : {};
@@ -54,7 +57,7 @@ C.next = (a) => {
     try {
       for (;;) {
         let fresh: Unit | null = null;
-        q = mutate((T2) => { const p2 = pick(T2, group, skip, skipGroups, notNow); if (p2.code === 0 && unvetted(T2, p2.unit, vetting.vetted)) { fresh = p2.unit; return p2; } if (p2.code === 0) { lease = claimUnit(T2, p2.unit); u = p2.unit; picked = p2; } return p2; }, { strict: true });
+        q = mutate((T2) => { const p2 = pick(T2, group, skip, skipGroups, notNow, only(T2)); if (p2.code === 0 && unvetted(T2, p2.unit, vetting.vetted)) { fresh = p2.unit; return p2; } if (p2.code === 0) { lease = claimUnit(T2, p2.unit); u = p2.unit; picked = p2; } return p2; }, { strict: true });
         if (!fresh) break;
         const id = (fresh as Unit).id;
         if (vetting.left <= 0) notNow.units.add(id); else vet(id, vetting);
@@ -66,7 +69,7 @@ C.next = (a) => {
     }
     if (q.code !== 0) {
       const T2 = load();
-      const again = pick(T2, group, skip, skipGroups, notNow);
+      const again = pick(T2, group, skip, skipGroups, notNow, only(T2));
       const why = again.code === 0 ? "" : idleWhy(T2, again);
       if (o.json) console.log(JSON.stringify({ code: q.code, why, wait: q.wait, late: q.late?.length ?? 0, ...(again.code === 0 ? {} : lcOut(T2, again)) }));
       else console.error(why);
@@ -83,6 +86,30 @@ C.next = (a) => {
   else console.log(c);
   return 0;
 };
+
+// next --only "<words>" | --units id,…: what a run of lanes is narrowed to (status.ts, Only), for
+// the state it's read from. --only: the units with every one of the words, as `find --every` lists
+// them. --units: those, in that order; an ID that names no unit is refused, with the ones like it.
+function narrowed(o: Args): (T: State) => Only | undefined {
+  if (o.only === undefined && o.units === undefined) return () => undefined;
+  if (o.only !== undefined && o.units !== undefined) die("--only and --units both say which units to take: pass one");
+  if (o.units !== undefined) {
+    const ids = [...new Set(list(str(o.units)))];
+    if (!ids.length) die("--units takes unit IDs, comma-separated, in the order to work them");
+    return (T) => {
+      for (const id of ids) resolve(T, id);
+      return { ids: new Set(ids), order: new Map(ids.map((id, i) => [id, i])), what: `the queue's ${plural(ids.length, "unit")} (--units)` };
+    };
+  }
+  const q = str(o.only) ?? "";
+  if (!stems(q).size) die(`--only takes the words its units have, e.g. --only "shared work" (got "${q}": no word of three letters or more that isn't a common one)`);
+  // (A word too short or too common to match by narrows nothing: said, so it isn't taken to.)
+  const not = unmatched(q), short = not.length ? `; not matched by: ${not.map((w) => `"${w}"`).join(", ")}, too short or too common` : "";
+  return (T) => {
+    const has = hasEveryWord(T, q), ids = new Set([...T.byId.values()].filter(has).map((u) => u.id));
+    return { ids, what: `the ${plural(ids.size, "unit")} with the words "${q}" (--only${short})` };
+  };
+}
 
 // Hook runs one `next` makes at most (each up to checks.ready_timeout).
 const VET_TRIES = 8;
@@ -199,15 +226,23 @@ C.show = (a) => {
 // Units by words in their title, detail or ID, best match first, so a session can find one
 // without guessing its ID. --open leaves out done and dropped ones.
 C.find = (a) => {
-  const o = parseArgs(a);
-  // --open takes no value: a word after it (find --open mira) is one of the words.
-  if (typeof o.open === "string") o._.unshift(o.open);
-  const q = o._.join(" ").trim() || die("usage: find <words> [--open] [-n N]");
+  // --open and --every take no value: read last, so neither takes what comes after it (a word,
+  // as in find --open mira, or -n) for its own.
+  const bare = (x: string) => x === "--open" || x === "--every";
+  const o = parseArgs([...a.filter((x) => !bare(x)), ...a.filter(bare)]);
+  const q = o._.join(" ").trim() || die("usage: find <words> [--open] [--every] [-n N]");
   const T = load();
   let hits = rankUnits(T, q);
   if (o.open) hits = hits.filter(([u]) => !SETTLED.has(derive(T, u).s));
-  if (!hits.length) { console.log(`No ${o.open ? "open " : ""}unit matches "${q}".`); return 0; }
-  const n = Number(o.n) || 20;
+  // --every: only the units with every one of the words, which is what lanes started with
+  // --only "<words>" take (`next --only`).
+  if (o.every) { const has = hasEveryWord(T, q); hits = hits.filter(([u]) => has(u)); }
+  // (A word too short or too common to match by narrows nothing: said, so it isn't taken to.)
+  const not = o.every && unmatched(q).length ? `(not matched by: ${unmatched(q).map((w) => `"${w}"`).join(", ")}, too short or too common)` : "";
+  if (!hits.length) { console.log(`No ${o.open ? "open " : ""}unit ${o.every ? `has every word of "${q}"` : `matches "${q}"`}.${not ? ` ${not}` : ""}`); return 0; }
+  if (not) console.log(not);
+  // (--every is a run's list of units, not a search's best guesses: all of it, unless -n says.)
+  const n = Number(o.n) || (o.every ? hits.length : 20);
   for (const [u] of hits.slice(0, n)) console.log(`- ${name(u)}: ${LABEL[derive(T, u).s]}`);
   if (hits.length > n) console.log(`(${hits.length - n} weaker matches left out; -n ${hits.length} shows them all)`);
   return 0;
@@ -259,7 +294,7 @@ C.status = (a) => {
   const busy = units.filter((u) => derive(T, u).s === "resource");
   if (busy.length) console.log(`Waiting for a resource: ${plural(busy.length, "unit")} (${[...new Set(busy.flatMap((u) => derive(T, u).busy!))].map((x) => resTitle(T, x)).join(", ")})`);
   const ls = T.leases.filter((l) => groups.some((g) => g.id === l.id));
-  if (ls.length) console.log(`Leases: ${ls.map((l) => `${groupTitle(T, l.id)} on ${l.host}${leaseAge(l) >= ctx.STALE_MS ? " (stale)" : ""}`).join(", ")}`);
+  if (ls.length) console.log(`Leases: ${ls.map((l) => `${groupTitle(T, l.id)} on ${l.host}${l.hold ? " (held by hand)" : leaseStale(l) ? " (stale)" : ""}`).join(", ")}`);
   const cs = groups.filter((g) => g.ci).map((g) => [g, ciState(T, g)] as const);
   const cis = cs.map(([g, c]) => [g, c.s] as const).filter(([, s]) => ["due", "running", "broken", "norun"].includes(s));
   if (cis.length) console.log(`CI: ${["broken", "norun", "running", "due"].map((k) => { const gs = cis.filter(([, s]) => s === k); return gs.length ? `${gs.length} ${k === "norun" ? "couldn't run" : k} (${gs.slice(0, 4).map(([g]) => g.title).join(", ")}${gs.length > 4 ? ", …" : ""})` : ""; }).filter(Boolean).join(", ")}`);

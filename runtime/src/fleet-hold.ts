@@ -3,7 +3,8 @@
 // the tracker's (`lanes off`), on main, so every machine's lanes see it: `fleet start` and the
 // loop refuse to start a lane while it holds, and a running loop stops after its unit. It keeps
 // which lanes were running and until when, for whoever starts them again.
-import { epoch, expandHome, hm, ymdHm } from "./sys.ts";
+import fs from "node:fs";
+import { epoch, expandHome, host, hm, ymdHm } from "./sys.ts";
 import { trWait } from "./tr.ts";
 import { say } from "./fleet-util.ts";
 import type { Fleet, Lane } from "./fleet-ctx.ts";
@@ -59,14 +60,33 @@ export async function off(f: Fleet, args: string[]): Promise<number> {
   return 0;
 }
 
+// The groups whose data a sweep or a sprint still holds by hand (store hold), on any machine: its
+// lease never goes stale, so a hold nobody gave back keeps every other machine off the group, and
+// the work in it off the store, for good. A line each, saying how it's given back; on this machine,
+// whether its copy still owes the store a copy back (.unsent: what the run wrote isn't there yet).
+function heldByHand(): string[] {
+  let ls: { id: string; host: string; hold?: { at: string; by: string } }[] = [];
+  try { ls = JSON.parse(wait(["leases", "--json"]).out); } catch { return []; }
+  const me = host();
+  return ls.filter((l) => l.hold).map((l) => {
+    const unsent = l.host === me && fs.existsSync(`work/.store/groups/${l.id}.unsent`);
+    const since = Date.parse(l.hold!.at);
+    return `  ${l.id}'s data is still held by hand on ${l.host} (by ${l.hold!.by}${Number.isNaN(since) ? "" : `, since ${ymdHm(new Date(since))}`})${unsent ? ", and its copy here isn't on the store yet" : ""}: \`just store give ${l.id}\`${l.host === me ? "" : ` on ${l.host}`} copies it back and lets the lease go. Until then no other machine works on ${l.id}`;
+  });
+}
+
 // fleet on: let go of the hold, and say which lanes ran before it and how to start them again.
-// It starts nothing: that's the owner's call.
+// It starts nothing: that's the owner's call. A group a sweep or a sprint still holds by hand is
+// named first: the run's wind-down gives each back, and one it forgot is noticed here.
 export function onAgain(f: Fleet): number {
   const { lanes, known } = f;
   const h = hold();
   const r = wait(["lanes", "on"]);
   process.stdout.write(r.out); process.stderr.write(r.err);
-  if (r.code !== 0 || !h) return r.code;
+  if (r.code !== 0) return r.code;
+  const held = heldByHand();
+  if (held.length) { say(`warning: ${held.length > 1 ? `${held.length} groups' data are` : "a group's data is"} still held by hand:`); for (const l of held) say(l); }
+  if (!h) return 0;
   const now = epoch();
   for (const w of h.were) {
     const n = `${w.lanes} lane${w.lanes > 1 ? "s" : ""}`, count = known(w.machine) && lanes(w.machine) === w.lanes ? "" : ` --lanes ${w.lanes}`;

@@ -10,9 +10,12 @@
 // in one factory, none of fourteen such failures came from main's code.
 import crypto from "node:crypto";
 import fs from "node:fs";
+import path from "node:path";
 import { spawnSync } from "node:child_process";
 import { setTimeout as sleep } from "node:timers/promises";
 import { netGit, reachesRemote } from "../../tracker/src/net.ts";
+import { tryLock, unlock } from "./sys.ts";
+import { lateAfter } from "./heavy.ts";
 import type { TrOut } from "./tr.ts";
 import { NAMED_NONE, type ReviewInput, type Verdict } from "./review.ts";
 import { evidencePaths } from "./review-paths.ts";
@@ -24,11 +27,17 @@ export interface LaneCtx {
   LANE: string;
   TDIR: string;   // the tracker's state (origin's state branch, .tracker/state/tracker)
   log(s: string): void;
-  event(kind: string, msg: string): void;
+  // (unit: the one it happened in, for the morning summary to say what became of it.)
+  event(kind: string, msg: string, unit?: string): void;
   // `just check` with these busy groups (FACTORY_BUSY_GROUPS), its output to <log>, stopped by
   // a signal to the loop: its exit status (unjudged says which ones are no verdict on the tree).
   // behind: the unit whose landing waits on it.
   check(log: string, busy: string, behind?: string): Promise<number>;
+  // The machine's landing lock (Landing.turn): its file, shared by every lane of every factory on
+  // the machine; what this lane's landing is called to one waiting behind it; and the most a
+  // landing waits for it, in seconds. Without one, no lock is taken (a loop with no machine to
+  // share: a test's).
+  checkLock?: { file: string; who: string; wait(): number };
   // After a signal: what was running is stopped, and the loop goes no further (it never resolves).
   halt(): Promise<void>;
   // The tracker (tr.ts's tr: in the loop's process), with these variables added.
@@ -74,6 +83,8 @@ const duration = (ms: number) => {
 };
 const sha1 = (s: string) => crypto.createHash("sha1").update(s).digest("hex");
 
+// How often a landing waiting for the machine's landing lock looks again, in seconds.
+const CHECK_LOCK_POLL = 2;
 // A check that ended without judging the tree: why, or null when its exit status is a verdict
 // (0 passed, anything else failed). Out of time (124, from `timeout`), a heavy job in it that
 // couldn't get its turn (75, `just capped`), one that couldn't check (79, as a check before
@@ -380,7 +391,12 @@ export class Landing {
   // check before landing failed (why has its last line); 6 = its review gave no verdict
   // REVIEW_TRIES times (why says the last one's why). A review with no verdict before that is a 2:
   // the branch waits, and is reviewed again after REVIEW_RETRY_MS.
+  // One landing at a time on the machine, from its check to its push (turn): the lock it takes for
+  // its check is let go of here, however it ends.
   async land(b: string, t: string): Promise<0 | 1 | 2 | 3 | 4 | 5 | 6> {
+    try { return await this.landIt(b, t); } finally { this.letGo(); }
+  }
+  private async landIt(b: string, t: string): Promise<0 | 1 | 2 | 3 | 4 | 5 | 6> {
     const { log, event, MAIN, HOST, LANE, TDIR } = this.c;
     this.why = ""; this.findings = ""; this.fixedChange = ""; this.fixedCommit = ""; this.reviewKey = "";
     if (!g("checkout", "-q", b)) { this.why = `couldn't check out ${b}`; return 1; }
@@ -451,17 +467,26 @@ export class Landing {
     // Checked once per main code: every tracker write moves main too, and a recheck for each
     // one would keep a slow check from ever landing.
     let checked = "", reviewed = false, landChecked = false;
-    for (let n = 1; n <= 6; n++) {
-      if (!isAncestor(this.om, "HEAD")) {
-        if (!g("merge", "-q", "--no-edit", "-m", `Merge main into ${b}`, this.om)) {
-          const files = raw("diff", "--name-only", "--diff-filter=U").split("\n").filter(Boolean).slice(0, 8).join(" ");
-          g("merge", "--abort");
-          this.why = `merging main conflicts in ${files || "some files"}`; return 1;
-        }
-        if (checked !== this.mainCode()) checked = "";
+    // Main as origin has it now, merged into the branch: false on a conflict (why says where).
+    const mergeMain = () => {
+      if (isAncestor(this.om, "HEAD")) return true;
+      if (!g("merge", "-q", "--no-edit", "-m", `Merge main into ${b}`, this.om)) {
+        const files = raw("diff", "--name-only", "--diff-filter=U").split("\n").filter(Boolean).slice(0, 8).join(" ");
+        g("merge", "--abort");
+        this.why = `merging main conflicts in ${files || "some files"}`; return false;
       }
+      if (checked !== this.mainCode()) checked = "";
+      return true;
+    };
+    for (let n = 1; n <= 6; n++) {
+      if (!mergeMain()) return 1;
       // main only gets what passes the oracle: checked here whatever the session did.
       if (!checked) {
+        // Its turn on the machine first (turn), kept until it has pushed or can't. Main may have
+        // moved before it got it (the landing ahead of it): the tree is checked with that in it.
+        const got = await this.turn("runs/land-check.log", t, u);
+        if (got === "none") return this.unrun(b, t, "runs/land-check.log", unjudged(75)!);
+        if (got === "got") { if (!g("fetch", "-q", "origin", MAIN)) return 2; if (!mergeMain()) return 1; }
         this.busyNow(u);
         const rc = await this.c.check("runs/land-check.log", this.busy, t);
         // No verdict (out of time, killed, couldn't run): it says nothing of the branch or of main.
@@ -512,6 +537,8 @@ export class Landing {
       g("checkout", "-q", "-f", "-B", MAIN, this.om);
       if (!g("merge", "-q", "--no-ff", "--no-edit", "-m", `${t}: merged from ${HOST} lane ${LANE}`, b)) { g("checkout", "-q", "-f", b); this.why = "merging into main failed"; return 1; }
       if (g("push", "-q", "origin", MAIN)) {
+        // It's on main: the next landing's turn (what's left is the tracker's record and the CI hook).
+        this.letGo();
         for (const f of ["runs/.main-broken", "runs/.main-broken-told", `runs/.merge-tries-merge_${this.mergeSlug(u)}`]) fs.rmSync(f, { force: true });
         this.red = "";
         // The check passed here on a tree with main in it: a unit still open to make it pass is moot.
@@ -527,6 +554,59 @@ export class Landing {
     }
     this.why = "origin refused the push six times"; return 2;
   }
+
+  // One landing at a time on the machine, from its `just check` to its push. The check is the
+  // project's whole suite, and with many lanes two side by side took a 24-core laptop to 99.9 °C;
+  // and a check run while the landing ahead is still on its way to main is run again once that
+  // lands. So a landing takes the machine's lock (LaneCtx.checkLock) before its check and keeps it
+  // until it has pushed or can't (landIt and land let go). It's taken before the check's turn in
+  // the memory budget, so a landing in line holds no memory, and held by this process, so it goes
+  // with the lane however that ends. "got": it has the lock now, at once or after a wait (main may
+  // have moved before it did); "held": no lock to take (none here, or it's held already); "none":
+  // it waited the lock's limit and got none, said in <logf> as a check that never started (75, as
+  // when it gets no memory: unrun), so the lane goes on and the branch is checked again later.
+  // A wait is logged as it begins and ends; one of a minute or more leaves a `waited` event with
+  // its minutes (what the scorecard can add up); past lateAfter (half an hour) the overseer hears
+  // once (`landing-waits`: finished work that hasn't landed).
+  private async turn(logf: string, t: string, u: string): Promise<"got" | "held" | "none"> {
+    const { log, event, HOST, LANE, checkLock: k } = this.c;
+    if (!k || this.checkFd !== null) return "held";
+    const ONE = `one landing at a time on ${HOST}, from its check to its push`;
+    const t0 = Date.now(), ahead = () => (cat(k.file) ?? "").split("\t")[0] || "another lane's landing";
+    const waited = (ms: number, how: string) => {
+      if (ms >= 60_000) event("waited", `${Math.round(ms / 60_000)} min for the landing lock: ${t} ${how} (${ONE})`, u);
+    };
+    // (The machine's folder for it may have gone since the lane started: a tmpfs cleared.)
+    const take = () => { try { fs.mkdirSync(path.dirname(k.file), { recursive: true }); } catch {} return tryLock(k.file); };
+    let fd = take(), said = false, late = false, first = "";
+    while (fd === null) {
+      const ms = Date.now() - t0;
+      if (!said) { said = true; first = ahead(); log(`check: ${t} waits its turn: ${ONE}, and ${first} is under way`); }
+      if (!late && ms >= lateAfter() * 1000) {
+        late = true;
+        event("landing-waits", `${t} is finished and hasn't landed: it has waited ${Math.round(ms / 60_000)} min for its turn to land (${ONE}; ${ahead()} is under way). \`just fleet state ${HOST}\` shows what each lane is at`, u);
+      }
+      if (ms >= k.wait() * 1000) {
+        try { fs.writeFileSync(logf, `the landing check never started: it waited ${duration(ms)} for its turn and got none (${ONE}; ${ahead()} is under way)\n`); } catch {}
+        waited(ms, `gave up waiting behind ${ahead()}`);
+        return "none";
+      }
+      await pause(CHECK_LOCK_POLL, this.c);
+      fd = take();
+    }
+    this.checkFd = fd;
+    try { fs.writeFileSync(k.file, `${k.who} of ${t}\t${HOST}\t${LANE}\n`); } catch {}
+    if (!said) return "got";
+    const ms = Date.now() - t0;
+    log(`check: ${t}'s turn, after ${duration(ms)}`);
+    waited(ms, `had its turn after ${first}`);
+    return "got";
+  }
+  // The machine's landing lock while this lane's landing has it, and giving it back: when the
+  // landing ends (land), or when the lane is stopped under it (the loop's stopChildren: what it
+  // ran is killed, and what waited on that never goes on).
+  private checkFd: number | null = null;
+  letGo() { if (this.checkFd !== null) { unlock(this.checkFd); this.checkFd = null; } }
 
   // A landing's check gave no verdict (unjudged): the branch waits, pushed, and is checked again
   // after CHECK_RETRY_MS, the lane taking other work meanwhile. The overseer hears once, then every

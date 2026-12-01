@@ -51,7 +51,7 @@ For agents:
   queue [-n N] [--json]                 what each machine's lanes take next, and why
   show <id> [--full|--why-all] [--json] a unit, group, question or decision
                                         (--json on a decision: who made it, and whether it still stands)
-  find <words> [--open] [-n N]          units by words in their title or detail, best first
+  find <words> [--open] [--every] [-n N]  units by words in their title or detail, best first
   status [<group> | --all]              counts; a few lines at any scale
   questions [--all]                     what's waiting on the owner
   check <id> (just recheck <id>) | refresh [--group G] [--all] [--due]   run probes (computed units)
@@ -115,7 +115,7 @@ Setting up:
   lanes [off --for "…" | on]            hold the lanes off while work is done by hand (just fleet off | on)
   held-at <host> <time> [--json]        the units whose sessions on host were open then (fleet summary)
   overseer [take <id>]                  which thread oversees the factory (fleet attach)
-  leases | lease holder|mine|idle|beat|take|release   group data leases
+  leases | lease holder|mine|held|idle|beat|take|release   group data leases
   data <group> | --unit <id> | --all    where a group's data lives (factory/store.sh)
   rebuilt [add <glob> --why "…"]        files a pipeline step rebuilds: a copy down doesn't keep them
   state <id> [--branch|--by|--host|--landed|--overruled|--sent-back]   one unit's status key, for scripts
@@ -196,9 +196,16 @@ const UNIT_FLAGS = `Unit flags: --title "…" (60 characters at most) --detail "
   --data <group>|none|default (whose data it works on; default: its own group's, if that has data)
   --reads input:part,…|none|default (the read-only inputs it needs copied down; default: store.reads)`;
 export const HELP: Record<string, string> = {
-  next: `next [--claim] [--group G] [--skip-uses resource,…] [--skip-groups group,…] [--skip-units id,…] [--time-left S]
-  [--last-call-in S --last-call-groups group,… --last-call-uses resource,…] [--json]
+  next: `next [--claim] [--group G] [--only "<words>" | --units id,…] [--skip-uses resource,…] [--skip-groups group,…]
+  [--skip-units id,…] [--time-left S] [--last-call-in S --last-call-groups group,… --last-call-uses resource,…] [--json]
 The unit to work now, with its card. --claim claims it for this session.
+--only, --units: what a run of lanes is narrowed to (a sweep or a sprint run as lanes: \`just fleet
+start --only\`, \`--units\`). --only "<words>": no unit but those with every one of the words in
+its ID, title or detail (\`find <words> --every\` lists them), in the usual order. --units id,…: no
+unit but these, in this order, each once what it needs is done; an ID that names no unit is
+refused. With either, what's said when there's none to offer is of those units alone: the lane
+waits while one of them can still move (in progress elsewhere, a busy resource, a unit it needs in
+hand elsewhere), and stops once none can.
 --skip-uses: take no unit that uses any of these resources, not even an interrupted one (the
 loop keeps them free for CI); such units count as work still moving.
 --skip-groups: take no unit of these groups, nor one working on their data (in last call, the
@@ -253,9 +260,11 @@ every unit (by title: \`just decisions <words>\` gives one's why); --why-all giv
 --json (a unit): its status, notes and the decisions that apply, as JSON.
 --json (a decision): who made it (by, and the question or thread it came through), and whether
 it still stands (in_force; ended says how it ended), for a project's checks.`,
-  find: `find <words> [--open] [-n N]
+  find: `find <words> [--open] [--every] [-n N]
 Units whose ID, title or detail has these words, best match first (title and ID count most), with
-their status. --open: leave out done and dropped units. -n: how many (default 20).
+their status. --open: leave out done and dropped units. --every: only units with every one of the
+words (what lanes started with \`just fleet start --only "<words>"\` take), all of them, and it
+says which of the words are too short or too common to match by. -n: how many (default 20).
 Use it before guessing an ID, and before add-unit, in case the work is already filed.`,
   status: `status [<group> | all | --all]
 Counts, what's waiting on the owner, what's next. With loops, \`status <loop>\` or LOOP=<loop>.`,
@@ -406,15 +415,19 @@ log: a claim, to the last line its session wrote about the unit (to now if it's 
 loop.sh, as the last lane on this machine stops: log that it tidied up (copied its leases back and ran
 factory/tidy), with --failed naming what didn't work, before it lets the machine sleep. The overseer
 reads it in \`just log\` instead of reaching the machine.`,
-  lease: `lease holder <group> | mine | idle | beat [--force] | take <group> | release <group>… | --all [--force] [--why "…"]
+  lease: `lease holder <group> | mine | held | idle | beat [--force] | take <group> [--hold] | release <group>… | --all [--force] [--held] [--why "…"]
 Group data leases (normally the loop's business). holder: the live holder's host, or nothing.
-mine: this machine's live leases. idle: this machine's leases with nothing left for it (none in progress
-here, none it could take now). beat: refresh this machine's heartbeats, its leases' and its own while
-the loop has claims or CI running here (writes only if the last is older than FACTORY_LEASE_BEAT,
-default 600 s), and end the loop's CI runs here whose process is gone. take: lease a group here.
-release: give leases back; --force releases another machine's (only when that machine is gone: its data
-since its last copy back is lost). A lease with no heartbeat for FACTORY_LEASE_STALE seconds (default
-1800) can be taken over; so can the loop's claims and CI on a machine whose heartbeat is that old.`,
+mine: this machine's live leases. held: this machine's leases held by hand. idle: this machine's leases
+with nothing left for it (none in progress here, none it could take now; never one held by hand).
+beat: refresh this machine's heartbeats, its leases' and its own while the loop has claims or CI
+running here (writes only if the last is older than FACTORY_LEASE_BEAT, default 600 s), and end the
+loop's CI runs here whose process is gone. take: lease a group here; --hold holds it by hand (a sweep's
+or a sprint's: \`store hold\` takes it so), and then it never goes stale. release: give leases back;
+--force releases another machine's (only when that machine is gone: its data since its last copy back
+is lost); one held here by hand goes only with --held (\`store give\` copies its data back first;
+--all leaves those). A lease with no heartbeat for FACTORY_LEASE_STALE seconds (default 1800) can be
+taken over, unless it's held by hand; so can the loop's claims and CI on a machine whose heartbeat is
+that old.`,
   "add-unit": `add-unit <group>/<slug> --title "…" [--after <id>] [--gate] [unit flags]
 A new unit. It lists the open units most like it (as \`find\` ranks them by its title), and warns when
 one may already be the same work: then drop the new one and add a note to that one instead.

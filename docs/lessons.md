@@ -219,6 +219,11 @@ keeps its `store.rebuilt` files, so `just store aside put-back <set>` can
 put it back whole. The check goes by file times, which lesson 8 says never
 to pick a winner by, and it picks none: a file only touched costs a person's
 look, and work with old times gets what every copy down gave before.
+And a sweep or a sprint holds the data it writes the way a lane does: the
+foreman's `just store hold <group>` before its workers start takes a lease
+that doesn't go stale and marks the copy as owing the store a copy back, so
+a lane's take sends that work on first, and `just store give <group>` sends
+it at the run's end.
 
 ### 45. "Main is red" with main fine (the mod factory, November)
 

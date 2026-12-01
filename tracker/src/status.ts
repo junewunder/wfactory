@@ -141,7 +141,15 @@ export function ciHolds(T: State, memo = new Map<string, Group | null>()) {
 
 export type Pick =
   | { code: 0; unit: Unit; lcLate?: Late[]; lastCallIn?: number }
-  | { code: 1 | 3; all: Unit[]; wait: boolean; held: Unit[]; skip: Set<string>; forCi?: Group[]; sharing?: Unit[]; heldBack?: Unit[]; backOf?: Group[]; gaveBack?: Unit[]; late?: Late[]; timeLeft?: number; lcLate?: Late[]; lastCallIn?: number };
+  | { code: 1 | 3; all: Unit[]; wait: boolean; held: Unit[]; skip: Set<string>; forCi?: Group[]; sharing?: Unit[]; heldBack?: Unit[]; backOf?: Group[]; gaveBack?: Unit[]; late?: Late[]; timeLeft?: number; lcLate?: Late[]; lastCallIn?: number; only?: Only };
+// What a run of lanes is narrowed to (`next --only`, `next --units`: a sweep or a sprint run as
+// lanes, docs/sweep.md and docs/sprint.md): the units it takes, and no others. order: a queue's
+// (--units), which they're offered in, in place of their rank. what: how `next` names them when
+// it has none to offer ("the 4 units with the words …"): everything it says then is of them alone.
+export interface Only { ids: Set<string>; order?: Map<string, number>; what: string }
+// The units u needs (its group's needs and its own) that aren't done or dropped.
+export const unmetNeeds = (T: State, u: Unit) => [...(T.groupOf.get(u.id)?.needs || []).filter((n) => n !== u.id), ...(u.needs || [])]
+  .map((n) => T.byId.get(n)).filter((x): x is Unit => !!x && !SETTLED.has(derive(T, x).s));
 // A unit passed over for want of time, and the seconds it needs.
 export interface Late { unit: Unit; secs: number }
 // What a lane passes over for now (`next --skip-units`, `--time-left`, `--last-call-in`): units its
@@ -161,7 +169,9 @@ export interface NotNow { units?: Set<string>; timeLeft?: number; lastCall?: { i
 // (sharedHere) isn't taken: that data is one copy in work/, the other session's until it ends.
 // skipGroups: groups whose units, and units working on whose data, this lane takes none of
 // (`next --skip-groups`: in last call, the groups whose CI runs here tonight).
-export function ranked(T: State, groupFilter?: string, skip = new Set<string>(), skipGroups = new Set<string>()): Unit[] {
+// only: the units a run of lanes is narrowed to (Only): no other is offered, and a queue's come in
+// its order.
+export function ranked(T: State, groupFilter?: string, skip = new Set<string>(), skipGroups = new Set<string>(), only?: Only): Unit[] {
   const TAG = ctx.TAG;
   const groups = scopeGroups(T).filter((g) => !groupFilter || g.id === groupFilter);
   const shared = sharedHere(T);
@@ -172,10 +182,11 @@ export function ranked(T: State, groupFilter?: string, skip = new Set<string>(),
   const held = ciHolds(T);
   // An interrupted or broken unit whose needs went unmet since (one was reopened) waits for them.
   const back = (u: Unit) => { const s = st(u); return free(u) && (s === "review" ? u.record?.by !== TAG : (s === "interrupted" || s === "broken") && needsMet(T, u)); };
-  const units = groups.flatMap((g) => g.units).filter((u) => u.kind !== "gate" && hostOk(T, u) && laneOk(u) && !lockHeld("unit", u.id) && leaseOk(T, u) && !skipped(u)
+  const units = groups.flatMap((g) => g.units).filter((u) => u.kind !== "gate" && (!only || only.ids.has(u.id)) && hostOk(T, u) && laneOk(u) && !lockHeld("unit", u.id) && leaseOk(T, u) && !skipped(u)
     && (own(u) || (st(u) === "ready" && !held(u)) || back(u)));
   const BACK: Partial<Record<Status, number>> = { interrupted: 0, broken: 1, review: 2 };
-  const key = (u: Unit) => [own(u) ? 0 : 1, ciFixFirst(u), -priorityOf(T, u), u.record?.handedBack ? 0 : BACK[st(u)] ?? 3, leasedHere(T, u) ? 0 : 1, ...tieKey(T, u)];
+  const key = (u: Unit) => only?.order ? [own(u) ? 0 : 1, only.order.get(u.id) ?? 0]
+    : [own(u) ? 0 : 1, ciFixFirst(u), -priorityOf(T, u), u.record?.handedBack ? 0 : BACK[st(u)] ?? 3, leasedHere(T, u) ? 0 : 1, ...tieKey(T, u)];
   return units.sort((a, b) => { const A = key(a), B = key(b); for (let i = 0; i < A.length; i++) if (A[i] !== B[i]) return A[i] - B[i]; return 0; });
 }
 // u is in one of these groups, or works on one's data.
@@ -198,16 +209,21 @@ export function sharedHere(T: State) {
 // as moving, so the lane waits rather than stops. Units --skip-groups holds back count only while
 // their group's CI (or their data's) is running, due or stale: the lane waits for that CI, then
 // stops once nothing else is left.
-export function pick(T: State, groupFilter?: string, skip = new Set<string>(), skipGroups = new Set<string>(), notNow: NotNow = {}): Pick {
+// only: the units a run of lanes is narrowed to (Only). Nothing else is offered, and nothing else
+// counts as left or as moving, but a unit one of them waits on that someone has in hand (in
+// progress, or done and waiting to merge): the lane waits for that, and stops once none of its
+// own can move.
+export function pick(T: State, groupFilter?: string, skip = new Set<string>(), skipGroups = new Set<string>(), notNow: NotNow = {}, only?: Only): Pick {
   const TAG = ctx.TAG;
   const groups = scopeGroups(T).filter((g) => !groupFilter || g.id === groupFilter);
+  const mine = groups.flatMap((g) => g.units).filter((u) => !only || only.ids.has(u.id));
   const skipped = (u: Unit) => (u.uses || []).some((r) => skip.has(r));
   const st = (u: Unit) => derive(T, u).s;
   const gaveBack: Unit[] = [], late: Late[] = [], lcLate: Late[] = [];
   const lc = notNow.lastCall;
   const lcHolds = (u: Unit) => !!lc && (inGroups(T, u, lc.groups) || (u.uses || []).some((r) => lc.uses.has(r)));
   const found = (u: Unit): Pick => ({ code: 0, unit: u, ...(lc ? { lcLate, lastCallIn: lc.in } : {}) });
-  for (const u of ranked(T, groupFilter, skip, skipGroups)) {
+  for (const u of ranked(T, groupFilter, skip, skipGroups, only)) {
     // This session's own claim is never passed over.
     if (u.record?.state === "claimed" && u.record.by === TAG) return found(u);
     if (notNow.units?.has(u.id)) { gaveBack.push(u); continue; }
@@ -219,9 +235,9 @@ export function pick(T: State, groupFilter?: string, skip = new Set<string>(), s
   // Held back: what --skip-groups keeps this lane from starting, a unit waiting for a busy resource
   // too. Work in flight, and one waiting on the owner, parked or stuck, stays with the rest, so the
   // stop says so.
-  const back = groups.flatMap((g) => g.units).filter((x) => x.kind !== "gate" && inGroups(T, x, skipGroups)
+  const back = mine.filter((x) => x.kind !== "gate" && inGroups(T, x, skipGroups)
     && !SETTLED.has(st(x)) && !["doing", "merging", "you", "parked", "stuck"].includes(st(x)));
-  const all = groups.flatMap((g) => g.units).filter((x) => !back.includes(x));
+  const all = mine.filter((x) => !back.includes(x));
   // Workable here but for another session here on their data: they wait for it to end.
   const shared = sharedHere(T);
   const sharing = all.filter((x) => x.kind !== "gate" && shared(x) && hostOk(T, x) && laneOk(x) && leaseOk(T, x) && !(x.uses || []).some((r) => skip.has(r))
@@ -244,9 +260,11 @@ export function pick(T: State, groupFilter?: string, skip = new Set<string>(), s
   const passed = new Set([...gaveBack, ...late.map((x) => x.unit)]);
   const moving = lcLate.length > 0 || back.some((x) => ciLive(T.groupOf.get(x.id)?.id) || ciLive(dataGroup(T, x))) || held.length > 0 || forCi.length > 0 || sharing.length > 0 || all.some((x) => x.kind !== "gate" && !passed.has(x) && (["doing", "resource", "merging"].includes(st(x)) || (st(x) === "interrupted" && needsMet(T, x)) || lockHeld("unit", x.id)
     || (["ready", "broken", "review", "interrupted"].includes(st(x)) && capsSomewhere(x) && (st(x) === "ready" || st(x) === "review" || needsMet(T, x)) && (!hostOk(T, x) || !leaseOk(T, x) || (x.uses || []).some((r) => resourceBusy(T, r))))));
+  // One of the run's own waits on a unit outside it that someone has in hand: that's moving too.
+  const inHand = !!only && all.some((x) => x.kind !== "gate" && st(x) === "waiting" && unmetNeeds(T, x).some((n) => !only.ids.has(n.id) && ["doing", "merging"].includes(st(n))));
   const heldBack = back.filter((x) => hostOk(T, x) && laneOk(x));
   const backOf = [...new Set(heldBack.map((x) => { const g = T.groupOf.get(x.id)!; return skipGroups.has(g.id) ? g : T.groupById.get(dataGroup(T, x)!)!; }))];
-  return { code: ownerHolds && !moving ? 3 : 1, all, wait: moving, held, skip, forCi: [...new Set(forCi.map((x) => ciHeld(x)!))], sharing, heldBack, backOf, gaveBack, late, timeLeft: notNow.timeLeft, lcLate, lastCallIn: lc?.in };
+  return { code: ownerHolds && !moving && !inHand ? 3 : 1, all, wait: moving || inHand, held, skip, forCi: [...new Set(forCi.map((x) => ciHeld(x)!))], sharing, heldBack, backOf, gaveBack, late, timeLeft: notNow.timeLeft, lcLate, lastCallIn: lc?.in, only };
 }
 
 // "runs before X, after Y": where a unit sits in the order `next` offers ready units.
@@ -318,9 +336,18 @@ export function idleWhy(T: State, p: Extract<Pick, { code: 1 | 3 }>) {
     : `${plural(noRoom.length, "unit")} whose data isn't leased here (run them through the loop, which copies the data: \`just loop --max 1\`)`);
   const unmet = [...(by.interrupted || []), ...(by.broken || [])].filter((u) => !needsMet(T, u));
   if (unmet.length) parts.push(`${plural(unmet.length, "interrupted or broken unit")} waiting on what ${unmet.length > 1 ? "they need" : "it needs"} (reopened since)`);
+  // A narrowed run (Only): what its units wait on that it doesn't take, by name, so the owner
+  // can add them to it or work them some other way.
+  const only = p.only;
+  if (only) {
+    const waits = (by.waiting || []).filter((u) => unmetNeeds(T, u).some((n) => !only.ids.has(n.id)));
+    const on = [...new Set(waits.flatMap((u) => unmetNeeds(T, u).filter((n) => !only.ids.has(n.id))))];
+    if (waits.length) parts.push(`${plural(waits.length, "unit")} waiting on ${on.slice(0, 3).map((n) => name(n)).join(", ")}${on.length > 3 ? ` and ${on.length - 3} more` : ""}, which ${on.length > 1 ? "aren't" : "isn't"} among them (${[...new Set(on.map((n) => LABEL[derive(T, n).s]))].join(", ")})`);
+  }
   if (by.waiting && !parts.length) parts.push(`${plural(by.waiting.length, "unit")} waiting on other work that can't move`);
   if (by.parked && !parts.length) parts.push(`${plural(by.parked.length, "unit")} parked`);
-  return parts.length ? `nothing workable: ${parts.join("; ")}` : "nothing workable: every unit is done or dropped";
+  const of = only ? ` among ${only.what}` : "";
+  return parts.length ? `nothing workable${of}: ${parts.join("; ")}` : `nothing workable${of}: every ${only ? "one" : "unit"} is done or dropped`;
 }
 
 // Why a unit sits where it does in ranked(), for `queue`: its priority and where that comes

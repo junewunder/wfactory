@@ -2,7 +2,8 @@
 // for the loop (store.sh). The rules are design.md's "Group data on a store"; HELP says what's
 // kept where, and why. This is the CLI; its commands are in modules beside it: take
 // (store-take.ts, with room in the cache: store-cache.ts), end and up (store-copy.ts), the
-// leases (store-leases.ts), seed and adopt (store-seed.ts) and aside (store-aside.ts), over the
+// leases (store-leases.ts), hold and give by hand (store-hold.ts), seed and adopt (store-seed.ts)
+// and aside (store-aside.ts), over the
 // copy here (store-local.ts), rsync and the store's shell (store-remote.ts) and the tracker
 // (store-tracker.ts).
 import fs from "node:fs";
@@ -12,6 +13,7 @@ import { HELP } from "./store-help.ts";
 import { here } from "./store-here.ts";
 import { aside } from "./store-aside.ts";
 import { end, restore, tend, up } from "./store-copy.ts";
+import { give, hold, holdOf } from "./store-hold.ts";
 import { leave, releaseIdle } from "./store-leases.ts";
 import { bytes, ciMade, dirty, due, gf, glock, groupsHere, localStamp, marks, safe, unchanged, workedOn } from "./store-local.ts";
 import { code, remoteStamp, rsync, run } from "./store-remote.ts";
@@ -32,7 +34,7 @@ function status(): number {
     const um = marks(g, "unmerged");
     console.log(`${g}\t${MB(bytes(d))} MB\t${localStamp(g) === rs ? "current" : "not current"}`
       + `${workedOn(g) ? ", worked on since its last copy back" : ""}${um.length ? ` (unmerged: ${um.map((f) => fields(f)?.[0] ?? "").join(" ")})` : ""}`
-      + `${heldHere(g) ? ", leased here" : ""}`);
+      + `${heldHere(g) ? holdOf(g) ? ", leased here, held by hand" : ", leased here" : ""}`);
   }
   return 0;
 }
@@ -97,12 +99,14 @@ export function storeCli(args: string[]): number {
       case "release-idle": return releaseIdle();
       case "leave": return leave(a[0] === "--now");
       case "aside": return aside(a);
+      case "hold": return hold(a[0] ?? "");
+      case "give": return give(a[0] ?? "");
       case "status": return status();
     }
   } catch (e) {
     log(`${cmd} failed: ${(e as Error).message}`);
     return 2;
   }
-  console.error(`store: unknown command ${cmd} (take | end | restore | up | dirty | release-idle | leave | safe | adopt | seed | status | aside | init)`);
+  console.error(`store: unknown command ${cmd} (take | end | restore | up | dirty | release-idle | leave | safe | adopt | seed | status | aside | hold | give | init)`);
   return 2;
 }

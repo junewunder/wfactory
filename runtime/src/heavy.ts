@@ -97,6 +97,9 @@ const dir = (env: NodeJS.ProcessEnv) => {
   fs.mkdirSync(d, { recursive: true });
   return d;
 };
+// The machine's landing lock: one lane's landing at a time, from its check to its push, of
+// whichever factory (landing.ts, turn). Beside the budget, which is the machine's too.
+export const landingLock = (env: NodeJS.ProcessEnv = process.env) => path.join(dir(env), "landing.lock");
 export const jobsHome = (env: NodeJS.ProcessEnv) =>
   env.FACTORY_JOBS_HOME || path.join(env.XDG_STATE_HOME || path.join(os.homedir(), ".local", "state"), "wfactory", "jobs");
 // The project, the same in each of its lanes' clones (<checkout>-lane<N>).
@@ -382,6 +385,39 @@ export async function memoryTurn(what: string, cmds: string[], env: NodeJS.Proce
   const turn = await takeTurn({ what, cmd: sized[0].c, mem: sized[0].mem, memoryOnly: true, late, failAfter }, env);
   if (typeof turn === "string") return turn;
   return { env: { FACTORY_HEAVY_HELD: "1", FACTORY_HEAVY_RES: turn.id }, give: turn.give };
+}
+
+// Whether the machine has room for <mem> more that takes no turn of its own (a session of a lane
+// past its machine's count: loop-room.ts): "" if so, else why not, as a waiting job is told. The
+// memory available now must stay above the reserve with it, the budget's reservations must leave
+// it room, and no job may be waiting for memory: what's free is that job's first.
+// A session takes a while to grow into its memory, so lanes that claim within a minute of each
+// other would all be told the same room: each lane's newest claim is noted (roomTaken: room-taken,
+// beside the budget), and for $FACTORY_SESSION_SETTLE seconds (default 60) counts as memory
+// already in use. One a lane: its loop runs a session at a time, so a new claim takes the place of
+// its last (a lane giving units back every few seconds counts once), and a stopped lane's goes.
+const settleMs = (env: NodeJS.ProcessEnv) => (env.FACTORY_SESSION_SETTLE && Number(env.FACTORY_SESSION_SETTLE) >= 0 ? Number(env.FACTORY_SESSION_SETTLE) : 60) * 1000;
+const takenLately = (env: NodeJS.ProcessEnv, now: number) => (readJson<{ pid: number; at: number; mem: number }[]>(path.join(dir(env), "room-taken")) ?? [])
+  .filter((x) => x.at <= now && now - x.at < settleMs(env) && alive(x.pid));
+export function roomTaken(mem: number, env: NodeJS.ProcessEnv = process.env) {
+  const fd = lock(path.join(dir(env), "budget.lock"));
+  try { const now = Date.now(); writeJson(path.join(dir(env), "room-taken"), [...takenLately(env, now).filter((x) => x.pid !== process.pid), { pid: process.pid, at: now, mem }]); } catch {} finally { unlock(fd); }
+}
+export function roomFor(mem: number, env: NodeJS.ProcessEnv = process.env): string {
+  const d = dir(env), settle = settleMs(env);
+  const fd = lock(path.join(d, "budget.lock"));
+  try {
+    const held = reservations(env), ws = waiting(env);
+    const recent = takenLately(env, Date.now());
+    const coming = recent.reduce((n, x) => n + x.mem, 0);
+    const b = budget(env), used = held.reduce((n, r) => n + r.mem, 0);
+    const soon = coming ? `, with ${iec(coming)} for the ${recent.length === 1 ? "session" : `${recent.length} sessions`} started in the last ${Math.round(settle / 1000)} s` : "";
+    if (b.available < b.reserve + coming + mem) return `${iec(b.available)} is available, and ${iec(mem)} more in use${soon} would leave less than the reserve of ${iec(b.reserve)} (docs/machines.md, Reserve and GPU)`;
+    if (used + mem > b.budget) return `${iec(Math.max(0, b.budget - used))} of the budget's ${iec(b.budget)} is free, under the ${iec(mem)} it needs; held by ${held.map((r) => `${r.what} (${iec(r.mem)})`).join("; ")}`;
+    const w = ws.find((x) => x.why.startsWith("memory"));
+    if (w) return `${w.what}${w.what.includes(w.lane) ? "" : ` (${w.lane})`} waits for memory, and gets what's free first`;
+    return "";
+  } finally { unlock(fd); }
 }
 
 // ---------------------------------------------------------------- standing reservations

@@ -1,6 +1,11 @@
 // What a lane takes next: its own merge first, then due CI, then a unit (the same while its merge
 // can't move); or why it waits or stops.
 // One lane on this machine picks at a time, and takes its locks before the next one looks.
+// A run narrowed to some units (--only, --units: a sweep or a sprint run as lanes) takes its
+// merges and due CI as any lane does, and for a unit only one of those: it waits while one of
+// them can still move, and stops when none is left (the tracker says which: `next --only`).
+// A lane past its machine's count in docs/machines.md takes a merge or a unit only while the
+// machine's memory has room for another session (loop-room.ts).
 import crypto from "node:crypto";
 import path from "node:path";
 import { log } from "./session.ts";
@@ -11,6 +16,8 @@ import { laneCount, laneMax, machineGet } from "./machines.ts";
 import { TR_BUSY, tr, trWait } from "./tr.ts";
 import { CiRun, ciHeld, ciNext, ciUnrun } from "./loop-ci.ts";
 import { both, cat, exists, hmAt, isInt, json, list, mins, read, resTitles, rm, uniq, type Json } from "./loop-util.ts";
+import { narrowed } from "./loop-start.ts";
+import { claimedRoom, sessionRoom } from "./loop-room.ts";
 import type { Loop } from "./loop.ts";
 
 // A unit the lane claimed, as `tracker next --claim --json` gave it.
@@ -87,6 +94,10 @@ export function adoptMerges(l: Loop) {
   }
 }
 
+// What a wait for room is known by in the lane's log: its reason has the memory's figures, which
+// change from look to look.
+const NO_ROOM = "no room for another session";
+
 export async function look(l: Loop): Promise<Look> {
   const o = l.o, c = l.cfg, env = process.env, w = l.waiting;
   const claimEnv = (nolease: boolean) => ({ FACTORY_LEASES: c.store ? "1" : "0", FACTORY_NO_NEW_LEASE: nolease ? "1" : "0", FACTORY_TAG: l.tag, FACTORY_SESSION: l.uuid, FACTORY_PID: String(process.pid), FACTORY_ACTOR: "loop" });
@@ -141,9 +152,16 @@ export async function look(l: Loop): Promise<Look> {
   // the lane takes what does fit meanwhile, but doesn't wait for it, and the next run takes it first
   // (its branch is pushed, and it stays on this lane's list).
   let merge: Json | null = null, mergeWhy = "", mergeHeld = "", mergeNotNow = false;
+  // A lane past its machine's count, with no room in the machine's memory for a session: no merge
+  // or unit is claimed this look (due CI still runs: its steps take their own turns in the budget).
+  // The tracker is still asked, without a claim: the lane waits for room only while there's a
+  // merge or a unit it would take, and otherwise waits or stops as the tracker says, as any lane.
+  const noRoom = sessionRoom(l);
+  let roomFor = false;   // something it would take now, but for the room
   if (mu !== null) {
-    const r = tr(["next", "--claim", "--json", "--group", "merge", ...notNow], claimEnv(nolease));
-    if (r.code === 0) { merge = json(r.out); l.mergeTold = ""; }
+    const r = tr(["next", ...(noRoom ? [] : ["--claim"]), "--json", "--group", "merge", ...notNow], claimEnv(nolease));
+    if (r.code === 0 && noRoom) roomFor = true;
+    else if (r.code === 0) { merge = json(r.out); l.mergeTold = ""; }
     else if (r.code === TR_BUSY) { unclaim(); log("the tracker is locked by another command (.tracker/lock); looking again"); await l.pause(5); return { kind: "again" }; }
     else if (r.code !== 1 && r.code !== 3) { unclaim(); l.stop("tracker error"); process.stdout.write(r.out); process.stderr.write(r.err); return { kind: "error" }; }
     else {
@@ -196,14 +214,20 @@ export async function look(l: Loop): Promise<Look> {
     const h = ciHeld();
     if (h.groups.length || h.uses.length) lcArgs = ["--last-call-in", String(Math.max(0, k.lcAt() - epoch())), ...(h.groups.length ? ["--last-call-groups", h.groups.join(",")] : []), ...(h.uses.length ? ["--last-call-uses", h.uses.join(",")] : [])];
   }
-  const skipu = [...(skipg.length ? ["--skip-groups", skipg.join(",")] : []), ...(skipr.length ? ["--skip-uses", skipr.join(",")] : []), ...notNow, ...lcArgs];
+  // (The run's own units only, when it's narrowed: not its merge, claimed above, which is its own work.)
+  const skipu = [...narrowed(o), ...(skipg.length ? ["--skip-groups", skipg.join(",")] : []), ...(skipr.length ? ["--skip-uses", skipr.join(",")] : []), ...notNow, ...lcArgs];
   let code: number, nxt: Json | null;
   if (merge) { code = 0; nxt = merge; }
+  else if (roomFor) { code = 1; nxt = { why: noRoom, wait: true, gist: NO_ROOM }; }
   else if (lcNone) { code = 1; nxt = { why: lcNone }; }
-  else { const r = tr(["next", "--claim", "--json", ...skipu], claimEnv(nolease)); code = r.code; nxt = json(r.out); }
+  else {
+    const r = tr(["next", ...(noRoom ? [] : ["--claim"]), "--json", ...skipu], claimEnv(nolease)); code = r.code; nxt = json(r.out);
+    // A unit it would take, but for the room: it waits for that.
+    if (noRoom && code === 0) { code = 1; nxt = { why: noRoom, wait: true, gist: NO_ROOM }; }
+  }
   // Units held back as too long for the time before last call: logged as their number changes,
   // and the latest goes to the morning summary once, as last call begins (loop.ts, heldBack).
-  if (!merge && !lcNone && !k.inLc) {
+  if (!merge && !lcNone && !noRoom && !k.inLc) {
     const lcLate = Number(nxt?.lc_late) || 0;
     if (lcLate !== l.lcHeld.n) {
       l.lcHeld.n = lcLate;
@@ -227,6 +251,8 @@ export async function look(l: Loop): Promise<Look> {
       await l.settle(unit, String(nxt?.title ?? unit), looper);
       await l.pause(5); return { kind: "again" };
     }
+    // (Under the claim lock still: the next lane to look here counts it.)
+    claimedRoom();
   }
   unclaim();
 
@@ -247,7 +273,9 @@ export async function look(l: Loop): Promise<Look> {
     if (!o.wait || nxt?.wait !== true) { l.stop(`${k.inLc ? "last call is over: " : ""}${why}${k.inLc ? ciUnrun(k.inLc) : ""}`); return { kind: "stop" }; }
     // Other work is still moving (another lane or machine, a busy resource): wait for it.
     if (!w.since) { w.since = epoch(); w.told = false; }
-    if (why !== w.why) { log(`waiting: ${why}; looking again every ${o.idleWait} min`); w.why = why; }
+    // (Said again when what it waits for changes: not when only the memory's figures have.)
+    const gist = nxt?.gist ? String(nxt.gist) : why;
+    if (gist !== w.why) { log(`waiting: ${why}; looking again every ${o.idleWait} min`); w.why = gist; }
     if (!w.told && epoch() - w.since >= Number(env.FACTORY_IDLE_TELL || 1800)) {
       l.event("idle", `lane ${l.lane} on ${l.host} has had nothing to do for ${Math.trunc((epoch() - w.since) / 60)} min: ${why}`); w.told = true;
     }
@@ -257,7 +285,7 @@ export async function look(l: Loop): Promise<Look> {
   }
   // Another command held the tracker's lock past its wait: nothing is wrong, so look again.
   if (code === TR_BUSY) { log("the tracker is locked by another command (.tracker/lock); looking again"); await l.pause(5); return { kind: "again" }; }
-  if (code !== 0) { l.stop("tracker error"); const r = tr(["next"]); process.stdout.write(r.out); process.stderr.write(r.err); return { kind: "error" }; }
+  if (code !== 0) { l.stop("tracker error"); const r = tr(["next", ...narrowed(o)]); process.stdout.write(r.out); process.stderr.write(r.err); return { kind: "error" }; }
   workFound(w);
   return { kind: "unit", unit: {
     id: unit, title: String(nxt?.title ?? ""), card: String(nxt?.card ?? ""),
