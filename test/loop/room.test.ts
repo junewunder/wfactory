@@ -82,3 +82,50 @@ describe("FACTORY_SESSION_ROOM sets a session's room", () => {
     has(out, "iteration 1: Room three (g/r3)");
   });
 });
+
+describe("with no room and nothing left to take, a lane past the count stops as any lane does", () => {
+  test("every unit done: lane 2 stops, and isn't left waiting for memory it has no use for", async () => {
+    available(6);
+    const out = (await loop2(["--hours", "1"]).end()).out;
+    available(16);
+    has(out, "loop: nothing workable: every unit is done or dropped");
+    hasnt(out, "no room for another session");
+    hasnt(out, "loop: waiting:");
+  });
+});
+
+describe("its own merge waits for room too, and isn't given up for it", () => {
+  const MU = "merge/a-lane2-g-fin";
+  let waiting = "", out = "";
+  test("setup: a finished unit's branch on origin, and lane 2's merge unit for it (as a landing files one)", () => {
+    b.run("git", ["checkout", "-q", "-b", "unit/g/fin", "origin/main"]);
+    fs.writeFileSync(b.at("fin.txt"), "finished\n");
+    b.run("git", ["add", "fin.txt"]); b.run("git", ["commit", "-qm", "finished work"]);
+    const p = b.run("git", ["push", "-q", "origin", "unit/g/fin"]);
+    b.run("git", ["checkout", "-q", "main"]);
+    assert.equal(p.code, 0, p.stdout);
+    setup("add-unit", "g/fin", "--title", "Finished unit", "--check", "recorded");
+    b.setup(["claim", "g/fin"], { FACTORY_TAG: "f1" });
+    b.setup(["done", "g/fin", "--evidence", "fin.txt"], { FACTORY_TAG: "f1" });
+    setup("add-group", "merge", "--title", "Merges the loop couldn't do by itself", "--priority", "1000");
+    setup("add-unit", MU, "--title", "Merge main on a lane 2", "--branch", "unit/g/fin", "--lane", "a/2", "--check", "recorded",
+      "--detail", "Merge origin/main into unit/g/fin, run the check, record this unit done.");
+    fs.mkdirSync(b.at("runs"), { recursive: true });
+    fs.writeFileSync(b.at("runs/.merge-unit"), `${MU}\n`);
+  });
+  test("with no room, lane 2 waits for it, its merge unclaimed", async () => {
+    available(6);
+    const r = loop2(["--hours", "3"]);
+    await r.until("loop: waiting: no room for another session on a:");
+    waiting = r.out();
+    const mid = state(MU);
+    available(16);
+    await r.at(4);
+    await r.until("iteration 1: Merge main on a lane 2");
+    await r.at(3 * 3600 + 1);
+    out = (await r.end()).out;
+    assert.equal(mid, "ready");
+  });
+  test("  it didn't stop for want of anything to take", () => { hasnt(waiting, "loop: nothing workable"); });
+  test("  once there's room, it takes its merge first", () => { has(out, "iteration 1: Merge main on a lane 2"); });
+});
