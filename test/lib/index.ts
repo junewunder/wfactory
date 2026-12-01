@@ -1,8 +1,8 @@
 // What the test suites share: a throwaway repo, running a command for its exit code and output
 // (or in the background, to watch), the tracker, both as the real command (what a check is
 // about) and in this process (a test's own setup), and a machine to run the skill's scripts
-// and recipes on (workspace). Each test file is its own process under `node --test`, so files run side
-// by side and share nothing.
+// and recipes on (workspace); the units a test process starts are units.ts's. Each test file is
+// its own process under `node --test`, so files run side by side and share nothing.
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -13,6 +13,9 @@ import { fileURLToPath } from "node:url";
 import { trIn } from "../../runtime/src/tr.ts";
 import { platform } from "../../runtime/src/os.ts";
 import "./tools.ts";
+import { systemctl, job } from "./units.ts";
+
+export { systemctl, ownUnits, stopUnits, TEST_UNIT_DIR } from "./units.ts";
 
 export const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..");
 export const TRACKER = path.join(ROOT, "tracker", "tracker.mjs");
@@ -364,21 +367,12 @@ export function openFiles(): { fd: number; path: string }[] {
   return out;
 }
 
-// systemd's user manager: `systemctl --user <args>`, its output kept. active(unit): is the unit
-// running (`is-active`)? prop(unit, p): a property of it (`show -p P --value`). On macOS, where
-// a job is runtime/src/os/darwin.ts's, the same asked of the Os: stop and reset-failed take
-// patterns of jobs (<name>.service, or <name>.* for its kinds), and the properties are a job's
-// pid, state, result (a job that's gone: "success", as systemd says of an unloaded unit) and
-// command.
-const job = (unit: string) => unit.replace(/\.(service|\*)$/, "");
+// systemd's user manager: systemctl() (units.ts's), `systemctl --user <args>`, its output kept.
+// active(unit): is the unit running (`is-active`)? prop(unit, p): a property of it (`show -p P
+// --value`). On macOS, where a job is runtime/src/os/darwin.ts's, the same asked of the Os: the
+// properties are a job's pid, state, result (a job that's gone: "success", as systemd says of an
+// unloaded unit) and command.
 const DARWIN = process.platform === "darwin";
-export const systemctl = (...a: string[]) => {
-  if (!DARWIN) return spawnSync("systemctl", ["--user", ...a], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
-  const [verb, ...units] = a;
-  if (verb === "stop") platform.stopJobs(...units.flatMap((u) => platform.runningJobs(job(u))));
-  if (verb === "reset-failed") for (const n of units.flatMap((u) => platform.knownJobs(job(u)))) platform.forgetJob(n);
-  return { status: 0, stdout: "", stderr: "" };
-};
 export const active = (unit: string) => DARWIN ? platform.jobRunning(job(unit)) : systemctl("is-active", "-q", unit).status === 0;
 export const prop = (unit: string, p: string) => {
   if (!DARWIN) return chomp(systemctl("show", "-p", p, "--value", unit).stdout ?? "");

@@ -223,7 +223,12 @@ WantedBy=default.target
     if (was !== text) {
       fs.mkdirSync(dir, { recursive: true });
       fs.writeFileSync(`${f}.tmp`, text); fs.renameSync(`${f}.tmp`, f);
-      systemctl("daemon-reload");
+      // A reload only when the manager holds an older copy: one it hasn't loaded it reads from the
+      // file when asked (systemd 245 on; an older one says not-found, and gets its reload). Each
+      // reload rereads every unit, and a test run's worth side by side jammed the user's manager.
+      const p = Object.fromEntries((systemctl("show", "-p", "LoadState,NeedDaemonReload,FragmentPath", svc(name)).stdout ?? "")
+        .split("\n").filter((l) => l.includes("=")).map((l) => [l.slice(0, l.indexOf("=")), l.slice(l.indexOf("=") + 1)]));
+      if (p.LoadState !== "loaded" || p.NeedDaemonReload !== "no" || p.FragmentPath !== f) systemctl("daemon-reload");
     }
     if (dir === own && systemctl("is-enabled", "-q", svc(name)).status !== 0) systemctl("enable", "-q", svc(name));
   },
