@@ -119,7 +119,10 @@ export interface Unit {
   // overseer can weigh the findings against the evidence, and overrule them (overrule): overruled
   // says why, and the loop lands the branch without reviewing it again.
   // change: the loop's hash of what the sent-back branch changes; an overrule holds for it alone.
-  review?: { fixes: number; at: string; findings: string; sent?: { evidence?: string; by?: string; host?: string; branch: string; change?: string }; overruled?: { why: string; at: string; by: string; change: string } };
+  // read: what the review read when it last sent the unit back (the branch's commit, the
+  // Evidence), kept through a reopen as the findings are: the loop narrows the next review of the
+  // branch to the fixes asked and what changed since (state --sent-back).
+  review?: { fixes: number; at: string; findings: string; sent?: { evidence?: string; by?: string; host?: string; branch: string; change?: string }; read?: { commit: string; evidence?: string }; overruled?: { why: string; at: string; by: string; change: string } };
   // The project's check before it lands (project.json ci.land) failed: how many times in a row,
   // and the last failure's line. A third time blocks it for the overseer; landing clears it.
   landCheck?: { fails: number; at: string; evidence: string };

@@ -9,7 +9,7 @@ import path from "node:path";
 import { spawnSync } from "node:child_process";
 import { CHECK_RETRY_MS, FIX_IDLE_MS, Landing, REVIEW_RETRY_MS, UNRUN_RETELL_MS, type LaneCtx } from "../src/landing.ts";
 import type { TrOut } from "../src/tr.ts";
-import type { ReviewInput, Verdict } from "../src/review.ts";
+import { NAMED_NONE, type ReviewInput, type Verdict } from "../src/review.ts";
 
 for (const [k, v] of Object.entries({ GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@t", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@t", GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1" })) process.env[k] = v;
 const home = process.cwd();
@@ -65,6 +65,7 @@ function landing(o: { fails?: () => boolean; rc?: (log: string) => number; revie
       if (a[0] === "land-fail") return ok(f.states.get("land-fail") ?? `${a[1]} → ready, on its branch (the check before landing failed)\n`);
       if (a[0] === "review-none") return ok(`${a[1]} → stuck (the loop's review gave no verdict 3 times)\n`);
       if (a[0] === "state" && a[2] === "--overruled") return ok(`${f.states.get(`${a[1]} overruled`) ?? ""}\n`);
+      if (a[0] === "state" && a[2] === "--sent-back") return ok(`${f.states.get(`${a[1]} sent-back`) ?? ""}\n`);
       if (a[0] === "state" && a[2] === "--branch" && f.states.has(`${a[1]} branch`)) return ok(`${f.states.get(`${a[1]} branch`)}\n`);
       if (a[0] === "state") { const s = f.states.get(a[1]); return s === undefined ? { code: 1, out: "", err: `no unit "${a[1]}"\n` } : ok(`${s}\n`); }
       if (a[0] === "add-unit" || a[0] === "reopen") f.states.set(a[1], "ready");
@@ -579,8 +580,51 @@ test("a review asking for fixes: not landed; the branch is pushed and its unit g
   assert.equal(fx.length, 1);
   assert.deepEqual(fx[0].slice(0, 5), ["review-fix", "unit/g/fx", "--findings", "- fx.txt:1: says nothing", "--change"]);
   assert.match(fx[0][5], /^[0-9a-f]{40}$/, "the change the review saw, for an overrule");
+  assert.deepEqual(fx[0].slice(6), ["--commit", r.origin("git rev-parse unit/g/fx")], "the commit it read, on origin with the branch, for the next review");
+  assert.equal(f.reviews[0].earlier, undefined, "a first review");
   assert.equal(f.calls.filter((c) => c[0] === "merged").length, 0);
   assert.equal(r.here("git rev-parse --abbrev-ref HEAD"), "main");
+});
+
+// Nov 2026, one factory: a second review of a branch read it from the top and sent it back for
+// what the first, on the same card and diff, hadn't asked; a second send-back is a stuck unit.
+test("  reviewed again after its fix: the review is given what changed since the commit the first read, and the Evidence then", async () => {
+  const r = lane(); let v: Verdict = { verdict: "fix", findings: "- fx.txt:1: says nothing" };
+  const [l, f] = landing({ review: () => v });
+  f.states.set("g/ag", "done");
+  unitBranch("unit/g/ag", { "ag.txt": "first\n", "kept.txt": "as it was\n" });
+  await l.finishUnit("g/ag", "unit/g/ag", "Unit ag (g/ag)");
+  const fx = f.calls.find((c) => c[0] === "review-fix")!;
+  // The tracker keeps what that review read; main moves; the next session fixes one file.
+  f.states.set("g/ag sent-back", JSON.stringify({ commit: fx[fx.indexOf("--commit") + 1], evidence: "wrote ag.txt" }));
+  r.elsewhere("echo moved > shared.txt && git add -A && git commit -qm 'main moves' && git push -q origin main");
+  r.here("git fetch -q origin && git checkout -q unit/g/ag && echo second >> ag.txt && git commit -qam 'the fix'");
+  v = { verdict: "pass" };
+  assert.equal(await l.land("unit/g/ag", "Unit ag (g/ag)"), 0);
+  const e = f.reviews[1].earlier!;
+  assert.match(e.since, /^\+second$/m);
+  assert.doesNotMatch(e.since, /kept\.txt|shared\.txt|^\+first$/m, "not what the first review read, nor what main brought in");
+  assert.equal(e.evidence, "wrote ag.txt");
+  assert.match(f.reviews[1].diff, /^\+first$/m, "the whole diff still goes with it");
+  assert.match(onOrigin(r, "ag.txt") ?? "", /second/);
+});
+test("  a fix that names no finding: no commit kept, so the next review is a whole one", async () => {
+  lane(); const [l, f] = landing({ review: () => ({ verdict: "fix", findings: NAMED_NONE }) });
+  f.states.set("g/nn", "done");
+  unitBranch("unit/g/nn", { "nn.txt": "x\n" });
+  await l.finishUnit("g/nn", "unit/g/nn", "Unit nn (g/nn)");
+  const fx = f.calls.find((c) => c[0] === "review-fix")!;
+  assert.ok(fx.includes("--change") && !fx.includes("--commit"), fx.join(" "));
+});
+test("  a branch started again since (the commit that review read isn't under it): reviewed as a first", async () => {
+  const r = lane(); const [l, f] = landing();
+  unitBranch("unit/g/old", { "old.txt": "x\n" });
+  const gone = r.here("git rev-parse HEAD");
+  r.here("git checkout -q main");
+  f.states.set("g/sa sent-back", JSON.stringify({ commit: gone, evidence: "the first attempt" }));
+  unitBranch("unit/g/sa", { "sa.txt": "y\n" });
+  assert.equal(await l.land("unit/g/sa", "Unit sa (g/sa)"), 0);
+  assert.equal(f.reviews[0].earlier, undefined);
 });
 
 // An overrule (tracker overrule) holds for the change the review sent back, and no other.
