@@ -315,6 +315,11 @@ function unclaim(T: State, o: ReturnType<typeof parseArgs>, did0: string) {
   const u = resolve(T, o._[0]);
   const r = u.record;
   if (r?.state === "claimed" && r.by === ctx.TAG && r.handedBack) { console.log(`${name(u)}: handed back already: ${sentence(T, u)}`); return 0; }
+  // (A sweep's or a sprint's workers are sessions of their own, one per worktree, inside the
+  // foreman's Claude session. What one did is in its worktree, so its unit is given back there;
+  // with that worktree gone (nothing in it was kept), reopen it.)
+  const mine = ctx.env.FACTORY_SESSION || ctx.env.CLAUDE_CODE_SESSION_ID;
+  if (r?.state === "claimed" && r.by !== ctx.TAG && r.session && r.session === mine) die(`${name(u)} is claimed by session ${r.by}, another worktree of this Claude session (a sweep's or a sprint's worker, or its foreman): give it back in that worktree (run this there), where what it did is; if that worktree is gone, \`just reopen ${u.id}\``);
   if (r?.state !== "claimed" || r.by !== ctx.TAG) die(`${name(u)} isn't claimed by this session (${ctx.TAG})`);
   const did = o.unstarted ? "" : did0;
   let kept = false;
