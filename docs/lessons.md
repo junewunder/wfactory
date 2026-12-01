@@ -183,6 +183,36 @@ reopened doesn't count, and neither does a set that lacks the store's own
 record of whose it is. Any other set stays where it is, costs no session,
 and gets one line in the morning summary for each run it outlasts.
 
+### 49. A copy down replaced a day's work done by hand (the mod factory, December)
+
+**What happened.** A sprint by hand, with the lanes off, built one group's
+outputs straight into `work/`: about 11,500 files, from 46 units. None of
+its sessions ran a store command, so nothing marked the copy as worked on,
+and the group's lease, taken by hand, went stale. That night a lane claimed
+a unit of the group and took the lease anew. The copy down compared the
+copy's stamp with the store's, found them different, and put the store's
+six-week-old copy over the day's build. With no mark on the copy, the 5,529
+files that `store.rebuilt` matches were deleted, and the other 5,979 went
+into a set-aside copy that no rule removes and no command put back.
+
+**What it cost.** Three units ran on the old copy before the lanes were
+paused, and the two that noticed got stuck. The overseer put the set back
+with an rsync run by hand, which nobody is meant to do; the 5,529 deleted
+files weren't in it.
+
+**The rule.** A copy down never replaces work the store never saw. Before
+it replaces a copy, it looks for files outside `store.rebuilt`, changed
+since the copy was last the store's, and newer than the store's copy. If it
+finds any it refuses with nothing copied, the lane gives its unit back, and
+the overseer is woken with the group, the count and the newest file's time.
+Nothing is copied back on that evidence: a newer file doesn't show the copy
+was made from the store's. The overseer says which copy counts with two
+commands (`just store take <group> --new --replace`, then `just store aside
+put-back <set>`), and a set that stays keeps its `store.rebuilt` files, so
+it can be put back whole. The check goes by file times, which lesson 8 says
+never to pick a winner by, and it picks none: where the times mislead, the
+work is set aside whole or a person is asked.
+
 ### 45. "Main is red" with main fine (the mod factory, November)
 
 **What happened.** A lane whose landing check failed on the branch, and

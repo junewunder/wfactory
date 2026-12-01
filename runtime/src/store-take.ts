@@ -8,14 +8,16 @@ import { isFile, L, log, mkdirp, rm, touch } from "./store-util.ts";
 import { room } from "./store-cache.ts";
 import { data } from "./store-tracker.ts";
 
-// take <group> --unit <id> [--new] [--mark <unit> <pid>]. The locks it takes are held until the
-// command ends.
+// take <group> --unit <id> [--new] [--replace] [--mark <unit> <pid>]. The locks it takes are held
+// until the command ends. --replace: someone's say-so that the copy down may go over work here the
+// store never saw (copyDown).
 export function take(args: string[]): number {
   const g = args[0] ?? "";
-  let unit = "", isNew = false, mark: [string, string] | null = null;
+  let unit = "", isNew = false, replace = false, mark: [string, string] | null = null;
   for (let i = 1; i < args.length;) {
     if (args[i] === "--unit") { unit = args[i + 1] ?? ""; i += 2; }
     else if (args[i] === "--new") { isNew = true; i++; }
+    else if (args[i] === "--replace") { replace = true; i++; }
     else if (args[i] === "--mark") { mark = [args[i + 1] ?? "", args[i + 2] ?? ""]; i += 3; }
     else i++;
   }
@@ -39,7 +41,7 @@ export function take(args: string[]): number {
     rm(gf(g, "ready"));
     const rc = room(g);
     if (rc !== 0) return rc;
-    if (copyDown(g) !== 0) return 2;
+    if (copyDown(g, [], undefined, false, replace) !== 0) return 2;
     unlock(cl);
   }
   used(g);

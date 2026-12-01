@@ -599,7 +599,28 @@ copied, released, old groups deleted to make room, and `store-aside-old`
 files with newer ones from the store: older copies only, deleted at once).
 A set-aside copy is settled by rule (`just store --help`), never by a unit
 or a question: `store-aside-removed` and `store-aside-kept` are the report's
-lines for it. Tell the owner about:
+lines for it. A set nothing accounts for (`just store aside` says "stays")
+holds all of what its copy down replaced. If it turns out to be work
+someone needs (a unit finds its group's outputs gone), put it back with
+`just store aside put-back <set>` on that machine, which must hold the
+group's lease: it goes back over the group's copy and reaches the store with
+the next copy back. Never copy into `work/` or the store by hand.
+
+Act on `store-unseen` at once: a lane's copy down was refused, because the
+group's copy on that machine holds files the store never saw (newer than the
+store's copy and changed since the copy was the store's: work done by hand
+with no store command, usually). Nothing was copied, and the lane gives its
+unit back at each try until you settle it, on that machine:
+1. `just store take <group> --new --replace` copies the store's copy down
+   and keeps all of what it replaces or deletes aside, as one set.
+2. It's work to keep unless you can show otherwise (`just store aside audit
+   <set>` lists what differs from the store by content; a file only touched
+   differs in nothing). To keep it, `just tracker lease take <group>` if the
+   machine doesn't hold the lease, then `just store aside put-back <set>`.
+   Otherwise leave the set: it costs nothing, and `just store aside drop
+   <set>` removes it.
+
+Tell the owner about:
 - `lost-lease`, `lease-kept`, `store-up` or `store-down` events (data that
   didn't reach the store, or a lease that moved under a running lane), with
   what happens next. A failed copy back is tried again at each look; a
@@ -607,7 +628,8 @@ lines for it. Tell the owner about:
 - `store-empty` (a machine's empty copy wasn't copied back over the store's
   files: data put on the store by hand without a copy down there) and
   `store-moved` (a machine owed a copy back, but the store moved on after its
-  lease lapsed: its copy is set aside at its next copy down),
+  lease lapsed: its copy is set aside at its next copy down, or that copy
+  down is refused as above when its files are newer than the store's copy),
   and `store-torn` (a group on the store is a copy back
   that never finished; its last good state is in the store's snapshots, if
   it keeps any);

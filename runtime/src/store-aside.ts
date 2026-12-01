@@ -4,20 +4,21 @@ import path from "node:path";
 import { event } from "./events.ts";
 import { tryLock, unlock } from "./sys.ts";
 import { here } from "./store-here.ts";
-import { code, duh, rsync } from "./store-remote.ts";
-import { cat, count, isDir, isFile, L, log, ls, out, rebuilt, rm, rmrf, touch, walk, type Data } from "./store-util.ts";
-import { glock } from "./store-local.ts";
-import { landed, setData, storeOnly, tr, uname, ustate } from "./store-tracker.ts";
+import { code, duh, gitShort, remoteStamp, rsync, run } from "./store-remote.ts";
+import { cat, count, isDir, isFile, L, log, ls, mkdirp, out, rebuilt, rm, rmrf, stat, touch, walk, type Data } from "./store-util.ts";
+import { due, glock, localStamp, markLive, marks, ownTorn } from "./store-local.ts";
+import { data, heldHere, landed, setData, storeOnly, tr, uname, ustate } from "./store-tracker.ts";
 import { forgetAside } from "./store-copy.ts";
 
 // How what a copy down set aside compares with what replaced it: [replaced by newer, replaced
 // by same-time or older or not a plain file, deleted]. Only the first means an older copy.
-export function asideCounts(a: string, d: Data): [number, number, number] {
+// skip: files left out of the count, as <name>/<path>.
+export function asideCounts(a: string, d: Data, skip = new Set<string>()): [number, number, number] {
   let n = 0, o = 0, g = 0;
   for (const p of d.paths) {
     if (!isDir(`${a}/${p.name}`)) continue;
     for (const e of walk(`${a}/${p.name}`)) {
-      if (e.st.isDirectory()) continue;
+      if (e.st.isDirectory() || skip.has(`${p.name}/${e.rel}`)) continue;
       if (!e.st.isFile()) { o++; continue; }   // a link's time says nothing about what it points to
       const here = `${p.local}/${e.rel}`;
       if (!fs.existsSync(here)) { g++; continue; }
@@ -121,16 +122,72 @@ function retire() {
   for (const a of sets) if (!busy.includes(cat(`${a}/.unit`) ?? "")) rm(`${a}/.unit`, `${a}/.unfiled`);
 }
 
-// aside [sort | audit <set> | drop <set>]. print false: say nothing on stdout (release-idle's sort).
+// Putting a set's files back into the copy here (restore, for a unit's own; putBack, by hand).
+// A file of the set where the copy here has a folder (or the other way round) would stop the copy
+// partway: those paths, looked for before anything is copied.
+export const clashes = (a: string, d: Data) => d.paths.filter((p) => isDir(`${a}/${p.name}`)).flatMap((p) => [...walk(`${a}/${p.name}`)].filter((e) => {
+  const t = stat(`${p.local}/${e.rel}`);
+  return t && (t.isDirectory() !== e.st.isDirectory());
+}).map((e) => `${p.name}/${e.rel}`));
+// The set's files over the copy here, path by path, each as it was (its time, a link as a link).
+// "", or the folder here the copy into failed for (the copy here is then partly written).
+export function overlay(a: string, d: Data): string {
+  for (const p of d.paths) {
+    if (!isDir(`${a}/${p.name}`)) continue;
+    mkdirp(p.local);
+    if (code(run("cp", ["-a", "--", `${a}/${p.name}/.`, `${p.local}/`])) !== 0) return p.local;
+  }
+  return "";
+}
+
+// aside put-back <set>: someone has decided a set nothing accounts for (kind "check") is work to
+// keep. Its files go back over the group's copy here, each as it was set aside, the set goes, and
+// the copy owes the store a copy back, which the lease holder sends at its next look (tend). So
+// only where that can happen: this machine holds the group's lease, the copy here is the store's
+// current one (a copy back is only ever sent over the copy it came from), and no session or CI
+// run here is working on it. Anything else is refused with nothing changed (1), saying what to do
+// first. 0: put back; 2: failed (a copy that failed leaves the copy partly written, the set kept).
+function putBack(b: string): number {
+  const a = `${L}/aside/${b}`, g = setGroup(b);
+  glock(g);
+  const no = (why: string) => { console.error(`store: aside put-back: ${b} not put back: ${why}`); return 1; };
+  const k = (cat(`${a}/.kind`) ?? "").trim();
+  if (k === "unmerged") return no(`it holds the unfinished outputs of ${(cat(`${a}/.units`) ?? "").split("\n").filter(Boolean).join(" ")}, which go back when that unit is claimed here again (store.sh restore)`);
+  if (k !== "check") return no(k === "units" ? "it holds finished and unfinished units' outputs that can't be told apart, and goes once each has landed or is dropped" : `it's a set of kind "${k}", and only one nothing accounts for (kind "check") is put back by hand`);
+  const d = data([g]);
+  if (!d) { console.error(`store: aside put-back: the tracker can't say where ${g}'s data lives now`); return 2; }
+  const stray = ls(a).filter((n) => !d.paths.some((p) => p.name === n));
+  if (stray.length) return no(`it holds ${stray.join(", ")}, which ${stray.length > 1 ? "aren't data paths" : "isn't a data path"} of ${g} any more`);
+  const live = marks(g, "dirty").filter(markLive).map((f) => f.slice(f.lastIndexOf(".dirty.") + 7));
+  if (live.length) return no(`a session or CI run in ${live.join(", ")} is working on ${g}'s copy here; once it has ended`);
+  if (!heldHere(g)) return no(`${here.host} doesn't hold ${g}'s lease (or origin can't say so), so its copy isn't the one that goes to the store; \`just tracker lease take ${g}\` first`);
+  const rs = remoteStamp(d.remote, g);
+  if (rs === null) { console.error(`store: aside put-back: can't read the store`); return 2; }
+  if (rs && rs !== localStamp(g) && !ownTorn(g, rs)) return no(`the copy here isn't the store's current one, and a copy back only goes over the copy it came from; \`just store take ${g} --new\` first`);
+  const clash = clashes(a, d);
+  if (clash.length) return no(`${clash.slice(0, 3).join(", ")} is a file in one and a folder in the other`);
+  const n = filesIn(a), sz = duh(a);
+  const failed = overlay(a, d);
+  if (failed) { console.error(`store: aside put-back: copying ${b} into ${failed} failed; the copy here is partly written, and the set is kept`); return 2; }
+  due(g, `the put-back of ${b}`, gitShort());
+  forgetAside(a);
+  rmrf(a);
+  log(`${b}: put back over ${g}'s copy here (${n} files, ${sz}); it goes to the store with the next copy back`);
+  return 0;
+}
+
+// aside [sort | audit <set> | drop <set> | put-back <set>]. print false: say nothing on stdout
+// (release-idle's sort).
 export function aside(args: string[], print = true): number {
   const sub = args[0] ?? "";
   let b = "";
-  if (sub === "audit" || sub === "drop") {
+  if (sub === "audit" || sub === "drop" || sub === "put-back") {
     b = args[1] ?? "";
     if (!b || b.includes("/") || b === "." || b === ".." || !isDir(`${L}/aside/${b}`)) {
       console.error(`store: aside ${sub} <set>: no set "${b}" in ${L}/aside/ (${ls(`${L}/aside`).join(" ")})`); return 2;
     }
-  } else if (!["", "sort", "clear"].includes(sub)) { console.error("store: aside [sort | audit <set> | drop <set>]"); return 2; }
+  } else if (!["", "sort", "clear"].includes(sub)) { console.error("store: aside [sort | audit <set> | drop <set> | put-back <set>]"); return 2; }
+  if (sub === "put-back") return putBack(b);
   if (sub === "drop") {
     glock(setGroup(b));
     const sz = duh(`${L}/aside/${b}`);
