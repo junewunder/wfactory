@@ -1,6 +1,7 @@
 // take: a claimed unit's data here, with room made for it in this machine's cache.
 import path from "node:path";
 import { lock, unlock } from "./sys.ts";
+import { busyHere, leaseHere } from "./store-aside.ts";
 import { copyDown, tend } from "./store-copy.ts";
 import { ciStart, dirty, gf, glock, ready, used, workedOn } from "./store-local.ts";
 import { copy } from "./store-remote.ts";
@@ -8,17 +9,21 @@ import { isFile, L, log, mkdirp, rm, touch } from "./store-util.ts";
 import { room } from "./store-cache.ts";
 import { data } from "./store-tracker.ts";
 
-// take <group> --unit <id> [--new] [--mark <unit> <pid>]. The locks it takes are held until the
-// command ends.
+// take <group> --unit <id> [--new] [--replace | --keep] [--mark <unit> <pid>]. The locks it takes
+// are held until the command ends. --replace, --keep: someone's say-so that the copy down may go
+// over work here the store never saw (copyDown), which is kept aside, or put back on top of it.
 export function take(args: string[]): number {
   const g = args[0] ?? "";
-  let unit = "", isNew = false, mark: [string, string] | null = null;
+  let unit = "", isNew = false, over: "" | "replace" | "keep" = "", mark: [string, string] | null = null;
   for (let i = 1; i < args.length;) {
     if (args[i] === "--unit") { unit = args[i + 1] ?? ""; i += 2; }
     else if (args[i] === "--new") { isNew = true; i++; }
+    else if (args[i] === "--replace" || args[i] === "--keep") { over = args[i] === "--keep" ? "keep" : "replace"; i++; }
     else if (args[i] === "--mark") { mark = [args[i + 1] ?? "", args[i + 2] ?? ""]; i += 3; }
     else i++;
   }
+  // Someone's say-so is about a copy down: it's done whether or not the lease is new.
+  if (over) isNew = true;
   // A lease held here already: the copy here is the newest once a take under it finished.
   // Waiting on the group's lock waits for another lane's copy down still under way.
   if (!isNew) {
@@ -27,7 +32,8 @@ export function take(args: string[]): number {
     if (ready(g)) log(`${g}: leased here already; the copy here is the newest`);
     // Worked on here (by a lane, or a copy back that didn't finish): newer than the store's.
     // (Also how a lease held from before .ready marks existed carries on.)
-    else if (workedOn(g)) { touch(gf(g, "ready")); log(`${g}: leased here and worked on here; the copy here is the newest`); }
+    // (Not one a copy down was refused over: that waits for someone to say, and is asked again.)
+    else if (workedOn(g) && !isFile(gf(g, "refused"))) { touch(gf(g, "ready")); log(`${g}: leased here and worked on here; the copy here is the newest`); }
     else { unlock(gl); log(`${g}: leased here, but no copy down under this lease finished; copying down`); isNew = true; }
   }
   if (isNew) {
@@ -39,7 +45,10 @@ export function take(args: string[]): number {
     rm(gf(g, "ready"));
     const rc = room(g);
     if (rc !== 0) return rc;
-    if (copyDown(g) !== 0) return 2;
+    // Kept work goes back over the copy and on to the store: only where it can.
+    const no = over === "keep" ? busyHere(g) || leaseHere(g) : "";
+    if (no) { console.error(`store: take --keep: nothing copied: ${no}`); return 2; }
+    if (copyDown(g, [], undefined, false, over) !== 0) return 2;
     unlock(cl);
   }
   used(g);
