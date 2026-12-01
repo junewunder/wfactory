@@ -99,7 +99,7 @@ const touchText = (t: CiTouch) => `${t.why}${t.commit ? ` (${short(t.commit)})` 
 export function ciTouch(T: State, g: Group, why: string, commit?: string, quiet = false) {
   g.ci!.touched = { at: now(), by: ctx.TAG, ...(commit ? { commit } : {}), why };
   T.dirty.add("group:" + g.id); T._memo = null;
-  if (!quiet) log(T, "ci-touch", null, `${g.title}: CI touched: ${why}`);
+  if (!quiet) log(T, "ci-touch", null, `${g.title}: CI touched: ${why}`, { more: { group: g.id } });
 }
 
 // The checks before a unit lands (project.json ci.land), as the loop runs them, in order: its
@@ -482,7 +482,7 @@ export function ciPick(T: State, groupFilter?: string): CiPick {
 export function ciRunRecord(T: State, g: Group) {
   const pid = claimPid();
   g.ci!.running = beatsHere(T, { commit: codeHead({ fresh: true }) || undefined, by: ctx.TAG, session: ctx.env.FACTORY_SESSION || ctx.env.CLAUDE_CODE_SESSION_ID || undefined, host: ctx.HOST, pid: pid || undefined, start: pid ? procStart(pid) || undefined : undefined, at: now() });
-  T.dirty.add("group:" + g.id); log(T, "ci-start", null, `${g.title}: CI started (${ciSteps(T, g).join(", ")})`);
+  T.dirty.add("group:" + g.id); log(T, "ci-start", null, `${g.title}: CI started (${ciSteps(T, g).join(", ")})`, { more: { group: g.id, steps: ciSteps(T, g) } });
 }
 // CI the loop runs at this machine and its leases: running here, or due and runnable here.
 export const ciKeepsLease = (T: State, g: Group) => !!g.ci && ((!!g.ci.running && claimAlive(T, g.ci.running) && g.ci.running.host === ctx.HOST) || (ciState(T, g).s === "due" && !ciHereWhy(T, g, { resources: false })));
@@ -545,7 +545,7 @@ function leave(T: State, u: Unit, g: Group, step: string | undefined, why: strin
   u.also = (u.also || []).filter((x) => x !== g.id);
   u.detail = (u.detail || "").split(JOINED).filter((x, i) => !i || !joinedBy(x, g.id)).join("\n\n");
   addNote(T, u, `${g.title} is out of this fix: ${why}.`); touch(T, u);
-  log(T, "ci-split", u.id, `${u.title}: ${g.title} is out of it: ${why}`);
+  log(T, "ci-split", u.id, `${u.title}: ${g.title} is out of it: ${why}`, { more: { group: g.id } });
   if (!FIX_BUSY.includes(derive(T, u).s) && !stillFailing(T, u, step)) settle(T, u, now());
 }
 // The open fix of another group whose failure was this one: the same step, on the same commit,
@@ -603,7 +603,7 @@ export function ciFixUnit(T: State, g: Group, step: string, commit: string | und
       const h = T.groupById.get(hid), hf = h?.ci?.failed;
       if (!h || h === g || !hf || !failing(h) || u.record?.state !== "done" || !(u.record.at >= hf.at)) continue;
       hf.retry = hf.at; T.dirty.add("group:" + h.id);
-      log(T, "ci-retry", null, `${h.title}: CI retried: ${u.title} was done for it, and is reopened for ${g.title}'s ${step}`);
+      log(T, "ci-retry", null, `${h.title}: CI retried: ${u.title} was done for it, and is reopened for ${g.title}'s ${step}`, { more: { group: h.id } });
     }
     u.detail = detail; u.record = undefined; delete u.also; delete u.round; uses(u); touch(T, u);
   };
@@ -621,7 +621,7 @@ export function ciFixUnit(T: State, g: Group, step: string, commit: string | und
   const late = ran ? doneFix((x) => !!x.record?.at && x.record.at > ran) : undefined;
   if (late) {
     g.ci!.failed!.retry = g.ci!.failed!.at;
-    log(T, "ci-retry", null, `${g.title}: CI retried: ${late.title} was done after the run started`);
+    log(T, "ci-retry", null, `${g.title}: CI retried: ${late.title} was done after the run started`, { more: { group: g.id } });
     return `${name(late)} was done after this run started, so the run didn't have it: CI runs again at once.`;
   }
   const cured = doneFix(forThis);
@@ -629,7 +629,7 @@ export function ciFixUnit(T: State, g: Group, step: string, commit: string | und
     const why = `${step} still fails after ${name(cured)}: ${lastNote(cured)}`;
     g.ci!.failed!.known = why;
     if (was?.known) return `${g.title}'s CI is still known failing (${why}).`;
-    log(T, "ci-known", null, `${g.title}: CI known failing: ${why}`);
+    log(T, "ci-known", null, `${g.title}: CI known failing: ${why}`, { more: { group: g.id } });
     return `${name(cured)} was done and CI failed again on ${step}: ${g.title}'s CI is known failing now (${why}). It holds nothing, and runs again when a unit of the group is done or main moves.`;
   }
   // A fix still open for it, its own or one it's in: that one has it.
@@ -648,7 +648,7 @@ export function ciFixUnit(T: State, g: Group, step: string, commit: string | und
     // A session already on it read its card before this: a note says there's more.
     if (derive(T, shared).s === "doing") addNote(T, shared, `${g.title}'s CI failed the same way (${step} on ${short(commit)}): its rows are on the card, and this fix is to cure it too.`);
     touch(T, shared);
-    log(T, "ci-fix-shared", shared.id, `${shared.title}: ${g.title}'s CI failed the same way (${step} on ${short(commit)}); added to this fix`);
+    log(T, "ci-fix-shared", shared.id, `${shared.title}: ${g.title}'s CI failed the same way (${step} on ${short(commit)}); added to this fix`, { more: { group: g.id } });
     return `${h.title}'s CI failed the same way on ${short(commit)} minutes ago: added to ${name(shared)}, not filing a fix of its own.`;
   }
   if (!u) {
