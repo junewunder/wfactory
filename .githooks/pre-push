@@ -1,0 +1,66 @@
+#!/usr/bin/env bash
+# pre-push: before a push, the type check (npm run typecheck) and the fast suites (test/scripts/,
+# runtime/test/, tracker/test/) on what's being pushed, refusing the push if one fails.
+# `npm run hooks` installs it, once per clone: it points core.hooksPath at the main checkout's
+# .githooks/, so every worktree of the clone runs that copy, whatever its own branch holds.
+#
+# Each pushed tip is checked out into a temporary worktree and checked there, so what's checked
+# is the commit being pushed, not the files on disk (uncommitted changes don't count). Only each
+# ref's tip is checked, not the commits under it. Run by hand, with nothing on stdin, it checks
+# HEAD. A push that only deletes checks nothing. The long suites (store, loop, branches) aren't
+# run here: they stay the author's to run before merging (AGENTS.md, "Tests").
+# `git push --no-verify` skips it.
+set -e
+
+# What git is pushing, a line per ref: <local ref> <local sha> <remote ref> <remote sha>. A local
+# sha of all zeros is a deletion.
+lines=0 tips=()
+while read -r _ sha _ _; do
+  lines=$((lines + 1))
+  if [[ ! $sha =~ ^0+$ && " ${tips[*]} " != *" $sha "* ]]; then tips+=("$sha"); fi
+done
+if ((lines == 0)); then tips=("$(git rev-parse HEAD)"); fi
+if ((${#tips[@]} == 0)); then exit 0; fi
+
+top=$(git rev-parse --show-toplevel)
+main=$(dirname "$(git rev-parse --path-format=absolute --git-common-dir)")
+# git runs a hook with its own GIT_DIR and the like set: the suites run git in repos of their
+# own, which must not see this one's.
+unset $(git rev-parse --local-env-vars)
+
+refuse() {
+  echo >&2
+  echo "pre-push: $1 failed, so the push is refused. Fix it, or push with --no-verify to skip this check." >&2
+  exit 1
+}
+
+# The type check runs from this worktree's node_modules, else the main checkout's.
+nm=
+if [[ -d $top/node_modules ]]; then nm=$top/node_modules
+elif [[ -d $main/node_modules ]]; then nm=$main/node_modules
+else
+  echo "pre-push: no node_modules for the type check, here or in $main: run npm install there, once." >&2
+  refuse "the type check (npm run typecheck)"
+fi
+
+tmp=$(mktemp -d "${TMPDIR:-/tmp}/pre-push-XXXXXX")
+cleanup() {
+  for wt in "$tmp"/*/; do
+    if [[ -d $wt ]]; then git worktree remove --force "$wt" 2>/dev/null || true; fi
+  done
+  rm -rf "$tmp"
+  git worktree prune || true
+}
+trap cleanup EXIT
+
+for sha in "${tips[@]}"; do
+  wt=$tmp/${sha:0:12}
+  git worktree add -q --detach "$wt" "$sha"
+  ln -s "$nm" "$wt/node_modules"
+  echo "pre-push: checking $(git log -1 --format='%h %s' "$sha")" >&2
+  echo "pre-push: the type check (npm run typecheck)" >&2
+  (cd "$wt" && npm run -s typecheck) >&2 || refuse "the type check (npm run typecheck)"
+  echo "pre-push: the fast suites (node --test test/scripts/ runtime/test/ tracker/test/)" >&2
+  (cd "$wt" && node --test --test-reporter=dot test/scripts/ runtime/test/ tracker/test/) >&2 ||
+    refuse "the fast suites (node --test test/scripts/ runtime/test/ tracker/test/)"
+done

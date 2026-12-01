@@ -2,9 +2,10 @@
   "name": "wfactory",
   "private": true,
   "type": "module",
-  "description": "Dev-only: the type check (npm run typecheck). Nothing here is shipped; the runtime has no npm dependencies.",
+  "description": "Dev-only: the type check (npm run typecheck) and installing the pre-push hook (npm run hooks). Nothing here is shipped; the runtime has no npm dependencies.",
   "scripts": {
-    "typecheck": "tsc --noEmit"
+    "typecheck": "tsc --noEmit",
+    "hooks": "cd \"$(git rev-parse --path-format=absolute --git-common-dir)/..\" && git config core.hooksPath \"$PWD/.githooks\""
   },
   "devDependencies": {
     "@types/node": "26.6.5",
