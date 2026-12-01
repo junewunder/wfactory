@@ -113,17 +113,18 @@ test("a branch sent back before: the prompt holds the review to the fixes asked 
   const r = { unit: "g/a", title: "Unit a (g/a)", card: "c\n", diff: "+one\n+two\n", standards: "" };
   const p = reviewPrompt({ ...r, earlier: { since: "+two\n", evidence: "ran the soak on three of five" } }, "/x/diff.patch");
   assert.match(p, /This branch was reviewed before and sent back/);
-  assert.match(p, /A fix that review asked for which is neither made nor answered/);
-  assert.match(p, /Not for anything else that review could have asked for on what it read, and didn't/);
+  assert.match(p, /1\. The fixes that review asked for\. Each is made, or answered/);
+  assert.match(p, /2\. What changed on the branch since that review, given below\. Nobody has reviewed that: read every hunk/);
+  assert.match(p, /What that review read and didn't fault is not reopened/);
   assert.ok(p.includes("What changed on the branch since that review (outside tracker/; where main changed one of these files meanwhile, its change shows too):\n\n```diff\n+two\n\n```"), p);
   assert.ok(p.includes("+one\n+two"), "the whole diff is there too");
   assert.ok(p.includes("The Evidence that review read") && p.includes("ran the soak on three of five"));
-  assert.match(p, /Answer "pass" unless something should be fixed before this lands, within those limits:/);
+  assert.match(p, /Answer "pass" unless something should be fixed before this lands \(in the fixes asked or the change since, on a branch reviewed before\):/);
   assert.ok(p.indexOf("This branch was reviewed before") > p.indexOf("Hold it to the card's check"), "after what it narrows");
 });
 test("  a first review: none of that", () => {
   const p = reviewPrompt({ unit: "g/a", title: "Unit a (g/a)", card: "c\n", diff: "+one\n", standards: "" }, "/x/diff.patch");
-  for (const x of ["reviewed before", "since that review", "The Evidence that review read", "within those limits"]) assert.ok(!p.includes(x), x);
+  for (const x of ["reviewed before", "since that review", "The Evidence that review read", "on a branch reviewed before"]) assert.ok(!p.includes(x), x);
 });
 test("  nothing changed since but its record: said so; no Evidence then: left out", () => {
   const p = reviewPrompt({ unit: "g/a", title: "Unit a (g/a)", card: "c\n", diff: "+one\n", standards: "", earlier: { since: "", evidence: "" } }, "/x/diff.patch");
