@@ -62,8 +62,9 @@ everything else is the code those two run.
   test's own process on a mocked clock (`inproc.ts`), for the checks that
   hang on the time; `lane/` runs the real `factory/loop.sh` in a lane of
   each file's own; `fleet/` runs real systemd units and a daemon per file.
-- `package.json` and `tsconfig.json`: the type check, dev-only. Nothing
-  from npm is shipped; `runtime/node.txt` pins the Node the lanes run.
+- `package.json` and `tsconfig.json`: the type check and installing the
+  pre-push hook (`.githooks/`), dev-only. Nothing from npm is shipped;
+  `runtime/node.txt` pins the Node the lanes run.
 - `docs/design.md` is why things are built the way they are.
   `docs/lessons.md` has the incidents behind the rules, with the factories
   named by what they did; `private/LESSONS.md` (gitignored, since it names
@@ -112,12 +113,16 @@ Or one suite at a time:
 
 ```bash
 node --test tracker/test/       # the tracker CLI, about 30 seconds
-node --test test/scripts/       # init, the profile, factory-diff, to-stubs, the recipes, the scorecard, about 3 seconds
+node --test test/scripts/       # init, the profile, factory-diff, to-stubs, the recipes, the scorecard, the pre-push hook, about 3 seconds
 node --test test/branches/      # lanes racing on a local bare origin, about a minute
 node --test test/store/         # group data on a local store, moved by lease, about 2.5 minutes
 node --test test/loop/          # the loop, lanes, fleet, long jobs, the daemon, with a fake claude, about 2.5 minutes
 node --test runtime/test/       # unit tests of single modules (landing, session), about 16 seconds
 ```
+
+A pre-push hook (`.githooks/pre-push`) runs the type check and the fast suites (scripts, runtime,
+tracker) on the commit being pushed, refusing it if one fails; `npm run hooks` installs it, once
+per clone, for all its worktrees. The long suites (store, loop, branches) are yours before merging.
 
 The suites and the type check must pass at every commit. They need Linux
 with a systemd user session. They run side by side, and they passed with
