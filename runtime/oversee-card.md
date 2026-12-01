@@ -59,7 +59,7 @@ its check says what to do.
 | `oom-kill` | read the snapshot first (the guide's "Out-of-memory kills") |
 | `landing-waits` | `just heavy` there: end what's idle and ours, else one line |
 | `ci-published` (first), `ci-broken`, `ci-affected-failed`, `land-check-unrun`, `check-unrun` | one line; for broken, the failure and the options |
-| `ci-known-failing` | one line: the group, the step and the reason; nothing to unstick, and it goes in the report |
+| `ci-known-failing`, `ci-checks-new` | one line: group, step, reason or checks; nothing to unstick; in the report |
 | `idle`, usage pause/resume | one line each |
 | `resumed`, `resume-refused`, `resume-failed`, `restart-failed` | what came back, or what didn't and why |
 | a machine contradicting `docs/machines.md` | what you saw |

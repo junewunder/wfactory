@@ -115,7 +115,7 @@ Setting up:
   lanes [off --for "…" | on]            hold the lanes off while work is done by hand (just fleet off | on)
   held-at <host> <time> [--json]        the units whose sessions on host were open then (fleet summary)
   overseer [take <id>]                  which thread oversees the factory (fleet attach)
-  leases | lease holder|mine|idle|beat|take|release   group data leases
+  leases | lease holder|mine|held|idle|beat|take|release   group data leases
   data <group> | --unit <id> | --all    where a group's data lives (factory/store.sh)
   rebuilt [add <glob> --why "…"]        files a pipeline step rebuilds: a copy down doesn't keep them
   state <id> [--branch|--by|--host|--landed|--overruled|--sent-back]   one unit's status key, for scripts
@@ -408,15 +408,19 @@ log: a claim, to the last line its session wrote about the unit (to now if it's 
 loop.sh, as the last lane on this machine stops: log that it tidied up (copied its leases back and ran
 factory/tidy), with --failed naming what didn't work, before it lets the machine sleep. The overseer
 reads it in \`just log\` instead of reaching the machine.`,
-  lease: `lease holder <group> | mine | idle | beat [--force] | take <group> | release <group>… | --all [--force] [--why "…"]
+  lease: `lease holder <group> | mine | held | idle | beat [--force] | take <group> [--hold] | release <group>… | --all [--force] [--held] [--why "…"]
 Group data leases (normally the loop's business). holder: the live holder's host, or nothing.
-mine: this machine's live leases. idle: this machine's leases with nothing left for it (none in progress
-here, none it could take now). beat: refresh this machine's heartbeats, its leases' and its own while
-the loop has claims or CI running here (writes only if the last is older than FACTORY_LEASE_BEAT,
-default 600 s), and end the loop's CI runs here whose process is gone. take: lease a group here.
-release: give leases back; --force releases another machine's (only when that machine is gone: its data
-since its last copy back is lost). A lease with no heartbeat for FACTORY_LEASE_STALE seconds (default
-1800) can be taken over; so can the loop's claims and CI on a machine whose heartbeat is that old.`,
+mine: this machine's live leases. held: this machine's leases held by hand. idle: this machine's leases
+with nothing left for it (none in progress here, none it could take now; never one held by hand).
+beat: refresh this machine's heartbeats, its leases' and its own while the loop has claims or CI
+running here (writes only if the last is older than FACTORY_LEASE_BEAT, default 600 s), and end the
+loop's CI runs here whose process is gone. take: lease a group here; --hold holds it by hand (a sweep's
+or a sprint's: \`store hold\` takes it so), and then it never goes stale. release: give leases back;
+--force releases another machine's (only when that machine is gone: its data since its last copy back
+is lost); one held here by hand goes only with --held (\`store give\` copies its data back first;
+--all leaves those). A lease with no heartbeat for FACTORY_LEASE_STALE seconds (default 1800) can be
+taken over, unless it's held by hand; so can the loop's claims and CI on a machine whose heartbeat is
+that old.`,
   "add-unit": `add-unit <group>/<slug> --title "…" [--after <id>] [--gate] [unit flags]
 A new unit. It lists the open units most like it (as \`find\` ranks them by its title), and warns when
 one may already be the same work: then drop the new one and add a note to that one instead.

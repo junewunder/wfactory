@@ -295,6 +295,18 @@ aren't done, with their state, since a step can fail for want of a stuck
 unit's work. A pass that ran a step that ships is `ci-published` the first
 time and `ci-republished` after.
 
+**Checks newly failing.** A step that runs many checks (a test suite, a set
+of audits) can pass while some of them fail, and its exit code hides a check
+that passed at its last run and fails now. A project's CI that records its
+checks one by one says so with a `ci-checks-new` event, a line it adds to
+the lane's `runs/events.log` as the lanes write theirs (time, host, lane,
+kind, message, tab-separated), with a message in this form, which `just
+scorecard` reads (`just fleet summary` quotes it): `<group title> (<group>): <n>
+check(s) newly fail in CI's <step> step at <commit>: <check>, <check>.`,
+then anything else (where each check said why, the units landed since).
+Nothing is filed for it: it wakes the overseer, who tells the owner; `fleet
+summary` lists it under what went wrong, and the scorecard counts the checks.
+
 **Work outside the group.** A change landing elsewhere (shared code, a
 tool, an effects roll-out) can change what a group's build makes without
 any unit of the group finishing. `just tracker ci-touch <group> --why "…"`

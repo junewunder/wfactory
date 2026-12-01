@@ -6,7 +6,7 @@ import { beat } from "./fleet-beat.ts";
 import { cat, chomp, dateHm, firstQuestions, lines, say } from "./fleet-util.ts";
 import { EVENTS_OF_A_UNIT, EVENTS_PROBLEM } from "./fleet-help.ts";
 import { JOURNAL } from "./fleet-scripts.ts";
-import { checkFile, laneKey, type Checked } from "./fleet-wait.ts";
+import { checkFile, laneKey, waitLine, type Checked } from "./fleet-wait.ts";
 import type { Fleet } from "./fleet-ctx.ts";
 import { summaryLines } from "./scorecard.ts";
 
@@ -60,6 +60,8 @@ export function attach(f: Fleet, args: string[]): number {
   if (summary.length) say(`(${summary.length} more for the morning summary: \`just fleet summary\`)`);
   say("--- now:");
   beat(f);
+  // Last, so it's what's read: a wait that should be running and isn't goes unnoticed otherwise.
+  say(waitLine(id));
   note(id, `attached${was ? `, replacing ${was.id} on ${was.host}` : ""}`);
   return 0;
 }

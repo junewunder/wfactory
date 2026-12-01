@@ -19,7 +19,7 @@ what it did, or why it couldn't. With FACTORY_SKILL set by hand, this
 machine's lanes run that copy instead, and nothing is deployed here.
 
 Usage:
-  factory/fleet.sh start [<machine>…] [--lanes N] [loop.sh options…]
+  factory/fleet.sh start [<machine>…] [--lanes N] [--strict] [loop.sh options…]
                                           start its lanes (default: this machine; --max defaults
                                           to 1000 sessions, so --hours decides). --until <time>:
                                           the --hours from now to <time> ("09:00", "9am",
@@ -32,7 +32,23 @@ Usage:
                                           again, with a cold target/). A machine with a day and a
                                           night count ("2, 4 at night") starts the more of them;
                                           a lane past the count for the time of day waits between
-                                          units (the profile's "night"), and its clone stays
+                                          units (the profile's "night"), and its clone stays.
+                                          Before any lane, it prints the pre-flight's findings
+                                          (preflight, below) for the machines it starts; they
+                                          stop nothing unless --strict, which refuses (exit 2)
+  factory/fleet.sh preflight [<machine>…] [--days N] [--strict]
+                                          the known traps before a night's start, a line each
+                                          with the command that fixes it: group CI due (or due
+                                          once its interval is up) though no unit of the group
+                                          was done in N days (default 14) or is open; a
+                                          machine's first unit saying it needs the owner (their
+                                          hands, "only <name> can"), due CI before it or not; a
+                                          group's copy here holding work the store never saw
+                                          with nothing marking it worked on (this machine's
+                                          copies only); the lanes held off. Then what each
+                                          machine's queue starts with (none named: each one
+                                          with lanes). Wakes nothing. Exit 0; with --strict, 1
+                                          on a finding
   factory/fleet.sh lanes [<machine> <count>]
                                           each machine's lane count in docs/machines.md, or one's
                                           set there ("2", "2, 4 at night"), committed and pushed
@@ -140,6 +156,8 @@ per event with its kind (loop.sh, store.sh, capped.sh). Each kind is in one of t
   morning summary: collected for \`fleet summary\` and the end-of-run report (EVENTS_SUMMARY)
 A kind in neither list wakes the overseer, so a new kind is never missed. A project moves a
 kind or adds its own in tracker/project.json: "events": {"wake": [...], "summary": [...]}.
+News of a kind from a machine that woke the overseer in the last 30 minutes doesn't wake
+it again: the next wake counts it (src/fleet-fold.ts). A question is never folded.
 A \`question\` is logged by every lane that finds it open after its unit and not before (the
 questions are main's, so one asked anywhere is new to each lane), and told once: \`fleet wait\`
 wakes for the first lane's line and drops the rest (runs/.fleet-questions has the ones told,
@@ -165,11 +183,11 @@ non-login ssh shell lacks.`;
 
 // The two tiers of events (Events, above). Wake now: what the owner must hear, or the overseer must
 // act on, before the morning. Summary: what only the end-of-run report needs.
-export const EVENTS_WAKE = `question ci-published ci-broken ci-known-failing ci-unrecorded ci-affected-failed land-check-unrun check-unrun landing-waits oom-kill stuck idle usage-pause usage-resume
+export const EVENTS_WAKE = `question ci-published ci-broken ci-known-failing ci-checks-new ci-unrecorded ci-affected-failed land-check-unrun check-unrun landing-waits oom-kill stuck idle usage-pause usage-resume
   main-broken review-unrun stuck-merge stuck-merging stuck-branch inbox-unread silent restart-failed lost-lease lease-kept store-up store-down store-torn store-unseen gone-lane-left
   resumed resume-refused resume-failed oom memory-low`.split(/\s+/);
 // The bad news, whichever tier it's in: what \`fleet summary\` and the report put first.
-export const EVENTS_PROBLEM = `ci-broken ci-known-failing ci-unrecorded ci-affected-failed land-check-unrun check-unrun landing-waits oom-kill stuck main-broken review-unrun
+export const EVENTS_PROBLEM = `ci-broken ci-known-failing ci-checks-new ci-unrecorded ci-affected-failed land-check-unrun check-unrun landing-waits oom-kill stuck main-broken review-unrun
   stuck-merge stuck-merging stuck-branch inbox-unread silent restart-failed lost-lease store-down store-torn store-unseen gone-lane-left resume-refused
   resume-failed oom memory-low ci-broken-noship ci-norun ci-known-failing-again resume-skipped land-check-timeout idle`.split(/\s+/);
 // The problem kinds that happen in a unit's session or landing: \`fleet summary\` says under each
