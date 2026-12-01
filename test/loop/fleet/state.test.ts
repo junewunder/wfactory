@@ -1,5 +1,5 @@
-// fleet state, pause and pause-now, and the commands cut; oversee.sh wait, state, start (refused), stop
-// and tidy, on a lane fleet start runs as a unit. Each lane's unit is held until the test lets
+// fleet state, stop-at, pause and pause-now, and the commands cut; oversee.sh wait, state, start
+// (refused), stop-at, stop and tidy, on a lane fleet start runs as a unit. Each lane's unit is held until the test lets
 // it go. Run: node --test test/loop/fleet/
 // Setup goes before a test's checks (or in an after() hook), so a failing check can't skip it.
 import { describe, test } from "node:test";
@@ -9,6 +9,7 @@ import path from "node:path";
 import { spawnSync } from "node:child_process";
 import { linuxOnly, has, hasnt, chomp, readOr, until, HOST, active } from "../../lib/index.ts";
 import { fleetFactory } from "./helpers.ts";
+import { dayHm, hm, ymdHm } from "../../../runtime/src/sys.ts";
 
 const f = fleetFactory("fstate");
 const { F, P, w, bg, fleet, oversee, long, setup, tr, hold, lane, laneLog } = f;
@@ -16,7 +17,7 @@ const LANE = `factory-${P}-lane1`, L1 = lane(1);
 const L = (args: string[], add: NodeJS.ProcessEnv = {}) => oversee(args, { add });
 const start = () => fleet(["start", "--hours", "0.05", "--no-awake"]);
 
-describe("fleet state, pause, the commands cut; oversee.sh wait, state and tidy on a running lane", () => {
+describe("fleet state, stop-at, pause, the commands cut; oversee.sh wait, state and tidy on a running lane", () => {
   const fp = hold("g/fp");
   let st = "";
   test("fleet state: each lane, headed", async () => {
@@ -35,19 +36,47 @@ describe("fleet state, pause, the commands cut; oversee.sh wait, state and tidy 
   test("oversee.sh state: running, and the log's end", () => { s = L(["state"]).stdout; has(s, `running: ${LANE}\n--- runs/loop.log`); });
   test("  its last lines", () => { has(s, "iteration 1: Unit fp (g/fp)"); });
   test("  tidy refuses while the loop runs (exit 2)", () => { assert.equal(L(["tidy"]).code, 2); });
-  // Three commands no overseer ran in two weeks of two factories, cut (2026-11-18): each is
-  // refused as any unknown command is. (A stop time is given at the start, --until or --hours;
-  // fleet stop tidies; a command on another machine is ssh.)
-  for (const c of ["stop-at", "tidy", "run"]) test(`fleet ${c}: an unknown command (exit 2)`, () => {
-    const r = fleet([c, ...(c === "stop-at" ? ["23:59"] : c === "run" ? [HOST, "pwd"] : [])]);
+  // Two commands no overseer ran in two weeks of two factories, cut (2026-11-18): each is
+  // refused as any unknown command is. (fleet stop tidies; a command on another machine is ssh.)
+  for (const c of ["tidy", "run"]) test(`fleet ${c}: an unknown command (exit 2)`, () => {
+    const r = fleet([c, ...(c === "run" ? [HOST, "pwd"] : [])]);
     assert.equal(r.code, 2);
     has(r.stdout, `fleet: unknown command ${c} (`);
   });
-  test("oversee.sh stop-at: an unknown command (exit 2)", () => {
-    const r = L(["stop-at", "--at", String(Math.floor(Date.now() / 1000) + 7200)]);
-    assert.equal(r.code, 2);
-    has(r.stdout, "oversee: unknown command stop-at (");
+  // fleet stop-at, cut with them and brought back (2026-12-01): overseers paused or restarted
+  // lanes to move a stop time, killing sessions. The lane started with --hours 0.05 is moved to
+  // stop two hours on, written to runs/.stop-at in its clone for the loop to read (the loop's
+  // side: test/loop/stop-at.test.ts).
+  const later = new Date(Date.now() + 7200_000);
+  // (Past midnight, it's tomorrow's: a time of day already past today is refused.)
+  const laterAt = later.getDate() === new Date().getDate() ? hm(later) : `tomorrow ${hm(later)}`;
+  let sa = { code: 0, stdout: "" };
+  test("fleet stop-at: each running lane takes the new stop time", () => {
+    sa = fleet(["stop-at", laterAt]);
+    assert.equal(sa.code, 0, sa.stdout);
+    has(sa.stdout, `=== ${HOST} lane 1`);
   });
+  test("  saying when, and when before", () => { has(sa.stdout, `${LANE} stops at ${dayHm(later)} (was `); });
+  test("  its running session is told, since its prompt named the old time", () => { has(sa.stdout, "; its running session is told"); });
+  test("  (runs/.stop-at in its clone)", () => {
+    const at = Number(chomp(readOr(path.join(L1, "runs/.stop-at"))));
+    assert.ok(Math.abs(at - later.getTime() / 1000) < 61, `${at}`);
+  });
+  test("  a time already past is refused (exit 2)", () => {
+    const r = fleet(["stop-at", ymdHm(new Date(Date.now() - 3600_000))]);
+    assert.equal(r.code, 2);
+    has(r.stdout, "is already past: the stop time must be later than now");
+  });
+  test("  no time, or a machine not in docs/machines.md (exit 2)", () => {
+    assert.equal(fleet(["stop-at"]).code, 2);
+    has(fleet(["stop-at", laterAt, "nosuchbox"]).stdout, "fleet: no machine nosuchbox");
+  });
+  test("oversee.sh stop-at: a time already past is refused (exit 2)", () => {
+    const r = L(["stop-at", "--at", String(Math.floor(Date.now() / 1000) - 60)]);
+    assert.equal(r.code, 2);
+    has(r.stdout, "is already past");
+  });
+  test("  as is one that isn't epoch seconds (exit 2)", () => { assert.equal(L(["stop-at", "--at", "09:00"]).code, 2); });
   let p = "";
   test("fleet pause: each lane is asked", () => { p = fleet(["pause"]).stdout; has(p, `=== ${HOST} lane 1`); });
   test("  to stop after the unit it's on", () => { has(p, `asked ${LANE} to stop after the unit it's on`); });

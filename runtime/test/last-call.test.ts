@@ -24,7 +24,8 @@ const record = (deadline: number, env: Record<string, string> = {}): LaneRecord 
   v: 1, unit: "lane-1", dir, loop: "", args: ["--hours", "6"], env: { FACTORY_LOCKS: locks, ...env },
   started: now - 3600, deadline, manager: "m", resumes: [], quick: 0,
 });
-const clock = (deadline: number, carried = 0) => Object.assign(new Clock(), { start: now - 3600, deadline, lastCall: 30, carried });
+// (As runClock makes it: a carried last call is for the stop time the run started with.)
+const clock = (deadline: number, carried = 0) => Object.assign(new Clock(), { start: now - 3600, given: deadline, deadline, lastCall: 30, carried, carriedFor: carried ? deadline : 0 });
 
 test("the daemon reads the last call the loop wrote", () => {
   const k = clock(now + 5 * 3600);
@@ -55,4 +56,15 @@ test("a last call written for another stop time, or by a lane with another last_
   assert.equal(lastCallAt(record(deadline), deadline), deadline - 30 * 60);
   fs.writeFileSync(lastCallFile(locks), JSON.stringify({ at: now + 60, deadline, last_call: 30, written: now }) + "\n");
   assert.equal(lastCallAt(record(deadline), deadline), now + 60);
+});
+
+// A stop time the overseer moved (`just fleet stop-at`): the last call carried on was for the
+// old one, so the lane's own is worked out for the new one, by the loop and the daemon alike.
+test("a moved stop time drops a last call carried on for the old one", () => {
+  fs.rmSync(lastCallFile(locks), { force: true });
+  const old = now + 4 * 3600, moved = now + 6 * 3600, k = clock(old, now + 3600);
+  k.deadline = moved;
+  assert.equal(k.lcAt(), moved - 30 * 60);
+  k.publish();
+  assert.equal(lastCallAt(record(old, { FACTORY_LAST_CALL_AT: `${now + 3600} ${old}` }), moved), moved - 30 * 60);
 });

@@ -195,6 +195,7 @@ export class Loop {
     for (let left = end - epoch(); left > 0; left = end - epoch()) {
       if (exists("runs/.pause")) return false;
       if (restart && exists("runs/.restart")) return false;
+      this.clock.refresh();
       if (epoch() >= this.clock.deadline) return false;
       await this.pause(Math.min(left, 1));
     }
@@ -373,7 +374,8 @@ export class Loop {
   async iterations(): Promise<number> {
     const o = this.o, env = process.env, k = this.clock;
     while (this.i < o.max) {
-      if (epoch() >= k.deadline) { this.stop(`out of time (--hours ${o.hours})${ciUnrun(k.inLc)}`); break; }
+      k.refresh();
+      if (epoch() >= k.deadline) { this.stop(`out of time (${k.moved() ? `the stop time, ${hmAt(k.deadline)}, moved from --hours ${o.hours}` : `--hours ${o.hours}`})${ciUnrun(k.inLc)}`); break; }
       if (exists("runs/.pause")) { rm("runs/.pause", "runs/.pause-now"); this.stop("paused at a good point (just pause)"); break; }
       // Held off for work done by hand (`just fleet off`, on any machine): as a pause. (Read from
       // the state's own file, which the look before brought up to date: no tracker call until
@@ -388,11 +390,17 @@ export class Loop {
       if (exists("runs/.restart") && !(this.land?.red && !k.inLc)) restart(this);
       // Last call: no new units of groups whose CI runs here; CI runs for every group whose CI is
       // stale. The time goes to the machine's last-call file, for its daemon (loop-clock.ts).
-      if (!k.inLc && k.lastCall > 0) k.publish();
+      if (!k.inLc && k.lastCall > 0) k.publish(log);
       if (!k.inLc && k.inLastCall()) {
         k.inLc = true; env.FACTORY_LAST_CALL = "1";
         this.heldBack();
         log(`last call${exists("runs/.last-call") ? " (just fleet last-call)" : `, stopping at ${hmAt(k.deadline)}`}: no new units${exists("runs/.last-call") ? "" : " that would make CI here run again"}; work in flight lands, then CI runs for every group whose CI is stale`);
+      } else if (k.inLc && !exists("runs/.last-call") && !k.inLastCall()) {
+        // The stop time moved past its last call (`just fleet stop-at`): the timed last call that
+        // began is over, and units start again until the new one. (The owner's never is.)
+        k.inLc = false; k.lcTold = null; delete env.FACTORY_LAST_CALL;
+        log(`last call is off: the stop time moved to ${hmAt(k.deadline)}, so units start again until last call at ${hmAt(k.lcAt())}`);
+        k.published = 0; k.publish();
       }
       if (this.mainRed()) break;
 

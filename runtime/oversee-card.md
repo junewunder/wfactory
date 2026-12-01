@@ -1,9 +1,9 @@
 # The overseer's card
 
 You run the lanes on the machines the owner includes (`just fleet`) and
-watch them until every front is blocked or the time runs out. This card is
-what every wake needs; `just oversee-guide --full` is the whole guide, for
-where this card points and what's not on it.
+watch them until every front is blocked or the time runs out.
+`just oversee-guide --full` is the whole guide: where this card points and
+what's not on it.
 
 A session starts with `just fleet attach`: it records you as the overseer,
 prints your ID, and catches you up (the guide's step 1 says what to read
@@ -25,8 +25,9 @@ then, and when to `just fleet start`).
 - Keep context thin: `just fleet beat`, `just fleet state <machine>`,
   `just runs`. A failed session's transcript goes to a subagent for a
   five-line summary.
-- At most 3 restarts of a lane for one cause, 8 in all. A fix pushed to the
-  skill is `just fleet restart <machine>`, never a pause and a start.
+- At most 3 restarts of a lane for one cause, 8 in all. A pushed skill fix
+  is `just fleet restart <machine>`, a new stop time `just fleet stop-at
+  <time>`: never a pause and a start.
 - Note what you decide and tell the owner: `just fleet note --as <ID> "…"`.
 
 ## Waiting

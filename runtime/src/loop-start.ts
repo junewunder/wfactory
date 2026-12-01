@@ -9,7 +9,7 @@ import { linkedDirs, log } from "./session.ts";
 import { epoch, tryLock } from "./sys.ts";
 import { platform } from "./os.ts";
 import { lanesOff, openingOpen, tr, trOut, trWait, type TrOut } from "./tr.ts";
-import { Clock, SAME_STOP_S } from "./loop-clock.ts";
+import { Clock, SAME_STOP_S, STOP_AT } from "./loop-clock.ts";
 import { cat, exists, isInt, json, read, rm, which } from "./loop-util.ts";
 import type { Restarted } from "./loop-restart.ts";
 import { projectFile } from "./tracker-dir.ts";
@@ -190,6 +190,10 @@ export function takeCheckout(c: Config, checkout: string, rs: Restarted | null):
   // A restart keeps a pause or another restart asked for meanwhile; a fresh start forgets them.
   if (!rs) rm("runs/.pause", "runs/.pause-now", "runs/.restart", "runs/.stop-now");
   rm("runs/inbox/current");
+  // A stop time the overseer moved (`just fleet stop-at`) is the run's: a restart carries it on,
+  // and a fresh start forgets it, its --hours the stop time now (a lane the daemon brings back
+  // is started with the hours left to the moved one).
+  if (!rs) rm(STOP_AT);
   // Inboxes are kept a week, for a look at what a session was told.
   try { for (const e of fs.readdirSync("runs/inbox")) { const p = `runs/inbox/${e}`; try { const st = fs.lstatSync(p); if (st.isDirectory() && Date.now() - st.mtimeMs > 8 * 86400_000) fs.rmSync(p, { recursive: true, force: true }); } catch {} } } catch {}
   // A last call (`just fleet last-call`) the lane didn't finish still holds for a lane restarted: it ends when the lane stops
@@ -234,13 +238,15 @@ export function sessionPrompt(here: string, spec: string, loop: string) {
 export function runClock(o: Opts, env: NodeJS.ProcessEnv, rs: Restarted | null, t0 = epoch()) {
   const c = new Clock();
   c.start = t0;
-  c.deadline = c.start + (Math.trunc(Number(o.hours) * 3600) || 0);
-  if (rs) { c.start = rs.start; c.deadline = rs.deadline; }
+  c.given = c.start + (Math.trunc(Number(o.hours) * 3600) || 0);
+  if (rs) { c.start = rs.start; c.given = rs.deadline; }
+  // (A stop time the overseer moved holds for a restart, which keeps runs/.stop-at: takeCheckout.)
+  c.refresh();
   c.lastCall = isInt(o.lastCall) ? Number(o.lastCall) : setting("last_call", 30);
   const lcGrace = setting("last_call_grace", 15);
   c.graceS = isInt(env.FACTORY_LAST_CALL_GRACE) ? Number(env.FACTORY_LAST_CALL_GRACE) : lcGrace * 60;
   // A lane the daemon brought back carries on its run's last call: "<at> <stop time>", for that stop time.
   const [at, d] = (env.FACTORY_LAST_CALL_AT ?? "").split(" ");
-  if (isInt(at) && isInt(d) && Math.abs(Number(d) - c.deadline) <= SAME_STOP_S) c.carried = Number(at);
+  if (isInt(at) && isInt(d) && Math.abs(Number(d) - c.deadline) <= SAME_STOP_S) { c.carried = Number(at); c.carriedFor = Number(d); }
   return c;
 }
