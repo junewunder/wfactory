@@ -103,13 +103,18 @@ test("a job's output goes to its log", async () => {
 
 test("a stop that the job doesn't heed ends in a kill after its stop timeout", async () => {
   const n = name("stubborn");
-  assert.equal(platform.startJob(n, { PATH }, ["sh", "-c", "trap '' TERM; while :; do sleep 1; done"], { stopTimeout: 1, keepResult: true }), 0);
+  // (It ignores SIGABRT too, which a stop that times out sends first where the manager has an abort
+  // timeout: a core dump of each process, and a crash handler the manager starts for it, a
+  // thousand a day from this test. Its end is the SIGKILL that follows.)
+  assert.equal(platform.startJob(n, { PATH }, ["sh", "-c", "trap '' TERM ABRT; while :; do sleep 1; done"], { stopTimeout: 1, keepResult: true }), 0);
   assert.ok(await until(() => platform.jobPid(n) > 0));
   const t = Date.now();
   platform.stopJobs(n);
   assert.equal(platform.jobRunning(n), false);
   assert.ok(Date.now() - t < 15000);
   assert.equal(platform.jobResult(n), "timeout");
+  // Killed outright (SIGKILL), never ended by a SIGABRT and its core dump.
+  if (!mac) assert.equal(spawnSync("systemctl", ["--user", "show", "-p", "ExecMainStatus", "--value", `${n}.service`], { encoding: "utf8" }).stdout.trim(), "9");
 });
 
 test("the remote check of a job, as another machine's overseer runs it", async () => {
