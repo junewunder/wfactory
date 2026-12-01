@@ -57,7 +57,7 @@ its check says what to do.
 | `review-unrun` | one line; several in a row, or a unit stuck for it: the reviewer can't run (`review_model`, the CLI) |
 | `oom`, `memory-low` | which machine, what was killed or how little is left, what was running; the cap or the load is their call |
 | `oom-kill` | read the snapshot first (the guide's "Out-of-memory kills") |
-| `landing-waits` | `just heavy` there: end what's idle and ours, else one line |
+| `landing-waits` | for memory: `just heavy` there, end what's idle and ours, else one line; behind another lane's landing check (one at a time on a machine): one line, unless that check is stuck |
 | `ci-published` (first), `ci-broken`, `ci-affected-failed`, `land-check-unrun`, `check-unrun` | one line; for broken, the failure and the options |
 | `ci-known-failing`, `ci-checks-new` | one line: group, step, reason or checks; nothing to unstick; in the report |
 | `idle`, usage pause/resume | one line each |

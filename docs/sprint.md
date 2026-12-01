@@ -2,7 +2,8 @@
 
 One of the two modes in which the owner works the factory by hand, with the
 lanes off (SKILL.md, "Sweep and sprint"; the other is
-[sweep.md](sweep.md)). A sprint is a **planned queue**: the owner's
+[sweep.md](sweep.md)), or wide, as lanes that take only its units ("By
+hand, or wide", below). A sprint is a **planned queue**: the owner's
 decisions are settled up front, then one worker per unit carries it
 through, each in a git worktree of its own, while this thread, the
 **foreman**, merges their work and answers their small questions, until
@@ -19,6 +20,48 @@ reads the same one; a bare repo on the same disk is enough,
 git worktree of its own. Before the opening's gate is passed the work is
 the opening's issues, and [opening.md](opening.md)'s "Running the queue"
 runs them: use that.
+
+## By hand, or wide
+
+Steps 5 to 7 below run the queue **by hand**: a worker per unit in a
+worktree, merged on your read. The same queue can run **wide**, as lanes
+that take only its units, in its order: `just fleet start --units <id>…
+--lanes <N>`. A lane gives each unit what a worker's doesn't get. It lands
+only after `just check` passes on it merged with main, a fresh session
+reviews it and the project's check before landing passes; a resource is a
+lock it takes, and a heavy job waits its turn in the machine's memory; a
+group's data is leased and copied by the loop; its session is on record,
+and it pauses for usage. It costs less too: in one pass by hand that was
+measured, a worker cost about six times a lane's session, and the foreman's
+thread as much as six workers.
+
+Run it **wide** when each unit's card, once hardened, is enough to work it
+alone, as a lane works any unit. Run it **by hand** when the run needs what
+a card can't carry: a brief that grows as workers hit traps, a question
+answered within minutes, your read of a merge that no check proves, a queue
+recut as the work shows what it is. Wide has a limit of its own: a machine
+runs one landing check at a time, so where the project's check is long,
+more lanes only wait longer to land. Start fewer there, or lanes on more
+machines.
+
+To run it wide, do steps 1 to 4 (the lanes off, the read, the hardening,
+which is what makes a card enough for a lane, and the cut), then in place
+of steps 5 to 7:
+
+1. Check the queue is whole. The lanes take its units in the order given,
+   each once what it `--needs` is done. A unit that needs one outside the
+   queue waits for it, so add that one, or leave the unit out.
+2. `just fleet on`, then `just fleet start --units <the queue, in order>
+   --lanes <N> --until <the stop time>`. N may be more than the machine's
+   count in `docs/machines.md`: a lane past it takes a unit only while the
+   machine's memory has room for another session, so the memory is the
+   limit, not the count. Each lane stops when no unit of the queue is left.
+3. Oversee them as any lanes (`just oversee-guide`): attach, wait, and tell
+   the owner what landed. You merge nothing and answer no worker: a
+   session's question is `just ask`, and its unit waits on the owner.
+4. When the last lane has stopped, `just fleet summary` is the report, then
+   the scenarios of step 7. Starting the lanes on the whole queue again is
+   the owner's call, as in step 7.
 
 ## 1. Lanes off
 

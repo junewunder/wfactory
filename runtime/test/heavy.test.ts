@@ -58,3 +58,33 @@ test("  in words", () => {
   assert.match(endedText("j", { ...e, reason: "machine" }), /^j: killed when the whole machine ran out of memory \(not at its cap of 8G/);
 });
 test("a capped run's name: its command's first word", () => { assert.equal(nameOf(["scripts/editor.sh", "x"]), "editor"); assert.equal(nameOf(["uv", "run"]), "uv"); });
+
+// Room for one more session of a lane past its machine's count (loop-room.ts): a look at the
+// machine, no turn taken. The machine here: 30G, 20G available, a reserve of 3G (no machines file).
+test("room for more that takes no turn: the memory available must stay above the reserve with it", async () => {
+  const { roomFor } = await import("../src/heavy.ts");
+  const e = { ...env("room"), FACTORY_CPU_LOCKS: path.join(tmp, "cpu-room") };
+  assert.equal(inDir(e, () => roomFor(4 * G, e)), "");
+  assert.equal(inDir(e, () => roomFor(17 * G, e)), "");
+  assert.match(inDir(e, () => roomFor(18 * G, e)), /^20G is available, and 18G more in use would leave less than the reserve of 3\.0G/);
+});
+test("  the budget's reservations must leave it room", async () => {
+  const { roomFor } = await import("../src/heavy.ts");
+  const e = { ...env("room"), FACTORY_CPU_LOCKS: path.join(tmp, "cpu-held") };
+  fs.mkdirSync(e.FACTORY_CPU_LOCKS, { recursive: true });
+  // A job of this process's (alive) holds 24G of the budget's 27G.
+  fs.writeFileSync(path.join(e.FACTORY_CPU_LOCKS, "res-1.json"), JSON.stringify({ id: "1", what: "a build", cmd: "build", project: "room", lane: "room", root: "", name: "", mem: 24 * G, pid: process.pid, since: Date.now() }));
+  assert.equal(inDir(e, () => roomFor(3 * G, e)), "");
+  assert.match(inDir(e, () => roomFor(4 * G, e)), /^3\.0G of the budget's 27G is free, under the 4\.0G it needs; held by a build \(24G\)/);
+});
+test("  and no job may be waiting for memory: what's free is that job's first", async () => {
+  const { roomFor } = await import("../src/heavy.ts");
+  const e = { ...env("room"), FACTORY_CPU_LOCKS: path.join(tmp, "cpu-waits") };
+  fs.mkdirSync(e.FACTORY_CPU_LOCKS, { recursive: true });
+  const w = (why: string) => fs.writeFileSync(path.join(e.FACTORY_CPU_LOCKS, `wait-${process.pid}.json`), JSON.stringify({ what: "the landing check (room-lane1)", lane: "room-lane1", mem: 6 * G, since: Date.now(), why, pid: process.pid }));
+  w("memory: needs 6.0G, and 2.0G of the budget's 27G is free");
+  assert.equal(inDir(e, () => roomFor(1 * G, e)), "the landing check (room-lane1) (room-lane1) waits for memory, and gets what's free first");
+  // (One waiting for a slot, not for memory, takes none of it meanwhile.)
+  w("waiting for the CPU: queued behind a build");
+  assert.equal(inDir(e, () => roomFor(1 * G, e)), "");
+});

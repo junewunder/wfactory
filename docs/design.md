@@ -184,7 +184,8 @@ owner reads the overseer (the profile's "Reports").
 wrote the code settles its own conflicts, and the loop merges); Git LFS;
 network mounts for data; an overseer that works units.
 
-**Lanes.** Every lane takes any unit its machine can do. A resource (an
+**Lanes.** Every lane takes any unit its machine can do (but one started
+for some units only: "Wide", below). A resource (an
 editor, a device) is a lock a unit takes, and a lane whose unit's lock is
 busy takes something else. Each lane works in its own plain clone, never a
 worktree, because a lane switches branches, merges and commits without
@@ -394,6 +395,58 @@ The merge is the foreman's, on a lighter check than a landing, on purpose:
 the loop's landing is paced for one lane on one machine, and these passes
 are for work that is wide or waits on the owner. What that leaves unproven
 is listed, and the lanes' CI proves it.
+
+### Wide: a sweep or a sprint run as lanes
+
+By hand, those passes did two thirds of the units finished in one fortnight,
+outside the machinery: no store marks or copy back, no memory budget or
+resource locks applied by code, no landing review or check before landing, no
+session records, no usage pause. One such run of 59 sessions had ten workers
+rebuild the same installed build from different branches, each undoing the
+last. They cost more per unit too: a measured sweep's workers started at 68k
+tokens, about six times a lane's session, and its foreman's thread cost as
+much as six workers. The lanes are cheap and safe, and narrow: the table's
+count per machine, taking whatever is next. So the same pass can run wide,
+as lanes: `fleet start --only "<words>"` or `--units <id>…`, with `--lanes
+N`. The by-hand modes stay, for what a card can't carry (the run's brief,
+answers within minutes, the foreman's read); each doc says when to pick
+which. A wide run isn't beside the lanes ([lesson 43](lessons.md)): it is
+the lanes, and a hold refuses its start as any other.
+
+- **The narrowing is the tracker's** (`next --only`, `next --units`), not a
+  filter in the loop. What a lane may take and why it has nothing to take
+  are one question there, so a narrowed lane waits and stops by the same
+  rule as any lane, over its own units: it waits while one of them is in
+  progress elsewhere, on a busy resource, or needs a unit someone has in
+  hand, and stops when none can move, naming what they wait on. A lane's
+  own merges and due CI are untouched: a unit whose group's CI is due waits
+  for that CI, so a lane that skipped CI would wait on it for good.
+- **`--only` takes units with every one of the words**, where `find` ranks
+  by any of them: a sentence's one common word is in half a tracker, and a
+  foreman reading each card isn't there to leave those out. `find --every`
+  lists the same units, so what the lanes will take can be read first, and
+  the start refuses words no open unit has.
+- **One landing check at a time on a machine.** Two lanes' checks side by
+  side, each the project's whole suite, took a 24-core laptop to 99.9 °C.
+  The lock sits beside the memory budget, which is the machine's too, so
+  every factory there shares it, and it's taken before the check's turn in
+  that budget: a check in line holds no memory. Its wait ends as a wait for
+  memory does (no verdict past an hour, the lane goes on), and each one of
+  a minute or more is an event with its minutes, for the scorecard. Not the
+  heavy-job slots: those are for jobs that run long, and a landing check
+  waits behind none of them on purpose.
+- **Past the table's count, memory is the limit.** The table's count is the
+  owner's, sized for the machine; a count a start asks for above it isn't.
+  A lane past it claims only while the memory available now would stay
+  above the reserve with one more session (4G unless set), that much of the
+  budget is free and no job waits for memory. A look at the machine, not a
+  reservation: a session holding a share of the budget for an hour would
+  starve the landing checks, which ask for more at a time, and a lane
+  holding one across its look would wait on its own probes.
+
+Left for later: a foreman in code for worktree workers, chat threads as the
+lanes' back end, and waits handled by the loop in place of the overseer's
+wake-ups.
 
 ## Group data on a store
 
