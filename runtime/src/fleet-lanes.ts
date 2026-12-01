@@ -8,6 +8,7 @@ import { netGit } from "../../tracker/src/net.ts";
 import { epoch, ymdHm, ymdHms } from "./sys.ts";
 import { platform, remote } from "./os.ts";
 import { lanesOff, openingOpen, trWait } from "./tr.ts";
+import { startPreflight } from "./fleet-preflight.ts";
 import { project } from "./oversee.ts";
 import { CLONES, DROP_CLONE, PULL_CHECKOUT, PULL_LANE, SYNC_STATE, TIDY_LANE, TIDY_MACHINE } from "./fleet-scripts.ts";
 import { cat, chomp, chomp1, lines, say, timeAt } from "./fleet-util.ts";
@@ -160,6 +161,8 @@ export function start(f: Fleet, args: string[]): number {
     if (typeof said === "string") { console.error(`fleet: not started: ${said}`); return 2; }
     say(`=== ${said.say}`);
   }
+  // The known traps, printed before any lane starts (fleet-preflight.ts); --strict refuses on one.
+  { const p = startPreflight(f, ms, want, rest); if (typeof p === "number") return p; rest = p; }
   if (!rest.includes("--max")) rest = [...rest, "--max", "1000"];
   // A run starts when no lane anywhere is running: \`fleet summary\` starts from there by
   // default, and the lane counts an earlier run's starts gave are forgotten. (A machine ssh

@@ -365,8 +365,17 @@ export interface Lease {
   beat?: string;
   by?: string;
   from?: string;
+  // Held by hand (`store hold`, for a sweep or a sprint): when, and by which session. A held lease
+  // never goes stale; it lasts until it's given back (`store give`, or `lease release --held`).
+  hold?: { at: string; by: string };
 }
 
+// A line of the tracker's log. Some lines say in fields what their text says in words, for
+// readers of the log (the scorecard) that would otherwise match the words; older lines lack them:
+//   reopen, block by review-fix: reason "review-fix", round (1 sent back, 2 stuck the second time)
+//   check: done true, when its check passing made the unit done
+//   ci-*: group, the group's id (ci-touch for several groups: groups, their ids)
+//   ci-start, ci-pass: steps; ci-fail (when it knows the step), ci-norun, ci-unclaim (cut off at one): step
 export interface LogEntry {
   at: string;
   actor: string;
@@ -375,6 +384,13 @@ export interface LogEntry {
   cmd: string;
   id?: string;
   text: string;
+  reason?: string;
+  round?: number;
+  done?: boolean;
+  group?: string;
+  groups?: string[];
+  step?: string;
+  steps?: string[];
   [more: string]: unknown;
 }
 

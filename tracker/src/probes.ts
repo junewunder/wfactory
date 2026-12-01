@@ -116,7 +116,7 @@ export function applyProbe(T: State, u: Unit, cache: ProbeCache, force: boolean,
     // Passed on its own branch (the loop's settle): done once the branch is on main.
     const branch = r.state === "claimed" && r.by === ctx.TAG ? r.branch : undefined;
     u.record = { state: "done", by: "check", worker, at: now(), evidence: res.evidence, branch, host: branch ? r.host : undefined, ...(branch ? landingOf(r) : {}) };
-    touch(T, u); log(T, "check", u.id, `${u.title}: now done (its check passes)`);
+    touch(T, u); log(T, "check", u.id, `${u.title}: now done (its check passes)`, { more: { done: true } });
     return `${name(u)}: now done (${res.evidence})`;
   }
   if (!res.pass && r.state === "done" && r.by === "check") {
