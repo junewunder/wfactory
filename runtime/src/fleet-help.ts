@@ -19,7 +19,7 @@ what it did, or why it couldn't. With FACTORY_SKILL set by hand, this
 machine's lanes run that copy instead, and nothing is deployed here.
 
 Usage:
-  factory/fleet.sh start [<machine>…] [--lanes N] [loop.sh options…]
+  factory/fleet.sh start [<machine>…] [--lanes N] [--strict] [loop.sh options…]
                                           start its lanes (default: this machine; --max defaults
                                           to 1000 sessions, so --hours decides). --until <time>:
                                           the --hours from now to <time> ("09:00", "9am",
@@ -36,16 +36,19 @@ Usage:
                                           Before any lane, it prints the pre-flight's findings
                                           (preflight, below) for the machines it starts; they
                                           stop nothing unless --strict, which refuses (exit 2)
-  factory/fleet.sh preflight [<machine>…] [--days N]
+  factory/fleet.sh preflight [<machine>…] [--days N] [--strict]
                                           the known traps before a night's start, a line each
-                                          with the command that fixes it: group CI due though
-                                          no unit of the group was done in N days (default 14)
-                                          or is open; a machine's first unit saying it needs
-                                          the owner (their hands, "only <name> can"); a group's
-                                          copy here holding work the store never saw with
-                                          nothing marking it worked on; the lanes held off. Then
-                                          what each machine's queue starts with. Wakes nothing.
-                                          Exit 0 with no findings, 1 with any
+                                          with the command that fixes it: group CI due (or due
+                                          once its interval is up) though no unit of the group
+                                          was done in N days (default 14) or is open; a
+                                          machine's first unit saying it needs the owner (their
+                                          hands, "only <name> can"), due CI before it or not; a
+                                          group's copy here holding work the store never saw
+                                          with nothing marking it worked on (this machine's
+                                          copies only); the lanes held off. Then what each
+                                          machine's queue starts with (none named: each one
+                                          with lanes). Wakes nothing. Exit 0; with --strict, 1
+                                          on a finding
   factory/fleet.sh lanes [<machine> <count>]
                                           each machine's lane count in docs/machines.md, or one's
                                           set there ("2", "2, 4 at night"), committed and pushed

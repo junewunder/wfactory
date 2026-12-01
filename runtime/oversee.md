@@ -345,7 +345,11 @@ end-of-run report sums them up in one line.
 2. **Start on this machine.** Settle the deadline: the owner's ("until 8am"),
    or 10 hours from now. Run `just fleet start --until <the deadline>`
    (`--until 08:00`: it works out the hours), or `--hours 10` without one
-   (plus any `--model`/`--effort` the owner asked for). The morning stop is "last
+   (plus any `--model`/`--effort` the owner asked for). Its first lines may be
+   `pre-flight:` findings (known traps: CI due for groups nobody works on, a
+   first unit only the owner can do, work here the store never saw): each
+   names its fix. Run the fix, or tell the owner why not, before the lanes
+   get far; `just fleet preflight` shows them again. The morning stop is "last
    call at T-30, stop at T": half an hour before the deadline (the project's
    `last_call`, plus the CI still to run and its wrap-up) the lanes stop
    taking units that would make CI run again (those of a group with CI on

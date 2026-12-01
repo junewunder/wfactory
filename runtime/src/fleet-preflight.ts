@@ -6,7 +6,11 @@
 // - The head of each machine's queue, when its card says it needs the owner's hands: a unit only
 //   the owner could do sat first in one machine's queue, for a lane to claim and give back.
 // - A group's copy here holding work the store never saw, with nothing marking it worked on
-//   (store-unseen.ts, the check a copy down refuses on): a copy down once replaced such work.
+//   (store-unseen.ts, the check a copy down refuses on): a copy down once replaced such work. The
+//   check is against the copy's own stamp, which reads nothing but the copy here; only a group it
+//   finds has the store's stamp read, to say which fix applies (store up while the store's copy is
+//   still the one here, take --keep or --replace once it has moved on). Other machines' copies
+//   aren't read.
 // - The lanes held off (fleet off), which start refuses on.
 // A finding stops nothing (fleet start --strict refuses on one) and wakes nobody: it's printed.
 // A resource a machine lacks isn't checked: the tracker never offers a machine a unit or CI
@@ -21,7 +25,8 @@ import { lanesOff, trWait } from "./tr.ts";
 import { profileFile } from "./profile.ts";
 import { groupsHere, localStamp, workedOn } from "./store-local.ts";
 import { unseen } from "./store-unseen.ts";
-import { data } from "./store-tracker.ts";
+import { remoteStamp } from "./store-remote.ts";
+import type { Data } from "./store-util.ts";
 import { ymdHm } from "./sys.ts";
 import { say } from "./fleet-util.ts";
 import type { Fleet } from "./fleet-ctx.ts";
@@ -38,17 +43,22 @@ const plural = (n: number, w: string) => `${n} ${w}${n === 1 ? "" : "s"}`;
 const tracker = (a: string[]) => trWait(a, (m) => console.error(`fleet: ${m}`));
 
 // The tracker's state, loaded in this process (after a tracker command has brought it up to
-// origin's), and the context it was loaded in put back after.
-function withState<R>(fn: (T: State) => R): R | null {
+// origin's), and the context it was loaded in put back after. A state that can't be loaded is a
+// finding of its own: the checks that read it didn't run.
+function withState<R>(fn: (T: State) => R, failed: Finding[]): R | null {
   const was = ctx;
-  try { setContext(makeContext(process.env, "preflight")); return fn(load()); } catch { return null; } finally { setContext(was); }
+  try { setContext(makeContext(process.env, "preflight")); return fn(load()); } catch (e) {
+    if (!failed.some((x) => x.what.startsWith("the tracker's state couldn't be read")))
+      failed.push({ what: `the tracker's state couldn't be read here (${(e as Error)?.message ?? e}), so the group CI and queue checks didn't run`, fix: "`just tracker lint` says what's wrong with it" });
+    return null;
+  } finally { setContext(was); }
 }
 
-// Groups whose CI is due though none of their units was done in the last `days` days, and none is
-// open (anything but done, dropped or parked).
+// Groups whose CI is due, or will be once its interval is up (stale), though none of their units
+// was done in the last `days` days, and none is open (anything but done, dropped or parked).
 export function idleCi(T: State, days: number, now = Date.now()): { id: string; title: string }[] {
   return scopeGroups(T).filter((g) => {
-    if (!g.ci || ciState(T, g).s !== "due") return false;
+    if (!g.ci || !["due", "stale"].includes(ciState(T, g).s)) return false;
     const units = g.units.filter((u) => u.kind !== "gate");
     const open = units.some((u) => !["done", "dropped", "parked"].includes(derive(T, u).s));
     const done = units.some((u) => derive(T, u).s === "done" && now - Date.parse(u.record?.at ?? "") < days * DAY);
@@ -56,22 +66,25 @@ export function idleCi(T: State, days: number, now = Date.now()): { id: string; 
   }).map((g) => ({ id: g.id, title: g.title }));
 }
 
-// The words that name the owner: "the owner", and the profile's Name and "Address me as".
+// The words that name the owner: "the owner", and the profile's Name (and its first word) and
+// "Address me as".
 export function ownerWords(env: NodeJS.ProcessEnv = process.env): string[] {
   let text = "";
   try { text = fs.readFileSync(profileFile(env), "utf8"); } catch { /* no profile: "the owner" alone */ }
-  const named = [...text.matchAll(/^- \*\*(?:Name|Address me as):\*\*[ \t]*(.+)$/gim)].map((m) => m[1].trim()).filter((v) => v && !v.startsWith("<fill"));
-  return [...new Set(["the owner", ...named, ...named.map((v) => v.split(/\s+/)[0])])];
+  const field = (k: string) => [...text.matchAll(new RegExp(`^- \\*\\*${k}:\\*\\*[ \\t]*(.+)$`, "gim"))].map((m) => m[1].trim()).filter((v) => v && !v.startsWith("<fill"));
+  const name = field("Name"), first = name.map((v) => v.split(/\s+/)[0]).filter((v) => v.length > 2 && !/^(the|my|mr|ms|mrs|dr)$/i.test(v));
+  return [...new Set(["the owner", ...name, ...first, ...field("Address me as")])];
 }
 const esc = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 // Whether a card's text says only the owner can do it: "needs the owner's hands", "needs <name>",
-// "only <name> can".
+// "only <name> can" (not "doesn't need the owner's hands", "without the owner's hands").
 export function needsOwner(text: string, words: string[]): boolean {
   const w = `(?:${words.map(esc).join("|")})`;
-  return new RegExp(`\\b${w}(?:'s|’s) hands\\b|\\bneeds ${w}\\b|\\bonly ${w} can\\b`, "i").test(text);
+  return new RegExp(`(?<!(?:n't|not|never|no) need )(?<!without )\\b${w}(?:'s|’s) hands\\b|\\bneeds ${w}\\b|\\bonly ${w} can\\b`, "i").test(text);
 }
 
-// What's at the head of each machine's queue (of those named), and the heads that need the owner.
+// What's at the head of each machine's queue (of those named), and the heads that need the owner:
+// its first unit, also when due CI goes before it.
 function heads(ms: string[]): { lines: string[]; findings: Finding[] } {
   const r = tracker(["queue", "--json", "-n", "1"]);
   let qs: Queue[] = [];
@@ -80,15 +93,14 @@ function heads(ms: string[]): { lines: string[]; findings: Finding[] } {
   const lines: string[] = [], findings: Finding[] = [];
   withState((T) => {
     for (const q of qs.filter((x) => ms.includes(x.host))) {
-      if (q.ci) { lines.push(`${q.host}: ${q.ci.title}'s CI (${q.ci.group})`); continue; }
-      const h = q.next[0];
-      if (!h) { lines.push(`${q.host}: ${q.idle || "nothing workable"}`); continue; }
-      lines.push(`${q.host}: ${h.title} (${h.id})`);
+      const h = q.next[0], ci = q.ci ? `${q.ci.title}'s CI (${q.ci.group})` : "";
+      if (!h) { lines.push(`${q.host}: ${ci ? `${ci}, then ` : ""}${q.idle || "nothing workable"}`); continue; }
+      lines.push(`${q.host}: ${ci ? `${ci}, then ` : ""}${h.title} (${h.id})`);
       const u = T.byId.get(h.id);
       if (u && needsOwner(`${u.title}\n${u.detail ?? ""}`, words))
         findings.push({ what: `the first unit ${q.host}'s lanes would take, ${h.title} (${h.id}), says it needs the owner`, fix: `\`just tracker block ${h.id} --why "needs the owner's hands"\`` });
     }
-  });
+  }, findings);
   return { lines, findings };
 }
 
@@ -97,23 +109,29 @@ function unseenHere(): Finding[] {
   const out: Finding[] = [];
   for (const g of groupsHere()) {
     if (workedOn(g)) continue;
-    const d = data([g], true);
-    if (!d) continue;
-    const un = unseen(g, d, localStamp(g));
-    if (un) out.push({
-      what: `${g}'s copy here holds ${plural(un.files, "file")} the store never saw, and nothing marks it worked on (the newest, ${un.newest}, from ${ymdHm(new Date(un.at))}): a copy down would refuse, or a by-hand one replace it`,
-      fix: `\`just store take ${g} --new --keep\` if the work counts, \`just store take ${g} --new --replace\` if the store's copy does (the work is kept aside)`,
-    });
+    const r = tracker(["data", g]);
+    let d: Data;
+    try { d = JSON.parse(r.out) as Data; } catch { continue; }
+    const ls = localStamp(g), un = unseen(g, d, ls);
+    if (!un) continue;
+    const what = `${g}'s copy here holds ${plural(un.files, "file")} the store never saw, and nothing marks it worked on (the newest, ${un.newest}, from ${ymdHm(new Date(un.at))})`;
+    const up = `\`just store up ${g} by-hand\` sends it (this machine must hold ${g}'s lease)`;
+    const take = `\`just store take ${g} --new --keep\` if the work counts, \`just store take ${g} --new --replace\` if the store's copy does (the work is kept aside)`;
+    const rs = remoteStamp(d.remote, g);
+    if (rs === null) out.push({ what: `${what}; the store can't be reached to say whether its copy has moved on`, fix: `${up}, while the store's copy is still the one here; once it has moved on, ${take}` });
+    else if (rs === ls) out.push({ what: `${what}; the store's copy is still the one here, so nothing has replaced it yet, and nothing will send it`, fix: up });
+    else out.push({ what: `${what}; the store's copy has moved on since, so a copy down here would refuse over it, and its lane give its unit back`, fix: take });
   }
   return out;
 }
 
-// Every finding, for the machines named; with heads, what each one's queue starts with too.
-export function preflight(f: Fleet, ms: string[], days = IDLE_DAYS): { findings: Finding[]; heads: string[] } {
+// Every finding, for the queues of the machines named (hold: the lanes-off hold too, which fleet
+// start has refused on already); and what each of those queues starts with.
+export function preflight(ms: string[], { days = IDLE_DAYS, hold = true } = {}): { findings: Finding[]; heads: string[] } {
   const findings: Finding[] = [];
-  const off = lanesOff((a) => tracker(a));
+  const off = hold ? lanesOff((a) => tracker(a)) : "";
   if (off) findings.push({ what: off, fix: "`just fleet on`" });
-  const idle = withState((T) => idleCi(T, days)) ?? [];
+  const idle = withState((T) => idleCi(T, days), findings) ?? [];
   if (idle.length) {
     const shown = idle.slice(0, 8).map((g) => `${g.title} (${g.id})`).join(", ") + (idle.length > 8 ? `, and ${idle.length - 8} more` : "");
     findings.push({
@@ -121,36 +139,39 @@ export function preflight(f: Fleet, ms: string[], days = IDLE_DAYS): { findings:
       fix: idle.length === 1 ? `\`just tracker edit-group ${idle[0].id} --ci none\`` : `\`just tracker edit-group <group> --ci none\` for each of ${idle.map((g) => g.id).join(" ")}`,
     });
   }
-  const h = heads(ms.filter((m) => f.lanes(m) > 0));
+  const h = heads(ms);
   findings.push(...h.findings, ...unseenHere());
   return { findings, heads: h.lines };
 }
 
 const show = (x: Finding) => `pre-flight: ${x.what}. Fix: ${x.fix}`;
 
-// fleet preflight [<machine>…] [--days N]: every finding, and what each machine's queue starts
-// with. Exit 0 with none, 1 with any.
+// fleet preflight [<machine>…] [--days N] [--strict]: every finding, and what the queue of each
+// machine named starts with (none named: each one with lanes). Exit 0; with --strict, 1 on a finding.
 export function preflightCmd(f: Fleet, args: string[]): number {
   let days = IDLE_DAYS;
+  const strict = args.includes("--strict");
+  args = args.filter((a) => a !== "--strict");
   const i = args.indexOf("--days");
   if (i >= 0) {
     if (!/^[0-9]+$/.test(args[i + 1] ?? "")) { console.error(`fleet: --days needs a number of days (got '${args[i + 1] ?? ""}')`); return 2; }
     days = Number(args[i + 1]); args = [...args.slice(0, i), ...args.slice(i + 2)];
   }
-  const { ms, rest } = f.takeMachines(args, f.NAMES);
+  const { ms, rest } = f.takeMachines(args, f.NAMES.filter((m) => f.lanes(m) > 0));
   if (rest.length) { console.error(`fleet: no machine ${rest[0]} in docs/machines.md (${f.NAMES.join(" ")})`); return 2; }
-  const p = preflight(f, ms, days);
+  const p = preflight(ms, { days });
   for (const x of p.findings) say(show(x));
   if (!p.findings.length) say("pre-flight: none of the known traps found");
   if (p.heads.length) { say("each machine's queue starts with:"); for (const l of p.heads) say(`  ${l}`); }
-  return p.findings.length ? 1 : 0;
+  return strict && p.findings.length ? 1 : 0;
 }
 
-// For fleet start: print the findings for the machines it starts, before any lane. With --strict
-// (taken out of the options passed on), a finding refuses the start: 2. Else the options left.
-export function startPreflight(f: Fleet, ms: string[], rest: string[]): string[] | number {
+// For fleet start: print the findings for the machines it starts lanes on (want: its --lanes N),
+// before any lane. With --strict (taken out of the options passed on), a finding refuses the
+// start: 2. Else the options left.
+export function startPreflight(f: Fleet, ms: string[], want: number | null, rest: string[]): string[] | number {
   const strict = rest.includes("--strict");
-  const p = preflight(f, ms);
+  const p = preflight(ms.filter((m) => (want ?? f.lanes(m)) > 0), { hold: false });
   for (const x of p.findings) say(show(x));
   if (strict && p.findings.length) { console.error(`fleet: not started: ${plural(p.findings.length, "pre-flight finding")} (--strict)`); return 2; }
   return rest.filter((a) => a !== "--strict");

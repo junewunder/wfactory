@@ -11,6 +11,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 import { originFactory, cmd, has, hasnt, ago, HOST } from "../lib/index.ts";
+import { needsOwner } from "../../runtime/src/fleet-preflight.ts";
 
 const MONTH = 30 * 24;
 // A factory past its opening, with a CI step and a store whose groups keep work/out/<group>.
@@ -73,9 +74,9 @@ describe("group CI due for a group nobody works on any more", () => {
   f.ciGroup("opened", MONTH);    // done a month ago, but a unit of it is open
   f.setup(["add-unit", "opened/two", "--title", "A new unit of opened"]);
   let r = { code: 0, stdout: "", stderr: "" };
-  test("is a finding (exit 1), naming the group and the command that turns its CI off", () => {
+  test("is a finding, naming the group and the command that turns its CI off", () => {
     r = f.run(["preflight"]);
-    assert.equal(r.code, 1, r.stdout);
+    assert.equal(r.code, 0, r.stdout);
     has(r.stdout, "pre-flight: 1 group's CI is due, though none of its units was done in 14 days or is open, so lanes would run it first: Group old (old). Fix: `just tracker edit-group old --ci none`");
   });
   test("  which is the only one: a group done in the last 14 days, or with a unit open, isn't", () => { assert.equal(lines(r.stdout).length, 1, r.stdout); });
@@ -86,6 +87,7 @@ describe("group CI due for a group nobody works on any more", () => {
     has(d.stdout, "Fix: `just tracker edit-group <group> --ci none` for each of old recent");
   });
   test("  --days needs a number (exit 2)", () => { assert.equal(f.run(["preflight", "--days", "x"]).code, 2); });
+  test("  fleet preflight --strict exits 1 on it", () => { assert.equal(f.run(["preflight", "--strict"]).code, 1); });
   test("fleet start prints it first, and starts as before", () => {
     const s = f.run(["start", "--lanes", "0"]);
     assert.equal(s.code, 0, s.stdout);
@@ -109,12 +111,21 @@ describe("the first unit of a machine's queue needs the owner", () => {
   f.setup(["add-unit", "g/hands", "--title", "Frame times while they play", "--detail", "Run the frame counter while the owner plays. Needs the owner's hands.", "--priority", "100"]);
   f.setup(["add-unit", "g/plain", "--title", "An ordinary unit"]);
   let r = { code: 0, stdout: "", stderr: "" };
-  test("is a finding (exit 1), naming the machine, the unit, and the command that takes it out of the lanes' way", () => {
+  test("is a finding, naming the machine, the unit, and the command that takes it out of the lanes' way", () => {
     r = f.run(["preflight"]);
-    assert.equal(r.code, 1, r.stdout);
+    assert.equal(r.code, 0, r.stdout);
     has(r.stdout, `pre-flight: the first unit ${HOST}'s lanes would take, Frame times while they play (g/hands), says it needs the owner. Fix: \`just tracker block g/hands --why "needs the owner's hands"\``);
   });
   test("  and the queue's head is listed", () => { has(r.stdout, `${HOST}: Frame times while they play (g/hands)`); });
+  test("fleet start prints it for a machine it starts lanes on", () => { has(f.run(["start", "--lanes", "0", "--strict"]).stdout, "asked for 0 lanes"); });
+  test("  not for one it starts none on (--lanes 0)", () => { hasnt(f.run(["start", "--lanes", "0"]).stdout, "pre-flight"); });
+  test("behind due CI, it's still found", () => {
+    f.ciGroup("c", 1);
+    const p = f.run(["preflight"]);
+    has(p.stdout, `${HOST}: Group c's CI (c), then Frame times while they play (g/hands)`);
+    has(p.stdout, "says it needs the owner");
+    f.setup(["edit-group", "c", "--ci", "none"]);
+  });
   test("the owner's name from the profile counts too", () => {
     f.setup(["edit", "g/hands", "--detail", "Run the frame counter while they play: only filled can."]);
     has(f.run(["preflight"]).stdout, "says it needs the owner");
@@ -125,6 +136,16 @@ describe("the first unit of a machine's queue needs the owner", () => {
     assert.deepEqual(lines(p.stdout), []);
     has(p.stdout, `${HOST}: An ordinary unit (g/plain)`);
   });
+});
+
+test("a card that says it doesn't need the owner isn't taken for one that does", () => {
+  const w = ["the owner", "Sam Doe", "Sam"];
+  assert.ok(needsOwner("Needs the owner's hands.", w));
+  assert.ok(needsOwner("needs Sam at the desk", w));
+  assert.ok(needsOwner("Only Sam Doe can sign in.", w));
+  assert.ok(!needsOwner("This doesn't need the owner's hands.", w));
+  assert.ok(!needsOwner("Done without the owner's hands.", w));
+  assert.ok(!needsOwner("Samples need the build", w));
 });
 
 describe("a group's copy here holding work the store never saw", () => {
@@ -139,14 +160,35 @@ describe("a group's copy here holding work the store never saw", () => {
   fs.writeFileSync(at("work/out/s/old.bin"), "the store's\n");
   fs.utimesSync(at("work/out/s/old.bin"), new Date(STAMP - 3600e3), new Date(STAMP - 3600e3));
   fs.writeFileSync(at("work/.store/groups/s.json"), JSON.stringify({ host: "elsewhere", unit: "s/one", at: new Date(STAMP).toISOString() }) + "\n");
+  // The store, its copy the one here.
+  const st = (p: string) => path.join(path.dirname(f.F), "store", p);
+  fs.mkdirSync(st("stamps"), { recursive: true }); fs.mkdirSync(st("groups/s/out"), { recursive: true });
+  fs.copyFileSync(at("work/.store/groups/s.json"), st("stamps/s.json"));
+  fs.copyFileSync(at("work/out/s/old.bin"), st("groups/s/out/old.bin"));
   let r = { code: 0, stdout: "", stderr: "" };
   test("with nothing newer than the stamp, nothing is found", () => { assert.deepEqual(lines(f.run(["preflight"]).stdout), []); });
-  test("a file written since, by hand, is a finding (exit 1), with the two ways out", () => {
+  test("a file written since, by hand, is a finding", () => {
     fs.writeFileSync(at("work/out/s/new.bin"), "made by hand\n");
     r = f.run(["preflight"]);
-    assert.equal(r.code, 1, r.stdout);
     has(r.stdout, "pre-flight: s's copy here holds 1 file the store never saw, and nothing marks it worked on (the newest, out/new.bin, from");
-    has(r.stdout, "Fix: `just store take s --new --keep` if the work counts, `just store take s --new --replace` if the store's copy does (the work is kept aside)");
+  });
+  test("  the store's copy still the one here: the fix sends it", () => {
+    has(r.stdout, "the store's copy is still the one here, so nothing has replaced it yet, and nothing will send it. Fix: `just store up s by-hand` sends it (this machine must hold s's lease)");
+  });
+  test("  and once it has, nothing is found", () => {
+    f.setup(["lease", "take", "s"]);
+    const u = cmd(path.join(f.F, "factory/store.sh"), ["up", "s", "by-hand"], { cwd: f.F, env: f.w.env, merged: true });
+    assert.equal(u.code, 0, u.stdout);
+    assert.ok(fs.existsSync(st("groups/s/out/new.bin")), "the work is on the store");
+    assert.deepEqual(lines(f.run(["preflight"]).stdout), []);
+  });
+  test("the store's copy moved on since: the fix is take --keep or --replace", () => {
+    fs.writeFileSync(at("work/out/s/newer.bin"), "made by hand again\n");
+    const later = new Date(Date.now() + 120e3); fs.utimesSync(at("work/out/s/newer.bin"), later, later);   // past the stamp store up just wrote
+    fs.writeFileSync(st("stamps/s.json"), JSON.stringify({ host: "elsewhere", unit: "s/two", at: new Date(STAMP + 7200e3).toISOString() }) + "\n");
+    const p = f.run(["preflight"]);
+    has(p.stdout, "the store's copy has moved on since, so a copy down here would refuse over it");
+    has(p.stdout, "Fix: `just store take s --new --keep` if the work counts, `just store take s --new --replace` if the store's copy does (the work is kept aside)");
   });
   test("marked worked on (a session's mark), it's the store's to settle: nothing is found", () => {
     fs.writeFileSync(at("work/.store/groups/s.unsent"), "");
@@ -157,9 +199,9 @@ describe("a group's copy here holding work the store never saw", () => {
 describe("the lanes held off", () => {
   const f = factory("held");
   f.setup(["lanes", "off", "--for", "a sweep of shared code"]);
-  test("is a finding (exit 1), with the command that lets them go", () => {
+  test("is a finding, with the command that lets them go", () => {
     const r = f.run(["preflight"]);
-    assert.equal(r.code, 1, r.stdout);
+    assert.equal(r.code, 0, r.stdout);
     has(r.stdout, "pre-flight: the lanes are held off for a sweep of shared code");
     has(r.stdout, "Fix: `just fleet on`");
   });

@@ -109,7 +109,7 @@ export function start(f: Fleet, args: string[]): number {
   if (typeof u === "string") { console.error(`fleet: ${u}`); return 2; }
   rest = u.rest;
   // The known traps, printed before any lane starts (fleet-preflight.ts); --strict refuses on one.
-  { const p = startPreflight(f, ms, rest); if (typeof p === "number") return p; rest = p; }
+  { const p = startPreflight(f, ms, want, rest); if (typeof p === "number") return p; rest = p; }
   if (!rest.includes("--max")) rest = [...rest, "--max", "1000"];
   // A run starts when no lane anywhere is running: \`fleet summary\` starts from there by
   // default, and the lane counts an earlier run's starts gave are forgotten. (A machine ssh
