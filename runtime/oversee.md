@@ -600,7 +600,7 @@ files with newer ones from the store: older copies only, deleted at once).
 A set-aside copy is settled by rule (`just store --help`), never by a unit
 or a question: `store-aside-removed` and `store-aside-kept` are the report's
 lines for it. A set nothing accounts for (`just store aside` says "stays")
-holds all of what its copy down replaced. If it turns out to be work
+holds what its copy down replaced that wasn't the store's own. If it turns out to be work
 someone needs (a unit finds its group's outputs gone), `just store aside
 put-back <set>` on that machine puts it back over the group's copy, and it
 reaches the store with the next copy back. Never copy into `work/` or the

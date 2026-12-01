@@ -76,6 +76,10 @@ describe("a lease taken by hand, outputs written with no marks, the lease left s
   });
   test("  and the two ways out, on that machine", () => { has(a.events(), "`just store take f3 --new --keep` keeps that work"); has(a.events(), "`just store take f3 --new --replace` lets the store's copy replace it"); });
   test("  which wakes the overseer", () => { assert.ok(!EVENTS_SUMMARY.includes("store-unseen")); });
+  test("  a CI run's take is refused the same way, and marks nothing", () => {
+    assert.equal(store(a, ["take", "f3", "--mark", "ci", pid, "--new"]).code, 2);
+    assert.deepEqual([copyOf(a, "f3"), marksOf(a, "f3")], [hand, ["f3.refused"]]);
+  });
   test("the loop gives the unit back", () => {
     a.loop(["--max", "1", "--hours", "0.004"]);
     has(a.events(), "store-down\tcouldn't copy f3's data down to a for Unit u1 of f3 (f3/u1)");
@@ -129,20 +133,69 @@ describe("take --keep: the store's copy comes down under the work, which then go
 // The work kept is what changed here. A file still as the copy was stamped is the store's own
 // older copy: another machine's newer one takes its place, and isn't put back over.
 describe("take --keep over a copy the store has moved on from", () => {
-  test("the file changed here is kept, and the file another machine rebuilt since is the store's", () => {
-    group("f9"); f.onStore("f9");
-    assert.equal(store(c, ["take", "f9", "--new"]).code, 0);
-    write(st("groups/f9/out/pad.bin"), "rebuilt on another machine\n"); touch(st("groups/f9/out/pad.bin"), Date.parse("2026-03-01T00:00:00Z"));
-    write(st("stamps/f9.json"), '{"unit":"f9/other","commit":"y","host":"d","at":"2026-03-02T00:00:00Z","bytes":27}\n');
-    write(c.at("work/out/f9/hand.txt"), "written by hand since\n");
-    assert.equal(store(c, ["take", "f9", "--new"]).code, 2);
-    const r = store(c, ["take", "f9", "--new", "--keep"]);
+  // A copy stamped from the store; then another machine rebuilds pad.bin and names.gen (which a
+  // pipeline step rebuilds) and copies back; then a file is written here by hand. mark: the copy
+  // here owes a copy back as well.
+  const movedOn = (g: string, mark: boolean) => {
+    group(g); f.onStore(g);
+    write(st(`groups/${g}/out/names.gen`), "names, first build\n"); touch(st(`groups/${g}/out/names.gen`), OLD);
+    assert.equal(store(c, ["take", g, "--new"]).code, 0);
+    for (const [p, text] of [["pad.bin", "rebuilt on another machine\n"], ["names.gen", "names, rebuilt on another machine\n"]]) { write(st(`groups/${g}/out/${p}`), text); touch(st(`groups/${g}/out/${p}`), Date.parse("2026-03-01T00:00:00Z")); }
+    write(st(`stamps/${g}.json`), `{"unit":"${g}/other","commit":"y","host":"d","at":"2026-03-02T00:00:00Z","bytes":27}\n`);
+    write(c.at(`work/out/${g}/hand.txt`), "written by hand since\n");
+    if (mark) write(c.at(`work/.store/groups/${g}.unsent`), "");
+    assert.equal(store(c, ["take", g, "--new"]).code, 2);
+    const r = store(c, ["take", g, "--new", "--keep"]);
     assert.equal(r.code, 0, r.stderr);
-    assert.equal(`${readOr(c.at("work/out/f9/pad.bin"))}${readOr(c.at("work/out/f9/hand.txt"))}${asides(c, "f9").length}`, "rebuilt on another machine\nwritten by hand since\n0");
+  };
+  const files = (dir: string) => ["pad.bin", "names.gen", "hand.txt"].map((p) => readOr(path.join(dir, p))).join("");
+  const WANT = "rebuilt on another machine\nnames, rebuilt on another machine\nwritten by hand since\n";
+  test("the file changed here is kept, and the files another machine rebuilt since are the store's", () => {
+    movedOn("f9", false);
+    assert.equal(`${files(c.at("work/out/f9"))}${asides(c, "f9").length}`, `${WANT}0`);
   });
   test("  and so on the store, after the copy back", () => {
     assert.equal(store(c, ["release-idle"]).code, 0);
-    assert.equal(`${readOr(st("groups/f9/out/pad.bin"))}${readOr(st("groups/f9/out/hand.txt"))}`, "rebuilt on another machine\nwritten by hand since\n");
+    assert.equal(files(st("groups/f9/out")), WANT);
+  });
+  test("the same when the copy here owed a copy back", () => {
+    movedOn("f10", true);
+    assert.equal(`${files(c.at("work/out/f10"))}${asides(c, "f10").length}`, `${WANT}0`);
+    assert.equal(store(c, ["release-idle"]).code, 0);
+    assert.equal(files(st("groups/f10/out")), WANT);
+  });
+});
+
+// The say-so covers whatever the copy holds: work with old times, which no copy down is refused
+// over (unworked, each file older than the store's, it would be deleted as older copies), is kept too.
+describe("take --keep over work with old times", () => {
+  test("keeps it, though nothing in it counts as unseen", () => {
+    group("f11"); f.onStore("f11");
+    write(c.at("work/out/f11/pad.bin"), "an old build\n"); touch(c.at("work/out/f11/pad.bin"), OLD);
+    const r = store(c, ["take", "f11", "--new", "--keep"]);
+    assert.equal(r.code, 0, r.stderr);
+    assert.equal(`${readOr(c.at("work/out/f11/pad.bin"))}${fs.existsSync(c.at("work/.store/groups/f11.unsent"))}`, "an old build\ntrue");
+    hasnt(c.events(), "older copies only");
+  });
+  test("not on a machine when another holds the group's lease: nothing is copied", () => {
+    group("f12"); f.onStore("f12");
+    a.setup(["lease", "take", "f12"]);
+    write(c.at("work/out/f12/pad.bin"), "built here\n");
+    const r = store(c, ["take", "f12", "--new", "--keep"]);
+    a.setup(["lease", "release", "f12"]);
+    assert.equal(r.code, 2); has(r.stderr, "another machine holds f12's lease");
+    assert.equal(readOr(c.at("work/out/f12/pad.bin")), "built here\n");
+  });
+  test("a file here where the store has a folder: the work stays in its set, and an event says so", () => {
+    group("f13"); f.onStore("f13");
+    write(st("groups/f13/out/thing/inner.txt"), "the store's folder\n"); touch(st("groups/f13/out/thing/inner.txt"), OLD);
+    write(c.at("work/out/f13/thing"), "a file here\n");
+    const r = store(c, ["take", "f13", "--new", "--keep"]);
+    const [kept = ""] = asides(c, "f13");
+    assert.equal(r.code, 2);
+    assert.equal(`${readOr(path.join(kept, "out/thing"))}${chomp(readOr(path.join(kept, ".kind")))}`, "a file here\ncheck");
+    has(c.events(), "store-unseen\tf13's copy on c was copied down over as asked (--keep), but putting the work it held back on top failed: out/thing is a file in one and a folder in the other");
+    has(c.events(), `\`just store aside put-back ${path.basename(kept)}\``);
   });
 });
 
@@ -207,17 +260,18 @@ describe("aside put-back refuses where the set could go over work, or couldn't r
     mk(check, "check"); mk(unm, "unmerged"); write(b.at(`work/.store/aside/${unm}/.units`), "f5/x\n");
     refused(unm, "the unfinished outputs of f5/x");
   });
-  test("another machine holds the group's lease", () => {
-    a.setup(["lease", "take", "f5"]);
-    refused(check, "another machine holds f5's lease");
-    a.setup(["lease", "release", "f5"]);
-  });
   test("a copy here that isn't the store's current one", () => { refused(check, "the copy here isn't the store's current one"); has(store(b, ["aside", "put-back", check]).stderr, "`just store take f5 --new` first"); });
   test("a file in the copy changed since it was the store's", () => {
     assert.equal(store(b, ["take", "f5", "--new"]).code, 0);
-    write(b.at("work/out/f5/hand.txt"), "written by hand\n");
-    refused(check, "files in the copy here have changed since it was the store's");
-    fs.rmSync(b.at("work/out/f5/hand.txt"));
+    const kept2 = "f5-20200103-000000";   // a set that would go over pad.bin
+    write(b.at(`work/.store/aside/${kept2}/out/pad.bin`), "work\n"); write(b.at(`work/.store/aside/${kept2}/.kind`), "check\n");
+    const was = fs.readFileSync(b.at("work/out/f5/pad.bin")), t = fs.statSync(b.at("work/out/f5/pad.bin")).mtimeMs;
+    write(b.at("work/out/f5/pad.bin"), "changed by hand\n");
+    const r = store(b, ["aside", "put-back", kept2]);
+    assert.equal(r.code, 1, r.stderr); has(r.stderr, "it would go over 1 file here that changed since the copy was the store's (out/pad.bin)");
+    assert.equal(readOr(b.at("work/out/f5/pad.bin")), "changed by hand\n");
+    write(b.at("work/out/f5/pad.bin"), was); touch(b.at("work/out/f5/pad.bin"), t);
+    fs.rmSync(b.at(`work/.store/aside/${kept2}`), { recursive: true });
   });
   test("a unit's outputs waiting to land in the copy", () => {
     write(b.at("work/.store/groups/f5.unmerged.f5+y"), "f5/y\tc\n");
@@ -234,8 +288,15 @@ describe("aside put-back refuses where the set could go over work, or couldn't r
     refused(check, "a session or CI run in b-lane1 is working on f5's copy here");
     fs.rmSync(b.at("work/.store/groups/f5.dirty.b-lane1"));
   });
-  test("with none of those, the set goes back", () => {
+  test("another machine holds the group's lease", () => {
+    b.setup(["lease", "release", "f5"]); a.setup(["lease", "take", "f5"]);
+    refused(check, "another machine holds f5's lease");
+    a.setup(["lease", "release", "f5"]);
+  });
+  test("with none of those, the set goes back (over a file of its own already there: a put-back cut short, tried again)", () => {
+    write(b.at("work/out/f5/w.txt"), "work\n");
     const r = store(b, ["aside", "put-back", check]);
+    has(leases(), "f5=b");
     assert.equal(r.code, 0, r.stderr);
     assert.equal(readOr(b.at("work/out/f5/w.txt")), "work\n");
   });
@@ -256,8 +317,8 @@ describe("a file in a data path the store doesn't hold for the group", () => {
 });
 
 // A copy that owes the store a copy back, after the store moved on (this machine's lease lapsed and
-// another's work landed): set aside by the copy down as before when its files are older than the
-// store's copy, refused when they're newer.
+// another's work landed): refused when its files are newer than the store's copy. (Older, it's set
+// aside by the copy down as before: putback.test.ts, "the store moved on".)
 describe("a copy that owes a copy back to a store that moved on", () => {
   test("with a file newer than the store's copy, the copy down is refused", () => {
     write(c.at("work/out/f4/pad.bin"), crypto.randomBytes(1000));
@@ -269,11 +330,41 @@ describe("a copy that owes a copy back to a store that moved on", () => {
     const r = store(c, ["take", "f4", "--new"]);
     assert.equal(r.code, 2, r.stderr); has(c.events(), "store-unseen\tf4's copy on c holds 1 file the store never saw");
   });
+  test("  and stays refused at a take under the same lease (no --new), though the copy is worked on", () => {
+    const r = store(c, ["take", "f4"]);
+    assert.equal(r.code, 2, r.stderr); hasnt(r.stderr, "the copy here is the newest");
+  });
   test("  the file and the copy back owed stay", () => { assert.equal(`${readOr(c.at("work/out/f4/late.txt")).length > 0} ${fs.existsSync(c.at("work/.store/groups/f4.unsent"))} ${asides(c, "f4").length}`, "true true 0"); });
-  test("with the store's copy the newer one, it's set aside as before", () => {
+  test("once refused it stays refused, though another machine's copy back makes the store's copy the newer one", () => {
     write(st("stamps/f4.json"), '{"unit":"f4/z","commit":"x","host":"d","at":"2031-01-01T00:00:00Z","bytes":10}\n');
-    assert.equal(store(c, ["take", "f4", "--new"]).code, 0);
+    assert.equal(store(c, ["take", "f4", "--new"]).code, 2);
+    has(c.events(), "f4's copy on c holds work the store never saw (1 file when a copy down was first refused over it");
+    has(c.events(), "the store's copy has been written again since: f4/z from d");
+    assert.equal(`${readOr(c.at("work/out/f4/late.txt")).length > 0} ${asides(c, "f4").length}`, "true 0");
+  });
+  test("  until someone says: asked to replace it, the copy down keeps it", () => {
+    assert.equal(store(c, ["take", "f4", "--new", "--replace"]).code, 0);
     has(asides(c, "f4").map((x) => readOr(path.join(x, "out/late.txt"))).join(""), "written after");
+    assert.ok(!fs.existsSync(c.at("work/.store/groups/f4.refused")));
+  });
+});
+
+// The same for a build by hand that nothing marks: once the store's files are the newer ones, a
+// copy down would take it for older copies and delete it. Refused before, it isn't.
+describe("a build by hand, refused, then overtaken by another machine's copy back", () => {
+  test("is still refused, and still there", () => {
+    group("f14"); f.onStore("f14");
+    write(c.at("work/out/f14/pad.bin"), "built by hand\n");
+    assert.equal(store(c, ["take", "f14", "--new"]).code, 2);
+    touch(st("groups/f14/out/pad.bin"), Date.parse("2030-12-31T00:00:00Z"));
+    write(st("stamps/f14.json"), '{"unit":"f14/z","commit":"x","host":"d","at":"2031-01-01T00:00:00Z","bytes":10}\n');
+    assert.equal(store(c, ["take", "f14", "--new"]).code, 2);
+    assert.equal(readOr(c.at("work/out/f14/pad.bin")), "built by hand\n");
+  });
+  test("  and kept when the copy down is asked for", () => {
+    assert.equal(store(c, ["take", "f14", "--new", "--replace"]).code, 0);
+    assert.equal(asides(c, "f14").map((x) => readOr(path.join(x, "out/pad.bin"))).join(""), "built by hand\n");
+    hasnt(c.events(), "older copies only");
   });
 });
 

@@ -173,12 +173,13 @@ store's own older copy, replaced or deleted on the store since) and files
 matching `store.rebuilt` in `tracker/project.json` (globs over
 `<name>/<path>` of files a pipeline step rebuilds, whose differences don't
 matter, e.g. `"rebuilt": ["out/*", "proj/Cache/*.bin"]`; `just tracker
-rebuilt add <glob> --why "…"` adds one). A set that stays keeps those too,
-so it can be put back whole. A copy down is refused outright, with nothing
+rebuilt add <glob> --why "…"` adds one). A set that stays keeps the
+`store.rebuilt` files too, so it can be put back whole. A copy down is refused outright, with nothing
 copied, when the copy holds work the store never saw: files `store.rebuilt`
 doesn't match, changed since the copy was the store's and newer than the
 store's copy (event `store-unseen`, which wakes the overseer, who says which
-copy counts: `just store take <group> --new --keep` or `--replace`). A CI run writes the copy too, but
+copy counts: `just store take <group> --new --keep` or `--replace`; until
+then every copy down of the group there is refused). A CI run writes the copy too, but
 it runs main's code, so the files it wrote go into the stamp's listing when
 it ends (`store.sh clean --since`), and it copies them back to the store,
 stamped as the group's CI (`--up`), so a run or unit on another machine

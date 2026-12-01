@@ -419,7 +419,8 @@ is listed, and the lanes' CI proves it.
 - A copy down never replaces work the store never saw (lesson 49): files
   that `store.rebuilt` doesn't match, changed since the copy was last the
   store's, and newer than the store's copy. It refuses, the lane gives its
-  unit back, and the overseer is woken to say which copy counts. It goes by
+  unit back, and the overseer is woken to say which copy counts; until then
+  the copy stays refused, whatever the store's copy becomes. It goes by
   file times, which lesson 8 says never to pick a winner by; it doesn't pick
   one. A refusal deletes and copies nothing: a file only touched trips it,
   and costs a person's look. Work with old times doesn't trip it, and gets

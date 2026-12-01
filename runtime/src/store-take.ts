@@ -1,7 +1,7 @@
 // take: a claimed unit's data here, with room made for it in this machine's cache.
 import path from "node:path";
 import { lock, unlock } from "./sys.ts";
-import { holdToKeep } from "./store-aside.ts";
+import { busyHere, leaseHere } from "./store-aside.ts";
 import { copyDown, tend } from "./store-copy.ts";
 import { ciStart, dirty, gf, glock, ready, used, workedOn } from "./store-local.ts";
 import { copy } from "./store-remote.ts";
@@ -22,6 +22,8 @@ export function take(args: string[]): number {
     else if (args[i] === "--mark") { mark = [args[i + 1] ?? "", args[i + 2] ?? ""]; i += 3; }
     else i++;
   }
+  // Someone's say-so is about a copy down: it's done whether or not the lease is new.
+  if (over) isNew = true;
   // A lease held here already: the copy here is the newest once a take under it finished.
   // Waiting on the group's lock waits for another lane's copy down still under way.
   if (!isNew) {
@@ -30,7 +32,8 @@ export function take(args: string[]): number {
     if (ready(g)) log(`${g}: leased here already; the copy here is the newest`);
     // Worked on here (by a lane, or a copy back that didn't finish): newer than the store's.
     // (Also how a lease held from before .ready marks existed carries on.)
-    else if (workedOn(g)) { touch(gf(g, "ready")); log(`${g}: leased here and worked on here; the copy here is the newest`); }
+    // (Not one a copy down was refused over: that waits for someone to say, and is asked again.)
+    else if (workedOn(g) && !isFile(gf(g, "refused"))) { touch(gf(g, "ready")); log(`${g}: leased here and worked on here; the copy here is the newest`); }
     else { unlock(gl); log(`${g}: leased here, but no copy down under this lease finished; copying down`); isNew = true; }
   }
   if (isNew) {
@@ -42,8 +45,8 @@ export function take(args: string[]): number {
     rm(gf(g, "ready"));
     const rc = room(g);
     if (rc !== 0) return rc;
-    // Kept work goes back over the copy and on to the store: only where it can (holdToKeep).
-    const no = over === "keep" ? holdToKeep(g) : "";
+    // Kept work goes back over the copy and on to the store: only where it can.
+    const no = over === "keep" ? busyHere(g) || leaseHere(g) : "";
     if (no) { console.error(`store: take --keep: nothing copied: ${no}`); return 2; }
     if (copyDown(g, [], undefined, false, over) !== 0) return 2;
     unlock(cl);
