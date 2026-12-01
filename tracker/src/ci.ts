@@ -15,7 +15,7 @@ import { claimPid, procStart } from "./proc.ts";
 import { codeHead, log, readLog, touch } from "./store.ts";
 import { now, plural } from "./text.ts";
 import { addNote, expand, MAX_TITLE, name } from "./names.ts";
-import { beatsHere, capsOk, hostBeatAge, claimAlive, dataGroup, dataPaths, hasStore, newerIn, heldHere, liveLease, lockHeld, resTitle, resourceBusy } from "./machine.ts";
+import { beatsHere, capsOk, hostBeatAge, claimAlive, dataGroup, dataPaths, hasStore, newerIn, heldHere, liveLease, lockHeld, refusedHere, resTitle, resourceBusy } from "./machine.ts";
 import { derive, LABEL, scopeGroups, sentence, SETTLED } from "./status.ts";
 import { fill } from "./templates.ts";
 import type { CiCut, CiFail, CiNorun, CiRun, CiTouch, Group, State, Status, Unit } from "./types.ts";
@@ -417,6 +417,7 @@ function ciHereWhy(T: State, g: Group, { resources = true } = {}) {
   if (dg) {
     const l = liveLease(T, dg);
     if (l && l.host !== HOST) return `its data is leased by ${l.host}, which runs it`;
+    if (refusedHere(dg)) return `its data on ${HOST} holds work the store never saw, and waits for someone to say which copy counts`;
     if (!l && (env.FACTORY_LEASES !== "1" || env.FACTORY_NO_NEW_LEASE === "1")) return env.FACTORY_LEASES === "1" ? "no room here for its data" : "its data isn't leased here (the loop runs CI)";
   }
   if (resources) { const busy = ciStartUses(T, g, plan).filter((r) => resourceBusy(T, r)); if (busy.length) return `waiting for ${busy.map((r) => resTitle(T, r)).join(" and ")}`; }

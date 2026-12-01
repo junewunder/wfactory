@@ -168,12 +168,20 @@ store are deleted; failing that, the lane takes only units needing no new
 lease for half an hour. "Safe" is defined in [design.md](design.md). A copy down
 over a copy not proven to be on the store moves what it replaces into
 `work/.store/aside/`, less files the store has byte for byte and, unless a
-lane worked on the copy, files matching `store.rebuilt` in
-`tracker/project.json` (globs over `<name>/<path>` of files a pipeline step
-rebuilds, whose differences don't matter, e.g. `"rebuilt": ["out/*",
-"proj/Cache/*.bin"]`; `just tracker rebuilt add <glob> --why "…"` adds one)
-and files still as the copy was last stamped (the store's own older copy,
-replaced or deleted on the store since). A CI run writes the copy too, but
+lane worked on the copy, files still as the copy was last stamped (the
+store's own older copy, replaced or deleted on the store since) and files
+matching `store.rebuilt` in `tracker/project.json` (globs over
+`<name>/<path>` of files a pipeline step rebuilds, whose differences don't
+matter, e.g. `"rebuilt": ["out/*", "proj/Cache/*.bin"]`; `just tracker
+rebuilt add <glob> --why "…"` adds one). A set that stays keeps the
+`store.rebuilt` files too, so it can be put back whole. A copy down is refused outright, with nothing
+copied, when the copy holds work the store never saw: files `store.rebuilt`
+doesn't match, changed since the copy was the store's and newer than the
+store's copy (event `store-unseen`, which wakes the overseer, who says which
+copy counts: `just store take <group> --new --keep` or `--replace`; until
+then every copy down of the group there is refused, and no unit or CI of
+the group starts there; the group's lease stays on that machine, which
+keeps other machines off it while that machine's lanes run). A CI run writes the copy too, but
 it runs main's code, so the files it wrote go into the stamp's listing when
 it ends (`store.sh clean --since`), and it copies them back to the store,
 stamped as the group's CI (`--up`), so a run or unit on another machine
@@ -193,8 +201,9 @@ still merging or reopened doesn't count. Any other set stays where it is
 no rule removes it, and each run of the lanes it outlasts ends with one line
 for the morning summary saying what it holds and how old it is
 (`store-aside-kept`). `just store aside audit <set>` there lists what the
-store doesn't hold byte for byte, and `just store aside drop <set>` removes
-it. Such sets appear
+store doesn't hold byte for byte, `just store aside drop <set>` removes
+it, and `just store aside put-back <set>` puts it back over the group's copy
+when it turns out to be work to keep. Such sets appear
 when a copy predates the store (once per group per machine, from before the
 stamp listing) or when something wrote a group's folders
 without its lease: a unit whose data is `none` or another group's, a folder
