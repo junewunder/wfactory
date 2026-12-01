@@ -47,6 +47,19 @@ describe("long jobs", () => {
     assert.equal(near.code, 11);
   });
   test("  and says to stop the job and note it", () => { has(near.stdout, "out of time: the lane stops at"); });
+  // The stop time the overseer moved (`just fleet stop-at`, runs/.stop-at), earlier or later.
+  test("  a stop time the overseer moved earlier counts", () => {
+    fs.mkdirSync(path.join(F, "runs"), { recursive: true });
+    fs.writeFileSync(path.join(F, "runs/.stop-at"), `${now() + 3}\n`);
+    const r = long(["wait", "slow"], { add: { FACTORY_DEADLINE: String(now() + 3600), FACTORY_LONG_MARGIN: "1", FACTORY_LONG_AGAIN: "0" } });
+    assert.equal(r.code, 11);
+  });
+  test("  and one moved later", () => {
+    fs.writeFileSync(path.join(F, "runs/.stop-at"), `${now() + 3600}\n`);
+    const r = long(["wait", "slow", "--max", "2"], { add: { FACTORY_DEADLINE: String(now() + 3), FACTORY_LONG_MARGIN: "1", FACTORY_LONG_AGAIN: "0" } });
+    fs.rmSync(path.join(F, "runs/.stop-at"), { force: true });
+    assert.equal(r.code, 10);
+  });
   test("  outside a loop session there's no stop time", () => { assert.equal(long(["wait", "slow", "--max", "2"]).code, 10); });
   test("long start names the lane's stop time", () => {
     has(out(["start", "named", "--", "sleep", "1"], { FACTORY_DEADLINE: String(now() + 3600) }), "The lane stops at");

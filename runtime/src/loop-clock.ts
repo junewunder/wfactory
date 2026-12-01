@@ -6,7 +6,7 @@
 // after a reboot: the daemon then works it out from last_call itself, as the loop does.
 // The stop time is --hours's, or the one the overseer moved it to since (`just fleet stop-at`,
 // runs/.stop-at), earlier or later: the loop reads it before each unit and while it waits, a
-// session's overrun and long jobs' stop time as they poll, the daemon as it brings a lane back.
+// session's overrun as it polls, `long wait` at each call, the daemon as it brings a lane back.
 import fs from "node:fs";
 import path from "node:path";
 import { epoch } from "./sys.ts";
@@ -44,7 +44,7 @@ export class Clock {
   given = 0;            // the stop time the run started with (--hours, or the run a restart carries on)
   lastCall = 30;        // minutes before the stop time that last call begins (0: none timed)
   graceS = 900;         // seconds a session holding what CI needs gets to wrap up in last call
-  inLc = false;         // last call has begun (it doesn't end)
+  inLc = false;         // last call has begun (it ends only when the stop time moves past a timed one)
   lcTold: string | null = null;   // what last call holds back, as last said
   carried = 0;          // the last call of the run a lane brought back carries on (FACTORY_LAST_CALL_AT), 0: none
   carriedFor = 0;       // the stop time that last call was for: a moved stop time drops it

@@ -103,6 +103,20 @@ test("  without it, the options are as they were; a bad time, or --hours too, is
   assert.match(takeUntil(["--until", "yesterday"], now) as string, /in the past/);
 });
 
+// fleet stop-at's time: a time of day already past today is refused, not taken as tomorrow's
+// (as it is for --until): a slip, and tomorrow's is said so. (Today's 13:30 as now.)
+test("fleet stop-at: a time of day already past today is past; tomorrow's is said so", async () => {
+  const { date, timeAt } = await import("../src/fleet-util.ts");
+  const now = date("13:30")!, day = (d: number, h: number) => date(`${d ? "tomorrow " : ""}${h}:00`);
+  assert.equal(timeAt("13:00", now, false), "past");
+  assert.equal(timeAt("01:00", now, false), "past");
+  assert.equal(timeAt("13:00", now), day(1, 13));
+  assert.equal(timeAt("14:00", now, false), day(0, 14));
+  assert.equal(timeAt("tomorrow 1:00", now, false), day(1, 1));
+  assert.equal(timeAt("yesterday 23:00", now, false), "past");
+  assert.equal(timeAt("soonish", now, false), null);
+});
+
 // Each question once (fleet-util.ts): every lane logs a question it finds new, so the overseer
 // drops the repeats.
 const qline = (lane: number, id: string, at = "2026-11-12 03:31") => `${at}\tbox\t${lane}\tquestion\tShould it land (as it is)? (${id})`;

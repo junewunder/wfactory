@@ -356,8 +356,8 @@ end-of-run report sums them up in one line.
    resource, a session using one is told in its prompt when it goes to CI,
    and one still holding it at last call is told to wrap up and ended 15
    minutes later (`last_call_grace`). A stop time the owner names or moves later
-   ("pause at 9", "let them run till noon") is `just fleet stop-at 09:00` (and
-   the machines, if not all): the running lanes take it, earlier or later, with
+   ("pause at 9", "let them run till noon") is `just fleet stop-at 09:00` (or
+   `"tomorrow 09:00"` once 9 has passed today; and the machines, if not all): the running lanes take it, earlier or later, with
    no restart, and last call moves with it. Never pause or restart lanes to move
    a stop time. With more than
    one machine in `docs/machines.md`, tell the owner in one line: "Starting on
@@ -415,7 +415,8 @@ end-of-run report sums them up in one line.
      a real stop.
    - **"unreachable"** (ssh couldn't reach a machine): its lanes may well be
      running. Say nothing unless it lasts 30 minutes; then tell the owner.
-   - **Something due at a set time** ("check at 5 am", "pause at 7"): note
+   - **Something due at a set time** ("check at 5 am"; a stop time is `just
+     fleet stop-at`, at once): note
      the time and do it on the first wake-up after it (a timer's check-in
      is one); they come at least every 55 minutes. Never set
      a `sleep` timer for it: background commands
@@ -543,7 +544,7 @@ them.
 | "stop now" | `just fleet stop <machine>` | lanes, sessions and long jobs are killed and the machine is tidied; only what's committed or on disk survives (the lane saves its unit's work to its branch when it next starts). Leases whose last finished unit's data is on the store are released; the cut-short unit's data isn't copied back | seconds |
 | "wrap up and publish" | `just fleet last-call <machine>` | last call now: no new units; the ones in flight finish and land (one holding a resource CI needs, like the editor, is told to wrap up and is ended after `last_call_grace` minutes, 15 by default), CI runs for every group whose CI is stale, then the lanes stop | the running units (at most the grace, for those), plus CI |
 | "tell the lane on X to …" | `just fleet tell <unit id> "…"` (or `<machine>[/<lane>]`) | the running session reads it after its next tool call, and it outranks its plan; a note or a scoped decision gets there by itself | a minute or two |
-| "stop at 9", "run till noon" | at the start, `--until 09:00`; later, `just fleet stop-at 09:00 <machine>` | the running lanes stop at 9 instead (earlier or later than before), with last call half an hour before; nothing restarts, and a lane the daemon brings back keeps the new time. A timed last call already begun is off again if the new time is past it; the owner's (`just fleet last-call`) holds. A time of day passed in the last 12 hours is refused | until then |
+| "stop at 9", "run till noon" | at the start, `--until 09:00`; later, `just fleet stop-at 09:00 <machine>` | the running lanes stop at 9 instead (earlier or later than before), with last call half an hour before; nothing restarts, and a lane the daemon brings back keeps the new time. A timed last call already begun is off again if the new time is past it; the owner's (`just fleet last-call`) holds. A time of day already past today is refused: tomorrow's is `"tomorrow 09:00"` | until then |
 | "pick up the fix" (a fix to the skill is pushed) | `just fleet restart <machine>` (`--lane N` for one) | the newest pushed skill is deployed there; each running lane restarts on it when its own unit ends, or at once if it's waiting, without waiting for the others; nothing stops, and the stop time and leases carry on | the length of each lane's running unit |
 | "add / resume <machine>" | `just fleet start <machine> --until <the deadline>` | starts its lanes | a minute |
 | "N lanes on <machine> tonight" | `just fleet start <machine> --lanes N --until <the deadline>` | starts that many lanes for this run; `docs/machines.md` keeps its count, and a later start there without `--lanes` goes back to it. Lane clones past N that no loop runs in and that hold nothing origin lacks are deleted, so the next bigger start clones and builds them again | a minute |

@@ -117,8 +117,8 @@ Usage:
   factory/fleet.sh stop-at <time> [<machine>…]  move the running lanes' stop time, earlier or
                                           later ("09:00", "9am", "tomorrow 9am"), without a
                                           restart: last call moves with it (loop.sh --help). A
-                                          time of day passed in the last 12 hours is refused as
-                                          past; one passed longer ago is tomorrow's
+                                          time of day already past today is refused: tomorrow's
+                                          is "tomorrow 9am"
   factory/fleet.sh tell <machine>[/<lane>] | <unit id> <text…>
                                           a message for a running session, which reads it after
                                           its next tool call (factory/inbox.sh): every lane on a

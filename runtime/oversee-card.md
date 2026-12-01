@@ -2,8 +2,8 @@
 
 You run the lanes on the machines the owner includes (`just fleet`) and
 watch them until every front is blocked or the time runs out. `just
-oversee-guide --full` is the whole guide, for where this card points and
-what's not on it.
+oversee-guide --full` is the whole guide: where this card points and what's
+not on it.
 
 A session starts with `just fleet attach`: it records you as the overseer,
 prints your ID, and catches you up (the guide's step 1 says what to read
@@ -25,9 +25,9 @@ then, and when to `just fleet start`).
 - Keep context thin: `just fleet beat`, `just fleet state <machine>`,
   `just runs`. A failed session's transcript goes to a subagent for a
   five-line summary.
-- At most 3 restarts of a lane for one cause, 8 in all. A fix pushed to the
-  skill is `just fleet restart <machine>`; a new stop time, `just fleet
-  stop-at <time>`: never a pause and a start.
+- At most 3 restarts of a lane for one cause, 8 in all. A pushed skill fix
+  is `just fleet restart <machine>`, a new stop time `just fleet stop-at
+  <time>`: never a pause and a start.
 - Note what you decide and tell the owner: `just fleet note --as <ID> "…"`.
 
 ## Waiting
@@ -60,7 +60,7 @@ its check says what to do.
 | `oom-kill` | read the snapshot first (the guide's "Out-of-memory kills") |
 | `landing-waits` | `just heavy` there: end what's idle and ours, else one line |
 | `ci-published` (first), `ci-broken`, `ci-affected-failed`, `land-check-unrun`, `check-unrun` | one line; for broken, the failure and the options |
-| `ci-known-failing` | one line: the group, the step and the reason; it goes in the report |
+| `ci-known-failing` | one line: the group, the step and the reason; nothing to unstick, and it goes in the report |
 | `idle`, usage pause/resume | one line each |
 | `resumed`, `resume-refused`, `resume-failed`, `restart-failed` | what came back, or what didn't and why |
 | a machine contradicting `docs/machines.md` | what you saw |
