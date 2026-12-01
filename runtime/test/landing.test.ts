@@ -248,6 +248,31 @@ test("a merge the lane can't do: a merge unit for this lane, reopened, then stuc
   assert.ok(!fs.existsSync("runs/.merge-unit"));
 });
 
+// The tracker refuses text naming a unit by its bare ID (outside `code`), and the why a merge unit
+// is filed with may be a check's last line naming one: it was refused, and nothing filed (#37).
+test("  why it failed names a unit by its bare ID: each write is made again with it as code, and one refused even so is logged", () => {
+  lane(); const [l, f] = landing();
+  const id = "merge/box-lane2-g-x", tr = l.c.tr;
+  const bare = (a: string[]) => a.some((x) => /(?<![\w/.{:-])g\/y\b/.test(x.replace(/`[^`]*`/g, "")));
+  l.c.tr = (a, add) => bare(a) ? (f.calls.push(a), { code: 2, out: "", err: "the detail names g/y by a bare ID, which the owner would see as code; nothing was recorded.\n" }) : tr(a, add);
+  const why = "1 check failed: g/y's rows don't match";
+  l.fileMergeUnit("g/x", "unit/g/x", why);
+  const adds = f.calls.filter((c) => c[0] === "add-unit");
+  assert.equal(adds.length, 2);
+  assert.ok(adds[1][adds[1].indexOf("--detail") + 1].includes(`not on main: \`1 check failed: g/y's rows don't match\`.`));
+  assert.equal(f.states.get(id), "ready");
+  assert.equal(fs.readFileSync("runs/.merge-unit", "utf8"), `${id}\n`);
+  assert.deepEqual(f.logs.filter((s) => s.startsWith("tracker:")), []);
+  // Failing again: the update and the reopen go through the same way.
+  l.fileMergeUnit("g/x", "unit/g/x", why);
+  for (const verb of ["edit", "reopen"]) assert.ok(f.calls.some((c) => c[0] === verb && c.join(" ").includes("`1 check failed: g/y")), verb);
+  // A write the tracker refuses whatever it says is logged, with its reason.
+  l.c.tr = (a, add) => a[0] === "block" ? (f.calls.push(a), { code: 1, out: "", err: "tracker: no unit there\n" }) : tr(a, add);
+  l.fileMergeUnit("g/x", "unit/g/x", why);
+  assert.equal(f.calls.filter((c) => c[0] === "block").length, 2);
+  assert.ok(f.logs.includes(`tracker: couldn't block ${id}: tracker: no unit there`), f.logs.join("\n"));
+});
+
 test("a merge unit's ID: the lane and the unit, in lowercase, dashes for the rest, at most 60 characters", () => {
   lane(); const [l] = landing();
   assert.equal(l.mergeSlug("g/Some_Unit.2"), "box-lane2-g-some-unit.2");

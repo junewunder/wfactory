@@ -753,27 +753,38 @@ export class Landing {
   fileMergeUnit(u: string, b: string, why: string) {
     const { log, event, HOST, LANE, MAIN } = this.c;
     const t = `Merge main on ${HOST} lane ${LANE}`, id = `merge/${this.mergeSlug(u)}`;
-    const d = `Branch \`${b}\` holds {unit:${u}}, finished but not on main: ${why}. Merge origin/${MAIN} into that branch, settle the conflicts keeping both sides' intent, run \`just check\`, commit on the branch, then record this unit done. The loop merges the branch into main after you.`;
+    const d = (why: string) => `Branch \`${b}\` holds {unit:${u}}, finished but not on main: ${why}. Merge origin/${MAIN} into that branch, settle the conflicts keeping both sides' intent, run \`just check\`, commit on the branch, then record this unit done. The loop merges the branch into main after you.`;
     this.c.tr(["add-group", "merge", "--title", "Merges the loop couldn't do by itself", "--priority", "1000"]);
     if (!this.out(["state", id])) {
-      if (!this.ok(["add-unit", id, "--title", t, "--detail", d, "--branch", b, "--lane", `${HOST}/${LANE}`, "--check", "recorded"])) { log(`tracker: couldn't file the merge unit for ${u}`); return; }
+      if (!this.said(`file the merge unit for ${u}`, why, (w) => ["add-unit", id, "--title", t, "--detail", d(w), "--branch", b, "--lane", `${HOST}/${LANE}`, "--check", "recorded"])) return;
     } else {
       // The third failure is beyond the lanes: stuck, for the overseer, and the lane goes on with other work.
       const tf = `runs/.merge-tries-${id.replace(/\//g, "_")}`;
       const tries = (Number(cat(tf) ?? 0) || 0) + 1;
       fs.writeFileSync(tf, `${tries}\n`);
       if (tries >= 2) {
-        this.c.tr(["block", id, "--why", `Merging this branch failed three times: ${why}`]);
+        this.said(`block ${id}`, why, (w) => ["block", id, "--why", `Merging this branch failed three times: ${w}`]);
         event("stuck-merge", `${t}: merging branch ${b} into main failed three times (${why}); it waits, and the lane goes on with other work`);
         dropMergeUnits((x) => x === id);
         log(`git: ${b} failed to merge three times; ${id} is stuck, for the overseer`);
         return;
       }
-      this.c.tr(["edit", id, "--detail", d, "--branch", b]);
-      this.c.tr(["reopen", id, "--note", `Merging failed again: ${why}`]);
+      this.said(`update ${id}`, why, (w) => ["edit", id, "--detail", d(w), "--branch", b]);
+      // (A note is at most 280 characters.)
+      this.said(`reopen ${id}`, why.slice(0, 200), (w) => ["reopen", id, "--note", `Merging failed again: ${w}`]);
     }
     addMergeUnit(id);
     log(`git: ${b} couldn't be merged (${why}); filed ${t} (${id}), which this lane takes next`);
+  }
+  // A tracker write that says why, which may be a check's last line: the tracker refuses text
+  // naming a unit by its bare ID, and such a line may name one. Refused, it's made again with why
+  // as code (which may name anything); refused again, the log says so with the tracker's reason,
+  // where before the merge unit just wasn't filed and nothing said so (#37).
+  said(what: string, why: string, args: (why: string) => string[]) {
+    let r = this.c.tr(args(why));
+    if (r.code !== 0) r = this.c.tr(args(`\`${why.replace(/`/g, "'")}\``));
+    if (r.code !== 0) this.c.log(`tracker: couldn't ${what}: ${(r.err || r.out).trim().split("\n").pop() || `exit ${r.code}`}`);
+    return r.code === 0;
   }
 
   // After a session: land a finished unit, save an unfinished one.
