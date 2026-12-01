@@ -206,6 +206,9 @@ it replaces a copy, it looks for files outside `store.rebuilt`, changed
 since the copy was last the store's, and newer than the store's copy. If it
 finds any it refuses with nothing copied, the lane gives its unit back, and
 the overseer is woken with the group, the count and the newest file's time.
+The group's lease stays on that machine, and no unit of the group starts
+there, nor on another machine while that lease is alive: the three units
+here ran on the store's older copy.
 Once refused it stays refused, whatever the store's copy becomes. Nothing is
 copied back on that evidence: a newer file doesn't show the copy was made
 from the store's. The overseer says which copy counts with one

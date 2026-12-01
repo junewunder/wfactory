@@ -52,6 +52,14 @@ describe("that night: two machines, each with a leased group, and higher-ranked 
     assert.equal(queue().machines[0].next[0].why, "priority 130 (its group's); its data is on the store and moves to wren");
   });
   test("  and it agrees with next on both machines", agrees);
+  // The store's mark of a copy down refused on this machine (wren): it holds wren off the group,
+  // and says nothing of tern, whose disk it isn't.
+  test("a group whose copy down was refused here isn't next on this machine, and still is on the other", () => {
+    f.write("work/.store/groups/mpart.refused", "x\n");
+    const q = queue();
+    fs.rmSync(f.at("work/.store/groups/mpart.refused"));
+    assert.equal(`${first(q, "wren")} ${first(q, "tern")}`, "msnd/u1 mpart/u1");
+  });
   test("wren's lane takes Classic particles", () => {
     has(ok(["next", "--claim", "--json"], on("wren", { FACTORY_TAG: "q1" })), '"id":"mpart/u1"');
   });

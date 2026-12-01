@@ -10,6 +10,12 @@
 # HEAD. A push that only deletes checks nothing. The long suites (store, loop, branches) aren't
 # run here: they stay the author's to run before merging (AGENTS.md, "Tests").
 # `git push --no-verify` skips it.
+#
+# Each check has a time limit, PRE_PUSH_LIMIT seconds (300 by default, about ten times the
+# suites' usual run): a suite that hangs refuses the push once it runs out, rather than holding
+# every push from the clone. Ctrl-C stops the checks too. Where systemd is, it first checks that the user's manager starts a
+# scope within a few seconds (the suites start units, and hang when it's stuck), refusing at once
+# if it doesn't.
 set -e
 
 # What git is pushing, a line per ref: <local ref> <local sha> <remote ref> <remote sha>. A local
@@ -34,6 +40,38 @@ refuse() {
   exit 1
 }
 
+limit=${PRE_PUSH_LIMIT:-300}
+# Runs a check under the time limit (timeout(1) signals its whole process group: every test
+# file's process). Where there's no timeout(1) (macOS without coreutils), without one.
+# timeout(1) puts itself in a group of its own, out of the terminal's reach: a Ctrl-C (or a TERM)
+# to the push is passed on to it here.
+tm=$(command -v timeout || command -v gtimeout || true)
+limited() {
+  local what=$1 rc=0 t0=$SECONDS tp; shift
+  if [[ -z $tm ]]; then "$@" || rc=$?
+  else
+    "$tm" -k 10 "$limit" "$@" & tp=$!
+    trap 'kill -TERM "$tp" 2>/dev/null; wait "$tp"; exit 130' INT TERM
+    wait "$tp" || rc=$?
+    trap - INT TERM
+  fi
+  if ((rc == 124 || rc == 137)) && [[ -n $tm ]] && ((SECONDS - t0 >= limit)); then
+    echo >&2
+    echo "pre-push: $what took longer than its time limit ($limit s, PRE_PUSH_LIMIT), so it was stopped and the push is refused. A test may be hanging: if \`systemd-run --user --scope true\` hangs too, the user's systemd manager is stuck. Push with --no-verify to skip this check." >&2
+    exit 1
+  fi
+  ((rc == 0)) || refuse "$what"
+}
+
+# The user's systemd manager, which the suites start units through: a stuck one hangs them.
+# (Any other failure is left to the suites to say.)
+probe=0
+if command -v systemd-run >/dev/null && [[ -n $tm ]]; then "$tm" -k 2 5 systemd-run --user --scope --quiet true >/dev/null 2>&1 || probe=$?; fi
+if ((probe == 124 || probe == 137)); then
+  echo "pre-push: the user's systemd manager didn't start a scope within 5 s (\`systemd-run --user --scope true\`), so the suites would hang: the push is refused. Push with --no-verify to skip this check." >&2
+  exit 1
+fi
+
 # The type check runs from this worktree's node_modules, else the main checkout's.
 nm=
 if [[ -d $top/node_modules ]]; then nm=$top/node_modules
@@ -46,6 +84,9 @@ fi
 tmp=$(mktemp -d "${TMPDIR:-/tmp}/pre-push-XXXXXX")
 cleanup() {
   for wt in "$tmp"/*/; do
+    # The units its suites' files started are stopped by a reaper each, which runs from the
+    # worktree: what they leave is swept before it goes (test/lib/units.ts).
+    if [[ -f $wt/test/lib/units.ts ]]; then (cd "$wt" && "${tm:-env}" ${tm:+60} node test/lib/units.ts >/dev/null 2>&1) || true; fi
     if [[ -d $wt ]]; then git worktree remove --force "$wt" 2>/dev/null || true; fi
   done
   rm -rf "$tmp"
@@ -59,8 +100,7 @@ for sha in "${tips[@]}"; do
   ln -s "$nm" "$wt/node_modules"
   echo "pre-push: checking $(git log -1 --format='%h %s' "$sha")" >&2
   echo "pre-push: the type check (npm run typecheck)" >&2
-  (cd "$wt" && npm run -s typecheck) >&2 || refuse "the type check (npm run typecheck)"
+  (cd "$wt" && limited "the type check (npm run typecheck)" npm run -s typecheck) >&2 || exit 1
   echo "pre-push: the fast suites (node --test test/scripts/ runtime/test/ tracker/test/)" >&2
-  (cd "$wt" && node --test --test-reporter=dot test/scripts/ runtime/test/ tracker/test/) >&2 ||
-    refuse "the fast suites (node --test test/scripts/ runtime/test/ tracker/test/)"
+  (cd "$wt" && limited "the fast suites (node --test test/scripts/ runtime/test/ tracker/test/)" node --test --test-reporter=dot test/scripts/ runtime/test/ tracker/test/) >&2 || exit 1
 done

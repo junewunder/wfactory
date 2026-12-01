@@ -51,8 +51,10 @@ function refuse(g: string, rs: string, found: Unseen | null) {
 // replaces or deletes is kept, as kind "check": all of it but the files still as the copy here was
 // stamped, which are the store's own older copy and nobody's work. With "keep", that set then goes
 // straight back on top of the store's copy (putSet), before anything else can take the group.
-// The group's lock is held. 0, or 2: failed or refused.
-export function copyDown(g: string, units: string[] = [], prov = new Map<string, [string, string]>(), whole = false, over: "" | "replace" | "keep" = ""): number {
+// room: asked once the copy down is sure to go ahead (not refused, not current), for whether the
+// cache has room for it; what it says other than 0 is returned.
+// The group's lock is held. 0; 3: refused; 2: failed; or room's answer.
+export function copyDown(g: string, units: string[] = [], prov = new Map<string, [string, string]>(), whole = false, over: "" | "replace" | "keep" = "", room: () => number = () => 0): number {
   const back: string[] = [], fin: string[] = [];
   for (const x of units) if (x.startsWith("+")) { fin.push(x.slice(1)); back.push(x.slice(1)); } else back.push(x);
   const d = data([g]);
@@ -103,7 +105,9 @@ export function copyDown(g: string, units: string[] = [], prov = new Map<string,
     const there = storeNames();
     if (there === null) return 2;
     const un = unseen(g, d, rs, (name) => listed(there, name));
-    if (!over && (un || isFile(gf(g, "refused")))) { refuse(g, rs, un); return 2; }
+    if (!over && (un || isFile(gf(g, "refused")))) { refuse(g, rs, un); return 3; }
+    const fits = room();
+    if (fits !== 0) return fits;
     // Someone's say-so covers whatever the copy holds, whether or not any of it counts as unseen now.
     if (over) { forced = true; log(`${g}: copying down${un ? ` over ${plural(un.files, "file")} the store never saw` : ""}, as asked (--${over}); what it replaces or deletes is kept${over === "keep" ? ", and put back on top" : " aside"}`); }
     const j = json(rs);

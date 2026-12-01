@@ -194,7 +194,8 @@ C["ci-next"] = (a) => {
   return out(load(), q, lease);
 };
 // The loop claimed CI it couldn't start (no room for the data, a lock, pause asap): it isn't
-// running after all, and a lease the claim took goes back too (--release-lease: one taken earlier).
+// running after all, and a lease the claim took goes back too (--release-lease: one taken earlier;
+// --keep-lease: it stays, the copy down here was refused over work the store never saw).
 // --cut "<why>" [--step s]: the run had started and was cut off (pause asap, the lane stopping):
 // kept, so the morning summary and the view can say so; due again as before.
 C["ci-unclaim"] = (a) => mutate((T) => {
@@ -209,7 +210,7 @@ C["ci-unclaim"] = (a) => mutate((T) => {
   if (step && !(g.ci!.steps || []).includes(step)) die(`--step ${step}: ${g.title}'s CI has no such step (${(g.ci!.steps || []).join(", ")})`);
   if (cut) g.ci!.cut = { at: r!.at, by: r!.by, host: r!.host, ...(step ? { step } : {}), why: cut };
   T.dirty.add("group:" + g.id); log(T, "ci-unclaim", null, cut ? `${g.title}: CI cut off${step ? ` at ${step}` : ""}: ${cut}` : `${g.title}: CI given back unstarted`, { more: { group: g.id, ...(step ? { step } : {}) } });
-  giveBackLease(T, g, !!o["release-lease"]);
+  if (!o["keep-lease"]) giveBackLease(T, g, !!o["release-lease"]);
   return 0;
 });
 // A run given back gives back the lease its claim took (noRoom: one taken earlier too), unless a

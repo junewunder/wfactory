@@ -217,6 +217,15 @@ describe("the review is this machine's; a step's runs count once", () => {
     assert.equal(JSON.parse(run(["--json"], env, d).out).figures["ci.step.lint.secs"], 50);
     has(r.out, "CI step lint: 0 runs, 0 failed (—); takes about 1 min (the median of 2 passing runs in the heavy-job history)");
   });
+  // Since #13 a step's runs are kept under one key, its command with nothing of the run in it
+  // (the timing file is in the environment); the per-run keys from before stay on machines.
+  test("  a step's runs under its one key count beside the per-run keys from before", () => {
+    const h = path.join(d, "jobs/history.json"), j = JSON.parse(fs.readFileSync(h, "utf8"));
+    j["fx\tbash -c SECONDS=0; \"$@\"; rc=$?; echo \"$SECONDS\" > \"$FACTORY_CI_SECS\"; exit $rc ci-step timeout 600 bash -c make lint"] = { peaks: [1e8], secs: [80, 100, 120] };
+    fs.writeFileSync(h, JSON.stringify(j));
+    assert.equal(JSON.parse(run(["--json"], env, d).out).figures["ci.step.lint.secs"], 80);
+    has(run([], env, d).out, "CI step lint: 0 runs, 0 failed (—); takes about 1 min (the median of 5 passing runs in the heavy-job history)");
+  });
 });
 
 // Only a session whose work was lost is waste: a unit the review sent back keeps its branch and
