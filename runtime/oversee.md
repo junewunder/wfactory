@@ -324,7 +324,10 @@ end-of-run report sums them up in one line.
    thread still alive is told to stop at its next wait) and prints your ID;
    use it in every `just fleet wait` and `just fleet note`. It then shows
    what the lanes and the last overseer logged since that overseer's last
-   note, from every machine's journal it can reach, and a heartbeat. Read
+   note, from every machine's journal it can reach, and a heartbeat. Its
+   last line says whether a wait for you is running: none at first, so you
+   start one at step 3; when you attach again with your ID and one runs,
+   don't start another. Read
    `AGENTS.md`, `docs/machines.md` and the spec, then run
    `just status`, `just questions`, `just fleet usage` and `just fleet state`.
    `just fleet usage` gives each machine's reading with when it was taken,
@@ -378,7 +381,12 @@ end-of-run report sums them up in one line.
    hour your prompt cache lives. It always exits 0, and its last lines say
    why it woke, then the heartbeat, so the notice that it finished is
    enough to read. Post the heartbeat line, act, and start the next wait;
-   one beside another is refused (exit 2).
+   one beside another is refused (exit 2). News that comes again (the same
+   kind from the same machine within 30 minutes of news that woke you: a
+   machine's memory dipping and recovering, its lanes pausing for usage one
+   after another) doesn't wake you again; the next wake counts it on a line
+   "not woken for, as repeats …". That's not new news: the morning summary
+   has each one.
    In a T3 Code chat (its `schedule_task` tool is defined, perhaps
    deferred: search for it once), set a timer too, right after attaching,
    for the night you don't start the next wait or it dies: one interval
