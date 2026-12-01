@@ -161,7 +161,8 @@ ready for another machine), so a loop should look again later rather than
 stop.
 
 Environment: FACTORY_TAG (session tag; else $CLAUDE_CODE_SESSION_ID's first
-8, else "manual"), FACTORY_SESSION (full session ID, for resume),
+8, else "manual", and in a git worktree the worktree's name after it, so each
+worker of a sweep or a sprint is a session of its own), FACTORY_SESSION (full session ID, for resume),
 FACTORY_ACTOR (loop | oversee | session | owner), FACTORY_HOST (else the
 hostname), FACTORY_HOST_ONLY=1 (take only units whose host is this one, so a
 second machine leaves unpinned units to the first), FACTORY_PID (the process a
