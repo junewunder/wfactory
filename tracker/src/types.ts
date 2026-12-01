@@ -365,6 +365,9 @@ export interface Lease {
   beat?: string;
   by?: string;
   from?: string;
+  // Held by hand (`store hold`, for a sweep or a sprint): when, and by which session. A held lease
+  // never goes stale; it lasts until it's given back (`store give`, or `lease release --held`).
+  hold?: { at: string; by: string };
 }
 
 export interface LogEntry {
