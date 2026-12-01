@@ -11,7 +11,9 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 import { originFactory, cmd, has, hasnt, ago, HOST } from "../lib/index.ts";
-import { needsOwner, ownerWords } from "../../runtime/src/fleet-preflight.ts";
+import { heldByHand, needsOwner, ownerWords } from "../../runtime/src/fleet-preflight.ts";
+import { ymdHm } from "../../runtime/src/sys.ts";
+import type { State } from "../../tracker/src/types.ts";
 
 const MONTH = 30 * 24;
 // A factory past its opening, with a CI step and a store whose groups keep work/out/<group>.
@@ -258,11 +260,11 @@ describe("a group's data held by hand (store hold), left over from a sweep or a 
     r = f.run(["preflight"]);
     assert.equal(r.code, 0, r.stdout);
     has(r.stdout, `pre-flight: Group h (h)'s data is held by hand on ${HOST} (by `);
-    has(r.stdout, "so no lane works on its units until it's given back. Fix: `just store give h` on " + HOST + " copies its data back and gives the lease back");
+    has(r.stdout, "so no other machine works on it until it's given back. Fix: `just store give h` copies its data back and gives the lease back");
   });
-  test("  another machine's hold too, with the command to run there", () => {
-    has(r.stdout, "pre-flight: Group far (far)'s data is held by hand on elsewhere (by a sprint's session, since ");
-    has(r.stdout, "Fix: `just store give far` on elsewhere");
+  test("  another machine's hold too, with the time it was taken and the command to run there", () => {
+    has(r.stdout, `pre-flight: Group far (far)'s data is held by hand on elsewhere (by a sprint's session, since ${ymdHm(new Date("2026-11-30T21:00:00Z"))}), so no other machine works on it`);
+    has(r.stdout, "Fix: `just store give far` on elsewhere copies");
     assert.equal(lines(r.stdout).length, 2, r.stdout);
   });
   test("  fleet start prints it, and --strict refuses (exit 2)", () => {
@@ -274,4 +276,10 @@ describe("a group's data held by hand (store hold), left over from a sweep or a 
     f.editMain("tracker/leases.json", (j) => { j.leases = j.leases.filter((l: { id: string }) => l.id !== "far"); });
     assert.deepEqual(lines(f.run(["preflight"]).stdout), []);
   });
+});
+
+test("a hold whose time can't be read is named without one", () => {
+  const T = { leases: [{ id: "g", host: "elsewhere", at: "", hold: { at: "garbled", by: "a sweep's session" } }], groupById: new Map() } as unknown as State;
+  const [x] = heldByHand(T, "here");
+  assert.equal(x.what, "g's data is held by hand on elsewhere (by a sweep's session), so no other machine works on it until it's given back");
 });
