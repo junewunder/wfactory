@@ -87,7 +87,10 @@ everything else is the code those two run.
   owner works a factory by hand with the lanes off, each a recipe SKILL.md
   points to. Both end a worker's unit the same way (the foreman's read and
   merge, and what that merge has been checked by): a change to one's goes
-  in the other's too. What a worker does is in `runtime/worker.md`, once.
+  in the other's too. Each also has "By hand, or wide": the same pass run as
+  lanes that take only its units (`fleet start --only`, `--units`), and when
+  to pick which; those two sections change together too. What a worker does
+  is in `runtime/worker.md`, once.
 - The other step files (`docs/scaffold.md`, `docs/design-questions.md`,
   `docs/pilot.md`) and `docs/scaling-out.md` are SKILL.md moved out, read
   only when an agent reaches that step, so SKILL.md holds what every mode

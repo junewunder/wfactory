@@ -12,7 +12,7 @@ import { startPreflight } from "./fleet-preflight.ts";
 import { project } from "./oversee.ts";
 import { CLONES, DROP_CLONE, PULL_CHECKOUT, PULL_LANE, SYNC_STATE, TIDY_LANE, TIDY_MACHINE } from "./fleet-scripts.ts";
 import { cat, chomp, chomp1, lines, say, timeAt } from "./fleet-util.ts";
-import { cellLanes, laneCount, privateOf, rowFile, setCell, showLanes, type LaneCount } from "./machines.ts";
+import { cellLanes, laneCount, laneMax, privateOf, rowFile, setCell, showLanes, type LaneCount } from "./machines.ts";
 const PRIVATE = privateOf("docs/machines.md");
 import type { Fleet, Lane } from "./fleet-ctx.ts";
 
@@ -81,7 +81,59 @@ export function takeUntil(rest: string[], now: number): { rest: string[]; until:
 // machine's deploy still stops at the time asked for.
 export const hoursTo = (until: number, now: number) => ["--hours", ((until - now) / 3600).toFixed(3)];
 
-// fleet start [<machine>…] [--lanes N] [loop options]: deploy, then start each machine's lanes.
+// --only "<words>" | --units <id>…: what this start's lanes take, and nothing else (a sweep or a
+// sprint run as lanes: docs/sweep.md, docs/sprint.md). --units takes every ID up to the next
+// option, or one comma-separated list. The options without them, and what each lane's loop is
+// passed in their place (loop.sh --only, --units); or what's wrong.
+export function takeNarrow(rest: string[]): { rest: string[]; loop: string[] } | string {
+  const oi = rest.indexOf("--only"), ui = rest.indexOf("--units");
+  if (oi < 0 && ui < 0) return { rest, loop: [] };
+  if (oi >= 0 && ui >= 0) return "--only and --units both say which units the lanes take: pass one";
+  if (oi >= 0) {
+    const words = (rest[oi + 1] ?? "").trim();
+    if (!words || words.startsWith("--")) return `--only needs the words its units have, in quotes, e.g. --only "shared work" (got '${rest[oi + 1] ?? ""}')`;
+    // (Nothing else after a start's machines is a bare word: more of the words, not quoted.)
+    const more = rest[oi + 2];
+    if (more !== undefined && !more.startsWith("-")) return `--only takes its words as one argument, in quotes: --only "${words} ${more}…" (got '${more}' after it)`;
+    return { rest: [...rest.slice(0, oi), ...rest.slice(oi + 2)], loop: ["--only", words] };
+  }
+  let end = ui + 1;
+  while (end < rest.length && !rest[end].startsWith("-")) end++;
+  const ids = [...new Set(rest.slice(ui + 1, end).flatMap((x) => x.split(",")).map((x) => x.trim()).filter(Boolean))];
+  if (!ids.length) return "--units needs unit IDs, in the order to work them, e.g. --units mira/dash mira/jab";
+  return { rest: [...rest.slice(0, ui), ...rest.slice(end)], loop: ["--units", ids.join(",")] };
+}
+// What a narrowed start says before its lanes: which units they take, as the tracker has them
+// now. Or why not to start (a string for stderr): a queue ID that names no unit, a queue with
+// nothing left to do, or words no open unit has, would start lanes that stop at once.
+function narrowSaid(loop: string[]): { say: string } | string {
+  const quiet = () => {};
+  const last = (r: { out: string; err: string }) => (r.err || r.out).trim().split("\n").pop() ?? "";
+  if (loop[0] === "--units") {
+    const us: { id: string; title: string; status: string }[] = [];
+    for (const id of loop[1].split(",")) {
+      const r = trWait(["show", id, "--json"], quiet);
+      let u: { title?: string; status?: string } = {};
+      try { u = JSON.parse(r.out); } catch {}
+      if (r.code !== 0 || !u.title) return last(r) || `no unit "${id}"`;
+      us.push({ id, title: u.title, status: u.status ?? "" });
+    }
+    const name = (u: { id: string; title: string }) => `${u.title} (${u.id})`;
+    const open = us.filter((u) => !["done", "dropped"].includes(u.status));
+    if (!open.length) return `every unit of the queue is done or dropped (${us.map(name).join(", ")}), so its lanes would stop at once`;
+    return { say: `these lanes take only this queue, in this order, each unit once what it needs is done, and stop when none is left: ${us.map((u) => `${name(u)}${open.includes(u) ? "" : `, ${u.status} already`}`).join("; ")}` };
+  }
+  const r = trWait(["find", ...loop[1].split(/\s+/), "--open", "--every"], quiet);
+  const n = r.out.split("\n").filter((l) => l.startsWith("- ")).length;
+  if (r.code !== 0) return last(r) || "the tracker couldn't list the units with those words";
+  if (!n) return `no open unit has every word of "${loop[1]}", so its lanes would stop at once (\`just find ${loop[1]} --open\` lists the units with some of them)`;
+  // (A word too short or too common to match by narrows nothing: the tracker says which.)
+  const not = r.out.split("\n").find((l) => l.startsWith("(not matched by: "));
+  return { say: `these lanes take only the ${n} open unit${n === 1 ? "" : "s"} with the words "${loop[1]}" (\`just find ${loop[1]} --open --every\` lists them)${not ? ` ${not}` : ""}, and stop when none is left` };
+}
+
+// fleet start [<machine>…] [--lanes N] [--only "<words>" | --units <id>…] [loop options]: deploy,
+// then start each machine's lanes.
 export function start(f: Fleet, args: string[]): number {
   const { ME, NAMES, field, checkout, laneSpec, lanes, loopArg, deployed, takeMachines, on, sh, updateSkill, laneState, LANES_FILE, MEM_FILE, setOverride, allLanes } = f;
   // A busy tracker lock is waited out: it isn't the opening over (#109).
@@ -108,6 +160,17 @@ export function start(f: Fleet, args: string[]): number {
   const u = takeUntil(rest, epoch());
   if (typeof u === "string") { console.error(`fleet: ${u}`); return 2; }
   rest = u.rest;
+  // --only, --units: a run narrowed to some units. Checked against the tracker before any lane
+  // starts, and said; each lane's loop is passed it (after the other loop options).
+  const nw = takeNarrow(rest);
+  if (typeof nw === "string") { console.error(`fleet: ${nw}`); return 2; }
+  rest = nw.rest;
+  const narrow = nw.loop.length > 0;
+  if (narrow) {
+    const said = narrowSaid(nw.loop);
+    if (typeof said === "string") { console.error(`fleet: not started: ${said}`); return 2; }
+    say(`=== ${said.say}`);
+  }
   // The known traps, printed before any lane starts (fleet-preflight.ts); --strict refuses on one.
   { const p = startPreflight(f, ms, want, rest); if (typeof p === "number") return p; rest = p; }
   if (!rest.includes("--max")) rest = [...rest, "--max", "1000"];
@@ -123,7 +186,7 @@ export function start(f: Fleet, args: string[]): number {
   }
   for (const m of ms) {
     const count = want ?? lanes(m), spec = laneSpec(m);
-    askedFor(m, want, spec, field(m, "lanes"));
+    askedFor(m, want, spec, field(m, "lanes"), narrow);
     // A day count and a night count: every lane starts, and one past the count for the time of
     // day waits between units until it's taken in (loop-lanes.ts). --lanes N is N all day.
     const night = want === null && spec && spec.day !== spec.night ? ["--lanes", `${spec.day},${spec.night}`] : [];
@@ -142,12 +205,12 @@ export function start(f: Fleet, args: string[]): number {
       if (r.status !== 0) { say(`=== ${m} lane ${n}: couldn't make its checkout (unreachable?)`); continue; }
       const d = chomp(r.out);
       const st = laneState(m, d);
-      if (st === "running") { say(`=== ${m} lane ${n}: already running`); continue; }
+      if (st === "running") { say(`=== ${m} lane ${n}: already running${narrow ? `, as it was started: this start's ${nw.loop[0]} doesn't reach it (pause it first for a lane that takes only these units)` : ""}`); continue; }
       if (st === "unreachable") { say(`=== ${m} lane ${n}: unreachable over ssh; not started`); continue; }
       say(`=== ${m} lane ${n}`);
       sh(m, d, `${PULL_LANE}; ${SYNC_STATE}`);
       if (u.until !== null && u.until <= epoch()) { say(`=== ${m} lane ${n}: not started: its stop time has passed`); continue; }
-      const s = on(m, d, ["factory/oversee.sh", "start", ...loopArg, ...(u.until === null ? [] : hoursTo(u.until, epoch())), ...night, ...rest], { out: "capture", unset: deployed });
+      const s = on(m, d, ["factory/oversee.sh", "start", ...loopArg, ...(u.until === null ? [] : hoursTo(u.until, epoch())), ...night, ...rest, ...nw.loop], { out: "capture", unset: deployed });
       // Its output's last two lines, blank ones too (as `| tail -2`).
       const out = s.out ? chomp1(s.out).split("\n") : [];
       if (s.status !== 0) out.push(`(${m} lane ${n} didn't start)`);
@@ -161,6 +224,9 @@ export function start(f: Fleet, args: string[]): number {
 // line), kept from run to run: a start with --lanes says the file gives another count and how to
 // make N its count, and the next start without it says so again, once, so a count the owner asked
 // for isn't lost when no one carries it to the next start.
+// A count past the table's also says what limits it: each lane past the table's takes a unit only
+// while the machine's memory has room for another session (loop-room.ts). A narrowed start's
+// count (--only, --units) is its run's width and isn't kept for the next start.
 const ASKED = "runs/.fleet-asked";
 function setAsked(m: string, n: number | null) {
   const a = new Map(lines(cat(ASKED)).map((l) => l.split(" ")).filter((x) => /^[0-9]+$/.test(x[1] ?? "")).map((x) => [x[0], Number(x[1])]));
@@ -169,13 +235,15 @@ function setAsked(m: string, n: number | null) {
   fs.mkdirSync("runs", { recursive: true });
   if (a.size) fs.writeFileSync(ASKED, [...a].map(([k, v]) => `${k} ${v}\n`).join("")); else fs.rmSync(ASKED, { force: true });
 }
-function askedFor(m: string, want: number | null, spec: LaneCount | null, cell: string) {
+function askedFor(m: string, want: number | null, spec: LaneCount | null, cell: string, narrow = false) {
   const gives = spec ? showLanes(spec) : `'${cell}', which isn't a count`;
   const differs = (n: number) => !spec || spec.day !== n || spec.night !== n;
   const keep = (n: number) => `To make ${n} its count: just fleet lanes ${m} ${n}`;
   if (want !== null) {
-    if (differs(want)) say(`=== ${m}: --lanes ${want} is for this start only; docs/machines.md gives it ${gives}. ${keep(want)}`);
-    setAsked(m, differs(want) ? want : null);
+    if (differs(want)) say(`=== ${m}: --lanes ${want} is for this ${narrow ? "run" : "start"} only; docs/machines.md gives it ${gives}.${narrow ? "" : ` ${keep(want)}`}`);
+    const over = spec ? want - laneMax(spec) : 0;
+    if (over > 0) say(`=== ${m}: lane${over > 1 ? `s ${laneMax(spec!) + 1} to ${want} are` : ` ${want} is`} past that count: ${over > 1 ? "each takes" : "it takes"} a unit only while the machine's memory has room for another session (\`just heavy\` there)`);
+    if (!narrow) setAsked(m, differs(want) ? want : null);
     return;
   }
   const n = lines(cat(ASKED)).map((l) => l.split(" ")).find((x) => x[0] === m)?.[1];
@@ -301,6 +369,21 @@ export function restart(f: Fleet, args: string[]): number {
     if (on(m, d, ["factory/oversee.sh", "restart", ...loopArg, "--id", id, "--of", String(run.length)], { unset: deployed }).status !== 0)
       say(`(${m} lane ${n} wasn't asked, so no restarted event will come for ${m}; check the lanes with \`just fleet state ${m}\`)`);
   }
+  return 0;
+}
+
+// fleet stop-at <time> [<machine>…]: move the lanes' stop time, earlier or later, without a
+// restart (oversee.sh stop-at, runs/.stop-at): last call moves with it. A time of day already
+// past today is refused, not taken as tomorrow's: that's "tomorrow 09:00".
+export function stopAt(f: Fleet, args: string[]): number {
+  const { takeMachines, each, NAMES } = f;
+  const at = args[0] ?? "";
+  const t = at.startsWith("-") ? null : timeAt(at, epoch(), false);
+  if (t === null) { console.error(`fleet: stop-at needs a time, e.g. 09:00 or "tomorrow 9am" (got '${at}'; to stop now, \`fleet last-call\` or \`fleet stop\`)`); return 2; }
+  if (t === "past") { console.error(`fleet: ${at} is already past: the stop time must be later than now (tomorrow's: \`fleet stop-at "tomorrow ${at}"\`; to stop now, \`fleet last-call\` or \`fleet stop\`)`); return 2; }
+  const { ms, rest } = takeMachines(args.slice(1));
+  if (rest.length) { console.error(`fleet: no machine ${rest[0]} in docs/machines.md (${NAMES.join(" ")})`); return 2; }
+  each(ms, ["stop-at", "--at", String(t)]);
   return 0;
 }
 

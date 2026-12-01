@@ -212,7 +212,8 @@ its list stops when the list is done, with work it could still do left open.
 The lanes are the factory growing on its own. A sweep or a sprint is the
 owner working it by hand: this thread is the foreman of workers in their own
 worktrees, and merges their work itself. The lanes are off while one runs
-(`just fleet off` holds them, `just fleet on` lets go), never beside it.
+by hand (`just fleet off` holds them, `just fleet on` lets go), never
+beside it.
 
 - **"Sweep <a kind of work>"** (or "start a bunch of agents on the
   backlog", "I have usage to use up"): no planning, a full set of workers
@@ -222,6 +223,14 @@ worktrees, and merges their work itself. The lanes are off while one runs
   I'm out"): the owner's calls settled first, then a worker per unit of a
   planned queue. Read [docs/sprint.md](docs/sprint.md), all of it, and run
   it.
+
+Either can also run **wide**: as lanes that take only its units (`just
+fleet start --only "<words>"` for a sweep, `--units <id>…` for a sprint's
+queue, with `--lanes N`), so each unit lands as a lane's does, at a lane's
+cost, and this thread oversees instead of merging. Each file's "By hand, or
+wide" says when to pick which: wide when a unit's card is enough to work it
+alone, by hand when the run needs your read or the owner's answers as it
+goes.
 
 ## "Questions": the owner answers
 

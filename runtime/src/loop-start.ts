@@ -9,7 +9,7 @@ import { linkedDirs, log } from "./session.ts";
 import { epoch, tryLock } from "./sys.ts";
 import { platform } from "./os.ts";
 import { lanesOff, openingOpen, tr, trOut, trWait, type TrOut } from "./tr.ts";
-import { Clock, SAME_STOP_S } from "./loop-clock.ts";
+import { Clock, SAME_STOP_S, STOP_AT } from "./loop-clock.ts";
 import { cat, exists, isInt, json, read, rm, which } from "./loop-util.ts";
 import type { Restarted } from "./loop-restart.ts";
 import { projectFile } from "./tracker-dir.ts";
@@ -20,10 +20,14 @@ export interface Opts {
   max: number; hours: string; model: string; effort: string; mem: string; limitWait: string;
   idleWait: string; wait: boolean; awake: boolean; dry: boolean; loop: string; lastCall: string;
   lanes: LaneCount | null;   // --lanes: the machine's day and night counts (loop-lanes.ts)
+  only: string; units: string;   // --only "<words>", --units id,…: the units this run takes ("": any)
 }
+// What the run is narrowed to, as the tracker's `next` takes it (its --only, its --units); none
+// for a lane that takes whatever is next.
+export const narrowed = (o: Opts) => o.only ? ["--only", o.only] : o.units ? ["--units", o.units] : [];
 export function options(args: string[], env: NodeJS.ProcessEnv): Opts | number {
   const o: Opts = { max: 50, hours: "8", model: env.FACTORY_MODEL || "", effort: env.FACTORY_EFFORT || "", mem: env.FACTORY_MEM || "10G",
-    limitWait: "30", idleWait: env.FACTORY_IDLE_WAIT || "4", wait: true, awake: true, dry: false, loop: "", lastCall: "", lanes: null };
+    limitWait: "30", idleWait: env.FACTORY_IDLE_WAIT || "4", wait: true, awake: true, dry: false, loop: "", lastCall: "", lanes: null, only: "", units: "" };
   for (let k = 0; k < args.length; k++) {
     const a = args[k], v = () => args[++k] ?? "";
     switch (a) {
@@ -41,6 +45,14 @@ export function options(args: string[], env: NodeJS.ProcessEnv): Opts | number {
         if (!o.lanes) { console.error(`loop: --lanes needs a count: "2", or "2, 4 at night" (got '${c}')`); return 2; }
         break;
       }
+      case "--only":
+        o.only = v().trim();
+        if (!o.only) { console.error('loop: --only needs the words its units have, e.g. --only "shared work"'); return 2; }
+        break;
+      case "--units":
+        o.units = v().split(",").map((x) => x.trim()).filter(Boolean).join(",");
+        if (!o.units) { console.error("loop: --units needs unit IDs, comma-separated, in the order to work them"); return 2; }
+        break;
       case "--no-wait": o.wait = false; break;
       case "--no-awake": o.awake = false; break;
       case "--dry-run": o.dry = true; break;
@@ -50,6 +62,7 @@ export function options(args: string[], env: NodeJS.ProcessEnv): Opts | number {
         o.loop = a;
     }
   }
+  if (o.only && o.units) { console.error("loop: --only and --units both say which units to take: pass one"); return 2; }
   return o;
 }
 
@@ -155,7 +168,7 @@ export function configure(o: Opts, env: NodeJS.ProcessEnv, host: string, lane: s
 // --dry-run: what would run next, and the session's command line.
 export function dryRun(c: Config, o: Opts) {
   const a = tr(["ci-next"]); process.stdout.write(a.out);
-  const n = tr(["next"]); process.stdout.write(n.out); process.stderr.write(n.err);
+  const n = tr(["next", ...narrowed(o)]); process.stdout.write(n.out); process.stderr.write(n.err);
   const run = c.cap ? platform.cappedCmd(`${c.scope}-<tag>`, o.mem, []) : ["--unit", `${c.scope}-<tag>`, "--"];
   console.log(`${run.join(" ")} ${c.agent} ${c.args.join(" ")} ${linkedDirs(".").map((d) => `--add-dir ${d} `).join("")}${o.model ? `--model ${o.model} ` : ""}--settings runs/inbox/<tag>/settings.json --session-id <uuid> --name 'factory: <unit>' --append-system-prompt-file runs/inbox/<tag>/system.md < runs/inbox/<tag>/prompt.md`);
   console.log(`  system.md: the tag, the spec's loop section, this machine's section, the unit's card; prompt.md: factory/prompt.md for ${c.spec}`);
@@ -177,6 +190,10 @@ export function takeCheckout(c: Config, checkout: string, rs: Restarted | null):
   // A restart keeps a pause or another restart asked for meanwhile; a fresh start forgets them.
   if (!rs) rm("runs/.pause", "runs/.pause-now", "runs/.restart", "runs/.stop-now");
   rm("runs/inbox/current");
+  // A stop time the overseer moved (`just fleet stop-at`) is the run's: a restart carries it on,
+  // and a fresh start forgets it, its --hours the stop time now (a lane the daemon brings back
+  // is started with the hours left to the moved one).
+  if (!rs) rm(STOP_AT);
   // Inboxes are kept a week, for a look at what a session was told.
   try { for (const e of fs.readdirSync("runs/inbox")) { const p = `runs/inbox/${e}`; try { const st = fs.lstatSync(p); if (st.isDirectory() && Date.now() - st.mtimeMs > 8 * 86400_000) fs.rmSync(p, { recursive: true, force: true }); } catch {} } } catch {}
   // A last call (`just fleet last-call`) the lane didn't finish still holds for a lane restarted: it ends when the lane stops
@@ -221,13 +238,15 @@ export function sessionPrompt(here: string, spec: string, loop: string) {
 export function runClock(o: Opts, env: NodeJS.ProcessEnv, rs: Restarted | null, t0 = epoch()) {
   const c = new Clock();
   c.start = t0;
-  c.deadline = c.start + (Math.trunc(Number(o.hours) * 3600) || 0);
-  if (rs) { c.start = rs.start; c.deadline = rs.deadline; }
+  c.given = c.start + (Math.trunc(Number(o.hours) * 3600) || 0);
+  if (rs) { c.start = rs.start; c.given = rs.deadline; }
+  // (A stop time the overseer moved holds for a restart, which keeps runs/.stop-at: takeCheckout.)
+  c.refresh();
   c.lastCall = isInt(o.lastCall) ? Number(o.lastCall) : setting("last_call", 30);
   const lcGrace = setting("last_call_grace", 15);
   c.graceS = isInt(env.FACTORY_LAST_CALL_GRACE) ? Number(env.FACTORY_LAST_CALL_GRACE) : lcGrace * 60;
   // A lane the daemon brought back carries on its run's last call: "<at> <stop time>", for that stop time.
   const [at, d] = (env.FACTORY_LAST_CALL_AT ?? "").split(" ");
-  if (isInt(at) && isInt(d) && Math.abs(Number(d) - c.deadline) <= SAME_STOP_S) c.carried = Number(at);
+  if (isInt(at) && isInt(d) && Math.abs(Number(d) - c.deadline) <= SAME_STOP_S) { c.carried = Number(at); c.carriedFor = Number(d); }
   return c;
 }

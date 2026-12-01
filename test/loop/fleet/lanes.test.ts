@@ -34,6 +34,9 @@ describe("fleet start --lanes N: that many lanes, for this run only", () => {
   test("  saying in one line that the file gives another count, and the command that makes this one its count", () => {
     has(start, `=== ${HOST}: --lanes 2 is for this start only; docs/machines.md gives it 1 lane. To make 2 its count: just fleet lanes ${HOST} 2`);
   });
+  test("  and that the lane past the file's count goes by the machine's memory", () => {
+    has(start, `=== ${HOST}: lane 2 is past that count: it takes a unit only while the machine's memory has room for another session (\`just heavy\` there)`);
+  });
   test("  the machines file keeps its count", () => { assert.equal(readOr(mf), machines); });
   test("  the beat counts both lanes", () => { has(out(["beat"]), "2 busy, 0 waiting, 0 stopped"); });
   test("  naming each lane's unit by lane", () => { has(out(["beat"]), `${HOST}/2: Unit l`); });

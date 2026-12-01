@@ -118,6 +118,18 @@ export function rankUnits(T: State, q: string, units: Unit[] = [...T.byId.values
   return units.map((u) => { const named = share(`${u.id.replace(/[/.-]/g, " ")} ${u.title}`); return [u, (named + share(`${u.id.replace(/[/.-]/g, " ")} ${u.title} ${expand(T, u.detail)}`)) / 2] as [Unit, number]; })
     .filter(([, s]) => s > 0).sort((x, y) => y[1] - x[1]);
 }
+// Whether a unit has every one of some words, read as rankUnits reads them (its ID's, title's and
+// detail's words, endings cut): `find --every`, and what lanes narrowed by `next --only` take.
+// One word of a sentence is in half the tracker; all of them name the work.
+export function hasEveryWord(T: State, q: string): (u: Unit) => boolean {
+  const Q = stems(q);
+  return (u) => {
+    if (!Q.size) return false;
+    const W = stems(`${u.id.replace(/[/.-]/g, " ")} ${u.title} ${expand(T, u.detail)}`);
+    for (const w of Q) if (!W.has(w)) return false;
+    return true;
+  };
+}
 export const isOpen = (q: Question) => !q.answer && !q.withdrawn;
 export const findQ = (T: State, ref: string): Question => T.questions.find((q) => q.id === ref || q.id === "q/" + ref) || die(`no question "${ref}" (tracker questions --all lists them)`);
 export const findD = (T: State, ref: string): Decision | undefined => T.decisions.find((d) => d.id === ref || d.id === "d/" + ref);

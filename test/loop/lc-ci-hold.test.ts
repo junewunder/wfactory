@@ -152,3 +152,49 @@ describe("in the owner's last call, due CI runs at once, shared work in flight o
   });
   test("  the shared work was still in flight", () => { assert.equal(state("gs/three"), "doing"); });
 });
+
+// The stop time moved (`just fleet stop-at`, runs/.stop-at) while CI is held: the hold goes by the
+// new one. Group F's CI took 20 minutes last time; Shared three is still in flight on b. Last call
+// at 3600 s for a stop at 7200 s: F waits (until 5400 s). The stop moved to 5100 s leaves too
+// little time to wait, so F runs at once; moved past last call to 4 hours, last call is called
+// off and G's due CI runs as it would outside it.
+const moveStop = (r: Run, t: number) => { fs.mkdirSync(a.at("runs"), { recursive: true }); fs.writeFileSync(a.at("runs/.stop-at"), `${r.t0 + t}\n`); };
+describe("the stop time moved earlier while CI is held: the hold goes by the new stop, and the CI runs", () => {
+  let r: Run, before = "";
+  test("held, then the stop moved earlier: F's CI runs", async () => {
+    passed("gf", "Group F", 1200);
+    touches("gf");
+    r = await intoLastCall("f");
+    before = r.out();
+    moveStop(r, 5100);
+    await r.at(3700);
+    await r.until("ci: Group F (gf): lc");
+    fs.writeFileSync(a.at("runs/.pause"), "");
+    await r.at(3710);
+    await r.end();
+    fs.rmSync(a.at("runs/.stop-at"), { force: true });
+  });
+  test("  F waited before", () => { has(before, "last call: CI of Group F waits for shared work in flight to land"); });
+  test("  ran once, with the shared work still in flight", () => { assert.equal(runs("gf"), 1); assert.equal(state("gs/three"), "doing"); });
+});
+describe("the stop time moved past last call while CI is held: last call is off, and the CI runs", () => {
+  let r: Run, before = "";
+  test("held, then last call called off: G's CI runs", async () => {
+    passed("gg", "Group G", 1200);
+    touches("gg");
+    r = await intoLastCall("g");
+    before = r.out();
+    moveStop(r, 4 * 3600);
+    await r.at(3700);
+    await r.until("ci: Group G (gg): lc");
+    // (Then the lane pauses: outside last call it would take Shared four, whose landing would
+    // touch G again.)
+    fs.writeFileSync(a.at("runs/.pause"), "");
+    await r.at(3710);
+    await r.end();
+    fs.rmSync(a.at("runs/.stop-at"), { force: true });
+  });
+  test("  G waited before", () => { has(before, "last call: CI of Group G waits for shared work in flight to land"); });
+  test("  last call was called off", () => { has(r.out(), "last call is off: the stop time moved to"); });
+  test("  G's CI ran once", () => { assert.equal(runs("gg"), 1); });
+});

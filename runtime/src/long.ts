@@ -8,6 +8,7 @@ import { oom } from "./capped.ts";
 import { capOk, recordRun, sizes, statusLines, takeTurn, writeEnded, type Reason } from "./heavy.ts";
 import { enterRoot, epoch, hm, runFg, status, tail, ymdHms, asksHelp } from "./sys.ts";
 import { machineOomSince, platform } from "./os.ts";
+import { stopTime } from "./loop-clock.ts";
 
 export const HELP = `
 long.sh — run a long job detached and memory-capped, and wait on it in
@@ -54,9 +55,9 @@ limit: --max, else $FACTORY_LONG_WAIT, else 540 seconds. A job killed over its
 cap, or by the whole machine running out, says so in \`wait\`, and an
 \`oom-kill\` event tells the overseer (capped.sh).
 The stop time: in a loop session, $FACTORY_DEADLINE (the loop's --hours, epoch
-seconds). \`wait\` returns
-11 once it's under $FACTORY_LONG_MARGIN seconds away (default 900), so the
-session has time to wrap up before the loop ends it. Asked again after that,
+seconds), or the one the overseer moved it to since (\`just fleet stop-at\`).
+\`wait\` returns 11 once it's under $FACTORY_LONG_MARGIN seconds away (default
+900), so the session has time to wrap up before the loop ends it. Asked again after that,
 it waits $FACTORY_LONG_AGAIN seconds (default 60) before saying so again.`;
 
 const D = "runs/long";
@@ -78,10 +79,11 @@ const nameOk = (n: string) => {
   return false;
 };
 
-// The lane's stop time (epoch seconds), or null outside a loop session.
-function stopTime(env: NodeJS.ProcessEnv): number | null {
+// The lane's stop time (epoch seconds), or null outside a loop session: $FACTORY_DEADLINE, or
+// the one the overseer moved it to since (runs/.stop-at, `just fleet stop-at`).
+function laneStop(env: NodeJS.ProcessEnv): number | null {
   const d = env.FACTORY_DEADLINE ?? "";
-  return /^[0-9]+$/.test(d) ? Number(d) : null;
+  return /^[0-9]+$/.test(d) ? stopTime(Number(d)) : null;
 }
 
 // The last lines of a job's output, indented, as `wait` shows them.
@@ -164,7 +166,7 @@ function start(args: string[], unit: (n: string) => string, root: string, env: N
     { mem, log, onEnd: [process.execPath, MAIN, "long", "stopped", n, mem], unset: DISPLAYS.filter((v) => !env[v]) });
   if (rc !== 0) return rc;
   console.log(`started ${n} (capped at ${mem}). \`just long wait ${n}\` until it's done; never end your turn while it runs.`);
-  const st = stopTime(env);
+  const st = laneStop(env);
   if (st !== null) console.log(`The lane stops at ${hm(new Date(st * 1000))}. If ${n} won't finish well before then, stop it now (\`just long stop ${n}\`) and split the unit instead.`);
   return 0;
 }
@@ -202,7 +204,7 @@ async function wait(args: string[], unit: (n: string) => string, env: NodeJS.Pro
   const exitFile = `${D}/${n}.exit`, oomFile = `${D}/${n}.oom`;
   const exited = () => fs.existsSync(exitFile);
   const active = () => platform.jobRunning(unit(n));
-  const t0 = epoch(), st = stopTime(env);
+  const t0 = epoch(), st = laneStop(env);
   const cut = st === null ? null : st - Number(env.FACTORY_LONG_MARGIN || 900);
   // Told already and asking again: don't answer at once, or a session that keeps asking spins.
   if (cut !== null && t0 >= cut && !exited() && active()) await sleep(Number(env.FACTORY_LONG_AGAIN || 60) * 1000);

@@ -103,6 +103,20 @@ test("  without it, the options are as they were; a bad time, or --hours too, is
   assert.match(takeUntil(["--until", "yesterday"], now) as string, /in the past/);
 });
 
+// fleet stop-at's time: a time of day already past today is refused, not taken as tomorrow's
+// (as it is for --until): a slip, and tomorrow's is said so. (Today's 13:30 as now.)
+test("fleet stop-at: a time of day already past today is past; tomorrow's is said so", async () => {
+  const { date, timeAt } = await import("../src/fleet-util.ts");
+  const now = date("13:30")!, day = (d: number, h: number) => date(`${d ? "tomorrow " : ""}${h}:00`);
+  assert.equal(timeAt("13:00", now, false), "past");
+  assert.equal(timeAt("01:00", now, false), "past");
+  assert.equal(timeAt("13:00", now), day(1, 13));
+  assert.equal(timeAt("14:00", now, false), day(0, 14));
+  assert.equal(timeAt("tomorrow 1:00", now, false), day(1, 1));
+  assert.equal(timeAt("yesterday 23:00", now, false), "past");
+  assert.equal(timeAt("soonish", now, false), null);
+});
+
 // Each question once (fleet-util.ts): every lane logs a question it finds new, so the overseer
 // drops the repeats.
 const qline = (lane: number, id: string, at = "2026-11-12 03:31") => `${at}\tbox\t${lane}\tquestion\tShould it land (as it is)? (${id})`;
@@ -118,4 +132,40 @@ test("one told before is dropped, and the ones kept are added to what's told", (
 test("the question is the ID its line ends with, not a parenthesis in its title", () => {
   assert.equal(questionOf(qline(1, "q/land")), "q/land");
   assert.equal(questionOf("2026-11-12 03:40\tbox\t2\tstuck\tUnit (g/u): stuck"), null);
+});
+
+test("fleet start --only, --units: what its lanes take, taken out of the loop's options and passed to each lane's loop", async () => {
+  const { takeNarrow } = await import("../src/fleet-lanes.ts");
+  assert.deepEqual(takeNarrow(["--hours", "6"]), { rest: ["--hours", "6"], loop: [] });
+  assert.deepEqual(takeNarrow(["--only", "shared  work", "--hours", "6"]), { rest: ["--hours", "6"], loop: ["--only", "shared  work"] });
+  // A queue: every ID up to the next option, in the order given; a comma-separated list too.
+  assert.deepEqual(takeNarrow(["--model", "sonnet", "--units", "g/a", "h/b", "g/c", "--hours", "6"]), { rest: ["--model", "sonnet", "--hours", "6"], loop: ["--units", "g/a,h/b,g/c"] });
+  assert.deepEqual(takeNarrow(["--units", "g/a,h/b", "g/c"]), { rest: [], loop: ["--units", "g/a,h/b,g/c"] });
+  // (A unit named twice is worked once, where it first comes.)
+  assert.deepEqual(takeNarrow(["--units", "g/a", "g/b", "g/a"]), { rest: [], loop: ["--units", "g/a,g/b"] });
+});
+
+test("  both, or one with nothing after it, is refused", async () => {
+  const { takeNarrow } = await import("../src/fleet-lanes.ts");
+  assert.match(takeNarrow(["--only", "shared", "--units", "g/a"]) as string, /pass one/);
+  assert.match(takeNarrow(["--only"]) as string, /needs the words/);
+  assert.match(takeNarrow(["--only", "--hours", "6"]) as string, /needs the words/);
+  // Words not quoted: the second isn't passed on to the loop as something else.
+  assert.match(takeNarrow(["--only", "shared", "work", "--hours", "6"]) as string, /takes its words as one argument, in quotes: --only "shared work…"/);
+  assert.match(takeNarrow(["--units", "--hours", "6"]) as string, /needs unit IDs/);
+  assert.match(takeNarrow(["--units"]) as string, /needs unit IDs/);
+});
+
+test("loop.sh --only, --units: read as the tracker's next takes them; both, or an empty one, is refused", async () => {
+  const { options, narrowed } = await import("../src/loop-start.ts");
+  const o = (a: string[]) => { const r = options(a, {}); assert.ok(typeof r !== "number"); return narrowed(r); };
+  assert.deepEqual(o(["--hours", "2"]), []);
+  assert.deepEqual(o(["--only", "shared work"]), ["--only", "shared work"]);
+  assert.deepEqual(o(["--units", "g/a, g/b,,g/c"]), ["--units", "g/a,g/b,g/c"]);
+  const err = console.error; console.error = () => {};
+  try {
+    assert.equal(options(["--only", "x", "--units", "g/a"], {}), 2);
+    assert.equal(options(["--only", " "], {}), 2);
+    assert.equal(options(["--units", ","], {}), 2);
+  } finally { console.error = err; }
 });

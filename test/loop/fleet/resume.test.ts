@@ -152,6 +152,39 @@ describe("the daemon after the machine went down: a cut-off lane is brought back
     fs.rmSync(LCFILE, { force: true });
     assert.ok(!events().includes("in its last call"), events());
   });
+  // A stop time the overseer moved (`just fleet stop-at`, runs/.stop-at in the lane): the lane
+  // comes back with the hours left to it, earlier or later than its record's, and its new run
+  // has it for its own (the file's gone, its record says it).
+  const STOP_AT = path.join(L1, "runs/.stop-at");
+  const moveTo = (t: number) => { fs.mkdirSync(path.join(L1, "runs"), { recursive: true }); fs.writeFileSync(STOP_AT, `${t}\n`); };
+  const h8 = hold("g/res8");
+  test("  to a stop time the overseer moved earlier", async () => {
+    setup(["add-unit", "g/res8", "--title", "Unit res eight"]);
+    cutOff(now + 7200, [], 0);
+    moveTo(now + 3600);
+    dmn(["start"]);
+    await fileHas(EVENTS, "\tresumed\t", 30);
+    await h8.held();
+  });
+  test("    saying so", () => { has(events(), `left (until ${hm(new Date((now + 3600) * 1000))})`); });
+  test("    its new run's own", () => {
+    const d = Number(lrec().deadline);
+    fleet(["stop"]); h8.go(); setup(["drop", "g/res8", "--why", "test"]);
+    assert.ok(Math.abs(d - (now + 3600)) <= 120, `its record's deadline ${d}, not ${now + 3600}`);
+    assert.ok(!fs.existsSync(STOP_AT));
+  });
+  const h9 = hold("g/res9");
+  test("  to one moved later, though its record's has passed", async () => {
+    setup(["add-unit", "g/res9", "--title", "Unit res nine"]);
+    cutOff(now - 60, [], 0);
+    moveTo(now + 3600);
+    dmn(["start"]);
+    await fileHas(EVENTS, "\tresumed\t", 30);
+    await h9.held();
+    fleet(["stop"]); h9.go(); setup(["drop", "g/res9", "--why", "test"]);
+    fs.rmSync(STOP_AT, { force: true });
+    has(events(), `left (until ${hm(new Date((now + 3600) * 1000))})`);
+  });
   // The owner's last call (wrap up and publish) ends the night: the lane stays down.
   test("  not once the owner's last call had begun", async () => {
     fs.mkdirSync(path.join(L1, "runs"), { recursive: true }); fs.writeFileSync(path.join(L1, "runs/.last-call"), "");

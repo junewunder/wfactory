@@ -12,6 +12,8 @@
 //   still the one here, take --keep or --replace once it has moved on) and what a copy down would
 //   do (refuse, or set the work aside). Other machines' copies aren't read.
 // - The lanes held off (fleet off), which start refuses on.
+// - A group's data held by hand (store hold), on any machine: its lease never goes stale, so a hold
+//   left over from a sweep or a sprint that has ended keeps the group's units from every lane.
 // A finding stops nothing (fleet start --strict refuses on one) and wakes nobody: it's printed.
 // A resource a machine lacks isn't checked: the tracker never offers a machine a unit or CI
 // needing a capability (caps) it doesn't have, and resources (uses) aren't kept per machine.
@@ -27,7 +29,7 @@ import { groupsHere, localStamp, workedOn } from "./store-local.ts";
 import { unseen } from "./store-unseen.ts";
 import { code, listed, remoteStamp, rsync } from "./store-remote.ts";
 import type { Data } from "./store-util.ts";
-import { ymdHm } from "./sys.ts";
+import { host, ymdHm } from "./sys.ts";
 import { say } from "./fleet-util.ts";
 import type { Fleet } from "./fleet-ctx.ts";
 
@@ -88,6 +90,22 @@ export function needsOwner(text: string, words: string[]): boolean {
   return new RegExp(`${not}need(?:s|ed)? ${w}(?:'s|’s) hands\\b|(?<!(?:n't|not|never|no longer|no) need(?:s|ed)? )(?<!without )\\b${w}(?:'s|’s) hands\\b|${not}\\bneeds ${w}\\b|\\bonly ${w} can\\b`, "i").test(text);
 }
 
+// The leases held by hand (store hold), every machine's: each a finding naming the group, who holds
+// it and since when, and the command that gives it back, run on the machine that holds it. (As
+// fleet on's warning says it: the holding machine's own lanes work under the lease; it's every
+// other machine it keeps off, and the work in it off the store.)
+export function heldByHand(T: State, me = host()): Finding[] {
+  return T.leases.filter((l) => l.hold).map((l) => {
+    const t = T.groupById.get(l.id)?.title, name = t && t !== l.id ? `${t} (${l.id})` : l.id;
+    const since = Date.parse(l.hold!.at), mine = l.host === me;
+    const unsent = mine && fs.existsSync(`work/.store/groups/${l.id}.unsent`);
+    return {
+      what: `${name}'s data is held by hand on ${l.host} (by ${l.hold!.by || "a session"}${Number.isNaN(since) ? "" : `, since ${ymdHm(new Date(since))}`})${unsent ? ", and its copy here isn't on the store yet" : ""}, so no other machine works on it until it's given back`,
+      fix: `\`just store give ${l.id}\`${mine ? "" : ` on ${l.host}`} copies its data back and gives the lease back`,
+    };
+  });
+}
+
 // What's at the head of each machine's queue (of those named), and the heads that need the owner:
 // its first unit, also when due CI goes before it.
 function heads(ms: string[]): { lines: string[]; findings: Finding[] } {
@@ -142,6 +160,7 @@ export function preflight(ms: string[], { days = IDLE_DAYS, hold = true } = {}):
   const findings: Finding[] = [];
   const off = hold ? lanesOff((a) => tracker(a)) : "";
   if (off) findings.push({ what: off, fix: "`just fleet on`" });
+  findings.push(...(withState((T) => heldByHand(T), findings) ?? []));
   const idle = withState((T) => idleCi(T, days), findings) ?? [];
   if (idle.length) {
     const shown = idle.slice(0, 8).map((g) => `${g.title} (${g.id})`).join(", ") + (idle.length > 8 ? `, and ${idle.length - 8} more` : "");

@@ -29,6 +29,9 @@ export const slugify = (s: string, max = 40) => {
 };
 export const STOP = new Set("the and for with that this should does from into what which when will would have has are was were can not use one two any all our its it's".split(" "));
 export const words = (s: string | undefined) => new Set((s || "").toLowerCase().match(/[a-z0-9]{3,}/g)?.filter((w) => !STOP.has(w)) || []);
+// The words of some text that words() leaves out: under three letters, or too common to tell
+// units apart. What a search by every word (find --every, next --only) can't match by.
+export const unmatched = (s: string | undefined) => { const W = words(s); return [...new Set((s || "").toLowerCase().match(/[a-z0-9]+/g) || [])].filter((w) => !W.has(w)); };
 export const overlap = (a: string, b: string) => { const A = words(a), B = words(b); if (!A.size || !B.size) return 0; let n = 0; for (const w of A) if (B.has(w)) n++; return n / Math.min(A.size, B.size); };
 export const list = (s: unknown): string[] => (Array.isArray(s) ? s : String(s ?? "").split(",")).map((x) => String(x).trim()).filter(Boolean);
 export const plural = (n: number, one: string, many = one + "s") => `${n} ${n === 1 ? one : many}`;
