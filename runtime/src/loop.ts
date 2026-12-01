@@ -392,16 +392,22 @@ export class Loop {
       // stale. The time goes to the machine's last-call file, for its daemon (loop-clock.ts).
       if (!k.inLc && k.lastCall > 0) k.publish(log);
       if (!k.inLc && k.inLastCall()) {
-        k.inLc = true; env.FACTORY_LAST_CALL = "1";
+        // (A lane restarted in last call keeps when it began, as does one the daemon brought back
+        // into it: the groups that ran since stay so.)
+        k.inLc = true; env.FACTORY_LAST_CALL = "1"; env.FACTORY_LAST_CALL_SINCE ||= String(exists("runs/.last-call") || k.lastCall <= 0 ? epoch() : Math.min(epoch(), k.lcAt()));
         this.heldBack();
         log(`last call${exists("runs/.last-call") ? " (just fleet last-call)" : `, stopping at ${hmAt(k.deadline)}`}: no new units${exists("runs/.last-call") ? "" : " that would make CI here run again"}; work in flight lands, then CI runs for every group whose CI is stale`);
       } else if (k.inLc && !exists("runs/.last-call") && !k.inLastCall()) {
         // The stop time moved past its last call (`just fleet stop-at`): the timed last call that
         // began is over, and units start again until the new one. (The owner's never is.)
-        k.inLc = false; k.lcTold = null; delete env.FACTORY_LAST_CALL;
+        k.inLc = false; k.lcTold = null; delete env.FACTORY_LAST_CALL; delete env.FACTORY_LAST_CALL_SINCE;
         log(`last call is off: the stop time moved to ${hmAt(k.deadline)}, so units start again until last call at ${hmAt(k.lcAt())}`);
         k.published = 0; k.publish();
       }
+      // The stop time, for last call's hold on CI (tracker ci-next): CI waits for shared work in
+      // flight only while the runs still to come fit before it. Not in the owner's last call, which
+      // ends the night now: CI runs as it comes due.
+      if (k.inLc && !exists("runs/.last-call")) env.FACTORY_LAST_CALL_STOP = String(k.deadline); else delete env.FACTORY_LAST_CALL_STOP;
       if (this.mainRed()) break;
 
       // ---- a lane past its machine's count for the time of day waits for it (loop-lanes.ts)

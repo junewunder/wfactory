@@ -5,7 +5,7 @@ import { codeHead, load, log, mutate } from "../store.ts";
 import { NetError, die, list, now, parseArgs, str } from "../text.ts";
 import { autoIds, checkText, resolve } from "../names.ts";
 import { capsOk, claimAlive, dataGroup, dropLease, leaseOf, liveLease, takeLease } from "../machine.ts";
-import { ciCmds, ciData, ciFixPassed, ciFixUnit, ciLand, ciSplit, ciOutcome, ciPick, ciPlan, ciRunRecord, ciStartUses, ciState, ciSteps, ciText, ciTouch, ciUnits, norunNow, publishing, short, type CiPick } from "../ci.ts";
+import { ciCmds, ciData, ciFixPassed, ciFixUnit, ciLand, ciSplit, ciOutcome, ciPick, ciPlan, ciRunRecord, ciStartUses, ciState, ciSteps, ciText, ciTouch, ciUnits, lastSecs, norunNow, publishing, short, type CiPick } from "../ci.ts";
 import { derive, scopeGroups } from "../status.ts";
 import { C } from "./registry.ts";
 import type { CiNorun, Group, State } from "../types.ts";
@@ -14,12 +14,6 @@ const ciGroup = (T: State, id: string | undefined): Group => {
   const g = T.groupById.get(id!) || die(`no group "${id ?? ""}" (${T.groups.map((x) => x.id).join(", ")})`);
   if (!g.ci) die(`${g.title} (${g.id}) has no CI (\`just tracker edit-group ${g.id} --ci <step>,…\` turns it on)`);
   return g;
-};
-// How long a group's last run took (seconds), or null.
-// (The longer of its last pass and last failure: a failure can end at the first step.)
-const lastSecs = (g: Group) => {
-  const t = [g.ci!.passed?.secs, g.ci!.failed?.secs].filter((x): x is number => typeof x === "number");
-  return t.length ? Math.max(...t) : null;
 };
 // Whether this machine runs g's CI tonight, as last call plans for it: pinned here (or to no
 // machine), its steps' caps here, and its data (if it's on the store) leased here or by no one.

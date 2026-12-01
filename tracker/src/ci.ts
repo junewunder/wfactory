@@ -13,7 +13,7 @@ import path from "node:path";
 import { ctx, git } from "./ctx.ts";
 import { claimPid, procStart } from "./proc.ts";
 import { codeHead, log, readLog, touch } from "./store.ts";
-import { now, plural } from "./text.ts";
+import { now, plural, since as timeOf } from "./text.ts";
 import { addNote, expand, MAX_TITLE, name } from "./names.ts";
 import { beatsHere, capsOk, hostBeatAge, claimAlive, dataGroup, dataPaths, hasStore, newerIn, heldHere, liveLease, lockHeld, refusedHere, resTitle, resourceBusy } from "./machine.ts";
 import { derive, LABEL, scopeGroups, sentence, SETTLED } from "./status.ts";
@@ -450,24 +450,88 @@ function unlandedHere(T: State, gid: string) {
   }
   return out;
 }
+// How long a group's last run took (seconds), or null.
+// (The longer of its last pass and last failure: a failure can end at the first step.)
+export const lastSecs = (g: Group) => {
+  const t = [g.ci!.passed?.secs, g.ci!.failed?.secs].filter((x): x is number => typeof x === "number");
+  return t.length ? Math.max(...t) : null;
+};
+
+// Last call's hold on CI (#48, lesson 29). In last call a group's CI ran again each time shared
+// work landed elsewhere (one night, 9 runs in 180 minutes, two groups three times each, and at
+// the stop all five still due). Shared work is a unit of a group with no CI of its own (nor on
+// a CI group's data): it reaches a group's CI only through the ci.affected hook, as it lands,
+// and which groups it touches can't be told before. So while any is in flight anywhere (in a
+// session, in review, waiting to land), due CI here waits for it, but only while the time left
+// to the stop covers every run still to come here (each group due or stale here, by how long its
+// last run took, one after another) and LC_SLACK besides; then it runs whatever is in flight. A
+// group with no run time on record isn't held (nothing says one would fit). No hook, no hold:
+// nothing landing outside a group makes its CI due. Meanwhile the lane starts no unit whose usual
+// session runs past the hold (pick), so it's free when the CI runs. The loop gives the stop time
+// in a timed last call (FACTORY_LAST_CALL_STOP; not in the owner's `fleet last-call`, which ends
+// the night now: nothing is held there) and when its last call began (FACTORY_LAST_CALL_SINCE).
+// It costs nothing per landing: it's read as the lane picks work.
+const LC_SLACK_MS = 10 * 60e3;
+const SHARED_FLIGHT = new Set<Status>(["doing", "review", "merging"]);
+const hasCi = (T: State, id: string | null | undefined) => !!id && !!T.groupById.get(id)?.ci;
+function sharedInFlight(T: State) {
+  if (!T.project.ci?.affected) return [];
+  return [...T.byId.values()].filter((u) => u.kind !== "gate" && !hasCi(T, T.groupOf.get(u.id)?.id) && !hasCi(T, dataGroup(T, u)) && SHARED_FLIGHT.has(derive(T, u).s));
+}
+// The hold now: until when (ms), and the work it waits for; null for none.
+function lcHold(T: State): { until: number; flight: Unit[] } | null {
+  const stop = Number(ctx.env.FACTORY_LAST_CALL_STOP) * 1000;
+  if (!ctx.LAST_CALL || !(stop > 0)) return null;
+  const flight = sharedInFlight(T);
+  if (!flight.length) return null;
+  const coming = scopeGroups(T).filter((g) => g.ci && ["due", "stale"].includes(ciState(T, g).s) && !ciHereWhy(T, g, { resources: false }));
+  const until = stop - coming.reduce((n, g) => n + (lastSecs(g) ?? 0) * 1000, 0) - LC_SLACK_MS;
+  return Date.now() < until ? { until, flight } : null;
+}
+// The due groups the hold keeps waiting: those with a run time on record that could run here.
+// (CI that couldn't run here anyway isn't held: its why is its own.)
+const heldOf = (T: State, due: Group[]) => due.filter((x) => lastSecs(x) !== null && !ciHereWhy(T, x, { resources: false }));
+// Until when (epoch ms) due CI here waits for shared work in flight, or null: the lane starts no
+// unit that would still be running then (pick).
+export function ciHoldUntil(T: State): number | null {
+  if (!ctx.LAST_CALL || !ctx.env.FACTORY_LAST_CALL_STOP) return null;
+  const due = scopeGroups(T).filter((g) => g.ci && ciState(T, g).s === "due");
+  const hold = due.length ? lcHold(T) : null;
+  return hold && heldOf(T, due).length ? hold.until : null;
+}
+// Did g's CI run (to a pass, a failure or "couldn't run") in this lane's last call? Such a group's
+// due CI goes after every one that hasn't: each group one run before any gets a second.
+function ranInLastCall(g: Group) {
+  const since = Number(ctx.env.FACTORY_LAST_CALL_SINCE) * 1000;
+  if (!ctx.LAST_CALL || !(since > 0)) return false;
+  return [g.ci?.passed?.at, g.ci?.failed?.at, g.ci?.norun?.at].some((at) => !!at && Date.parse(at) >= since);
+}
+
 export type CiPick =
   | { code: 0; group: Group }
   | { code: 1; wait: boolean; why: string; uses?: string[]; start?: string[] };
-// Due CI this lane can run, best first: groups leased here, then priority, order.
+// Due CI this lane can run, best first: in last call, groups that haven't run in it yet; then
+// groups leased here, then priority, order. In last call, not CI the hold above keeps waiting.
 export function ciPick(T: State, groupFilter?: string): CiPick {
-  const rank = (g: Group) => [ciData(T, g) && liveLease(T, g.id)?.host === ctx.HOST ? 0 : 1, -(g.priority || 0), g.order ?? 0];
+  const rank = (g: Group) => [ranInLastCall(g) ? 1 : 0, ciData(T, g) && liveLease(T, g.id)?.host === ctx.HOST ? 0 : 1, -(g.priority || 0), g.order ?? 0];
   const due = scopeGroups(T).filter((g) => g.ci && (!groupFilter || g.id === groupFilter) && ciState(T, g).s === "due")
     .sort((a, b) => { const A = rank(a), B = rank(b); for (let i = 0; i < A.length; i++) if (A[i] !== B[i]) return A[i] - B[i]; return 0; });
-  const g = due.find((x) => !ciHereWhy(T, x));
+  // In last call, CI the hold keeps waiting.
+  const hold = due.length ? lcHold(T) : null;
+  const kept = hold ? heldOf(T, due) : [];
+  const rest = due.filter((x) => !kept.includes(x));
+  const g = rest.find((x) => !ciHereWhy(T, x));
   if (g) return { code: 0, group: g };
-  const waits = due.filter((x) => !ciHereWhy(T, x, { resources: false }));
-  const why = due.length ? `CI due: ${due.map((x) => `${x.title} (${ciHereWhy(T, x)})`).join("; ")}` : "no CI due";
+  const one = (u: Unit) => `${name(u)} ${LABEL[derive(T, u).s]}${u.record?.host ? ` on ${u.record.host}` : ""}`;
+  const fl = hold?.flight ?? [];
+  const heldWhy = kept.length ? `last call: CI of ${kept.map((x) => x.title).join(", ")} waits for shared work in flight to land (${fl.slice(0, 3).map(one).join(", ")}${fl.length > 3 ? ` and ${fl.length - 3} more` : ""}), to run once after it; until ${timeOf(new Date(hold!.until).toISOString())} at the latest, to fit before the stop` : "";
+  const waits = rest.filter((x) => !ciHereWhy(T, x, { resources: false }));
+  const why = [heldWhy, rest.length ? `CI due: ${rest.map((x) => `${x.title} (${ciHereWhy(T, x)})`).join("; ")}` : kept.length ? "" : "no CI due"].filter(Boolean).join("; ");
   // In last call a lane also waits for work in flight that will make CI due here once it lands.
   const soon = ctx.LAST_CALL ? scopeGroups(T).filter((x) => x.ci && (!groupFilter || x.id === groupFilter) && ciState(T, x).s === "stale" && !ciHereWhy(T, x, { resources: false })) : [];
   // It names that work, so whoever reads the wait can tell when nothing is landing it.
   const flight = (x: Group) => {
     const c = ciState(T, x), left = c.s === "stale" ? c.left : [];
-    const one = (u: Unit) => `${name(u)} ${LABEL[derive(T, u).s]}${u.record?.host ? ` on ${u.record.host}` : ""}`;
     return `${x.title}: ${left.slice(0, 3).map(one).join(", ")}${left.length > 3 ? ` and ${left.length - 3} more` : ""}`;
   };
   if (soon.length) return { code: 1, wait: true, why: `${why}; last call: CI comes due here once work in flight lands (${soon.map(flight).join("; ")})` };
@@ -477,7 +541,7 @@ export function ciPick(T: State, groupFilter?: string): CiPick {
   // gives way to the CI).
   const blocked = waits.map((x) => ciStartUses(T, x)).filter((u) => u.some((r) => resourceBusy(T, r)));
   const start = [...new Set(blocked.flat())];
-  return { code: 1, wait: waits.length > 0, why, uses: start.filter((r) => resourceBusy(T, r)), start };
+  return { code: 1, wait: waits.length > 0 || kept.length > 0, why, uses: start.filter((r) => resourceBusy(T, r)), start };
 }
 export function ciRunRecord(T: State, g: Group) {
   const pid = claimPid();
