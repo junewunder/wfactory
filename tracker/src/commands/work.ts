@@ -4,7 +4,7 @@ import { spawnSync } from "node:child_process";
 import { ctx, git } from "../ctx.ts";
 import { claimPid, procStart } from "../proc.ts";
 import { load, loadCache, log, mutate, readLog, saveCache, hasState, touch } from "../store.ts";
-import { NetError, die, list, now, parseArgs, plural, since, str, type Args } from "../text.ts";
+import { NetError, die, list, now, parseArgs, plural, since, str, unmatched, type Args } from "../text.ts";
 import { addNote, checkEvidence, checkNote, checkText, expand, findD, findQ, groupTitle, hasEveryWord, isOpen, matches, name, rankUnits, resolve, selected, stems } from "../names.ts";
 import { beatsHere, dataGroup, landingOf, leaseStale, leasedHere, liveLease, resTitle, takeLease } from "../machine.ts";
 import { applyProbe, describeProbe, probeDue, probeOf, probesFirst } from "../probes.ts";
@@ -103,9 +103,11 @@ function narrowed(o: Args): (T: State) => Only | undefined {
   }
   const q = str(o.only) ?? "";
   if (!stems(q).size) die(`--only takes the words its units have, e.g. --only "shared work" (got "${q}": no word of three letters or more that isn't a common one)`);
+  // (A word too short or too common to match by narrows nothing: said, so it isn't taken to.)
+  const not = unmatched(q), short = not.length ? `; not matched by: ${not.map((w) => `"${w}"`).join(", ")}, too short or too common` : "";
   return (T) => {
     const has = hasEveryWord(T, q), ids = new Set([...T.byId.values()].filter(has).map((u) => u.id));
-    return { ids, what: `the ${plural(ids.size, "unit")} with the words "${q}" (--only)` };
+    return { ids, what: `the ${plural(ids.size, "unit")} with the words "${q}" (--only${short})` };
   };
 }
 
@@ -224,9 +226,10 @@ C.show = (a) => {
 // Units by words in their title, detail or ID, best match first, so a session can find one
 // without guessing its ID. --open leaves out done and dropped ones.
 C.find = (a) => {
-  const o = parseArgs(a);
-  // --open and --every take no value: a word after one (find --open mira) is one of the words.
-  for (const k of ["every", "open"]) if (typeof o[k] === "string") o._.unshift(o[k] as string);
+  // --open and --every take no value: read last, so neither takes what comes after it (a word,
+  // as in find --open mira, or -n) for its own.
+  const bare = (x: string) => x === "--open" || x === "--every";
+  const o = parseArgs([...a.filter((x) => !bare(x)), ...a.filter(bare)]);
   const q = o._.join(" ").trim() || die("usage: find <words> [--open] [--every] [-n N]");
   const T = load();
   let hits = rankUnits(T, q);
@@ -235,6 +238,7 @@ C.find = (a) => {
   // --only "<words>" take (`next --only`).
   if (o.every) { const has = hasEveryWord(T, q); hits = hits.filter(([u]) => has(u)); }
   if (!hits.length) { console.log(`No ${o.open ? "open " : ""}unit ${o.every ? `has every word of "${q}"` : `matches "${q}"`}.`); return 0; }
+  if (o.every && unmatched(q).length) console.log(`(not matched by: ${unmatched(q).map((w) => `"${w}"`).join(", ")}, too short or too common)`);
   const n = Number(o.n) || 20;
   for (const [u] of hits.slice(0, n)) console.log(`- ${name(u)}: ${LABEL[derive(T, u).s]}`);
   if (hits.length > n) console.log(`(${hits.length - n} weaker matches left out; -n ${hits.length} shows them all)`);

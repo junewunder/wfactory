@@ -41,6 +41,20 @@ describe("next --only: no unit but those with every one of the words", () => {
     has(ok(["find", "shared", "code"]), "(g/first)");
   });
   test("find --every before the words keeps them all", () => { has(ok(["find", "--every", "shared", "code"]), "(g/cam)"); });
+  test("find --every with -n after it: that many, and the rest counted", () => {
+    const out = ok(["find", "shared", "code", "--every", "-n", "1"]);
+    assert.equal(out.split("\n").filter((l) => l.startsWith("- ")).length, 1, out);
+    has(out, "(2 weaker matches left out; -n 3 shows them all)");
+  });
+  test("a word too short or too common to match by narrows nothing, and both say so", () => {
+    // ("ui" is under three letters: the units with "code" are the ones taken, "coding" among them.)
+    const every = ok(["find", "ui", "code", "--every"]);
+    for (const id of ["g/cam", "g/hud", "g/palette", "g/coding"]) has(every, `(${id})`);
+    hasnt(every, "(g/first)");
+    has(every, '(not matched by: "ui", too short or too common)');
+    const j = next(["--only", "ui code", "--skip-units", "g/cam,g/hud,g/palette,g/coding"]);
+    has(j.why, 'nothing workable among the 4 units with the words "ui code" (--only; not matched by: "ui", too short or too common)');
+  });
   test("find --every with no such unit says so", () => { has(ok(["find", "shared", "zebra", "--every"]), 'No unit has every word of "shared zebra"'); });
   test("--claim takes only those: three claims, then none, with the others still ready", () => {
     const got = ["a1", "a2", "a3"].map((tag) => claim(["--only", "shared code"], tag).id);
@@ -114,13 +128,13 @@ describe("next --units: no unit but those, in that order, each once what it need
     setup(["add-unit", "q/d", "--title", "Fourth", "--needs", "q/out"]);
     const j = next(["--units", "q/d"]);
     assert.deepEqual([j.code, j.wait], [1, false]);
-    assert.equal(j.why, "nothing workable among the queue's 1 unit (--units): 1 unit waiting on Outside the queue (q/out), which isn't among them (nobody has it in hand)");
+    assert.equal(j.why, "nothing workable among the queue's 1 unit (--units): 1 unit waiting on Outside the queue (q/out), which isn't among them (ready)");
   });
   test("  while someone has that unit in hand, the lane waits for it", () => {
     setup(["claim", "q/out"], { FACTORY_TAG: "hand" });
     const j = next(["--units", "q/d"]);
     assert.deepEqual([j.code, j.wait], [1, true]);
-    has(j.why, "1 unit waiting on Outside the queue (q/out), which isn't among them (in hand elsewhere)");
+    has(j.why, "1 unit waiting on Outside the queue (q/out), which isn't among them (in progress)");
     done("q/out", "hand");
     assert.equal(next(["--units", "q/d"]).id, "q/d");
   });
@@ -130,4 +144,13 @@ describe("next --units: no unit but those, in that order, each once what it need
     has(r.stderr, 'no unit "q/forth"');
   });
   test("--units with nothing in it is refused", () => { assert.equal(t(["next", "--units", ","]).code, 2); });
+  test("a queue with only the owner's question left: nothing can move until they answer (exit 3), whatever else is ready", () => {
+    setup(["add-unit", "q/asked", "--title", "Asked about"]);
+    setup(["add-unit", "q/free", "--title", "Free to start"]);
+    setup(["ask", "--title", "Which way?", "--context", "test", "--option", "a | one | one way", "--option", "b | other | the other", "--default", "a", "--blocks", "q/asked", "--id", "which-way"]);
+    const r = t(["next", "--json", "--units", "q/asked"]);
+    assert.equal(r.code, 3, r.stdout + r.stderr);
+    has(JSON.parse(r.stdout).why, "nothing workable among the queue's 1 unit (--units): 1 unit waiting on you");
+    assert.equal(next([]).id, "q/top");
+  });
 });

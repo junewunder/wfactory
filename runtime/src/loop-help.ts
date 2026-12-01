@@ -98,12 +98,14 @@ same way after FACTORY_MEM_WAIT seconds, default 3600, half an hour after the ov
 of the wait), exit 79, or killed. The branch
 waits, pushed, and is checked again FACTORY_CHECK_RETRY seconds later (default 1800); the
 overseer hears (\`check-unrun\`) once, then every two hours while landings are held for it.
-One landing check runs at a time on a machine, whichever lane's and whichever factory's (a lock
-beside the memory budget, taken before the check's turn in it): it's the project's whole suite,
-and two side by side overheated a laptop. A check that waits says so in the log; a wait of a
+One landing runs at a time on a machine, from its check to its push, whichever lane's and
+whichever factory's (a lock beside the memory budget, taken before the check's turn in it): the
+check is the project's whole suite, and two side by side overheated a laptop; and a check run
+while the landing ahead is still on its way to main is only run again once that lands. A landing
+that waited merges main again before its check. One that waits says so in the log; a wait of a
 minute or more leaves a \`waited\` event with its minutes ("<N> min for the landing lock: …"),
-one of half an hour a \`landing-waits\` event, and past FACTORY_MEM_WAIT it gives no verdict,
-as above, so the lane goes on.
+one of half an hour a \`landing-waits\` event, and past FACTORY_MEM_WAIT its check gives no
+verdict, as above, so the lane goes on.
 Inside the check FACTORY_LANDING is set, and the tracker's lint fails there on no slip in a
 record: the records are main's, and no branch's. A refresh's probes wait for memory no longer
 than FACTORY_MEM_WAIT either, and are left for a later look; a settle's probe waits on.
@@ -203,8 +205,10 @@ hand elsewhere), and stops when none is left, saying what they wait on that it d
 A lane past its machine's count in docs/machines.md (a start's --lanes N asked for more) takes
 a merge or a unit only while the machine's memory has room for one more session: the memory
 available now would stay above the reserve with FACTORY_SESSION_ROOM more in use (a size,
-default 4G), that much of the budget is free, and no job waits for memory (\`just heavy\`). Else
-it waits between units, as a lane waits for work, and still runs due CI.
+default 4G), that much of the budget is free, and no job waits for memory (\`just heavy\`). A
+claim made so counts as that much in use for FACTORY_SESSION_SETTLE seconds (default 60), while
+its session is still small. With no room it waits between units, as a lane waits for work, and
+still runs due CI; with nothing left to take it stops as any lane does.
 
 With nothing to do, a lane waits: it sleeps a few minutes (--idle-wait), fetches
 and looks again, until its deadline. It stops when:

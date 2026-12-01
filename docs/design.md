@@ -426,15 +426,21 @@ the lanes, and a hold refuses its start as any other.
   foreman reading each card isn't there to leave those out. `find --every`
   lists the same units, so what the lanes will take can be read first, and
   the start refuses words no open unit has.
-- **One landing check at a time on a machine.** Two lanes' checks side by
-  side, each the project's whole suite, took a 24-core laptop to 99.9 °C.
-  The lock sits beside the memory budget, which is the machine's too, so
-  every factory there shares it, and it's taken before the check's turn in
-  that budget: a check in line holds no memory. Its wait ends as a wait for
-  memory does (no verdict past an hour, the lane goes on), and each one of
-  a minute or more is an event with its minutes, for the scorecard. Not the
-  heavy-job slots: those are for jobs that run long, and a landing check
-  waits behind none of them on purpose.
+- **One landing at a time on a machine, from its check to its push.** Two
+  lanes' checks side by side, each the project's whole suite, took a
+  24-core laptop to 99.9 °C. A lock around the check alone would stop that
+  and waste the checks instead: the lane next in line would check a main
+  the landing ahead is about to move (that one is still in its review), and
+  check again once it had, and so on down the line. Held to the push, each
+  landing is checked once, on the main it lands on; a landing that waited
+  merges main again first. The price is that reviews on a machine run one
+  after the other too. The lock sits beside the memory budget, which is the
+  machine's too, so every factory there shares it, and it's taken before
+  the check's turn in that budget: a landing in line holds no memory. Its
+  wait ends as a wait for memory does (no verdict past an hour, the lane
+  goes on), and each one of a minute or more is an event with its minutes,
+  for the scorecard. Not the heavy-job slots: those are for jobs that run
+  long, and a landing check waits behind none of them on purpose.
 - **Past the table's count, memory is the limit.** The table's count is the
   owner's, sized for the machine; a count a start asks for above it isn't.
   A lane past it claims only while the memory available now would stay
@@ -442,7 +448,12 @@ the lanes, and a hold refuses its start as any other.
   budget is free and no job waits for memory. A look at the machine, not a
   reservation: a session holding a share of the budget for an hour would
   starve the landing checks, which ask for more at a time, and a lane
-  holding one across its look would wait on its own probes.
+  holding one across its look would wait on its own probes. A look alone
+  would tell every lane started in the same minute the same room, their
+  sessions still small, so a claim made on it counts as in use for a
+  minute. With no room the tracker is still asked, without a claim: a lane
+  with nothing left to take stops, and isn't left waiting for memory it has
+  no use for.
 
 Left for later: a foreman in code for worktree workers, chat threads as the
 lanes' back end, and waits handled by the loop in place of the overseer's

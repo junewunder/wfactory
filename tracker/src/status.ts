@@ -342,7 +342,7 @@ export function idleWhy(T: State, p: Extract<Pick, { code: 1 | 3 }>) {
   if (only) {
     const waits = (by.waiting || []).filter((u) => unmetNeeds(T, u).some((n) => !only.ids.has(n.id)));
     const on = [...new Set(waits.flatMap((u) => unmetNeeds(T, u).filter((n) => !only.ids.has(n.id))))];
-    if (waits.length) parts.push(`${plural(waits.length, "unit")} waiting on ${on.slice(0, 3).map((n) => name(n)).join(", ")}${on.length > 3 ? ` and ${on.length - 3} more` : ""}, which ${on.length > 1 ? "aren't" : "isn't"} among them (${on.map((n) => derive(T, n).s).some((x) => ["doing", "merging"].includes(x)) ? "in hand elsewhere" : `nobody has ${on.length > 1 ? "them" : "it"} in hand`})`);
+    if (waits.length) parts.push(`${plural(waits.length, "unit")} waiting on ${on.slice(0, 3).map((n) => name(n)).join(", ")}${on.length > 3 ? ` and ${on.length - 3} more` : ""}, which ${on.length > 1 ? "aren't" : "isn't"} among them (${[...new Set(on.map((n) => LABEL[derive(T, n).s]))].join(", ")})`);
   }
   if (by.waiting && !parts.length) parts.push(`${plural(by.waiting.length, "unit")} waiting on other work that can't move`);
   if (by.parked && !parts.length) parts.push(`${plural(by.parked.length, "unit")} parked`);

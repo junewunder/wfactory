@@ -38,7 +38,7 @@ describe("fleet start --only \"<words>\" --lanes 4: four lanes that take only th
     has(start, '=== these lanes take only the 4 open units with the words "shared code" (`just find shared code --open --every` lists them), and stop when none is left');
   });
   test("  and that the count is this run's, with memory the limit for the lanes past the file's", () => {
-    has(start, `=== ${HOST}: --lanes 4 is for this run only; docs/machines.md gives it 1 lane. Lanes 2 to 4 are past that count: each takes a unit only while the machine's memory has room for another session (\`just heavy\` there).`);
+    has(start, `=== ${HOST}: --lanes 4 is for this run only; docs/machines.md gives it 1 lane.\n=== ${HOST}: lanes 2 to 4 are past that count: each takes a unit only while the machine's memory has room for another session (\`just heavy\` there)`);
     hasnt(start, "To make 4 its count");
   });
   test("  each lane's loop was passed the words", () => {
@@ -75,6 +75,12 @@ describe("a narrowed start that would take nothing is refused before any lane st
     has(r.stdout, 'no unit "g/pag"');
     hasnt(r.stdout, `=== ${HOST} lane 1`);
   });
+  test("a queue whose units are all done already", () => {
+    const r = fleet(["start", "--units", "g/s1", "g/s2", "--hours", "0.1", "--no-awake"]);
+    assert.equal(r.code, 2);
+    has(r.stdout, "fleet: not started: every unit of the queue is done or dropped (Shared code part 1 (g/s1), Shared code part 2 (g/s2)), so its lanes would stop at once");
+    hasnt(r.stdout, `=== ${HOST} lane 1`);
+  });
   test("--only with --units", () => {
     const r = fleet(["start", "--only", "hitbox", "--units", "g/first"]);
     assert.equal(r.code, 2);
@@ -87,7 +93,7 @@ describe("fleet start --units <id>…: a queue, passed to the lane's loop in its
     const start = fleet(["start", "--units", "g/page", "g/first", "--hours", "0.2", "--no-awake", "--idle-wait", "0.05"]).stdout;
     const DONE = "nothing workable among the queue's 2 units (--units): every one is done or dropped";
     await until(() => laneLog(1).includes(DONE), "the lane stopped with its queue done", 240);
-    has(start, "=== these lanes take only g/page, g/first, in that order (each once what it needs is done), and stop when none is left");
+    has(start, "=== these lanes take only this queue, in this order, each unit once what it needs is done, and stop when none is left: Coding standards page (g/page); Hitbox table (g/first)");
     // (This run's part of the lane's log.)
     const log = laneLog(1).slice(laneLog(1).lastIndexOf("==== "));
     assert.deepEqual(iterations(log).map((l) => /iteration [0-9]+: ([^(]*) \(/.exec(l)?.[1]), ["Coding standards page", "Hitbox table"]);

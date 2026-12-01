@@ -45,8 +45,10 @@ Usage:
                                           units in that order, each once what it needs is done;
                                           beside them their own merges and due CI, as any lane.
                                           Each stops when none is left. Refused when a queue ID
-                                          names no unit, or no open unit has the words. A lane
-                                          already running goes on as it was started.
+                                          names no unit, the queue is all done, or no open unit
+                                          has the words. A lane already running goes on as it
+                                          was started; and a lane of the run started again
+                                          later needs the same --only or --units again.
                                           Before any lane, it prints the pre-flight's findings
                                           (preflight, below) for the machines it starts; they
                                           stop nothing unless --strict, which refuses (exit 2)
@@ -188,10 +190,10 @@ told once until it's back above it. The beat shows each machine's memory
 available and what holds its budget of heavy jobs (\`just heavy\` there). A lane's own
 heavy command (its landing check, a probe) that has waited 30 minutes for its turn in that
 budget holds its lane, finished work and all: its loop logs a \`landing-waits\` event, once,
-and the beat says so while it lasts. So does one whose landing check has waited that long for
-its turn behind another's: one landing check runs at a time on a machine. Each such wait of a
-minute or more, once over, is a \`waited\` event for the morning summary, its minutes first
-("<N> min for the landing lock: …").
+and the beat says so while it lasts. One landing runs at a time on a machine, from its check to
+its push: a lane whose finished unit has waited 30 minutes for its turn logs \`landing-waits\`
+too (the beat shows that lane as busy), and each such wait of a minute or more, once over, is a
+\`waited\` event for the morning summary, its minutes first ("<N> min for the landing lock: …").
 
 Without a machine, pause, pause-now, stop and state act on every machine in
 docs/machines.md. A machine ssh can't reach shows as "unreachable", never as

@@ -1,6 +1,6 @@
-// One landing check at a time on a machine: a lane whose unit is finished waits for the
-// machine's landing-check lock (beside its memory budget) before it runs `just check`, and its
-// wait is on record. Its log says it waits and behind what; a wait of a minute or more leaves a
+// One landing at a time on a machine, from its check to its push: a lane whose unit is finished
+// waits for the machine's landing lock (beside its memory budget) before it runs `just check`,
+// and its wait is on record. Its log says it waits and behind what; a wait of a minute or more leaves a
 // `waited` event with its minutes; after half an hour the overseer hears (`landing-waits`); and
 // past its limit (FACTORY_MEM_WAIT) the check gives no verdict, so the lane goes on and the branch
 // is checked again later.
@@ -22,7 +22,8 @@ const f = loopFactory("landlock", { check: 'echo checked >> "$FACTORY_LOCKS/chec
 const { a, setup, state, loop, events } = f;
 const LOCK = path.join(f.w.env.FACTORY_CPU_LOCKS!, "landing.lock");
 const checks = () => readOr(path.join(a.locks, "checks.log")).split("\n").filter(Boolean).length;
-const OTHER = "the landing check (other-lane2) of Other unit (o/u)";
+const OTHER = "the landing (other-lane2) of Other unit (o/u)";
+const ONE = "one landing at a time on a, from its check to its push";
 
 // Another lane's landing check, running: its process holds the lock, and the file says whose.
 // (In real time: the test's own waits are, while a loop's clock is mocked.)
@@ -37,7 +38,7 @@ async function otherCheck() {
   return { end: async () => { kill(); await waitFor(() => !lockHeld(LOCK), "the landing lock is let go"); } };
 }
 
-describe("a lane's landing check waits while another's runs on the machine", () => {
+describe("a lane's landing waits while another's is under way on the machine", () => {
   let waiting = "", ranMeanwhile = 0, late = "", out = "", ev = "";
   test("its unit finished, the lane waits its turn, saying behind what", async () => {
     setup("add-unit", "g/w1", "--title", "Wait one");
@@ -54,14 +55,14 @@ describe("a lane's landing check waits while another's runs on the machine", () 
     await o.end();
     await r.at(1805);
     out = (await r.end()).out; ev = events();
-    has(waiting, `loop: check: Wait one (g/w1) waits its turn: one landing check at a time on a, and ${OTHER} is running`);
+    has(waiting, `loop: check: Wait one (g/w1) waits its turn: ${ONE}, and ${OTHER} is under way`);
   });
   test("  its check doesn't run meanwhile, nor does it land", () => {
     assert.equal(ranMeanwhile, 0);
     hasnt(waiting, "merged into main");
   });
   test("  after half an hour the overseer hears that finished work hasn't landed, and behind what", () => {
-    has(late, `landing-waits\tWait one (g/w1) is finished and hasn't landed: its landing check has waited 30 min for its turn (one landing check at a time on a; ${OTHER} is running)`);
+    has(late, `landing-waits\tWait one (g/w1) is finished and hasn't landed: it has waited 30 min for its turn to land (${ONE}; ${OTHER} is under way)`);
   });
   test("  when the other's check ends, this one runs, once, and the unit lands", () => {
     has(out, "loop: check: Wait one (g/w1)'s turn, after 30 min");
@@ -71,7 +72,7 @@ describe("a lane's landing check waits while another's runs on the machine", () 
   test("  the wait is on record: one event, its minutes first, with the unit it was", () => {
     const l = ev.split("\n").filter((x) => x.split("\t")[3] === "waited");
     assert.equal(l.length, 1, ev);
-    assert.deepEqual(l[0].split("\t").slice(3), ["waited", `30 min for the landing lock: Wait one (g/w1)'s landing check ran after ${OTHER} (one landing check at a time on a)`, "g/w1"]);
+    assert.deepEqual(l[0].split("\t").slice(3), ["waited", `30 min for the landing lock: Wait one (g/w1) landed after ${OTHER} (${ONE})`, "g/w1"]);
   });
   test("  the lock is let go of after its check", () => { assert.ok(!lockHeld(LOCK)); });
 });
@@ -105,7 +106,7 @@ describe("a check still waiting at its limit gives no verdict: the lane goes on,
     await r.at(601);
     out = (await r.end()).out; ev = events().slice(mark);
     await o.end();
-    has(out, `loop: check: Wait three (g/w3): \`just check\` gave no verdict on it: a heavy job in it couldn't get its turn (exit 75) (the landing check never started: it waited 10 min for its turn and got none (one landing check at a time on a; ${OTHER} is running))`);
+    has(out, `loop: check: Wait three (g/w3): \`just check\` gave no verdict on it: a heavy job in it couldn't get its turn (exit 75) (the landing check never started: it waited 10 min for its turn and got none (${ONE}; ${OTHER} is under way))`);
   });
   test("  its check never ran, and the unit isn't landed nor sent back: it waits, pushed", () => {
     assert.equal(checks(), before);
@@ -113,7 +114,7 @@ describe("a check still waiting at its limit gives no verdict: the lane goes on,
     has(f.onBranch("unit/g/w3", "out/g-w3.txt"), "work on g/w3");
   });
   test("  the overseer hears, as for any check with no verdict", () => { has(ev, "check-unrun\tWait three (g/w3): `just check` gave no verdict on it"); });
-  test("  and the wait is on record", () => { has(ev, `waited\t10 min for the landing lock: Wait three (g/w3)'s landing check gave up behind ${OTHER} (one landing check at a time on a)\tg/w3`); });
+  test("  and the wait is on record", () => { has(ev, `waited\t10 min for the landing lock: Wait three (g/w3) gave up waiting behind ${OTHER} (${ONE})\tg/w3`); });
   test("  the next run lands it, the lock free", async () => {
     // (Its clock past the run before, which ended ten minutes ahead of the real one.)
     const o2 = (await loop(["--hours", "3", "--max", "0"], { FACTORY_CHECK_RETRY: "0" }, nextSecond() + 900).end()).out;

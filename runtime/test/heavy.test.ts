@@ -83,8 +83,20 @@ test("  and no job may be waiting for memory: what's free is that job's first", 
   fs.mkdirSync(e.FACTORY_CPU_LOCKS, { recursive: true });
   const w = (why: string) => fs.writeFileSync(path.join(e.FACTORY_CPU_LOCKS, `wait-${process.pid}.json`), JSON.stringify({ what: "the landing check (room-lane1)", lane: "room-lane1", mem: 6 * G, since: Date.now(), why, pid: process.pid }));
   w("memory: needs 6.0G, and 2.0G of the budget's 27G is free");
-  assert.equal(inDir(e, () => roomFor(1 * G, e)), "the landing check (room-lane1) (room-lane1) waits for memory, and gets what's free first");
+  assert.equal(inDir(e, () => roomFor(1 * G, e)), "the landing check (room-lane1) waits for memory, and gets what's free first");
   // (One waiting for a slot, not for memory, takes none of it meanwhile.)
   w("waiting for the CPU: queued behind a build");
   assert.equal(inDir(e, () => roomFor(1 * G, e)), "");
+});
+test("  a claim just made on it counts as in use for a minute, its session still small", async () => {
+  const { roomFor, roomTaken } = await import("../src/heavy.ts");
+  const e = { ...env("room"), FACTORY_CPU_LOCKS: path.join(tmp, "cpu-taken") };
+  // 20G available, 3G kept back: room for 17G more, and for 13G once another lane has claimed with 4G.
+  assert.equal(inDir(e, () => roomFor(14 * G, e)), "");
+  inDir(e, () => roomTaken(4 * G, e));
+  assert.match(inDir(e, () => roomFor(14 * G, e)), /^20G is available, and 14G more in use, with 4\.0G for the session started in the last 60 s would leave less than the reserve of 3\.0G/);
+  assert.equal(inDir(e, () => roomFor(13 * G, e)), "");
+  // Past the minute (none here), it's in what's available, and not counted twice.
+  const later = { ...e, FACTORY_SESSION_SETTLE: "0" };
+  assert.equal(inDir(later, () => roomFor(14 * G, later)), "");
 });

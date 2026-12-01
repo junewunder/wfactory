@@ -136,6 +136,8 @@ test("  both, or one with nothing after it, is refused", async () => {
   assert.match(takeNarrow(["--only", "shared", "--units", "g/a"]) as string, /pass one/);
   assert.match(takeNarrow(["--only"]) as string, /needs the words/);
   assert.match(takeNarrow(["--only", "--hours", "6"]) as string, /needs the words/);
+  // Words not quoted: the second isn't passed on to the loop as something else.
+  assert.match(takeNarrow(["--only", "shared", "work", "--hours", "6"]) as string, /takes its words as one argument, in quotes: --only "shared work…"/);
   assert.match(takeNarrow(["--units", "--hours", "6"]) as string, /needs unit IDs/);
   assert.match(takeNarrow(["--units"]) as string, /needs unit IDs/);
 });

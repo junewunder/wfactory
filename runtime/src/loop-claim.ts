@@ -17,7 +17,7 @@ import { TR_BUSY, tr, trWait } from "./tr.ts";
 import { CiRun, ciHeld, ciNext, ciUnrun } from "./loop-ci.ts";
 import { both, cat, exists, hmAt, isInt, json, list, mins, read, resTitles, rm, uniq, type Json } from "./loop-util.ts";
 import { narrowed } from "./loop-start.ts";
-import { sessionRoom } from "./loop-room.ts";
+import { claimedRoom, sessionRoom } from "./loop-room.ts";
 import type { Loop } from "./loop.ts";
 
 // A unit the lane claimed, as `tracker next --claim --json` gave it.
@@ -150,10 +150,14 @@ export async function look(l: Loop): Promise<Look> {
   let merge: Json | null = null, mergeWhy = "", mergeHeld = "", mergeNotNow = false;
   // A lane past its machine's count, with no room in the machine's memory for a session: no merge
   // or unit is claimed this look (due CI still runs: its steps take their own turns in the budget).
+  // The tracker is still asked, without a claim: the lane waits for room only while there's a
+  // merge or a unit it would take, and otherwise waits or stops as the tracker says, as any lane.
   const noRoom = sessionRoom(l);
-  if (mu !== null && !noRoom) {
-    const r = tr(["next", "--claim", "--json", "--group", "merge", ...notNow], claimEnv(nolease));
-    if (r.code === 0) { merge = json(r.out); l.mergeTold = ""; }
+  let roomFor = false;   // something it would take now, but for the room
+  if (mu !== null) {
+    const r = tr(["next", ...(noRoom ? [] : ["--claim"]), "--json", "--group", "merge", ...notNow], claimEnv(nolease));
+    if (r.code === 0 && noRoom) roomFor = true;
+    else if (r.code === 0) { merge = json(r.out); l.mergeTold = ""; }
     else if (r.code === TR_BUSY) { unclaim(); log("the tracker is locked by another command (.tracker/lock); looking again"); await l.pause(5); return { kind: "again" }; }
     else if (r.code !== 1 && r.code !== 3) { unclaim(); l.stop("tracker error"); process.stdout.write(r.out); process.stderr.write(r.err); return { kind: "error" }; }
     else {
@@ -210,9 +214,13 @@ export async function look(l: Loop): Promise<Look> {
   const skipu = [...narrowed(o), ...(skipg.length ? ["--skip-groups", skipg.join(",")] : []), ...(skipr.length ? ["--skip-uses", skipr.join(",")] : []), ...notNow, ...lcArgs];
   let code: number, nxt: Json | null;
   if (merge) { code = 0; nxt = merge; }
+  else if (roomFor) { code = 1; nxt = { why: noRoom, wait: true }; }
   else if (lcNone) { code = 1; nxt = { why: lcNone }; }
-  else if (noRoom) { code = 1; nxt = { why: noRoom, wait: true }; }
-  else { const r = tr(["next", "--claim", "--json", ...skipu], claimEnv(nolease)); code = r.code; nxt = json(r.out); }
+  else {
+    const r = tr(["next", ...(noRoom ? [] : ["--claim"]), "--json", ...skipu], claimEnv(nolease)); code = r.code; nxt = json(r.out);
+    // A unit it would take, but for the room: it waits for that.
+    if (noRoom && code === 0) { code = 1; nxt = { why: noRoom, wait: true }; }
+  }
   // Units held back as too long for the time before last call: logged as their number changes,
   // and the latest goes to the morning summary once, as last call begins (loop.ts, heldBack).
   if (!merge && !lcNone && !noRoom && !k.inLc) {
@@ -239,6 +247,8 @@ export async function look(l: Loop): Promise<Look> {
       await l.settle(unit, String(nxt?.title ?? unit), looper);
       await l.pause(5); return { kind: "again" };
     }
+    // (Under the claim lock still: the next lane to look here counts it.)
+    claimedRoom(l);
   }
   unclaim();
 

@@ -92,6 +92,9 @@ export function takeNarrow(rest: string[]): { rest: string[]; loop: string[] } |
   if (oi >= 0) {
     const words = (rest[oi + 1] ?? "").trim();
     if (!words || words.startsWith("--")) return `--only needs the words its units have, in quotes, e.g. --only "shared work" (got '${rest[oi + 1] ?? ""}')`;
+    // (Nothing else after a start's machines is a bare word: more of the words, not quoted.)
+    const more = rest[oi + 2];
+    if (more !== undefined && !more.startsWith("-")) return `--only takes its words as one argument, in quotes: --only "${words} ${more}…" (got '${more}' after it)`;
     return { rest: [...rest.slice(0, oi), ...rest.slice(oi + 2)], loop: ["--only", words] };
   }
   let end = ui + 1;
@@ -101,25 +104,32 @@ export function takeNarrow(rest: string[]): { rest: string[]; loop: string[] } |
   return { rest: [...rest.slice(0, ui), ...rest.slice(end)], loop: ["--units", ids.join(",")] };
 }
 // What a narrowed start says before its lanes: which units they take, as the tracker has them
-// now. Or why not to start (a string for stderr): a queue ID that names no unit, or words no
-// open unit has, would start lanes that stop at once with nothing done.
+// now. Or why not to start (a string for stderr): a queue ID that names no unit, a queue with
+// nothing left to do, or words no open unit has, would start lanes that stop at once.
 function narrowSaid(loop: string[]): { say: string } | string {
   const quiet = () => {};
+  const last = (r: { out: string; err: string }) => (r.err || r.out).trim().split("\n").pop() ?? "";
   if (loop[0] === "--units") {
-    const ids = loop[1].split(",");
-    for (const id of ids) {
-      const r = trWait(["state", id], quiet);
-      if (r.code !== 0) return (r.err || r.out).trim().split("\n").pop() || `no unit "${id}"`;
+    const us: { id: string; title: string; status: string }[] = [];
+    for (const id of loop[1].split(",")) {
+      const r = trWait(["show", id, "--json"], quiet);
+      let u: { title?: string; status?: string } = {};
+      try { u = JSON.parse(r.out); } catch {}
+      if (r.code !== 0 || !u.title) return last(r) || `no unit "${id}"`;
+      us.push({ id, title: u.title, status: u.status ?? "" });
     }
-    return { say: `these lanes take only ${ids.join(", ")}, in that order (each once what it needs is done), and stop when none is left` };
+    const name = (u: { id: string; title: string }) => `${u.title} (${u.id})`;
+    const open = us.filter((u) => !["done", "dropped"].includes(u.status));
+    if (!open.length) return `every unit of the queue is done or dropped (${us.map(name).join(", ")}), so its lanes would stop at once`;
+    return { say: `these lanes take only this queue, in this order, each unit once what it needs is done, and stop when none is left: ${us.map((u) => `${name(u)}${open.includes(u) ? "" : `, ${u.status} already`}`).join("; ")}` };
   }
-  const words = loop[1].split(/\s+/);
-  // (-n before the flags: a flag takes a word after it for its own.)
-  const r = trWait(["find", ...words, "-n", "100000", "--open", "--every"], quiet);
+  const r = trWait(["find", ...loop[1].split(/\s+/), "--open", "--every", "-n", "100000"], quiet);
   const n = r.out.split("\n").filter((l) => l.startsWith("- ")).length;
-  if (r.code !== 0) return (r.err || r.out).trim().split("\n").pop() || "the tracker couldn't list the units with those words";
+  if (r.code !== 0) return last(r) || "the tracker couldn't list the units with those words";
   if (!n) return `no open unit has every word of "${loop[1]}", so its lanes would stop at once (\`just find ${loop[1]} --open\` lists the units with some of them)`;
-  return { say: `these lanes take only the ${n} open unit${n === 1 ? "" : "s"} with the words "${loop[1]}" (\`just find ${loop[1]} --open --every\` lists them), and stop when none is left` };
+  // (A word too short or too common to match by narrows nothing: the tracker says which.)
+  const not = r.out.split("\n").find((l) => l.startsWith("(not matched by: "));
+  return { say: `these lanes take only the ${n} open unit${n === 1 ? "" : "s"} with the words "${loop[1]}" (\`just find ${loop[1]} --open --every\` lists them)${not ? ` ${not}` : ""}, and stop when none is left` };
 }
 
 // fleet start [<machine>…] [--lanes N] [--only "<words>" | --units <id>…] [loop options]: deploy,
@@ -230,8 +240,9 @@ function askedFor(m: string, want: number | null, spec: LaneCount | null, cell: 
   const differs = (n: number) => !spec || spec.day !== n || spec.night !== n;
   const keep = (n: number) => `To make ${n} its count: just fleet lanes ${m} ${n}`;
   if (want !== null) {
-    const past = spec && want > laneMax(spec) ? ` Lane${want - laneMax(spec) > 1 ? `s ${laneMax(spec) + 1} to ${want} are` : ` ${want} is`} past that count: ${want - laneMax(spec) > 1 ? "each takes" : "it takes"} a unit only while the machine's memory has room for another session (\`just heavy\` there).` : "";
-    if (differs(want)) say(`=== ${m}: --lanes ${want} is for this ${narrow ? "run" : "start"} only; docs/machines.md gives it ${gives}.${past}${narrow ? "" : ` ${keep(want)}`}`);
+    if (differs(want)) say(`=== ${m}: --lanes ${want} is for this ${narrow ? "run" : "start"} only; docs/machines.md gives it ${gives}.${narrow ? "" : ` ${keep(want)}`}`);
+    const over = spec ? want - laneMax(spec) : 0;
+    if (over > 0) say(`=== ${m}: lane${over > 1 ? `s ${laneMax(spec!) + 1} to ${want} are` : ` ${want} is`} past that count: ${over > 1 ? "each takes" : "it takes"} a unit only while the machine's memory has room for another session (\`just heavy\` there)`);
     if (!narrow) setAsked(m, differs(want) ? want : null);
     return;
   }

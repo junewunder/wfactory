@@ -43,7 +43,7 @@ describe("a lane started with --units works that queue, in its order, each unit 
     out = (await loop(["--units", "g/qb,g/qc,g/qa", "--hours", "1"]).end()).out;
     assert.equal(worked(out), "Queue gamma,Queue alpha,Queue beta");
   });
-  test("  it says at its start what it takes", () => { has(out, "loop: this lane takes only the queue g/qb, g/qc, g/qa, in that order (--units)"); });
+  test("  it says at its start what it takes", () => { has(out, "loop: this lane takes only this queue, in this order (--units): Queue beta (g/qb); Queue gamma (g/qc); Queue alpha (g/qa), beside its own merges and due CI"); });
   test("  it stops when the queue is done, and says so", () => { has(out, "loop: nothing workable among the queue's 3 units (--units): every one is done or dropped"); });
   test("  no unit outside the queue was worked, whatever its priority", () => { assert.deepEqual([state("g/first"), state("g/page")], ["ready", "ready"]); });
 });
@@ -53,14 +53,14 @@ describe("a queue unit that needs one outside the queue", () => {
     setup("add-unit", "g/out", "--title", "Outside the queue");
     setup("add-unit", "g/wd", "--title", "Waits on it", "--needs", "g/out");
     const out = (await loop(["--units", "g/wd", "--hours", "1"]).end()).out;
-    has(out, "loop: nothing workable among the queue's 1 unit (--units): 1 unit waiting on Outside the queue (g/out), which isn't among them (nobody has it in hand)");
+    has(out, "loop: nothing workable among the queue's 1 unit (--units): 1 unit waiting on Outside the queue (g/out), which isn't among them (ready)");
     assert.equal(worked(out), "");
   });
   test("while someone has it in hand, the lane waits; once it's done, the queue's unit is worked", async () => {
     // (Another session's claim, alive: this process's.)
     a.ok(["claim", "g/out"], { FACTORY_TAG: "hand" });
     const r = loop(["--units", "g/wd", "--hours", "1"]);
-    await r.until("loop: waiting: nothing workable among the queue's 1 unit (--units): 1 unit waiting on Outside the queue (g/out), which isn't among them (in hand elsewhere)");
+    await r.until("loop: waiting: nothing workable among the queue's 1 unit (--units): 1 unit waiting on Outside the queue (g/out), which isn't among them (in progress)");
     a.ok(["done", "g/out", "--evidence", "worked by hand"], { FACTORY_TAG: "hand" });
     // Its next look (every 3 s here).
     await r.at(4);

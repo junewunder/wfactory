@@ -97,8 +97,8 @@ const dir = (env: NodeJS.ProcessEnv) => {
   fs.mkdirSync(d, { recursive: true });
   return d;
 };
-// The machine's landing-check lock: one lane's landing check at a time, of whichever factory
-// (landing.ts, checked). Beside the budget, which is the machine's too.
+// The machine's landing lock: one lane's landing at a time, from its check to its push, of
+// whichever factory (landing.ts, turn). Beside the budget, which is the machine's too.
 export const landingLock = (env: NodeJS.ProcessEnv = process.env) => path.join(dir(env), "landing.lock");
 export const jobsHome = (env: NodeJS.ProcessEnv) =>
   env.FACTORY_JOBS_HOME || path.join(env.XDG_STATE_HOME || path.join(os.homedir(), ".local", "state"), "wfactory", "jobs");
@@ -391,16 +391,31 @@ export async function memoryTurn(what: string, cmds: string[], env: NodeJS.Proce
 // past its machine's count: loop-room.ts): "" if so, else why not, as a waiting job is told. The
 // memory available now must stay above the reserve with it, the budget's reservations must leave
 // it room, and no job may be waiting for memory: what's free is that job's first.
-export function roomFor(mem: number, env: NodeJS.ProcessEnv = process.env): string {
+// A session takes a while to grow into its memory, so lanes that claim within a minute of each
+// other would all be told the same room: each claim made on a yes is noted (roomTaken: room-taken,
+// beside the budget), and for $FACTORY_SESSION_SETTLE seconds (default 60) counts as memory
+// already in use.
+const settleMs = (env: NodeJS.ProcessEnv) => (env.FACTORY_SESSION_SETTLE && Number(env.FACTORY_SESSION_SETTLE) >= 0 ? Number(env.FACTORY_SESSION_SETTLE) : 60) * 1000;
+const takenLately = (env: NodeJS.ProcessEnv, now: number) => (readJson<{ at: number; mem: number }[]>(path.join(dir(env), "room-taken")) ?? []).filter((x) => x.at <= now && now - x.at < settleMs(env));
+export function roomTaken(mem: number, env: NodeJS.ProcessEnv = process.env) {
   const fd = lock(path.join(dir(env), "budget.lock"));
-  let held: Res[], ws: Waiting[];
-  try { held = reservations(env); ws = waiting(env); } finally { unlock(fd); }
-  const b = budget(env), used = held.reduce((s, r) => s + r.mem, 0);
-  if (b.available < b.reserve + mem) return `${iec(b.available)} is available, and ${iec(mem)} more in use would leave less than the reserve of ${iec(b.reserve)} (docs/machines.md, Reserve and GPU)`;
-  if (used + mem > b.budget) return `${iec(Math.max(0, b.budget - used))} of the budget's ${iec(b.budget)} is free, under the ${iec(mem)} it needs; held by ${held.map((r) => `${r.what} (${iec(r.mem)})`).join("; ")}`;
-  const w = ws.find((x) => x.why.startsWith("memory"));
-  if (w) return `${w.what} (${w.lane}) waits for memory, and gets what's free first`;
-  return "";
+  try { const now = Date.now(); writeJson(path.join(dir(env), "room-taken"), [...takenLately(env, now), { at: now, mem }]); } catch {} finally { unlock(fd); }
+}
+export function roomFor(mem: number, env: NodeJS.ProcessEnv = process.env): string {
+  const d = dir(env), settle = settleMs(env);
+  const fd = lock(path.join(d, "budget.lock"));
+  try {
+    const held = reservations(env), ws = waiting(env);
+    const recent = takenLately(env, Date.now());
+    const coming = recent.reduce((n, x) => n + x.mem, 0);
+    const b = budget(env), used = held.reduce((n, r) => n + r.mem, 0);
+    const soon = coming ? `, with ${iec(coming)} for the ${recent.length === 1 ? "session" : `${recent.length} sessions`} started in the last ${Math.round(settle / 1000)} s` : "";
+    if (b.available < b.reserve + coming + mem) return `${iec(b.available)} is available, and ${iec(mem)} more in use${soon} would leave less than the reserve of ${iec(b.reserve)} (docs/machines.md, Reserve and GPU)`;
+    if (used + mem > b.budget) return `${iec(Math.max(0, b.budget - used))} of the budget's ${iec(b.budget)} is free, under the ${iec(mem)} it needs; held by ${held.map((r) => `${r.what} (${iec(r.mem)})`).join("; ")}`;
+    const w = ws.find((x) => x.why.startsWith("memory"));
+    if (w) return `${w.what}${w.what.includes(w.lane) ? "" : ` (${w.lane})`} waits for memory, and gets what's free first`;
+    return "";
+  } finally { unlock(fd); }
 }
 
 // ---------------------------------------------------------------- standing reservations

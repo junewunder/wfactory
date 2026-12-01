@@ -40,9 +40,9 @@ alone, as a lane works any unit. Run it **by hand** when the run needs what
 a card can't carry: a brief that grows as workers hit traps, a question
 answered within minutes, your read of a merge that no check proves, a queue
 recut as the work shows what it is. Wide has a limit of its own: a machine
-runs one landing check at a time, so where the project's check is long,
-more lanes only wait longer to land. Start fewer there, or lanes on more
-machines.
+lands one unit at a time, from its check to its push, so where the
+project's check is long, more lanes only wait longer to land. Start fewer
+there, or lanes on more machines.
 
 To run it wide, do steps 1 to 4 (the lanes off, the read, the hardening,
 which is what makes a card enough for a lane, and the cut), then in place
@@ -60,8 +60,9 @@ of steps 5 to 7:
    the owner what landed. You merge nothing and answer no worker: a
    session's question is `just ask`, and its unit waits on the owner.
 4. When the last lane has stopped, `just fleet summary` is the report, then
-   the scenarios of step 7. Starting the lanes on the whole queue again is
-   the owner's call, as in step 7.
+   the scenarios of step 7. A lane of this run that stopped early is
+   started again with the same `--units`. Starting the machines' usual
+   lanes again, which take any unit, is the owner's call, as in step 7.
 
 ## 1. Lanes off
 

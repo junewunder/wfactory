@@ -37,10 +37,10 @@ Run it **wide** when each matching unit's card is enough to work it alone,
 as a lane works any unit. Run it **by hand** when the run needs what a card
 can't carry: a brief that grows as workers hit traps, a question answered
 within minutes, your read of a merge that no check proves, units cut and
-filed as the work shows them. Wide has a limit of its own: a machine runs
-one landing check at a time, so where the project's check is long, more
-lanes only wait longer to land. Start fewer there, or lanes on more
-machines.
+filed as the work shows them. Wide has a limit of its own: a machine lands
+one unit at a time, from its check to its push, so where the project's
+check is long, more lanes only wait longer to land. Start fewer there, or
+lanes on more machines.
 
 To run it wide, do steps 1 and 2 (the lanes off, and the pick, which is
 where a card that isn't a brief yet gets fixed), then in place of steps 3
@@ -48,7 +48,9 @@ to 7:
 
 1. Make the words the pick. `just find <words> --open --every` lists what
    the lanes will take: every open unit with all of the words in its ID,
-   title or detail. Change the words until that list is your queue. What
+   title or detail (a word under three letters, or a common one like "the",
+   matches nothing, and it says so). Change the words until that list is
+   your queue. What
    the tracker says can't start stays out by itself, and a unit that `uses`
    a resource may stay in: a lane locks it.
 2. `just fleet on`, then `just fleet start --only "<words>" --lanes <N>
@@ -60,8 +62,9 @@ to 7:
    the owner what landed. You merge nothing and answer no worker: a
    session's question is `just ask`, and its unit waits on the owner.
 4. When the last lane has stopped, `just fleet summary` is the report.
-   Starting the lanes on the whole queue again is the owner's call, as in
-   step 7.
+   A lane of this run that stopped early is started again with the same
+   `--only`. Starting the machines' usual lanes again, which take any unit,
+   is the owner's call, as in step 7.
 
 ## 1. Lanes off
 
