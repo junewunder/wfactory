@@ -1,6 +1,5 @@
 // Sets aside: a first copy down over data the store doesn't have keeps it aside, with the full event
-// and no unit (nothing says whose work it is, so it stays where it is); one over a file newer than
-// the store's copy is refused, and goes ahead when asked (take --replace); store.sh aside, aside sort,
+// and no unit (nothing says whose work it is, so it stays where it is); store.sh aside, aside sort,
 // audit and drop; sets with no kind or no .units; a unit an older store.sh filed to sort one, in its
 // data group; a set whose group lost its data; the rule applied as a lane starts and as the lanes
 // stop; and adopt, for migrations. (The rule itself: aside-rule.test.ts.)
@@ -22,7 +21,8 @@ const ok = (l: typeof a, args: string[], env: NodeJS.ProcessEnv = {}) => { const
 const asideDir = (l: typeof a) => (fs.existsSync(l.at("work/.store/aside")) ? fs.readdirSync(l.at("work/.store/aside")) : []);
 // A unit's record in its group's file, as the tracker in that lane has it.
 const unitOf = (l: typeof a, id: string) => JSON.parse(readOr(path.join(chomp(tr(l, ["dir"]).stdout), `groups/${id.split("/")[0]}.json`)) || "{}").units?.find((x: any) => x.id === id);
-const NEWER = Date.parse("2099-01-01T00:00:00"), OLD = Date.parse("2001-01-01T00:00:00");
+// NEWER: after the store's file (factory.ts onStore: a day before its stamp), before its stamp.
+const NEWER = Date.parse("2025-12-31T12:00:00Z"), OLD = Date.parse("2001-01-01T00:00:00");
 
 describe("a first copy down over data the store doesn't have (a machine before the migration) keeps it aside", () => {
   test("a first copy down brings the store's copy", () => {
@@ -35,17 +35,14 @@ describe("a first copy down over data the store doesn't have (a machine before t
   test("  not the older-only one", () => { hasnt(d.events(), "store-aside-old"); });
 });
 
-// One that would replace a file newer here than the store's copy is refused: work the store never
-// saw (unseen.test.ts). Asked to go ahead (take --replace), it keeps what it replaces: nothing says
-// whose work it is, so it stays where it is, with no unit to sort it.
+// One that replaces a file newer here than the store's, or deletes one: nothing says whose work it
+// is, so it stays where it is, with no unit to sort it. (Newer than the store's file, though not
+// than the store's copy as a whole, its stamp: that one is refused, unseen.test.ts.)
 describe("a copy down that replaces a newer file", () => {
   write(h.at("work/out/f2/pad.bin"), "a newer build\n"); touch(h.at("work/out/f2/pad.bin"), NEWER);
-  const refused = store(h, ["take", "f2", "--unit", "f2/n1", "--new"]);
-  const kept = readOr(h.at("work/out/f2/pad.bin")), none = asides(h, "f2").length;
-  ok(h, ["take", "f2", "--unit", "f2/n1", "--new", "--replace"]);
+  ok(h, ["take", "f2", "--unit", "f2/n1", "--new"]);
   const hb = path.basename(asides(h, "f2")[0] ?? "");
-  test("a copy down that would replace a newer file is refused, the file left where it is", () => { assert.equal(`${refused.code} ${kept.trim()} ${none}`, "2 a newer build 0"); has(h.events(), "\tstore-unseen\t"); });
-  test("asked to replace it, the copy down gives the full event", () => { has(h.events(), "\tstore-aside\t"); });
+  test("a copy down that replaces a newer file gives the full event", () => { has(h.events(), "\tstore-aside\t"); });
   test("  not the older-only one", () => { hasnt(h.events(), "store-aside-old"); });
   test("  saying it stays there, and that no session sorts it", () => { has(h.events(), "nothing recorded whose work all of it is, so it stays there: no session sorts it"); });
   test("  store.sh aside says why it stays", () => { has(store(h, ["aside"]).stdout, "stays: nothing recorded whose work it holds"); });

@@ -108,26 +108,34 @@ session worked on it, a copy back that didn't finish, files changed since its
 stamp), whatever the copy down replaces or deletes goes to aside/ first.
 
 Work the store never saw is never replaced. Before a copy down replaces a copy
-here, it looks for files that store.rebuilt doesn't match, that aren't as the
-copy was last stamped (changed or added since; with no stamp, or one that
-didn't mirror the store, every file), and that are newer than the store's copy
-(its stamp's time; a stamp with no time, from a copy back cut short, counts
-every such file). If there are any (work done by hand with no store command,
-say), the take fails with nothing copied or changed, the lane gives its unit
-back, and an event (store-unseen) says how many files and how new the newest
-is, once for as long as that's the same. Nothing is copied back for it either:
-a newer file doesn't show the copy here was made from the store's. It waits
-for someone to say which copy counts, on that machine:
-  factory/store.sh take <group> --new --replace   the store's copy comes down, and all of
-                                   what it replaces or deletes is kept as a "check" set
-  factory/store.sh aside put-back <set>           then, if it's work to keep: the set goes
-                                   back over the store's copy, to reach the store with the
-                                   next copy back; or the set stays, and \`aside drop\` removes it
+here, it looks, in the data paths the store holds for the group, for files that
+store.rebuilt doesn't match, that aren't as the copy was last stamped (changed
+or added since; with no stamp, or one that didn't mirror the store, every
+file), and that are newer than the store's copy (its stamp's time; a stamp with
+no time, from a copy back cut short, counts every such file). If there are any
+(work done by hand with no store command, say), the take fails with nothing
+copied or changed, the lane gives its unit back, and an event (store-unseen)
+says how many files and how new the newest is, once for as long as that's the
+same. Nothing is copied back for it either: a newer file doesn't show the copy
+here was made from the store's. It waits for someone to say which copy counts,
+on that machine, with one of:
+  factory/store.sh take <group> --new --keep      the work here counts: the store's copy comes
+                                   down, the work goes straight back on top of it (each file as
+                                   it was; files only the store has stay), and it reaches the
+                                   store with the next copy back. Takes the group's lease if
+                                   nobody holds it
+  factory/store.sh take <group> --new --replace   the store's copy counts: it comes down, and
+                                   the work it replaces or deletes is kept as a "check" set
+                                   (\`aside put-back\` can still put it back; \`aside drop\` removes it)
+Either way a file here still as the copy was last stamped isn't that work: it's
+the store's own older copy, so the store's newer one takes its place.
 The check goes by file times alone, and reads only the copy here (a stat per
-file: well under a second for 15,000 files). A file touched but not changed, or
-written by a clock that runs ahead, is refused too; work with old times (copied
-in with its times kept) isn't, and is set aside by the copy down as before.
-Neither loses anything.
+file: about 50 ms for 15,000 files). A file touched but not changed, or written
+by a clock that runs ahead, is refused too, and waits for someone to say. Work
+with old times (copied in with its times kept) isn't refused: the copy down
+treats it as it always has, set aside, or deleted as an older copy where
+nothing marks the copy as worked on and each file it replaced is older than
+the store's.
 
 The cache. Groups' data here stays under this machine's Cache in
 docs/machines.md (inputs and aside/ aren't counted). Before a new lease's copy
@@ -144,8 +152,9 @@ Usage:
                                    took a new lease) make room and copy down unless current; then
                                    the unit's inputs. Exit 1: no room; other non-zero: failed, or
                                    refused over work the store never saw (above).
-  factory/store.sh take <group> --new --replace  by hand, after such a refusal: copy down anyway,
-                                   keeping all of what it replaces or deletes aside
+  factory/store.sh take <group> --new (--keep | --replace)  by hand, after such a refusal: copy down
+                                   anyway, and put the work here back on top of the store's copy
+                                   (--keep) or keep it aside (--replace); see above
   factory/store.sh end <group> <unit> [<commit> [<built>]]  the unit's session ended (its outputs built
                                    from commit <built>, read before landing): copy back if its work is on
                                    main (or there are no branches), hold its outputs if its branch waits
@@ -197,12 +206,13 @@ Usage:
                                                  store-newer (an older copy), aside-newer or not-on-store
   factory/store.sh aside drop <set>              delete a set by hand (one the rule leaves)
   factory/store.sh aside put-back <set>          put a set nothing accounts for (kind "check") back over
-                                                 the group's copy here, each file as it was, and remove the
-                                                 set; the copy then owes the store a copy back, sent at the
-                                                 next look. Only on the machine that holds the group's
-                                                 lease, over the store's current copy, with no session or
-                                                 CI run on it here. Exit 1: refused, nothing changed (it
-                                                 says what to do first); 2: failed
+                                                 the group's copy here, each file as it was (files only the
+                                                 copy has stay), and remove the set; the copy then owes the
+                                                 store a copy back, sent at the next look. It takes the
+                                                 group's lease if nobody holds it. Only over a copy that is
+                                                 the store's current one with nothing in it the store
+                                                 lacks, and no session or CI run on it. Exit 1: refused,
+                                                 nothing changed (it says why); 2: failed
   factory/store.sh init                          once, for a new store: make its stamps/ folder. A store
                                                  without one (a dataset not mounted, a wrong path) is
                                                  an outage, never "nothing there yet"

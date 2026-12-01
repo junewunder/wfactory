@@ -5,8 +5,8 @@ import { event } from "./events.ts";
 import { tryLock, unlock } from "./sys.ts";
 import { here } from "./store-here.ts";
 import { code, duh, gitShort, remoteStamp, rsync, run } from "./store-remote.ts";
-import { cat, count, isDir, isFile, L, log, ls, mkdirp, out, rebuilt, rm, rmrf, stat, touch, walk, type Data } from "./store-util.ts";
-import { due, glock, localStamp, markLive, marks, ownTorn } from "./store-local.ts";
+import { cat, count, fields, isDir, isFile, L, log, ls, mkdirp, out, plural, rebuilt, rm, rmrf, stat, touch, walk, type Data } from "./store-util.ts";
+import { due, gf, glock, hasFiles, localStamp, markLive, marks, unchanged } from "./store-local.ts";
 import { data, heldHere, landed, setData, storeOnly, tr, uname, ustate } from "./store-tracker.ts";
 import { forgetAside } from "./store-copy.ts";
 
@@ -140,39 +140,61 @@ export function overlay(a: string, d: Data): string {
   return "";
 }
 
+// A set's files go back over the group's copy here, each as it was set aside, the set goes, and
+// the copy owes the store a copy back (as after <unit>), which the lease holder sends at its next
+// look (tend). The group's lock is held. "", or why not: a clash leaves everything as it was, a
+// copy that failed leaves the copy here partly written; either way the set is kept.
+export function putSet(a: string, g: string, d: Data, unit: string): string {
+  const clash = clashes(a, d);
+  if (clash.length) return `${clash.slice(0, 3).join(", ")} is a file in one and a folder in the other`;
+  const n = filesIn(a), sz = duh(a);
+  const failed = overlay(a, d);
+  if (failed) return `copying into ${failed} failed, and the copy here is partly written`;
+  due(g, unit, gitShort());
+  forgetAside(a);
+  rmrf(a);
+  log(`${g}: ${path.basename(a)} put back over the copy here (${plural(n, "file")}, ${sz}); it goes to the store with the next copy back`);
+  return "";
+}
+// Work kept by hand is about to go over a group's copy here, and from there to the store: only
+// the lease holder's copy goes there, so the group's lease is taken if nobody holds it. "", or
+// what stops it: a session or CI run working on the copy, or another machine's lease.
+export function holdToKeep(g: string): string {
+  const live = marks(g, "dirty").filter(markLive).map((f) => f.slice(f.lastIndexOf(".dirty.") + 7));
+  if (live.length) return `a session or CI run in ${live.join(", ")} is working on ${g}'s copy here; once it has ended`;
+  if (!heldHere(g) && (code(tr(["lease", "take", g], "ignore")) !== 0 || !heldHere(g))) return `another machine holds ${g}'s lease, or origin can't say (\`just tracker leases\`), and only the lease holder's copy goes to the store`;
+  return "";
+}
+
 // aside put-back <set>: someone has decided a set nothing accounts for (kind "check") is work to
-// keep. Its files go back over the group's copy here, each as it was set aside, the set goes, and
-// the copy owes the store a copy back, which the lease holder sends at its next look (tend). So
-// only where that can happen: this machine holds the group's lease, the copy here is the store's
-// current one (a copy back is only ever sent over the copy it came from), and no session or CI
-// run here is working on it. Anything else is refused with nothing changed (1), saying what to do
-// first. 0: put back; 2: failed (a copy that failed leaves the copy partly written, the set kept).
+// keep. It goes back over the group's copy here (putSet), but only where nothing can be lost by
+// that and the copy back can follow: this machine holds the group's lease (taken now if it's
+// free), no session or CI run is working on the copy, and the copy here is the store's current one with nothing in it the store
+// lacks (stamped as the store's, each file as listed then, no outputs waiting to land and no copy
+// back owed), so every file the set goes over is on the store too. Files only the store's copy has
+// stay. Anything else is refused with nothing changed (1), saying why. 0: put back; 2: failed.
 function putBack(b: string): number {
   const a = `${L}/aside/${b}`, g = setGroup(b);
   glock(g);
   const no = (why: string) => { console.error(`store: aside put-back: ${b} not put back: ${why}`); return 1; };
-  const k = (cat(`${a}/.kind`) ?? "").trim();
-  if (k === "unmerged") return no(`it holds the unfinished outputs of ${(cat(`${a}/.units`) ?? "").split("\n").filter(Boolean).join(" ")}, which go back when that unit is claimed here again (store.sh restore)`);
-  if (k !== "check") return no(k === "units" ? "it holds finished and unfinished units' outputs that can't be told apart, and goes once each has landed or is dropped" : `it's a set of kind "${k}", and only one nothing accounts for (kind "check") is put back by hand`);
+  const k = (cat(`${a}/.kind`) ?? "").trim(), units = unitsOf(a).filter(Boolean).map(uname).join(", ");
+  if (k === "unmerged") return no(`it holds the unfinished outputs of ${units}, which go back by themselves when that unit is claimed on ${here.host} again`);
+  if (k !== "check") return no(k === "units" ? `it holds finished and unfinished outputs of ${units} that can't be told apart, and goes once each has landed or is dropped` : `it's a set of kind "${k}", and only one nothing accounts for (kind "check") is put back by hand`);
   const d = data([g]);
   if (!d) { console.error(`store: aside put-back: the tracker can't say where ${g}'s data lives now`); return 2; }
   const stray = ls(a).filter((n) => !d.paths.some((p) => p.name === n));
   if (stray.length) return no(`it holds ${stray.join(", ")}, which ${stray.length > 1 ? "aren't data paths" : "isn't a data path"} of ${g} any more`);
-  const live = marks(g, "dirty").filter(markLive).map((f) => f.slice(f.lastIndexOf(".dirty.") + 7));
-  if (live.length) return no(`a session or CI run in ${live.join(", ")} is working on ${g}'s copy here; once it has ended`);
-  if (!heldHere(g)) return no(`${here.host} doesn't hold ${g}'s lease (or origin can't say so), so its copy isn't the one that goes to the store; \`just tracker lease take ${g}\` first`);
+  const busy = holdToKeep(g);
+  if (busy) return no(busy);
+  const waiting = marks(g, "unmerged").map((f) => fields(f)?.[0] ?? "").map((u) => u ? uname(u) : "a unit");
+  if (waiting.length) return no(`the copy here holds the outputs of ${waiting.join(", ")}, waiting to land, and the set would go over them; once ${waiting.length > 1 ? "they have" : "it has"} landed and been copied back`);
+  if (isFile(gf(g, "unsent"))) return no(`the copy here owes the store a copy back already, and the set would go over what that holds; once it has gone (\`just store release-idle\` sends it)`);
   const rs = remoteStamp(d.remote, g);
-  if (rs === null) { console.error(`store: aside put-back: can't read the store`); return 2; }
-  if (rs && rs !== localStamp(g) && !ownTorn(g, rs)) return no(`the copy here isn't the store's current one, and a copy back only goes over the copy it came from; \`just store take ${g} --new\` first`);
-  const clash = clashes(a, d);
-  if (clash.length) return no(`${clash.slice(0, 3).join(", ")} is a file in one and a folder in the other`);
-  const n = filesIn(a), sz = duh(a);
-  const failed = overlay(a, d);
-  if (failed) { console.error(`store: aside put-back: copying ${b} into ${failed} failed; the copy here is partly written, and the set is kept`); return 2; }
-  due(g, `the put-back of ${b}`, gitShort());
-  forgetAside(a);
-  rmrf(a);
-  log(`${b}: put back over ${g}'s copy here (${n} files, ${sz}); it goes to the store with the next copy back`);
+  if (rs === null) { console.error("store: aside put-back: can't read the store"); return 2; }
+  if (rs && rs !== localStamp(g)) return no(`the copy here isn't the store's current one, and a copy back only goes over the copy it came from; \`just store take ${g} --new\` first`);
+  if (hasFiles(d) && !unchanged(g, d)) return no(`files in the copy here have changed since it was the store's, with nothing marking whose work that is, and the set would go over them`);
+  const why = putSet(a, g, d, `the put-back of ${b}`);
+  if (why) { console.error(`store: aside put-back: ${b}: ${why}; the set is kept`); return 2; }
   return 0;
 }
 

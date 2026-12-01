@@ -3,11 +3,11 @@ import fs from "node:fs";
 import path from "node:path";
 import { event } from "./events.ts";
 import { epoch, pwd, stamp, ymdHm } from "./sys.ts";
-import { asideCounts, clashes, MARKS, overlay, setGroup } from "./store-aside.ts";
+import { asideCounts, clashes, MARKS, overlay, putSet, setGroup } from "./store-aside.ts";
 import { here } from "./store-here.ts";
 import { after, backoff, bytes, ciOwed, due, gf, glock, hasFiles, localStamp, markLive, marks, ownTorn, retryOf, setRetry, stamped, stampHere, unchanged, unmerged, used, workedOn } from "./store-local.ts";
 import { code, copy, copyStamp, duh, gitShort, listed, remoteStamp, rsync, run } from "./store-remote.ts";
-import { cat, count, dropEmpty, fields, filesFollowed, isDir, isFile, jqs, json, L, log, ls, MB, mkdirp, out, rebuilt, rm, rmrf, sameBytes, timeName, touch, walk, who } from "./store-util.ts";
+import { cat, count, dropEmpty, fields, filesFollowed, isDir, isFile, jqs, json, L, log, ls, MB, mkdirp, out, plural, rebuilt, rm, rmrf, sameBytes, timeName, touch, walk, who } from "./store-util.ts";
 import { remoteOf } from "./store-local.ts";
 import { data, heldHere, tr, ustate } from "./store-tracker.ts";
 import { sameBuild } from "./store-same.ts";
@@ -17,12 +17,12 @@ import { unseen, type Unseen } from "./store-unseen.ts";
 // each try, and told once (event store-unseen) for as long as what it found is the same (.refused).
 function refuse(g: string, rs: string, un: Unseen) {
   const t = Date.parse(String(json(rs)?.at ?? ""));
-  const what = `${un.files} file${un.files === 1 ? "" : "s"} the store never saw (changed here since the copy was last the store's, and newer than the store's copy: ${who(rs)}, ${Number.isNaN(t) ? "its stamp without a time" : ymdHm(new Date(t))}; the newest, ${un.newest}, is from ${ymdHm(new Date(un.at))})`;
+  const what = `${plural(un.files, "file")} the store never saw (changed here since the copy was last the store's, and newer than the store's copy: ${who(rs)}, ${Number.isNaN(t) ? "its stamp without a time" : ymdHm(new Date(t))}; the newest, ${un.newest}, is from ${ymdHm(new Date(un.at))})`;
   log(`${g}: the copy here holds ${what}; nothing copied down over ${un.files === 1 ? "it" : "them"}`);
   const sig = `${rs}\t${un.files}\t${un.newest}\t${un.at}`;
   if (cat(gf(g, "refused")) === sig) return;
   fs.writeFileSync(gf(g, "refused"), `${sig}\n`);
-  event("store-unseen", `${g}'s copy on ${here.host} holds ${what}. Nothing was copied down over ${un.files === 1 ? "it" : "them"}, and a lane that needs ${g}'s data gives its unit back at each try, until someone says which copy counts. On ${here.host}, \`just store take ${g} --new --replace\` copies the store's copy down and keeps all of what that replaces or deletes aside; \`just store aside put-back <set>\` then puts that set back over it, if it's work to keep`);
+  event("store-unseen", `${g}'s copy on ${here.host} holds ${what}. Nothing was copied down over ${un.files === 1 ? "it" : "them"}, and a lane that needs ${g}'s data gives its unit back, until someone says which copy counts. On ${here.host}: \`just store take ${g} --new --keep\` keeps that work (the store's copy comes down under it, and it goes to the store with the next copy back); \`just store take ${g} --new --replace\` lets the store's copy replace it, with all of it kept aside`);
 }
 
 // With units, it puts the store's copy back over the copy here, current or not: what that
@@ -39,10 +39,12 @@ function refuse(g: string, rs: string, un: Unseen) {
 // Without units, it never replaces work the store never saw (unseen: files here changed since the
 // copy was the store's, and newer than the store's copy): it refuses, and the copy here stays as it
 // is. Nothing is copied back for it either: a newer file doesn't show the copy here was made from
-// the store's. replace (take --replace, someone's say-so): it goes ahead, and all of what it
-// replaces or deletes is kept, as kind "check".
+// the store's. over (take --replace or --keep, someone's say-so): it goes ahead, and what it
+// replaces or deletes is kept, as kind "check": all of it but the files still as the copy here was
+// stamped, which are the store's own older copy and nobody's work. With "keep", that set then goes
+// straight back on top of the store's copy (putSet), before anything else can take the group.
 // The group's lock is held. 0, or 2: failed or refused.
-export function copyDown(g: string, units: string[] = [], prov = new Map<string, [string, string]>(), whole = false, replace = false): number {
+export function copyDown(g: string, units: string[] = [], prov = new Map<string, [string, string]>(), whole = false, over: "" | "replace" | "keep" = ""): number {
   const back: string[] = [], fin: string[] = [];
   for (const x of units) if (x.startsWith("+")) { fin.push(x.slice(1)); back.push(x.slice(1)); } else back.push(x);
   const d = data([g]);
@@ -51,7 +53,17 @@ export function copyDown(g: string, units: string[] = [], prov = new Map<string,
   const rs = remoteStamp(r, g);
   if (rs === null) { log(`${g}: can't read the store`); return 2; }
   const ls = localStamp(g);
-  let aside = "", kind = "unmerged", forced = false;
+  // The data paths the store holds for the group (a listing of its folder there), asked once and
+  // only when something is to be copied; null: it can't be listed.
+  let asked: string | null | undefined;
+  const storeNames = () => {
+    if (asked !== undefined) return asked;
+    if (!rs) return asked = "";
+    const x = rsync(["--list-only", "--protect-args", `${r}/groups/${g}/`], { err: "ignore" });
+    if (code(x) !== 0 && code(x) !== 23) { log(`${g}: can't list it on the store`); return asked = null; }
+    return asked = x.stdout;
+  };
+  let aside = "", kind = "unmerged", forced = false, keep = false;
   if (back.length) {
     const j = json(rs);
     if (j?.copying) event("store-torn", `${g} on the store is a copy back that didn't finish (${jqs(j.copying)} from ${jqs(j.host)}); put back over the copy on ${here.host} as it is`);
@@ -79,9 +91,11 @@ export function copyDown(g: string, units: string[] = [], prov = new Map<string,
       if (!heldHere(g)) { log(`${g}: not leased by ${here.host} (or origin can't say so); nothing copied`); return 2; }
       return send(g, u, "") === 0 ? 0 : 2;
     }
-    const un = unseen(g, d, rs);
-    if (un && !replace) { refuse(g, rs, un); return 2; }
-    if (un) { forced = true; log(`${g}: copying down over ${un.files} file${un.files === 1 ? "" : "s"} the store never saw, as asked (--replace); all of what it replaces or deletes is kept aside`); }
+    const there = storeNames();
+    if (there === null) return 2;
+    const un = unseen(g, d, rs, (name) => listed(there, name));
+    if (un && !over) { refuse(g, rs, un); return 2; }
+    if (un) { forced = true; log(`${g}: copying down over ${plural(un.files, "file")} the store never saw, as asked (--${over}); all of what it replaces or deletes is kept${over === "keep" ? ", and put back on top" : " aside"}`); }
     const j = json(rs);
     if (j?.copying) event("store-torn", `${g} on the store is a copy back that didn't finish (${jqs(j.copying)} from ${jqs(j.host)}); copied down as it is`);
   }
@@ -93,14 +107,12 @@ export function copyDown(g: string, units: string[] = [], prov = new Map<string,
   // A CI run's copy back alone, still owed, isn't work here: what it wrote is main's, and in the
   // copy's listing (ciMade), so a copy down over it (the store moved on) keeps nothing of it.
   const ciOnly = ciOwed(g) && !marks(g, "dirty").length && !marks(g, "unmerged").length;
-  const worked = (workedOn(g) && !ciOnly) || back.length > 0 || forced;
+  // (Copied down over work the store never saw, as asked: not worked on for that. A file here
+  // still as the copy was stamped isn't that work, and goes; the rest stays as a set, below.)
+  const worked = (workedOn(g) && !ciOnly) || back.length > 0;
   if (!aside && (worked || (hasFiles(d) && (!ls || !unchanged(g, d))))) aside = `${pwd()}/${L}/aside/${g}-${timeName()}`;
-  let names = "";
-  if (rs) {
-    const x = rsync(["--list-only", "--protect-args", `${r}/groups/${g}/`], { err: "ignore" });
-    if (code(x) !== 0 && code(x) !== 23) { log(`${g}: can't list it on the store`); return 2; }
-    names = x.stdout;
-  }
+  const names = storeNames();
+  if (names === null) return 2;
   // Each file as the copy here was last stamped (the store's copy then, or a CI run's since): one
   // still so wasn't changed here, only replaced or deleted on the store since.
   const was = stamped(g), mirror = isFile(gf(g, "mirror"));
@@ -134,7 +146,7 @@ export function copyDown(g: string, units: string[] = [], prov = new Map<string,
   // set holds, and without those files it couldn't be put back whole (`aside put-back`).
   if (rbs.size && isDir(aside)) {
     const [newer, other, gone] = asideCounts(aside, d, rbs);
-    if (other === 0 && gone === 0 && (newer === 0 || !mirror)) {
+    if (!forced && other === 0 && gone === 0 && (newer === 0 || !mirror)) {
       for (const f of rbs) rm(`${aside}/${f}`);
       dropEmpty(aside);
       nb = rbs.size; rbs.clear();
@@ -160,13 +172,15 @@ export function copyDown(g: string, units: string[] = [], prov = new Map<string,
     // Not with a mirror's listing: it vouched for each file as stamped, so what's left was
     // changed here, however old.
     const [newer, other, gone] = asideCounts(aside, d);
-    if (!worked && !mirror && newer > 0 && other === 0 && gone === 0) {
+    if (!worked && !forced && !mirror && newer > 0 && other === 0 && gone === 0) {
       event("store-aside-old", `${g}'s copy on ${here.host} had no stamp or had changed; the copy down replaced ${count(aside, (e) => !e.st.isDirectory())} files (${duh(aside)}), each with a newer one from the store and none deleted: older copies only, deleted`);
       rmrf(aside);
     } else {
       fs.writeFileSync(`${aside}/.kind`, "check\n");
       const n = count(aside, (e) => !e.st.isDirectory() && e.name !== ".kind"), sz = duh(aside);
-      event("store-aside", `${g}'s copy on ${here.host} wasn't all on the store${forced ? " (it held work the store never saw, and was copied down over as asked)" : worked ? " (worked on here)" : ""}; the copy down replaced or deleted ${n} files (${sz}${rbs.size ? `, ${rbs.size} of them ones a pipeline step rebuilds, kept with the rest` : ""}), kept in ${set}: ${stays}`);
+      // (Kept by someone's say-so, it's put back below: an event only if that fails.)
+      if (forced && over === "keep") keep = true;
+      else event("store-aside", `${g}'s copy on ${here.host} wasn't all on the store${forced ? " (it held work the store never saw, and was copied down over as asked)" : worked ? " (worked on here)" : ""}; the copy down replaced or deleted ${n} files (${sz}${rbs.size ? `, ${rbs.size} of them ones a pipeline step rebuilds, kept with the rest` : ""}), kept in ${set}: ${stays}`);
     }
   } else if (aside) {
     log(`${g}: the copy here had no stamp or had changed, but the copy down replaced nothing that differed; nothing set aside`);
@@ -177,6 +191,14 @@ export function copyDown(g: string, units: string[] = [], prov = new Map<string,
   touch(gf(g, "ready"));
   if (back.length) return 0;
   log(`${g}: copied down (${who(rs)})`);
+  if (keep) {
+    const why = putSet(aside, g, d, "work kept by hand");
+    if (why) {
+      log(`${g}: the work kept in ${set} couldn't be put back on top: ${why}`);
+      event("store-aside", `${g}'s copy on ${here.host} held work the store never saw, and was copied down over as asked, but putting that work back on top failed (${why}); it's kept in ${set}: ${stays}`);
+      return 2;
+    }
+  }
   return 0;
 }
 

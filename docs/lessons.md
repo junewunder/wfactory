@@ -206,12 +206,14 @@ since the copy was last the store's, and newer than the store's copy. If it
 finds any it refuses with nothing copied, the lane gives its unit back, and
 the overseer is woken with the group, the count and the newest file's time.
 Nothing is copied back on that evidence: a newer file doesn't show the copy
-was made from the store's. The overseer says which copy counts with two
-commands (`just store take <group> --new --replace`, then `just store aside
-put-back <set>`), and a set that stays keeps its `store.rebuilt` files, so
-it can be put back whole. The check goes by file times, which lesson 8 says
-never to pick a winner by, and it picks none: where the times mislead, the
-work is set aside whole or a person is asked.
+was made from the store's. The overseer says which copy counts with one
+command: `just store take <group> --new --keep` puts the store's copy under
+the work and sends the work on with the next copy back, and `--replace` lets
+the store's copy replace it, with all of it kept aside. A set that stays
+keeps its `store.rebuilt` files, so `just store aside put-back <set>` can
+put it back whole. The check goes by file times, which lesson 8 says never
+to pick a winner by, and it picks none: a file only touched costs a person's
+look, and work with old times gets what every copy down gave before.
 
 ### 45. "Main is red" with main fine (the mod factory, November)
 

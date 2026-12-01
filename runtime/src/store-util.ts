@@ -38,6 +38,7 @@ export const alt = (v: unknown, d: unknown) => v === undefined || v === null || 
 // "<unit> from <host>": who wrote a stamp.
 export const who = (rs: string) => { const j = json(rs); return j ? `${j.ci != null ? `${jqs(j.ci)}'s CI` : jqs(alt(j.unit, j.copying))} from ${jqs(j.host)}` : ""; };
 export const p2 = (n: number) => String(n).padStart(2, "0");
+export const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? "" : "s"}`;
 export const log = (m: string) => { const d = new Date(); process.stderr.write(`${p2(d.getHours())}:${p2(d.getMinutes())}:${p2(d.getSeconds())} store: ${m}\n`); };
 export const timeName = (d = new Date()) => `${d.getFullYear()}${p2(d.getMonth() + 1)}${p2(d.getDate())}-${p2(d.getHours())}${p2(d.getMinutes())}${p2(d.getSeconds())}`;
 export const MB = (n: number) => Math.floor(n / 1048576);
