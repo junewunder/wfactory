@@ -342,7 +342,9 @@ function unclaim(T: State, o: ReturnType<typeof parseArgs>, did0: string) {
   touch(T, u);
   const g = dataGroup(T, u), l = g && leaseOf(T, g);
   const others = [...T.byId.values()].some((x) => x !== u && dataGroup(T, x) === g && x.record?.state === "claimed" && x.record.host === ctx.HOST && claimAlive(T, x.record));
-  if (!kept && l && l.host === ctx.HOST && (l.by === ctx.TAG || o["release-lease"]) && !others) dropLease(T, g!, o["release-lease"] ? "no room here for its data" : "its unit was given back");
+  // (--keep-lease: the copy down here was refused over work the store never saw. The group stays
+  // this machine's until someone says which copy counts, so no other machine starts from the store's.)
+  if (!kept && !o["keep-lease"] && l && l.host === ctx.HOST && (l.by === ctx.TAG || o["release-lease"]) && !others) dropLease(T, g!, o["release-lease"] ? "no room here for its data" : "its unit was given back");
   return 0;
 }
 

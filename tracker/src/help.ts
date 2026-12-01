@@ -86,7 +86,7 @@ For agents:
   ci-land <id> [--json]                 the checks the loop runs before a unit lands (ci.land), or why none
   ci-split <group>                      take a group out of another group's shared ci-fix
   ci-next [--claim] [--json] [--group G] the due CI this lane runs before any unit (the loop)
-  ci-unclaim <group> [--release-lease] [--cut "…" --step S]  give back CI the loop claimed and couldn't start or finish
+  ci-unclaim <group> [--release-lease|--keep-lease] [--cut "…" --step S]  give back CI the loop claimed and couldn't start or finish
   publish [on|off]                      whether CI runs the steps that ship
   log [--since 8h|2026-10-09] [--group G] [-n N]
 Setting up:
@@ -367,7 +367,7 @@ each one name: a value with / \\ or .. in it is refused.
   "edit-group": `edit-group <group> [--title "…"] [--host H|none] [--priority N] [--needs id,…] [--data k=v,…|none] [--ci s,…|none]
 Change a group. With --priority, says what its units now run before. --data adds or changes values.
 --ci sets its CI steps (keeping its CI history); none turns CI off.`,
-  unclaim: `unclaim <id> [--unstarted] [--release-lease]
+  unclaim: `unclaim <id> [--unstarted] [--release-lease|--keep-lease]
 Give back a unit this session claimed. A session that did work on it (commits on its branch since
 the claim, files changed in its tree, its group's data written) or picked it up after an earlier
 attempt hands it back with that work kept: its record keeps its branch and session, and once the
@@ -378,7 +378,10 @@ unstarted. If git can't say what the session did, it refuses, and says to note a
 --unstarted: loop.sh, before the session (no room for its data): given back as claimed, an earlier
 attempt's work keeping it interrupted. A lease the claim took is released with it; --release-lease
 releases this machine's lease of the group even if an earlier claim took it (unless another claim
-here is working on it). A claim to check a unit in review puts it back in review.`,
+here is working on it). --keep-lease: the lease stays (loop.sh, when the copy down was refused
+because the group's data here holds work the store never saw: the group stays this machine's, and
+no unit of it starts here or anywhere else, until someone says which copy counts). A claim to
+check a unit in review puts it back in review.`,
   data: `data <group> | --unit <id> | --all   (JSON, for factory/store.sh)
 Where a group's data lives: the store (FACTORY_STORE, else project.json store.remote), each data path
 filled with the group's values, its priority, and the input parts a unit reads. Paths are directories.
@@ -688,9 +691,9 @@ way to the CI for; and start: all it takes as it starts, which the loop starts n
 meanwhile; none for CI waiting only on a session here). With FACTORY_LAST_CALL=1 (the loop's last call) only a group's work in
 flight is left tonight (the loop starts no more of its units), so every changed group is due once that lands; wait: true while it may still land, and
 why names the units in flight it waits for.`,
-  "ci-unclaim": `ci-unclaim <group> [--release-lease] [--cut "…" [--step S]]
+  "ci-unclaim": `ci-unclaim <group> [--release-lease|--keep-lease] [--cut "…" [--step S]]
 Give back CI this session claimed (ci-next --claim) and couldn't start or finish; a lease the claim took goes
-too (--release-lease: whoever took it).
+too (--release-lease: whoever took it; --keep-lease: it stays, as for unclaim).
 --cut "why": the run had started and was cut off (paused asap, the lane stopped) at step S: kept
 until a pass or a failure, for \`ci --since\` and the view.`,
   "ci-retry": `ci-retry <group>

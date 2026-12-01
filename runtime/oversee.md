@@ -609,9 +609,10 @@ store by hand.
 Act on `store-unseen` at once: a lane's copy down was refused, because the
 group's copy on that machine holds files the store never saw (newer than the
 store's copy and changed since the copy was the store's: work done by hand
-with no store command, usually). Nothing was copied, and lanes there give
-the group's units back until you say which copy counts, with one command on
-that machine:
+with no store command, usually). Nothing was copied. The lane gave its unit
+back and the group's lease stays on that machine, so no unit or CI of the
+group starts there or anywhere else until you say which copy counts, with
+one command on that machine:
 - `just store take <group> --new --keep`: the work there counts. The store's
   copy comes down under it and it goes to the store with the next copy
   back. This is the one to use unless you can show the files aren't work

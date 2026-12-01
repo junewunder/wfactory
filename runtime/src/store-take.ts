@@ -43,12 +43,13 @@ export function take(args: string[]): number {
     glock(g);
     tend(g);
     rm(gf(g, "ready"));
-    const rc = room(g);
-    if (rc !== 0) return rc;
     // Kept work goes back over the copy and on to the store: only where it can.
     const no = over === "keep" ? busyHere(g) || leaseHere(g) : "";
     if (no) { console.error(`store: take --keep: nothing copied: ${no}`); return 2; }
-    if (copyDown(g, [], undefined, false, over) !== 0) return 2;
+    // Room is made only for a copy down that goes ahead: 1, no room; 3, refused over work here the
+    // store never saw; anything else that isn't 0 is a failure.
+    const rc = copyDown(g, [], undefined, false, over, () => room(g));
+    if (rc !== 0) return rc === 1 || rc === 3 ? rc : 2;
     unlock(cl);
   }
   used(g);

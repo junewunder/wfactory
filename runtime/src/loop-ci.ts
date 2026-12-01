@@ -215,8 +215,11 @@ export class CiRun {
       const rc = await l.stoppable(["factory/store.sh", "take", dg, "--mark", "ci", String(process.pid), ...(j.newLease ? ["--new"] : [])]);
       if (rc !== 0) {
         l.locks.dropAll();
-        ciUnclaim(l, group, rc === 1 ? ["--release-lease"] : []);
+        ciUnclaim(l, group, rc === 1 ? ["--release-lease"] : rc === 3 ? ["--keep-lease"] : []);
         if (rc === 1) { log(`ci: no room in this machine's cache for ${dg}'s data; ${title}'s CI waits`); l.noRoom(); }
+        // Refused: the store's event has told the overseer, the lease stays here, and the tracker
+        // offers no CI of the group here while the store's mark stands.
+        else if (rc === 3) log(`ci: ${dg}'s data here holds work the store never saw; ${title}'s CI waits until someone says which copy counts (the store-unseen event has the commands)`);
         else {
           log(`ci: couldn't get ${dg}'s data ready for ${title}'s CI; looking again later`);
           l.event("store-down", `couldn't copy ${dg}'s data down to ${l.host} for ${title}'s CI; the lane tries again`);

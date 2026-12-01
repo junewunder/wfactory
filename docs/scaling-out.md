@@ -179,7 +179,8 @@ copied, when the copy holds work the store never saw: files `store.rebuilt`
 doesn't match, changed since the copy was the store's and newer than the
 store's copy (event `store-unseen`, which wakes the overseer, who says which
 copy counts: `just store take <group> --new --keep` or `--replace`; until
-then every copy down of the group there is refused). A CI run writes the copy too, but
+then every copy down of the group there is refused, the group's lease stays
+on that machine, and no unit or CI of the group starts anywhere). A CI run writes the copy too, but
 it runs main's code, so the files it wrote go into the stamp's listing when
 it ends (`store.sh clean --since`), and it copies them back to the store,
 stamped as the group's CI (`--up`), so a run or unit on another machine
