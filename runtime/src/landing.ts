@@ -14,8 +14,9 @@ import { spawnSync } from "node:child_process";
 import { setTimeout as sleep } from "node:timers/promises";
 import { netGit, reachesRemote } from "../../tracker/src/net.ts";
 import type { TrOut } from "./tr.ts";
-import type { ReviewInput, Verdict } from "./review.ts";
+import { NAMED_NONE, type ReviewInput, type Verdict } from "./review.ts";
 import { evidencePaths } from "./review-paths.ts";
+import { earlierReview } from "./review-since.ts";
 
 export interface LaneCtx {
   MAIN: string;
@@ -165,6 +166,7 @@ export class Landing {
   why = "";     // why land() couldn't land a branch
   findings = ""; // what its review asked to fix, when land() returned 4
   fixedChange = ""; // the change (ownChange) that review saw, so an overrule holds for it alone
+  fixedCommit = ""; // the branch's commit that review read, so the next one is given what changed since ("" when it named no fix)
   // (why, when land() returned 5: the check before landing's last line; when it returned 6, why
   // the last review gave no verdict)
   reviewKey = ""; // the branch change whose review gave no verdict REVIEW_TRIES times (land() returned 6)
@@ -380,7 +382,7 @@ export class Landing {
   // the branch waits, and is reviewed again after REVIEW_RETRY_MS.
   async land(b: string, t: string): Promise<0 | 1 | 2 | 3 | 4 | 5 | 6> {
     const { log, event, MAIN, HOST, LANE, TDIR } = this.c;
-    this.why = ""; this.findings = ""; this.fixedChange = ""; this.reviewKey = "";
+    this.why = ""; this.findings = ""; this.fixedChange = ""; this.fixedCommit = ""; this.reviewKey = "";
     if (!g("checkout", "-q", b)) { this.why = `couldn't check out ${b}`; return 1; }
     this.commitLeft(`${t}: what the session left uncommitted`);
     if (!g("fetch", "-q", "origin", MAIN)) return 2;
@@ -725,15 +727,16 @@ export class Landing {
     // The other groups whose build the branch changes (its own group's is its own work).
     const own = u.split("/")[0];
     const affected = (await this.c.affectedBy(base, "HEAD")).split("\n").filter((l) => l.trim() && l.split("\t")[0].trim() !== own).join("\n");
-    // What's there of each path its Evidence cites, which the reviewer can't list itself.
-    const v = await this.c.review({ unit: u, title: t, card, diff, standards, affected, paths: evidencePaths(card) });
+    // What's there of each path its Evidence cites, which the reviewer can't list itself. A branch
+    // the review sent back before: what changed since, and the Evidence then (review-since.ts).
+    const v = await this.c.review({ unit: u, title: t, card, diff, standards, affected, paths: evidencePaths(card), earlier: earlierReview(this.out(["state", u, "--sent-back"]), this.om) });
     if (v.verdict === "pass") {
       log(`review: ${t} passed`);
       try { fs.writeFileSync("runs/.review-passed", [...passed.slice(-49), key].map((l) => l + "\n").join("")); } catch {}
       setReviewUnrun(key, null);
       return 0;
     }
-    if (v.verdict === "fix") { setReviewUnrun(key, null); this.findings = v.findings; this.fixedChange = this.ownChange(); log(`review: ${t} needs fixes before it lands`); return 4; }
+    if (v.verdict === "fix") { setReviewUnrun(key, null); this.findings = v.findings; this.fixedChange = this.ownChange(); this.fixedCommit = v.findings === NAMED_NONE ? "" : git("rev-parse", "HEAD") ?? ""; log(`review: ${t} needs fixes before it lands`); return 4; }
     if (v.verdict === "wait") { this.why = v.why; log(`review: ${v.why}; ${t} waits`); return 2; }
     const now = Date.now(), tries = (reviewUnrun(key)?.tries ?? 0) + 1;
     setReviewUnrun(key, { at: now, tries });
@@ -802,7 +805,7 @@ export class Landing {
         // Its review asks for fixes: its branch goes up first, then its unit goes back to ready on it
         // (stuck the second time), so the next claim carries it on.
         this.saveBranch(u, b, t, "its review asks for fixes");
-        const r = this.c.tr(["review-fix", b, "--findings", this.findings, ...(this.fixedChange ? ["--change", this.fixedChange] : [])], LOOP);
+        const r = this.c.tr(["review-fix", b, "--findings", this.findings, ...(this.fixedChange ? ["--change", this.fixedChange] : []), ...(this.fixedCommit ? ["--commit", this.fixedCommit] : [])], LOOP);
         if (r.code !== 0) log(`tracker: couldn't record ${b}'s review (${r.out.trim() || r.err.trim()}); it's reviewed again at the next look`);
         else this.sentBack(u, b, r.out, "the loop's review asked for fixes a second time, so it waits for the overseer (`just show <unit>` has the findings)");
       }

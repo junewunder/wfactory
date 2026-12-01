@@ -247,8 +247,11 @@ When the factory's own code calls a model, wrap every call in one function. It s
 - cache responses by a hash of (model, prompt, sample), so a run can resume
   after a usage limit;
 - log each call's cost to `work/llm-log.jsonl`;
-- run `claude -p --tools "" --no-session-persistence` from a temp dir for
-  subscription usage.
+- run `claude -p --tools "" --strict-mcp-config --no-session-persistence`
+  from a temp dir for subscription usage. (`--strict-mcp-config` keeps out
+  the tools of the connectors on the owner's account: with the CLI's own
+  tools cut down it has no tool search, and loads every one of them in
+  full once they have connected.)
 
 ## Next: the first units and the pilot
 

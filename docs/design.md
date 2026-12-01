@@ -619,6 +619,21 @@ of context, which makes review the cheap place for a project's standards
   files it cites; findings that don't hold are overruled (`tracker
   overrule`), and the loop lands the branch unreviewed, since a third
   review is one more chance to be wrong the same way (lesson 47).
+- **A later review isn't a second first review.** Of one factory's 17
+  reviews of a branch already sent back, 9 sent it back again, against 15
+  of 43 first reviews. Three of the nine read the same card and diff from
+  the top and asked for what the first hadn't, and a second fix is a stuck
+  unit. So a branch sent back before is reviewed for two things, each in
+  full: the fixes that review asked for (made, or answered with a reason
+  that holds), and what the sessions changed on the branch since
+  (`review-since.ts`: the diff from the commit that review read, with
+  main's merges taken out; the tracker keeps that commit and the Evidence
+  it read). What the earlier review read and let pass stands, but for a
+  bug that would break main, a secret or a weakened test (lesson 48). A
+  reviewer misses things, and this lets a first review's miss land; so
+  does a first review that passes. Where the change since can't be worked
+  out (the branch was started again, a merge conflict was settled since,
+  the review named no fix), the review is a whole one.
 - **The reviewer is told what's there.** It has no shell, and Glob lists
   files, not folders, so before the review the loop looks up each path the
   Evidence cites (`review-paths.ts`) and gives it the results. A reviewer
@@ -635,6 +650,11 @@ of context, which makes review the cheap place for a project's standards
   overseer hears it within the hour. A usage limit isn't a try: the lanes
   pause for it anyway. (It first landed such branches, with a note, so a
   broken reviewer couldn't hold every branch all night; it never had to.)
+- **No MCP servers.** The reviewer's tools are Read, Grep and Glob, and
+  without tool search the CLI loads every tool of every connector on the
+  owner's account in full: most of each review's cost in one factory, and
+  nine tenths of it once the account had thirteen connectors (lesson 48).
+  It runs with `--strict-mcp-config` and no `--mcp-config`.
 - **Not a turn in the memory budget.** The lane runs the review in place
   of a session, never beside one, and sessions take no turn either; a
   turn would reserve 4G for a process a fraction of that (#116).
