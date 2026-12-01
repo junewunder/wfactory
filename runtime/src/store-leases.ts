@@ -63,6 +63,8 @@ export function leave(now: boolean): number {
   } catch { log("reporting the kept sets failed"); }
   const sort = () => { try { if (aside(["sort"], false) !== 0) log("aside sort failed"); } catch { log("aside sort failed"); } };
   sort();
+  // A lease held by hand (store hold) is the foreman's: copied back below like any, but it stays.
+  const held = new Set(words(tr(["lease", "held"], "ignore")));
   for (const g of words(tr(["lease", "mine", "--all"], "ignore"))) {
     // The lanes have stopped, so every session mark here is a session that ended without its loop.
     if (!now && workedOn(g)) {
@@ -74,6 +76,7 @@ export function leave(now: boolean): number {
         continue;
       }
     }
+    if (held.has(g)) { log(`${g}: held by hand; its lease stays until \`just store give ${g}\``); continue; }
     // Stop now: the last finished unit's data has to be on the store; a cut-short session's isn't copied.
     if (onStore(g, now)) release(g, `the lanes on ${here.host} stopped`);
     else {
