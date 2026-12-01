@@ -96,6 +96,14 @@ test("  a claim just made on it counts as in use for a minute, its session still
   inDir(e, () => roomTaken(4 * G, e));
   assert.match(inDir(e, () => roomFor(14 * G, e)), /^20G is available, and 14G more in use, with 4\.0G for the session started in the last 60 s would leave less than the reserve of 3\.0G/);
   assert.equal(inDir(e, () => roomFor(13 * G, e)), "");
+  // The same lane's next claim takes its place: a lane counts once, however often it claims.
+  inDir(e, () => roomTaken(4 * G, e)); inDir(e, () => roomTaken(4 * G, e));
+  assert.equal(inDir(e, () => roomFor(13 * G, e)), "");
+  // A lane that has stopped since (no such process) doesn't count.
+  const f = path.join(e.FACTORY_CPU_LOCKS, "room-taken");
+  fs.writeFileSync(f, JSON.stringify([{ pid: 2 ** 22 + 12345, at: Date.now(), mem: 4 * G }]));
+  assert.equal(inDir(e, () => roomFor(14 * G, e)), "");
+  inDir(e, () => roomTaken(4 * G, e));
   // Past the minute (none here), it's in what's available, and not counted twice.
   const later = { ...e, FACTORY_SESSION_SETTLE: "0" };
   assert.equal(inDir(later, () => roomFor(14 * G, later)), "");

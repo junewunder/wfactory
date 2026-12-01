@@ -51,11 +51,10 @@ to 7:
 
 1. Make the words the pick. `just find <words> --open --every` lists what
    the lanes will take: every open unit with all of the words in its ID,
-   title or detail (a word under three letters, or a common one like "the",
-   isn't matched by, and it says which). Change the words until that list
-   is your queue. What
-   the tracker says can't start stays out by itself, and a unit that `uses`
-   a resource may stay in: a lane locks it.
+   title or detail. A word under three letters, or a common one like "the",
+   narrows nothing, and it says which. Change the words until that list is
+   your queue. What the tracker says can't start stays out by itself, and a
+   unit that `uses` a resource may stay in: a lane locks it.
 2. `just fleet on`, then `just fleet start --only "<words>" --lanes <N>
    --until <time>`. N may be more than the machine's count in
    `docs/machines.md`: a lane past it takes a unit only while the machine's

@@ -392,14 +392,16 @@ export async function memoryTurn(what: string, cmds: string[], env: NodeJS.Proce
 // memory available now must stay above the reserve with it, the budget's reservations must leave
 // it room, and no job may be waiting for memory: what's free is that job's first.
 // A session takes a while to grow into its memory, so lanes that claim within a minute of each
-// other would all be told the same room: each lane's claim is noted (roomTaken: room-taken, beside
-// the budget), and for $FACTORY_SESSION_SETTLE seconds (default 60) counts as memory already in
-// use.
+// other would all be told the same room: each lane's newest claim is noted (roomTaken: room-taken,
+// beside the budget), and for $FACTORY_SESSION_SETTLE seconds (default 60) counts as memory
+// already in use. One a lane: its loop runs a session at a time, so a new claim takes the place of
+// its last (a lane giving units back every few seconds counts once), and a stopped lane's goes.
 const settleMs = (env: NodeJS.ProcessEnv) => (env.FACTORY_SESSION_SETTLE && Number(env.FACTORY_SESSION_SETTLE) >= 0 ? Number(env.FACTORY_SESSION_SETTLE) : 60) * 1000;
-const takenLately = (env: NodeJS.ProcessEnv, now: number) => (readJson<{ at: number; mem: number }[]>(path.join(dir(env), "room-taken")) ?? []).filter((x) => x.at <= now && now - x.at < settleMs(env));
+const takenLately = (env: NodeJS.ProcessEnv, now: number) => (readJson<{ pid: number; at: number; mem: number }[]>(path.join(dir(env), "room-taken")) ?? [])
+  .filter((x) => x.at <= now && now - x.at < settleMs(env) && alive(x.pid));
 export function roomTaken(mem: number, env: NodeJS.ProcessEnv = process.env) {
   const fd = lock(path.join(dir(env), "budget.lock"));
-  try { const now = Date.now(); writeJson(path.join(dir(env), "room-taken"), [...takenLately(env, now), { at: now, mem }]); } catch {} finally { unlock(fd); }
+  try { const now = Date.now(); writeJson(path.join(dir(env), "room-taken"), [...takenLately(env, now).filter((x) => x.pid !== process.pid), { pid: process.pid, at: now, mem }]); } catch {} finally { unlock(fd); }
 }
 export function roomFor(mem: number, env: NodeJS.ProcessEnv = process.env): string {
   const d = dir(env), settle = settleMs(env);

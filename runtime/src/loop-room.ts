@@ -6,9 +6,9 @@
 // count start as they always did.
 // Room for a session: $FACTORY_SESSION_ROOM (a size), default 4G, what a heavy job reserves when
 // nothing is known of it. A session's own heavy work takes its turns in the budget as it comes
-// (`just capped`), so this covers the session itself and what it runs outside those. Every
-// lane's claim counts as that much in use for a minute (claimedRoom), so lanes started together
-// aren't all told the same room while their sessions are still small.
+// (`just capped`), so this covers the session itself and what it runs outside those. Each
+// running lane's newest claim counts as that much in use for a minute (claimedRoom), so lanes
+// started together aren't all told the same room while their sessions are still small.
 // It's a look, not a reservation, and it only holds back a claim: with no room the tracker is
 // still asked what there is to take (loop-claim.ts), so a lane with nothing left stops as any
 // lane does.

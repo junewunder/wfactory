@@ -206,8 +206,8 @@ A lane past its machine's count in docs/machines.md (a start's --lanes N asked f
 a merge or a unit only while the machine's memory has room for one more session: the memory
 available now would stay above the reserve with FACTORY_SESSION_ROOM more in use (a size,
 default 4G), that much of the budget is free, and no job waits for memory (\`just heavy\`). Any
-lane's claim counts as that much in use for FACTORY_SESSION_SETTLE seconds (default 60), while
-its session is still small. With no room it waits between units, as a lane waits for work, and
+running lane's newest claim counts as that much in use for FACTORY_SESSION_SETTLE seconds
+(default 60), while its session is still small. With no room it waits between units, as a lane waits for work, and
 still runs due CI; with nothing left to take it stops as any lane does.
 
 With nothing to do, a lane waits: it sleeps a few minutes (--idle-wait), fetches

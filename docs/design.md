@@ -452,8 +452,8 @@ the lanes, and a hold refuses its start as any other.
   starve the landing checks, which ask for more at a time, and a lane
   holding one across its look would wait on its own probes. A look alone
   would tell every lane started in the same minute the same room, their
-  sessions still small, so every lane's claim counts as in use for a
-  minute. With no room the tracker is still asked, without a claim: a lane
+  sessions still small, so each running lane's newest claim counts as in
+  use for a minute. With no room the tracker is still asked, without a claim: a lane
   with nothing left to take stops, and isn't left waiting for memory it has
   no use for.
 
