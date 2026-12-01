@@ -97,6 +97,9 @@ const dir = (env: NodeJS.ProcessEnv) => {
   fs.mkdirSync(d, { recursive: true });
   return d;
 };
+// The machine's landing-check lock: one lane's landing check at a time, of whichever factory
+// (landing.ts, checked). Beside the budget, which is the machine's too.
+export const landingLock = (env: NodeJS.ProcessEnv = process.env) => path.join(dir(env), "landing.lock");
 export const jobsHome = (env: NodeJS.ProcessEnv) =>
   env.FACTORY_JOBS_HOME || path.join(env.XDG_STATE_HOME || path.join(os.homedir(), ".local", "state"), "wfactory", "jobs");
 // The project, the same in each of its lanes' clones (<checkout>-lane<N>).
@@ -382,6 +385,22 @@ export async function memoryTurn(what: string, cmds: string[], env: NodeJS.Proce
   const turn = await takeTurn({ what, cmd: sized[0].c, mem: sized[0].mem, memoryOnly: true, late, failAfter }, env);
   if (typeof turn === "string") return turn;
   return { env: { FACTORY_HEAVY_HELD: "1", FACTORY_HEAVY_RES: turn.id }, give: turn.give };
+}
+
+// Whether the machine has room for <mem> more that takes no turn of its own (a session of a lane
+// past its machine's count: loop-room.ts): "" if so, else why not, as a waiting job is told. The
+// memory available now must stay above the reserve with it, the budget's reservations must leave
+// it room, and no job may be waiting for memory: what's free is that job's first.
+export function roomFor(mem: number, env: NodeJS.ProcessEnv = process.env): string {
+  const fd = lock(path.join(dir(env), "budget.lock"));
+  let held: Res[], ws: Waiting[];
+  try { held = reservations(env); ws = waiting(env); } finally { unlock(fd); }
+  const b = budget(env), used = held.reduce((s, r) => s + r.mem, 0);
+  if (b.available < b.reserve + mem) return `${iec(b.available)} is available, and ${iec(mem)} more in use would leave less than the reserve of ${iec(b.reserve)} (docs/machines.md, Reserve and GPU)`;
+  if (used + mem > b.budget) return `${iec(Math.max(0, b.budget - used))} of the budget's ${iec(b.budget)} is free, under the ${iec(mem)} it needs; held by ${held.map((r) => `${r.what} (${iec(r.mem)})`).join("; ")}`;
+  const w = ws.find((x) => x.why.startsWith("memory"));
+  if (w) return `${w.what} (${w.lane}) waits for memory, and gets what's free first`;
+  return "";
 }
 
 // ---------------------------------------------------------------- standing reservations

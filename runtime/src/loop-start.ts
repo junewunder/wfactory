@@ -20,10 +20,14 @@ export interface Opts {
   max: number; hours: string; model: string; effort: string; mem: string; limitWait: string;
   idleWait: string; wait: boolean; awake: boolean; dry: boolean; loop: string; lastCall: string;
   lanes: LaneCount | null;   // --lanes: the machine's day and night counts (loop-lanes.ts)
+  only: string; units: string;   // --only "<words>", --units id,…: the units this run takes ("": any)
 }
+// What the run is narrowed to, as the tracker's `next` takes it (its --only, its --units); none
+// for a lane that takes whatever is next.
+export const narrowed = (o: Opts) => o.only ? ["--only", o.only] : o.units ? ["--units", o.units] : [];
 export function options(args: string[], env: NodeJS.ProcessEnv): Opts | number {
   const o: Opts = { max: 50, hours: "8", model: env.FACTORY_MODEL || "", effort: env.FACTORY_EFFORT || "", mem: env.FACTORY_MEM || "10G",
-    limitWait: "30", idleWait: env.FACTORY_IDLE_WAIT || "4", wait: true, awake: true, dry: false, loop: "", lastCall: "", lanes: null };
+    limitWait: "30", idleWait: env.FACTORY_IDLE_WAIT || "4", wait: true, awake: true, dry: false, loop: "", lastCall: "", lanes: null, only: "", units: "" };
   for (let k = 0; k < args.length; k++) {
     const a = args[k], v = () => args[++k] ?? "";
     switch (a) {
@@ -41,6 +45,14 @@ export function options(args: string[], env: NodeJS.ProcessEnv): Opts | number {
         if (!o.lanes) { console.error(`loop: --lanes needs a count: "2", or "2, 4 at night" (got '${c}')`); return 2; }
         break;
       }
+      case "--only":
+        o.only = v().trim();
+        if (!o.only) { console.error('loop: --only needs the words its units have, e.g. --only "shared work"'); return 2; }
+        break;
+      case "--units":
+        o.units = v().split(",").map((x) => x.trim()).filter(Boolean).join(",");
+        if (!o.units) { console.error("loop: --units needs unit IDs, comma-separated, in the order to work them"); return 2; }
+        break;
       case "--no-wait": o.wait = false; break;
       case "--no-awake": o.awake = false; break;
       case "--dry-run": o.dry = true; break;
@@ -50,6 +62,7 @@ export function options(args: string[], env: NodeJS.ProcessEnv): Opts | number {
         o.loop = a;
     }
   }
+  if (o.only && o.units) { console.error("loop: --only and --units both say which units to take: pass one"); return 2; }
   return o;
 }
 
@@ -155,7 +168,7 @@ export function configure(o: Opts, env: NodeJS.ProcessEnv, host: string, lane: s
 // --dry-run: what would run next, and the session's command line.
 export function dryRun(c: Config, o: Opts) {
   const a = tr(["ci-next"]); process.stdout.write(a.out);
-  const n = tr(["next"]); process.stdout.write(n.out); process.stderr.write(n.err);
+  const n = tr(["next", ...narrowed(o)]); process.stdout.write(n.out); process.stderr.write(n.err);
   const run = c.cap ? platform.cappedCmd(`${c.scope}-<tag>`, o.mem, []) : ["--unit", `${c.scope}-<tag>`, "--"];
   console.log(`${run.join(" ")} ${c.agent} ${c.args.join(" ")} ${linkedDirs(".").map((d) => `--add-dir ${d} `).join("")}${o.model ? `--model ${o.model} ` : ""}--settings runs/inbox/<tag>/settings.json --session-id <uuid> --name 'factory: <unit>' --append-system-prompt-file runs/inbox/<tag>/system.md < runs/inbox/<tag>/prompt.md`);
   console.log(`  system.md: the tag, the spec's loop section, this machine's section, the unit's card; prompt.md: factory/prompt.md for ${c.spec}`);

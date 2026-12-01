@@ -1,6 +1,11 @@
 // What a lane takes next: its own merge first, then due CI, then a unit (the same while its merge
 // can't move); or why it waits or stops.
 // One lane on this machine picks at a time, and takes its locks before the next one looks.
+// A run narrowed to some units (--only, --units: a sweep or a sprint run as lanes) takes its
+// merges and due CI as any lane does, and for a unit only one of those: it waits while one of
+// them can still move, and stops when none is left (the tracker says which: `next --only`).
+// A lane past its machine's count in docs/machines.md takes a merge or a unit only while the
+// machine's memory has room for another session (loop-room.ts).
 import crypto from "node:crypto";
 import path from "node:path";
 import { log } from "./session.ts";
@@ -11,6 +16,8 @@ import { laneCount, laneMax, machineGet } from "./machines.ts";
 import { TR_BUSY, tr, trWait } from "./tr.ts";
 import { CiRun, ciHeld, ciNext, ciUnrun } from "./loop-ci.ts";
 import { both, cat, exists, hmAt, isInt, json, list, mins, read, resTitles, rm, uniq, type Json } from "./loop-util.ts";
+import { narrowed } from "./loop-start.ts";
+import { sessionRoom } from "./loop-room.ts";
 import type { Loop } from "./loop.ts";
 
 // A unit the lane claimed, as `tracker next --claim --json` gave it.
@@ -141,7 +148,10 @@ export async function look(l: Loop): Promise<Look> {
   // the lane takes what does fit meanwhile, but doesn't wait for it, and the next run takes it first
   // (its branch is pushed, and it stays on this lane's list).
   let merge: Json | null = null, mergeWhy = "", mergeHeld = "", mergeNotNow = false;
-  if (mu !== null) {
+  // A lane past its machine's count, with no room in the machine's memory for a session: no merge
+  // or unit is claimed this look (due CI still runs: its steps take their own turns in the budget).
+  const noRoom = sessionRoom(l);
+  if (mu !== null && !noRoom) {
     const r = tr(["next", "--claim", "--json", "--group", "merge", ...notNow], claimEnv(nolease));
     if (r.code === 0) { merge = json(r.out); l.mergeTold = ""; }
     else if (r.code === TR_BUSY) { unclaim(); log("the tracker is locked by another command (.tracker/lock); looking again"); await l.pause(5); return { kind: "again" }; }
@@ -196,14 +206,16 @@ export async function look(l: Loop): Promise<Look> {
     const h = ciHeld();
     if (h.groups.length || h.uses.length) lcArgs = ["--last-call-in", String(Math.max(0, k.lcAt() - epoch())), ...(h.groups.length ? ["--last-call-groups", h.groups.join(",")] : []), ...(h.uses.length ? ["--last-call-uses", h.uses.join(",")] : [])];
   }
-  const skipu = [...(skipg.length ? ["--skip-groups", skipg.join(",")] : []), ...(skipr.length ? ["--skip-uses", skipr.join(",")] : []), ...notNow, ...lcArgs];
+  // (The run's own units only, when it's narrowed: not its merge, claimed above, which is its own work.)
+  const skipu = [...narrowed(o), ...(skipg.length ? ["--skip-groups", skipg.join(",")] : []), ...(skipr.length ? ["--skip-uses", skipr.join(",")] : []), ...notNow, ...lcArgs];
   let code: number, nxt: Json | null;
   if (merge) { code = 0; nxt = merge; }
   else if (lcNone) { code = 1; nxt = { why: lcNone }; }
+  else if (noRoom) { code = 1; nxt = { why: noRoom, wait: true }; }
   else { const r = tr(["next", "--claim", "--json", ...skipu], claimEnv(nolease)); code = r.code; nxt = json(r.out); }
   // Units held back as too long for the time before last call: logged as their number changes,
   // and the latest goes to the morning summary once, as last call begins (loop.ts, heldBack).
-  if (!merge && !lcNone && !k.inLc) {
+  if (!merge && !lcNone && !noRoom && !k.inLc) {
     const lcLate = Number(nxt?.lc_late) || 0;
     if (lcLate !== l.lcHeld.n) {
       l.lcHeld.n = lcLate;
@@ -257,7 +269,7 @@ export async function look(l: Loop): Promise<Look> {
   }
   // Another command held the tracker's lock past its wait: nothing is wrong, so look again.
   if (code === TR_BUSY) { log("the tracker is locked by another command (.tracker/lock); looking again"); await l.pause(5); return { kind: "again" }; }
-  if (code !== 0) { l.stop("tracker error"); const r = tr(["next"]); process.stdout.write(r.out); process.stderr.write(r.err); return { kind: "error" }; }
+  if (code !== 0) { l.stop("tracker error"); const r = tr(["next", ...narrowed(o)]); process.stdout.write(r.out); process.stderr.write(r.err); return { kind: "error" }; }
   workFound(w);
   return { kind: "unit", unit: {
     id: unit, title: String(nxt?.title ?? ""), card: String(nxt?.card ?? ""),
