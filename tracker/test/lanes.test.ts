@@ -163,7 +163,7 @@ describe("branches: done on a branch is \"merging\" until the loop says it's on 
     has(ok(["state", "br/one"]), "merging");
   });
   // The landing review reads the card of a merging unit: without its Evidence it went hunting
-  // and sent good units back for "no evidence" (rivals-forge, Nov 2026).
+  // and sent good units back for "no evidence" (one factory, Nov 2026).
   test("and its card shows the evidence, for the landing review", () => { has(ok(["show", "br/one"]), "Evidence: on the branch"); });
   test("and what needs it waits", () => { has(ok(["show", "br/two"]), "can't start until Branch unit one (br/one)"); });
   test("merged: done", () => {
@@ -372,6 +372,49 @@ describe("review-fix: the loop's review asks for fixes; back to ready on the bra
   });
   test("nothing waiting to merge on the branch: refused", () => {
     assert.notEqual(t(["review-fix", "unit/rv/none", "--findings", "- x"]).code, 0);
+  });
+  // Nov 2026: a second review of a branch read it from the top and sent it back for what the
+  // first, on the same card and diff, hadn't asked. The loop narrows a later review to the fixes
+  // asked and what changed since, so the tracker keeps what the earlier one read.
+  const read = (id: string) => ok(["state", id, "--sent-back"]).trim();
+  test("what the review read when it sent a unit back (state --sent-back): the branch's commit and the Evidence", () => {
+    setup(["add-unit", "rv/three", "--title", "Reviewed unit three"]);
+    assert.equal(read("rv/three"), "", "never sent back: nothing");
+    ok(["claim", "rv/three"], B);
+    ok(["done", "rv/three", "--evidence", "ran the soak on three of five"], B);
+    assert.equal(read("rv/three"), "", "done, not reviewed yet");
+    ok(["review-fix", "unit/rv/three", "--findings", "- two were left out", "--change", "c1", "--commit", "abc1234"]);
+    assert.deepEqual(JSON.parse(read("rv/three")), { commit: "abc1234", evidence: "ran the soak on three of five" });
+  });
+  test("  still that review's once the unit is done again, with new Evidence", () => {
+    ok(["claim", "rv/three"], B);
+    ok(["done", "rv/three", "--evidence", "ran the other two; rest as before"], B);
+    assert.deepEqual(JSON.parse(read("rv/three")), { commit: "abc1234", evidence: "ran the soak on three of five" });
+  });
+  test("  a second send-back: the later review's", () => {
+    ok(["review-fix", "unit/rv/three", "--findings", "- and one more", "--change", "c2", "--commit", "def5678"]);
+    assert.deepEqual(JSON.parse(read("rv/three")), { commit: "def5678", evidence: "ran the other two; rest as before" });
+  });
+  test("  kept when the overseer reopens it, as its findings are", () => {
+    ok(["reopen", "rv/three"]);
+    assert.equal(JSON.parse(read("rv/three")).commit, "def5678");
+  });
+  test("  a send-back that didn't say which commit: nothing", () => {
+    ok(["claim", "rv/three"], B);
+    ok(["done", "rv/three", "--evidence", "all five ran, each with its result"], B);
+    ok(["review-fix", "unit/rv/three", "--findings", "- unnamed", "--change", "c3"]);
+    assert.equal(read("rv/three"), "");
+  });
+  test("  landed: nothing", () => {
+    ok(["claim", "rv/three"], B);
+    ok(["done", "rv/three", "--evidence", "all five ran, each with its result"], B);
+    ok(["review-fix", "unit/rv/three", "--findings", "- again", "--commit", "0123abc"]);
+    ok(["reopen", "rv/three"]);
+    ok(["claim", "rv/three"], B);
+    ok(["done", "rv/three", "--evidence", "all five ran, each with its result"], B);
+    assert.equal(JSON.parse(read("rv/three")).commit, "0123abc");
+    ok(["merged", "--branch", "unit/rv/three"]);
+    assert.equal(read("rv/three"), "");
   });
 });
 

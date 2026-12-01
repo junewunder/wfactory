@@ -48,6 +48,13 @@ describe("a review that passes: the branch lands", () => {
     hasnt(a, "reviewer");
     has(a, "--append-system-prompt-file");
   });
+  // 1 Dec, one factory: with its tools cut to three the CLI has no tool search, so it loaded every
+  // tool of every connector on the owner's account into each review: $3.40 of a $3.70 review.
+  test("  no MCP servers: none named, and only those named are used", () => {
+    const a = readOr(lk("review.1.args"));
+    has(a, "--strict-mcp-config");
+    hasnt(a, "--mcp-config ");
+  });
   test("  and no display", () => {
     const e = env(1);
     assert.equal(e.WAYLAND_DISPLAY, "/dev/null/no-display");
@@ -102,6 +109,18 @@ describe("a review that asks for fixes: not landed, back to ready on its branch;
     has(readOr(lk("card.seen")), "says nothing useful; say what was done");
     const two = r.run("git", ["show", "origin/unit/g/fx:out/g-fx.txt"]).stdout;
     assert.equal(two.split("\n").filter((l) => l.startsWith("work on g/fx")).length, 2, "the second session's work is on top of the first's");
+  });
+  // Nov 2026, one factory: second reviews read the branch from the top and sent it back for what
+  // the first hadn't asked. The second is given the fixes asked, what changed since, the Evidence then.
+  test("  its first review was a whole one; its second is held to the fixes asked and what changed since", () => {
+    const n = reviews(), first = readOr(lk(`review.${n - 1}.prompt`)), second = readOr(lk(`review.${n}.prompt`));
+    hasnt(first, "This branch was reviewed before");
+    has(second, "This branch was reviewed before and sent back");
+    has(second, "says nothing useful; say what was done");
+    const since = second.slice(second.indexOf("What changed on the branch since that review"), second.indexOf("The Evidence that review read"));
+    assert.equal(since.split("\n").filter((l) => l.startsWith("+work on g/fx")).length, 1, `the second session's line alone:\n${since}`);
+    has(second, "The Evidence that review read");
+    has(out, "reviewing Unit fx (g/fx) again (the fixes asked, and what changed since)");
   });
   test("  a second fix: stuck, for the overseer, not round again", () => {
     has(out, "review: Unit fx (g/fx) needs fixes before it lands");

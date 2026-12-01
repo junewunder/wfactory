@@ -127,8 +127,10 @@ C.landing = (a) => {
 // overseer instead, so the loop doesn't go round. A merge unit among them is done with the branch (its
 // merge is on it): the unit whose work it is goes back, not the merge.
 // --change: what the reviewed branch changes (the loop's hash of its diff), kept for an overrule.
+// --commit: the branch's commit the review read, kept with the Evidence it read (review.read) for
+// the next review of the branch, which the loop narrows to the fixes asked and what changed since.
 C["review-fix"] = (a) => {
-  const o = parseArgs(a), b = o._[0], change = str(o.change) || undefined;
+  const o = parseArgs(a), b = o._[0], change = str(o.change) || undefined, commit = str(o.commit) || undefined;
   const findings = (str(o.findings) ?? "").trim().slice(0, 4000);
   if (!b || !findings) die('review-fix <branch> --findings "…"');
   return mutate((T) => {
@@ -141,7 +143,7 @@ C["review-fix"] = (a) => {
     const first = text.replace(/\s+/g, " ");
     for (const u of back) {
       const fixes = (u.review?.fixes ?? 0) + 1, r = u.record!;
-      u.review = { fixes, at: now(), findings: text, sent: { evidence: r.evidence, by: r.by, host: r.host, branch: b, change } };
+      u.review = { fixes, at: now(), findings: text, sent: { evidence: r.evidence, by: r.by, host: r.host, branch: b, change }, ...(commit ? { read: { commit, evidence: r.evidence } } : {}) };
       if (fixes >= 2) {
         u.record = { state: "blocked", why: `the loop's review asked for fixes a second time, so it waits for the overseer rather than going round again: ${first.length > 300 ? first.slice(0, 299) + "…" : first}`, by: ctx.TAG, at: now() };
         log(T, "block", u.id, `${u.title}: stuck: the loop's review asked for fixes a second time`);
@@ -550,8 +552,11 @@ C.busy = (a) => {
 // branch it's done by landed on main ("" if it isn't done, or is done some other way: by hand).
 // --overruled: the change whose review the overseer overruled and why, by a tab ("" if it didn't,
 // or the unit's record isn't the one the overrule wrote: a check failed since, or it was done again).
+// --sent-back: what the loop's review read when it last sent the unit back, as JSON (the branch's
+// commit, the Evidence): "" if it never did, didn't say which commit, or the unit has landed since.
 C.state = (a) => {
   const o = parseArgs(a); const T = load(); const u = resolve(T, o._[0]);
+  if (o["sent-back"]) { const rd = u.review?.read; console.log(rd?.commit ? JSON.stringify({ commit: rd.commit, evidence: rd.evidence ?? "" }) : ""); return 0; }
   console.log(o.overruled ? (overruled(T, u) ? `${u.review!.overruled!.change}\t${u.review!.overruled!.why}` : "") : o.branch ? u.record?.branch || "" : o.by ? u.record?.by || "" : o.host ? u.host || T.groupOf.get(u.id)?.host || ""
     : o.landed ? (derive(T, u).s === "done" && u.record?.state === "done" && u.record.landed) || "" : derive(T, u).s);
   return 0;
