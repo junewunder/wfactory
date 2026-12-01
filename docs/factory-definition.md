@@ -2,7 +2,7 @@
 
 A design spike: what it would take to check a factory's setup as a whole,
 before the lanes run on it. Nothing here is built. It ends in a
-recommendation and one proposed issue, the first checker.
+recommendation and one proposed issue, the first checker (#60).
 
 The idea is the owner's. A harness is the program around a coding agent,
 and what it adds to the agent is procedure and checks: its type checker is
@@ -402,7 +402,7 @@ machine's, the ramp.
 
 ## Recommendation
 
-1. **Build the first checker now.** It is filed as a proposed issue. It
+1. **Build the first checker now.** It is filed as a proposed issue (#60). It
    would have caught two of the five incidents outright and the trace of a
    third, it costs a factory nothing to use, and it runs in under a second.
 2. **Take the two pieces of declared effects that need no kind:** the data
