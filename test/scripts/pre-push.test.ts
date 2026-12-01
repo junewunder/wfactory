@@ -137,3 +137,43 @@ describe("a failing test", () => {
     assert.ok(!onOrigin("clean"));
   });
 });
+
+describe("a test that hangs", () => {
+  const pidFile = w.at("hangs.pid");
+  const d = worktree("hangs", { "runtime/test/hangs.test.ts": `import { test } from "node:test";\nimport fs from "node:fs";\ntest("planted hang", () => new Promise(() => { fs.writeFileSync(${JSON.stringify(pidFile)}, String(process.pid)); setInterval(() => {}, 1000); }));\n` });
+  const t0 = Date.now();
+  const r = cmd("git", ["push", "-q", "origin", "HEAD"], { cwd: d, env: { ...w.env, PRE_PUSH_LIMIT: "20" }, merged: true, timeout: 150 });
+  const took = (Date.now() - t0) / 1000;
+  test("refuses the push once the time limit runs out", () => {
+    assert.notEqual(r.code, 0, r.stdout);
+    assert.ok(!onOrigin("hangs"));
+    // (The worktree and the type check come first, under their own limit.)
+    assert.ok(took < 90, `took ${took} s`);
+  });
+  test("saying the suites took longer than their limit, and how to skip it", () => {
+    has(r.stdout, "pre-push: the fast suites (node --test test/scripts/ runtime/test/ tracker/test/) took longer than its time limit (20 s, PRE_PUSH_LIMIT)");
+    has(r.stdout, "--no-verify");
+  });
+  test("and the hanging test's process is stopped with it", () => {
+    const pid = Number(fs.readFileSync(pidFile, "utf8"));
+    assert.ok(pid > 0);
+    assert.throws(() => process.kill(pid, 0), "the planted test still runs");
+  });
+});
+
+describe("a systemd manager that doesn't answer", { skip: process.platform !== "linux" && "systemd's" }, () => {
+  // A systemd-run that hangs, as a stuck manager's does.
+  fs.writeFileSync(w.at("bin/systemd-run"), "#!/bin/sh\nexec sleep 60\n", { mode: 0o755 });
+  const t0 = Date.now();
+  const r = push(worktree("stuck", { "notes.md": "stuck\n" }), "origin", "HEAD");
+  const took = (Date.now() - t0) / 1000;
+  fs.rmSync(w.at("bin/systemd-run"));
+  test("refuses the push at once, saying so", () => {
+    assert.notEqual(r.code, 0, r.stdout);
+    assert.ok(!onOrigin("stuck"));
+    has(r.stdout, "the user's systemd manager didn't start a scope within 5 s");
+    has(r.stdout, "--no-verify");
+    hasnt(r.stdout, "pre-push: the type check");
+    assert.ok(took < 30, `took ${took} s`);
+  });
+});

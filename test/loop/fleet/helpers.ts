@@ -9,12 +9,10 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 import { after } from "node:test";
-import { originFactory, background, cmd, chomp, readOr, until, prop, systemctl, killGroup, stopFirst, ROOT, HOST, type Result } from "../../lib/index.ts";
+import { originFactory, background, cmd, chomp, readOr, until, prop, killGroup, ownUnits, stopUnits, TEST_UNIT_DIR, stopFirst, ROOT, HOST, type Result } from "../../lib/index.ts";
 import { CLAUDE } from "../factory.ts";
 
 type Env = NodeJS.ProcessEnv;
-
-const RUNTIME_DIR = process.env.XDG_RUNTIME_DIR || `/run/user/${process.getuid!()}`;
 
 // The kill over a memory cap these files use: a fake one on Linux unless FACTORY_TEST_OOM=1 (each
 // real one pops Plasma's "Memory Shortage Avoided"). The fake hog writes what capped.sh's step in the scope
@@ -56,18 +54,21 @@ export function hog(binDir: string) {
 export function fleetFactory(area: string, { lanes = 1 } = {}) {
   const P = `${area}${process.pid}`;
   // (macOS: the daemon's service spec in a folder of the file's own, which the crontab never sees.)
-  let unitDir = path.join(RUNTIME_DIR, "systemd", "user");
+  let unitDir = TEST_UNIT_DIR;
   const daemonUnit = `factory-${P}-daemon`;
   // Registered before the temp folder's removal, so it runs first (after() hooks run in order):
   // held sessions let go of, and the units stopped.
   const holds: string[] = [];
   let letGo = (_k: string) => {};
+  // (Stopped too if the file's process dies before its hooks run: test/lib/units.ts.)
+  ownUnits(`factory-${P}`);
   after(() => {
     for (const k of holds) letGo(k);
-    systemctl("stop", `factory-${P}.*`, `factory-${P}-*`);
-    systemctl("reset-failed", `factory-${P}.*`, `factory-${P}-*`);   // (a lane's result is kept after it ends)
+    // (A lane's result is kept after it ends: forgotten too.) No daemon-reload once the daemon's
+    // file is gone: the stopped unit is unloaded without one, and a file run's worth of reloads
+    // side by side jammed the user's manager.
+    stopUnits([`factory-${P}`]);
     fs.rmSync(path.join(unitDir, `${daemonUnit}.service`), { force: true });
-    systemctl("daemon-reload");
   });
   const f = originFactory(P, {
     claude: CLAUDE,

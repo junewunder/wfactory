@@ -18,7 +18,7 @@
 //                       origin's main, as the owner's commit would
 import fs from "node:fs";
 import path from "node:path";
-import { background, killGroup, loopDeadline, stopFirst, type Result } from "../../lib/index.ts";
+import { background, killGroup, loopDeadline, stopFirst, ownUnits, type Result } from "../../lib/index.ts";
 import { waitFor } from "../inproc.ts";
 import { LOOP, loopFactory } from "../factory.ts";
 
@@ -27,6 +27,8 @@ type Env = NodeJS.ProcessEnv;
 export function laneFactory(name: string, laneName = name, o: { check?: string; files?: Record<string, string> } = {}) {
   const f = loopFactory(`${name}${process.pid}`, { lane: `${laneName}${process.pid}`, ...o });
   const { a } = f;
+  // (Stopped if this process dies before its hooks run, as its loops' sessions are with them.)
+  ownUnits(`factory-${name}${process.pid}`, `factory-${laneName}${process.pid}`);
   const groups: number[] = [];
   stopFirst(() => { for (const p of groups) killGroup(p); });
   const loopSh = (args: string[], add: Env = {}): Result => a.run("factory/loop.sh", [...LOOP, ...args], add, { timeout: loopDeadline(args) });

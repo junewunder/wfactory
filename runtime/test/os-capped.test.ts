@@ -24,6 +24,8 @@ const noCap = !platform.canCap() && "no memory caps here";
 const noKill = (noCap || !kills) && (noCap || "a real kill at a cap (FACTORY_TEST_OOM=1)");
 
 const N = `wf-cap-test-${process.pid}`;
+// (Stopped too if this process dies before its hooks run.)
+(await import("../../test/lib/units.ts")).ownUnits(N);
 const names: string[] = [];
 const name = (s: string) => { const n = `${N}-${s}`; names.push(n); return n; };
 test.after(() => {

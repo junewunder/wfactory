@@ -54,7 +54,8 @@ everything else is the code those two run.
   temp repo, running a command, the tracker in-process, a machine to run
   the skill's scripts and recipes on, a factory on a local bare origin with
   lane clones, the branches suite's fake `claude`, systemd
-  reads), `scripts/`, the suite for `scripts/` and the recipes (the scorecard's hand-written factory in `scripts/scorecard/`), `branches/`,
+  reads, and `units.ts`: the units a test process starts, stopped once it's gone, however it
+  ended), `scripts/`, the suite for `scripts/` and the recipes (the scorecard's hand-written factory in `scripts/scorecard/`), `branches/`,
   lanes racing on one origin, `store/`, group data on a local store moved by
   lease between laptops, and `loop/`, the loop, lanes, fleet, long jobs and
   the daemon, each a file per area. In `loop/`, `factory.ts` has the loop's
@@ -122,13 +123,18 @@ node --test runtime/test/       # unit tests of single modules (landing, session
 
 A pre-push hook (`.githooks/pre-push`) runs the type check and the fast suites (scripts, runtime,
 tracker) on the commit being pushed, refusing it if one fails; `npm run hooks` installs it, once
-per clone, for all its worktrees. The long suites (store, loop, branches) are yours before merging.
+per clone, for all its worktrees. Each check has a time limit (`PRE_PUSH_LIMIT`, 300 s), and a
+systemd manager that doesn't start a scope within 5 s refuses the push at once. The long suites (store, loop, branches) are yours before merging.
 
 The suites and the type check must pass at every commit. They need Linux
 with a systemd user session. They run side by side, and they passed with
 every core kept busy by other processes: the loop's time-based checks run
 on a mocked clock, and the others wait for what they check, not for a
-process to be done in some fixed time. Kills over a memory cap
+process to be done in some fixed time. A test file that starts units names them (`ownUnits` in
+`test/lib/units.ts`), and they're stopped once its process is gone, killed outright included;
+`node test/lib/units.ts` stops what a run killed before that left behind. No test runs
+`systemctl daemon-reload`: one, right after a test's unit stopped, jammed the user's manager
+(nothing started for minutes). Kills over a memory cap
 are faked unless `FACTORY_TEST_OOM=1`, which makes them real (each one pops
 Plasma's "Memory Shortage Avoided" notification).
 
