@@ -132,9 +132,11 @@ every core kept busy by other processes: the loop's time-based checks run
 on a mocked clock, and the others wait for what they check, not for a
 process to be done in some fixed time. A test file that starts units names them (`ownUnits` in
 `test/lib/units.ts`), and they're stopped once its process is gone, killed outright included;
-`node test/lib/units.ts` stops what a run killed before that left behind. No test runs
-`systemctl daemon-reload`: one, right after a test's unit stopped, jammed the user's manager
-(nothing started for minutes). Kills over a memory cap
+`node test/lib/units.ts` stops what a run killed before that left behind. The tests run no
+`systemctl daemon-reload` of their own, and the daemon's install asks for one only when the
+manager holds an older copy of its unit: bursts of them from the fleet files side by side, and
+twice a single one right after a test's daemon stopped, left the user's manager starting nothing
+for minutes. Kills over a memory cap
 are faked unless `FACTORY_TEST_OOM=1`, which makes them real (each one pops
 Plasma's "Memory Shortage Avoided" notification).
 

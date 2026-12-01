@@ -8,7 +8,9 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { spawn } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
+import { sweep, RECORDS } from "../../lib/units.ts";
+import { platform } from "../../../runtime/src/os.ts";
 import { until, sleep, prop, systemctl, stopUnits, linuxOnly, ROOT, TEST_UNIT_DIR } from "../../lib/index.ts";
 
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), "wf-owner-gone-"));
@@ -47,15 +49,51 @@ describe("a test process killed outright", linuxOnly("systemd units"), () => {
     for (const u of [`${r!.daemon}.service`, `factory-${r!.P}-long-nap.service`, `factory-${r!.P}-capped-x.scope`]) assert.equal(prop(u, "ActiveState"), "active", u);
     assert.ok(r!.dpid > 0);
   });
+  let back = "";
   test("  none of its units is still loaded once it's gone", async () => {
     // Killed together: the daemon's end is a failure, which its service restarts after 5 s.
     c.kill("SIGKILL"); process.kill(r!.dpid, "SIGKILL");
+    // (Watched from the kill on, past the restart's 5 s, for a daemon running again.)
+    for (const end = Date.now() + 8000; Date.now() < end; await sleep(100)) {
+      const pid = Number(prop(`${r!.daemon}.service`, "MainPID")) || 0;
+      if (pid > 0 && pid !== r!.dpid && prop(`${r!.daemon}.service`, "ActiveState") === "active") back ||= `restarted as pid ${pid}`;
+    }
     await until(() => loaded(r!.P) === "", `none of factory-${r!.P}-* is loaded`, 60);
     assert.ok(!fs.existsSync(path.join(TEST_UNIT_DIR, `${r!.daemon}.service`)), "its daemon's service file is gone");
   });
-  test("  and its daemon doesn't come back", async () => {
-    for (const end = Date.now() + 8000; Date.now() < end; await sleep(200)) {
-      assert.ok(!["active", "activating"].includes(prop(`${r!.daemon}.service`, "ActiveState")), "the daemon restarted with its owner gone");
-    }
+  test("  and its daemon didn't come back", () => { assert.equal(back, "", "the daemon restarted with its owner gone"); });
+});
+
+// The sweep itself, on records planted by hand, each owning a scope that runs sleep.
+describe("a sweep", linuxOnly("systemd units"), () => {
+  const N = `wf-sweep-test-${process.pid}`;
+  const kids: number[] = [];
+  after(() => { for (const k of kids) try { process.kill(k, "SIGKILL"); } catch { /* gone */ } stopUnits([N]); });
+  const scope = async (s: string) => {
+    const c = spawn("systemd-run", ["--user", "--scope", "--quiet", "--unit", `${N}-${s}`, "--", "sleep", "300"], { stdio: "ignore", detached: true });
+    c.unref(); kids.push(c.pid!);
+    await until(() => prop(`${N}-${s}.scope`, "ActiveState") === "active", `${N}-${s} runs`);
+  };
+  const plant = (name: string, pid: number, start: string, s: string) => {
+    fs.mkdirSync(RECORDS, { recursive: true });
+    fs.writeFileSync(path.join(RECORDS, name), JSON.stringify({ pid, start, prefixes: [`${N}-${s}`] }) + "\n");
+    return path.join(RECORDS, name);
+  };
+  // A process that has ended, and one that runs (the live owner).
+  const dead = spawnSync("true").pid!;
+  const live = spawn("sleep", ["300"], { stdio: "ignore" }); kids.push(live.pid!);
+  const liveStart = platform.processStart(live.pid!);
+  test("stops a gone owner's units and forgets its record; leaves a live owner's; takes over a gone sweeper's", async () => {
+    await scope("gone"); await scope("live"); await scope("taken");
+    const g = plant(`${dead}-1`, dead, "1", "gone");
+    const l = plant(`${live.pid}-${liveStart}`, live.pid!, liveStart, "live");
+    const t = plant(`${dead + 1}-1.sweep-${dead}-1`, dead + 1, "1", "taken");
+    const said = sweep();
+    assert.equal(prop(`${N}-gone.scope`, "ActiveState"), "inactive", said.join("\n"));
+    assert.equal(prop(`${N}-taken.scope`, "ActiveState"), "inactive", said.join("\n"));
+    assert.equal(prop(`${N}-live.scope`, "ActiveState"), "active");
+    assert.ok(!fs.existsSync(g) && !fs.existsSync(t), "the swept records are forgotten");
+    assert.ok(fs.existsSync(l), "the live owner's record stays");
+    fs.rmSync(l);
   });
 });

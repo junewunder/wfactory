@@ -11,8 +11,9 @@
 //     and removes their daemon's service file from the test's own unit folder; a record whose
 //     units couldn't be stopped (the manager not answering) stays for the next sweep. Each test
 //     file's process starts one in the background as it loads this, if a record of a gone owner
-//     is there, so a run killed outright doesn't leave its units to the next. By hand:
-//     `node test/lib/units.ts` (it says what it swept).
+//     (or of a gone sweeper) is there, so a run killed outright doesn't leave its units to the
+//     next. By hand: `node test/lib/units.ts` (it says what it swept). The reaper runs this file
+//     from the checkout it's in: one removed first (the pre-push hook's) sweeps before it goes.
 // A prefix names this process's own units only (the test factories' names carry its pid): a
 // sweep never stops a unit no test named.
 // systemctl(): `systemctl --user <args>` (on macOS the same asked of the Os), which test/lib
@@ -29,7 +30,7 @@ const DARWIN = process.platform === "darwin";
 const RUNTIME_DIR = process.env.XDG_RUNTIME_DIR || (DARWIN ? os.tmpdir() : `/run/user/${process.getuid!()}`);
 // Where a test factory's daemon unit is written (FACTORY_DAEMON_UNIT_DIR), never enabled at login.
 export const TEST_UNIT_DIR = path.join(RUNTIME_DIR, "systemd", "user");
-const RECORDS = path.join(RUNTIME_DIR, "wf-test-units");
+export const RECORDS = path.join(RUNTIME_DIR, "wf-test-units");
 
 // systemd's user manager: `systemctl --user <args>`, its output kept. On macOS, where a job is
 // runtime/src/os/darwin.ts's, the same asked of the Os: stop and reset-failed take patterns of
@@ -105,17 +106,19 @@ export function sweep(): string[] {
   return said;
 }
 
-// Is a record of a gone owner there (one still being swept by a live sweeper aside)?
+// Is a record of a gone owner there, or one whose sweeper is gone?
 function leftovers() {
   let names: string[] = [];
   try { names = fs.readdirSync(RECORDS); } catch { return false; }
   return names.some((n) => {
-    const m = /^(\d+)-(\d+)$/.exec(n);
-    return m && Number(m[1]) !== process.pid && gone(Number(m[1]), m[2]);
+    const m = /^(\d+)-(\d+)(?:\.sweep-(\d+)-(\d+))?$/.exec(n);
+    if (!m) return false;
+    return m[3] ? gone(Number(m[3]), m[4]) : Number(m[1]) !== process.pid && gone(Number(m[1]), m[2]);
   });
 }
 
-if (process.argv[1] && fs.realpathSync(process.argv[1]) === SELF) {
+const main = (() => { try { return !!process.argv[1] && fs.realpathSync(process.argv[1]) === SELF; } catch { return false; } })();
+if (main) {
   for (const l of sweep()) console.log(l);
 } else if (leftovers()) {
   const r = spawn(process.execPath, [SELF], { detached: true, stdio: "ignore" });

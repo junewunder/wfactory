@@ -10,7 +10,7 @@ import { describe, test } from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
-import { workspace, cmd, has, hasnt, chomp, ROOT } from "../lib/index.ts";
+import { workspace, cmd, background, until, has, hasnt, chomp, ROOT } from "../lib/index.ts";
 
 const w = workspace();
 const C = w.at("wf"), O = w.at("origin.git");
@@ -138,11 +138,16 @@ describe("a failing test", () => {
   });
 });
 
+// A test that hangs, noting its process in pidFile once it does.
+const hanging = (name: string, pidFile: string) => worktree(name, { "runtime/test/hangs.test.ts": `import { test } from "node:test";\nimport fs from "node:fs";\ntest("planted hang", () => new Promise(() => { fs.writeFileSync(${JSON.stringify(pidFile)}, String(process.pid)); setInterval(() => {}, 1000); }));\n` });
+const gone = (pid: number) => { try { process.kill(pid, 0); return false; } catch { return true; } };
+
 describe("a test that hangs", () => {
   const pidFile = w.at("hangs.pid");
-  const d = worktree("hangs", { "runtime/test/hangs.test.ts": `import { test } from "node:test";\nimport fs from "node:fs";\ntest("planted hang", () => new Promise(() => { fs.writeFileSync(${JSON.stringify(pidFile)}, String(process.pid)); setInterval(() => {}, 1000); }));\n` });
+  const d = hanging("hangs", pidFile);
   const t0 = Date.now();
-  const r = cmd("git", ["push", "-q", "origin", "HEAD"], { cwd: d, env: { ...w.env, PRE_PUSH_LIMIT: "20" }, merged: true, timeout: 150 });
+  // (The type check, about a second, is under the same limit.)
+  const r = cmd("git", ["push", "-q", "origin", "HEAD"], { cwd: d, env: { ...w.env, PRE_PUSH_LIMIT: "10" }, merged: true, timeout: 150 });
   const took = (Date.now() - t0) / 1000;
   test("refuses the push once the time limit runs out", () => {
     assert.notEqual(r.code, 0, r.stdout);
@@ -151,13 +156,28 @@ describe("a test that hangs", () => {
     assert.ok(took < 90, `took ${took} s`);
   });
   test("saying the suites took longer than their limit, and how to skip it", () => {
-    has(r.stdout, "pre-push: the fast suites (node --test test/scripts/ runtime/test/ tracker/test/) took longer than its time limit (20 s, PRE_PUSH_LIMIT)");
+    has(r.stdout, "pre-push: the fast suites (node --test test/scripts/ runtime/test/ tracker/test/) took longer than its time limit (10 s, PRE_PUSH_LIMIT)");
     has(r.stdout, "--no-verify");
   });
   test("and the hanging test's process is stopped with it", () => {
     const pid = Number(fs.readFileSync(pidFile, "utf8"));
     assert.ok(pid > 0);
-    assert.throws(() => process.kill(pid, 0), "the planted test still runs");
+    assert.ok(gone(pid), "the planted test still runs");
+  });
+});
+
+describe("a Ctrl-C while the suites run", () => {
+  const pidFile = w.at("hangs2.pid");
+  const d = hanging("hangs2", pidFile);
+  test("stops them, and the push", async () => {
+    // As a terminal's Ctrl-C: SIGINT to the push's process group.
+    const b = background("git", ["push", "-q", "origin", "HEAD"], { cwd: d, env: w.env, group: true });
+    await until(() => fs.existsSync(pidFile), "the planted test hangs", 90);
+    const pid = Number(fs.readFileSync(pidFile, "utf8"));
+    process.kill(-b.pid!, "SIGINT");
+    await b.end(30);
+    await until(() => gone(pid), "the planted test is stopped", 20);
+    assert.ok(!onOrigin("hangs2"));
   });
 });
 
