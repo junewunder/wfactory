@@ -1,8 +1,9 @@
 // .githooks/pre-push, installed with `npm run hooks` in a temp copy of the skill and run by real
-// pushes to a local bare origin: a clean push, a planted type error, a failing test, --no-verify,
-// and a push that only deletes. The copy's suites are a test each (the real ones would run this
-// file again, and take minutes); its type check is the real one, over the copy's real code.
-// Each refused push is from a worktree of the copy, without node_modules, as a sprint's are.
+// pushes to a local bare origin: clean pushes, a planted type error (committed, then fixed only
+// on disk, then pushed from another branch), a failing test, --no-verify, a push that only
+// deletes, and a branch without the hook. The copy's suites are a test each (the real ones would
+// run this file again, and take minutes); its type check is the real one, over the copy's real
+// code. Most pushes are from worktrees of the copy, without node_modules, as a sprint's are.
 // Run: node --test test/scripts/
 // Setup goes before a test's checks (or in an after() hook), so a failing check can't skip it.
 import { describe, test } from "node:test";
@@ -51,18 +52,19 @@ assert.equal(install.code, 0, install.stderr);
 
 const push = (dir: string, ...a: string[]) => cmd("git", ["push", "-q", ...a], { cwd: dir, env: w.env, merged: true, timeout: 120 });
 const onOrigin = (b: string) => cmd("git", ["rev-parse", "-q", "--verify", `refs/heads/${b}`], { cwd: O, env: w.env }).code === 0;
-// A worktree of the copy on a branch of its own, with these files changed and committed.
-function worktree(name: string, files: Record<string, string>) {
+// A worktree of the copy on a branch of its own, with these files changed (null: removed) and
+// committed.
+function worktree(name: string, files: Record<string, string | null>) {
   const d = w.at(name);
   w.git(C, "worktree", "add", "-q", "-b", name, d);
-  for (const [f, text] of Object.entries(files)) write(d, f, text);
+  for (const [f, text] of Object.entries(files)) if (text === null) fs.rmSync(path.join(d, f)); else write(d, f, text);
   w.git(d, "add", "-A");
   w.git(d, "commit", "-qm", name);
   return d;
 }
 
 describe("npm run hooks", () => {
-  test("sets core.hooksPath to .githooks", () => { assert.equal(w.git(C, "config", "core.hooksPath"), ".githooks"); });
+  test("points core.hooksPath at the main checkout's .githooks", () => { assert.equal(w.git(C, "config", "core.hooksPath"), path.join(fs.realpathSync(C), ".githooks")); });
 });
 
 describe("a clean push", () => {
@@ -71,8 +73,14 @@ describe("a clean push", () => {
   test("after the type check and the suites", () => { has(r.stdout, "pre-push: the type check"); has(r.stdout, "pre-push: the fast suites"); });
 });
 
+describe("a clean push from a worktree", () => {
+  const r = push(worktree("good", { "notes.md": "notes\n" }), "origin", "HEAD");
+  test("goes through", () => { assert.equal(r.code, 0, r.stdout); assert.ok(onOrigin("good")); });
+});
+
+const PLANTED = "runtime/src/planted.ts";
 describe("a planted type error", () => {
-  const d = worktree("typo", { "runtime/src/planted.ts": `export const planted: number = "not a number";\n` });
+  const d = worktree("typo", { [PLANTED]: `export const planted: number = "not a number";\n` });
   const r = push(d, "origin", "HEAD");
   test("refuses the push, naming the type check", () => {
     assert.notEqual(r.code, 0, r.stdout);
@@ -82,9 +90,28 @@ describe("a planted type error", () => {
   test("says how to skip it", () => { has(r.stdout, "--no-verify"); });
   test("shows the error", () => { has(r.stdout, "runtime/src/planted.ts"); });
   test("doesn't go on to the suites", () => { hasnt(r.stdout, "pre-push: the fast suites"); });
-  test("the worktree got the main checkout's node_modules", () => {
-    assert.ok(fs.lstatSync(path.join(d, "node_modules")).isSymbolicLink());
-    assert.equal(fs.realpathSync(path.join(d, "node_modules")), fs.realpathSync(NM!));
+  test("leaves no worktree of its own behind", () => { hasnt(w.git(C, "worktree", "list"), "pre-push-"); });
+  test("fixed on disk but not committed, still refused", () => {
+    write(d, PLANTED, "export const planted = 1;\n");
+    const n = push(d, "origin", "HEAD");
+    assert.notEqual(n.code, 0, n.stdout);
+    has(n.stdout, TYPECHECK_LINE);
+  });
+  test("pushed from a clean checkout of another branch, still refused", () => {
+    const n = push(C, "origin", "typo");
+    assert.notEqual(n.code, 0, n.stdout);
+    has(n.stdout, TYPECHECK_LINE);
+    assert.ok(!onOrigin("typo"));
+  });
+});
+
+describe("a branch without the hook", () => {
+  const d = worktree("old", { ".githooks/pre-push": null, [PLANTED]: `export const planted: number = "not a number";\n` });
+  const r = push(d, "origin", "HEAD");
+  test("is checked by the main checkout's", () => {
+    assert.notEqual(r.code, 0, r.stdout);
+    has(r.stdout, TYPECHECK_LINE);
+    assert.ok(!onOrigin("old"));
   });
 });
 

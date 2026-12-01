@@ -115,8 +115,8 @@ node --test runtime/test/       # unit tests of single modules (landing, session
 ```
 
 A pre-push hook (`.githooks/pre-push`) runs the type check and the fast suites (scripts, runtime,
-tracker) and refuses a failing push; `npm run hooks` installs it, once per checkout and its
-worktrees. The long suites (store, loop, branches) are yours to run before merging.
+tracker) on the commit being pushed, refusing it if one fails; `npm run hooks` installs it, once
+per clone, for all its worktrees. The long suites (store, loop, branches) are yours before merging.
 
 The suites and the type check must pass at every commit. They need Linux
 with a systemd user session. They run side by side, and they passed with
