@@ -205,6 +205,7 @@ const ST={
   parked:['parked','off'],done:['done','done'],dropped:['dropped','off']};
 const UO=Object.keys(ST);
 const OPEN=UO.filter(k=>!['done','dropped','parked'].includes(k));
+const LIVE=UO.filter(k=>k!=='dropped');// every status a unit still wanted can have
 const kind=(s)=>'k-'+(ST[s]||['','wait'])[1];
 const dot=(s)=>'<span class="dot '+kind(s)+(s==='parked'||s==='dropped'?' hollow':'')+'"></span>';
 const pill=(s)=>'<span class="pill '+kind(s)+'">'+dot(s)+esc((ST[s]||[s])[0])+'</span>';
@@ -298,8 +299,8 @@ function overview(){
   const card=({g,us,c,left})=>{
     const live=us.length-(c.dropped||0);
     const op=['you','broken','stuck','interrupted','doing','review','merging','ready','resource','waiting'].filter(k=>c[k]).map(k=>'<span>'+dot(k)+c[k]+' '+ST[k][0]+'</span>').join('');
-    const el=$('<div class="panel gc"><div class="row"><span class="t">'+esc(g.title)+'</span><span class="frac">'+(c.done||0)+' / '+live+'</span></div>'+barOf(c,us.length||1,'gbar')+(op?'<div class="open">'+op+'</div>':'')+(g.ci&&g.ci.s!=='off'?'<div class="ci">'+ciPill(g.ci)+'<span class="why" title="'+esc(g.ci.text)+'">'+esc(g.ci.text)+'</span></div>':'')+'</div>');
-    el.onclick=()=>{F.g=g.id;F.q='';F.st=left?OPEN.slice():UO.slice();saveF();location.hash='units'};return el};
+    const el=$('<div class="panel gc"><div class="row"><span class="t">'+esc(g.title)+'</span><span class="frac">'+(c.done||0)+' / '+live+'</span></div>'+barOf(c,live||1,'gbar')+(op?'<div class="open">'+op+'</div>':'')+(g.ci&&g.ci.s!=='off'?'<div class="ci">'+ciPill(g.ci)+'<span class="why" title="'+esc(g.ci.text)+'">'+esc(g.ci.text)+'</span></div>':'')+'</div>');
+    el.onclick=()=>{F.g=g.id;F.q='';F.st=left?OPEN.slice():LIVE.slice();saveF();location.hash='units'};return el};
   const og=$('<div class="groups"></div>');app.append(og);for(const x of openG)og.append(card(x));
   if(finG.length){const d=$('<details class="fin"'+(openG.length?'':' open')+'><summary>'+finG.length+' finished group'+(finG.length>1?'s':'')+'</summary></details>');const fg=$('<div class="groups"></div>');for(const x of finG)fg.append(card(x));d.append(fg);app.append(d)}
 }
@@ -308,6 +309,8 @@ function overview(){
 const FK='tracker-units:'+D.title;
 let F=Object.assign({q:'',st:OPEN.slice(),g:'',sort:'next'},store.get(FK,{}));
 if(!Array.isArray(F.st))F.st=OPEN.slice();
+// "All" once took dropped units in too; a filter saved that way now leaves them out
+if(UO.every(k=>F.st.includes(k)))F.st=LIVE.slice();
 const saveF=()=>store.set(FK,F);
 const hay=new Map();const hayOf=u=>{let h=hay.get(u.id);if(!h){h=(u.title+' '+u.id+' '+(u.tags||[]).join(' ')+' '+(u.label||'')+' '+(u.detail||'')+' '+(u.evidence||'')+' '+(u.notes||[]).join(' ')+' '+GT[u.g].title).toLowerCase();hay.set(u.id,h)}return h};
 const SORT={next:(a,b)=>a.o-b.o,changed:(a,b)=>String(b.last||'').localeCompare(String(a.last||''))||a.o-b.o,added:(a,b)=>String(b.first||'').localeCompare(String(a.first||''))||a.o-b.o,
@@ -331,7 +334,7 @@ function units(){
     const c=count(base);
     chips.innerHTML='';
     const same=(a,b)=>a.length===b.length&&a.every(x=>b.includes(x));
-    for(const [l,set] of [['Open',OPEN],['All',UO]]){const b=$('<button class="chip preset'+(same(F.st,set)?' on':'')+'">'+l+'</button>');b.onclick=()=>{F.st=set.slice();cap=150;saveF();draw()};chips.append(b)}
+    for(const [l,set] of [['Open',OPEN],['All',LIVE]]){const b=$('<button class="chip preset'+(same(F.st,set)?' on':'')+'">'+l+'</button>');b.onclick=()=>{F.st=set.slice();cap=150;saveF();draw()};chips.append(b)}
     for(const k of UO){if(!c[k])continue;const b=$('<button class="chip'+(F.st.includes(k)?' on':'')+'">'+dot(k)+ST[k][0]+' <span class="c">'+c[k]+'</span></button>');
       b.onclick=(e)=>{F.st=(e.shiftKey||e.metaKey||e.ctrlKey)?[k]:F.st.includes(k)?F.st.filter(x=>x!==k):F.st.concat([k]);cap=150;saveF();draw()};b.title='click to add or remove; shift-click for only this';chips.append(b)}
     const list=base.filter(u=>F.st.includes(u.s)).sort(SORT[F.sort]||SORT.next);
@@ -395,7 +398,7 @@ function openUnit(id){
   document.getElementById('dId').textContent=u.id;
   din.innerHTML='';
   din.append($('<div><h3>'+(u.gate?'<span class="tag">gate</span> ':'')+esc(u.title)+'</h3><div class="meta">'+pill(u.s)+'<a href="#units" class="glink">'+esc(g.title)+'</a>'+(u.p?'<span>priority '+u.p+'</span>':'')+(u.how?'<span>check: '+esc(u.how)+'</span>':'')+(u.host?'<span>runs on '+esc(u.host)+'</span>':'')+(u.first?'<span title="'+esc(u.first)+'">added '+ago(u.first)+'</span>':'')+(u.last?'<span title="'+esc(u.last)+'">changed '+ago(u.last)+'</span>':'')+'</div>'+((u.tags||[]).length?'<div class="meta">'+u.tags.map(t=>'<span class="tag">'+esc(t)+'</span>').join('')+'</div>':'')+'</div>'));
-  din.querySelector('.glink').onclick=()=>{F.g=u.g;F.q='';F.st=UO.slice();saveF()};
+  din.querySelector('.glink').onclick=()=>{F.g=u.g;F.q='';F.st=LIVE.slice();saveF()};
   din.append($('<div class="sec"><div class="label '+kind(u.s)+'">'+code(u.label)+'</div></div>'));
   if(u.who&&(u.who.by||u.who.host))din.append($('<div class="sec mute small">'+(u.who.by?'Session '+esc(u.who.by):'')+(u.who.host?' on '+esc(u.who.host):'')+(u.who.at?', since '+ago(u.who.at):'')+(u.who.branch?' · branch <code>'+esc(u.who.branch)+'</code>':'')+'</div>'));
   const sec=(l,html)=>{const s=$('<div class="sec"><div class="lbl">'+l+'</div></div>');s.append(typeof html==='string'?$('<div>'+html+'</div>'):html);din.append(s)};
