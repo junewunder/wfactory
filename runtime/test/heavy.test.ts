@@ -108,3 +108,23 @@ test("  a claim just made on it counts as in use for a minute, its session still
   const later = { ...e, FACTORY_SESSION_SETTLE: "0" };
   assert.equal(inDir(later, () => roomFor(14 * G, later)), "");
 });
+
+test("a memory-only turn takes no slot; a wait for one is logged when it ends", async () => {
+  const { takeTurn } = await import("../src/heavy.ts");
+  const e = { ...env("slots"), FACTORY_CPU_LOCKS: path.join(tmp, "cpu-slots"), FACTORY_HEAVY: "1", FACTORY_HEAVY_POLL: "0.05", FACTORY_RESERVE: "0" } as NodeJS.ProcessEnv;
+  const first = await inDir(e, () => takeTurn({ what: "a long build", cmd: "build-never-timed", mem: G }, e));
+  assert.ok(typeof first !== "string" && first.slot !== null, "a job never timed takes the slot");
+  const warm = await inDir(e, () => takeTurn({ what: "a warm game", cmd: "game-never-timed", mem: G, memoryOnly: true }, e));
+  assert.ok(typeof warm !== "string" && warm.slot === null, "memory-only: its turn at once, beside the slot's holder");
+  const waiting = inDir(e, () => takeTurn({ what: "a second build", cmd: "build2-never-timed", name: "b2", mem: G }, e));
+  await new Promise((r) => setTimeout(r, 1300));
+  if (typeof first !== "string") first.give();
+  const second = await waiting;
+  assert.ok(typeof second !== "string" && second.slot !== null);
+  const log = fs.readFileSync(path.join(e.FACTORY_JOBS_HOME!, "waits.jsonl"), "utf8").trim().split("\n").map((l) => JSON.parse(l));
+  const r = log.find((x) => x.name === "b2");
+  assert.ok(r && r.got && r.secs >= 1 && r.why.startsWith("waiting for the CPU"), JSON.stringify(log));
+  assert.ok(!log.some((x) => x.what === "a warm game"), "a turn that came at once isn't logged");
+  if (typeof warm !== "string") warm.give();
+  if (typeof second !== "string") second.give();
+});

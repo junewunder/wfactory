@@ -18,6 +18,10 @@ Usage:
   just heavy why [<name>]       how a job ended: finished, failed, crashed, killed at
                                 its memory cap, or killed when the whole machine ran
                                 out of memory (no name: the last few)
+  just heavy waits [--hours H] [--all]
+                                how long jobs waited for their turn (last H hours,
+                                24), by what held them up (memory or a slot) and by
+                                job: this project's, --all every project's
   just heavy reserve <name> <size> (--pid <pid> | --unit <unit>)
                                 a standing reservation in the budget for something
                                 that runs outside it (an editor), kept while that
@@ -109,6 +113,19 @@ const readJson = <T>(f: string): T | null => { try { return JSON.parse(fs.readFi
 const writeJson = (f: string, v: unknown) => { fs.writeFileSync(`${f}.${process.pid}.tmp`, JSON.stringify(v) + "\n"); fs.renameSync(`${f}.${process.pid}.tmp`, f); };
 const alive = (pid: number) => { if (!(pid > 0)) return false; try { process.kill(pid, 0); return true; } catch (e) { return (e as NodeJS.ErrnoException).code === "EPERM"; } };
 const mins = (s: number) => Math.max(1, Math.round(s / 60));
+
+// Every wait for a turn, one JSON line when it ends (its turn came, or it gave up), in
+// $FACTORY_JOBS_HOME/waits.jsonl: so "what were jobs queued behind, and for how long" is a lookup,
+// not a read through session transcripts (`just heavy waits`). A turn that came at once isn't logged.
+export interface WaitRec { at: string; project: string; lane: string; what: string; name: string; secs: number; why: string; got: boolean }
+function logWait(r: Omit<WaitRec, "at" | "project" | "lane">, env: NodeJS.ProcessEnv) {
+  if (r.secs < 1) return;
+  try {
+    const d = jobsHome(env);
+    fs.mkdirSync(d, { recursive: true });
+    fs.appendFileSync(path.join(d, "waits.jsonl"), JSON.stringify({ at: new Date().toISOString(), project: project(env), lane: lane(env), ...r } satisfies WaitRec) + "\n");
+  } catch {}
+}
 
 // ---------------------------------------------------------------- what each kind of job used
 
@@ -301,7 +318,7 @@ export async function takeTurn(o: TurnOpts, env: NodeJS.ProcessEnv = process.env
   const id = `${process.pid}-${Math.floor(Math.random() * 1e9)}`;
   const resFile = path.join(d, `res-${id}.json`), waitFile = path.join(d, `wait-${process.pid}.json`);
   const t0 = Date.now();
-  let said = "", late = false;
+  let said = "", late = false, lastWhy = "";
   for (;;) {
     let why = "";
     const fd = lock(path.join(d, "budget.lock"));
@@ -326,6 +343,7 @@ export async function takeTurn(o: TurnOpts, env: NodeJS.ProcessEnv = process.env
             const h = hs[ls.indexOf(Math.min(...ls as number[]))];
             fs.rmSync(waitFile, { force: true });
             if (o.queueFile) fs.rmSync(o.queueFile, { force: true });
+            logWait({ what: o.what, name: o.name ?? "", secs: Math.round((Date.now() - t0) / 1000), why: `queued behind ${h.what}`, got: false }, env);
             return `queued behind ${h.what}${h.lane ? ` (${h.lane})` : ""}, about ${mins(ls[hs.indexOf(h)]!)} min left; use \`just long start\``;
           }
           why = `waiting for the CPU: queued behind ${hs.map((h) => whoText(h, env)).join("; ")}. ${slotCount(env)} long heavy job(s) at a time on this machine (docs/machines.md, Heavy)`;
@@ -336,6 +354,7 @@ export async function takeTurn(o: TurnOpts, env: NodeJS.ProcessEnv = process.env
         fs.rmSync(waitFile, { force: true });
         if (o.queueFile) fs.rmSync(o.queueFile, { force: true });
         if (said) process.stderr.write(`heavy: its turn after ${Math.floor((Date.now() - t0) / 60000)} min; starting\n`);
+        logWait({ what: o.what, name: o.name ?? "", secs: Math.round((Date.now() - t0) / 1000), why: lastWhy, got: true }, env);
         const give = () => { fs.rmSync(resFile, { force: true }); if (slot !== null) unlock(slot); };
         return {
           id, slot, give,
@@ -354,10 +373,12 @@ export async function takeTurn(o: TurnOpts, env: NodeJS.ProcessEnv = process.env
       fs.rmSync(waitFile, { force: true });
       if (o.queueFile) fs.rmSync(o.queueFile, { force: true });
       const s = Math.round((Date.now() - t0) / 1000);
+      logWait({ what: o.what, name: o.name ?? "", secs: s, why, got: false }, env);
       // (The loop's own: it isn't sent to `just long start`.)
       if (o.late) return `it waited ${s < 60 ? `${s} s` : `${mins(s)} min`} for its turn and got none (${why}). \`just heavy\` shows what holds the budget; a standing reservation nothing uses goes with \`just heavy release <name>\``;
       return `queued ${s < 60 ? `${s} s` : `${mins(s)} min`} and still waiting (${why}); use \`just long start\``;
     }
+    lastWhy = why;
     writeJson(waitFile, { what: o.what, lane: lane(env), mem: o.mem, since: t0, why, pid: process.pid, ...(o.late ? { holdsLane: true } : {}) } satisfies Waiting);
     if (o.late && !late && Date.now() - t0 >= lateAfter(env) * 1000) { late = true; o.late(why, Date.now() - t0); }
     if (o.queueFile) fs.writeFileSync(o.queueFile, `${why}\n`);
@@ -551,6 +572,7 @@ export async function heavyCli(args: string[], env: NodeJS.ProcessEnv = process.
     console.log(`heavy: ${args[1]}'s reservation given back`);
     return 0;
   }
+  if (args[0] === "waits") return waitsReport(args.slice(1), env);
   if (args[0] === "why") {
     const lk = lock(path.join(dir(env), "budget.lock"));
     let held: Res[];
@@ -585,4 +607,35 @@ export async function heavyCli(args: string[], env: NodeJS.ProcessEnv = process.
   turn.give();
   if (rc === 0) recordRun(key, { secs: (Date.now() - t) / 1000 }, env);
   return rc;
+}
+
+// `just heavy waits [--hours H] [--all]`: this project's waits for a turn over the last H hours (24),
+// summed by what waited and by what held it up (memory or a slot). --all: every project's.
+function waitsReport(args: string[], env: NodeJS.ProcessEnv): number {
+  let hours = 24, all = false;
+  for (let i = 0; i < args.length; i++) {
+    if (args[i] === "--hours" && Number(args[i + 1]) > 0) hours = Number(args[++i]);
+    else if (args[i] === "--all") all = true;
+    else { console.error("usage: just heavy waits [--hours H] [--all]"); return 2; }
+  }
+  const since = Date.now() - hours * 3600e3, proj = project(env);
+  let lines: string[] = [];
+  try { lines = fs.readFileSync(path.join(jobsHome(env), "waits.jsonl"), "utf8").split("\n"); } catch {}
+  const rs = lines.flatMap((l) => { try { return [JSON.parse(l) as WaitRec]; } catch { return []; } })
+    .filter((r) => Date.parse(r.at) >= since && (all || r.project === proj));
+  if (!rs.length) { console.log(`no waits for a turn in the last ${hours} h${all ? "" : ` (${proj})`}`); return 0; }
+  const kind = (why: string) => why.startsWith("memory") ? "memory" : why.startsWith("waiting for the CPU") || why.startsWith("queued behind") ? "a slot" : "other";
+  const sum = (key: (r: WaitRec) => string) => {
+    const m = new Map<string, [number, number]>();
+    for (const r of rs) { const k = key(r), v = m.get(k) ?? [0, 0]; m.set(k, [v[0] + r.secs, v[1] + 1]); }
+    return [...m].sort((a, b) => b[1][0] - a[1][0]);
+  };
+  const h = (s: number) => s >= 3600 ? `${(s / 3600).toFixed(1)} h` : `${mins(s)} min`;
+  const total = rs.reduce((n, r) => n + r.secs, 0);
+  console.log(`waits for a turn, last ${hours} h${all ? "" : ` (${proj})`}: ${rs.length}, ${h(total)} in all; ${rs.filter((r) => !r.got).length} gave up`);
+  console.log("by what held them up:");
+  for (const [k, [s, n]] of sum((r) => kind(r.why))) console.log(`  ${h(s).padStart(8)}  ${String(n).padStart(4)}  ${k}`);
+  console.log("by what waited:");
+  for (const [k, [s, n]] of sum((r) => r.what).slice(0, 15)) console.log(`  ${h(s).padStart(8)}  ${String(n).padStart(4)}  ${k}`);
+  return 0;
 }

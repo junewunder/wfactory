@@ -21,7 +21,7 @@ for at most about 9 minutes and says how it stands. A session calls \`wait\`
 again while the job runs; it never ends its turn on a running job.
 
 Usage:
-  factory/long.sh start <name> [--mem SIZE] [--light] -- <command…>
+  factory/long.sh start <name> [--mem SIZE] [--light|--memory-only] -- <command…>
   factory/long.sh wait <name> [--max SECONDS]
   factory/long.sh log <name> [N]       the last N lines of its output (default 40)
   factory/long.sh stop <name>
@@ -43,7 +43,8 @@ A long job is a heavy one: it takes its share of the machine's memory budget,
 and if it isn't known to be short one of its heavy-job slots, before its
 command starts (heavy.sh). While it waits, \`wait\` says what it's queued behind
 and how long that has left. \`--light\` skips that for a job that barely uses
-the CPU. How a job ended: \`just heavy why <name>\`.
+the CPU. \`--memory-only\` takes the share of the budget but no slot: a service
+kept up between uses (a warm game) that would hold a slot while it sits idle. How a job ended: \`just heavy why <name>\`.
 \`start\` refuses a name that's already running. Output goes to
 runs/long/<name>.log, the exit status to runs/long/<name>.exit.
 Memory: --mem, else $FACTORY_LONG_MEM, is both its share of the budget and its
@@ -131,14 +132,15 @@ export function setsMemoryMaxVar(args: string[]): boolean {
 
 function start(args: string[], unit: (n: string) => string, root: string, env: NodeJS.ProcessEnv): number {
   const n = args.shift();
-  if (!n) { console.error("usage: long start <name> [--mem SIZE] [--light] -- <command…>"); return 2; }
+  if (!n) { console.error("usage: long start <name> [--mem SIZE] [--light|--memory-only] -- <command…>"); return 2; }
   if (!nameOk(n)) return 2;
-  let given = env.FACTORY_LONG_MEM || undefined, heavy = true;
+  let given = env.FACTORY_LONG_MEM || undefined, heavy = true, memOnly = false;
   for (;;) {
     if (args[0] === "--mem") {
       if (args.length < 2) { console.error("long start: --mem needs a size"); return 2; }
       given = args[1]; args = args.slice(2);
     } else if (args[0] === "--light") { heavy = false; args = args.slice(1); }
+    else if (args[0] === "--memory-only") { memOnly = true; args = args.slice(1); }
     else break;
   }
   if (args[0] === "--") args = args.slice(1);
@@ -162,7 +164,7 @@ function start(args: string[], unit: (n: string) => string, root: string, env: N
   // Its own service, outside any capped job that started it: its own turn and cap.
   delete vars.FACTORY_HEAVY_HELD; delete vars.FACTORY_HEAVY_RES; delete vars.FACTORY_CAPPED_IN;
   const rc = platform.startJob(unit(n), vars,
-    [process.execPath, MAIN, "long", "run", `${root}/${D}/${n}.exit`, ...(heavy ? ["--heavy", `just long start ${n}`, "--mem", String(reserve)] : []), "--", ...args],
+    [process.execPath, MAIN, "long", "run", `${root}/${D}/${n}.exit`, ...(heavy ? ["--heavy", `just long start ${n}`, "--mem", String(reserve), ...(memOnly ? ["--memory-only"] : [])] : []), "--", ...args],
     { mem, log, onEnd: [process.execPath, MAIN, "long", "stopped", n, mem], unset: DISPLAYS.filter((v) => !env[v]) });
   if (rc !== 0) return rc;
   console.log(`started ${n} (capped at ${mem}). \`just long wait ${n}\` until it's done; never end your turn while it runs.`);
@@ -179,11 +181,13 @@ async function run(args: string[], env: NodeJS.ProcessEnv): Promise<number> {
   let what: string | null = null, mem = 4 * 1024 ** 3, cmd = rest;
   if (cmd[0] === "--heavy") { what = cmd[1]; cmd = cmd.slice(2); }
   if (cmd[0] === "--mem") { mem = Number(cmd[1]); cmd = cmd.slice(2); }
+  let memoryOnly = false;
+  if (cmd[0] === "--memory-only") { memoryOnly = true; cmd = cmd.slice(1); }
   if (cmd[0] === "--") cmd = cmd.slice(1);
-  if (!file || !cmd.length) { console.error("usage: long run <exit file> [--heavy <what> [--mem <bytes>]] -- <command…>"); return 2; }
+  if (!file || !cmd.length) { console.error("usage: long run <exit file> [--heavy <what> [--mem <bytes>] [--memory-only]] -- <command…>"); return 2; }
   const n = path.basename(file).replace(/\.exit$/, ""), key = cmd.join(" ");
   const turn = what !== null && !env.FACTORY_HEAVY_HELD
-    ? await takeTurn({ what, cmd: key, name: n, mem, queueFile: `${path.dirname(file)}/${n}.queue` }, env) : null;
+    ? await takeTurn({ what, cmd: key, name: n, mem, memoryOnly, queueFile: `${path.dirname(file)}/${n}.queue` }, env) : null;
   if (typeof turn === "string") return 2;   // (no failAfter: it waits)
   const t0 = Date.now();
   // A `just capped` in its command runs inside this service's cap (FACTORY_CAPPED_IN).
