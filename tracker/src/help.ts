@@ -583,7 +583,11 @@ Each group's CI (a step that verifies or ships a group's finished work, e.g. a d
 passed; stale (something changed since it passed, a step's command in tracker/project.json too,
 and the group still has work tonight); due
 (changed, and nothing in the group can move tonight without the owner, or it has been stale
-"ci_every" minutes: tracker/project.json, default 120, 0 = only the first); running; broken (the
+"ci_every" minutes: tracker/project.json, default 120, 0 = only the first; a group with nothing
+left that only changes from outside it made stale waits "ci_idle_every" minutes after its last pass,
+0 = for last call, unset = not at all, unless a unit of it waits on its CI (one in ci.after that
+could start, or one whose why or last note waits on CI; not one parked or the owner's), or nothing in
+the run's scope can move tonight, so the lanes would stop first); running; broken (the
 last run failed: it's tried again once main moves and 6 hours pass, at once when its ci-fix is done,
 and like a change when another unit of the group is done); known failing (broken again on the
 same step after its ci-fix was done: it holds nothing, files nothing, and comes due as broken does,
@@ -626,7 +630,11 @@ group whose build that range of main changes, and exits 0 (\`ci-affected --help\
 "land" in project.json ci, { "cmd": "factory/ci {group} land", "timeout": 15 }: a check the loop runs
 before each unit lands, for its group and each other group whose data it wrote here (\`ci-land
 --help\`), so a unit that left a group's copy ahead of git is caught by its own session, not by
-the night's CI.`,
+the night's CI.
+
+"after" in project.json ci, selectors ("*/finish", tag:<t>, group:<g>, an ID): units that come after
+a group's CI, using what it ships (a finish line playing the published build). They aren't work
+left: with only such units open, CI is due at once. Finishing one doesn't make CI stale.`,
   "ci-touch": `ci-touch <group> --why "…" [--commit C]
 Work outside the group changed what its build makes (shared code, a tool it runs): its CI goes stale
 as if a unit of its own had finished since the pass (due by the same rules), the why shown with

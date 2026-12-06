@@ -130,7 +130,10 @@ Group CI. Before any unit, a lane runs due CI it can run here (\`tracker ci-next
 the group's machine, its steps' caps, its data leased here or free, its resources free).
 CI is due once a group is done for the night, or has been stale "ci_every" minutes
 (tracker/project.json, default 120) with work left: then it comes before the group's new
-units. The steps (tracker/project.json ci.steps) run as plain commands on origin's main, no
+units. A group with nothing left that only shared changes (ci-touch) made stale waits
+"ci_idle_every" minutes after its last pass (0: for last call; unset: due at once), unless a
+unit of it waits on its CI (ci.after, or stuck on a why that waits on CI), or nothing in the
+run's scope can move tonight. The steps (tracker/project.json ci.steps) run as plain commands on origin's main, no
 session, each as a heavy job (runtime/capped.sh): it waits its turn in the machine's memory
 budget and a heavy-job slot, up to 8 minutes (FACTORY_CI_TURN_WAIT, seconds); still no room,
 the run is given back and the lane takes other groups' work for --idle-wait minutes. Pass or fail goes to the tracker, with how long the

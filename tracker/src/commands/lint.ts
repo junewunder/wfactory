@@ -89,6 +89,9 @@ export function findings(T: State) {
     if (land?.timeout !== undefined && !(Number.isInteger(land.timeout) && land.timeout > 0)) errs.push(`project.json ci.land: timeout is minutes, a whole number over 0`);
     for (const x of Object.keys(land || {})) if (!["cmd", "timeout"].includes(x)) slips.push(`project.json ci.land: unknown key ${x} (cmd, timeout)`);
   }
+  const after = T.project.ci?.after;
+  if (after !== undefined && !(typeof after === "string" || (Array.isArray(after) && after.every((x) => typeof x === "string")))) errs.push(`project.json ci.after: a selector or a list of them ("*/finish", tag:<t>, group:<g>, a unit ID)`);
+  if (T.project.ci_idle_every !== undefined && !(Number.isInteger(T.project.ci_idle_every) && T.project.ci_idle_every >= 0)) errs.push(`project.json ci_idle_every: minutes, a whole number (0: a finished group's CI that only shared changes made stale waits for last call)`);
   if (T.project.ci_every !== undefined && !(Number.isInteger(T.project.ci_every) && T.project.ci_every >= 0)) errs.push(`project.json ci_every: minutes, a whole number (0: CI only once a group is done for the night)`);
   const ck = T.project.checks;
   if (ck !== undefined) {

@@ -274,6 +274,9 @@ export interface Project {
     affected?: string;
     // The check before a unit lands: {group} is its group (or its data group), "timeout" minutes.
     land?: { cmd: string; timeout?: number };
+    // Selectors of units that come after a group's CI, using what it ships (a finish line playing
+    // the published build): not work left for it, and not a change to it (ci.ts ciAfter).
+    after?: string | string[];
   };
   // Files of words a tracker write must not add, the first that exists; ~ and $VAR expand, and a
   // path with an unset variable is skipped. For a public origin (store.ts privateWordAdded).
@@ -286,6 +289,9 @@ export interface Project {
   // Minutes a group's CI may stay stale while the group still has work before it comes due
   // (default 120; 0: only once the group is done for the night).
   ci_every?: number;
+  // Minutes CI of a group with no work left, made stale only by changes from outside it, waits
+  // after its last pass before it comes due mid-run; 0 = only in last call; unset = at once.
+  ci_idle_every?: number;
   // The least minutes a unit's session needs, when neither the unit (minMinutes) nor its past
   // sessions say (default 45): before last call, a unit last call holds back isn't taken with less
   // left before it; and a merge unit (it runs the project's check) isn't taken with less left
