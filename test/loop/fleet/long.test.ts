@@ -90,6 +90,12 @@ describe("long jobs", () => {
     const r = long(["start", "sh-over", "--mem", "4G", "--share", "6G", "--", "true"]);
     assert.equal(r.code, 2); has(`${r.stdout}${r.stderr ?? ""}`, "more than the cap (4G)");
   });
+  test("  a share of the machine as the cap counts in bytes", () => {
+    assert.equal(long(["start", "sh-pct-cap", "--mem", "1%", "--share", "64T", "--", "true"]).code, 2);
+  });
+  test("  not with --light, which holds no share", () => {
+    assert.equal(long(["start", "sh-light", "--light", "--share", "1G", "--", "true"]).code, 2);
+  });
   test("long start --light: no heavy-job slot, and done", () => {
     long(["start", "lt", "--light", "--", "bash", "-c", "echo light"]);
     has(out(["wait", "lt", "--max", "30"]), "done: lt finished");
