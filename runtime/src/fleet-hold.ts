@@ -4,7 +4,7 @@
 // loop refuse to start a lane while it holds, and a running loop stops after its unit. It keeps
 // which lanes were running and until when, for whoever starts them again.
 import fs from "node:fs";
-import { epoch, expandHome, host, hm, ymdHm } from "./sys.ts";
+import { epoch, expandHome, host, hm, hmWhen, ymdHm } from "./sys.ts";
 import { trWait } from "./tr.ts";
 import { say } from "./fleet-util.ts";
 import type { Fleet, Lane } from "./fleet-ctx.ts";
@@ -90,7 +90,7 @@ export function onAgain(f: Fleet): number {
   const now = epoch();
   for (const w of h.were) {
     const n = `${w.lanes} lane${w.lanes > 1 ? "s" : ""}`, count = known(w.machine) && lanes(w.machine) === w.lanes ? "" : ` --lanes ${w.lanes}`;
-    if (w.until && w.until > now) say(`  ${w.machine}: ${n} ran, until ${hm(new Date(w.until * 1000))}: \`just fleet start ${w.machine}${count} --until ${untilArg(w.until, now)}\``);
+    if (w.until && w.until > now) say(`  ${w.machine}: ${n} ran, until ${hmWhen(new Date(w.until * 1000))}: \`just fleet start ${w.machine}${count} --until ${untilArg(w.until, now)}\``);
     else say(`  ${w.machine}: ${n} ran${w.until ? `, until ${ymdHm(new Date(w.until * 1000))}, which has passed` : ""}: \`just fleet start ${w.machine}${count} --until <a new stop time>\``);
   }
   if (!h.were.length) say("  no lane was running when they were held off: `just fleet start --until <a stop time>` starts this machine's");

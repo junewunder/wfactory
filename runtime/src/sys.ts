@@ -47,6 +47,10 @@ const DAYS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
 export const hm = (d = new Date()) => `${p2(d.getHours())}:${p2(d.getMinutes())}`;                 // %H:%M
 export const dayHm = (d = new Date()) => `${DAYS[d.getDay()]} ${hm(d)}`;                            // %a %H:%M
 export const ymdHm = (d = new Date()) => `${d.getFullYear()}-${p2(d.getMonth() + 1)}-${p2(d.getDate())} ${hm(d)}`;  // %F %H:%M
+// A time someone reads as "when": the time alone on today's date, else with its weekday and date
+// (Mon 2026-12-07 09:00), so a stop tomorrow or later, or a time on an earlier day, is never read as today's.
+export const hmWhen = (d: Date, now = new Date()) =>
+  d.getFullYear() === now.getFullYear() && d.getMonth() === now.getMonth() && d.getDate() === now.getDate() ? hm(d) : `${DAYS[d.getDay()]} ${ymdHm(d)}`;
 // The tracker's time format, to the second (2026-10-13T20:35:00Z): its notes and decisions
 // compare with it as strings.
 export const stamp = (d = new Date()) => d.toISOString().slice(0, 19) + "Z";

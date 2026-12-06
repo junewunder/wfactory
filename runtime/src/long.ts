@@ -6,7 +6,7 @@ import { fileURLToPath } from "node:url";
 import { setTimeout as sleep } from "node:timers/promises";
 import { oom } from "./capped.ts";
 import { bytes, capOk, recordRun, sizes, statusLines, takeTurn, writeEnded, type Reason } from "./heavy.ts";
-import { enterRoot, epoch, hm, runFg, status, tail, ymdHms, asksHelp } from "./sys.ts";
+import { enterRoot, epoch, hm, hmWhen, runFg, status, tail, ymdHms, asksHelp } from "./sys.ts";
 import { machineOomSince, platform } from "./os.ts";
 import { stopTime } from "./loop-clock.ts";
 
@@ -186,7 +186,7 @@ function start(args: string[], unit: (n: string) => string, root: string, env: N
   if (rc !== 0) return rc;
   console.log(`started ${n} (capped at ${mem}${share !== undefined ? `, holding ${share} of the budget` : ""}). \`just long wait ${n}\` until it's done; never end your turn while it runs.`);
   const st = laneStop(env);
-  if (st !== null) console.log(`The lane stops at ${hm(new Date(st * 1000))}. If ${n} won't finish well before then, stop it now (\`just long stop ${n}\`) and split the unit instead.`);
+  if (st !== null) console.log(`The lane stops at ${hmWhen(new Date(st * 1000))}. If ${n} won't finish well before then, stop it now (\`just long stop ${n}\`) and split the unit instead.`);
   return 0;
 }
 
@@ -254,7 +254,7 @@ async function wait(args: string[], unit: (n: string) => string, env: NodeJS.Pro
   const queued = cat(`${D}/${n}.queue`);
   const mins = Math.floor((Date.now() - startedAt(n)) / 60000);
   if (cut !== null && st !== null && epoch() >= cut) {
-    console.log(`out of time: the lane stops at ${hm(new Date(st * 1000))} and ${n} is still running (${mins} min so far). Stop it (\`just long stop ${n}\`), \`just note\` your unit with how far it got and how to split it into smaller units, and end your turn. The loop ends a session still running after the stop time.`);
+    console.log(`out of time: the lane stops at ${hmWhen(new Date(st * 1000))} and ${n} is still running (${mins} min so far). Stop it (\`just long stop ${n}\`), \`just note\` your unit with how far it got and how to split it into smaller units, and end your turn. The loop ends a session still running after the stop time.`);
     lastLines(n, 3);
     return 11;
   }

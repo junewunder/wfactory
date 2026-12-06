@@ -1,7 +1,7 @@
 // The loop's small helpers: files, the tracker's JSON, times, and finding commands and processes.
 import fs from "node:fs";
 import path from "node:path";
-import { hm } from "./sys.ts";
+import { hmWhen } from "./sys.ts";
 import { platform } from "./os.ts";
 
 export const read = (f: string) => { try { return fs.readFileSync(f, "utf8"); } catch { return null; } };
@@ -33,7 +33,8 @@ export const ymdhms = (d = new Date()) => {
   const p = (n: number) => String(n).padStart(2, "0");
   return `${d.getFullYear()}${p(d.getMonth() + 1)}${p(d.getDate())}-${p(d.getHours())}${p(d.getMinutes())}${p(d.getSeconds())}`;
 };
-export const hmAt = (t: number) => hm(new Date(t * 1000));
+// The time of epoch seconds t, with its day when that isn't today (sys.ts, hmWhen).
+export const hmAt = (t: number) => hmWhen(new Date(t * 1000));
 // The command a settle runs for this unit's probe (a computed unit's, never dropped), so the loop
 // reserves memory for it first: [] for none.
 export function probeCmd(tdir: string, unit: string): string[] {

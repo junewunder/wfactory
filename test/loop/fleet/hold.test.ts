@@ -77,7 +77,7 @@ describe("fleet on: the hold is let go, and it says how to start what ran", () =
   let on = { code: 0, stdout: "" };
   test("fleet on", () => { on = fleet(["on"]); assert.equal(on.code, 0); has(on.stdout, "the lanes may start again"); });
   test("  names the machine whose lane ran, with the command that starts it until its old stop time", () => {
-    assert.match(on.stdout, new RegExp(`${HOST}: 1 lane ran, until \\d\\d:\\d\\d: \`just fleet start ${HOST} --until \\d\\d:\\d\\d\``));
+    assert.match(on.stdout, new RegExp(`${HOST}: 1 lane ran, until (?:\\w{3} \\d{4}-\\d\\d-\\d\\d )?\\d\\d:\\d\\d: \`just fleet start ${HOST} --until \\d\\d:\\d\\d\``));
   });
   test("  and starts nothing itself", () => { has(on.stdout, "nothing was started"); assert.ok(!active(`${LANE}.service`)); });
   test("the hold is gone", () => { assert.equal(tr(["lanes", "--json"]), "null"); });
