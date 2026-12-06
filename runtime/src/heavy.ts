@@ -43,8 +43,9 @@ buffers: the GPU column, measured, default 0). Each heavy job reserves its
 share before it starts, and waits while the reservations would pass the
 budget, or while the memory available now is under the reserve, whatever the
 reservations say. Its share: --mem or $FACTORY_MEM (for a long job, --mem or
-$FACTORY_LONG_MEM) if given, else its last 3 peaks plus 20%, else 4G. A job's
-cap is that share when given; else the larger of it and 8G. A job inside a
+$FACTORY_LONG_MEM, or a long job's --share apart from its cap) if given, else
+its last 3 peaks plus 20%, else 4G. A job's cap is --mem when given; else the
+larger of its share and 8G. A job inside a
 capped job (\`just capped\` in a long job's script) runs inside its parent's
 cap and reservation and takes nothing more.
 
