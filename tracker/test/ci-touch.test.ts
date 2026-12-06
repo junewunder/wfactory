@@ -62,6 +62,66 @@ describe("ci-touch: a change outside the group makes its CI stale, then due", ()
   });
 });
 
+describe("ci_idle_every: a finished group that only a shared change made stale waits", () => {
+  const nowIso = () => new Date().toISOString().replace(/\.\d+Z$/, "Z");
+  test("a group with nothing left, passed, then touched", async () => {
+    setup(["add-group", "ti", "--title", "Idle fighter", "--ci", "drill"]);
+    setup(["add-unit", "ti/a", "--title", "Idle unit a"]);
+    setup(["add-unit", "ti/finish", "--title", "Idle finish line"]);
+    setup(["done", "ti/a", "--evidence", "done"]);
+    setup(["drop", "ti/finish", "--why", "test"]);
+    setup(["ci-pass", "ti", "--evidence", "drill matched"]);
+    await sleep(1000);
+    const c = commit("idle_shared.py");
+    ok(["ci-touch", "ti", "--why", "shared code changed: idle_shared.py", "--commit", c]);
+  });
+  test("  unset: due at once, as before", () => { has(ok(["ci", "ti"]), "due: shared code changed: idle_shared.py"); });
+  test("  0: stale, waiting for last call", () => {
+    f.edit("tracker/project.json", (p) => { p.ci_idle_every = 0; });
+    has(ok(["ci", "ti"]), "stale: shared code changed: idle_shared.py");
+    has(ok(["ci", "ti"]), "waits for last call (ci_idle_every 0)");
+    has(ok(["lint", "--broken"]), "");
+  });
+  test("  0, in last call: due", () => { has(ok(["ci", "ti"], { FACTORY_LAST_CALL: "1" }), "due: shared code changed"); });
+  test("  ci-next doesn't run it mid-run", () => { hasnt(t(["ci-next", "--json", "--group", "ti"]).stdout, '"group":"ti"'); });
+  test("  minutes: stale until that long after the last pass, then due", () => {
+    f.edit("tracker/project.json", (p) => { p.ci_idle_every = 600; });
+    has(ok(["ci", "ti"]), "(ci_idle_every) or last call");
+    f.edit("tracker/groups/ti.json", (g) => { for (const u of g.units) if (u.record) u.record.at = ago(12 * 60); g.ci.passed.at = ago(11 * 60); });
+    has(ok(["ci", "ti"]), "due: shared code changed: idle_shared.py");
+    ciOf("ti", (ci) => { ci.passed.at = ago(1); ci.touched.at = nowIso(); });
+    f.edit("tracker/project.json", (p) => { p.ci_idle_every = 0; });
+  });
+  test("  a unit of its own finished since: due at once", async () => {
+    await sleep(1000);
+    setup(["add-unit", "ti/b", "--title", "Idle unit b"]);
+    setup(["done", "ti/b", "--evidence", "done"]);
+    has(ok(["ci", "ti"]), "due: Idle unit b (ti/b) finished since it passed");
+    setup(["ci-pass", "ti", "--evidence", "drill matched again"]);
+    await sleep(1000);
+    ok(["ci-touch", "ti", "--why", "shared code changed: again.py"]);
+    has(ok(["ci", "ti"]), "waits for last call");
+  });
+  test("  a unit stuck waiting on its CI: due at once", () => {
+    setup(["add-unit", "ti/test", "--title", "Idle test on rebuild"]);
+    setup(["block", "ti/test", "--why", "Needs the fighter's CI rebuild with the shared fix"]);
+    has(ok(["ci", "ti"]), "due: shared code changed: again.py");
+  });
+  test("  stuck on something else: still waits", () => {
+    setup(["reopen", "ti/test"]);
+    setup(["block", "ti/test", "--why", "Steam is down"]);
+    has(ok(["ci", "ti"]), "waits for last call");
+  });
+  test("  a unit in ci.after open (a finish line): due at once", () => {
+    setup(["drop", "ti/test", "--why", "test"]);
+    f.edit("tracker/project.json", (p) => { p.ci.after = ["*/finish"]; });
+    setup(["add-unit", "ti/finish2", "--title", "Idle finish again"]);
+    f.edit("tracker/project.json", (p) => { p.ci.after = ["ti/finish2"]; });
+    has(ok(["ci", "ti"]), "due: shared code changed: again.py");
+    f.edit("tracker/project.json", (p) => { delete p.ci.after; delete p.ci_idle_every; });
+  });
+});
+
 describe("ci-touch after a failure: tried again", () => {
   test("a broken group", async () => {
     setup(["add-group", "tb", "--title", "Broken fighter", "--ci", "drill"]);

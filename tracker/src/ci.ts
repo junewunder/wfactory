@@ -18,6 +18,7 @@ import { addNote, expand, matches, MAX_TITLE, name } from "./names.ts";
 import { beatsHere, capsOk, hostBeatAge, claimAlive, dataGroup, dataPaths, hasStore, newerIn, heldHere, liveLease, lockHeld, refusedHere, resTitle, resourceBusy } from "./machine.ts";
 import { derive, LABEL, scopeGroups, sentence, SETTLED } from "./status.ts";
 import { fill } from "./templates.ts";
+import { waitsOnCi } from "./checks.ts";
 import type { CiCut, CiFail, CiNorun, CiRun, CiTouch, Group, State, Status, Unit } from "./types.ts";
 
 const CI_RETRY_MS = 6 * 3600e3;
@@ -58,7 +59,8 @@ export const ciAfter = (T: State, u: Unit) => [T.project.ci?.after ?? []].flat()
 // Why the last pass no longer covers the group ("" if it still does), and since when: the first
 // unit finished since. A unit reopened or added, or a step the pass skipped, changes no code
 // until a unit is done, so it brings CI due only once the group is done for the night (Infinity).
-function ciStaleWhy(T: State, g: Group, units: Unit[]): { why: string; since: number } {
+// touch: only a change from outside the group (ci-touch) made it stale.
+function ciStaleWhy(T: State, g: Group, units: Unit[]): { why: string; since: number; touch?: true } {
   const p = g.ci!.passed;
   const at = (u: Unit) => Date.parse(u.record!.at);
   if (!p) {
@@ -72,7 +74,7 @@ function ciStaleWhy(T: State, g: Group, units: Unit[]): { why: string; since: nu
   if (after.length) return { why: `${after.length === 1 ? name(after[0]) : plural(after.length, "unit")} finished since it passed`, since: Math.max(since, Math.min(...after.map(at))) };
   // Work outside the group that changed its build (ci-touch) counts as a unit of its own finishing.
   const t = touchedSince(g.ci!.touched, p);
-  if (t) return { why: touchText(t), since: Math.max(since, Date.parse(t.at)) };
+  if (t) return { why: touchText(t), since: Math.max(since, Date.parse(t.at)), touch: true };
   const reopened = units.filter((u) => (p.done || []).includes(u.id) && !["done", "dropped"].includes(u.record?.state ?? ""));
   if (reopened.length) return { why: `${reopened.length === 1 ? name(reopened[0]) : plural(reopened.length, "unit")} reopened since it passed`, since: Infinity };
   const added = units.filter((u) => !known.has(u.id) && u.record?.state !== "dropped");
@@ -192,10 +194,24 @@ function storeMarked(u: string) {
 
 // How long CI may stay stale while its group still has work before it comes due: ci_every minutes.
 export const ciEveryMs = (T: State) => (Number.isFinite(T.project.ci_every) ? Number(T.project.ci_every) : 120) * 60e3;
+// How long CI of a group with no work left may stay stale mid-run when only changes from outside
+// it (ci-touch: a shared merge) made it so: ci_idle_every minutes after its last pass, 0 = only in
+// last call; null (unset) = due at once. Without it, a finished group rebuilt after every shared merge.
+export const ciIdleEveryMs = (T: State) => (Number.isFinite(T.project.ci_idle_every) ? Number(T.project.ci_idle_every) * 60e3 : null);
+// An open unit of the group that waits on its CI: one that comes after it (ci.after), or one whose
+// why (stuck, blocked) or last note waits on CI ("needs DK's CI rebuild", "once CI has run").
+// Its CI isn't held back by ci_idle_every.
+export function ciWaiter(T: State, g: Group): Unit | null {
+  const all = [...g.units, ...T.groups.filter((x) => x !== g).flatMap((x) => x.units.filter((u) => dataGroup(T, u) === g.id))].filter((u) => u.kind !== "gate");
+  return all.find((u) => {
+    if (["done", "dropped"].includes(u.record?.state ?? "")) return false;
+    return ciAfter(T, u) || waitsOnCi(u.record?.why ?? "") || waitsOnCi(u.notes?.at(-1)?.text ?? "");
+  }) ?? null;
+}
 export type CiState =
   | { s: "off"; why?: string }
   | { s: "passed" }
-  | { s: "stale"; why: string; left: Unit[]; at: number }
+  | { s: "stale"; why: string; left: Unit[]; at: number; idle?: true }
   | { s: "due"; why: string; left: Unit[] }
   | { s: "running"; run: CiRun }
   | { s: "broken"; failed: CiFail }
@@ -292,7 +308,16 @@ function ciStateRun(T: State, g: Group): CiState {
     return f.known ? { s: "known", failed: f, why: f.known } : { s: "broken", failed: f };
   }
   const st = ciStaleWhy(T, g, units);
-  return st.why ? go(st.why, st.since) : { s: "passed" };
+  if (!st.why) return { s: "passed" };
+  // A group with no work left that only a shared change made stale waits ci_idle_every after its
+  // last pass (or for last call), unless a unit of it waits on its CI.
+  const idle = ciIdleEveryMs(T);
+  if (st.touch && !left.length && !ctx.LAST_CALL && idle !== null && !ciWaiter(T, g)) {
+    const at = idle > 0 ? Math.max(st.since, Date.parse(ci.passed!.at) + idle) : Infinity;
+    if (Date.now() < at) return { s: "stale", why: lost + st.why, left, at, idle: true };
+    return { s: "due", why: `${lost}${st.why}, and ${ago(Date.parse(ci.passed!.at))} since it passed`, left };
+  }
+  return go(st.why, st.since);
 }
 // "2 h 10 min" since a time.
 function ago(t: number) {
@@ -325,7 +350,9 @@ export function ciText(T: State, g: Group, c = ciState(T, g)): string {
   switch (c.s) {
     case "off": return `off${c.why ? ` (${c.why})` : ""}${last}`;
     case "passed": return `passed (${(p!.steps || []).join(", ") || "no steps"}) ${short(p!.commit)} at ${p!.at}`;
-    case "stale": return `stale: ${c.why}; ${work(c.left.length)}${Number.isFinite(c.at) ? `; due at ${iso(c.at)} if it still has work then` : ""}${cut}${last}`;
+    case "stale":
+      if (c.idle) return `stale: ${c.why}; no work left, so it waits for ${Number.isFinite(c.at) ? `${iso(c.at)} (ci_idle_every) or last call` : "last call (ci_idle_every 0)"}${cut}${last}`;
+      return `stale: ${c.why}; ${work(c.left.length)}${Number.isFinite(c.at) ? `; due at ${iso(c.at)} if it still has work then` : ""}${cut}${last}`;
     case "due": return `due: ${c.why}${c.left.length ? `; it runs before the group's other new units (${work(c.left.length)})` : ""}${cut}${last}`;
     case "running": return `running (session ${c.run.by}${c.run.host ? " on " + c.run.host : ""} since ${c.run.at})${last}`;
     case "broken": {
