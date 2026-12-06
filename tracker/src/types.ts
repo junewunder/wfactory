@@ -274,6 +274,9 @@ export interface Project {
     affected?: string;
     // The check before a unit lands: {group} is its group (or its data group), "timeout" minutes.
     land?: { cmd: string; timeout?: number };
+    // Selectors of units that come after a group's CI, using what it ships (a finish line playing
+    // the published build): not work left for it, and not a change to it (ci.ts ciAfter).
+    after?: string | string[];
   };
   // Files of words a tracker write must not add, the first that exists; ~ and $VAR expand, and a
   // path with an unset variable is skipped. For a public origin (store.ts privateWordAdded).

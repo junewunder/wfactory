@@ -626,7 +626,11 @@ group whose build that range of main changes, and exits 0 (\`ci-affected --help\
 "land" in project.json ci, { "cmd": "factory/ci {group} land", "timeout": 15 }: a check the loop runs
 before each unit lands, for its group and each other group whose data it wrote here (\`ci-land
 --help\`), so a unit that left a group's copy ahead of git is caught by its own session, not by
-the night's CI.`,
+the night's CI.
+
+"after" in project.json ci, selectors ("*/finish", tag:<t>, group:<g>, an ID): units that come after
+a group's CI, using what it ships (a finish line playing the published build). They aren't work
+left: with only such units open, CI is due at once. Finishing one doesn't make CI stale.`,
   "ci-touch": `ci-touch <group> --why "…" [--commit C]
 Work outside the group changed what its build makes (shared code, a tool it runs): its CI goes stale
 as if a unit of its own had finished since the pass (due by the same rules), the why shown with

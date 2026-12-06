@@ -14,7 +14,7 @@ import { ctx, git } from "./ctx.ts";
 import { claimPid, procStart } from "./proc.ts";
 import { codeHead, log, readLog, touch } from "./store.ts";
 import { now, plural, since as timeOf } from "./text.ts";
-import { addNote, expand, MAX_TITLE, name } from "./names.ts";
+import { addNote, expand, matches, MAX_TITLE, name } from "./names.ts";
 import { beatsHere, capsOk, hostBeatAge, claimAlive, dataGroup, dataPaths, hasStore, newerIn, heldHere, liveLease, lockHeld, refusedHere, resTitle, resourceBusy } from "./machine.ts";
 import { derive, LABEL, scopeGroups, sentence, SETTLED } from "./status.ts";
 import { fill } from "./templates.ts";
@@ -48,7 +48,13 @@ function nightDone(T: State, u: Unit, memo: Map<string, boolean>, seen = new Set
 }
 // The units a group's CI covers: its own, and those of other groups that work on its data
 // (--data <group>), so finishing, reopening or adding one makes its CI stale too.
-export const ciUnits = (T: State, g: Group) => [...g.units, ...T.groups.filter((x) => x !== g).flatMap((x) => x.units.filter((u) => dataGroup(T, u) === g.id))].filter((u) => u.kind !== "gate");
+// Not those that come after it (ciAfter).
+export const ciUnits = (T: State, g: Group) => [...g.units, ...T.groups.filter((x) => x !== g).flatMap((x) => x.units.filter((u) => dataGroup(T, u) === g.id))].filter((u) => u.kind !== "gate" && !ciAfter(T, u));
+// A unit that comes after its group's CI (project.json ci.after: selectors, e.g. "*/finish"): it
+// uses what CI ships (a finish line that plays the published build), so it isn't work CI waits for.
+// With only such units open, CI is due at once, not when ci_every runs out or at last call; and
+// finishing one changes nothing CI builds, so it doesn't make CI stale.
+export const ciAfter = (T: State, u: Unit) => [T.project.ci?.after ?? []].flat().some((s) => matches(T, String(s), u));
 // Why the last pass no longer covers the group ("" if it still does), and since when: the first
 // unit finished since. A unit reopened or added, or a step the pass skipped, changes no code
 // until a unit is done, so it brings CI due only once the group is done for the night (Infinity).

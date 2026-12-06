@@ -393,3 +393,42 @@ describe("a group's needs hold its CI as they hold its units", () => {
     hasnt(ok(["ci"]), "it waits on The crew is ready");
   });
 });
+
+describe("units that come after CI (ci.after): not work left, not a change", () => {
+  test("without ci.after, an open finish line keeps CI stale", () => {
+    setup(["add-group", "cfin", "--title", "Fighter near its finish", "--ci", "drill"]);
+    setup(["add-unit", "cfin/moves", "--title", "Finisher's moves"]);
+    setup(["add-unit", "cfin/finish", "--title", "Finisher at the finish line"]);
+    setup(["done", "cfin/moves", "--evidence", "x"]);
+    has(ok(["ci", "cfin"]), "stale: it hasn't passed yet; 1 unit still to work tonight");
+  });
+  test("with the finish line after CI, its CI is due at once", () => {
+    f.edit("tracker/project.json", (p) => { p.ci.after = ["*/finish"]; });
+    has(ok(["ci", "cfin"]), "due: it hasn't passed yet");
+  });
+  test("due for the loop too, without last call", () => { has(ok(["ci", "--json"]), '"group":"cfin","state":"due"'); });
+  test("another unit still open keeps it stale", () => {
+    setup(["add-unit", "cfin/more", "--title", "Finisher's last move"]);
+    has(ok(["ci", "cfin"]), "stale: it hasn't passed yet; 1 unit still to work tonight");
+  });
+  test("done, it's due again", () => {
+    setup(["done", "cfin/more", "--evidence", "x"]);
+    has(ok(["ci", "cfin"]), "due: it hasn't passed yet");
+  });
+  test("finishing the finish line after the pass leaves it passed", () => {
+    setup(["ci-start", "cfin"]);
+    setup(["ci-pass", "cfin", "--evidence", "drill matched"]);
+    setup(["done", "cfin/finish", "--evidence", "played a whole match"]);
+    has(ok(["ci", "cfin"]), "passed");
+  });
+  test("a string selector works too, and lint takes it", () => {
+    f.edit("tracker/project.json", (p) => { p.ci.after = "*/finish"; });
+    has(ok(["ci", "cfin"]), "passed");
+    hasnt(t(["lint"]).stdout + t(["lint"]).stderr, "ci.after");
+  });
+  test("lint refuses a value that isn't selectors", () => {
+    f.edit("tracker/project.json", (p) => { p.ci.after = 3; });
+    has(t(["lint"]).stdout + t(["lint"]).stderr, "project.json ci.after");
+    f.edit("tracker/project.json", (p) => { delete p.ci.after; });
+  });
+});
