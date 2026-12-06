@@ -15,7 +15,7 @@ import path from "node:path";
 import { spawn } from "node:child_process";
 import { setTimeout as sleep } from "node:timers/promises";
 import { platform, type OomKill } from "./os.ts";
-import { epoch, host, tryLock, ymdHm, ymdHms, asksHelp } from "./sys.ts";
+import { epoch, hmWhen, host, tryLock, ymdHm, ymdHms, asksHelp } from "./sys.ts";
 import { lastCallFile, movedStop, SAME_STOP_S, stopTime, writtenLastCall } from "./loop-clock.ts";
 import { projectFile } from "./tracker-dir.ts";
 
@@ -444,7 +444,7 @@ function runIn(cwd: string, cmd: string[], env: Record<string, string>): Promise
   });
 }
 const cat = (f: string) => { try { return fs.readFileSync(f, "utf8").trim(); } catch { return ""; } };
-const hmAt = (t: number) => { const d = new Date(t * 1000); return `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`; };
+const hmAt = (t: number) => hmWhen(new Date(t * 1000));
 // The machine's lock folder for the lane's factory, as the loop works it out (loop-start.ts).
 function locksOf(r: LaneRecord) {
   let pname = "";

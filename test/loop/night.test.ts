@@ -58,7 +58,7 @@ describe("1 lane by day and 2 at night: lane 2 works at night only", () => {
   test("  morning doesn't cut its unit short", () => { hasnt(morning, `${hmsAt(t0, 300)} loop: waiting for night`); });
   test("  it finishes the unit, which lands", () => { assert.equal(done, "done"); });
   test("  then waits for the next night", () => {
-    has(resting, `${hmsAt(t0, 300)} loop: waiting for night: lane 2 works at night only (a runs 1 lane by day and 2 at night; night is ${hmAt(t0, 60)}–${hmAt(t0, 300)}); back at ${hmAt(t0, 60)}`);
+    has(resting, `${hmsAt(t0, 300)} loop: waiting for night: lane 2 works at night only (a runs 1 lane by day and 2 at night; night is ${hmAt(t0, 60)}–${hmAt(t0, 300)}); back at ${hmAt(t0, 60 + 86400)}`);
   });
   test("  still running, not stopped (nothing for a tidy to take its clone for)", () => { assert.ok(running); });
   test("  its clone and its records stay", () => {

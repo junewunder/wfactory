@@ -38,7 +38,7 @@ import { syncBuiltinESMExports } from "node:module";
 import timersPromises from "node:timers/promises";
 import { Writable } from "node:stream";
 import { loopCli } from "../../runtime/src/loop.ts";
-import { hm } from "../../runtime/src/sys.ts";
+import { hmWhen } from "../../runtime/src/sys.ts";
 import { hms } from "../../runtime/src/session.ts";
 import { alive, openFiles, readOr } from "../lib/index.ts";
 
@@ -61,7 +61,8 @@ export interface Checkout { dir: string; envWith: (add?: Env) => Env }
 
 // What the loop's clock says a moment is, as its log and messages write it: t seconds after t0.
 export const hmsAt = (t0: number, t: number) => hms(new Date((t0 + t) * 1000));
-export const hmAt = (t0: number, t: number) => hm(new Date((t0 + t) * 1000));
+// A stop or last call as the loop tells it: with its day when that isn't the run's start day.
+export const hmAt = (t0: number, t: number) => hmWhen(new Date((t0 + t) * 1000), new Date(t0 * 1000));
 // --hours for a stop s seconds after the start (the loop takes whole seconds of it).
 export const hoursFor = (s: number) => String(s / 3600 + 1e-7);
 // The next whole second, to start a run's clock at (so its moments are whole seconds).
