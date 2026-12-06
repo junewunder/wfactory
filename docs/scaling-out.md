@@ -325,8 +325,10 @@ main is and touches nothing. A touched group's CI is stale as if a unit of
 its own had finished (due by the same `ci_every` and night rules, the why
 shown with the commit), except that a group with nothing left waits
 `"ci_idle_every"` minutes after its last pass when set (0: for last call),
-unless a unit of it waits on its CI (in `ci.after`, or stuck or blocked on a
-why or last note that waits on CI): without it, every shared merge rebuilt
+unless a unit of it waits on its CI (in `ci.after` and able to start, or with
+a why or last note that waits on CI; not one parked or the owner's), another
+reason made it stale too, or nothing in the run's scope can move tonight (the
+lanes would stop before last call): without it, every shared merge rebuilt
 every finished group at once, and broken CI touched since its failure is tried
 again as for a unit finished since. A run that fails or passes
 `FACTORY_CI_AFFECTED_TIMEOUT` seconds (default 120) records nothing and is

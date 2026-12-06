@@ -585,8 +585,9 @@ and the group still has work tonight); due
 (changed, and nothing in the group can move tonight without the owner, or it has been stale
 "ci_every" minutes: tracker/project.json, default 120, 0 = only the first; a group with nothing
 left that only changes from outside it made stale waits "ci_idle_every" minutes after its last pass,
-0 = for last call, unset = not at all, unless a unit of it waits on its CI: one in ci.after, or one
-stuck or blocked whose why or last note waits on CI); running; broken (the
+0 = for last call, unset = not at all, unless a unit of it waits on its CI (one in ci.after that
+could start, or one whose why or last note waits on CI; not one parked or the owner's), or nothing in
+the run's scope can move tonight, so the lanes would stop first); running; broken (the
 last run failed: it's tried again once main moves and 6 hours pass, at once when its ci-fix is done,
 and like a change when another unit of the group is done); known failing (broken again on the
 same step after its ci-fix was done: it holds nothing, files nothing, and comes due as broken does,

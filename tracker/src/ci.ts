@@ -19,7 +19,7 @@ import { beatsHere, capsOk, hostBeatAge, claimAlive, dataGroup, dataPaths, hasSt
 import { derive, LABEL, scopeGroups, sentence, SETTLED } from "./status.ts";
 import { fill } from "./templates.ts";
 import { waitsOnCi } from "./checks.ts";
-import type { CiCut, CiFail, CiNorun, CiRun, CiTouch, Group, State, Status, Unit } from "./types.ts";
+import type { CiCut, CiFail, CiNorun, CiPass, CiRun, CiTouch, Group, State, Status, Unit } from "./types.ts";
 
 const CI_RETRY_MS = 6 * 3600e3;
 // A run given back twice for the same unmet condition is looked at again after this long.
@@ -74,7 +74,14 @@ function ciStaleWhy(T: State, g: Group, units: Unit[]): { why: string; since: nu
   if (after.length) return { why: `${after.length === 1 ? name(after[0]) : plural(after.length, "unit")} finished since it passed`, since: Math.max(since, Math.min(...after.map(at))) };
   // Work outside the group that changed its build (ci-touch) counts as a unit of its own finishing.
   const t = touchedSince(g.ci!.touched, p);
-  if (t) return { why: touchText(t), since: Math.max(since, Date.parse(t.at)), touch: true };
+  const touched = t ? { why: touchText(t), since: Math.max(since, Date.parse(t.at)) } : null;
+  const other = ciStaleOther(T, g, units, p, known);
+  if (touched) return other.why ? touched : { ...touched, touch: true };
+  return other;
+}
+// The reasons a pass no longer covers a group that change no code until a unit is done (Infinity).
+function ciStaleOther(T: State, g: Group, units: Unit[], p: CiPass, known: Set<string>): { why: string; since: number } {
+  const since = Date.parse(p.at);
   const reopened = units.filter((u) => (p.done || []).includes(u.id) && !["done", "dropped"].includes(u.record?.state ?? ""));
   if (reopened.length) return { why: `${reopened.length === 1 ? name(reopened[0]) : plural(reopened.length, "unit")} reopened since it passed`, since: Infinity };
   const added = units.filter((u) => !known.has(u.id) && u.record?.state !== "dropped");
@@ -201,12 +208,22 @@ export const ciIdleEveryMs = (T: State) => (Number.isFinite(T.project.ci_idle_ev
 // An open unit of the group that waits on its CI: one that comes after it (ci.after), or one whose
 // why (stuck, blocked) or last note waits on CI ("needs DK's CI rebuild", "once CI has run").
 // Its CI isn't held back by ci_idle_every.
+// Not one set aside (parked, postponed) or the owner's: that one isn't waiting on CI tonight. A
+// ci.after unit counts once it could start (not while it waits on other units, a gate say).
 export function ciWaiter(T: State, g: Group): Unit | null {
   const all = [...g.units, ...T.groups.filter((x) => x !== g).flatMap((x) => x.units.filter((u) => dataGroup(T, u) === g.id))].filter((u) => u.kind !== "gate");
   return all.find((u) => {
-    if (["done", "dropped"].includes(u.record?.state ?? "")) return false;
-    return ciAfter(T, u) || waitsOnCi(u.record?.why ?? "") || waitsOnCi(u.notes?.at(-1)?.text ?? "");
+    const s = derive(T, u).s;
+    if (["done", "dropped", "parked", "you"].includes(s)) return false;
+    if (ciAfter(T, u)) return s !== "waiting";
+    return waitsOnCi(u.record?.why ?? "") || waitsOnCi(u.notes?.at(-1)?.text ?? "");
   }) ?? null;
+}
+// Can any unit in the run's scope still move tonight? Once none can, the lanes are about to stop
+// before last call, and CI ci_idle_every holds would otherwise go unrun this run.
+function scopeMoves(T: State) {
+  const memo = new Map<string, boolean>();
+  return scopeGroups(T).some((x) => x.units.some((u) => u.kind !== "gate" && !nightDone(T, u, memo)));
 }
 export type CiState =
   | { s: "off"; why?: string }
@@ -310,9 +327,10 @@ function ciStateRun(T: State, g: Group): CiState {
   const st = ciStaleWhy(T, g, units);
   if (!st.why) return { s: "passed" };
   // A group with no work left that only a shared change made stale waits ci_idle_every after its
-  // last pass (or for last call), unless a unit of it waits on its CI.
+  // last pass (or for last call), unless a unit of it waits on its CI, or nothing in the run's
+  // scope can move tonight (the lanes would stop before last call without running it).
   const idle = ciIdleEveryMs(T);
-  if (st.touch && !left.length && !ctx.LAST_CALL && idle !== null && !ciWaiter(T, g)) {
+  if (st.touch && !left.length && !ctx.LAST_CALL && idle !== null && !ciWaiter(T, g) && scopeMoves(T)) {
     const at = idle > 0 ? Math.max(st.since, Date.parse(ci.passed!.at) + idle) : Infinity;
     if (Date.now() < at) return { s: "stale", why: lost + st.why, left, at, idle: true };
     return { s: "due", why: `${lost}${st.why}, and ${ago(Date.parse(ci.passed!.at))} since it passed`, left };

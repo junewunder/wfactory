@@ -63,8 +63,12 @@ describe("ci-touch: a change outside the group makes its CI stale, then due", ()
 });
 
 describe("ci_idle_every: a finished group that only a shared change made stale waits", () => {
+  // Pass again (covering the units added so far), then a shared change touches it.
+  const repass = async (why: string) => { setup(["ci-pass", "ti", "--evidence", "drill matched"]); await sleep(1000); ok(["ci-touch", "ti", "--why", why]); };
   const nowIso = () => new Date().toISOString().replace(/\.\d+Z$/, "Z");
-  test("a group with nothing left, passed, then touched", async () => {
+  test("a group with nothing left, passed, then touched (another group still has work)", async () => {
+    setup(["add-group", "tw", "--title", "Busy fighter"]);
+    setup(["add-unit", "tw/a", "--title", "Busy unit a"]);
     setup(["add-group", "ti", "--title", "Idle fighter", "--ci", "drill"]);
     setup(["add-unit", "ti/a", "--title", "Idle unit a"]);
     setup(["add-unit", "ti/finish", "--title", "Idle finish line"]);
@@ -107,9 +111,14 @@ describe("ci_idle_every: a finished group that only a shared change made stale w
     setup(["block", "ti/test", "--why", "Needs the fighter's CI rebuild with the shared fix"]);
     has(ok(["ci", "ti"]), "due: shared code changed: again.py");
   });
-  test("  stuck on something else: still waits", () => {
+  test("  a unit added since the pass, besides the touch: due at once, as without one", () => {
+    // (ti/test, added since the pass, is a reason of its own.)
     setup(["reopen", "ti/test"]);
     setup(["block", "ti/test", "--why", "Steam is down"]);
+    has(ok(["ci", "ti"]), "due: shared code changed: again.py");
+  });
+  test("  stuck on something else: still waits", async () => {
+    await repass("shared code changed: again.py");
     has(ok(["ci", "ti"]), "waits for last call");
   });
   test("  a unit in ci.after open (a finish line): due at once", () => {
@@ -118,7 +127,26 @@ describe("ci_idle_every: a finished group that only a shared change made stale w
     setup(["add-unit", "ti/finish2", "--title", "Idle finish again"]);
     f.edit("tracker/project.json", (p) => { p.ci.after = ["ti/finish2"]; });
     has(ok(["ci", "ti"]), "due: shared code changed: again.py");
-    f.edit("tracker/project.json", (p) => { delete p.ci.after; delete p.ci_idle_every; });
+  });
+  test("  that unit parked: it isn't waiting tonight, so CI waits", async () => {
+    setup(["park", "ti/finish2", "--why", "test"]);
+    await repass("shared code changed: again.py");
+    has(ok(["ci", "ti"]), "waits for last call");
+    f.edit("tracker/project.json", (p) => { delete p.ci.after; });
+  });
+  test("  another reason besides the touch (a step's command changed): due at once", async () => {
+    await repass("shared code changed: again.py");
+    has(ok(["ci", "ti"]), "waits for last call");
+    f.edit("tracker/project.json", (p) => { p.ci.steps.drill.cmd = "just drill {group} --again"; });
+    has(ok(["ci", "ti"]), "due: shared code changed: again.py");
+    f.edit("tracker/project.json", (p) => { p.ci.steps.drill.cmd = "just drill {group}"; });
+    has(ok(["ci", "ti"]), "waits for last call");
+  });
+  test("  nothing left in the run's scope that can move: due, so the lane runs it before it stops", () => {
+    setup(["park", "tw/a", "--why", "test"]);
+    has(ok(["ci", "ti"]), "due: shared code changed: again.py");
+    setup(["unpark", "tw/a"]);
+    f.edit("tracker/project.json", (p) => { delete p.ci_idle_every; });
   });
 });
 

@@ -534,7 +534,7 @@ state:
   `ci_every` minutes (default 120). A group with nothing left that only
   changes from outside it (ci-touch) made stale waits `ci_idle_every` minutes
   after its last pass when that's set (0: for last call), unless a unit of it
-  waits on its CI. Due CI comes before the group's new units,
+  waits on its CI or nothing in the run's scope can move tonight. Due CI comes before the group's new units,
   and each step takes its turn in the machine's memory budget like any heavy
   job, so CI runs through the night rather than all at once at last call,
   where every group's heavy steps at once can run the machine out of memory;
