@@ -270,6 +270,12 @@ describe("group CI, the loop's side: ci-next picks due CI this lane can run, ci-
   test("lint: a step's unknown resource", () => { has(out, "uses unknown resource nosuch"); });
   test("lint: timeout", () => { has(out, "timeout is a whole number"); });
   test("lint: an unknown key is a slip, not broken", () => { has(out, "unknown key later"); });
+  test("lint: ci.after is a known key", () => {
+    f.edit("tracker/project.json", (p) => { p.ci.after = ["*/finish"]; });
+    const o = t(["lint"], {}, { merged: true }).stdout;
+    assert.ok(!o.includes("unknown key after"), o);
+    f.edit("tracker/project.json", (p) => { delete p.ci.after; });
+  });
   test("fixed: lint is happy", () => {
     f.edit("tracker/project.json", (p) => { p.ci.steps.drill = { cmd: p.ci.steps.drill.cmd }; });
     assert.equal(t(["lint", "--broken"]).code, 0);

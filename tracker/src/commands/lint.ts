@@ -81,7 +81,7 @@ export function findings(T: State) {
     if (v.mem !== undefined && !/^[0-9]+(\.[0-9]+)?[KMGT]?$/.test(String(v.mem))) errs.push(`project.json ci.steps.${k}: mem is a size (512M, 12G)`);
   }
   const ci = T.project.ci as Record<string, unknown> | undefined;
-  for (const k of Object.keys(ci || {})) if (!["steps", "affected", "land"].includes(k)) slips.push(`project.json ci: unknown key ${k} (steps, affected, land)`);
+  for (const k of Object.keys(ci || {})) if (!["steps", "affected", "land", "after"].includes(k)) slips.push(`project.json ci: unknown key ${k} (steps, affected, land, after)`);
   if (ci?.affected !== undefined && (typeof ci.affected !== "string" || !ci.affected.includes("{old}") || !ci.affected.includes("{new}"))) errs.push(`project.json ci.affected: a command with {old} and {new} in it (two of main's commits)`);
   const land = T.project.ci?.land;
   if (land !== undefined) {
