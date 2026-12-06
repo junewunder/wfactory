@@ -5,7 +5,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { setTimeout as sleep } from "node:timers/promises";
 import { oom } from "./capped.ts";
-import { capOk, recordRun, sizes, statusLines, takeTurn, writeEnded, type Reason } from "./heavy.ts";
+import { bytes, capOk, recordRun, sizes, statusLines, takeTurn, writeEnded, type Reason } from "./heavy.ts";
 import { enterRoot, epoch, hm, runFg, status, tail, ymdHms, asksHelp } from "./sys.ts";
 import { machineOomSince, platform } from "./os.ts";
 import { stopTime } from "./loop-clock.ts";
@@ -21,7 +21,7 @@ for at most about 9 minutes and says how it stands. A session calls \`wait\`
 again while the job runs; it never ends its turn on a running job.
 
 Usage:
-  factory/long.sh start <name> [--mem SIZE] [--light|--memory-only] -- <command…>
+  factory/long.sh start <name> [--mem SIZE] [--share SIZE] [--light|--memory-only] -- <command…>
   factory/long.sh wait <name> [--max SECONDS]
   factory/long.sh log <name> [N]       the last N lines of its output (default 40)
   factory/long.sh stop <name>
@@ -48,7 +48,10 @@ kept up between uses (a warm game) that would hold a slot while it sits idle. Ho
 \`start\` refuses a name that's already running. Output goes to
 runs/long/<name>.log, the exit status to runs/long/<name>.exit.
 Memory: --mem, else $FACTORY_LONG_MEM, is both its share of the budget and its
-cap; neither given, its share is its last 3 peaks plus 20%, else 4G, and its
+cap. \`--share\` sets the share apart from the cap: a job whose cap is kept well
+above what it's known to peak at (the peak it waits for, plus a margin) holds
+only that, and is still killed only at the cap. It's a size (512M, 4G), no more
+than a cap given as one. Neither given, its share is its last 3 peaks plus 20%, else 4G, and its
 cap that or 8G, whichever is more (systemd sizes). \`start\` refuses a command
 that sets MemoryMax= as an environment variable (it sets no cap; use --mem).
 It reads only the command as typed, not the scripts it runs. The wait
@@ -132,13 +135,16 @@ export function setsMemoryMaxVar(args: string[]): boolean {
 
 function start(args: string[], unit: (n: string) => string, root: string, env: NodeJS.ProcessEnv): number {
   const n = args.shift();
-  if (!n) { console.error("usage: long start <name> [--mem SIZE] [--light|--memory-only] -- <command…>"); return 2; }
+  if (!n) { console.error("usage: long start <name> [--mem SIZE] [--share SIZE] [--light|--memory-only] -- <command…>"); return 2; }
   if (!nameOk(n)) return 2;
-  let given = env.FACTORY_LONG_MEM || undefined, heavy = true, memOnly = false;
+  let given = env.FACTORY_LONG_MEM || undefined, share: string | undefined, heavy = true, memOnly = false;
   for (;;) {
     if (args[0] === "--mem") {
       if (args.length < 2) { console.error("long start: --mem needs a size"); return 2; }
       given = args[1]; args = args.slice(2);
+    } else if (args[0] === "--share") {
+      if (args.length < 2) { console.error("long start: --share needs a size"); return 2; }
+      share = args[1]; args = args.slice(2);
     } else if (args[0] === "--light") { heavy = false; args = args.slice(1); }
     else if (args[0] === "--memory-only") { memOnly = true; args = args.slice(1); }
     else break;
@@ -150,7 +156,14 @@ function start(args: string[], unit: (n: string) => string, root: string, env: N
     return 2;
   }
   if (given !== undefined && !capOk(given)) { console.error(`long start: not a size: ${given} (512M, 4G, 50%, infinity)`); return 2; }
-  const { reserve, cap: mem } = sizes(args.join(" "), given, env);
+  const sized = sizes(args.join(" "), given, env), mem = sized.cap;
+  let reserve = sized.reserve;
+  if (share !== undefined) {
+    const b = bytes(share), c = bytes(mem);
+    if (b === null || b <= 0) { console.error(`long start: --share takes a size (512M, 4G), not ${share}`); return 2; }
+    if (c !== null && b > c) { console.error(`long start: --share ${share} is more than the cap (${mem}): a job holds no more of the budget than it may use`); return 2; }
+    reserve = b;
+  }
   if (platform.jobRunning(unit(n))) { console.error(`long: ${n} is already running; \`just long wait ${n}\``); return 2; }
   for (const x of ["exit", "oom", "queue"]) fs.rmSync(`${D}/${n}.${x}`, { force: true });
   // Which loop session started it ($FACTORY_TAG), so the loop stops only that session's jobs.
@@ -167,7 +180,7 @@ function start(args: string[], unit: (n: string) => string, root: string, env: N
     [process.execPath, MAIN, "long", "run", `${root}/${D}/${n}.exit`, ...(heavy ? ["--heavy", `just long start ${n}`, "--mem", String(reserve), ...(memOnly ? ["--memory-only"] : [])] : []), "--", ...args],
     { mem, log, onEnd: [process.execPath, MAIN, "long", "stopped", n, mem], unset: DISPLAYS.filter((v) => !env[v]) });
   if (rc !== 0) return rc;
-  console.log(`started ${n} (capped at ${mem}). \`just long wait ${n}\` until it's done; never end your turn while it runs.`);
+  console.log(`started ${n} (capped at ${mem}${share !== undefined ? `, holding ${share} of the budget` : ""}). \`just long wait ${n}\` until it's done; never end your turn while it runs.`);
   const st = laneStop(env);
   if (st !== null) console.log(`The lane stops at ${hm(new Date(st * 1000))}. If ${n} won't finish well before then, stop it now (\`just long stop ${n}\`) and split the unit instead.`);
   return 0;

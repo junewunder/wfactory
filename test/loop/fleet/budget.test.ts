@@ -199,6 +199,22 @@ describe("one memory budget per machine (a made-up 30G machine, no reserve)", ()
     await until(() => !why().includes("running"), "the held run's end is noticed");
     has(why(), `ed2: killed at its memory cap (${cap})`);
   });
+  test("long start --share: its share of the budget apart from its cap", async () => {
+    meminfo(30, 30); machinesRow("99", "0");
+    const r = long(["start", "shared", "--mem", "16G", "--share", "10G", "--memory-only", "--", ...job("shared")]);
+    has(r.stdout, "started shared (capped at 16G, holding 10G of the budget)");
+    await until(() => running("shared"), "it runs", 30);
+    const h = heavy();
+    assert.match(h, /^ +10G +just long start shared/m, h);
+    hasnt(h, "16G");
+  });
+  test("  a 16G job fits beside it on the 30G machine, as it wouldn't beside the cap", async () => {
+    const c = bg("just", ["capped", "--name", "beside", "bash", "-c", `echo ran > ${w.at("beside.ran")}`], { add: { FACTORY_MEM: "16G" } });
+    assert.equal((await c.end(30)).code, 0, c.out());
+    assert.ok(fs.existsSync(w.at("beside.ran")));
+    go("shared");
+    assert.equal(long(["wait", "shared", "--max", "30"]).code, 0);
+  });
   test("a job's measured peaks set its next share: the last 3 plus 20%", async () => {
     const cmd = ["bash", "-c", `until [ -e ${w.at("go.peak")} ]; do sleep 0.1; done`];
     seed(cmd, [], [10 * G, 5 * G]);
