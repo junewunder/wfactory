@@ -197,6 +197,11 @@ lands; say so, and that `just tracker merged --branch <branch>` clears it.
 - a lane still down after 3 restarts for the same cause;
 - a machine, or all of them, idle 30 minutes or more (an `idle` event, or
   every lane on it waiting);
+- a lane waiting 30 minutes or more on a resource another lane holds. That
+  is a fault, never a normal wait: find why the lanes share it (a resource
+  locked machine-wide that `docs/machines.md` lets each lane have its own
+  of, a lock held for a whole unit rather than while it's used) and fix it
+  or tell the owner the cause. Never log it as "nothing to change";
 - a cost spike: a unit costing several times what its kind usually costs
   (`just runs 10`);
 - something that contradicts `docs/machines.md`;
