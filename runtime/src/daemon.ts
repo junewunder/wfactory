@@ -471,7 +471,7 @@ const inLastCall = (lc: number) => epoch() >= lc ? `, in its last call (since ${
 function lastCallOf(r: LaneRecord) {
   const i = r.args.indexOf("--last-call");
   if (i >= 0 && /^[0-9]+$/.test(r.args[i + 1] ?? "")) return Number(r.args[i + 1]);
-  return settingOf(r, "last_call", 60);
+  return settingOf(r, "last_call", 30);
 }
 // The lane's tracker/project.json whole-number setting, else its default (as loop-start.ts reads it).
 function settingOf(r: LaneRecord, k: string, dflt: number) {

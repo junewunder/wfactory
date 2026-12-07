@@ -169,7 +169,7 @@ the branch for the next look, not sent back nor counted towards stuck, and the o
 
 Last call. Before the stop time (--hours, or the one the overseer moved it to since, earlier or
 later, with \`just fleet stop-at\`: runs/.stop-at, read before each unit) comes a last call:
-tracker/project.json "last_call" minutes (default 60; at most half the run; 0 = none), or now with \`just fleet last-call\`. No time is added for CI: it
+tracker/project.json "last_call" minutes (default 30; at most half the run; 0 = none), or now with \`just fleet last-call\`. No time is added for CI: it
 runs as it falls due through the night, and what hasn't run by the stop is named for the
 morning. In last call the lane
 starts no unit that would make CI here run again: none of a group whose CI runs on this machine
@@ -286,7 +286,7 @@ Options:
   --idle-wait MIN  Minutes between looks when there's nothing to do. Default:
                    $FACTORY_IDLE_WAIT, else 4.
   --last-call MIN  Minutes of last call before the stop time. Default: tracker/project.json
-                   "last_call", else 60. 0: none (\`just fleet last-call\` still starts one).
+                   "last_call", else 30. 0: none (\`just fleet last-call\` still starts one).
                    Its "last_call_grace" (default 15) minutes set the wrap-up at its start
                    (Last call, above).
   --lanes COUNT    The machine's lane count, as docs/machines.md's Lanes gives it (fleet start

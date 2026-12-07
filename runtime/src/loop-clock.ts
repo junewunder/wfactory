@@ -42,7 +42,7 @@ export class Clock {
   start = 0;
   deadline = 0;         // the stop time: given's, or the one the overseer moved it to
   given = 0;            // the stop time the run started with (--hours, or the run a restart carries on)
-  lastCall = 60;        // minutes before the stop time that last call begins (0: none timed)
+  lastCall = 30;        // minutes before the stop time that last call begins (0: none timed)
   graceS = 900;         // seconds a session holding what CI needs gets to wrap up in last call
   inLc = false;         // last call has begun (it ends only when the stop time moves past a timed one)
   lcTold: string | null = null;   // what last call holds back, as last said
