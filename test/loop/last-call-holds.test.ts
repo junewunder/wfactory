@@ -1,7 +1,7 @@
 // What last call holds back: only what would make CI here run again. A factory with no CI keeps
 // starting units until the stop time; with CI on one group, that group's units wait and another
 // group's start; a lane with only held-back work waits while that CI runs, then stops. And with
-// no "last_call" set, last call is 30 minutes (plus the wrap-up and the CI) before the stop.
+// no "last_call" set, last call is 60 minutes (plus the wrap-up and the CI) before the stop.
 // The loop runs in this process with its clock mocked (inproc.ts). Run: node --test test/loop/
 // Setup goes before a test's checks (or in an after() hook), so a failing check can't skip it.
 import { after, describe, test } from "node:test";
@@ -137,11 +137,11 @@ describe("the last call the owner starts (wrap up and publish) starts no unit at
   test("  and the lane stops", () => { has(r.out(), "last call is over: no new units after `just fleet last-call`"); });
 });
 
-// No "last_call" in tracker/project.json, no --last-call: 30 minutes, though a group whose last CI
+// No "last_call" in tracker/project.json, no --last-call: 60 minutes, though a group whose last CI
 // took 90 minutes is still to run here (no CI reserve, #159).
-describe("with no last_call set, last call begins 30 minutes before the stop, whatever CI is still to run", () => {
+describe("with no last_call set, last call begins 60 minutes before the stop, whatever CI is still to run", () => {
   let r: Run, before = "";
-  test("default last call: 30 minutes before the stop", async () => {
+  test("default last call: 60 minutes before the stop", async () => {
     setup("drop", "ga/two", "--why", "test"); setup("drop", "gb/three", "--why", "test"); setup("edit-group", "ga", "--ci", "none");
     setup("add-group", "gq", "--title", "Group Q", "--ci", "lc");
     setup("add-unit", "gq/a", "--title", "Q a"); setup("done", "gq/a", "--evidence", "x");
@@ -153,12 +153,12 @@ describe("with no last_call set, last call begins 30 minutes before the stop, wh
     // loop() would pass --last-call 0: the loop's options without it.
     r = run(f.checkout, ["--no-awake", "--idle-wait", "0.05", "--hours", "6"], { FACTORY_HEAVY: "2" });
     await r.until("waiting: nothing workable: 1 unit for another machine");
-    await r.at(329 * 60);
+    await r.at(299 * 60);
     before = r.out();
-    await r.at(330 * 60 + 10);
+    await r.at(300 * 60 + 10);
     await r.end();
   });
   test("  not before", () => { hasnt(before, "last call"); });
-  test("  then", () => { has(r.out(), `loop: last call, stopping at ${hmAt(r.t0, 6 * 3600)}: no new units`); });
+  test("  then", () => { has(r.out(), `loop: last call, stopping at ${hmAt(r.t0 + 300 * 60, 60 * 60)}: no new units`); });
   test("  and its CI runs in it", () => { assert.equal(order(r.out(), /ci: Group Q \(gq\): lc|last call is over/), "ci: Group Q (gq): lc,last call is over"); });
 });

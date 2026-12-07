@@ -242,7 +242,7 @@ export function runClock(o: Opts, env: NodeJS.ProcessEnv, rs: Restarted | null, 
   if (rs) { c.start = rs.start; c.given = rs.deadline; }
   // (A stop time the overseer moved holds for a restart, which keeps runs/.stop-at: takeCheckout.)
   c.refresh();
-  c.lastCall = isInt(o.lastCall) ? Number(o.lastCall) : setting("last_call", 30);
+  c.lastCall = isInt(o.lastCall) ? Number(o.lastCall) : setting("last_call", 60);
   const lcGrace = setting("last_call_grace", 15);
   c.graceS = isInt(env.FACTORY_LAST_CALL_GRACE) ? Number(env.FACTORY_LAST_CALL_GRACE) : lcGrace * 60;
   // A lane the daemon brought back carries on its run's last call: "<at> <stop time>", for that stop time.

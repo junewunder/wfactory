@@ -624,7 +624,7 @@ from outside with its range of main). The owner is told at once only of a
 failure that holds back a publish and is theirs to look at; one the lanes
 have the fix of goes in the morning summary.
 
-Last call (default 30 minutes before the stop) holds back only what would
+Last call (default an hour before the stop) holds back only what would
 make CI here run again: units of a
 group whose CI the machine runs tonight, or on its data, passed or not, and
 units using a resource that CI still needs. Everything else keeps starting
