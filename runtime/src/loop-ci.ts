@@ -22,6 +22,7 @@ import { platform } from "./os.ts";
 import { trOut, trWait } from "./tr.ts";
 import { exists, json, killTree, list, mins, read, uniq, ymdhms, type Json } from "./loop-util.ts";
 import { sessionBase } from "./loop-unit.ts";
+import { perLaneResources, resLockId } from "./loop-locks.ts";
 import type { Loop } from "./loop.ts";
 
 // ---------------------------------------------------------------- what the tracker says of CI
@@ -133,8 +134,9 @@ export class CiRun {
     if (fd === null) { l.locks.dropAll(); ciUnclaim(l, j.group); return false; }
     l.locks.add(fd);
     j.steps.forEach((s, k) => { for (const r of s.uses ?? []) this.lastUse.set(r, k); });
+    const perLane = perLaneResources(json(read(`${l.cfg.tdir}/project.json`)));
     for (const r of uniq([...j.start, ...j.steps.flatMap((s) => s.uses ?? [])])) {
-      const rf = lockWithin(`${L}/res-${r}.lock`, 2);
+      const rf = lockWithin(`${L}/res-${resLockId(r, perLane.has(r))}.lock`, 2);
       if (rf === null) { l.locks.dropAll(); ciUnclaim(l, j.group); log(`ci: ${r} is busy after all; looking again`); return false; }
       l.locks.add(rf); this.held.set(r, rf);
     }

@@ -10,6 +10,7 @@ import crypto from "node:crypto";
 import path from "node:path";
 import { log } from "./session.ts";
 import { sessionBase } from "./loop-unit.ts";
+import { perLaneResources } from "./loop-locks.ts";
 import { epoch, stamp, tryLock, unlock } from "./sys.ts";
 import { addMergeUnit, dropMergeUnits, fixUnitOf, mergeUnits } from "./landing.ts";
 import { laneCount, laneMax, machineGet } from "./machines.ts";
@@ -242,8 +243,9 @@ export async function look(l: Loop): Promise<Look> {
     // which freed since: the CI gets it, one queue at the resource with CI first.
     if (ciuses.length && both(ciuses, uses).length) { trWait(["unclaim", unit, "--unstarted"], log, looper); unclaim(); return { kind: "again" }; }
     // (The built-in "heavy", the machine's heavy-job slots, isn't a lock: heavy.sh shares them.)
-    const heavyBuiltin = !(json(read(`${c.tdir}/project.json`))?.resources as Json | undefined)?.heavy;
-    if (!l.locks.take(unit, uses.filter((x) => !(x === "heavy" && heavyBuiltin)))) {
+    const proj = json(read(`${c.tdir}/project.json`));
+    const heavyBuiltin = !(proj?.resources as Json | undefined)?.heavy;
+    if (!l.locks.take(unit, uses.filter((x) => !(x === "heavy" && heavyBuiltin)), perLaneResources(proj))) {
       // Another lane holds it after all: end this claim (it shows as interrupted, keeping
       // anything an earlier session left) and look again. The settle's probe waits for memory
       // after the claim lock goes, so the wait holds up no other lane here.

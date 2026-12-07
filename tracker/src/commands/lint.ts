@@ -111,6 +111,7 @@ export function findings(T: State) {
     if (secs > 0.8 * probeTimeout(p)) warns.push(`${name(u)}: its check took ${Math.round(secs)}s last time, ${Math.round(100 * secs / probeTimeout(p))}% of its ${probeTimeout(p)}s timeout; raise its timeout or make it faster`);
   }
   for (const [k, r] of Object.entries(T.project.resources || {})) for (const re of namedBy(r)) { try { new RegExp(re); } catch (e) { warns.push(`project.json resources.${k}.named_by: "${re}" isn't a regex (${(e as Error).message})`); } }
+  for (const [k, r] of Object.entries(T.project.resources || {})) if (r?.per !== undefined && !["machine", "lane"].includes(r.per as string)) warns.push(`project.json resources.${k}.per: "${String(r.per)}" is neither machine nor lane (taken as machine)`);
   if (T.project.publish !== undefined && !["on", "off"].includes(T.project.publish)) errs.push(`project.json publish: "${T.project.publish}" is neither on nor off`);
   const st_ = T.project.store;
   if (st_) {

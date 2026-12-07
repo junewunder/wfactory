@@ -169,8 +169,10 @@ second machine leaves unpinned units to the first), FACTORY_PID (the process a
 claim lives with; else the nearest \`claude\` ancestor), LOOP (one loop of
 several in project.json), FACTORY_LOCKS (a folder of lock files shared by
 the lanes on one machine: a held \`unit-<id>.lock\` means another lane has
-that unit, a held \`res-<name>.lock\` means a resource is in use; loop.sh
-takes them), FACTORY_BRANCHES=1 (loop.sh: claims record the unit's branch,
+that unit, a held \`res-<name>.lock\` means a resource is in use; a resource
+with \`"per": "lane"\` in project.json is one each lane has its own of, locked as
+\`res-<name>@<n>.lock\` for lane n, so one lane holding it never makes it busy for
+another; loop.sh takes them), FACTORY_BRANCHES=1 (loop.sh: claims record the unit's branch,
 unit/<id>), FACTORY_LANE (this lane, <host>/<n>: a unit with a \`lane\` is
 offered to that lane only), FACTORY_STATE=local, FACTORY_MAIN (main's
 name, default main), FACTORY_CAPS (what this machine can do, comma-separated:

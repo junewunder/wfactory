@@ -83,7 +83,11 @@ export function resourceBusy(T: State, name_: string) {
   if (ctx.resCache.has(name_)) return ctx.resCache.get(name_)!;
   if (builtinHeavy(T, name_)) { const b = heavySlotsHeld(); ctx.resCache.set(name_, b); return b; }
   const r = T.project.resources?.[name_];
-  let busy = lockHeld("res", name_);
+  // A per-lane resource (lane N's own copy) is busy only for the lane holding it: this lane's lock
+  // (res-<name>@<n>.lock, as runtime/src/loop-locks.ts names it); with no FACTORY_LANE (a session
+  // by hand) only its free command decides.
+  const lane = (ctx.env.FACTORY_LANE || "").split("/").pop()!.replace(/[^A-Za-z0-9_.-]+/g, "_");
+  let busy = r?.per === "lane" ? (!!lane && lockHeld("res", `${name_}@${lane}`)) : lockHeld("res", name_);
   if (!busy && r?.free?.cmd) busy = spawnSync("bash", ["-c", r.free.cmd], { cwd: ctx.ROOT, stdio: "ignore", timeout: 30_000, env: ctx.env }).status !== 0;
   ctx.resCache.set(name_, busy);
   return busy;

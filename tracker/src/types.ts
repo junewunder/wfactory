@@ -225,6 +225,9 @@ export interface Resource {
   title?: string;
   free?: { cmd?: string };
   named_by?: string | string[];
+  // "lane": every lane has its own copy (lane N's own game, say): a lane holding it never makes it
+  // busy for another lane; its lock is res-<name>@<lane>.lock. Default "machine": one per machine.
+  per?: "machine" | "lane";
 }
 
 // A CI step as project.json defines it (ci.steps.<name>).

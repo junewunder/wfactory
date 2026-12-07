@@ -149,6 +149,28 @@ describe("lanes on one machine: a unit or resource another lane holds is skipped
   });
 });
 
+describe("a resource each lane has its own of (per: lane): one lane holding it doesn't make it busy for another", () => {
+  const LOCKS = path.join(f.top, "locks-per");
+  const lane = (n: number) => ({ FACTORY_LOCKS: LOCKS, FACTORY_LANE: `testhost/${n}` });
+  let release = () => {};
+  after(() => { release(); });
+  test("lane 1 holding its game leaves lane 2's free", async () => {
+    fs.mkdirSync(LOCKS);
+    f.edit("tracker/project.json", (p) => { p.resources = { ...p.resources, game: { title: "the test game", per: "lane" } }; });
+    setup(["add-group", "pl", "--title", "Per-lane"], lane(1));
+    setup(["add-unit", "pl/one", "--title", "Per-lane test one", "--uses", "game"], lane(1));
+    release = await hold(path.join(LOCKS, "res-game@1.lock"));
+    has(ok(["next"], lane(2)), "Per-lane test one");
+  });
+  test("  and busy for lane 1 itself", () => { has(t(["next", "--json"], lane(1)).stdout, '"wait":true'); });
+  test("  the machine-wide lock doesn't hold it", async () => {
+    release();
+    release = await hold(path.join(LOCKS, "res-game.lock"));
+    has(ok(["next"], lane(1)), "Per-lane test one");
+  });
+  after(() => { setup(["drop", "pl/one", "--why", "test"]); });
+});
+
 describe("branches: done on a branch is \"merging\" until the loop says it's on main", () => {
   const B = { FACTORY_BRANCHES: "1", FACTORY_TAG: "brtag" };
   test("a claim on a branch records it", () => {

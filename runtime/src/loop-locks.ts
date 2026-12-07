@@ -6,13 +6,24 @@ import { lockWithin, tryLock, unlock } from "./sys.ts";
 
 const dir = () => process.env.FACTORY_LOCKS!;
 
+// A resource's lock file. A resource with "per": "lane" in project.json is one each lane has its
+// own of, so its lock is the lane's own (res-<name>@<lane>.lock, <lane> from FACTORY_LANE,
+// "<host>/<n>"): one lane holding it never makes it busy for another. The tracker's resourceBusy
+// reads the same name (tracker/src/machine.ts, resLockId).
+export const resLockId = (name: string, perLane: boolean, lane = process.env.FACTORY_LANE || "") =>
+  perLane && lane ? `${name}@${lane.split("/").pop()!.replace(/[^A-Za-z0-9_.-]+/g, "_")}` : name;
+export const perLaneResources = (project: unknown): Set<string> => {
+  const r = (project as { resources?: Record<string, { per?: string }> } | undefined)?.resources || {};
+  return new Set(Object.entries(r).filter(([, v]) => v?.per === "lane").map(([k]) => k));
+};
+
 export class Locks {
   private held = new Set<number>();
   add(fd: number) { this.held.add(fd); }
   // The unit's lock and its resources'. -w 2: the tracker's own check takes a lock for an
   // instant; only a lane holds one for longer.
-  take(unit: string, res: string[]) {
-    for (const f of [`unit-${unit.replace(/\//g, "__")}.lock`, ...res.map((r) => `res-${r}.lock`)]) {
+  take(unit: string, res: string[], perLane: Set<string> = new Set()) {
+    for (const f of [`unit-${unit.replace(/\//g, "__")}.lock`, ...res.map((r) => `res-${resLockId(r, perLane.has(r))}.lock`)]) {
       const fd = lockWithin(`${dir()}/${f}`, 2);
       if (fd === null) return false;
       this.held.add(fd);
