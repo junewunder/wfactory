@@ -5,6 +5,7 @@ use jiff::SignedDuration;
 use rusqlite::{OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 
+use crate::gather::{Gathered, read_first_section};
 use crate::submit::Submitted;
 use crate::wait::{Launch, ended_in_words};
 use crate::workspace::Workspace;
@@ -16,6 +17,8 @@ pub struct Ask {
     pub time_limit: SignedDuration,
     pub memory_max: Option<u64>,
     pub may_run: Vec<Vec<String>>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub read_first: Vec<Gathered>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -232,7 +235,10 @@ impl Cx<'_> {
                     may_run: ask.may_run.clone(),
                     workspace: workspace.path.clone(),
                 };
-                let prompt = prompt_with_footer(&ask.prompt, &self.settings.submit_command);
+                let prompt = prompt_with_footer(
+                    &format!("{}{}", ask.prompt, read_first_section(&ask.read_first)),
+                    &self.settings.submit_command,
+                );
                 let command = self.worker.command(&prompt, &env);
                 let prompt_file = self.write_prompt(in_flight.seq, &prompt)?;
                 let vars = BTreeMap::from([

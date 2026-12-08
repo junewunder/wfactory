@@ -54,6 +54,7 @@ fn solve(cx: &mut Cx<'_>, task: &Task) -> Result<Outcome, Stop> {
             time_limit: SignedDuration::from_mins(15),
             memory_max: None,
             may_run: may_run.clone(),
+            read_first: Vec::new(),
         };
         let candidate = match cx.session(&workspace, &ask)? {
             Said::Done { candidate, .. } => candidate,

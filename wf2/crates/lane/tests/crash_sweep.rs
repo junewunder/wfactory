@@ -2,18 +2,76 @@
 
 mod support;
 
+use std::cell::Cell;
 use std::collections::BTreeSet;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::atomic::{AtomicU32, Ordering};
 
-use lane::{Mode, Programs};
+use lane::{Check, Cx, Mode, Outcome, Programs, Said, Stop, Verdict};
 use machines::Machine;
 use machines::task::State;
 use support::{
-    GREETING, Harness, PanicAt, SessionPlan, exited, fix_within_greeting_and_check,
-    fix_within_greeting_and_hand_off, quiet_crashes,
+    GREETING, Harness, PanicAt, SessionPlan, ask, exited, greeting_checks, landing_checks,
+    outcome_of, outcome_of_land, quiet_crashes,
 };
-use tracker::{TaskId, Tracker};
+use tracker::{Task, TaskId, Tracker};
+
+const SEEN: &str = "seen.txt";
+const GATHERED: &str = "the greeting read: hello\n";
+
+thread_local! {
+    static GATHERS: Cell<u32> = const { Cell::new(0) };
+}
+
+fn gathers() -> u32 {
+    GATHERS.with(Cell::get)
+}
+
+fn gather_fix_and_gate(
+    cx: &mut Cx<'_>,
+    task: &Task,
+) -> Result<Result<(lane::Workspace, lane::Checked), Outcome>, Stop> {
+    let workspace = cx.workspace()?;
+    let gathered = cx.gather(&workspace, "inputs.md", |workspace| {
+        GATHERS.with(|count| count.set(count.get() + 1));
+        std::fs::read_to_string(workspace.path.join(GREETING))
+            .map(|greeting| format!("the greeting read: {greeting}\n"))
+    })?;
+    let mut asked = ask(&task.body);
+    asked.read_first = vec![gathered];
+    let candidate = match outcome_of(cx.session(&workspace, &asked)?) {
+        Ok(outcome) => return Ok(Err(outcome)),
+        Err(Said::Done { candidate, .. }) => candidate,
+        Err(other) => unreachable!("{other:?}"),
+    };
+    let mut gate = vec![Check::may_change([GREETING, SEEN]).unwrap()];
+    gate.extend(greeting_checks());
+    Ok(match cx.check(&workspace, &candidate, &gate)? {
+        Verdict::Pass(checked) => Ok((workspace, checked)),
+        Verdict::Fail(findings) => Err(Outcome::HandedBack {
+            why: findings.output_tail,
+        }),
+        Verdict::NoVerdict { why, .. } => Err(Outcome::Cant { why }),
+    })
+}
+
+fn gather_fix_and_check(cx: &mut Cx<'_>, task: &Task) -> Result<Outcome, Stop> {
+    match gather_fix_and_gate(cx, task)? {
+        Ok((workspace, checked)) => Ok(outcome_of_land(cx.land(&workspace, checked, &[])?)),
+        Err(outcome) => Ok(outcome),
+    }
+}
+
+fn gather_fix_and_hand_off(cx: &mut Cx<'_>, task: &Task) -> Result<Outcome, Stop> {
+    match gather_fix_and_gate(cx, task)? {
+        Ok((workspace, checked)) => Ok(Outcome::HandedOff(cx.hand_off(
+            &workspace,
+            checked,
+            &landing_checks(),
+        )?)),
+        Err(outcome) => Ok(outcome),
+    }
+}
 
 fn world() -> Harness {
     let harness = Harness::new();
@@ -25,7 +83,10 @@ fn world() -> Harness {
             lane::Clock::now(&*harness.clock),
         )
         .unwrap();
-    harness.plan(SessionPlan::done("hello, world"));
+    harness.plan(SessionPlan {
+        copies: vec![(String::from(".wf-gathered/inputs.md"), String::from(SEEN))],
+        ..SessionPlan::done("hello, world")
+    });
     harness.check_ends("suite", vec![exited(0)]);
     harness
 }
@@ -38,8 +99,8 @@ enum Lands {
 
 fn work(harness: &Harness, clock: &dyn lane::Clock, lands: Lands) -> Result<usize, lane::Error> {
     let program = match lands {
-        Lands::InTheLane => fix_within_greeting_and_check,
-        Lands::ByTheLander => fix_within_greeting_and_hand_off,
+        Lands::InTheLane => gather_fix_and_check,
+        Lands::ByTheLander => gather_fix_and_hand_off,
     };
     let mut store = harness.store();
     let worked = lane::work(
@@ -182,6 +243,10 @@ fn laws(harness: &Harness, expected: &World, lands: Lands) -> Result<(), String>
     if greeting != "hello, world" {
         return Err(format!("the remote greeting is {greeting:?}"));
     }
+    let seen = support::remote_file(harness, SEEN);
+    if format!("{seen}\n") != GATHERED {
+        return Err(format!("the session saw {seen:?}, not what was gathered"));
+    }
     let effects = support::effects(harness);
     for (n, (attempt, seq, kind, finished)) in effects.iter().enumerate() {
         if *attempt != 1 || *seq != i64::try_from(n).unwrap() || !finished {
@@ -208,12 +273,21 @@ fn sweep(lands: Lands, inside: &[&str]) {
     for k in 0..n {
         let harness = world();
         let crashing = panic_at(&harness, Some(k));
+        let gathered_before = gathers();
         let crashed = catch_unwind(AssertUnwindSafe(|| work(&harness, &crashing, lands)));
         assert!(crashed.is_err(), "clock read {k} of {n} did not crash");
         let step = interrupted(&harness);
         crashed_in.insert(step.clone());
         let checked = match work(&harness, &*harness.clock, lands) {
-            Ok(_) => laws(&harness, &expected, lands),
+            Ok(_) => laws(&harness, &expected, lands).and_then(|()| {
+                let gathered = gathers() - gathered_before;
+                let allowed = if step == "gather" { 2 } else { 1 };
+                if gathered > allowed {
+                    Err(format!("gathered {gathered} times, at most {allowed}"))
+                } else {
+                    Ok(())
+                }
+            }),
             Err(error) => Err(format!("the resumed run failed: {error}")),
         };
         if let Err(why) = checked {
@@ -234,7 +308,7 @@ fn sweep(lands: Lands, inside: &[&str]) {
 fn a_crash_at_every_clock_read_resumes_to_the_same_landing() {
     sweep(
         Lands::InTheLane,
-        &["workspace", "session", "check", "rebase", "push"],
+        &["workspace", "gather", "session", "check", "rebase", "push"],
     );
 }
 
@@ -244,6 +318,7 @@ fn a_crash_at_every_clock_read_of_a_hand_off_and_its_lander_lands_the_task_once(
         Lands::ByTheLander,
         &[
             "workspace",
+            "gather",
             "session",
             "check",
             "landing_workspace",

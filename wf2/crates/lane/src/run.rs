@@ -40,7 +40,7 @@ pub fn settle_of(ended: &Result<Outcome, Stop>) -> Settle {
         Err(stop @ Stop::Diverged { .. }) => Settle::Escalate {
             reason: format!("{DIVERGED}: {stop}"),
         },
-        Err(stop @ Stop::NoProgram { .. }) => Settle::Escalate {
+        Err(stop @ (Stop::NoProgram { .. } | Stop::GatherFailed { .. })) => Settle::Escalate {
             reason: stop.to_string(),
         },
         Err(stop @ Stop::Broken(_)) => Settle::Release {
@@ -80,6 +80,7 @@ impl Settled {
             Err(Stop::Recalled) => "recalled",
             Err(Stop::Diverged { .. }) => "diverged",
             Err(Stop::NoProgram { .. }) => "no_program",
+            Err(Stop::GatherFailed { .. }) => "gather_failed",
             Err(Stop::Broken(_)) => "broken",
         }
     }
@@ -224,6 +225,15 @@ mod tests {
                 }),
                 Settle::Escalate {
                     reason: text("no program for kind review"),
+                },
+            ),
+            (
+                Err(Stop::GatherFailed {
+                    name: text("inputs.md"),
+                    why: text("no such reference table"),
+                }),
+                Settle::Escalate {
+                    reason: text("gathering inputs.md failed: no such reference table"),
                 },
             ),
             (

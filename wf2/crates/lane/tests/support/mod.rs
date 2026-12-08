@@ -68,6 +68,7 @@ pub struct SessionPlan {
     pub git_first: Vec<Vec<String>>,
     pub greeting: Option<String>,
     pub writes: Vec<(String, String)>,
+    pub copies: Vec<(String, String)>,
     pub renames: Vec<(String, String)>,
     pub removes: Vec<String>,
     pub submits: Vec<(Submitted, String)>,
@@ -287,6 +288,9 @@ fn act(plan: &SessionPlan, spec: &JobSpec, db: &Path, now: Timestamp) {
     for (file, content) in &plan.writes {
         std::fs::write(spec.dir.join(file), content).unwrap();
     }
+    for (from, to) in &plan.copies {
+        std::fs::copy(spec.dir.join(from), spec.dir.join(to)).unwrap();
+    }
     for (from, to) in &plan.renames {
         std::fs::rename(spec.dir.join(from), spec.dir.join(to)).unwrap();
     }
@@ -347,6 +351,7 @@ pub fn ask(prompt: &str) -> Ask {
         time_limit: SignedDuration::from_mins(10),
         memory_max: None,
         may_run: vec![vec![String::from("cargo"), String::from("test")]],
+        read_first: Vec::new(),
     }
 }
 

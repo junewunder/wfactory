@@ -4,6 +4,7 @@ mod check;
 mod claude;
 mod clock;
 mod error;
+mod gather;
 mod git;
 mod hand_off;
 mod journal;
@@ -33,6 +34,10 @@ pub use crate::check::{
 pub use crate::claude::{BASH_COMMAND_CHARS, ClaudeCode, TOOL_INPUT_CHARS, parse_stream_json};
 pub use crate::clock::{Clock, OnSleep, VirtualClock};
 pub use crate::error::Error;
+pub use crate::gather::{
+    GATHER_NAME_RULE, GATHERED_DIR, Gathered, IGNORES_ITSELF_AND_ALL_IT_HOLDS, gathered_dir,
+    read_first_section,
+};
 pub use crate::git::GitError;
 pub use crate::hand_off::HandedOff;
 pub use crate::land::{LAND_ROUNDS, Landed, MOVED_WITHOUT_LANDING_CHECK, Refusal};
@@ -145,6 +150,8 @@ pub enum Stop {
     },
     #[error("the owner recalled this task before it was pushed")]
     Recalled,
+    #[error("gathering {name} failed: {why}")]
+    GatherFailed { name: String, why: String },
     #[error("no program for kind {kind}")]
     NoProgram { kind: String },
     #[error(transparent)]

@@ -113,3 +113,7 @@ A program can put `Check::may_change` in its gate: patterns of the files its tas
 ## The log keeps what each session called, and a report ranks what recurs
 
 In wfactory 1, about 700 session transcripts showed most calls finding out what is true: 54% were reads, 10% throwaway inline scripts, and a median 38% of a session's calls came before its first edit. A lookup that recurs is a missing tool or a missing input, so every tool call is logged with its session's job, a Bash command kept to 2000 characters so a script survives whole, and `report tools` groups calls by shape. It ranks by distinct sessions before calls, because one session looping inflates a count while many sessions needing the same thing is what a tool would save.
+
+## A program gathers a session's inputs, once per attempt, into an ignored folder
+
+A median 38% of a wfactory 1 session's calls came before its first edit, finding out what code could have handed it. `cx.gather` runs the factory's closure and records the content in the journal; a replay writes the recorded content back and never gathers again, so a session resumed after a crash reads what was recorded even if the sources moved. It is written to `.wf-gathered/` in the work tree, whose own `.gitignore` ignores everything: the session reads it at a short relative path without extra permissions, and the candidate commit, a clean-tree test and may-change never see it. A failed gather escalates, because the factory's own code or data is wrong and another attempt would fail the same way.
