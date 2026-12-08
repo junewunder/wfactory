@@ -571,3 +571,11 @@ impl<S: tracing::Subscriber> Layer<S> for Capture {
             .push((event.metadata().name().to_owned(), fields));
     }
 }
+
+#[test]
+fn two_stores_made_in_the_same_minute_get_different_job_name_prefixes() {
+    let first = jobs::name_prefix("019a2535-9b41-753a-a60c-64e77f8c9b6f");
+    let second = jobs::name_prefix("019a2535-9b42-7f01-8d2e-0b1c2d3e4f50");
+    assert_eq!(first, "wf-7f8c9b6f-");
+    assert_eq!(second, "wf-2d3e4f50-");
+}
