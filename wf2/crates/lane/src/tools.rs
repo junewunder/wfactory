@@ -1,5 +1,5 @@
 use std::fs::File;
-use std::os::unix::process::ExitStatusExt;
+use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
@@ -193,6 +193,7 @@ fn run_with_limit(check: &RunCheck, dir: &Path, output: &Path) -> Result<Judged,
         .stdin(Stdio::null())
         .stdout(stdout)
         .stderr(stderr)
+        .process_group(0)
         .spawn();
     let mut child = match spawned {
         Ok(child) => child,
@@ -207,12 +208,19 @@ fn run_with_limit(check: &RunCheck, dir: &Path, output: &Path) -> Result<Judged,
     let (ended, timed_out) = match waited {
         Some(status) => (ended_of(status), false),
         None => {
-            child.kill().map_err(io("stop", dir))?;
+            stop_group(&child).map_err(io("stop", dir))?;
             child.wait().map_err(io("wait for", dir))?;
             (Ended::Stopped, true)
         }
     };
     Ok(verdict_of(&ended, timed_out, check.time_limit))
+}
+
+fn stop_group(child: &std::process::Child) -> std::io::Result<()> {
+    let group = rustix::process::Pid::from_raw(i32::try_from(child.id()).unwrap_or(0))
+        .ok_or_else(|| std::io::Error::other("the check has no process id"))?;
+    rustix::process::kill_process_group(group, rustix::process::Signal::KILL)
+        .map_err(std::io::Error::from)
 }
 
 fn ended_of(status: std::process::ExitStatus) -> Ended {
@@ -227,7 +235,53 @@ fn ended_of(status: std::process::ExitStatus) -> Ended {
 
 #[cfg(test)]
 mod tests {
-    use super::{TOOLS_SERVER, all_served_tools, served_name};
+    use jiff::SignedDuration;
+
+    use super::{TOOLS_SERVER, all_served_tools, run_with_limit, served_name};
+    use crate::check::{Judged, RunCheck};
+
+    fn still_running(pid: &str) -> bool {
+        std::fs::read_to_string(format!("/proc/{pid}/stat")).is_ok_and(|stat| {
+            stat.rsplit(')')
+                .next()
+                .is_some_and(|rest| !rest.trim_start().starts_with('Z'))
+        })
+    }
+
+    #[test]
+    fn a_check_past_its_time_limit_is_stopped_with_every_process_it_started() {
+        let temp = tempfile::tempdir().unwrap();
+        let pid_file = temp.path().join("child.pid");
+        let check = RunCheck {
+            name: String::from("slow"),
+            command: vec![
+                String::from("sh"),
+                String::from("-c"),
+                format!("sleep 120 & echo $! > {}; wait", pid_file.display()),
+            ],
+            time_limit: SignedDuration::from_secs(1),
+            memory_max: None,
+        };
+        let judged = run_with_limit(&check, temp.path(), &temp.path().join("out")).unwrap();
+        assert!(
+            matches!(judged, Judged::NoVerdict { .. } | Judged::Fail { .. }),
+            "{judged:?}"
+        );
+        let pid = std::fs::read_to_string(&pid_file).unwrap();
+        let pid = pid.trim();
+        let mut alive = still_running(pid);
+        for _ in 0..50 {
+            if !alive {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+            alive = still_running(pid);
+        }
+        assert!(
+            !alive,
+            "the check's child {pid} outlived the check's time limit"
+        );
+    }
 
     #[test]
     fn a_served_tool_is_named_as_claude_code_names_an_mcp_servers_tool() {
