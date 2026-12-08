@@ -157,7 +157,7 @@ pub enum Command {
     },
     #[command(
         about = "Show logged events, oldest first, or run one read-only SQL query on the log",
-        after_help = "The log is log.db in the state directory, with tables span and event and views transition and command; --sql also sees the state as state.task and state.task_transition."
+        after_help = "The log is log.db in the state directory, with tables span and event and views transition and command; --sql also sees the state as state.task, state.transition and state.meta."
     )]
     Log {
         #[arg(

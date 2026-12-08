@@ -26,7 +26,7 @@ fn main() -> ExitCode {
 fn run(cli: Cli) -> anyhow::Result<()> {
     let state_dir = logging::resolve_state_dir(cli.global.state_dir.as_deref())?;
     let now = now();
-    let invocation = invocation(now).to_string();
+    let invocation = uuid_v7(now).to_string();
     let _log = logging::init(&state_dir, cli.global.verbosity(), &invocation)?;
     let span = tracing::info_span!("cmd", command = cli.command.name());
     let result = span.in_scope(|| {
@@ -54,7 +54,7 @@ fn now() -> jiff::Timestamp {
     jiff::Timestamp::now()
 }
 
-fn invocation(now: jiff::Timestamp) -> uuid::Uuid {
+pub fn uuid_v7(now: jiff::Timestamp) -> uuid::Uuid {
     let seconds = u64::try_from(now.as_second()).unwrap_or(0);
     let nanos = u32::try_from(now.subsec_nanosecond()).unwrap_or(0);
     uuid::Uuid::new_v7(uuid::Timestamp::from_unix(uuid::NoContext, seconds, nanos))

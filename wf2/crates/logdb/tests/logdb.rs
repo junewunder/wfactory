@@ -298,3 +298,51 @@ fn the_reader_filters_and_refuses_to_write() {
     assert_eq!(left.columns, vec!["n"]);
     assert_eq!(left.rows, vec![vec![serde_json::Value::from(5)]]);
 }
+
+#[test]
+fn the_transition_view_shows_the_detail_and_the_attempt_inside_it() {
+    let log = Log::new();
+    log.record("one", || {
+        tracing::info!(
+            machine = "task",
+            id = 3,
+            from = "queued",
+            event = "claim",
+            to = "claimed",
+            actor = "lane",
+            note = "",
+            detail = r#"{"attempt":2}"#,
+            "transition"
+        );
+        tracing::info!(
+            machine = "job",
+            id = 3,
+            event = "exited",
+            detail = "{}",
+            "transition"
+        );
+    });
+    let reader = Reader::open(&log.path, None).unwrap();
+    let rows = reader
+        .query("SELECT machine, subject, event, detail, attempt FROM transition ORDER BY id")
+        .unwrap();
+    assert_eq!(
+        rows.rows,
+        vec![
+            vec![
+                serde_json::Value::from("task"),
+                serde_json::Value::from(3),
+                serde_json::Value::from("claim"),
+                serde_json::Value::from(r#"{"attempt":2}"#),
+                serde_json::Value::from(2),
+            ],
+            vec![
+                serde_json::Value::from("job"),
+                serde_json::Value::from(3),
+                serde_json::Value::from("exited"),
+                serde_json::Value::from("{}"),
+                serde_json::Value::Null,
+            ],
+        ]
+    );
+}

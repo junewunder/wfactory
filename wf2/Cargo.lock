@@ -613,6 +613,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "store"
+version = "0.1.0"
+dependencies = [
+ "jiff",
+ "machines",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror",
+ "tracing",
+ "tracing-subscriber",
+ "uuid",
+]
+
+[[package]]
 name = "strsim"
 version = "0.11.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -774,10 +790,13 @@ dependencies = [
  "machines",
  "rusqlite",
  "serde",
+ "serde_json",
+ "store",
  "tempfile",
  "thiserror",
  "tracing",
  "tracing-subscriber",
+ "uuid",
 ]
 
 [[package]]
@@ -918,6 +937,7 @@ dependencies = [
  "rusqlite",
  "serde",
  "serde_json",
+ "store",
  "strum",
  "tempfile",
  "tracing",

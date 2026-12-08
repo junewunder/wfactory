@@ -1,30 +1,27 @@
 #![deny(clippy::print_stdout, clippy::print_stderr)]
 
 mod error;
-mod schema;
 mod types;
 
-use std::path::Path;
 use std::str::FromStr;
-use std::time::Duration;
 
 use jiff::{SignedDuration, Timestamp};
+use machines::Machine;
 use machines::task::{Event, State, after_handback};
-use machines::{Machine, step};
-use rusqlite::{Connection, OptionalExtension, Row, Transaction, TransactionBehavior, params};
+use rusqlite::{Connection, OptionalExtension, Row, params};
+use serde_json::json;
+use store::{Change, Store};
 
 pub use crate::error::Error;
-pub use crate::schema::VERSION as SCHEMA_VERSION;
 pub use crate::types::{Claim, Task, TaskId, Transition, Wait};
 
 pub const DEFAULT_MAX_ATTEMPTS: u32 = 3;
-pub const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
 pub const TRACKER_ACTOR: &str = "tracker";
 pub const OWNER_ACTOR: &str = "owner";
 pub const LEASE_EXPIRED: &str = "lease expired";
 
-pub struct Tracker {
-    conn: Connection,
+pub struct Tracker<'store> {
+    store: &'store mut Store,
     max_attempts: u32,
 }
 
@@ -33,56 +30,15 @@ struct Hold {
     until: Timestamp,
 }
 
-struct Change<'conn> {
-    tx: Transaction<'conn>,
-    applied: Vec<Applied>,
-}
-
-struct Applied {
-    id: TaskId,
-    from: State,
-    event: Event,
-    to: State,
-    attempt: u32,
-    actor: String,
-    note: String,
-}
-
-impl Change<'_> {
-    fn commit(self) -> Result<(), Error> {
-        self.tx.commit()?;
-        for applied in self.applied {
-            tracing::info!(
-                name: "transition",
-                machine = State::NAME,
-                id = applied.id.0,
-                from = %applied.from,
-                event = %applied.event,
-                to = %applied.to,
-                attempt = applied.attempt,
-                actor = applied.actor,
-                note = applied.note,
-                "transition"
-            );
-        }
-        Ok(())
-    }
-}
-
-impl Tracker {
-    pub fn open(path: &Path) -> Result<Tracker, Error> {
-        let mut conn = Connection::open(path)?;
-        conn.busy_timeout(BUSY_TIMEOUT)?;
-        conn.pragma_update_and_check(None, "journal_mode", "WAL", |row| row.get::<_, String>(0))?;
-        conn.pragma_update(None, "foreign_keys", true)?;
-        schema::migrate(&mut conn)?;
-        Ok(Tracker {
-            conn,
+impl<'store> Tracker<'store> {
+    pub fn new(store: &'store mut Store) -> Tracker<'store> {
+        Tracker {
+            store,
             max_attempts: DEFAULT_MAX_ATTEMPTS,
-        })
+        }
     }
 
-    pub fn with_max_attempts(mut self, max_attempts: u32) -> Tracker {
+    pub fn with_max_attempts(mut self, max_attempts: u32) -> Tracker<'store> {
         self.max_attempts = max_attempts;
         self
     }
@@ -92,12 +48,7 @@ impl Tracker {
     }
 
     fn begin(&mut self) -> Result<Change<'_>, Error> {
-        Ok(Change {
-            tx: self
-                .conn
-                .transaction_with_behavior(TransactionBehavior::Immediate)?,
-            applied: Vec::new(),
-        })
+        Ok(self.store.change()?)
     }
 
     pub fn add(&mut self, title: &str, body: &str, now: Timestamp) -> Result<TaskId, Error> {
@@ -105,7 +56,7 @@ impl Tracker {
             return Err(Error::EmptyTitle);
         }
         let change = self.begin()?;
-        change.tx.execute(
+        change.sql().execute(
             "INSERT INTO task (title, body, state, created_at) VALUES (?1, ?2, ?3, ?4)",
             params![
                 title,
@@ -114,7 +65,7 @@ impl Tracker {
                 now.as_millisecond()
             ],
         )?;
-        let id = TaskId(change.tx.last_insert_rowid());
+        let id = TaskId(change.sql().last_insert_rowid());
         change.commit()?;
         tracing::info!(name: "task.added", machine = State::NAME, id = id.0, title, "task.added");
         Ok(id)
@@ -130,7 +81,7 @@ impl Tracker {
         let max_attempts = self.max_attempts;
         let mut change = self.begin()?;
         let lapsed: Vec<(i64, i64)> = change
-            .tx
+            .sql()
             .prepare(
                 "SELECT id, attempt FROM task WHERE state = 'claimed' AND lease_until <= ?1 ORDER BY id",
             )?
@@ -156,7 +107,7 @@ impl Tracker {
             )?;
         }
         let next: Option<i64> = change
-            .tx
+            .sql()
             .query_row(
                 "SELECT id FROM task WHERE state = 'queued' ORDER BY id LIMIT 1",
                 [],
@@ -198,7 +149,7 @@ impl Tracker {
     ) -> Result<Task, Error> {
         let until = lease_until(now, ttl)?;
         let mut change = self.begin()?;
-        let (task, holder) = fenced(&change.tx, id, attempt, now)?;
+        let (task, holder) = fenced(change.sql(), id, attempt, now)?;
         let hold = Hold {
             holder: holder.clone(),
             until,
@@ -262,7 +213,7 @@ impl Tracker {
         now: Timestamp,
     ) -> Result<Task, Error> {
         let mut change = self.begin()?;
-        let (task, holder) = fenced(&change.tx, id, attempt, now)?;
+        let (task, holder) = fenced(change.sql(), id, attempt, now)?;
         let event = pick(&task);
         let task = apply(&mut change, task.id, event, &holder, note, now, None)?;
         change.commit()?;
@@ -299,16 +250,15 @@ impl Tracker {
     }
 
     pub fn list(&self, state: Option<State>) -> Result<Vec<Task>, Error> {
+        let conn = self.store.sql();
         let rows: Vec<TaskRow> = match state {
-            Some(state) => self
-                .conn
+            Some(state) => conn
                 .prepare(&format!(
                     "SELECT {TASK_COLUMNS} FROM task WHERE state = ?1 ORDER BY id"
                 ))?
                 .query_map(params![state.to_string()], TaskRow::read)?
                 .collect::<Result<_, _>>()?,
-            None => self
-                .conn
+            None => conn
                 .prepare(&format!("SELECT {TASK_COLUMNS} FROM task ORDER BY id"))?
                 .query_map([], TaskRow::read)?
                 .collect::<Result<_, _>>()?,
@@ -317,17 +267,12 @@ impl Tracker {
     }
 
     pub fn show(&self, id: TaskId) -> Result<(Task, Vec<Transition>), Error> {
-        let task = load(&self.conn, id)?;
+        let task = load(self.store.sql(), id)?;
         let transitions = self
-            .conn
-            .prepare(
-                "SELECT id, task, at, from_state, event, to_state, attempt, actor, note
-                 FROM task_transition WHERE task = ?1 ORDER BY id",
-            )?
-            .query_map(params![id.0], TransitionRow::read)?
-            .collect::<Result<Vec<_>, _>>()?
+            .store
+            .transitions(State::NAME, id.0)?
             .into_iter()
-            .map(TransitionRow::into_transition)
+            .map(|row| typed_transition(id, row))
             .collect::<Result<Vec<_>, _>>()?;
         Ok((task, transitions))
     }
@@ -342,7 +287,7 @@ fn lease_until(now: Timestamp, ttl: SignedDuration) -> Result<Timestamp, Error> 
 }
 
 fn fenced(
-    tx: &Transaction<'_>,
+    tx: &Connection,
     id: TaskId,
     attempt: u32,
     now: Timestamp,
@@ -375,19 +320,26 @@ fn apply(
     now: Timestamp,
     hold: Option<Hold>,
 ) -> Result<Task, Error> {
-    let tx = &change.tx;
-    let before = load(tx, id)?;
-    let to = step(before.state, event)?;
+    let before = load(change.sql(), id)?;
     let attempt = match event {
         Event::Claim => before.attempt.saturating_add(1),
         _ => before.attempt,
     };
+    let to = change.transition(
+        id.0,
+        before.state,
+        event,
+        actor,
+        note,
+        json!({ ATTEMPT: attempt }),
+        now,
+    )?;
     let (holder, lease_until) = match (to, hold) {
         (State::Claimed, Some(hold)) => (Some(hold.holder), Some(hold.until)),
         (State::Claimed, None) => return Err(Error::ClaimWithoutLease { id, event }),
         _ => (None, None),
     };
-    tx.execute(
+    change.sql().execute(
         "UPDATE task SET state = ?1, attempt = ?2, holder = ?3, lease_until = ?4 WHERE id = ?5",
         params![
             to.to_string(),
@@ -397,29 +349,6 @@ fn apply(
             id.0
         ],
     )?;
-    tx.execute(
-        "INSERT INTO task_transition (task, at, from_state, event, to_state, attempt, actor, note)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
-        params![
-            id.0,
-            now.as_millisecond(),
-            before.state.to_string(),
-            event.to_string(),
-            to.to_string(),
-            attempt,
-            actor,
-            note
-        ],
-    )?;
-    change.applied.push(Applied {
-        id,
-        from: before.state,
-        event,
-        to,
-        attempt,
-        actor: actor.to_owned(),
-        note: note.to_owned(),
-    });
     Ok(Task {
         state: to,
         attempt,
@@ -428,6 +357,8 @@ fn apply(
         ..before
     })
 }
+
+const ATTEMPT: &str = "attempt";
 
 const TASK_COLUMNS: &str = "id, title, body, state, attempt, holder, lease_until, created_at";
 
@@ -485,47 +416,27 @@ impl TaskRow {
     }
 }
 
-struct TransitionRow {
-    id: i64,
-    task: i64,
-    at: i64,
-    from: String,
-    event: String,
-    to: String,
-    attempt: i64,
-    actor: String,
-    note: String,
-}
-
-impl TransitionRow {
-    fn read(row: &Row<'_>) -> rusqlite::Result<TransitionRow> {
-        Ok(TransitionRow {
-            id: row.get(0)?,
-            task: row.get(1)?,
-            at: row.get(2)?,
-            from: row.get(3)?,
-            event: row.get(4)?,
-            to: row.get(5)?,
-            attempt: row.get(6)?,
-            actor: row.get(7)?,
-            note: row.get(8)?,
-        })
-    }
-
-    fn into_transition(self) -> Result<Transition, Error> {
-        let task = TaskId(self.task);
-        Ok(Transition {
-            id: self.id,
-            task,
-            at: timestamp(task, "task_transition.at", self.at)?,
-            from: parse(task, "task_transition.from_state", &self.from)?,
-            event: parse(task, "task_transition.event", &self.event)?,
-            to: parse(task, "task_transition.to_state", &self.to)?,
-            attempt: count(task, "task_transition.attempt", self.attempt)?,
-            actor: self.actor,
-            note: self.note,
-        })
-    }
+fn typed_transition(task: TaskId, row: store::Transition) -> Result<Transition, Error> {
+    let attempt = row
+        .detail
+        .get(ATTEMPT)
+        .and_then(serde_json::Value::as_i64)
+        .ok_or_else(|| Error::Corrupt {
+            id: task,
+            column: "transition.detail",
+            value: row.detail.to_string(),
+        })?;
+    Ok(Transition {
+        id: row.id,
+        task,
+        at: row.at,
+        from: parse(task, "transition.from_state", &row.from)?,
+        event: parse(task, "transition.event", &row.event)?,
+        to: parse(task, "transition.to_state", &row.to)?,
+        attempt: count(task, "transition.detail", attempt)?,
+        actor: row.actor,
+        note: row.note,
+    })
 }
 
 fn parse<T: FromStr>(id: TaskId, column: &'static str, value: &str) -> Result<T, Error> {

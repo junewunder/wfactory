@@ -124,7 +124,7 @@ fn every_row_of_one_process_carries_its_invocation() {
 fn two_processes_at_once_both_land_all_their_rows() {
     let temp = tempfile::tempdir().unwrap();
     let state_dir = temp.path();
-    drop(tracker::Tracker::open(&state_dir.join("state.db")).unwrap());
+    drop(store::Store::open(&state_dir.join("state.db"), uuid::Uuid::from_u128(1)).unwrap());
     std::thread::scope(|scope| {
         for lane in 0..2 {
             scope.spawn(move || {

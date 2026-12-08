@@ -37,12 +37,18 @@ pub enum Error {
         id: TaskId,
         event: machines::task::Event,
     },
-    #[error(
-        "the state database is at schema version {found}, newer than this wf understands ({supported}): upgrade wf"
-    )]
-    SchemaTooNew { found: i64, supported: i64 },
-    #[error("the state database is at schema version {found}, which no wf ever wrote")]
-    SchemaUnknown { found: i64 },
+    #[error(transparent)]
+    Store(store::Error),
     #[error("the state database: {0}")]
     Sqlite(#[from] rusqlite::Error),
+}
+
+impl From<store::Error> for Error {
+    fn from(error: store::Error) -> Error {
+        match error {
+            store::Error::Illegal(illegal) => Error::Illegal(illegal),
+            store::Error::Sqlite(sqlite) => Error::Sqlite(sqlite),
+            other => Error::Store(other),
+        }
+    }
 }

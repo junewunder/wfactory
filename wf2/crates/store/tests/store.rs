@@ -1,0 +1,235 @@
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Barrier, Mutex};
+
+use jiff::Timestamp;
+use machines::job;
+use serde_json::json;
+use store::{Error, Store};
+use tracing::field::{Field, Visit};
+use tracing_subscriber::layer::{Context, SubscriberExt};
+use tracing_subscriber::{Layer, Registry};
+use uuid::Uuid;
+
+fn at(second: i64) -> Timestamp {
+    Timestamp::from_second(1_800_000_000 + second).unwrap()
+}
+
+fn id(n: u128) -> Uuid {
+    Uuid::from_u128(n)
+}
+
+struct Db {
+    _dir: tempfile::TempDir,
+    path: PathBuf,
+}
+
+impl Db {
+    fn new() -> Db {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("state.db");
+        Db { _dir: dir, path }
+    }
+
+    fn count(&self, sql: &str) -> i64 {
+        rusqlite::Connection::open(&self.path)
+            .unwrap()
+            .query_row(sql, [], |row| row.get(0))
+            .unwrap()
+    }
+}
+
+type Fields = BTreeMap<String, String>;
+
+#[derive(Clone, Default)]
+struct Capture(Arc<Mutex<Vec<(String, Fields)>>>);
+
+struct FieldVisitor<'a>(&'a mut Fields);
+
+impl Visit for FieldVisitor<'_> {
+    fn record_debug(&mut self, field: &Field, value: &dyn std::fmt::Debug) {
+        self.0.insert(field.name().to_owned(), format!("{value:?}"));
+    }
+
+    fn record_str(&mut self, field: &Field, value: &str) {
+        self.0.insert(field.name().to_owned(), value.to_owned());
+    }
+}
+
+impl<S: tracing::Subscriber> Layer<S> for Capture {
+    fn on_event(&self, event: &tracing::Event<'_>, _ctx: Context<'_, S>) {
+        let mut fields = Fields::new();
+        event.record(&mut FieldVisitor(&mut fields));
+        self.0
+            .lock()
+            .unwrap()
+            .push((event.metadata().name().to_owned(), fields));
+    }
+}
+
+#[test]
+fn the_first_open_keeps_the_id_it_was_given_and_later_opens_read_it_back() {
+    let db = Db::new();
+    let first = Store::open(&db.path, id(7)).unwrap();
+    assert_eq!(first.id(), id(7));
+    drop(first);
+    let again = Store::open(&db.path, id(8)).unwrap();
+    assert_eq!(again.id(), id(7));
+}
+
+#[test]
+fn two_opens_of_a_brand_new_file_at_once_both_succeed_with_one_id() {
+    for _ in 0..20 {
+        let db = Db::new();
+        let path: &Path = &db.path;
+        let barrier = Barrier::new(2);
+        let ids: Vec<Uuid> = std::thread::scope(|scope| {
+            let handles: Vec<_> = [1, 2]
+                .into_iter()
+                .map(|n| {
+                    let barrier = &barrier;
+                    scope.spawn(move || {
+                        barrier.wait();
+                        Store::open(path, id(n)).unwrap().id()
+                    })
+                })
+                .collect();
+            handles
+                .into_iter()
+                .map(|handle| handle.join().unwrap())
+                .collect()
+        });
+        assert_eq!(ids[0], ids[1]);
+    }
+}
+
+#[test]
+fn a_newer_schema_is_refused() {
+    let db = Db::new();
+    drop(Store::open(&db.path, id(1)).unwrap());
+    rusqlite::Connection::open(&db.path)
+        .unwrap()
+        .pragma_update(None, "user_version", 2)
+        .unwrap();
+    let refused = Store::open(&db.path, id(1)).err().unwrap();
+    assert!(matches!(
+        refused,
+        Error::SchemaTooNew {
+            found: 2,
+            supported: 1
+        }
+    ));
+}
+
+#[test]
+fn a_committed_transition_is_one_row_and_one_log_event_after_the_commit() {
+    let db = Db::new();
+    let capture = Capture::default();
+    let subscriber = Registry::default().with(capture.clone());
+    tracing::subscriber::with_default(subscriber, || {
+        let mut store = Store::open(&db.path, id(1)).unwrap();
+        let mut change = store.change().unwrap();
+        let to = change
+            .transition(
+                4,
+                job::State::Launching,
+                job::Event::Started,
+                "jobs",
+                "running as pid 9",
+                json!({"pid": 9}),
+                at(1),
+            )
+            .unwrap();
+        assert_eq!(to, job::State::Running);
+        assert!(capture.0.lock().unwrap().is_empty());
+        change.commit().unwrap();
+        let history = store.transitions("job", 4).unwrap();
+        assert_eq!(history.len(), 1);
+        let row = &history[0];
+        assert_eq!(
+            (
+                row.machine.as_str(),
+                row.subject,
+                row.from.as_str(),
+                row.event.as_str(),
+                row.to.as_str(),
+                row.actor.as_str(),
+                row.note.as_str(),
+                row.at
+            ),
+            (
+                "job",
+                4,
+                "launching",
+                "started",
+                "running",
+                "jobs",
+                "running as pid 9",
+                at(1)
+            )
+        );
+        assert_eq!(row.detail, json!({"pid": 9}));
+        assert!(store.transitions("task", 4).unwrap().is_empty());
+    });
+    let events = capture.0.lock().unwrap();
+    assert_eq!(events.len(), 1);
+    let (name, fields) = &events[0];
+    assert_eq!(name, "transition");
+    assert_eq!(fields["machine"], "job");
+    assert_eq!(fields["id"], "4");
+    assert_eq!(fields["from"], "launching");
+    assert_eq!(fields["event"], "started");
+    assert_eq!(fields["to"], "running");
+    assert_eq!(fields["actor"], "jobs");
+    assert_eq!(fields["note"], "running as pid 9");
+    assert_eq!(fields["detail"], r#"{"pid":9}"#);
+}
+
+#[test]
+fn a_change_dropped_before_commit_leaves_no_row_and_no_log() {
+    let db = Db::new();
+    let capture = Capture::default();
+    let subscriber = Registry::default().with(capture.clone());
+    tracing::subscriber::with_default(subscriber, || {
+        let mut store = Store::open(&db.path, id(1)).unwrap();
+        let mut change = store.change().unwrap();
+        change
+            .transition(
+                1,
+                job::State::Running,
+                job::Event::Exited,
+                "jobs",
+                "",
+                json!({}),
+                at(1),
+            )
+            .unwrap();
+        drop(change);
+    });
+    assert!(capture.0.lock().unwrap().is_empty());
+    assert_eq!(db.count("SELECT count(*) FROM transition"), 0);
+}
+
+#[test]
+fn an_illegal_transition_is_refused_and_writes_nothing() {
+    let db = Db::new();
+    let mut store = Store::open(&db.path, id(1)).unwrap();
+    let mut change = store.change().unwrap();
+    let refused = change
+        .transition(
+            1,
+            job::State::Exited,
+            job::Event::Stop,
+            "owner",
+            "",
+            json!({}),
+            at(1),
+        )
+        .unwrap_err();
+    assert!(matches!(refused, Error::Illegal(_)), "{refused:?}");
+    assert_eq!(refused.to_string(), "job: cannot stop while exited");
+    change.commit().unwrap();
+    assert_eq!(db.count("SELECT count(*) FROM transition"), 0);
+}

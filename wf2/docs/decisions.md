@@ -37,3 +37,15 @@ A doc that repeats the code is a second copy of a fact and drifts. This file hol
 ## A session and a check are both jobs
 
 Each is a detached process the harness starts under a name and finds again by that name after a crash, so one machine covers both. What differs is how the end is read: a session's submitted outcome, a check's exit status. Two edges are missing on purpose. A job the OS could not be asked about stays in its state, because in wfactory 1 a stalled service manager read as "stopped" dropped running lanes. A job still launching is never taken for vanished, because a restart that polled faster than the launch recorded a live session as lost and started a second one.
+
+## The store owns every table
+
+One crate opens `state.db` and holds its whole schema, so the list of facts the harness stores can be read in one file, and a new copy of a fact has to be added there in plain view. The tracker and the jobs keep their rules and borrow the store. Every machine's history goes in one `transition` table through one function, which is also the one that logs it.
+
+## The OS is asked through one trait
+
+Carried over from wfactory 1, where it made the macOS port a second implementation. The harness says what it wants in its own words (start a job under a name, ask about it, stop it) and systemd sits behind that. Every call has a time limit, and an answer that did not come is `Unknown`, never "not running".
+
+## A job's row is written before the job is started
+
+A crash between the two leaves a row with no process, which times out as lost. The other order leaves a process nobody knows about. The job's name carries the store's id and the row's id, so a later run or a second factory on the machine never finds it by mistake, and a job the OS has that no row accounts for can be stopped.

@@ -4,10 +4,12 @@ use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 
 use jiff::{SignedDuration, Timestamp};
+use store::Store;
 use tracing::field::{Field, Visit};
 use tracing_subscriber::layer::{Context, SubscriberExt};
 use tracing_subscriber::{Layer, Registry};
 use tracker::{Claim, Tracker, Wait};
+use uuid::Uuid;
 
 const TTL: SignedDuration = SignedDuration::from_secs(60);
 
@@ -57,7 +59,8 @@ fn every_transition_logs_exactly_one_transition_event_with_its_fields() {
     let capture = Capture::default();
     let subscriber = Registry::default().with(capture.clone());
     tracing::subscriber::with_default(subscriber, || {
-        let mut tracker = Tracker::open(&path).unwrap();
+        let mut store = Store::open(&path, Uuid::from_u128(1)).unwrap();
+        let mut tracker = Tracker::new(&mut store);
         let id = tracker.add("logged", "", at(0)).unwrap();
         let claim = claimed(tracker.claim("lane", TTL, at(1)).unwrap());
         tracker.renew(id, claim.attempt, TTL, at(2)).unwrap();
@@ -72,7 +75,7 @@ fn every_transition_logs_exactly_one_transition_event_with_its_fields() {
         .collect();
     let rows: i64 = rusqlite::Connection::open(&path)
         .unwrap()
-        .query_row("SELECT count(*) FROM task_transition", [], |row| row.get(0))
+        .query_row("SELECT count(*) FROM transition", [], |row| row.get(0))
         .unwrap();
     assert_eq!(i64::try_from(transitions.len()).unwrap(), rows);
     let expected = [
@@ -87,7 +90,7 @@ fn every_transition_logs_exactly_one_transition_event_with_its_fields() {
         assert_eq!(fields["from"], from);
         assert_eq!(fields["event"], event);
         assert_eq!(fields["to"], to);
-        assert_eq!(fields["attempt"], "1");
+        assert_eq!(fields["detail"], r#"{"attempt":1}"#);
         assert_eq!(fields["actor"], actor);
         assert_eq!(fields["note"], note);
     }
@@ -100,7 +103,8 @@ fn a_transition_that_is_rolled_back_is_never_logged() {
     let capture = Capture::default();
     let subscriber = Registry::default().with(capture.clone());
     tracing::subscriber::with_default(subscriber, || {
-        let mut tracker = Tracker::open(&path).unwrap();
+        let mut store = Store::open(&path, Uuid::from_u128(1)).unwrap();
+        let mut tracker = Tracker::new(&mut store);
         tracker.add("lapses cleanly", "", at(0)).unwrap();
         tracker.add("lapses corrupt", "", at(0)).unwrap();
         claimed(tracker.claim("first", TTL, at(1)).unwrap());

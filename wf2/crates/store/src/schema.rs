@@ -1,0 +1,111 @@
+use std::path::Path;
+use std::time::Duration;
+
+use rusqlite::{Connection, ErrorCode, OptionalExtension, TransactionBehavior, params};
+use uuid::Uuid;
+
+use crate::{BUSY_TIMEOUT, Error};
+
+const OPEN_RETRY: Duration = Duration::from_millis(20);
+
+pub const VERSION: i64 = 1;
+
+pub const STORE_ID_KEY: &str = "store_id";
+
+const VERSION_1: &str = "
+CREATE TABLE meta (
+  key TEXT PRIMARY KEY,
+  value TEXT NOT NULL
+) STRICT;
+CREATE TABLE task (
+  id INTEGER PRIMARY KEY,
+  title TEXT NOT NULL CHECK (length(title) > 0),
+  body TEXT NOT NULL DEFAULT '',
+  state TEXT NOT NULL,
+  attempt INTEGER NOT NULL DEFAULT 0,
+  holder TEXT,
+  lease_until INTEGER,
+  created_at INTEGER NOT NULL,
+  CHECK ((state = 'claimed') = (holder IS NOT NULL)),
+  CHECK ((state = 'claimed') = (lease_until IS NOT NULL))
+) STRICT;
+CREATE TABLE transition (
+  id INTEGER PRIMARY KEY,
+  machine TEXT NOT NULL,
+  subject INTEGER NOT NULL,
+  at INTEGER NOT NULL,
+  from_state TEXT NOT NULL,
+  event TEXT NOT NULL,
+  to_state TEXT NOT NULL,
+  actor TEXT NOT NULL,
+  note TEXT NOT NULL DEFAULT '',
+  detail TEXT NOT NULL DEFAULT '{}'
+) STRICT;
+CREATE INDEX transition_subject ON transition(machine, subject, id);
+PRAGMA user_version = 1;
+";
+
+pub fn open(path: &Path, id_if_new: Uuid) -> Result<(Connection, Uuid), Error> {
+    let tries = BUSY_TIMEOUT.as_millis() / OPEN_RETRY.as_millis();
+    let mut tried = 0;
+    loop {
+        match open_once(path, id_if_new) {
+            Err(Error::Sqlite(error))
+                if error.sqlite_error_code() == Some(ErrorCode::DatabaseBusy) && tried < tries =>
+            {
+                tried += 1;
+                std::thread::sleep(OPEN_RETRY);
+            }
+            opened => return opened,
+        }
+    }
+}
+
+fn open_once(path: &Path, id_if_new: Uuid) -> Result<(Connection, Uuid), Error> {
+    let mut conn = Connection::open(path)?;
+    conn.busy_timeout(BUSY_TIMEOUT)?;
+    conn.pragma_update_and_check(None, "journal_mode", "WAL", |row| row.get::<_, String>(0))?;
+    conn.pragma_update(None, "foreign_keys", true)?;
+    let id = migrate(&mut conn, id_if_new)?;
+    Ok((conn, id))
+}
+
+fn migrate(conn: &mut Connection, id_if_new: Uuid) -> Result<Uuid, Error> {
+    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let found: i64 = tx.pragma_query_value(None, "user_version", |row| row.get(0))?;
+    match found {
+        0 => {
+            tx.execute_batch(VERSION_1)?;
+            tx.execute(
+                "INSERT INTO meta (key, value) VALUES (?1, ?2)",
+                params![STORE_ID_KEY, id_if_new.to_string()],
+            )?;
+        }
+        VERSION => {}
+        found if found > VERSION => {
+            return Err(Error::SchemaTooNew {
+                found,
+                supported: VERSION,
+            });
+        }
+        found => return Err(Error::SchemaUnknown { found }),
+    }
+    let stored: Option<String> = tx
+        .query_row(
+            "SELECT value FROM meta WHERE key = ?1",
+            params![STORE_ID_KEY],
+            |row| row.get(0),
+        )
+        .optional()?;
+    let id = match stored {
+        None => return Err(Error::NoStoreId),
+        Some(text) => Uuid::parse_str(&text).map_err(|_| Error::Corrupt {
+            table: "meta",
+            id: 0,
+            column: "value",
+            value: text,
+        })?,
+    };
+    tx.commit()?;
+    Ok(id)
+}

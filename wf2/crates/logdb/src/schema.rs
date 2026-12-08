@@ -42,9 +42,10 @@ CREATE VIEW transition AS
          json_extract(fields, '$.from') AS from_state,
          json_extract(fields, '$.event') AS event,
          json_extract(fields, '$.to') AS to_state,
-         json_extract(fields, '$.attempt') AS attempt,
          json_extract(fields, '$.actor') AS actor,
-         json_extract(fields, '$.note') AS note
+         json_extract(fields, '$.note') AS note,
+         json_extract(fields, '$.detail') AS detail,
+         json_extract(json_extract(fields, '$.detail'), '$.attempt') AS attempt
   FROM event WHERE name = 'transition';
 CREATE VIEW command AS
   SELECT s.id, s.invocation, json_extract(s.fields, '$.command') AS command,
