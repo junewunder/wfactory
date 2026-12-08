@@ -1,0 +1,394 @@
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
+use std::path::{Path, PathBuf};
+
+use jiff::{SignedDuration, Timestamp};
+use machines::task::{Event, State};
+use tracker::{Claim, Error, Task, TaskId, Tracker, Wait};
+
+const TTL: SignedDuration = SignedDuration::from_secs(60);
+
+fn at(second: i64) -> Timestamp {
+    Timestamp::from_second(1_800_000_000 + second).unwrap()
+}
+
+struct Db {
+    _dir: tempfile::TempDir,
+    path: PathBuf,
+}
+
+impl Db {
+    fn new() -> Db {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("state.db");
+        Db { _dir: dir, path }
+    }
+
+    fn open(&self) -> Tracker {
+        Tracker::open(&self.path).unwrap()
+    }
+
+    fn raw(&self) -> rusqlite::Connection {
+        rusqlite::Connection::open(&self.path).unwrap()
+    }
+
+    fn transition_count(&self) -> i64 {
+        self.raw()
+            .query_row("SELECT count(*) FROM task_transition", [], |row| row.get(0))
+            .unwrap()
+    }
+}
+
+fn claimed(outcome: Result<Claim, Wait>) -> Claim {
+    match outcome {
+        Ok(claim) => claim,
+        Err(wait) => panic!("expected a claim, got {wait}"),
+    }
+}
+
+fn task(tracker: &Tracker, id: TaskId) -> Task {
+    tracker.show(id).unwrap().0
+}
+
+#[test]
+fn claims_come_out_first_in_first_out() {
+    let db = Db::new();
+    let mut tracker = db.open();
+    let ids: Vec<TaskId> = ["one", "two", "three"]
+        .iter()
+        .map(|title| tracker.add(title, "", at(0)).unwrap())
+        .collect();
+    let mut order = Vec::new();
+    for _ in 0..3 {
+        order.push(claimed(tracker.claim("lane", TTL, at(1)).unwrap()).task.id);
+    }
+    assert_eq!(order, ids);
+    assert_eq!(tracker.claim("lane", TTL, at(1)).unwrap(), Err(Wait::Empty));
+}
+
+#[test]
+fn a_queued_task_goes_to_one_claim_only() {
+    let db = Db::new();
+    let mut tracker = db.open();
+    tracker.add("only", "", at(0)).unwrap();
+    let first = tracker.claim("a", TTL, at(1)).unwrap();
+    let second = tracker.claim("b", TTL, at(1)).unwrap();
+    assert_eq!(claimed(first).attempt, 1);
+    assert_eq!(second, Err(Wait::Empty));
+    assert_eq!(Wait::Empty.to_string(), "nothing queued");
+}
+
+#[test]
+fn eight_trackers_on_one_file_claim_every_task_exactly_once() {
+    let db = Db::new();
+    let mut tracker = db.open();
+    for n in 0..40 {
+        tracker.add(&format!("task {n}"), "", at(0)).unwrap();
+    }
+    let path: &Path = &db.path;
+    let mut claimed_ids: Vec<i64> = std::thread::scope(|scope| {
+        let handles: Vec<_> = (0..8)
+            .map(|lane| {
+                scope.spawn(move || {
+                    let mut tracker = Tracker::open(path).unwrap();
+                    let mut mine = Vec::new();
+                    while let Ok(claim) =
+                        tracker.claim(&format!("lane {lane}"), TTL, at(1)).unwrap()
+                    {
+                        mine.push(claim.task.id.0);
+                    }
+                    mine
+                })
+            })
+            .collect();
+        handles
+            .into_iter()
+            .flat_map(|handle| handle.join().unwrap())
+            .collect()
+    });
+    claimed_ids.sort_unstable();
+    assert_eq!(claimed_ids, (1..=40).collect::<Vec<i64>>());
+    assert_eq!(db.transition_count(), 40);
+}
+
+#[test]
+fn an_expired_lease_goes_to_the_next_claim_and_fences_out_the_first_holder() {
+    let db = Db::new();
+    let mut tracker = db.open();
+    let id = tracker.add("slow", "", at(0)).unwrap();
+    let first = claimed(tracker.claim("first", TTL, at(0)).unwrap());
+    let later = at(0) + TTL + SignedDuration::from_secs(1);
+    let second = claimed(tracker.claim("second", TTL, later).unwrap());
+    assert_eq!(second.task.id, id);
+    assert_eq!(second.attempt, 2);
+
+    let before = task(&tracker, id);
+    let refused = tracker
+        .finish(id, first.attempt, "done late", later)
+        .unwrap_err();
+    assert!(matches!(
+        refused,
+        Error::Stale {
+            attempt: 1,
+            current: 2,
+            ..
+        }
+    ));
+    assert_eq!(
+        refused.to_string(),
+        format!("task {id}: attempt 1 no longer holds it (now at attempt 2, claimed)")
+    );
+    assert_eq!(task(&tracker, id), before);
+    assert_eq!(before.holder.as_deref(), Some("second"));
+
+    let (_, transitions) = tracker.show(id).unwrap();
+    let expired = &transitions[1];
+    assert_eq!(
+        (expired.event, expired.actor.as_str(), expired.note.as_str()),
+        (Event::Expire, "tracker", "lease expired")
+    );
+}
+
+#[test]
+fn a_lapsed_lease_is_stale_before_anyone_else_claims() {
+    let db = Db::new();
+    let mut tracker = db.open();
+    let id = tracker.add("lapsed", "", at(0)).unwrap();
+    let claim = claimed(tracker.claim("lane", TTL, at(0)).unwrap());
+    let lapsed = at(0) + TTL;
+    let transitions = db.transition_count();
+    assert!(matches!(
+        tracker.renew(id, claim.attempt, TTL, lapsed),
+        Err(Error::Stale { .. })
+    ));
+    assert!(matches!(
+        tracker.finish(id, claim.attempt, "", lapsed),
+        Err(Error::Stale { .. })
+    ));
+    assert_eq!(db.transition_count(), transitions);
+    assert_eq!(task(&tracker, id).state, State::Claimed);
+}
+
+#[test]
+fn renew_extends_the_lease_for_the_holder() {
+    let db = Db::new();
+    let mut tracker = db.open();
+    let id = tracker.add("long", "", at(0)).unwrap();
+    let claim = claimed(tracker.claim("lane", TTL, at(0)).unwrap());
+    let renewed = tracker.renew(id, claim.attempt, TTL, at(50)).unwrap();
+    assert_eq!(renewed.lease_until, Some(at(50) + TTL));
+    assert_eq!(renewed.holder.as_deref(), Some("lane"));
+    let done = tracker.finish(id, claim.attempt, "", at(100)).unwrap();
+    assert_eq!(done.state, State::Done);
+    assert_eq!((done.holder, done.lease_until), (None, None));
+}
+
+#[test]
+fn a_lease_that_lapses_on_the_last_attempt_escalates() {
+    let db = Db::new();
+    let mut tracker = db.open().with_max_attempts(1);
+    let id = tracker.add("hard", "", at(0)).unwrap();
+    claimed(tracker.claim("lane", TTL, at(0)).unwrap());
+    assert_eq!(
+        tracker.claim("lane", TTL, at(61)).unwrap(),
+        Err(Wait::Empty)
+    );
+    assert_eq!(task(&tracker, id).state, State::Stuck);
+}
+
+#[test]
+fn release_requeues_until_the_attempts_are_used_up_then_the_owner_decides() {
+    let db = Db::new();
+    let mut tracker = db.open();
+    assert_eq!(tracker.max_attempts(), 3);
+    let id = tracker.add("flaky", "", at(0)).unwrap();
+    for attempt in 1..=2 {
+        let claim = claimed(tracker.claim("lane", TTL, at(attempt)).unwrap());
+        assert_eq!(claim.attempt, u32::try_from(attempt).unwrap());
+        let released = tracker
+            .release(id, claim.attempt, "tests fail", at(attempt))
+            .unwrap();
+        assert_eq!(released.state, State::Queued);
+    }
+    let claim = claimed(tracker.claim("lane", TTL, at(3)).unwrap());
+    let stuck = tracker
+        .release(id, claim.attempt, "tests fail", at(3))
+        .unwrap();
+    assert_eq!(stuck.state, State::Stuck);
+
+    let transitions = db.transition_count();
+    let dropped = tracker.drop_task(id, "", at(4)).unwrap();
+    assert_eq!(dropped.state, State::Dropped);
+    let dropped_again = tracker.drop_task(id, "", at(5)).unwrap_err();
+    assert!(matches!(dropped_again, Error::Illegal(_)));
+    assert_eq!(dropped_again.to_string(), "task: cannot drop while dropped");
+    assert_eq!(db.transition_count(), transitions + 1);
+}
+
+#[test]
+fn requeue_returns_a_stuck_task_and_drop_works_from_queued_and_stuck() {
+    let db = Db::new();
+    let mut tracker = db.open();
+    let id = tracker.add("stuck", "", at(0)).unwrap();
+    let claim = claimed(tracker.claim("lane", TTL, at(0)).unwrap());
+    let stuck = tracker
+        .escalate(id, claim.attempt, "needs the owner", at(1))
+        .unwrap();
+    assert_eq!(stuck.state, State::Stuck);
+    let queued = tracker.requeue(id, "try again", at(2)).unwrap();
+    assert_eq!(queued.state, State::Queued);
+    assert_eq!(
+        tracker.drop_task(id, "not needed", at(3)).unwrap().state,
+        State::Dropped
+    );
+
+    let other = tracker.add("other", "", at(4)).unwrap();
+    let claim = claimed(tracker.claim("lane", TTL, at(4)).unwrap());
+    tracker.escalate(other, claim.attempt, "", at(5)).unwrap();
+    assert_eq!(
+        tracker.drop_task(other, "", at(6)).unwrap().state,
+        State::Dropped
+    );
+}
+
+#[test]
+fn illegal_owner_verbs_leave_no_trace() {
+    let db = Db::new();
+    let mut tracker = db.open();
+    let queued = tracker.add("queued", "", at(0)).unwrap();
+    let busy = tracker.add("busy", "", at(0)).unwrap();
+    tracker.drop_task(queued, "", at(0)).unwrap();
+    let queued = tracker.add("queued again", "", at(0)).unwrap();
+    claimed(tracker.claim("lane", TTL, at(0)).unwrap());
+    let transitions = db.transition_count();
+
+    let requeue_queued = tracker.requeue(queued, "", at(1)).unwrap_err();
+    assert_eq!(
+        requeue_queued.to_string(),
+        "task: cannot requeue while queued"
+    );
+    let drop_claimed = tracker.drop_task(busy, "", at(1)).unwrap_err();
+    assert_eq!(drop_claimed.to_string(), "task: cannot drop while claimed");
+    let requeue_claimed = tracker.requeue(busy, "", at(1)).unwrap_err();
+    for refused in [requeue_queued, drop_claimed, requeue_claimed] {
+        assert!(matches!(refused, Error::Illegal(_)), "{refused:?}");
+    }
+    assert_eq!(db.transition_count(), transitions);
+    assert_eq!(task(&tracker, busy).state, State::Claimed);
+}
+
+#[test]
+fn an_unknown_task_is_no_such_task() {
+    let db = Db::new();
+    let mut tracker = db.open();
+    assert!(matches!(
+        tracker.requeue(TaskId(9), "", at(0)),
+        Err(Error::NoSuchTask(TaskId(9)))
+    ));
+    assert!(matches!(
+        tracker.finish(TaskId(9), 1, "", at(0)),
+        Err(Error::NoSuchTask(TaskId(9)))
+    ));
+    assert!(matches!(
+        tracker.show(TaskId(9)),
+        Err(Error::NoSuchTask(TaskId(9)))
+    ));
+}
+
+#[test]
+fn a_task_needs_a_title() {
+    let db = Db::new();
+    let mut tracker = db.open();
+    assert!(matches!(tracker.add("", "", at(0)), Err(Error::EmptyTitle)));
+}
+
+#[test]
+fn show_returns_the_transitions_in_order_with_actor_and_note() {
+    let db = Db::new();
+    let mut tracker = db.open();
+    let id = tracker.add("story", "the body", at(0)).unwrap();
+    let claim = claimed(tracker.claim("lane-1", TTL, at(1)).unwrap());
+    tracker
+        .release(id, claim.attempt, "blocked", at(2))
+        .unwrap();
+    let claim = claimed(tracker.claim("lane-2", TTL, at(3)).unwrap());
+    tracker.finish(id, claim.attempt, "merged", at(4)).unwrap();
+
+    let (task, transitions) = tracker.show(id).unwrap();
+    assert_eq!(task.body, "the body");
+    assert_eq!(task.state, State::Done);
+    let seen: Vec<(Event, State, u32, &str, &str, Timestamp)> = transitions
+        .iter()
+        .map(|t| {
+            (
+                t.event,
+                t.to,
+                t.attempt,
+                t.actor.as_str(),
+                t.note.as_str(),
+                t.at,
+            )
+        })
+        .collect();
+    assert_eq!(
+        seen,
+        vec![
+            (Event::Claim, State::Claimed, 1, "lane-1", "", at(1)),
+            (Event::Release, State::Queued, 1, "lane-1", "blocked", at(2)),
+            (Event::Claim, State::Claimed, 2, "lane-2", "", at(3)),
+            (Event::Finish, State::Done, 2, "lane-2", "merged", at(4)),
+        ]
+    );
+}
+
+#[test]
+fn list_filters_by_state() {
+    let db = Db::new();
+    let mut tracker = db.open();
+    let first = tracker.add("first", "", at(0)).unwrap();
+    let second = tracker.add("second", "", at(0)).unwrap();
+    claimed(tracker.claim("lane", TTL, at(1)).unwrap());
+    let ids = |tasks: Vec<Task>| tasks.into_iter().map(|t| t.id).collect::<Vec<_>>();
+    assert_eq!(ids(tracker.list(None).unwrap()), vec![first, second]);
+    assert_eq!(
+        ids(tracker.list(Some(State::Queued)).unwrap()),
+        vec![second]
+    );
+    assert_eq!(
+        ids(tracker.list(Some(State::Claimed)).unwrap()),
+        vec![first]
+    );
+}
+
+#[test]
+fn a_hand_corrupted_state_fails_to_load_with_a_typed_error() {
+    let db = Db::new();
+    let mut tracker = db.open();
+    let id = tracker.add("victim", "", at(0)).unwrap();
+    let raw = db.raw();
+    raw.pragma_update(None, "ignore_check_constraints", true)
+        .unwrap();
+    raw.execute("UPDATE task SET state = 'lost' WHERE id = ?1", [id.0])
+        .unwrap();
+    let error = tracker.show(id).unwrap_err();
+    assert!(
+        matches!(&error, Error::Corrupt { column: "state", value, .. } if value == "lost"),
+        "{error:?}"
+    );
+    assert!(matches!(tracker.list(None), Err(Error::Corrupt { .. })));
+}
+
+#[test]
+fn a_newer_schema_is_refused() {
+    let db = Db::new();
+    drop(db.open());
+    db.raw().pragma_update(None, "user_version", 2).unwrap();
+    let refused = Tracker::open(&db.path).err().unwrap();
+    assert!(matches!(
+        refused,
+        Error::SchemaTooNew {
+            found: 2,
+            supported: 1
+        }
+    ));
+}

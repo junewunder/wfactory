@@ -1,3 +1,4 @@
+use std::io::IsTerminal;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -89,6 +90,7 @@ pub fn init(state_dir: &Path, verbosity: Verbosity) -> anyhow::Result<LogGuard> 
 
     let stderr_layer = fmt::layer()
         .compact()
+        .with_ansi(std::io::stderr().is_terminal())
         .with_writer(std::io::stderr)
         .with_filter(verbosity.stderr_level());
 

@@ -1,10 +1,11 @@
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
+use std::str::FromStr;
 
 use clap::{Args, Parser, Subcommand};
-use serde::Serialize;
+use jiff::SignedDuration;
+use machines::task::State;
 
 use crate::logging::Verbosity;
-use crate::output::{Output, Render};
 
 #[derive(Debug, Parser)]
 #[command(
@@ -58,6 +59,87 @@ impl Global {
 
 #[derive(Debug, Subcommand)]
 pub enum Command {
+    #[command(about = "Queue a new task at the back of the line")]
+    Add {
+        #[arg(help = "A short title for the task")]
+        title: String,
+        #[arg(long, default_value = "", help = "What the task asks for, in full")]
+        body: String,
+    },
+    #[command(about = "List tasks in queue order")]
+    List {
+        #[arg(long, value_parser = parse_state, help = "Only tasks in this state: queued, claimed, done, stuck or dropped")]
+        state: Option<State>,
+    },
+    #[command(about = "Show one task and every transition it went through")]
+    Show {
+        #[arg(help = "The task's id")]
+        id: i64,
+    },
+    #[command(
+        about = "Claim the oldest queued task, after returning any claim whose lease ran out"
+    )]
+    Claim {
+        #[arg(
+            long,
+            help = "Who is claiming: the name later commands log as the actor"
+        )]
+        holder: String,
+        #[arg(long, default_value = "30m", value_parser = parse_ttl, help = "How long the claim holds without a renew, such as 90s, 30m or 2h")]
+        ttl: SignedDuration,
+    },
+    #[command(about = "Extend the lease of a task you hold")]
+    Renew {
+        #[arg(help = "The task's id")]
+        id: i64,
+        #[arg(long, help = "The attempt number your claim returned")]
+        attempt: u32,
+        #[arg(long, default_value = "30m", value_parser = parse_ttl, help = "The new lease, counted from now, such as 90s, 30m or 2h")]
+        ttl: SignedDuration,
+    },
+    #[command(about = "Mark a task you hold as done")]
+    Finish {
+        #[arg(help = "The task's id")]
+        id: i64,
+        #[arg(long, help = "The attempt number your claim returned")]
+        attempt: u32,
+        #[arg(long, default_value = "", help = "What was done")]
+        note: String,
+    },
+    #[command(
+        about = "Hand a task you hold back to the queue; on its last attempt it goes to stuck instead"
+    )]
+    Release {
+        #[arg(help = "The task's id")]
+        id: i64,
+        #[arg(long, help = "The attempt number your claim returned")]
+        attempt: u32,
+        #[arg(long, help = "Why the task goes back")]
+        reason: String,
+    },
+    #[command(about = "Hand a task you hold to the owner as stuck")]
+    Escalate {
+        #[arg(help = "The task's id")]
+        id: i64,
+        #[arg(long, help = "The attempt number your claim returned")]
+        attempt: u32,
+        #[arg(long, help = "What the owner needs to decide")]
+        reason: String,
+    },
+    #[command(about = "Owner: put a stuck task back in the queue")]
+    Requeue {
+        #[arg(help = "The task's id")]
+        id: i64,
+        #[arg(long, default_value = "", help = "Why it goes back")]
+        note: String,
+    },
+    #[command(about = "Owner: drop a queued or stuck task for good")]
+    Drop {
+        #[arg(help = "The task's id")]
+        id: i64,
+        #[arg(long, default_value = "", help = "Why it is dropped")]
+        note: String,
+    },
     #[command(about = "Print every state machine as a mermaid stateDiagram-v2")]
     Machines,
     #[command(about = "Print the state directory this invocation resolves to")]
@@ -67,53 +149,49 @@ pub enum Command {
 impl Command {
     pub fn name(&self) -> &'static str {
         match self {
+            Command::Add { .. } => "add",
+            Command::List { .. } => "list",
+            Command::Show { .. } => "show",
+            Command::Claim { .. } => "claim",
+            Command::Renew { .. } => "renew",
+            Command::Finish { .. } => "finish",
+            Command::Release { .. } => "release",
+            Command::Escalate { .. } => "escalate",
+            Command::Requeue { .. } => "requeue",
+            Command::Drop { .. } => "drop",
             Command::Machines => "machines",
             Command::StateDir => "state-dir",
         }
     }
 }
 
-#[derive(Debug, Serialize)]
-struct StateDir {
-    state_dir: PathBuf,
+fn parse_state(text: &str) -> Result<State, String> {
+    State::from_str(text).map_err(|_| {
+        format!("{text:?} is not a task state: use queued, claimed, done, stuck or dropped")
+    })
 }
 
-impl Render for StateDir {
-    fn human(&self) -> String {
-        self.state_dir.display().to_string()
+pub fn parse_ttl(text: &str) -> Result<SignedDuration, String> {
+    let ttl = SignedDuration::from_str(text)
+        .map_err(|error| format!("{text:?} is not a duration such as 90s, 30m or 2h: {error}"))?;
+    if ttl <= SignedDuration::ZERO {
+        return Err(format!("{text:?} is not a positive duration"));
     }
+    Ok(ttl)
 }
 
-#[derive(Debug, Serialize)]
-struct Diagram {
-    name: &'static str,
-    mermaid: String,
-}
+#[cfg(test)]
+mod tests {
+    use jiff::SignedDuration;
 
-#[derive(Debug, Serialize)]
-#[serde(transparent)]
-struct Diagrams(Vec<Diagram>);
+    use super::parse_ttl;
 
-impl Render for Diagrams {
-    fn human(&self) -> String {
-        self.0
-            .iter()
-            .map(|diagram| format!("%% {}\n{}", diagram.name, diagram.mermaid))
-            .collect::<Vec<_>>()
-            .join("\n")
-    }
-}
-
-pub fn execute(command: &Command, state_dir: &Path, out: Output) -> anyhow::Result<()> {
-    match command {
-        Command::Machines => out.show(&Diagrams(
-            machines::diagrams()
-                .into_iter()
-                .map(|(name, mermaid)| Diagram { name, mermaid })
-                .collect(),
-        )),
-        Command::StateDir => out.show(&StateDir {
-            state_dir: state_dir.to_path_buf(),
-        }),
+    #[test]
+    fn ttl_takes_seconds_minutes_and_hours() {
+        assert_eq!(parse_ttl("90s"), Ok(SignedDuration::from_secs(90)));
+        assert_eq!(parse_ttl("30m"), Ok(SignedDuration::from_mins(30)));
+        assert_eq!(parse_ttl("2h"), Ok(SignedDuration::from_hours(2)));
+        assert!(parse_ttl("0s").is_err());
+        assert!(parse_ttl("soon").is_err());
     }
 }

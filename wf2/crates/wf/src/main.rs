@@ -1,6 +1,7 @@
 #![deny(clippy::print_stdout, clippy::print_stderr)]
 
 mod cli;
+mod commands;
 mod logging;
 mod output;
 
@@ -31,7 +32,8 @@ fn run(cli: Cli) -> anyhow::Result<()> {
         let out = Output {
             json: cli.global.json,
         };
-        let result = cli::execute(&cli.command, &state_dir, out);
+        let now = jiff::Timestamp::now();
+        let result = commands::execute(&cli.command, &state_dir, now, out);
         match &result {
             Ok(()) => tracing::debug!(name: "cmd.end", ok = true, "cmd.end"),
             Err(error) => {
