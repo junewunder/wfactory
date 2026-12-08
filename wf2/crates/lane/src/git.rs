@@ -117,6 +117,12 @@ impl Git {
         Ok(self.run(dir, &["status", "--porcelain"])?.is_empty())
     }
 
+    pub fn restore(&self, dir: &Path, commit: &str) -> Result<(), GitError> {
+        self.run(dir, &["reset", "-q", "--hard", commit])?;
+        self.run(dir, &["clean", "-q", "-f", "-d"])?;
+        Ok(())
+    }
+
     pub fn commit_all(&self, dir: &Path, message: &str) -> Result<bool, GitError> {
         if self.is_clean(dir)? {
             return Ok(false);

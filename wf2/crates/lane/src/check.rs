@@ -222,6 +222,9 @@ impl Cx<'_> {
             }
         };
         let waited = self.wait(job.id, check.time_limit)?;
+        self.git()
+            .restore(&workspace.path, candidate.commit())
+            .map_err(Error::from)?;
         let ended = waited.job.ending.as_ref().map_or_else(
             || Ended::Lost {
                 why: String::from("no ending recorded"),

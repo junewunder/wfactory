@@ -317,3 +317,39 @@ fn checking_against_no_checks_is_no_verdict() {
     );
     assert!(starts_of(&harness, "check-greeting").is_empty());
 }
+
+#[test]
+fn files_a_check_writes_are_cleared_so_the_next_step_finds_the_candidate() {
+    let harness = Harness::new();
+    harness.check_does("check-writes", |spec| {
+        std::fs::write(spec.dir.join("cache.pyc"), "from the check").unwrap();
+        std::fs::create_dir_all(spec.dir.join("build")).unwrap();
+        std::fs::write(spec.dir.join("build").join("out"), "from the check").unwrap();
+        std::fs::write(spec.dir.join(GREETING), "rewritten by the check").unwrap();
+        vec![exited(0)]
+    });
+    let claim = harness.claim("fix the greeting");
+    harness.plan(SessionPlan::done("hello, world"));
+    let mut store = harness.store();
+    let mut setup = harness.setup(&mut store, &harness.worker);
+    let mut cx = Cx::new(&mut setup, &claim);
+    let workspace = cx.workspace().unwrap();
+    let lane::Said::Done { candidate, .. } =
+        cx.session(&workspace, &support::ask("fix it")).unwrap()
+    else {
+        panic!("not done");
+    };
+    let writes = [check("writes", "check-writes")];
+    let Verdict::Pass(checked) = cx.check(&workspace, &candidate, &writes).unwrap() else {
+        panic!("the check did not pass");
+    };
+    let landed = cx.land(&workspace, checked, &[]).unwrap().unwrap();
+    assert_eq!(remote_head(&harness), landed.commit());
+    assert_eq!(remote_file(&harness, GREETING), "hello, world");
+    assert!(!workspace.path.join("cache.pyc").exists());
+    assert!(!workspace.path.join("build").exists());
+    assert_eq!(
+        support::git(&workspace.path, &["status", "--porcelain"]),
+        ""
+    );
+}
