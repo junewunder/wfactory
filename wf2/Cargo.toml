@@ -1,0 +1,31 @@
+[workspace]
+resolver = "3"
+members = ["crates/wf", "xtask"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+
+[workspace.lints.clippy]
+unwrap_used = "deny"
+expect_used = "deny"
+panic = "deny"
+todo = "deny"
+dbg_macro = "deny"
+
+[workspace.dependencies]
+anyhow = "1.0.105"
+clap = { version = "4.6.10", features = ["derive", "env"] }
+ra-ap-rustc_lexer = "0.189.0"
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = "1.0.157"
+tempfile = "3.27.0"
+tracing = "0.1.44"
+tracing-appender = "0.2.5"
+tracing-subscriber = { version = "0.3.23", features = ["json"] }
+uuid = { version = "1.29.3", features = ["v7"] }
+walkdir = "2.5.1"
