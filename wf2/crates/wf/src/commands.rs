@@ -2,13 +2,13 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use anyhow::Context;
-use jiff::Timestamp;
+use jiff::{SignedDuration, Timestamp};
 use serde::{Serialize, Serializer};
 use serde_json::{Map, Value};
 use store::Store;
 use tracker::{Candidate, Claim, Task, TaskId, Tracker, Transition, Wait};
 
-use crate::cli::{Command, TrackerCommand};
+use crate::cli::{Command, ReportCommand, TrackerCommand};
 use crate::logging::log_path;
 use crate::output::{Output, Render};
 
@@ -45,15 +45,7 @@ pub fn execute(
             match sql {
                 Some(sql) => out.show(&QueryRows(reader.query(sql)?)),
                 None => {
-                    let since_micros = since
-                        .map(|since| {
-                            now.checked_sub(since)
-                                .map(|from| from.as_microsecond())
-                                .with_context(|| {
-                                    format!("--since {since} reaches before any time wf can name")
-                                })
-                        })
-                        .transpose()?;
+                    let since_micros = since_micros(now, *since)?;
                     let filter = logdb::Filter {
                         name: name.clone(),
                         task: *task,
@@ -71,6 +63,20 @@ pub fn execute(
                     ))
                 }
             }
+        }
+        Command::Report(ReportCommand::Tools { kind, since, top }) => {
+            let state = state_dir.join(DATABASE_FILE);
+            let log = log_path(state_dir);
+            let state_attached = state.exists();
+            let reader = logdb::Reader::open(&log, state_attached.then_some(state.as_path()))
+                .with_context(|| format!("cannot read the log at {}", log.display()))?;
+            let since_micros = since_micros(now, *since)?;
+            let sources = crate::report::load(&reader, state_attached, state_dir, since_micros)?;
+            out.show(&crate::report::tools_report(
+                &sources,
+                kind.as_deref(),
+                *top,
+            ))
         }
         Command::StateDir => out.show(&StateDir {
             state_dir: state_dir.to_path_buf(),
@@ -106,6 +112,16 @@ pub fn execute(
         }
     };
     shown.map(|()| ExitCode::SUCCESS)
+}
+
+fn since_micros(now: Timestamp, since: Option<SignedDuration>) -> anyhow::Result<Option<i64>> {
+    since
+        .map(|since| {
+            now.checked_sub(since)
+                .map(|from| from.as_microsecond())
+                .with_context(|| format!("--since {since} reaches before any time wf can name"))
+        })
+        .transpose()
 }
 
 fn execute_tracker(

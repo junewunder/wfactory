@@ -180,6 +180,11 @@ pub enum Command {
         #[arg(long, env = "WF_EFFECT", hide = true)]
         effect: Option<i64>,
     },
+    #[command(
+        about = "Read the log for what sessions spend their calls on, to decide which tools and inputs to build",
+        subcommand
+    )]
+    Report(ReportCommand),
     #[command(about = "Print every state machine as a mermaid stateDiagram-v2")]
     Machines,
     #[command(about = "Print the state directory this invocation resolves to")]
@@ -192,6 +197,7 @@ impl Command {
             Command::Tracker(tracker) => tracker.name(),
             Command::Log { .. } => "log",
             Command::Job(job) => job.name(),
+            Command::Report(report) => report.name(),
             Command::Submit { .. } => "submit",
             Command::Machines => "machines",
             Command::StateDir => "state-dir",
@@ -355,6 +361,34 @@ impl TrackerCommand {
             TrackerCommand::Recall { .. } => "tracker recall",
             TrackerCommand::Unpark { .. } => "tracker unpark",
             TrackerCommand::Drop { .. } => "tracker drop",
+        }
+    }
+}
+
+#[derive(Debug, Subcommand)]
+pub enum ReportCommand {
+    #[command(
+        about = "Per kind of task: tool calls per session, calls by tool, calls before the first edit, and the commands, inline scripts and files that recur",
+        after_help = "Reads the session.tool events in log.db and each task's kind from state.db. A session counts once it logged a tool call. An edit is a call to Edit, Write, MultiEdit or NotebookEdit; a Bash command that writes a file is not one. A command's shape is its program, its first plain word and its flags, with paths, numbers, quoted strings and other arguments as placeholders; commands joined by && or ; are counted apart, a pipeline as one. An inline script is code given to python, node, ruby, perl or php with -c or -e, or on stdin from a heredoc; it is grouped by its code with whitespace, comments and literals left out. Reads are the Read tool and cat, head, tail and sed -n on a file, relative to the session's work tree. A list shows only what was called more than once, most sessions first, then most calls: one session looping can call a thing many times, many sessions calling it is what a tool would save."
+    )]
+    Tools {
+        #[arg(long, help = "Only tasks of this kind, such as task or review")]
+        kind: Option<String>,
+        #[arg(long, value_parser = parse_duration, help = "Only tool calls logged this recently, such as 2h or 7d")]
+        since: Option<SignedDuration>,
+        #[arg(
+            long,
+            default_value_t = 10,
+            help = "Show at most this many recurring commands, inline scripts and reads per kind"
+        )]
+        top: usize,
+    },
+}
+
+impl ReportCommand {
+    pub fn name(&self) -> &'static str {
+        match self {
+            ReportCommand::Tools { .. } => "report tools",
         }
     }
 }

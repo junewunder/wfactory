@@ -1,0 +1,784 @@
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Token {
+    Word(Word),
+    Separator,
+    Pipe,
+    Redirect { op: String, takes_target: bool },
+    Heredoc(usize),
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+struct Word {
+    text: String,
+    quoted: bool,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Simple {
+    words: Vec<Word>,
+    heredoc: Option<String>,
+    here_string: Option<String>,
+    redirects: Vec<(String, Option<String>)>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Pipeline {
+    pub text: String,
+    pub commands: Vec<Simple>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct InlineScript {
+    pub interpreter: String,
+    pub code: String,
+}
+
+struct Pending {
+    delimiter: String,
+    strip_tabs: bool,
+    slot: usize,
+}
+
+struct Lexer {
+    chars: Vec<char>,
+    at: usize,
+    tokens: Vec<Token>,
+    bodies: Vec<String>,
+    word: Option<Word>,
+    pending: Vec<Pending>,
+}
+
+impl Lexer {
+    fn peek(&self, ahead: usize) -> Option<char> {
+        self.chars.get(self.at + ahead).copied()
+    }
+
+    fn word(&mut self) -> &mut Word {
+        self.word.get_or_insert_with(Word::default)
+    }
+
+    fn end_word(&mut self) {
+        if let Some(word) = self.word.take() {
+            self.tokens.push(Token::Word(word));
+        }
+    }
+
+    fn take_until(&mut self, close: char, escapes: bool) -> String {
+        let mut text = String::new();
+        while let Some(c) = self.peek(0) {
+            self.at += 1;
+            if c == close {
+                break;
+            }
+            if escapes
+                && c == '\\'
+                && let Some(next) = self.peek(0)
+            {
+                self.at += 1;
+                if !matches!(next, '"' | '\\' | '$' | '`') {
+                    text.push('\\');
+                }
+                text.push(next);
+                continue;
+            }
+            text.push(c);
+        }
+        text
+    }
+
+    fn take_substitution(&mut self) -> String {
+        let mut text = String::from("$(");
+        self.at += 2;
+        let mut depth = 1;
+        while let Some(c) = self.peek(0) {
+            self.at += 1;
+            text.push(c);
+            match c {
+                '(' => depth += 1,
+                ')' => {
+                    depth -= 1;
+                    if depth == 0 {
+                        break;
+                    }
+                }
+                _ => {}
+            }
+        }
+        text
+    }
+
+    fn take_delimiter(&mut self) -> String {
+        while matches!(self.peek(0), Some(' ' | '\t')) {
+            self.at += 1;
+        }
+        let mut delimiter = String::new();
+        while let Some(c) = self.peek(0) {
+            match c {
+                '\'' | '"' => {
+                    self.at += 1;
+                    delimiter.push_str(&self.take_until(c, false));
+                }
+                '\\' => self.at += 1,
+                c if c.is_whitespace() || matches!(c, ';' | '&' | '|' | '<' | '>' | ')') => break,
+                c => {
+                    self.at += 1;
+                    delimiter.push(c);
+                }
+            }
+        }
+        delimiter
+    }
+
+    fn read_bodies(&mut self) {
+        for pending in std::mem::take(&mut self.pending) {
+            let mut body = Vec::new();
+            loop {
+                if self.at >= self.chars.len() {
+                    break;
+                }
+                let start = self.at;
+                while self.peek(0).is_some_and(|c| c != '\n') {
+                    self.at += 1;
+                }
+                let line: String = self.chars[start..self.at].iter().collect();
+                if self.peek(0) == Some('\n') {
+                    self.at += 1;
+                }
+                let line = if pending.strip_tabs {
+                    line.trim_start_matches('\t').to_owned()
+                } else {
+                    line
+                };
+                if line == pending.delimiter {
+                    break;
+                }
+                body.push(line);
+            }
+            if let Some(slot) = self.bodies.get_mut(pending.slot) {
+                *slot = body.join("\n");
+            }
+        }
+    }
+
+    fn redirect(&mut self, fd: String) {
+        let mut op = fd;
+        let first = self.peek(0).unwrap_or('>');
+        op.push(first);
+        self.at += 1;
+        if first == '<' && self.peek(0) == Some('<') {
+            self.at += 1;
+            if self.peek(0) == Some('<') {
+                self.at += 1;
+                self.tokens.push(Token::Redirect {
+                    op: String::from("<<<"),
+                    takes_target: true,
+                });
+                return;
+            }
+            let strip_tabs = self.peek(0) == Some('-');
+            if strip_tabs {
+                self.at += 1;
+            }
+            let delimiter = self.take_delimiter();
+            let slot = self.bodies.len();
+            self.bodies.push(String::new());
+            self.pending.push(Pending {
+                delimiter,
+                strip_tabs,
+                slot,
+            });
+            self.tokens.push(Token::Heredoc(slot));
+            return;
+        }
+        if matches!(self.peek(0), Some('>' | '|')) && first == '>' {
+            op.push('>');
+            self.at += 1;
+        }
+        if self.peek(0) == Some('&') {
+            op.push('&');
+            self.at += 1;
+            let mut target = String::new();
+            while let Some(c) = self.peek(0).filter(|c| c.is_ascii_digit() || *c == '-') {
+                target.push(c);
+                self.at += 1;
+            }
+            if !target.is_empty() {
+                op.push_str(&target);
+                self.tokens.push(Token::Redirect {
+                    op,
+                    takes_target: false,
+                });
+                return;
+            }
+        }
+        self.tokens.push(Token::Redirect {
+            op,
+            takes_target: true,
+        });
+    }
+
+    fn run(mut self) -> (Vec<Token>, Vec<String>) {
+        while let Some(c) = self.peek(0) {
+            match c {
+                '\n' => {
+                    self.end_word();
+                    self.at += 1;
+                    self.tokens.push(Token::Separator);
+                    self.read_bodies();
+                }
+                ' ' | '\t' | '\r' => {
+                    self.end_word();
+                    self.at += 1;
+                }
+                '\\' => {
+                    self.at += 1;
+                    match self.peek(0) {
+                        Some('\n') => self.at += 1,
+                        Some(next) => {
+                            self.at += 1;
+                            self.word().text.push(next);
+                        }
+                        None => {}
+                    }
+                }
+                '\'' | '"' => {
+                    self.at += 1;
+                    let text = self.take_until(c, c == '"');
+                    let word = self.word();
+                    word.text.push_str(&text);
+                    word.quoted = true;
+                }
+                '`' => {
+                    self.at += 1;
+                    let text = self.take_until('`', false);
+                    let word = self.word();
+                    word.text.push('`');
+                    word.text.push_str(&text);
+                    word.text.push('`');
+                }
+                '$' if self.peek(1) == Some('(') => {
+                    let text = self.take_substitution();
+                    self.word().text.push_str(&text);
+                }
+                '#' if self.word.is_none() => {
+                    while self.peek(0).is_some_and(|c| c != '\n') {
+                        self.at += 1;
+                    }
+                }
+                ';' | '(' | ')' => {
+                    self.end_word();
+                    self.at += 1;
+                    self.tokens.push(Token::Separator);
+                }
+                '&' if self.peek(1) == Some('>') => {
+                    self.end_word();
+                    self.at += 1;
+                    self.redirect(String::from("&"));
+                }
+                '&' => {
+                    self.end_word();
+                    self.at += if self.peek(1) == Some('&') { 2 } else { 1 };
+                    self.tokens.push(Token::Separator);
+                }
+                '|' if self.peek(1) == Some('|') => {
+                    self.end_word();
+                    self.at += 2;
+                    self.tokens.push(Token::Separator);
+                }
+                '|' => {
+                    self.end_word();
+                    self.at += if self.peek(1) == Some('&') { 2 } else { 1 };
+                    self.tokens.push(Token::Pipe);
+                }
+                '<' | '>' => {
+                    let fd = match &self.word {
+                        Some(word)
+                            if !word.quoted
+                                && !word.text.is_empty()
+                                && word.text.chars().all(|c| c.is_ascii_digit()) =>
+                        {
+                            self.word.take().map(|word| word.text).unwrap_or_default()
+                        }
+                        _ => {
+                            self.end_word();
+                            String::new()
+                        }
+                    };
+                    self.redirect(fd);
+                }
+                c => {
+                    self.at += 1;
+                    self.word().text.push(c);
+                }
+            }
+        }
+        self.end_word();
+        self.read_bodies();
+        (self.tokens, self.bodies)
+    }
+}
+
+pub fn pipelines(command: &str) -> Vec<Pipeline> {
+    let (tokens, bodies) = Lexer {
+        chars: command.chars().collect(),
+        at: 0,
+        tokens: Vec::new(),
+        bodies: Vec::new(),
+        word: None,
+        pending: Vec::new(),
+    }
+    .run();
+    let mut found = Vec::new();
+    let mut commands = vec![Simple::default()];
+    let mut text: Vec<String> = Vec::new();
+    let mut tokens = tokens.into_iter().peekable();
+    let finish = |commands: &mut Vec<Simple>, text: &mut Vec<String>, found: &mut Vec<Pipeline>| {
+        let taken: Vec<Simple> = std::mem::take(commands)
+            .into_iter()
+            .filter(|simple| !simple.words.is_empty())
+            .collect();
+        if !taken.is_empty() {
+            found.push(Pipeline {
+                text: text.join(" "),
+                commands: taken,
+            });
+        }
+        text.clear();
+        commands.push(Simple::default());
+    };
+    while let Some(token) = tokens.next() {
+        let Some(simple) = commands.last_mut() else {
+            continue;
+        };
+        match token {
+            Token::Word(word) => {
+                text.push(shown(&word));
+                simple.words.push(word);
+            }
+            Token::Separator => finish(&mut commands, &mut text, &mut found),
+            Token::Pipe => {
+                text.push(String::from("|"));
+                commands.push(Simple::default());
+            }
+            Token::Heredoc(slot) => {
+                text.push(String::from("<<EOF"));
+                simple.heredoc = bodies.get(slot).cloned();
+            }
+            Token::Redirect { op, takes_target } => {
+                let target = if takes_target {
+                    match tokens.peek() {
+                        Some(Token::Word(_)) => match tokens.next() {
+                            Some(Token::Word(word)) => Some(word),
+                            _ => None,
+                        },
+                        _ => None,
+                    }
+                } else {
+                    None
+                };
+                text.push(match &target {
+                    Some(word) => format!("{op}{}", shown(word)),
+                    None => op.clone(),
+                });
+                if op == "<<<" {
+                    simple.here_string = target.map(|word| word.text);
+                } else {
+                    simple.redirects.push((op, target.map(|word| word.text)));
+                }
+            }
+        }
+    }
+    finish(&mut commands, &mut text, &mut found);
+    found
+}
+
+fn shown(word: &Word) -> String {
+    if word.quoted && word.text.chars().any(|c| c.is_whitespace() || c == '\'') {
+        format!("{:?}", word.text)
+    } else if word.quoted {
+        format!("'{}'", word.text)
+    } else {
+        word.text.clone()
+    }
+}
+
+fn is_assignment(word: &Word) -> bool {
+    match word.text.split_once('=') {
+        Some((name, _)) => {
+            !name.is_empty()
+                && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+                && !name.starts_with(|c: char| c.is_ascii_digit())
+        }
+        None => false,
+    }
+}
+
+fn program_of(word: &Word) -> String {
+    word.text
+        .rsplit('/')
+        .next()
+        .filter(|name| !name.is_empty())
+        .unwrap_or(&word.text)
+        .to_owned()
+}
+
+fn is_subcommand(word: &Word) -> bool {
+    !word.quoted
+        && word.text.starts_with(|c: char| c.is_ascii_lowercase())
+        && word
+            .text
+            .chars()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-' || c == '_')
+}
+
+fn is_number(text: &str) -> bool {
+    !text.is_empty()
+        && text.starts_with(|c: char| c.is_ascii_digit() || c == '-' || c == '+')
+        && text
+            .chars()
+            .all(|c| c.is_ascii_digit() || matches!(c, '.' | ',' | '-' | '+' | ':'))
+        && text.chars().any(|c| c.is_ascii_digit())
+}
+
+fn placeholder(word: &Word) -> String {
+    let text = &word.text;
+    if word.quoted {
+        return String::from("<str>");
+    }
+    if text.starts_with('-') && text.len() > 1 && !is_number(text) {
+        return match text.split_once('=') {
+            Some((flag, _)) => format!("{flag}=<v>"),
+            None => text.clone(),
+        };
+    }
+    if is_number(text) {
+        String::from("<n>")
+    } else if text.contains(['/', '.', '~', '*', '$']) {
+        String::from("<path>")
+    } else {
+        String::from("<arg>")
+    }
+}
+
+impl Simple {
+    fn command_words(&self) -> &[Word] {
+        let skip = self
+            .words
+            .iter()
+            .take_while(|word| is_assignment(word))
+            .count();
+        &self.words[skip..]
+    }
+
+    pub fn shape(&self) -> String {
+        let words = self.command_words();
+        let mut parts: Vec<String> = Vec::new();
+        let mut rest = words.iter();
+        if let Some(program) = rest.next() {
+            parts.push(program_of(program));
+        }
+        let mut rest = rest.peekable();
+        if let Some(sub) = rest.peek()
+            && is_subcommand(sub)
+        {
+            parts.push(sub.text.clone());
+            rest.next();
+        }
+        for word in rest {
+            let next = placeholder(word);
+            if next.starts_with('<') && parts.last() == Some(&next) {
+                continue;
+            }
+            parts.push(next);
+        }
+        if self.heredoc.is_some() {
+            parts.push(String::from("<<EOF"));
+        }
+        if self.here_string.is_some() {
+            parts.push(String::from("<<<<str>"));
+        }
+        for (op, target) in &self.redirects {
+            parts.push(match target {
+                Some(_) => format!("{op}<path>"),
+                None => op.clone(),
+            });
+        }
+        parts.join(" ")
+    }
+
+    pub fn inline_script(&self) -> Option<InlineScript> {
+        let words = self.command_words();
+        let program = program_of(words.first()?);
+        let (interpreter, code_flags): (&str, &[&str]) = if program.starts_with("python")
+            && program["python".len()..]
+                .chars()
+                .all(|c| c.is_ascii_digit() || c == '.')
+        {
+            ("python", &["-c"])
+        } else {
+            match program.as_str() {
+                "node" | "nodejs" => ("node", &["-e", "-p", "--eval", "--print"]),
+                "ruby" => ("ruby", &["-e"]),
+                "perl" => ("perl", &["-e", "-E"]),
+                "php" => ("php", &["-r"]),
+                _ => return None,
+            }
+        };
+        let args = &words[1..];
+        for (n, word) in args.iter().enumerate() {
+            if code_flags.contains(&word.text.as_str()) {
+                return args.get(n + 1).map(|code| InlineScript {
+                    interpreter: interpreter.to_owned(),
+                    code: code.text.clone(),
+                });
+            }
+        }
+        let first_operand = args
+            .iter()
+            .find(|word| !word.text.starts_with('-') || word.text == "-");
+        let reads_stdin = first_operand.is_none_or(|word| word.text == "-");
+        if !reads_stdin {
+            return None;
+        }
+        self.heredoc
+            .clone()
+            .or_else(|| self.here_string.clone())
+            .map(|code| InlineScript {
+                interpreter: interpreter.to_owned(),
+                code,
+            })
+    }
+
+    pub fn reads(&self) -> Vec<String> {
+        let words = self.command_words();
+        let Some(program) = words.first().map(program_of) else {
+            return Vec::new();
+        };
+        let args = &words[1..];
+        let valued: &[&str] = match program.as_str() {
+            "cat" | "less" | "bat" | "nl" => &[],
+            "head" | "tail" => &["-n", "-c"],
+            "sed" => &["-e", "-f", "-l"],
+            _ => return Vec::new(),
+        };
+        if program == "sed" && !args.iter().any(|word| word.text == "-n") {
+            return Vec::new();
+        }
+        let mut operands = Vec::new();
+        let mut words = args.iter();
+        while let Some(word) = words.next() {
+            if valued.contains(&word.text.as_str()) {
+                words.next();
+            } else if !(word.text.starts_with('-') && word.text.len() > 1) {
+                operands.push(word.text.clone());
+            }
+        }
+        if program == "sed" && !args.iter().any(|word| word.text == "-e") && !operands.is_empty() {
+            operands.remove(0);
+        }
+        operands.retain(|operand| operand != "-");
+        operands
+    }
+}
+
+pub fn normalize_code(code: &str, interpreter: &str) -> String {
+    let chars: Vec<char> = code.chars().collect();
+    let hash_comments = interpreter != "node";
+    let slash_comments = matches!(interpreter, "node" | "php");
+    let mut out = String::new();
+    let mut at = 0;
+    let mut space = false;
+    let push = |out: &mut String, space: &mut bool, text: &str| {
+        if *space && !out.is_empty() {
+            out.push(' ');
+        }
+        *space = false;
+        out.push_str(text);
+    };
+    while let Some(&c) = chars.get(at) {
+        let next = chars.get(at + 1).copied();
+        if c.is_whitespace() {
+            space = true;
+            at += 1;
+        } else if (hash_comments && c == '#') || (slash_comments && c == '/' && next == Some('/')) {
+            while chars.get(at).is_some_and(|c| *c != '\n') {
+                at += 1;
+            }
+            space = true;
+        } else if matches!(c, '\'' | '"' | '`') {
+            let triple = chars.get(at + 1) == Some(&c) && chars.get(at + 2) == Some(&c);
+            at += if triple { 3 } else { 1 };
+            loop {
+                match chars.get(at) {
+                    None => break,
+                    Some('\\') => at += 2,
+                    Some(found) if *found == c => {
+                        if !triple {
+                            at += 1;
+                            break;
+                        }
+                        if chars.get(at + 1) == Some(&c) && chars.get(at + 2) == Some(&c) {
+                            at += 3;
+                            break;
+                        }
+                        at += 1;
+                    }
+                    Some(_) => at += 1,
+                }
+            }
+            push(&mut out, &mut space, "<str>");
+        } else if c.is_ascii_digit()
+            && !out
+                .chars()
+                .last()
+                .is_some_and(|last| !space && (last.is_alphanumeric() || last == '_'))
+        {
+            while chars
+                .get(at)
+                .is_some_and(|c| c.is_ascii_alphanumeric() || *c == '.' || *c == '_')
+            {
+                at += 1;
+            }
+            push(&mut out, &mut space, "<n>");
+        } else {
+            let mut text = String::new();
+            text.push(c);
+            push(&mut out, &mut space, &text);
+            at += 1;
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{normalize_code, pipelines};
+
+    fn shapes(command: &str) -> Vec<String> {
+        pipelines(command)
+            .iter()
+            .map(|pipeline| {
+                pipeline
+                    .commands
+                    .iter()
+                    .map(super::Simple::shape)
+                    .collect::<Vec<_>>()
+                    .join(" | ")
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_command_keeps_its_program_subcommand_and_flags_and_hides_its_arguments() {
+        assert_eq!(
+            shapes("cargo test -p lane --test run"),
+            ["cargo test -p <arg> --test <arg>"]
+        );
+        assert_eq!(
+            shapes("/usr/bin/git log --oneline -5"),
+            ["git log --oneline <n>"]
+        );
+        assert_eq!(
+            shapes("cat src/a.rs tests/b.rs"),
+            shapes("cat src/other.rs"),
+            "a run of paths is one placeholder"
+        );
+        assert_eq!(
+            shapes("git diff --stat=40 HEAD~1"),
+            ["git diff --stat=<v> <path>"]
+        );
+        assert_ne!(shapes("git status"), shapes("git log"));
+        assert_eq!(
+            shapes("RUST_LOG=debug cargo run"),
+            shapes("cargo run"),
+            "variables set for one run are not part of its shape"
+        );
+    }
+
+    #[test]
+    fn a_line_splits_at_and_or_and_semicolons_and_keeps_pipes_together() {
+        assert_eq!(
+            shapes("cd /work && grep -rn 'fn main' src | head -n 20; echo done"),
+            [
+                "cd <path>",
+                "grep -rn <str> <arg> | head -n <n>",
+                "echo done"
+            ]
+        );
+        assert_eq!(
+            shapes("make 2>&1 > out.log || true"),
+            ["make 2>&1 ><path>", "true"]
+        );
+    }
+
+    #[test]
+    fn a_heredoc_body_belongs_to_its_command_and_its_lines_are_not_commands() {
+        let found =
+            pipelines("python3 - <<'EOF'\nimport json\nprint(json.load(open('x')))\nEOF\nls");
+        assert_eq!(found.len(), 2);
+        let script = found[0].commands[0].inline_script().unwrap();
+        assert_eq!(script.interpreter, "python");
+        assert_eq!(script.code, "import json\nprint(json.load(open('x')))");
+        assert_eq!(found[1].commands[0].shape(), "ls");
+    }
+
+    #[test]
+    fn an_interpreter_given_code_inline_is_a_script_and_one_given_a_file_is_not() {
+        let script = |command: &str| {
+            pipelines(command)
+                .first()
+                .and_then(|pipeline| pipeline.commands[0].inline_script())
+        };
+        assert_eq!(script("python -c 'print(1)'").unwrap().code, "print(1)");
+        assert_eq!(
+            script("node -e \"console.log(2)\"").unwrap().interpreter,
+            "node"
+        );
+        assert_eq!(
+            script("python3.12 <<EOF\nprint(3)\nEOF").unwrap().code,
+            "print(3)"
+        );
+        assert!(script("python3 -m unittest -v tests/test_a.py").is_none());
+        assert!(script("python3 tool.py <<EOF\nx\nEOF").is_none());
+        assert!(script("cat <<EOF\nnot code\nEOF").is_none());
+    }
+
+    #[test]
+    fn code_differing_only_in_literals_whitespace_and_comments_normalizes_alike() {
+        let one = normalize_code(
+            "import json\n# look at task 12\nd = json.load(open('a.json'))\nprint(d['x'][12])",
+            "python",
+        );
+        let two = normalize_code(
+            "import json\nd = json.load(open(\"b.json\"))\n\n  print(d[\"y\"][3])",
+            "python",
+        );
+        assert_eq!(one, two);
+        assert_eq!(
+            one,
+            "import json d = json.load(open(<str>)) print(d[<str>][<n>])"
+        );
+        assert_ne!(one, normalize_code("import csv", "python"));
+        assert_eq!(normalize_code("x2 = 2", "python"), "x2 = <n>");
+        assert_eq!(
+            normalize_code("s = \"\"\"a\nb\"\"\"", "python"),
+            "s = <str>"
+        );
+    }
+
+    #[test]
+    fn cat_head_tail_and_sed_n_read_their_file_operands() {
+        let reads = |command: &str| {
+            pipelines(command)
+                .iter()
+                .flat_map(|pipeline| pipeline.commands.iter().flat_map(super::Simple::reads))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(reads("cat a.rs b.rs"), ["a.rs", "b.rs"]);
+        assert_eq!(reads("head -n 40 src/lib.rs"), ["src/lib.rs"]);
+        assert_eq!(reads("sed -n '10,20p' src/main.rs"), ["src/main.rs"]);
+        assert_eq!(reads("sed -i 's/a/b/' src/main.rs"), Vec::<String>::new());
+        assert_eq!(reads("cat > out.txt <<EOF\nx\nEOF"), Vec::<String>::new());
+        assert_eq!(reads("git log | tail -5"), Vec::<String>::new());
+    }
+}

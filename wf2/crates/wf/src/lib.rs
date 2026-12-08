@@ -6,6 +6,7 @@ mod factory;
 mod job;
 mod logging;
 mod output;
+mod report;
 
 use std::path::Path;
 use std::process::ExitCode;

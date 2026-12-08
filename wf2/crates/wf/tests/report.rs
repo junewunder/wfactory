@@ -1,0 +1,347 @@
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
+use std::path::Path;
+use std::process::Command;
+
+use serde_json::{Value, json};
+use tracing_subscriber::layer::SubscriberExt;
+
+struct Session {
+    task: i64,
+    attempt: u32,
+    job: i64,
+    workspace: &'static str,
+    calls: Vec<(&'static str, Value)>,
+}
+
+fn bash(command: &str) -> (&'static str, Value) {
+    ("Bash", json!({"command": command, "description": "a step"}))
+}
+
+fn file(tool: &'static str, path: &str) -> (&'static str, Value) {
+    (tool, json!({"file_path": path, "content": "x"}))
+}
+
+fn stream_json(calls: &[(&'static str, Value)]) -> String {
+    calls
+        .iter()
+        .map(|(tool, input)| {
+            json!({"type": "assistant", "message": {"content": [
+                {"type": "tool_use", "name": tool, "input": input}
+            ]}})
+            .to_string()
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+fn log_sessions(state_dir: &Path, sessions: &[Session]) {
+    let (layer, guard) = logdb::open(
+        &state_dir.join("log.db"),
+        String::from("fixture"),
+        |error| panic!("{error}"),
+    )
+    .unwrap();
+    tracing::subscriber::with_default(tracing_subscriber::registry().with(layer), || {
+        for session in sessions {
+            lane::log_session_ended(&lane::SessionEnded {
+                task: tracker::TaskId(session.task),
+                attempt: session.attempt,
+                job: jobs::JobId(session.job),
+                workspace: Path::new(session.workspace),
+                said: &lane::Said::Silent,
+                transcript: &lane::parse_stream_json(&stream_json(&session.calls)),
+            });
+        }
+    });
+    drop(guard);
+}
+
+const PYTHON_HEREDOC: &str =
+    "python3 - <<'EOF'\nimport json\nprint(json.load(open('a.json'))['x'])\nEOF";
+const PYTHON_HEREDOC_OTHER_LITERALS: &str =
+    "python3 <<EOF\nimport json\n\nprint(json.load(open(\"b.json\"))[\"y\"])  # again\nEOF";
+
+fn fixture() -> tempfile::TempDir {
+    let temp = tempfile::tempdir().unwrap();
+    let state_dir = temp.path();
+    for (title, kind) in [("one", "fix"), ("two", "fix"), ("three", "review")] {
+        wf::add_task(state_dir, title, "", kind).unwrap();
+    }
+    log_sessions(
+        state_dir,
+        &[
+            Session {
+                task: 1,
+                attempt: 1,
+                job: 10,
+                workspace: "/w/t1",
+                calls: vec![
+                    bash("cat src/lib.rs"),
+                    file("Read", "/w/t1/src/main.rs"),
+                    bash(PYTHON_HEREDOC),
+                    file("Edit", "/w/t1/src/lib.rs"),
+                    bash("cargo test -p one"),
+                ],
+            },
+            Session {
+                task: 1,
+                attempt: 1,
+                job: 11,
+                workspace: "/w/t1",
+                calls: vec![
+                    file("Read", "/w/t1/src/main.rs"),
+                    bash("cat src/other.rs && git status"),
+                    file("Write", "/w/t1/src/new.rs"),
+                ],
+            },
+            Session {
+                task: 2,
+                attempt: 1,
+                job: 12,
+                workspace: "/w/t2",
+                calls: vec![
+                    bash(PYTHON_HEREDOC_OTHER_LITERALS),
+                    bash("git status"),
+                    bash("git log --oneline"),
+                    bash("cat ./src/lib.rs"),
+                ],
+            },
+            Session {
+                task: 3,
+                attempt: 1,
+                job: 13,
+                workspace: "/w/t3",
+                calls: vec![
+                    bash("git diff --stat"),
+                    bash("git diff --stat"),
+                    bash("git diff --stat"),
+                    bash("just check"),
+                ],
+            },
+            Session {
+                task: 3,
+                attempt: 2,
+                job: 14,
+                workspace: "/w/t3b",
+                calls: vec![bash("just check")],
+            },
+        ],
+    );
+    temp
+}
+
+fn report(state_dir: &Path, args: &[&str]) -> Value {
+    let output = Command::new(env!("CARGO_BIN_EXE_wf"))
+        .args(["--json", "report", "tools"])
+        .args(args)
+        .env("WF_STATE_DIR", state_dir)
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    serde_json::from_slice(&output.stdout).unwrap()
+}
+
+fn kind<'a>(report: &'a Value, name: &str) -> &'a Value {
+    report["kinds"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|kind| kind["kind"] == name)
+        .unwrap_or_else(|| panic!("no kind {name} in {report}"))
+}
+
+fn shapes(recurring: &Value) -> Vec<(String, u64, u64)> {
+    recurring
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|item| {
+            (
+                item["shape"].as_str().unwrap().to_owned(),
+                item["sessions"].as_u64().unwrap(),
+                item["calls"].as_u64().unwrap(),
+            )
+        })
+        .collect()
+}
+
+#[test]
+fn a_kinds_sessions_calls_and_tools_are_counted_per_session_by_its_job() {
+    let temp = fixture();
+    let all = report(temp.path(), &[]);
+    let fix = kind(&all, "fix");
+    assert_eq!(fix["sessions"], 3, "two sessions in one attempt are two");
+    assert_eq!(fix["calls"], 12);
+    assert_eq!(fix["calls_per_session"], json!({"median": 4.0, "p90": 5.0}));
+    assert_eq!(
+        fix["by_tool"],
+        json!([
+            {"tool": "Bash", "calls": 8, "share": 8.0 / 12.0},
+            {"tool": "Read", "calls": 2, "share": 2.0 / 12.0},
+            {"tool": "Edit", "calls": 1, "share": 1.0 / 12.0},
+            {"tool": "Write", "calls": 1, "share": 1.0 / 12.0},
+        ])
+    );
+}
+
+#[test]
+fn calls_before_the_first_edit_count_a_session_without_one_whole() {
+    let temp = fixture();
+    let fix = kind(&report(temp.path(), &[]), "fix").clone();
+    assert_eq!(
+        fix["before_first_edit"],
+        json!({
+            "calls": {"median": 3.0, "p90": 4.0},
+            "share": {"median": 2.0 / 3.0, "p90": 1.0},
+            "sessions_without_an_edit": 1,
+        })
+    );
+}
+
+#[test]
+fn commands_differing_only_in_a_path_group_and_different_subcommands_do_not() {
+    let temp = fixture();
+    let fix = kind(&report(temp.path(), &[]), "fix").clone();
+    assert_eq!(
+        shapes(&fix["commands"]),
+        [
+            (String::from("cat <path>"), 3, 3),
+            (String::from("git status"), 2, 2),
+        ],
+        "git log ran once and cargo test once, so neither recurs; the inline scripts are not commands"
+    );
+    assert_eq!(fix["commands"][0]["example"], "cat src/lib.rs");
+}
+
+#[test]
+fn inline_scripts_differing_only_in_literals_and_layout_group_together() {
+    let temp = fixture();
+    let fix = kind(&report(temp.path(), &[]), "fix").clone();
+    assert_eq!(
+        shapes(&fix["inline_scripts"]),
+        [(
+            String::from("python: import json print(json.load(open(<str>))[<str>])"),
+            2,
+            2
+        )]
+    );
+    assert_eq!(fix["inline_scripts"][0]["example"], PYTHON_HEREDOC);
+}
+
+#[test]
+fn reads_from_the_read_tool_and_cat_meet_relative_to_each_work_tree() {
+    let temp = fixture();
+    let fix = kind(&report(temp.path(), &[]), "fix").clone();
+    assert_eq!(
+        shapes(&fix["reads"]),
+        [
+            (String::from("src/lib.rs"), 2, 2),
+            (String::from("src/main.rs"), 2, 2),
+        ]
+    );
+}
+
+#[test]
+fn distinct_sessions_rank_above_one_session_calling_in_a_loop() {
+    let temp = fixture();
+    let review = kind(&report(temp.path(), &[]), "review").clone();
+    assert_eq!(
+        shapes(&review["commands"]),
+        [
+            (String::from("just check"), 2, 2),
+            (String::from("git diff --stat"), 1, 3),
+        ]
+    );
+}
+
+#[test]
+fn kind_and_since_narrow_the_report() {
+    let temp = fixture();
+    let only_review = report(temp.path(), &["--kind", "review"]);
+    assert_eq!(
+        only_review["kinds"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|kind| kind["kind"].clone())
+            .collect::<Vec<_>>(),
+        ["review"]
+    );
+    rusqlite::Connection::open(temp.path().join("log.db"))
+        .unwrap()
+        .execute(
+            "UPDATE event SET at = at - 3600000000 WHERE json_extract(fields, '$.job') = 14",
+            [],
+        )
+        .unwrap();
+    let recent = report(temp.path(), &["--kind", "review", "--since", "30m"]);
+    let review = kind(&recent, "review");
+    assert_eq!(
+        (&review["sessions"], &review["calls"]),
+        (&json!(1), &json!(4))
+    );
+    assert_eq!(
+        shapes(&review["commands"]),
+        [(String::from("git diff --stat"), 1, 3)]
+    );
+    assert_eq!(
+        report(temp.path(), &["--kind", "nothing"]),
+        json!({"kinds": []})
+    );
+}
+
+#[test]
+fn the_json_names_every_section_and_the_text_reads_as_a_report() {
+    let temp = fixture();
+    let fix = kind(&report(temp.path(), &[]), "fix").clone();
+    let keys: Vec<&String> = fix.as_object().unwrap().keys().collect();
+    assert_eq!(
+        keys,
+        [
+            "kind",
+            "sessions",
+            "calls",
+            "calls_per_session",
+            "by_tool",
+            "before_first_edit",
+            "commands",
+            "inline_scripts",
+            "reads"
+        ]
+    );
+    let output = Command::new(env!("CARGO_BIN_EXE_wf"))
+        .args(["report", "tools", "--top", "1"])
+        .env("WF_STATE_DIR", temp.path())
+        .output()
+        .unwrap();
+    let text = String::from_utf8(output.stdout).unwrap();
+    assert!(
+        text.contains("kind fix: 3 sessions, 12 tool calls, per session median 4, p90 5"),
+        "{text}"
+    );
+    assert!(
+        text.contains("calls before the first edit: median 3 (67% of the session), p90 4 (100%); sessions without an edit: 1"),
+        "{text}"
+    );
+    assert!(text.contains("python: import json"), "{text}");
+    assert!(
+        !text.contains("git status"),
+        "--top 1 shows one per list: {text}"
+    );
+}
+
+#[test]
+fn a_log_with_no_tool_calls_says_so() {
+    let temp = tempfile::tempdir().unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_wf"))
+        .args(["report", "tools"])
+        .env("WF_STATE_DIR", temp.path())
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(
+        String::from_utf8(output.stdout).unwrap(),
+        "no session logged a tool call\n"
+    );
+}

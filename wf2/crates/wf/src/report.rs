@@ -1,0 +1,551 @@
+mod shell;
+
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::path::{Path, PathBuf};
+
+use serde::Serialize;
+use serde_json::Value;
+
+use crate::commands::table;
+use crate::output::Render;
+
+pub const EDIT_TOOLS: [&str; 4] = ["Edit", "Write", "MultiEdit", "NotebookEdit"];
+pub const READ_TOOL: &str = "Read";
+pub const BASH_TOOL: &str = "Bash";
+pub const UNKNOWN_KIND: &str = "unknown";
+const EXAMPLE_CHARS: usize = 400;
+const SHOWN_CHARS: usize = 100;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct SessionKey {
+    pub task: i64,
+    pub attempt: i64,
+    pub job: Option<i64>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+struct Session {
+    key: SessionKey,
+    run: usize,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LoggedCall {
+    pub session: SessionKey,
+    pub n: i64,
+    pub tool: String,
+    pub input: String,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct Sources {
+    pub calls: Vec<LoggedCall>,
+    pub kinds: HashMap<i64, String>,
+    pub workspaces: HashMap<SessionKey, PathBuf>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Serialize)]
+pub struct Spread {
+    pub median: f64,
+    pub p90: f64,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct ToolShare {
+    pub tool: String,
+    pub calls: usize,
+    pub share: f64,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct BeforeFirstEdit {
+    pub calls: Spread,
+    pub share: Spread,
+    pub sessions_without_an_edit: usize,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Recurring {
+    pub shape: String,
+    pub sessions: usize,
+    pub calls: usize,
+    pub example: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct KindReport {
+    pub kind: String,
+    pub sessions: usize,
+    pub calls: usize,
+    pub calls_per_session: Spread,
+    pub by_tool: Vec<ToolShare>,
+    pub before_first_edit: BeforeFirstEdit,
+    pub commands: Vec<Recurring>,
+    pub inline_scripts: Vec<Recurring>,
+    pub reads: Vec<Recurring>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct ToolsReport {
+    pub kinds: Vec<KindReport>,
+}
+
+pub fn nearest_rank(sorted: &[f64], fraction: f64) -> f64 {
+    if sorted.is_empty() {
+        return 0.0;
+    }
+    let rank = (fraction * sorted.len() as f64).ceil() as usize;
+    sorted[rank.clamp(1, sorted.len()) - 1]
+}
+
+fn spread(mut values: Vec<f64>) -> Spread {
+    values.sort_by(f64::total_cmp);
+    Spread {
+        median: nearest_rank(&values, 0.5),
+        p90: nearest_rank(&values, 0.9),
+    }
+}
+
+#[derive(Default)]
+struct Tally {
+    sessions: BTreeSet<Session>,
+    calls: usize,
+    example: String,
+}
+
+#[derive(Default)]
+struct Tallies(BTreeMap<String, Tally>);
+
+impl Tallies {
+    fn count(&mut self, shape: String, session: Session, example: &str) {
+        let tally = self.0.entry(shape).or_default();
+        tally.sessions.insert(session);
+        tally.calls += 1;
+        if tally.example.is_empty() {
+            tally.example = cut(example, EXAMPLE_CHARS);
+        }
+    }
+
+    fn ranked(self, top: usize) -> Vec<Recurring> {
+        let mut recurring: Vec<Recurring> = self
+            .0
+            .into_iter()
+            .filter(|(_, tally)| tally.calls > 1)
+            .map(|(shape, tally)| Recurring {
+                shape,
+                sessions: tally.sessions.len(),
+                calls: tally.calls,
+                example: tally.example,
+            })
+            .collect();
+        recurring.sort_by(|a, b| {
+            b.sessions
+                .cmp(&a.sessions)
+                .then(b.calls.cmp(&a.calls))
+                .then(a.shape.cmp(&b.shape))
+        });
+        recurring.truncate(top);
+        recurring
+    }
+}
+
+fn cut(text: &str, chars: usize) -> String {
+    if text.chars().count() <= chars {
+        text.to_owned()
+    } else {
+        let mut cut: String = text.chars().take(chars.saturating_sub(1)).collect();
+        cut.push('…');
+        cut
+    }
+}
+
+fn read_path(input: &str) -> Option<String> {
+    if let Ok(Value::Object(fields)) = serde_json::from_str::<Value>(input) {
+        return fields
+            .get("file_path")
+            .and_then(Value::as_str)
+            .map(String::from);
+    }
+    let start = input.find("\"file_path\":\"")? + "\"file_path\":\"".len();
+    let rest = &input[start..];
+    let end = rest.find('"').unwrap_or(rest.len());
+    Some(rest[..end].to_owned())
+}
+
+fn relative(path: &str, workspace: Option<&Path>) -> String {
+    let stripped = workspace
+        .and_then(|workspace| Path::new(path).strip_prefix(workspace).ok())
+        .map(|inside| inside.display().to_string())
+        .unwrap_or_else(|| path.to_owned());
+    stripped
+        .strip_prefix("./")
+        .map(String::from)
+        .unwrap_or(stripped)
+}
+
+pub fn tools_report(sources: &Sources, kind: Option<&str>, top: usize) -> ToolsReport {
+    let mut sessions: BTreeMap<Session, Vec<&LoggedCall>> = BTreeMap::new();
+    let mut last: HashMap<SessionKey, (usize, i64)> = HashMap::new();
+    for call in &sources.calls {
+        let run = match last.get(&call.session) {
+            Some((run, n)) if call.n > *n => *run,
+            Some((run, _)) => run + 1,
+            None => 0,
+        };
+        last.insert(call.session, (run, call.n));
+        sessions
+            .entry(Session {
+                key: call.session,
+                run,
+            })
+            .or_default()
+            .push(call);
+    }
+    let mut by_kind: BTreeMap<String, Vec<(Session, Vec<&LoggedCall>)>> = BTreeMap::new();
+    for (session, calls) in sessions {
+        let session_kind = sources
+            .kinds
+            .get(&session.key.task)
+            .cloned()
+            .unwrap_or_else(|| String::from(UNKNOWN_KIND));
+        if kind.is_some_and(|wanted| wanted != session_kind) {
+            continue;
+        }
+        by_kind
+            .entry(session_kind)
+            .or_default()
+            .push((session, calls));
+    }
+    ToolsReport {
+        kinds: by_kind
+            .into_iter()
+            .map(|(kind, sessions)| kind_report(kind, &sessions, sources, top))
+            .collect(),
+    }
+}
+
+fn kind_report(
+    kind: String,
+    sessions: &[(Session, Vec<&LoggedCall>)],
+    sources: &Sources,
+    top: usize,
+) -> KindReport {
+    let calls: usize = sessions.iter().map(|(_, calls)| calls.len()).sum();
+    let mut tools: BTreeMap<&str, usize> = BTreeMap::new();
+    let mut before_calls = Vec::new();
+    let mut before_shares = Vec::new();
+    let mut without_edit = 0;
+    let mut commands = Tallies::default();
+    let mut scripts = Tallies::default();
+    let mut reads = Tallies::default();
+    for (session, session_calls) in sessions {
+        let workspace = sources.workspaces.get(&session.key).map(PathBuf::as_path);
+        let first_edit = session_calls
+            .iter()
+            .position(|call| EDIT_TOOLS.contains(&call.tool.as_str()));
+        if first_edit.is_none() {
+            without_edit += 1;
+        }
+        let before = first_edit.unwrap_or(session_calls.len());
+        before_calls.push(before as f64);
+        before_shares.push(before as f64 / session_calls.len() as f64);
+        for call in session_calls {
+            *tools.entry(call.tool.as_str()).or_default() += 1;
+            if call.tool == READ_TOOL
+                && let Some(path) = read_path(&call.input)
+            {
+                let path = relative(&path, workspace);
+                reads.count(path.clone(), *session, &path);
+            }
+            if call.tool != BASH_TOOL {
+                continue;
+            }
+            for pipeline in shell::pipelines(&call.input) {
+                let script = pipeline
+                    .commands
+                    .iter()
+                    .find_map(shell::Simple::inline_script);
+                match script {
+                    Some(script) => scripts.count(
+                        format!(
+                            "{}: {}",
+                            script.interpreter,
+                            shell::normalize_code(&script.code, &script.interpreter)
+                        ),
+                        *session,
+                        &call.input,
+                    ),
+                    None => commands.count(
+                        pipeline
+                            .commands
+                            .iter()
+                            .map(shell::Simple::shape)
+                            .collect::<Vec<_>>()
+                            .join(" | "),
+                        *session,
+                        &pipeline.text,
+                    ),
+                }
+                for simple in &pipeline.commands {
+                    for path in simple.reads() {
+                        let path = relative(&path, workspace);
+                        reads.count(path.clone(), *session, &path);
+                    }
+                }
+            }
+        }
+    }
+    let mut by_tool: Vec<ToolShare> = tools
+        .into_iter()
+        .map(|(tool, count)| ToolShare {
+            tool: tool.to_owned(),
+            calls: count,
+            share: count as f64 / calls.max(1) as f64,
+        })
+        .collect();
+    by_tool.sort_by(|a, b| b.calls.cmp(&a.calls).then(a.tool.cmp(&b.tool)));
+    KindReport {
+        kind,
+        sessions: sessions.len(),
+        calls,
+        calls_per_session: spread(
+            sessions
+                .iter()
+                .map(|(_, calls)| calls.len() as f64)
+                .collect(),
+        ),
+        by_tool,
+        before_first_edit: BeforeFirstEdit {
+            calls: spread(before_calls),
+            share: spread(before_shares),
+            sessions_without_an_edit: without_edit,
+        },
+        commands: commands.ranked(top),
+        inline_scripts: scripts.ranked(top),
+        reads: reads.ranked(top),
+    }
+}
+
+pub const TOOL_EVENT: &str = "session.tool";
+pub const SESSION_EVENT: &str = "session.ended";
+
+fn integer(fields: &Value, name: &str) -> Option<i64> {
+    match &fields[name] {
+        Value::Number(number) => number.as_i64(),
+        Value::String(text) => text.parse().ok(),
+        _ => None,
+    }
+}
+
+fn text(fields: &Value, name: &str) -> String {
+    match &fields[name] {
+        Value::String(text) => text.clone(),
+        Value::Null => String::new(),
+        other => other.to_string(),
+    }
+}
+
+fn session_of(fields: &Value) -> Option<SessionKey> {
+    Some(SessionKey {
+        task: integer(fields, "task")?,
+        attempt: integer(fields, "attempt")?,
+        job: integer(fields, "job"),
+    })
+}
+
+pub fn load(
+    reader: &logdb::Reader,
+    state_attached: bool,
+    state_dir: &Path,
+    since_micros: Option<i64>,
+) -> Result<Sources, logdb::Error> {
+    let named = |name: &str, since_micros| logdb::Filter {
+        name: Some(name.to_owned()),
+        since_micros,
+        limit: u32::MAX,
+        ..logdb::Filter::default()
+    };
+    let calls: Vec<LoggedCall> = reader
+        .events(&named(TOOL_EVENT, since_micros))?
+        .into_iter()
+        .filter_map(|row| {
+            Some(LoggedCall {
+                session: session_of(&row.fields)?,
+                n: integer(&row.fields, "n")?,
+                tool: text(&row.fields, "tool"),
+                input: text(&row.fields, "input"),
+            })
+        })
+        .collect();
+    let mut workspaces: HashMap<SessionKey, PathBuf> = calls
+        .iter()
+        .filter_map(|call| {
+            let attempt = u32::try_from(call.session.attempt).ok()?;
+            Some((
+                call.session,
+                lane::work_tree(state_dir, tracker::TaskId(call.session.task), attempt),
+            ))
+        })
+        .collect();
+    for row in reader.events(&named(SESSION_EVENT, None))? {
+        let workspace = text(&row.fields, "workspace");
+        if let Some(session) = session_of(&row.fields)
+            && !workspace.is_empty()
+        {
+            workspaces.insert(session, PathBuf::from(workspace));
+        }
+    }
+    let kinds = if state_attached {
+        reader
+            .query("SELECT id, kind FROM state.task")?
+            .rows
+            .into_iter()
+            .filter_map(|row| Some((row.first()?.as_i64()?, row.get(1)?.as_str()?.to_owned())))
+            .collect()
+    } else {
+        HashMap::new()
+    };
+    Ok(Sources {
+        calls,
+        kinds,
+        workspaces,
+    })
+}
+
+fn percent(share: f64) -> String {
+    format!("{:.0}%", share * 100.0)
+}
+
+fn number(value: f64) -> String {
+    if value.fract() == 0.0 {
+        format!("{value:.0}")
+    } else {
+        format!("{value:.1}")
+    }
+}
+
+fn one_line(text: &str) -> String {
+    cut(&text.replace('\n', " ⏎ "), SHOWN_CHARS)
+}
+
+fn recurring_table(title: &str, what: &str, recurring: &[Recurring], example: bool) -> String {
+    if recurring.is_empty() {
+        return format!("{title}: none recur");
+    }
+    let mut rows = vec![if example {
+        vec![
+            String::from("SESSIONS"),
+            String::from("CALLS"),
+            what.to_owned(),
+            String::from("EXAMPLE"),
+        ]
+    } else {
+        vec![
+            String::from("SESSIONS"),
+            String::from("CALLS"),
+            what.to_owned(),
+        ]
+    }];
+    for item in recurring {
+        let mut row = vec![
+            item.sessions.to_string(),
+            item.calls.to_string(),
+            one_line(&item.shape),
+        ];
+        if example {
+            row.push(one_line(&item.example));
+        }
+        rows.push(row);
+    }
+    format!("{title}\n{}", table(&rows))
+}
+
+impl Render for ToolsReport {
+    fn human(&self) -> String {
+        if self.kinds.is_empty() {
+            return String::from("no session logged a tool call");
+        }
+        self.kinds
+            .iter()
+            .map(KindReport::human)
+            .collect::<Vec<_>>()
+            .join("\n\n")
+    }
+}
+
+impl KindReport {
+    fn human(&self) -> String {
+        let before = &self.before_first_edit;
+        let mut tools = vec![vec![
+            String::from("TOOL"),
+            String::from("CALLS"),
+            String::from("SHARE"),
+        ]];
+        for tool in &self.by_tool {
+            tools.push(vec![
+                tool.tool.clone(),
+                tool.calls.to_string(),
+                percent(tool.share),
+            ]);
+        }
+        [
+            format!(
+                "kind {}: {} sessions, {} tool calls, per session median {}, p90 {}",
+                self.kind,
+                self.sessions,
+                self.calls,
+                number(self.calls_per_session.median),
+                number(self.calls_per_session.p90)
+            ),
+            format!(
+                "calls before the first edit: median {} ({} of the session), p90 {} ({}); sessions without an edit: {}",
+                number(before.calls.median),
+                percent(before.share.median),
+                number(before.calls.p90),
+                percent(before.share.p90),
+                before.sessions_without_an_edit
+            ),
+            table(&tools),
+            recurring_table("recurring commands", "SHAPE", &self.commands, true),
+            recurring_table(
+                "recurring inline scripts",
+                "SHAPE",
+                &self.inline_scripts,
+                true,
+            ),
+            recurring_table("recurring reads", "PATH", &self.reads, false),
+        ]
+        .join("\n\n")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::nearest_rank;
+
+    #[test]
+    fn a_percentile_is_the_nearest_rank_so_it_is_always_a_value_seen() {
+        assert_eq!(nearest_rank(&[], 0.5), 0.0);
+        assert_eq!(nearest_rank(&[1.0, 2.0, 3.0, 4.0], 0.5), 2.0);
+        assert_eq!(nearest_rank(&[1.0, 2.0, 3.0], 0.5), 2.0);
+        assert_eq!(nearest_rank(&[1.0, 2.0, 3.0, 4.0], 0.9), 4.0);
+        assert_eq!(nearest_rank(&[7.0], 0.9), 7.0);
+    }
+
+    #[test]
+    fn a_read_path_comes_from_the_input_even_when_it_was_cut_short() {
+        assert_eq!(
+            super::read_path(r#"{"file_path":"/w/src/a.rs","limit":20}"#).as_deref(),
+            Some("/w/src/a.rs")
+        );
+        assert_eq!(
+            super::read_path(r#"{"file_path":"/w/src/a.rs","old_string":"unfinish"#).as_deref(),
+            Some("/w/src/a.rs")
+        );
+        assert_eq!(
+            super::relative("/w/t1/src/a.rs", Some(std::path::Path::new("/w/t1"))),
+            "src/a.rs"
+        );
+        assert_eq!(super::relative("./src/a.rs", None), "src/a.rs");
+    }
+}

@@ -109,3 +109,7 @@ Chosen by the owner. A refused or recalled candidate was checked work, so the ne
 ## What a task may change is checked at the gate, from where it meets the remote
 
 A program can put `Check::may_change` in its gate: patterns of the files its task may change. It runs with the other gate checks, not at landing, so the session hears what it touched outside in the same attempt, and a candidate that passed the gate passed it. A rebase at landing changes where the work sits, not which files the task touched. The diff starts where the candidate meets the checkout's remote-tracking tip (the workspace's base when there is none), so other lanes' landings, a rebase or merge onto them, and an older starting candidate never count against a task. The tip moves, so the step records the start it used.
+
+## The log keeps what each session called, and a report ranks what recurs
+
+In wfactory 1, about 700 session transcripts showed most calls finding out what is true: 54% were reads, 10% throwaway inline scripts, and a median 38% of a session's calls came before its first edit. A lookup that recurs is a missing tool or a missing input, so every tool call is logged with its session's job, a Bash command kept to 2000 characters so a script survives whole, and `report tools` groups calls by shape. It ranks by distinct sessions before calls, because one session looping inflates a count while many sessions needing the same thing is what a tool would save.
