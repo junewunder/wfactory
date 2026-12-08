@@ -42,6 +42,7 @@ pub struct Sources {
     pub calls: Vec<LoggedCall>,
     pub kinds: HashMap<i64, String>,
     pub workspaces: HashMap<SessionKey, PathBuf>,
+    pub submit_commands: HashMap<SessionKey, String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Serialize)]
@@ -240,16 +241,37 @@ fn kind_report(
     let mut reads = Tallies::default();
     for (session, session_calls) in sessions {
         let workspace = sources.workspaces.get(&session.key).map(PathBuf::as_path);
-        let first_edit = session_calls.iter().position(|call| {
+        let submit = sources
+            .submit_commands
+            .get(&session.key)
+            .and_then(|logged| shell::SubmitCommand::as_logged(logged));
+        let submits = |call: &LoggedCall| {
+            call.tool == BASH_TOOL
+                && submit.as_ref().is_some_and(|submit| {
+                    shell::pipelines(&call.input)
+                        .iter()
+                        .any(|pipeline| submit.runs(pipeline))
+                })
+        };
+        let work: Vec<&LoggedCall> = session_calls
+            .iter()
+            .copied()
+            .filter(|call| !submits(call))
+            .collect();
+        let first_edit = work.iter().position(|call| {
             EDIT_TOOLS.contains(&call.tool.as_str())
                 || (call.tool == BASH_TOOL && shell::writes_file(&call.input, workspace))
         });
         if first_edit.is_none() {
             without_edit += 1;
         }
-        let before = first_edit.unwrap_or(session_calls.len());
+        let before = first_edit.unwrap_or(work.len());
         before_calls.push(before as f64);
-        before_shares.push(before as f64 / session_calls.len() as f64);
+        before_shares.push(if work.is_empty() {
+            1.0
+        } else {
+            before as f64 / work.len() as f64
+        });
         for call in session_calls {
             *tools.entry(call.tool.as_str()).or_default() += 1;
             if call.tool == READ_TOOL
@@ -262,6 +284,9 @@ fn kind_report(
                 continue;
             }
             for pipeline in shell::pipelines(&call.input) {
+                if submit.as_ref().is_some_and(|submit| submit.runs(&pipeline)) {
+                    continue;
+                }
                 let script = pipeline
                     .commands
                     .iter()
@@ -388,12 +413,18 @@ pub fn load(
             ))
         })
         .collect();
+    let mut submit_commands = HashMap::new();
     for row in reader.events(&named(SESSION_EVENT, None))? {
+        let Some(session) = session_of(&row.fields) else {
+            continue;
+        };
         let workspace = text(&row.fields, "workspace");
-        if let Some(session) = session_of(&row.fields)
-            && !workspace.is_empty()
-        {
+        if !workspace.is_empty() {
             workspaces.insert(session, PathBuf::from(workspace));
+        }
+        let submit = text(&row.fields, "submit");
+        if !submit.is_empty() {
+            submit_commands.insert(session, submit);
         }
     }
     let kinds = if state_attached {
@@ -410,6 +441,7 @@ pub fn load(
         calls,
         kinds,
         workspaces,
+        submit_commands,
     })
 }
 

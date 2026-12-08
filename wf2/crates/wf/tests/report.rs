@@ -11,6 +11,7 @@ struct Session {
     attempt: u32,
     job: i64,
     workspace: &'static str,
+    submit: &'static [&'static str],
     calls: Vec<(&'static str, Value)>,
 }
 
@@ -49,6 +50,11 @@ fn log_sessions(state_dir: &Path, sessions: &[Session]) {
                 attempt: session.attempt,
                 job: jobs::JobId(session.job),
                 workspace: Path::new(session.workspace),
+                submit_command: &session
+                    .submit
+                    .iter()
+                    .map(|word| (*word).to_owned())
+                    .collect::<Vec<_>>(),
                 said: &lane::Said::Silent,
                 transcript: &lane::parse_stream_json(&stream_json(&session.calls)),
             });
@@ -56,6 +62,9 @@ fn log_sessions(state_dir: &Path, sessions: &[Session]) {
     });
     drop(guard);
 }
+
+const WF_SUBMIT: &[&str] = &["/usr/local/bin/wf", "submit"];
+const TOY_SUBMIT: &[&str] = &["/opt/toy/target/release/toy", "submit"];
 
 const PYTHON_HEREDOC: &str =
     "python3 - <<'EOF'\nimport json\nprint(json.load(open('a.json'))['x'])\nEOF";
@@ -71,6 +80,8 @@ fn fixture() -> tempfile::TempDir {
         ("three", "review"),
         ("four", "shell"),
         ("five", "shell"),
+        ("six", "submits"),
+        ("seven", "submits"),
     ] {
         wf::add_task(state_dir, title, "", kind).unwrap();
     }
@@ -81,6 +92,7 @@ fn fixture() -> tempfile::TempDir {
                 task: 1,
                 attempt: 1,
                 job: 10,
+                submit: WF_SUBMIT,
                 workspace: "/w/t1",
                 calls: vec![
                     bash("cat src/lib.rs"),
@@ -94,6 +106,7 @@ fn fixture() -> tempfile::TempDir {
                 task: 1,
                 attempt: 1,
                 job: 11,
+                submit: WF_SUBMIT,
                 workspace: "/w/t1",
                 calls: vec![
                     file("Read", "/w/t1/src/main.rs"),
@@ -105,6 +118,7 @@ fn fixture() -> tempfile::TempDir {
                 task: 2,
                 attempt: 1,
                 job: 12,
+                submit: WF_SUBMIT,
                 workspace: "/w/t2",
                 calls: vec![
                     bash(PYTHON_HEREDOC_OTHER_LITERALS),
@@ -117,6 +131,7 @@ fn fixture() -> tempfile::TempDir {
                 task: 3,
                 attempt: 1,
                 job: 13,
+                submit: WF_SUBMIT,
                 workspace: "/w/t3",
                 calls: vec![
                     bash("git diff --stat"),
@@ -129,6 +144,7 @@ fn fixture() -> tempfile::TempDir {
                 task: 3,
                 attempt: 2,
                 job: 14,
+                submit: WF_SUBMIT,
                 workspace: "/w/t3b",
                 calls: vec![bash("just check")],
             },
@@ -136,6 +152,7 @@ fn fixture() -> tempfile::TempDir {
                 task: 4,
                 attempt: 1,
                 job: 15,
+                submit: WF_SUBMIT,
                 workspace: "/w/t4",
                 calls: vec![
                     bash("cat src/a.py 2>/dev/null"),
@@ -147,12 +164,40 @@ fn fixture() -> tempfile::TempDir {
                 task: 5,
                 attempt: 1,
                 job: 16,
+                submit: WF_SUBMIT,
                 workspace: "/w/t5",
                 calls: vec![
                     bash("cat src/a.py"),
                     bash("ls > /dev/null"),
                     bash("echo 'x > src/a.py'"),
                     bash("sed -i 's/1/2/' src/a.py"),
+                ],
+            },
+            Session {
+                task: 6,
+                attempt: 1,
+                job: 17,
+                submit: TOY_SUBMIT,
+                workspace: "/w/t6",
+                calls: vec![
+                    bash("just test"),
+                    bash(
+                        "/opt/toy/target/release/toy submit --outcome needs --report 'which one?'",
+                    ),
+                ],
+            },
+            Session {
+                task: 7,
+                attempt: 1,
+                job: 18,
+                submit: TOY_SUBMIT,
+                workspace: "/w/t7",
+                calls: vec![
+                    file("Edit", "/w/t7/src/a.py"),
+                    bash("just test"),
+                    bash(
+                        "cd /w/t7 && /opt/toy/target/release/toy submit --outcome done --report \"wrote it\"",
+                    ),
                 ],
             },
         ],
@@ -288,6 +333,34 @@ fn a_bash_call_that_writes_a_file_in_the_work_tree_is_the_first_edit() {
         shapes(&shell["reads"]),
         [(String::from("src/a.py"), 2, 2)],
         "cat on a file through Bash is a read, with no Read tool call in either session"
+    );
+}
+
+#[test]
+fn the_submit_the_prompt_named_is_a_call_by_tool_but_not_a_recurring_command_or_a_lookup() {
+    let temp = fixture();
+    let submits = kind(&report(temp.path(), &["--kind", "submits"]), "submits").clone();
+    assert_eq!(
+        submits["by_tool"],
+        json!([
+            {"tool": "Bash", "calls": 4, "share": 4.0 / 5.0},
+            {"tool": "Edit", "calls": 1, "share": 1.0 / 5.0},
+        ]),
+        "a submit is a real call, so the totals keep it"
+    );
+    assert_eq!(
+        shapes(&submits["commands"]),
+        [(String::from("just test"), 2, 2)],
+        "both sessions ran the factory's submit, which the harness asked for, not a missing tool"
+    );
+    assert_eq!(
+        submits["before_first_edit"],
+        json!({
+            "calls": {"median": 0.0, "p90": 1.0},
+            "share": {"median": 0.0, "p90": 1.0},
+            "sessions_without_an_edit": 1,
+        }),
+        "the session that only asked a question looked up one thing before it submitted, not two"
     );
 }
 

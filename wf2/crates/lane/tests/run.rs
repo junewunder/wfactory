@@ -126,6 +126,10 @@ fn a_session_then_a_passing_check_lands_the_sessions_edit_as_wf() {
     assert_eq!(ended[0]["turns"], "3");
     assert_eq!(ended[0]["tool_calls"], "2");
     assert_eq!(ended[0]["workspace"], work_tree.display().to_string());
+    assert_eq!(
+        ended[0]["submit"], "/opt/wf/bin/wf submit",
+        "the session's end names the submit command its prompt told it to run, so report tools can tell that call apart"
+    );
     let tools = capture.named("session.tool");
     assert_eq!(tools[1]["tool"], "Bash");
     assert_eq!(tools[1]["input"], "wf submit --outcome done");

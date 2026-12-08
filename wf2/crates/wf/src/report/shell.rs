@@ -682,6 +682,36 @@ impl Simple {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SubmitCommand(Vec<String>);
+
+impl SubmitCommand {
+    pub fn as_logged(logged: &str) -> Option<SubmitCommand> {
+        let words: Vec<String> = pipelines(logged)
+            .into_iter()
+            .next()?
+            .commands
+            .into_iter()
+            .next()?
+            .command_words()
+            .iter()
+            .map(|word| word.text.clone())
+            .collect();
+        (!words.is_empty()).then_some(SubmitCommand(words))
+    }
+
+    pub fn runs(&self, pipeline: &Pipeline) -> bool {
+        pipeline.commands.first().is_some_and(|simple| {
+            let words = simple.command_words();
+            words.len() >= self.0.len()
+                && words
+                    .iter()
+                    .zip(&self.0)
+                    .all(|(word, said)| &word.text == said)
+        })
+    }
+}
+
 pub fn writes_file(command: &str, workspace: Option<&Path>) -> bool {
     pipelines(command).iter().any(|pipeline| {
         pipeline

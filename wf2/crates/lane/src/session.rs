@@ -131,6 +131,7 @@ pub struct SessionEnded<'a> {
     pub attempt: u32,
     pub job: jobs::JobId,
     pub workspace: &'a Path,
+    pub submit_command: &'a [String],
     pub said: &'a Said,
     pub transcript: &'a Transcript,
 }
@@ -144,6 +145,7 @@ pub fn log_session_ended(ended: &SessionEnded<'_>) {
         said = ended.said.name(),
         job = ended.job.0,
         workspace = %ended.workspace.display(),
+        submit = shell_join(ended.submit_command),
         cost_micro_usd = transcript.cost_micro_usd,
         turns = transcript.turns,
         duration_ms = transcript.duration_ms,
@@ -351,6 +353,7 @@ impl Cx<'_> {
             attempt: self.attempt,
             job: job.id,
             workspace: &job.spec.dir,
+            submit_command: &self.settings.submit_command,
             said: &record.said.clone().into(),
             transcript: &transcript,
         });
