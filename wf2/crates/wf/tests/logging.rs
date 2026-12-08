@@ -75,13 +75,17 @@ fn state_dir_prints_the_resolved_dir_and_logs_its_cmd_span() {
 #[test]
 fn the_guard_flushes_every_row_before_the_process_exits() {
     let temp = tempfile::tempdir().unwrap();
-    assert!(wf(temp.path(), &["add", "flushed"]).status.success());
+    assert!(
+        wf(temp.path(), &["tracker", "add", "flushed"])
+            .status
+            .success()
+    );
     let conn = log_db(temp.path());
     let commands = strings(
         &conn,
         "SELECT command || ':' || ok || ':' || (closed_at IS NOT NULL) FROM command",
     );
-    assert_eq!(commands, vec!["add:1:1"]);
+    assert_eq!(commands, vec!["tracker add:1:1"]);
     let names = strings(&conn, "SELECT name FROM event ORDER BY id");
     assert_eq!(names, vec!["task.added", "cmd.end"]);
 }
@@ -89,8 +93,8 @@ fn the_guard_flushes_every_row_before_the_process_exits() {
 #[test]
 fn every_row_of_one_process_carries_its_invocation() {
     let temp = tempfile::tempdir().unwrap();
-    wf(temp.path(), &["add", "one"]);
-    wf(temp.path(), &["claim", "--holder", "lane"]);
+    wf(temp.path(), &["tracker", "add", "one"]);
+    wf(temp.path(), &["tracker", "claim", "--holder", "lane"]);
     let conn = log_db(temp.path());
     let per_invocation = strings(
         &conn,
@@ -115,7 +119,7 @@ fn every_row_of_one_process_carries_its_invocation() {
     );
     let claim_span = strings(
         &conn,
-        "SELECT invocation FROM command WHERE command = 'claim'",
+        "SELECT invocation FROM command WHERE command = 'tracker claim'",
     );
     assert_eq!(claim_rows, claim_span);
 }
@@ -129,7 +133,10 @@ fn two_processes_at_once_both_land_all_their_rows() {
         for lane in 0..2 {
             scope.spawn(move || {
                 for n in 0..10 {
-                    let output = wf(state_dir, &["add", &format!("lane {lane} task {n}")]);
+                    let output = wf(
+                        state_dir,
+                        &["tracker", "add", &format!("lane {lane} task {n}")],
+                    );
                     assert!(output.status.success(), "{output:?}");
                     let stderr = String::from_utf8(output.stderr).unwrap();
                     assert!(!stderr.contains("warning"), "{stderr}");
@@ -160,7 +167,7 @@ fn two_processes_at_once_both_land_all_their_rows() {
 fn a_log_that_cannot_be_written_warns_once_and_the_command_still_runs() {
     let temp = tempfile::tempdir().unwrap();
     std::fs::create_dir(temp.path().join("log.db")).unwrap();
-    let output = wf(temp.path(), &["add", "unlogged"]);
+    let output = wf(temp.path(), &["tracker", "add", "unlogged"]);
     assert!(output.status.success(), "{output:?}");
     let stderr = String::from_utf8(output.stderr).unwrap();
     assert_eq!(

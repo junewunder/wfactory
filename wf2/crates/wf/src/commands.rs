@@ -8,7 +8,7 @@ use serde_json::{Map, Value};
 use store::Store;
 use tracker::{Claim, Task, TaskId, Tracker, Transition, Wait};
 
-use crate::cli::Command;
+use crate::cli::{Command, TrackerCommand};
 use crate::logging::log_path;
 use crate::output::{Output, Render};
 
@@ -75,64 +75,85 @@ pub fn execute(
         Command::StateDir => out.show(&StateDir {
             state_dir: state_dir.to_path_buf(),
         }),
-        Command::Add { title, body } => {
+        Command::Tracker(command) => execute_tracker(command, state_dir, now, out),
+    };
+    shown.map(|()| ExitCode::SUCCESS)
+}
+
+fn execute_tracker(
+    command: &TrackerCommand,
+    state_dir: &Path,
+    now: Timestamp,
+    out: Output,
+) -> anyhow::Result<()> {
+    match command {
+        TrackerCommand::Add { title, body } => {
             let id = tracker(state_dir, now, |tracker| tracker.add(title, body, now))?;
             out.show(&Added {
                 id,
                 title: title.clone(),
             })
         }
-        Command::List { state } => out.show(&TaskTable(tracker(state_dir, now, |tracker| {
-            tracker.list(*state)
-        })?)),
-        Command::Show { id } => {
+        TrackerCommand::List { state } => {
+            out.show(&TaskTable(tracker(state_dir, now, |tracker| {
+                tracker.list(*state)
+            })?))
+        }
+        TrackerCommand::Show { id } => {
             let (task, transitions) = tracker(state_dir, now, |tracker| tracker.show(TaskId(*id)))?;
             out.show(&Shown { task, transitions })
         }
-        Command::Claim { holder, ttl } => {
+        TrackerCommand::Claim { holder, ttl } => {
             match tracker(state_dir, now, |tracker| tracker.claim(holder, *ttl, now))? {
                 Ok(claim) => out.show(&Claimed(claim)),
                 Err(wait) => out.show(&Waiting { wait }),
             }
         }
-        Command::Renew { id, attempt, ttl } => {
+        TrackerCommand::Renew { id, attempt, ttl } => {
             out.show(&Moved(tracker(state_dir, now, |tracker| {
                 tracker.renew(TaskId(*id), *attempt, *ttl, now)
             })?))
         }
-        Command::Finish { id, attempt, note } => {
+        TrackerCommand::Finish { id, attempt, note } => {
             out.show(&Moved(tracker(state_dir, now, |tracker| {
                 tracker.finish(TaskId(*id), *attempt, note, now)
             })?))
         }
-        Command::Release {
+        TrackerCommand::Release {
             id,
             attempt,
             reason,
         } => out.show(&Moved(tracker(state_dir, now, |tracker| {
             tracker.release(TaskId(*id), *attempt, reason, now)
         })?)),
-        Command::Escalate {
+        TrackerCommand::Escalate {
             id,
             attempt,
             reason,
         } => out.show(&Moved(tracker(state_dir, now, |tracker| {
             tracker.escalate(TaskId(*id), *attempt, reason, now)
         })?)),
-        Command::Requeue { id, note } => out.show(&Moved(tracker(state_dir, now, |tracker| {
-            tracker.requeue(TaskId(*id), note, now)
-        })?)),
-        Command::Park { id, note } => out.show(&Moved(tracker(state_dir, now, |tracker| {
-            tracker.park(TaskId(*id), note, now)
-        })?)),
-        Command::Unpark { id, note } => out.show(&Moved(tracker(state_dir, now, |tracker| {
-            tracker.unpark(TaskId(*id), note, now)
-        })?)),
-        Command::Drop { id, note } => out.show(&Moved(tracker(state_dir, now, |tracker| {
-            tracker.drop_task(TaskId(*id), note, now)
-        })?)),
-    };
-    shown.map(|()| ExitCode::SUCCESS)
+        TrackerCommand::Requeue { id, note } => {
+            out.show(&Moved(tracker(state_dir, now, |tracker| {
+                tracker.requeue(TaskId(*id), note, now)
+            })?))
+        }
+        TrackerCommand::Park { id, note } => {
+            out.show(&Moved(tracker(state_dir, now, |tracker| {
+                tracker.park(TaskId(*id), note, now)
+            })?))
+        }
+        TrackerCommand::Unpark { id, note } => {
+            out.show(&Moved(tracker(state_dir, now, |tracker| {
+                tracker.unpark(TaskId(*id), note, now)
+            })?))
+        }
+        TrackerCommand::Drop { id, note } => {
+            out.show(&Moved(tracker(state_dir, now, |tracker| {
+                tracker.drop_task(TaskId(*id), note, now)
+            })?))
+        }
+    }
 }
 
 pub fn open_store(state_dir: &Path, now: Timestamp) -> anyhow::Result<Store> {

@@ -61,6 +61,63 @@ impl Global {
 
 #[derive(Debug, Subcommand)]
 pub enum Command {
+    #[command(about = "Add, claim, hand back and look at tasks", subcommand)]
+    Tracker(TrackerCommand),
+    #[command(
+        about = "Show logged events, oldest first, or run one read-only SQL query on the log",
+        after_help = "The log is log.db in the state directory, with tables span and event and views transition and command; --sql also sees the state as state.task, state.job, state.transition and state.meta."
+    )]
+    Log {
+        #[arg(
+            long,
+            help = "Only events with this name, such as transition or cmd.end"
+        )]
+        name: Option<String>,
+        #[arg(long, help = "Only events about this task id")]
+        task: Option<i64>,
+        #[arg(long, help = "Only events about this job id")]
+        job: Option<i64>,
+        #[arg(long, value_parser = parse_duration, help = "Only events this recent, such as 90s, 30m or 2h")]
+        since: Option<SignedDuration>,
+        #[arg(
+            long,
+            help = "Only events at this level or more severe: trace, debug, info, warn or error"
+        )]
+        level: Option<tracing::Level>,
+        #[arg(
+            long,
+            default_value_t = 50,
+            help = "Show at most this many of the newest matching events"
+        )]
+        limit: u32,
+        #[arg(long, conflicts_with_all = ["name", "task", "job", "since", "level"], help = "Run this one query instead, read-only, and print its rows")]
+        sql: Option<String>,
+    },
+    #[command(
+        about = "Run commands detached under systemd and follow them to their end",
+        subcommand
+    )]
+    Job(JobCommand),
+    #[command(about = "Print every state machine as a mermaid stateDiagram-v2")]
+    Machines,
+    #[command(about = "Print the state directory this invocation resolves to")]
+    StateDir,
+}
+
+impl Command {
+    pub fn name(&self) -> &'static str {
+        match self {
+            Command::Tracker(tracker) => tracker.name(),
+            Command::Log { .. } => "log",
+            Command::Job(job) => job.name(),
+            Command::Machines => "machines",
+            Command::StateDir => "state-dir",
+        }
+    }
+}
+
+#[derive(Debug, Subcommand)]
+pub enum TrackerCommand {
     #[command(about = "Queue a new task at the back of the line")]
     Add {
         #[arg(help = "A short title for the task")]
@@ -156,66 +213,23 @@ pub enum Command {
         #[arg(long, default_value = "", help = "Why it is dropped")]
         note: String,
     },
-    #[command(
-        about = "Show logged events, oldest first, or run one read-only SQL query on the log",
-        after_help = "The log is log.db in the state directory, with tables span and event and views transition and command; --sql also sees the state as state.task, state.job, state.transition and state.meta."
-    )]
-    Log {
-        #[arg(
-            long,
-            help = "Only events with this name, such as transition or cmd.end"
-        )]
-        name: Option<String>,
-        #[arg(long, help = "Only events about this task id")]
-        task: Option<i64>,
-        #[arg(long, help = "Only events about this job id")]
-        job: Option<i64>,
-        #[arg(long, value_parser = parse_duration, help = "Only events this recent, such as 90s, 30m or 2h")]
-        since: Option<SignedDuration>,
-        #[arg(
-            long,
-            help = "Only events at this level or more severe: trace, debug, info, warn or error"
-        )]
-        level: Option<tracing::Level>,
-        #[arg(
-            long,
-            default_value_t = 50,
-            help = "Show at most this many of the newest matching events"
-        )]
-        limit: u32,
-        #[arg(long, conflicts_with_all = ["name", "task", "job", "since", "level"], help = "Run this one query instead, read-only, and print its rows")]
-        sql: Option<String>,
-    },
-    #[command(
-        about = "Run commands detached under systemd and follow them to their end",
-        subcommand
-    )]
-    Job(JobCommand),
-    #[command(about = "Print every state machine as a mermaid stateDiagram-v2")]
-    Machines,
-    #[command(about = "Print the state directory this invocation resolves to")]
-    StateDir,
 }
 
-impl Command {
+impl TrackerCommand {
     pub fn name(&self) -> &'static str {
         match self {
-            Command::Add { .. } => "add",
-            Command::List { .. } => "list",
-            Command::Show { .. } => "show",
-            Command::Claim { .. } => "claim",
-            Command::Renew { .. } => "renew",
-            Command::Finish { .. } => "finish",
-            Command::Release { .. } => "release",
-            Command::Escalate { .. } => "escalate",
-            Command::Requeue { .. } => "requeue",
-            Command::Park { .. } => "park",
-            Command::Unpark { .. } => "unpark",
-            Command::Drop { .. } => "drop",
-            Command::Log { .. } => "log",
-            Command::Job(job) => job.name(),
-            Command::Machines => "machines",
-            Command::StateDir => "state-dir",
+            TrackerCommand::Add { .. } => "tracker add",
+            TrackerCommand::List { .. } => "tracker list",
+            TrackerCommand::Show { .. } => "tracker show",
+            TrackerCommand::Claim { .. } => "tracker claim",
+            TrackerCommand::Renew { .. } => "tracker renew",
+            TrackerCommand::Finish { .. } => "tracker finish",
+            TrackerCommand::Release { .. } => "tracker release",
+            TrackerCommand::Escalate { .. } => "tracker escalate",
+            TrackerCommand::Requeue { .. } => "tracker requeue",
+            TrackerCommand::Park { .. } => "tracker park",
+            TrackerCommand::Unpark { .. } => "tracker unpark",
+            TrackerCommand::Drop { .. } => "tracker drop",
         }
     }
 }

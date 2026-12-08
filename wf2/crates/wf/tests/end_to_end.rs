@@ -35,18 +35,29 @@ fn failing(state_dir: &Path, args: &[&str]) -> Output {
 fn add_claim_finish_list_and_the_log_agree() {
     let temp = tempfile::tempdir().unwrap();
     let state_dir = temp.path();
-    wf(state_dir, &["add", "first", "--body", "the first body"]);
-    wf(state_dir, &["add", "second"]);
+    wf(
+        state_dir,
+        &["tracker", "add", "first", "--body", "the first body"],
+    );
+    wf(state_dir, &["tracker", "add", "second"]);
 
-    let claim = wf_json(state_dir, &["claim", "--holder", "lane-1"]);
+    let claim = wf_json(state_dir, &["tracker", "claim", "--holder", "lane-1"]);
     assert_eq!(claim["task"]["id"], 1);
     let attempt = claim["attempt"].as_u64().unwrap().to_string();
     wf(
         state_dir,
-        &["finish", "1", "--attempt", &attempt, "--note", "shipped"],
+        &[
+            "tracker",
+            "finish",
+            "1",
+            "--attempt",
+            &attempt,
+            "--note",
+            "shipped",
+        ],
     );
 
-    let list = wf_json(state_dir, &["list"]);
+    let list = wf_json(state_dir, &["tracker", "list"]);
     let states: Vec<(&Value, &Value)> = list
         .as_array()
         .unwrap()
@@ -75,19 +86,22 @@ fn add_claim_finish_list_and_the_log_agree() {
 fn park_and_unpark_through_the_binary() {
     let temp = tempfile::tempdir().unwrap();
     let state_dir = temp.path();
-    wf(state_dir, &["add", "later"]);
-    wf(state_dir, &["add", "now"]);
-    let parked = wf_json(state_dir, &["park", "1", "--note", "after the release"]);
+    wf(state_dir, &["tracker", "add", "later"]);
+    wf(state_dir, &["tracker", "add", "now"]);
+    let parked = wf_json(
+        state_dir,
+        &["tracker", "park", "1", "--note", "after the release"],
+    );
     assert_eq!(parked["state"], "parked");
-    let parked_list = wf_json(state_dir, &["list", "--state", "parked"]);
+    let parked_list = wf_json(state_dir, &["tracker", "list", "--state", "parked"]);
     assert_eq!(parked_list.as_array().unwrap().len(), 1);
-    let claim = wf_json(state_dir, &["claim", "--holder", "lane"]);
+    let claim = wf_json(state_dir, &["tracker", "claim", "--holder", "lane"]);
     assert_eq!(claim["task"]["id"], 2);
-    let unparked = wf_json(state_dir, &["unpark", "1"]);
+    let unparked = wf_json(state_dir, &["tracker", "unpark", "1"]);
     assert_eq!(unparked["state"], "queued");
-    let claim = wf_json(state_dir, &["claim", "--holder", "lane"]);
+    let claim = wf_json(state_dir, &["tracker", "claim", "--holder", "lane"]);
     assert_eq!(claim["task"]["id"], 1);
-    let shown = wf_json(state_dir, &["show", "1"]);
+    let shown = wf_json(state_dir, &["tracker", "show", "1"]);
     let events: Vec<&str> = shown["transitions"]
         .as_array()
         .unwrap()
@@ -100,18 +114,18 @@ fn park_and_unpark_through_the_binary() {
 #[test]
 fn claim_with_nothing_queued_waits_and_exits_zero() {
     let temp = tempfile::tempdir().unwrap();
-    let human = wf(temp.path(), &["claim", "--holder", "lane"]);
+    let human = wf(temp.path(), &["tracker", "claim", "--holder", "lane"]);
     assert_eq!(String::from_utf8(human.stdout).unwrap(), "nothing queued\n");
-    let json = wf_json(temp.path(), &["claim", "--holder", "lane"]);
+    let json = wf_json(temp.path(), &["tracker", "claim", "--holder", "lane"]);
     assert_eq!(json, serde_json::json!({"wait": "empty"}));
 }
 
 #[test]
 fn a_stale_finish_fails_with_the_reason_on_stderr() {
     let temp = tempfile::tempdir().unwrap();
-    wf(temp.path(), &["add", "one"]);
+    wf(temp.path(), &["tracker", "add", "one"]);
     let output = Command::new(env!("CARGO_BIN_EXE_wf"))
-        .args(["finish", "1", "--attempt", "1"])
+        .args(["tracker", "finish", "1", "--attempt", "1"])
         .env("WF_STATE_DIR", temp.path())
         .output()
         .unwrap();
@@ -127,7 +141,7 @@ fn a_stale_finish_fails_with_the_reason_on_stderr() {
         &[
             "log",
             "--sql",
-            "SELECT ok, error FROM command WHERE command = 'finish'",
+            "SELECT ok, error FROM command WHERE command = 'tracker finish'",
         ],
     );
     assert_eq!(ended[0]["ok"], 0);
@@ -143,10 +157,10 @@ fn a_stale_finish_fails_with_the_reason_on_stderr() {
 fn log_task_shows_that_tasks_transitions_and_no_others() {
     let temp = tempfile::tempdir().unwrap();
     let state_dir = temp.path();
-    wf(state_dir, &["add", "one"]);
-    wf(state_dir, &["add", "two"]);
-    wf(state_dir, &["claim", "--holder", "lane"]);
-    wf(state_dir, &["park", "2"]);
+    wf(state_dir, &["tracker", "add", "one"]);
+    wf(state_dir, &["tracker", "add", "two"]);
+    wf(state_dir, &["tracker", "claim", "--holder", "lane"]);
+    wf(state_dir, &["tracker", "park", "2"]);
     let logged = wf_json(state_dir, &["log", "--task", "1"]);
     let seen: Vec<(String, i64)> = logged
         .as_array()
@@ -182,8 +196,8 @@ fn log_task_shows_that_tasks_transitions_and_no_others() {
 fn log_sql_joins_the_state_to_the_transitions() {
     let temp = tempfile::tempdir().unwrap();
     let state_dir = temp.path();
-    wf(state_dir, &["add", "joined"]);
-    wf(state_dir, &["claim", "--holder", "lane"]);
+    wf(state_dir, &["tracker", "add", "joined"]);
+    wf(state_dir, &["tracker", "claim", "--holder", "lane"]);
     let rows = wf_json(
         state_dir,
         &[
@@ -211,7 +225,7 @@ fn log_sql_joins_the_state_to_the_transitions() {
 fn log_sql_cannot_write() {
     let temp = tempfile::tempdir().unwrap();
     let state_dir = temp.path();
-    wf(state_dir, &["add", "kept"]);
+    wf(state_dir, &["tracker", "add", "kept"]);
     let count = |sql: &str| {
         wf_json(state_dir, &["log", "--sql", sql])[0]["n"]
             .as_i64()
@@ -229,4 +243,23 @@ fn log_sql_cannot_write() {
         1
     );
     assert_eq!(count("SELECT count(*) AS n FROM state.task"), 1);
+}
+
+#[test]
+fn tracker_verbs_live_under_tracker_only() {
+    let temp = tempfile::tempdir().unwrap();
+    for verb in ["add", "list", "claim", "finish", "park"] {
+        let refused = failing(temp.path(), &[verb, "x"]);
+        let stderr = String::from_utf8(refused.stderr).unwrap();
+        assert!(
+            stderr.contains("unrecognized subcommand"),
+            "{verb}: {stderr}"
+        );
+    }
+    wf(temp.path(), &["tracker", "add", "x"]);
+    let commands = wf_json(
+        temp.path(),
+        &["log", "--sql", "SELECT command FROM command ORDER BY id"],
+    );
+    assert_eq!(commands[0]["command"], "tracker add");
 }
