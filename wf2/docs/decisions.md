@@ -65,3 +65,15 @@ The tag is the task, attempt and step number, written with the job's row and uni
 ## A session reports by running a command
 
 The session ends by running `submit` with one of four outcomes (done, can't, needs a decision, hands back), and the harness, not the session, commits the work tree as the candidate. A command needs nothing but a shell, so any agent can be the worker. The same function will sit behind an MCP tool later.
+
+## Landing is a push that must fast-forward
+
+The work is rebased onto the remote branch, the landing checks run on that exact commit, and the commit is pushed to the remote branch. The remote refuses a push that is not a fast-forward, so a tree nobody checked cannot land even when something else moved the branch in between: the round is run again. Moving a local `main` instead would leave the owner's own checkout showing files it no longer has. With one lane this needs no lock. A second lane needs one, so the expensive check runs once per landing.
+
+## A lane stops only by being killed
+
+There is no graceful shutdown to get wrong. Sessions and checks are jobs of their own, so they keep running while the lane is down, and a lane that starts again replays its claim from the journal and picks them up. The recovery path is the ordinary path, run on every restart and by the crash tests at every step.
+
+## A factory is a crate
+
+Chosen by the owner. A factory is a small Rust program that names its kinds of task and the function that works each, and builds its own command-line tool with every `wf` command in it. The compiler checks a factory's program, and the types carry the rule that only checked work can land. The cost: a Rust toolchain wherever a factory is built.

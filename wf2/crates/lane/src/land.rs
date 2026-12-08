@@ -1,0 +1,219 @@
+use serde::{Deserialize, Serialize};
+
+use crate::check::{Check, Checked, Findings, Verdict};
+use crate::git::{AUTHOR, failed};
+use crate::session::Candidate;
+use crate::workspace::Workspace;
+use crate::{Cx, Error, Stop};
+
+pub const LAND_ROUNDS: u32 = 3;
+pub const MOVED_WITHOUT_LANDING_CHECK: &str = "the branch moved and no landing check was given";
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Landed {
+    pub(crate) commit: String,
+}
+
+impl Landed {
+    pub fn commit(&self) -> &str {
+        &self.commit
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Refusal {
+    Conflict { onto: String },
+    Failed(Findings),
+    NoVerdict { check: String, why: String },
+    KeptMoving { rounds: u32 },
+}
+
+impl Refusal {
+    pub fn name(&self) -> &'static str {
+        match self {
+            Refusal::Conflict { .. } => "conflict",
+            Refusal::Failed(_) => "failed",
+            Refusal::NoVerdict { .. } => "no_verdict",
+            Refusal::KeptMoving { .. } => "kept_moving",
+        }
+    }
+}
+
+#[derive(Serialize)]
+struct RebaseInput<'a> {
+    round: u32,
+    remote: &'a str,
+    branch: &'a str,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "rebase", rename_all = "snake_case")]
+enum Rebased {
+    Conflict {
+        onto: String,
+    },
+    Onto {
+        head: String,
+        onto: String,
+        changed: bool,
+    },
+}
+
+#[derive(Serialize)]
+struct PushInput<'a> {
+    commit: &'a str,
+    onto: &'a str,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "push", rename_all = "snake_case")]
+enum Pushed {
+    Landed { already: bool },
+    Moved,
+}
+
+impl Cx<'_> {
+    pub fn land(
+        &mut self,
+        workspace: &Workspace,
+        checked: Checked,
+        checks: &[Check],
+    ) -> Result<Result<Landed, Refusal>, Stop> {
+        let started = self.clock.now();
+        let mut from = checked.commit().to_owned();
+        let mut rounds = 0;
+        let ended = loop {
+            if rounds == LAND_ROUNDS {
+                break Err(Refusal::KeptMoving { rounds });
+            }
+            let input = RebaseInput {
+                round: rounds,
+                remote: &self.repo.remote,
+                branch: &self.repo.branch,
+            };
+            rounds += 1;
+            let rebased: Rebased = self.step("rebase", &input, |cx, in_flight| {
+                Ok(cx.rebase(workspace, &from, in_flight.resuming)?)
+            })?;
+            let (head, onto, changed) = match rebased {
+                Rebased::Conflict { onto } => break Err(Refusal::Conflict { onto }),
+                Rebased::Onto {
+                    head,
+                    onto,
+                    changed,
+                } => (head, onto, changed),
+            };
+            if checks.is_empty() {
+                if changed {
+                    break Err(Refusal::NoVerdict {
+                        check: String::new(),
+                        why: String::from(MOVED_WITHOUT_LANDING_CHECK),
+                    });
+                }
+            } else {
+                match self.check(workspace, &Candidate::of(head.clone()), checks)? {
+                    Verdict::Pass(_) => {}
+                    Verdict::Fail(findings) => break Err(Refusal::Failed(findings)),
+                    Verdict::NoVerdict { check, why } => {
+                        break Err(Refusal::NoVerdict { check, why });
+                    }
+                }
+            }
+            let input = PushInput {
+                commit: &head,
+                onto: &onto,
+            };
+            let pushed: Pushed =
+                self.step("push", &input, |cx, _| Ok(cx.push(workspace, &head)?))?;
+            match pushed {
+                Pushed::Landed { .. } => break Ok(Landed { commit: head }),
+                Pushed::Moved => from = head,
+            }
+        };
+        let (commit, refusal) = match &ended {
+            Ok(landed) => (Some(landed.commit.as_str()), None),
+            Err(refusal) => (None, Some(refusal.name())),
+        };
+        tracing::info!(
+            name: "land.ended",
+            task = self.task.id.0,
+            attempt = self.attempt,
+            landed = ended.is_ok(),
+            commit,
+            refusal,
+            rounds,
+            ms = self.clock.now().duration_since(started).as_millis(),
+            "land.ended"
+        );
+        Ok(ended)
+    }
+
+    fn rebase(&self, workspace: &Workspace, from: &str, resuming: bool) -> Result<Rebased, Error> {
+        let git = self.git();
+        let path = &workspace.path;
+        if resuming {
+            if git.rebasing(path)? {
+                git.run(path, &["rebase", "--abort"])?;
+            }
+            git.run(path, &["reset", "-q", "--hard", from])?;
+        } else {
+            let head = git.head(path)?;
+            let clean = git.is_clean(path)?;
+            if head != from || !clean {
+                return Err(Error::NotLandable {
+                    path: path.clone(),
+                    head,
+                    clean,
+                    checked: from.to_owned(),
+                });
+            }
+        }
+        git.run(path, &["fetch", "-q", &self.repo.remote])?;
+        let upstream = format!("{}/{}", self.repo.remote, self.repo.branch);
+        let onto = git.run(path, &["rev-parse", &upstream])?;
+        let mut args: Vec<&str> = AUTHOR.to_vec();
+        args.extend(["rebase", "-q", &upstream]);
+        let ran = git.ran(path, &args)?;
+        if ran.code != Some(0) {
+            if git.rebasing(path)? {
+                git.run(path, &["rebase", "--abort"])?;
+                return Ok(Rebased::Conflict { onto });
+            }
+            return Err(failed(path, &args, &ran).into());
+        }
+        let head = git.head(path)?;
+        Ok(Rebased::Onto {
+            changed: head != from,
+            head,
+            onto,
+        })
+    }
+
+    fn push(&self, workspace: &Workspace, commit: &str) -> Result<Pushed, Error> {
+        let git = self.git();
+        let path = &workspace.path;
+        let remote = self.repo.remote.as_str();
+        git.run(path, &["fetch", "-q", remote])?;
+        let upstream = format!("{remote}/{}", self.repo.branch);
+        let contains = ["merge-base", "--is-ancestor", commit, &upstream];
+        let ran = git.ran(path, &contains)?;
+        match ran.code {
+            Some(0) => return Ok(Pushed::Landed { already: true }),
+            Some(1) => {}
+            _ => return Err(failed(path, &contains, &ran).into()),
+        }
+        let refspec = format!("{commit}:refs/heads/{}", self.repo.branch);
+        let push = ["push", "-q", remote, &refspec];
+        let ran = git.ran(path, &push)?;
+        if ran.code == Some(0) {
+            return Ok(Pushed::Landed { already: false });
+        }
+        let refused = ran.stderr.contains("[rejected]")
+            && (ran.stderr.contains("non-fast-forward") || ran.stderr.contains("fetch first"));
+        if refused {
+            Ok(Pushed::Moved)
+        } else {
+            Err(failed(path, &push, &ran).into())
+        }
+    }
+}

@@ -30,4 +30,15 @@ pub enum Error {
     },
     #[error("this session's task has moved on: nothing was recorded")]
     MovedOn,
+    #[error(
+        "cannot land from {}: the work tree must be clean and at {checked}, and it is at {head}{}",
+        path.display(),
+        if *clean { "" } else { " with changes" }
+    )]
+    NotLandable {
+        path: PathBuf,
+        head: String,
+        clean: bool,
+        checked: String,
+    },
 }

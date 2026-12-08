@@ -77,10 +77,16 @@ impl Reader {
         let mut rows = self
             .conn
             .prepare(
-                "SELECT id, at, level, target, name, span, invocation, fields FROM event
+                "WITH RECURSIVE about_task(id) AS (
+                   SELECT id FROM span WHERE ?2 IS NOT NULL AND json_extract(fields, '$.task') = ?2
+                   UNION SELECT span.id FROM span JOIN about_task ON span.parent = about_task.id
+                 )
+                 SELECT id, at, level, target, name, span, invocation, fields FROM event
                  WHERE (?1 IS NULL OR name = ?1)
                    AND (?2 IS NULL OR (json_extract(fields, '$.machine') = 'task'
-                                       AND json_extract(fields, '$.id') = ?2))
+                                       AND json_extract(fields, '$.id') = ?2)
+                                   OR json_extract(fields, '$.task') = ?2
+                                   OR span IN (SELECT id FROM about_task))
                    AND (?6 IS NULL OR (json_extract(fields, '$.machine') = 'job'
                                        AND json_extract(fields, '$.id') = ?6))
                    AND (?3 IS NULL OR at >= ?3)

@@ -95,16 +95,18 @@ impl Git {
         if ran.code == Some(0) {
             Ok(ran.stdout.trim_end().to_owned())
         } else {
-            Err(GitError::Failed {
-                args: args.join(" "),
-                dir: dir.to_path_buf(),
-                code: ran.code.map_or_else(
-                    || String::from("a signal"),
-                    |code| format!("exit code {code}"),
-                ),
-                stderr: ran.stderr.trim().to_owned(),
-            })
+            Err(failed(dir, args, &ran))
         }
+    }
+
+    pub fn rebasing(&self, dir: &Path) -> Result<bool, GitError> {
+        for state in ["rebase-merge", "rebase-apply"] {
+            let path = PathBuf::from(self.run(dir, &["rev-parse", "--git-path", state])?);
+            if dir.join(path).exists() {
+                return Ok(true);
+            }
+        }
+        Ok(false)
     }
 
     pub fn head(&self, dir: &Path) -> Result<String, GitError> {
@@ -124,6 +126,18 @@ impl Git {
         args.extend(["commit", "-q", "-m", message]);
         self.run(dir, &args)?;
         Ok(true)
+    }
+}
+
+pub fn failed(dir: &Path, args: &[&str], ran: &Ran) -> GitError {
+    GitError::Failed {
+        args: args.join(" "),
+        dir: dir.to_path_buf(),
+        code: ran.code.map_or_else(
+            || String::from("a signal"),
+            |code| format!("exit code {code}"),
+        ),
+        stderr: ran.stderr.trim().to_owned(),
     }
 }
 

@@ -73,7 +73,10 @@ pub enum Command {
             help = "Only events with this name, such as transition or cmd.end"
         )]
         name: Option<String>,
-        #[arg(long, help = "Only events about this task id")]
+        #[arg(
+            long,
+            help = "Only events about this task id: its transitions, and events carrying it or logged inside a span that carries it"
+        )]
         task: Option<i64>,
         #[arg(long, help = "Only events about this job id")]
         job: Option<i64>,

@@ -6,6 +6,7 @@ mod clock;
 mod error;
 mod git;
 mod journal;
+mod land;
 mod run;
 mod session;
 mod submit;
@@ -21,11 +22,14 @@ use os::Os;
 use store::Store;
 use tracker::{Claim, Task, TaskId};
 
-pub use crate::check::{Check, Checked, Findings, Judged, Verdict, verdict_of};
+pub use crate::check::{
+    Check, Checked, Findings, Judged, NO_CHECKS, NOT_AT_CANDIDATE, Verdict, verdict_of,
+};
 pub use crate::claude::{ClaudeCode, parse_stream_json};
 pub use crate::clock::{Clock, OnSleep, VirtualClock};
 pub use crate::error::Error;
 pub use crate::git::GitError;
+pub use crate::land::{LAND_ROUNDS, Landed, MOVED_WITHOUT_LANDING_CHECK, Refusal};
 pub use crate::run::{Settle, Settled, run, settle_of};
 pub use crate::session::{
     Ask, Candidate, FOOTER, Said, SessionEnv, ToolCall, Transcript, Worker, prompt_with_footer,
@@ -97,7 +101,7 @@ pub type Program = fn(&mut Cx<'_>, &Task) -> Result<Outcome, Stop>;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Outcome {
-    Landed { commit: String },
+    Landed(Landed),
     HandedBack { why: String },
     Cant { why: String },
     Needs { question: String },

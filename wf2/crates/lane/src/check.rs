@@ -16,6 +16,7 @@ use crate::{Cx, Error, Stop};
 
 pub const OUTPUT_TAIL_BYTES: u64 = 4000;
 pub const NOT_AT_CANDIDATE: &str = "the workspace is not at the candidate";
+pub const NO_CHECKS: &str = "no checks were given";
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Check {
@@ -124,6 +125,12 @@ impl Cx<'_> {
         candidate: &Candidate,
         checks: &[Check],
     ) -> Result<Verdict, Stop> {
+        if checks.is_empty() {
+            return Ok(Verdict::NoVerdict {
+                check: String::new(),
+                why: String::from(NO_CHECKS),
+            });
+        }
         let mut passed = Vec::new();
         for check in checks {
             let input = CheckInput {

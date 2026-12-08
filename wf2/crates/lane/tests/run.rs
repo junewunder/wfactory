@@ -27,9 +27,10 @@ fn a_session_then_a_passing_check_lands_the_sessions_edit_as_wf() {
             &claim,
         )
     });
-    let Ok(Outcome::Landed { commit }) = &settled.ended else {
+    let Ok(Outcome::Landed(landed)) = &settled.ended else {
         panic!("{settled:?}");
     };
+    let commit = &landed.commit().to_owned();
     assert_eq!(
         settled.settle,
         Settle::Finish {
@@ -48,9 +49,10 @@ fn a_session_then_a_passing_check_lands_the_sessions_edit_as_wf() {
         support::git(&harness.root, &["show", &format!("{commit}:{GREETING}")]),
         "hello, world"
     );
-    assert_eq!(
-        support::git(&harness.root, &["rev-parse", "wf/task-1"]),
-        *commit
+    assert_eq!(support::remote_head(&harness), *commit);
+    assert!(
+        support::git(&harness.root, &["branch", "--list", "wf/task-1"]).is_empty(),
+        "the landed task's branch is deleted"
     );
     assert_eq!(
         effects(&harness),
@@ -58,6 +60,8 @@ fn a_session_then_a_passing_check_lands_the_sessions_edit_as_wf() {
             (1, 0, String::from("workspace"), true),
             (1, 1, String::from("session"), true),
             (1, 2, String::from("check"), true),
+            (1, 3, String::from("rebase"), true),
+            (1, 4, String::from("push"), true),
         ]
     );
     let sessions = starts_of(&harness, "claude");
@@ -110,8 +114,12 @@ fn a_session_then_a_passing_check_lands_the_sessions_edit_as_wf() {
     let tools = capture.named("session.tool");
     assert_eq!(tools[1]["tool"], "Bash");
     assert_eq!(tools[1]["input"], "wf submit --outcome done");
-    assert_eq!(capture.named("step.started").len(), 3);
-    assert_eq!(capture.named("step.finished").len(), 3);
+    assert_eq!(capture.named("step.started").len(), 5);
+    assert_eq!(capture.named("step.finished").len(), 5);
+    let land = capture.named("land.ended");
+    assert_eq!(land.len(), 1);
+    assert_eq!(land[0]["landed"], "true");
+    assert_eq!(land[0]["rounds"], "1");
     assert_eq!(capture.named("check.ended")[0]["verdict"], "pass");
     let run_ended = capture.named("run.ended");
     assert_eq!(run_ended.len(), 1);
@@ -129,9 +137,11 @@ fn fix_until_green(cx: &mut Cx<'_>, task: &Task) -> Result<Outcome, Stop> {
         };
         match cx.check(&workspace, &candidate, &greeting_checks())? {
             Verdict::Pass(checked) => {
-                return Ok(Outcome::Landed {
-                    commit: checked.commit().to_owned(),
-                });
+                return Ok(support::outcome_of_land(cx.land(
+                    &workspace,
+                    checked,
+                    &[],
+                )?));
             }
             Verdict::Fail(findings) => {
                 prompt = format!(
@@ -164,7 +174,18 @@ fn a_failing_check_feeds_its_findings_to_a_second_session_in_the_same_attempt() 
         "{settled:?}"
     );
     let kinds: Vec<String> = effects(&harness).into_iter().map(|row| row.2).collect();
-    assert_eq!(kinds, ["workspace", "session", "check", "session", "check"]);
+    assert_eq!(
+        kinds,
+        [
+            "workspace",
+            "session",
+            "check",
+            "session",
+            "check",
+            "rebase",
+            "push"
+        ]
+    );
     let sessions = starts_of(&harness, "claude");
     assert_eq!(sessions.len(), 2);
     assert!(
@@ -175,11 +196,8 @@ fn a_failing_check_feeds_its_findings_to_a_second_session_in_the_same_attempt() 
         sessions[1].command[2]
     );
     assert_eq!(
-        support::git(
-            &harness.root,
-            &["rev-list", "--count", "origin/main..wf/task-1"]
-        ),
-        "2"
+        support::git(&harness.origin, &["rev-list", "--count", "main"]),
+        "3"
     );
 }
 
@@ -195,7 +213,7 @@ fn a_finished_run_replays_from_its_journal_without_starting_or_committing_anythi
         &claim,
     );
     let starts = harness.os.starts().len();
-    let commits = support::git(&harness.root, &["rev-list", "--count", "wf/task-1"]);
+    let remote = support::remote_head(&harness);
     let mut setup = harness.setup(&mut store, &harness.worker);
     let (again, capture) = captured(|| {
         let mut cx = Cx::new(&mut setup, &claim);
@@ -203,16 +221,18 @@ fn a_finished_run_replays_from_its_journal_without_starting_or_committing_anythi
     });
     assert_eq!(again.unwrap(), first.ended.unwrap());
     assert_eq!(harness.os.starts().len(), starts);
-    assert_eq!(
-        support::git(&harness.root, &["rev-list", "--count", "wf/task-1"]),
-        commits
-    );
+    assert_eq!(support::remote_head(&harness), remote);
+    assert!(capture.named("git.run").is_empty());
+    assert!(!harness.state_dir.join("work").join("task-1-a1").exists());
     let replayed: Vec<String> = capture
         .named("step.replayed")
         .into_iter()
         .map(|fields| fields["kind"].clone())
         .collect();
-    assert_eq!(replayed, ["workspace", "session", "check"]);
+    assert_eq!(
+        replayed,
+        ["workspace", "session", "check", "rebase", "push"]
+    );
     assert!(capture.named("step.started").is_empty());
 }
 
@@ -233,7 +253,7 @@ fn session_with_another_prompt(cx: &mut Cx<'_>, _task: &Task) -> Result<Outcome,
 }
 
 #[test]
-fn a_program_whose_second_step_differs_from_the_journal_diverges_and_is_released() {
+fn a_program_whose_second_step_differs_from_the_journal_diverges_and_is_escalated() {
     let harness = Harness::new();
     let claim = harness.claim("fix the greeting");
     harness.plan(SessionPlan::done("hello, world"));
@@ -265,17 +285,20 @@ fn a_program_whose_second_step_differs_from_the_journal_diverges_and_is_released
         program.starts_with("session {\"prompt\":\"Something else"),
         "{program}"
     );
-    let reason = settled.ended.as_ref().unwrap_err().to_string();
+    let reason = format!(
+        "the program diverged from its journal: {}",
+        settled.ended.as_ref().unwrap_err()
+    );
     assert_eq!(
         settled.settle,
-        Settle::Release {
+        Settle::Escalate {
             reason: reason.clone()
         }
     );
     let (task, transitions) = Tracker::new(&mut harness.store())
         .show(claim.task.id)
         .unwrap();
-    assert_eq!(task.state, State::Queued);
+    assert_eq!(task.state, State::Stuck);
     assert_eq!(transitions.last().unwrap().note, reason);
     assert_eq!(starts_of(&harness, "claude").len(), 1);
 }

@@ -1,0 +1,319 @@
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
+mod support;
+
+use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+
+use jiff::{SignedDuration, Timestamp};
+use lane::{
+    Check, Checked, Clock, Cx, Landed, MOVED_WITHOUT_LANDING_CHECK, NO_CHECKS, Outcome, Refusal,
+    Verdict,
+};
+use machines::task::State;
+use support::{
+    GREETING, Harness, SessionPlan, captured, check, effects, exited, fix_and_gate, fix_and_land,
+    greeting_checks, push_elsewhere, remote_file, remote_head, starts_of,
+};
+
+fn landing_checks() -> Vec<Check> {
+    let mut checks = greeting_checks();
+    checks.push(check("suite", "suite"));
+    checks
+}
+
+struct Landing {
+    landed: Result<Landed, Refusal>,
+    checked: Checked,
+    work_tree: PathBuf,
+}
+
+fn land_after_gate(harness: &Harness, between: impl FnOnce(), checks: &[Check]) -> Landing {
+    let claim = harness.claim("fix the greeting");
+    harness.plan(SessionPlan::done("hello, world"));
+    let mut store = harness.store();
+    let mut setup = harness.setup(&mut store, &harness.worker);
+    let mut cx = Cx::new(&mut setup, &claim);
+    let (workspace, checked) = fix_and_gate(&mut cx, &claim.task).unwrap().unwrap();
+    between();
+    let landed = cx.land(&workspace, checked.clone(), checks).unwrap();
+    Landing {
+        landed,
+        checked,
+        work_tree: workspace.path,
+    }
+}
+
+fn kinds(harness: &Harness) -> Vec<String> {
+    effects(harness).into_iter().map(|row| row.2).collect()
+}
+
+fn rebase_in_progress(work_tree: &std::path::Path) -> bool {
+    ["rebase-merge", "rebase-apply"].iter().any(|state| {
+        work_tree
+            .join(support::git(work_tree, &["rev-parse", "--git-path", state]))
+            .exists()
+    })
+}
+
+#[test]
+fn lands_the_candidate_itself_when_the_remote_did_not_move_and_runs_a_gate_check_once() {
+    let harness = Harness::new();
+    harness.check_ends("suite", vec![exited(0)]);
+    let claim = harness.claim("fix the greeting");
+    harness.plan(SessionPlan::done("hello, world"));
+    let mut store = harness.store();
+    let (settled, capture) = captured(|| {
+        lane::run(
+            &mut harness.setup(&mut store, &harness.worker),
+            fix_and_land,
+            &claim,
+        )
+    });
+    let Ok(Outcome::Landed(landed)) = &settled.ended else {
+        panic!("{settled:?}");
+    };
+    assert_eq!(
+        kinds(&harness),
+        [
+            "workspace",
+            "session",
+            "check",
+            "rebase",
+            "check",
+            "check",
+            "push"
+        ]
+    );
+    assert_eq!(remote_head(&harness), landed.commit());
+    assert_eq!(
+        support::git(&harness.origin, &["log", "-1", "--format=%s", "main"]),
+        "task 1: fix the greeting"
+    );
+    assert_eq!(starts_of(&harness, "check-greeting").len(), 1);
+    assert_eq!(starts_of(&harness, "suite").len(), 1);
+    assert_eq!(capture.named("check.reused").len(), 1);
+    assert_eq!(harness.task(&claim).state, State::Done);
+    let ended = capture.named("land.ended");
+    assert_eq!(ended[0]["commit"], landed.commit());
+}
+
+#[test]
+fn a_remote_that_moved_without_a_conflict_is_rebased_onto_checked_again_and_pushed() {
+    let harness = Harness::new();
+    harness.check_ends("suite", vec![exited(0)]);
+    let origin = harness.origin.clone();
+    let landing = land_after_gate(
+        &harness,
+        || push_elsewhere(&origin, "other.txt", "from elsewhere"),
+        &landing_checks(),
+    );
+    let landed = landing.landed.unwrap();
+    assert_ne!(landed.commit(), landing.checked.commit());
+    assert_eq!(remote_head(&harness), landed.commit());
+    assert_eq!(remote_file(&harness, GREETING), "hello, world");
+    assert_eq!(remote_file(&harness, "other.txt"), "from elsewhere");
+    assert_eq!(starts_of(&harness, "check-greeting").len(), 2);
+    assert_eq!(starts_of(&harness, "suite").len(), 1);
+    assert_eq!(
+        support::git(&landing.work_tree, &["rev-parse", "HEAD"]),
+        landed.commit()
+    );
+}
+
+#[test]
+fn a_conflict_is_refused_with_the_tree_clean_and_the_branch_at_the_candidate() {
+    let harness = Harness::new();
+    let origin = harness.origin.clone();
+    let landing = land_after_gate(
+        &harness,
+        || push_elsewhere(&origin, GREETING, "hi there"),
+        &landing_checks(),
+    );
+    let elsewhere = remote_head(&harness);
+    assert_eq!(landing.landed, Err(Refusal::Conflict { onto: elsewhere }));
+    assert!(support::git(&landing.work_tree, &["status", "--porcelain"]).is_empty());
+    assert!(!rebase_in_progress(&landing.work_tree));
+    assert_eq!(
+        support::git(&harness.root, &["rev-parse", "wf/task-1"]),
+        landing.checked.commit()
+    );
+    assert_eq!(remote_file(&harness, GREETING), "hi there");
+    assert!(starts_of(&harness, "suite").is_empty());
+    assert_eq!(kinds(&harness).last().unwrap(), "rebase");
+}
+
+#[test]
+fn a_landing_check_that_fails_is_refused_and_nothing_is_pushed() {
+    let harness = Harness::new();
+    harness.check_ends("suite", vec![exited(1)]);
+    let before = remote_head(&harness);
+    let landing = land_after_gate(&harness, || {}, &landing_checks());
+    let Err(Refusal::Failed(findings)) = landing.landed else {
+        panic!("{:?}", landing.landed);
+    };
+    assert_eq!((findings.check.as_str(), findings.exit), ("suite", Some(1)));
+    assert_eq!(remote_head(&harness), before);
+    assert!(!kinds(&harness).contains(&String::from("push")));
+}
+
+#[test]
+fn a_remote_that_moves_between_the_rebase_and_the_push_is_landed_in_a_second_round() {
+    let harness = Harness::new();
+    let origin = harness.origin.clone();
+    let pushed = AtomicBool::new(false);
+    harness.check_does("suite", move |_| {
+        if !pushed.swap(true, Ordering::SeqCst) {
+            push_elsewhere(&origin, "other.txt", "raced");
+        }
+        vec![exited(0)]
+    });
+    let (landing, capture) = captured(|| land_after_gate(&harness, || {}, &landing_checks()));
+    let landed = landing.landed.unwrap();
+    assert_eq!(remote_head(&harness), landed.commit());
+    assert_eq!(remote_file(&harness, "other.txt"), "raced");
+    assert_eq!(remote_file(&harness, GREETING), "hello, world");
+    assert_eq!(
+        kinds(&harness)[3..],
+        [
+            "rebase", "check", "check", "push", "rebase", "check", "check", "push"
+        ]
+    );
+    assert_eq!(starts_of(&harness, "suite").len(), 2);
+    assert_eq!(capture.named("land.ended")[0]["rounds"], "2");
+}
+
+#[test]
+fn a_remote_that_moves_before_every_push_is_refused_after_three_rounds() {
+    let harness = Harness::new();
+    let origin = harness.origin.clone();
+    let races = AtomicU32::new(0);
+    harness.check_does("suite", move |_| {
+        let n = races.fetch_add(1, Ordering::SeqCst);
+        push_elsewhere(&origin, &format!("race-{n}.txt"), "raced");
+        vec![exited(0)]
+    });
+    let landing = land_after_gate(&harness, || {}, &landing_checks());
+    assert_eq!(landing.landed, Err(Refusal::KeptMoving { rounds: 3 }));
+    assert_eq!(starts_of(&harness, "suite").len(), 3);
+    assert_eq!(
+        support::git(
+            &harness.origin,
+            &["log", "--format=%s", "--grep", "task 1", "main"]
+        ),
+        ""
+    );
+}
+
+#[test]
+fn without_landing_checks_a_moved_remote_is_no_verdict() {
+    let harness = Harness::new();
+    let origin = harness.origin.clone();
+    let landing = land_after_gate(
+        &harness,
+        || push_elsewhere(&origin, "other.txt", "moved"),
+        &[],
+    );
+    assert_eq!(
+        landing.landed,
+        Err(Refusal::NoVerdict {
+            check: String::new(),
+            why: String::from(MOVED_WITHOUT_LANDING_CHECK)
+        })
+    );
+    assert!(!kinds(&harness).contains(&String::from("push")));
+}
+
+struct PanicsOncePushed {
+    inner: Arc<lane::VirtualClock>,
+    origin: PathBuf,
+    before: String,
+    armed: AtomicBool,
+}
+
+impl Clock for PanicsOncePushed {
+    fn now(&self) -> Timestamp {
+        if self.armed.load(Ordering::SeqCst)
+            && support::git(&self.origin, &["rev-parse", "main"]) != self.before
+        {
+            self.armed.store(false, Ordering::SeqCst);
+            panic!("the lane died after the push and before its result was written");
+        }
+        self.inner.now()
+    }
+
+    fn sleep(&self, duration: SignedDuration) {
+        self.inner.sleep(duration);
+    }
+}
+
+#[test]
+fn a_crash_after_the_push_is_found_landed_on_resume_and_pushes_nothing() {
+    let harness = Harness::new();
+    harness.check_ends("suite", vec![exited(0)]);
+    let claim = harness.claim("fix the greeting");
+    harness.plan(SessionPlan::done("hello, world"));
+    let clock = PanicsOncePushed {
+        inner: harness.clock.clone(),
+        origin: harness.origin.clone(),
+        before: remote_head(&harness),
+        armed: AtomicBool::new(true),
+    };
+    let crashed = catch_unwind(AssertUnwindSafe(|| {
+        let mut store = harness.store();
+        lane::run(
+            &mut harness.setup_on(&mut store, &harness.worker, &clock),
+            fix_and_land,
+            &claim,
+        )
+    }));
+    assert!(crashed.is_err());
+    let landed_by_the_crashed_run = remote_head(&harness);
+    assert!(!effects(&harness).last().unwrap().3);
+    let mut store = harness.store();
+    let (settled, capture) = captured(|| {
+        lane::run(
+            &mut harness.setup(&mut store, &harness.worker),
+            fix_and_land,
+            &claim,
+        )
+    });
+    let Ok(Outcome::Landed(landed)) = &settled.ended else {
+        panic!("{settled:?}");
+    };
+    assert_eq!(landed.commit(), landed_by_the_crashed_run);
+    let pushes: Vec<_> = capture
+        .named("git.run")
+        .into_iter()
+        .filter(|fields| fields["args"].starts_with("push"))
+        .collect();
+    assert!(pushes.is_empty(), "{pushes:?}");
+    assert!(effects(&harness).iter().all(|row| row.3));
+    assert_eq!(starts_of(&harness, "suite").len(), 1);
+    assert_eq!(harness.task(&claim).state, State::Done);
+}
+
+#[test]
+fn checking_against_no_checks_is_no_verdict() {
+    let harness = Harness::new();
+    let claim = harness.claim("fix the greeting");
+    harness.plan(SessionPlan::done("hello, world"));
+    let mut store = harness.store();
+    let mut setup = harness.setup(&mut store, &harness.worker);
+    let mut cx = Cx::new(&mut setup, &claim);
+    let workspace = cx.workspace().unwrap();
+    let lane::Said::Done { candidate, .. } = cx.session(&workspace, &support::ask("fix")).unwrap()
+    else {
+        panic!("not done");
+    };
+    assert_eq!(
+        cx.check(&workspace, &candidate, &[]).unwrap(),
+        Verdict::NoVerdict {
+            check: String::new(),
+            why: String::from(NO_CHECKS)
+        }
+    );
+    assert!(starts_of(&harness, "check-greeting").is_empty());
+}

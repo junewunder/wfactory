@@ -3,13 +3,13 @@
 use std::collections::{BTreeMap, VecDeque};
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 
 use jiff::{SignedDuration, Timestamp};
 use lane::{
-    Ask, Check, ClaudeCode, Clock, Outcome, Repo, Said, SessionEnv, Settings, Setup, Stop,
-    Submitted, Transcript, Verdict, VirtualClock, Worker,
+    Ask, Check, Checked, ClaudeCode, Clock, Landed, Outcome, Refusal, Repo, Said, SessionEnv,
+    Settings, Setup, Stop, Submitted, Transcript, Verdict, VirtualClock, Worker, Workspace,
 };
 use os::{End, How, JobSpec, Observed, Scripted};
 use store::Store;
@@ -46,6 +46,8 @@ pub fn git(dir: &Path, args: &[&str]) -> String {
     assert!(output.status.success(), "git {args:?}: {output:?}");
     String::from_utf8(output.stdout).unwrap().trim().to_owned()
 }
+
+pub type CheckBehaviour = Arc<dyn Fn(&JobSpec) -> Vec<Observed> + Send + Sync>;
 
 pub fn ended(how: How) -> Observed {
     Observed::Ended(End {
@@ -107,7 +109,7 @@ pub struct Harness {
     pub clock: Arc<VirtualClock>,
     pub worker: ClaudeCode,
     pub sessions: Arc<Mutex<VecDeque<SessionPlan>>>,
-    pub checks: Arc<Mutex<BTreeMap<String, Vec<Observed>>>>,
+    pub checks: Arc<Mutex<BTreeMap<String, CheckBehaviour>>>,
 }
 
 impl Harness {
@@ -207,7 +209,30 @@ impl Harness {
     }
 
     pub fn check_ends(&self, command: &str, then: Vec<Observed>) {
-        self.checks.lock().unwrap().insert(command.to_owned(), then);
+        self.check_does(command, move |_| then.clone());
+    }
+
+    pub fn check_does(
+        &self,
+        command: &str,
+        behave: impl Fn(&JobSpec) -> Vec<Observed> + Send + Sync + 'static,
+    ) {
+        self.checks
+            .lock()
+            .unwrap()
+            .insert(command.to_owned(), Arc::new(behave));
+    }
+
+    pub fn setup_on<'a>(
+        &'a self,
+        store: &'a mut Store,
+        worker: &'a dyn Worker,
+        clock: &'a dyn Clock,
+    ) -> Setup<'a> {
+        Setup {
+            clock,
+            ..self.setup(store, worker)
+        }
     }
 
     fn behave(&self) {
@@ -252,7 +277,7 @@ fn act(plan: &SessionPlan, spec: &JobSpec, db: &Path, now: Timestamp) {
     }
 }
 
-fn check_acts(spec: &JobSpec, checks: &Mutex<BTreeMap<String, Vec<Observed>>>) -> Vec<Observed> {
+fn check_acts(spec: &JobSpec, checks: &Mutex<BTreeMap<String, CheckBehaviour>>) -> Vec<Observed> {
     let command = spec.command.join(" ");
     if command == "check-greeting" {
         let greeting = std::fs::read_to_string(spec.dir.join(GREETING)).unwrap();
@@ -274,12 +299,13 @@ fn check_acts(spec: &JobSpec, checks: &Mutex<BTreeMap<String, Vec<Observed>>>) -
         std::fs::write(&spec.output, text).unwrap();
         return vec![exited(1)];
     }
-    checks
+    let behave = checks
         .lock()
         .unwrap()
         .get(&command)
         .cloned()
-        .unwrap_or_else(|| panic!("no check planned for {command}"))
+        .unwrap_or_else(|| panic!("no check planned for {command}"));
+    behave(spec)
 }
 
 pub fn ask(prompt: &str) -> Ask {
@@ -317,32 +343,123 @@ pub fn outcome_of(said: Said) -> Result<Outcome, Said> {
     }
 }
 
-pub fn fix_and_check(cx: &mut lane::Cx<'_>, task: &Task) -> Result<Outcome, Stop> {
+pub fn fix_and_gate(
+    cx: &mut lane::Cx<'_>,
+    task: &Task,
+) -> Result<Result<(Workspace, Checked), Outcome>, Stop> {
     let workspace = cx.workspace()?;
     let said = cx.session(&workspace, &ask(&task.body))?;
     let candidate = match outcome_of(said) {
-        Ok(outcome) => return Ok(outcome),
+        Ok(outcome) => return Ok(Err(outcome)),
         Err(Said::Done { candidate, .. }) => candidate,
         Err(other) => unreachable!("{other:?}"),
     };
-    match cx.check(&workspace, &candidate, &greeting_checks())? {
-        Verdict::Pass(checked) => Ok(Outcome::Landed {
-            commit: checked.commit().to_owned(),
-        }),
-        Verdict::Fail(findings) => Ok(Outcome::HandedBack {
-            why: findings.output_tail,
-        }),
-        Verdict::NoVerdict { why, .. } => Ok(Outcome::Cant { why }),
+    Ok(
+        match cx.check(&workspace, &candidate, &greeting_checks())? {
+            Verdict::Pass(checked) => Ok((workspace, checked)),
+            Verdict::Fail(findings) => Err(Outcome::HandedBack {
+                why: findings.output_tail,
+            }),
+            Verdict::NoVerdict { why, .. } => Err(Outcome::Cant { why }),
+        },
+    )
+}
+
+pub fn outcome_of_land(landed: Result<Landed, Refusal>) -> Outcome {
+    match landed {
+        Ok(landed) => Outcome::Landed(landed),
+        Err(refusal) => Outcome::HandedBack {
+            why: format!("{refusal:?}"),
+        },
+    }
+}
+
+pub fn fix_and_check(cx: &mut lane::Cx<'_>, task: &Task) -> Result<Outcome, Stop> {
+    match fix_and_gate(cx, task)? {
+        Ok((workspace, checked)) => Ok(outcome_of_land(cx.land(&workspace, checked, &[])?)),
+        Err(outcome) => Ok(outcome),
+    }
+}
+
+pub fn fix_and_land(cx: &mut lane::Cx<'_>, task: &Task) -> Result<Outcome, Stop> {
+    match fix_and_gate(cx, task)? {
+        Ok((workspace, checked)) => {
+            let mut landing = greeting_checks();
+            landing.push(check("suite", "suite"));
+            Ok(outcome_of_land(cx.land(&workspace, checked, &landing)?))
+        }
+        Err(outcome) => Ok(outcome),
     }
 }
 
 pub fn fix_and_hand_back(cx: &mut lane::Cx<'_>, task: &Task) -> Result<Outcome, Stop> {
-    match fix_and_check(cx, task)? {
-        Outcome::Landed { commit } => Ok(Outcome::HandedBack {
-            why: format!("checked {commit}, landing comes later"),
+    match fix_and_gate(cx, task)? {
+        Ok((_, checked)) => Ok(Outcome::HandedBack {
+            why: format!("checked {}, landing comes later", checked.commit()),
         }),
-        other => Ok(other),
+        Err(outcome) => Ok(outcome),
     }
+}
+
+pub fn remote_head(harness: &Harness) -> String {
+    git(&harness.origin, &["rev-parse", "main"])
+}
+
+pub fn remote_file(harness: &Harness, file: &str) -> String {
+    git(&harness.origin, &["show", &format!("main:{file}")])
+}
+
+pub fn push_elsewhere(origin: &Path, file: &str, content: &str) {
+    let other = origin.with_file_name("elsewhere");
+    if other.exists() {
+        git(&other, &["pull", "-q", "--rebase"]);
+    } else {
+        git(
+            origin.parent().unwrap(),
+            &["clone", "-q", origin.to_str().unwrap(), "elsewhere"],
+        );
+    }
+    std::fs::write(other.join(file), content).unwrap();
+    git(&other, &["add", "-A"]);
+    git(
+        &other,
+        &["commit", "-q", "-m", &format!("elsewhere: {file}")],
+    );
+    git(&other, &["push", "-q", "origin", "main"]);
+}
+
+pub struct PanicAt<C> {
+    pub inner: C,
+    pub calls: AtomicU32,
+    pub at: Option<u32>,
+}
+
+pub const CRASH: &str = "the lane was killed here";
+
+impl<C: Clock> Clock for PanicAt<C> {
+    fn now(&self) -> Timestamp {
+        let call = self.calls.fetch_add(1, Ordering::SeqCst);
+        if self.at == Some(call) {
+            std::panic::panic_any(CRASH);
+        }
+        self.inner.now()
+    }
+
+    fn sleep(&self, duration: SignedDuration) {
+        self.inner.sleep(duration);
+    }
+}
+
+pub fn quiet_crashes() {
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(|| {
+        let loud = std::panic::take_hook();
+        std::panic::set_hook(Box::new(move |info| {
+            if info.payload().downcast_ref::<&str>() != Some(&CRASH) {
+                loud(info);
+            }
+        }));
+    });
 }
 
 pub struct PanicsOnce<W> {

@@ -2,7 +2,7 @@ use tracker::{Claim, Task, Tracker};
 
 use crate::git::Git;
 use crate::workspace::remove_work_tree;
-use crate::{Cx, Error, Outcome, Program, Setup, Stop, work_tree};
+use crate::{Cx, Error, Outcome, Program, Setup, Stop, task_branch, work_tree};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Settle {
@@ -12,10 +12,12 @@ pub enum Settle {
     Nothing,
 }
 
+pub const DIVERGED: &str = "the program diverged from its journal";
+
 pub fn settle_of(ended: &Result<Outcome, Stop>) -> Settle {
     match ended {
-        Ok(Outcome::Landed { commit }) => Settle::Finish {
-            note: format!("landed {commit}"),
+        Ok(Outcome::Landed(landed)) => Settle::Finish {
+            note: format!("landed {}", landed.commit()),
         },
         Ok(Outcome::HandedBack { why }) => Settle::Release {
             reason: why.clone(),
@@ -27,7 +29,10 @@ pub fn settle_of(ended: &Result<Outcome, Stop>) -> Settle {
             reason: format!("needs: {question}"),
         },
         Err(Stop::ClaimLost) => Settle::Nothing,
-        Err(stop @ (Stop::Diverged { .. } | Stop::Broken(_))) => Settle::Release {
+        Err(stop @ Stop::Diverged { .. }) => Settle::Escalate {
+            reason: format!("{DIVERGED}: {stop}"),
+        },
+        Err(stop @ Stop::Broken(_)) => Settle::Release {
             reason: stop.to_string(),
         },
     }
@@ -53,7 +58,7 @@ impl Settled {
 
     fn outcome_name(&self) -> &'static str {
         match &self.ended {
-            Ok(Outcome::Landed { .. }) => "landed",
+            Ok(Outcome::Landed(_)) => "landed",
             Ok(Outcome::HandedBack { .. }) => "handed_back",
             Ok(Outcome::Cant { .. }) => "cant",
             Ok(Outcome::Needs { .. }) => "needs",
@@ -103,7 +108,8 @@ pub fn run(setup: &mut Setup<'_>, program: Program, claim: &Claim) -> Settled {
             limit: setup.settings.git_limit,
         };
         let path = work_tree(&setup.state_dir, task.id, claim.attempt);
-        if let Err(error) = remove_work_tree(&git, &setup.repo.root, &path) {
+        let removed = remove_work_tree(&git, &setup.repo.root, &path);
+        if let Err(error) = &removed {
             tracing::warn!(
                 name: "run.work_tree_kept",
                 task = task.id.0,
@@ -112,6 +118,20 @@ pub fn run(setup: &mut Setup<'_>, program: Program, claim: &Claim) -> Settled {
                 why = %error,
                 "run.work_tree_kept"
             );
+        }
+        let landed = matches!(settled.ended, Ok(Outcome::Landed(_))) && settled.wrote.is_ok();
+        if landed && removed.is_ok() {
+            let branch = task_branch(task.id);
+            if let Err(error) = git.run(&setup.repo.root, &["branch", "-q", "-D", &branch]) {
+                tracing::warn!(
+                    name: "run.branch_kept",
+                    task = task.id.0,
+                    attempt = claim.attempt,
+                    branch,
+                    why = %error,
+                    "run.branch_kept"
+                );
+            }
         }
     }
     let error = match (&settled.ended, &settled.wrote) {
@@ -134,16 +154,16 @@ pub fn run(setup: &mut Setup<'_>, program: Program, claim: &Claim) -> Settled {
 #[cfg(test)]
 mod tests {
     use super::{Settle, settle_of};
-    use crate::{Error, Outcome, Stop};
+    use crate::{Error, Landed, Outcome, Stop};
 
     #[test]
     fn every_ending_maps_to_one_tracker_call() {
         let text = String::from;
         let table: Vec<(Result<Outcome, Stop>, Settle)> = vec![
             (
-                Ok(Outcome::Landed {
+                Ok(Outcome::Landed(Landed {
                     commit: text("abc"),
-                }),
+                })),
                 Settle::Finish {
                     note: text("landed abc"),
                 },
@@ -177,9 +197,9 @@ mod tests {
                     journal: text("session {}"),
                     program: text("check {}"),
                 }),
-                Settle::Release {
+                Settle::Escalate {
                     reason: text(
-                        "step 1 diverged from the journal: the journal has session {}, the program asked for check {}",
+                        "the program diverged from its journal: step 1 diverged from the journal: the journal has session {}, the program asked for check {}",
                     ),
                 },
             ),
