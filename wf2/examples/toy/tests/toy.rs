@@ -408,3 +408,119 @@ fn the_inputs_hold_the_functions_tests_and_the_others_written_so_far() {
         "{missing}"
     );
 }
+
+#[test]
+fn the_landing_tests_are_those_of_the_functions_written_in_the_tree_and_none_skip() {
+    let dir = tempfile::tempdir().unwrap();
+    let seeded = toy::seed(dir.path(), &["slugify", "clamp", "roman"]).unwrap();
+    for function in &toy::FUNCTIONS {
+        assert!(!function.test_file().contains("skip"), "{}", function.name);
+    }
+    assert_eq!(
+        toy::landing_test_modules("slugify", &seeded.repo).unwrap(),
+        ["tests.test_slugify"],
+        "the task's own tests run even while its function is a stub in the tree"
+    );
+    for (name, code) in RIGHT {
+        std::fs::write(seeded.repo.join("src/toy").join(format!("{name}.py")), code).unwrap();
+    }
+    assert_eq!(
+        toy::landing_test_modules("slugify", &seeded.repo).unwrap(),
+        ["tests.test_clamp", "tests.test_slugify"]
+    );
+    let landing = Command::new(env!("CARGO_BIN_EXE_toy-landing-tests"))
+        .arg("slugify")
+        .current_dir(&seeded.repo)
+        .output()
+        .unwrap();
+    assert!(landing.status.success(), "{landing:?}");
+    let ran = String::from_utf8_lossy(&landing.stderr).into_owned();
+    assert!(ran.contains("Ran 5 tests"), "{ran}");
+    assert!(!ran.contains("skipped"), "{ran}");
+    let whole = Command::new("python3")
+        .args(["-m", "unittest", "discover", "-q", "-s", "tests"])
+        .current_dir(&seeded.repo)
+        .output()
+        .unwrap();
+    assert!(
+        !whole.status.success(),
+        "roman is still a stub and its tests no longer skip themselves: {whole:?}"
+    );
+}
+
+fn landing_checks(toy: &Toy) -> Vec<(String, String)> {
+    toy.logged("check.ended")
+        .iter()
+        .filter(|logged| logged["fields"]["check"] == "written tests")
+        .map(|logged| {
+            (
+                logged["fields"]["check"].as_str().unwrap().to_owned(),
+                logged["fields"]["verdict"].as_str().unwrap().to_owned(),
+            )
+        })
+        .collect()
+}
+
+#[test]
+fn a_landing_while_another_function_is_still_a_stub_passes() {
+    let toy = Toy::new(&RIGHT);
+    toy.json(&["tracker", "drop", "2"]);
+    toy.lane();
+    toy.lander();
+    let task = &toy.tasks()[0];
+    assert_eq!(task["state"], "done", "{task}");
+    assert_eq!(
+        landing_checks(&toy),
+        [(String::from("written tests"), String::from("pass"))]
+    );
+    let landed = toy.root.join("landed");
+    git(
+        &toy.root,
+        &["clone", "-q", toy.origin.to_str().unwrap(), "landed"],
+    );
+    assert!(
+        std::fs::read_to_string(landed.join("src/toy/clamp.py"))
+            .unwrap()
+            .contains(toy::NOT_WRITTEN)
+    );
+    assert!(units_left(&toy).is_empty());
+}
+
+#[test]
+fn a_landing_whose_rebased_tree_breaks_a_written_functions_tests_is_refused() {
+    let toy = Toy::new(&RIGHT);
+    toy.json(&["tracker", "drop", "2"]);
+    toy.lane();
+    let elsewhere = toy.root.join("elsewhere");
+    git(
+        &toy.root,
+        &["clone", "-q", toy.origin.to_str().unwrap(), "elsewhere"],
+    );
+    std::fs::write(elsewhere.join("src/toy/clamp.py"), WRONG[1].1).unwrap();
+    git(&elsewhere, &["add", "-A"]);
+    git(
+        &elsewhere,
+        &[
+            "-c",
+            "user.name=other",
+            "-c",
+            "user.email=other@localhost",
+            "commit",
+            "-q",
+            "-m",
+            "clamp, written wrong elsewhere",
+        ],
+    );
+    git(&elsewhere, &["push", "-q", "origin", "main"]);
+    let lander = toy.toy(&["lander", "--once"]).output().unwrap();
+    let printed = String::from_utf8(lander.stdout).unwrap();
+    assert!(
+        printed.contains(": refused: the landing check written tests failed"),
+        "the lane saw clamp as a stub, the rebased tree has it written, so its tests run: {printed}"
+    );
+    let shown = toy.json(&["tracker", "show", "1"]);
+    assert_eq!(shown["task"]["state"], "queued", "{shown}");
+    let refusal = shown["candidates"][0]["refusal"].to_string();
+    assert!(refusal.contains("test_clamp"), "{refusal}");
+    assert!(units_left(&toy).is_empty());
+}

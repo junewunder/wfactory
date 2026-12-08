@@ -25,21 +25,28 @@ fn check(name: &str, command: &str) -> RunCheck {
     }
 }
 
+fn landing_tests_bin() -> String {
+    std::env::current_exe()
+        .map(|exe| exe.with_file_name(toy::LANDING_TESTS_BIN))
+        .map(|bin| bin.to_string_lossy().into_owned())
+        .unwrap_or_else(|_| String::from(toy::LANDING_TESTS_BIN))
+}
+
 fn solve(cx: &mut Cx<'_>, task: &Task) -> Result<Outcome, Stop> {
     let name = &task.title;
     let tests = check(
         "tests",
-        &format!("python3 -m unittest -q tests.test_{name}"),
+        &format!("python3 -m unittest -q {}", toy::test_module(name)),
     );
     let may_run = vec![tests.command.clone()];
     let gate = [
         Check::may_change([format!("src/toy/{name}.py")])?,
         Check::Run(tests),
     ];
-    let suite = [Check::Run(check(
-        "suite",
-        "python3 -m unittest discover -q -s tests",
-    ))];
+    let suite = [Check::Run(RunCheck {
+        command: vec![landing_tests_bin(), name.clone()],
+        ..check("written tests", "")
+    })];
     let workspace = cx.workspace()?;
     let inputs = cx.gather(&workspace, "inputs.md", |workspace| {
         toy::inputs_for(name, &workspace.path)

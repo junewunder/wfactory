@@ -7,7 +7,6 @@ pub struct Function {
     pub name: &'static str,
     pub description: &'static str,
     pub signature: &'static str,
-    pub probe: &'static str,
     pub tests: &'static str,
 }
 
@@ -16,7 +15,6 @@ pub const FUNCTIONS: [Function; 5] = [
         name: "slugify",
         description: "Lowercase the text, join each run of letters and digits with a single dash, and drop everything else.",
         signature: "text",
-        probe: "\"probe\"",
         tests: r#"    def test_words_join_with_dashes(self):
         self.assertEqual(slugify("Hello, World!"), "hello-world")
 
@@ -31,7 +29,6 @@ pub const FUNCTIONS: [Function; 5] = [
         name: "clamp",
         description: "Return value limited to the range from low to high, both included.",
         signature: "value, low, high",
-        probe: "0, 0, 1",
         tests: r#"    def test_inside_stays(self):
         self.assertEqual(clamp(5, 1, 9), 5)
 
@@ -44,7 +41,6 @@ pub const FUNCTIONS: [Function; 5] = [
         name: "chunks",
         description: "Split a list into lists of size items, the last one shorter if needed; a size below 1 raises ValueError.",
         signature: "items, size",
-        probe: "[], 1",
         tests: r#"    def test_the_last_chunk_is_shorter(self):
         self.assertEqual(chunks([1, 2, 3, 4, 5], 2), [[1, 2], [3, 4], [5]])
 
@@ -60,7 +56,6 @@ pub const FUNCTIONS: [Function; 5] = [
         name: "is_palindrome",
         description: "Say whether the text reads the same backwards, counting only letters and digits and ignoring case.",
         signature: "text",
-        probe: "\"\"",
         tests: r#"    def test_case_and_punctuation_do_not_count(self):
         self.assertTrue(is_palindrome("A man, a plan, a canal: Panama"))
 
@@ -72,7 +67,6 @@ pub const FUNCTIONS: [Function; 5] = [
         name: "roman",
         description: "Write a whole number from 1 to 3999 in Roman numerals, using subtractive pairs such as IV and CM.",
         signature: "number",
-        probe: "1",
         tests: r#"    def test_small_numbers(self):
         self.assertEqual(roman(4), "IV")
         self.assertEqual(roman(9), "IX")
@@ -111,20 +105,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."
 
 from toy.{name} import {name}
 
-NAMED_ON_ITS_OWN = __name__ == "__main__" or __name__ in sys.argv[1:]
 
-
-def written():
-    try:
-        {name}({probe})
-    except NotImplementedError:
-        return False
-    except Exception:
-        return True
-    return True
-
-
-@unittest.skipUnless(NAMED_ON_ITS_OWN or written(), "{name} is not written yet")
 class Test{class}(unittest.TestCase):
 {tests}
 
@@ -132,7 +113,6 @@ if __name__ == "__main__":
     unittest.main()
 "#,
             name = self.name,
-            probe = self.probe,
             tests = self.tests,
         )
     }
@@ -140,37 +120,78 @@ if __name__ == "__main__":
 
 pub const NOT_WRITTEN: &str = "raise NotImplementedError";
 
+pub struct FunctionFile {
+    pub name: String,
+    pub code: String,
+}
+
+impl FunctionFile {
+    pub fn is_written(&self) -> bool {
+        !self.code.contains(NOT_WRITTEN)
+    }
+}
+
+pub fn function_files(tree: &Path) -> Result<Vec<FunctionFile>, Error> {
+    let dir = tree.join("src").join("toy");
+    let mut found = Vec::new();
+    for entry in std::fs::read_dir(&dir).map_err(|error| format!("{}: {error}", dir.display()))? {
+        let path = entry?.path();
+        let Some(name) = path.file_stem().and_then(|stem| stem.to_str()) else {
+            continue;
+        };
+        if path.extension().is_none_or(|extension| extension != "py") || name.starts_with('_') {
+            continue;
+        }
+        found.push(FunctionFile {
+            name: name.to_owned(),
+            code: std::fs::read_to_string(&path)?,
+        });
+    }
+    found.sort_by(|a, b| a.name.cmp(&b.name));
+    Ok(found)
+}
+
+pub fn test_module(name: &str) -> String {
+    format!("tests.test_{name}")
+}
+
+pub fn landing_test_modules(name: &str, tree: &Path) -> Result<Vec<String>, Error> {
+    let mut names: Vec<String> = function_files(tree)?
+        .into_iter()
+        .filter(FunctionFile::is_written)
+        .map(|file| file.name)
+        .collect();
+    names.push(name.to_owned());
+    names.sort();
+    names.dedup();
+    Ok(names.iter().map(|name| test_module(name)).collect())
+}
+
+pub const LANDING_TESTS_BIN: &str = "toy-landing-tests";
+
 pub fn inputs_for(name: &str, work_tree: &Path) -> Result<String, Error> {
     let test_file = format!("tests/test_{name}.py");
     let tests = std::fs::read_to_string(work_tree.join(&test_file))
         .map_err(|error| format!("{test_file}: {error}"))?;
-    let mut others = Vec::new();
-    for entry in std::fs::read_dir(work_tree.join("src").join("toy"))? {
-        let path = entry?.path();
-        let Some(other) = path.file_stem().and_then(|stem| stem.to_str()) else {
-            continue;
-        };
-        if path.extension().is_none_or(|extension| extension != "py")
-            || other == name
-            || other.starts_with('_')
-        {
-            continue;
-        }
-        let code = std::fs::read_to_string(&path)?;
-        others.push(if code.contains(NOT_WRITTEN) {
-            format!("- `{other}`: not written yet")
-        } else {
-            format!("- `{other}`, written:\n\n```python\n{}```", code)
-        });
-    }
-    others.sort();
+    let others: Vec<String> = function_files(work_tree)?
+        .into_iter()
+        .filter(|file| file.name != name)
+        .map(|file| {
+            if file.is_written() {
+                format!("- `{}`, written:\n\n```python\n{}```", file.name, file.code)
+            } else {
+                format!("- `{}`: not written yet", file.name)
+            }
+        })
+        .collect();
     let others = if others.is_empty() {
         String::from("None.")
     } else {
         others.join("\n")
     };
     Ok(format!(
-        "# Inputs for `{name}`\n\n## Its tests, {test_file}\n\n```python\n{tests}```\n\nRun them with `python3 -m unittest -q tests.test_{name}`.\n\n## The other functions in src/toy/\n\n{others}\n"
+        "# Inputs for `{name}`\n\n## Its tests, {test_file}\n\n```python\n{tests}```\n\nRun them with `python3 -m unittest -q {}`.\n\n## The other functions in src/toy/\n\n{others}\n",
+        test_module(name)
     ))
 }
 
