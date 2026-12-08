@@ -1,8 +1,8 @@
 use std::process::ExitCode;
 
 use wf::{
-    Ask, Check, ClaudeCode, Cx, Factory, Findings, Outcome, Refusal, Said, Script, SignedDuration,
-    Stop, Task, Verdict,
+    Ask, Check, ClaudeCode, Cx, Factory, Findings, Outcome, PreviousRefusal, Refusal, Said, Script,
+    SignedDuration, Stop, Task, Verdict,
 };
 
 fn main() -> ExitCode {
@@ -33,7 +33,10 @@ fn solve(cx: &mut Cx<'_>, task: &Task) -> Result<Outcome, Stop> {
     )];
     let suite = [check("suite", "python3 -m unittest discover -q -s tests")];
     let workspace = cx.workspace()?;
-    let mut feedback = String::new();
+    let mut feedback = match cx.previous_refusal()? {
+        Some(previous) => refused(&previous),
+        None => String::new(),
+    };
     for _ in 0..3 {
         let ask = Ask {
             prompt: format!(
@@ -56,42 +59,47 @@ fn solve(cx: &mut Cx<'_>, task: &Task) -> Result<Outcome, Stop> {
             }
             Said::Lost { how } => return Ok(Outcome::HandedBack { why: how }),
         };
-        let checked = match cx.check(&workspace, &candidate, &gate)? {
-            Verdict::Pass(checked) => checked,
-            Verdict::Fail(findings) => {
-                feedback = failed(&findings);
-                continue;
+        match cx.check(&workspace, &candidate, &gate)? {
+            Verdict::Pass(checked) => {
+                return Ok(Outcome::HandedOff(
+                    cx.hand_off(&workspace, checked, &suite)?,
+                ));
             }
+            Verdict::Fail(findings) => feedback = failed(&findings),
             Verdict::NoVerdict { check, why } => {
                 return Ok(Outcome::HandedBack {
                     why: format!("{check} gave no verdict: {why}"),
                 });
-            }
-        };
-        match cx.land(&workspace, checked, &suite)? {
-            Ok(landed) => return Ok(Outcome::Landed(landed)),
-            Err(Refusal::Conflict { onto }) => {
-                return Ok(Outcome::HandedBack {
-                    why: format!("the work conflicts with {onto}"),
-                });
-            }
-            Err(Refusal::Failed(findings)) => feedback = failed(&findings),
-            Err(Refusal::NoVerdict { check, why }) => {
-                feedback = format!("\n\nThe last try did not pass: {check} gave no verdict: {why}");
-            }
-            Err(refusal @ Refusal::Broken { .. }) => {
-                feedback = format!("\n\nThe last try did not pass: {}", refusal.describe());
-            }
-            Err(Refusal::KeptMoving { rounds }) => {
-                feedback = format!(
-                    "\n\nThe last try did not pass: the branch moved {rounds} times while it landed"
-                );
             }
         }
     }
     Ok(Outcome::Needs {
         question: String::from("three rounds did not pass the checks"),
     })
+}
+
+fn refused(previous: &PreviousRefusal) -> String {
+    let mut feedback = format!(
+        "\n\nThe last try did not pass when it was landed ({} so far): {}.",
+        match previous.refusals {
+            1 => String::from("once"),
+            n => format!("{n} times"),
+        },
+        previous.refusal.describe()
+    );
+    match &previous.refusal {
+        Refusal::Conflict { .. } => feedback.push_str(
+            "\nThe work tree holds that try. Bring it up to date with `git rebase origin/main`, resolve the conflicts, and keep the function correct.",
+        ),
+        Refusal::Failed(findings) => {
+            feedback.push_str(&format!("\n{}", findings.output_tail));
+        }
+        _ => {}
+    }
+    if previous.refusals > 1 {
+        feedback.push_str("\nIt has been refused before: read the whole test suite, not only this function's tests, before you change anything.");
+    }
+    feedback
 }
 
 fn failed(findings: &Findings) -> String {

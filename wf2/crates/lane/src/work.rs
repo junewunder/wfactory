@@ -17,6 +17,7 @@ use crate::{
 };
 
 pub const LANES_DIR: &str = "lanes";
+pub const LANDERS_DIR: &str = "landers";
 pub const CLAIM_NOT_LIVE: &str = "its claim is no longer live";
 
 #[derive(Clone, Default)]
@@ -294,7 +295,20 @@ impl NameGuard {
 }
 
 pub fn hold_name(state_dir: &Path, holder: &str) -> Result<NameGuard, Error> {
-    let dir = state_dir.join(LANES_DIR);
+    hold(state_dir, LANES_DIR, holder)
+}
+
+pub fn hold_lander(state_dir: &Path, branch: &str) -> Result<NameGuard, Error> {
+    hold(state_dir, LANDERS_DIR, &branch.replace('/', "%2F")).map_err(|error| match error {
+        Error::NameTaken { .. } => Error::LanderTaken {
+            branch: branch.to_owned(),
+        },
+        other => other,
+    })
+}
+
+fn hold(state_dir: &Path, under: &str, holder: &str) -> Result<NameGuard, Error> {
+    let dir = state_dir.join(under);
     std::fs::create_dir_all(&dir).map_err(|source| Error::Io {
         what: "create",
         path: dir.clone(),

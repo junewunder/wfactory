@@ -36,7 +36,8 @@ pub use crate::git::GitError;
 pub use crate::hand_off::HandedOff;
 pub use crate::land::{LAND_ROUNDS, Landed, MOVED_WITHOUT_LANDING_CHECK, Refusal};
 pub use crate::lander::{
-    Desk, Entry, LANDER_HOLDER, Lander, LanderSettled, Landing, land_queue, serial,
+    Desk, Entry, LANDER_HOLDER, Lander, LanderSettled, Landing, land_queue, nothing_on_its_way,
+    serial,
 };
 pub use crate::run::{Settle, Settled, run, settle_of};
 pub use crate::script::Script;
@@ -46,8 +47,8 @@ pub use crate::session::{
 };
 pub use crate::submit::{Submitted, submit};
 pub use crate::work::{
-    CLAIM_NOT_LIVE, LANES_DIR, Mode, NameGuard, Programs, StepTag, Tidied, hold_name, tidy, work,
-    work_tree_of,
+    CLAIM_NOT_LIVE, LANDERS_DIR, LANES_DIR, Mode, NameGuard, Programs, StepTag, Tidied,
+    hold_lander, hold_name, tidy, work, work_tree_of,
 };
 pub use crate::workspace::{PreviousRefusal, Workspace};
 

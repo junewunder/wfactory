@@ -616,3 +616,17 @@ fn tidy_deletes_the_refs_and_branches_of_finished_tasks_and_keeps_a_parked_ones_
     );
     assert_eq!(ref_of(&harness, "refs/heads/wf/task-3"), Some(tip));
 }
+
+#[test]
+fn one_lander_runs_per_branch() {
+    let dir = tempfile::tempdir().unwrap();
+    let held = lane::hold_lander(dir.path(), "release/1.0").unwrap();
+    let refused = lane::hold_lander(dir.path(), "release/1.0").unwrap_err();
+    assert_eq!(
+        refused.to_string(),
+        "a lander for branch release/1.0 is already running here"
+    );
+    let other = lane::hold_lander(dir.path(), "main").unwrap();
+    assert!(lane::hold_name(dir.path(), "main").is_ok());
+    drop((held, other));
+}

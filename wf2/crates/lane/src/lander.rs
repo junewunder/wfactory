@@ -158,7 +158,11 @@ pub fn land_queue(
 }
 
 fn quiet(setup: &Setup<'_>) -> Result<bool, Error> {
-    let unfinished: i64 = setup.store.sql().query_row(
+    nothing_on_its_way(setup.store)
+}
+
+pub fn nothing_on_its_way(store: &store::Store) -> Result<bool, Error> {
+    let unfinished: i64 = store.sql().query_row(
         "SELECT count(*) FROM task WHERE state IN ('queued', 'claimed', 'ready_to_land', 'landing', 'recalling')",
         [],
         |row| row.get(0),

@@ -5,13 +5,13 @@ use anyhow::Context;
 use clap::{CommandFactory, FromArgMatches};
 use jiff::{SignedDuration, Timestamp};
 use lane::{
-    ClaudeCode, Clock, DEFAULT_LEASE_TTL, Mode, Program, Programs, Repo, Settings, Settled, Setup,
-    Worker,
+    ClaudeCode, Clock, DEFAULT_LEASE_TTL, Lander, LanderSettled, Mode, Program, Programs, Repo,
+    Settings, Settled, Setup, Worker,
 };
 use os::Systemd;
 use serde::Serialize;
 
-use crate::cli::{FactoryCli, FactoryCommand, LaneArgs};
+use crate::cli::{FactoryCli, FactoryCommand, LanderArgs, LaneArgs};
 use crate::commands::open_store;
 use crate::output::{Output, Render};
 
@@ -24,7 +24,10 @@ pub struct Factory {
     remote: String,
     branch: String,
     max_attempts: u32,
+    max_refusals: u32,
+    queue_cap: u32,
     lease: SignedDuration,
+    lander: Lander,
 }
 
 impl Factory {
@@ -36,7 +39,10 @@ impl Factory {
             remote: String::from("origin"),
             branch: String::from("main"),
             max_attempts: tracker::DEFAULT_MAX_ATTEMPTS,
+            max_refusals: tracker::DEFAULT_MAX_REFUSALS,
+            queue_cap: tracker::DEFAULT_QUEUE_CAP,
             lease: DEFAULT_LEASE_TTL,
+            lander: lane::serial,
         }
     }
 
@@ -58,6 +64,21 @@ impl Factory {
 
     pub fn max_attempts(mut self, n: u32) -> Factory {
         self.max_attempts = n;
+        self
+    }
+
+    pub fn max_refusals(mut self, n: u32) -> Factory {
+        self.max_refusals = n;
+        self
+    }
+
+    pub fn queue_cap(mut self, n: u32) -> Factory {
+        self.queue_cap = n;
+        self
+    }
+
+    pub fn lander(mut self, lander: Lander) -> Factory {
+        self.lander = lander;
         self
     }
 
@@ -90,6 +111,11 @@ impl Factory {
             FactoryCommand::Lane(args) => crate::run(&cli.global, "lane", |state_dir, _, out| {
                 self.lane(args, state_dir, out)
             }),
+            FactoryCommand::Lander(args) => {
+                crate::run(&cli.global, "lander", |state_dir, _, out| {
+                    self.land(args, state_dir, out)
+                })
+            }
         };
         crate::exit_code(ran)
     }
@@ -101,11 +127,6 @@ impl Factory {
         )?;
         let exe = std::env::current_exe().context("cannot find this executable's path")?;
         let submit = vec![exe.to_string_lossy().into_owned(), String::from("submit")];
-        let settings = Settings {
-            lease_ttl: self.lease,
-            max_attempts: self.max_attempts,
-            ..Settings::new(args.name.as_str(), submit)
-        };
         let os = Systemd::new();
         let clock = SystemClock;
         let mut store = open_store(state_dir, clock.now())?;
@@ -114,13 +135,9 @@ impl Factory {
             os: &os,
             clock: &clock,
             worker: &*self.worker,
-            repo: Repo {
-                root,
-                remote: self.remote.clone(),
-                branch: self.branch.clone(),
-            },
+            repo: self.repo(root),
             state_dir: state_dir.to_path_buf(),
-            settings,
+            settings: self.settings(&args.name, submit),
             passed_env: crate::job::job_env(&[]),
         };
         loop {
@@ -135,6 +152,96 @@ impl Factory {
                 clock.sleep(args.idle);
             }
         }
+    }
+}
+
+impl Factory {
+    fn repo(&self, root: std::path::PathBuf) -> Repo {
+        Repo {
+            root,
+            remote: self.remote.clone(),
+            branch: self.branch.clone(),
+        }
+    }
+
+    fn settings(&self, holder: &str, submit: Vec<String>) -> Settings {
+        Settings {
+            lease_ttl: self.lease,
+            max_attempts: self.max_attempts,
+            max_refusals: self.max_refusals,
+            queue_cap: self.queue_cap,
+            ..Settings::new(holder, submit)
+        }
+    }
+
+    fn land(&self, args: &LanderArgs, state_dir: &Path, out: Output) -> anyhow::Result<ExitCode> {
+        let _lander = lane::hold_lander(state_dir, &self.branch)?;
+        let root = crate::logging::git_toplevel().context(
+            "a lander works the git checkout it runs in, and this directory is not in one",
+        )?;
+        let os = Systemd::new();
+        let clock = SystemClock;
+        let mut store = open_store(state_dir, clock.now())?;
+        let mut setup = Setup {
+            store: &mut store,
+            os: &os,
+            clock: &clock,
+            worker: &*self.worker,
+            repo: self.repo(root),
+            state_dir: state_dir.to_path_buf(),
+            settings: self.settings(lane::LANDER_HOLDER, Vec::new()),
+            passed_env: crate::job::job_env(&[]),
+        };
+        loop {
+            let settled = lane::land_queue(&mut setup, self.lander, Mode::Once)?;
+            for one in &settled {
+                out.show(&LandingLine::from(one))?;
+            }
+            if args.once {
+                return Ok(ExitCode::SUCCESS);
+            }
+            if settled.is_empty() {
+                if args.until_empty && lane::nothing_on_its_way(setup.store)? {
+                    return Ok(ExitCode::SUCCESS);
+                }
+                clock.sleep(args.idle);
+            }
+        }
+    }
+}
+
+#[derive(Debug, Serialize)]
+struct LandingLine {
+    task: i64,
+    attempt: u32,
+    candidate: i64,
+    outcome: &'static str,
+    note: String,
+}
+
+impl From<&LanderSettled> for LandingLine {
+    fn from(settled: &LanderSettled) -> LandingLine {
+        let note = match &settled.wrote {
+            Err(error) => format!("not recorded: {error}"),
+            Ok(Some(task)) => format!("{}: task now {}", settled.note(), task.state),
+            Ok(None) => settled.note(),
+        };
+        LandingLine {
+            task: settled.task.0,
+            attempt: settled.attempt,
+            candidate: settled.candidate.0,
+            outcome: settled.outcome_name(),
+            note,
+        }
+    }
+}
+
+impl Render for LandingLine {
+    fn human(&self) -> String {
+        format!(
+            "task {} at attempt {}, candidate {}: {}: {}",
+            self.task, self.attempt, self.candidate, self.outcome, self.note
+        )
     }
 }
 

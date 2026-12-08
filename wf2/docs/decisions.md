@@ -101,3 +101,7 @@ The owner recalls a task the lander is landing; the lander checks before each ne
 ## The next attempt starts from the last candidate
 
 Chosen by the owner. A refused or recalled candidate was checked work, so the next attempt's branch starts at its commit, found in the candidate table and written into the workspace step's input, rather than whatever `wf/task-N` holds. The refusal and the refusal count are given to the program, so a factory can tell the session why and look harder each time. With no earlier candidate the branch is kept as before, so work from a handed-back attempt is not lost.
+
+## A lander is its own process, one per branch
+
+`<factory> lander` runs beside the lanes and holds a file lock named after the branch it lands on, as a lane holds one named after itself. A second lander on the same branch would race the first for the push and run each landing check twice, which is what the lander exists to stop. Being its own process, it is killed and restarted like a lane and resumes the landing it was in.

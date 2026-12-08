@@ -85,9 +85,17 @@ eval "$WF_SUBMIT --outcome done --report 'wrote $name from $round'"
     }
 
     fn lane(&self) -> Output {
+        self.run_until_empty(&["lane", "--name", "t", "--until-empty"])
+    }
+
+    fn lander(&self) -> Output {
+        self.run_until_empty(&["lander", "--until-empty"])
+    }
+
+    fn run_until_empty(&self, args: &[&str]) -> Output {
         let output = Command::new("timeout")
             .args(["--kill-after=10", "240", env!("CARGO_BIN_EXE_toy")])
-            .args(["lane", "--name", "t", "--until-empty"])
+            .args(args)
             .current_dir(&self.repo)
             .env_remove("WF_STATE_DIR")
             .env("TOY_WORKER", self.root.join("worker.sh"))
@@ -95,7 +103,7 @@ eval "$WF_SUBMIT --outcome done --report 'wrote $name from $round'"
             .unwrap();
         assert!(
             output.status.success(),
-            "the lane failed or ran past four minutes: {output:?}"
+            "toy {args:?} failed or ran past four minutes: {output:?}"
         );
         output
     }
@@ -145,7 +153,17 @@ fn a_lane_lands_both_seeded_functions_on_the_remote() {
     let lane = toy.lane();
     let printed = String::from_utf8(lane.stdout).unwrap();
     assert_eq!(printed.lines().count(), 2, "{printed}");
-    assert!(printed.contains("task 1 at attempt 1: landed"), "{printed}");
+    assert!(
+        printed.contains("task 1 at attempt 1: handed_off: handed off candidate 1"),
+        "{printed}"
+    );
+    let lander = toy.lander();
+    let printed = String::from_utf8(lander.stdout).unwrap();
+    assert_eq!(printed.lines().count(), 2, "{printed}");
+    assert!(
+        printed.contains("task 1 at attempt 1, candidate 1: landed: landed "),
+        "{printed}"
+    );
     let tasks = toy.tasks();
     for task in &tasks {
         assert_eq!(task["state"], "done", "{task}");
@@ -183,11 +201,14 @@ fn a_lane_lands_both_seeded_functions_on_the_remote() {
         );
     }
     assert!(units_left(&toy).is_empty(), "{:?}", units_left(&toy));
-    let work = toy.repo.join(".wf").join("work");
-    let left: Vec<_> = std::fs::read_dir(&work)
-        .map(|entries| entries.map(|entry| entry.unwrap().path()).collect())
-        .unwrap_or_default();
-    assert!(left.is_empty(), "{left:?}");
+    for dir in ["work", "landing"] {
+        let trees = toy.repo.join(".wf").join(dir);
+        let left: Vec<_> = std::fs::read_dir(&trees)
+            .map(|entries| entries.map(|entry| entry.unwrap().path()).collect())
+            .unwrap_or_default();
+        assert!(left.is_empty(), "{left:?}");
+    }
+    assert_eq!(git(&toy.repo, &["for-each-ref", "refs/wf/"]), "");
     assert_eq!(
         git(&toy.repo, &["branch", "--list", "wf/*"]),
         "",
@@ -200,6 +221,7 @@ fn a_wrong_first_try_gets_the_findings_and_lands_on_the_second_session() {
     let toy = Toy::new(&WRONG);
     toy.json(&["tracker", "drop", "2"]);
     toy.lane();
+    toy.lander();
     let task = &toy.tasks()[0];
     assert_eq!(
         (&task["state"], &task["attempt"]),
@@ -219,5 +241,67 @@ fn a_wrong_first_try_gets_the_findings_and_lands_on_the_second_session() {
         prompt.contains("The last try did not pass: the check tests failed"),
         "{prompt}"
     );
+    assert!(units_left(&toy).is_empty());
+}
+
+#[test]
+fn a_landing_refused_for_a_conflict_puts_the_reason_in_the_next_attempts_prompt() {
+    let toy = Toy::new(&RIGHT);
+    toy.json(&["tracker", "drop", "2"]);
+    toy.lane();
+    let elsewhere = toy.root.join("elsewhere");
+    git(
+        &toy.root,
+        &["clone", "-q", toy.origin.to_str().unwrap(), "elsewhere"],
+    );
+    std::fs::write(
+        elsewhere.join("src/toy/slugify.py"),
+        "def slugify(text):\n    return text.strip()\n",
+    )
+    .unwrap();
+    git(&elsewhere, &["add", "-A"]);
+    git(
+        &elsewhere,
+        &[
+            "-c",
+            "user.name=other",
+            "-c",
+            "user.email=other@localhost",
+            "commit",
+            "-q",
+            "-m",
+            "a change elsewhere",
+        ],
+    );
+    git(&elsewhere, &["push", "-q", "origin", "main"]);
+    let lander =
+        String::from_utf8(toy.toy(&["lander", "--once"]).output().unwrap().stdout).unwrap();
+    assert!(
+        lander.contains(": refused: the work conflicts with"),
+        "{lander}"
+    );
+    let shown = toy.json(&["tracker", "show", "1"]);
+    assert_eq!(
+        (&shown["task"]["state"], &shown["task"]["refusals"]),
+        (&"queued".into(), &1.into())
+    );
+    assert!(
+        shown["candidates"][0]["refusal"]["refusal"] == "conflict",
+        "{shown}"
+    );
+    let lane = toy
+        .toy(&["lane", "--name", "t", "--once"])
+        .output()
+        .unwrap();
+    assert!(lane.status.success(), "{lane:?}");
+    let prompt =
+        std::fs::read_to_string(toy.repo.join(".wf").join("prompts").join("t1.a2.s1.txt")).unwrap();
+    assert!(
+        prompt.contains(
+            "The last try did not pass when it was landed (once so far): the work conflicts with"
+        ),
+        "{prompt}"
+    );
+    assert!(prompt.contains("git rebase origin/main"), "{prompt}");
     assert!(units_left(&toy).is_empty());
 }

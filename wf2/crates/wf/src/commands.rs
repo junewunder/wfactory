@@ -6,7 +6,7 @@ use jiff::Timestamp;
 use serde::{Serialize, Serializer};
 use serde_json::{Map, Value};
 use store::Store;
-use tracker::{Claim, Task, TaskId, Tracker, Transition, Wait};
+use tracker::{Candidate, Claim, Task, TaskId, Tracker, Transition, Wait};
 
 use crate::cli::{Command, TrackerCommand};
 use crate::logging::log_path;
@@ -131,8 +131,15 @@ fn execute_tracker(
             })?))
         }
         TrackerCommand::Show { id } => {
-            let (task, transitions) = tracker(state_dir, now, |tracker| tracker.show(TaskId(*id)))?;
-            out.show(&Shown { task, transitions })
+            let (task, transitions, candidates) = tracker(state_dir, now, |tracker| {
+                let (task, transitions) = tracker.show(TaskId(*id))?;
+                Ok((task, transitions, tracker.candidates(TaskId(*id))?))
+            })?;
+            out.show(&Shown {
+                task,
+                transitions,
+                candidates,
+            })
         }
         TrackerCommand::Claim { holder, ttl } => {
             match tracker(state_dir, now, |tracker| tracker.claim(holder, *ttl, now))? {
@@ -278,7 +285,9 @@ impl Render for TaskTable {
             String::from("STATE"),
             String::from("KIND"),
             String::from("ATTEMPT"),
+            String::from("REFUSALS"),
             String::from("HOLDER"),
+            String::from("CANDIDATE"),
             String::from("TITLE"),
         ]];
         for task in &self.0 {
@@ -287,7 +296,10 @@ impl Render for TaskTable {
                 task.state.to_string(),
                 task.kind.clone(),
                 task.attempt.to_string(),
+                task.refusals.to_string(),
                 task.holder.clone().unwrap_or_else(|| String::from("-")),
+                task.candidate
+                    .map_or_else(|| String::from("-"), |candidate| candidate.to_string()),
                 task.title.clone(),
             ]);
         }
@@ -333,6 +345,12 @@ fn describe(task: &Task) -> String {
     if let (Some(holder), Some(until)) = (&task.holder, task.lease_until) {
         line.push_str(&format!(", held by {holder} until {until}"));
     }
+    if let Some(candidate) = task.candidate {
+        line.push_str(&format!(", candidate {candidate}"));
+    }
+    if task.refusals > 0 {
+        line.push_str(&format!(", refused {} times", task.refusals));
+    }
     line
 }
 
@@ -340,6 +358,26 @@ fn describe(task: &Task) -> String {
 struct Shown {
     task: Task,
     transitions: Vec<Transition>,
+    candidates: Vec<Candidate>,
+}
+
+fn candidate_line(candidate: &Candidate) -> String {
+    let ending = match (&candidate.landed, &candidate.refusal) {
+        (Some(landed), _) => format!("landed {landed}"),
+        (None, Some(refusal)) => match serde_json::from_value::<lane::Refusal>(refusal.clone()) {
+            Ok(refusal) => format!("refused: {}", refusal.describe()),
+            Err(_) => format!("refused: {refusal}"),
+        },
+        (None, None) => String::from("not landed"),
+    };
+    let put_backs = match candidate.put_backs {
+        0 => String::new(),
+        n => format!(", put back {n} times"),
+    };
+    format!(
+        "candidate {} (attempt {}) at {} on {}: {ending}{put_backs}",
+        candidate.id, candidate.attempt, candidate.commit, candidate.base
+    )
 }
 
 impl Render for Shown {
@@ -353,6 +391,10 @@ impl Render for Shown {
         if !self.task.body.is_empty() {
             lines.push(String::new());
             lines.push(self.task.body.clone());
+        }
+        if !self.candidates.is_empty() {
+            lines.push(String::new());
+            lines.extend(self.candidates.iter().map(candidate_line));
         }
         lines.push(String::new());
         let mut rows = vec![[

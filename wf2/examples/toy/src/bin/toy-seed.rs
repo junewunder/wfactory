@@ -16,7 +16,7 @@ fn main() -> ExitCode {
     match toy::seed(&dir, &names) {
         Ok(seeded) => {
             println!(
-                "seeded {} tasks in {}; run toy lane --name <name> there",
+                "seeded {} tasks in {}; run toy lane --name <name> and toy lander there",
                 names.len(),
                 seeded.repo.display()
             );

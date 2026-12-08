@@ -36,6 +36,11 @@ pub enum FactoryCommand {
         after_help = "Run it inside the factory's git checkout. It stops only when killed, or with --once or --until-empty; a lane started again under the same name picks up where the last one was. Prints one line per task it settles."
     )]
     Lane(LaneArgs),
+    #[command(
+        about = "Land what the lanes hand off: resume a landing in flight, then take the oldest candidate, rebase it, run its landing checks and push it",
+        after_help = "Run it inside the factory's git checkout, beside the lanes. One lander runs per branch. It stops only when killed, or with --once or --until-empty; started again it picks up the landing it was in. Prints one line per candidate it settles."
+    )]
+    Lander(LanderArgs),
     #[command(flatten)]
     Wf(Command),
 }
@@ -56,6 +61,23 @@ pub struct LaneArgs {
     #[arg(long, help = "Work until nothing is queued, then stop")]
     pub until_empty: bool,
     #[arg(long, default_value = "5s", value_parser = parse_duration, help = "How long to wait before looking again when nothing is queued, such as 5s or 1m")]
+    pub idle: SignedDuration,
+}
+
+#[derive(Debug, Args)]
+pub struct LanderArgs {
+    #[arg(
+        long,
+        conflicts_with = "until_empty",
+        help = "Land one candidate, then stop"
+    )]
+    pub once: bool,
+    #[arg(
+        long,
+        help = "Work until no task is queued, being worked or waiting to land, then stop"
+    )]
+    pub until_empty: bool,
+    #[arg(long, default_value = "5s", value_parser = parse_duration, help = "How long to wait before looking again when nothing waits to land, such as 5s or 1m")]
     pub idle: SignedDuration,
 }
 
@@ -540,6 +562,16 @@ mod tests {
                 .is_err()
         );
         assert!(Cli::try_parse_from(["wf", "lane", "--name", "n"]).is_err());
+        let lander = FactoryCli::try_parse_from(["toy", "lander", "--until-empty"]).unwrap();
+        assert!(matches!(
+            lander.command,
+            FactoryCommand::Lander(super::LanderArgs {
+                until_empty: true,
+                once: false,
+                ..
+            })
+        ));
+        assert!(Cli::try_parse_from(["wf", "lander"]).is_err());
     }
 
     #[test]
