@@ -1,0 +1,20 @@
+stateDiagram-v2
+    [*] --> launching
+    launching --> running: started
+    launching --> exited: exited
+    launching --> stopping: stop
+    launching --> killed: oom
+    launching --> lost: launch_failed
+    launching --> lost: launch_timed_out
+    launching --> launching: unknown
+    running --> exited: exited
+    running --> stopping: stop
+    running --> killed: oom
+    running --> lost: vanished
+    running --> running: unknown
+    stopping --> stopped: gone
+    stopping --> stopping: unknown
+    exited --> [*]
+    stopped --> [*]
+    killed --> [*]
+    lost --> [*]

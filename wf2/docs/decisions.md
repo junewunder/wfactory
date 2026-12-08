@@ -33,3 +33,7 @@ After Lauren Tan's talk "All Code Is Slop (Except Mine)". A comment goes stale, 
 ## Docs hold only what has no other source
 
 A doc that repeats the code is a second copy of a fact and drifts. This file holds reasons, because a reason has no other home. `AGENTS.md` holds the working rules that no check enforces yet.
+
+## A session and a check are both jobs
+
+Each is a detached process the harness starts under a name and finds again by that name after a crash, so one machine covers both. What differs is how the end is read: a session's submitted outcome, a check's exit status. Two edges are missing on purpose. A job the OS could not be asked about stays in its state, because in wfactory 1 a stalled service manager read as "stopped" dropped running lanes. A job still launching is never taken for vanished, because a restart that polled faster than the launch recorded a live session as lost and started a second one.

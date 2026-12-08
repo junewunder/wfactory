@@ -1,5 +1,6 @@
 #![deny(clippy::print_stdout, clippy::print_stderr)]
 
+pub mod job;
 pub mod task;
 
 use std::fmt::{Debug, Display};
@@ -68,12 +69,15 @@ pub fn mermaid<M: Machine>() -> String {
 }
 
 pub fn diagrams() -> Vec<(&'static str, String)> {
-    vec![(task::State::NAME, mermaid::<task::State>())]
+    vec![
+        (task::State::NAME, mermaid::<task::State>()),
+        (job::State::NAME, mermaid::<job::State>()),
+    ]
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{Illegal, Machine, diagrams, mermaid, step, task};
+    use super::{Illegal, Machine, diagrams, job, mermaid, step, task};
 
     #[test]
     fn illegal_names_the_machine_the_event_and_the_state() {
@@ -106,6 +110,6 @@ mod tests {
     #[test]
     fn diagrams_lists_every_machine_by_name() {
         let names: Vec<&str> = diagrams().into_iter().map(|(name, _)| name).collect();
-        assert_eq!(names, vec![task::State::NAME]);
+        assert_eq!(names, vec![task::State::NAME, job::State::NAME]);
     }
 }
