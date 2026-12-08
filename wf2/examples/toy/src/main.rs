@@ -32,7 +32,10 @@ fn solve(cx: &mut Cx<'_>, task: &Task) -> Result<Outcome, Stop> {
         &format!("python3 -m unittest -q tests.test_{name}"),
     );
     let may_run = vec![tests.command.clone()];
-    let gate = [Check::Run(tests)];
+    let gate = [
+        Check::may_change([format!("src/toy/{name}.py")])?,
+        Check::Run(tests),
+    ];
     let suite = [Check::Run(check(
         "suite",
         "python3 -m unittest discover -q -s tests",

@@ -51,9 +51,12 @@ name=$(grep -o 'Implement the function `[a-z_]*`' "$WF_PROMPT_FILE" | head -1 | 
 round=first
 if grep -q 'did not pass' "$WF_PROMPT_FILE"; then round=right; fi
 cp "{impls}/$round/$name.py" "src/toy/$name.py"
+if [ "$round" = first ] && [ -e "{stray}" ]; then echo 'a note to self' > notes.txt; fi
+if [ "$round" = right ]; then rm -f notes.txt; fi
 eval "$WF_SUBMIT --outcome done --report 'wrote $name from $round'"
 "#,
-                impls = root.join("impls").display()
+                impls = root.join("impls").display(),
+                stray = root.join("stray").display(),
             ),
         )
         .unwrap();
@@ -234,8 +237,8 @@ fn a_wrong_first_try_gets_the_findings_and_lands_on_the_second_session() {
         .iter()
         .map(|logged| logged["fields"]["verdict"].as_str().unwrap().to_owned())
         .collect();
-    assert_eq!(checks, ["fail", "pass", "pass"]);
-    let second = toy.repo.join(".wf").join("prompts").join("t1.a1.s3.txt");
+    assert_eq!(checks, ["pass", "fail", "pass", "pass", "pass"]);
+    let second = toy.repo.join(".wf").join("prompts").join("t1.a1.s4.txt");
     let prompt = std::fs::read_to_string(&second).unwrap();
     assert!(
         prompt.contains("The last try did not pass: the check tests failed"),
@@ -303,5 +306,56 @@ fn a_landing_refused_for_a_conflict_puts_the_reason_in_the_next_attempts_prompt(
         "{prompt}"
     );
     assert!(prompt.contains("git rebase origin/main"), "{prompt}");
+    assert!(units_left(&toy).is_empty());
+}
+
+#[test]
+fn a_session_that_changes_a_file_outside_its_function_hears_which_and_lands_without_it() {
+    let toy = Toy::new(&RIGHT);
+    std::fs::write(toy.root.join("stray"), "").unwrap();
+    toy.json(&["tracker", "drop", "2"]);
+    toy.lane();
+    let checks: Vec<(String, String)> = toy
+        .logged("check.ended")
+        .iter()
+        .map(|logged| {
+            (
+                logged["fields"]["check"].as_str().unwrap().to_owned(),
+                logged["fields"]["verdict"].as_str().unwrap().to_owned(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        checks,
+        [
+            (String::from("may change"), String::from("fail")),
+            (String::from("may change"), String::from("pass")),
+            (String::from("tests"), String::from("pass")),
+        ]
+    );
+    let second =
+        std::fs::read_to_string(toy.repo.join(".wf").join("prompts").join("t1.a1.s3.txt")).unwrap();
+    assert!(
+        second.contains(
+            "The last try did not pass: the check may change failed (changed files outside what this task may change: notes.txt. Undo those changes"
+        ),
+        "{second}"
+    );
+    assert!(
+        second.contains("This task may change only:\n  src/toy/slugify.py\n"),
+        "{second}"
+    );
+    toy.lander();
+    let task = &toy.tasks()[0];
+    assert_eq!(
+        (&task["state"], &task["attempt"]),
+        (&"done".into(), &1.into())
+    );
+    let fresh = toy.root.join("fresh");
+    git(
+        &toy.root,
+        &["clone", "-q", toy.origin.to_str().unwrap(), "fresh"],
+    );
+    assert!(!fresh.join("notes.txt").exists());
     assert!(units_left(&toy).is_empty());
 }
