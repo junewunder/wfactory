@@ -1,0 +1,238 @@
+use std::ffi::OsString;
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+use crate::run::{Ran, run};
+use crate::show::{SHOWN_PROPERTIES, parse_show};
+use crate::{JobName, JobSpec, Observed, Os, StartError, Unreachable};
+
+pub const DEFAULT_LIMIT: Duration = Duration::from_secs(5);
+
+const NOT_LOADED: &str = "not loaded";
+
+#[derive(Debug, Clone)]
+pub struct Systemd {
+    systemctl: PathBuf,
+    systemd_run: PathBuf,
+    limit: Duration,
+}
+
+impl Default for Systemd {
+    fn default() -> Systemd {
+        Systemd {
+            systemctl: PathBuf::from("systemctl"),
+            systemd_run: PathBuf::from("systemd-run"),
+            limit: DEFAULT_LIMIT,
+        }
+    }
+}
+
+impl Systemd {
+    pub fn new() -> Systemd {
+        Systemd::default()
+    }
+
+    pub fn with_systemctl(mut self, program: impl Into<PathBuf>) -> Systemd {
+        self.systemctl = program.into();
+        self
+    }
+
+    pub fn with_systemd_run(mut self, program: impl Into<PathBuf>) -> Systemd {
+        self.systemd_run = program.into();
+        self
+    }
+
+    pub fn with_limit(mut self, limit: Duration) -> Systemd {
+        self.limit = limit;
+        self
+    }
+
+    fn systemctl(&self, args: &[&str], unit: &str) -> Result<Ran, Unreachable> {
+        let mut all: Vec<OsString> = vec![OsString::from("--user")];
+        all.extend(args.iter().map(OsString::from));
+        all.push(OsString::from(unit));
+        run(&self.systemctl, &all, self.limit).map_err(|why| Unreachable { why })
+    }
+
+    fn unit_call(&self, args: &[&str], name: &JobName) -> Result<(), Unreachable> {
+        let unit = name.unit();
+        let ran = self.systemctl(args, &unit)?;
+        if ran.succeeded() || ran.stderr.contains(NOT_LOADED) {
+            Ok(())
+        } else {
+            Err(Unreachable {
+                why: refusal(&format!("systemctl {} {unit}", args.join(" ")), &ran),
+            })
+        }
+    }
+}
+
+fn refusal(what: &str, ran: &Ran) -> String {
+    let code = ran.code.map_or_else(
+        || String::from("a signal"),
+        |code| format!("exit code {code}"),
+    );
+    format!("{what} failed with {code}: {}", ran.stderr.trim())
+}
+
+pub fn start_args(spec: &JobSpec) -> Vec<OsString> {
+    let mut args: Vec<OsString> = ["--user", "--unit", spec.name.as_str(), "--quiet"]
+        .into_iter()
+        .map(OsString::from)
+        .collect();
+    args.push(prefixed("--working-directory=", &spec.dir));
+    for (key, value) in &spec.env {
+        args.push(OsString::from("-E"));
+        args.push(OsString::from(format!("{key}={value}")));
+    }
+    let mut property = |value: OsString| {
+        args.push(OsString::from("-p"));
+        args.push(value);
+    };
+    property(prefixed("StandardOutput=append:", &spec.output));
+    property(prefixed("StandardError=append:", &spec.output));
+    property(OsString::from("RemainAfterExit=yes"));
+    if let Some(bytes) = spec.memory_max {
+        property(OsString::from(format!("MemoryMax={bytes}")));
+        property(OsString::from("MemorySwapMax=0"));
+    }
+    property(OsString::from(format!(
+        "TimeoutStopSec={}ms",
+        spec.stop_timeout.as_millis()
+    )));
+    args.push(OsString::from("--expand-environment=no"));
+    args.push(OsString::from("--"));
+    args.extend(spec.command.iter().map(OsString::from));
+    args
+}
+
+fn prefixed(prefix: &str, path: &Path) -> OsString {
+    let mut joined = OsString::from(prefix);
+    joined.push(path.as_os_str());
+    joined
+}
+
+impl Os for Systemd {
+    fn start(&self, spec: &JobSpec) -> Result<(), StartError> {
+        if spec.command.is_empty() {
+            return Err(StartError::EmptyCommand(spec.name.clone()));
+        }
+        let ran = run(&self.systemd_run, &start_args(spec), self.limit)
+            .map_err(|why| Unreachable { why })?;
+        if ran.succeeded() {
+            Ok(())
+        } else {
+            Err(StartError::Refused {
+                name: spec.name.clone(),
+                message: refusal("systemd-run", &ran),
+            })
+        }
+    }
+
+    fn observe(&self, name: &JobName) -> Observed {
+        let ran = match self.systemctl(
+            &["show", "--timestamp=unix", "-p", SHOWN_PROPERTIES],
+            &name.unit(),
+        ) {
+            Ok(ran) => ran,
+            Err(Unreachable { why }) => return Observed::Unknown { why },
+        };
+        if !ran.succeeded() {
+            return Observed::Unknown {
+                why: refusal(&format!("systemctl show {}", name.unit()), &ran),
+            };
+        }
+        parse_show(&ran.stdout)
+    }
+
+    fn stop(&self, name: &JobName) -> Result<(), Unreachable> {
+        self.unit_call(&["stop", "--no-block"], name)
+    }
+
+    fn forget(&self, name: &JobName) -> Result<(), Unreachable> {
+        self.unit_call(&["stop", "--no-block"], name)?;
+        self.unit_call(&["reset-failed"], name)
+    }
+
+    fn names(&self, prefix: &str) -> Result<Vec<JobName>, Unreachable> {
+        let pattern = format!("{prefix}*.service");
+        let ran = self.systemctl(&["list-units", "--all", "--plain", "--no-legend"], &pattern)?;
+        if !ran.succeeded() {
+            return Err(Unreachable {
+                why: refusal(&format!("systemctl list-units {pattern}"), &ran),
+            });
+        }
+        let mut names: Vec<JobName> = ran
+            .stdout
+            .lines()
+            .filter_map(|line| line.split_whitespace().next())
+            .filter_map(|unit| unit.strip_suffix(".service"))
+            .filter(|name| name.starts_with(prefix))
+            .filter_map(|name| JobName::new(name).ok())
+            .collect();
+        names.sort();
+        names.dedup();
+        Ok(names)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeMap;
+    use std::path::PathBuf;
+    use std::time::Duration;
+
+    use super::start_args;
+    use crate::{JobName, JobSpec};
+
+    #[test]
+    fn start_keeps_the_result_caps_memory_and_passes_dollars_through() {
+        let spec = JobSpec {
+            name: JobName::new("wf-1").unwrap(),
+            command: vec![
+                String::from("sh"),
+                String::from("-c"),
+                String::from("echo $$"),
+            ],
+            dir: PathBuf::from("/work"),
+            env: BTreeMap::from([(String::from("K"), String::from("v w"))]),
+            output: PathBuf::from("/out/1.out"),
+            memory_max: Some(512),
+            stop_timeout: Duration::from_millis(1500),
+        };
+        let args: Vec<String> = start_args(&spec)
+            .into_iter()
+            .map(|arg| arg.into_string().unwrap())
+            .collect();
+        assert_eq!(
+            args,
+            [
+                "--user",
+                "--unit",
+                "wf-1",
+                "--quiet",
+                "--working-directory=/work",
+                "-E",
+                "K=v w",
+                "-p",
+                "StandardOutput=append:/out/1.out",
+                "-p",
+                "StandardError=append:/out/1.out",
+                "-p",
+                "RemainAfterExit=yes",
+                "-p",
+                "MemoryMax=512",
+                "-p",
+                "MemorySwapMax=0",
+                "-p",
+                "TimeoutStopSec=1500ms",
+                "--expand-environment=no",
+                "--",
+                "sh",
+                "-c",
+                "echo $$",
+            ]
+        );
+        assert!(!args.contains(&String::from("--collect")));
+    }
+}

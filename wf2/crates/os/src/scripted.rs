@@ -1,0 +1,205 @@
+use std::collections::BTreeMap;
+use std::sync::{Mutex, MutexGuard, PoisonError};
+
+use crate::{JobName, JobSpec, Observed, Os, StartError, Unreachable};
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Call {
+    Start(JobSpec),
+    Observe(JobName),
+    Stop(JobName),
+    Forget(JobName),
+    Names(String),
+}
+
+#[derive(Debug, Default)]
+struct Script {
+    calls: Vec<Call>,
+    seen: BTreeMap<JobName, Observed>,
+    start_error: Option<StartError>,
+    unreachable: Option<String>,
+}
+
+#[derive(Debug, Default)]
+pub struct Scripted {
+    script: Mutex<Script>,
+}
+
+impl Scripted {
+    pub fn new() -> Scripted {
+        Scripted::default()
+    }
+
+    fn script(&self) -> MutexGuard<'_, Script> {
+        self.script.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    pub fn set(&self, name: &JobName, observed: Observed) {
+        self.script().seen.insert(name.clone(), observed);
+    }
+
+    pub fn fail_start(&self, error: StartError) {
+        self.script().start_error = Some(error);
+    }
+
+    pub fn unreachable(&self, why: &str) {
+        self.script().unreachable = Some(why.to_owned());
+    }
+
+    pub fn reachable(&self) {
+        self.script().unreachable = None;
+    }
+
+    pub fn calls(&self) -> Vec<Call> {
+        self.script().calls.clone()
+    }
+
+    pub fn starts(&self) -> Vec<JobSpec> {
+        self.calls()
+            .into_iter()
+            .filter_map(|call| match call {
+                Call::Start(spec) => Some(spec),
+                _ => None,
+            })
+            .collect()
+    }
+
+    pub fn stops(&self) -> Vec<JobName> {
+        self.calls()
+            .into_iter()
+            .filter_map(|call| match call {
+                Call::Stop(name) => Some(name),
+                _ => None,
+            })
+            .collect()
+    }
+
+    pub fn forgets(&self) -> Vec<JobName> {
+        self.calls()
+            .into_iter()
+            .filter_map(|call| match call {
+                Call::Forget(name) => Some(name),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn record(&self, call: Call) -> Result<MutexGuard<'_, Script>, Unreachable> {
+        let mut script = self.script();
+        script.calls.push(call);
+        match &script.unreachable {
+            Some(why) => Err(Unreachable { why: why.clone() }),
+            None => Ok(script),
+        }
+    }
+}
+
+impl Os for Scripted {
+    fn start(&self, spec: &JobSpec) -> Result<(), StartError> {
+        let mut script = self.record(Call::Start(spec.clone()))?;
+        if spec.command.is_empty() {
+            return Err(StartError::EmptyCommand(spec.name.clone()));
+        }
+        if let Some(error) = &script.start_error {
+            return Err(error.clone());
+        }
+        script
+            .seen
+            .entry(spec.name.clone())
+            .or_insert(Observed::Starting);
+        Ok(())
+    }
+
+    fn observe(&self, name: &JobName) -> Observed {
+        match self.record(Call::Observe(name.clone())) {
+            Err(Unreachable { why }) => Observed::Unknown { why },
+            Ok(script) => script.seen.get(name).cloned().unwrap_or(Observed::Absent),
+        }
+    }
+
+    fn stop(&self, name: &JobName) -> Result<(), Unreachable> {
+        self.record(Call::Stop(name.clone())).map(drop)
+    }
+
+    fn forget(&self, name: &JobName) -> Result<(), Unreachable> {
+        self.record(Call::Forget(name.clone()))?.seen.remove(name);
+        Ok(())
+    }
+
+    fn names(&self, prefix: &str) -> Result<Vec<JobName>, Unreachable> {
+        let script = self.record(Call::Names(prefix.to_owned()))?;
+        Ok(script
+            .seen
+            .iter()
+            .filter(|(name, observed)| {
+                name.as_str().starts_with(prefix) && **observed != Observed::Absent
+            })
+            .map(|(name, _)| name.clone())
+            .collect())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeMap;
+    use std::path::PathBuf;
+    use std::time::Duration;
+
+    use super::{Call, Scripted};
+    use crate::{JobName, JobSpec, Observed, Os, StartError, Unreachable};
+
+    fn spec(name: &str) -> JobSpec {
+        JobSpec {
+            name: JobName::new(name).unwrap(),
+            command: vec![String::from("true")],
+            dir: PathBuf::from("/"),
+            env: BTreeMap::new(),
+            output: PathBuf::from("/dev/null"),
+            memory_max: None,
+            stop_timeout: Duration::from_secs(1),
+        }
+    }
+
+    #[test]
+    fn it_records_calls_and_answers_what_it_was_told() {
+        let os = Scripted::new();
+        let job = spec("wf-a-1");
+        os.start(&job).unwrap();
+        assert_eq!(os.observe(&job.name), Observed::Starting);
+        os.set(&job.name, Observed::Running { pid: 4 });
+        assert_eq!(os.observe(&job.name), Observed::Running { pid: 4 });
+        assert_eq!(os.names("wf-a-").unwrap(), vec![job.name.clone()]);
+        assert!(os.names("wf-b-").unwrap().is_empty());
+        os.stop(&job.name).unwrap();
+        os.forget(&job.name).unwrap();
+        assert_eq!(os.observe(&job.name), Observed::Absent);
+        assert_eq!(os.starts(), vec![job.clone()]);
+        assert_eq!(os.stops(), vec![job.name.clone()]);
+        assert_eq!(os.forgets(), vec![job.name.clone()]);
+        assert_eq!(os.calls().len(), 8);
+        assert!(matches!(os.calls()[0], Call::Start(_)));
+    }
+
+    #[test]
+    fn it_can_refuse_a_start_and_be_unreachable() {
+        let os = Scripted::new();
+        let job = spec("wf-a-1");
+        let refused = StartError::Refused {
+            name: job.name.clone(),
+            message: String::from("no"),
+        };
+        os.fail_start(refused.clone());
+        assert_eq!(os.start(&job), Err(refused));
+        os.unreachable("jammed");
+        assert!(matches!(os.observe(&job.name), Observed::Unknown { why } if why == "jammed"));
+        let jammed = Unreachable {
+            why: String::from("jammed"),
+        };
+        assert_eq!(os.stop(&job.name), Err(jammed.clone()));
+        assert_eq!(os.forget(&job.name), Err(jammed.clone()));
+        assert_eq!(os.names("wf-"), Err(jammed.clone()));
+        assert_eq!(os.start(&job), Err(StartError::Unreachable(jammed)));
+        os.reachable();
+        assert!(os.names("wf-").unwrap().is_empty());
+    }
+}

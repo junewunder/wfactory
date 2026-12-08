@@ -1,0 +1,351 @@
+use std::collections::BTreeMap;
+
+use crate::{End, How, Observed};
+
+pub const SHOWN_PROPERTIES: &str = "LoadState,ActiveState,SubState,Result,ExecMainStatus,ExecMainCode,MainPID,MemoryPeak,CPUUsageNSec,ExecMainExitTimestamp";
+
+const CLD_EXITED: i64 = 1;
+const CLD_KILLED: i64 = 2;
+const CLD_DUMPED: i64 = 3;
+
+struct Props<'text>(BTreeMap<&'text str, &'text str>);
+
+impl<'text> Props<'text> {
+    fn parse(text: &'text str) -> Props<'text> {
+        Props(
+            text.lines()
+                .filter_map(|line| line.split_once('='))
+                .collect(),
+        )
+    }
+
+    fn text(&self, key: &str) -> Result<&'text str, String> {
+        self.0
+            .get(key)
+            .copied()
+            .ok_or_else(|| format!("systemctl show gave no {key}"))
+    }
+
+    fn number(&self, key: &str) -> Result<i64, String> {
+        let text = self.text(key)?;
+        text.parse()
+            .map_err(|_| format!("systemctl show gave {key}={text}, which is not a number"))
+    }
+
+    fn quantity(&self, key: &str) -> Option<u64> {
+        self.0
+            .get(key)
+            .and_then(|text| text.parse::<u64>().ok())
+            .filter(|value| *value != u64::MAX)
+    }
+
+    fn timestamp(&self, key: &str) -> Option<jiff::Timestamp> {
+        let text = self.0.get(key)?.strip_prefix('@')?;
+        let (seconds, fraction) = match text.split_once('.') {
+            Some((seconds, fraction)) => (seconds, Some(fraction)),
+            None => (text, None),
+        };
+        let seconds: i64 = seconds.parse().ok()?;
+        let nanos = match fraction {
+            None => 0,
+            Some(digits) => {
+                let padded = format!("{digits:0<9}");
+                padded.get(..9)?.parse::<i32>().ok()?
+            }
+        };
+        jiff::Timestamp::new(seconds, nanos).ok()
+    }
+}
+
+pub fn parse_show(text: &str) -> Observed {
+    match observed(&Props::parse(text)) {
+        Ok(observed) => observed,
+        Err(why) => Observed::Unknown { why },
+    }
+}
+
+fn observed(props: &Props<'_>) -> Result<Observed, String> {
+    match props.text("LoadState")? {
+        "not-found" => return Ok(Observed::Absent),
+        "loaded" => {}
+        other => return Err(format!("the unit's load state is {other}")),
+    }
+    let pid = props.number("MainPID")?;
+    let running = || match u32::try_from(pid) {
+        Ok(pid) if pid > 0 => Some(Observed::Running { pid }),
+        _ => None,
+    };
+    let active = props.text("ActiveState")?;
+    let sub = props.text("SubState")?;
+    match active {
+        "activating" => Ok(Observed::Starting),
+        "deactivating" => Ok(running().unwrap_or(Observed::Starting)),
+        "active" | "reloading" if sub == "exited" => ended(props),
+        "active" | "reloading" => {
+            running().ok_or_else(|| format!("the unit is {active}/{sub} with no main process"))
+        }
+        "failed" => ended(props),
+        "inactive" if props.number("ExecMainCode")? != 0 => ended(props),
+        other => Err(format!("the unit is {other}/{sub} with no exit recorded")),
+    }
+}
+
+fn ended(props: &Props<'_>) -> Result<Observed, String> {
+    let result = props.text("Result")?;
+    let code = props.number("ExecMainCode")?;
+    let status = props.number("ExecMainStatus")?;
+    let status = i32::try_from(status)
+        .map_err(|_| format!("systemctl show gave ExecMainStatus={status}, out of range"))?;
+    let how = match (result, code) {
+        ("oom-kill", _) => How::OutOfMemory,
+        (_, CLD_EXITED) => How::Exited { code: status },
+        (_, CLD_KILLED | CLD_DUMPED) => How::Signaled { signal: status },
+        (result, code) => {
+            return Err(format!(
+                "the unit ended with result {result} and exit code kind {code}, which says neither an exit nor a signal"
+            ));
+        }
+    };
+    Ok(Observed::Ended(End {
+        how,
+        ended_at: props.timestamp("ExecMainExitTimestamp"),
+        memory_peak: props.quantity("MemoryPeak"),
+        cpu_ns: props.quantity("CPUUsageNSec"),
+    }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::parse_show;
+    use crate::{End, How, Observed};
+
+    const NOT_FOUND: &str = "LoadState=not-found
+ActiveState=inactive
+SubState=dead
+MainPID=0
+Result=success
+ExecMainExitTimestamp=
+ExecMainCode=0
+ExecMainStatus=0
+MemoryPeak=[not set]
+CPUUsageNSec=[not set]
+";
+
+    const ACTIVATING: &str = "LoadState=loaded
+ActiveState=activating
+SubState=start
+MainPID=0
+Result=success
+ExecMainExitTimestamp=
+ExecMainCode=0
+ExecMainStatus=0
+MemoryPeak=[not set]
+CPUUsageNSec=[not set]
+";
+
+    const RUNNING: &str = "LoadState=loaded
+ActiveState=active
+SubState=running
+MainPID=3902106
+Result=success
+ExecMainExitTimestamp=
+ExecMainCode=0
+ExecMainStatus=0
+MemoryPeak=1048576
+CPUUsageNSec=2800000
+";
+
+    const EXITED_0_KEPT: &str = "LoadState=loaded
+ActiveState=active
+SubState=exited
+MainPID=0
+Result=success
+ExecMainExitTimestamp=@1796696305
+ExecMainCode=1
+ExecMainStatus=0
+MemoryPeak=1835008
+CPUUsageNSec=4072000
+";
+
+    const EXIT_3: &str = "LoadState=loaded
+ActiveState=failed
+SubState=failed
+MainPID=0
+Result=exit-code
+ExecMainExitTimestamp=@1796696306
+ExecMainCode=1
+ExecMainStatus=3
+MemoryPeak=2097152
+CPUUsageNSec=5135000
+";
+
+    const KILLED_9: &str = "LoadState=loaded
+ActiveState=failed
+SubState=failed
+MainPID=0
+Result=signal
+ExecMainExitTimestamp=@1796696307
+ExecMainCode=2
+ExecMainStatus=9
+MemoryPeak=1835008
+CPUUsageNSec=4503000
+";
+
+    const OOM_KILL: &str = "LoadState=loaded
+ActiveState=failed
+SubState=failed
+MainPID=0
+Result=oom-kill
+ExecMainExitTimestamp=@1796696400
+ExecMainCode=2
+ExecMainStatus=9
+MemoryPeak=67108864
+CPUUsageNSec=91000000
+";
+
+    const DEACTIVATING: &str = "LoadState=loaded
+ActiveState=deactivating
+SubState=stop-sigterm
+MainPID=3902164
+Result=success
+ExecMainExitTimestamp=
+ExecMainCode=0
+ExecMainStatus=0
+MemoryPeak=1826816
+CPUUsageNSec=10895000
+";
+
+    const STOP_TIMED_OUT: &str = "LoadState=loaded
+ActiveState=failed
+SubState=failed
+MainPID=0
+Result=timeout
+ExecMainExitTimestamp=@1796696322
+ExecMainCode=3
+ExecMainStatus=6
+MemoryPeak=3215360
+CPUUsageNSec=31046000
+";
+
+    fn at(second: i64) -> Option<jiff::Timestamp> {
+        Some(jiff::Timestamp::from_second(second).unwrap())
+    }
+
+    #[test]
+    fn not_found_is_absent() {
+        assert_eq!(parse_show(NOT_FOUND), Observed::Absent);
+    }
+
+    #[test]
+    fn activating_is_starting() {
+        assert_eq!(parse_show(ACTIVATING), Observed::Starting);
+    }
+
+    #[test]
+    fn running_has_its_pid() {
+        assert_eq!(parse_show(RUNNING), Observed::Running { pid: 3_902_106 });
+    }
+
+    #[test]
+    fn a_kept_success_is_exited_0_with_its_end_time_and_usage() {
+        assert_eq!(
+            parse_show(EXITED_0_KEPT),
+            Observed::Ended(End {
+                how: How::Exited { code: 0 },
+                ended_at: at(1_796_696_305),
+                memory_peak: Some(1_835_008),
+                cpu_ns: Some(4_072_000),
+            })
+        );
+    }
+
+    #[test]
+    fn a_failed_exit_carries_its_code() {
+        let Observed::Ended(end) = parse_show(EXIT_3) else {
+            panic!("not ended");
+        };
+        assert_eq!(end.how, How::Exited { code: 3 });
+        assert_eq!(end.ended_at, at(1_796_696_306));
+    }
+
+    #[test]
+    fn a_kill_carries_its_signal() {
+        let Observed::Ended(end) = parse_show(KILLED_9) else {
+            panic!("not ended");
+        };
+        assert_eq!(end.how, How::Signaled { signal: 9 });
+    }
+
+    #[test]
+    fn an_oom_kill_is_out_of_memory() {
+        let Observed::Ended(end) = parse_show(OOM_KILL) else {
+            panic!("not ended");
+        };
+        assert_eq!(end.how, How::OutOfMemory);
+        assert_eq!(end.memory_peak, Some(67_108_864));
+    }
+
+    #[test]
+    fn deactivating_is_still_running() {
+        assert_eq!(
+            parse_show(DEACTIVATING),
+            Observed::Running { pid: 3_902_164 }
+        );
+    }
+
+    #[test]
+    fn a_stop_that_timed_out_is_the_abort_signal_it_dumped_core_on() {
+        let Observed::Ended(end) = parse_show(STOP_TIMED_OUT) else {
+            panic!("not ended");
+        };
+        assert_eq!(end.how, How::Signaled { signal: 6 });
+    }
+
+    #[test]
+    fn garbage_is_unknown_never_absent() {
+        for garbage in [
+            "",
+            "hello world",
+            "LoadState=loaded\nActiveState=active\n",
+            "LoadState=masked\nActiveState=inactive\nSubState=dead\nMainPID=0\n",
+            "LoadState=loaded\nActiveState=active\nSubState=running\nMainPID=x\n",
+            "LoadState=loaded\nActiveState=inactive\nSubState=dead\nMainPID=0\nExecMainCode=0\n",
+        ] {
+            assert!(
+                matches!(parse_show(garbage), Observed::Unknown { .. }),
+                "{garbage:?}: {:?}",
+                parse_show(garbage)
+            );
+        }
+    }
+
+    #[test]
+    fn not_set_and_infinity_are_none() {
+        let text = EXITED_0_KEPT
+            .replace("MemoryPeak=1835008", "MemoryPeak=infinity")
+            .replace("CPUUsageNSec=4072000", "CPUUsageNSec=[not set]")
+            .replace(
+                "ExecMainExitTimestamp=@1796696305",
+                "ExecMainExitTimestamp=",
+            );
+        let Observed::Ended(end) = parse_show(&text) else {
+            panic!("not ended");
+        };
+        assert_eq!(
+            (end.ended_at, end.memory_peak, end.cpu_ns),
+            (None, None, None)
+        );
+    }
+
+    #[test]
+    fn a_fractional_timestamp_keeps_its_fraction() {
+        let text = EXIT_3.replace("@1796696306", "@1796696306.25");
+        let Observed::Ended(end) = parse_show(&text) else {
+            panic!("not ended");
+        };
+        assert_eq!(
+            end.ended_at,
+            Some(jiff::Timestamp::new(1_796_696_306, 250_000_000).unwrap())
+        );
+    }
+}

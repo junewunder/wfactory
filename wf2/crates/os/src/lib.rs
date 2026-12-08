@@ -1,0 +1,78 @@
+#![deny(clippy::print_stdout, clippy::print_stderr)]
+
+mod name;
+mod run;
+mod scripted;
+mod show;
+mod systemd;
+
+use std::collections::BTreeMap;
+use std::path::PathBuf;
+use std::time::Duration;
+
+use serde::Serialize;
+
+pub use crate::name::{BadName, JobName};
+pub use crate::scripted::{Call, Scripted};
+pub use crate::show::{SHOWN_PROPERTIES, parse_show};
+pub use crate::systemd::{DEFAULT_LIMIT, Systemd};
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct JobSpec {
+    pub name: JobName,
+    pub command: Vec<String>,
+    pub dir: PathBuf,
+    pub env: BTreeMap<String, String>,
+    pub output: PathBuf,
+    pub memory_max: Option<u64>,
+    pub stop_timeout: Duration,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Observed {
+    Unknown { why: String },
+    Absent,
+    Starting,
+    Running { pid: u32 },
+    Ended(End),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct End {
+    pub how: How,
+    pub ended_at: Option<jiff::Timestamp>,
+    pub memory_peak: Option<u64>,
+    pub cpu_ns: Option<u64>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(tag = "how", rename_all = "snake_case")]
+pub enum How {
+    Exited { code: i32 },
+    Signaled { signal: i32 },
+    OutOfMemory,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[error("the service manager could not be asked: {why}")]
+pub struct Unreachable {
+    pub why: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum StartError {
+    #[error("a job needs a command to run, and {0} has none")]
+    EmptyCommand(JobName),
+    #[error("the service manager refused to start {name}: {message}")]
+    Refused { name: JobName, message: String },
+    #[error(transparent)]
+    Unreachable(#[from] Unreachable),
+}
+
+pub trait Os {
+    fn start(&self, spec: &JobSpec) -> Result<(), StartError>;
+    fn observe(&self, name: &JobName) -> Observed;
+    fn stop(&self, name: &JobName) -> Result<(), Unreachable>;
+    fn forget(&self, name: &JobName) -> Result<(), Unreachable>;
+    fn names(&self, prefix: &str) -> Result<Vec<JobName>, Unreachable>;
+}

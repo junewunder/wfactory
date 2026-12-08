@@ -1,0 +1,75 @@
+use std::fmt::Display;
+
+use serde::Serialize;
+
+pub const MAX_NAME_LEN: usize = 200;
+
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize)]
+#[serde(transparent)]
+pub struct JobName(String);
+
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[error("{0:?} is not a job name: use 1 to 200 of a-z, 0-9 and -, starting with a letter or digit")]
+pub struct BadName(pub String);
+
+impl JobName {
+    pub fn new(name: impl Into<String>) -> Result<JobName, BadName> {
+        let name = name.into();
+        let allowed = |byte: &u8| byte.is_ascii_lowercase() || byte.is_ascii_digit();
+        let fits = !name.is_empty() && name.len() <= MAX_NAME_LEN;
+        let first_ok = name.as_bytes().first().is_some_and(allowed);
+        let rest_ok = name.bytes().all(|byte| allowed(&byte) || byte == b'-');
+        if fits && first_ok && rest_ok {
+            Ok(JobName(name))
+        } else {
+            Err(BadName(name))
+        }
+    }
+
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+
+    pub fn unit(&self) -> String {
+        format!("{}.service", self.0)
+    }
+}
+
+impl Display for JobName {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::JobName;
+
+    #[test]
+    fn a_name_is_lowercase_letters_digits_and_dashes() {
+        for good in ["wf-0a1b2c3d-12", "a", "9-x"] {
+            assert!(JobName::new(good).is_ok(), "{good}");
+        }
+        for bad in [
+            "",
+            "-leading-dash",
+            "Upper",
+            "under_score",
+            "dot.service",
+            "sp ace",
+            "star*",
+        ] {
+            assert!(JobName::new(bad).is_err(), "{bad}");
+        }
+        assert!(JobName::new("x".repeat(201)).is_err());
+        assert_eq!(
+            JobName::new("Bad").unwrap_err().to_string(),
+            "\"Bad\" is not a job name: use 1 to 200 of a-z, 0-9 and -, starting with a letter or digit"
+        );
+    }
+
+    #[test]
+    fn a_job_is_its_service_unit() {
+        assert_eq!(JobName::new("wf-1").unwrap().unit(), "wf-1.service");
+    }
+}
