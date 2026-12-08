@@ -8,6 +8,17 @@ stateDiagram-v2
     claimed --> queued: release
     claimed --> queued: expire
     claimed --> stuck: escalate
+    claimed --> ready_to_land: hand_off
+    ready_to_land --> landing: take
+    ready_to_land --> parked: park
+    ready_to_land --> dropped: drop
+    landing --> done: land
+    landing --> queued: refuse
+    landing --> stuck: escalate
+    landing --> ready_to_land: put_back
+    landing --> recalling: recall
+    recalling --> parked: stop
+    recalling --> done: land
     stuck --> queued: requeue
     stuck --> parked: park
     stuck --> dropped: drop

@@ -7,6 +7,9 @@ use crate::Machine;
 pub enum State {
     Queued,
     Claimed,
+    ReadyToLand,
+    Landing,
+    Recalling,
     Done,
     Stuck,
     Parked,
@@ -26,6 +29,13 @@ pub enum Event {
     Park,
     Unpark,
     Drop,
+    HandOff,
+    Take,
+    Land,
+    Refuse,
+    PutBack,
+    Recall,
+    Stop,
 }
 
 use Event as E;
@@ -44,6 +54,17 @@ impl Machine for State {
         (S::Claimed, E::Release, S::Queued),
         (S::Claimed, E::Expire, S::Queued),
         (S::Claimed, E::Escalate, S::Stuck),
+        (S::Claimed, E::HandOff, S::ReadyToLand),
+        (S::ReadyToLand, E::Take, S::Landing),
+        (S::ReadyToLand, E::Park, S::Parked),
+        (S::ReadyToLand, E::Drop, S::Dropped),
+        (S::Landing, E::Land, S::Done),
+        (S::Landing, E::Refuse, S::Queued),
+        (S::Landing, E::Escalate, S::Stuck),
+        (S::Landing, E::PutBack, S::ReadyToLand),
+        (S::Landing, E::Recall, S::Recalling),
+        (S::Recalling, E::Stop, S::Parked),
+        (S::Recalling, E::Land, S::Done),
         (S::Stuck, E::Requeue, S::Queued),
         (S::Stuck, E::Park, S::Parked),
         (S::Stuck, E::Drop, S::Dropped),
@@ -60,13 +81,21 @@ pub fn after_handback(attempt: u32, max_attempts: u32) -> Event {
     }
 }
 
+pub fn after_refusal(refusals: u32, max_refusals: u32) -> Event {
+    if refusals >= max_refusals {
+        Event::Escalate
+    } else {
+        Event::Refuse
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::str::FromStr;
 
     use strum::IntoEnumIterator;
 
-    use super::{Event, State, after_handback};
+    use super::{Event, State, after_handback, after_refusal};
 
     #[test]
     fn states_and_events_parse_back_from_snake_case() {
@@ -85,5 +114,11 @@ mod tests {
         assert_eq!(after_handback(2, 3), Event::Release);
         assert_eq!(after_handback(3, 3), Event::Escalate);
         assert_eq!(after_handback(4, 3), Event::Escalate);
+    }
+
+    #[test]
+    fn a_refused_landing_escalates_once_its_refusals_are_used_up_apart_from_attempts() {
+        assert_eq!(after_refusal(1, 3), Event::Refuse);
+        assert_eq!(after_refusal(3, 3), Event::Escalate);
     }
 }
