@@ -55,6 +55,7 @@ impl Fixture {
             output_dir: self.dir.path().join("jobs"),
             memory_max: Some(1 << 30),
             stop_timeout: Duration::from_secs(10),
+            tag: None,
         }
     }
 
@@ -578,4 +579,36 @@ fn two_stores_made_in_the_same_minute_get_different_job_name_prefixes() {
     let second = jobs::name_prefix("019a2535-9b42-7f01-8d2e-0b1c2d3e4f50");
     assert_eq!(first, "wf-7f8c9b6f-");
     assert_eq!(second, "wf-2d3e4f50-");
+}
+
+#[test]
+fn a_tag_names_one_job_and_a_second_launch_with_it_is_refused() {
+    let fixture = Fixture::new();
+    let mut store = fixture.store();
+    let mut jobs = Jobs::new(&mut store, &fixture.os);
+    let tagged = Request {
+        tag: Some(String::from("t1.a1.s0")),
+        ..fixture.request()
+    };
+    assert_eq!(jobs.by_tag("t1.a1.s0").unwrap(), None);
+    let job = jobs.launch(&tagged, "lane", at(0)).unwrap();
+    assert_eq!(job.tag.as_deref(), Some("t1.a1.s0"));
+    assert_eq!(jobs.by_tag("t1.a1.s0").unwrap(), Some(job.clone()));
+    let refused = jobs.launch(&tagged, "lane", at(1)).unwrap_err();
+    assert!(
+        matches!(&refused, Error::TagTaken { tag, job: taken } if tag == "t1.a1.s0" && *taken == job.id),
+        "{refused:?}"
+    );
+    assert_eq!(
+        refused.to_string(),
+        "tag t1.a1.s0 already names job 1: a tag starts one job, never a second"
+    );
+    assert_eq!(fixture.os.starts().len(), 1);
+    assert_eq!(jobs.list(None).unwrap().len(), 1);
+    jobs.launch(&fixture.request(), "owner", at(2)).unwrap();
+    jobs.launch(&fixture.request(), "owner", at(2)).unwrap();
+    assert_eq!(
+        fixture.count("SELECT count(*) FROM job WHERE tag IS NULL"),
+        2
+    );
 }

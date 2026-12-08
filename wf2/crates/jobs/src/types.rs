@@ -30,6 +30,7 @@ pub struct Request {
     pub output_dir: PathBuf,
     pub memory_max: Option<u64>,
     pub stop_timeout: Duration,
+    pub tag: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -106,6 +107,7 @@ impl Ending {
 pub struct Job {
     pub id: JobId,
     pub name: JobName,
+    pub tag: Option<String>,
     #[serde(serialize_with = "as_text")]
     pub state: State,
     pub spec: StoredSpec,

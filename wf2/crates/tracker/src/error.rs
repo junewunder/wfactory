@@ -9,6 +9,8 @@ pub enum Error {
     NoSuchTask(TaskId),
     #[error("a task needs a title that is not empty")]
     EmptyTitle,
+    #[error("a task needs a kind that is not empty")]
+    EmptyKind,
     #[error(transparent)]
     Illegal(#[from] Illegal),
     #[error("task {id}: attempt {attempt} no longer holds it (now at attempt {current}, {state})")]

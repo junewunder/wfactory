@@ -6,6 +6,8 @@ use crate::JobId;
 pub enum Error {
     #[error("job {0}: no such job")]
     NoSuchJob(JobId),
+    #[error("tag {tag} already names job {job}: a tag starts one job, never a second")]
+    TagTaken { tag: String, job: JobId },
     #[error(transparent)]
     Illegal(#[from] Illegal),
     #[error("job {id}: column {column} holds {value:?}, which is not a valid value")]

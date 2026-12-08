@@ -124,6 +124,12 @@ pub enum TrackerCommand {
         title: String,
         #[arg(long, default_value = "", help = "What the task asks for, in full")]
         body: String,
+        #[arg(
+            long,
+            default_value = "task",
+            help = "Which program works the task, such as task or review"
+        )]
+        kind: String,
     },
     #[command(about = "List tasks in queue order")]
     List {

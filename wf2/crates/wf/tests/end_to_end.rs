@@ -263,3 +263,18 @@ fn tracker_verbs_live_under_tracker_only() {
     );
     assert_eq!(commands[0]["command"], "tracker add");
 }
+
+#[test]
+fn a_task_added_with_a_kind_shows_it_in_list_and_show() {
+    let temp = tempfile::tempdir().unwrap();
+    wf(temp.path(), &["tracker", "add", "plain"]);
+    wf(temp.path(), &["tracker", "add", "look", "--kind", "review"]);
+    let list = wf_json(temp.path(), &["tracker", "list"]);
+    assert_eq!(list[0]["kind"], "task");
+    assert_eq!(list[1]["kind"], "review");
+    let human = String::from_utf8(wf(temp.path(), &["tracker", "list"]).stdout).unwrap();
+    assert!(human.lines().next().unwrap().contains("KIND"), "{human}");
+    assert!(human.contains("review"), "{human}");
+    let shown = String::from_utf8(wf(temp.path(), &["tracker", "show", "2"]).stdout).unwrap();
+    assert!(shown.contains("kind: review"), "{shown}");
+}

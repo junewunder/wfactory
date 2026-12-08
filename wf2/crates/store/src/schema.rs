@@ -21,6 +21,7 @@ CREATE TABLE task (
   id INTEGER PRIMARY KEY,
   title TEXT NOT NULL CHECK (length(title) > 0),
   body TEXT NOT NULL DEFAULT '',
+  kind TEXT NOT NULL DEFAULT 'task' CHECK (length(kind) > 0),
   state TEXT NOT NULL,
   attempt INTEGER NOT NULL DEFAULT 0,
   holder TEXT,
@@ -45,11 +46,30 @@ CREATE INDEX transition_subject ON transition(machine, subject, id);
 CREATE TABLE job (
   id INTEGER PRIMARY KEY,
   name TEXT NOT NULL UNIQUE,
+  tag TEXT UNIQUE,
   state TEXT NOT NULL,
   spec TEXT NOT NULL,
   launched_at INTEGER NOT NULL,
   ended_at INTEGER,
   ending TEXT
+) STRICT;
+CREATE TABLE effect (
+  id INTEGER PRIMARY KEY,
+  task INTEGER NOT NULL REFERENCES task(id),
+  attempt INTEGER NOT NULL,
+  seq INTEGER NOT NULL,
+  kind TEXT NOT NULL,
+  input TEXT NOT NULL,
+  result TEXT,
+  started_at INTEGER NOT NULL,
+  ended_at INTEGER,
+  UNIQUE (task, attempt, seq)
+) STRICT;
+CREATE TABLE submission (
+  effect INTEGER PRIMARY KEY REFERENCES effect(id),
+  outcome TEXT NOT NULL,
+  report TEXT NOT NULL,
+  at INTEGER NOT NULL
 ) STRICT;
 PRAGMA user_version = 1;
 ";

@@ -233,3 +233,43 @@ fn an_illegal_transition_is_refused_and_writes_nothing() {
     change.commit().unwrap();
     assert_eq!(db.count("SELECT count(*) FROM transition"), 0);
 }
+
+#[test]
+fn a_step_is_one_row_per_task_attempt_and_seq_and_a_submission_names_its_step() {
+    let db = Db::new();
+    let store = Store::open(&db.path, id(1)).unwrap();
+    let conn = store.sql();
+    conn.execute(
+        "INSERT INTO task (title, state, created_at) VALUES ('t', 'queued', 0)",
+        [],
+    )
+    .unwrap();
+    let step = "INSERT INTO effect (task, attempt, seq, kind, input, started_at) VALUES (1, 1, ?1, 'session', '{}', 0)";
+    conn.execute(step, [0]).unwrap();
+    conn.execute(step, [1]).unwrap();
+    assert!(conn.execute(step, [1]).is_err());
+    assert!(
+        conn.execute(
+            "INSERT INTO effect (task, attempt, seq, kind, input, started_at) VALUES (9, 1, 0, 'x', '{}', 0)",
+            [],
+        )
+        .is_err()
+    );
+    conn.execute(
+        "INSERT INTO submission (effect, outcome, report, at) VALUES (1, 'done', 'r', 0)",
+        [],
+    )
+    .unwrap();
+    assert!(
+        conn.execute(
+            "INSERT INTO submission (effect, outcome, report, at) VALUES (99, 'done', 'r', 0)",
+            [],
+        )
+        .is_err()
+    );
+    assert_eq!(db.count("SELECT count(*) FROM effect"), 2);
+    assert_eq!(
+        db.count("SELECT count(*) FROM job WHERE tag IS NOT NULL"),
+        0
+    );
+}

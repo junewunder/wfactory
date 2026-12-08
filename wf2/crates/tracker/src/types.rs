@@ -23,6 +23,7 @@ pub struct Task {
     pub id: TaskId,
     pub title: String,
     pub body: String,
+    pub kind: String,
     #[serde(serialize_with = "as_text")]
     pub state: State,
     pub attempt: u32,

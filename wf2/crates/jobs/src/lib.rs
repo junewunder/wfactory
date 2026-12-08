@@ -94,9 +94,21 @@ impl<'a> Jobs<'a> {
         now: Timestamp,
     ) -> Result<(Job, JobSpec), Error> {
         let change = self.store.change()?;
+        if let Some(tag) = &request.tag
+            && let Some(job) = by_tag(change.sql(), tag)?
+        {
+            return Err(Error::TagTaken {
+                tag: tag.clone(),
+                job: job.id,
+            });
+        }
         change.sql().execute(
-            "INSERT INTO job (name, state, spec, launched_at) VALUES ('', ?1, '{}', ?2)",
-            params![State::INITIAL.to_string(), now.as_millisecond()],
+            "INSERT INTO job (name, tag, state, spec, launched_at) VALUES ('', ?1, ?2, '{}', ?3)",
+            params![
+                request.tag,
+                State::INITIAL.to_string(),
+                now.as_millisecond()
+            ],
         )?;
         let id = JobId(change.sql().last_insert_rowid());
         let name = JobName::new(format!("{}{}", self.prefix, id.0))?;
@@ -121,6 +133,7 @@ impl<'a> Jobs<'a> {
             machine = State::NAME,
             id = id.0,
             name = name.as_str(),
+            tag = request.tag,
             actor,
             argv = format!("{:?}", request.command),
             "job.launched"
@@ -244,6 +257,10 @@ impl<'a> Jobs<'a> {
                 .collect::<Result<_, _>>()?,
         };
         rows.into_iter().map(JobRow::into_job).collect()
+    }
+
+    pub fn by_tag(&self, tag: &str) -> Result<Option<Job>, Error> {
+        by_tag(self.store.sql(), tag)
     }
 
     pub fn show(&self, id: JobId) -> Result<(Job, Vec<Transition>), Error> {
@@ -379,7 +396,18 @@ fn log_ended(job: &Job, outcome: &Outcome) {
     );
 }
 
-const JOB_COLUMNS: &str = "id, name, state, spec, launched_at, ended_at, ending";
+const JOB_COLUMNS: &str = "id, name, tag, state, spec, launched_at, ended_at, ending";
+
+fn by_tag(conn: &Connection, tag: &str) -> Result<Option<Job>, Error> {
+    conn.query_row(
+        &format!("SELECT {JOB_COLUMNS} FROM job WHERE tag = ?1"),
+        params![tag],
+        JobRow::read,
+    )
+    .optional()?
+    .map(JobRow::into_job)
+    .transpose()
+}
 
 fn load(conn: &Connection, id: JobId) -> Result<Job, Error> {
     conn.query_row(
@@ -395,6 +423,7 @@ fn load(conn: &Connection, id: JobId) -> Result<Job, Error> {
 struct JobRow {
     id: i64,
     name: String,
+    tag: Option<String>,
     state: String,
     spec: String,
     launched_at: i64,
@@ -407,11 +436,12 @@ impl JobRow {
         Ok(JobRow {
             id: row.get(0)?,
             name: row.get(1)?,
-            state: row.get(2)?,
-            spec: row.get(3)?,
-            launched_at: row.get(4)?,
-            ended_at: row.get(5)?,
-            ending: row.get(6)?,
+            tag: row.get(2)?,
+            state: row.get(3)?,
+            spec: row.get(4)?,
+            launched_at: row.get(5)?,
+            ended_at: row.get(6)?,
+            ending: row.get(7)?,
         })
     }
 
@@ -424,6 +454,7 @@ impl JobRow {
         Ok(Job {
             id,
             name: JobName::new(self.name.clone()).map_err(|_| corrupt("name", self.name))?,
+            tag: self.tag,
             state: State::from_str(&self.state).map_err(|_| corrupt("state", self.state))?,
             spec: serde_json::from_str(&self.spec).map_err(|_| corrupt("spec", self.spec))?,
             launched_at: timestamp("launched_at", self.launched_at)?,

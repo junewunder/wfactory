@@ -87,11 +87,14 @@ fn execute_tracker(
     out: Output,
 ) -> anyhow::Result<()> {
     match command {
-        TrackerCommand::Add { title, body } => {
-            let id = tracker(state_dir, now, |tracker| tracker.add(title, body, now))?;
+        TrackerCommand::Add { title, body, kind } => {
+            let id = tracker(state_dir, now, |tracker| {
+                tracker.add(title, body, kind, now)
+            })?;
             out.show(&Added {
                 id,
                 title: title.clone(),
+                kind: kind.clone(),
             })
         }
         TrackerCommand::List { state } => {
@@ -206,6 +209,7 @@ impl Render for Diagrams {
 struct Added {
     id: TaskId,
     title: String,
+    kind: String,
 }
 
 impl Render for Added {
@@ -223,6 +227,7 @@ impl Render for TaskTable {
         let mut rows = vec![[
             String::from("ID"),
             String::from("STATE"),
+            String::from("KIND"),
             String::from("ATTEMPT"),
             String::from("HOLDER"),
             String::from("TITLE"),
@@ -231,6 +236,7 @@ impl Render for TaskTable {
             rows.push([
                 task.id.to_string(),
                 task.state.to_string(),
+                task.kind.clone(),
                 task.attempt.to_string(),
                 task.holder.clone().unwrap_or_else(|| String::from("-")),
                 task.title.clone(),
@@ -292,6 +298,7 @@ impl Render for Shown {
         let mut lines = vec![
             describe(&self.task),
             format!("title: {}", self.task.title),
+            format!("kind: {}", self.task.kind),
             format!("created: {}", self.task.created_at),
         ];
         if !self.task.body.is_empty() {

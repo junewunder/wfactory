@@ -55,6 +55,7 @@ pub fn execute(
                 output_dir,
                 memory_max: *memory_max,
                 stop_timeout: stop_timeout.unsigned_abs(),
+                tag: None,
             };
             let job = jobs.launch(&request, OWNER_ACTOR, now)?;
             out.show(&Launched {

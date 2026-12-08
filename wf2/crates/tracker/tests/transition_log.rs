@@ -61,7 +61,7 @@ fn every_transition_logs_exactly_one_transition_event_with_its_fields() {
     tracing::subscriber::with_default(subscriber, || {
         let mut store = Store::open(&path, Uuid::from_u128(1)).unwrap();
         let mut tracker = Tracker::new(&mut store);
-        let id = tracker.add("logged", "", at(0)).unwrap();
+        let id = tracker.add("logged", "", "task", at(0)).unwrap();
         let claim = claimed(tracker.claim("lane", TTL, at(1)).unwrap());
         tracker.renew(id, claim.attempt, TTL, at(2)).unwrap();
         tracker.finish(id, claim.attempt, "shipped", at(3)).unwrap();
@@ -105,8 +105,8 @@ fn a_transition_that_is_rolled_back_is_never_logged() {
     tracing::subscriber::with_default(subscriber, || {
         let mut store = Store::open(&path, Uuid::from_u128(1)).unwrap();
         let mut tracker = Tracker::new(&mut store);
-        tracker.add("lapses cleanly", "", at(0)).unwrap();
-        tracker.add("lapses corrupt", "", at(0)).unwrap();
+        tracker.add("lapses cleanly", "", "task", at(0)).unwrap();
+        tracker.add("lapses corrupt", "", "task", at(0)).unwrap();
         claimed(tracker.claim("first", TTL, at(1)).unwrap());
         claimed(tracker.claim("second", TTL, at(1)).unwrap());
         rusqlite::Connection::open(&path)

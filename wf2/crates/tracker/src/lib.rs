@@ -51,23 +51,33 @@ impl<'store> Tracker<'store> {
         Ok(self.store.change()?)
     }
 
-    pub fn add(&mut self, title: &str, body: &str, now: Timestamp) -> Result<TaskId, Error> {
+    pub fn add(
+        &mut self,
+        title: &str,
+        body: &str,
+        kind: &str,
+        now: Timestamp,
+    ) -> Result<TaskId, Error> {
         if title.is_empty() {
             return Err(Error::EmptyTitle);
         }
+        if kind.is_empty() {
+            return Err(Error::EmptyKind);
+        }
         let change = self.begin()?;
         change.sql().execute(
-            "INSERT INTO task (title, body, state, created_at) VALUES (?1, ?2, ?3, ?4)",
+            "INSERT INTO task (title, body, kind, state, created_at) VALUES (?1, ?2, ?3, ?4, ?5)",
             params![
                 title,
                 body,
+                kind,
                 State::INITIAL.to_string(),
                 now.as_millisecond()
             ],
         )?;
         let id = TaskId(change.sql().last_insert_rowid());
         change.commit()?;
-        tracing::info!(name: "task.added", machine = State::NAME, id = id.0, title, "task.added");
+        tracing::info!(name: "task.added", machine = State::NAME, id = id.0, title, kind, "task.added");
         Ok(id)
     }
 
@@ -286,6 +296,10 @@ fn lease_until(now: Timestamp, ttl: SignedDuration) -> Result<Timestamp, Error> 
     Timestamp::from_millisecond(until.as_millisecond()).map_err(|_| Error::BadTtl { ttl })
 }
 
+pub fn fence(conn: &Connection, id: TaskId, attempt: u32, now: Timestamp) -> Result<Task, Error> {
+    fenced(conn, id, attempt, now).map(|(task, _)| task)
+}
+
 fn fenced(
     tx: &Connection,
     id: TaskId,
@@ -360,7 +374,7 @@ fn apply(
 
 const ATTEMPT: &str = "attempt";
 
-const TASK_COLUMNS: &str = "id, title, body, state, attempt, holder, lease_until, created_at";
+const TASK_COLUMNS: &str = "id, title, body, kind, state, attempt, holder, lease_until, created_at";
 
 fn load(conn: &Connection, id: TaskId) -> Result<Task, Error> {
     conn.query_row(
@@ -377,6 +391,7 @@ struct TaskRow {
     id: i64,
     title: String,
     body: String,
+    kind: String,
     state: String,
     attempt: i64,
     holder: Option<String>,
@@ -390,11 +405,12 @@ impl TaskRow {
             id: row.get(0)?,
             title: row.get(1)?,
             body: row.get(2)?,
-            state: row.get(3)?,
-            attempt: row.get(4)?,
-            holder: row.get(5)?,
-            lease_until: row.get(6)?,
-            created_at: row.get(7)?,
+            kind: row.get(3)?,
+            state: row.get(4)?,
+            attempt: row.get(5)?,
+            holder: row.get(6)?,
+            lease_until: row.get(7)?,
+            created_at: row.get(8)?,
         })
     }
 
@@ -411,6 +427,7 @@ impl TaskRow {
             created_at: timestamp(id, "created_at", self.created_at)?,
             title: self.title,
             body: self.body,
+            kind: self.kind,
             holder: self.holder,
         })
     }
