@@ -11,6 +11,7 @@ mod run;
 mod session;
 mod submit;
 mod wait;
+mod work;
 mod workspace;
 
 use std::collections::BTreeMap;
@@ -36,6 +37,10 @@ pub use crate::session::{
     shell_join,
 };
 pub use crate::submit::{Submitted, submit};
+pub use crate::work::{
+    CLAIM_NOT_LIVE, LANES_DIR, Mode, NameGuard, Programs, StepTag, Tidied, hold_name, tidy, work,
+    work_tree_of,
+};
 pub use crate::workspace::Workspace;
 
 pub const LANE_ACTOR: &str = "lane";
@@ -71,6 +76,7 @@ pub struct Settings {
     pub submit_command: Vec<String>,
     pub stop_timeout: Duration,
     pub git_limit: Duration,
+    pub max_attempts: u32,
 }
 
 impl Settings {
@@ -82,6 +88,7 @@ impl Settings {
             submit_command,
             stop_timeout: DEFAULT_STOP_TIMEOUT,
             git_limit: DEFAULT_GIT_LIMIT,
+            max_attempts: tracker::DEFAULT_MAX_ATTEMPTS,
         }
     }
 }
@@ -119,6 +126,8 @@ pub enum Stop {
         journal: String,
         program: String,
     },
+    #[error("no program for kind {kind}")]
+    NoProgram { kind: String },
     #[error(transparent)]
     Broken(Error),
 }

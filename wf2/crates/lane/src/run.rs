@@ -32,6 +32,9 @@ pub fn settle_of(ended: &Result<Outcome, Stop>) -> Settle {
         Err(stop @ Stop::Diverged { .. }) => Settle::Escalate {
             reason: format!("{DIVERGED}: {stop}"),
         },
+        Err(stop @ Stop::NoProgram { .. }) => Settle::Escalate {
+            reason: stop.to_string(),
+        },
         Err(stop @ Stop::Broken(_)) => Settle::Release {
             reason: stop.to_string(),
         },
@@ -64,6 +67,7 @@ impl Settled {
             Ok(Outcome::Needs { .. }) => "needs",
             Err(Stop::ClaimLost) => "claim_lost",
             Err(Stop::Diverged { .. }) => "diverged",
+            Err(Stop::NoProgram { .. }) => "no_program",
             Err(Stop::Broken(_)) => "broken",
         }
     }
@@ -86,7 +90,7 @@ pub fn run(setup: &mut Setup<'_>, program: Program, claim: &Claim) -> Settled {
     };
     let settle = settle_of(&ended);
     let now = setup.clock.now();
-    let mut tracker = Tracker::new(setup.store);
+    let mut tracker = Tracker::new(setup.store).with_max_attempts(setup.settings.max_attempts);
     let wrote = match &settle {
         Settle::Finish { note } => tracker.finish(task.id, claim.attempt, note, now).map(Some),
         Settle::Release { reason } => tracker
@@ -191,6 +195,14 @@ mod tests {
                 },
             ),
             (Err(Stop::ClaimLost), Settle::Nothing),
+            (
+                Err(Stop::NoProgram {
+                    kind: text("review"),
+                }),
+                Settle::Escalate {
+                    reason: text("no program for kind review"),
+                },
+            ),
             (
                 Err(Stop::Diverged {
                     seq: 1,

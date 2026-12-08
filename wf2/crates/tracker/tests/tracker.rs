@@ -573,3 +573,26 @@ fn the_fence_passes_only_the_live_claim_inside_another_crates_change() {
         Err(Error::NoSuchTask(TaskId(99)))
     ));
 }
+
+#[test]
+fn held_by_lists_a_holders_live_claims_only() {
+    let db = Db::new();
+    let mut store = db.store();
+    let mut tracker = Tracker::new(&mut store);
+    for title in ["one", "two", "three"] {
+        tracker.add(title, "", "task", at(0)).unwrap();
+    }
+    let first = claimed(tracker.claim("lane", TTL, at(0)).unwrap());
+    claimed(tracker.claim("other", TTL, at(0)).unwrap());
+    let third = claimed(
+        tracker
+            .claim("lane", SignedDuration::from_secs(120), at(0))
+            .unwrap(),
+    );
+    assert_eq!(
+        tracker.held_by("lane", at(1)).unwrap(),
+        vec![first, third.clone()]
+    );
+    assert_eq!(tracker.held_by("lane", at(60)).unwrap(), vec![third]);
+    assert!(tracker.held_by("nobody", at(1)).unwrap().is_empty());
+}

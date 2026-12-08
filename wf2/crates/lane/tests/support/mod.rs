@@ -65,6 +65,7 @@ pub fn exited(code: i32) -> Observed {
 #[derive(Debug, Clone, Default)]
 pub struct SessionPlan {
     pub greeting: Option<String>,
+    pub writes: Vec<(String, String)>,
     pub submits: Vec<(Submitted, String)>,
     pub then: Vec<Observed>,
 }
@@ -73,14 +74,25 @@ impl SessionPlan {
     pub fn done(greeting: &str) -> SessionPlan {
         SessionPlan {
             greeting: Some(greeting.to_owned()),
+            writes: Vec::new(),
             submits: vec![(Submitted::Done, format!("wrote {greeting}"))],
             then: vec![exited(0)],
+        }
+    }
+
+    pub fn writes(file: &str, content: &str) -> SessionPlan {
+        SessionPlan {
+            writes: vec![(file.to_owned(), content.to_owned())],
+            submits: vec![(Submitted::Done, format!("wrote {file}"))],
+            then: vec![exited(0)],
+            ..SessionPlan::default()
         }
     }
 
     pub fn says(outcome: Submitted, report: &str) -> SessionPlan {
         SessionPlan {
             greeting: None,
+            writes: Vec::new(),
             submits: vec![(outcome, report.to_owned())],
             then: vec![exited(0)],
         }
@@ -89,6 +101,7 @@ impl SessionPlan {
     pub fn ends(then: Vec<Observed>) -> SessionPlan {
         SessionPlan {
             greeting: None,
+            writes: Vec::new(),
             submits: Vec::new(),
             then,
         }
@@ -260,6 +273,9 @@ fn act(plan: &SessionPlan, spec: &JobSpec, db: &Path, now: Timestamp) {
     if let Some(greeting) = &plan.greeting {
         std::fs::write(spec.dir.join(GREETING), greeting).unwrap();
     }
+    for (file, content) in &plan.writes {
+        std::fs::write(spec.dir.join(file), content).unwrap();
+    }
     std::fs::write(&spec.output, SESSION_OUTPUT).unwrap();
     let var = |name: &str| spec.env[name].clone();
     for (outcome, report) in &plan.submits {
@@ -428,15 +444,15 @@ pub fn push_elsewhere(origin: &Path, file: &str, content: &str) {
     git(&other, &["push", "-q", "origin", "main"]);
 }
 
-pub struct PanicAt<C> {
-    pub inner: C,
+pub struct PanicAt {
+    pub inner: Arc<VirtualClock>,
     pub calls: AtomicU32,
     pub at: Option<u32>,
 }
 
 pub const CRASH: &str = "the lane was killed here";
 
-impl<C: Clock> Clock for PanicAt<C> {
+impl Clock for PanicAt {
     fn now(&self) -> Timestamp {
         let call = self.calls.fetch_add(1, Ordering::SeqCst);
         if self.at == Some(call) {

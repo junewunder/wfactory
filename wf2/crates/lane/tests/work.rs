@@ -1,0 +1,237 @@
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
+mod support;
+
+use std::collections::BTreeMap;
+use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
+
+use jiff::SignedDuration;
+use jobs::{Jobs, Request};
+use lane::{Clock, Cx, Error, Mode, Outcome, Programs, Stop, Verdict};
+use machines::Machine;
+use machines::task::State;
+use os::Observed;
+use support::{Harness, SessionPlan, ask, check, exited, outcome_of, outcome_of_land, starts_of};
+use tracker::{Task, Tracker};
+
+fn write_and_land(cx: &mut Cx<'_>, task: &Task) -> Result<Outcome, Stop> {
+    let workspace = cx.workspace()?;
+    let candidate = match outcome_of(cx.session(&workspace, &ask(&task.body))?) {
+        Ok(outcome) => return Ok(outcome),
+        Err(lane::Said::Done { candidate, .. }) => candidate,
+        Err(other) => unreachable!("{other:?}"),
+    };
+    match cx.check(&workspace, &candidate, &[check("suite", "suite")])? {
+        Verdict::Pass(checked) => Ok(outcome_of_land(cx.land(&workspace, checked, &[])?)),
+        other => Ok(Outcome::HandedBack {
+            why: format!("{other:?}"),
+        }),
+    }
+}
+
+fn programs() -> Programs {
+    Programs::new().with("task", write_and_land)
+}
+
+fn add(harness: &Harness, title: &str, kind: &str) {
+    Tracker::new(&mut harness.store())
+        .add(title, &format!("write {title}"), kind, harness.clock.now())
+        .unwrap();
+}
+
+fn tasks(harness: &Harness) -> Vec<Task> {
+    Tracker::new(&mut harness.store()).list(None).unwrap()
+}
+
+fn work(harness: &Harness, mode: Mode) -> Vec<lane::Settled> {
+    let mut store = harness.store();
+    lane::work(
+        &mut harness.setup(&mut store, &harness.worker),
+        &programs(),
+        mode,
+    )
+    .unwrap()
+}
+
+#[test]
+fn a_queue_of_three_is_worked_to_empty_in_order() {
+    let harness = Harness::new();
+    harness.check_ends("suite", vec![exited(0)]);
+    for name in ["a", "b", "c"] {
+        add(&harness, name, "task");
+        harness.plan(SessionPlan::writes(&format!("{name}.txt"), name));
+    }
+    let settled = work(&harness, Mode::UntilEmpty);
+    assert_eq!(settled.len(), 3);
+    assert!(
+        settled
+            .iter()
+            .all(|one| matches!(one.ended, Ok(Outcome::Landed(_)))),
+        "{settled:?}"
+    );
+    assert!(tasks(&harness).iter().all(|task| task.state == State::Done));
+    assert_eq!(
+        support::git(&harness.origin, &["log", "--format=%s", "main"]),
+        "task 3: c\ntask 2: b\ntask 1: a\nseed"
+    );
+    assert!(work(&harness, Mode::UntilEmpty).is_empty());
+}
+
+#[test]
+fn a_kind_with_no_program_is_escalated_and_the_lane_carries_on() {
+    let harness = Harness::new();
+    harness.check_ends("suite", vec![exited(0)]);
+    add(&harness, "review it", "review");
+    add(&harness, "a", "task");
+    harness.plan(SessionPlan::writes("a.txt", "a"));
+    let settled = work(&harness, Mode::UntilEmpty);
+    assert!(
+        matches!(&settled[0].ended, Err(Stop::NoProgram { kind }) if kind == "review"),
+        "{settled:?}"
+    );
+    let (task, transitions) = Tracker::new(&mut harness.store())
+        .show(tracker::TaskId(1))
+        .unwrap();
+    assert_eq!(task.state, State::Stuck);
+    assert_eq!(
+        transitions.last().unwrap().note,
+        "no program for kind review"
+    );
+    assert_eq!(tasks(&harness)[1].state, State::Done);
+}
+
+#[test]
+fn once_works_one_task_and_returns() {
+    let harness = Harness::new();
+    harness.check_ends("suite", vec![exited(0)]);
+    add(&harness, "a", "task");
+    add(&harness, "b", "task");
+    harness.plan(SessionPlan::writes("a.txt", "a"));
+    assert_eq!(work(&harness, Mode::Once).len(), 1);
+    let states: Vec<State> = tasks(&harness).iter().map(|task| task.state).collect();
+    assert_eq!(states, [State::Done, State::Queued]);
+}
+
+#[test]
+fn after_a_crash_mid_session_the_next_lane_resumes_that_attempt_before_claiming_another() {
+    let harness = Harness::new();
+    harness.check_ends("suite", vec![exited(0)]);
+    add(&harness, "a", "task");
+    add(&harness, "b", "task");
+    harness.plan(SessionPlan {
+        then: vec![Observed::Running { pid: 3 }, exited(0)],
+        ..SessionPlan::writes("a.txt", "a")
+    });
+    let armed = AtomicBool::new(true);
+    harness.clock.on_sleep(move |_| {
+        if armed.swap(false, Ordering::SeqCst) {
+            panic!("the lane died while its session ran");
+        }
+    });
+    let crashed = catch_unwind(AssertUnwindSafe(|| work(&harness, Mode::UntilEmpty)));
+    assert!(crashed.is_err());
+    harness.clock.clear_on_sleep();
+    harness.plan(SessionPlan::writes("b.txt", "b"));
+    let settled = work(&harness, Mode::UntilEmpty);
+    assert_eq!(settled.len(), 2);
+    let worked: Vec<(i64, u32)> = tasks(&harness)
+        .iter()
+        .map(|task| (task.id.0, task.attempt))
+        .collect();
+    assert_eq!(worked, [(1, 1), (2, 1)]);
+    assert!(tasks(&harness).iter().all(|task| task.state == State::Done));
+    let sessions = starts_of(&harness, "claude");
+    assert_eq!(sessions.len(), 2);
+    assert!(sessions[0].dir.ends_with("task-1-a1"));
+    assert!(sessions[1].dir.ends_with("task-2-a1"));
+    assert_eq!(
+        support::git(&harness.origin, &["log", "--format=%s", "main"]),
+        "task 2: b\ntask 1: a\nseed"
+    );
+}
+
+fn sleeper(harness: &Harness, store: &mut store::Store, tag: &str, dir: &std::path::Path) {
+    let request = Request {
+        command: vec![String::from("sleeper")],
+        dir: dir.to_path_buf(),
+        env: BTreeMap::new(),
+        output_dir: harness.state_dir.join("jobs"),
+        memory_max: None,
+        stop_timeout: Duration::from_secs(1),
+        tag: Some(tag.to_owned()),
+    };
+    std::fs::create_dir_all(&request.output_dir).unwrap();
+    Jobs::new(store, &*harness.os)
+        .launch(&request, "lane", harness.clock.now())
+        .unwrap();
+}
+
+#[test]
+fn tidy_stops_and_removes_what_a_lapsed_attempt_left_and_keeps_the_live_one() {
+    let harness = Harness::new();
+    harness.check_ends("sleeper", vec![Observed::Running { pid: 9 }]);
+    harness.os.on_stop(|_| Some(Observed::Absent));
+    add(&harness, "a", "task");
+    let mut store = harness.store();
+    let old = harness.claim_next("old");
+    let old_tree = {
+        let mut setup = harness.setup(&mut store, &harness.worker);
+        Cx::new(&mut setup, &old).workspace().unwrap().path
+    };
+    sleeper(&harness, &mut store, "t1.a1.s1", &old_tree);
+    harness.clock.advance(SignedDuration::from_mins(31));
+    let new = harness.claim_next("new");
+    assert_eq!(new.attempt, 2);
+    let new_tree = {
+        let mut setup = harness.setup(&mut store, &harness.worker);
+        Cx::new(&mut setup, &new).workspace().unwrap().path
+    };
+    sleeper(&harness, &mut store, "t1.a2.s1", &new_tree);
+    assert!(
+        !old_tree.exists(),
+        "the new attempt's workspace takes the branch from the old one"
+    );
+    support::git(
+        &harness.root,
+        &[
+            "worktree",
+            "add",
+            "-q",
+            "--detach",
+            old_tree.to_str().unwrap(),
+            "HEAD",
+        ],
+    );
+    let mut setup = harness.setup(&mut store, &harness.worker);
+    let (tidied, capture) = support::captured(|| lane::tidy(&mut setup).unwrap());
+    let jobs = Jobs::new(&mut store, &*harness.os).list(None).unwrap();
+    assert_eq!(tidied.stopped, vec![jobs[0].id]);
+    assert_eq!(tidied.removed, vec![old_tree.clone()]);
+    assert!(jobs[0].state.is_final(), "{:?}", jobs[0].state);
+    assert_eq!(jobs[1].state, machines::job::State::Running);
+    assert_eq!(harness.os.stops(), vec![jobs[0].name.clone()]);
+    assert!(!old_tree.exists());
+    assert!(new_tree.is_dir());
+    assert!(!support::git(&harness.root, &["worktree", "list"]).contains("task-1-a1"));
+    assert_eq!(capture.named("tidy.stopped").len(), 1);
+    assert_eq!(capture.named("tidy.removed").len(), 1);
+}
+
+#[test]
+fn a_second_lane_by_the_same_name_is_refused_until_the_first_is_gone() {
+    let harness = Harness::new();
+    let first = lane::hold_name(&harness.state_dir, "night").unwrap();
+    assert!(first.path().ends_with("lanes/night.lock"));
+    let refused = lane::hold_name(&harness.state_dir, "night").unwrap_err();
+    assert!(matches!(&refused, Error::NameTaken { holder } if holder == "night"));
+    assert_eq!(
+        refused.to_string(),
+        "a lane named night is already running here"
+    );
+    let other = lane::hold_name(&harness.state_dir, "day").unwrap();
+    drop(first);
+    let again = lane::hold_name(&harness.state_dir, "night").unwrap();
+    drop((again, other));
+}

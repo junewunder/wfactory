@@ -28,6 +28,8 @@ pub enum Error {
         column: &'static str,
         value: String,
     },
+    #[error("a lane named {holder} is already running here")]
+    NameTaken { holder: String },
     #[error("this session's task has moved on: nothing was recorded")]
     MovedOn,
     #[error(

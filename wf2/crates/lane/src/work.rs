@@ -1,0 +1,275 @@
+use std::collections::BTreeMap;
+use std::fs::{File, TryLockError};
+use std::path::{Path, PathBuf};
+
+use jiff::{SignedDuration, Timestamp};
+use jobs::{JobId, Jobs};
+use machines::Machine;
+use machines::task::State;
+use tracker::{Claim, Task, TaskId, Tracker, Wait};
+
+use crate::git::Git;
+use crate::run::{Settled, run};
+use crate::workspace::remove_work_tree;
+use crate::{Cx, Error, LANE_ACTOR, Outcome, Program, Setup, Stop, WORK_DIR};
+
+pub const LANES_DIR: &str = "lanes";
+pub const CLAIM_NOT_LIVE: &str = "its claim is no longer live";
+
+#[derive(Clone, Default)]
+pub struct Programs {
+    by_kind: BTreeMap<String, Program>,
+}
+
+impl Programs {
+    pub fn new() -> Programs {
+        Programs::default()
+    }
+
+    pub fn with(mut self, kind: &str, program: Program) -> Programs {
+        self.by_kind.insert(kind.to_owned(), program);
+        self
+    }
+
+    pub fn insert(&mut self, kind: &str, program: Program) {
+        self.by_kind.insert(kind.to_owned(), program);
+    }
+
+    pub fn get(&self, kind: &str) -> Option<Program> {
+        self.by_kind.get(kind).copied()
+    }
+
+    pub fn kinds(&self) -> impl Iterator<Item = &str> {
+        self.by_kind.keys().map(String::as_str)
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Mode {
+    Once,
+    UntilEmpty,
+    Forever { idle: SignedDuration },
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Tidied {
+    pub stopped: Vec<JobId>,
+    pub removed: Vec<PathBuf>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub struct StepTag {
+    pub task: TaskId,
+    pub attempt: u32,
+    pub seq: u32,
+}
+
+impl StepTag {
+    pub fn parse(tag: &str) -> Option<StepTag> {
+        let rest = tag.strip_prefix('t')?;
+        let (task, rest) = rest.split_once(".a")?;
+        let (attempt, seq) = rest.split_once(".s")?;
+        Some(StepTag {
+            task: TaskId(task.parse().ok()?),
+            attempt: attempt.parse().ok()?,
+            seq: seq.parse().ok()?,
+        })
+    }
+}
+
+pub fn work_tree_of(name: &str) -> Option<(TaskId, u32)> {
+    let rest = name.strip_prefix("task-")?;
+    let (task, attempt) = rest.split_once("-a")?;
+    Some((TaskId(task.parse().ok()?), attempt.parse().ok()?))
+}
+
+fn live(tasks: &[Task], task: TaskId, attempt: u32, now: Timestamp) -> bool {
+    tasks.iter().any(|found| {
+        found.id == task
+            && found.attempt == attempt
+            && found.state == State::Claimed
+            && found.lease_until.is_some_and(|until| until > now)
+    })
+}
+
+pub fn tidy(setup: &mut Setup<'_>) -> Result<Tidied, Error> {
+    let now = setup.clock.now();
+    let tasks = Tracker::new(setup.store).list(Some(State::Claimed))?;
+    let mut tidied = Tidied::default();
+    let mut jobs = Jobs::new(setup.store, setup.os);
+    for job in jobs.list(None)? {
+        let Some(tag) = job.tag.as_deref().and_then(StepTag::parse) else {
+            continue;
+        };
+        if job.state.is_final() || live(&tasks, tag.task, tag.attempt, now) {
+            continue;
+        }
+        jobs.stop(job.id, LANE_ACTOR, CLAIM_NOT_LIVE, now)?;
+        tracing::info!(
+            name: "tidy.stopped",
+            task = tag.task.0,
+            attempt = tag.attempt,
+            job = job.id.0,
+            "tidy.stopped"
+        );
+        tidied.stopped.push(job.id);
+    }
+    jobs.observe_all(now)?;
+    jobs.sweep()?;
+    let git = Git {
+        limit: setup.settings.git_limit,
+    };
+    let work = setup.state_dir.join(WORK_DIR);
+    let entries = match std::fs::read_dir(&work) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(tidied),
+        Err(source) => {
+            return Err(Error::Io {
+                what: "read",
+                path: work,
+                source,
+            });
+        }
+    };
+    let mut stale = Vec::new();
+    for entry in entries {
+        let entry = entry.map_err(|source| Error::Io {
+            what: "read",
+            path: work.clone(),
+            source,
+        })?;
+        let name = entry.file_name();
+        let Some((task, attempt)) = name.to_str().and_then(work_tree_of) else {
+            continue;
+        };
+        if !live(&tasks, task, attempt, now) {
+            stale.push((task, attempt, entry.path()));
+        }
+    }
+    stale.sort();
+    for (task, attempt, path) in stale {
+        remove_work_tree(&git, &setup.repo.root, &path)?;
+        tracing::info!(
+            name: "tidy.removed",
+            task = task.0,
+            attempt,
+            path = %path.display(),
+            "tidy.removed"
+        );
+        tidied.removed.push(path);
+    }
+    if !tidied.removed.is_empty() {
+        git.run(&setup.repo.root, &["worktree", "prune"])?;
+    }
+    Ok(tidied)
+}
+
+fn no_program(_cx: &mut Cx<'_>, task: &Task) -> Result<Outcome, Stop> {
+    Err(Stop::NoProgram {
+        kind: task.kind.clone(),
+    })
+}
+
+fn work_one(setup: &mut Setup<'_>, programs: &Programs, claim: &Claim) -> Settled {
+    let program = programs.get(&claim.task.kind).unwrap_or(no_program);
+    run(setup, program, claim)
+}
+
+pub fn work(setup: &mut Setup<'_>, programs: &Programs, mode: Mode) -> Result<Vec<Settled>, Error> {
+    let span = tracing::info_span!("lane", holder = setup.settings.holder);
+    let _entered = span.enter();
+    let mut settled = Vec::new();
+    loop {
+        tidy(setup)?;
+        let now = setup.clock.now();
+        let held = Tracker::new(setup.store).held_by(&setup.settings.holder, now)?;
+        for claim in held {
+            settled.push(work_one(setup, programs, &claim));
+            if mode == Mode::Once {
+                return Ok(settled);
+            }
+        }
+        let now = setup.clock.now();
+        let claimed = Tracker::new(setup.store)
+            .with_max_attempts(setup.settings.max_attempts)
+            .claim(&setup.settings.holder, setup.settings.lease_ttl, now)?;
+        match (claimed, mode) {
+            (Ok(claim), Mode::Once) => {
+                settled.push(work_one(setup, programs, &claim));
+                return Ok(settled);
+            }
+            (Ok(claim), _) => settled.push(work_one(setup, programs, &claim)),
+            (Err(Wait::Empty), Mode::Once | Mode::UntilEmpty) => return Ok(settled),
+            (Err(Wait::Empty), Mode::Forever { idle }) => setup.clock.sleep(idle),
+        }
+    }
+}
+
+#[derive(Debug)]
+pub struct NameGuard {
+    _file: File,
+    path: PathBuf,
+}
+
+impl NameGuard {
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+}
+
+pub fn hold_name(state_dir: &Path, holder: &str) -> Result<NameGuard, Error> {
+    let dir = state_dir.join(LANES_DIR);
+    std::fs::create_dir_all(&dir).map_err(|source| Error::Io {
+        what: "create",
+        path: dir.clone(),
+        source,
+    })?;
+    let path = dir.join(format!("{holder}.lock"));
+    let io = |source| Error::Io {
+        what: "open",
+        path: path.clone(),
+        source,
+    };
+    let file = File::options()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(&path)
+        .map_err(io)?;
+    match file.try_lock() {
+        Ok(()) => Ok(NameGuard { _file: file, path }),
+        Err(TryLockError::WouldBlock) => Err(Error::NameTaken {
+            holder: holder.to_owned(),
+        }),
+        Err(TryLockError::Error(source)) => Err(Error::Io {
+            what: "lock",
+            path,
+            source,
+        }),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use tracker::TaskId;
+
+    use super::{StepTag, work_tree_of};
+
+    #[test]
+    fn a_step_tag_and_a_work_tree_name_read_back_as_task_and_attempt() {
+        assert_eq!(
+            StepTag::parse("t12.a3.s7"),
+            Some(StepTag {
+                task: TaskId(12),
+                attempt: 3,
+                seq: 7
+            })
+        );
+        for bad in ["", "t1.a2", "x1.a2.s3", "t1.a2.s"] {
+            assert_eq!(StepTag::parse(bad), None, "{bad}");
+        }
+        assert_eq!(work_tree_of("task-4-a2"), Some((TaskId(4), 2)));
+        assert_eq!(work_tree_of("task-4"), None);
+        assert_eq!(work_tree_of("notes"), None);
+    }
+}

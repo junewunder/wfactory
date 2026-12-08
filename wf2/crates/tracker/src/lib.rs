@@ -276,6 +276,26 @@ impl<'store> Tracker<'store> {
         rows.into_iter().map(TaskRow::into_task).collect()
     }
 
+    pub fn held_by(&self, holder: &str, now: Timestamp) -> Result<Vec<Claim>, Error> {
+        let rows: Vec<TaskRow> = self
+            .store
+            .sql()
+            .prepare(&format!(
+                "SELECT {TASK_COLUMNS} FROM task WHERE state = 'claimed' AND holder = ?1 AND lease_until > ?2 ORDER BY id"
+            ))?
+            .query_map(params![holder, now.as_millisecond()], TaskRow::read)?
+            .collect::<Result<_, _>>()?;
+        rows.into_iter()
+            .map(|row| {
+                let task = row.into_task()?;
+                Ok(Claim {
+                    attempt: task.attempt,
+                    task,
+                })
+            })
+            .collect()
+    }
+
     pub fn show(&self, id: TaskId) -> Result<(Task, Vec<Transition>), Error> {
         let task = load(self.store.sql(), id)?;
         let transitions = self

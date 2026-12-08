@@ -72,6 +72,7 @@ fn a_second_submit_replaces_the_first() {
             (Submitted::HandsBack, String::from("second thought")),
         ],
         then: vec![exited(0)],
+        ..SessionPlan::default()
     });
     assert_eq!(
         said,
