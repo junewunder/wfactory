@@ -200,7 +200,7 @@ fn the_tools_listed_are_submit_the_sessions_checks_its_inputs_and_the_factorys_o
         json!(["outcome", "report"])
     );
     assert_eq!(
-        tools[1]["inputSchema"]["properties"]["name"]["enum"],
+        tools[1]["inputSchema"]["properties"]["check"]["enum"],
         json!(["passes", "fails", "slow"])
     );
     let described = tools[1]["description"].as_str().unwrap();
@@ -294,21 +294,21 @@ fn run_check_runs_the_named_check_under_its_limit_and_writes_no_step() {
     let session = Session::new();
     let effects = session.effects();
     let mut mcp = session.mcp(1);
-    let (refused, passed) = mcp.call("run_check", json!({"name": "passes"}));
+    let (refused, passed) = mcp.call("run_check", json!({"check": "passes"}));
     assert!(!refused);
     assert!(
         passed.starts_with("the check passes passed. This run is advisory"),
         "{passed}"
     );
     assert!(passed.contains("all good"), "{passed}");
-    let (refused, failed) = mcp.call("run_check", json!({"name": "fails"}));
+    let (refused, failed) = mcp.call("run_check", json!({"check": "fails"}));
     assert!(!refused);
     assert!(
         failed.starts_with("the check fails failed: exit 1."),
         "{failed}"
     );
     assert!(failed.contains("AssertionError: 1 != 2"), "{failed}");
-    let (refused, slow) = mcp.call("run_check", json!({"name": "slow"}));
+    let (refused, slow) = mcp.call("run_check", json!({"check": "slow"}));
     assert!(!refused);
     assert!(
         slow.starts_with("the check slow failed: ran past its limit of 1s."),
@@ -360,7 +360,7 @@ fn run_check_runs_the_named_check_under_its_limit_and_writes_no_step() {
 fn run_check_refuses_a_name_the_session_may_not_run() {
     let session = Session::new();
     let mut mcp = session.mcp(1);
-    for arguments in [json!({"name": "cargo test"}), json!({})] {
+    for arguments in [json!({"check": "cargo test"}), json!({"name": "passes"})] {
         let (refused, text) = mcp.call("run_check", arguments.clone());
         assert!(refused, "{arguments}: {text}");
         assert!(text.contains("passes, fails, slow"), "{arguments}: {text}");

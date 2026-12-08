@@ -387,7 +387,7 @@ fn a_call_to_the_submit_tool_is_the_sessions_submit_too() {
                 workspace: "/w/t8",
                 calls: vec![
                     ("mcp__wf__read_inputs", json!({})),
-                    ("mcp__wf__run_check", json!({"name": "tests"})),
+                    ("mcp__wf__run_check", json!({"check": "tests"})),
                     submit("needs"),
                 ],
             },
@@ -399,7 +399,7 @@ fn a_call_to_the_submit_tool_is_the_sessions_submit_too() {
                 workspace: "/w/t9",
                 calls: vec![
                     file("Edit", "/w/t9/src/a.py"),
-                    ("mcp__wf__run_check", json!({"name": "tests"})),
+                    ("mcp__wf__run_check", json!({"check": "tests"})),
                     submit("done"),
                 ],
             },

@@ -90,7 +90,7 @@ struct SubmitArgs {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct RunCheckArgs {
-    name: String,
+    check: String,
 }
 
 struct Answer {
@@ -231,13 +231,13 @@ impl Server<'_> {
                 "inputSchema": {
                     "type": "object",
                     "properties": {
-                        "name": {
+                        "check": {
                             "type": "string",
                             "enum": self.scope.check_names(),
                             "description": "Which check to run"
                         }
                     },
-                    "required": ["name"],
+                    "required": ["check"],
                     "additionalProperties": false
                 }
             }));
@@ -370,14 +370,14 @@ impl Server<'_> {
             Ok(args) => args,
             Err(error) => {
                 return Answer::refused(format!(
-                    "run_check takes name, one of: {}: {error}",
+                    "run_check takes check, one of: {}: {error}",
                     self.scope.check_names().join(", ")
                 ));
             }
         };
         match self
             .scope
-            .try_check(&self.state_dir, &args.name, self.clock)
+            .try_check(&self.state_dir, &args.check, self.clock)
         {
             Ok(tried) => Answer::ok(tried.in_words()),
             Err(error) => Answer::refused(error.to_string()),
