@@ -14,6 +14,7 @@ mod run;
 mod script;
 mod session;
 mod submit;
+mod tools;
 mod wait;
 mod work;
 mod workspace;
@@ -31,7 +32,9 @@ pub use crate::check::{
     Check, Checked, Findings, Judged, MAY_CHANGE_CHECK, MayChange, NO_CHECKS, NOT_AT_CANDIDATE,
     RunCheck, Verdict, outside_what_it_may_change, verdict_of,
 };
-pub use crate::claude::{BASH_COMMAND_CHARS, ClaudeCode, TOOL_INPUT_CHARS, parse_stream_json};
+pub use crate::claude::{
+    BASH_COMMAND_CHARS, ClaudeCode, TOOL_INPUT_CHARS, mcp_config, parse_stream_json,
+};
 pub use crate::clock::{Clock, OnSleep, VirtualClock};
 pub use crate::error::Error;
 pub use crate::gather::{
@@ -48,10 +51,15 @@ pub use crate::lander::{
 pub use crate::run::{Settle, Settled, run, settle_of};
 pub use crate::script::Script;
 pub use crate::session::{
-    Ask, Candidate, FOOTER, PROMPTS_DIR, Said, SessionEnded, SessionEnv, ToolCall, Transcript,
-    WF_PROMPT_FILE, WF_SUBMIT, Worker, log_session_ended, prompt_with_footer, shell_join,
+    Ask, Candidate, FOOTER, PROMPTS_DIR, Said, SessionEnded, SessionEnv, TOOLS_FOOTER, ToolCall,
+    Transcript, WF_PROMPT_FILE, WF_SUBMIT, Worker, log_session_ended, prompt_with_footer,
+    prompt_with_tools_footer, shell_join,
 };
 pub use crate::submit::{Submitted, submit};
+pub use crate::tools::{
+    HARNESS_TOOLS, READ_INPUTS_TOOL, RUN_CHECK_TOOL, SUBMIT_TOOL, SessionScope, TOOLS_SERVER,
+    TRIES_DIR, Tried, all_served_tools, served_name, session_scope,
+};
 pub use crate::work::{
     CLAIM_NOT_LIVE, LANDERS_DIR, LANES_DIR, Mode, NameGuard, Programs, StepTag, Tidied,
     hold_lander, hold_name, tidy, work, work_tree_of,
@@ -95,6 +103,7 @@ pub struct Settings {
     pub max_refusals: u32,
     pub max_put_backs: u32,
     pub queue_cap: u32,
+    pub tools_command: Option<Vec<String>>,
 }
 
 impl Settings {
@@ -110,6 +119,7 @@ impl Settings {
             max_refusals: tracker::DEFAULT_MAX_REFUSALS,
             max_put_backs: tracker::DEFAULT_MAX_PUT_BACKS,
             queue_cap: tracker::DEFAULT_QUEUE_CAP,
+            tools_command: None,
         }
     }
 }

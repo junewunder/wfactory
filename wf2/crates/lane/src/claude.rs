@@ -3,6 +3,7 @@ use std::path::Path;
 use serde_json::Value;
 
 use crate::session::{SessionEnv, ToolCall, Transcript, Worker, shell_join};
+use crate::tools::{TOOLS_SERVER, all_served_tools};
 
 pub const TOOL_INPUT_CHARS: usize = 300;
 pub const BASH_COMMAND_CHARS: usize = 2000;
@@ -40,8 +41,16 @@ impl Worker for ClaudeCode {
         .map(String::from)
         .collect();
         argv.extend(self.extra_args.iter().cloned());
+        if let Some(tools_command) = &env.tools_command {
+            argv.push(String::from("--strict-mcp-config"));
+            argv.push(String::from("--mcp-config"));
+            argv.push(mcp_config(tools_command).to_string());
+        }
         argv.push(String::from("--allowedTools"));
         argv.extend(ALLOWED_TOOLS.into_iter().map(String::from));
+        if env.tools_command.is_some() {
+            argv.push(all_served_tools());
+        }
         argv.push(format!("Bash({}:*)", shell_join(&env.submit_command)));
         argv.extend(
             env.may_run
@@ -58,6 +67,24 @@ impl Worker for ClaudeCode {
             .map(|bytes| parse_stream_json(&String::from_utf8_lossy(&bytes)))
             .unwrap_or_default()
     }
+
+    fn speaks_mcp(&self) -> bool {
+        true
+    }
+}
+
+pub fn mcp_config(tools_command: &[String]) -> Value {
+    let command = tools_command.first().cloned().unwrap_or_default();
+    let args = tools_command.get(1..).unwrap_or_default();
+    serde_json::json!({
+        "mcpServers": {
+            TOOLS_SERVER: {
+                "type": "stdio",
+                "command": command,
+                "args": args,
+            }
+        }
+    })
 }
 
 pub fn parse_stream_json(text: &str) -> Transcript {
@@ -194,6 +221,7 @@ mod tests {
                 allowed_check("lint", &["just", "check"]),
             ],
             workspace: PathBuf::from("/work"),
+            tools_command: None,
         };
         assert_eq!(
             worker.command("Fix the bug.", &env),
@@ -225,11 +253,61 @@ mod tests {
     }
 
     #[test]
+    fn with_session_tools_the_launch_loads_only_the_factorys_server_and_allows_its_tools() {
+        let env = SessionEnv {
+            submit_command: vec![String::from("/bin/toy"), String::from("submit")],
+            may_run: vec![allowed_check("tests", &["cargo", "test"])],
+            workspace: PathBuf::from("/work"),
+            tools_command: Some(vec![String::from("/bin/toy"), String::from("mcp")]),
+        };
+        let worker = ClaudeCode::new("haiku");
+        assert!(worker.speaks_mcp());
+        let argv = worker.command("Fix it.", &env);
+        let config_at = argv.iter().position(|arg| arg == "--mcp-config").unwrap();
+        assert_eq!(argv[config_at - 1], "--strict-mcp-config");
+        let config: serde_json::Value = serde_json::from_str(&argv[config_at + 1]).unwrap();
+        assert_eq!(
+            config,
+            serde_json::json!({"mcpServers": {"wf": {"type": "stdio", "command": "/bin/toy", "args": ["mcp"]}}})
+        );
+        let allowed_at = argv.iter().position(|arg| arg == "--allowedTools").unwrap();
+        assert!(config_at < allowed_at);
+        assert_eq!(
+            argv[allowed_at + 1..],
+            [
+                "Read",
+                "Edit",
+                "Write",
+                "Glob",
+                "Grep",
+                "mcp__wf",
+                "Bash(/bin/toy submit:*)",
+                "Bash(cargo test)",
+                "--",
+                "Fix it.",
+            ]
+        );
+    }
+
+    #[test]
+    fn without_session_tools_no_mcp_server_is_loaded() {
+        let env = SessionEnv {
+            submit_command: vec![String::from("wf"), String::from("submit")],
+            may_run: Vec::new(),
+            workspace: PathBuf::from("/work"),
+            tools_command: None,
+        };
+        let argv = ClaudeCode::new("haiku").command("Fix it.", &env);
+        assert!(!argv.iter().any(|arg| arg.contains("mcp")), "{argv:?}");
+    }
+
+    #[test]
     fn a_prompt_that_starts_with_a_dash_comes_after_the_end_of_the_flags() {
         let env = SessionEnv {
             submit_command: vec![String::from("wf"), String::from("submit")],
             may_run: Vec::new(),
             workspace: PathBuf::from("/work"),
+            tools_command: None,
         };
         let argv = ClaudeCode::new("haiku").command("--help is not a flag here", &env);
         assert_eq!(argv[argv.len() - 2..], ["--", "--help is not a flag here"]);

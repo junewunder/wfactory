@@ -512,7 +512,7 @@ fn judge_changes(may_change: &MayChange, changed: &[String]) -> CheckRecord {
     }
 }
 
-fn output_tail(path: &Path) -> Result<String, Error> {
+pub(crate) fn output_tail(path: &Path) -> Result<String, Error> {
     let io = |source| Error::Io {
         what: "read",
         path: path.to_path_buf(),

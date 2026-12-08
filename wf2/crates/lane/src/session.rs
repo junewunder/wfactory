@@ -8,6 +8,7 @@ use serde::{Deserialize, Serialize};
 use crate::check::RunCheck;
 use crate::gather::{Gathered, read_first_section};
 use crate::submit::Submitted;
+use crate::tools::{READ_INPUTS_TOOL, RUN_CHECK_TOOL, SUBMIT_TOOL, served_name};
 use crate::wait::{Launch, ended_in_words};
 use crate::workspace::Workspace;
 use crate::{Cx, Error, Stop};
@@ -110,6 +111,7 @@ pub struct SessionEnv {
     pub submit_command: Vec<String>,
     pub may_run: Vec<RunCheck>,
     pub workspace: PathBuf,
+    pub tools_command: Option<Vec<String>>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -170,6 +172,9 @@ pub fn log_session_ended(ended: &SessionEnded<'_>) {
 pub trait Worker {
     fn command(&self, prompt: &str, env: &SessionEnv) -> Vec<String>;
     fn read(&self, output: &Path) -> Transcript;
+    fn speaks_mcp(&self) -> bool {
+        false
+    }
 }
 
 pub const FOOTER: &str = "
@@ -181,6 +186,16 @@ When you are finished, end the session by running exactly one of these commands,
 - `{submit} --outcome needs --report \"<the question>\"` if the owner must decide something first.
 - `{submit} --outcome hands-back --report \"<why>\"` if it should be tried again later.
 Do not commit: the harness commits the work tree.";
+
+pub const TOOLS_FOOTER: &str = "
+
+---
+When you are finished, end the session by calling the `submit` tool ({submit_tool}) once, then stop. Its `outcome` is one of:
+- `done` when the work is done; `report` says what you did.
+- `cant` if it cannot be done; `report` says why.
+- `needs` if the owner must decide something first; `report` is the question.
+- `hands_back` if it should be tried again later; `report` says why.
+{checks}{inputs}Do not commit: the harness commits the work tree.";
 
 pub fn shell_join(words: &[String]) -> String {
     words
@@ -199,6 +214,38 @@ pub fn shell_join(words: &[String]) -> String {
         })
         .collect::<Vec<_>>()
         .join(" ")
+}
+
+pub fn prompt_with_tools_footer(prompt: &str, ask: &Ask) -> String {
+    let checks = if ask.may_run.is_empty() {
+        String::new()
+    } else {
+        let names: Vec<String> = ask
+            .may_run
+            .iter()
+            .map(|check| format!("`{}`", check.name))
+            .collect();
+        format!(
+            "Before you submit, run the checks with the `run_check` tool ({}): it runs the exact command the harness checks the work with, under its time limit. Checks: {}.\n",
+            served_name(RUN_CHECK_TOOL),
+            names.join(", ")
+        )
+    };
+    let inputs = if ask.read_first.is_empty() {
+        String::new()
+    } else {
+        format!(
+            "The `read_inputs` tool ({}) returns every gathered input in one call.\n",
+            served_name(READ_INPUTS_TOOL)
+        )
+    };
+    format!(
+        "{prompt}{}",
+        TOOLS_FOOTER
+            .replace("{submit_tool}", &served_name(SUBMIT_TOOL))
+            .replace("{checks}", &checks)
+            .replace("{inputs}", &inputs)
+    )
 }
 
 pub fn prompt_with_footer(prompt: &str, submit_command: &[String]) -> String {
@@ -233,15 +280,22 @@ impl Cx<'_> {
         let job = match self.found_by_tag(in_flight.seq)? {
             Some(job) => job,
             None => {
+                let tools_command = self
+                    .settings
+                    .tools_command
+                    .clone()
+                    .filter(|_| self.worker.speaks_mcp());
+                let asked = format!("{}{}", ask.prompt, read_first_section(&ask.read_first));
+                let prompt = match tools_command {
+                    Some(_) => prompt_with_tools_footer(&asked, ask),
+                    None => prompt_with_footer(&asked, &self.settings.submit_command),
+                };
                 let env = SessionEnv {
                     submit_command: self.settings.submit_command.clone(),
                     may_run: ask.may_run.clone(),
                     workspace: workspace.path.clone(),
+                    tools_command,
                 };
-                let prompt = prompt_with_footer(
-                    &format!("{}{}", ask.prompt, read_first_section(&ask.read_first)),
-                    &self.settings.submit_command,
-                );
                 let command = self.worker.command(&prompt, &env);
                 let prompt_file = self.write_prompt(in_flight.seq, &prompt)?;
                 let vars = BTreeMap::from([
@@ -363,7 +417,41 @@ impl Cx<'_> {
 
 #[cfg(test)]
 mod tests {
-    use super::{prompt_with_footer, shell_join};
+    use jiff::SignedDuration;
+
+    use super::{Ask, prompt_with_footer, prompt_with_tools_footer, shell_join};
+    use crate::check::RunCheck;
+
+    #[test]
+    fn the_tools_footer_names_the_submit_tool_each_outcome_and_the_checks_by_name() {
+        let mut ask = Ask {
+            prompt: String::from("Fix it."),
+            time_limit: SignedDuration::from_mins(10),
+            memory_max: None,
+            may_run: vec![RunCheck {
+                name: String::from("tests"),
+                command: vec![String::from("cargo"), String::from("test")],
+                time_limit: SignedDuration::from_mins(5),
+                memory_max: None,
+            }],
+            read_first: Vec::new(),
+        };
+        let prompt = prompt_with_tools_footer("Fix it.", &ask);
+        assert!(prompt.starts_with("Fix it.\n\n---\n"), "{prompt}");
+        assert!(prompt.contains("calling the `submit` tool (mcp__wf__submit) once"));
+        for outcome in ["`done`", "`cant`", "`needs`", "`hands_back`"] {
+            assert!(prompt.contains(outcome), "{outcome}: {prompt}");
+        }
+        assert!(prompt.contains("`run_check` tool (mcp__wf__run_check)"));
+        assert!(prompt.contains("Checks: `tests`."));
+        assert!(!prompt.contains("--outcome"));
+        assert!(!prompt.contains('{'), "{prompt}");
+        ask.may_run.clear();
+        let bare = prompt_with_tools_footer("Fix it.", &ask);
+        assert!(!bare.contains("run_check"), "{bare}");
+        assert!(!bare.contains("read_inputs"), "{bare}");
+        assert!(bare.ends_with("Do not commit: the harness commits the work tree."));
+    }
 
     #[test]
     fn the_footer_names_the_submit_command_as_a_shell_would_read_it() {

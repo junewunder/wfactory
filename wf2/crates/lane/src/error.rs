@@ -42,6 +42,8 @@ pub enum Error {
     NameTaken { holder: String },
     #[error("this session's task has moved on: nothing was recorded")]
     MovedOn,
+    #[error("{name:?} is not a check this session may run: run_check takes one of: {names}")]
+    NotMayRun { name: String, names: String },
     #[error(
         "cannot land from {}: the work tree must be clean and at {checked}, and it is at {head}{}",
         path.display(),

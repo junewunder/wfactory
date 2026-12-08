@@ -33,6 +33,7 @@ mod tests {
             submit_command: vec![String::from("wf"), String::from("submit")],
             may_run: Vec::new(),
             workspace: PathBuf::from("/work"),
+            tools_command: None,
         };
         assert_eq!(script.command("the prompt", &env), ["./agent.sh", "--fast"]);
         assert_eq!(script.read(Path::new("/nowhere")), Default::default());

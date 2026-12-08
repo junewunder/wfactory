@@ -144,3 +144,46 @@ fn a_done_session_with_nothing_to_commit_offers_the_branch_as_it_was() {
         support::git(&harness.root, &["rev-parse", "origin/main"])
     );
 }
+
+fn launched_with_tools(worker: &dyn lane::Worker) -> (Vec<String>, String) {
+    let harness = Harness::new();
+    let claim = harness.claim("fix the greeting");
+    harness.plan(SessionPlan::says(Submitted::Cant, "no"));
+    let mut store = harness.store();
+    let mut setup = harness.setup(&mut store, worker);
+    setup.settings.tools_command = Some(vec![String::from("toy"), String::from("mcp")]);
+    let mut cx = Cx::new(&mut setup, &claim);
+    let workspace = cx.workspace().unwrap();
+    cx.session(&workspace, &ask("fix it")).unwrap();
+    let command = harness.os.starts()[0].command.clone();
+    let prompt =
+        std::fs::read_to_string(harness.state_dir.join("prompts").join("t1.a1.s1.txt")).unwrap();
+    (command, prompt)
+}
+
+#[test]
+fn a_worker_that_speaks_mcp_gets_the_tools_server_and_a_prompt_that_names_the_submit_tool() {
+    let (command, prompt) = launched_with_tools(&lane::ClaudeCode::new("haiku"));
+    assert!(
+        command.iter().any(|arg| arg == "--mcp-config"),
+        "{command:?}"
+    );
+    assert!(command.iter().any(|arg| arg == "mcp__wf"), "{command:?}");
+    assert!(
+        prompt.contains("`submit` tool (mcp__wf__submit)"),
+        "{prompt}"
+    );
+    assert!(prompt.contains("Checks: `tests`."), "{prompt}");
+    assert!(!prompt.contains("--outcome"), "{prompt}");
+}
+
+#[test]
+fn a_script_worker_keeps_the_submit_command_even_when_the_factory_serves_tools() {
+    let script = lane::Script {
+        command: vec![String::from("claude"), String::from("--scripted")],
+    };
+    let (command, prompt) = launched_with_tools(&script);
+    assert_eq!(command, ["claude", "--scripted"]);
+    assert!(prompt.contains("--outcome done"), "{prompt}");
+    assert!(!prompt.contains("mcp__wf"), "{prompt}");
+}
