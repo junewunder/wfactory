@@ -3,6 +3,7 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 
 use crate::git::Git;
+use crate::land::Refusal;
 use crate::{Cx, Error, Stop, landing_tree, task_branch, work_tree};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -24,18 +25,67 @@ struct LandingWorkspaceInput<'a> {
 struct WorkspaceInput<'a> {
     remote: &'a str,
     branch: &'a str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    from_candidate: Option<FromCandidate>,
+}
+
+#[derive(Serialize)]
+struct FromCandidate {
+    id: i64,
+    attempt: u32,
+    commit: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PreviousRefusal {
+    pub refusal: Refusal,
+    pub refusals: u32,
 }
 
 impl Cx<'_> {
     pub fn workspace(&mut self) -> Result<Workspace, Stop> {
         let repo = self.repo;
+        let from_candidate =
+            tracker::previous_candidate(self.store.sql(), self.task.id, self.attempt)
+                .map_err(Error::from)?
+                .map(|candidate| FromCandidate {
+                    id: candidate.id.0,
+                    attempt: candidate.attempt,
+                    commit: candidate.commit,
+                });
+        let start = from_candidate
+            .as_ref()
+            .map(|candidate| candidate.commit.clone());
         let input = WorkspaceInput {
             remote: &repo.remote,
             branch: &repo.branch,
+            from_candidate,
         };
         self.step("workspace", &input, |cx, in_flight| {
-            Ok(cx.make_workspace(in_flight.resuming)?)
+            Ok(cx.make_workspace(in_flight.resuming, start.as_deref())?)
         })
+    }
+
+    pub fn previous_refusal(&self) -> Result<Option<PreviousRefusal>, Stop> {
+        let Some(candidate) =
+            tracker::previous_candidate(self.store.sql(), self.task.id, self.attempt)
+                .map_err(Error::from)?
+        else {
+            return Ok(None);
+        };
+        let Some(recorded) = candidate.refusal else {
+            return Ok(None);
+        };
+        let refusal =
+            serde_json::from_value(recorded.clone()).map_err(|_| Error::CorruptCandidate {
+                candidate: candidate.id.0,
+                column: "refusal",
+                value: recorded.to_string(),
+            })?;
+        Ok(Some(PreviousRefusal {
+            refusal,
+            refusals: self.task.refusals,
+        }))
     }
 
     pub(crate) fn landing_workspace(&mut self, commit: &str) -> Result<Workspace, Stop> {
@@ -69,7 +119,7 @@ impl Cx<'_> {
         })
     }
 
-    fn make_workspace(&self, resuming: bool) -> Result<Workspace, Error> {
+    fn make_workspace(&self, resuming: bool, start: Option<&str>) -> Result<Workspace, Error> {
         let git = self.git();
         let root = &self.repo.root;
         let branch = task_branch(self.task.id);
@@ -86,19 +136,26 @@ impl Cx<'_> {
         git.run(root, &["fetch", "-q", &self.repo.remote])?;
         let base = git.run(root, &["rev-parse", &upstream])?;
         let local = format!("refs/heads/{branch}");
-        let exists = git
-            .ran(root, &["rev-parse", "--verify", "--quiet", &local])?
-            .code
-            == Some(0);
-        if !exists {
-            git.run(root, &["branch", &branch, &upstream])?;
-        }
         git.run(root, &["worktree", "prune"])?;
         for holder in holders(
             &git.run(root, &["worktree", "list", "--porcelain"])?,
             &local,
         ) {
             git.run(root, &["worktree", "remove", "--force", &holder])?;
+        }
+        match start {
+            Some(commit) => {
+                git.run(root, &["branch", "-f", &branch, commit])?;
+            }
+            None => {
+                let exists = git
+                    .ran(root, &["rev-parse", "--verify", "--quiet", &local])?
+                    .code
+                    == Some(0);
+                if !exists {
+                    git.run(root, &["branch", &branch, &upstream])?;
+                }
+            }
         }
         if path.exists() {
             std::fs::remove_dir_all(&path).map_err(|source| Error::Io {

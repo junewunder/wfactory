@@ -49,7 +49,7 @@ pub use crate::work::{
     CLAIM_NOT_LIVE, LANES_DIR, Mode, NameGuard, Programs, StepTag, Tidied, hold_name, tidy, work,
     work_tree_of,
 };
-pub use crate::workspace::Workspace;
+pub use crate::workspace::{PreviousRefusal, Workspace};
 
 pub const LANE_ACTOR: &str = "lane";
 pub const WORK_DIR: &str = "work";

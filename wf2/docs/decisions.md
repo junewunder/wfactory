@@ -97,3 +97,7 @@ Lanes and the lander tidy the same state directory side by side. A tidy that rea
 ## A recall stops a landing only between steps
 
 The owner recalls a task the lander is landing; the lander checks before each new step and stops it there, parked with its candidate kept, so unparking starts the next attempt from that work. A step already running finishes, because killing a rebase or a check halfway leaves nothing cleaner. The push is the one step that cannot be taken back: once it landed, the recall ends the task done. A push found in flight after a crash is finished only if it already reached the remote.
+
+## The next attempt starts from the last candidate
+
+Chosen by the owner. A refused or recalled candidate was checked work, so the next attempt's branch starts at its commit, found in the candidate table and written into the workspace step's input, rather than whatever `wf/task-N` holds. The refusal and the refusal count are given to the program, so a factory can tell the session why and look harder each time. With no earlier candidate the branch is kept as before, so work from a handed-back attempt is not lost.

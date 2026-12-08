@@ -488,3 +488,84 @@ fn a_recall_while_a_push_was_in_flight_and_never_ran_does_not_push_it() {
     assert_eq!(remote_head(&harness), before);
     assert_eq!(task(&harness, id).state, State::Parked);
 }
+
+fn look(cx: &mut lane::Cx<'_>, _task: &Task) -> Result<lane::Outcome, lane::Stop> {
+    let workspace = cx.workspace()?;
+    let previous = cx.previous_refusal()?.map(|previous| {
+        serde_json::json!({
+            "refusal": previous.refusal.describe(),
+            "refusals": previous.refusals,
+        })
+    });
+    Ok(lane::Outcome::HandedBack {
+        why: serde_json::json!({ "head": workspace.head, "previous": previous }).to_string(),
+    })
+}
+
+fn next_attempt_sees(harness: &Harness) -> serde_json::Value {
+    let mut store = harness.store();
+    let settled = lane::work(
+        &mut harness.setup(&mut store, &harness.worker),
+        &Programs::new().with("task", look),
+        Mode::Once,
+    )
+    .unwrap();
+    assert_eq!(settled[0].attempt, 2, "{settled:?}");
+    let Ok(lane::Outcome::HandedBack { why }) = &settled[0].ended else {
+        panic!("{settled:?}");
+    };
+    serde_json::from_str(why).unwrap()
+}
+
+fn workspace_input(harness: &Harness, attempt: u32) -> serde_json::Value {
+    let input: String = harness
+        .sql()
+        .query_row(
+            "SELECT input FROM effect WHERE kind = 'workspace' AND attempt = ?1",
+            [attempt],
+            |row| row.get(0),
+        )
+        .unwrap();
+    serde_json::from_str(&input).unwrap()
+}
+
+#[test]
+fn the_attempt_after_a_refusal_starts_from_the_refused_candidate_and_knows_why() {
+    let harness = Harness::new();
+    let id = hand_off(&harness, SessionPlan::done("hello, world"));
+    push_elsewhere(&harness.origin, GREETING, "hi there");
+    land(&harness, Mode::Once);
+    let refused = candidate(&harness, id);
+    support::git(&harness.root, &["branch", "-f", "wf/task-1", "origin/main"]);
+    let seen = next_attempt_sees(&harness);
+    assert_eq!(seen["head"], refused.commit.as_str());
+    assert_eq!(seen["previous"]["refusals"], 1);
+    assert_eq!(
+        seen["previous"]["refusal"],
+        format!("the work conflicts with {}", remote_head(&harness))
+    );
+    assert_eq!(
+        workspace_input(&harness, 2)["from_candidate"],
+        serde_json::json!({ "id": refused.id.0, "attempt": 1, "commit": refused.commit })
+    );
+    assert!(workspace_input(&harness, 1).get("from_candidate").is_none());
+}
+
+#[test]
+fn the_attempt_after_a_recall_starts_from_the_recalled_candidate_with_no_refusal() {
+    let (harness, id) = handed_off_world();
+    let db = harness.db.clone();
+    let now = harness.clock.now();
+    harness.check_does("suite", move |_| {
+        let mut store = store::Store::open(&db, uuid::Uuid::from_u128(support::STORE_ID)).unwrap();
+        Tracker::new(&mut store).recall(TaskId(1), "", now).unwrap();
+        vec![exited(0)]
+    });
+    land(&harness, Mode::Once);
+    Tracker::new(&mut harness.store())
+        .unpark(id, "", harness.clock.now())
+        .unwrap();
+    let seen = next_attempt_sees(&harness);
+    assert_eq!(seen["head"], candidate(&harness, id).commit.as_str());
+    assert!(seen["previous"].is_null());
+}
