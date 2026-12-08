@@ -14,6 +14,7 @@ clap.workspace = true
 jiff.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+strum.workspace = true
 tracing.workspace = true
 tracing-appender.workspace = true
 tracing-subscriber.workspace = true

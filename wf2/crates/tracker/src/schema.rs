@@ -9,7 +9,7 @@ CREATE TABLE task (
   id INTEGER PRIMARY KEY,
   title TEXT NOT NULL CHECK (length(title) > 0),
   body TEXT NOT NULL DEFAULT '',
-  state TEXT NOT NULL CHECK (state IN ('queued','claimed','done','stuck','dropped')),
+  state TEXT NOT NULL,
   attempt INTEGER NOT NULL DEFAULT 0,
   holder TEXT,
   lease_until INTEGER,

@@ -981,6 +981,7 @@ dependencies = [
  "machines",
  "serde",
  "serde_json",
+ "strum",
  "tempfile",
  "tracing",
  "tracing-appender",

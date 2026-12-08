@@ -77,6 +77,12 @@ pub fn execute(
         Command::Requeue { id, note } => {
             out.show(&Moved(open(state_dir)?.requeue(TaskId(*id), note, now)?))
         }
+        Command::Park { id, note } => {
+            out.show(&Moved(open(state_dir)?.park(TaskId(*id), note, now)?))
+        }
+        Command::Unpark { id, note } => {
+            out.show(&Moved(open(state_dir)?.unpark(TaskId(*id), note, now)?))
+        }
         Command::Drop { id, note } => out.show(&Moved(open(state_dir)?.drop_task(
             TaskId(*id),
             note,

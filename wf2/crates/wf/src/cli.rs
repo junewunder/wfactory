@@ -4,6 +4,7 @@ use std::str::FromStr;
 use clap::{Args, Parser, Subcommand};
 use jiff::SignedDuration;
 use machines::task::State;
+use strum::IntoEnumIterator;
 
 use crate::logging::Verbosity;
 
@@ -68,7 +69,7 @@ pub enum Command {
     },
     #[command(about = "List tasks in queue order")]
     List {
-        #[arg(long, value_parser = parse_state, help = "Only tasks in this state: queued, claimed, done, stuck or dropped")]
+        #[arg(long, value_parser = parse_state, help = "Only tasks in this state, such as queued or stuck")]
         state: Option<State>,
     },
     #[command(about = "Show one task and every transition it went through")]
@@ -133,7 +134,21 @@ pub enum Command {
         #[arg(long, default_value = "", help = "Why it goes back")]
         note: String,
     },
-    #[command(about = "Owner: drop a queued or stuck task for good")]
+    #[command(about = "Owner: set a queued or stuck task aside until it is unparked")]
+    Park {
+        #[arg(help = "The task's id")]
+        id: i64,
+        #[arg(long, default_value = "", help = "Why it waits")]
+        note: String,
+    },
+    #[command(about = "Owner: put a parked task back in the queue")]
+    Unpark {
+        #[arg(help = "The task's id")]
+        id: i64,
+        #[arg(long, default_value = "", help = "Why it goes back")]
+        note: String,
+    },
+    #[command(about = "Owner: drop a queued, stuck or parked task for good")]
     Drop {
         #[arg(help = "The task's id")]
         id: i64,
@@ -158,6 +173,8 @@ impl Command {
             Command::Release { .. } => "release",
             Command::Escalate { .. } => "escalate",
             Command::Requeue { .. } => "requeue",
+            Command::Park { .. } => "park",
+            Command::Unpark { .. } => "unpark",
             Command::Drop { .. } => "drop",
             Command::Machines => "machines",
             Command::StateDir => "state-dir",
@@ -167,7 +184,11 @@ impl Command {
 
 fn parse_state(text: &str) -> Result<State, String> {
     State::from_str(text).map_err(|_| {
-        format!("{text:?} is not a task state: use queued, claimed, done, stuck or dropped")
+        let states: Vec<String> = State::iter().map(|state| state.to_string()).collect();
+        format!(
+            "{text:?} is not a task state: use one of {}",
+            states.join(", ")
+        )
     })
 }
 
@@ -193,5 +214,12 @@ mod tests {
         assert_eq!(parse_ttl("2h"), Ok(SignedDuration::from_hours(2)));
         assert!(parse_ttl("0s").is_err());
         assert!(parse_ttl("soon").is_err());
+    }
+
+    #[test]
+    fn a_bad_state_lists_every_state_including_parked() {
+        let refused = super::parse_state("later").unwrap_err();
+        assert!(refused.contains("parked"), "{refused}");
+        assert_eq!(super::parse_state("parked"), Ok(super::State::Parked));
     }
 }

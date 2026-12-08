@@ -367,10 +367,8 @@ fn a_hand_corrupted_state_fails_to_load_with_a_typed_error() {
     let db = Db::new();
     let mut tracker = db.open();
     let id = tracker.add("victim", "", at(0)).unwrap();
-    let raw = db.raw();
-    raw.pragma_update(None, "ignore_check_constraints", true)
-        .unwrap();
-    raw.execute("UPDATE task SET state = 'lost' WHERE id = ?1", [id.0])
+    db.raw()
+        .execute("UPDATE task SET state = 'lost' WHERE id = ?1", [id.0])
         .unwrap();
     let error = tracker.show(id).unwrap_err();
     assert!(
@@ -392,5 +390,93 @@ fn a_newer_schema_is_refused() {
             found: 2,
             supported: 1
         }
+    ));
+}
+
+#[test]
+fn park_sets_a_queued_or_stuck_task_aside_and_claim_skips_it() {
+    let db = Db::new();
+    let mut tracker = db.open();
+    let first = tracker.add("first", "", at(0)).unwrap();
+    let second = tracker.add("second", "", at(0)).unwrap();
+    let third = tracker.add("third", "", at(0)).unwrap();
+    let parked = tracker.park(first, "later", at(1)).unwrap();
+    assert_eq!(parked.state, State::Parked);
+
+    let claim = claimed(tracker.claim("lane", TTL, at(2)).unwrap());
+    assert_eq!(claim.task.id, second);
+    tracker
+        .escalate(second, claim.attempt, "needs the owner", at(3))
+        .unwrap();
+    assert_eq!(
+        tracker.park(second, "not now", at(4)).unwrap().state,
+        State::Parked
+    );
+
+    let claim = claimed(tracker.claim("lane", TTL, at(5)).unwrap());
+    assert_eq!(claim.task.id, third);
+    tracker.finish(third, claim.attempt, "", at(6)).unwrap();
+    assert_eq!(tracker.claim("lane", TTL, at(7)).unwrap(), Err(Wait::Empty));
+
+    let (_, transitions) = tracker.show(first).unwrap();
+    let park = transitions.last().unwrap();
+    assert_eq!(
+        (park.event, park.actor.as_str(), park.note.as_str()),
+        (Event::Park, "owner", "later")
+    );
+}
+
+#[test]
+fn unpark_queues_the_task_again_and_claims_go_in_id_order() {
+    let db = Db::new();
+    let mut tracker = db.open();
+    let first = tracker.add("first", "", at(0)).unwrap();
+    let second = tracker.add("second", "", at(0)).unwrap();
+    tracker.park(first, "", at(1)).unwrap();
+    let unparked = tracker.unpark(first, "now", at(2)).unwrap();
+    assert_eq!(unparked.state, State::Queued);
+    assert_eq!(unparked.attempt, 0);
+    let order: Vec<TaskId> = (0..2)
+        .map(|_| claimed(tracker.claim("lane", TTL, at(3)).unwrap()).task.id)
+        .collect();
+    assert_eq!(order, vec![first, second]);
+}
+
+#[test]
+fn parking_a_claimed_or_done_task_is_illegal_and_leaves_no_trace() {
+    let db = Db::new();
+    let mut tracker = db.open();
+    let busy = tracker.add("busy", "", at(0)).unwrap();
+    let claim = claimed(tracker.claim("lane", TTL, at(0)).unwrap());
+    let transitions = db.transition_count();
+    let refused = tracker.park(busy, "", at(1)).unwrap_err();
+    assert!(matches!(refused, Error::Illegal(_)), "{refused:?}");
+    assert_eq!(refused.to_string(), "task: cannot park while claimed");
+    assert_eq!(db.transition_count(), transitions);
+
+    tracker.finish(busy, claim.attempt, "", at(2)).unwrap();
+    let transitions = db.transition_count();
+    let refused = tracker.park(busy, "", at(3)).unwrap_err();
+    assert!(matches!(refused, Error::Illegal(_)), "{refused:?}");
+    assert_eq!(refused.to_string(), "task: cannot park while done");
+    let refused = tracker.unpark(busy, "", at(3)).unwrap_err();
+    assert_eq!(refused.to_string(), "task: cannot unpark while done");
+    assert_eq!(db.transition_count(), transitions);
+    assert_eq!(task(&tracker, busy).state, State::Done);
+}
+
+#[test]
+fn a_parked_task_can_be_dropped() {
+    let db = Db::new();
+    let mut tracker = db.open();
+    let id = tracker.add("maybe never", "", at(0)).unwrap();
+    tracker.park(id, "", at(1)).unwrap();
+    assert_eq!(
+        tracker.drop_task(id, "never", at(2)).unwrap().state,
+        State::Dropped
+    );
+    assert!(matches!(
+        tracker.unpark(id, "", at(3)),
+        Err(Error::Illegal(_))
     ));
 }

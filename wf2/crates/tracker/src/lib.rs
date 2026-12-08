@@ -273,6 +273,14 @@ impl Tracker {
         self.owner(id, Event::Requeue, note, now)
     }
 
+    pub fn park(&mut self, id: TaskId, note: &str, now: Timestamp) -> Result<Task, Error> {
+        self.owner(id, Event::Park, note, now)
+    }
+
+    pub fn unpark(&mut self, id: TaskId, note: &str, now: Timestamp) -> Result<Task, Error> {
+        self.owner(id, Event::Unpark, note, now)
+    }
+
     pub fn drop_task(&mut self, id: TaskId, note: &str, now: Timestamp) -> Result<Task, Error> {
         self.owner(id, Event::Drop, note, now)
     }

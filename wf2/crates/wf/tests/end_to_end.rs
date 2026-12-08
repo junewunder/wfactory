@@ -73,6 +73,32 @@ fn add_claim_finish_list_and_the_log_agree() {
 }
 
 #[test]
+fn park_and_unpark_through_the_binary() {
+    let temp = tempfile::tempdir().unwrap();
+    let state_dir = temp.path();
+    wf(state_dir, &["add", "later"]);
+    wf(state_dir, &["add", "now"]);
+    let parked = wf_json(state_dir, &["park", "1", "--note", "after the release"]);
+    assert_eq!(parked["state"], "parked");
+    let parked_list = wf_json(state_dir, &["list", "--state", "parked"]);
+    assert_eq!(parked_list.as_array().unwrap().len(), 1);
+    let claim = wf_json(state_dir, &["claim", "--holder", "lane"]);
+    assert_eq!(claim["task"]["id"], 2);
+    let unparked = wf_json(state_dir, &["unpark", "1"]);
+    assert_eq!(unparked["state"], "queued");
+    let claim = wf_json(state_dir, &["claim", "--holder", "lane"]);
+    assert_eq!(claim["task"]["id"], 1);
+    let shown = wf_json(state_dir, &["show", "1"]);
+    let events: Vec<&str> = shown["transitions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|transition| transition["event"].as_str().unwrap())
+        .collect();
+    assert_eq!(events, vec!["park", "unpark", "claim"]);
+}
+
+#[test]
 fn claim_with_nothing_queued_waits_and_exits_zero() {
     let temp = tempfile::tempdir().unwrap();
     let human = wf(temp.path(), &["claim", "--holder", "lane"]);
