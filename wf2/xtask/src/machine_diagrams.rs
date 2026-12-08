@@ -32,15 +32,60 @@ pub fn check(root: &Path) -> anyhow::Result<()> {
         })
         .map(|(name, _)| name)
         .collect();
-    match stale.as_slice() {
-        [] => Ok(()),
-        names => bail!(
-            "{}",
-            names
-                .iter()
-                .map(|name| stale_message(name))
-                .collect::<Vec<_>>()
-                .join("\n")
-        ),
+    let mut problems: Vec<String> = stale.iter().map(|name| stale_message(name)).collect();
+    problems.extend(orphans(root)?.iter().map(|file| orphan_message(file)));
+    if problems.is_empty() {
+        Ok(())
+    } else {
+        bail!("{}", problems.join("\n"))
+    }
+}
+
+pub fn orphan_message(file: &str) -> String {
+    format!("machines/{file} belongs to no machine: delete it")
+}
+
+fn orphans(root: &Path) -> anyhow::Result<Vec<String>> {
+    let dir = root.join("machines");
+    let mut files = Vec::new();
+    for entry in
+        std::fs::read_dir(&dir).with_context(|| format!("cannot read {}", dir.display()))?
+    {
+        files.push(entry?.file_name().to_string_lossy().into_owned());
+    }
+    let names: Vec<&str> = machines::diagrams()
+        .into_iter()
+        .map(|(name, _)| name)
+        .collect();
+    Ok(without_a_machine(files, &names))
+}
+
+fn without_a_machine(mut files: Vec<String>, machines: &[&str]) -> Vec<String> {
+    files.retain(|file| {
+        !machines
+            .iter()
+            .any(|name| file.strip_suffix(".mmd") == Some(*name))
+    });
+    files.sort();
+    files
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{orphan_message, without_a_machine};
+
+    #[test]
+    fn a_diagram_whose_machine_is_gone_is_an_orphan() {
+        let files = vec![
+            String::from("task.mmd"),
+            String::from("lane.mmd"),
+            String::from("task.png"),
+        ];
+        let orphans = without_a_machine(files, &["task", "job"]);
+        assert_eq!(orphans, vec!["lane.mmd", "task.png"]);
+        assert_eq!(
+            orphan_message(&orphans[0]),
+            "machines/lane.mmd belongs to no machine: delete it"
+        );
     }
 }

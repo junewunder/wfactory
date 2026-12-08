@@ -92,3 +92,34 @@ fn every_transition_logs_exactly_one_transition_event_with_its_fields() {
         assert_eq!(fields["note"], note);
     }
 }
+
+#[test]
+fn a_transition_that_is_rolled_back_is_never_logged() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("state.db");
+    let capture = Capture::default();
+    let subscriber = Registry::default().with(capture.clone());
+    tracing::subscriber::with_default(subscriber, || {
+        let mut tracker = Tracker::open(&path).unwrap();
+        tracker.add("lapses cleanly", "", at(0)).unwrap();
+        tracker.add("lapses corrupt", "", at(0)).unwrap();
+        claimed(tracker.claim("first", TTL, at(1)).unwrap());
+        claimed(tracker.claim("second", TTL, at(1)).unwrap());
+        rusqlite::Connection::open(&path)
+            .unwrap()
+            .execute("UPDATE task SET attempt = -1 WHERE id = 2", [])
+            .unwrap();
+        capture.0.lock().unwrap().clear();
+        assert!(tracker.claim("third", TTL, at(1000)).is_err());
+    });
+    let state: String = rusqlite::Connection::open(&path)
+        .unwrap()
+        .query_row("SELECT state FROM task WHERE id = 1", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(state, "claimed");
+    let events = capture.0.lock().unwrap();
+    assert!(
+        events.iter().all(|(name, _)| name != "transition"),
+        "{events:?}"
+    );
+}

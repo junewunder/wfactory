@@ -18,6 +18,12 @@ pub enum Error {
         current: u32,
         state: State,
     },
+    #[error("task {id}: the lease of attempt {attempt} ran out at {until}")]
+    LeaseLapsed {
+        id: TaskId,
+        attempt: u32,
+        until: jiff::Timestamp,
+    },
     #[error("task {id}: column {column} holds {value:?}, which is not a valid value")]
     Corrupt {
         id: TaskId,

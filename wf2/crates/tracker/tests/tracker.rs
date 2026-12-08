@@ -150,7 +150,7 @@ fn an_expired_lease_goes_to_the_next_claim_and_fences_out_the_first_holder() {
 }
 
 #[test]
-fn a_lapsed_lease_is_stale_before_anyone_else_claims() {
+fn a_lapsed_lease_is_refused_before_anyone_else_claims() {
     let db = Db::new();
     let mut tracker = db.open();
     let id = tracker.add("lapsed", "", at(0)).unwrap();
@@ -159,12 +159,14 @@ fn a_lapsed_lease_is_stale_before_anyone_else_claims() {
     let transitions = db.transition_count();
     assert!(matches!(
         tracker.renew(id, claim.attempt, TTL, lapsed),
-        Err(Error::Stale { .. })
+        Err(Error::LeaseLapsed { attempt: 1, .. })
     ));
-    assert!(matches!(
-        tracker.finish(id, claim.attempt, "", lapsed),
-        Err(Error::Stale { .. })
-    ));
+    let refused = tracker.finish(id, claim.attempt, "", lapsed).unwrap_err();
+    assert!(matches!(refused, Error::LeaseLapsed { attempt: 1, until, .. } if until == lapsed));
+    assert_eq!(
+        refused.to_string(),
+        format!("task {id}: the lease of attempt 1 ran out at {lapsed}")
+    );
     assert_eq!(db.transition_count(), transitions);
     assert_eq!(task(&tracker, id).state, State::Claimed);
 }

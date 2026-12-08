@@ -33,6 +33,42 @@ struct Hold {
     until: Timestamp,
 }
 
+struct Change<'conn> {
+    tx: Transaction<'conn>,
+    applied: Vec<Applied>,
+}
+
+struct Applied {
+    id: TaskId,
+    from: State,
+    event: Event,
+    to: State,
+    attempt: u32,
+    actor: String,
+    note: String,
+}
+
+impl Change<'_> {
+    fn commit(self) -> Result<(), Error> {
+        self.tx.commit()?;
+        for applied in self.applied {
+            tracing::info!(
+                name: "transition",
+                machine = State::NAME,
+                id = applied.id.0,
+                from = %applied.from,
+                event = %applied.event,
+                to = %applied.to,
+                attempt = applied.attempt,
+                actor = applied.actor,
+                note = applied.note,
+                "transition"
+            );
+        }
+        Ok(())
+    }
+}
+
 impl Tracker {
     pub fn open(path: &Path) -> Result<Tracker, Error> {
         let mut conn = Connection::open(path)?;
@@ -55,18 +91,21 @@ impl Tracker {
         self.max_attempts
     }
 
-    fn begin(&mut self) -> Result<Transaction<'_>, Error> {
-        Ok(self
-            .conn
-            .transaction_with_behavior(TransactionBehavior::Immediate)?)
+    fn begin(&mut self) -> Result<Change<'_>, Error> {
+        Ok(Change {
+            tx: self
+                .conn
+                .transaction_with_behavior(TransactionBehavior::Immediate)?,
+            applied: Vec::new(),
+        })
     }
 
     pub fn add(&mut self, title: &str, body: &str, now: Timestamp) -> Result<TaskId, Error> {
         if title.is_empty() {
             return Err(Error::EmptyTitle);
         }
-        let tx = self.begin()?;
-        tx.execute(
+        let change = self.begin()?;
+        change.tx.execute(
             "INSERT INTO task (title, body, state, created_at) VALUES (?1, ?2, ?3, ?4)",
             params![
                 title,
@@ -75,8 +114,8 @@ impl Tracker {
                 now.as_millisecond()
             ],
         )?;
-        let id = TaskId(tx.last_insert_rowid());
-        tx.commit()?;
+        let id = TaskId(change.tx.last_insert_rowid());
+        change.commit()?;
         tracing::info!(name: "task.added", machine = State::NAME, id = id.0, title, "task.added");
         Ok(id)
     }
@@ -89,8 +128,9 @@ impl Tracker {
     ) -> Result<Result<Claim, Wait>, Error> {
         let until = lease_until(now, ttl)?;
         let max_attempts = self.max_attempts;
-        let tx = self.begin()?;
-        let lapsed: Vec<(i64, i64)> = tx
+        let mut change = self.begin()?;
+        let lapsed: Vec<(i64, i64)> = change
+            .tx
             .prepare(
                 "SELECT id, attempt FROM task WHERE state = 'claimed' AND lease_until <= ?1 ORDER BY id",
             )?
@@ -105,9 +145,18 @@ impl Tracker {
                 Event::Escalate => Event::Escalate,
                 _ => Event::Expire,
             };
-            apply(&tx, id, event, TRACKER_ACTOR, LEASE_EXPIRED, now, None)?;
+            apply(
+                &mut change,
+                id,
+                event,
+                TRACKER_ACTOR,
+                LEASE_EXPIRED,
+                now,
+                None,
+            )?;
         }
-        let next: Option<i64> = tx
+        let next: Option<i64> = change
+            .tx
             .query_row(
                 "SELECT id FROM task WHERE state = 'queued' ORDER BY id LIMIT 1",
                 [],
@@ -121,14 +170,22 @@ impl Tracker {
                     holder: holder.to_owned(),
                     until,
                 };
-                let task = apply(&tx, TaskId(id), Event::Claim, holder, "", now, Some(hold))?;
+                let task = apply(
+                    &mut change,
+                    TaskId(id),
+                    Event::Claim,
+                    holder,
+                    "",
+                    now,
+                    Some(hold),
+                )?;
                 Ok(Claim {
                     attempt: task.attempt,
                     task,
                 })
             }
         };
-        tx.commit()?;
+        change.commit()?;
         Ok(outcome)
     }
 
@@ -140,14 +197,22 @@ impl Tracker {
         now: Timestamp,
     ) -> Result<Task, Error> {
         let until = lease_until(now, ttl)?;
-        let tx = self.begin()?;
-        let (task, holder) = fenced(&tx, id, attempt, now)?;
+        let mut change = self.begin()?;
+        let (task, holder) = fenced(&change.tx, id, attempt, now)?;
         let hold = Hold {
             holder: holder.clone(),
             until,
         };
-        let task = apply(&tx, task.id, Event::Renew, &holder, "", now, Some(hold))?;
-        tx.commit()?;
+        let task = apply(
+            &mut change,
+            task.id,
+            Event::Renew,
+            &holder,
+            "",
+            now,
+            Some(hold),
+        )?;
+        change.commit()?;
         Ok(task)
     }
 
@@ -196,11 +261,11 @@ impl Tracker {
         note: &str,
         now: Timestamp,
     ) -> Result<Task, Error> {
-        let tx = self.begin()?;
-        let (task, holder) = fenced(&tx, id, attempt, now)?;
+        let mut change = self.begin()?;
+        let (task, holder) = fenced(&change.tx, id, attempt, now)?;
         let event = pick(&task);
-        let task = apply(&tx, task.id, event, &holder, note, now, None)?;
-        tx.commit()?;
+        let task = apply(&mut change, task.id, event, &holder, note, now, None)?;
+        change.commit()?;
         Ok(task)
     }
 
@@ -219,9 +284,9 @@ impl Tracker {
         note: &str,
         now: Timestamp,
     ) -> Result<Task, Error> {
-        let tx = self.begin()?;
-        let task = apply(&tx, id, event, OWNER_ACTOR, note, now, None)?;
-        tx.commit()?;
+        let mut change = self.begin()?;
+        let task = apply(&mut change, id, event, OWNER_ACTOR, note, now, None)?;
+        change.commit()?;
         Ok(task)
     }
 
@@ -275,11 +340,14 @@ fn fenced(
     now: Timestamp,
 ) -> Result<(Task, String), Error> {
     let task = load(tx, id)?;
-    let live = task.lease_until.is_some_and(|until| until > now);
-    match (&task.holder, task.state, live) {
-        (Some(holder), State::Claimed, true) if task.attempt == attempt => {
-            let holder = holder.clone();
-            Ok((task, holder))
+    match (&task.holder, task.state, task.lease_until) {
+        (Some(holder), State::Claimed, Some(until)) if task.attempt == attempt => {
+            if until > now {
+                let holder = holder.clone();
+                Ok((task, holder))
+            } else {
+                Err(Error::LeaseLapsed { id, attempt, until })
+            }
         }
         _ => Err(Error::Stale {
             id,
@@ -291,7 +359,7 @@ fn fenced(
 }
 
 fn apply(
-    tx: &Transaction<'_>,
+    change: &mut Change<'_>,
     id: TaskId,
     event: Event,
     actor: &str,
@@ -299,6 +367,7 @@ fn apply(
     now: Timestamp,
     hold: Option<Hold>,
 ) -> Result<Task, Error> {
+    let tx = &change.tx;
     let before = load(tx, id)?;
     let to = step(before.state, event)?;
     let attempt = match event {
@@ -334,18 +403,15 @@ fn apply(
             note
         ],
     )?;
-    tracing::info!(
-        name: "transition",
-        machine = State::NAME,
-        id = id.0,
-        from = %before.state,
-        event = %event,
-        to = %to,
+    change.applied.push(Applied {
+        id,
+        from: before.state,
+        event,
+        to,
         attempt,
-        actor,
-        note,
-        "transition"
-    );
+        actor: actor.to_owned(),
+        note: note.to_owned(),
+    });
     Ok(Task {
         state: to,
         attempt,
