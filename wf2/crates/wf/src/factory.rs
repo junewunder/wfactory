@@ -1,5 +1,5 @@
 use std::collections::BTreeMap;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::ExitCode;
 
 use anyhow::Context;
@@ -33,17 +33,7 @@ pub struct Factory {
     session_tools: bool,
     tools: Vec<SessionTool>,
     env: Vec<(String, String)>,
-    lane_dirs: Vec<String>,
     prepare: Option<Prepare>,
-}
-
-pub const KEPT_DIR: &str = "kept";
-
-pub fn kept_dir(state_dir: &Path, holder: &str, key: &str) -> PathBuf {
-    state_dir
-        .join(KEPT_DIR)
-        .join(holder)
-        .join(key.to_lowercase())
 }
 
 impl Factory {
@@ -62,7 +52,6 @@ impl Factory {
             session_tools: true,
             tools: Vec::new(),
             env: Vec::new(),
-            lane_dirs: Vec::new(),
             prepare: None,
         }
     }
@@ -79,11 +68,6 @@ impl Factory {
 
     pub fn env(mut self, key: &str, value: &str) -> Factory {
         self.env.push((key.to_owned(), value.to_owned()));
-        self
-    }
-
-    pub fn lane_dir_env(mut self, key: &str) -> Factory {
-        self.lane_dirs.push(key.to_owned());
         self
     }
 
@@ -194,7 +178,7 @@ impl Factory {
                     .then(|| vec![exe.clone(), String::from("mcp")]),
                 ..self.settings(&args.name, submit)
             },
-            passed_env: self.passed_env(state_dir, &args.name)?,
+            passed_env: self.passed_env(),
             prepare: self.prepare,
         };
         loop {
@@ -243,19 +227,8 @@ impl Factory {
         Ok(ExitCode::SUCCESS)
     }
 
-    fn passed_env(
-        &self,
-        state_dir: &Path,
-        holder: &str,
-    ) -> anyhow::Result<BTreeMap<String, String>> {
-        let mut given = self.env.clone();
-        for key in &self.lane_dirs {
-            let dir = std::path::absolute(kept_dir(state_dir, holder, key))?;
-            std::fs::create_dir_all(&dir)
-                .with_context(|| format!("cannot create {}", dir.display()))?;
-            given.push((key.clone(), dir.to_string_lossy().into_owned()));
-        }
-        Ok(crate::job::job_env(&given))
+    fn passed_env(&self) -> BTreeMap<String, String> {
+        crate::job::job_env(&self.env)
     }
 
     fn repo(&self, root: std::path::PathBuf) -> Repo {
@@ -292,7 +265,7 @@ impl Factory {
             repo: self.repo(root),
             state_dir: state_dir.to_path_buf(),
             settings: self.settings(lane::LANDER_HOLDER, Vec::new()),
-            passed_env: self.passed_env(state_dir, lane::LANDER_HOLDER)?,
+            passed_env: self.passed_env(),
             prepare: self.prepare,
         };
         loop {
@@ -398,21 +371,12 @@ impl Render for SettledLine {
 
 #[cfg(test)]
 mod tests {
-    use super::{Factory, kept_dir};
+    use super::Factory;
 
     #[test]
-    fn a_factorys_env_and_a_folder_kept_per_lane_reach_its_jobs_beside_path_and_home() {
-        let temp = tempfile::tempdir().unwrap();
-        let factory = Factory::new("f")
-            .env("CARGO_BUILD_JOBS", "6")
-            .lane_dir_env("CARGO_TARGET_DIR");
-        let lane = factory.passed_env(temp.path(), "lane-1").unwrap();
-        let lander = factory.passed_env(temp.path(), "lander").unwrap();
-        assert_eq!(lane["CARGO_BUILD_JOBS"], "6");
-        let target = kept_dir(temp.path(), "lane-1", "CARGO_TARGET_DIR");
-        assert_eq!(lane["CARGO_TARGET_DIR"], target.to_string_lossy());
-        assert!(target.is_dir());
-        assert_ne!(lane["CARGO_TARGET_DIR"], lander["CARGO_TARGET_DIR"]);
-        assert!(lane.contains_key("PATH"));
+    fn a_factorys_env_reaches_its_jobs_beside_path_and_home() {
+        let env = Factory::new("f").env("CARGO_BUILD_JOBS", "6").passed_env();
+        assert_eq!(env["CARGO_BUILD_JOBS"], "6");
+        assert!(env.contains_key("PATH"));
     }
 }

@@ -9,13 +9,14 @@ use lane::{Clock, Mode, PrepareTree, Programs, Settings, Settle};
 use support::{GREETING, Harness, SessionPlan, exited, fix_and_hand_off, remote_file};
 use tracker::Tracker;
 
-static PREPARED: Mutex<Vec<(PathBuf, PathBuf, bool)>> = Mutex::new(Vec::new());
+static PREPARED: Mutex<Vec<(PathBuf, PathBuf, PathBuf, bool)>> = Mutex::new(Vec::new());
 
 fn note_the_tree(tree: &PrepareTree<'_>) -> Result<(), String> {
     PREPARED.lock().unwrap().push((
         tree.checkout.to_path_buf(),
         tree.tree.to_path_buf(),
-        tree.tree.join(".git").exists(),
+        tree.kept.to_path_buf(),
+        tree.tree.join(".git").exists() && tree.kept.is_dir(),
     ));
     Ok(())
 }
@@ -36,7 +37,7 @@ fn add(harness: &Harness) {
 }
 
 #[test]
-fn the_factorys_prepare_runs_in_every_lane_and_landing_work_tree_once_it_is_made() {
+fn the_factorys_prepare_runs_in_every_lane_and_landing_work_tree_with_a_folder_kept_per_holder() {
     let harness = Harness::new();
     harness.check_ends("suite", vec![exited(0)]);
     add(&harness);
@@ -65,11 +66,13 @@ fn the_factorys_prepare_runs_in_every_lane_and_landing_work_tree_once_it_is_made
             (
                 harness.root.clone(),
                 lane::work_tree(&harness.state_dir, id, 1),
+                lane::kept_dir(&harness.state_dir, "lane"),
                 true
             ),
             (
                 harness.root.clone(),
                 lane::landing_tree(&harness.state_dir, id, 1),
+                lane::kept_dir(&harness.state_dir, lane::LANDER_HOLDER),
                 true
             ),
         ]

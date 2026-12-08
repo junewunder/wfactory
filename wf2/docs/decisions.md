@@ -126,9 +126,9 @@ In wfactory 1, about 700 session transcripts showed most calls finding out what 
 
 A median 38% of a wfactory 1 session's calls came before its first edit, finding out what code could have handed it. `cx.gather` runs the factory's closure and records the content in the journal; a replay writes the recorded content back and never gathers again, so a session resumed after a crash reads what was recorded even if the sources moved. It is written to `.wf-gathered/` in the work tree, whose own `.gitignore` ignores everything: the session reads it at a short relative path without extra permissions, and the candidate commit, a clean-tree test and may-change never see it. A failed gather escalates, because the factory's own code or data is wrong and another attempt would fail the same way.
 
-## A factory prepares each work tree, and keeps a folder per lane
+## A factory prepares each work tree, with a folder kept per lane
 
-Every attempt gets a fresh work tree, so what git does not carry is missing from it: a private folder the factory links in, a build cache. `Factory::prepare` runs once a lane or landing tree is made, and a tree it cannot prepare escalates, as a failed gather does, because the next attempt would fail the same way. `Factory::lane_dir_env` names a variable whose folder, under `kept/<lane>/`, outlives the lane's attempts: a 14 GB Rust build started cold in each attempt costs more than the session. One folder per lane and one for the lander, not one shared, so two builds never wait on each other's lock.
+Every attempt gets a fresh work tree, so what git does not carry is missing from it: a private folder the factory links in, a build cache. `Factory::prepare` runs once a lane or landing tree is made, and a tree it cannot prepare escalates, as a failed gather does, because the next attempt would fail the same way. It is handed `kept/<lane>/`, a folder that outlives the lane's attempts, where a factory links its build output: a 14 GB Rust build started cold in each attempt costs more than the session, and a variable such as `CARGO_TARGET_DIR` breaks recipes that name `target/`. One folder per lane and one for the lander, so two builds never wait on each other's lock.
 
 ## A factory may run its sessions in auto mode with its own settings
 

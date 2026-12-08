@@ -139,6 +139,13 @@ pub struct Setup<'a> {
 pub struct PrepareTree<'a> {
     pub checkout: &'a std::path::Path,
     pub tree: &'a std::path::Path,
+    pub kept: &'a std::path::Path,
+}
+
+pub const KEPT_DIR: &str = "kept";
+
+pub fn kept_dir(state_dir: &std::path::Path, holder: &str) -> PathBuf {
+    state_dir.join(KEPT_DIR).join(holder)
 }
 
 pub type Prepare = fn(&PrepareTree<'_>) -> Result<(), String>;

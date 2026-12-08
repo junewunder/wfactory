@@ -4,7 +4,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::git::Git;
 use crate::land::Refusal;
-use crate::{Cx, Error, PrepareTree, Stop, landing_tree, task_branch, work_tree};
+use crate::{Cx, Error, PrepareTree, Stop, kept_dir, landing_tree, task_branch, work_tree};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Workspace {
@@ -103,14 +103,20 @@ impl Cx<'_> {
         let Some(prepare) = self.prepare else {
             return Ok(());
         };
+        let failed = |why| Stop::PrepareFailed {
+            tree: workspace.path.clone(),
+            why,
+        };
+        let kept = std::path::absolute(kept_dir(self.state_dir, &self.settings.holder))
+            .map_err(|error| failed(error.to_string()))?;
+        std::fs::create_dir_all(&kept)
+            .map_err(|error| failed(format!("cannot create {}: {error}", kept.display())))?;
         prepare(&PrepareTree {
             checkout: &self.repo.root,
             tree: &workspace.path,
+            kept: &kept,
         })
-        .map_err(|why| Stop::PrepareFailed {
-            tree: workspace.path.clone(),
-            why,
-        })
+        .map_err(failed)
     }
 
     fn make_landing_workspace(&self, commit: &str) -> Result<Workspace, Error> {
