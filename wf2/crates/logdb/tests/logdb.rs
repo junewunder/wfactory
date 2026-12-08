@@ -1,0 +1,300 @@
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
+use std::path::{Path, PathBuf};
+
+use logdb::{Filter, Reader};
+use rusqlite::Connection;
+use tracing_subscriber::Registry;
+use tracing_subscriber::layer::SubscriberExt;
+
+struct Log {
+    _dir: tempfile::TempDir,
+    path: PathBuf,
+}
+
+impl Log {
+    fn new() -> Log {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("log.db");
+        Log { _dir: dir, path }
+    }
+
+    fn record(&self, invocation: &str, work: impl FnOnce()) {
+        record(&self.path, invocation, work);
+    }
+
+    fn raw(&self) -> Connection {
+        Connection::open(&self.path).unwrap()
+    }
+
+    fn strings(&self, sql: &str) -> Vec<String> {
+        self.raw()
+            .prepare(sql)
+            .unwrap()
+            .query_map([], |row| row.get(0))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap()
+    }
+}
+
+fn record(path: &Path, invocation: &str, work: impl FnOnce()) {
+    let (layer, guard) = logdb::open(path, invocation.to_owned(), |error| {
+        panic!("the log writer failed: {error}")
+    })
+    .unwrap();
+    tracing::subscriber::with_default(Registry::default().with(layer), work);
+    drop(guard);
+}
+
+#[test]
+fn every_row_carries_the_invocation() {
+    let log = Log::new();
+    log.record("first", || {
+        let span = tracing::info_span!("cmd", command = "add");
+        let _entered = span.enter();
+        tracing::info!(id = 1, "task.added");
+        tracing::trace!("deep");
+    });
+    log.record("second", || tracing::warn!("alone"));
+    let invocations = log
+        .strings("SELECT invocation FROM span UNION ALL SELECT invocation FROM event ORDER BY 1");
+    assert_eq!(invocations, vec!["first", "first", "first", "second"]);
+}
+
+#[test]
+fn a_nested_span_points_at_its_parent_and_an_event_at_its_span() {
+    let log = Log::new();
+    log.record("one", || {
+        let outer = tracing::info_span!("cmd", command = "claim");
+        let _outer = outer.enter();
+        let inner = tracing::debug_span!("effect", id = 7);
+        let _inner = inner.enter();
+        tracing::info!("inside");
+    });
+    let raw = log.raw();
+    let (outer, outer_parent): (i64, Option<i64>) = raw
+        .query_row(
+            "SELECT id, parent FROM span WHERE name = 'cmd'",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .unwrap();
+    let (inner, inner_parent): (i64, Option<i64>) = raw
+        .query_row(
+            "SELECT id, parent FROM span WHERE name = 'effect'",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .unwrap();
+    assert_eq!(outer_parent, None);
+    assert_eq!(inner_parent, Some(outer));
+    let event_span: Option<i64> = raw
+        .query_row("SELECT span FROM event WHERE name = 'inside'", [], |row| {
+            row.get(0)
+        })
+        .unwrap();
+    assert_eq!(event_span, Some(inner));
+}
+
+#[test]
+fn a_closed_span_has_its_close_time_and_busy_time() {
+    let log = Log::new();
+    log.record("one", || {
+        let span = tracing::info_span!("work");
+        span.in_scope(|| tracing::info!("busy"));
+        std::mem::forget(tracing::info_span!("still open at the end"));
+    });
+    let raw = log.raw();
+    let (opened, closed, busy, idle): (i64, Option<i64>, Option<i64>, Option<i64>) = raw
+        .query_row(
+            "SELECT opened_at, closed_at, busy_ns, idle_ns FROM span WHERE name = 'work'",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+        )
+        .unwrap();
+    assert!(closed.unwrap() >= opened);
+    assert!(busy.unwrap() > 0);
+    assert!(idle.unwrap() >= 0);
+    let unclosed: (Option<i64>, Option<i64>) = raw
+        .query_row(
+            "SELECT closed_at, busy_ns FROM span WHERE name = 'still open at the end'",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .unwrap();
+    assert_eq!(unclosed, (None, None));
+}
+
+#[derive(Debug)]
+struct Shape;
+
+#[test]
+fn field_types_survive_and_the_message_is_the_name() {
+    let log = Log::new();
+    log.record("one", || {
+        let span = tracing::info_span!("run", attempt = 1_u32, outcome = tracing::field::Empty);
+        span.record("outcome", "merged");
+        span.record("attempt", 2_u32);
+        tracing::info!(
+            count = 3,
+            big = u64::MAX,
+            ratio = 0.5,
+            ok = true,
+            who = "lane",
+            shape = ?Shape,
+            shown = %7,
+            "measured"
+        );
+        drop(span);
+    });
+    let raw = log.raw();
+    let types: Vec<(String, String)> = raw
+        .prepare("SELECT key, type FROM event, json_each(event.fields) WHERE name = 'measured' ORDER BY key")
+        .unwrap()
+        .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap();
+    let expected = [
+        ("big", "integer"),
+        ("count", "integer"),
+        ("ok", "true"),
+        ("ratio", "real"),
+        ("shape", "text"),
+        ("shown", "text"),
+        ("who", "text"),
+    ];
+    assert_eq!(
+        types,
+        expected
+            .iter()
+            .map(|(key, kind)| (key.to_string(), kind.to_string()))
+            .collect::<Vec<_>>()
+    );
+    let (count, shape): (i64, String) = raw
+        .query_row(
+            "SELECT json_extract(fields, '$.count'), json_extract(fields, '$.shape') FROM event",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .unwrap();
+    assert_eq!((count, shape.as_str()), (3, "Shape"));
+    let span_fields: String = raw
+        .query_row("SELECT fields FROM span WHERE name = 'run'", [], |row| {
+            row.get(0)
+        })
+        .unwrap();
+    assert_eq!(span_fields, r#"{"attempt":2,"outcome":"merged"}"#);
+}
+
+#[test]
+fn two_writers_at_once_both_land_every_row() {
+    let log = Log::new();
+    drop(log.raw());
+    let path: &Path = &log.path;
+    std::thread::scope(|scope| {
+        for writer in ["a", "b"] {
+            scope.spawn(move || {
+                record(path, writer, || {
+                    for n in 0..2000 {
+                        let span = tracing::info_span!("step", n);
+                        span.in_scope(|| tracing::info!(n, "tick"));
+                    }
+                });
+            });
+        }
+    });
+    let counts = log.strings(
+        "SELECT invocation || ':' || count(*) FROM event GROUP BY invocation ORDER BY invocation",
+    );
+    assert_eq!(counts, vec!["a:2000", "b:2000"]);
+    let closed = log.strings(
+        "SELECT invocation || ':' || count(*) FROM span WHERE closed_at IS NOT NULL GROUP BY invocation ORDER BY invocation",
+    );
+    assert_eq!(closed, vec!["a:2000", "b:2000"]);
+}
+
+#[test]
+fn a_log_that_cannot_be_opened_is_an_error_not_a_panic() {
+    let dir = tempfile::tempdir().unwrap();
+    let refused = logdb::open(dir.path(), String::from("x"), |_| {}).err();
+    assert!(
+        matches!(refused, Some(logdb::Error::Sqlite(_))),
+        "{refused:?}"
+    );
+}
+
+#[test]
+fn a_newer_log_schema_is_refused() {
+    let log = Log::new();
+    log.record("one", || {});
+    log.raw().pragma_update(None, "user_version", 2).unwrap();
+    let refused = logdb::open(&log.path, String::from("x"), |_| {}).err();
+    assert!(
+        matches!(
+            refused,
+            Some(logdb::Error::SchemaTooNew {
+                found: 2,
+                supported: 1
+            })
+        ),
+        "{refused:?}"
+    );
+}
+
+#[test]
+fn the_reader_filters_and_refuses_to_write() {
+    let log = Log::new();
+    log.record("one", || {
+        tracing::info!(machine = "task", id = 1, "transition");
+        tracing::info!(machine = "task", id = 2, "transition");
+        tracing::info!(machine = "job", id = 1, "transition");
+        tracing::debug!(machine = "task", id = 1, "detail");
+        tracing::warn!("trouble");
+    });
+    let reader = Reader::open(&log.path, None).unwrap();
+    let names = |filter: Filter| -> Vec<(String, i64)> {
+        reader
+            .events(&filter)
+            .unwrap()
+            .into_iter()
+            .map(|row| (row.name, row.id))
+            .collect()
+    };
+    let all = Filter {
+        limit: 50,
+        ..Filter::default()
+    };
+    assert_eq!(
+        names(Filter {
+            task: Some(1),
+            ..all.clone()
+        }),
+        vec![(String::from("transition"), 1), (String::from("detail"), 4)]
+    );
+    assert_eq!(
+        names(Filter {
+            level: Some(tracing::Level::INFO),
+            name: Some(String::from("transition")),
+            ..all.clone()
+        })
+        .len(),
+        3
+    );
+    assert_eq!(
+        names(Filter {
+            level: Some(tracing::Level::WARN),
+            ..all.clone()
+        }),
+        vec![(String::from("trouble"), 5)]
+    );
+    assert_eq!(
+        names(Filter { limit: 2, ..all }),
+        vec![(String::from("detail"), 4), (String::from("trouble"), 5)]
+    );
+    assert!(reader.query("DELETE FROM event").is_err());
+    let left = reader.query("SELECT count(*) AS n FROM event").unwrap();
+    assert_eq!(left.columns, vec!["n"]);
+    assert_eq!(left.rows, vec![vec![serde_json::Value::from(5)]]);
+}

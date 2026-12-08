@@ -25,14 +25,14 @@ fn main() -> ExitCode {
 
 fn run(cli: Cli) -> anyhow::Result<()> {
     let state_dir = logging::resolve_state_dir(cli.global.state_dir.as_deref())?;
-    let _log = logging::init(&state_dir, cli.global.verbosity())?;
-    let invocation = uuid::Uuid::now_v7();
-    let span = tracing::info_span!("cmd", command = cli.command.name(), invocation = %invocation);
+    let invocation = uuid::Uuid::now_v7().to_string();
+    let _log = logging::init(&state_dir, cli.global.verbosity(), &invocation)?;
+    let span = tracing::info_span!("cmd", command = cli.command.name());
     let result = span.in_scope(|| {
         let out = Output {
             json: cli.global.json,
         };
-        let now = jiff::Timestamp::now();
+        let now = now();
         let result = commands::execute(&cli.command, &state_dir, now, out);
         match &result {
             Ok(()) => tracing::debug!(name: "cmd.end", ok = true, "cmd.end"),
@@ -44,4 +44,8 @@ fn run(cli: Cli) -> anyhow::Result<()> {
     });
     drop(span);
     result
+}
+
+fn now() -> jiff::Timestamp {
+    jiff::Timestamp::now()
 }

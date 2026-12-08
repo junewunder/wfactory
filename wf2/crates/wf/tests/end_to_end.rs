@@ -21,17 +21,14 @@ fn wf_json(state_dir: &Path, args: &[&str]) -> Value {
     serde_json::from_slice(&wf(state_dir, &with_json).stdout).unwrap()
 }
 
-fn log_lines(state_dir: &Path) -> Vec<Value> {
-    std::fs::read_dir(state_dir.join("log"))
-        .unwrap()
-        .flat_map(|entry| {
-            std::fs::read_to_string(entry.unwrap().path())
-                .unwrap()
-                .lines()
-                .map(|line| serde_json::from_str(line).unwrap())
-                .collect::<Vec<Value>>()
-        })
-        .collect()
+fn failing(state_dir: &Path, args: &[&str]) -> Output {
+    let output = Command::new(env!("CARGO_BIN_EXE_wf"))
+        .args(args)
+        .env("WF_STATE_DIR", state_dir)
+        .output()
+        .unwrap();
+    assert!(!output.status.success(), "wf {args:?}: {output:?}");
+    output
 }
 
 #[test]
@@ -64,10 +61,12 @@ fn add_claim_finish_list_and_the_log_agree() {
         ]
     );
 
-    let events: Vec<String> = log_lines(state_dir)
+    let logged = wf_json(state_dir, &["log", "--name", "transition", "--task", "1"]);
+    let events: Vec<&str> = logged
+        .as_array()
+        .unwrap()
         .iter()
-        .filter(|line| line["fields"]["message"] == "transition" && line["fields"]["id"] == 1)
-        .map(|line| line["fields"]["event"].as_str().unwrap().to_owned())
+        .map(|event| event["fields"]["event"].as_str().unwrap())
         .collect();
     assert_eq!(events, vec!["claim", "finish"]);
 }
@@ -123,15 +122,111 @@ fn a_stale_finish_fails_with_the_reason_on_stderr() {
         stderr.contains("task 1: attempt 1 no longer holds it (now at attempt 0, queued)"),
         "{stderr}"
     );
-    let end = log_lines(temp.path())
-        .into_iter()
-        .rfind(|line| line["fields"]["message"] == "cmd.end")
-        .unwrap();
-    assert_eq!(end["fields"]["ok"], false);
+    let ended = wf_json(
+        temp.path(),
+        &[
+            "log",
+            "--sql",
+            "SELECT ok, error FROM command WHERE command = 'finish'",
+        ],
+    );
+    assert_eq!(ended[0]["ok"], 0);
     assert!(
-        end["fields"]["error"]
+        ended[0]["error"]
             .as_str()
             .unwrap()
             .contains("no longer holds it")
     );
+}
+
+#[test]
+fn log_task_shows_that_tasks_transitions_and_no_others() {
+    let temp = tempfile::tempdir().unwrap();
+    let state_dir = temp.path();
+    wf(state_dir, &["add", "one"]);
+    wf(state_dir, &["add", "two"]);
+    wf(state_dir, &["claim", "--holder", "lane"]);
+    wf(state_dir, &["park", "2"]);
+    let logged = wf_json(state_dir, &["log", "--task", "1"]);
+    let seen: Vec<(String, i64)> = logged
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|event| {
+            (
+                event["name"].as_str().unwrap().to_owned(),
+                event["fields"]["id"].as_i64().unwrap(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        seen,
+        vec![
+            (String::from("task.added"), 1),
+            (String::from("transition"), 1)
+        ]
+    );
+    let human =
+        String::from_utf8(wf(state_dir, &["log", "--task", "2", "--name", "transition"]).stdout)
+            .unwrap();
+    let lines: Vec<&str> = human.lines().collect();
+    assert_eq!(lines.len(), 2, "{human}");
+    assert!(lines[0].starts_with("TIME"), "{human}");
+    assert!(
+        lines[1].contains(r#"{"machine":"task","id":2,"from":"queued","event":"park""#),
+        "{human}"
+    );
+}
+
+#[test]
+fn log_sql_joins_the_state_to_the_transitions() {
+    let temp = tempfile::tempdir().unwrap();
+    let state_dir = temp.path();
+    wf(state_dir, &["add", "joined"]);
+    wf(state_dir, &["claim", "--holder", "lane"]);
+    let rows = wf_json(
+        state_dir,
+        &[
+            "log",
+            "--sql",
+            "SELECT t.title, t.state, x.event, x.actor FROM state.task t JOIN transition x ON x.machine = 'task' AND x.subject = t.id",
+        ],
+    );
+    assert_eq!(
+        rows,
+        serde_json::json!([{"title": "joined", "state": "claimed", "event": "claim", "actor": "lane"}])
+    );
+    let human = String::from_utf8(
+        wf(
+            state_dir,
+            &["log", "--sql", "SELECT title, attempt FROM state.task"],
+        )
+        .stdout,
+    )
+    .unwrap();
+    assert_eq!(human, "title   attempt\njoined  1\n");
+}
+
+#[test]
+fn log_sql_cannot_write() {
+    let temp = tempfile::tempdir().unwrap();
+    let state_dir = temp.path();
+    wf(state_dir, &["add", "kept"]);
+    let count = |sql: &str| {
+        wf_json(state_dir, &["log", "--sql", sql])[0]["n"]
+            .as_i64()
+            .unwrap()
+    };
+    let before = count("SELECT count(*) AS n FROM event WHERE name = 'task.added'");
+    assert_eq!(before, 1);
+    for statement in ["DELETE FROM event", "DELETE FROM state.task"] {
+        let refused = failing(state_dir, &["log", "--sql", statement]);
+        let stderr = String::from_utf8(refused.stderr).unwrap();
+        assert!(stderr.contains("readonly"), "{stderr}");
+    }
+    assert_eq!(
+        count("SELECT count(*) AS n FROM event WHERE name = 'task.added'"),
+        1
+    );
+    assert_eq!(count("SELECT count(*) AS n FROM state.task"), 1);
 }

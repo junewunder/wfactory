@@ -16,15 +16,15 @@ Each claim of a task raises its attempt number, and every later write about that
 
 ## Each component's states are a table, and its diagram is generated
 
-Over a state machine library, and over states implied by which files exist. A `Machine` is a function from a state and an event to the next state. The diagram in `machines/` is generated from it and a test refuses a diagram that differs, so the owner reviews a component's states as a picture before any of it is built, and the picture cannot go stale. Guards on data stay out of the table: a pure function picks which event to send.
+Over a state machine library, and over states implied by which files exist. A `Machine` is a table of rows (state, event, next state), and a pair with no row is refused. The diagram in `machines/` is generated from it and a test refuses a diagram that differs, so the owner reviews a component's states as a picture before any of it is built, and the picture cannot go stale. Guards on data stay out of the table: a pure function picks which event to send.
 
 ## Crate boundaries are the architecture
 
 `machines` depends on nothing that does I/O, so a state machine cannot read a file or a clock. The compiler enforces the layering, so no reviewer has to.
 
-## Logging is `tracing`, written as JSON lines
+## Logging is `tracing`, stored in SQLite
 
-Over `log`, `slog` and `fastrace`. Spans nest (lane, run, effect, tool call), so every line carries the ids of the work it belongs to without each call site passing them. JSON lines in a file can be queried with `jq` by an agent asking what happened to one task. The log is for reading. Nothing reads state back from it.
+`tracing` over `log`, `slog` and `fastrace`: spans nest (lane, run, effect, tool call), so every line carries the ids of the work it belongs to without each call site passing them. The sink is our own layer writing to `log.db`. The one published SQLite sink is abandoned, and SQL can answer "what happened to task 12" and join the log to the state. The log is a separate file from the state, so a log write never waits on a state transaction and the log can be deleted. The log is for reading. Nothing reads state back from it.
 
 ## No comments in Rust code
 

@@ -86,7 +86,7 @@ pub enum Command {
             help = "Who is claiming: the name later commands log as the actor"
         )]
         holder: String,
-        #[arg(long, default_value = "30m", value_parser = parse_ttl, help = "How long the claim holds without a renew, such as 90s, 30m or 2h")]
+        #[arg(long, default_value = "30m", value_parser = parse_duration, help = "How long the claim holds without a renew, such as 90s, 30m or 2h")]
         ttl: SignedDuration,
     },
     #[command(about = "Extend the lease of a task you hold")]
@@ -95,7 +95,7 @@ pub enum Command {
         id: i64,
         #[arg(long, help = "The attempt number your claim returned")]
         attempt: u32,
-        #[arg(long, default_value = "30m", value_parser = parse_ttl, help = "The new lease, counted from now, such as 90s, 30m or 2h")]
+        #[arg(long, default_value = "30m", value_parser = parse_duration, help = "The new lease, counted from now, such as 90s, 30m or 2h")]
         ttl: SignedDuration,
     },
     #[command(about = "Mark a task you hold as done")]
@@ -155,6 +155,34 @@ pub enum Command {
         #[arg(long, default_value = "", help = "Why it is dropped")]
         note: String,
     },
+    #[command(
+        about = "Show logged events, oldest first, or run one read-only SQL query on the log",
+        after_help = "The log is log.db in the state directory, with tables span and event and views transition and command; --sql also sees the state as state.task and state.task_transition."
+    )]
+    Log {
+        #[arg(
+            long,
+            help = "Only events with this name, such as transition or cmd.end"
+        )]
+        name: Option<String>,
+        #[arg(long, help = "Only events about this task id")]
+        task: Option<i64>,
+        #[arg(long, value_parser = parse_duration, help = "Only events this recent, such as 90s, 30m or 2h")]
+        since: Option<SignedDuration>,
+        #[arg(
+            long,
+            help = "Only events at this level or more severe: trace, debug, info, warn or error"
+        )]
+        level: Option<tracing::Level>,
+        #[arg(
+            long,
+            default_value_t = 50,
+            help = "Show at most this many of the newest matching events"
+        )]
+        limit: u32,
+        #[arg(long, conflicts_with_all = ["name", "task", "since", "level"], help = "Run this one query instead, read-only, and print its rows")]
+        sql: Option<String>,
+    },
     #[command(about = "Print every state machine as a mermaid stateDiagram-v2")]
     Machines,
     #[command(about = "Print the state directory this invocation resolves to")]
@@ -176,6 +204,7 @@ impl Command {
             Command::Park { .. } => "park",
             Command::Unpark { .. } => "unpark",
             Command::Drop { .. } => "drop",
+            Command::Log { .. } => "log",
             Command::Machines => "machines",
             Command::StateDir => "state-dir",
         }
@@ -192,7 +221,7 @@ fn parse_state(text: &str) -> Result<State, String> {
     })
 }
 
-pub fn parse_ttl(text: &str) -> Result<SignedDuration, String> {
+pub fn parse_duration(text: &str) -> Result<SignedDuration, String> {
     let ttl = SignedDuration::from_str(text)
         .map_err(|error| format!("{text:?} is not a duration such as 90s, 30m or 2h: {error}"))?;
     if ttl <= SignedDuration::ZERO {
@@ -205,15 +234,15 @@ pub fn parse_ttl(text: &str) -> Result<SignedDuration, String> {
 mod tests {
     use jiff::SignedDuration;
 
-    use super::parse_ttl;
+    use super::parse_duration;
 
     #[test]
-    fn ttl_takes_seconds_minutes_and_hours() {
-        assert_eq!(parse_ttl("90s"), Ok(SignedDuration::from_secs(90)));
-        assert_eq!(parse_ttl("30m"), Ok(SignedDuration::from_mins(30)));
-        assert_eq!(parse_ttl("2h"), Ok(SignedDuration::from_hours(2)));
-        assert!(parse_ttl("0s").is_err());
-        assert!(parse_ttl("soon").is_err());
+    fn a_duration_takes_seconds_minutes_and_hours() {
+        assert_eq!(parse_duration("90s"), Ok(SignedDuration::from_secs(90)));
+        assert_eq!(parse_duration("30m"), Ok(SignedDuration::from_mins(30)));
+        assert_eq!(parse_duration("2h"), Ok(SignedDuration::from_hours(2)));
+        assert!(parse_duration("0s").is_err());
+        assert!(parse_duration("soon").is_err());
     }
 
     #[test]

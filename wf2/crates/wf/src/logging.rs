@@ -3,15 +3,13 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use anyhow::Context;
-use tracing_appender::non_blocking::WorkerGuard;
-use tracing_appender::rolling::{RollingFileAppender, Rotation};
 use tracing_subscriber::filter::LevelFilter;
-use tracing_subscriber::fmt::format::FmtSpan;
 use tracing_subscriber::layer::SubscriberExt;
 use tracing_subscriber::util::SubscriberInitExt;
 use tracing_subscriber::{Layer, fmt};
 
 pub const STATE_DIR_NAME: &str = ".wf";
+pub const LOG_FILE: &str = "log.db";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Verbosity {
@@ -62,31 +60,27 @@ fn git_toplevel() -> Option<PathBuf> {
     }
 }
 
-pub fn log_dir(state_dir: &Path) -> PathBuf {
-    state_dir.join("log")
+pub fn log_path(state_dir: &Path) -> PathBuf {
+    state_dir.join(LOG_FILE)
 }
 
-#[must_use = "dropping the guard stops the file log before the command has run"]
+#[must_use = "dropping the guard flushes the log before the command has run"]
 pub struct LogGuard {
-    _file_writer: WorkerGuard,
+    _database: Option<logdb::Guard>,
 }
 
-pub fn init(state_dir: &Path, verbosity: Verbosity) -> anyhow::Result<LogGuard> {
-    let appender = RollingFileAppender::builder()
-        .rotation(Rotation::DAILY)
-        .filename_prefix("wf")
-        .filename_suffix("jsonl")
-        .build(log_dir(state_dir))
-        .with_context(|| format!("cannot open the log in {}", log_dir(state_dir).display()))?;
-    let (file_writer, guard) = tracing_appender::non_blocking(appender);
-
-    let file_layer = fmt::layer()
-        .json()
-        .with_current_span(true)
-        .with_span_list(true)
-        .with_span_events(FmtSpan::CLOSE)
-        .with_writer(file_writer)
-        .with_filter(LevelFilter::TRACE);
+pub fn init(state_dir: &Path, verbosity: Verbosity, invocation: &str) -> anyhow::Result<LogGuard> {
+    let path = log_path(state_dir);
+    let shown = path.display().to_string();
+    let (database_layer, database) = match logdb::open(&path, invocation.to_owned(), move |error| {
+        crate::output::log_dropped(&shown, &error);
+    }) {
+        Ok((layer, guard)) => (Some(layer), Some(guard)),
+        Err(error) => {
+            crate::output::log_dropped(&path.display().to_string(), &error);
+            (None, None)
+        }
+    };
 
     let stderr_layer = fmt::layer()
         .compact()
@@ -95,13 +89,13 @@ pub fn init(state_dir: &Path, verbosity: Verbosity) -> anyhow::Result<LogGuard> 
         .with_filter(verbosity.stderr_level());
 
     tracing_subscriber::registry()
-        .with(file_layer)
+        .with(database_layer)
         .with(stderr_layer)
         .try_init()
         .context("cannot install the log subscriber")?;
 
     Ok(LogGuard {
-        _file_writer: guard,
+        _database: database,
     })
 }
 

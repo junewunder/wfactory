@@ -30,3 +30,7 @@ impl Output {
 pub fn error(error: &anyhow::Error) {
     eprintln!("error: {error:#}");
 }
+
+pub fn log_dropped(path: &str, error: &logdb::Error) {
+    eprintln!("warning: not logging to {path}: {error}");
+}
