@@ -8,8 +8,9 @@ use std::sync::{Arc, Mutex};
 
 use jiff::{SignedDuration, Timestamp};
 use lane::{
-    Ask, Check, Checked, ClaudeCode, Clock, Landed, Outcome, Refusal, Repo, Said, SessionEnv,
-    Settings, Setup, Stop, Submitted, Transcript, Verdict, VirtualClock, Worker, Workspace,
+    Ask, Check, Checked, ClaudeCode, Clock, Landed, Outcome, Refusal, Repo, RunCheck, Said,
+    SessionEnv, Settings, Setup, Stop, Submitted, Transcript, Verdict, VirtualClock, Worker,
+    Workspace,
 };
 use os::{End, How, JobSpec, Observed, Scripted};
 use store::Store;
@@ -66,6 +67,8 @@ pub fn exited(code: i32) -> Observed {
 pub struct SessionPlan {
     pub greeting: Option<String>,
     pub writes: Vec<(String, String)>,
+    pub renames: Vec<(String, String)>,
+    pub removes: Vec<String>,
     pub submits: Vec<(Submitted, String)>,
     pub then: Vec<Observed>,
 }
@@ -77,6 +80,7 @@ impl SessionPlan {
             writes: Vec::new(),
             submits: vec![(Submitted::Done, format!("wrote {greeting}"))],
             then: vec![exited(0)],
+            ..SessionPlan::default()
         }
     }
 
@@ -95,6 +99,7 @@ impl SessionPlan {
             writes: Vec::new(),
             submits: vec![(outcome, report.to_owned())],
             then: vec![exited(0)],
+            ..SessionPlan::default()
         }
     }
 
@@ -104,6 +109,7 @@ impl SessionPlan {
             writes: Vec::new(),
             submits: Vec::new(),
             then,
+            ..SessionPlan::default()
         }
     }
 }
@@ -276,6 +282,12 @@ fn act(plan: &SessionPlan, spec: &JobSpec, db: &Path, now: Timestamp) {
     for (file, content) in &plan.writes {
         std::fs::write(spec.dir.join(file), content).unwrap();
     }
+    for (from, to) in &plan.renames {
+        std::fs::rename(spec.dir.join(from), spec.dir.join(to)).unwrap();
+    }
+    for file in &plan.removes {
+        std::fs::remove_file(spec.dir.join(file)).unwrap();
+    }
     std::fs::write(&spec.output, SESSION_OUTPUT).unwrap();
     let var = |name: &str| spec.env[name].clone();
     for (outcome, report) in &plan.submits {
@@ -333,13 +345,17 @@ pub fn ask(prompt: &str) -> Ask {
     }
 }
 
-pub fn check(name: &str, command: &str) -> Check {
-    Check {
+pub fn run_check(name: &str, command: &str) -> RunCheck {
+    RunCheck {
         name: name.to_owned(),
         command: command.split(' ').map(String::from).collect(),
         time_limit: SignedDuration::from_mins(5),
         memory_max: None,
     }
+}
+
+pub fn check(name: &str, command: &str) -> Check {
+    Check::Run(run_check(name, command))
 }
 
 pub fn greeting_checks() -> Vec<Check> {
@@ -359,9 +375,27 @@ pub fn outcome_of(said: Said) -> Result<Outcome, Said> {
     }
 }
 
+pub fn greeting_only() -> Check {
+    Check::may_change([GREETING]).unwrap()
+}
+
+pub fn gate_within_greeting() -> Vec<Check> {
+    let mut gate = vec![greeting_only()];
+    gate.extend(greeting_checks());
+    gate
+}
+
 pub fn fix_and_gate(
     cx: &mut lane::Cx<'_>,
     task: &Task,
+) -> Result<Result<(Workspace, Checked), Outcome>, Stop> {
+    fix_and_gate_with(cx, task, &greeting_checks())
+}
+
+pub fn fix_and_gate_with(
+    cx: &mut lane::Cx<'_>,
+    task: &Task,
+    gate: &[Check],
 ) -> Result<Result<(Workspace, Checked), Outcome>, Stop> {
     let workspace = cx.workspace()?;
     let said = cx.session(&workspace, &ask(&task.body))?;
@@ -370,15 +404,13 @@ pub fn fix_and_gate(
         Err(Said::Done { candidate, .. }) => candidate,
         Err(other) => unreachable!("{other:?}"),
     };
-    Ok(
-        match cx.check(&workspace, &candidate, &greeting_checks())? {
-            Verdict::Pass(checked) => Ok((workspace, checked)),
-            Verdict::Fail(findings) => Err(Outcome::HandedBack {
-                why: findings.output_tail,
-            }),
-            Verdict::NoVerdict { why, .. } => Err(Outcome::Cant { why }),
-        },
-    )
+    Ok(match cx.check(&workspace, &candidate, gate)? {
+        Verdict::Pass(checked) => Ok((workspace, checked)),
+        Verdict::Fail(findings) => Err(Outcome::HandedBack {
+            why: findings.output_tail,
+        }),
+        Verdict::NoVerdict { why, .. } => Err(Outcome::Cant { why }),
+    })
 }
 
 pub fn outcome_of_land(landed: Result<Landed, Refusal>) -> Outcome {
@@ -574,6 +606,27 @@ pub fn landing_checks() -> Vec<Check> {
     let mut checks = greeting_checks();
     checks.push(check("suite", "suite"));
     checks
+}
+
+pub fn fix_within_greeting_and_check(cx: &mut lane::Cx<'_>, task: &Task) -> Result<Outcome, Stop> {
+    match fix_and_gate_with(cx, task, &gate_within_greeting())? {
+        Ok((workspace, checked)) => Ok(outcome_of_land(cx.land(&workspace, checked, &[])?)),
+        Err(outcome) => Ok(outcome),
+    }
+}
+
+pub fn fix_within_greeting_and_hand_off(
+    cx: &mut lane::Cx<'_>,
+    task: &Task,
+) -> Result<Outcome, Stop> {
+    match fix_and_gate_with(cx, task, &gate_within_greeting())? {
+        Ok((workspace, checked)) => Ok(Outcome::HandedOff(cx.hand_off(
+            &workspace,
+            checked,
+            &landing_checks(),
+        )?)),
+        Err(outcome) => Ok(outcome),
+    }
 }
 
 pub fn fix_and_hand_off(cx: &mut lane::Cx<'_>, task: &Task) -> Result<Outcome, Stop> {

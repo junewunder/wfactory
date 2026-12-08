@@ -1,8 +1,8 @@
 use std::process::ExitCode;
 
 use wf::{
-    Ask, Check, ClaudeCode, Cx, Factory, Findings, Outcome, PreviousRefusal, Refusal, Said, Script,
-    SignedDuration, Stop, Task, Verdict,
+    Ask, Check, ClaudeCode, Cx, Factory, Findings, Outcome, PreviousRefusal, Refusal, RunCheck,
+    Said, Script, SignedDuration, Stop, Task, Verdict,
 };
 
 fn main() -> ExitCode {
@@ -16,8 +16,8 @@ fn main() -> ExitCode {
     .main()
 }
 
-fn check(name: &str, command: &str) -> Check {
-    Check {
+fn check(name: &str, command: &str) -> RunCheck {
+    RunCheck {
         name: name.to_owned(),
         command: command.split(' ').map(String::from).collect(),
         time_limit: SignedDuration::from_mins(5),
@@ -27,11 +27,16 @@ fn check(name: &str, command: &str) -> Check {
 
 fn solve(cx: &mut Cx<'_>, task: &Task) -> Result<Outcome, Stop> {
     let name = &task.title;
-    let gate = [check(
+    let tests = check(
         "tests",
         &format!("python3 -m unittest -q tests.test_{name}"),
-    )];
-    let suite = [check("suite", "python3 -m unittest discover -q -s tests")];
+    );
+    let may_run = vec![tests.command.clone()];
+    let gate = [Check::Run(tests)];
+    let suite = [Check::Run(check(
+        "suite",
+        "python3 -m unittest discover -q -s tests",
+    ))];
     let workspace = cx.workspace()?;
     let mut feedback = match cx.previous_refusal()? {
         Some(previous) => refused(&previous),
@@ -45,7 +50,7 @@ fn solve(cx: &mut Cx<'_>, task: &Task) -> Result<Outcome, Stop> {
             ),
             time_limit: SignedDuration::from_mins(15),
             memory_max: None,
-            may_run: vec![gate[0].command.clone()],
+            may_run: may_run.clone(),
         };
         let candidate = match cx.session(&workspace, &ask)? {
             Said::Done { candidate, .. } => candidate,

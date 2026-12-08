@@ -10,7 +10,8 @@ use lane::{Mode, Programs};
 use machines::Machine;
 use machines::task::State;
 use support::{
-    GREETING, Harness, PanicAt, SessionPlan, exited, fix_and_check, fix_and_hand_off, quiet_crashes,
+    GREETING, Harness, PanicAt, SessionPlan, exited, fix_within_greeting_and_check,
+    fix_within_greeting_and_hand_off, quiet_crashes,
 };
 use tracker::{TaskId, Tracker};
 
@@ -37,8 +38,8 @@ enum Lands {
 
 fn work(harness: &Harness, clock: &dyn lane::Clock, lands: Lands) -> Result<usize, lane::Error> {
     let program = match lands {
-        Lands::InTheLane => fix_and_check,
-        Lands::ByTheLander => fix_and_hand_off,
+        Lands::InTheLane => fix_within_greeting_and_check,
+        Lands::ByTheLander => fix_within_greeting_and_hand_off,
     };
     let mut store = harness.store();
     let worked = lane::work(

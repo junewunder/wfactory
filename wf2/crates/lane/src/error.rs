@@ -34,6 +34,8 @@ pub enum Error {
         column: &'static str,
         value: String,
     },
+    #[error("the pattern {pattern:?} of what a task may change does not parse: {why}")]
+    BadPattern { pattern: String, why: String },
     #[error("a lander for branch {branch} is already running here")]
     LanderTaken { branch: String },
     #[error("a lane named {holder} is already running here")]

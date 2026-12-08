@@ -3,11 +3,11 @@
 mod support;
 
 use jiff::SignedDuration;
-use lane::{Candidate, Cx, Findings, Outcome, Said, Verdict, Workspace};
+use lane::{Candidate, Check, Cx, Findings, Outcome, Said, Verdict, Workspace};
 use os::Observed;
 use support::{
     GREETING, Harness, SessionPlan, captured, check, exited, fix_and_hand_back, greeting_checks,
-    starts_of,
+    run_check, starts_of,
 };
 
 fn with_candidate<T>(
@@ -77,9 +77,9 @@ fn a_check_past_its_limit_is_stopped_and_fails() {
     let harness = Harness::new();
     harness.check_ends("slow", vec![Observed::Running { pid: 9 }]);
     let verdict = with_candidate(&harness, |cx, workspace, candidate| {
-        let mut slow = check("slow", "slow");
+        let mut slow = run_check("slow", "slow");
         slow.time_limit = SignedDuration::from_mins(2);
-        cx.check(workspace, candidate, &[slow]).unwrap()
+        cx.check(workspace, candidate, &[Check::Run(slow)]).unwrap()
     });
     let Verdict::Fail(findings) = verdict else {
         panic!("{verdict:?}");

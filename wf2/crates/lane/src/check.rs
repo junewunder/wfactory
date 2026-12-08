@@ -2,6 +2,7 @@ use std::collections::BTreeMap;
 use std::io::{Read, Seek, SeekFrom};
 use std::path::Path;
 
+use globset::{GlobBuilder, GlobSet, GlobSetBuilder};
 use jiff::SignedDuration;
 use jobs::Ended;
 use rusqlite::params;
@@ -19,11 +20,110 @@ pub const NOT_AT_CANDIDATE: &str = "the workspace is not at the candidate";
 pub const NO_CHECKS: &str = "no checks were given";
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Check {
+#[serde(untagged)]
+pub enum Check {
+    Run(RunCheck),
+    MayChange(MayChange),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RunCheck {
     pub name: String,
     pub command: Vec<String>,
     pub time_limit: SignedDuration,
     pub memory_max: Option<u64>,
+}
+
+pub const MAY_CHANGE_CHECK: &str = "may change";
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(try_from = "MayChangePatterns", into = "MayChangePatterns")]
+pub struct MayChange {
+    patterns: Vec<String>,
+    set: GlobSet,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct MayChangePatterns {
+    may_change: Vec<String>,
+}
+
+impl TryFrom<MayChangePatterns> for MayChange {
+    type Error = Error;
+
+    fn try_from(patterns: MayChangePatterns) -> Result<MayChange, Error> {
+        MayChange::new(patterns.may_change)
+    }
+}
+
+impl From<MayChange> for MayChangePatterns {
+    fn from(may_change: MayChange) -> MayChangePatterns {
+        MayChangePatterns {
+            may_change: may_change.patterns,
+        }
+    }
+}
+
+impl PartialEq for MayChange {
+    fn eq(&self, other: &MayChange) -> bool {
+        self.patterns == other.patterns
+    }
+}
+
+impl Eq for MayChange {}
+
+impl MayChange {
+    pub fn new(patterns: impl IntoIterator<Item = impl Into<String>>) -> Result<MayChange, Error> {
+        let patterns: Vec<String> = patterns.into_iter().map(Into::into).collect();
+        let mut set = GlobSetBuilder::new();
+        for pattern in &patterns {
+            let glob = GlobBuilder::new(pattern)
+                .literal_separator(true)
+                .build()
+                .map_err(|error| Error::BadPattern {
+                    pattern: pattern.clone(),
+                    why: error.kind().to_string(),
+                })?;
+            set.add(glob);
+        }
+        let set = set.build().map_err(|error| Error::BadPattern {
+            pattern: error.glob().unwrap_or_default().to_owned(),
+            why: error.kind().to_string(),
+        })?;
+        Ok(MayChange { patterns, set })
+    }
+
+    pub fn patterns(&self) -> &[String] {
+        &self.patterns
+    }
+
+    pub fn allows(&self, path: &str) -> bool {
+        self.set.is_match(path)
+    }
+
+    pub fn outside<'p>(&self, paths: &'p [String]) -> Vec<&'p str> {
+        paths
+            .iter()
+            .map(String::as_str)
+            .filter(|path| !self.allows(path))
+            .collect()
+    }
+}
+
+impl Check {
+    pub fn may_change(
+        patterns: impl IntoIterator<Item = impl Into<String>>,
+    ) -> Result<Check, Error> {
+        Ok(Check::MayChange(MayChange::new(patterns)?))
+    }
+
+    pub fn name(&self) -> &str {
+        match self {
+            Check::Run(run) => &run.name,
+            Check::MayChange(_) => MAY_CHANGE_CHECK,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -102,6 +202,13 @@ pub fn verdict_of(ended: &Ended, timed_out: bool, limit: SignedDuration) -> Judg
 }
 
 #[derive(Serialize)]
+struct MayChangeInput<'a> {
+    may_change: &'a [String],
+    base: &'a str,
+    commit: &'a str,
+}
+
+#[derive(Serialize)]
 struct CheckInput<'a> {
     name: &'a str,
     command: &'a [String],
@@ -137,21 +244,17 @@ impl Cx<'_> {
         }
         let mut passed = Vec::new();
         for check in checks {
-            let input = CheckInput {
-                name: &check.name,
-                command: &check.command,
-                time_limit: check.time_limit,
-                memory_max: check.memory_max,
-                commit: candidate.commit(),
+            let record = match check {
+                Check::Run(run) => self.check_by_running(workspace, candidate, run)?,
+                Check::MayChange(may_change) => {
+                    self.check_what_changed(workspace, candidate, may_change)?
+                }
             };
-            let record: CheckRecord = self.step("check", &input, |cx, in_flight| {
-                cx.run_check(workspace, candidate, check, in_flight)
-            })?;
             match record.judged {
-                Judged::Pass => passed.push(check.name.clone()),
+                Judged::Pass => passed.push(check.name().to_owned()),
                 Judged::Fail { exit, why } => {
                     return Ok(Verdict::Fail(Findings {
-                        check: check.name.clone(),
+                        check: check.name().to_owned(),
                         exit,
                         why,
                         output_tail: record.output_tail.unwrap_or_default(),
@@ -159,7 +262,7 @@ impl Cx<'_> {
                 }
                 Judged::NoVerdict { why } => {
                     return Ok(Verdict::NoVerdict {
-                        check: check.name.clone(),
+                        check: check.name().to_owned(),
                         why,
                     });
                 }
@@ -171,11 +274,60 @@ impl Cx<'_> {
         }))
     }
 
+    fn check_by_running(
+        &mut self,
+        workspace: &Workspace,
+        candidate: &Candidate,
+        check: &RunCheck,
+    ) -> Result<CheckRecord, Stop> {
+        let input = CheckInput {
+            name: &check.name,
+            command: &check.command,
+            time_limit: check.time_limit,
+            memory_max: check.memory_max,
+            commit: candidate.commit(),
+        };
+        self.step("check", &input, |cx, in_flight| {
+            cx.run_check(workspace, candidate, check, in_flight)
+        })
+    }
+
+    fn check_what_changed(
+        &mut self,
+        workspace: &Workspace,
+        candidate: &Candidate,
+        may_change: &MayChange,
+    ) -> Result<CheckRecord, Stop> {
+        let input = MayChangeInput {
+            may_change: may_change.patterns(),
+            base: &workspace.base,
+            commit: candidate.commit(),
+        };
+        self.step("check", &input, |cx, _| {
+            let since_base = format!("{}...{}", workspace.base, candidate.commit());
+            let listed = cx
+                .git()
+                .run(
+                    &cx.repo.root,
+                    &["diff", "--name-only", "--no-renames", "-z", &since_base],
+                )
+                .map_err(Error::from)?;
+            let changed: Vec<String> = listed
+                .split('\0')
+                .filter(|path| !path.is_empty())
+                .map(String::from)
+                .collect();
+            let record = judge_changes(may_change, &changed);
+            cx.log_check(MAY_CHANGE_CHECK, &record, 0);
+            Ok(record)
+        })
+    }
+
     fn run_check(
         &mut self,
         workspace: &Workspace,
         candidate: &Candidate,
-        check: &Check,
+        check: &RunCheck,
         in_flight: InFlight,
     ) -> Result<CheckRecord, Stop> {
         let job = match self.found_by_tag(in_flight.seq)? {
@@ -194,7 +346,7 @@ impl Cx<'_> {
                         reused_from: None,
                         output_tail: None,
                     };
-                    self.log_check(check, &record, 0);
+                    self.log_check(&check.name, &record, 0);
                     return Ok(record);
                 }
                 if let Some(effect) = self.passed_before(check, candidate)? {
@@ -246,11 +398,11 @@ impl Cx<'_> {
             reused_from: None,
             output_tail,
         };
-        self.log_check(check, &record, run_ms(&waited.job));
+        self.log_check(&check.name, &record, run_ms(&waited.job));
         Ok(record)
     }
 
-    fn passed_before(&self, check: &Check, candidate: &Candidate) -> Result<Option<i64>, Error> {
+    fn passed_before(&self, check: &RunCheck, candidate: &Candidate) -> Result<Option<i64>, Error> {
         let rows: Vec<(i64, String, String)> = self
             .store
             .sql()
@@ -281,17 +433,53 @@ impl Cx<'_> {
         Ok(None)
     }
 
-    fn log_check(&self, check: &Check, record: &CheckRecord, run_ms: i64) {
+    fn log_check(&self, check: &str, record: &CheckRecord, run_ms: i64) {
         tracing::info!(
             name: "check.ended",
             task = self.task.id.0,
             attempt = self.attempt,
-            check = check.name,
+            check,
             verdict = record.judged.name(),
             job = record.job,
             run_ms,
             "check.ended"
         );
+    }
+}
+
+pub fn outside_what_it_may_change(outside: &[&str]) -> String {
+    format!(
+        "changed files outside what this task may change: {}. Undo those changes, or if the task really needs them, say so with `submit --outcome needs` so it can be split",
+        outside.join(", ")
+    )
+}
+
+fn judge_changes(may_change: &MayChange, changed: &[String]) -> CheckRecord {
+    let outside = may_change.outside(changed);
+    if outside.is_empty() {
+        return CheckRecord {
+            judged: Judged::Pass,
+            job: None,
+            reused_from: None,
+            output_tail: None,
+        };
+    }
+    let mut listed = String::from("Changed outside what this task may change:\n");
+    for path in &outside {
+        listed.push_str(&format!("  {path}\n"));
+    }
+    listed.push_str("This task may change only:\n");
+    for pattern in may_change.patterns() {
+        listed.push_str(&format!("  {pattern}\n"));
+    }
+    CheckRecord {
+        judged: Judged::Fail {
+            exit: None,
+            why: outside_what_it_may_change(&outside),
+        },
+        job: None,
+        reused_from: None,
+        output_tail: Some(listed),
     }
 }
 
@@ -319,7 +507,27 @@ mod tests {
     use jiff::SignedDuration;
     use jobs::Ended;
 
-    use super::{Judged, verdict_of};
+    use super::{Judged, MayChange, verdict_of};
+
+    #[test]
+    fn a_single_star_stays_in_its_directory_and_a_double_star_goes_deeper() {
+        let may_change = MayChange::new(["src/toy/*.py", "fighters/zelda/**", "{a,b}.txt"])
+            .unwrap_or_else(|error| unreachable!("{error}"));
+        let table = [
+            ("src/toy/clamp.py", true),
+            ("src/toy/deep/clamp.py", false),
+            ("src/toy.py", false),
+            ("fighters/zelda/moves/up.json", true),
+            ("fighters/link/moves/up.json", false),
+            ("a.txt", true),
+            ("b.txt", true),
+            ("c.txt", false),
+            ("tests/test_clamp.py", false),
+        ];
+        for (path, allowed) in table {
+            assert_eq!(may_change.allows(path), allowed, "{path}");
+        }
+    }
 
     #[test]
     fn every_ending_has_one_verdict() {

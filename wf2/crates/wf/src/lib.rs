@@ -19,8 +19,9 @@ use crate::output::Output;
 pub use crate::factory::{DEFAULT_MODEL, Factory, SystemClock};
 pub use jiff::SignedDuration;
 pub use lane::{
-    Ask, Candidate, Check, Checked, ClaudeCode, Cx, Findings, HandedOff, Landed, Lander, Outcome,
-    PreviousRefusal, Program, Refusal, Said, Script, Stop, Verdict, Worker, Workspace,
+    Ask, Candidate, Check, Checked, ClaudeCode, Cx, Findings, HandedOff, Landed, Lander, MayChange,
+    Outcome, PreviousRefusal, Program, Refusal, RunCheck, Said, Script, Stop, Verdict, Worker,
+    Workspace,
 };
 pub use tracker::Task;
 

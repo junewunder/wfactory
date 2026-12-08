@@ -27,7 +27,8 @@ use store::Store;
 use tracker::{CandidateId, Claim, Task, TaskId};
 
 pub use crate::check::{
-    Check, Checked, Findings, Judged, NO_CHECKS, NOT_AT_CANDIDATE, Verdict, verdict_of,
+    Check, Checked, Findings, Judged, MAY_CHANGE_CHECK, MayChange, NO_CHECKS, NOT_AT_CANDIDATE,
+    RunCheck, Verdict, outside_what_it_may_change, verdict_of,
 };
 pub use crate::claude::{ClaudeCode, parse_stream_json};
 pub use crate::clock::{Clock, OnSleep, VirtualClock};

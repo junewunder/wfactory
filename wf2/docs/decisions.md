@@ -105,3 +105,7 @@ Chosen by the owner. A refused or recalled candidate was checked work, so the ne
 ## A lander is its own process, one per branch
 
 `<factory> lander` runs beside the lanes and holds a file lock named after the branch it lands on, as a lane holds one named after itself. A second lander on the same branch would race the first for the push and run each landing check twice, which is what the lander exists to stop. Being its own process, it is killed and restarted like a lane and resumes the landing it was in.
+
+## What a task may change is checked at the gate, against its base
+
+A program can put `Check::may_change` in its gate: patterns of the files its task may change. It runs with the other gate checks, not at landing, so the session hears what it touched outside in the same attempt and can undo it, and a candidate that passed the gate already passed it. Landing would add nothing: a rebase changes where the work sits, not which files the task touched. The diff runs from where the candidate meets the base its workspace started from, not from the remote tip, so other lanes' landings never count against a task, and a branch started from an older candidate counts only its own changes.
