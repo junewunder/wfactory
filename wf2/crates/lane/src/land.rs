@@ -20,21 +20,46 @@ impl Landed {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "refusal", rename_all = "snake_case")]
 pub enum Refusal {
     Conflict { onto: String },
     Failed(Findings),
     NoVerdict { check: String, why: String },
     KeptMoving { rounds: u32 },
+    Broken { why: String },
 }
 
 impl Refusal {
+    pub fn is_verdict_on_the_work(&self) -> bool {
+        matches!(self, Refusal::Conflict { .. } | Refusal::Failed(_))
+    }
+
+    pub fn describe(&self) -> String {
+        match self {
+            Refusal::Conflict { onto } => format!("the work conflicts with {onto}"),
+            Refusal::Failed(findings) => format!(
+                "the landing check {} failed ({})",
+                findings.check, findings.why
+            ),
+            Refusal::NoVerdict { check, why } if check.is_empty() => why.clone(),
+            Refusal::NoVerdict { check, why } => {
+                format!("the landing check {check} gave no verdict: {why}")
+            }
+            Refusal::KeptMoving { rounds } => {
+                format!("the branch moved {rounds} times while it landed")
+            }
+            Refusal::Broken { why } => format!("the lander could not finish: {why}"),
+        }
+    }
+
     pub fn name(&self) -> &'static str {
         match self {
             Refusal::Conflict { .. } => "conflict",
             Refusal::Failed(_) => "failed",
             Refusal::NoVerdict { .. } => "no_verdict",
             Refusal::KeptMoving { .. } => "kept_moving",
+            Refusal::Broken { .. } => "broken",
         }
     }
 }

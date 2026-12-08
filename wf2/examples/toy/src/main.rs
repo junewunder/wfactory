@@ -79,6 +79,9 @@ fn solve(cx: &mut Cx<'_>, task: &Task) -> Result<Outcome, Stop> {
             Err(Refusal::NoVerdict { check, why }) => {
                 feedback = format!("\n\nThe last try did not pass: {check} gave no verdict: {why}");
             }
+            Err(refusal @ Refusal::Broken { .. }) => {
+                feedback = format!("\n\nThe last try did not pass: {}", refusal.describe());
+            }
             Err(Refusal::KeptMoving { rounds }) => {
                 feedback = format!(
                     "\n\nThe last try did not pass: the branch moved {rounds} times while it landed"

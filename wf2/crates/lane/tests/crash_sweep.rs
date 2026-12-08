@@ -9,7 +9,9 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use lane::{Mode, Programs};
 use machines::Machine;
 use machines::task::State;
-use support::{GREETING, Harness, PanicAt, SessionPlan, fix_and_check, quiet_crashes};
+use support::{
+    GREETING, Harness, PanicAt, SessionPlan, exited, fix_and_check, fix_and_hand_off, quiet_crashes,
+};
 use tracker::{TaskId, Tracker};
 
 fn world() -> Harness {
@@ -23,20 +25,35 @@ fn world() -> Harness {
         )
         .unwrap();
     harness.plan(SessionPlan::done("hello, world"));
+    harness.check_ends("suite", vec![exited(0)]);
     harness
 }
 
-fn programs() -> Programs {
-    Programs::new().with("task", fix_and_check)
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Lands {
+    InTheLane,
+    ByTheLander,
 }
 
-fn work(harness: &Harness, clock: &dyn lane::Clock) -> Result<Vec<lane::Settled>, lane::Error> {
+fn work(harness: &Harness, clock: &dyn lane::Clock, lands: Lands) -> Result<usize, lane::Error> {
+    let program = match lands {
+        Lands::InTheLane => fix_and_check,
+        Lands::ByTheLander => fix_and_hand_off,
+    };
     let mut store = harness.store();
-    lane::work(
+    let worked = lane::work(
         &mut harness.setup_on(&mut store, &harness.worker, clock),
-        &programs(),
+        &Programs::new().with("task", program),
         Mode::UntilEmpty,
-    )
+    )?
+    .len();
+    if lands == Lands::InTheLane {
+        return Ok(worked);
+    }
+    let mut setup = harness.setup_on(&mut store, &harness.worker, clock);
+    setup.settings.holder = String::from(lane::LANDER_HOLDER);
+    let landed = lane::land_queue(&mut setup, lane::serial, Mode::UntilEmpty)?.len();
+    Ok(worked + landed)
 }
 
 fn panic_at(harness: &Harness, at: Option<u32>) -> PanicAt {
@@ -77,7 +94,34 @@ fn remote(harness: &Harness) -> World {
     }
 }
 
-fn laws(harness: &Harness, expected: &World) -> Result<(), String> {
+fn laws(harness: &Harness, expected: &World, lands: Lands) -> Result<(), String> {
+    if lands == Lands::ByTheLander {
+        let rows: Vec<(Option<String>, Option<String>)> = harness
+            .sql()
+            .prepare("SELECT landed, refusal FROM candidate ORDER BY id")
+            .unwrap()
+            .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap();
+        let tip = support::remote_head(harness);
+        if rows != [(Some(tip.clone()), None)] {
+            return Err(format!(
+                "the candidates are {rows:?}, not one landed at {tip}"
+            ));
+        }
+        let lands: i64 = harness
+            .sql()
+            .query_row(
+                "SELECT count(*) FROM transition WHERE machine = 'task' AND event = 'land'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        if lands != 1 {
+            return Err(format!("the task landed {lands} times"));
+        }
+    }
     let starts = harness.os.starts();
     let names: BTreeSet<_> = starts.iter().map(|spec| spec.name.clone()).collect();
     if names.len() != starts.len() {
@@ -136,15 +180,14 @@ fn laws(harness: &Harness, expected: &World) -> Result<(), String> {
     Ok(())
 }
 
-#[test]
-fn a_crash_at_every_clock_read_resumes_to_the_same_landing() {
+fn sweep(lands: Lands, inside: &[&str]) {
     quiet_crashes();
     let baseline = world();
     let counting = panic_at(&baseline, None);
-    let settled = work(&baseline, &counting).unwrap();
-    assert_eq!(settled.len(), 1);
+    let settled = work(&baseline, &counting, lands).unwrap();
+    assert_eq!(settled, if lands == Lands::InTheLane { 1 } else { 2 });
     let expected = remote(&baseline);
-    laws(&baseline, &expected).unwrap();
+    laws(&baseline, &expected, lands).unwrap();
     let n = counting.calls.load(Ordering::SeqCst);
     assert!(n > 20, "only {n} clock reads");
     let mut crashed_in = BTreeSet::new();
@@ -152,24 +195,47 @@ fn a_crash_at_every_clock_read_resumes_to_the_same_landing() {
     for k in 0..n {
         let harness = world();
         let crashing = panic_at(&harness, Some(k));
-        let crashed = catch_unwind(AssertUnwindSafe(|| work(&harness, &crashing)));
+        let crashed = catch_unwind(AssertUnwindSafe(|| work(&harness, &crashing, lands)));
         assert!(crashed.is_err(), "clock read {k} of {n} did not crash");
         let step = interrupted(&harness);
         crashed_in.insert(step.clone());
-        let checked = match work(&harness, &*harness.clock) {
-            Ok(_) => laws(&harness, &expected),
-            Err(error) => Err(format!("the resumed lane failed: {error}")),
+        let checked = match work(&harness, &*harness.clock, lands) {
+            Ok(_) => laws(&harness, &expected, lands),
+            Err(error) => Err(format!("the resumed run failed: {error}")),
         };
         if let Err(why) = checked {
             failures.push(format!("crash at clock read {k} of {n}, in {step}: {why}"));
         }
     }
     assert!(failures.is_empty(), "{}", failures.join("\n"));
-    for kind in ["workspace", "session", "check", "rebase", "push"] {
+    for kind in inside {
         assert!(
-            crashed_in.contains(kind),
+            crashed_in.contains(*kind),
             "no crash inside {kind}: {crashed_in:?}"
         );
     }
     println!("crash sweep: {n} clock reads, every one crashed: {crashed_in:?}");
+}
+
+#[test]
+fn a_crash_at_every_clock_read_resumes_to_the_same_landing() {
+    sweep(
+        Lands::InTheLane,
+        &["workspace", "session", "check", "rebase", "push"],
+    );
+}
+
+#[test]
+fn a_crash_at_every_clock_read_of_a_hand_off_and_its_lander_lands_the_task_once() {
+    sweep(
+        Lands::ByTheLander,
+        &[
+            "workspace",
+            "session",
+            "check",
+            "landing_workspace",
+            "rebase",
+            "push",
+        ],
+    );
 }

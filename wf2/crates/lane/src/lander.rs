@@ -1,0 +1,309 @@
+use serde::Deserialize;
+use tracker::{CandidateId, Taken, Task, TaskId, Tracker};
+
+use crate::check::{Check, Checked};
+use crate::git::Git;
+use crate::land::{Landed, Refusal};
+use crate::work::{Mode, tidy};
+use crate::workspace::remove_work_tree;
+use crate::{Cx, Error, Setup, Stop, candidate_ref, landing_tree, task_branch};
+
+pub const LANDER_HOLDER: &str = tracker::LANDER_ACTOR;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Entry {
+    pub task: Task,
+    pub attempt: u32,
+    pub candidate: CandidateId,
+    pub commit: String,
+    pub checked: Checked,
+    pub checks: Vec<Check>,
+    pub(crate) steps_from: u32,
+}
+
+#[derive(Deserialize)]
+struct CheckedRecord {
+    commit: String,
+    checks: Vec<String>,
+}
+
+impl Entry {
+    fn of(taken: Taken) -> Result<Entry, Error> {
+        let candidate = taken.candidate;
+        let corrupt = |column: &'static str, value: String| Error::CorruptCandidate {
+            candidate: candidate.id.0,
+            column,
+            value,
+        };
+        let checked: CheckedRecord = serde_json::from_value(candidate.checked.clone())
+            .map_err(|_| corrupt("checked", candidate.checked.to_string()))?;
+        let checks: Vec<Check> = serde_json::from_value(candidate.checks.clone())
+            .map_err(|_| corrupt("checks", candidate.checks.to_string()))?;
+        let steps_from = candidate
+            .steps_from
+            .ok_or_else(|| corrupt("steps_from", String::from("NULL")))?;
+        Ok(Entry {
+            task: taken.task,
+            attempt: candidate.attempt,
+            candidate: candidate.id,
+            commit: candidate.commit,
+            checked: Checked::of(checked.commit, checked.checks),
+            checks,
+            steps_from,
+        })
+    }
+}
+
+pub type Landing = Result<Result<Landed, Refusal>, Stop>;
+
+pub type Lander = fn(&mut Desk<'_, '_>, &[Entry]) -> Vec<Landing>;
+
+pub struct Desk<'s, 'a> {
+    setup: &'s mut Setup<'a>,
+}
+
+impl Desk<'_, '_> {
+    pub fn land<T>(
+        &mut self,
+        entry: &Entry,
+        work: impl FnOnce(&mut Cx<'_>) -> Result<T, Stop>,
+    ) -> Result<T, Stop> {
+        let span = tracing::info_span!(
+            "landing",
+            task = entry.task.id.0,
+            attempt = entry.attempt,
+            candidate = entry.candidate.0
+        );
+        let _entered = span.enter();
+        let mut cx = Cx::landing(self.setup, entry);
+        work(&mut cx)
+    }
+}
+
+pub fn serial(desk: &mut Desk<'_, '_>, entries: &[Entry]) -> Vec<Landing> {
+    entries
+        .iter()
+        .map(|entry| {
+            desk.land(entry, |cx| {
+                let workspace = cx.landing_workspace(&entry.commit)?;
+                cx.land(&workspace, entry.checked.clone(), &entry.checks)
+            })
+        })
+        .collect()
+}
+
+#[derive(Debug)]
+pub struct LanderSettled {
+    pub task: TaskId,
+    pub attempt: u32,
+    pub candidate: CandidateId,
+    pub ended: Landing,
+    pub wrote: Result<Option<Task>, Error>,
+}
+
+impl LanderSettled {
+    pub fn outcome_name(&self) -> &'static str {
+        match &self.ended {
+            Ok(Ok(_)) => "landed",
+            Ok(Err(refusal)) if refusal.is_verdict_on_the_work() => "refused",
+            Ok(Err(_)) => "put_back",
+            Err(Stop::ClaimLost) => "lost",
+            Err(_) => "put_back",
+        }
+    }
+
+    pub fn note(&self) -> String {
+        match &self.ended {
+            Ok(Ok(landed)) => format!("landed {}", landed.commit()),
+            Ok(Err(refusal)) => refusal.describe(),
+            Err(stop) => stop.to_string(),
+        }
+    }
+}
+
+pub fn land_queue(
+    setup: &mut Setup<'_>,
+    lander: Lander,
+    mode: Mode,
+) -> Result<Vec<LanderSettled>, Error> {
+    let span = tracing::info_span!("lander", branch = setup.repo.branch);
+    let _entered = span.enter();
+    let mut settled = Vec::new();
+    loop {
+        tidy(setup)?;
+        let resumed = Tracker::new(setup.store).landing()?;
+        let batch = if resumed.is_empty() {
+            let now = setup.clock.now();
+            match Tracker::new(setup.store).take(now)? {
+                Some(taken) => vec![taken],
+                None => {
+                    match mode {
+                        Mode::Once => return Ok(settled),
+                        Mode::UntilEmpty if quiet(setup)? => return Ok(settled),
+                        Mode::UntilEmpty => setup.clock.sleep(setup.settings.poll),
+                        Mode::Forever { idle } => setup.clock.sleep(idle),
+                    }
+                    continue;
+                }
+            }
+        } else {
+            resumed
+        };
+        settled.extend(land_batch(setup, lander, batch));
+        if mode == Mode::Once {
+            return Ok(settled);
+        }
+    }
+}
+
+fn quiet(setup: &Setup<'_>) -> Result<bool, Error> {
+    let unfinished: i64 = setup.store.sql().query_row(
+        "SELECT count(*) FROM task WHERE state IN ('queued', 'claimed', 'ready_to_land', 'landing', 'recalling')",
+        [],
+        |row| row.get(0),
+    )?;
+    Ok(unfinished == 0)
+}
+
+fn land_batch(setup: &mut Setup<'_>, lander: Lander, batch: Vec<Taken>) -> Vec<LanderSettled> {
+    let mut entries = Vec::new();
+    let mut settled = Vec::new();
+    for taken in batch {
+        let (task, attempt, candidate) =
+            (taken.task.id, taken.candidate.attempt, taken.candidate.id);
+        match Entry::of(taken) {
+            Ok(entry) => entries.push(entry),
+            Err(error) => settled.push(settle(
+                setup,
+                task,
+                attempt,
+                candidate,
+                Err(Stop::Broken(error)),
+            )),
+        }
+    }
+    let landings = lander(&mut Desk { setup }, &entries);
+    for (entry, landing) in entries.iter().zip(landings) {
+        settled.push(settle(
+            setup,
+            entry.task.id,
+            entry.attempt,
+            entry.candidate,
+            landing,
+        ));
+    }
+    settled
+}
+
+fn settle(
+    setup: &mut Setup<'_>,
+    task: TaskId,
+    attempt: u32,
+    candidate: CandidateId,
+    ended: Landing,
+) -> LanderSettled {
+    let now = setup.clock.now();
+    let mut tracker = Tracker::new(setup.store)
+        .with_max_refusals(setup.settings.max_refusals)
+        .with_max_put_backs(setup.settings.max_put_backs);
+    let wrote = match &ended {
+        Ok(Ok(landed)) => tracker
+            .land(task, candidate, landed.commit(), now)
+            .map(Some)
+            .map_err(Error::from),
+        Ok(Err(refusal)) => {
+            serde_json::to_value(refusal)
+                .map_err(Error::from)
+                .and_then(|recorded| {
+                    let note = refusal.describe();
+                    if refusal.is_verdict_on_the_work() {
+                        tracker.refuse(task, candidate, &recorded, &note, now)
+                    } else {
+                        tracker.put_back(task, candidate, &recorded, &note, now)
+                    }
+                    .map(Some)
+                    .map_err(Error::from)
+                })
+        }
+        Err(Stop::ClaimLost) => Ok(None),
+        Err(stop) => {
+            let refusal = Refusal::Broken {
+                why: stop.to_string(),
+            };
+            serde_json::to_value(&refusal)
+                .map_err(Error::from)
+                .and_then(|recorded| {
+                    tracker
+                        .put_back(task, candidate, &recorded, &refusal.describe(), now)
+                        .map(Some)
+                        .map_err(Error::from)
+                })
+        }
+    };
+    let settled = LanderSettled {
+        task,
+        attempt,
+        candidate,
+        ended,
+        wrote,
+    };
+    if !matches!(settled.ended, Err(Stop::ClaimLost)) {
+        clear_away(setup, &settled);
+    }
+    tracing::info!(
+        name: "landing.ended",
+        task = task.0,
+        attempt,
+        candidate = candidate.0,
+        outcome = settled.outcome_name(),
+        note = settled.note(),
+        error = settled.wrote.as_ref().err().map(ToString::to_string),
+        "landing.ended"
+    );
+    settled
+}
+
+fn clear_away(setup: &Setup<'_>, settled: &LanderSettled) {
+    let git = Git {
+        limit: setup.settings.git_limit,
+    };
+    let root = &setup.repo.root;
+    let path = landing_tree(&setup.state_dir, settled.task, settled.attempt);
+    let removed = remove_work_tree(&git, root, &path);
+    if let Err(error) = &removed {
+        tracing::warn!(
+            name: "landing.work_tree_kept",
+            task = settled.task.0,
+            path = %path.display(),
+            why = %error,
+            "landing.work_tree_kept"
+        );
+    }
+    let landed = matches!(settled.ended, Ok(Ok(_))) && settled.wrote.is_ok();
+    if landed && removed.is_ok() {
+        let pinned = candidate_ref(settled.task, settled.attempt);
+        let branch = format!("refs/heads/{}", task_branch(settled.task));
+        for name in [pinned, branch] {
+            if let Err(error) = delete_ref(&git, root, &name) {
+                tracing::warn!(
+                    name: "landing.ref_kept",
+                    task = settled.task.0,
+                    git_ref = name,
+                    why = %error,
+                    "landing.ref_kept"
+                );
+            }
+        }
+    }
+}
+
+pub(crate) fn delete_ref(git: &Git, root: &std::path::Path, name: &str) -> Result<(), Error> {
+    let exists = git
+        .ran(root, &["rev-parse", "--verify", "--quiet", name])?
+        .code
+        == Some(0);
+    if exists {
+        git.run(root, &["update-ref", "-d", name])?;
+    }
+    Ok(())
+}

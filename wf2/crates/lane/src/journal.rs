@@ -133,8 +133,9 @@ impl Cx<'_> {
 
     fn begin(&mut self, seq: u32, kind: &str, input: &Value) -> Result<i64, Stop> {
         let now = self.clock.now();
+        let (fence, task, attempt) = (self.fence, self.task.id, self.attempt);
         let change = self.store.change().map_err(Error::from)?;
-        tracker::fence(change.sql(), self.task.id, self.attempt, now).map_err(Stop::from_fence)?;
+        crate::fenced(fence, change.sql(), task, attempt, now)?;
         change
             .sql()
             .execute(
@@ -161,8 +162,9 @@ impl Cx<'_> {
         now: jiff::Timestamp,
     ) -> Result<(), Stop> {
         let result = serde_json::to_string(result).map_err(Error::from)?;
+        let (fence, task, attempt) = (self.fence, self.task.id, self.attempt);
         let change = self.store.change().map_err(Error::from)?;
-        tracker::fence(change.sql(), self.task.id, self.attempt, now).map_err(Stop::from_fence)?;
+        crate::fenced(fence, change.sql(), task, attempt, now)?;
         change
             .sql()
             .execute(

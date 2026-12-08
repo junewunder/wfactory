@@ -8,6 +8,7 @@ mod git;
 mod hand_off;
 mod journal;
 mod land;
+mod lander;
 mod run;
 mod script;
 mod session;
@@ -23,7 +24,7 @@ use std::time::Duration;
 use jiff::SignedDuration;
 use os::Os;
 use store::Store;
-use tracker::{Claim, Task, TaskId};
+use tracker::{CandidateId, Claim, Task, TaskId};
 
 pub use crate::check::{
     Check, Checked, Findings, Judged, NO_CHECKS, NOT_AT_CANDIDATE, Verdict, verdict_of,
@@ -34,6 +35,9 @@ pub use crate::error::Error;
 pub use crate::git::GitError;
 pub use crate::hand_off::HandedOff;
 pub use crate::land::{LAND_ROUNDS, Landed, MOVED_WITHOUT_LANDING_CHECK, Refusal};
+pub use crate::lander::{
+    Desk, Entry, LANDER_HOLDER, Lander, LanderSettled, Landing, land_queue, serial,
+};
 pub use crate::run::{Settle, Settled, run, settle_of};
 pub use crate::script::Script;
 pub use crate::session::{
@@ -143,6 +147,12 @@ pub enum Stop {
     Broken(Error),
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Fence {
+    Claim,
+    Candidate(CandidateId),
+}
+
 impl From<Error> for Stop {
     fn from(error: Error) -> Stop {
         Stop::Broken(error)
@@ -152,7 +162,9 @@ impl From<Error> for Stop {
 impl Stop {
     fn from_fence(error: tracker::Error) -> Stop {
         match error {
-            tracker::Error::Stale { .. } | tracker::Error::LeaseLapsed { .. } => Stop::ClaimLost,
+            tracker::Error::Stale { .. }
+            | tracker::Error::LeaseLapsed { .. }
+            | tracker::Error::NotLanding { .. } => Stop::ClaimLost,
             other => Stop::Broken(Error::Tracker(other)),
         }
     }
@@ -170,6 +182,7 @@ pub struct Cx<'a> {
     task: Task,
     attempt: u32,
     next_seq: u32,
+    fence: Fence,
 }
 
 impl<'a> Cx<'a> {
@@ -186,7 +199,29 @@ impl<'a> Cx<'a> {
             task: claim.task.clone(),
             attempt: claim.attempt,
             next_seq: 0,
+            fence: Fence::Claim,
         }
+    }
+
+    fn landing(setup: &'a mut Setup<'_>, entry: &Entry) -> Cx<'a> {
+        Cx {
+            store: &mut *setup.store,
+            os: setup.os,
+            clock: setup.clock,
+            worker: setup.worker,
+            repo: &setup.repo,
+            state_dir: &setup.state_dir,
+            settings: &setup.settings,
+            passed_env: &setup.passed_env,
+            task: entry.task.clone(),
+            attempt: entry.attempt,
+            next_seq: entry.steps_from,
+            fence: Fence::Candidate(entry.candidate),
+        }
+    }
+
+    fn fenced(&self, conn: &rusqlite::Connection, now: jiff::Timestamp) -> Result<Task, Stop> {
+        fenced(self.fence, conn, self.task.id, self.attempt, now)
     }
 
     pub fn task(&self) -> TaskId {
@@ -211,6 +246,28 @@ impl<'a> Cx<'a> {
 pub fn work_tree(state_dir: &std::path::Path, task: TaskId, attempt: u32) -> PathBuf {
     state_dir
         .join(WORK_DIR)
+        .join(format!("task-{task}-a{attempt}"))
+}
+
+fn fenced(
+    fence: Fence,
+    conn: &rusqlite::Connection,
+    task: TaskId,
+    attempt: u32,
+    now: jiff::Timestamp,
+) -> Result<Task, Stop> {
+    match fence {
+        Fence::Claim => tracker::fence(conn, task, attempt, now),
+        Fence::Candidate(candidate) => tracker::fence_candidate(conn, task, candidate),
+    }
+    .map_err(Stop::from_fence)
+}
+
+pub const LANDING_DIR: &str = "landing";
+
+pub fn landing_tree(state_dir: &std::path::Path, task: TaskId, attempt: u32) -> PathBuf {
+    state_dir
+        .join(LANDING_DIR)
         .join(format!("task-{task}-a{attempt}"))
 }
 

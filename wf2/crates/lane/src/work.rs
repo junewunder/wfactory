@@ -5,13 +5,13 @@ use std::path::{Path, PathBuf};
 use jiff::{SignedDuration, Timestamp};
 use jobs::{JobId, Jobs};
 use machines::Machine;
-use machines::task::State;
+use machines::task::{State, holds_a_candidate};
 use tracker::{Claim, Task, TaskId, Tracker, Wait};
 
 use crate::git::Git;
 use crate::run::{Settled, run};
 use crate::workspace::remove_work_tree;
-use crate::{Cx, Error, LANE_ACTOR, Outcome, Program, Setup, Stop, WORK_DIR};
+use crate::{Cx, Error, LANDING_DIR, LANE_ACTOR, Outcome, Program, Setup, Stop, WORK_DIR};
 
 pub const LANES_DIR: &str = "lanes";
 pub const CLAIM_NOT_LIVE: &str = "its claim is no longer live";
@@ -83,25 +83,43 @@ pub fn work_tree_of(name: &str) -> Option<(TaskId, u32)> {
     Some((TaskId(task.parse().ok()?), attempt.parse().ok()?))
 }
 
+fn newer_than_known(tasks: &[Task], task: TaskId, attempt: u32) -> bool {
+    tasks
+        .iter()
+        .find(|found| found.id == task)
+        .is_none_or(|found| found.attempt < attempt)
+}
+
 fn live(tasks: &[Task], task: TaskId, attempt: u32, now: Timestamp) -> bool {
-    tasks.iter().any(|found| {
-        found.id == task
-            && found.attempt == attempt
-            && found.state == State::Claimed
-            && found.lease_until.is_some_and(|until| until > now)
-    })
+    newer_than_known(tasks, task, attempt)
+        || tasks.iter().any(|found| {
+            found.id == task
+                && found.attempt == attempt
+                && found.state == State::Claimed
+                && found.lease_until.is_some_and(|until| until > now)
+        })
+}
+
+fn being_landed(tasks: &[Task], task: TaskId, attempt: u32) -> bool {
+    newer_than_known(tasks, task, attempt)
+        || tasks.iter().any(|found| {
+            found.id == task && found.attempt == attempt && holds_a_candidate(found.state)
+        })
 }
 
 pub fn tidy(setup: &mut Setup<'_>) -> Result<Tidied, Error> {
     let now = setup.clock.now();
-    let tasks = Tracker::new(setup.store).list(Some(State::Claimed))?;
+    let tasks = Tracker::new(setup.store).list(None)?;
     let mut tidied = Tidied::default();
     let mut jobs = Jobs::new(setup.store, setup.os);
     for job in jobs.list(None)? {
         let Some(tag) = job.tag.as_deref().and_then(StepTag::parse) else {
             continue;
         };
-        if job.state.is_final() || live(&tasks, tag.task, tag.attempt, now) {
+        if job.state.is_final()
+            || live(&tasks, tag.task, tag.attempt, now)
+            || being_landed(&tasks, tag.task, tag.attempt)
+        {
             continue;
         }
         jobs.stop(job.id, LANE_ACTOR, CLAIM_NOT_LIVE, now)?;
@@ -119,31 +137,17 @@ pub fn tidy(setup: &mut Setup<'_>) -> Result<Tidied, Error> {
     let git = Git {
         limit: setup.settings.git_limit,
     };
-    let work = setup.state_dir.join(WORK_DIR);
-    let entries = match std::fs::read_dir(&work) {
-        Ok(entries) => entries,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(tidied),
-        Err(source) => {
-            return Err(Error::Io {
-                what: "read",
-                path: work,
-                source,
-            });
-        }
-    };
     let mut stale = Vec::new();
-    for entry in entries {
-        let entry = entry.map_err(|source| Error::Io {
-            what: "read",
-            path: work.clone(),
-            source,
-        })?;
-        let name = entry.file_name();
-        let Some((task, attempt)) = name.to_str().and_then(work_tree_of) else {
-            continue;
-        };
-        if !live(&tasks, task, attempt, now) {
-            stale.push((task, attempt, entry.path()));
+    for (dir, kept) in [(WORK_DIR, true), (LANDING_DIR, false)] {
+        for (task, attempt, path) in trees_in(&setup.state_dir.join(dir))? {
+            let alive = if kept {
+                live(&tasks, task, attempt, now)
+            } else {
+                being_landed(&tasks, task, attempt)
+            };
+            if !alive {
+                stale.push((task, attempt, path));
+            }
         }
     }
     stale.sort();
@@ -162,6 +166,32 @@ pub fn tidy(setup: &mut Setup<'_>) -> Result<Tidied, Error> {
         git.run(&setup.repo.root, &["worktree", "prune"])?;
     }
     Ok(tidied)
+}
+
+fn trees_in(dir: &Path) -> Result<Vec<(TaskId, u32, PathBuf)>, Error> {
+    let entries = match std::fs::read_dir(dir) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(source) => {
+            return Err(Error::Io {
+                what: "read",
+                path: dir.to_path_buf(),
+                source,
+            });
+        }
+    };
+    let mut found = Vec::new();
+    for entry in entries {
+        let entry = entry.map_err(|source| Error::Io {
+            what: "read",
+            path: dir.to_path_buf(),
+            source,
+        })?;
+        if let Some((task, attempt)) = entry.file_name().to_str().and_then(work_tree_of) {
+            found.push((task, attempt, entry.path()));
+        }
+    }
+    Ok(found)
 }
 
 fn no_program(_cx: &mut Cx<'_>, task: &Task) -> Result<Outcome, Stop> {
@@ -260,9 +290,39 @@ pub fn hold_name(state_dir: &Path, holder: &str) -> Result<NameGuard, Error> {
 
 #[cfg(test)]
 mod tests {
-    use tracker::TaskId;
+    use jiff::Timestamp;
+    use machines::task::State;
+    use tracker::{Task, TaskId};
 
-    use super::{StepTag, work_tree_of};
+    use super::{StepTag, being_landed, live, work_tree_of};
+
+    fn known(state: State, attempt: u32) -> Vec<Task> {
+        vec![Task {
+            id: TaskId(5),
+            title: String::from("t"),
+            body: String::new(),
+            kind: String::from("task"),
+            state,
+            attempt,
+            holder: None,
+            lease_until: None,
+            created_at: Timestamp::UNIX_EPOCH,
+            refusals: 0,
+            candidate: None,
+        }]
+    }
+
+    #[test]
+    fn what_another_lane_made_after_tidy_read_the_tasks_is_kept() {
+        let now = Timestamp::UNIX_EPOCH;
+        assert!(live(&known(State::Queued, 0), TaskId(5), 1, now));
+        assert!(live(&[], TaskId(5), 1, now));
+        assert!(!live(&known(State::Queued, 1), TaskId(5), 1, now));
+        assert!(!live(&known(State::Claimed, 2), TaskId(5), 1, now));
+        assert!(being_landed(&known(State::ReadyToLand, 1), TaskId(5), 1));
+        assert!(being_landed(&known(State::Claimed, 0), TaskId(5), 1));
+        assert!(!being_landed(&known(State::Done, 1), TaskId(5), 1));
+    }
 
     #[test]
     fn a_step_tag_and_a_work_tree_name_read_back_as_task_and_attempt() {

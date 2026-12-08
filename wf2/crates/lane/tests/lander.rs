@@ -1,0 +1,363 @@
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
+mod support;
+
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+
+use lane::{Clock, LanderSettled, Mode, Programs, Refusal, Settings, candidate_ref};
+use machines::task::{Event, State};
+use os::Observed;
+use support::{
+    GREETING, Harness, SessionPlan, captured, effects, exited, fix_and_hand_off, push_elsewhere,
+    ref_of, remote_file, remote_head, starts_of,
+};
+use tracker::{Task, TaskId, Tracker};
+
+fn add(harness: &Harness, title: &str) -> TaskId {
+    Tracker::new(&mut harness.store())
+        .add(
+            title,
+            "Make the greeting say hello, world.",
+            "task",
+            harness.clock.now(),
+        )
+        .unwrap()
+}
+
+fn lane_settings(settings: Settings) -> Settings {
+    settings
+}
+
+fn work(harness: &Harness, mode: Mode, tune: impl Fn(Settings) -> Settings) -> Vec<lane::Settled> {
+    let mut store = harness.store();
+    let mut setup = harness.setup(&mut store, &harness.worker);
+    setup.settings = tune(setup.settings);
+    lane::work(
+        &mut setup,
+        &Programs::new().with("task", fix_and_hand_off),
+        mode,
+    )
+    .unwrap()
+}
+
+fn hand_off(harness: &Harness, plan: SessionPlan) -> TaskId {
+    let id = add(harness, "fix the greeting");
+    harness.plan(plan);
+    let settled = work(harness, Mode::Once, lane_settings);
+    assert_eq!(settled[0].outcome_name(), "handed_off", "{settled:?}");
+    id
+}
+
+fn land_with(
+    harness: &Harness,
+    mode: Mode,
+    tune: impl Fn(Settings) -> Settings,
+) -> Vec<LanderSettled> {
+    let mut store = harness.store();
+    let mut setup = harness.setup(&mut store, &harness.worker);
+    setup.settings = tune(Settings {
+        holder: String::from(lane::LANDER_HOLDER),
+        ..setup.settings
+    });
+    lane::land_queue(&mut setup, lane::serial, mode).unwrap()
+}
+
+fn land(harness: &Harness, mode: Mode) -> Vec<LanderSettled> {
+    land_with(harness, mode, lane_settings)
+}
+
+fn task(harness: &Harness, id: TaskId) -> Task {
+    Tracker::new(&mut harness.store()).show(id).unwrap().0
+}
+
+fn events(harness: &Harness, id: TaskId) -> Vec<Event> {
+    Tracker::new(&mut harness.store())
+        .show(id)
+        .unwrap()
+        .1
+        .iter()
+        .map(|transition| transition.event)
+        .collect()
+}
+
+fn candidate(harness: &Harness, id: TaskId) -> tracker::Candidate {
+    Tracker::new(&mut harness.store())
+        .candidates(id)
+        .unwrap()
+        .pop()
+        .unwrap()
+}
+
+fn kinds(harness: &Harness) -> Vec<String> {
+    effects(harness).into_iter().map(|row| row.2).collect()
+}
+
+#[test]
+fn the_lander_lands_a_handed_off_candidate_and_clears_its_ref_branch_and_work_tree() {
+    let harness = Harness::new();
+    harness.check_ends("suite", vec![exited(0)]);
+    let id = hand_off(&harness, SessionPlan::done("hello, world"));
+    let (settled, capture) = captured(|| land(&harness, Mode::UntilEmpty));
+    assert_eq!(settled.len(), 1);
+    assert_eq!(settled[0].outcome_name(), "landed");
+    let done = task(&harness, id);
+    assert_eq!(
+        (done.state, done.attempt, done.candidate),
+        (State::Done, 1, None)
+    );
+    assert_eq!(
+        events(&harness, id),
+        [Event::Claim, Event::HandOff, Event::Take, Event::Land]
+    );
+    assert_eq!(candidate(&harness, id).landed, Some(remote_head(&harness)));
+    assert_eq!(remote_file(&harness, GREETING), "hello, world");
+    assert_eq!(
+        kinds(&harness),
+        [
+            "workspace",
+            "session",
+            "check",
+            "landing_workspace",
+            "rebase",
+            "check",
+            "check",
+            "push"
+        ]
+    );
+    let seqs: Vec<i64> = effects(&harness).iter().map(|row| row.1).collect();
+    assert_eq!(seqs, [0, 1, 2, 3, 4, 5, 6, 7]);
+    assert_eq!(starts_of(&harness, "suite").len(), 1);
+    assert!(ref_of(&harness, &candidate_ref(id, 1)).is_none());
+    assert!(ref_of(&harness, "refs/heads/wf/task-1").is_none());
+    assert!(!lane::landing_tree(&harness.state_dir, id, 1).exists());
+    let spans = capture.named("landing.ended");
+    assert_eq!(spans[0]["outcome"], "landed");
+    assert_eq!(spans[0]["candidate"], "1");
+}
+
+#[test]
+fn a_conflict_is_refused_back_to_the_queue_with_the_reason_and_the_work_kept() {
+    let harness = Harness::new();
+    let id = hand_off(&harness, SessionPlan::done("hello, world"));
+    push_elsewhere(&harness.origin, GREETING, "hi there");
+    let settled = land(&harness, Mode::Once);
+    assert_eq!(settled[0].outcome_name(), "refused");
+    let refused = task(&harness, id);
+    assert_eq!(
+        (
+            refused.state,
+            refused.attempt,
+            refused.refusals,
+            refused.candidate
+        ),
+        (State::Queued, 1, 1, None)
+    );
+    let recorded = candidate(&harness, id);
+    let refusal: Refusal = serde_json::from_value(recorded.refusal.unwrap()).unwrap();
+    assert_eq!(
+        refusal,
+        Refusal::Conflict {
+            onto: remote_head(&harness)
+        }
+    );
+    assert_eq!(
+        ref_of(&harness, &candidate_ref(id, 1)),
+        Some(recorded.commit.clone())
+    );
+    assert_eq!(
+        ref_of(&harness, "refs/heads/wf/task-1"),
+        Some(recorded.commit)
+    );
+    assert!(!lane::landing_tree(&harness.state_dir, id, 1).exists());
+}
+
+#[test]
+fn a_failed_landing_check_is_refused_and_the_last_allowed_refusal_escalates() {
+    let harness = Harness::new();
+    harness.check_ends("suite", vec![exited(1)]);
+    let id = hand_off(&harness, SessionPlan::done("hello, world"));
+    let settled = land_with(&harness, Mode::Once, |settings| Settings {
+        max_refusals: 1,
+        ..settings
+    });
+    let Ok(Err(Refusal::Failed(findings))) = &settled[0].ended else {
+        panic!("{settled:?}");
+    };
+    assert_eq!(findings.check, "suite");
+    let stuck = task(&harness, id);
+    assert_eq!((stuck.state, stuck.refusals), (State::Stuck, 1));
+    assert_eq!(*events(&harness, id).last().unwrap(), Event::Escalate);
+}
+
+#[test]
+fn a_check_with_no_verdict_is_put_back_and_retried_then_escalated_without_a_refusal() {
+    let harness = Harness::new();
+    harness.check_ends("suite", vec![exited(127)]);
+    let id = hand_off(&harness, SessionPlan::done("hello, world"));
+    let settled = land(&harness, Mode::UntilEmpty);
+    let outcomes: Vec<&str> = settled.iter().map(LanderSettled::outcome_name).collect();
+    assert_eq!(outcomes, ["put_back", "put_back", "put_back"]);
+    let stuck = task(&harness, id);
+    assert_eq!(
+        (stuck.state, stuck.refusals, stuck.attempt),
+        (State::Stuck, 0, 1)
+    );
+    let recorded = candidate(&harness, id);
+    assert_eq!(recorded.put_backs, 3);
+    let refusal: Refusal = serde_json::from_value(recorded.refusal.unwrap()).unwrap();
+    assert!(
+        matches!(&refusal, Refusal::NoVerdict { check, .. } if check == "suite"),
+        "{refusal:?}"
+    );
+    assert_eq!(starts_of(&harness, "suite").len(), 3);
+    assert_eq!(
+        events(&harness, id)[2..],
+        [
+            Event::Take,
+            Event::PutBack,
+            Event::Take,
+            Event::PutBack,
+            Event::Take,
+            Event::Escalate
+        ]
+    );
+}
+
+#[test]
+fn the_lander_resumes_a_task_already_landing_before_taking_a_waiting_one() {
+    let harness = Harness::new();
+    harness.check_ends("suite", vec![exited(0)]);
+    let first = hand_off(&harness, support::fixes_and_writes("a.txt"));
+    let second = hand_off(&harness, support::fixes_and_writes("b.txt"));
+    {
+        let mut store = harness.store();
+        let mut tracker = Tracker::new(&mut store);
+        let now = harness.clock.now();
+        let taken = tracker.take(now).unwrap().unwrap();
+        assert_eq!(taken.task.id, first);
+        tracker.take(now).unwrap().unwrap();
+        tracker
+            .put_back(first, taken.candidate.id, &serde_json::json!({}), "", now)
+            .unwrap();
+    }
+    let settled = land(&harness, Mode::Once);
+    assert_eq!(settled.len(), 1);
+    assert_eq!(settled[0].task, second);
+    assert_eq!(task(&harness, second).state, State::Done);
+    assert_eq!(task(&harness, first).state, State::ReadyToLand);
+}
+
+#[test]
+fn a_lanes_tidy_leaves_the_landers_running_check_and_work_tree_alone() {
+    let harness = Harness::new();
+    harness.check_ends(
+        "suite",
+        vec![
+            Observed::Running { pid: 7 },
+            Observed::Running { pid: 7 },
+            exited(0),
+        ],
+    );
+    let id = hand_off(&harness, SessionPlan::done("hello, world"));
+    let tidied = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let busy = Arc::new(AtomicBool::new(false));
+    {
+        let harness_db = harness.db.clone();
+        let os = harness.os.clone();
+        let clock = harness.clock.clone();
+        let root = harness.root.clone();
+        let state_dir = harness.state_dir.clone();
+        let tidied = tidied.clone();
+        harness.clock.on_sleep(move |_| {
+            if busy.swap(true, Ordering::SeqCst) {
+                return;
+            }
+            let mut store =
+                store::Store::open(&harness_db, uuid::Uuid::from_u128(support::STORE_ID)).unwrap();
+            let worker = lane::Script {
+                command: Vec::new(),
+            };
+            let mut setup = lane::Setup {
+                store: &mut store,
+                os: &*os,
+                clock: &*clock,
+                worker: &worker,
+                repo: lane::Repo::new(&root),
+                state_dir: state_dir.clone(),
+                settings: Settings::new("other-lane", Vec::new()),
+                passed_env: Default::default(),
+            };
+            tidied.lock().unwrap().push(lane::tidy(&mut setup).unwrap());
+            busy.store(false, Ordering::SeqCst);
+        });
+    }
+    let settled = land(&harness, Mode::Once);
+    harness.clock.clear_on_sleep();
+    assert_eq!(settled[0].outcome_name(), "landed", "{settled:?}");
+    assert_eq!(task(&harness, id).state, State::Done);
+    let tidied = tidied.lock().unwrap();
+    assert!(!tidied.is_empty());
+    assert!(
+        tidied
+            .iter()
+            .all(|one| one.stopped.is_empty() && one.removed.is_empty()),
+        "{tidied:?}"
+    );
+}
+
+#[test]
+fn a_lane_facing_a_full_queue_waits_until_the_lander_makes_room() {
+    let harness = Harness::new();
+    harness.check_ends("suite", vec![exited(0)]);
+    add(&harness, "a");
+    add(&harness, "b");
+    harness.plan(support::fixes_and_writes("a.txt"));
+    harness.plan(support::fixes_and_writes("b.txt"));
+    let landed = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let busy = Arc::new(AtomicBool::new(false));
+    {
+        let db = harness.db.clone();
+        let os = harness.os.clone();
+        let clock = harness.clock.clone();
+        let root = harness.root.clone();
+        let state_dir = harness.state_dir.clone();
+        let landed = landed.clone();
+        harness.clock.on_sleep(move |_| {
+            if busy.swap(true, Ordering::SeqCst) {
+                return;
+            }
+            let mut store =
+                store::Store::open(&db, uuid::Uuid::from_u128(support::STORE_ID)).unwrap();
+            let worker = lane::Script {
+                command: Vec::new(),
+            };
+            let mut setup = lane::Setup {
+                store: &mut store,
+                os: &*os,
+                clock: &*clock,
+                worker: &worker,
+                repo: lane::Repo::new(&root),
+                state_dir: state_dir.clone(),
+                settings: Settings::new(lane::LANDER_HOLDER, Vec::new()),
+                passed_env: Default::default(),
+            };
+            for one in lane::land_queue(&mut setup, lane::serial, Mode::Once).unwrap() {
+                landed.lock().unwrap().push(one.task);
+            }
+            busy.store(false, Ordering::SeqCst);
+        });
+    }
+    let (settled, capture) = captured(|| {
+        work(&harness, Mode::UntilEmpty, |settings| Settings {
+            queue_cap: 1,
+            ..settings
+        })
+    });
+    harness.clock.clear_on_sleep();
+    assert_eq!(settled.len(), 2);
+    assert!(!capture.named("lane.queue_full").is_empty());
+    assert_eq!(landed.lock().unwrap()[0], TaskId(1));
+    assert_eq!(task(&harness, TaskId(1)).state, State::Done);
+    assert_eq!(task(&harness, TaskId(2)).state, State::ReadyToLand);
+}

@@ -85,8 +85,10 @@ impl Cx<'_> {
     }
 
     fn keep_lease(&mut self, now: jiff::Timestamp) -> Result<(), Stop> {
-        let task = tracker::fence(self.store.sql(), self.task.id, self.attempt, now)
-            .map_err(Stop::from_fence)?;
+        let task = self.fenced(self.store.sql(), now)?;
+        if task.state != machines::task::State::Claimed {
+            return Ok(());
+        }
         let remaining = task
             .lease_until
             .map_or(SignedDuration::ZERO, |until| until.duration_since(now));

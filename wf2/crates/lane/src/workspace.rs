@@ -3,7 +3,7 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 
 use crate::git::Git;
-use crate::{Cx, Error, Stop, task_branch, work_tree};
+use crate::{Cx, Error, Stop, landing_tree, task_branch, work_tree};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Workspace {
@@ -11,6 +11,13 @@ pub struct Workspace {
     pub branch: String,
     pub base: String,
     pub head: String,
+}
+
+pub const DETACHED: &str = "HEAD";
+
+#[derive(Serialize)]
+struct LandingWorkspaceInput<'a> {
+    commit: &'a str,
 }
 
 #[derive(Serialize)]
@@ -28,6 +35,37 @@ impl Cx<'_> {
         };
         self.step("workspace", &input, |cx, in_flight| {
             Ok(cx.make_workspace(in_flight.resuming)?)
+        })
+    }
+
+    pub(crate) fn landing_workspace(&mut self, commit: &str) -> Result<Workspace, Stop> {
+        let input = LandingWorkspaceInput { commit };
+        self.step("landing_workspace", &input, |cx, _| {
+            Ok(cx.make_landing_workspace(commit)?)
+        })
+    }
+
+    fn make_landing_workspace(&self, commit: &str) -> Result<Workspace, Error> {
+        let git = self.git();
+        let root = &self.repo.root;
+        let path = landing_tree(self.state_dir, self.task.id, self.attempt);
+        remove_work_tree(&git, root, &path)?;
+        git.run(root, &["worktree", "prune"])?;
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent).map_err(|source| Error::Io {
+                what: "create",
+                path: parent.to_path_buf(),
+                source,
+            })?;
+        }
+        let shown = path.to_string_lossy().into_owned();
+        git.run(root, &["worktree", "add", "-q", "--detach", &shown, commit])?;
+        let upstream = format!("{}/{}", self.repo.remote, self.repo.branch);
+        Ok(Workspace {
+            base: git.run(root, &["rev-parse", &upstream])?,
+            head: git.head(&path)?,
+            path,
+            branch: String::from(DETACHED),
         })
     }
 

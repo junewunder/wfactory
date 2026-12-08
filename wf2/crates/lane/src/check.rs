@@ -33,6 +33,10 @@ pub struct Checked {
 }
 
 impl Checked {
+    pub(crate) fn of(commit: String, checks: Vec<String>) -> Checked {
+        Checked { commit, checks }
+    }
+
     pub fn commit(&self) -> &str {
         &self.commit
     }
@@ -42,7 +46,7 @@ impl Checked {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Findings {
     pub check: String,
     pub exit: Option<i32>,

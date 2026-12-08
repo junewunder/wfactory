@@ -598,3 +598,10 @@ pub fn ref_of(harness: &Harness, name: &str) -> Option<String> {
         .success()
         .then(|| String::from_utf8(output.stdout).unwrap().trim().to_owned())
 }
+
+pub fn fixes_and_writes(file: &str) -> SessionPlan {
+    SessionPlan {
+        greeting: Some(String::from("hello, world")),
+        ..SessionPlan::writes(file, file)
+    }
+}

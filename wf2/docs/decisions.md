@@ -85,3 +85,11 @@ A lane that passed its gate hands the candidate to a lander instead of landing i
 ## A hand-off is the lane's settle, and a ref pins the candidate
 
 The lane writes `refs/wf/candidate/t<task>.a<attempt>` at the checked commit, then one transaction moves the task to `ready_to_land`, records the candidate with its landing checks and lets go of the claim. A crash before the transaction replays the program and writes the same ref again; a crash after it leaves nothing for the lane to resume. The ref keeps the commit alive in the checkout's object store after the lane removes its work tree, for the lander and for the next attempt. A factory that still calls `land` itself is unchanged.
+
+## One lander lands what the lanes hand off, one at a time
+
+Over each lane landing its own work, where two lanes racing for the branch run the expensive landing check twice. The lander takes the oldest candidate in one transaction and lands it with the lane's journaled rebase, check and push steps, under the candidate's task and attempt, numbered after the lane's steps, fenced by "the task is landing with this candidate". A conflict or a failed landing check is a verdict on the work: refused, back to the queue. No verdict or a branch that kept moving says nothing about the work: put back and retried a few times, then stuck, never counted as a refusal.
+
+## Tidy keeps what is newer than the tasks it read
+
+Lanes and the lander tidy the same state directory side by side. A tidy that read the tasks before another lane claimed one would see that lane's new work tree and jobs as leftovers and remove them. So a tree or job whose attempt is newer than the one tidy read is kept, and a landing tree is kept while its task holds a candidate at that attempt. Git commands that find a lock another git holds are retried for a moment instead of failing the step.

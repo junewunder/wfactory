@@ -51,6 +51,19 @@ pub const AUTHOR: [&str; 6] = [
 
 impl Git {
     pub fn ran(&self, dir: &Path, args: &[&str]) -> Result<Ran, GitError> {
+        let mut tries = 1;
+        loop {
+            let ran = self.ran_once(dir, args)?;
+            if ran.code == Some(0) || !held_by_another_git(&ran.stderr) || tries == LOCK_TRIES {
+                return Ok(ran);
+            }
+            tracing::debug!(name: "git.locked", args = args.join(" "), tries, "git.locked");
+            std::thread::sleep(LOCK_PAUSE * tries);
+            tries += 1;
+        }
+    }
+
+    fn ran_once(&self, dir: &Path, args: &[&str]) -> Result<Ran, GitError> {
         let shown = args.join(" ");
         let mut child = Command::new("git")
             .args(args)
@@ -135,6 +148,13 @@ impl Git {
     }
 }
 
+pub const LOCK_TRIES: u32 = 8;
+pub const LOCK_PAUSE: Duration = Duration::from_millis(50);
+
+pub fn held_by_another_git(stderr: &str) -> bool {
+    stderr.contains(".lock': File exists") || stderr.contains("cannot lock ref")
+}
+
 pub fn failed(dir: &Path, args: &[&str], ran: &Ran) -> GitError {
     GitError::Failed {
         args: args.join(" "),
@@ -162,4 +182,22 @@ fn drain(pipe: Option<impl Read + Send + 'static>) -> mpsc::Receiver<String> {
         }
     }
     receiver
+}
+
+#[cfg(test)]
+mod tests {
+    use super::held_by_another_git;
+
+    #[test]
+    fn a_lock_held_by_another_git_is_told_apart_from_a_real_failure() {
+        assert!(held_by_another_git(
+            "fatal: Unable to create '/r/.git/refs/remotes/origin/main.lock': File exists."
+        ));
+        assert!(held_by_another_git(
+            "error: cannot lock ref 'refs/remotes/origin/main': is at abc but expected def"
+        ));
+        assert!(!held_by_another_git(
+            "CONFLICT (content): Merge conflict in greeting.txt"
+        ));
+    }
 }

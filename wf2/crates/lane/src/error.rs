@@ -28,6 +28,12 @@ pub enum Error {
         column: &'static str,
         value: String,
     },
+    #[error("candidate {candidate}: column {column} holds {value:?}, which is not a valid value")]
+    CorruptCandidate {
+        candidate: i64,
+        column: &'static str,
+        value: String,
+    },
     #[error("a lane named {holder} is already running here")]
     NameTaken { holder: String },
     #[error("this session's task has moved on: nothing was recorded")]
