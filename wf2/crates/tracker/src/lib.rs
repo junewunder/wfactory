@@ -514,6 +514,10 @@ impl<'store> Tracker<'store> {
         self.owner(id, Event::Requeue, note, now)
     }
 
+    pub fn recall(&mut self, id: TaskId, note: &str, now: Timestamp) -> Result<Task, Error> {
+        self.owner(id, Event::Recall, note, now)
+    }
+
     pub fn park(&mut self, id: TaskId, note: &str, now: Timestamp) -> Result<Task, Error> {
         self.owner(id, Event::Park, note, now)
     }

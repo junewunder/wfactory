@@ -93,3 +93,7 @@ Over each lane landing its own work, where two lanes racing for the branch run t
 ## Tidy keeps what is newer than the tasks it read
 
 Lanes and the lander tidy the same state directory side by side. A tidy that read the tasks before another lane claimed one would see that lane's new work tree and jobs as leftovers and remove them. So a tree or job whose attempt is newer than the one tidy read is kept, and a landing tree is kept while its task holds a candidate at that attempt. Git commands that find a lock another git holds are retried for a moment instead of failing the step.
+
+## A recall stops a landing only between steps
+
+The owner recalls a task the lander is landing; the lander checks before each new step and stops it there, parked with its candidate kept, so unparking starts the next attempt from that work. A step already running finishes, because killing a rebase or a check halfway leaves nothing cleaner. The push is the one step that cannot be taken back: once it landed, the recall ends the task done. A push found in flight after a crash is finished only if it already reached the remote.

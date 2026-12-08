@@ -148,8 +148,9 @@ impl Cx<'_> {
                 commit: &head,
                 onto: &onto,
             };
-            let pushed: Pushed =
-                self.step("push", &input, |cx, _| Ok(cx.push(workspace, &head)?))?;
+            let pushed: Pushed = self.step("push", &input, |cx, in_flight| {
+                cx.push(workspace, &head, in_flight.resuming)
+            })?;
             match pushed {
                 Pushed::Landed { .. } => break Ok(Landed { commit: head }),
                 Pushed::Moved => from = head,
@@ -214,7 +215,17 @@ impl Cx<'_> {
         })
     }
 
-    fn push(&self, workspace: &Workspace, commit: &str) -> Result<Pushed, Error> {
+    fn push(&self, workspace: &Workspace, commit: &str, resuming: bool) -> Result<Pushed, Stop> {
+        let pushed = self.push_unless_recalled(workspace, commit, resuming)?;
+        pushed.ok_or(Stop::Recalled)
+    }
+
+    fn push_unless_recalled(
+        &self,
+        workspace: &Workspace,
+        commit: &str,
+        resuming: bool,
+    ) -> Result<Option<Pushed>, Error> {
         let git = self.git();
         let path = &workspace.path;
         let remote = self.repo.remote.as_str();
@@ -223,7 +234,8 @@ impl Cx<'_> {
         let contains = ["merge-base", "--is-ancestor", commit, &upstream];
         let ran = git.ran(path, &contains)?;
         match ran.code {
-            Some(0) => return Ok(Pushed::Landed { already: true }),
+            Some(0) => return Ok(Some(Pushed::Landed { already: true })),
+            Some(1) if resuming && self.recalling() => return Ok(None),
             Some(1) => {}
             _ => return Err(failed(path, &contains, &ran).into()),
         }
@@ -231,12 +243,12 @@ impl Cx<'_> {
         let push = ["push", "-q", remote, &refspec];
         let ran = git.ran(path, &push)?;
         if ran.code == Some(0) {
-            return Ok(Pushed::Landed { already: false });
+            return Ok(Some(Pushed::Landed { already: false }));
         }
         let refused = ran.stderr.contains("[rejected]")
             && (ran.stderr.contains("non-fast-forward") || ran.stderr.contains("fetch first"));
         if refused {
-            Ok(Pushed::Moved)
+            Ok(Some(Pushed::Moved))
         } else {
             Err(failed(path, &push, &ran).into())
         }

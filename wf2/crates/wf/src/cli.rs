@@ -282,11 +282,23 @@ pub enum TrackerCommand {
         #[arg(long, default_value = "", help = "Why it goes back")]
         note: String,
     },
-    #[command(about = "Owner: set a queued or stuck task aside until it is unparked")]
+    #[command(
+        about = "Owner: set a queued, stuck or waiting-to-land task aside until it is unparked; its candidate is kept for the next attempt"
+    )]
     Park {
         #[arg(help = "The task's id")]
         id: i64,
         #[arg(long, default_value = "", help = "Why it waits")]
+        note: String,
+    },
+    #[command(
+        about = "Owner: stop the landing of a task the lander is landing; it ends parked with its candidate kept, or done if the push already landed",
+        after_help = "A task still waiting to land is parked or dropped instead."
+    )]
+    Recall {
+        #[arg(help = "The task's id")]
+        id: i64,
+        #[arg(long, default_value = "", help = "Why it is recalled")]
         note: String,
     },
     #[command(about = "Owner: put a parked task back in the queue")]
@@ -296,7 +308,7 @@ pub enum TrackerCommand {
         #[arg(long, default_value = "", help = "Why it goes back")]
         note: String,
     },
-    #[command(about = "Owner: drop a queued, stuck or parked task for good")]
+    #[command(about = "Owner: drop a queued, stuck, parked or waiting-to-land task for good")]
     Drop {
         #[arg(help = "The task's id")]
         id: i64,
@@ -318,6 +330,7 @@ impl TrackerCommand {
             TrackerCommand::Escalate { .. } => "tracker escalate",
             TrackerCommand::Requeue { .. } => "tracker requeue",
             TrackerCommand::Park { .. } => "tracker park",
+            TrackerCommand::Recall { .. } => "tracker recall",
             TrackerCommand::Unpark { .. } => "tracker unpark",
             TrackerCommand::Drop { .. } => "tracker drop",
         }

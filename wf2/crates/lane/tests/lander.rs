@@ -361,3 +361,130 @@ fn a_lane_facing_a_full_queue_waits_until_the_lander_makes_room() {
     assert_eq!(task(&harness, TaskId(1)).state, State::Done);
     assert_eq!(task(&harness, TaskId(2)).state, State::ReadyToLand);
 }
+
+fn recall(harness: &Harness, id: TaskId) {
+    Tracker::new(&mut harness.store())
+        .recall(id, "the owner changed their mind", harness.clock.now())
+        .unwrap();
+}
+
+fn land_on(harness: &Harness, clock: &dyn Clock) -> Vec<LanderSettled> {
+    let mut store = harness.store();
+    let mut setup = harness.setup_on(&mut store, &harness.worker, clock);
+    setup.settings.holder = String::from(lane::LANDER_HOLDER);
+    lane::land_queue(&mut setup, lane::serial, Mode::Once).unwrap()
+}
+
+fn push_row(harness: &Harness) -> Option<bool> {
+    harness
+        .sql()
+        .query_row(
+            "SELECT result IS NOT NULL FROM effect WHERE kind = 'push'",
+            [],
+            |row| row.get(0),
+        )
+        .ok()
+}
+
+fn handed_off_world() -> (Harness, TaskId) {
+    let harness = Harness::new();
+    harness.check_ends("suite", vec![exited(0)]);
+    let id = hand_off(&harness, SessionPlan::done("hello, world"));
+    (harness, id)
+}
+
+fn crashed_lander_where(found: impl Fn(&Harness) -> bool) -> (Harness, TaskId) {
+    support::quiet_crashes();
+    for k in 0.. {
+        let (harness, id) = handed_off_world();
+        let crashing = support::PanicAt {
+            inner: harness.clock.clone(),
+            calls: std::sync::atomic::AtomicU32::new(0),
+            at: Some(k),
+        };
+        let crashed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            land_on(&harness, &crashing)
+        }));
+        assert!(
+            crashed.is_err(),
+            "the lander finished before {k} clock reads"
+        );
+        if found(&harness) {
+            return (harness, id);
+        }
+    }
+    unreachable!()
+}
+
+#[test]
+fn a_recall_before_the_push_stops_the_landing_and_parks_the_task_with_its_work() {
+    let (harness, id) = handed_off_world();
+    let db = harness.db.clone();
+    let now = harness.clock.now();
+    harness.check_does("suite", move |_| {
+        let mut store = store::Store::open(&db, uuid::Uuid::from_u128(support::STORE_ID)).unwrap();
+        Tracker::new(&mut store).recall(TaskId(1), "", now).unwrap();
+        vec![exited(0)]
+    });
+    let before = remote_head(&harness);
+    let settled = land(&harness, Mode::Once);
+    assert!(
+        matches!(settled[0].ended, Err(lane::Stop::Recalled)),
+        "{settled:?}"
+    );
+    assert_eq!(settled[0].outcome_name(), "stopped");
+    assert_eq!(remote_head(&harness), before);
+    assert_eq!(push_row(&harness), None);
+    let parked = task(&harness, id);
+    assert_eq!(
+        (parked.state, parked.refusals, parked.candidate),
+        (State::Parked, 0, None)
+    );
+    assert_eq!(
+        events(&harness, id)[2..],
+        [Event::Take, Event::Recall, Event::Stop]
+    );
+    let kept = candidate(&harness, id);
+    assert_eq!((&kept.refusal, &kept.landed), (&None, &None));
+    assert_eq!(ref_of(&harness, &candidate_ref(id, 1)), Some(kept.commit));
+    assert!(!lane::landing_tree(&harness.state_dir, id, 1).exists());
+    let queued = Tracker::new(&mut harness.store())
+        .unpark(id, "", harness.clock.now())
+        .unwrap();
+    assert_eq!(queued.state, State::Queued);
+}
+
+#[test]
+fn a_recall_after_the_push_landed_ends_the_task_done() {
+    let (harness, id) = crashed_lander_where(|harness| push_row(harness) == Some(true));
+    assert_eq!(task(&harness, id).state, State::Landing);
+    let pushed = remote_head(&harness);
+    recall(&harness, id);
+    let settled = land(&harness, Mode::Once);
+    assert_eq!(settled[0].outcome_name(), "landed", "{settled:?}");
+    assert_eq!(task(&harness, id).state, State::Done);
+    assert_eq!(remote_head(&harness), pushed);
+    assert_eq!(candidate(&harness, id).landed, Some(pushed));
+    assert_eq!(
+        events(&harness, id)[2..],
+        [Event::Take, Event::Recall, Event::Land]
+    );
+}
+
+#[test]
+fn a_recall_while_a_push_was_in_flight_and_never_ran_does_not_push_it() {
+    let (harness, id) = crashed_lander_where(|harness| push_row(harness) == Some(false));
+    let before = remote_head(&harness);
+    assert_eq!(
+        support::git(&harness.origin, &["rev-list", "--count", "main"]),
+        "1"
+    );
+    recall(&harness, id);
+    let settled = land(&harness, Mode::Once);
+    assert!(
+        matches!(settled[0].ended, Err(lane::Stop::Recalled)),
+        "{settled:?}"
+    );
+    assert_eq!(remote_head(&harness), before);
+    assert_eq!(task(&harness, id).state, State::Parked);
+}

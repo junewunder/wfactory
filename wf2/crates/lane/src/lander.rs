@@ -108,6 +108,7 @@ impl LanderSettled {
             Ok(Err(refusal)) if refusal.is_verdict_on_the_work() => "refused",
             Ok(Err(_)) => "put_back",
             Err(Stop::ClaimLost) => "lost",
+            Err(Stop::Recalled) => "stopped",
             Err(_) => "put_back",
         }
     }
@@ -226,6 +227,10 @@ fn settle(
                 })
         }
         Err(Stop::ClaimLost) => Ok(None),
+        Err(Stop::Recalled) => tracker
+            .stop(task, candidate, &Stop::Recalled.to_string(), now)
+            .map(Some)
+            .map_err(Error::from),
         Err(stop) => {
             let refusal = Refusal::Broken {
                 why: stop.to_string(),

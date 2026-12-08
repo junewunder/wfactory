@@ -381,3 +381,42 @@ fn the_previous_candidate_is_the_newest_one_from_a_lower_attempt() {
             .is_none()
     );
 }
+
+#[test]
+fn only_a_task_being_landed_can_be_recalled_and_it_keeps_its_candidate() {
+    let db = Db::new();
+    let mut store = db.store();
+    let mut tracker = Tracker::new(&mut store);
+    let (id, candidate) = handed(&mut tracker, "a", 0);
+    let waiting = tracker.recall(id, "", at(1));
+    assert!(matches!(waiting, Err(Error::Illegal(_))), "{waiting:?}");
+    tracker.take(at(1)).unwrap().unwrap();
+    let recalling = tracker.recall(id, "wrong approach", at(2)).unwrap();
+    assert_eq!(
+        (recalling.state, recalling.candidate),
+        (State::Recalling, Some(candidate))
+    );
+    assert_eq!(tracker.landing().unwrap()[0].task.id, id);
+    let parked = tracker.stop(id, candidate, "recalled", at(3)).unwrap();
+    assert_eq!(
+        (parked.state, parked.candidate, parked.refusals),
+        (State::Parked, None, 0)
+    );
+    assert_eq!(tracker.candidates(id).unwrap()[0].landed, None);
+}
+
+#[test]
+fn a_recalled_task_whose_push_already_landed_is_done() {
+    let db = Db::new();
+    let mut store = db.store();
+    let mut tracker = Tracker::new(&mut store);
+    let (id, candidate) = handed(&mut tracker, "a", 0);
+    tracker.take(at(1)).unwrap().unwrap();
+    tracker.recall(id, "", at(2)).unwrap();
+    let done = tracker.land(id, candidate, "pushed", at(3)).unwrap();
+    assert_eq!(done.state, State::Done);
+    assert_eq!(
+        events(&tracker, id)[2..],
+        [Event::Take, Event::Recall, Event::Land]
+    );
+}

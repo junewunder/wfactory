@@ -278,3 +278,16 @@ fn a_task_added_with_a_kind_shows_it_in_list_and_show() {
     let shown = String::from_utf8(wf(temp.path(), &["tracker", "show", "2"]).stdout).unwrap();
     assert!(shown.contains("kind: review"), "{shown}");
 }
+
+#[test]
+fn recall_is_an_owner_verb_that_refuses_a_task_not_being_landed() {
+    let temp = tempfile::tempdir().unwrap();
+    let state_dir = temp.path();
+    wf(state_dir, &["tracker", "add", "a"]);
+    let refused = failing(state_dir, &["tracker", "recall", "1", "--note", "stop"]);
+    let stderr = String::from_utf8(refused.stderr).unwrap();
+    assert!(
+        stderr.contains("task: cannot recall while queued"),
+        "{stderr}"
+    );
+}

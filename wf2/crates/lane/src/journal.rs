@@ -3,6 +3,8 @@ use serde::Serialize;
 use serde::de::DeserializeOwned;
 use serde_json::Value;
 
+use machines::task::State;
+
 use crate::{Cx, Error, Stop};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -135,7 +137,9 @@ impl Cx<'_> {
         let now = self.clock.now();
         let (fence, task, attempt) = (self.fence, self.task.id, self.attempt);
         let change = self.store.change().map_err(Error::from)?;
-        crate::fenced(fence, change.sql(), task, attempt, now)?;
+        if crate::fenced(fence, change.sql(), task, attempt, now)?.state == State::Recalling {
+            return Err(Stop::Recalled);
+        }
         change
             .sql()
             .execute(

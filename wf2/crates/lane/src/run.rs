@@ -36,7 +36,7 @@ pub fn settle_of(ended: &Result<Outcome, Stop>) -> Settle {
         Ok(Outcome::Needs { question }) => Settle::Escalate {
             reason: format!("needs: {question}"),
         },
-        Err(Stop::ClaimLost) => Settle::Nothing,
+        Err(Stop::ClaimLost | Stop::Recalled) => Settle::Nothing,
         Err(stop @ Stop::Diverged { .. }) => Settle::Escalate {
             reason: format!("{DIVERGED}: {stop}"),
         },
@@ -77,6 +77,7 @@ impl Settled {
             Ok(Outcome::Cant { .. }) => "cant",
             Ok(Outcome::Needs { .. }) => "needs",
             Err(Stop::ClaimLost) => "claim_lost",
+            Err(Stop::Recalled) => "recalled",
             Err(Stop::Diverged { .. }) => "diverged",
             Err(Stop::NoProgram { .. }) => "no_program",
             Err(Stop::Broken(_)) => "broken",

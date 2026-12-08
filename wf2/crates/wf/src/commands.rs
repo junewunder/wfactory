@@ -169,6 +169,11 @@ fn execute_tracker(
                 tracker.requeue(TaskId(*id), note, now)
             })?))
         }
+        TrackerCommand::Recall { id, note } => {
+            out.show(&Moved(tracker(state_dir, now, |tracker| {
+                tracker.recall(TaskId(*id), note, now)
+            })?))
+        }
         TrackerCommand::Park { id, note } => {
             out.show(&Moved(tracker(state_dir, now, |tracker| {
                 tracker.park(TaskId(*id), note, now)

@@ -141,6 +141,8 @@ pub enum Stop {
         journal: String,
         program: String,
     },
+    #[error("the owner recalled this task before it was pushed")]
+    Recalled,
     #[error("no program for kind {kind}")]
     NoProgram { kind: String },
     #[error(transparent)]
@@ -218,6 +220,14 @@ impl<'a> Cx<'a> {
             next_seq: entry.steps_from,
             fence: Fence::Candidate(entry.candidate),
         }
+    }
+
+    fn recalling(&self) -> bool {
+        let Fence::Candidate(candidate) = self.fence else {
+            return false;
+        };
+        tracker::fence_candidate(self.store.sql(), self.task.id, candidate)
+            .is_ok_and(|task| task.state == machines::task::State::Recalling)
     }
 
     fn fenced(&self, conn: &rusqlite::Connection, now: jiff::Timestamp) -> Result<Task, Stop> {
