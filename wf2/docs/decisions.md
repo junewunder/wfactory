@@ -58,6 +58,10 @@ Working a task has no record of its own with its own state. "Who is working task
 
 Chosen by the owner over a program built as a data tree. Each step writes a row before it starts and its result when it ends. After a crash the program runs again from the top: a finished step returns its recorded result, a step in flight is picked up where it was. The cost: no checker can read a program's worst case off its structure, and a program must take the same steps in the same order on every replay. A step whose kind or input differs from the journal stops the run.
 
+## A step is a row, not a machine
+
+Chosen by the owner. A step has one transition, in flight to finished, written once when its result is: a machine would add a state column holding a second copy of "is it finished" beside the result column, free to disagree with it after a crash. Who may write the step is already fenced by the task's claim, and what a replay does with each kind of row is the journal's rule. The schema holds the rest: a step row starts with no result, ends with its result and end time together, and a finished step's result never changes.
+
 ## A job started by a step is found by its tag
 
 The tag is the task, attempt and step number, written with the job's row and unique. A crash between writing the step and starting its job leaves a step with no job, and the replay starts one. A crash after leaves a job the replay finds by tag. Neither path can start two.

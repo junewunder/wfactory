@@ -111,14 +111,14 @@ fn a_newer_schema_is_refused() {
     drop(Store::open(&db.path, id(1)).unwrap());
     rusqlite::Connection::open(&db.path)
         .unwrap()
-        .pragma_update(None, "user_version", 3)
+        .pragma_update(None, "user_version", 4)
         .unwrap();
     let refused = Store::open(&db.path, id(1)).err().unwrap();
     assert!(matches!(
         refused,
         Error::SchemaTooNew {
-            found: 3,
-            supported: 2
+            found: 4,
+            supported: 3
         }
     ));
 }
@@ -272,6 +272,70 @@ fn a_step_is_one_row_per_task_attempt_and_seq_and_a_submission_names_its_step() 
         db.count("SELECT count(*) FROM job WHERE tag IS NOT NULL"),
         0
     );
+}
+
+#[test]
+fn a_step_is_in_flight_until_its_result_is_written_and_the_result_is_written_once() {
+    let db = Db::new();
+    let store = Store::open(&db.path, id(1)).unwrap();
+    let conn = store.sql();
+    conn.execute(
+        "INSERT INTO task (title, state, created_at) VALUES ('t', 'queued', 0)",
+        [],
+    )
+    .unwrap();
+    let born_finished = conn
+        .execute(
+            "INSERT INTO effect (task, attempt, seq, kind, input, result, ended_at, started_at) VALUES (1, 1, 0, 'x', '{}', '1', 0, 0)",
+            [],
+        )
+        .unwrap_err();
+    assert!(
+        born_finished
+            .to_string()
+            .contains("a step row is written in flight"),
+        "{born_finished}"
+    );
+    conn.execute(
+        "INSERT INTO effect (task, attempt, seq, kind, input, started_at) VALUES (1, 1, 0, 'x', '{}', 0)",
+        [],
+    )
+    .unwrap();
+    let half_ended = conn
+        .execute("UPDATE effect SET result = '1' WHERE id = 1", [])
+        .unwrap_err();
+    assert!(
+        half_ended
+            .to_string()
+            .contains("a step ends with its result: write result and ended_at in one update"),
+        "{half_ended}"
+    );
+    conn.execute(
+        "UPDATE effect SET result = '1', ended_at = 5 WHERE id = 1",
+        [],
+    )
+    .unwrap();
+    for again in [
+        "UPDATE effect SET result = '2', ended_at = 6 WHERE id = 1",
+        "UPDATE effect SET result = NULL, ended_at = NULL WHERE id = 1",
+        "UPDATE effect SET ended_at = 6 WHERE id = 1",
+    ] {
+        let refused = conn.execute(again, []).unwrap_err();
+        assert!(
+            refused
+                .to_string()
+                .contains("a finished step keeps its result"),
+            "{again}: {refused}"
+        );
+    }
+    let kept: (String, i64) = conn
+        .query_row(
+            "SELECT result, ended_at FROM effect WHERE id = 1",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .unwrap();
+    assert_eq!(kept, (String::from("1"), 5));
 }
 
 #[test]

@@ -8,7 +8,7 @@ use crate::{BUSY_TIMEOUT, Error};
 
 const OPEN_RETRY: Duration = Duration::from_millis(20);
 
-pub const VERSION: i64 = 2;
+pub const VERSION: i64 = 3;
 
 pub const STORE_ID_KEY: &str = "store_id";
 
@@ -97,6 +97,25 @@ ALTER TABLE task ADD COLUMN candidate INTEGER REFERENCES candidate(id)
 PRAGMA user_version = 2;
 ";
 
+const VERSION_3: &str = "
+CREATE TRIGGER effect_starts_in_flight BEFORE INSERT ON effect
+WHEN NEW.result IS NOT NULL OR NEW.ended_at IS NOT NULL
+BEGIN
+  SELECT RAISE(ABORT, 'a step row is written in flight, before its work starts: insert it with no result and no ended_at, and write both when it ends');
+END;
+CREATE TRIGGER effect_ends_once BEFORE UPDATE OF result, ended_at ON effect
+WHEN OLD.result IS NOT NULL OR OLD.ended_at IS NOT NULL
+BEGIN
+  SELECT RAISE(ABORT, 'a finished step keeps its result: a replay returns the recorded result instead of ending the step again');
+END;
+CREATE TRIGGER effect_ends_with_its_result BEFORE UPDATE OF result, ended_at ON effect
+WHEN (NEW.result IS NULL) != (NEW.ended_at IS NULL)
+BEGIN
+  SELECT RAISE(ABORT, 'a step ends with its result: write result and ended_at in one update');
+END;
+PRAGMA user_version = 3;
+";
+
 pub fn open(path: &Path, id_if_new: Uuid) -> Result<(Connection, Uuid), Error> {
     let tries = BUSY_TIMEOUT.as_millis() / OPEN_RETRY.as_millis();
     let mut tried = 0;
@@ -133,8 +152,13 @@ fn migrate(conn: &mut Connection, id_if_new: Uuid) -> Result<Uuid, Error> {
                 params![STORE_ID_KEY, id_if_new.to_string()],
             )?;
             tx.execute_batch(VERSION_2)?;
+            tx.execute_batch(VERSION_3)?;
         }
-        1 => tx.execute_batch(VERSION_2)?,
+        1 => {
+            tx.execute_batch(VERSION_2)?;
+            tx.execute_batch(VERSION_3)?;
+        }
+        2 => tx.execute_batch(VERSION_3)?,
         VERSION => {}
         found if found > VERSION => {
             return Err(Error::SchemaTooNew {
@@ -169,7 +193,7 @@ mod tests {
     use rusqlite::{Connection, params};
     use uuid::Uuid;
 
-    use super::{STORE_ID_KEY, VERSION, VERSION_1, open};
+    use super::{STORE_ID_KEY, VERSION, VERSION_1, VERSION_2, open};
 
     #[test]
     fn a_file_at_version_1_gains_the_candidate_table_and_keeps_its_tasks() {
@@ -206,5 +230,39 @@ mod tests {
             .query_row("SELECT count(*) FROM candidate", [], |row| row.get(0))
             .unwrap();
         assert_eq!(candidates, 0);
+    }
+
+    #[test]
+    fn a_file_at_version_2_gains_the_rule_that_a_step_ends_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("state.db");
+        let old = Connection::open(&path).unwrap();
+        old.execute_batch(VERSION_1).unwrap();
+        old.execute_batch(VERSION_2).unwrap();
+        old.execute(
+            "INSERT INTO meta (key, value) VALUES (?1, ?2)",
+            params![STORE_ID_KEY, Uuid::from_u128(7).to_string()],
+        )
+        .unwrap();
+        old.execute(
+            "INSERT INTO task (title, state, created_at) VALUES ('t', 'queued', 0)",
+            [],
+        )
+        .unwrap();
+        old.execute(
+            "INSERT INTO effect (task, attempt, seq, kind, input, result, started_at, ended_at) VALUES (1, 1, 0, 'x', '{}', '1', 0, 0)",
+            [],
+        )
+        .unwrap();
+        drop(old);
+        let (conn, _) = open(&path, Uuid::from_u128(8)).unwrap();
+        let version: i64 = conn
+            .pragma_query_value(None, "user_version", |row| row.get(0))
+            .unwrap();
+        assert_eq!(version, VERSION);
+        assert!(
+            conn.execute("UPDATE effect SET result = '2', ended_at = 1", [])
+                .is_err()
+        );
     }
 }
