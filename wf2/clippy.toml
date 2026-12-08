@@ -3,3 +3,9 @@ allow-expect-in-tests = true
 allow-panic-in-tests = true
 allow-dbg-in-tests = true
 allow-print-in-tests = true
+disallowed-methods = [
+    { path = "std::time::SystemTime::now", reason = "time is passed in as an argument; only the edge reads the clock" },
+    { path = "std::time::Instant::now", reason = "time is passed in as an argument; only the edge reads the clock" },
+    { path = "jiff::Timestamp::now", reason = "time is passed in as an argument; only the edge reads the clock", allow-invalid = true },
+    { path = "jiff::Zoned::now", reason = "time is passed in as an argument; only the edge reads the clock", allow-invalid = true },
+]

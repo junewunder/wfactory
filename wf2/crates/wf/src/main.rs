@@ -25,14 +25,14 @@ fn main() -> ExitCode {
 
 fn run(cli: Cli) -> anyhow::Result<()> {
     let state_dir = logging::resolve_state_dir(cli.global.state_dir.as_deref())?;
-    let invocation = uuid::Uuid::now_v7().to_string();
+    let now = now();
+    let invocation = invocation(now).to_string();
     let _log = logging::init(&state_dir, cli.global.verbosity(), &invocation)?;
     let span = tracing::info_span!("cmd", command = cli.command.name());
     let result = span.in_scope(|| {
         let out = Output {
             json: cli.global.json,
         };
-        let now = now();
         let result = commands::execute(&cli.command, &state_dir, now, out);
         match &result {
             Ok(()) => tracing::debug!(name: "cmd.end", ok = true, "cmd.end"),
@@ -46,6 +46,16 @@ fn run(cli: Cli) -> anyhow::Result<()> {
     result
 }
 
+#[expect(
+    clippy::disallowed_methods,
+    reason = "the binary is the edge: its one clock read, passed to everything that needs the time"
+)]
 fn now() -> jiff::Timestamp {
     jiff::Timestamp::now()
+}
+
+fn invocation(now: jiff::Timestamp) -> uuid::Uuid {
+    let seconds = u64::try_from(now.as_second()).unwrap_or(0);
+    let nanos = u32::try_from(now.subsec_nanosecond()).unwrap_or(0);
+    uuid::Uuid::new_v7(uuid::Timestamp::from_unix(uuid::NoContext, seconds, nanos))
 }

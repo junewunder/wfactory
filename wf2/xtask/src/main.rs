@@ -101,14 +101,25 @@ fn check_docs(root: &Path) -> anyhow::Result<()> {
     println!("xtask check: docs lint");
     let files = files_with_extension(root, "md")?;
     let disallowed = docs_lint::disallowed(root, &files);
-    if disallowed.is_empty() {
-        return Ok(());
-    }
     for path in &disallowed {
         eprintln!("{}", docs_lint::message(path));
     }
-    bail!(
-        "{} markdown file(s) are not allowed in wf2",
-        disallowed.len()
-    )
+    if !disallowed.is_empty() {
+        bail!(
+            "{} markdown file(s) are not allowed in wf2",
+            disallowed.len()
+        )
+    }
+    let read = |relative: &str| {
+        std::fs::read_to_string(root.join(relative))
+            .with_context(|| format!("cannot read {relative}"))
+    };
+    let mut too_long: Vec<String> = docs_lint::agents_over_limit(&read("AGENTS.md")?)
+        .into_iter()
+        .collect();
+    too_long.extend(docs_lint::decisions_over_limit(&read("docs/decisions.md")?));
+    if too_long.is_empty() {
+        return Ok(());
+    }
+    bail!("{}", too_long.join("\n"))
 }
