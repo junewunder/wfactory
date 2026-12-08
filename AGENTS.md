@@ -105,6 +105,9 @@ everything else is the code those two run.
   reads it. `private/factory-definitions/` (gitignored, since it names
   projects) holds the two definitions written by hand for it, and the
   checkers tried on them.
+- `wf2/` is wfactory 2, written again from scratch in Rust. It shares nothing
+  with the rest of this repo: its rules are in `wf2/AGENTS.md`, its gate is
+  `cargo xtask check` run from `wf2/`, and the suites below don't cover it.
 
 ## Tests
 
