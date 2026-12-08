@@ -43,7 +43,7 @@ pub fn resolve_state_dir(flag_or_env: Option<&Path>) -> anyhow::Result<PathBuf> 
     Ok(dir)
 }
 
-fn git_toplevel() -> Option<PathBuf> {
+pub fn git_toplevel() -> Option<PathBuf> {
     let output = Command::new("git")
         .args(["rev-parse", "--show-toplevel"])
         .output()

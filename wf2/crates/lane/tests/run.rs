@@ -73,12 +73,26 @@ fn a_session_then_a_passing_check_lands_the_sessions_edit_as_wf() {
     assert_eq!(session.env["WF_ATTEMPT"], "1");
     assert_eq!(session.env["WF_EFFECT"], "2");
     assert_eq!(session.env["PATH"], "/usr/bin");
+    assert_eq!(session.env["WF_SUBMIT"], "/opt/wf/bin/wf submit");
+    let prompt_file = std::path::PathBuf::from(&session.env["WF_PROMPT_FILE"]);
+    assert_eq!(
+        prompt_file,
+        harness.state_dir.join("prompts").join("t1.a1.s1.txt")
+    );
+    assert_eq!(
+        std::fs::read_to_string(&prompt_file).unwrap(),
+        *session.command.last().unwrap()
+    );
     assert_eq!(
         session.env["WF_STATE_DIR"],
         harness.state_dir.display().to_string()
     );
     assert!(
-        session.command[2].starts_with("Make the greeting say hello, world.\n\n---\n"),
+        session
+            .command
+            .last()
+            .unwrap()
+            .starts_with("Make the greeting say hello, world.\n\n---\n"),
         "{:?}",
         session.command
     );
@@ -189,11 +203,11 @@ fn a_failing_check_feeds_its_findings_to_a_second_session_in_the_same_attempt() 
     let sessions = starts_of(&harness, "claude");
     assert_eq!(sessions.len(), 2);
     assert!(
-        sessions[1].command[2].contains(
+        sessions[1].command.last().unwrap().contains(
             "The check greeting failed:\nexpected \"hello, world\", found \"hello world\"\n"
         ),
         "{}",
-        sessions[1].command[2]
+        sessions[1].command.last().unwrap()
     );
     assert_eq!(
         support::git(&harness.origin, &["rev-list", "--count", "main"]),

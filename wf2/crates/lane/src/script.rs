@@ -1,0 +1,40 @@
+use std::path::Path;
+
+use crate::session::{SessionEnv, Transcript, Worker};
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Script {
+    pub command: Vec<String>,
+}
+
+impl Worker for Script {
+    fn command(&self, _prompt: &str, _env: &SessionEnv) -> Vec<String> {
+        self.command.clone()
+    }
+
+    fn read(&self, _output: &Path) -> Transcript {
+        Transcript::default()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::{Path, PathBuf};
+
+    use super::Script;
+    use crate::session::{SessionEnv, Worker};
+
+    #[test]
+    fn a_script_runs_its_command_as_given_and_reads_no_transcript() {
+        let script = Script {
+            command: vec![String::from("./agent.sh"), String::from("--fast")],
+        };
+        let env = SessionEnv {
+            submit_command: vec![String::from("wf"), String::from("submit")],
+            may_run: Vec::new(),
+            workspace: PathBuf::from("/work"),
+        };
+        assert_eq!(script.command("the prompt", &env), ["./agent.sh", "--fast"]);
+        assert_eq!(script.read(Path::new("/nowhere")), Default::default());
+    }
+}

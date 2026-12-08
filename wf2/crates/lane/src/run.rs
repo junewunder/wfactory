@@ -1,4 +1,4 @@
-use tracker::{Claim, Task, Tracker};
+use tracker::{Claim, Task, TaskId, Tracker};
 
 use crate::git::Git;
 use crate::workspace::remove_work_tree;
@@ -43,6 +43,8 @@ pub fn settle_of(ended: &Result<Outcome, Stop>) -> Settle {
 
 #[derive(Debug)]
 pub struct Settled {
+    pub task: TaskId,
+    pub attempt: u32,
     pub ended: Result<Outcome, Stop>,
     pub settle: Settle,
     pub wrote: Result<Option<Task>, Error>,
@@ -59,7 +61,7 @@ impl Settled {
             )
     }
 
-    fn outcome_name(&self) -> &'static str {
+    pub fn outcome_name(&self) -> &'static str {
         match &self.ended {
             Ok(Outcome::Landed(_)) => "landed",
             Ok(Outcome::HandedBack { .. }) => "handed_back",
@@ -103,6 +105,8 @@ pub fn run(setup: &mut Setup<'_>, program: Program, claim: &Claim) -> Settled {
     }
     .map_err(Error::from);
     let settled = Settled {
+        task: task.id,
+        attempt: claim.attempt,
         ended,
         settle,
         wrote,

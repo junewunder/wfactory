@@ -13,12 +13,20 @@ pub struct ClaudeCode {
     pub extra_args: Vec<String>,
 }
 
+impl ClaudeCode {
+    pub fn new(model: &str) -> ClaudeCode {
+        ClaudeCode {
+            model: model.to_owned(),
+            extra_args: Vec::new(),
+        }
+    }
+}
+
 impl Worker for ClaudeCode {
     fn command(&self, prompt: &str, env: &SessionEnv) -> Vec<String> {
         let mut argv: Vec<String> = [
             "claude",
             "-p",
-            prompt,
             "--model",
             &self.model,
             "--output-format",
@@ -39,6 +47,8 @@ impl Worker for ClaudeCode {
                 .iter()
                 .map(|command| format!("Bash({})", shell_join(command))),
         );
+        argv.push(String::from("--"));
+        argv.push(prompt.to_owned());
         argv
     }
 
@@ -156,7 +166,6 @@ mod tests {
             [
                 "claude",
                 "-p",
-                "Fix the bug.",
                 "--model",
                 "sonnet",
                 "--output-format",
@@ -175,7 +184,20 @@ mod tests {
                 "Bash(/usr/local/bin/wf submit:*)",
                 "Bash(cargo test)",
                 "Bash(just check)",
+                "--",
+                "Fix the bug.",
             ]
         );
+    }
+
+    #[test]
+    fn a_prompt_that_starts_with_a_dash_comes_after_the_end_of_the_flags() {
+        let env = SessionEnv {
+            submit_command: vec![String::from("wf"), String::from("submit")],
+            may_run: Vec::new(),
+            workspace: PathBuf::from("/work"),
+        };
+        let argv = ClaudeCode::new("haiku").command("--help is not a flag here", &env);
+        assert_eq!(argv[argv.len() - 2..], ["--", "--help is not a flag here"]);
     }
 }

@@ -97,7 +97,7 @@ pub fn execute(
     }
 }
 
-fn job_env(given: &[(String, String)]) -> BTreeMap<String, String> {
+pub fn job_env(given: &[(String, String)]) -> BTreeMap<String, String> {
     let mut env: BTreeMap<String, String> = PASSED_THROUGH
         .iter()
         .filter_map(|key| {

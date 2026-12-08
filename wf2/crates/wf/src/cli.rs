@@ -21,6 +21,44 @@ pub struct Cli {
     pub command: Command,
 }
 
+#[derive(Debug, Parser)]
+pub struct FactoryCli {
+    #[command(flatten)]
+    pub global: Global,
+    #[command(subcommand)]
+    pub command: FactoryCommand,
+}
+
+#[derive(Debug, Subcommand)]
+pub enum FactoryCommand {
+    #[command(
+        about = "Work the queue: resume this lane's own claims, then claim tasks and run each kind's program",
+        after_help = "Run it inside the factory's git checkout. It stops only when killed, or with --once or --until-empty; a lane started again under the same name picks up where the last one was. Prints one line per task it settles."
+    )]
+    Lane(LaneArgs),
+    #[command(flatten)]
+    Wf(Command),
+}
+
+#[derive(Debug, Args)]
+pub struct LaneArgs {
+    #[arg(
+        long,
+        help = "The lane's name: the holder of its claims; only one lane by a name runs at a time"
+    )]
+    pub name: String,
+    #[arg(
+        long,
+        conflicts_with = "until_empty",
+        help = "Work one task, then stop"
+    )]
+    pub once: bool,
+    #[arg(long, help = "Work until nothing is queued, then stop")]
+    pub until_empty: bool,
+    #[arg(long, default_value = "5s", value_parser = parse_duration, help = "How long to wait before looking again when nothing is queued, such as 5s or 1m")]
+    pub idle: SignedDuration,
+}
+
 #[derive(Debug, Args)]
 pub struct Global {
     #[arg(
@@ -463,6 +501,32 @@ mod tests {
         );
         assert!(super::parse_env("=v").is_err());
         assert!(super::parse_env("novalue").is_err());
+    }
+
+    #[test]
+    fn a_factory_has_a_lane_and_every_wf_command_and_plain_wf_has_no_lane() {
+        use clap::Parser;
+
+        use super::{Cli, Command, FactoryCli, FactoryCommand, TrackerCommand};
+        let lane =
+            FactoryCli::try_parse_from(["toy", "lane", "--name", "n", "--until-empty"]).unwrap();
+        let FactoryCommand::Lane(args) = lane.command else {
+            panic!("{lane:?}");
+        };
+        assert_eq!(
+            (args.name.as_str(), args.once, args.until_empty, args.idle),
+            ("n", false, true, SignedDuration::from_secs(5))
+        );
+        let listed = FactoryCli::try_parse_from(["toy", "tracker", "list"]).unwrap();
+        assert!(matches!(
+            listed.command,
+            FactoryCommand::Wf(Command::Tracker(TrackerCommand::List { .. }))
+        ));
+        assert!(
+            FactoryCli::try_parse_from(["toy", "lane", "--name", "n", "--once", "--until-empty"])
+                .is_err()
+        );
+        assert!(Cli::try_parse_from(["wf", "lane", "--name", "n"]).is_err());
     }
 
     #[test]

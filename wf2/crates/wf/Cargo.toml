@@ -10,7 +10,7 @@ workspace = true
 [dependencies]
 anyhow.workspace = true
 machines.workspace = true
-clap.workspace = true
+clap = { workspace = true, features = ["string"] }
 jiff.workspace = true
 jobs.workspace = true
 lane.workspace = true

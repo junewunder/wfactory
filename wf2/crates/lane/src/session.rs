@@ -167,6 +167,9 @@ pub const WF_STATE_DIR: &str = "WF_STATE_DIR";
 pub const WF_TASK: &str = "WF_TASK";
 pub const WF_ATTEMPT: &str = "WF_ATTEMPT";
 pub const WF_EFFECT: &str = "WF_EFFECT";
+pub const WF_PROMPT_FILE: &str = "WF_PROMPT_FILE";
+pub const WF_SUBMIT: &str = "WF_SUBMIT";
+pub const PROMPTS_DIR: &str = "prompts";
 
 impl Cx<'_> {
     pub fn session(&mut self, workspace: &Workspace, ask: &Ask) -> Result<Said, Stop> {
@@ -192,6 +195,7 @@ impl Cx<'_> {
                 };
                 let prompt = prompt_with_footer(&ask.prompt, &self.settings.submit_command);
                 let command = self.worker.command(&prompt, &env);
+                let prompt_file = self.write_prompt(in_flight.seq, &prompt)?;
                 let vars = BTreeMap::from([
                     (
                         String::from(WF_STATE_DIR),
@@ -200,6 +204,14 @@ impl Cx<'_> {
                     (String::from(WF_TASK), self.task.id.to_string()),
                     (String::from(WF_ATTEMPT), self.attempt.to_string()),
                     (String::from(WF_EFFECT), in_flight.effect.to_string()),
+                    (
+                        String::from(WF_PROMPT_FILE),
+                        prompt_file.to_string_lossy().into_owned(),
+                    ),
+                    (
+                        String::from(WF_SUBMIT),
+                        shell_join(&self.settings.submit_command),
+                    ),
                 ]);
                 self.launch(
                     in_flight.seq,
@@ -247,6 +259,22 @@ impl Cx<'_> {
         };
         self.log_session(&record, &waited.job);
         Ok(record)
+    }
+
+    fn write_prompt(&self, seq: u32, prompt: &str) -> Result<PathBuf, Error> {
+        let dir = self.state_dir.join(PROMPTS_DIR);
+        std::fs::create_dir_all(&dir).map_err(|source| Error::Io {
+            what: "create",
+            path: dir.clone(),
+            source,
+        })?;
+        let path = dir.join(format!("{}.txt", self.tag(seq)));
+        std::fs::write(&path, prompt).map_err(|source| Error::Io {
+            what: "write",
+            path: path.clone(),
+            source,
+        })?;
+        Ok(path)
     }
 
     fn submission(&self, effect: i64) -> Result<Option<(Submitted, String)>, Error> {

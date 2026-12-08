@@ -8,6 +8,7 @@ mod git;
 mod journal;
 mod land;
 mod run;
+mod script;
 mod session;
 mod submit;
 mod wait;
@@ -32,9 +33,10 @@ pub use crate::error::Error;
 pub use crate::git::GitError;
 pub use crate::land::{LAND_ROUNDS, Landed, MOVED_WITHOUT_LANDING_CHECK, Refusal};
 pub use crate::run::{Settle, Settled, run, settle_of};
+pub use crate::script::Script;
 pub use crate::session::{
-    Ask, Candidate, FOOTER, Said, SessionEnv, ToolCall, Transcript, Worker, prompt_with_footer,
-    shell_join,
+    Ask, Candidate, FOOTER, PROMPTS_DIR, Said, SessionEnv, ToolCall, Transcript, WF_PROMPT_FILE,
+    WF_SUBMIT, Worker, prompt_with_footer, shell_join,
 };
 pub use crate::submit::{Submitted, submit};
 pub use crate::work::{

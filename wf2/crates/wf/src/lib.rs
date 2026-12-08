@@ -1,0 +1,92 @@
+#![deny(clippy::print_stdout, clippy::print_stderr)]
+
+mod cli;
+mod commands;
+mod factory;
+mod job;
+mod logging;
+mod output;
+
+use std::path::Path;
+use std::process::ExitCode;
+
+use clap::Parser;
+use jiff::Timestamp;
+
+use crate::cli::{Cli, Global};
+use crate::output::Output;
+
+pub use crate::factory::{DEFAULT_MODEL, Factory, SystemClock};
+pub use jiff::SignedDuration;
+pub use lane::{
+    Ask, Candidate, Check, Checked, ClaudeCode, Cx, Findings, Landed, Outcome, Program, Refusal,
+    Said, Script, Stop, Verdict, Worker, Workspace,
+};
+pub use tracker::Task;
+
+pub fn plain_main() -> ExitCode {
+    let cli = Cli::parse();
+    exit_code(run(
+        &cli.global,
+        cli.command.name(),
+        |state_dir, clock, out| commands::execute(&cli.command, state_dir, clock, out),
+    ))
+}
+
+fn exit_code(result: anyhow::Result<ExitCode>) -> ExitCode {
+    match result {
+        Ok(code) => code,
+        Err(error) => {
+            output::error(&error);
+            ExitCode::FAILURE
+        }
+    }
+}
+
+fn run(
+    global: &Global,
+    command: &'static str,
+    execute: impl FnOnce(&Path, &dyn Fn() -> Timestamp, Output) -> anyhow::Result<ExitCode>,
+) -> anyhow::Result<ExitCode> {
+    let state_dir = logging::resolve_state_dir(global.state_dir.as_deref())?;
+    let now = now();
+    let invocation = uuid_v7(now).to_string();
+    let _log = logging::init(&state_dir, global.verbosity(), &invocation)?;
+    let span = tracing::info_span!("cmd", command);
+    let result = span.in_scope(|| {
+        let out = Output { json: global.json };
+        let result = execute(&state_dir, &clock_after(now), out);
+        match &result {
+            Ok(code) => {
+                tracing::debug!(name: "cmd.end", ok = true, exit = format!("{code:?}"), "cmd.end");
+            }
+            Err(error) => {
+                tracing::debug!(name: "cmd.end", ok = false, error = format!("{error:#}"), "cmd.end");
+            }
+        }
+        result
+    });
+    drop(span);
+    result
+}
+
+#[expect(
+    clippy::disallowed_methods,
+    reason = "the binary is the edge: it reads the clock and passes the time to everything that needs it"
+)]
+fn now() -> jiff::Timestamp {
+    jiff::Timestamp::now()
+}
+
+fn clock_after(first: jiff::Timestamp) -> impl Fn() -> jiff::Timestamp {
+    let read = std::cell::Cell::new(false);
+    move || {
+        if read.replace(true) { now() } else { first }
+    }
+}
+
+pub fn uuid_v7(now: jiff::Timestamp) -> uuid::Uuid {
+    let seconds = u64::try_from(now.as_second()).unwrap_or(0);
+    let nanos = u32::try_from(now.subsec_nanosecond()).unwrap_or(0);
+    uuid::Uuid::new_v7(uuid::Timestamp::from_unix(uuid::NoContext, seconds, nanos))
+}
