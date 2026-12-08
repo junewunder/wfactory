@@ -205,3 +205,40 @@ fn an_empty_command_is_refused_before_systemd_is_asked() {
     assert!(matches!(refused, os::StartError::EmptyCommand(_)));
     assert!(!Path::new(&unit.output()).exists());
 }
+
+#[test]
+fn a_job_that_ignores_its_stop_is_killed_at_the_timeout_without_a_core_dump() {
+    let unit = Unit::new("ignoresterm");
+    let mut spec = unit.spec(&["sh", "-c", "trap '' TERM; echo trapped; sleep 30"]);
+    spec.stop_timeout = Duration::from_secs(1);
+    unit.os.start(&spec).unwrap();
+    unit.until(|seen| matches!(seen, Observed::Running { .. }));
+    until_output(&unit, "trapped");
+    unit.os.stop(&unit.name).unwrap();
+    let after = unit.until(|seen| {
+        !matches!(
+            seen,
+            Observed::Running { .. } | Observed::Starting | Observed::Unknown { .. }
+        )
+    });
+    match after {
+        Observed::Absent => {}
+        Observed::Ended(end) => assert_eq!(end.how, How::Signaled { signal: 9 }),
+        other => panic!("{other:?}"),
+    }
+}
+
+#[expect(
+    clippy::disallowed_methods,
+    reason = "a test waiting on a real process measures its deadline on the clock"
+)]
+fn until_output(unit: &Unit, wanted: &str) {
+    let started = Instant::now();
+    while !std::fs::read_to_string(unit.output())
+        .unwrap_or_default()
+        .contains(wanted)
+    {
+        assert!(started.elapsed() < DEADLINE, "{wanted} never written");
+        std::thread::sleep(POLL);
+    }
+}

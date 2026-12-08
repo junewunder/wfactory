@@ -10,6 +10,8 @@ pub const DEFAULT_LIMIT: Duration = Duration::from_secs(5);
 
 const NOT_LOADED: &str = "not loaded";
 
+pub const STOP_TIMED_OUT_KILLS: &str = "WatchdogSignal=SIGKILL";
+
 #[derive(Debug, Clone)]
 pub struct Systemd {
     systemctl: PathBuf,
@@ -100,6 +102,7 @@ pub fn start_args(spec: &JobSpec) -> Vec<OsString> {
         "TimeoutStopSec={}ms",
         spec.stop_timeout.as_millis()
     )));
+    property(OsString::from(STOP_TIMED_OUT_KILLS));
     args.push(OsString::from("--expand-environment=no"));
     args.push(OsString::from("--"));
     args.extend(spec.command.iter().map(OsString::from));
@@ -226,6 +229,8 @@ mod tests {
                 "MemorySwapMax=0",
                 "-p",
                 "TimeoutStopSec=1500ms",
+                "-p",
+                "WatchdogSignal=SIGKILL",
                 "--expand-environment=no",
                 "--",
                 "sh",
