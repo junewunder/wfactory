@@ -68,7 +68,11 @@ The tag is the task, attempt and step number, written with the job's row and uni
 
 ## A session reports by running a command
 
-The session ends by running `submit` with one of four outcomes (done, can't, needs a decision, hands back), and the harness, not the session, commits the work tree as the candidate. A command needs nothing but a shell, so any agent can be the worker. The same function will sit behind an MCP tool later.
+The session ends by running `submit` with one of four outcomes (done, can't, needs a decision, hands back), and the harness, not the session, commits the work tree as the candidate. A command needs nothing but a shell, so any agent can be the worker. The same function sits behind the `submit` tool of a session's MCP server.
+
+## Each session gets its own MCP server, scoped to its task
+
+The session's Claude Code starts `<factory> mcp`, which reads the same variables as `submit`: it can only submit, run the checks and read the inputs of that one session. A shared server would take the task as an argument the session could get wrong. Arguments are typed, the four outcomes an enum and the checks offered by name, because toy sessions ran the tests with arguments of their own. `run_check` writes no step, so the gate stays the only judge. No tool asks the owner and waits: a paused session is a new state, whose machine the owner sees first. Plain JSON-RPC over stdio, not `rmcp`: four methods need no async runtime.
 
 ## Landing is a push that must fast-forward
 
