@@ -240,9 +240,10 @@ fn kind_report(
     let mut reads = Tallies::default();
     for (session, session_calls) in sessions {
         let workspace = sources.workspaces.get(&session.key).map(PathBuf::as_path);
-        let first_edit = session_calls
-            .iter()
-            .position(|call| EDIT_TOOLS.contains(&call.tool.as_str()));
+        let first_edit = session_calls.iter().position(|call| {
+            EDIT_TOOLS.contains(&call.tool.as_str())
+                || (call.tool == BASH_TOOL && shell::writes_file(&call.input, workspace))
+        });
         if first_edit.is_none() {
             without_edit += 1;
         }

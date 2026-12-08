@@ -65,7 +65,13 @@ const PYTHON_HEREDOC_OTHER_LITERALS: &str =
 fn fixture() -> tempfile::TempDir {
     let temp = tempfile::tempdir().unwrap();
     let state_dir = temp.path();
-    for (title, kind) in [("one", "fix"), ("two", "fix"), ("three", "review")] {
+    for (title, kind) in [
+        ("one", "fix"),
+        ("two", "fix"),
+        ("three", "review"),
+        ("four", "shell"),
+        ("five", "shell"),
+    ] {
         wf::add_task(state_dir, title, "", kind).unwrap();
     }
     log_sessions(
@@ -125,6 +131,29 @@ fn fixture() -> tempfile::TempDir {
                 job: 14,
                 workspace: "/w/t3b",
                 calls: vec![bash("just check")],
+            },
+            Session {
+                task: 4,
+                attempt: 1,
+                job: 15,
+                workspace: "/w/t4",
+                calls: vec![
+                    bash("cat src/a.py 2>/dev/null"),
+                    bash("cat >src/a.py <<'EOF'\nx = 1\nEOF"),
+                    bash("python3 -m unittest 2>&1 | tail -n 5"),
+                ],
+            },
+            Session {
+                task: 5,
+                attempt: 1,
+                job: 16,
+                workspace: "/w/t5",
+                calls: vec![
+                    bash("cat src/a.py"),
+                    bash("ls > /dev/null"),
+                    bash("echo 'x > src/a.py'"),
+                    bash("sed -i 's/1/2/' src/a.py"),
+                ],
             },
         ],
     );
@@ -239,6 +268,26 @@ fn reads_from_the_read_tool_and_cat_meet_relative_to_each_work_tree() {
             (String::from("src/lib.rs"), 2, 2),
             (String::from("src/main.rs"), 2, 2),
         ]
+    );
+}
+
+#[test]
+fn a_bash_call_that_writes_a_file_in_the_work_tree_is_the_first_edit() {
+    let temp = fixture();
+    let shell = kind(&report(temp.path(), &["--kind", "shell"]), "shell").clone();
+    assert_eq!(
+        shell["before_first_edit"],
+        json!({
+            "calls": {"median": 1.0, "p90": 3.0},
+            "share": {"median": 1.0 / 3.0, "p90": 3.0 / 4.0},
+            "sessions_without_an_edit": 0,
+        }),
+        "the heredoc redirect is the first session's second call; the second session's first write is sed -i, after a redirect to /dev/null and a > inside quotes"
+    );
+    assert_eq!(
+        shapes(&shell["reads"]),
+        [(String::from("src/a.py"), 2, 2)],
+        "cat on a file through Bash is a read, with no Read tool call in either session"
     );
 }
 

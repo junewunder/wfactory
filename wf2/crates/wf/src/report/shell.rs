@@ -1,3 +1,5 @@
+use std::path::Path;
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Token {
     Word(Word),
@@ -581,6 +583,114 @@ impl Simple {
     }
 }
 
+pub const SCRIPT_WRITES: [&str; 8] = [
+    ".write_text(",
+    ".write_bytes(",
+    "writeFileSync(",
+    "appendFileSync(",
+    "File.write(",
+    "shutil.copy",
+    "os.remove(",
+    "unlinkSync(",
+];
+pub const OPEN_WRITE_MODES: [&str; 10] = ["w", "wb", "wt", "w+", "a", "ab", "a+", "x", "r+", "rb+"];
+
+fn in_work_tree(path: &str, workspace: Option<&Path>) -> bool {
+    if path.starts_with("/dev/") || path.starts_with("&") {
+        return false;
+    }
+    if !path.starts_with('/') && !path.starts_with('~') {
+        return true;
+    }
+    workspace.is_none_or(|workspace| Path::new(path).starts_with(workspace))
+}
+
+fn script_writes(code: &str) -> bool {
+    SCRIPT_WRITES.iter().any(|call| code.contains(call))
+        || code.match_indices("open(").any(|(at, _)| {
+            let call = &code[at..];
+            let end = call.find(')').unwrap_or(call.len());
+            OPEN_WRITE_MODES.iter().any(|mode| {
+                call[..end].contains(&format!("'{mode}'"))
+                    || call[..end].contains(&format!("\"{mode}\""))
+            })
+        })
+}
+
+fn short_flag_has(word: &Word, letter: char) -> bool {
+    !word.quoted
+        && word.text.starts_with('-')
+        && !word.text.starts_with("--")
+        && word
+            .text
+            .chars()
+            .skip(1)
+            .take_while(|c| c.is_ascii_alphabetic())
+            .any(|c| c == letter)
+}
+
+impl Simple {
+    fn operands(&self) -> Vec<&Word> {
+        self.command_words()
+            .iter()
+            .skip(1)
+            .filter(|word| word.quoted || !(word.text.starts_with('-') && word.text.len() > 1))
+            .collect()
+    }
+
+    pub fn writes_file(&self, workspace: Option<&Path>) -> bool {
+        let redirected = self.redirects.iter().any(|(op, target)| {
+            op.contains('>')
+                && target
+                    .as_deref()
+                    .is_some_and(|path| in_work_tree(path, workspace))
+        });
+        if redirected {
+            return true;
+        }
+        let words = self.command_words();
+        let Some(program) = words.first().map(program_of) else {
+            return false;
+        };
+        let args = &words[1..];
+        if program == "perl" && args.iter().any(|word| short_flag_has(word, 'i')) {
+            return true;
+        }
+        if let Some(script) = self.inline_script() {
+            return script_writes(&script.code);
+        }
+        let operands = self.operands();
+        let any_inside =
+            |paths: &[&Word]| paths.iter().any(|word| in_work_tree(&word.text, workspace));
+        match program.as_str() {
+            "tee" | "rm" | "touch" => any_inside(&operands),
+            "cp" | "mv" | "install" => {
+                operands.len() > 1 && any_inside(&operands[operands.len() - 1..])
+            }
+            "sed" => args
+                .iter()
+                .any(|word| short_flag_has(word, 'i') || word.text.starts_with("--in-place")),
+            "patch" => true,
+            "git" => {
+                operands.first().is_some_and(|sub| sub.text == "apply")
+                    && !args.iter().any(|word| {
+                        matches!(word.text.as_str(), "--check" | "--stat" | "--numstat")
+                    })
+            }
+            _ => false,
+        }
+    }
+}
+
+pub fn writes_file(command: &str, workspace: Option<&Path>) -> bool {
+    pipelines(command).iter().any(|pipeline| {
+        pipeline
+            .commands
+            .iter()
+            .any(|simple| simple.writes_file(workspace))
+    })
+}
+
 pub fn normalize_code(code: &str, interpreter: &str) -> String {
     let chars: Vec<char> = code.chars().collect();
     let hash_comments = interpreter != "node";
@@ -764,6 +874,78 @@ mod tests {
             normalize_code("s = \"\"\"a\nb\"\"\"", "python"),
             "s = <str>"
         );
+    }
+
+    #[test]
+    fn a_redirect_into_the_work_tree_writes_and_one_to_dev_null_or_a_stream_does_not() {
+        let writes = |command: &str| super::writes_file(command, None);
+        assert!(writes("cat >src/toy/x.py <<'EOF'\nx = 1\nEOF"));
+        assert!(writes("echo hi >> notes.txt"));
+        assert!(writes("make &> build.log"));
+        assert!(writes("make 2> errors.txt"));
+        assert!(!writes("ls missing 2>/dev/null"));
+        assert!(!writes("make 2>&1 | tail"));
+        assert!(!writes("make > /dev/null"));
+        assert!(!writes("make &>/dev/null"));
+        assert!(!writes("echo 'a > b.txt'"));
+        assert!(!writes("grep -c \">\" src/lib.rs"));
+    }
+
+    #[test]
+    fn a_redirect_outside_a_known_work_tree_does_not_write_in_it() {
+        let work = std::path::Path::new("/w/t1");
+        assert!(super::writes_file(
+            "cat > /w/t1/src/a.py <<EOF\nx\nEOF",
+            Some(work)
+        ));
+        assert!(!super::writes_file(
+            "cat > /tmp/scratch.txt <<EOF\nx\nEOF",
+            Some(work)
+        ));
+        assert!(super::writes_file("echo x > src/a.py", Some(work)));
+    }
+
+    #[test]
+    fn tee_sed_i_perl_i_cp_mv_rm_and_patches_write() {
+        let writes = |command: &str| super::writes_file(command, None);
+        assert!(writes("echo x | tee src/a.py"));
+        assert!(!writes("make | tee /dev/null"));
+        assert!(writes("sed -i 's/a/b/' src/a.py"));
+        assert!(writes("sed -E -i.bak 's/a/b/' src/a.py"));
+        assert!(writes("sed --in-place 's/a/b/' src/a.py"));
+        assert!(!writes("sed -n '1,5p' src/a.py"));
+        assert!(!writes("sed 's/i/j/' src/a.py"));
+        assert!(writes("perl -pi -e 's/a/b/' src/a.py"));
+        assert!(!writes("perl -ne 'print' src/a.py"));
+        assert!(writes("cp /tmp/a.py src/a.py"));
+        assert!(!writes("cp src/a.py /dev/null"));
+        assert!(writes("mv src/a.py src/b.py"));
+        assert!(writes("rm -f src/a.py"));
+        assert!(writes("git apply fix.patch"));
+        assert!(!writes("git apply --check fix.patch"));
+        assert!(!writes("git status"));
+        assert!(writes("patch -p1 < fix.patch"));
+    }
+
+    #[test]
+    fn an_inline_script_that_opens_a_file_for_writing_writes() {
+        let writes = |command: &str| super::writes_file(command, None);
+        assert!(writes(
+            "python3 - <<'EOF'\nopen('src/a.py', 'w').write('x')\nEOF"
+        ));
+        assert!(writes(
+            "python3 -c \"open('a', mode=\\\"a\\\").write('x')\""
+        ));
+        assert!(writes(
+            "python3 <<EOF\nfrom pathlib import Path\nPath('a').write_text('x')\nEOF"
+        ));
+        assert!(writes("node -e \"require('fs').writeFileSync('a', 'x')\""));
+        assert!(!writes(
+            "python3 - <<'EOF'\nprint(open('src/a.py').read())\nEOF"
+        ));
+        assert!(!writes(
+            "python3 -c \"import json; print(json.load(open('a.json')))\""
+        ));
     }
 
     #[test]
