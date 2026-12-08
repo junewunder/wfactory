@@ -9,5 +9,6 @@ workspace = true
 
 [dependencies]
 anyhow.workspace = true
+machines.workspace = true
 ra-ap-rustc_lexer.workspace = true
 walkdir.workspace = true

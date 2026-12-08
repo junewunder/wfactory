@@ -1,5 +1,6 @@
 mod comment_lint;
 mod docs_lint;
+mod machine_diagrams;
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -7,13 +8,14 @@ use std::process::Command;
 use anyhow::{Context, bail};
 use walkdir::WalkDir;
 
-const USAGE: &str = "usage: cargo xtask check";
+const USAGE: &str = "usage: cargo xtask check | cargo xtask machines";
 
 fn main() -> anyhow::Result<()> {
     let root = workspace_root()?;
     let task = std::env::args().nth(1);
     match task.as_deref() {
         Some("check") => check(&root),
+        Some("machines") => machine_diagrams::write(&root),
         _ => bail!(USAGE),
     }
 }
@@ -46,6 +48,8 @@ fn check(root: &Path) -> anyhow::Result<()> {
     run_cargo(root, &["test", "--workspace"], "cargo test failed")?;
     check_comments(root)?;
     check_docs(root)?;
+    println!("xtask check: machines diagrams");
+    machine_diagrams::check(root)?;
     println!("xtask check: all passed");
     Ok(())
 }

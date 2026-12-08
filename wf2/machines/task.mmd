@@ -1,0 +1,13 @@
+stateDiagram-v2
+    [*] --> queued
+    queued --> claimed: claim
+    queued --> dropped: drop
+    claimed --> claimed: renew
+    claimed --> done: finish
+    claimed --> queued: release
+    claimed --> queued: expire
+    claimed --> stuck: escalate
+    stuck --> queued: requeue
+    stuck --> dropped: drop
+    done --> [*]
+    dropped --> [*]

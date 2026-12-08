@@ -58,6 +58,8 @@ impl Global {
 
 #[derive(Debug, Subcommand)]
 pub enum Command {
+    #[command(about = "Print every state machine as a mermaid stateDiagram-v2")]
+    Machines,
     #[command(about = "Print the state directory this invocation resolves to")]
     StateDir,
 }
@@ -65,6 +67,7 @@ pub enum Command {
 impl Command {
     pub fn name(&self) -> &'static str {
         match self {
+            Command::Machines => "machines",
             Command::StateDir => "state-dir",
         }
     }
@@ -81,8 +84,34 @@ impl Render for StateDir {
     }
 }
 
+#[derive(Debug, Serialize)]
+struct Diagram {
+    name: &'static str,
+    mermaid: String,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(transparent)]
+struct Diagrams(Vec<Diagram>);
+
+impl Render for Diagrams {
+    fn human(&self) -> String {
+        self.0
+            .iter()
+            .map(|diagram| format!("%% {}\n{}", diagram.name, diagram.mermaid))
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+}
+
 pub fn execute(command: &Command, state_dir: &Path, out: Output) -> anyhow::Result<()> {
     match command {
+        Command::Machines => out.show(&Diagrams(
+            machines::diagrams()
+                .into_iter()
+                .map(|(name, mermaid)| Diagram { name, mermaid })
+                .collect(),
+        )),
         Command::StateDir => out.show(&StateDir {
             state_dir: state_dir.to_path_buf(),
         }),

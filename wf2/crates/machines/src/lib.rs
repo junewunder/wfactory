@@ -1,0 +1,111 @@
+#![deny(clippy::print_stdout, clippy::print_stderr)]
+
+pub mod task;
+
+use std::fmt::{Debug, Display};
+
+use strum::IntoEnumIterator;
+
+pub trait Machine: Copy + Eq + Debug + Display + IntoEnumIterator + 'static {
+    type Event: Copy + Eq + Debug + Display + IntoEnumIterator + 'static;
+    const NAME: &'static str;
+    fn initial() -> Self;
+    fn on(self, event: Self::Event) -> Option<Self>;
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Illegal {
+    pub machine: &'static str,
+    pub state: String,
+    pub event: String,
+}
+
+impl Display for Illegal {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "{}: cannot {} while {}",
+            self.machine, self.event, self.state
+        )
+    }
+}
+
+impl std::error::Error for Illegal {}
+
+pub fn step<M: Machine>(state: M, event: M::Event) -> Result<M, Illegal> {
+    state.on(event).ok_or_else(|| Illegal {
+        machine: M::NAME,
+        state: state.to_string(),
+        event: event.to_string(),
+    })
+}
+
+pub fn edges<M: Machine>() -> Vec<(M, M::Event, M)> {
+    M::iter()
+        .flat_map(|from| {
+            M::Event::iter().filter_map(move |event| from.on(event).map(|to| (from, event, to)))
+        })
+        .collect()
+}
+
+pub fn mermaid<M: Machine>() -> String {
+    let mut lines = vec![
+        String::from("stateDiagram-v2"),
+        format!("    [*] --> {}", M::initial()),
+    ];
+    for (from, event, to) in edges::<M>() {
+        lines.push(format!("    {from} --> {to}: {event}"));
+    }
+    for state in M::iter() {
+        let terminal = M::Event::iter().all(|event| state.on(event).is_none());
+        if terminal {
+            lines.push(format!("    {state} --> [*]"));
+        }
+    }
+    let mut diagram = lines.join("\n");
+    diagram.push('\n');
+    diagram
+}
+
+pub fn diagrams() -> Vec<(&'static str, String)> {
+    vec![(task::State::NAME, mermaid::<task::State>())]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Illegal, Machine, diagrams, mermaid, step, task};
+
+    #[test]
+    fn illegal_names_the_machine_the_event_and_the_state() {
+        let illegal = Illegal {
+            machine: "task",
+            state: String::from("done"),
+            event: String::from("claim"),
+        };
+        assert_eq!(illegal.to_string(), "task: cannot claim while done");
+    }
+
+    #[test]
+    fn step_refuses_an_illegal_pair_with_snake_case_names() {
+        let refused = step(task::State::Done, task::Event::Claim).unwrap_err();
+        assert_eq!(refused.to_string(), "task: cannot claim while done");
+    }
+
+    #[test]
+    fn the_task_diagram_starts_at_queued_and_ends_at_the_terminal_states() {
+        let diagram = mermaid::<task::State>();
+        let lines: Vec<&str> = diagram.lines().collect();
+        assert_eq!(lines[0], "stateDiagram-v2");
+        assert_eq!(lines[1], "    [*] --> queued");
+        assert!(lines.contains(&"    claimed --> stuck: escalate"));
+        assert!(lines.contains(&"    done --> [*]"));
+        assert!(lines.contains(&"    dropped --> [*]"));
+        assert!(!lines.contains(&"    stuck --> [*]"));
+    }
+
+    #[test]
+    fn diagrams_lists_every_machine_by_name() {
+        let names: Vec<&str> = diagrams().into_iter().map(|(name, _)| name).collect();
+        assert_eq!(names, vec![task::State::NAME]);
+    }
+}
