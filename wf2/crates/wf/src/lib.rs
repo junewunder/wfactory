@@ -33,6 +33,15 @@ pub fn plain_main() -> ExitCode {
     ))
 }
 
+pub fn add_task(state_dir: &Path, title: &str, body: &str, kind: &str) -> anyhow::Result<i64> {
+    std::fs::create_dir_all(state_dir)?;
+    let now = now();
+    let mut store = commands::open_store(state_dir, now)?;
+    Ok(tracker::Tracker::new(&mut store)
+        .add(title, body, kind, now)?
+        .0)
+}
+
 fn exit_code(result: anyhow::Result<ExitCode>) -> ExitCode {
     match result {
         Ok(code) => code,
