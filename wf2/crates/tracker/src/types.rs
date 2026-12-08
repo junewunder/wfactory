@@ -3,6 +3,7 @@ use std::fmt::Display;
 use jiff::Timestamp;
 use machines::task::{Event, State};
 use serde::{Serialize, Serializer};
+use serde_json::Value;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize)]
 #[serde(transparent)]
@@ -30,6 +31,48 @@ pub struct Task {
     pub holder: Option<String>,
     pub lease_until: Option<Timestamp>,
     pub created_at: Timestamp,
+    pub refusals: u32,
+    pub candidate: Option<CandidateId>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize)]
+#[serde(transparent)]
+pub struct CandidateId(pub i64);
+
+impl Display for CandidateId {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}", self.0)
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Candidate {
+    pub id: CandidateId,
+    pub task: TaskId,
+    pub attempt: u32,
+    pub commit: String,
+    pub base: String,
+    pub handed_at: Timestamp,
+    pub checked: Value,
+    pub checks: Value,
+    pub refusal: Option<Value>,
+    pub landed: Option<String>,
+    pub put_backs: u32,
+    pub steps_from: Option<u32>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct HandOff {
+    pub commit: String,
+    pub base: String,
+    pub checked: Value,
+    pub checks: Value,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Taken {
+    pub task: Task,
+    pub candidate: Candidate,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -58,12 +101,17 @@ pub struct Claim {
 #[serde(rename_all = "snake_case")]
 pub enum Wait {
     Empty,
+    QueueFull,
 }
 
 impl Display for Wait {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Wait::Empty => write!(f, "nothing queued"),
+            Wait::QueueFull => write!(
+                f,
+                "the landing queue is full: tasks wait until the lander takes some"
+            ),
         }
     }
 }

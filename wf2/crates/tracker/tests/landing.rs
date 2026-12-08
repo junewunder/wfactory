@@ -1,0 +1,383 @@
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
+use std::path::PathBuf;
+
+use jiff::{SignedDuration, Timestamp};
+use machines::task::{Event, State};
+use serde_json::json;
+use store::Store;
+use tracker::{CandidateId, Claim, Error, HandOff, Task, TaskId, Tracker, Wait};
+use uuid::Uuid;
+
+const TTL: SignedDuration = SignedDuration::from_secs(60);
+
+fn at(second: i64) -> Timestamp {
+    Timestamp::from_second(1_800_000_000 + second).unwrap()
+}
+
+struct Db {
+    _dir: tempfile::TempDir,
+    path: PathBuf,
+}
+
+impl Db {
+    fn new() -> Db {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("state.db");
+        Db { _dir: dir, path }
+    }
+
+    fn store(&self) -> Store {
+        Store::open(&self.path, Uuid::from_u128(1)).unwrap()
+    }
+}
+
+fn hand_off_of(commit: &str) -> HandOff {
+    HandOff {
+        commit: commit.to_owned(),
+        base: String::from("base"),
+        checked: json!({ "commit": commit, "checks": ["gate"] }),
+        checks: json!([{ "name": "suite" }]),
+    }
+}
+
+fn claim(tracker: &mut Tracker<'_>, second: i64) -> Claim {
+    match tracker.claim("lane", TTL, at(second)).unwrap() {
+        Ok(claim) => claim,
+        Err(wait) => panic!("nothing to claim: {wait}"),
+    }
+}
+
+fn handed(tracker: &mut Tracker<'_>, title: &str, second: i64) -> (TaskId, CandidateId) {
+    let id = tracker.add(title, "", "task", at(second)).unwrap();
+    let claim = claim(tracker, second);
+    assert_eq!(claim.task.id, id);
+    let (task, candidate) = tracker
+        .hand_off(
+            id,
+            claim.attempt,
+            &hand_off_of(&format!("{title}-1")),
+            at(second),
+        )
+        .unwrap();
+    assert_eq!(task.state, State::ReadyToLand);
+    (id, candidate)
+}
+
+fn task(tracker: &Tracker<'_>, id: TaskId) -> Task {
+    tracker.show(id).unwrap().0
+}
+
+fn events(tracker: &Tracker<'_>, id: TaskId) -> Vec<Event> {
+    tracker
+        .show(id)
+        .unwrap()
+        .1
+        .iter()
+        .map(|transition| transition.event)
+        .collect()
+}
+
+#[test]
+fn a_hand_off_records_the_candidate_and_lets_go_of_the_claim() {
+    let db = Db::new();
+    let mut store = db.store();
+    let mut tracker = Tracker::new(&mut store);
+    let (id, candidate) = handed(&mut tracker, "a", 0);
+    let shown = task(&tracker, id);
+    assert_eq!(
+        (shown.holder, shown.lease_until, shown.candidate),
+        (None, None, Some(candidate))
+    );
+    let candidates = tracker.candidates(id).unwrap();
+    assert_eq!(candidates.len(), 1);
+    let recorded = &candidates[0];
+    assert_eq!(
+        (
+            recorded.attempt,
+            recorded.commit.as_str(),
+            recorded.base.as_str()
+        ),
+        (1, "a-1", "base")
+    );
+    assert_eq!(recorded.checks, json!([{ "name": "suite" }]));
+    assert_eq!(
+        (&recorded.refusal, &recorded.landed, recorded.steps_from),
+        (&None, &None, None)
+    );
+    let (_, transitions) = tracker.show(id).unwrap();
+    assert_eq!(transitions.last().unwrap().note, "candidate 1 at a-1");
+}
+
+#[test]
+fn a_hand_off_is_fenced_by_the_attempt_and_its_lease_like_any_claim_write() {
+    let db = Db::new();
+    let mut store = db.store();
+    let mut tracker = Tracker::new(&mut store);
+    let id = tracker.add("a", "", "task", at(0)).unwrap();
+    let first = claim(&mut tracker, 0);
+    let lapsed = tracker.hand_off(id, first.attempt, &hand_off_of("c"), at(61));
+    assert!(
+        matches!(lapsed, Err(Error::LeaseLapsed { .. })),
+        "{lapsed:?}"
+    );
+    let second = claim(&mut tracker, 61);
+    let stale = tracker.hand_off(id, first.attempt, &hand_off_of("c"), at(62));
+    assert!(matches!(stale, Err(Error::Stale { .. })), "{stale:?}");
+    assert!(tracker.candidates(id).unwrap().is_empty());
+    tracker
+        .hand_off(id, second.attempt, &hand_off_of("c"), at(62))
+        .unwrap();
+    assert_eq!(tracker.candidates(id).unwrap()[0].attempt, 2);
+}
+
+#[test]
+fn take_gives_the_oldest_hand_off_first_and_numbers_its_steps_after_the_lanes() {
+    let db = Db::new();
+    let mut store = db.store();
+    let mut tracker = Tracker::new(&mut store);
+    let (first, _) = handed(&mut tracker, "a", 0);
+    let (second, _) = handed(&mut tracker, "b", 1);
+    for seq in 0..3 {
+        store
+            .sql()
+            .execute(
+                "INSERT INTO effect (task, attempt, seq, kind, input, started_at) VALUES (?1, 1, ?2, 'x', '{}', 0)",
+                rusqlite::params![first.0, seq],
+            )
+            .unwrap();
+    }
+    let mut tracker = Tracker::new(&mut store);
+    let taken = tracker.take(at(2)).unwrap().unwrap();
+    assert_eq!(taken.task.id, first);
+    assert_eq!(taken.task.state, State::Landing);
+    assert_eq!(taken.candidate.steps_from, Some(3));
+    let taken = tracker.take(at(3)).unwrap().unwrap();
+    assert_eq!(
+        (taken.task.id, taken.candidate.steps_from),
+        (second, Some(0))
+    );
+    assert!(tracker.take(at(4)).unwrap().is_none());
+    let landing: Vec<TaskId> = tracker
+        .landing()
+        .unwrap()
+        .iter()
+        .map(|taken| taken.task.id)
+        .collect();
+    assert_eq!(landing, [first, second]);
+}
+
+#[test]
+fn land_marks_the_task_done_and_the_candidate_landed() {
+    let db = Db::new();
+    let mut store = db.store();
+    let mut tracker = Tracker::new(&mut store);
+    let (id, candidate) = handed(&mut tracker, "a", 0);
+    tracker.take(at(1)).unwrap().unwrap();
+    let done = tracker.land(id, candidate, "rebased", at(2)).unwrap();
+    assert_eq!((done.state, done.candidate), (State::Done, None));
+    let recorded = &tracker.candidates(id).unwrap()[0];
+    assert_eq!(recorded.landed.as_deref(), Some("rebased"));
+    assert_eq!(
+        events(&tracker, id),
+        [Event::Claim, Event::HandOff, Event::Take, Event::Land]
+    );
+    let again = tracker.land(id, candidate, "rebased", at(3));
+    assert!(
+        matches!(
+            again,
+            Err(Error::NotLanding {
+                state: State::Done,
+                ..
+            })
+        ),
+        "{again:?}"
+    );
+}
+
+#[test]
+fn only_a_task_being_landed_with_that_candidate_passes_the_candidate_fence() {
+    let db = Db::new();
+    let mut store = db.store();
+    let mut tracker = Tracker::new(&mut store);
+    let (id, candidate) = handed(&mut tracker, "a", 0);
+    let waiting = tracker.land(id, candidate, "c", at(1));
+    assert!(
+        matches!(
+            waiting,
+            Err(Error::NotLanding {
+                state: State::ReadyToLand,
+                ..
+            })
+        ),
+        "{waiting:?}"
+    );
+    tracker.take(at(1)).unwrap().unwrap();
+    let other = tracker.land(id, CandidateId(candidate.0 + 1), "c", at(2));
+    assert!(matches!(other, Err(Error::NotLanding { .. })), "{other:?}");
+    assert_eq!(task(&tracker, id).state, State::Landing);
+}
+
+#[test]
+fn refusals_are_counted_apart_from_attempts_and_escalate_at_their_own_limit() {
+    let db = Db::new();
+    let mut store = db.store();
+    let mut tracker = Tracker::new(&mut store)
+        .with_max_attempts(10)
+        .with_max_refusals(2);
+    let (id, candidate) = handed(&mut tracker, "a", 0);
+    tracker.take(at(1)).unwrap().unwrap();
+    let refusal = json!({ "refusal": "conflict", "onto": "abc" });
+    let queued = tracker
+        .refuse(id, candidate, &refusal, "the work conflicts", at(2))
+        .unwrap();
+    assert_eq!(
+        (
+            queued.state,
+            queued.refusals,
+            queued.attempt,
+            queued.candidate
+        ),
+        (State::Queued, 1, 1, None)
+    );
+    assert_eq!(tracker.candidates(id).unwrap()[0].refusal, Some(refusal));
+    let second = claim(&mut tracker, 3);
+    assert_eq!(second.attempt, 2);
+    let (_, candidate) = tracker.hand_off(id, 2, &hand_off_of("a-2"), at(3)).unwrap();
+    tracker.take(at(4)).unwrap().unwrap();
+    let stuck = tracker
+        .refuse(
+            id,
+            candidate,
+            &json!({ "refusal": "failed" }),
+            "suite failed",
+            at(5),
+        )
+        .unwrap();
+    assert_eq!(
+        (stuck.state, stuck.refusals, stuck.attempt),
+        (State::Stuck, 2, 2)
+    );
+    assert_eq!(*events(&tracker, id).last().unwrap(), Event::Escalate);
+}
+
+#[test]
+fn put_backs_retry_without_counting_a_refusal_then_escalate_with_the_reason() {
+    let db = Db::new();
+    let mut store = db.store();
+    let mut tracker = Tracker::new(&mut store).with_max_put_backs(3);
+    let (id, candidate) = handed(&mut tracker, "a", 0);
+    let why = json!({ "refusal": "no_verdict", "check": "suite", "why": "out of memory" });
+    for round in 1..=2 {
+        tracker.take(at(round)).unwrap().unwrap();
+        let back = tracker
+            .put_back(id, candidate, &why, "no verdict", at(round))
+            .unwrap();
+        assert_eq!(
+            (back.state, back.refusals, back.candidate),
+            (State::ReadyToLand, 0, Some(candidate))
+        );
+        let recorded = &tracker.candidates(id).unwrap()[0];
+        assert_eq!(
+            (recorded.put_backs, &recorded.refusal),
+            (round as u32, &None)
+        );
+    }
+    tracker.take(at(3)).unwrap().unwrap();
+    let stuck = tracker
+        .put_back(id, candidate, &why, "no verdict", at(3))
+        .unwrap();
+    assert_eq!((stuck.state, stuck.refusals), (State::Stuck, 0));
+    assert_eq!(tracker.candidates(id).unwrap()[0].refusal, Some(why));
+    assert_eq!(
+        events(&tracker, id),
+        [
+            Event::Claim,
+            Event::HandOff,
+            Event::Take,
+            Event::PutBack,
+            Event::Take,
+            Event::PutBack,
+            Event::Take,
+            Event::Escalate
+        ]
+    );
+}
+
+#[test]
+fn claim_waits_once_ten_tasks_wait_to_land_and_resumes_when_one_lands() {
+    let db = Db::new();
+    let mut store = db.store();
+    let mut tracker = Tracker::new(&mut store);
+    let mut handed_off = Vec::new();
+    for n in 0..10 {
+        handed_off.push(handed(&mut tracker, &format!("t{n}"), n));
+    }
+    tracker.add("next", "", "task", at(20)).unwrap();
+    assert_eq!(
+        tracker.claim("lane", TTL, at(21)).unwrap(),
+        Err(Wait::QueueFull)
+    );
+    let (id, candidate) = handed_off[0];
+    tracker.take(at(22)).unwrap().unwrap();
+    assert_eq!(
+        tracker.claim("lane", TTL, at(22)).unwrap(),
+        Err(Wait::QueueFull)
+    );
+    tracker.land(id, candidate, "c", at(23)).unwrap();
+    assert!(tracker.claim("lane", TTL, at(24)).unwrap().is_ok());
+}
+
+#[test]
+fn the_queue_cap_is_configurable_and_an_empty_queue_still_says_empty() {
+    let db = Db::new();
+    let mut store = db.store();
+    let mut tracker = Tracker::new(&mut store).with_queue_cap(1);
+    handed(&mut tracker, "a", 0);
+    assert_eq!(tracker.claim("lane", TTL, at(1)).unwrap(), Err(Wait::Empty));
+    tracker.add("b", "", "task", at(2)).unwrap();
+    assert_eq!(
+        tracker.claim("lane", TTL, at(3)).unwrap(),
+        Err(Wait::QueueFull)
+    );
+}
+
+#[test]
+fn parking_or_dropping_a_waiting_candidate_lets_go_of_it_and_keeps_its_row() {
+    let db = Db::new();
+    let mut store = db.store();
+    let mut tracker = Tracker::new(&mut store);
+    let (parked, _) = handed(&mut tracker, "a", 0);
+    let (dropped, _) = handed(&mut tracker, "b", 1);
+    let task = tracker.park(parked, "later", at(2)).unwrap();
+    assert_eq!((task.state, task.candidate), (State::Parked, None));
+    let task = tracker.drop_task(dropped, "no", at(2)).unwrap();
+    assert_eq!((task.state, task.candidate), (State::Dropped, None));
+    assert_eq!(tracker.candidates(parked).unwrap().len(), 1);
+    assert_eq!(tracker.candidates(dropped).unwrap().len(), 1);
+    assert!(tracker.take(at(3)).unwrap().is_none());
+    let unparked = tracker.unpark(parked, "", at(4)).unwrap();
+    assert_eq!(unparked.state, State::Queued);
+}
+
+#[test]
+fn the_previous_candidate_is_the_newest_one_from_a_lower_attempt() {
+    let db = Db::new();
+    let mut store = db.store();
+    let mut tracker = Tracker::new(&mut store).with_max_refusals(5);
+    let (id, candidate) = handed(&mut tracker, "a", 0);
+    tracker.take(at(1)).unwrap().unwrap();
+    tracker
+        .refuse(id, candidate, &json!({ "refusal": "conflict" }), "", at(2))
+        .unwrap();
+    let second = claim(&mut tracker, 3);
+    let previous = tracker::previous_candidate(store.sql(), id, second.attempt)
+        .unwrap()
+        .unwrap();
+    assert_eq!((previous.attempt, previous.commit.as_str()), (1, "a-1"));
+    assert!(
+        tracker::previous_candidate(store.sql(), id, 1)
+            .unwrap()
+            .is_none()
+    );
+}

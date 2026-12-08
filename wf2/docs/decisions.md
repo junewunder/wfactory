@@ -77,3 +77,7 @@ There is no graceful shutdown to get wrong. Sessions and checks are jobs of thei
 ## A factory is a crate
 
 Chosen by the owner. A factory is a small Rust program that names its kinds of task and the function that works each, and builds its own command-line tool with every `wf` command in it. The compiler checks a factory's program, and the types carry the rule that only checked work can land. The cost: a Rust toolchain wherever a factory is built.
+
+## A handed-off candidate is a row, and its task says whether it is live
+
+A lane that passed its gate hands the candidate to a lander instead of landing it. The candidate gets a row of its own (commit, base, landing checks, why it was refused, what landed) but no state: the task is in `ready_to_land`, `landing` or `recalling` exactly when it points at one, which a CHECK holds. A second state on the candidate would be a second copy of one fact. Refusals are counted apart from attempts, because a refused landing is the lander's verdict on good work, not a failed try. Lanes stop claiming while ten tasks wait to land, so work does not pile up behind a slow lander.

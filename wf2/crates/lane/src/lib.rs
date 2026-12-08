@@ -79,6 +79,9 @@ pub struct Settings {
     pub stop_timeout: Duration,
     pub git_limit: Duration,
     pub max_attempts: u32,
+    pub max_refusals: u32,
+    pub max_put_backs: u32,
+    pub queue_cap: u32,
 }
 
 impl Settings {
@@ -91,6 +94,9 @@ impl Settings {
             stop_timeout: DEFAULT_STOP_TIMEOUT,
             git_limit: DEFAULT_GIT_LIMIT,
             max_attempts: tracker::DEFAULT_MAX_ATTEMPTS,
+            max_refusals: tracker::DEFAULT_MAX_REFUSALS,
+            max_put_backs: tracker::DEFAULT_MAX_PUT_BACKS,
+            queue_cap: tracker::DEFAULT_QUEUE_CAP,
         }
     }
 }

@@ -7,22 +7,31 @@ use std::str::FromStr;
 
 use jiff::{SignedDuration, Timestamp};
 use machines::Machine;
-use machines::task::{Event, State, after_handback};
+use machines::task::{Event, State, after_handback, after_refusal, holds_a_candidate};
 use rusqlite::{Connection, OptionalExtension, Row, params};
-use serde_json::json;
+use serde_json::{Value, json};
 use store::{Change, Store};
 
 pub use crate::error::Error;
-pub use crate::types::{Claim, Task, TaskId, Transition, Wait};
+pub use crate::types::{
+    Candidate, CandidateId, Claim, HandOff, Taken, Task, TaskId, Transition, Wait,
+};
 
 pub const DEFAULT_MAX_ATTEMPTS: u32 = 3;
+pub const DEFAULT_MAX_REFUSALS: u32 = 3;
+pub const DEFAULT_MAX_PUT_BACKS: u32 = 3;
+pub const DEFAULT_QUEUE_CAP: u32 = 10;
 pub const TRACKER_ACTOR: &str = "tracker";
+pub const LANDER_ACTOR: &str = "lander";
 pub const OWNER_ACTOR: &str = "owner";
 pub const LEASE_EXPIRED: &str = "lease expired";
 
 pub struct Tracker<'store> {
     store: &'store mut Store,
     max_attempts: u32,
+    max_refusals: u32,
+    max_put_backs: u32,
+    queue_cap: u32,
 }
 
 struct Hold {
@@ -30,12 +39,36 @@ struct Hold {
     until: Timestamp,
 }
 
+enum Keeps {
+    Nothing,
+    Lease(Hold),
+    Candidate(CandidateId),
+}
+
 impl<'store> Tracker<'store> {
     pub fn new(store: &'store mut Store) -> Tracker<'store> {
         Tracker {
             store,
             max_attempts: DEFAULT_MAX_ATTEMPTS,
+            max_refusals: DEFAULT_MAX_REFUSALS,
+            max_put_backs: DEFAULT_MAX_PUT_BACKS,
+            queue_cap: DEFAULT_QUEUE_CAP,
         }
+    }
+
+    pub fn with_max_refusals(mut self, max_refusals: u32) -> Tracker<'store> {
+        self.max_refusals = max_refusals;
+        self
+    }
+
+    pub fn with_max_put_backs(mut self, max_put_backs: u32) -> Tracker<'store> {
+        self.max_put_backs = max_put_backs;
+        self
+    }
+
+    pub fn with_queue_cap(mut self, queue_cap: u32) -> Tracker<'store> {
+        self.queue_cap = queue_cap;
+        self
     }
 
     pub fn with_max_attempts(mut self, max_attempts: u32) -> Tracker<'store> {
@@ -89,6 +122,7 @@ impl<'store> Tracker<'store> {
     ) -> Result<Result<Claim, Wait>, Error> {
         let until = lease_until(now, ttl)?;
         let max_attempts = self.max_attempts;
+        let queue_cap = self.queue_cap;
         let mut change = self.begin()?;
         let lapsed: Vec<(i64, i64)> = change
             .sql()
@@ -113,7 +147,7 @@ impl<'store> Tracker<'store> {
                 TRACKER_ACTOR,
                 LEASE_EXPIRED,
                 now,
-                None,
+                Keeps::Nothing,
             )?;
         }
         let next: Option<i64> = change
@@ -124,8 +158,14 @@ impl<'store> Tracker<'store> {
                 |row| row.get(0),
             )
             .optional()?;
+        let waiting: i64 = change.sql().query_row(
+            "SELECT count(*) FROM task WHERE state IN ('ready_to_land', 'landing', 'recalling')",
+            [],
+            |row| row.get(0),
+        )?;
         let outcome = match next {
             None => Err(Wait::Empty),
+            Some(_) if waiting >= i64::from(queue_cap) => Err(Wait::QueueFull),
             Some(id) => {
                 let hold = Hold {
                     holder: holder.to_owned(),
@@ -138,7 +178,7 @@ impl<'store> Tracker<'store> {
                     holder,
                     "",
                     now,
-                    Some(hold),
+                    Keeps::Lease(hold),
                 )?;
                 Ok(Claim {
                     attempt: task.attempt,
@@ -171,7 +211,7 @@ impl<'store> Tracker<'store> {
             &holder,
             "",
             now,
-            Some(hold),
+            Keeps::Lease(hold),
         )?;
         change.commit()?;
         Ok(task)
@@ -225,9 +265,249 @@ impl<'store> Tracker<'store> {
         let mut change = self.begin()?;
         let (task, holder) = fenced(change.sql(), id, attempt, now)?;
         let event = pick(&task);
-        let task = apply(&mut change, task.id, event, &holder, note, now, None)?;
+        let task = apply(
+            &mut change,
+            task.id,
+            event,
+            &holder,
+            note,
+            now,
+            Keeps::Nothing,
+        )?;
         change.commit()?;
         Ok(task)
+    }
+
+    pub fn hand_off(
+        &mut self,
+        id: TaskId,
+        attempt: u32,
+        hand_off: &HandOff,
+        now: Timestamp,
+    ) -> Result<(Task, CandidateId), Error> {
+        let mut change = self.begin()?;
+        let (task, holder) = fenced(change.sql(), id, attempt, now)?;
+        change.sql().execute(
+            "INSERT INTO candidate (task, attempt, commit_sha, base, handed_at, checked, checks)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+            params![
+                task.id.0,
+                attempt,
+                hand_off.commit,
+                hand_off.base,
+                now.as_millisecond(),
+                hand_off.checked.to_string(),
+                hand_off.checks.to_string()
+            ],
+        )?;
+        let candidate = CandidateId(change.sql().last_insert_rowid());
+        let note = format!("candidate {candidate} at {}", hand_off.commit);
+        let task = apply(
+            &mut change,
+            task.id,
+            Event::HandOff,
+            &holder,
+            &note,
+            now,
+            Keeps::Candidate(candidate),
+        )?;
+        change.commit()?;
+        Ok((task, candidate))
+    }
+
+    pub fn take(&mut self, now: Timestamp) -> Result<Option<Taken>, Error> {
+        let mut change = self.begin()?;
+        let next: Option<(i64, i64, i64)> = change
+            .sql()
+            .query_row(
+                "SELECT task.id, task.attempt, candidate.id FROM task JOIN candidate ON candidate.id = task.candidate
+                 WHERE task.state = 'ready_to_land' ORDER BY candidate.id LIMIT 1",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            )
+            .optional()?;
+        let Some((id, attempt, candidate)) = next else {
+            change.commit()?;
+            return Ok(None);
+        };
+        change.sql().execute(
+            "UPDATE candidate SET steps_from = (
+               SELECT coalesce(max(seq) + 1, 0) FROM effect WHERE task = ?1 AND attempt = ?2
+             ) WHERE id = ?3",
+            params![id, attempt, candidate],
+        )?;
+        let task = apply(
+            &mut change,
+            TaskId(id),
+            Event::Take,
+            LANDER_ACTOR,
+            "",
+            now,
+            Keeps::Nothing,
+        )?;
+        let candidate = load_candidate(change.sql(), CandidateId(candidate))?;
+        change.commit()?;
+        Ok(Some(Taken { task, candidate }))
+    }
+
+    pub fn landing(&self) -> Result<Vec<Taken>, Error> {
+        let conn = self.store.sql();
+        let rows: Vec<TaskRow> = conn
+            .prepare(&format!(
+                "SELECT {TASK_COLUMNS} FROM task WHERE state IN ('landing', 'recalling') ORDER BY candidate"
+            ))?
+            .query_map([], TaskRow::read)?
+            .collect::<Result<_, _>>()?;
+        rows.into_iter()
+            .map(|row| {
+                let task = row.into_task()?;
+                let id = task.candidate.ok_or(Error::LandingWithoutCandidate {
+                    id: task.id,
+                    event: Event::Take,
+                    state: task.state,
+                })?;
+                Ok(Taken {
+                    candidate: load_candidate(conn, id)?,
+                    task,
+                })
+            })
+            .collect()
+    }
+
+    pub fn land(
+        &mut self,
+        id: TaskId,
+        candidate: CandidateId,
+        commit: &str,
+        now: Timestamp,
+    ) -> Result<Task, Error> {
+        let mut change = self.begin()?;
+        fence_candidate(change.sql(), id, candidate)?;
+        change.sql().execute(
+            "UPDATE candidate SET landed = ?1 WHERE id = ?2",
+            params![commit, candidate.0],
+        )?;
+        let note = format!("landed {commit}");
+        let task = apply(
+            &mut change,
+            id,
+            Event::Land,
+            LANDER_ACTOR,
+            &note,
+            now,
+            Keeps::Nothing,
+        )?;
+        change.commit()?;
+        Ok(task)
+    }
+
+    pub fn refuse(
+        &mut self,
+        id: TaskId,
+        candidate: CandidateId,
+        refusal: &Value,
+        note: &str,
+        now: Timestamp,
+    ) -> Result<Task, Error> {
+        let max_refusals = self.max_refusals;
+        let mut change = self.begin()?;
+        let task = fence_candidate(change.sql(), id, candidate)?;
+        let refusals = task.refusals.saturating_add(1);
+        change.sql().execute(
+            "UPDATE candidate SET refusal = ?1 WHERE id = ?2",
+            params![refusal.to_string(), candidate.0],
+        )?;
+        change.sql().execute(
+            "UPDATE task SET refusals = ?1 WHERE id = ?2",
+            params![refusals, id.0],
+        )?;
+        let event = after_refusal(refusals, max_refusals);
+        let task = apply(
+            &mut change,
+            id,
+            event,
+            LANDER_ACTOR,
+            note,
+            now,
+            Keeps::Nothing,
+        )?;
+        change.commit()?;
+        Ok(task)
+    }
+
+    pub fn put_back(
+        &mut self,
+        id: TaskId,
+        candidate: CandidateId,
+        why: &Value,
+        note: &str,
+        now: Timestamp,
+    ) -> Result<Task, Error> {
+        let max_put_backs = self.max_put_backs;
+        let mut change = self.begin()?;
+        fence_candidate(change.sql(), id, candidate)?;
+        let put_backs = load_candidate(change.sql(), candidate)?
+            .put_backs
+            .saturating_add(1);
+        change.sql().execute(
+            "UPDATE candidate SET put_backs = ?1 WHERE id = ?2",
+            params![put_backs, candidate.0],
+        )?;
+        let event = if put_backs >= max_put_backs {
+            change.sql().execute(
+                "UPDATE candidate SET refusal = ?1 WHERE id = ?2",
+                params![why.to_string(), candidate.0],
+            )?;
+            Event::Escalate
+        } else {
+            Event::PutBack
+        };
+        let task = apply(
+            &mut change,
+            id,
+            event,
+            LANDER_ACTOR,
+            note,
+            now,
+            Keeps::Nothing,
+        )?;
+        change.commit()?;
+        Ok(task)
+    }
+
+    pub fn stop(
+        &mut self,
+        id: TaskId,
+        candidate: CandidateId,
+        note: &str,
+        now: Timestamp,
+    ) -> Result<Task, Error> {
+        let mut change = self.begin()?;
+        fence_candidate(change.sql(), id, candidate)?;
+        let task = apply(
+            &mut change,
+            id,
+            Event::Stop,
+            LANDER_ACTOR,
+            note,
+            now,
+            Keeps::Nothing,
+        )?;
+        change.commit()?;
+        Ok(task)
+    }
+
+    pub fn candidates(&self, id: TaskId) -> Result<Vec<Candidate>, Error> {
+        load(self.store.sql(), id)?;
+        let rows: Vec<CandidateRow> = self
+            .store
+            .sql()
+            .prepare(&format!(
+                "SELECT {CANDIDATE_COLUMNS} FROM candidate WHERE task = ?1 ORDER BY id"
+            ))?
+            .query_map(params![id.0], CandidateRow::read)?
+            .collect::<Result<_, _>>()?;
+        rows.into_iter().map(CandidateRow::into_candidate).collect()
     }
 
     pub fn requeue(&mut self, id: TaskId, note: &str, now: Timestamp) -> Result<Task, Error> {
@@ -254,7 +534,15 @@ impl<'store> Tracker<'store> {
         now: Timestamp,
     ) -> Result<Task, Error> {
         let mut change = self.begin()?;
-        let task = apply(&mut change, id, event, OWNER_ACTOR, note, now, None)?;
+        let task = apply(
+            &mut change,
+            id,
+            event,
+            OWNER_ACTOR,
+            note,
+            now,
+            Keeps::Nothing,
+        )?;
         change.commit()?;
         Ok(task)
     }
@@ -320,6 +608,41 @@ pub fn fence(conn: &Connection, id: TaskId, attempt: u32, now: Timestamp) -> Res
     fenced(conn, id, attempt, now).map(|(task, _)| task)
 }
 
+pub fn fence_candidate(
+    conn: &Connection,
+    id: TaskId,
+    candidate: CandidateId,
+) -> Result<Task, Error> {
+    let task = load(conn, id)?;
+    if matches!(task.state, State::Landing | State::Recalling) && task.candidate == Some(candidate)
+    {
+        Ok(task)
+    } else {
+        Err(Error::NotLanding {
+            id,
+            candidate,
+            state: task.state,
+        })
+    }
+}
+
+pub fn previous_candidate(
+    conn: &Connection,
+    id: TaskId,
+    attempt: u32,
+) -> Result<Option<Candidate>, Error> {
+    conn.query_row(
+        &format!(
+            "SELECT {CANDIDATE_COLUMNS} FROM candidate WHERE task = ?1 AND attempt < ?2 ORDER BY attempt DESC LIMIT 1"
+        ),
+        params![id.0, attempt],
+        CandidateRow::read,
+    )
+    .optional()?
+    .map(CandidateRow::into_candidate)
+    .transpose()
+}
+
 fn fenced(
     tx: &Connection,
     id: TaskId,
@@ -352,34 +675,43 @@ fn apply(
     actor: &str,
     note: &str,
     now: Timestamp,
-    hold: Option<Hold>,
+    keeps: Keeps,
 ) -> Result<Task, Error> {
     let before = load(change.sql(), id)?;
     let attempt = match event {
         Event::Claim => before.attempt.saturating_add(1),
         _ => before.attempt,
     };
-    let to = change.transition(
-        id.0,
-        before.state,
-        event,
-        actor,
-        note,
-        json!({ ATTEMPT: attempt }),
-        now,
-    )?;
-    let (holder, lease_until) = match (to, hold) {
-        (State::Claimed, Some(hold)) => (Some(hold.holder), Some(hold.until)),
-        (State::Claimed, None) => return Err(Error::ClaimWithoutLease { id, event }),
-        _ => (None, None),
+    let to = machines::step(before.state, event).map_err(Error::Illegal)?;
+    let (holder, lease_until, candidate) = match (to, keeps) {
+        (State::Claimed, Keeps::Lease(hold)) => (Some(hold.holder), Some(hold.until), None),
+        (State::Claimed, _) => return Err(Error::ClaimWithoutLease { id, event }),
+        (to, Keeps::Candidate(candidate)) if holds_a_candidate(to) => (None, None, Some(candidate)),
+        (to, _) if holds_a_candidate(to) => match before.candidate {
+            Some(candidate) => (None, None, Some(candidate)),
+            None => {
+                return Err(Error::LandingWithoutCandidate {
+                    id,
+                    event,
+                    state: to,
+                });
+            }
+        },
+        _ => (None, None, None),
     };
+    let mut detail = json!({ ATTEMPT: attempt });
+    if let Some(shown) = candidate.or(before.candidate) {
+        detail[CANDIDATE] = json!(shown.0);
+    }
+    change.transition(id.0, before.state, event, actor, note, detail, now)?;
     change.sql().execute(
-        "UPDATE task SET state = ?1, attempt = ?2, holder = ?3, lease_until = ?4 WHERE id = ?5",
+        "UPDATE task SET state = ?1, attempt = ?2, holder = ?3, lease_until = ?4, candidate = ?5 WHERE id = ?6",
         params![
             to.to_string(),
             attempt,
             holder,
             lease_until.map(Timestamp::as_millisecond),
+            candidate.map(|candidate| candidate.0),
             id.0
         ],
     )?;
@@ -388,13 +720,95 @@ fn apply(
         attempt,
         holder,
         lease_until,
+        candidate,
         ..before
     })
 }
 
 const ATTEMPT: &str = "attempt";
+const CANDIDATE: &str = "candidate";
 
-const TASK_COLUMNS: &str = "id, title, body, kind, state, attempt, holder, lease_until, created_at";
+const TASK_COLUMNS: &str =
+    "id, title, body, kind, state, attempt, holder, lease_until, created_at, refusals, candidate";
+
+const CANDIDATE_COLUMNS: &str = "id, task, attempt, commit_sha, base, handed_at, checked, checks, refusal, landed, put_backs, steps_from";
+
+pub fn load_candidate(conn: &Connection, id: CandidateId) -> Result<Candidate, Error> {
+    conn.query_row(
+        &format!("SELECT {CANDIDATE_COLUMNS} FROM candidate WHERE id = ?1"),
+        params![id.0],
+        CandidateRow::read,
+    )
+    .optional()?
+    .ok_or(Error::NoSuchCandidate(id))?
+    .into_candidate()
+}
+
+struct CandidateRow {
+    id: i64,
+    task: i64,
+    attempt: i64,
+    commit: String,
+    base: String,
+    handed_at: i64,
+    checked: String,
+    checks: String,
+    refusal: Option<String>,
+    landed: Option<String>,
+    put_backs: i64,
+    steps_from: Option<i64>,
+}
+
+impl CandidateRow {
+    fn read(row: &Row<'_>) -> rusqlite::Result<CandidateRow> {
+        Ok(CandidateRow {
+            id: row.get(0)?,
+            task: row.get(1)?,
+            attempt: row.get(2)?,
+            commit: row.get(3)?,
+            base: row.get(4)?,
+            handed_at: row.get(5)?,
+            checked: row.get(6)?,
+            checks: row.get(7)?,
+            refusal: row.get(8)?,
+            landed: row.get(9)?,
+            put_backs: row.get(10)?,
+            steps_from: row.get(11)?,
+        })
+    }
+
+    fn into_candidate(self) -> Result<Candidate, Error> {
+        let task = TaskId(self.task);
+        Ok(Candidate {
+            id: CandidateId(self.id),
+            task,
+            attempt: count(task, "candidate.attempt", self.attempt)?,
+            handed_at: timestamp(task, "candidate.handed_at", self.handed_at)?,
+            checked: json_of(task, "candidate.checked", &self.checked)?,
+            checks: json_of(task, "candidate.checks", &self.checks)?,
+            refusal: self
+                .refusal
+                .map(|text| json_of(task, "candidate.refusal", &text))
+                .transpose()?,
+            put_backs: count(task, "candidate.put_backs", self.put_backs)?,
+            steps_from: self
+                .steps_from
+                .map(|seq| count(task, "candidate.steps_from", seq))
+                .transpose()?,
+            commit: self.commit,
+            base: self.base,
+            landed: self.landed,
+        })
+    }
+}
+
+fn json_of(id: TaskId, column: &'static str, text: &str) -> Result<Value, Error> {
+    serde_json::from_str(text).map_err(|_| Error::Corrupt {
+        id,
+        column,
+        value: text.to_owned(),
+    })
+}
 
 fn load(conn: &Connection, id: TaskId) -> Result<Task, Error> {
     conn.query_row(
@@ -417,6 +831,8 @@ struct TaskRow {
     holder: Option<String>,
     lease_until: Option<i64>,
     created_at: i64,
+    refusals: i64,
+    candidate: Option<i64>,
 }
 
 impl TaskRow {
@@ -431,6 +847,8 @@ impl TaskRow {
             holder: row.get(6)?,
             lease_until: row.get(7)?,
             created_at: row.get(8)?,
+            refusals: row.get(9)?,
+            candidate: row.get(10)?,
         })
     }
 
@@ -445,6 +863,8 @@ impl TaskRow {
                 .map(|ms| timestamp(id, "lease_until", ms))
                 .transpose()?,
             created_at: timestamp(id, "created_at", self.created_at)?,
+            refusals: count(id, "refusals", self.refusals)?,
+            candidate: self.candidate.map(CandidateId),
             title: self.title,
             body: self.body,
             kind: self.kind,

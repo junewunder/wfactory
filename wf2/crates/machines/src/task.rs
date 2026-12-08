@@ -73,6 +73,10 @@ impl Machine for State {
     ];
 }
 
+pub fn holds_a_candidate(state: State) -> bool {
+    matches!(state, S::ReadyToLand | S::Landing | S::Recalling)
+}
+
 pub fn after_handback(attempt: u32, max_attempts: u32) -> Event {
     if attempt >= max_attempts {
         Event::Escalate

@@ -111,14 +111,14 @@ fn a_newer_schema_is_refused() {
     drop(Store::open(&db.path, id(1)).unwrap());
     rusqlite::Connection::open(&db.path)
         .unwrap()
-        .pragma_update(None, "user_version", 2)
+        .pragma_update(None, "user_version", 3)
         .unwrap();
     let refused = Store::open(&db.path, id(1)).err().unwrap();
     assert!(matches!(
         refused,
         Error::SchemaTooNew {
-            found: 2,
-            supported: 1
+            found: 3,
+            supported: 2
         }
     ));
 }
@@ -272,4 +272,48 @@ fn a_step_is_one_row_per_task_attempt_and_seq_and_a_submission_names_its_step() 
         db.count("SELECT count(*) FROM job WHERE tag IS NOT NULL"),
         0
     );
+}
+
+#[test]
+fn a_task_holds_a_candidate_exactly_while_it_is_ready_to_land_landing_or_recalling() {
+    use machines::task::{State, holds_a_candidate};
+    use strum::IntoEnumIterator;
+    let db = Db::new();
+    let store = Store::open(&db.path, id(1)).unwrap();
+    let conn = store.sql();
+    conn.execute(
+        "INSERT INTO task (title, state, created_at) VALUES ('t', 'queued', 0)",
+        [],
+    )
+    .unwrap();
+    conn.execute(
+        "INSERT INTO candidate (task, attempt, commit_sha, base, handed_at, checked, checks) VALUES (1, 1, 'c', 'b', 0, '{}', '[]')",
+        [],
+    )
+    .unwrap();
+    for state in State::iter() {
+        let lease = (state == State::Claimed).then_some(9);
+        let holder = lease.map(|_| "lane");
+        let set = |candidate: Option<i64>| {
+            conn.execute(
+                "UPDATE task SET state = ?1, holder = ?2, lease_until = ?3, candidate = ?4 WHERE id = 1",
+                rusqlite::params![state.to_string(), holder, lease, candidate],
+            )
+        };
+        assert_eq!(
+            set(Some(1)).is_ok(),
+            holds_a_candidate(state),
+            "{state} with a candidate"
+        );
+        assert_eq!(
+            set(None).is_ok(),
+            !holds_a_candidate(state),
+            "{state} without a candidate"
+        );
+    }
+    let refused_and_landed = conn.execute(
+        "UPDATE candidate SET refusal = '{}', landed = 'c' WHERE id = 1",
+        [],
+    );
+    assert!(refused_and_landed.is_err());
 }

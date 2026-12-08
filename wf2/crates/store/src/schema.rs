@@ -8,7 +8,7 @@ use crate::{BUSY_TIMEOUT, Error};
 
 const OPEN_RETRY: Duration = Duration::from_millis(20);
 
-pub const VERSION: i64 = 1;
+pub const VERSION: i64 = 2;
 
 pub const STORE_ID_KEY: &str = "store_id";
 
@@ -74,6 +74,29 @@ CREATE TABLE submission (
 PRAGMA user_version = 1;
 ";
 
+const VERSION_2: &str = "
+CREATE TABLE candidate (
+  id INTEGER PRIMARY KEY,
+  task INTEGER NOT NULL REFERENCES task(id),
+  attempt INTEGER NOT NULL,
+  commit_sha TEXT NOT NULL,
+  base TEXT NOT NULL,
+  handed_at INTEGER NOT NULL,
+  checked TEXT NOT NULL,
+  checks TEXT NOT NULL,
+  refusal TEXT,
+  landed TEXT,
+  put_backs INTEGER NOT NULL DEFAULT 0,
+  steps_from INTEGER,
+  UNIQUE (task, attempt),
+  CHECK (refusal IS NULL OR landed IS NULL)
+) STRICT;
+ALTER TABLE task ADD COLUMN refusals INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE task ADD COLUMN candidate INTEGER REFERENCES candidate(id)
+  CHECK ((state IN ('ready_to_land', 'landing', 'recalling')) = (candidate IS NOT NULL));
+PRAGMA user_version = 2;
+";
+
 pub fn open(path: &Path, id_if_new: Uuid) -> Result<(Connection, Uuid), Error> {
     let tries = BUSY_TIMEOUT.as_millis() / OPEN_RETRY.as_millis();
     let mut tried = 0;
@@ -109,7 +132,9 @@ fn migrate(conn: &mut Connection, id_if_new: Uuid) -> Result<Uuid, Error> {
                 "INSERT INTO meta (key, value) VALUES (?1, ?2)",
                 params![STORE_ID_KEY, id_if_new.to_string()],
             )?;
+            tx.execute_batch(VERSION_2)?;
         }
+        1 => tx.execute_batch(VERSION_2)?,
         VERSION => {}
         found if found > VERSION => {
             return Err(Error::SchemaTooNew {
@@ -137,4 +162,49 @@ fn migrate(conn: &mut Connection, id_if_new: Uuid) -> Result<Uuid, Error> {
     };
     tx.commit()?;
     Ok(id)
+}
+
+#[cfg(test)]
+mod tests {
+    use rusqlite::{Connection, params};
+    use uuid::Uuid;
+
+    use super::{STORE_ID_KEY, VERSION, VERSION_1, open};
+
+    #[test]
+    fn a_file_at_version_1_gains_the_candidate_table_and_keeps_its_tasks() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("state.db");
+        let old = Connection::open(&path).unwrap();
+        old.execute_batch(VERSION_1).unwrap();
+        old.execute(
+            "INSERT INTO meta (key, value) VALUES (?1, ?2)",
+            params![STORE_ID_KEY, Uuid::from_u128(7).to_string()],
+        )
+        .unwrap();
+        old.execute(
+            "INSERT INTO task (title, state, attempt, holder, lease_until, created_at) VALUES ('held', 'claimed', 2, 'lane', 9, 0)",
+            [],
+        )
+        .unwrap();
+        drop(old);
+        let (conn, id) = open(&path, Uuid::from_u128(8)).unwrap();
+        assert_eq!(id, Uuid::from_u128(7));
+        let version: i64 = conn
+            .pragma_query_value(None, "user_version", |row| row.get(0))
+            .unwrap();
+        assert_eq!(version, VERSION);
+        let kept: (String, i64, i64, Option<i64>) = conn
+            .query_row(
+                "SELECT state, attempt, refusals, candidate FROM task WHERE id = 1",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+            )
+            .unwrap();
+        assert_eq!(kept, (String::from("claimed"), 2, 0, None));
+        let candidates: i64 = conn
+            .query_row("SELECT count(*) FROM candidate", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(candidates, 0);
+    }
 }

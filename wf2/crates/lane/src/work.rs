@@ -192,6 +192,7 @@ pub fn work(setup: &mut Setup<'_>, programs: &Programs, mode: Mode) -> Result<Ve
         let now = setup.clock.now();
         let claimed = Tracker::new(setup.store)
             .with_max_attempts(setup.settings.max_attempts)
+            .with_queue_cap(setup.settings.queue_cap)
             .claim(&setup.settings.holder, setup.settings.lease_ttl, now)?;
         match (claimed, mode) {
             (Ok(claim), Mode::Once) => {
@@ -201,6 +202,14 @@ pub fn work(setup: &mut Setup<'_>, programs: &Programs, mode: Mode) -> Result<Ve
             (Ok(claim), _) => settled.push(work_one(setup, programs, &claim)),
             (Err(Wait::Empty), Mode::Once | Mode::UntilEmpty) => return Ok(settled),
             (Err(Wait::Empty), Mode::Forever { idle }) => setup.clock.sleep(idle),
+            (Err(Wait::QueueFull), Mode::Forever { idle }) => {
+                tracing::info!(name: "lane.queue_full", holder = setup.settings.holder, "lane.queue_full");
+                setup.clock.sleep(idle);
+            }
+            (Err(Wait::QueueFull), Mode::Once | Mode::UntilEmpty) => {
+                tracing::info!(name: "lane.queue_full", holder = setup.settings.holder, "lane.queue_full");
+                setup.clock.sleep(setup.settings.poll);
+            }
         }
     }
 }

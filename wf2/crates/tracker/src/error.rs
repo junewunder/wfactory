@@ -1,7 +1,7 @@
 use machines::Illegal;
 use machines::task::State;
 
-use crate::TaskId;
+use crate::{CandidateId, TaskId};
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
@@ -39,6 +39,20 @@ pub enum Error {
         id: TaskId,
         event: machines::task::Event,
     },
+    #[error("task {id}: entering {state} by {event} needs a candidate")]
+    LandingWithoutCandidate {
+        id: TaskId,
+        event: machines::task::Event,
+        state: State,
+    },
+    #[error("task {id}: candidate {candidate} is no longer being landed (the task is {state})")]
+    NotLanding {
+        id: TaskId,
+        candidate: CandidateId,
+        state: State,
+    },
+    #[error("candidate {0}: no such candidate")]
+    NoSuchCandidate(CandidateId),
     #[error(transparent)]
     Store(store::Error),
     #[error("the state database: {0}")]
