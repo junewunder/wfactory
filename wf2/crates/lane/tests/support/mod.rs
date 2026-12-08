@@ -65,6 +65,7 @@ pub fn exited(code: i32) -> Observed {
 
 #[derive(Debug, Clone, Default)]
 pub struct SessionPlan {
+    pub git_first: Vec<Vec<String>>,
     pub greeting: Option<String>,
     pub writes: Vec<(String, String)>,
     pub renames: Vec<(String, String)>,
@@ -276,6 +277,10 @@ impl Harness {
 }
 
 fn act(plan: &SessionPlan, spec: &JobSpec, db: &Path, now: Timestamp) {
+    for args in &plan.git_first {
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        git(&spec.dir, &args);
+    }
     if let Some(greeting) = &plan.greeting {
         std::fs::write(spec.dir.join(GREETING), greeting).unwrap();
     }

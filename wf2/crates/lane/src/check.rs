@@ -227,6 +227,8 @@ struct CheckRecord {
     reused_from: Option<i64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     output_tail: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    diffed_from: Option<String>,
 }
 
 impl Cx<'_> {
@@ -304,12 +306,19 @@ impl Cx<'_> {
             commit: candidate.commit(),
         };
         self.step("check", &input, |cx, _| {
-            let since_base = format!("{}...{}", workspace.base, candidate.commit());
+            let diffed_from = cx.own_changes_start(&workspace.base, candidate.commit())?;
             let listed = cx
                 .git()
                 .run(
                     &cx.repo.root,
-                    &["diff", "--name-only", "--no-renames", "-z", &since_base],
+                    &[
+                        "diff",
+                        "--name-only",
+                        "--no-renames",
+                        "-z",
+                        &diffed_from,
+                        candidate.commit(),
+                    ],
                 )
                 .map_err(Error::from)?;
             let changed: Vec<String> = listed
@@ -317,10 +326,25 @@ impl Cx<'_> {
                 .filter(|path| !path.is_empty())
                 .map(String::from)
                 .collect();
-            let record = judge_changes(may_change, &changed);
+            let record = CheckRecord {
+                diffed_from: Some(diffed_from),
+                ..judge_changes(may_change, &changed)
+            };
             cx.log_check(MAY_CHANGE_CHECK, &record, 0);
             Ok(record)
         })
+    }
+
+    fn own_changes_start(&self, base: &str, commit: &str) -> Result<String, Error> {
+        let git = self.git();
+        let root = &self.repo.root;
+        let tracking = format!("refs/remotes/{}/{}", self.repo.remote, self.repo.branch);
+        let tip = git.ran(root, &["rev-parse", "--verify", "--quiet", &tracking])?;
+        let upstream = match tip.code {
+            Some(0) => tip.stdout.trim().to_owned(),
+            _ => base.to_owned(),
+        };
+        Ok(git.run(root, &["merge-base", &upstream, commit])?)
     }
 
     fn run_check(
@@ -345,6 +369,7 @@ impl Cx<'_> {
                         job: None,
                         reused_from: None,
                         output_tail: None,
+                        diffed_from: None,
                     };
                     self.log_check(&check.name, &record, 0);
                     return Ok(record);
@@ -364,6 +389,7 @@ impl Cx<'_> {
                         job: None,
                         reused_from: Some(effect),
                         output_tail: None,
+                        diffed_from: None,
                     });
                 }
                 self.launch(
@@ -397,6 +423,7 @@ impl Cx<'_> {
             job: Some(waited.job.id.0),
             reused_from: None,
             output_tail,
+            diffed_from: None,
         };
         self.log_check(&check.name, &record, run_ms(&waited.job));
         Ok(record)
@@ -462,6 +489,7 @@ fn judge_changes(may_change: &MayChange, changed: &[String]) -> CheckRecord {
             job: None,
             reused_from: None,
             output_tail: None,
+            diffed_from: None,
         };
     }
     let mut listed = String::from("Changed outside what this task may change:\n");
@@ -480,6 +508,7 @@ fn judge_changes(may_change: &MayChange, changed: &[String]) -> CheckRecord {
         job: None,
         reused_from: None,
         output_tail: Some(listed),
+        diffed_from: None,
     }
 }
 

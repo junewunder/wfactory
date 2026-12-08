@@ -214,3 +214,98 @@ fn a_work_tree_behind_its_base_counts_only_its_own_changes() {
     .0;
     assert!(matches!(verdict, Verdict::Pass(_)), "{verdict:?}");
 }
+
+fn after_git(commands: &[&[&str]]) -> SessionPlan {
+    SessionPlan {
+        git_first: commands
+            .iter()
+            .map(|args| args.iter().map(|arg| String::from(*arg)).collect())
+            .collect(),
+        ..SessionPlan::done("hello, world")
+    }
+}
+
+fn brought_up_to_date(commands: &[&[&str]]) -> Verdict {
+    let harness = Harness::new();
+    gated_after(
+        &harness,
+        after_git(commands),
+        &only(&[GREETING]),
+        |workspace| {
+            let tip = landed_elsewhere(&harness);
+            assert_ne!(workspace.base, tip);
+            workspace
+        },
+    )
+    .0
+}
+
+#[test]
+fn a_session_that_rebases_onto_a_newer_remote_is_charged_only_for_its_own_changes() {
+    let verdict = brought_up_to_date(&[&["rebase", "-q", "origin/main"]]);
+    assert!(matches!(verdict, Verdict::Pass(_)), "{verdict:?}");
+}
+
+#[test]
+fn a_session_that_merges_a_newer_remote_is_charged_only_for_its_own_changes() {
+    let verdict = brought_up_to_date(&[&[
+        "merge",
+        "-q",
+        "--no-ff",
+        "-m",
+        "bring in the remote",
+        "origin/main",
+    ]]);
+    assert!(matches!(verdict, Verdict::Pass(_)), "{verdict:?}");
+}
+
+#[test]
+fn a_rebased_session_is_still_charged_for_its_own_stray_file() {
+    let harness = Harness::new();
+    let plan = SessionPlan {
+        writes: vec![(String::from("notes.txt"), String::from("stray"))],
+        ..after_git(&[&["rebase", "-q", "origin/main"]])
+    };
+    let verdict = gated_after(&harness, plan, &only(&[GREETING]), |workspace| {
+        landed_elsewhere(&harness);
+        workspace
+    })
+    .0;
+    assert_eq!(
+        refused_for(&verdict).why,
+        outside_what_it_may_change(&["notes.txt"])
+    );
+}
+
+#[test]
+fn without_a_remote_tracking_tip_the_workspace_base_is_diffed_from_and_recorded() {
+    let harness = Harness::new();
+    let plan = SessionPlan {
+        writes: vec![(String::from("notes.txt"), String::from("stray"))],
+        ..SessionPlan::done("hello, world")
+    };
+    let mut base = String::new();
+    let verdict = gated_after(&harness, plan, &only(&[GREETING]), |workspace| {
+        git(
+            &harness.root,
+            &["update-ref", "-d", "refs/remotes/origin/main"],
+        );
+        base.clone_from(&workspace.base);
+        workspace
+    })
+    .0;
+    assert_eq!(
+        refused_for(&verdict).why,
+        outside_what_it_may_change(&["notes.txt"])
+    );
+    let recorded: String = harness
+        .sql()
+        .query_row(
+            "SELECT result FROM effect WHERE kind = 'check' ORDER BY seq LIMIT 1",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    let recorded: serde_json::Value = serde_json::from_str(&recorded).unwrap();
+    assert_eq!(recorded["diffed_from"], base.as_str());
+}
