@@ -33,7 +33,7 @@ pub use crate::check::{
     RunCheck, Verdict, outside_what_it_may_change, verdict_of,
 };
 pub use crate::claude::{
-    BASH_COMMAND_CHARS, ClaudeCode, TOOL_INPUT_CHARS, mcp_config, parse_stream_json,
+    BASH_COMMAND_CHARS, ClaudeCode, PermissionMode, TOOL_INPUT_CHARS, mcp_config, parse_stream_json,
 };
 pub use crate::clock::{Clock, OnSleep, VirtualClock};
 pub use crate::error::Error;
@@ -133,7 +133,15 @@ pub struct Setup<'a> {
     pub state_dir: PathBuf,
     pub settings: Settings,
     pub passed_env: BTreeMap<String, String>,
+    pub prepare: Option<Prepare>,
 }
+
+pub struct PrepareTree<'a> {
+    pub checkout: &'a std::path::Path,
+    pub tree: &'a std::path::Path,
+}
+
+pub type Prepare = fn(&PrepareTree<'_>) -> Result<(), String>;
 
 pub type Program = fn(&mut Cx<'_>, &Task) -> Result<Outcome, Stop>;
 
@@ -162,6 +170,8 @@ pub enum Stop {
     Recalled,
     #[error("gathering {name} failed: {why}")]
     GatherFailed { name: String, why: String },
+    #[error("preparing the work tree {} failed: {why}", tree.display())]
+    PrepareFailed { tree: PathBuf, why: String },
     #[error("no program for kind {kind}")]
     NoProgram { kind: String },
     #[error(transparent)]
@@ -200,6 +210,7 @@ pub struct Cx<'a> {
     state_dir: &'a PathBuf,
     settings: &'a Settings,
     passed_env: &'a BTreeMap<String, String>,
+    prepare: Option<Prepare>,
     task: Task,
     attempt: u32,
     next_seq: u32,
@@ -217,6 +228,7 @@ impl<'a> Cx<'a> {
             state_dir: &setup.state_dir,
             settings: &setup.settings,
             passed_env: &setup.passed_env,
+            prepare: setup.prepare,
             task: claim.task.clone(),
             attempt: claim.attempt,
             next_seq: 0,
@@ -234,6 +246,7 @@ impl<'a> Cx<'a> {
             state_dir: &setup.state_dir,
             settings: &setup.settings,
             passed_env: &setup.passed_env,
+            prepare: setup.prepare,
             task: entry.task.clone(),
             attempt: entry.attempt,
             next_seq: entry.steps_from,

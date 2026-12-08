@@ -160,10 +160,7 @@ impl Harness {
             db,
             os: Arc::new(Scripted::new()),
             clock: Arc::new(VirtualClock::new(start())),
-            worker: ClaudeCode {
-                model: String::from("haiku"),
-                extra_args: Vec::new(),
-            },
+            worker: ClaudeCode::new("haiku"),
             sessions: Arc::new(Mutex::new(VecDeque::new())),
             checks: Arc::new(Mutex::new(BTreeMap::new())),
         };
@@ -192,6 +189,7 @@ impl Harness {
                 vec![String::from("/opt/wf/bin/wf"), String::from("submit")],
             ),
             passed_env: BTreeMap::from([(String::from("PATH"), String::from("/usr/bin"))]),
+            prepare: None,
         }
     }
 

@@ -4,7 +4,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::git::Git;
 use crate::land::Refusal;
-use crate::{Cx, Error, Stop, landing_tree, task_branch, work_tree};
+use crate::{Cx, Error, PrepareTree, Stop, landing_tree, task_branch, work_tree};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Workspace {
@@ -62,7 +62,9 @@ impl Cx<'_> {
             from_candidate,
         };
         self.step("workspace", &input, |cx, in_flight| {
-            Ok(cx.make_workspace(in_flight.resuming, start.as_deref())?)
+            let workspace = cx.make_workspace(in_flight.resuming, start.as_deref())?;
+            cx.prepare(&workspace)?;
+            Ok(workspace)
         })
     }
 
@@ -91,7 +93,23 @@ impl Cx<'_> {
     pub(crate) fn landing_workspace(&mut self, commit: &str) -> Result<Workspace, Stop> {
         let input = LandingWorkspaceInput { commit };
         self.step("landing_workspace", &input, |cx, _| {
-            Ok(cx.make_landing_workspace(commit)?)
+            let workspace = cx.make_landing_workspace(commit)?;
+            cx.prepare(&workspace)?;
+            Ok(workspace)
+        })
+    }
+
+    fn prepare(&self, workspace: &Workspace) -> Result<(), Stop> {
+        let Some(prepare) = self.prepare else {
+            return Ok(());
+        };
+        prepare(&PrepareTree {
+            checkout: &self.repo.root,
+            tree: &workspace.path,
+        })
+        .map_err(|why| Stop::PrepareFailed {
+            tree: workspace.path.clone(),
+            why,
         })
     }
 

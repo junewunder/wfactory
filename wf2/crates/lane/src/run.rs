@@ -40,7 +40,10 @@ pub fn settle_of(ended: &Result<Outcome, Stop>) -> Settle {
         Err(stop @ Stop::Diverged { .. }) => Settle::Escalate {
             reason: format!("{DIVERGED}: {stop}"),
         },
-        Err(stop @ (Stop::NoProgram { .. } | Stop::GatherFailed { .. })) => Settle::Escalate {
+        Err(
+            stop
+            @ (Stop::NoProgram { .. } | Stop::GatherFailed { .. } | Stop::PrepareFailed { .. }),
+        ) => Settle::Escalate {
             reason: stop.to_string(),
         },
         Err(stop @ Stop::Broken(_)) => Settle::Release {
@@ -81,6 +84,7 @@ impl Settled {
             Err(Stop::Diverged { .. }) => "diverged",
             Err(Stop::NoProgram { .. }) => "no_program",
             Err(Stop::GatherFailed { .. }) => "gather_failed",
+            Err(Stop::PrepareFailed { .. }) => "prepare_failed",
             Err(Stop::Broken(_)) => "broken",
         }
     }

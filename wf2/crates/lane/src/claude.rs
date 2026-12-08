@@ -9,9 +9,27 @@ pub const TOOL_INPUT_CHARS: usize = 300;
 pub const BASH_COMMAND_CHARS: usize = 2000;
 pub const ALLOWED_TOOLS: [&str; 5] = ["Read", "Edit", "Write", "Glob", "Grep"];
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum PermissionMode {
+    #[default]
+    AcceptEdits,
+    Auto,
+}
+
+impl PermissionMode {
+    pub fn flag(self) -> &'static str {
+        match self {
+            PermissionMode::AcceptEdits => "acceptEdits",
+            PermissionMode::Auto => "auto",
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ClaudeCode {
     pub model: String,
+    pub permission_mode: PermissionMode,
+    pub settings: Option<String>,
     pub extra_args: Vec<String>,
 }
 
@@ -19,8 +37,20 @@ impl ClaudeCode {
     pub fn new(model: &str) -> ClaudeCode {
         ClaudeCode {
             model: model.to_owned(),
+            permission_mode: PermissionMode::default(),
+            settings: None,
             extra_args: Vec::new(),
         }
+    }
+
+    pub fn permission_mode(mut self, mode: PermissionMode) -> ClaudeCode {
+        self.permission_mode = mode;
+        self
+    }
+
+    pub fn settings(mut self, path_in_work_tree: &str) -> ClaudeCode {
+        self.settings = Some(path_in_work_tree.to_owned());
+        self
     }
 }
 
@@ -35,11 +65,15 @@ impl Worker for ClaudeCode {
             "stream-json",
             "--verbose",
             "--permission-mode",
-            "acceptEdits",
+            self.permission_mode.flag(),
         ]
         .into_iter()
         .map(String::from)
         .collect();
+        if let Some(settings) = &self.settings {
+            argv.push(String::from("--settings"));
+            argv.push(settings.clone());
+        }
         argv.extend(self.extra_args.iter().cloned());
         if let Some(tools_command) = &env.tools_command {
             argv.push(String::from("--strict-mcp-config"));
@@ -133,7 +167,7 @@ mod tests {
 
     use jiff::SignedDuration;
 
-    use super::{ClaudeCode, parse_stream_json};
+    use super::{ClaudeCode, PermissionMode, parse_stream_json};
     use crate::check::RunCheck;
     use crate::session::{SessionEnv, ToolCall, Worker};
 
@@ -211,8 +245,8 @@ mod tests {
     #[test]
     fn the_command_line_allows_the_edit_tools_submit_and_each_may_run_exactly() {
         let worker = ClaudeCode {
-            model: String::from("sonnet"),
             extra_args: vec![String::from("--max-turns"), String::from("40")],
+            ..ClaudeCode::new("sonnet")
         };
         let env = SessionEnv {
             submit_command: vec![String::from("/usr/local/bin/wf"), String::from("submit")],
@@ -299,6 +333,28 @@ mod tests {
         };
         let argv = ClaudeCode::new("haiku").command("Fix it.", &env);
         assert!(!argv.iter().any(|arg| arg.contains("mcp")), "{argv:?}");
+    }
+
+    #[test]
+    fn a_factory_can_run_sessions_in_auto_mode_with_its_own_settings_file() {
+        let env = SessionEnv {
+            submit_command: vec![String::from("wf"), String::from("submit")],
+            may_run: Vec::new(),
+            workspace: PathBuf::from("/work"),
+            tools_command: None,
+        };
+        let worker = ClaudeCode::new("haiku")
+            .permission_mode(PermissionMode::Auto)
+            .settings("factory/auto-mode.json");
+        let argv = worker.command("Fix it.", &env);
+        let mode_at = argv
+            .iter()
+            .position(|arg| arg == "--permission-mode")
+            .unwrap();
+        assert_eq!(argv[mode_at + 1], "auto");
+        let settings_at = argv.iter().position(|arg| arg == "--settings").unwrap();
+        assert_eq!(argv[settings_at + 1], "factory/auto-mode.json");
+        assert!(settings_at < argv.iter().position(|arg| arg == "--").unwrap());
     }
 
     #[test]

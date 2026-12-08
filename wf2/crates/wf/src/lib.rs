@@ -18,13 +18,13 @@ use jiff::Timestamp;
 use crate::cli::{Cli, Global};
 use crate::output::Output;
 
-pub use crate::factory::{DEFAULT_MODEL, Factory, SystemClock};
+pub use crate::factory::{DEFAULT_MODEL, Factory, KEPT_DIR, SystemClock, kept_dir};
 pub use crate::mcp::{SessionTool, ToolFn, ToolScope};
 pub use jiff::SignedDuration;
 pub use lane::{
     Ask, Candidate, Check, Checked, ClaudeCode, Cx, Findings, Gathered, HandedOff, Landed, Lander,
-    MayChange, Outcome, PreviousRefusal, Program, Refusal, RunCheck, Said, Script, Stop, Verdict,
-    Worker, Workspace,
+    MayChange, Outcome, PermissionMode, Prepare, PrepareTree, PreviousRefusal, Program, Refusal,
+    RunCheck, Said, Script, Stop, Verdict, Worker, Workspace,
 };
 pub use serde_json::{Value, json};
 pub use tracker::Task;
