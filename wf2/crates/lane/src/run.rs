@@ -1,0 +1,197 @@
+use tracker::{Claim, Task, Tracker};
+
+use crate::git::Git;
+use crate::workspace::remove_work_tree;
+use crate::{Cx, Error, Outcome, Program, Setup, Stop, work_tree};
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Settle {
+    Finish { note: String },
+    Release { reason: String },
+    Escalate { reason: String },
+    Nothing,
+}
+
+pub fn settle_of(ended: &Result<Outcome, Stop>) -> Settle {
+    match ended {
+        Ok(Outcome::Landed { commit }) => Settle::Finish {
+            note: format!("landed {commit}"),
+        },
+        Ok(Outcome::HandedBack { why }) => Settle::Release {
+            reason: why.clone(),
+        },
+        Ok(Outcome::Cant { why }) => Settle::Escalate {
+            reason: format!("can't: {why}"),
+        },
+        Ok(Outcome::Needs { question }) => Settle::Escalate {
+            reason: format!("needs: {question}"),
+        },
+        Err(Stop::ClaimLost) => Settle::Nothing,
+        Err(stop @ (Stop::Diverged { .. } | Stop::Broken(_))) => Settle::Release {
+            reason: stop.to_string(),
+        },
+    }
+}
+
+#[derive(Debug)]
+pub struct Settled {
+    pub ended: Result<Outcome, Stop>,
+    pub settle: Settle,
+    pub wrote: Result<Option<Task>, Error>,
+}
+
+impl Settled {
+    pub fn claim_lost(&self) -> bool {
+        matches!(self.ended, Err(Stop::ClaimLost))
+            || matches!(
+                self.wrote,
+                Err(Error::Tracker(
+                    tracker::Error::Stale { .. } | tracker::Error::LeaseLapsed { .. }
+                ))
+            )
+    }
+
+    fn outcome_name(&self) -> &'static str {
+        match &self.ended {
+            Ok(Outcome::Landed { .. }) => "landed",
+            Ok(Outcome::HandedBack { .. }) => "handed_back",
+            Ok(Outcome::Cant { .. }) => "cant",
+            Ok(Outcome::Needs { .. }) => "needs",
+            Err(Stop::ClaimLost) => "claim_lost",
+            Err(Stop::Diverged { .. }) => "diverged",
+            Err(Stop::Broken(_)) => "broken",
+        }
+    }
+}
+
+pub fn run(setup: &mut Setup<'_>, program: Program, claim: &Claim) -> Settled {
+    let task = &claim.task;
+    let span = tracing::info_span!(
+        "run",
+        task = task.id.0,
+        attempt = claim.attempt,
+        kind = task.kind,
+        holder = setup.settings.holder
+    );
+    let _entered = span.enter();
+    let started = setup.clock.now();
+    let ended = {
+        let mut cx = Cx::new(setup, claim);
+        program(&mut cx, task)
+    };
+    let settle = settle_of(&ended);
+    let now = setup.clock.now();
+    let mut tracker = Tracker::new(setup.store);
+    let wrote = match &settle {
+        Settle::Finish { note } => tracker.finish(task.id, claim.attempt, note, now).map(Some),
+        Settle::Release { reason } => tracker
+            .release(task.id, claim.attempt, reason, now)
+            .map(Some),
+        Settle::Escalate { reason } => tracker
+            .escalate(task.id, claim.attempt, reason, now)
+            .map(Some),
+        Settle::Nothing => Ok(None),
+    }
+    .map_err(Error::from);
+    let settled = Settled {
+        ended,
+        settle,
+        wrote,
+    };
+    if !settled.claim_lost() {
+        let git = Git {
+            limit: setup.settings.git_limit,
+        };
+        let path = work_tree(&setup.state_dir, task.id, claim.attempt);
+        if let Err(error) = remove_work_tree(&git, &setup.repo.root, &path) {
+            tracing::warn!(
+                name: "run.work_tree_kept",
+                task = task.id.0,
+                attempt = claim.attempt,
+                path = %path.display(),
+                why = %error,
+                "run.work_tree_kept"
+            );
+        }
+    }
+    let error = match (&settled.ended, &settled.wrote) {
+        (Err(stop), _) => Some(stop.to_string()),
+        (_, Err(error)) => Some(error.to_string()),
+        _ => None,
+    };
+    tracing::info!(
+        name: "run.ended",
+        task = task.id.0,
+        attempt = claim.attempt,
+        outcome = settled.outcome_name(),
+        error,
+        ms = setup.clock.now().duration_since(started).as_millis(),
+        "run.ended"
+    );
+    settled
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Settle, settle_of};
+    use crate::{Error, Outcome, Stop};
+
+    #[test]
+    fn every_ending_maps_to_one_tracker_call() {
+        let text = String::from;
+        let table: Vec<(Result<Outcome, Stop>, Settle)> = vec![
+            (
+                Ok(Outcome::Landed {
+                    commit: text("abc"),
+                }),
+                Settle::Finish {
+                    note: text("landed abc"),
+                },
+            ),
+            (
+                Ok(Outcome::HandedBack { why: text("later") }),
+                Settle::Release {
+                    reason: text("later"),
+                },
+            ),
+            (
+                Ok(Outcome::Cant {
+                    why: text("no api"),
+                }),
+                Settle::Escalate {
+                    reason: text("can't: no api"),
+                },
+            ),
+            (
+                Ok(Outcome::Needs {
+                    question: text("which?"),
+                }),
+                Settle::Escalate {
+                    reason: text("needs: which?"),
+                },
+            ),
+            (Err(Stop::ClaimLost), Settle::Nothing),
+            (
+                Err(Stop::Diverged {
+                    seq: 1,
+                    journal: text("session {}"),
+                    program: text("check {}"),
+                }),
+                Settle::Release {
+                    reason: text(
+                        "step 1 diverged from the journal: the journal has session {}, the program asked for check {}",
+                    ),
+                },
+            ),
+            (
+                Err(Stop::Broken(Error::MovedOn)),
+                Settle::Release {
+                    reason: text("this session's task has moved on: nothing was recorded"),
+                },
+            ),
+        ];
+        for (ended, expected) in table {
+            assert_eq!(settle_of(&ended), expected, "{ended:?}");
+        }
+    }
+}

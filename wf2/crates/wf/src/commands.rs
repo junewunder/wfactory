@@ -76,6 +76,34 @@ pub fn execute(
             state_dir: state_dir.to_path_buf(),
         }),
         Command::Tracker(command) => execute_tracker(command, state_dir, now, out),
+        Command::Submit {
+            outcome,
+            report,
+            task,
+            attempt,
+            effect,
+        } => {
+            let (Some(task), Some(attempt), Some(effect)) = (task, attempt, effect) else {
+                anyhow::bail!(
+                    "submit is run by a session the harness started: WF_TASK, WF_ATTEMPT and WF_EFFECT are not all set"
+                );
+            };
+            let mut store = open_store(state_dir, now)?;
+            lane::submit(
+                &mut store,
+                TaskId(*task),
+                *attempt,
+                *effect,
+                outcome.submitted(),
+                report,
+                now,
+            )?;
+            out.show(&Submitted {
+                task: TaskId(*task),
+                attempt: *attempt,
+                outcome: outcome.submitted().stored(),
+            })
+        }
     };
     shown.map(|()| ExitCode::SUCCESS)
 }
@@ -172,6 +200,22 @@ fn tracker<T>(
 ) -> anyhow::Result<T> {
     let mut store = open_store(state_dir, now)?;
     Ok(work(&mut Tracker::new(&mut store))?)
+}
+
+#[derive(Debug, Serialize)]
+struct Submitted {
+    task: TaskId,
+    attempt: u32,
+    outcome: &'static str,
+}
+
+impl Render for Submitted {
+    fn human(&self) -> String {
+        format!(
+            "recorded {} for task {} at attempt {}: now stop",
+            self.outcome, self.task, self.attempt
+        )
+    }
 }
 
 #[derive(Debug, Serialize)]

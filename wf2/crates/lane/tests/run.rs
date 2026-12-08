@@ -1,0 +1,406 @@
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
+mod support;
+
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+
+use jiff::SignedDuration;
+use lane::{Clock, Cx, Outcome, Said, Settle, Stop, Verdict};
+use machines::task::State;
+use support::{
+    GREETING, Harness, SessionPlan, ask, captured, effects, exited, fix_and_check, greeting_checks,
+    starts_of,
+};
+use tracker::{Task, Tracker};
+
+#[test]
+fn a_session_then_a_passing_check_lands_the_sessions_edit_as_wf() {
+    let harness = Harness::new();
+    let claim = harness.claim("fix the greeting");
+    harness.plan(SessionPlan::done("hello, world"));
+    let mut store = harness.store();
+    let (settled, capture) = captured(|| {
+        lane::run(
+            &mut harness.setup(&mut store, &harness.worker),
+            fix_and_check,
+            &claim,
+        )
+    });
+    let Ok(Outcome::Landed { commit }) = &settled.ended else {
+        panic!("{settled:?}");
+    };
+    assert_eq!(
+        settled.settle,
+        Settle::Finish {
+            note: format!("landed {commit}")
+        }
+    );
+    assert_eq!(harness.task(&claim).state, State::Done);
+    assert_eq!(
+        support::git(
+            &harness.root,
+            &["log", "-1", "--format=%an <%ae>%n%s", commit]
+        ),
+        "wf <wf@localhost>\ntask 1: fix the greeting"
+    );
+    assert_eq!(
+        support::git(&harness.root, &["show", &format!("{commit}:{GREETING}")]),
+        "hello, world"
+    );
+    assert_eq!(
+        support::git(&harness.root, &["rev-parse", "wf/task-1"]),
+        *commit
+    );
+    assert_eq!(
+        effects(&harness),
+        vec![
+            (1, 0, String::from("workspace"), true),
+            (1, 1, String::from("session"), true),
+            (1, 2, String::from("check"), true),
+        ]
+    );
+    let sessions = starts_of(&harness, "claude");
+    assert_eq!(sessions.len(), 1);
+    let session = &sessions[0];
+    let work_tree = harness.state_dir.join("work").join("task-1-a1");
+    assert_eq!(session.dir, work_tree);
+    assert_eq!(session.env["WF_TASK"], "1");
+    assert_eq!(session.env["WF_ATTEMPT"], "1");
+    assert_eq!(session.env["WF_EFFECT"], "2");
+    assert_eq!(session.env["PATH"], "/usr/bin");
+    assert_eq!(
+        session.env["WF_STATE_DIR"],
+        harness.state_dir.display().to_string()
+    );
+    assert!(
+        session.command[2].starts_with("Make the greeting say hello, world.\n\n---\n"),
+        "{:?}",
+        session.command
+    );
+    assert!(
+        session
+            .command
+            .contains(&String::from("Bash(/opt/wf/bin/wf submit:*)"))
+    );
+    let checks = starts_of(&harness, "check-greeting");
+    assert_eq!(checks.len(), 1);
+    assert!(!work_tree.exists());
+    let tags: Vec<Option<String>> = harness
+        .sql()
+        .prepare("SELECT tag FROM job ORDER BY id")
+        .unwrap()
+        .query_map([], |row| row.get(0))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap();
+    assert_eq!(
+        tags,
+        vec![
+            Some(String::from("t1.a1.s1")),
+            Some(String::from("t1.a1.s2"))
+        ]
+    );
+    let ended = capture.named("session.ended");
+    assert_eq!(ended.len(), 1);
+    assert_eq!(ended[0]["said"], "done");
+    assert_eq!(ended[0]["cost_micro_usd"], "250000");
+    assert_eq!(ended[0]["turns"], "3");
+    assert_eq!(ended[0]["tool_calls"], "2");
+    let tools = capture.named("session.tool");
+    assert_eq!(tools[1]["tool"], "Bash");
+    assert_eq!(tools[1]["input"], "wf submit --outcome done");
+    assert_eq!(capture.named("step.started").len(), 3);
+    assert_eq!(capture.named("step.finished").len(), 3);
+    assert_eq!(capture.named("check.ended")[0]["verdict"], "pass");
+    let run_ended = capture.named("run.ended");
+    assert_eq!(run_ended.len(), 1);
+    assert_eq!(run_ended[0]["outcome"], "landed");
+}
+
+fn fix_until_green(cx: &mut Cx<'_>, task: &Task) -> Result<Outcome, Stop> {
+    let workspace = cx.workspace()?;
+    let mut prompt = task.body.clone();
+    for _ in 0..2 {
+        let Said::Done { candidate, .. } = cx.session(&workspace, &ask(&prompt))? else {
+            return Ok(Outcome::HandedBack {
+                why: String::from("no candidate"),
+            });
+        };
+        match cx.check(&workspace, &candidate, &greeting_checks())? {
+            Verdict::Pass(checked) => {
+                return Ok(Outcome::Landed {
+                    commit: checked.commit().to_owned(),
+                });
+            }
+            Verdict::Fail(findings) => {
+                prompt = format!(
+                    "{}\n\nThe check {} failed:\n{}",
+                    task.body, findings.check, findings.output_tail
+                );
+            }
+            Verdict::NoVerdict { why, .. } => return Ok(Outcome::Cant { why }),
+        }
+    }
+    Ok(Outcome::HandedBack {
+        why: String::from("still red"),
+    })
+}
+
+#[test]
+fn a_failing_check_feeds_its_findings_to_a_second_session_in_the_same_attempt() {
+    let harness = Harness::new();
+    let claim = harness.claim("fix the greeting");
+    harness.plan(SessionPlan::done("hello world"));
+    harness.plan(SessionPlan::done("hello, world"));
+    let mut store = harness.store();
+    let settled = lane::run(
+        &mut harness.setup(&mut store, &harness.worker),
+        fix_until_green,
+        &claim,
+    );
+    assert!(
+        matches!(settled.ended, Ok(Outcome::Landed { .. })),
+        "{settled:?}"
+    );
+    let kinds: Vec<String> = effects(&harness).into_iter().map(|row| row.2).collect();
+    assert_eq!(kinds, ["workspace", "session", "check", "session", "check"]);
+    let sessions = starts_of(&harness, "claude");
+    assert_eq!(sessions.len(), 2);
+    assert!(
+        sessions[1].command[2].contains(
+            "The check greeting failed:\nexpected \"hello, world\", found \"hello world\"\n"
+        ),
+        "{}",
+        sessions[1].command[2]
+    );
+    assert_eq!(
+        support::git(
+            &harness.root,
+            &["rev-list", "--count", "origin/main..wf/task-1"]
+        ),
+        "2"
+    );
+}
+
+#[test]
+fn a_finished_run_replays_from_its_journal_without_starting_or_committing_anything() {
+    let harness = Harness::new();
+    let claim = harness.claim("fix the greeting");
+    harness.plan(SessionPlan::done("hello, world"));
+    let mut store = harness.store();
+    let first = lane::run(
+        &mut harness.setup(&mut store, &harness.worker),
+        fix_and_check,
+        &claim,
+    );
+    let starts = harness.os.starts().len();
+    let commits = support::git(&harness.root, &["rev-list", "--count", "wf/task-1"]);
+    let mut setup = harness.setup(&mut store, &harness.worker);
+    let (again, capture) = captured(|| {
+        let mut cx = Cx::new(&mut setup, &claim);
+        fix_and_check(&mut cx, &claim.task)
+    });
+    assert_eq!(again.unwrap(), first.ended.unwrap());
+    assert_eq!(harness.os.starts().len(), starts);
+    assert_eq!(
+        support::git(&harness.root, &["rev-list", "--count", "wf/task-1"]),
+        commits
+    );
+    let replayed: Vec<String> = capture
+        .named("step.replayed")
+        .into_iter()
+        .map(|fields| fields["kind"].clone())
+        .collect();
+    assert_eq!(replayed, ["workspace", "session", "check"]);
+    assert!(capture.named("step.started").is_empty());
+}
+
+fn session_only(cx: &mut Cx<'_>, task: &Task) -> Result<Outcome, Stop> {
+    let workspace = cx.workspace()?;
+    cx.session(&workspace, &ask(&task.body))?;
+    Ok(Outcome::HandedBack {
+        why: String::from("stopped early"),
+    })
+}
+
+fn session_with_another_prompt(cx: &mut Cx<'_>, _task: &Task) -> Result<Outcome, Stop> {
+    let workspace = cx.workspace()?;
+    cx.session(&workspace, &ask("Something else entirely."))?;
+    Ok(Outcome::HandedBack {
+        why: String::from("unreached"),
+    })
+}
+
+#[test]
+fn a_program_whose_second_step_differs_from_the_journal_diverges_and_is_released() {
+    let harness = Harness::new();
+    let claim = harness.claim("fix the greeting");
+    harness.plan(SessionPlan::done("hello, world"));
+    let mut store = harness.store();
+    {
+        let mut setup = harness.setup(&mut store, &harness.worker);
+        let mut cx = Cx::new(&mut setup, &claim);
+        session_only(&mut cx, &claim.task).unwrap();
+    }
+    let settled = lane::run(
+        &mut harness.setup(&mut store, &harness.worker),
+        session_with_another_prompt,
+        &claim,
+    );
+    let Err(Stop::Diverged {
+        seq,
+        journal,
+        program,
+    }) = &settled.ended
+    else {
+        panic!("{settled:?}");
+    };
+    assert_eq!(*seq, 1);
+    assert!(
+        journal.starts_with("session {\"prompt\":\"Make the greeting"),
+        "{journal}"
+    );
+    assert!(
+        program.starts_with("session {\"prompt\":\"Something else"),
+        "{program}"
+    );
+    let reason = settled.ended.as_ref().unwrap_err().to_string();
+    assert_eq!(
+        settled.settle,
+        Settle::Release {
+            reason: reason.clone()
+        }
+    );
+    let (task, transitions) = Tracker::new(&mut harness.store())
+        .show(claim.task.id)
+        .unwrap();
+    assert_eq!(task.state, State::Queued);
+    assert_eq!(transitions.last().unwrap().note, reason);
+    assert_eq!(starts_of(&harness, "claude").len(), 1);
+}
+
+#[test]
+fn a_claim_taken_while_its_session_runs_stops_the_job_and_writes_nothing() {
+    let harness = Harness::new();
+    let claim = harness.claim("fix the greeting");
+    harness.plan(SessionPlan::ends(vec![os::Observed::Running { pid: 7 }]));
+    harness.os.on_stop(|_| Some(os::Observed::Absent));
+    let stolen = Arc::new(AtomicBool::new(false));
+    let clock = Arc::downgrade(&harness.clock);
+    let db = harness.db.clone();
+    let once = stolen.clone();
+    harness.clock.on_sleep(move |_| {
+        if once.swap(true, Ordering::SeqCst) {
+            return;
+        }
+        let clock = clock.upgrade().unwrap();
+        clock.advance(SignedDuration::from_mins(31));
+        let mut store = store::Store::open(&db, uuid::Uuid::from_u128(support::STORE_ID)).unwrap();
+        Tracker::new(&mut store)
+            .claim("thief", support::TTL, clock.now())
+            .unwrap()
+            .unwrap();
+    });
+    let mut store = harness.store();
+    let settled = lane::run(
+        &mut harness.setup(&mut store, &harness.worker),
+        fix_and_check,
+        &claim,
+    );
+    assert!(stolen.load(Ordering::SeqCst));
+    assert!(matches!(settled.ended, Err(Stop::ClaimLost)), "{settled:?}");
+    assert_eq!(settled.settle, Settle::Nothing);
+    assert!(matches!(settled.wrote, Ok(None)));
+    assert!(settled.claim_lost());
+    let session = &starts_of(&harness, "claude")[0];
+    assert_eq!(harness.os.stops(), vec![session.name.clone()]);
+    let (task, transitions) = Tracker::new(&mut harness.store())
+        .show(claim.task.id)
+        .unwrap();
+    assert_eq!((task.attempt, task.holder.as_deref()), (2, Some("thief")));
+    let last = transitions.last().unwrap();
+    assert_eq!((last.actor.as_str(), last.attempt), ("thief", 2));
+    assert!(
+        transitions
+            .iter()
+            .all(|row| row.actor != "lane" || row.attempt == 1)
+    );
+    assert_eq!(
+        transitions.iter().filter(|row| row.actor == "lane").count(),
+        1
+    );
+    assert!(harness.state_dir.join("work").join("task-1-a1").is_dir());
+    assert_eq!(
+        effects(&harness),
+        vec![
+            (1, 0, String::from("workspace"), true),
+            (1, 1, String::from("session"), false),
+        ]
+    );
+}
+
+#[test]
+fn a_claim_lost_between_steps_stops_the_next_step_before_it_writes() {
+    let harness = Harness::new();
+    let claim = harness.claim("fix the greeting");
+    harness.plan(SessionPlan::done("hello, world"));
+    let mut store = harness.store();
+    let mut setup = harness.setup(&mut store, &harness.worker);
+    let mut cx = Cx::new(&mut setup, &claim);
+    let workspace = cx.workspace().unwrap();
+    let Said::Done { candidate, .. } = cx.session(&workspace, &ask("fix it")).unwrap() else {
+        panic!("not done");
+    };
+    harness.clock.advance(SignedDuration::from_mins(31));
+    harness.claim_next("thief");
+    let refused = cx.check(&workspace, &candidate, &greeting_checks());
+    assert!(matches!(refused, Err(Stop::ClaimLost)), "{refused:?}");
+    assert!(starts_of(&harness, "check-greeting").is_empty());
+    assert_eq!(effects(&harness).len(), 2);
+}
+
+#[test]
+fn a_session_longer_than_half_the_lease_renews_it_and_keeps_the_claim() {
+    let harness = Harness::new();
+    let claim = harness.claim("fix the greeting");
+    let mut running = vec![os::Observed::Running { pid: 7 }; 20];
+    running.push(exited(0));
+    harness.plan(SessionPlan {
+        then: running,
+        ..SessionPlan::done("hello, world")
+    });
+    let mut store = harness.store();
+    let mut setup = harness.setup(&mut store, &harness.worker);
+    setup.settings.poll = SignedDuration::from_mins(1);
+    let settled = lane::run(&mut setup, long_session, &claim);
+    assert!(
+        matches!(settled.ended, Ok(Outcome::HandedBack { .. })),
+        "{settled:?}"
+    );
+    let (task, transitions) = Tracker::new(&mut harness.store())
+        .show(claim.task.id)
+        .unwrap();
+    assert_eq!(task.state, State::Queued);
+    let renewals: Vec<_> = transitions
+        .iter()
+        .filter(|row| row.event == machines::task::Event::Renew)
+        .collect();
+    assert!(!renewals.is_empty());
+    assert!(
+        renewals
+            .iter()
+            .all(|row| row.actor == "lane" && row.attempt == 1)
+    );
+    assert_eq!(transitions.last().unwrap().attempt, 1);
+}
+
+fn long_session(cx: &mut Cx<'_>, task: &Task) -> Result<Outcome, Stop> {
+    let workspace = cx.workspace()?;
+    let mut long = ask(&task.body);
+    long.time_limit = SignedDuration::from_hours(1);
+    let said = cx.session(&workspace, &long)?;
+    Ok(Outcome::HandedBack {
+        why: said.name().to_owned(),
+    })
+}

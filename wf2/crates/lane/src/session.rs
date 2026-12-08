@@ -1,0 +1,327 @@
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+
+use jiff::SignedDuration;
+use rusqlite::{OptionalExtension, params};
+use serde::{Deserialize, Serialize};
+
+use crate::submit::Submitted;
+use crate::wait::{Launch, ended_in_words};
+use crate::workspace::Workspace;
+use crate::{Cx, Error, Stop};
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Ask {
+    pub prompt: String,
+    pub time_limit: SignedDuration,
+    pub memory_max: Option<u64>,
+    pub may_run: Vec<Vec<String>>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Candidate {
+    commit: String,
+}
+
+impl Candidate {
+    pub fn commit(&self) -> &str {
+        &self.commit
+    }
+
+    pub(crate) fn of(commit: String) -> Candidate {
+        Candidate { commit }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Said {
+    Done {
+        candidate: Candidate,
+        report: String,
+    },
+    Cant {
+        why: String,
+    },
+    Needs {
+        question: String,
+    },
+    HandsBack {
+        why: String,
+    },
+    Silent,
+    Lost {
+        how: String,
+    },
+}
+
+impl Said {
+    pub fn name(&self) -> &'static str {
+        match self {
+            Said::Done { .. } => "done",
+            Said::Cant { .. } => "cant",
+            Said::Needs { .. } => "needs",
+            Said::HandsBack { .. } => "hands_back",
+            Said::Silent => "silent",
+            Said::Lost { .. } => "lost",
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "said", rename_all = "snake_case")]
+enum SaidRecord {
+    Done { commit: String, report: String },
+    Cant { why: String },
+    Needs { question: String },
+    HandsBack { why: String },
+    Silent,
+    Lost { how: String },
+}
+
+impl From<SaidRecord> for Said {
+    fn from(record: SaidRecord) -> Said {
+        match record {
+            SaidRecord::Done { commit, report } => Said::Done {
+                candidate: Candidate::of(commit),
+                report,
+            },
+            SaidRecord::Cant { why } => Said::Cant { why },
+            SaidRecord::Needs { question } => Said::Needs { question },
+            SaidRecord::HandsBack { why } => Said::HandsBack { why },
+            SaidRecord::Silent => Said::Silent,
+            SaidRecord::Lost { how } => Said::Lost { how },
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+struct SessionRecord {
+    #[serde(flatten)]
+    said: SaidRecord,
+    job: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SessionEnv {
+    pub submit_command: Vec<String>,
+    pub may_run: Vec<Vec<String>>,
+    pub workspace: PathBuf,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ToolCall {
+    pub name: String,
+    pub input: String,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Transcript {
+    pub cost_micro_usd: Option<u64>,
+    pub turns: Option<u32>,
+    pub duration_ms: Option<u64>,
+    pub tools: Vec<ToolCall>,
+}
+
+pub trait Worker {
+    fn command(&self, prompt: &str, env: &SessionEnv) -> Vec<String>;
+    fn read(&self, output: &Path) -> Transcript;
+}
+
+pub const FOOTER: &str = "
+
+---
+When you are finished, end the session by running exactly one of these commands, then stop:
+- `{submit} --outcome done --report \"<what you did>\"` when the work is done.
+- `{submit} --outcome cant --report \"<why it cannot be done>\"` if it cannot be done.
+- `{submit} --outcome needs --report \"<the question>\"` if the owner must decide something first.
+- `{submit} --outcome hands-back --report \"<why>\"` if it should be tried again later.
+Do not commit: the harness commits the work tree.";
+
+pub fn shell_join(words: &[String]) -> String {
+    words
+        .iter()
+        .map(|word| {
+            let plain = !word.is_empty()
+                && word.chars().all(|c| {
+                    c.is_ascii_alphanumeric()
+                        || matches!(c, '-' | '_' | '.' | '/' | ':' | '=' | '+' | ',' | '@')
+                });
+            if plain {
+                word.clone()
+            } else {
+                format!("'{}'", word.replace('\'', "'\\''"))
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+pub fn prompt_with_footer(prompt: &str, submit_command: &[String]) -> String {
+    format!(
+        "{prompt}{}",
+        FOOTER.replace("{submit}", &shell_join(submit_command))
+    )
+}
+
+pub const WF_STATE_DIR: &str = "WF_STATE_DIR";
+pub const WF_TASK: &str = "WF_TASK";
+pub const WF_ATTEMPT: &str = "WF_ATTEMPT";
+pub const WF_EFFECT: &str = "WF_EFFECT";
+
+impl Cx<'_> {
+    pub fn session(&mut self, workspace: &Workspace, ask: &Ask) -> Result<Said, Stop> {
+        let record: SessionRecord = self.step("session", ask, |cx, in_flight| {
+            cx.run_session(workspace, ask, in_flight)
+        })?;
+        Ok(record.said.into())
+    }
+
+    fn run_session(
+        &mut self,
+        workspace: &Workspace,
+        ask: &Ask,
+        in_flight: crate::journal::InFlight,
+    ) -> Result<SessionRecord, Stop> {
+        let job = match self.found_by_tag(in_flight.seq)? {
+            Some(job) => job,
+            None => {
+                let env = SessionEnv {
+                    submit_command: self.settings.submit_command.clone(),
+                    may_run: ask.may_run.clone(),
+                    workspace: workspace.path.clone(),
+                };
+                let prompt = prompt_with_footer(&ask.prompt, &self.settings.submit_command);
+                let command = self.worker.command(&prompt, &env);
+                let vars = BTreeMap::from([
+                    (
+                        String::from(WF_STATE_DIR),
+                        self.state_dir.to_string_lossy().into_owned(),
+                    ),
+                    (String::from(WF_TASK), self.task.id.to_string()),
+                    (String::from(WF_ATTEMPT), self.attempt.to_string()),
+                    (String::from(WF_EFFECT), in_flight.effect.to_string()),
+                ]);
+                self.launch(
+                    in_flight.seq,
+                    Launch {
+                        command,
+                        dir: &workspace.path,
+                        env: vars,
+                        memory_max: ask.memory_max,
+                    },
+                )?
+            }
+        };
+        let waited = self.wait(job.id, ask.time_limit)?;
+        let submitted = self.submission(in_flight.effect)?;
+        let said = match submitted {
+            Some((Submitted::Done, report)) => {
+                let git = self.git();
+                let message = format!("task {}: {}", self.task.id, self.task.title);
+                git.commit_all(&workspace.path, &message)
+                    .map_err(Error::from)?;
+                SaidRecord::Done {
+                    commit: git.head(&workspace.path).map_err(Error::from)?,
+                    report,
+                }
+            }
+            Some((Submitted::Cant, why)) => SaidRecord::Cant { why },
+            Some((Submitted::Needs, question)) => SaidRecord::Needs { question },
+            Some((Submitted::HandsBack, why)) => SaidRecord::HandsBack { why },
+            None if !waited.timed_out
+                && waited
+                    .job
+                    .ending
+                    .as_ref()
+                    .is_some_and(jobs::Ending::succeeded) =>
+            {
+                SaidRecord::Silent
+            }
+            None => SaidRecord::Lost {
+                how: ended_in_words(&waited, ask.time_limit),
+            },
+        };
+        let record = SessionRecord {
+            said,
+            job: waited.job.id.0,
+        };
+        self.log_session(&record, &waited.job);
+        Ok(record)
+    }
+
+    fn submission(&self, effect: i64) -> Result<Option<(Submitted, String)>, Error> {
+        let row: Option<(String, String)> = self
+            .store
+            .sql()
+            .query_row(
+                "SELECT outcome, report FROM submission WHERE effect = ?1",
+                params![effect],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .optional()?;
+        row.map(|(outcome, report)| {
+            Submitted::from_stored(&outcome)
+                .map(|outcome| (outcome, report))
+                .ok_or(Error::Corrupt {
+                    effect,
+                    column: "submission.outcome",
+                    value: outcome,
+                })
+        })
+        .transpose()
+    }
+
+    fn log_session(&self, record: &SessionRecord, job: &jobs::Job) {
+        let transcript = self.worker.read(&job.spec.output);
+        let said: Said = record.said.clone().into();
+        tracing::info!(
+            name: "session.ended",
+            task = self.task.id.0,
+            attempt = self.attempt,
+            said = said.name(),
+            job = job.id.0,
+            cost_micro_usd = transcript.cost_micro_usd,
+            turns = transcript.turns,
+            duration_ms = transcript.duration_ms,
+            tool_calls = transcript.tools.len(),
+            "session.ended"
+        );
+        for (n, tool) in transcript.tools.iter().enumerate() {
+            tracing::debug!(
+                name: "session.tool",
+                task = self.task.id.0,
+                attempt = self.attempt,
+                n,
+                tool = tool.name,
+                input = tool.input,
+                "session.tool"
+            );
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{prompt_with_footer, shell_join};
+
+    #[test]
+    fn the_footer_names_the_submit_command_as_a_shell_would_read_it() {
+        let words = vec![String::from("/opt/my tools/wf"), String::from("submit")];
+        assert_eq!(shell_join(&words), "'/opt/my tools/wf' submit");
+        let prompt = prompt_with_footer("Fix it.", &words);
+        assert!(prompt.starts_with("Fix it.\n\n---\n"), "{prompt}");
+        assert!(
+            prompt
+                .contains("`'/opt/my tools/wf' submit --outcome done --report \"<what you did>\"`")
+        );
+        assert!(prompt.contains("--outcome hands-back"));
+        assert!(prompt.contains("Do not commit: the harness commits the work tree."));
+        assert!(!prompt.contains("{submit}"));
+    }
+
+    #[test]
+    fn a_quote_inside_a_word_survives() {
+        assert_eq!(shell_join(&[String::from("it's")]), "'it'\\''s'");
+        assert_eq!(shell_join(&[String::new()]), "''");
+    }
+}

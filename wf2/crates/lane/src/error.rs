@@ -1,0 +1,33 @@
+use std::path::PathBuf;
+
+use crate::git::GitError;
+
+#[derive(Debug, thiserror::Error)]
+pub enum Error {
+    #[error(transparent)]
+    Git(#[from] GitError),
+    #[error(transparent)]
+    Jobs(#[from] jobs::Error),
+    #[error(transparent)]
+    Tracker(#[from] tracker::Error),
+    #[error(transparent)]
+    Store(#[from] store::Error),
+    #[error("the state database: {0}")]
+    Sqlite(#[from] rusqlite::Error),
+    #[error("cannot write a step's record as JSON: {0}")]
+    Json(#[from] serde_json::Error),
+    #[error("cannot {what} {}: {source}", path.display())]
+    Io {
+        what: &'static str,
+        path: PathBuf,
+        source: std::io::Error,
+    },
+    #[error("step {effect}: column {column} holds {value:?}, which is not a valid value")]
+    Corrupt {
+        effect: i64,
+        column: &'static str,
+        value: String,
+    },
+    #[error("this session's task has moved on: nothing was recorded")]
+    MovedOn,
+}

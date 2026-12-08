@@ -49,3 +49,19 @@ Carried over from wfactory 1, where it made the macOS port a second implementati
 ## A job's row is written before the job is started
 
 A crash between the two leaves a row with no process, which times out as lost. The other order leaves a process nobody knows about. The job's name carries the store's id and the row's id, so a later run or a second factory on the machine never finds it by mistake, and a job the OS has that no row accounts for can be stopped.
+
+## A run is the task's claim
+
+Working a task has no record of its own with its own state. "Who is working task 12" is one fact: the task is `claimed` at attempt N. Every step row and every job a step starts names that task and attempt, and counts only while that claim is live. wfactory 1 held this fact in about twelve places, and most of its crash bugs were two of them disagreeing.
+
+## A program is ordinary Rust, replayed from its journal
+
+Chosen by the owner over a program built as a data tree. Each step writes a row before it starts and its result when it ends. After a crash the program runs again from the top: a finished step returns its recorded result, a step in flight is picked up where it was. The cost: no checker can read a program's worst case off its structure, and a program must take the same steps in the same order on every replay. A step whose kind or input differs from the journal stops the run.
+
+## A job started by a step is found by its tag
+
+The tag is the task, attempt and step number, written with the job's row and unique. A crash between writing the step and starting its job leaves a step with no job, and the replay starts one. A crash after leaves a job the replay finds by tag. Neither path can start two.
+
+## A session reports by running a command
+
+The session ends by running `submit` with one of four outcomes (done, can't, needs a decision, hands back), and the harness, not the session, commits the work tree as the candidate. A command needs nothing but a shell, so any agent can be the worker. The same function will sit behind an MCP tool later.

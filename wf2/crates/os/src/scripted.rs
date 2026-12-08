@@ -1,5 +1,6 @@
-use std::collections::BTreeMap;
-use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::collections::{BTreeMap, VecDeque};
+use std::fmt::Debug;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use crate::{JobName, JobSpec, Observed, Os, StartError, Unreachable};
 
@@ -12,12 +13,48 @@ pub enum Call {
     Names(String),
 }
 
-#[derive(Debug, Default)]
+pub type OnStart = Arc<dyn Fn(&JobSpec) -> Vec<Observed> + Send + Sync>;
+pub type OnStop = Arc<dyn Fn(&JobName) -> Option<Observed> + Send + Sync>;
+
+#[derive(Clone)]
+struct Hooks {
+    on_start: Option<OnStart>,
+    on_stop: Option<OnStop>,
+}
+
+impl Debug for Hooks {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Hooks")
+            .field("on_start", &self.on_start.is_some())
+            .field("on_stop", &self.on_stop.is_some())
+            .finish()
+    }
+}
+
+#[derive(Debug)]
 struct Script {
     calls: Vec<Call>,
     seen: BTreeMap<JobName, Observed>,
+    planned: BTreeMap<JobName, VecDeque<Observed>>,
     start_error: Option<StartError>,
     unreachable: Option<String>,
+    hooks: Hooks,
+}
+
+impl Default for Script {
+    fn default() -> Script {
+        Script {
+            calls: Vec::new(),
+            seen: BTreeMap::new(),
+            planned: BTreeMap::new(),
+            start_error: None,
+            unreachable: None,
+            hooks: Hooks {
+                on_start: None,
+                on_stop: None,
+            },
+        }
+    }
 }
 
 #[derive(Debug, Default)]
@@ -35,7 +72,17 @@ impl Scripted {
     }
 
     pub fn set(&self, name: &JobName, observed: Observed) {
-        self.script().seen.insert(name.clone(), observed);
+        let mut script = self.script();
+        script.planned.remove(name);
+        script.seen.insert(name.clone(), observed);
+    }
+
+    pub fn on_start(&self, behave: impl Fn(&JobSpec) -> Vec<Observed> + Send + Sync + 'static) {
+        self.script().hooks.on_start = Some(Arc::new(behave));
+    }
+
+    pub fn on_stop(&self, behave: impl Fn(&JobName) -> Option<Observed> + Send + Sync + 'static) {
+        self.script().hooks.on_stop = Some(Arc::new(behave));
     }
 
     pub fn fail_start(&self, error: StartError) {
@@ -107,22 +154,41 @@ impl Os for Scripted {
             .seen
             .entry(spec.name.clone())
             .or_insert(Observed::Starting);
+        let on_start = script.hooks.on_start.clone();
+        drop(script);
+        if let Some(behave) = on_start {
+            let planned: VecDeque<Observed> = behave(spec).into();
+            if !planned.is_empty() {
+                self.script().planned.insert(spec.name.clone(), planned);
+            }
+        }
         Ok(())
     }
 
     fn observe(&self, name: &JobName) -> Observed {
         match self.record(Call::Observe(name.clone())) {
             Err(Unreachable { why }) => Observed::Unknown { why },
-            Ok(script) => script.seen.get(name).cloned().unwrap_or(Observed::Absent),
+            Ok(mut script) => {
+                if let Some(next) = script.planned.get_mut(name).and_then(VecDeque::pop_front) {
+                    script.seen.insert(name.clone(), next);
+                }
+                script.seen.get(name).cloned().unwrap_or(Observed::Absent)
+            }
         }
     }
 
     fn stop(&self, name: &JobName) -> Result<(), Unreachable> {
-        self.record(Call::Stop(name.clone())).map(drop)
+        let on_stop = self.record(Call::Stop(name.clone()))?.hooks.on_stop.clone();
+        if let Some(after) = on_stop.and_then(|behave| behave(name)) {
+            self.set(name, after);
+        }
+        Ok(())
     }
 
     fn forget(&self, name: &JobName) -> Result<(), Unreachable> {
-        self.record(Call::Forget(name.clone()))?.seen.remove(name);
+        let mut script = self.record(Call::Forget(name.clone()))?;
+        script.seen.remove(name);
+        script.planned.remove(name);
         Ok(())
     }
 
@@ -178,6 +244,42 @@ mod tests {
         assert_eq!(os.forgets(), vec![job.name.clone()]);
         assert_eq!(os.calls().len(), 8);
         assert!(matches!(os.calls()[0], Call::Start(_)));
+    }
+
+    #[test]
+    fn a_start_hook_plans_what_each_observe_sees_and_the_last_stays() {
+        let os = Scripted::new();
+        let job = spec("wf-a-1");
+        let seen_command = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let record = seen_command.clone();
+        os.on_start(move |spec| {
+            record.lock().unwrap().extend(spec.command.clone());
+            vec![
+                Observed::Running { pid: 1 },
+                Observed::Running { pid: 2 },
+                Observed::Absent,
+            ]
+        });
+        os.start(&job).unwrap();
+        assert_eq!(*seen_command.lock().unwrap(), vec![String::from("true")]);
+        assert_eq!(os.observe(&job.name), Observed::Running { pid: 1 });
+        assert_eq!(os.observe(&job.name), Observed::Running { pid: 2 });
+        assert_eq!(os.observe(&job.name), Observed::Absent);
+        assert_eq!(os.observe(&job.name), Observed::Absent);
+        assert_eq!(os.starts(), vec![job]);
+    }
+
+    #[test]
+    fn a_stop_hook_decides_what_is_seen_after_a_stop() {
+        let os = Scripted::new();
+        let job = spec("wf-a-1");
+        os.on_start(|_| vec![Observed::Running { pid: 1 }]);
+        os.on_stop(|_| Some(Observed::Absent));
+        os.start(&job).unwrap();
+        assert_eq!(os.observe(&job.name), Observed::Running { pid: 1 });
+        os.stop(&job.name).unwrap();
+        assert_eq!(os.observe(&job.name), Observed::Absent);
+        assert_eq!(os.stops(), vec![job.name]);
     }
 
     #[test]

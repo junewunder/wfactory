@@ -1,0 +1,181 @@
+use std::path::Path;
+
+use serde_json::Value;
+
+use crate::session::{SessionEnv, ToolCall, Transcript, Worker, shell_join};
+
+pub const TOOL_INPUT_CHARS: usize = 300;
+pub const ALLOWED_TOOLS: [&str; 5] = ["Read", "Edit", "Write", "Glob", "Grep"];
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ClaudeCode {
+    pub model: String,
+    pub extra_args: Vec<String>,
+}
+
+impl Worker for ClaudeCode {
+    fn command(&self, prompt: &str, env: &SessionEnv) -> Vec<String> {
+        let mut argv: Vec<String> = [
+            "claude",
+            "-p",
+            prompt,
+            "--model",
+            &self.model,
+            "--output-format",
+            "stream-json",
+            "--verbose",
+            "--permission-mode",
+            "acceptEdits",
+        ]
+        .into_iter()
+        .map(String::from)
+        .collect();
+        argv.extend(self.extra_args.iter().cloned());
+        argv.push(String::from("--allowedTools"));
+        argv.extend(ALLOWED_TOOLS.into_iter().map(String::from));
+        argv.push(format!("Bash({}:*)", shell_join(&env.submit_command)));
+        argv.extend(
+            env.may_run
+                .iter()
+                .map(|command| format!("Bash({})", shell_join(command))),
+        );
+        argv
+    }
+
+    fn read(&self, output: &Path) -> Transcript {
+        std::fs::read(output)
+            .map(|bytes| parse_stream_json(&String::from_utf8_lossy(&bytes)))
+            .unwrap_or_default()
+    }
+}
+
+pub fn parse_stream_json(text: &str) -> Transcript {
+    let mut transcript = Transcript::default();
+    for line in text.lines() {
+        let Ok(value) = serde_json::from_str::<Value>(line) else {
+            continue;
+        };
+        match value["type"].as_str() {
+            Some("assistant") => {
+                let blocks = value["message"]["content"].as_array().into_iter().flatten();
+                for block in blocks.filter(|block| block["type"] == "tool_use") {
+                    let name = block["name"].as_str().unwrap_or_default().to_owned();
+                    let input = match (name.as_str(), block["input"]["command"].as_str()) {
+                        ("Bash", Some(command)) => command.to_owned(),
+                        _ => block["input"].to_string(),
+                    };
+                    transcript.tools.push(ToolCall {
+                        name,
+                        input: input.chars().take(TOOL_INPUT_CHARS).collect(),
+                    });
+                }
+            }
+            Some("result") => {
+                transcript.cost_micro_usd = value["total_cost_usd"]
+                    .as_f64()
+                    .filter(|cost| cost.is_finite() && *cost >= 0.0)
+                    .map(|cost| (cost * 1_000_000.0).round() as u64);
+                transcript.turns = value["num_turns"]
+                    .as_u64()
+                    .and_then(|turns| u32::try_from(turns).ok());
+                transcript.duration_ms = value["duration_ms"].as_u64();
+            }
+            _ => {}
+        }
+    }
+    transcript
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::PathBuf;
+
+    use super::{ClaudeCode, parse_stream_json};
+    use crate::session::{SessionEnv, ToolCall, Worker};
+
+    const ECHO_HI: &str = r#"{"type":"system","subtype":"init","cwd":"/work","session_id":"00000000-0000-0000-0000-000000000000","tools":["Bash","Edit","Read"],"model":"claude-haiku-5-5","permissionMode":"default"}
+{"type":"assistant","message":{"model":"claude-haiku-5-5","id":"msg_0","type":"message","role":"assistant","content":[{"type":"tool_use","id":"toolu_0","name":"Bash","input":{"command":"echo hi","description":"Print hi"},"caller":{"type":"direct"}}],"stop_reason":null,"usage":{"input_tokens":2,"output_tokens":20}},"parent_tool_use_id":null,"session_id":"00000000-0000-0000-0000-000000000000"}
+{"type":"user","message":{"role":"user","content":[{"tool_use_id":"toolu_0","type":"tool_result","content":"hi","is_error":false}]},"parent_tool_use_id":null,"session_id":"00000000-0000-0000-0000-000000000000"}
+{"type":"assistant","message":{"model":"claude-haiku-5-5","id":"msg_0","type":"message","role":"assistant","content":[{"type":"text","text":"The command `echo hi` ran and printed `hi`."}],"stop_reason":null,"usage":{"input_tokens":2,"output_tokens":1}},"parent_tool_use_id":null,"session_id":"00000000-0000-0000-0000-000000000000"}
+{"type":"result","subtype":"success","is_error":false,"duration_ms":2528,"duration_api_ms":2739,"num_turns":2,"result":"The command `echo hi` ran and printed `hi`.","stop_reason":"end_turn","total_cost_usd":0.007552640000000001,"terminal_reason":"completed","session_id":"00000000-0000-0000-0000-000000000000"}
+"#;
+
+    #[test]
+    fn a_real_session_reads_as_its_cost_turns_duration_and_tool_calls() {
+        let transcript = parse_stream_json(ECHO_HI);
+        assert_eq!(transcript.cost_micro_usd, Some(7553));
+        assert_eq!(transcript.turns, Some(2));
+        assert_eq!(transcript.duration_ms, Some(2528));
+        assert_eq!(
+            transcript.tools,
+            vec![ToolCall {
+                name: String::from("Bash"),
+                input: String::from("echo hi"),
+            }]
+        );
+    }
+
+    #[test]
+    fn another_tools_input_is_compact_json_cut_to_300_chars_and_junk_lines_are_skipped() {
+        let long = "x".repeat(400);
+        let text = format!(
+            "not json\n{}\n",
+            serde_json::json!({"type": "assistant", "message": {"content": [
+                {"type": "text", "text": "hm"},
+                {"type": "tool_use", "name": "Edit", "input": {"file_path": "a.rs", "new_string": long}}
+            ]}})
+        );
+        let transcript = parse_stream_json(&text);
+        assert_eq!(transcript.cost_micro_usd, None);
+        assert_eq!(transcript.tools.len(), 1);
+        assert_eq!(transcript.tools[0].name, "Edit");
+        assert_eq!(transcript.tools[0].input.chars().count(), 300);
+        assert!(
+            transcript.tools[0]
+                .input
+                .starts_with(r#"{"file_path":"a.rs","new_string":"xxx"#)
+        );
+    }
+
+    #[test]
+    fn the_command_line_allows_the_edit_tools_submit_and_each_may_run_exactly() {
+        let worker = ClaudeCode {
+            model: String::from("sonnet"),
+            extra_args: vec![String::from("--max-turns"), String::from("40")],
+        };
+        let env = SessionEnv {
+            submit_command: vec![String::from("/usr/local/bin/wf"), String::from("submit")],
+            may_run: vec![
+                vec![String::from("cargo"), String::from("test")],
+                vec![String::from("just"), String::from("check")],
+            ],
+            workspace: PathBuf::from("/work"),
+        };
+        assert_eq!(
+            worker.command("Fix the bug.", &env),
+            [
+                "claude",
+                "-p",
+                "Fix the bug.",
+                "--model",
+                "sonnet",
+                "--output-format",
+                "stream-json",
+                "--verbose",
+                "--permission-mode",
+                "acceptEdits",
+                "--max-turns",
+                "40",
+                "--allowedTools",
+                "Read",
+                "Edit",
+                "Write",
+                "Glob",
+                "Grep",
+                "Bash(/usr/local/bin/wf submit:*)",
+                "Bash(cargo test)",
+                "Bash(just check)",
+            ]
+        );
+    }
+}

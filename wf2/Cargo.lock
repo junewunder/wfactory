@@ -342,6 +342,27 @@ dependencies = [
 ]
 
 [[package]]
+name = "lane"
+version = "0.1.0"
+dependencies = [
+ "jiff",
+ "jobs",
+ "machines",
+ "os",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "store",
+ "tempfile",
+ "thiserror",
+ "tracing",
+ "tracing-subscriber",
+ "tracker",
+ "uuid",
+ "wait-timeout",
+]
+
+[[package]]
 name = "lazy_static"
 version = "1.5.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -973,6 +994,7 @@ dependencies = [
  "clap",
  "jiff",
  "jobs",
+ "lane",
  "logdb",
  "machines",
  "os",

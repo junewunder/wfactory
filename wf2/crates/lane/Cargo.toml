@@ -1,0 +1,27 @@
+[package]
+name = "lane"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+jiff.workspace = true
+jobs.workspace = true
+machines.workspace = true
+os.workspace = true
+rusqlite.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+store.workspace = true
+thiserror.workspace = true
+tracing.workspace = true
+tracker.workspace = true
+wait-timeout.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+tracing-subscriber.workspace = true
+uuid.workspace = true

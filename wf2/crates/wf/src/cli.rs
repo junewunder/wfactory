@@ -98,6 +98,25 @@ pub enum Command {
         subcommand
     )]
     Job(JobCommand),
+    #[command(
+        about = "End a session the harness started: record how it ended, then stop",
+        after_help = "A session runs this once, as its last command. It reads WF_TASK, WF_ATTEMPT, WF_EFFECT and WF_STATE_DIR, which the harness sets; a second run replaces the first. The harness commits the work tree after a done."
+    )]
+    Submit {
+        #[arg(long, value_enum, help = "How the session ended")]
+        outcome: SubmitOutcome,
+        #[arg(
+            long,
+            help = "What was done, why it cannot be done, the question for the owner, or why to try later"
+        )]
+        report: String,
+        #[arg(long, env = "WF_TASK", hide = true)]
+        task: Option<i64>,
+        #[arg(long, env = "WF_ATTEMPT", hide = true)]
+        attempt: Option<u32>,
+        #[arg(long, env = "WF_EFFECT", hide = true)]
+        effect: Option<i64>,
+    },
     #[command(about = "Print every state machine as a mermaid stateDiagram-v2")]
     Machines,
     #[command(about = "Print the state directory this invocation resolves to")]
@@ -110,8 +129,32 @@ impl Command {
             Command::Tracker(tracker) => tracker.name(),
             Command::Log { .. } => "log",
             Command::Job(job) => job.name(),
+            Command::Submit { .. } => "submit",
             Command::Machines => "machines",
             Command::StateDir => "state-dir",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, clap::ValueEnum)]
+pub enum SubmitOutcome {
+    #[value(help = "The work is done")]
+    Done,
+    #[value(help = "It cannot be done")]
+    Cant,
+    #[value(help = "The owner must decide something first")]
+    Needs,
+    #[value(help = "Try it again later")]
+    HandsBack,
+}
+
+impl SubmitOutcome {
+    pub fn submitted(self) -> lane::Submitted {
+        match self {
+            SubmitOutcome::Done => lane::Submitted::Done,
+            SubmitOutcome::Cant => lane::Submitted::Cant,
+            SubmitOutcome::Needs => lane::Submitted::Needs,
+            SubmitOutcome::HandsBack => lane::Submitted::HandsBack,
         }
     }
 }

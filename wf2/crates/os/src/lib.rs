@@ -13,7 +13,7 @@ use std::time::Duration;
 use serde::Serialize;
 
 pub use crate::name::{BadName, JobName};
-pub use crate::scripted::{Call, Scripted};
+pub use crate::scripted::{Call, OnStart, OnStop, Scripted};
 pub use crate::show::{SHOWN_PROPERTIES, parse_show};
 pub use crate::systemd::{DEFAULT_LIMIT, STOP_TIMED_OUT_KILLS, Systemd};
 

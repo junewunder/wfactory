@@ -1,0 +1,93 @@
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
+use std::path::Path;
+use std::process::{Command, Output};
+
+use jiff::{SignedDuration, Timestamp};
+use store::Store;
+use tracker::Tracker;
+
+#[expect(
+    clippy::disallowed_methods,
+    reason = "the binary checks the lease against the wall clock, so the test claims on it too"
+)]
+fn wall_clock() -> Timestamp {
+    Timestamp::now()
+}
+
+fn submit(state_dir: &Path, env: &[(&str, &str)], args: &[&str]) -> Output {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_wf"));
+    command
+        .arg("submit")
+        .args(args)
+        .env_remove("WF_TASK")
+        .env_remove("WF_ATTEMPT")
+        .env_remove("WF_EFFECT")
+        .env("WF_STATE_DIR", state_dir);
+    for (key, value) in env {
+        command.env(key, value);
+    }
+    command.output().unwrap()
+}
+
+#[test]
+fn a_session_submits_through_the_binary_and_without_its_env_is_told_why_not() {
+    let temp = tempfile::tempdir().unwrap();
+    let db = temp.path().join("state.db");
+    let mut store = Store::open(&db, uuid::Uuid::from_u128(1)).unwrap();
+    let mut tracker = Tracker::new(&mut store);
+    tracker.add("fix it", "", "task", wall_clock()).unwrap();
+    tracker
+        .claim("lane", SignedDuration::from_hours(1), wall_clock())
+        .unwrap()
+        .unwrap();
+    let conn = rusqlite::Connection::open(&db).unwrap();
+    conn.execute(
+        "INSERT INTO effect (task, attempt, seq, kind, input, started_at) VALUES (1, 1, 1, 'session', '{}', 0)",
+        [],
+    )
+    .unwrap();
+    let env = [("WF_TASK", "1"), ("WF_ATTEMPT", "1"), ("WF_EFFECT", "1")];
+    let done = submit(
+        temp.path(),
+        &env,
+        &["--outcome", "hands-back", "--report", "the network is down"],
+    );
+    assert!(done.status.success(), "{done:?}");
+    assert_eq!(
+        String::from_utf8(done.stdout).unwrap(),
+        "recorded hands_back for task 1 at attempt 1: now stop\n"
+    );
+    let row: (String, String) = conn
+        .query_row("SELECT outcome, report FROM submission", [], |row| {
+            Ok((row.get(0)?, row.get(1)?))
+        })
+        .unwrap();
+    assert_eq!(
+        row,
+        (
+            String::from("hands_back"),
+            String::from("the network is down")
+        )
+    );
+
+    let stale = submit(
+        temp.path(),
+        &[("WF_TASK", "1"), ("WF_ATTEMPT", "2"), ("WF_EFFECT", "1")],
+        &["--outcome", "done", "--report", "x"],
+    );
+    assert_eq!(stale.status.code(), Some(1));
+    assert!(
+        String::from_utf8(stale.stderr)
+            .unwrap()
+            .contains("this session's task has moved on: nothing was recorded")
+    );
+
+    let bare = submit(temp.path(), &[], &["--outcome", "done", "--report", "x"]);
+    assert_eq!(bare.status.code(), Some(1));
+    let stderr = String::from_utf8(bare.stderr).unwrap();
+    assert!(
+        stderr.contains("submit is run by a session the harness started"),
+        "{stderr}"
+    );
+}

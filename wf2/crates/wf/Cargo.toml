@@ -13,6 +13,7 @@ machines.workspace = true
 clap.workspace = true
 jiff.workspace = true
 jobs.workspace = true
+lane.workspace = true
 logdb.workspace = true
 os.workspace = true
 serde.workspace = true

@@ -1,0 +1,438 @@
+#![allow(dead_code)]
+
+use std::collections::{BTreeMap, VecDeque};
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+
+use jiff::{SignedDuration, Timestamp};
+use lane::{
+    Ask, Check, ClaudeCode, Clock, Outcome, Repo, Said, SessionEnv, Settings, Setup, Stop,
+    Submitted, Transcript, Verdict, VirtualClock, Worker,
+};
+use os::{End, How, JobSpec, Observed, Scripted};
+use store::Store;
+use tracing::field::{Field, Visit};
+use tracing_subscriber::Layer;
+use tracing_subscriber::layer::Context;
+use tracker::{Claim, Task, Tracker};
+use uuid::Uuid;
+
+pub const STORE_ID: u128 = 0x0190_0000_0000_7000_8000_0000_0000_1a4e;
+pub const GREETING: &str = "greeting.txt";
+pub const TTL: SignedDuration = SignedDuration::from_mins(30);
+
+pub fn start() -> Timestamp {
+    Timestamp::from_second(1_800_000_000).unwrap()
+}
+
+pub fn git(dir: &Path, args: &[&str]) -> String {
+    let output = Command::new("git")
+        .args([
+            "-c",
+            "user.name=test",
+            "-c",
+            "user.email=test@localhost",
+            "-c",
+            "commit.gpgsign=false",
+            "-c",
+            "init.defaultBranch=main",
+        ])
+        .args(args)
+        .current_dir(dir)
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "git {args:?}: {output:?}");
+    String::from_utf8(output.stdout).unwrap().trim().to_owned()
+}
+
+pub fn ended(how: How) -> Observed {
+    Observed::Ended(End {
+        how,
+        ended_at: None,
+        memory_peak: None,
+        cpu_ns: None,
+    })
+}
+
+pub fn exited(code: i32) -> Observed {
+    ended(How::Exited { code })
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct SessionPlan {
+    pub greeting: Option<String>,
+    pub submits: Vec<(Submitted, String)>,
+    pub then: Vec<Observed>,
+}
+
+impl SessionPlan {
+    pub fn done(greeting: &str) -> SessionPlan {
+        SessionPlan {
+            greeting: Some(greeting.to_owned()),
+            submits: vec![(Submitted::Done, format!("wrote {greeting}"))],
+            then: vec![exited(0)],
+        }
+    }
+
+    pub fn says(outcome: Submitted, report: &str) -> SessionPlan {
+        SessionPlan {
+            greeting: None,
+            submits: vec![(outcome, report.to_owned())],
+            then: vec![exited(0)],
+        }
+    }
+
+    pub fn ends(then: Vec<Observed>) -> SessionPlan {
+        SessionPlan {
+            greeting: None,
+            submits: Vec::new(),
+            then,
+        }
+    }
+}
+
+pub const SESSION_OUTPUT: &str = r#"{"type":"assistant","message":{"content":[{"type":"tool_use","name":"Edit","input":{"file_path":"greeting.txt"}},{"type":"tool_use","name":"Bash","input":{"command":"wf submit --outcome done"}}]}}
+{"type":"result","subtype":"success","duration_ms":1500,"num_turns":3,"total_cost_usd":0.25}
+"#;
+
+pub struct Harness {
+    pub dir: tempfile::TempDir,
+    pub origin: PathBuf,
+    pub root: PathBuf,
+    pub state_dir: PathBuf,
+    pub db: PathBuf,
+    pub os: Arc<Scripted>,
+    pub clock: Arc<VirtualClock>,
+    pub worker: ClaudeCode,
+    pub sessions: Arc<Mutex<VecDeque<SessionPlan>>>,
+    pub checks: Arc<Mutex<BTreeMap<String, Vec<Observed>>>>,
+}
+
+impl Harness {
+    pub fn new() -> Harness {
+        let dir = tempfile::tempdir().unwrap();
+        let origin = dir.path().join("origin.git");
+        let root = dir.path().join("factory");
+        let seed = dir.path().join("seed");
+        let state_dir = dir.path().join("state");
+        std::fs::create_dir_all(&state_dir).unwrap();
+        git(dir.path(), &["init", "-q", "--bare", "origin.git"]);
+        git(dir.path(), &["init", "-q", "seed"]);
+        std::fs::write(seed.join(GREETING), "hello").unwrap();
+        git(&seed, &["add", "-A"]);
+        git(&seed, &["commit", "-q", "-m", "seed"]);
+        git(&seed, &["push", "-q", origin.to_str().unwrap(), "main"]);
+        git(
+            dir.path(),
+            &["clone", "-q", origin.to_str().unwrap(), "factory"],
+        );
+        let db = state_dir.join("state.db");
+        let harness = Harness {
+            dir,
+            origin,
+            root,
+            state_dir,
+            db,
+            os: Arc::new(Scripted::new()),
+            clock: Arc::new(VirtualClock::new(start())),
+            worker: ClaudeCode {
+                model: String::from("haiku"),
+                extra_args: Vec::new(),
+            },
+            sessions: Arc::new(Mutex::new(VecDeque::new())),
+            checks: Arc::new(Mutex::new(BTreeMap::new())),
+        };
+        harness.behave();
+        harness
+    }
+
+    pub fn store(&self) -> Store {
+        Store::open(&self.db, Uuid::from_u128(STORE_ID)).unwrap()
+    }
+
+    pub fn sql(&self) -> rusqlite::Connection {
+        rusqlite::Connection::open(&self.db).unwrap()
+    }
+
+    pub fn setup<'a>(&'a self, store: &'a mut Store, worker: &'a dyn Worker) -> Setup<'a> {
+        Setup {
+            store,
+            os: &*self.os,
+            clock: &*self.clock,
+            worker,
+            repo: Repo::new(&self.root),
+            state_dir: self.state_dir.clone(),
+            settings: Settings::new(
+                "lane",
+                vec![String::from("/opt/wf/bin/wf"), String::from("submit")],
+            ),
+            passed_env: BTreeMap::from([(String::from("PATH"), String::from("/usr/bin"))]),
+        }
+    }
+
+    pub fn claim(&self, title: &str) -> Claim {
+        let mut store = self.store();
+        let mut tracker = Tracker::new(&mut store);
+        tracker
+            .add(
+                title,
+                "Make the greeting say hello, world.",
+                "task",
+                self.clock.now(),
+            )
+            .unwrap();
+        self.claim_next("lane")
+    }
+
+    pub fn claim_next(&self, holder: &str) -> Claim {
+        let mut store = self.store();
+        match Tracker::new(&mut store)
+            .claim(holder, TTL, self.clock.now())
+            .unwrap()
+        {
+            Ok(claim) => claim,
+            Err(wait) => panic!("nothing to claim: {wait}"),
+        }
+    }
+
+    pub fn task(&self, claim: &Claim) -> Task {
+        let mut store = self.store();
+        Tracker::new(&mut store).show(claim.task.id).unwrap().0
+    }
+
+    pub fn plan(&self, plan: SessionPlan) {
+        self.sessions.lock().unwrap().push_back(plan);
+    }
+
+    pub fn check_ends(&self, command: &str, then: Vec<Observed>) {
+        self.checks.lock().unwrap().insert(command.to_owned(), then);
+    }
+
+    fn behave(&self) {
+        let sessions = self.sessions.clone();
+        let checks = self.checks.clone();
+        let clock = self.clock.clone();
+        let db = self.db.clone();
+        self.os.on_start(move |spec| {
+            if spec.command.first().map(String::as_str) == Some("claude") {
+                let plan = sessions
+                    .lock()
+                    .unwrap()
+                    .pop_front()
+                    .unwrap_or_else(|| panic!("no session planned for {:?}", spec.name));
+                act(&plan, spec, &db, clock.now());
+                plan.then
+            } else {
+                check_acts(spec, &checks)
+            }
+        });
+    }
+}
+
+fn act(plan: &SessionPlan, spec: &JobSpec, db: &Path, now: Timestamp) {
+    if let Some(greeting) = &plan.greeting {
+        std::fs::write(spec.dir.join(GREETING), greeting).unwrap();
+    }
+    std::fs::write(&spec.output, SESSION_OUTPUT).unwrap();
+    let var = |name: &str| spec.env[name].clone();
+    for (outcome, report) in &plan.submits {
+        let mut store = Store::open(db, Uuid::from_u128(STORE_ID)).unwrap();
+        lane::submit(
+            &mut store,
+            tracker::TaskId(var("WF_TASK").parse().unwrap()),
+            var("WF_ATTEMPT").parse().unwrap(),
+            var("WF_EFFECT").parse().unwrap(),
+            *outcome,
+            report,
+            now,
+        )
+        .unwrap();
+    }
+}
+
+fn check_acts(spec: &JobSpec, checks: &Mutex<BTreeMap<String, Vec<Observed>>>) -> Vec<Observed> {
+    let command = spec.command.join(" ");
+    if command == "check-greeting" {
+        let greeting = std::fs::read_to_string(spec.dir.join(GREETING)).unwrap();
+        return if greeting == "hello, world" {
+            std::fs::write(&spec.output, "greeting ok\n").unwrap();
+            vec![exited(0)]
+        } else {
+            std::fs::write(
+                &spec.output,
+                format!("expected \"hello, world\", found {greeting:?}\n"),
+            )
+            .unwrap();
+            vec![exited(1)]
+        };
+    }
+    if command == "noisy" {
+        let mut text = "a".repeat(5000);
+        text.push_str("THE END\n");
+        std::fs::write(&spec.output, text).unwrap();
+        return vec![exited(1)];
+    }
+    checks
+        .lock()
+        .unwrap()
+        .get(&command)
+        .cloned()
+        .unwrap_or_else(|| panic!("no check planned for {command}"))
+}
+
+pub fn ask(prompt: &str) -> Ask {
+    Ask {
+        prompt: prompt.to_owned(),
+        time_limit: SignedDuration::from_mins(10),
+        memory_max: None,
+        may_run: vec![vec![String::from("cargo"), String::from("test")]],
+    }
+}
+
+pub fn check(name: &str, command: &str) -> Check {
+    Check {
+        name: name.to_owned(),
+        command: command.split(' ').map(String::from).collect(),
+        time_limit: SignedDuration::from_mins(5),
+        memory_max: None,
+    }
+}
+
+pub fn greeting_checks() -> Vec<Check> {
+    vec![check("greeting", "check-greeting")]
+}
+
+pub fn outcome_of(said: Said) -> Result<Outcome, Said> {
+    match said {
+        Said::Cant { why } => Ok(Outcome::Cant { why }),
+        Said::Needs { question } => Ok(Outcome::Needs { question }),
+        Said::HandsBack { why } => Ok(Outcome::HandedBack { why }),
+        Said::Silent => Ok(Outcome::HandedBack {
+            why: String::from("the session ended without a word"),
+        }),
+        Said::Lost { how } => Ok(Outcome::HandedBack { why: how }),
+        done @ Said::Done { .. } => Err(done),
+    }
+}
+
+pub fn fix_and_check(cx: &mut lane::Cx<'_>, task: &Task) -> Result<Outcome, Stop> {
+    let workspace = cx.workspace()?;
+    let said = cx.session(&workspace, &ask(&task.body))?;
+    let candidate = match outcome_of(said) {
+        Ok(outcome) => return Ok(outcome),
+        Err(Said::Done { candidate, .. }) => candidate,
+        Err(other) => unreachable!("{other:?}"),
+    };
+    match cx.check(&workspace, &candidate, &greeting_checks())? {
+        Verdict::Pass(checked) => Ok(Outcome::Landed {
+            commit: checked.commit().to_owned(),
+        }),
+        Verdict::Fail(findings) => Ok(Outcome::HandedBack {
+            why: findings.output_tail,
+        }),
+        Verdict::NoVerdict { why, .. } => Ok(Outcome::Cant { why }),
+    }
+}
+
+pub fn fix_and_hand_back(cx: &mut lane::Cx<'_>, task: &Task) -> Result<Outcome, Stop> {
+    match fix_and_check(cx, task)? {
+        Outcome::Landed { commit } => Ok(Outcome::HandedBack {
+            why: format!("checked {commit}, landing comes later"),
+        }),
+        other => Ok(other),
+    }
+}
+
+pub struct PanicsOnce<W> {
+    pub inner: W,
+    pub armed: AtomicBool,
+}
+
+impl<W: Worker> Worker for PanicsOnce<W> {
+    fn command(&self, prompt: &str, env: &SessionEnv) -> Vec<String> {
+        if self.armed.swap(false, Ordering::SeqCst) {
+            panic!("the lane died after the step was written and before its job started");
+        }
+        self.inner.command(prompt, env)
+    }
+
+    fn read(&self, output: &Path) -> Transcript {
+        self.inner.read(output)
+    }
+}
+
+pub fn effects(harness: &Harness) -> Vec<(i64, i64, String, bool)> {
+    harness
+        .sql()
+        .prepare("SELECT attempt, seq, kind, result IS NOT NULL FROM effect ORDER BY id")
+        .unwrap()
+        .query_map([], |row| {
+            Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
+        })
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap()
+}
+
+pub fn starts_of(harness: &Harness, program: &str) -> Vec<JobSpec> {
+    harness
+        .os
+        .starts()
+        .into_iter()
+        .filter(|spec| spec.command.first().map(String::as_str) == Some(program))
+        .collect()
+}
+
+pub type Fields = BTreeMap<String, String>;
+
+#[derive(Clone, Default)]
+pub struct Capture(pub Arc<Mutex<Vec<(String, Fields)>>>);
+
+impl Capture {
+    pub fn named(&self, name: &str) -> Vec<Fields> {
+        self.0
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(seen, _)| seen == name)
+            .map(|(_, fields)| fields.clone())
+            .collect()
+    }
+}
+
+struct FieldVisitor<'a>(&'a mut Fields);
+
+impl Visit for FieldVisitor<'_> {
+    fn record_debug(&mut self, field: &Field, value: &dyn std::fmt::Debug) {
+        self.0.insert(field.name().to_owned(), format!("{value:?}"));
+    }
+
+    fn record_str(&mut self, field: &Field, value: &str) {
+        self.0.insert(field.name().to_owned(), value.to_owned());
+    }
+}
+
+impl<S: tracing::Subscriber> Layer<S> for Capture {
+    fn on_event(&self, event: &tracing::Event<'_>, _ctx: Context<'_, S>) {
+        let mut fields = Fields::new();
+        event.record(&mut FieldVisitor(&mut fields));
+        self.0
+            .lock()
+            .unwrap()
+            .push((event.metadata().name().to_owned(), fields));
+    }
+}
+
+pub fn captured<T>(work: impl FnOnce() -> T) -> (T, Capture) {
+    use tracing_subscriber::layer::SubscriberExt;
+    static EVERY_CALLSITE_STAYS_INTERESTING: std::sync::Once = std::sync::Once::new();
+    EVERY_CALLSITE_STAYS_INTERESTING.call_once(|| {
+        let _ = tracing::subscriber::set_global_default(tracing_subscriber::Registry::default());
+    });
+    let capture = Capture::default();
+    let subscriber = tracing_subscriber::Registry::default().with(capture.clone());
+    let value = tracing::subscriber::with_default(subscriber, work);
+    (value, capture)
+}
