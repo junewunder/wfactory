@@ -596,3 +596,39 @@ fn held_by_lists_a_holders_live_claims_only() {
     assert_eq!(tracker.held_by("lane", at(60)).unwrap(), vec![third]);
     assert!(tracker.held_by("nobody", at(1)).unwrap().is_empty());
 }
+
+#[test]
+fn lanes_racing_on_their_own_connections_never_claim_one_task_twice() {
+    let db = Db::new();
+    let tasks = 40;
+    {
+        let mut store = db.store();
+        let mut tracker = Tracker::new(&mut store);
+        for n in 0..tasks {
+            tracker.add(&format!("task {n}"), "", "fix", at(0)).unwrap();
+        }
+    }
+    let lanes: Vec<_> = (0..8)
+        .map(|lane| {
+            let path = db.path.clone();
+            std::thread::spawn(move || {
+                let mut store = Store::open(&path, Uuid::from_u128(1)).unwrap();
+                let mut tracker = Tracker::new(&mut store);
+                let mut won = Vec::new();
+                while let Ok(claim) = tracker.claim(&format!("lane-{lane}"), TTL, at(1)).unwrap() {
+                    won.push(claim.task.id);
+                }
+                won
+            })
+        })
+        .collect();
+    let mut won: Vec<TaskId> = lanes
+        .into_iter()
+        .flat_map(|lane| lane.join().unwrap())
+        .collect();
+    won.sort();
+    let before = won.len();
+    won.dedup();
+    assert_eq!(before, won.len(), "a task was claimed by two lanes");
+    assert_eq!(won.len(), tasks);
+}
