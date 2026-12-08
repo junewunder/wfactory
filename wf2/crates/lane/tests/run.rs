@@ -125,9 +125,18 @@ fn a_session_then_a_passing_check_lands_the_sessions_edit_as_wf() {
     assert_eq!(ended[0]["cost_micro_usd"], "250000");
     assert_eq!(ended[0]["turns"], "3");
     assert_eq!(ended[0]["tool_calls"], "2");
+    assert_eq!(ended[0]["workspace"], work_tree.display().to_string());
     let tools = capture.named("session.tool");
     assert_eq!(tools[1]["tool"], "Bash");
     assert_eq!(tools[1]["input"], "wf submit --outcome done");
+    assert_eq!(
+        tools
+            .iter()
+            .map(|tool| tool["job"].clone())
+            .collect::<Vec<_>>(),
+        [ended[0]["job"].clone(), ended[0]["job"].clone()],
+        "each tool call names the session's job, so two sessions in one attempt stay apart"
+    );
     assert_eq!(capture.named("step.started").len(), 5);
     assert_eq!(capture.named("step.finished").len(), 5);
     let land = capture.named("land.ended");

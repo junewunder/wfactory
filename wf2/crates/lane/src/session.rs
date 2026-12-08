@@ -122,6 +122,45 @@ pub struct Transcript {
     pub tools: Vec<ToolCall>,
 }
 
+#[derive(Debug, Clone, Copy)]
+pub struct SessionEnded<'a> {
+    pub task: tracker::TaskId,
+    pub attempt: u32,
+    pub job: jobs::JobId,
+    pub workspace: &'a Path,
+    pub said: &'a Said,
+    pub transcript: &'a Transcript,
+}
+
+pub fn log_session_ended(ended: &SessionEnded<'_>) {
+    let transcript = ended.transcript;
+    tracing::info!(
+        name: "session.ended",
+        task = ended.task.0,
+        attempt = ended.attempt,
+        said = ended.said.name(),
+        job = ended.job.0,
+        workspace = %ended.workspace.display(),
+        cost_micro_usd = transcript.cost_micro_usd,
+        turns = transcript.turns,
+        duration_ms = transcript.duration_ms,
+        tool_calls = transcript.tools.len(),
+        "session.ended"
+    );
+    for (n, tool) in transcript.tools.iter().enumerate() {
+        tracing::debug!(
+            name: "session.tool",
+            task = ended.task.0,
+            attempt = ended.attempt,
+            job = ended.job.0,
+            n,
+            tool = tool.name,
+            input = tool.input,
+            "session.tool"
+        );
+    }
+}
+
 pub trait Worker {
     fn command(&self, prompt: &str, env: &SessionEnv) -> Vec<String>;
     fn read(&self, output: &Path) -> Transcript;
@@ -301,30 +340,14 @@ impl Cx<'_> {
 
     fn log_session(&self, record: &SessionRecord, job: &jobs::Job) {
         let transcript = self.worker.read(&job.spec.output);
-        let said: Said = record.said.clone().into();
-        tracing::info!(
-            name: "session.ended",
-            task = self.task.id.0,
-            attempt = self.attempt,
-            said = said.name(),
-            job = job.id.0,
-            cost_micro_usd = transcript.cost_micro_usd,
-            turns = transcript.turns,
-            duration_ms = transcript.duration_ms,
-            tool_calls = transcript.tools.len(),
-            "session.ended"
-        );
-        for (n, tool) in transcript.tools.iter().enumerate() {
-            tracing::debug!(
-                name: "session.tool",
-                task = self.task.id.0,
-                attempt = self.attempt,
-                n,
-                tool = tool.name,
-                input = tool.input,
-                "session.tool"
-            );
-        }
+        log_session_ended(&SessionEnded {
+            task: self.task.id,
+            attempt: self.attempt,
+            job: job.id,
+            workspace: &job.spec.dir,
+            said: &record.said.clone().into(),
+            transcript: &transcript,
+        });
     }
 }
 

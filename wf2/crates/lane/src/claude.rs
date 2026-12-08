@@ -5,6 +5,7 @@ use serde_json::Value;
 use crate::session::{SessionEnv, ToolCall, Transcript, Worker, shell_join};
 
 pub const TOOL_INPUT_CHARS: usize = 300;
+pub const BASH_COMMAND_CHARS: usize = 2000;
 pub const ALLOWED_TOOLS: [&str; 5] = ["Read", "Edit", "Write", "Glob", "Grep"];
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -71,13 +72,16 @@ pub fn parse_stream_json(text: &str) -> Transcript {
                 for block in blocks.filter(|block| block["type"] == "tool_use") {
                     let name = block["name"].as_str().unwrap_or_default().to_owned();
                     let input = match (name.as_str(), block["input"]["command"].as_str()) {
-                        ("Bash", Some(command)) => command.to_owned(),
-                        _ => block["input"].to_string(),
+                        ("Bash", Some(command)) => {
+                            command.chars().take(BASH_COMMAND_CHARS).collect()
+                        }
+                        _ => block["input"]
+                            .to_string()
+                            .chars()
+                            .take(TOOL_INPUT_CHARS)
+                            .collect(),
                     };
-                    transcript.tools.push(ToolCall {
-                        name,
-                        input: input.chars().take(TOOL_INPUT_CHARS).collect(),
-                    });
+                    transcript.tools.push(ToolCall { name, input });
                 }
             }
             Some("result") => {
@@ -144,6 +148,24 @@ mod tests {
             transcript.tools[0]
                 .input
                 .starts_with(r#"{"file_path":"a.rs","new_string":"xxx"#)
+        );
+    }
+
+    #[test]
+    fn a_bash_command_is_kept_to_2000_chars_so_an_inline_script_survives_whole() {
+        let script = format!("python3 - <<'EOF'\n{}\nEOF", "print(1)\n".repeat(300));
+        let text = format!(
+            "{}\n",
+            serde_json::json!({"type": "assistant", "message": {"content": [
+                {"type": "tool_use", "name": "Bash", "input": {"command": script}}
+            ]}})
+        );
+        let transcript = parse_stream_json(&text);
+        assert_eq!(transcript.tools[0].input.chars().count(), 2000);
+        assert!(
+            transcript.tools[0]
+                .input
+                .starts_with("python3 - <<'EOF'\nprint(1)")
         );
     }
 

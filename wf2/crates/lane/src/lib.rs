@@ -30,7 +30,7 @@ pub use crate::check::{
     Check, Checked, Findings, Judged, MAY_CHANGE_CHECK, MayChange, NO_CHECKS, NOT_AT_CANDIDATE,
     RunCheck, Verdict, outside_what_it_may_change, verdict_of,
 };
-pub use crate::claude::{ClaudeCode, parse_stream_json};
+pub use crate::claude::{BASH_COMMAND_CHARS, ClaudeCode, TOOL_INPUT_CHARS, parse_stream_json};
 pub use crate::clock::{Clock, OnSleep, VirtualClock};
 pub use crate::error::Error;
 pub use crate::git::GitError;
@@ -43,8 +43,8 @@ pub use crate::lander::{
 pub use crate::run::{Settle, Settled, run, settle_of};
 pub use crate::script::Script;
 pub use crate::session::{
-    Ask, Candidate, FOOTER, PROMPTS_DIR, Said, SessionEnv, ToolCall, Transcript, WF_PROMPT_FILE,
-    WF_SUBMIT, Worker, prompt_with_footer, shell_join,
+    Ask, Candidate, FOOTER, PROMPTS_DIR, Said, SessionEnded, SessionEnv, ToolCall, Transcript,
+    WF_PROMPT_FILE, WF_SUBMIT, Worker, log_session_ended, prompt_with_footer, shell_join,
 };
 pub use crate::submit::{Submitted, submit};
 pub use crate::work::{
