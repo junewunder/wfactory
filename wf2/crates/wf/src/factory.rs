@@ -11,8 +11,9 @@ use lane::{
 use os::Systemd;
 use serde::Serialize;
 
-use crate::cli::{FactoryCli, FactoryCommand, LanderArgs, LaneArgs};
+use crate::cli::{FactoryCli, FactoryCommand, LanderArgs, LaneArgs, McpArgs};
 use crate::commands::open_store;
+use crate::mcp::{Server, SessionTool, check_tool_names};
 use crate::output::{Output, Render};
 
 pub const DEFAULT_MODEL: &str = "sonnet";
@@ -28,6 +29,8 @@ pub struct Factory {
     queue_cap: u32,
     lease: SignedDuration,
     lander: Lander,
+    session_tools: bool,
+    tools: Vec<SessionTool>,
 }
 
 impl Factory {
@@ -43,7 +46,19 @@ impl Factory {
             queue_cap: tracker::DEFAULT_QUEUE_CAP,
             lease: DEFAULT_LEASE_TTL,
             lander: lane::serial,
+            session_tools: true,
+            tools: Vec::new(),
         }
+    }
+
+    pub fn session_tools(mut self, served: bool) -> Factory {
+        self.session_tools = served;
+        self
+    }
+
+    pub fn tool(mut self, tool: SessionTool) -> Factory {
+        self.tools.push(tool);
+        self
     }
 
     pub fn program(mut self, kind: &str, program: Program) -> Factory {
@@ -111,6 +126,9 @@ impl Factory {
             FactoryCommand::Lane(args) => crate::run(&cli.global, "lane", |state_dir, _, out| {
                 self.lane(args, state_dir, out)
             }),
+            FactoryCommand::Mcp(args) => crate::run(&cli.global, "mcp", |state_dir, _, _| {
+                self.mcp(args, state_dir)
+            }),
             FactoryCommand::Lander(args) => {
                 crate::run(&cli.global, "lander", |state_dir, _, out| {
                     self.land(args, state_dir, out)
@@ -125,8 +143,10 @@ impl Factory {
         let root = crate::logging::git_toplevel().context(
             "a lane works the git checkout it runs in, and this directory is not in one",
         )?;
+        check_tool_names(&self.tools).map_err(anyhow::Error::msg)?;
         let exe = std::env::current_exe().context("cannot find this executable's path")?;
-        let submit = vec![exe.to_string_lossy().into_owned(), String::from("submit")];
+        let exe = exe.to_string_lossy().into_owned();
+        let submit = vec![exe.clone(), String::from("submit")];
         let os = Systemd::new();
         let clock = SystemClock;
         let mut store = open_store(state_dir, clock.now())?;
@@ -137,7 +157,12 @@ impl Factory {
             worker: &*self.worker,
             repo: self.repo(root),
             state_dir: state_dir.to_path_buf(),
-            settings: self.settings(&args.name, submit),
+            settings: Settings {
+                tools_command: self
+                    .session_tools
+                    .then(|| vec![exe.clone(), String::from("mcp")]),
+                ..self.settings(&args.name, submit)
+            },
             passed_env: crate::job::job_env(&[]),
         };
         loop {
@@ -156,6 +181,36 @@ impl Factory {
 }
 
 impl Factory {
+    fn mcp(&self, args: &McpArgs, state_dir: &Path) -> anyhow::Result<ExitCode> {
+        check_tool_names(&self.tools).map_err(anyhow::Error::msg)?;
+        let (Some(task), Some(attempt), Some(effect)) = (args.task, args.attempt, args.effect)
+        else {
+            anyhow::bail!(
+                "mcp is started for a session the harness started: WF_TASK, WF_ATTEMPT and WF_EFFECT are not all set"
+            );
+        };
+        let clock = SystemClock;
+        let store = open_store(state_dir, clock.now())?;
+        let scope = lane::session_scope(
+            &store,
+            state_dir,
+            tracker::TaskId(task),
+            attempt,
+            effect,
+            clock.now(),
+        )?;
+        let mut server = Server {
+            factory: &self.name,
+            scope,
+            state_dir: state_dir.to_path_buf(),
+            store,
+            clock: &clock,
+            tools: &self.tools,
+        };
+        server.serve(std::io::stdin().lock(), std::io::stdout().lock())?;
+        Ok(ExitCode::SUCCESS)
+    }
+
     fn repo(&self, root: std::path::PathBuf) -> Repo {
         Repo {
             root,

@@ -1,0 +1,458 @@
+use std::io::{BufRead, Write};
+use std::path::{Path, PathBuf};
+
+use lane::{
+    Clock, READ_INPUTS_TOOL, RUN_CHECK_TOOL, SUBMIT_TOOL, SessionScope, Submitted, TOOLS_SERVER,
+};
+use serde::Deserialize;
+use serde_json::{Value, json};
+use store::Store;
+use tracker::Task;
+
+use crate::output::Render;
+
+pub const PROTOCOL_VERSIONS: [&str; 4] = ["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"];
+pub const PARSE_ERROR: i64 = -32700;
+pub const INVALID_REQUEST: i64 = -32600;
+pub const METHOD_NOT_FOUND: i64 = -32601;
+pub const INVALID_PARAMS: i64 = -32602;
+pub const MAX_TOOL_NAME: usize = 64 - "mcp____".len() - TOOLS_SERVER.len();
+pub const SUBMIT_SHAPE: &str = "submit takes outcome, one of done, cant, needs or hands_back, and report, the text for that outcome";
+
+pub type ToolFn = fn(&ToolScope<'_>, &Value) -> Result<String, String>;
+
+#[derive(Debug, Clone)]
+pub struct SessionTool {
+    pub name: String,
+    pub description: String,
+    pub input_schema: Value,
+    pub call: ToolFn,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct ToolScope<'a> {
+    pub task: &'a Task,
+    pub attempt: u32,
+    pub workspace: &'a Path,
+}
+
+pub fn check_tool_names(tools: &[SessionTool]) -> Result<(), String> {
+    for (n, tool) in tools.iter().enumerate() {
+        let plain = !tool.name.is_empty()
+            && tool.name.len() <= MAX_TOOL_NAME
+            && tool
+                .name
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || c == '_');
+        if !plain {
+            return Err(format!(
+                "the factory tool {:?} needs a name of 1 to {MAX_TOOL_NAME} ASCII letters, digits and underscores",
+                tool.name
+            ));
+        }
+        if lane::HARNESS_TOOLS.contains(&tool.name.as_str()) {
+            return Err(format!(
+                "the factory tool {:?} has the name of a harness tool: rename it",
+                tool.name
+            ));
+        }
+        if tools[..n].iter().any(|earlier| earlier.name == tool.name) {
+            return Err(format!(
+                "two factory tools are named {:?}: rename one",
+                tool.name
+            ));
+        }
+    }
+    Ok(())
+}
+
+pub struct Server<'a> {
+    pub factory: &'a str,
+    pub scope: SessionScope,
+    pub state_dir: PathBuf,
+    pub store: Store,
+    pub clock: &'a dyn Clock,
+    pub tools: &'a [SessionTool],
+}
+
+struct RpcError {
+    code: i64,
+    message: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SubmitArgs {
+    outcome: String,
+    report: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RunCheckArgs {
+    name: String,
+}
+
+struct Answer {
+    text: String,
+    refused: bool,
+}
+
+impl Answer {
+    fn ok(text: String) -> Answer {
+        Answer {
+            text,
+            refused: false,
+        }
+    }
+
+    fn refused(text: String) -> Answer {
+        Answer {
+            text,
+            refused: true,
+        }
+    }
+}
+
+impl Server<'_> {
+    pub fn serve(&mut self, input: impl BufRead, mut output: impl Write) -> anyhow::Result<()> {
+        for line in input.lines() {
+            let line = line?;
+            if line.trim().is_empty() {
+                continue;
+            }
+            let reply = match serde_json::from_str::<Value>(&line) {
+                Ok(message) => self.handle(&message),
+                Err(error) => Some(error_reply(
+                    Value::Null,
+                    RpcError {
+                        code: PARSE_ERROR,
+                        message: format!("not JSON: {error}"),
+                    },
+                )),
+            };
+            if let Some(reply) = reply {
+                writeln!(output, "{reply}")?;
+                output.flush()?;
+            }
+        }
+        Ok(())
+    }
+
+    fn handle(&mut self, message: &Value) -> Option<Value> {
+        let id = message.get("id").cloned()?;
+        let Some(method) = message.get("method").and_then(Value::as_str) else {
+            if message.get("result").is_some() || message.get("error").is_some() {
+                return None;
+            }
+            return Some(error_reply(
+                id,
+                RpcError {
+                    code: INVALID_REQUEST,
+                    message: String::from("a request needs a method"),
+                },
+            ));
+        };
+        let params = message.get("params").cloned().unwrap_or(Value::Null);
+        let result = match method {
+            "initialize" => Ok(self.initialize(&params)),
+            "ping" => Ok(json!({})),
+            "tools/list" => Ok(json!({ "tools": self.tool_list() })),
+            "tools/call" => self.call(&params),
+            other => Err(RpcError {
+                code: METHOD_NOT_FOUND,
+                message: format!(
+                    "no method {other}: this server answers initialize, ping, tools/list and tools/call"
+                ),
+            }),
+        };
+        Some(match result {
+            Ok(result) => json!({ "jsonrpc": "2.0", "id": id, "result": result }),
+            Err(error) => error_reply(id, error),
+        })
+    }
+
+    fn initialize(&self, params: &Value) -> Value {
+        let asked = params.get("protocolVersion").and_then(Value::as_str);
+        let version = asked
+            .filter(|asked| PROTOCOL_VERSIONS.contains(asked))
+            .unwrap_or(PROTOCOL_VERSIONS[0]);
+        json!({
+            "protocolVersion": version,
+            "capabilities": { "tools": { "listChanged": false } },
+            "serverInfo": { "name": self.factory, "version": env!("CARGO_PKG_VERSION") },
+            "instructions": format!(
+                "The harness's tools for task {} ({}) at attempt {}. End the session with submit.",
+                self.scope.task.id, self.scope.task.title, self.scope.attempt
+            ),
+        })
+    }
+
+    fn tool_list(&self) -> Vec<Value> {
+        let mut tools = vec![json!({
+            "name": SUBMIT_TOOL,
+            "description": "End this session: record how it ended, then stop. Call it once, as your last action. The harness commits the work tree after a done, so do not commit.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "outcome": {
+                        "type": "string",
+                        "enum": Submitted::ALL.map(Submitted::stored),
+                        "description": "done: the work is done. cant: it cannot be done. needs: the owner must decide something first. hands_back: try it again later."
+                    },
+                    "report": {
+                        "type": "string",
+                        "description": "What was done, why it cannot be done, the question for the owner, or why to try later"
+                    }
+                },
+                "required": ["outcome", "report"],
+                "additionalProperties": false
+            }
+        })];
+        let checks = &self.scope.ask.may_run;
+        if !checks.is_empty() {
+            let listed: Vec<String> = checks
+                .iter()
+                .map(|check| {
+                    format!(
+                        "{}: `{}`, limit {:#}",
+                        check.name,
+                        lane::shell_join(&check.command),
+                        check.time_limit
+                    )
+                })
+                .collect();
+            tools.push(json!({
+                "name": RUN_CHECK_TOOL,
+                "description": format!(
+                    "Run one of the checks the harness will check this work with, exactly as the harness runs it, in the work tree and under its time limit. Returns pass or fail and the end of its output. Advisory: the harness runs its checks again after submit. Checks: {}.",
+                    listed.join("; ")
+                ),
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "name": {
+                            "type": "string",
+                            "enum": self.scope.check_names(),
+                            "description": "Which check to run"
+                        }
+                    },
+                    "required": ["name"],
+                    "additionalProperties": false
+                }
+            }));
+        }
+        if !self.scope.ask.read_first.is_empty() {
+            let names: Vec<String> = self
+                .scope
+                .ask
+                .read_first
+                .iter()
+                .map(|gathered| gathered.relative_path().display().to_string())
+                .collect();
+            tools.push(json!({
+                "name": READ_INPUTS_TOOL,
+                "description": format!(
+                    "Return every input the harness gathered for this task before the session started, in one call: {}.",
+                    names.join(", ")
+                ),
+                "inputSchema": { "type": "object", "properties": {}, "additionalProperties": false }
+            }));
+        }
+        tools.extend(self.tools.iter().map(|tool| {
+            json!({
+                "name": tool.name,
+                "description": tool.description,
+                "inputSchema": tool.input_schema,
+            })
+        }));
+        tools
+    }
+
+    fn offers(&self, name: &str) -> bool {
+        match name {
+            SUBMIT_TOOL => true,
+            RUN_CHECK_TOOL => !self.scope.ask.may_run.is_empty(),
+            READ_INPUTS_TOOL => !self.scope.ask.read_first.is_empty(),
+            other => self.tools.iter().any(|tool| tool.name == other),
+        }
+    }
+
+    fn call(&mut self, params: &Value) -> Result<Value, RpcError> {
+        let name = params
+            .get("name")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_owned();
+        if !self.offers(&name) {
+            let offered: Vec<Value> = self
+                .tool_list()
+                .into_iter()
+                .map(|tool| tool["name"].clone())
+                .collect();
+            return Err(RpcError {
+                code: INVALID_PARAMS,
+                message: format!(
+                    "no tool named {name:?}: this session's tools are {}",
+                    Value::from(offered)
+                ),
+            });
+        }
+        let arguments = params
+            .get("arguments")
+            .cloned()
+            .unwrap_or_else(|| json!({}));
+        let scope = &self.scope;
+        let span = tracing::info_span!(
+            "tool",
+            task = scope.task.id.0,
+            attempt = scope.attempt,
+            effect = scope.effect,
+            tool = name
+        );
+        let _entered = span.enter();
+        let answer = match name.as_str() {
+            SUBMIT_TOOL => self.submit(arguments),
+            RUN_CHECK_TOOL => self.run_check(arguments),
+            READ_INPUTS_TOOL => self.read_inputs(),
+            _ => self.factory_tool(&name, &arguments),
+        };
+        tracing::info!(
+            name: "tool.called",
+            task = self.scope.task.id.0,
+            attempt = self.scope.attempt,
+            effect = self.scope.effect,
+            tool = name,
+            refused = answer.refused,
+            "tool.called"
+        );
+        Ok(json!({
+            "content": [{ "type": "text", "text": answer.text }],
+            "isError": answer.refused,
+        }))
+    }
+
+    fn submit(&mut self, arguments: Value) -> Answer {
+        let args: SubmitArgs = match serde_json::from_value(arguments) {
+            Ok(args) => args,
+            Err(error) => return Answer::refused(format!("{SUBMIT_SHAPE}: {error}")),
+        };
+        let Some(outcome) = Submitted::from_stored(&args.outcome) else {
+            return Answer::refused(format!(
+                "{SUBMIT_SHAPE}: {:?} is not an outcome",
+                args.outcome
+            ));
+        };
+        let scope = &self.scope;
+        match lane::submit(
+            &mut self.store,
+            scope.task.id,
+            scope.attempt,
+            scope.effect,
+            outcome,
+            &args.report,
+            self.clock.now(),
+        ) {
+            Ok(()) => Answer::ok(
+                crate::commands::Submitted {
+                    task: scope.task.id,
+                    attempt: scope.attempt,
+                    outcome: outcome.stored(),
+                }
+                .human(),
+            ),
+            Err(error) => Answer::refused(error.to_string()),
+        }
+    }
+
+    fn run_check(&self, arguments: Value) -> Answer {
+        let args: RunCheckArgs = match serde_json::from_value(arguments) {
+            Ok(args) => args,
+            Err(error) => {
+                return Answer::refused(format!(
+                    "run_check takes name, one of: {}: {error}",
+                    self.scope.check_names().join(", ")
+                ));
+            }
+        };
+        match self
+            .scope
+            .try_check(&self.state_dir, &args.name, self.clock)
+        {
+            Ok(tried) => Answer::ok(tried.in_words()),
+            Err(error) => Answer::refused(error.to_string()),
+        }
+    }
+
+    fn read_inputs(&self) -> Answer {
+        let mut text = String::new();
+        for gathered in &self.scope.ask.read_first {
+            let relative = gathered.relative_path();
+            let path = self.scope.workspace.join(&relative);
+            match std::fs::read_to_string(&path) {
+                Ok(content) => {
+                    text.push_str(&format!("# {}\n\n{content}\n", relative.display()));
+                }
+                Err(error) => {
+                    return Answer::refused(format!("cannot read {}: {error}", path.display()));
+                }
+            }
+        }
+        Answer::ok(text)
+    }
+
+    fn factory_tool(&self, name: &str, arguments: &Value) -> Answer {
+        let Some(tool) = self.tools.iter().find(|tool| tool.name == name) else {
+            return Answer::refused(format!("no tool named {name:?}"));
+        };
+        let scope = ToolScope {
+            task: &self.scope.task,
+            attempt: self.scope.attempt,
+            workspace: &self.scope.workspace,
+        };
+        match (tool.call)(&scope, arguments) {
+            Ok(text) => Answer::ok(text),
+            Err(text) => Answer::refused(text),
+        }
+    }
+}
+
+fn error_reply(id: Value, error: RpcError) -> Value {
+    json!({
+        "jsonrpc": "2.0",
+        "id": id,
+        "error": { "code": error.code, "message": error.message },
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::{Value, json};
+
+    use super::{MAX_TOOL_NAME, SessionTool, ToolScope, check_tool_names};
+
+    fn nothing(_: &ToolScope<'_>, _: &Value) -> Result<String, String> {
+        Ok(String::new())
+    }
+
+    fn named(name: &str) -> SessionTool {
+        SessionTool {
+            name: name.to_owned(),
+            description: String::new(),
+            input_schema: json!({"type": "object"}),
+            call: nothing,
+        }
+    }
+
+    #[test]
+    fn a_factory_tool_needs_a_plain_name_of_its_own() {
+        assert_eq!(MAX_TOOL_NAME, 55);
+        assert!(check_tool_names(&[named("written_functions"), named("lookup")]).is_ok());
+        let refused = |tools: &[SessionTool]| check_tool_names(tools).unwrap_err();
+        assert!(refused(&[named("submit")]).contains("name of a harness tool"));
+        assert!(refused(&[named("a"), named("a")]).contains("two factory tools"));
+        for bad in ["", "has space", "dash-ed", &"x".repeat(56)] {
+            assert!(refused(&[named(bad)]).contains("ASCII letters"), "{bad}");
+        }
+    }
+}

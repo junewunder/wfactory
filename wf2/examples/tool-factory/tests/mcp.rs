@@ -1,0 +1,444 @@
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
+use std::io::{BufRead, BufReader, Write};
+use std::path::{Path, PathBuf};
+use std::process::{Child, ChildStdin, ChildStdout, Command, Output, Stdio};
+
+use serde_json::{Value, json};
+use wf::{Ask, RunCheck, SignedDuration};
+
+const FACTORY: &str = env!("CARGO_BIN_EXE_tool-factory");
+
+fn factory(state_dir: &Path, args: &[&str]) -> Output {
+    Command::new(FACTORY)
+        .args(args)
+        .env("WF_STATE_DIR", state_dir)
+        .env_remove("WF_TASK")
+        .env_remove("WF_ATTEMPT")
+        .env_remove("WF_EFFECT")
+        .output()
+        .unwrap()
+}
+
+fn shell_check(name: &str, script: &str, limit: SignedDuration) -> RunCheck {
+    RunCheck {
+        name: name.to_owned(),
+        command: vec![String::from("sh"), String::from("-c"), script.to_owned()],
+        time_limit: limit,
+        memory_max: None,
+    }
+}
+
+struct Session {
+    _dir: tempfile::TempDir,
+    state_dir: PathBuf,
+    work_tree: PathBuf,
+}
+
+impl Session {
+    fn new() -> Session {
+        let dir = tempfile::tempdir().unwrap();
+        let state_dir = dir.path().join("state");
+        let added = factory(&state_dir, &["tracker", "add", "count the words"]);
+        assert!(added.status.success(), "{added:?}");
+        let claimed = factory(&state_dir, &["tracker", "claim", "--holder", "lane"]);
+        assert!(claimed.status.success(), "{claimed:?}");
+        let work_tree = state_dir.join("work").join("task-1-a1");
+        std::fs::create_dir_all(work_tree.join(".wf-gathered")).unwrap();
+        std::fs::write(
+            work_tree.join(".wf-gathered").join("inputs.md"),
+            "# the inputs\n",
+        )
+        .unwrap();
+        std::fs::write(work_tree.join("notes.txt"), "one\ntwo\nthree\n").unwrap();
+        let session = Session {
+            _dir: dir,
+            state_dir,
+            work_tree,
+        };
+        session.open_step(1);
+        session.open_step(2);
+        session
+    }
+
+    fn sql(&self) -> rusqlite::Connection {
+        rusqlite::Connection::open(self.state_dir.join("state.db")).unwrap()
+    }
+
+    fn open_step(&self, seq: i64) {
+        let ask = Ask {
+            prompt: String::from("Count the words."),
+            time_limit: SignedDuration::from_mins(10),
+            memory_max: None,
+            may_run: vec![
+                shell_check("passes", "echo all good", SignedDuration::from_mins(1)),
+                shell_check(
+                    "fails",
+                    "echo 'AssertionError: 1 != 2' >&2; exit 1",
+                    SignedDuration::from_mins(1),
+                ),
+                shell_check("slow", "sleep 30", SignedDuration::from_secs(1)),
+            ],
+            read_first: Vec::new(),
+        };
+        let mut input = serde_json::to_value(&ask).unwrap();
+        input["read_first"] = json!([{"name": "inputs.md", "bytes": 13}]);
+        self.sql()
+            .execute(
+                "INSERT INTO effect (task, attempt, seq, kind, input, started_at) VALUES (1, 1, ?1, 'session', ?2, 0)",
+                rusqlite::params![seq, input.to_string()],
+            )
+            .unwrap();
+    }
+
+    fn submission(&self, effect: i64) -> Option<(String, String)> {
+        self.sql()
+            .query_row(
+                "SELECT outcome, report FROM submission WHERE effect = ?1",
+                [effect],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .ok()
+    }
+
+    fn effects(&self) -> i64 {
+        self.sql()
+            .query_row("SELECT count(*) FROM effect", [], |row| row.get(0))
+            .unwrap()
+    }
+
+    fn mcp(&self, effect: i64) -> Mcp {
+        let mut child = Command::new(FACTORY)
+            .arg("mcp")
+            .env("WF_STATE_DIR", &self.state_dir)
+            .env("WF_TASK", "1")
+            .env("WF_ATTEMPT", "1")
+            .env("WF_EFFECT", effect.to_string())
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        let stdin = child.stdin.take().unwrap();
+        let stdout = BufReader::new(child.stdout.take().unwrap());
+        let mut mcp = Mcp {
+            child,
+            stdin,
+            stdout,
+            next_id: 0,
+        };
+        let initialized = mcp.request(
+            "initialize",
+            json!({"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "test", "version": "0"}}),
+        );
+        assert_eq!(initialized["result"]["protocolVersion"], "2025-06-18");
+        assert_eq!(initialized["result"]["serverInfo"]["name"], "tool-factory");
+        mcp.send(&json!({"jsonrpc": "2.0", "method": "notifications/initialized"}));
+        mcp
+    }
+}
+
+struct Mcp {
+    child: Child,
+    stdin: ChildStdin,
+    stdout: BufReader<ChildStdout>,
+    next_id: i64,
+}
+
+impl Mcp {
+    fn send(&mut self, message: &Value) {
+        writeln!(self.stdin, "{message}").unwrap();
+        self.stdin.flush().unwrap();
+    }
+
+    fn request(&mut self, method: &str, params: Value) -> Value {
+        self.next_id += 1;
+        let id = self.next_id;
+        self.send(&json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params}));
+        let mut line = String::new();
+        self.stdout.read_line(&mut line).unwrap();
+        let reply: Value = serde_json::from_str(&line).unwrap_or_else(|_| panic!("{line:?}"));
+        assert_eq!(reply["id"], id, "{reply}");
+        reply
+    }
+
+    fn call(&mut self, tool: &str, arguments: Value) -> (bool, String) {
+        let reply = self.request("tools/call", json!({"name": tool, "arguments": arguments}));
+        let result = &reply["result"];
+        (
+            result["isError"].as_bool().unwrap(),
+            result["content"][0]["text"].as_str().unwrap().to_owned(),
+        )
+    }
+}
+
+impl Drop for Mcp {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+#[test]
+fn the_tools_listed_are_submit_the_sessions_checks_its_inputs_and_the_factorys_own() {
+    let session = Session::new();
+    let mut mcp = session.mcp(1);
+    let tools = mcp.request("tools/list", json!({}))["result"]["tools"].clone();
+    let names: Vec<&str> = tools
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|tool| tool["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(names, ["submit", "run_check", "read_inputs", "count_lines"]);
+    assert_eq!(
+        tools[0]["inputSchema"]["properties"]["outcome"]["enum"],
+        json!(["done", "cant", "needs", "hands_back"])
+    );
+    assert_eq!(
+        tools[0]["inputSchema"]["required"],
+        json!(["outcome", "report"])
+    );
+    assert_eq!(
+        tools[1]["inputSchema"]["properties"]["name"]["enum"],
+        json!(["passes", "fails", "slow"])
+    );
+    let described = tools[1]["description"].as_str().unwrap();
+    assert!(
+        described.contains("slow: `sh -c 'sleep 30'`, limit 1s"),
+        "{described}"
+    );
+    assert_eq!(mcp.request("ping", json!({}))["result"], json!({}));
+}
+
+#[test]
+fn a_submit_over_mcp_records_exactly_what_the_cli_submit_records() {
+    let session = Session::new();
+    let mut mcp = session.mcp(1);
+    let (refused, text) = mcp.call(
+        "submit",
+        json!({"outcome": "hands_back", "report": "the network is down"}),
+    );
+    assert!(!refused, "{text}");
+    assert_eq!(
+        text,
+        "recorded hands_back for task 1 at attempt 1: now stop"
+    );
+    let cli = Command::new(FACTORY)
+        .args([
+            "submit",
+            "--outcome",
+            "hands-back",
+            "--report",
+            "the network is down",
+        ])
+        .env("WF_STATE_DIR", &session.state_dir)
+        .env("WF_TASK", "1")
+        .env("WF_ATTEMPT", "1")
+        .env("WF_EFFECT", "2")
+        .output()
+        .unwrap();
+    assert!(cli.status.success(), "{cli:?}");
+    assert_eq!(String::from_utf8(cli.stdout).unwrap().trim_end(), text);
+    assert_eq!(session.submission(1), session.submission(2));
+    assert_eq!(
+        session.submission(1),
+        Some((
+            String::from("hands_back"),
+            String::from("the network is down")
+        ))
+    );
+}
+
+#[test]
+fn a_malformed_submit_is_refused_with_its_shape_and_records_nothing() {
+    let session = Session::new();
+    let mut mcp = session.mcp(1);
+    for arguments in [
+        json!({"outcome": "finished", "report": "x"}),
+        json!({"outcome": "done"}),
+        json!({"outcome": "done", "report": "x", "commit": true}),
+        json!("done"),
+    ] {
+        let (refused, text) = mcp.call("submit", arguments.clone());
+        assert!(refused, "{arguments}: {text}");
+        assert!(
+            text.starts_with("submit takes outcome, one of done, cant, needs or hands_back"),
+            "{arguments}: {text}"
+        );
+    }
+    assert_eq!(session.submission(1), None);
+}
+
+#[test]
+fn a_submit_after_the_session_step_ended_is_refused() {
+    let session = Session::new();
+    let mut mcp = session.mcp(1);
+    session
+        .sql()
+        .execute(
+            "UPDATE effect SET result = '{}', ended_at = 0 WHERE id = 1",
+            [],
+        )
+        .unwrap();
+    let (refused, text) = mcp.call("submit", json!({"outcome": "done", "report": "x"}));
+    assert!(refused);
+    assert_eq!(
+        text,
+        "this session's task has moved on: nothing was recorded"
+    );
+}
+
+#[test]
+fn run_check_runs_the_named_check_under_its_limit_and_writes_no_step() {
+    let session = Session::new();
+    let effects = session.effects();
+    let mut mcp = session.mcp(1);
+    let (refused, passed) = mcp.call("run_check", json!({"name": "passes"}));
+    assert!(!refused);
+    assert!(
+        passed.starts_with("the check passes passed. This run is advisory"),
+        "{passed}"
+    );
+    assert!(passed.contains("all good"), "{passed}");
+    let (refused, failed) = mcp.call("run_check", json!({"name": "fails"}));
+    assert!(!refused);
+    assert!(
+        failed.starts_with("the check fails failed: exit 1."),
+        "{failed}"
+    );
+    assert!(failed.contains("AssertionError: 1 != 2"), "{failed}");
+    let (refused, slow) = mcp.call("run_check", json!({"name": "slow"}));
+    assert!(!refused);
+    assert!(
+        slow.starts_with("the check slow failed: ran past its limit of 1s."),
+        "{slow}"
+    );
+    assert_eq!(session.effects(), effects);
+    assert_eq!(session.submission(1), None);
+    drop(mcp);
+    let logged = factory(
+        &session.state_dir,
+        &[
+            "log",
+            "--json",
+            "--sql",
+            "SELECT json_extract(fields, '$.check') AS tried, json_extract(fields, '$.verdict') AS verdict, json_extract(fields, '$.task') AS task FROM event WHERE name = 'check.tried' ORDER BY id",
+        ],
+    );
+    assert!(logged.status.success(), "{logged:?}");
+    let rows: Value = serde_json::from_slice(&logged.stdout).unwrap();
+    assert_eq!(
+        rows,
+        json!([
+            {"tried": "passes", "verdict": "pass", "task": 1},
+            {"tried": "fails", "verdict": "fail", "task": 1},
+            {"tried": "slow", "verdict": "fail", "task": 1}
+        ])
+    );
+    let spans = factory(
+        &session.state_dir,
+        &[
+            "log",
+            "--json",
+            "--sql",
+            "SELECT json_extract(fields, '$.check') AS tried, json_extract(fields, '$.attempt') AS attempt, json_extract(fields, '$.effect') AS effect FROM span WHERE name = 'try_check' ORDER BY id",
+        ],
+    );
+    let spans: Value = serde_json::from_slice(&spans.stdout).unwrap();
+    assert_eq!(
+        spans,
+        json!([
+            {"tried": "passes", "attempt": 1, "effect": 1},
+            {"tried": "fails", "attempt": 1, "effect": 1},
+            {"tried": "slow", "attempt": 1, "effect": 1}
+        ])
+    );
+}
+
+#[test]
+fn run_check_refuses_a_name_the_session_may_not_run() {
+    let session = Session::new();
+    let mut mcp = session.mcp(1);
+    for arguments in [json!({"name": "cargo test"}), json!({})] {
+        let (refused, text) = mcp.call("run_check", arguments.clone());
+        assert!(refused, "{arguments}: {text}");
+        assert!(text.contains("passes, fails, slow"), "{arguments}: {text}");
+    }
+}
+
+#[test]
+fn read_inputs_returns_each_gathered_file_under_its_path() {
+    let session = Session::new();
+    let mut mcp = session.mcp(1);
+    let (refused, text) = mcp.call("read_inputs", json!({}));
+    assert!(!refused);
+    assert_eq!(text, "# .wf-gathered/inputs.md\n\n# the inputs\n\n");
+}
+
+#[test]
+fn a_factory_tool_is_called_with_the_task_and_its_work_tree() {
+    let session = Session::new();
+    let mut mcp = session.mcp(1);
+    let (refused, text) = mcp.call("count_lines", json!({"path": "notes.txt"}));
+    assert!(!refused, "{text}");
+    assert_eq!(
+        text,
+        "notes.txt has 3 lines, in the work tree of task 1 (count the words) at attempt 1"
+    );
+    let (refused, text) = mcp.call("count_lines", json!({"path": "missing.txt"}));
+    assert!(refused);
+    assert!(text.starts_with("cannot read missing.txt"), "{text}");
+    assert!(session.work_tree.join("notes.txt").exists());
+}
+
+#[test]
+fn an_unknown_tool_or_method_and_a_line_that_is_not_json_are_protocol_errors() {
+    let session = Session::new();
+    let mut mcp = session.mcp(1);
+    let unknown = mcp.request("tools/call", json!({"name": "rm_rf", "arguments": {}}));
+    assert_eq!(unknown["error"]["code"], -32602);
+    assert!(
+        unknown["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains(r#"["submit","run_check","read_inputs","count_lines"]"#),
+        "{unknown}"
+    );
+    let method = mcp.request("resources/list", json!({}));
+    assert_eq!(method["error"]["code"], -32601);
+    writeln!(mcp.stdin, "not json").unwrap();
+    mcp.stdin.flush().unwrap();
+    let mut line = String::new();
+    mcp.stdout.read_line(&mut line).unwrap();
+    let reply: Value = serde_json::from_str(&line).unwrap();
+    assert_eq!(reply["error"]["code"], -32700);
+    assert_eq!(reply["id"], Value::Null);
+}
+
+#[test]
+fn mcp_without_its_session_or_for_a_step_that_is_not_an_open_session_says_why() {
+    let session = Session::new();
+    let bare = factory(&session.state_dir, &["mcp"]);
+    assert_eq!(bare.status.code(), Some(1));
+    assert!(
+        String::from_utf8(bare.stderr)
+            .unwrap()
+            .contains("WF_TASK, WF_ATTEMPT and WF_EFFECT are not all set")
+    );
+    let stale = Command::new(FACTORY)
+        .arg("mcp")
+        .env("WF_STATE_DIR", &session.state_dir)
+        .env("WF_TASK", "1")
+        .env("WF_ATTEMPT", "1")
+        .env("WF_EFFECT", "99")
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+    assert_eq!(stale.status.code(), Some(1));
+    assert!(
+        String::from_utf8(stale.stderr)
+            .unwrap()
+            .contains("this session's task has moved on")
+    );
+}

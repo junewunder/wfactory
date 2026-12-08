@@ -231,10 +231,10 @@ fn tracker<T>(
 }
 
 #[derive(Debug, Serialize)]
-struct Submitted {
-    task: TaskId,
-    attempt: u32,
-    outcome: &'static str,
+pub(crate) struct Submitted {
+    pub(crate) task: TaskId,
+    pub(crate) attempt: u32,
+    pub(crate) outcome: &'static str,
 }
 
 impl Render for Submitted {

@@ -41,8 +41,23 @@ pub enum FactoryCommand {
         after_help = "Run it inside the factory's git checkout, beside the lanes. One lander runs per branch. It stops only when killed, or with --once or --until-empty; started again it picks up the landing it was in. Prints one line per candidate it settles."
     )]
     Lander(LanderArgs),
+    #[command(
+        about = "Serve a session's tools over MCP on stdin and stdout: submit, run_check, read_inputs and the factory's own",
+        after_help = "Claude Code starts this from the session's --mcp-config; it is not run by hand. Like submit it reads WF_TASK, WF_ATTEMPT, WF_EFFECT and WF_STATE_DIR, which the harness sets, and serves only that session's task: its checks, its gathered inputs and its submit."
+    )]
+    Mcp(McpArgs),
     #[command(flatten)]
     Wf(Command),
+}
+
+#[derive(Debug, Args)]
+pub struct McpArgs {
+    #[arg(long, env = "WF_TASK", hide = true)]
+    pub task: Option<i64>,
+    #[arg(long, env = "WF_ATTEMPT", hide = true)]
+    pub attempt: Option<u32>,
+    #[arg(long, env = "WF_EFFECT", hide = true)]
+    pub effect: Option<i64>,
 }
 
 #[derive(Debug, Args)]
