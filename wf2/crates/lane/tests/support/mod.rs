@@ -569,3 +569,32 @@ pub fn captured<T>(work: impl FnOnce() -> T) -> (T, Capture) {
     let value = tracing::subscriber::with_default(subscriber, work);
     (value, capture)
 }
+
+pub fn landing_checks() -> Vec<Check> {
+    let mut checks = greeting_checks();
+    checks.push(check("suite", "suite"));
+    checks
+}
+
+pub fn fix_and_hand_off(cx: &mut lane::Cx<'_>, task: &Task) -> Result<Outcome, Stop> {
+    match fix_and_gate(cx, task)? {
+        Ok((workspace, checked)) => Ok(Outcome::HandedOff(cx.hand_off(
+            &workspace,
+            checked,
+            &landing_checks(),
+        )?)),
+        Err(outcome) => Ok(outcome),
+    }
+}
+
+pub fn ref_of(harness: &Harness, name: &str) -> Option<String> {
+    let output = Command::new("git")
+        .args(["rev-parse", "--verify", "--quiet", name])
+        .current_dir(&harness.root)
+        .output()
+        .unwrap();
+    output
+        .status
+        .success()
+        .then(|| String::from_utf8(output.stdout).unwrap().trim().to_owned())
+}

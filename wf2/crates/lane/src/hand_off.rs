@@ -1,0 +1,60 @@
+use tracker::{CandidateId, HandOff, Tracker};
+
+use crate::check::{Check, Checked};
+use crate::workspace::Workspace;
+use crate::{Cx, Error, Stop, candidate_ref};
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HandedOff {
+    pub(crate) candidate: CandidateId,
+    pub(crate) commit: String,
+}
+
+impl HandedOff {
+    pub fn candidate(&self) -> CandidateId {
+        self.candidate
+    }
+
+    pub fn commit(&self) -> &str {
+        &self.commit
+    }
+}
+
+impl Cx<'_> {
+    pub fn hand_off(
+        &mut self,
+        workspace: &Workspace,
+        checked: Checked,
+        landing_checks: &[Check],
+    ) -> Result<HandedOff, Stop> {
+        let git = self.git();
+        let head = git.head(&workspace.path).map_err(Error::from)?;
+        let clean = git.is_clean(&workspace.path).map_err(Error::from)?;
+        if head != checked.commit() || !clean {
+            return Err(Error::NotLandable {
+                path: workspace.path.clone(),
+                head,
+                clean,
+                checked: checked.commit().to_owned(),
+            }
+            .into());
+        }
+        let pinned = candidate_ref(self.task.id, self.attempt);
+        git.run(&self.repo.root, &["update-ref", &pinned, checked.commit()])
+            .map_err(Error::from)?;
+        let hand_off = HandOff {
+            commit: checked.commit().to_owned(),
+            base: workspace.base.clone(),
+            checked: serde_json::to_value(&checked).map_err(Error::from)?,
+            checks: serde_json::to_value(landing_checks).map_err(Error::from)?,
+        };
+        let now = self.clock.now();
+        let (_, candidate) = Tracker::new(self.store)
+            .hand_off(self.task.id, self.attempt, &hand_off, now)
+            .map_err(Stop::from_fence)?;
+        Ok(HandedOff {
+            candidate,
+            commit: hand_off.commit,
+        })
+    }
+}

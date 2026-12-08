@@ -5,6 +5,7 @@ mod claude;
 mod clock;
 mod error;
 mod git;
+mod hand_off;
 mod journal;
 mod land;
 mod run;
@@ -31,6 +32,7 @@ pub use crate::claude::{ClaudeCode, parse_stream_json};
 pub use crate::clock::{Clock, OnSleep, VirtualClock};
 pub use crate::error::Error;
 pub use crate::git::GitError;
+pub use crate::hand_off::HandedOff;
 pub use crate::land::{LAND_ROUNDS, Landed, MOVED_WITHOUT_LANDING_CHECK, Refusal};
 pub use crate::run::{Settle, Settled, run, settle_of};
 pub use crate::script::Script;
@@ -117,6 +119,7 @@ pub type Program = fn(&mut Cx<'_>, &Task) -> Result<Outcome, Stop>;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Outcome {
     Landed(Landed),
+    HandedOff(HandedOff),
     HandedBack { why: String },
     Cant { why: String },
     Needs { question: String },
@@ -213,4 +216,10 @@ pub fn work_tree(state_dir: &std::path::Path, task: TaskId, attempt: u32) -> Pat
 
 pub fn task_branch(task: TaskId) -> String {
     format!("wf/task-{task}")
+}
+
+pub const CANDIDATE_REFS: &str = "refs/wf/candidate/";
+
+pub fn candidate_ref(task: TaskId, attempt: u32) -> String {
+    format!("{CANDIDATE_REFS}t{task}.a{attempt}")
 }

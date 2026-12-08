@@ -81,3 +81,7 @@ Chosen by the owner. A factory is a small Rust program that names its kinds of t
 ## A handed-off candidate is a row, and its task says whether it is live
 
 A lane that passed its gate hands the candidate to a lander instead of landing it. The candidate gets a row of its own (commit, base, landing checks, why it was refused, what landed) but no state: the task is in `ready_to_land`, `landing` or `recalling` exactly when it points at one, which a CHECK holds. A second state on the candidate would be a second copy of one fact. Refusals are counted apart from attempts, because a refused landing is the lander's verdict on good work, not a failed try. Lanes stop claiming while ten tasks wait to land, so work does not pile up behind a slow lander.
+
+## A hand-off is the lane's settle, and a ref pins the candidate
+
+The lane writes `refs/wf/candidate/t<task>.a<attempt>` at the checked commit, then one transaction moves the task to `ready_to_land`, records the candidate with its landing checks and lets go of the claim. A crash before the transaction replays the program and writes the same ref again; a crash after it leaves nothing for the lane to resume. The ref keeps the commit alive in the checkout's object store after the lane removes its work tree, for the lander and for the next attempt. A factory that still calls `land` itself is unchanged.

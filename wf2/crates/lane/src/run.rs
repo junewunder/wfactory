@@ -7,6 +7,7 @@ use crate::{Cx, Error, Outcome, Program, Setup, Stop, task_branch, work_tree};
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Settle {
     Finish { note: String },
+    HandedOff { note: String },
     Release { reason: String },
     Escalate { reason: String },
     Nothing,
@@ -18,6 +19,13 @@ pub fn settle_of(ended: &Result<Outcome, Stop>) -> Settle {
     match ended {
         Ok(Outcome::Landed(landed)) => Settle::Finish {
             note: format!("landed {}", landed.commit()),
+        },
+        Ok(Outcome::HandedOff(handed)) => Settle::HandedOff {
+            note: format!(
+                "handed off candidate {} at {}",
+                handed.candidate(),
+                handed.commit()
+            ),
         },
         Ok(Outcome::HandedBack { why }) => Settle::Release {
             reason: why.clone(),
@@ -64,6 +72,7 @@ impl Settled {
     pub fn outcome_name(&self) -> &'static str {
         match &self.ended {
             Ok(Outcome::Landed(_)) => "landed",
+            Ok(Outcome::HandedOff(_)) => "handed_off",
             Ok(Outcome::HandedBack { .. }) => "handed_back",
             Ok(Outcome::Cant { .. }) => "cant",
             Ok(Outcome::Needs { .. }) => "needs",
@@ -101,7 +110,7 @@ pub fn run(setup: &mut Setup<'_>, program: Program, claim: &Claim) -> Settled {
         Settle::Escalate { reason } => tracker
             .escalate(task.id, claim.attempt, reason, now)
             .map(Some),
-        Settle::Nothing => Ok(None),
+        Settle::HandedOff { .. } | Settle::Nothing => Ok(None),
     }
     .map_err(Error::from);
     let settled = Settled {
@@ -162,7 +171,7 @@ pub fn run(setup: &mut Setup<'_>, program: Program, claim: &Claim) -> Settled {
 #[cfg(test)]
 mod tests {
     use super::{Settle, settle_of};
-    use crate::{Error, Landed, Outcome, Stop};
+    use crate::{Error, HandedOff, Landed, Outcome, Stop};
 
     #[test]
     fn every_ending_maps_to_one_tracker_call() {
@@ -174,6 +183,15 @@ mod tests {
                 })),
                 Settle::Finish {
                     note: text("landed abc"),
+                },
+            ),
+            (
+                Ok(Outcome::HandedOff(HandedOff {
+                    candidate: tracker::CandidateId(4),
+                    commit: text("abc"),
+                })),
+                Settle::HandedOff {
+                    note: text("handed off candidate 4 at abc"),
                 },
             ),
             (

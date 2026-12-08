@@ -15,14 +15,8 @@ use lane::{
 use machines::task::State;
 use support::{
     GREETING, Harness, SessionPlan, captured, check, effects, exited, fix_and_gate, fix_and_land,
-    greeting_checks, push_elsewhere, remote_file, remote_head, starts_of,
+    landing_checks, push_elsewhere, remote_file, remote_head, starts_of,
 };
-
-fn landing_checks() -> Vec<Check> {
-    let mut checks = greeting_checks();
-    checks.push(check("suite", "suite"));
-    checks
-}
 
 struct Landing {
     landed: Result<Landed, Refusal>,
