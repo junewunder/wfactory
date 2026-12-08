@@ -10,8 +10,15 @@ use strum::IntoEnumIterator;
 pub trait Machine: Copy + Eq + Debug + Display + IntoEnumIterator + 'static {
     type Event: Copy + Eq + Debug + Display + IntoEnumIterator + 'static;
     const NAME: &'static str;
-    fn initial() -> Self;
-    fn on(self, event: Self::Event) -> Option<Self>;
+    const INITIAL: Self;
+    const TABLE: &'static [(Self, Self::Event, Self)];
+
+    fn on(self, event: Self::Event) -> Option<Self> {
+        Self::TABLE
+            .iter()
+            .find(|(from, on, _)| *from == self && *on == event)
+            .map(|(_, _, to)| *to)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -41,24 +48,16 @@ pub fn step<M: Machine>(state: M, event: M::Event) -> Result<M, Illegal> {
     })
 }
 
-pub fn edges<M: Machine>() -> Vec<(M, M::Event, M)> {
-    M::iter()
-        .flat_map(|from| {
-            M::Event::iter().filter_map(move |event| from.on(event).map(|to| (from, event, to)))
-        })
-        .collect()
-}
-
 pub fn mermaid<M: Machine>() -> String {
     let mut lines = vec![
         String::from("stateDiagram-v2"),
-        format!("    [*] --> {}", M::initial()),
+        format!("    [*] --> {}", M::INITIAL),
     ];
-    for (from, event, to) in edges::<M>() {
+    for (from, event, to) in M::TABLE {
         lines.push(format!("    {from} --> {to}: {event}"));
     }
     for state in M::iter() {
-        let terminal = M::Event::iter().all(|event| state.on(event).is_none());
+        let terminal = M::TABLE.iter().all(|(from, _, _)| *from != state);
         if terminal {
             lines.push(format!("    {state} --> [*]"));
         }
@@ -77,7 +76,60 @@ pub fn diagrams() -> Vec<(&'static str, String)> {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::BTreeSet;
+    use std::str::FromStr;
+
     use super::{Illegal, Machine, diagrams, job, mermaid, step, task};
+
+    fn assert_the_table_is_sound<M: Machine + FromStr>() {
+        let mut pairs = BTreeSet::new();
+        for (from, event, _) in M::TABLE {
+            assert!(
+                pairs.insert((from.to_string(), event.to_string())),
+                "{}: two rows for {from} on {event}",
+                M::NAME
+            );
+        }
+        let mut reached = vec![M::INITIAL];
+        let mut next = 0;
+        while let Some(state) = reached.get(next).copied() {
+            for (from, _, to) in M::TABLE {
+                if *from == state && !reached.contains(to) {
+                    reached.push(*to);
+                }
+            }
+            next += 1;
+        }
+        for state in M::iter() {
+            assert!(
+                reached.contains(&state),
+                "{}: {state} cannot be reached from {}",
+                M::NAME,
+                M::INITIAL
+            );
+        }
+        let initial = M::INITIAL.to_string();
+        assert!(
+            M::from_str(&initial).ok() == Some(M::INITIAL),
+            "{}: {initial} does not parse back",
+            M::NAME
+        );
+    }
+
+    #[test]
+    fn every_machine_has_one_row_per_pair_and_reaches_every_state() {
+        assert_the_table_is_sound::<task::State>();
+        assert_the_table_is_sound::<job::State>();
+    }
+
+    #[test]
+    fn a_pair_with_no_row_is_illegal() {
+        assert_eq!(task::State::Done.on(task::Event::Claim), None);
+        assert_eq!(
+            task::State::Queued.on(task::Event::Claim),
+            Some(task::State::Claimed)
+        );
+    }
 
     #[test]
     fn illegal_names_the_machine_the_event_and_the_state() {

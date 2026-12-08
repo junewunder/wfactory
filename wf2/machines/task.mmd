@@ -1,6 +1,7 @@
 stateDiagram-v2
     [*] --> queued
     queued --> claimed: claim
+    queued --> parked: park
     queued --> dropped: drop
     claimed --> claimed: renew
     claimed --> done: finish
@@ -8,6 +9,9 @@ stateDiagram-v2
     claimed --> queued: expire
     claimed --> stuck: escalate
     stuck --> queued: requeue
+    stuck --> parked: park
     stuck --> dropped: drop
+    parked --> queued: unpark
+    parked --> dropped: drop
     done --> [*]
     dropped --> [*]

@@ -110,7 +110,7 @@ impl Tracker {
             params![
                 title,
                 body,
-                State::initial().to_string(),
+                State::INITIAL.to_string(),
                 now.as_millisecond()
             ],
         )?;

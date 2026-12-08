@@ -9,6 +9,7 @@ pub enum State {
     Claimed,
     Done,
     Stuck,
+    Parked,
     Dropped,
 }
 
@@ -22,50 +23,33 @@ pub enum Event {
     Expire,
     Escalate,
     Requeue,
+    Park,
+    Unpark,
     Drop,
 }
+
+use Event as E;
+use State as S;
 
 impl Machine for State {
     type Event = Event;
     const NAME: &'static str = "task";
-
-    fn initial() -> Self {
-        State::Queued
-    }
-
-    fn on(self, event: Event) -> Option<Self> {
-        match (self, event) {
-            (State::Queued, Event::Claim) => Some(State::Claimed),
-            (State::Queued, Event::Drop) => Some(State::Dropped),
-            (State::Claimed, Event::Renew) => Some(State::Claimed),
-            (State::Claimed, Event::Finish) => Some(State::Done),
-            (State::Claimed, Event::Release) => Some(State::Queued),
-            (State::Claimed, Event::Expire) => Some(State::Queued),
-            (State::Claimed, Event::Escalate) => Some(State::Stuck),
-            (State::Stuck, Event::Requeue) => Some(State::Queued),
-            (State::Stuck, Event::Drop) => Some(State::Dropped),
-            (
-                State::Queued,
-                Event::Renew
-                | Event::Finish
-                | Event::Release
-                | Event::Expire
-                | Event::Escalate
-                | Event::Requeue,
-            ) => None,
-            (State::Claimed, Event::Claim | Event::Requeue | Event::Drop) => None,
-            (
-                State::Stuck,
-                Event::Claim
-                | Event::Renew
-                | Event::Finish
-                | Event::Release
-                | Event::Expire
-                | Event::Escalate,
-            ) => None,
-            (State::Done | State::Dropped, _) => None,
-        }
-    }
+    const INITIAL: Self = S::Queued;
+    const TABLE: &'static [(Self, Event, Self)] = &[
+        (S::Queued, E::Claim, S::Claimed),
+        (S::Queued, E::Park, S::Parked),
+        (S::Queued, E::Drop, S::Dropped),
+        (S::Claimed, E::Renew, S::Claimed),
+        (S::Claimed, E::Finish, S::Done),
+        (S::Claimed, E::Release, S::Queued),
+        (S::Claimed, E::Expire, S::Queued),
+        (S::Claimed, E::Escalate, S::Stuck),
+        (S::Stuck, E::Requeue, S::Queued),
+        (S::Stuck, E::Park, S::Parked),
+        (S::Stuck, E::Drop, S::Dropped),
+        (S::Parked, E::Unpark, S::Queued),
+        (S::Parked, E::Drop, S::Dropped),
+    ];
 }
 
 pub fn after_handback(attempt: u32, max_attempts: u32) -> Event {
@@ -78,47 +62,11 @@ pub fn after_handback(attempt: u32, max_attempts: u32) -> Event {
 
 #[cfg(test)]
 mod tests {
-    use std::collections::BTreeSet;
     use std::str::FromStr;
 
     use strum::IntoEnumIterator;
 
     use super::{Event, State, after_handback};
-    use crate::Machine;
-
-    const TABLE: [(&str, &str, &str); 9] = [
-        ("queued", "claim", "claimed"),
-        ("queued", "drop", "dropped"),
-        ("claimed", "renew", "claimed"),
-        ("claimed", "finish", "done"),
-        ("claimed", "release", "queued"),
-        ("claimed", "expire", "queued"),
-        ("claimed", "escalate", "stuck"),
-        ("stuck", "requeue", "queued"),
-        ("stuck", "drop", "dropped"),
-    ];
-
-    #[test]
-    fn every_state_and_event_pair_matches_the_table() {
-        let expected: BTreeSet<(String, String, String)> = TABLE
-            .iter()
-            .map(|(from, event, to)| (from.to_string(), event.to_string(), to.to_string()))
-            .collect();
-        let mut actual = BTreeSet::new();
-        for state in State::iter() {
-            for event in Event::iter() {
-                if let Some(to) = state.on(event) {
-                    actual.insert((state.to_string(), event.to_string(), to.to_string()));
-                }
-            }
-        }
-        assert_eq!(actual, expected);
-    }
-
-    #[test]
-    fn the_task_starts_queued() {
-        assert_eq!(State::initial(), State::Queued);
-    }
 
     #[test]
     fn states_and_events_parse_back_from_snake_case() {
