@@ -155,6 +155,7 @@ impl Factory {
 
     fn lane(&self, args: &LaneArgs, state_dir: &Path, out: Output) -> anyhow::Result<ExitCode> {
         let _name = lane::hold_name(state_dir, &args.name)?;
+        let _awake = awake(&format!("lane {} is working", args.name));
         let root = crate::logging::git_toplevel().context(
             "a lane works the git checkout it runs in, and this directory is not in one",
         )?;
@@ -251,6 +252,7 @@ impl Factory {
 
     fn land(&self, args: &LanderArgs, state_dir: &Path, out: Output) -> anyhow::Result<ExitCode> {
         let _lander = lane::hold_lander(state_dir, &self.branch)?;
+        let _awake = awake(&format!("the lander of {} is landing", self.branch));
         let root = crate::logging::git_toplevel().context(
             "a lander works the git checkout it runs in, and this directory is not in one",
         )?;
@@ -284,6 +286,18 @@ impl Factory {
             }
         }
     }
+}
+
+fn awake(why: &str) -> os::Awake {
+    let awake = os::stay_awake(why);
+    if !awake.holds() {
+        tracing::warn!(
+            name: "awake.not_held",
+            why,
+            "awake.not_held: systemd-inhibit could not be started, so the machine may sleep"
+        );
+    }
+    awake
 }
 
 #[derive(Debug, Serialize)]

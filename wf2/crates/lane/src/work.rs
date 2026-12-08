@@ -130,6 +130,7 @@ pub fn tidy(setup: &mut Setup<'_>) -> Result<Tidied, Error> {
             continue;
         };
         if job.state.is_final()
+            || job.state == machines::job::State::Stopping
             || live(&tasks, tag.task, tag.attempt, now)
             || being_landed(&tasks, tag.task, tag.attempt)
         {

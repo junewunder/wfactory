@@ -220,6 +220,29 @@ fn tidy_stops_and_removes_what_a_lapsed_attempt_left_and_keeps_the_live_one() {
 }
 
 #[test]
+fn tidy_leaves_a_job_it_already_asked_to_stop_alone_until_it_is_gone() {
+    let harness = Harness::new();
+    harness.check_ends("sleeper", vec![Observed::Running { pid: 9 }]);
+    harness.os.on_stop(|_| None);
+    add(&harness, "a", "task");
+    let mut store = harness.store();
+    let lapsed = harness.claim_next("lane");
+    let tree = {
+        let mut setup = harness.setup(&mut store, &harness.worker);
+        Cx::new(&mut setup, &lapsed).workspace().unwrap().path
+    };
+    sleeper(&harness, &mut store, "t1.a1.s1", &tree);
+    harness.clock.advance(SignedDuration::from_mins(31));
+    let mut setup = harness.setup(&mut store, &harness.worker);
+    let first = lane::tidy(&mut setup).unwrap();
+    let second = lane::tidy(&mut setup).unwrap();
+    assert_eq!(first.stopped.len(), 1);
+    assert!(second.stopped.is_empty(), "{second:?}");
+    let jobs = Jobs::new(&mut store, &*harness.os).list(None).unwrap();
+    assert_eq!(jobs[0].state, machines::job::State::Stopping);
+}
+
+#[test]
 fn a_second_lane_by_the_same_name_is_refused_until_the_first_is_gone() {
     let harness = Harness::new();
     let first = lane::hold_name(&harness.state_dir, "night").unwrap();

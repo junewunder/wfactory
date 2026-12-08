@@ -1,5 +1,6 @@
 #![deny(clippy::print_stdout, clippy::print_stderr)]
 
+mod awake;
 mod name;
 mod run;
 mod scripted;
@@ -12,6 +13,7 @@ use std::time::Duration;
 
 use serde::Serialize;
 
+pub use crate::awake::{AWAKE_WHAT, AWAKE_WHO, Awake, stay_awake};
 pub use crate::name::{BadName, JobName};
 pub use crate::scripted::{Call, OnStart, OnStop, Scripted};
 pub use crate::show::{SHOWN_PROPERTIES, parse_show};
