@@ -48,6 +48,11 @@ impl Toy {
                 r#"#!/bin/bash
 set -eu
 name=$(grep -o 'Implement the function `[a-z_]*`' "$WF_PROMPT_FILE" | head -1 | cut -d'`' -f2)
+inputs=$(grep -o '`\.wf-gathered/[a-z_.]*`' "$WF_PROMPT_FILE" | head -1 | tr -d '`')
+if ! grep -q "class Test" "$inputs"; then
+  eval "$WF_SUBMIT --outcome cant --report 'the gathered inputs at $inputs hold no tests'"
+  exit 0
+fi
 round=first
 if grep -q 'did not pass' "$WF_PROMPT_FILE"; then round=right; fi
 cp "{impls}/$round/$name.py" "src/toy/$name.py"
@@ -238,7 +243,7 @@ fn a_wrong_first_try_gets_the_findings_and_lands_on_the_second_session() {
         .map(|logged| logged["fields"]["verdict"].as_str().unwrap().to_owned())
         .collect();
     assert_eq!(checks, ["pass", "fail", "pass", "pass", "pass"]);
-    let second = toy.repo.join(".wf").join("prompts").join("t1.a1.s4.txt");
+    let second = toy.repo.join(".wf").join("prompts").join("t1.a1.s5.txt");
     let prompt = std::fs::read_to_string(&second).unwrap();
     assert!(
         prompt.contains("The last try did not pass: the check tests failed"),
@@ -298,7 +303,7 @@ fn a_landing_refused_for_a_conflict_puts_the_reason_in_the_next_attempts_prompt(
         .unwrap();
     assert!(lane.status.success(), "{lane:?}");
     let prompt =
-        std::fs::read_to_string(toy.repo.join(".wf").join("prompts").join("t1.a2.s1.txt")).unwrap();
+        std::fs::read_to_string(toy.repo.join(".wf").join("prompts").join("t1.a2.s2.txt")).unwrap();
     assert!(
         prompt.contains(
             "The last try did not pass when it was landed (once so far): the work conflicts with"
@@ -334,7 +339,7 @@ fn a_session_that_changes_a_file_outside_its_function_hears_which_and_lands_with
         ]
     );
     let second =
-        std::fs::read_to_string(toy.repo.join(".wf").join("prompts").join("t1.a1.s3.txt")).unwrap();
+        std::fs::read_to_string(toy.repo.join(".wf").join("prompts").join("t1.a1.s4.txt")).unwrap();
     assert!(
         second.contains(
             "The last try did not pass: the check may change failed (changed files outside what this task may change: notes.txt. Undo those changes"
@@ -358,4 +363,48 @@ fn a_session_that_changes_a_file_outside_its_function_hears_which_and_lands_with
     );
     assert!(!fresh.join("notes.txt").exists());
     assert!(units_left(&toy).is_empty());
+}
+
+#[test]
+fn the_prompt_names_the_gathered_inputs_instead_of_where_the_tests_are() {
+    let toy = Toy::new(&RIGHT);
+    toy.json(&["tracker", "drop", "2"]);
+    toy.lane();
+    let prompt =
+        std::fs::read_to_string(toy.repo.join(".wf").join("prompts").join("t1.a1.s2.txt")).unwrap();
+    assert!(
+        prompt.contains("Read these first: the harness gathered them for this task before the session started.\n- `.wf-gathered/inputs.md` ("),
+        "{prompt}"
+    );
+    assert!(!prompt.contains("Its tests are in"), "{prompt}");
+    let gathered = toy.logged("gather.ended");
+    assert_eq!(gathered.len(), 1, "{gathered:?}");
+    assert_eq!(gathered[0]["fields"]["gathered"], "inputs.md");
+    assert!(gathered[0]["fields"]["bytes"].as_i64().unwrap() > 0);
+}
+
+#[test]
+fn the_inputs_hold_the_functions_tests_and_the_others_written_so_far() {
+    let dir = tempfile::tempdir().unwrap();
+    let seeded = toy::seed(dir.path(), &["slugify", "clamp", "roman"]).unwrap();
+    std::fs::write(seeded.repo.join("src/toy/clamp.py"), RIGHT[1].1).unwrap();
+    let inputs = toy::inputs_for("slugify", &seeded.repo).unwrap();
+    let tests = std::fs::read_to_string(seeded.repo.join("tests/test_slugify.py")).unwrap();
+    assert!(inputs.starts_with("# Inputs for `slugify`\n"), "{inputs}");
+    assert!(inputs.contains(&tests), "{inputs}");
+    assert!(
+        inputs.contains(&format!(
+            "- `clamp`, written:\n\n```python\n{}```",
+            RIGHT[1].1
+        )),
+        "{inputs}"
+    );
+    assert!(inputs.contains("- `roman`: not written yet"), "{inputs}");
+    assert!(!inputs.contains("`slugify`:"), "{inputs}");
+    assert!(!inputs.contains("__init__"), "{inputs}");
+    let missing = toy::inputs_for("chunks", &seeded.repo).unwrap_err();
+    assert!(
+        missing.to_string().starts_with("tests/test_chunks.py: "),
+        "{missing}"
+    );
 }

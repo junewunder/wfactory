@@ -138,6 +138,42 @@ if __name__ == "__main__":
     }
 }
 
+pub const NOT_WRITTEN: &str = "raise NotImplementedError";
+
+pub fn inputs_for(name: &str, work_tree: &Path) -> Result<String, Error> {
+    let test_file = format!("tests/test_{name}.py");
+    let tests = std::fs::read_to_string(work_tree.join(&test_file))
+        .map_err(|error| format!("{test_file}: {error}"))?;
+    let mut others = Vec::new();
+    for entry in std::fs::read_dir(work_tree.join("src").join("toy"))? {
+        let path = entry?.path();
+        let Some(other) = path.file_stem().and_then(|stem| stem.to_str()) else {
+            continue;
+        };
+        if path.extension().is_none_or(|extension| extension != "py")
+            || other == name
+            || other.starts_with('_')
+        {
+            continue;
+        }
+        let code = std::fs::read_to_string(&path)?;
+        others.push(if code.contains(NOT_WRITTEN) {
+            format!("- `{other}`: not written yet")
+        } else {
+            format!("- `{other}`, written:\n\n```python\n{}```", code)
+        });
+    }
+    others.sort();
+    let others = if others.is_empty() {
+        String::from("None.")
+    } else {
+        others.join("\n")
+    };
+    Ok(format!(
+        "# Inputs for `{name}`\n\n## Its tests, {test_file}\n\n```python\n{tests}```\n\nRun them with `python3 -m unittest -q tests.test_{name}`.\n\n## The other functions in src/toy/\n\n{others}\n"
+    ))
+}
+
 pub struct Seeded {
     pub origin: PathBuf,
     pub repo: PathBuf,

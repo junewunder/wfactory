@@ -41,6 +41,9 @@ fn solve(cx: &mut Cx<'_>, task: &Task) -> Result<Outcome, Stop> {
         "python3 -m unittest discover -q -s tests",
     ))];
     let workspace = cx.workspace()?;
+    let inputs = cx.gather(&workspace, "inputs.md", |workspace| {
+        toy::inputs_for(name, &workspace.path)
+    })?;
     let mut feedback = match cx.previous_refusal()? {
         Some(previous) => refused(&previous),
         None => String::new(),
@@ -48,13 +51,13 @@ fn solve(cx: &mut Cx<'_>, task: &Task) -> Result<Outcome, Stop> {
     for _ in 0..3 {
         let ask = Ask {
             prompt: format!(
-                "Implement the function `{name}` in src/toy/{name}.py.\n\n{}\n\nIts tests are in tests/test_{name}.py.{feedback}",
+                "Implement the function `{name}` in src/toy/{name}.py.\n\n{}{feedback}",
                 task.body
             ),
             time_limit: SignedDuration::from_mins(15),
             memory_max: None,
             may_run: may_run.clone(),
-            read_first: Vec::new(),
+            read_first: vec![inputs.clone()],
         };
         let candidate = match cx.session(&workspace, &ask)? {
             Said::Done { candidate, .. } => candidate,
