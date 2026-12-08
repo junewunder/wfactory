@@ -38,7 +38,7 @@ fn solve(cx: &mut Cx<'_>, task: &Task) -> Result<Outcome, Stop> {
         "tests",
         &format!("python3 -m unittest -q {}", toy::test_module(name)),
     );
-    let may_run = vec![tests.command.clone()];
+    let may_run = vec![tests.clone()];
     let gate = [
         Check::may_change([format!("src/toy/{name}.py")])?,
         Check::Run(tests),

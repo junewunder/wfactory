@@ -350,7 +350,7 @@ pub fn ask(prompt: &str) -> Ask {
         prompt: prompt.to_owned(),
         time_limit: SignedDuration::from_mins(10),
         memory_max: None,
-        may_run: vec![vec![String::from("cargo"), String::from("test")]],
+        may_run: vec![run_check("tests", "cargo test")],
         read_first: Vec::new(),
     }
 }

@@ -5,19 +5,20 @@ use jiff::SignedDuration;
 use rusqlite::{OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 
+use crate::check::RunCheck;
 use crate::gather::{Gathered, read_first_section};
 use crate::submit::Submitted;
 use crate::wait::{Launch, ended_in_words};
 use crate::workspace::Workspace;
 use crate::{Cx, Error, Stop};
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Ask {
     pub prompt: String,
     pub time_limit: SignedDuration,
     pub memory_max: Option<u64>,
-    pub may_run: Vec<Vec<String>>,
-    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub may_run: Vec<RunCheck>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub read_first: Vec<Gathered>,
 }
 
@@ -107,7 +108,7 @@ struct SessionRecord {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SessionEnv {
     pub submit_command: Vec<String>,
-    pub may_run: Vec<Vec<String>>,
+    pub may_run: Vec<RunCheck>,
     pub workspace: PathBuf,
 }
 

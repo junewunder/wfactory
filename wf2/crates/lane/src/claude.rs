@@ -46,7 +46,7 @@ impl Worker for ClaudeCode {
         argv.extend(
             env.may_run
                 .iter()
-                .map(|command| format!("Bash({})", shell_join(command))),
+                .map(|check| format!("Bash({})", shell_join(&check.command))),
         );
         argv.push(String::from("--"));
         argv.push(prompt.to_owned());
@@ -104,8 +104,20 @@ pub fn parse_stream_json(text: &str) -> Transcript {
 mod tests {
     use std::path::PathBuf;
 
+    use jiff::SignedDuration;
+
     use super::{ClaudeCode, parse_stream_json};
+    use crate::check::RunCheck;
     use crate::session::{SessionEnv, ToolCall, Worker};
+
+    fn allowed_check(name: &str, command: &[&str]) -> RunCheck {
+        RunCheck {
+            name: name.to_owned(),
+            command: command.iter().map(|word| String::from(*word)).collect(),
+            time_limit: SignedDuration::from_mins(5),
+            memory_max: None,
+        }
+    }
 
     const ECHO_HI: &str = r#"{"type":"system","subtype":"init","cwd":"/work","session_id":"00000000-0000-0000-0000-000000000000","tools":["Bash","Edit","Read"],"model":"claude-haiku-5-5","permissionMode":"default"}
 {"type":"assistant","message":{"model":"claude-haiku-5-5","id":"msg_0","type":"message","role":"assistant","content":[{"type":"tool_use","id":"toolu_0","name":"Bash","input":{"command":"echo hi","description":"Print hi"},"caller":{"type":"direct"}}],"stop_reason":null,"usage":{"input_tokens":2,"output_tokens":20}},"parent_tool_use_id":null,"session_id":"00000000-0000-0000-0000-000000000000"}
@@ -178,8 +190,8 @@ mod tests {
         let env = SessionEnv {
             submit_command: vec![String::from("/usr/local/bin/wf"), String::from("submit")],
             may_run: vec![
-                vec![String::from("cargo"), String::from("test")],
-                vec![String::from("just"), String::from("check")],
+                allowed_check("tests", &["cargo", "test"]),
+                allowed_check("lint", &["just", "check"]),
             ],
             workspace: PathBuf::from("/work"),
         };

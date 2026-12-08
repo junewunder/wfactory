@@ -10,7 +10,7 @@ pub const GATHERED_DIR: &str = ".wf-gathered";
 pub const IGNORES_ITSELF_AND_ALL_IT_HOLDS: &str = "*\n";
 pub const GATHER_NAME_RULE: &str = "a gathered input's name is one file name of ASCII letters, digits, '.', '-' and '_' that does not start with '.'";
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Gathered {
     name: String,
     bytes: usize,
