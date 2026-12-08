@@ -365,6 +365,71 @@ fn the_submit_the_prompt_named_is_a_call_by_tool_but_not_a_recurring_command_or_
 }
 
 #[test]
+fn a_call_to_the_submit_tool_is_the_sessions_submit_too() {
+    let temp = tempfile::tempdir().unwrap();
+    for title in ["eight", "nine"] {
+        wf::add_task(temp.path(), title, "", "tools").unwrap();
+    }
+    let submit = |outcome: &str| {
+        (
+            "mcp__wf__submit",
+            json!({"outcome": outcome, "report": "x"}),
+        )
+    };
+    log_sessions(
+        temp.path(),
+        &[
+            Session {
+                task: 1,
+                attempt: 1,
+                job: 20,
+                submit: TOY_SUBMIT,
+                workspace: "/w/t8",
+                calls: vec![
+                    ("mcp__wf__read_inputs", json!({})),
+                    ("mcp__wf__run_check", json!({"name": "tests"})),
+                    submit("needs"),
+                ],
+            },
+            Session {
+                task: 2,
+                attempt: 1,
+                job: 21,
+                submit: TOY_SUBMIT,
+                workspace: "/w/t9",
+                calls: vec![
+                    file("Edit", "/w/t9/src/a.py"),
+                    ("mcp__wf__run_check", json!({"name": "tests"})),
+                    submit("done"),
+                ],
+            },
+        ],
+    );
+    let tools = kind(&report(temp.path(), &[]), "tools").clone();
+    assert_eq!(
+        tools["by_tool"][0],
+        json!({"tool": "mcp__wf__run_check", "calls": 2, "share": 2.0 / 6.0}),
+    );
+    assert!(
+        tools["by_tool"]
+            .as_array()
+            .unwrap()
+            .contains(&json!({"tool": "mcp__wf__submit", "calls": 2, "share": 2.0 / 6.0})),
+        "a submit is a real call, so the totals keep it: {}",
+        tools["by_tool"]
+    );
+    assert_eq!(
+        tools["before_first_edit"],
+        json!({
+            "calls": {"median": 0.0, "p90": 2.0},
+            "share": {"median": 0.0, "p90": 1.0},
+            "sessions_without_an_edit": 1,
+        }),
+        "the session that only asked a question looked up two things before it submitted, not three"
+    );
+}
+
+#[test]
 fn distinct_sessions_rank_above_one_session_calling_in_a_loop() {
     let temp = fixture();
     let review = kind(&report(temp.path(), &[]), "review").clone();

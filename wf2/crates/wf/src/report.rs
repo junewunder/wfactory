@@ -239,6 +239,7 @@ fn kind_report(
     let mut commands = Tallies::default();
     let mut scripts = Tallies::default();
     let mut reads = Tallies::default();
+    let submit_tool = lane::served_name(lane::SUBMIT_TOOL);
     for (session, session_calls) in sessions {
         let workspace = sources.workspaces.get(&session.key).map(PathBuf::as_path);
         let submit = sources
@@ -246,12 +247,13 @@ fn kind_report(
             .get(&session.key)
             .and_then(|logged| shell::SubmitCommand::as_logged(logged));
         let submits = |call: &LoggedCall| {
-            call.tool == BASH_TOOL
-                && submit.as_ref().is_some_and(|submit| {
-                    shell::pipelines(&call.input)
-                        .iter()
-                        .any(|pipeline| submit.runs(pipeline))
-                })
+            call.tool == submit_tool
+                || (call.tool == BASH_TOOL
+                    && submit.as_ref().is_some_and(|submit| {
+                        shell::pipelines(&call.input)
+                            .iter()
+                            .any(|pipeline| submit.runs(pipeline))
+                    }))
         };
         let work: Vec<&LoggedCall> = session_calls
             .iter()
