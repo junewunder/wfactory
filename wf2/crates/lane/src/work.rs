@@ -9,9 +9,12 @@ use machines::task::{State, holds_a_candidate};
 use tracker::{Claim, Task, TaskId, Tracker, Wait};
 
 use crate::git::Git;
+use crate::lander::delete_ref;
 use crate::run::{Settled, run};
-use crate::workspace::remove_work_tree;
-use crate::{Cx, Error, LANDING_DIR, LANE_ACTOR, Outcome, Program, Setup, Stop, WORK_DIR};
+use crate::workspace::{holders, remove_work_tree};
+use crate::{
+    CANDIDATE_REFS, Cx, Error, LANDING_DIR, LANE_ACTOR, Outcome, Program, Setup, Stop, WORK_DIR,
+};
 
 pub const LANES_DIR: &str = "lanes";
 pub const CLAIM_NOT_LIVE: &str = "its claim is no longer live";
@@ -55,6 +58,7 @@ pub enum Mode {
 pub struct Tidied {
     pub stopped: Vec<JobId>,
     pub removed: Vec<PathBuf>,
+    pub deleted_refs: Vec<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -75,6 +79,14 @@ impl StepTag {
             seq: seq.parse().ok()?,
         })
     }
+}
+
+pub fn task_of_ref(name: &str) -> Option<TaskId> {
+    let digits = match name.strip_prefix(CANDIDATE_REFS) {
+        Some(rest) => rest.strip_prefix('t')?.split_once(".a")?.0,
+        None => name.strip_prefix("refs/heads/wf/task-")?,
+    };
+    Some(TaskId(digits.parse().ok()?))
 }
 
 pub fn work_tree_of(name: &str) -> Option<(TaskId, u32)> {
@@ -164,6 +176,31 @@ pub fn tidy(setup: &mut Setup<'_>) -> Result<Tidied, Error> {
     }
     if !tidied.removed.is_empty() {
         git.run(&setup.repo.root, &["worktree", "prune"])?;
+    }
+    let root = &setup.repo.root;
+    let listed = git.run(
+        root,
+        &[
+            "for-each-ref",
+            "--format=%(refname)",
+            CANDIDATE_REFS,
+            "refs/heads/wf/",
+        ],
+    )?;
+    let porcelain = git.run(root, &["worktree", "list", "--porcelain"])?;
+    for name in listed.lines() {
+        let Some(task) = task_of_ref(name) else {
+            continue;
+        };
+        let finished = tasks
+            .iter()
+            .any(|found| found.id == task && matches!(found.state, State::Done | State::Dropped));
+        if !finished || !holders(&porcelain, name).is_empty() {
+            continue;
+        }
+        delete_ref(&git, root, name)?;
+        tracing::info!(name: "tidy.deleted_ref", task = task.0, git_ref = name, "tidy.deleted_ref");
+        tidied.deleted_refs.push(name.to_owned());
     }
     Ok(tidied)
 }
@@ -340,5 +377,12 @@ mod tests {
         assert_eq!(work_tree_of("task-4-a2"), Some((TaskId(4), 2)));
         assert_eq!(work_tree_of("task-4"), None);
         assert_eq!(work_tree_of("notes"), None);
+        assert_eq!(
+            super::task_of_ref("refs/wf/candidate/t12.a3"),
+            Some(TaskId(12))
+        );
+        assert_eq!(super::task_of_ref("refs/heads/wf/task-7"), Some(TaskId(7)));
+        assert_eq!(super::task_of_ref("refs/heads/wf/task-7x"), None);
+        assert_eq!(super::task_of_ref("refs/heads/main"), None);
     }
 }

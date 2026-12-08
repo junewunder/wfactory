@@ -165,6 +165,18 @@ fn laws(harness: &Harness, expected: &World, lands: Lands) -> Result<(), String>
             found.commits, found.tree, expected.commits, expected.tree
         ));
     }
+    let left = support::git(
+        &harness.root,
+        &[
+            "for-each-ref",
+            "--format=%(refname)",
+            "refs/wf/",
+            "refs/heads/wf/",
+        ],
+    );
+    if !left.is_empty() {
+        return Err(format!("refs of the finished task are left: {left}"));
+    }
     let greeting = support::remote_file(harness, GREETING);
     if greeting != "hello, world" {
         return Err(format!("the remote greeting is {greeting:?}"));

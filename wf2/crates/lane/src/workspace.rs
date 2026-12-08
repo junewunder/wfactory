@@ -189,7 +189,7 @@ fn on_branch(git: &Git, path: &Path, branch: &str) -> bool {
             .is_ok_and(|current| current == branch)
 }
 
-fn holders(porcelain: &str, local: &str) -> Vec<String> {
+pub(crate) fn holders(porcelain: &str, local: &str) -> Vec<String> {
     let mut found = Vec::new();
     let mut current: Option<&str> = None;
     for line in porcelain.lines() {

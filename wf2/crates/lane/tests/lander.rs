@@ -569,3 +569,50 @@ fn the_attempt_after_a_recall_starts_from_the_recalled_candidate_with_no_refusal
     assert_eq!(seen["head"], candidate(&harness, id).commit.as_str());
     assert!(seen["previous"].is_null());
 }
+
+#[test]
+fn tidy_deletes_the_refs_and_branches_of_finished_tasks_and_keeps_a_parked_ones_work() {
+    let harness = Harness::new();
+    let done = add(&harness, "done");
+    let dropped = add(&harness, "dropped");
+    let parked = add(&harness, "parked");
+    {
+        let mut store = harness.store();
+        let mut tracker = Tracker::new(&mut store);
+        let now = harness.clock.now();
+        let claim = tracker.claim("lane", support::TTL, now).unwrap().unwrap();
+        tracker
+            .finish(claim.task.id, claim.attempt, "", now)
+            .unwrap();
+        tracker.drop_task(dropped, "", now).unwrap();
+        tracker.park(parked, "", now).unwrap();
+    }
+    let tip = remote_head(&harness);
+    for id in [done, dropped, parked] {
+        support::git(&harness.root, &["update-ref", &candidate_ref(id, 1), &tip]);
+        support::git(
+            &harness.root,
+            &["branch", &format!("wf/task-{}", id.0), &tip],
+        );
+    }
+    let mut store = harness.store();
+    let tidied = lane::tidy(&mut harness.setup(&mut store, &harness.worker)).unwrap();
+    assert_eq!(
+        tidied.deleted_refs,
+        [
+            "refs/heads/wf/task-1",
+            "refs/heads/wf/task-2",
+            "refs/wf/candidate/t1.a1",
+            "refs/wf/candidate/t2.a1"
+        ]
+    );
+    for id in [done, dropped] {
+        assert!(ref_of(&harness, &candidate_ref(id, 1)).is_none());
+        assert!(ref_of(&harness, &format!("refs/heads/wf/task-{}", id.0)).is_none());
+    }
+    assert_eq!(
+        ref_of(&harness, &candidate_ref(parked, 1)),
+        Some(tip.clone())
+    );
+    assert_eq!(ref_of(&harness, "refs/heads/wf/task-3"), Some(tip));
+}
