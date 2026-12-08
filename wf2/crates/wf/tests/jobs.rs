@@ -1,0 +1,156 @@
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output};
+
+use rusqlite::Connection;
+use serde_json::Value;
+
+fn wf(state_dir: &Path, args: &[&str]) -> Output {
+    Command::new(env!("CARGO_BIN_EXE_wf"))
+        .args(args)
+        .env("WF_STATE_DIR", state_dir)
+        .output()
+        .unwrap()
+}
+
+fn json(output: &Output) -> Value {
+    serde_json::from_slice(&output.stdout).unwrap_or_else(|error| panic!("{error}: {output:?}"))
+}
+
+struct Factory {
+    dir: tempfile::TempDir,
+    started: Vec<String>,
+}
+
+impl Factory {
+    fn new() -> Factory {
+        Factory {
+            dir: tempfile::tempdir().unwrap(),
+            started: Vec::new(),
+        }
+    }
+
+    fn state_dir(&self) -> &Path {
+        self.dir.path()
+    }
+
+    fn run(&self, args: &[&str]) -> Output {
+        wf(self.state_dir(), args)
+    }
+
+    fn start(&mut self, command: &[&str]) -> (String, String) {
+        let mut args = vec!["--json", "job", "start", "--"];
+        args.extend_from_slice(command);
+        let output = self.run(&args);
+        assert!(output.status.success(), "{output:?}");
+        let started = json(&output);
+        let id = started["id"].as_i64().unwrap().to_string();
+        let name = started["name"].as_str().unwrap().to_owned();
+        self.started.push(id.clone());
+        (id, name)
+    }
+
+    fn wait(&self, id: &str) -> (Option<i32>, Value) {
+        let output = self.run(&["--json", "job", "wait", id, "--timeout", "15s"]);
+        (output.status.code(), json(&output))
+    }
+}
+
+impl Drop for Factory {
+    fn drop(&mut self) {
+        for id in &self.started {
+            self.run(&["job", "stop", id]);
+            self.run(&["job", "wait", id, "--timeout", "15s"]);
+        }
+        self.run(&["job", "sweep"]);
+    }
+}
+
+fn prefix_of(name: &str) -> String {
+    let (prefix, _) = name.rsplit_once('-').unwrap();
+    format!("{prefix}-")
+}
+
+fn units_left(prefix: &str) -> String {
+    let listed = Command::new("systemctl")
+        .args(["--user", "list-units", "--all", "--plain", "--no-legend"])
+        .arg(format!("{prefix}*"))
+        .output()
+        .unwrap();
+    assert!(listed.status.success(), "{listed:?}");
+    String::from_utf8(listed.stdout).unwrap()
+}
+
+#[test]
+fn a_failing_job_runs_to_its_exit_code_with_output_transitions_and_log() {
+    let mut factory = Factory::new();
+    let (id, name) = factory.start(&["sh", "-c", "echo hi; exit 3"]);
+    let (code, waited) = factory.wait(&id);
+    assert_eq!(code, Some(1), "{waited}");
+    assert_eq!(waited["job"]["state"], "exited");
+    assert_eq!(waited["job"]["ending"]["how"], "exited");
+    assert_eq!(waited["job"]["ending"]["code"], 3);
+
+    let output: PathBuf = factory.state_dir().join("jobs").join(format!("{id}.out"));
+    assert_eq!(std::fs::read_to_string(&output).unwrap(), "hi\n");
+
+    let shown = json(&factory.run(&["--json", "job", "show", &id]));
+    assert_eq!(shown["job"]["name"], name.as_str());
+    assert_eq!(shown["job"]["spec"]["output"], output.display().to_string());
+    let transitions = shown["transitions"].as_array().unwrap();
+    let last = transitions.last().unwrap();
+    assert_eq!(
+        (&last["event"], &last["to"]),
+        (&Value::from("exited"), &Value::from("exited"))
+    );
+    assert_eq!(last["note"], "exit code 3");
+
+    let log = Connection::open(factory.state_dir().join("log.db")).unwrap();
+    let logged: i64 = log
+        .query_row(
+            "SELECT count(*) FROM transition WHERE machine = 'job' AND subject = ?1",
+            [id.parse::<i64>().unwrap()],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(usize::try_from(logged).unwrap(), transitions.len());
+    let (how, code, run_ms): (String, i64, i64) = log
+        .query_row(
+            "SELECT json_extract(fields, '$.how'), json_extract(fields, '$.code'),
+                    json_extract(fields, '$.run_ms')
+             FROM event WHERE name = 'job.ended'",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        )
+        .unwrap();
+    assert_eq!((how.as_str(), code), ("exited", 3));
+    assert!(run_ms >= 0, "run_ms {run_ms}");
+
+    let by_job = json(&factory.run(&["--json", "log", "--job", &id]));
+    let names: Vec<&str> = by_job
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|event| event["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(names.first(), Some(&"job.launched"));
+    assert_eq!(names.last(), Some(&"job.ended"));
+    assert!(units_left(&prefix_of(&name)).is_empty());
+}
+
+#[test]
+fn a_stopped_job_ends_stopped_and_leaves_no_unit() {
+    let mut factory = Factory::new();
+    let (id, name) = factory.start(&["sleep", "30"]);
+    let stopped = factory.run(&["--json", "job", "stop", &id, "--note", "not needed"]);
+    assert!(stopped.status.success(), "{stopped:?}");
+    assert_eq!(json(&stopped)["state"], "stopping");
+    let (code, waited) = factory.wait(&id);
+    assert_eq!(code, Some(1), "{waited}");
+    assert_eq!(waited["job"]["state"], "stopped");
+    assert_eq!(waited["job"]["ending"]["how"], "stopped");
+    let swept = factory.run(&["--json", "job", "sweep"]);
+    assert_eq!(json(&swept), Value::Array(Vec::new()));
+    assert_eq!(units_left(&prefix_of(&name)), "");
+}

@@ -40,20 +40,34 @@ impl<'text> Props<'text> {
     }
 
     fn timestamp(&self, key: &str) -> Option<jiff::Timestamp> {
-        let text = self.0.get(key)?.strip_prefix('@')?;
-        let (seconds, fraction) = match text.split_once('.') {
-            Some((seconds, fraction)) => (seconds, Some(fraction)),
-            None => (text, None),
-        };
-        let seconds: i64 = seconds.parse().ok()?;
-        let nanos = match fraction {
-            None => 0,
-            Some(digits) => {
-                let padded = format!("{digits:0<9}");
-                padded.get(..9)?.parse::<i32>().ok()?
-            }
-        };
-        jiff::Timestamp::new(seconds, nanos).ok()
+        let text = self.0.get(key)?;
+        match text.strip_prefix('@') {
+            Some(unix) => unix_timestamp(unix),
+            None => utc_timestamp(text),
+        }
+    }
+}
+
+fn unix_timestamp(text: &str) -> Option<jiff::Timestamp> {
+    let (seconds, fraction) = match text.split_once('.') {
+        Some((seconds, fraction)) => (seconds, Some(fraction)),
+        None => (text, None),
+    };
+    let seconds: i64 = seconds.parse().ok()?;
+    let nanos = match fraction {
+        None => 0,
+        Some(digits) => {
+            let padded = format!("{digits:0<9}");
+            padded.get(..9)?.parse::<i32>().ok()?
+        }
+    };
+    jiff::Timestamp::new(seconds, nanos).ok()
+}
+
+fn utc_timestamp(text: &str) -> Option<jiff::Timestamp> {
+    match text.split_whitespace().collect::<Vec<_>>()[..] {
+        [_weekday, date, time, "UTC"] => format!("{date}T{time}Z").parse().ok(),
+        _ => None,
     }
 }
 
@@ -160,7 +174,7 @@ ActiveState=active
 SubState=exited
 MainPID=0
 Result=success
-ExecMainExitTimestamp=@1796696305
+ExecMainExitTimestamp=Tue 2026-12-08 02:32:27.503038 UTC
 ExecMainCode=1
 ExecMainStatus=0
 MemoryPeak=1835008
@@ -252,7 +266,7 @@ CPUUsageNSec=31046000
             parse_show(EXITED_0_KEPT),
             Observed::Ended(End {
                 how: How::Exited { code: 0 },
-                ended_at: at(1_796_696_305),
+                ended_at: Some(jiff::Timestamp::new(1_796_697_147, 503_038_000).unwrap()),
                 memory_peak: Some(1_835_008),
                 cpu_ns: Some(4_072_000),
             })
@@ -325,7 +339,7 @@ CPUUsageNSec=31046000
             .replace("MemoryPeak=1835008", "MemoryPeak=infinity")
             .replace("CPUUsageNSec=4072000", "CPUUsageNSec=[not set]")
             .replace(
-                "ExecMainExitTimestamp=@1796696305",
+                "ExecMainExitTimestamp=Tue 2026-12-08 02:32:27.503038 UTC",
                 "ExecMainExitTimestamp=",
             );
         let Observed::Ended(end) = parse_show(&text) else {

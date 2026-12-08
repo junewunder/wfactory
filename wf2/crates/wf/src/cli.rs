@@ -3,6 +3,7 @@ use std::str::FromStr;
 
 use clap::{Args, Parser, Subcommand};
 use jiff::SignedDuration;
+use machines::job;
 use machines::task::State;
 use strum::IntoEnumIterator;
 
@@ -157,7 +158,7 @@ pub enum Command {
     },
     #[command(
         about = "Show logged events, oldest first, or run one read-only SQL query on the log",
-        after_help = "The log is log.db in the state directory, with tables span and event and views transition and command; --sql also sees the state as state.task, state.transition and state.meta."
+        after_help = "The log is log.db in the state directory, with tables span and event and views transition and command; --sql also sees the state as state.task, state.job, state.transition and state.meta."
     )]
     Log {
         #[arg(
@@ -167,6 +168,8 @@ pub enum Command {
         name: Option<String>,
         #[arg(long, help = "Only events about this task id")]
         task: Option<i64>,
+        #[arg(long, help = "Only events about this job id")]
+        job: Option<i64>,
         #[arg(long, value_parser = parse_duration, help = "Only events this recent, such as 90s, 30m or 2h")]
         since: Option<SignedDuration>,
         #[arg(
@@ -180,9 +183,14 @@ pub enum Command {
             help = "Show at most this many of the newest matching events"
         )]
         limit: u32,
-        #[arg(long, conflicts_with_all = ["name", "task", "since", "level"], help = "Run this one query instead, read-only, and print its rows")]
+        #[arg(long, conflicts_with_all = ["name", "task", "job", "since", "level"], help = "Run this one query instead, read-only, and print its rows")]
         sql: Option<String>,
     },
+    #[command(
+        about = "Run commands detached under systemd and follow them to their end",
+        subcommand
+    )]
+    Job(JobCommand),
     #[command(about = "Print every state machine as a mermaid stateDiagram-v2")]
     Machines,
     #[command(about = "Print the state directory this invocation resolves to")]
@@ -205,10 +213,134 @@ impl Command {
             Command::Unpark { .. } => "unpark",
             Command::Drop { .. } => "drop",
             Command::Log { .. } => "log",
+            Command::Job(job) => job.name(),
             Command::Machines => "machines",
             Command::StateDir => "state-dir",
         }
     }
+}
+
+#[derive(Debug, Subcommand)]
+pub enum JobCommand {
+    #[command(
+        about = "Start a command as a detached job and print its id and name",
+        after_help = "Its stdout and stderr go to jobs/<id>.out in the state directory. PATH and HOME are passed from this shell unless --env sets them; no other variable of this shell is, and the job also sees the systemd user manager's own environment."
+    )]
+    Start {
+        #[arg(
+            long,
+            help = "Working directory of the job; defaults to the current directory"
+        )]
+        dir: Option<PathBuf>,
+        #[arg(long = "env", value_name = "K=V", value_parser = parse_env, help = "Set a variable for the job; repeat for more")]
+        env: Vec<(String, String)>,
+        #[arg(long, value_parser = parse_size, help = "Kill the job past this much memory, such as 512M or 2G; no swap")]
+        memory_max: Option<u64>,
+        #[arg(long, default_value = "10s", value_parser = parse_duration, help = "How long a stopped job has to exit before it is killed")]
+        stop_timeout: SignedDuration,
+        #[arg(
+            last = true,
+            required = true,
+            value_name = "COMMAND",
+            help = "The command and its arguments, after --"
+        )]
+        command: Vec<String>,
+    },
+    #[command(about = "List jobs, oldest first")]
+    List {
+        #[arg(long, value_parser = parse_job_state, help = "Only jobs in this state, such as running or lost")]
+        state: Option<job::State>,
+    },
+    #[command(about = "Show one job: its command, times, ending, output file and transitions")]
+    Show {
+        #[arg(help = "The job's id")]
+        id: i64,
+    },
+    #[command(about = "Ask a job to stop; follow it with observe or wait")]
+    Stop {
+        #[arg(help = "The job's id")]
+        id: i64,
+        #[arg(long, default_value = "", help = "Why it is stopped")]
+        note: String,
+    },
+    #[command(
+        about = "Ask the OS about one job, or every job not yet ended, and record what it says"
+    )]
+    Observe {
+        #[arg(help = "The job's id; all live jobs when left out")]
+        id: Option<i64>,
+    },
+    #[command(
+        about = "Observe a job until it ends and print its ending",
+        after_help = "Exits 0 when the job exited with code 0, 1 when it ended any other way, and 2 when --timeout passed first."
+    )]
+    Wait {
+        #[arg(help = "The job's id")]
+        id: i64,
+        #[arg(long, value_parser = parse_duration, help = "Give up after this long, such as 90s or 30m; waits for good when left out")]
+        timeout: Option<SignedDuration>,
+        #[arg(long, default_value = "500ms", value_parser = parse_duration, help = "How long to sleep between observations")]
+        poll: SignedDuration,
+    },
+    #[command(
+        about = "Forget every job the OS still has under this state's prefix that no live job accounts for"
+    )]
+    Sweep,
+}
+
+impl JobCommand {
+    pub fn name(&self) -> &'static str {
+        match self {
+            JobCommand::Start { .. } => "job start",
+            JobCommand::List { .. } => "job list",
+            JobCommand::Show { .. } => "job show",
+            JobCommand::Stop { .. } => "job stop",
+            JobCommand::Observe { .. } => "job observe",
+            JobCommand::Wait { .. } => "job wait",
+            JobCommand::Sweep => "job sweep",
+        }
+    }
+}
+
+fn parse_job_state(text: &str) -> Result<job::State, String> {
+    job::State::from_str(text).map_err(|_| {
+        let states: Vec<String> = job::State::iter().map(|state| state.to_string()).collect();
+        format!(
+            "{text:?} is not a job state: use one of {}",
+            states.join(", ")
+        )
+    })
+}
+
+fn parse_env(text: &str) -> Result<(String, String), String> {
+    match text.split_once('=') {
+        Some((key, value)) if !key.is_empty() => Ok((key.to_owned(), value.to_owned())),
+        _ => Err(format!("{text:?} is not K=V with a name before the =")),
+    }
+}
+
+pub fn parse_size(text: &str) -> Result<u64, String> {
+    let refused = || format!("{text:?} is not a size such as 512M, 2G or 1048576");
+    let (digits, shift) = match text.strip_suffix(['K', 'M', 'G', 'T']) {
+        Some(digits) => {
+            let shift = match text.chars().last() {
+                Some('K') => 10,
+                Some('M') => 20,
+                Some('G') => 30,
+                _ => 40,
+            };
+            (digits, shift)
+        }
+        None => (text, 0),
+    };
+    let number: u64 = digits.parse().map_err(|_| refused())?;
+    if number == 0 {
+        return Err(format!("{text:?} is not a positive size"));
+    }
+    number
+        .checked_shl(shift)
+        .filter(|bytes| bytes >> shift == number)
+        .ok_or_else(refused)
 }
 
 fn parse_state(text: &str) -> Result<State, String> {
@@ -243,6 +375,28 @@ mod tests {
         assert_eq!(parse_duration("2h"), Ok(SignedDuration::from_hours(2)));
         assert!(parse_duration("0s").is_err());
         assert!(parse_duration("soon").is_err());
+    }
+
+    #[test]
+    fn a_size_takes_bytes_and_binary_suffixes() {
+        assert_eq!(super::parse_size("512M"), Ok(512 << 20));
+        assert_eq!(super::parse_size("2G"), Ok(2 << 30));
+        assert_eq!(super::parse_size("64K"), Ok(64 << 10));
+        assert_eq!(super::parse_size("1048576"), Ok(1_048_576));
+        assert!(super::parse_size("0").is_err());
+        assert!(super::parse_size("2GB").is_err());
+        assert!(super::parse_size("lots").is_err());
+        assert!(super::parse_size("99999999999T").is_err());
+    }
+
+    #[test]
+    fn an_env_pair_needs_a_name() {
+        assert_eq!(
+            super::parse_env("K=a=b"),
+            Ok((String::from("K"), String::from("a=b")))
+        );
+        assert!(super::parse_env("=v").is_err());
+        assert!(super::parse_env("novalue").is_err());
     }
 
     #[test]

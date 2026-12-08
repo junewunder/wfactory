@@ -19,6 +19,10 @@ pub trait Machine: Copy + Eq + Debug + Display + IntoEnumIterator + 'static {
             .find(|(from, on, _)| *from == self && *on == event)
             .map(|(_, _, to)| *to)
     }
+
+    fn is_final(self) -> bool {
+        Self::TABLE.iter().all(|(from, _, _)| *from != self)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -57,8 +61,7 @@ pub fn mermaid<M: Machine>() -> String {
         lines.push(format!("    {from} --> {to}: {event}"));
     }
     for state in M::iter() {
-        let terminal = M::TABLE.iter().all(|(from, _, _)| *from != state);
-        if terminal {
+        if state.is_final() {
             lines.push(format!("    {state} --> [*]"));
         }
     }
@@ -157,6 +160,15 @@ mod tests {
         assert!(lines.contains(&"    done --> [*]"));
         assert!(lines.contains(&"    dropped --> [*]"));
         assert!(!lines.contains(&"    stuck --> [*]"));
+    }
+
+    #[test]
+    fn a_state_with_no_way_out_is_final() {
+        assert!(job::State::Exited.is_final());
+        assert!(job::State::Lost.is_final());
+        assert!(!job::State::Stopping.is_final());
+        assert!(task::State::Done.is_final());
+        assert!(!task::State::Stuck.is_final());
     }
 
     #[test]

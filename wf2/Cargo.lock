@@ -312,6 +312,25 @@ dependencies = [
 ]
 
 [[package]]
+name = "jobs"
+version = "0.1.0"
+dependencies = [
+ "jiff",
+ "machines",
+ "os",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "store",
+ "strum",
+ "tempfile",
+ "thiserror",
+ "tracing",
+ "tracing-subscriber",
+ "uuid",
+]
+
+[[package]]
 name = "js-sys"
 version = "0.3.107"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -953,8 +972,10 @@ dependencies = [
  "anyhow",
  "clap",
  "jiff",
+ "jobs",
  "logdb",
  "machines",
+ "os",
  "rusqlite",
  "serde",
  "serde_json",

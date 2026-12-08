@@ -42,6 +42,15 @@ CREATE TABLE transition (
   detail TEXT NOT NULL DEFAULT '{}'
 ) STRICT;
 CREATE INDEX transition_subject ON transition(machine, subject, id);
+CREATE TABLE job (
+  id INTEGER PRIMARY KEY,
+  name TEXT NOT NULL UNIQUE,
+  state TEXT NOT NULL,
+  spec TEXT NOT NULL,
+  launched_at INTEGER NOT NULL,
+  ended_at INTEGER,
+  ending TEXT
+) STRICT;
 PRAGMA user_version = 1;
 ";
 

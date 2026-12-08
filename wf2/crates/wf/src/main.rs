@@ -2,6 +2,7 @@
 
 mod cli;
 mod commands;
+mod job;
 mod logging;
 mod output;
 
@@ -15,7 +16,7 @@ use crate::output::Output;
 fn main() -> ExitCode {
     let cli = Cli::parse();
     match run(cli) {
-        Ok(()) => ExitCode::SUCCESS,
+        Ok(code) => code,
         Err(error) => {
             output::error(&error);
             ExitCode::FAILURE
@@ -23,7 +24,7 @@ fn main() -> ExitCode {
     }
 }
 
-fn run(cli: Cli) -> anyhow::Result<()> {
+fn run(cli: Cli) -> anyhow::Result<ExitCode> {
     let state_dir = logging::resolve_state_dir(cli.global.state_dir.as_deref())?;
     let now = now();
     let invocation = uuid_v7(now).to_string();
@@ -33,9 +34,11 @@ fn run(cli: Cli) -> anyhow::Result<()> {
         let out = Output {
             json: cli.global.json,
         };
-        let result = commands::execute(&cli.command, &state_dir, now, out);
+        let result = commands::execute(&cli.command, &state_dir, &clock_after(now), out);
         match &result {
-            Ok(()) => tracing::debug!(name: "cmd.end", ok = true, "cmd.end"),
+            Ok(code) => {
+                tracing::debug!(name: "cmd.end", ok = true, exit = format!("{code:?}"), "cmd.end");
+            }
             Err(error) => {
                 tracing::debug!(name: "cmd.end", ok = false, error = format!("{error:#}"), "cmd.end");
             }
@@ -48,10 +51,17 @@ fn run(cli: Cli) -> anyhow::Result<()> {
 
 #[expect(
     clippy::disallowed_methods,
-    reason = "the binary is the edge: its one clock read, passed to everything that needs the time"
+    reason = "the binary is the edge: it reads the clock and passes the time to everything that needs it"
 )]
 fn now() -> jiff::Timestamp {
     jiff::Timestamp::now()
+}
+
+fn clock_after(first: jiff::Timestamp) -> impl Fn() -> jiff::Timestamp {
+    let read = std::cell::Cell::new(false);
+    move || {
+        if read.replace(true) { now() } else { first }
+    }
 }
 
 pub fn uuid_v7(now: jiff::Timestamp) -> uuid::Uuid {

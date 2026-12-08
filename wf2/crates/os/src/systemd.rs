@@ -131,7 +131,7 @@ impl Os for Systemd {
 
     fn observe(&self, name: &JobName) -> Observed {
         let ran = match self.systemctl(
-            &["show", "--timestamp=unix", "-p", SHOWN_PROPERTIES],
+            &["show", "--timestamp=us+utc", "-p", SHOWN_PROPERTIES],
             &name.unit(),
         ) {
             Ok(ran) => ran,

@@ -1,4 +1,5 @@
 use std::path::{Path, PathBuf};
+use std::process::ExitCode;
 
 use anyhow::Context;
 use jiff::Timestamp;
@@ -16,10 +17,12 @@ pub const DATABASE_FILE: &str = "state.db";
 pub fn execute(
     command: &Command,
     state_dir: &Path,
-    now: Timestamp,
+    clock: &dyn Fn() -> Timestamp,
     out: Output,
-) -> anyhow::Result<()> {
-    match command {
+) -> anyhow::Result<ExitCode> {
+    let now = clock();
+    let shown = match command {
+        Command::Job(job) => return crate::job::execute(job, state_dir, clock, out),
         Command::Machines => out.show(&Diagrams(
             machines::diagrams()
                 .into_iter()
@@ -29,6 +32,7 @@ pub fn execute(
         Command::Log {
             name,
             task,
+            job,
             since,
             level,
             limit,
@@ -53,6 +57,7 @@ pub fn execute(
                     let filter = logdb::Filter {
                         name: name.clone(),
                         task: *task,
+                        job: *job,
                         since_micros,
                         level: *level,
                         limit: *limit,
@@ -126,7 +131,8 @@ pub fn execute(
         Command::Drop { id, note } => out.show(&Moved(tracker(state_dir, now, |tracker| {
             tracker.drop_task(TaskId(*id), note, now)
         })?)),
-    }
+    };
+    shown.map(|()| ExitCode::SUCCESS)
 }
 
 pub fn open_store(state_dir: &Path, now: Timestamp) -> anyhow::Result<Store> {
@@ -213,7 +219,7 @@ impl Render for TaskTable {
     }
 }
 
-fn table<R: AsRef<[String]>>(rows: &[R]) -> String {
+pub fn table<R: AsRef<[String]>>(rows: &[R]) -> String {
     let columns = rows.iter().map(|row| row.as_ref().len()).max().unwrap_or(0);
     let mut widths = vec![0usize; columns];
     for row in rows {

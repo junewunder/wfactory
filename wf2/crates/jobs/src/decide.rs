@@ -1,0 +1,169 @@
+use jiff::SignedDuration;
+use machines::job::{Event, State};
+use os::{How, Observed};
+
+use crate::Policy;
+
+pub fn next_event(
+    state: State,
+    observed: &Observed,
+    since_launch: SignedDuration,
+    policy: &Policy,
+) -> Option<Event> {
+    let ended = |how: &How| match how {
+        How::OutOfMemory => Event::Oom,
+        How::Exited { .. } | How::Signaled { .. } => Event::Exited,
+    };
+    match (state, observed) {
+        (State::Launching | State::Running | State::Stopping, Observed::Unknown { .. }) => {
+            Some(Event::Unknown)
+        }
+        (State::Launching, Observed::Absent | Observed::Starting) => {
+            (since_launch > policy.launch_timeout).then_some(Event::LaunchTimedOut)
+        }
+        (State::Launching, Observed::Running { .. }) => Some(Event::Started),
+        (State::Launching | State::Running, Observed::Ended(end)) => Some(ended(&end.how)),
+        (State::Running | State::Stopping, Observed::Running { .. } | Observed::Starting) => None,
+        (State::Running, Observed::Absent) => Some(Event::Vanished),
+        (State::Stopping, Observed::Absent | Observed::Ended(_)) => Some(Event::Gone),
+        (State::Exited | State::Stopped | State::Killed | State::Lost, _) => None,
+    }
+}
+
+pub fn seen(observed: &Observed) -> String {
+    match observed {
+        Observed::Unknown { why } => why.clone(),
+        Observed::Absent => String::from("not found"),
+        Observed::Starting => String::from("starting"),
+        Observed::Running { pid } => format!("running as pid {pid}"),
+        Observed::Ended(end) => match end.how {
+            How::Exited { code } => format!("exit code {code}"),
+            How::Signaled { signal } => format!("signal {signal}"),
+            How::OutOfMemory => String::from("out of memory"),
+        },
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use jiff::SignedDuration;
+    use machines::Machine;
+    use machines::job::{Event, State};
+    use os::{End, How, Observed};
+    use strum::IntoEnumIterator;
+
+    use super::next_event;
+    use crate::Policy;
+
+    fn ended(how: How) -> Observed {
+        Observed::Ended(End {
+            how,
+            ended_at: None,
+            memory_peak: None,
+            cpu_ns: None,
+        })
+    }
+
+    fn observations() -> Vec<(&'static str, Observed)> {
+        vec![
+            (
+                "unknown",
+                Observed::Unknown {
+                    why: String::from("timed out"),
+                },
+            ),
+            ("absent", Observed::Absent),
+            ("starting", Observed::Starting),
+            ("running", Observed::Running { pid: 7 }),
+            ("exited", ended(How::Exited { code: 0 })),
+            ("failed", ended(How::Exited { code: 3 })),
+            ("signaled", ended(How::Signaled { signal: 9 })),
+            ("oom", ended(How::OutOfMemory)),
+        ]
+    }
+
+    fn expected(state: State, seen: &str, timed_out: bool) -> Option<Event> {
+        use Event as E;
+        use State as S;
+        match (state, seen) {
+            (S::Launching | S::Running | S::Stopping, "unknown") => Some(E::Unknown),
+            (S::Launching, "absent" | "starting") if timed_out => Some(E::LaunchTimedOut),
+            (S::Launching, "absent" | "starting") => None,
+            (S::Launching, "running") => Some(E::Started),
+            (S::Launching | S::Running, "oom") => Some(E::Oom),
+            (S::Launching | S::Running, "exited" | "failed" | "signaled") => Some(E::Exited),
+            (S::Running | S::Stopping, "running" | "starting") => None,
+            (S::Running, "absent") => Some(E::Vanished),
+            (S::Stopping, "absent" | "exited" | "failed" | "signaled" | "oom") => Some(E::Gone),
+            _ => None,
+        }
+    }
+
+    #[test]
+    fn every_state_and_observation_picks_the_tables_event() {
+        let policy = Policy::default();
+        let inside = SignedDuration::from_secs(30);
+        let past = SignedDuration::from_secs(31);
+        for state in State::iter() {
+            for (seen, observed) in observations() {
+                for (since, timed_out) in [(inside, false), (past, true)] {
+                    let event = next_event(state, &observed, since, &policy);
+                    assert_eq!(
+                        event,
+                        expected(state, seen, timed_out),
+                        "{state} seeing {seen} after {since:#}"
+                    );
+                    if let Some(event) = event {
+                        assert!(
+                            state.on(event).is_some(),
+                            "{state} seeing {seen} picks {event}, which the machine refuses"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_launching_job_seen_absent_inside_the_timeout_is_left_alone() {
+        let policy = Policy::default();
+        assert_eq!(
+            next_event(
+                State::Launching,
+                &Observed::Absent,
+                SignedDuration::from_secs(30),
+                &policy
+            ),
+            None
+        );
+        assert_ne!(
+            next_event(
+                State::Launching,
+                &Observed::Absent,
+                SignedDuration::from_hours(1),
+                &policy
+            ),
+            Some(Event::Vanished)
+        );
+    }
+
+    #[test]
+    fn the_launch_timeout_is_the_policys() {
+        let policy = Policy {
+            launch_timeout: SignedDuration::from_secs(5),
+        };
+        assert_eq!(
+            next_event(
+                State::Launching,
+                &Observed::Starting,
+                SignedDuration::from_secs(6),
+                &policy
+            ),
+            Some(Event::LaunchTimedOut)
+        );
+        assert_eq!(
+            Policy::default().launch_timeout,
+            SignedDuration::from_secs(30)
+        );
+    }
+}

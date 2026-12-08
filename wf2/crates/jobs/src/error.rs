@@ -1,0 +1,37 @@
+use machines::Illegal;
+
+use crate::JobId;
+
+#[derive(Debug, thiserror::Error)]
+pub enum Error {
+    #[error("job {0}: no such job")]
+    NoSuchJob(JobId),
+    #[error(transparent)]
+    Illegal(#[from] Illegal),
+    #[error("job {id}: column {column} holds {value:?}, which is not a valid value")]
+    Corrupt {
+        id: JobId,
+        column: &'static str,
+        value: String,
+    },
+    #[error(transparent)]
+    BadName(#[from] os::BadName),
+    #[error(transparent)]
+    Unreachable(#[from] os::Unreachable),
+    #[error("cannot write a job's record as JSON: {0}")]
+    Json(#[from] serde_json::Error),
+    #[error(transparent)]
+    Store(store::Error),
+    #[error("the state database: {0}")]
+    Sqlite(#[from] rusqlite::Error),
+}
+
+impl From<store::Error> for Error {
+    fn from(error: store::Error) -> Error {
+        match error {
+            store::Error::Illegal(illegal) => Error::Illegal(illegal),
+            store::Error::Sqlite(sqlite) => Error::Sqlite(sqlite),
+            other => Error::Store(other),
+        }
+    }
+}

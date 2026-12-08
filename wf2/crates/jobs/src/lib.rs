@@ -1,0 +1,444 @@
+#![deny(clippy::print_stdout, clippy::print_stderr)]
+
+mod decide;
+mod error;
+mod types;
+
+use std::path::PathBuf;
+use std::str::FromStr;
+
+use jiff::{SignedDuration, Timestamp};
+use machines::job::{Event, State};
+use machines::{Machine, step};
+use os::{End, JobName, JobSpec, Observed, Os};
+use rusqlite::{Connection, OptionalExtension, Row, params};
+use serde_json::{Value, json};
+use store::{Store, Transition};
+
+pub use crate::decide::next_event;
+pub use crate::error::Error;
+pub use crate::types::{
+    DEFAULT_LAUNCH_TIMEOUT, Ended, Ending, Job, JobId, Policy, Request, StoredSpec,
+};
+
+pub const JOBS_ACTOR: &str = "jobs";
+
+pub struct Jobs<'a> {
+    store: &'a mut Store,
+    os: &'a dyn Os,
+    policy: Policy,
+    prefix: String,
+}
+
+pub fn name_prefix(store_id: &str) -> String {
+    let hex: String = store_id.chars().filter(char::is_ascii_hexdigit).collect();
+    let tail = hex.get(hex.len().saturating_sub(8)..).unwrap_or(&hex);
+    format!("wf-{tail}-")
+}
+
+struct Outcome {
+    ending: Ending,
+    ended_at: Timestamp,
+}
+
+impl<'a> Jobs<'a> {
+    pub fn new(store: &'a mut Store, os: &'a dyn Os) -> Jobs<'a> {
+        let prefix = name_prefix(&store.id().to_string());
+        Jobs {
+            store,
+            os,
+            policy: Policy::default(),
+            prefix,
+        }
+    }
+
+    pub fn with_policy(mut self, policy: Policy) -> Jobs<'a> {
+        self.policy = policy;
+        self
+    }
+
+    pub fn prefix(&self) -> &str {
+        &self.prefix
+    }
+
+    pub fn launch(&mut self, request: &Request, actor: &str, now: Timestamp) -> Result<Job, Error> {
+        let (job, spec) = self.record(request, actor, now)?;
+        match self.os.start(&spec) {
+            Ok(()) => Ok(job),
+            Err(error) => {
+                let why = format!("launch_failed: {error}");
+                let outcome = Outcome {
+                    ending: Ending {
+                        ended: Ended::Lost { why },
+                        memory_peak: None,
+                        cpu_ns: None,
+                    },
+                    ended_at: now,
+                };
+                self.apply(
+                    &job,
+                    Event::LaunchFailed,
+                    actor,
+                    &error.to_string(),
+                    Some(outcome),
+                    now,
+                )
+            }
+        }
+    }
+
+    fn record(
+        &mut self,
+        request: &Request,
+        actor: &str,
+        now: Timestamp,
+    ) -> Result<(Job, JobSpec), Error> {
+        let change = self.store.change()?;
+        change.sql().execute(
+            "INSERT INTO job (name, state, spec, launched_at) VALUES ('', ?1, '{}', ?2)",
+            params![State::INITIAL.to_string(), now.as_millisecond()],
+        )?;
+        let id = JobId(change.sql().last_insert_rowid());
+        let name = JobName::new(format!("{}{}", self.prefix, id.0))?;
+        let output: PathBuf = request.output_dir.join(format!("{}.out", id.0));
+        let stored = StoredSpec {
+            command: request.command.clone(),
+            dir: request.dir.clone(),
+            output: output.clone(),
+            memory_max: request.memory_max,
+            stop_timeout: SignedDuration::try_from(request.stop_timeout)
+                .unwrap_or(SignedDuration::MAX),
+            env_names: request.env.keys().cloned().collect(),
+        };
+        change.sql().execute(
+            "UPDATE job SET name = ?1, spec = ?2 WHERE id = ?3",
+            params![name.as_str(), serde_json::to_string(&stored)?, id.0],
+        )?;
+        let job = load(change.sql(), id)?;
+        change.commit()?;
+        tracing::info!(
+            name: "job.launched",
+            machine = State::NAME,
+            id = id.0,
+            name = name.as_str(),
+            actor,
+            argv = format!("{:?}", request.command),
+            "job.launched"
+        );
+        let spec = JobSpec {
+            name,
+            command: request.command.clone(),
+            dir: request.dir.clone(),
+            env: request.env.clone(),
+            output,
+            memory_max: request.memory_max,
+            stop_timeout: request.stop_timeout,
+        };
+        Ok((job, spec))
+    }
+
+    pub fn observe(&mut self, id: JobId, now: Timestamp) -> Result<Job, Error> {
+        let job = load(self.store.sql(), id)?;
+        if job.state.is_final() {
+            return Ok(job);
+        }
+        let observed = self.os.observe(&job.name);
+        let since_launch = now.duration_since(job.launched_at);
+        match next_event(job.state, &observed, since_launch, &self.policy) {
+            None => {
+                if job.state == State::Stopping {
+                    self.ask_to_stop(&job);
+                }
+                Ok(job)
+            }
+            Some(Event::Unknown) => {
+                step(job.state, Event::Unknown)?;
+                tracing::warn!(
+                    name: "job.unknown",
+                    machine = State::NAME,
+                    id = job.id.0,
+                    name = job.name.as_str(),
+                    why = decide::seen(&observed),
+                    "job.unknown"
+                );
+                Ok(job)
+            }
+            Some(event) => {
+                let note = match event {
+                    Event::LaunchTimedOut => {
+                        format!("no start within {:#}", self.policy.launch_timeout)
+                    }
+                    _ => decide::seen(&observed),
+                };
+                let outcome = outcome(event, &observed, now);
+                self.apply(&job, event, JOBS_ACTOR, &note, outcome, now)
+            }
+        }
+    }
+
+    pub fn stop(
+        &mut self,
+        id: JobId,
+        actor: &str,
+        note: &str,
+        now: Timestamp,
+    ) -> Result<Job, Error> {
+        let job = load(self.store.sql(), id)?;
+        let stopping = self.apply(&job, Event::Stop, actor, note, None, now)?;
+        self.ask_to_stop(&stopping);
+        Ok(stopping)
+    }
+
+    pub fn observe_all(&mut self, now: Timestamp) -> Result<Vec<Job>, Error> {
+        let live: Vec<JobId> = self
+            .list(None)?
+            .into_iter()
+            .filter(|job| !job.state.is_final())
+            .map(|job| job.id)
+            .collect();
+        live.into_iter().map(|id| self.observe(id, now)).collect()
+    }
+
+    pub fn sweep(&mut self) -> Result<Vec<JobName>, Error> {
+        let mut swept = Vec::new();
+        for name in self.os.names(&self.prefix)? {
+            let state: Option<String> = self
+                .store
+                .sql()
+                .query_row(
+                    "SELECT state FROM job WHERE name = ?1",
+                    params![name.as_str()],
+                    |row| row.get(0),
+                )
+                .optional()?;
+            let live = match state {
+                None => false,
+                Some(state) => State::from_str(&state).map_or(true, |state| !state.is_final()),
+            };
+            if !live {
+                self.os.forget(&name)?;
+                tracing::info!(
+                    name: "job.swept",
+                    machine = State::NAME,
+                    name = name.as_str(),
+                    "job.swept"
+                );
+                swept.push(name);
+            }
+        }
+        Ok(swept)
+    }
+
+    pub fn list(&self, state: Option<State>) -> Result<Vec<Job>, Error> {
+        let conn = self.store.sql();
+        let rows: Vec<JobRow> = match state {
+            Some(state) => conn
+                .prepare(&format!(
+                    "SELECT {JOB_COLUMNS} FROM job WHERE state = ?1 ORDER BY id"
+                ))?
+                .query_map(params![state.to_string()], JobRow::read)?
+                .collect::<Result<_, _>>()?,
+            None => conn
+                .prepare(&format!("SELECT {JOB_COLUMNS} FROM job ORDER BY id"))?
+                .query_map([], JobRow::read)?
+                .collect::<Result<_, _>>()?,
+        };
+        rows.into_iter().map(JobRow::into_job).collect()
+    }
+
+    pub fn show(&self, id: JobId) -> Result<(Job, Vec<Transition>), Error> {
+        let job = load(self.store.sql(), id)?;
+        let transitions = self.store.transitions(State::NAME, id.0)?;
+        Ok((job, transitions))
+    }
+
+    fn ask_to_stop(&self, job: &Job) {
+        if let Err(error) = self.os.stop(&job.name) {
+            tracing::warn!(
+                name: "job.stop_failed",
+                machine = State::NAME,
+                id = job.id.0,
+                name = job.name.as_str(),
+                why = error.why,
+                "job.stop_failed"
+            );
+        }
+    }
+
+    fn apply(
+        &mut self,
+        job: &Job,
+        event: Event,
+        actor: &str,
+        note: &str,
+        outcome: Option<Outcome>,
+        now: Timestamp,
+    ) -> Result<Job, Error> {
+        let mut change = self.store.change()?;
+        let to = step(job.state, event)?;
+        let outcome = to.is_final().then(|| {
+            outcome.unwrap_or(Outcome {
+                ending: Ending {
+                    ended: Ended::Lost {
+                        why: format!("{event} gave no ending"),
+                    },
+                    memory_peak: None,
+                    cpu_ns: None,
+                },
+                ended_at: now,
+            })
+        });
+        let detail = match &outcome {
+            Some(outcome) => serde_json::to_value(&outcome.ending)?,
+            None => json!({}),
+        };
+        change.transition(job.id.0, job.state, event, actor, note, detail, now)?;
+        let ending = outcome
+            .as_ref()
+            .map(|outcome| serde_json::to_string(&outcome.ending))
+            .transpose()?;
+        change.sql().execute(
+            "UPDATE job SET state = ?1, ended_at = ?2, ending = ?3 WHERE id = ?4",
+            params![
+                to.to_string(),
+                outcome
+                    .as_ref()
+                    .map(|outcome| outcome.ended_at.as_millisecond()),
+                ending,
+                job.id.0
+            ],
+        )?;
+        let after = load(change.sql(), job.id)?;
+        change.commit()?;
+        if let Some(outcome) = &outcome {
+            log_ended(&after, outcome);
+            if let Err(error) = self.os.forget(&after.name) {
+                tracing::warn!(
+                    name: "job.forget_failed",
+                    machine = State::NAME,
+                    id = after.id.0,
+                    name = after.name.as_str(),
+                    why = error.why,
+                    "job.forget_failed"
+                );
+            }
+        }
+        Ok(after)
+    }
+}
+
+fn outcome(event: Event, observed: &Observed, now: Timestamp) -> Option<Outcome> {
+    let end: Option<&End> = match observed {
+        Observed::Ended(end) => Some(end),
+        _ => None,
+    };
+    let ended = match (event, end) {
+        (Event::Exited | Event::Oom, Some(end)) => Ended::from(end.how),
+        (Event::Gone, _) => Ended::Stopped,
+        (Event::Vanished, _) => Ended::Lost {
+            why: String::from("vanished"),
+        },
+        (Event::LaunchTimedOut, _) => Ended::Lost {
+            why: String::from("launch_timed_out"),
+        },
+        _ => return None,
+    };
+    Some(Outcome {
+        ending: Ending {
+            ended,
+            memory_peak: end.and_then(|end| end.memory_peak),
+            cpu_ns: end.and_then(|end| end.cpu_ns),
+        },
+        ended_at: end.and_then(|end| end.ended_at).unwrap_or(now),
+    })
+}
+
+fn log_ended(job: &Job, outcome: &Outcome) {
+    let (code, signal) = match outcome.ending.ended {
+        Ended::Exited { code } => (Some(code), None),
+        Ended::Signaled { signal } => (None, Some(signal)),
+        _ => (None, None),
+    };
+    let run_ms = outcome
+        .ended_at
+        .as_millisecond()
+        .saturating_sub(job.launched_at.as_millisecond());
+    tracing::info!(
+        name: "job.ended",
+        machine = State::NAME,
+        id = job.id.0,
+        name = job.name.as_str(),
+        state = %job.state,
+        how = outcome.ending.ended.how(),
+        code,
+        signal,
+        run_ms,
+        memory_peak = outcome.ending.memory_peak,
+        cpu_ns = outcome.ending.cpu_ns,
+        "job.ended"
+    );
+}
+
+const JOB_COLUMNS: &str = "id, name, state, spec, launched_at, ended_at, ending";
+
+fn load(conn: &Connection, id: JobId) -> Result<Job, Error> {
+    conn.query_row(
+        &format!("SELECT {JOB_COLUMNS} FROM job WHERE id = ?1"),
+        params![id.0],
+        JobRow::read,
+    )
+    .optional()?
+    .ok_or(Error::NoSuchJob(id))?
+    .into_job()
+}
+
+struct JobRow {
+    id: i64,
+    name: String,
+    state: String,
+    spec: String,
+    launched_at: i64,
+    ended_at: Option<i64>,
+    ending: Option<String>,
+}
+
+impl JobRow {
+    fn read(row: &Row<'_>) -> rusqlite::Result<JobRow> {
+        Ok(JobRow {
+            id: row.get(0)?,
+            name: row.get(1)?,
+            state: row.get(2)?,
+            spec: row.get(3)?,
+            launched_at: row.get(4)?,
+            ended_at: row.get(5)?,
+            ending: row.get(6)?,
+        })
+    }
+
+    fn into_job(self) -> Result<Job, Error> {
+        let id = JobId(self.id);
+        let corrupt = |column: &'static str, value: String| Error::Corrupt { id, column, value };
+        let timestamp = |column: &'static str, ms: i64| {
+            Timestamp::from_millisecond(ms).map_err(|_| corrupt(column, ms.to_string()))
+        };
+        Ok(Job {
+            id,
+            name: JobName::new(self.name.clone()).map_err(|_| corrupt("name", self.name))?,
+            state: State::from_str(&self.state).map_err(|_| corrupt("state", self.state))?,
+            spec: serde_json::from_str(&self.spec).map_err(|_| corrupt("spec", self.spec))?,
+            launched_at: timestamp("launched_at", self.launched_at)?,
+            ended_at: self
+                .ended_at
+                .map(|ms| timestamp("ended_at", ms))
+                .transpose()?,
+            ending: self
+                .ending
+                .map(|text| {
+                    serde_json::from_str::<Value>(&text)
+                        .and_then(serde_json::from_value)
+                        .map_err(|_| corrupt("ending", text))
+                })
+                .transpose()?,
+        })
+    }
+}

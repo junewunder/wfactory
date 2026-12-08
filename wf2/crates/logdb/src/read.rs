@@ -15,6 +15,7 @@ pub struct Reader {
 pub struct Filter {
     pub name: Option<String>,
     pub task: Option<i64>,
+    pub job: Option<i64>,
     pub since_micros: Option<i64>,
     pub level: Option<Level>,
     pub limit: u32,
@@ -80,6 +81,8 @@ impl Reader {
                  WHERE (?1 IS NULL OR name = ?1)
                    AND (?2 IS NULL OR (json_extract(fields, '$.machine') = 'task'
                                        AND json_extract(fields, '$.id') = ?2))
+                   AND (?6 IS NULL OR (json_extract(fields, '$.machine') = 'job'
+                                       AND json_extract(fields, '$.id') = ?6))
                    AND (?3 IS NULL OR at >= ?3)
                    AND (?4 IS NULL OR instr(?4, ',' || level || ',') > 0)
                  ORDER BY at DESC, id DESC
@@ -91,7 +94,8 @@ impl Reader {
                     filter.task,
                     filter.since_micros,
                     levels_at_or_above(filter.level),
-                    filter.limit
+                    filter.limit,
+                    filter.job
                 ],
                 event_row,
             )?
