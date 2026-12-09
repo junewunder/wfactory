@@ -64,6 +64,7 @@ fn launch_for(harness: &Harness) -> impl Fn(Member, &Run) -> Request + use<> {
         output_dir: output_dir.clone(),
         memory_max: None,
         memory_needed: None,
+        slots: Vec::new(),
         stop_timeout: Duration::from_secs(1),
         tag: None,
     }

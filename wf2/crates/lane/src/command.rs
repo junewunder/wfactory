@@ -18,6 +18,8 @@ pub struct Run {
     pub memory_max: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub memory_needed: Option<u64>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub slots: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -94,6 +96,7 @@ impl Cx<'_> {
                         env: cx.whose_job(),
                         memory_max: run.memory_max,
                         memory_needed: run.memory_needed,
+                        slots: run.slots.clone(),
                     },
                 )?,
             };
@@ -197,6 +200,7 @@ mod tests {
             time_limit: SignedDuration::from_mins(5),
             memory_max: None,
             memory_needed: None,
+            slots: Vec::new(),
         };
         assert_eq!(
             serde_json::to_string(&run).unwrap_or_default(),

@@ -18,6 +18,7 @@ fn run_of(command: &str) -> Run {
         time_limit: SignedDuration::from_mins(5),
         memory_max: None,
         memory_needed: None,
+        slots: Vec::new(),
     }
 }
 
@@ -287,4 +288,34 @@ fn a_tree_whose_left_work_cannot_be_committed_is_kept_for_tidy_and_the_task_rele
         support::git(&harness.root, &["show", &format!("wf/task-1:{BUILT}")]),
         "built"
     );
+}
+
+fn heavy_build_and_finish(cx: &mut Cx<'_>, _task: &Task) -> Result<Outcome, Stop> {
+    let workspace = cx.workspace()?;
+    let ran = cx.run(
+        &workspace,
+        Run {
+            slots: vec![String::from("heavy")],
+            ..run_of("build")
+        },
+    )?;
+    Ok(Outcome::Finished {
+        note: format!("build {}", ran.how),
+    })
+}
+
+#[test]
+fn a_command_that_takes_a_slot_starts_a_job_that_carries_it() {
+    let harness = Harness::new();
+    add(&harness, "build it");
+    writes_built(&harness);
+    work(&harness, heavy_build_and_finish);
+    let builds: Vec<_> = harness
+        .os
+        .starts()
+        .into_iter()
+        .filter(|spec| spec.command == ["build"])
+        .collect();
+    assert_eq!(builds.len(), 1);
+    assert_eq!(builds[0].slots, ["heavy"]);
 }

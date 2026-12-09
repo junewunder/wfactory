@@ -281,6 +281,7 @@ fn a_claim_handed_back_for_its_labels_has_its_jobs_and_tree_tidied_in_the_same_p
         output_dir: harness.state_dir.join("jobs"),
         memory_max: None,
         memory_needed: None,
+        slots: Vec::new(),
         stop_timeout: std::time::Duration::from_secs(1),
         tag: Some(format!("t{plain}.a1.s1")),
     };

@@ -23,6 +23,7 @@ pub struct Launch<'r> {
     pub env: BTreeMap<String, String>,
     pub memory_max: Option<u64>,
     pub memory_needed: Option<u64>,
+    pub slots: Vec<String>,
 }
 
 #[derive(Clone, Copy)]
@@ -116,6 +117,7 @@ impl Cx<'_> {
             output_dir,
             memory_max: launch.memory_max,
             memory_needed: launch.memory_needed,
+            slots: launch.slots,
             stop_timeout: self.settings.stop_timeout,
             tag: Some(self.tag(seq)),
         };
@@ -138,6 +140,7 @@ impl Cx<'_> {
                             tag = request.tag,
                             job = job.id.0,
                             needed = request.memory_needed,
+                            slots = request.slots.join(","),
                             waited_ms = now.duration_since(since).as_millis(),
                             "job.found_room"
                         );
@@ -161,6 +164,7 @@ impl Cx<'_> {
     pub(crate) fn policy(&self) -> Policy {
         Policy {
             memory_reserve: self.settings.memory_reserve,
+            machine_file: self.settings.machine_file.clone(),
             ..Policy::default()
         }
     }
@@ -346,6 +350,7 @@ fn log_waits_for_room(cx: &Cx<'_>, request: &Request, no_room: &NoRoom, waited: 
         attempt = cx.attempt,
         tag = request.tag,
         needed = no_room.needed,
+        slots = no_room.slots.join(","),
         available = room.available.known(),
         reserve = room.reserve,
         held_for_others = room.held_for_others(),
