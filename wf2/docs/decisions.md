@@ -168,7 +168,7 @@ The harness owns the queue; each project owns its model of the work. wfactory 1'
 
 ## A label is the one way to narrow what a lane takes
 
-wfactory 1 had groups for selection, host pins, capabilities and `--only`/`--units`, four mechanisms for one question: which tasks may this lane take. A label is a name on a task, and a lane's `--only` and `--not` answer that question for claiming and for resuming alike. A lane that finds only other labels queued says so, rather than reporting an empty queue, so its owner sees that work waits for a lane that does not run. A lane restarted with labels that no longer take a claim it holds hands that claim back: kept, it would stay claimed while the lane lives, since a live lane's claim never expires.
+wfactory 1 had groups for selection, host pins, capabilities and `--only`/`--units`, four mechanisms for one question: which tasks may this lane take. A lane's `--only` and `--not` answer it from a task's labels, for claiming and resuming alike. A lane that finds only other labels queued says so, rather than reporting an empty queue, so its owner sees work waiting for a lane that does not run. A lane restarted with labels that no longer take a claim it holds hands it back before tidying: kept, it would stay claimed while the lane lives, since a live lane's claim never expires. A changed lane is not a failed attempt, so the task is queued even on its last one.
 
 ## Claiming takes the highest priority first, then the oldest
 

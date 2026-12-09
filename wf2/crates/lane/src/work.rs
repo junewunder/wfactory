@@ -366,11 +366,11 @@ pub fn work(setup: &mut Setup<'_>, programs: &Programs, mode: Mode) -> Result<Ve
     let mut settled = Vec::new();
     loop {
         expire_lapsed(setup)?;
+        hand_back_held_outside_labels(setup)?;
         tidy(setup)?;
         let held = Tracker::new(setup.store)
             .with_labels(setup.settings.labels.clone())
             .held_by(&setup.settings.holder)?;
-        hand_back_held_outside_labels(setup, &held)?;
         for claim in held {
             settled.push(work_one(setup, programs, &claim));
             if mode == Mode::Once {
@@ -439,12 +439,15 @@ pub fn work(setup: &mut Setup<'_>, programs: &Programs, mode: Mode) -> Result<Ve
     }
 }
 
-fn hand_back_held_outside_labels(setup: &mut Setup<'_>, taken: &[Claim]) -> Result<(), Error> {
+fn hand_back_held_outside_labels(setup: &mut Setup<'_>) -> Result<(), Error> {
     if setup.settings.labels.is_everything() {
         return Ok(());
     }
+    let taken = Tracker::new(setup.store)
+        .with_labels(setup.settings.labels.clone())
+        .held_by(&setup.settings.holder)?;
     let reason = format!(
-        "lane {} now takes only {}: handed back for a lane that takes it",
+        "lane {} now runs with labels {}, which do not take this task: handed back for a lane that does, without counting as a failed attempt",
         setup.settings.holder, setup.settings.labels
     );
     for claim in Tracker::new(setup.store).held_by(&setup.settings.holder)? {
@@ -452,9 +455,7 @@ fn hand_back_held_outside_labels(setup: &mut Setup<'_>, taken: &[Claim]) -> Resu
             continue;
         }
         let now = setup.clock.now();
-        let task = Tracker::new(setup.store)
-            .with_max_attempts(setup.settings.max_attempts)
-            .release(claim.task.id, claim.attempt, &reason, now)?;
+        let task = Tracker::new(setup.store).let_go(claim.task.id, claim.attempt, &reason, now)?;
         tracing::info!(
             name: "lane.handed_back_outside_labels",
             holder = setup.settings.holder,

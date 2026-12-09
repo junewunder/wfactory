@@ -272,6 +272,16 @@ impl<'store> Tracker<'store> {
         )
     }
 
+    pub fn let_go(
+        &mut self,
+        id: TaskId,
+        attempt: u32,
+        reason: &str,
+        now: Timestamp,
+    ) -> Result<Task, Error> {
+        self.hand_back(id, attempt, |_| Event::Release, reason, now)
+    }
+
     pub fn escalate(
         &mut self,
         id: TaskId,

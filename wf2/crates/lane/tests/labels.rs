@@ -154,7 +154,7 @@ fn a_lane_with_only_hands_back_rather_than_resumes_a_claim_it_holds_without_the_
             .last()
             .unwrap()
             .note
-            .contains("now takes only +gpu"),
+            .contains("runs with labels +gpu"),
         "{transitions:?}"
     );
     harness.plan(SessionPlan::done("hello, world"));
@@ -258,4 +258,80 @@ fn a_payload_that_does_not_fit_escalates_the_task_with_the_field_named() {
     let note = &transitions.last().unwrap().note;
     assert!(note.contains("greeting"), "{note}");
     assert!(note.contains("Greeting"), "{note}");
+}
+
+#[test]
+fn a_claim_handed_back_for_its_labels_has_its_jobs_and_tree_tidied_in_the_same_pass() {
+    let harness = Harness::new();
+    harness.check_ends("sleeper", vec![os::Observed::Running { pid: 9 }]);
+    let plain = add(&harness, "plain", &[]);
+    let claim = Tracker::new(&mut harness.store())
+        .claim("lane", TTL, harness.clock.now())
+        .unwrap()
+        .unwrap();
+    let mut store = harness.store();
+    let tree = {
+        let mut setup = harness.setup(&mut store, &harness.worker);
+        lane::Cx::new(&mut setup, &claim).workspace().unwrap().path
+    };
+    let request = jobs::Request {
+        command: vec![String::from("sleeper")],
+        dir: tree.clone(),
+        env: std::collections::BTreeMap::new(),
+        output_dir: harness.state_dir.join("jobs"),
+        memory_max: None,
+        memory_needed: None,
+        stop_timeout: std::time::Duration::from_secs(1),
+        tag: Some(format!("t{plain}.a1.s1")),
+    };
+    std::fs::create_dir_all(&request.output_dir).unwrap();
+    jobs::Jobs::new(&mut store, &*harness.os)
+        .launch(&request, "lane", harness.clock.now())
+        .unwrap();
+    drop(store);
+    let _lane = lane::hold_name(&harness.state_dir, "lane").unwrap();
+    let settled = work_with(
+        &harness,
+        only(&["gpu"]),
+        &Programs::new().with("task", fix_and_check),
+        Mode::UntilEmpty,
+    );
+    assert!(settled.is_empty(), "{settled:?}");
+    assert!(
+        !harness.os.stops().is_empty(),
+        "the session's job was stopped"
+    );
+    assert_eq!(show(&harness, plain).state, State::Queued);
+}
+
+#[test]
+fn a_claim_on_its_last_attempt_handed_back_for_its_labels_is_queued_not_stuck() {
+    let harness = Harness::new();
+    let plain = add(&harness, "plain", &[]);
+    let mut store = harness.store();
+    let mut tracker = Tracker::new(&mut store);
+    for attempt in 1..tracker::DEFAULT_MAX_ATTEMPTS {
+        tracker
+            .claim("lane", TTL, harness.clock.now())
+            .unwrap()
+            .unwrap();
+        tracker
+            .release(plain, attempt, "try again", harness.clock.now())
+            .unwrap();
+    }
+    let last = tracker
+        .claim("lane", TTL, harness.clock.now())
+        .unwrap()
+        .unwrap();
+    assert_eq!(last.attempt, tracker::DEFAULT_MAX_ATTEMPTS);
+    drop(store);
+    let _lane = lane::hold_name(&harness.state_dir, "lane").unwrap();
+    let settled = work_with(
+        &harness,
+        only(&["gpu"]),
+        &Programs::new().with("task", fix_and_check),
+        Mode::UntilEmpty,
+    );
+    assert!(settled.is_empty(), "{settled:?}");
+    assert_eq!(show(&harness, plain).state, State::Queued);
 }
