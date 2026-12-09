@@ -142,9 +142,31 @@ fn a_lane_is_not_given_a_task_it_is_not_expected_to_finish_before_the_stop_time(
     assert_eq!(settled[0].task, task);
 }
 
+fn gives_up_once_its_session_ends(cx: &mut Cx<'_>, task: &Task) -> Result<Outcome, Stop> {
+    let workspace = cx.workspace()?;
+    let long = lane::Ask {
+        time_limit: SignedDuration::from_hours(5),
+        silent_after: Some(SignedDuration::from_hours(5)),
+        ..ask(&task.body)
+    };
+    let said = cx.session(&workspace, &long)?;
+    Ok(Outcome::Cant {
+        why: format!("the session ended with {said:?}"),
+    })
+}
+
 #[test]
 fn at_the_stop_time_plus_grace_the_keeper_stops_the_session_keeps_its_work_and_the_attempt_does_not_count()
  {
+    stopped_at_grace_end(writes_and_lands);
+}
+
+#[test]
+fn a_program_that_gives_up_after_its_session_was_stopped_at_the_stop_time_hands_the_task_back() {
+    stopped_at_grace_end(gives_up_once_its_session_ends);
+}
+
+fn stopped_at_grace_end(program: lane::Program) {
     let harness = Harness::new();
     harness.os.on_stop(|_| Some(Observed::Absent));
     members_run(&harness);
@@ -185,7 +207,7 @@ fn at_the_stop_time_plus_grace_the_keeper_stops_the_session_keeps_its_work_and_t
     let mut store = harness.store();
     let settled = lane::work(
         &mut lane_setup(&harness, &mut store, run.id),
-        &Programs::new().with("task", writes_and_lands),
+        &Programs::new().with("task", program),
         Mode::UntilEmpty,
     )
     .unwrap();

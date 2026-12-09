@@ -124,6 +124,17 @@ pub fn run(setup: &mut Setup<'_>, program: Program, claim: &Claim) -> Settled {
             reason: format!("{LEFT_WORK_NOT_COMMITTED}: {error}"),
         },
     };
+    let settle = match settle {
+        Settle::Escalate { reason } => {
+            match tracker::not_counted(setup.store.sql(), task.id, claim.attempt) {
+                Ok(Some(why)) => Settle::Release {
+                    reason: format!("{}; it would have said {reason}", Stop::CalledOff { why }),
+                },
+                _ => Settle::Escalate { reason },
+            }
+        }
+        settle => settle,
+    };
     let now = setup.clock.now();
     let mut tracker = Tracker::new(setup.store).with_max_attempts(setup.settings.max_attempts);
     let wrote = match &settle {
