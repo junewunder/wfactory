@@ -24,6 +24,7 @@ tracing.workspace = true
 tracing-subscriber.workspace = true
 tracker.workspace = true
 uuid.workspace = true
+wait-timeout.workspace = true
 
 [dev-dependencies]
 rusqlite.workspace = true

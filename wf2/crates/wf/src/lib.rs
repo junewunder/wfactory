@@ -3,31 +3,36 @@
 mod cli;
 mod commands;
 mod factory;
+mod hand;
 mod job;
 mod logging;
 mod mcp;
 mod output;
 mod report;
+mod schedule;
 
 use std::path::Path;
 use std::process::ExitCode;
 
 use clap::Parser;
-use jiff::Timestamp;
 
 use crate::cli::{Cli, Global};
 use crate::output::Output;
 
 pub use crate::factory::{DEFAULT_MODEL, Factory, SystemClock};
+pub use crate::hand::Hand;
 pub use crate::mcp::{SessionTool, ToolFn, ToolScope};
-pub use jiff::SignedDuration;
+pub use crate::schedule::{CommandFn, EveryFn};
+pub use anyhow;
+pub use clap;
+pub use jiff::{SignedDuration, Timestamp};
 pub use lane::{
     Ask, Candidate, Check, Checked, ClaudeCode, Cx, Findings, Gathered, HandedOff, KEPT_DIR,
     Landed, Lander, MayChange, Outcome, PermissionMode, Prepare, PrepareTree, PreviousAttempt,
     PreviousRefusal, Program, Refusal, RunCheck, Said, Script, Stop, Verdict, Worker, Workspace,
 };
 pub use serde_json::{Value, json};
-pub use tracker::{Ensured, LabelFilter, NewTask, PayloadMisfit, Task};
+pub use tracker::{Ensured, LabelFilter, NewTask, PayloadMisfit, Task, Tracker};
 
 pub fn plain_main() -> ExitCode {
     let cli = Cli::parse();

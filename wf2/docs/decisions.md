@@ -173,3 +173,15 @@ wfactory 1 had groups for selection, host pins, capabilities and `--only`/`--uni
 ## Claiming takes the highest priority first, then the oldest
 
 wfactory 1's lesson "priority isn't file order": a pure first-in queue cannot put a fix ahead of the work it unblocks. A priority is an integer, 0 unless set, which the owner can change at any time; it is not a state, so it goes through no machine.
+
+## A factory's planner is plain code on two hooks, with no planner trait
+
+The owner's rule from before the rewrite: abstract the tracker once two real ones exist, not before. One factory's model of its work is a table of characters and moves, another's a list of functions with scores. `Factory::command` adds the factory's own subcommands beside the built-in ones, and `Factory::every` runs its code on a schedule, which reads the project's state and files tasks by key. A `Planner` trait waits until two planners show what they share.
+
+## A scheduled function is a row, not a machine
+
+A schedule has one fact, when it last ran, as a step has one. Its row holds the last run's number, who took it, when it started, and when the last run ended and its error. Running is "the last run has not ended", read off the row, not a second state column. A run number fences the end, as an attempt fences a claim: the end of a run taken again is dropped.
+
+## A lane runs a scheduled function in its own process, for at most its interval
+
+A lane takes one due function in a transaction, between tasks and while idle, so two lanes never take the same one. It runs it as a child process, so a panic or a hang in the factory's code never stops the lane, and stops it once its interval has passed. A run whose lane died is taken again after its interval; stopping at the interval means a live run is never taken twice. A function is due once its interval has passed since it last started and since it last ended, so one that overruns is not run back to back.

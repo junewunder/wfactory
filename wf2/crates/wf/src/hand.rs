@@ -1,0 +1,80 @@
+use std::path::{Path, PathBuf};
+
+use jiff::Timestamp;
+use serde::Serialize;
+use serde_json::Value;
+use store::Store;
+use tracker::Tracker;
+
+use crate::output::{Output, Render};
+
+pub struct Hand<'a> {
+    pub(crate) store: &'a mut Store,
+    pub(crate) state_dir: &'a Path,
+    pub(crate) clock: &'a dyn Fn() -> Timestamp,
+    pub(crate) root: Option<PathBuf>,
+    pub(crate) out: Output,
+}
+
+impl Hand<'_> {
+    pub fn tracker(&mut self) -> Tracker<'_> {
+        Tracker::new(self.store)
+    }
+
+    pub fn state_dir(&self) -> &Path {
+        self.state_dir
+    }
+
+    pub fn now(&self) -> Timestamp {
+        (self.clock)()
+    }
+
+    pub fn root(&self) -> anyhow::Result<&Path> {
+        self.root.as_deref().ok_or_else(|| {
+            anyhow::anyhow!(
+                "this needs the factory's git checkout, and the directory it runs in is not in one"
+            )
+        })
+    }
+
+    pub fn say(&self, text: &str) -> anyhow::Result<()> {
+        self.out.show(&Said {
+            said: text.to_owned(),
+        })
+    }
+
+    pub fn show(&self, human: &str, json: &Value) -> anyhow::Result<()> {
+        self.out.show(&Shown {
+            human: human.to_owned(),
+            json: json.clone(),
+        })
+    }
+}
+
+#[derive(Serialize)]
+struct Said {
+    said: String,
+}
+
+impl Render for Said {
+    fn human(&self) -> String {
+        self.said.clone()
+    }
+}
+
+struct Shown {
+    human: String,
+    json: Value,
+}
+
+impl Serialize for Shown {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        self.json.serialize(serializer)
+    }
+}
+
+impl Render for Shown {
+    fn human(&self) -> String {
+        self.human.clone()
+    }
+}

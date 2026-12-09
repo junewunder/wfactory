@@ -4,6 +4,7 @@ mod added;
 mod error;
 mod labels;
 mod needs;
+mod schedule;
 mod types;
 
 use std::str::FromStr;
@@ -19,6 +20,9 @@ use crate::labels::set_labels;
 use crate::needs::{CLAIMABLE, IN_FLIGHT};
 
 pub use crate::error::Error;
+pub use crate::schedule::{
+    Every, SCHEDULE_NAME_RULE, Schedule, ScheduleRow, TakenRun, is_schedule_name,
+};
 pub use crate::types::{
     Candidate, CandidateId, Claim, Ensured, GATE_NAME_RULE, GATE_PREFIX, Gate, HandOff,
     LABEL_NAME_RULE, LabelChange, LabelFilter, Need, Needed, NewTask, On, Passed, PayloadMisfit,
