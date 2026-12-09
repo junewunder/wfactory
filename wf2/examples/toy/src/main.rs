@@ -17,7 +17,7 @@ fn main() -> ExitCode {
             toy::file_unwritten,
         );
     match std::env::var("TOY_WORKER") {
-        Ok(command) => factory.worker(Script {
+        Ok(command) => factory.env("TOY_WORKER", &command).worker(Script {
             command: vec![command],
         }),
         Err(_) => factory.worker(ClaudeCode::new("haiku")),

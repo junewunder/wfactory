@@ -11,6 +11,7 @@ mod mcp;
 mod output;
 mod report;
 mod schedule;
+mod up;
 
 use std::path::Path;
 use std::process::ExitCode;

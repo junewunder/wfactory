@@ -1,0 +1,450 @@
+use std::collections::BTreeMap;
+
+use jiff::{SignedDuration, Timestamp};
+use rusqlite::{Connection, OptionalExtension, Row, params};
+use serde::Serialize;
+use store::Store;
+
+use crate::{Error, LabelFilter, TaskId};
+
+pub const DEFAULT_GRACE: SignedDuration = SignedDuration::from_mins(20);
+pub const LANE_HOLDER_PREFIX: &str = "lane-";
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize)]
+#[serde(transparent)]
+pub struct RunId(pub i64);
+
+impl std::fmt::Display for RunId {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}", self.0)
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct LeftDown {
+    pub why: String,
+    pub at: Timestamp,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Run {
+    pub id: RunId,
+    pub started_at: Timestamp,
+    pub upped_at: Timestamp,
+    pub lanes: u32,
+    pub only: Vec<String>,
+    pub until: Option<Timestamp>,
+    #[serde(with = "grace_ms")]
+    pub grace: SignedDuration,
+    pub ended_at: Option<Timestamp>,
+    pub left_down: BTreeMap<u32, LeftDown>,
+}
+
+mod grace_ms {
+    use jiff::SignedDuration;
+    use serde::Serializer;
+
+    pub fn serialize<S: Serializer>(grace: &SignedDuration, to: S) -> Result<S::Ok, S::Error> {
+        to.serialize_i64(i64::try_from(grace.as_millis()).unwrap_or(i64::MAX))
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum StopsClaiming {
+    RunClosed,
+    StopTime,
+    LaneRemoved,
+}
+
+impl std::fmt::Display for StopsClaiming {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            StopsClaiming::RunClosed => "its run is closed",
+            StopsClaiming::StopTime => "its run reached its stop time",
+            StopsClaiming::LaneRemoved => "its run no longer has this many lanes",
+        })
+    }
+}
+
+impl Run {
+    pub fn labels(&self) -> LabelFilter {
+        LabelFilter {
+            only: self.only.clone(),
+            not: Vec::new(),
+        }
+    }
+
+    pub fn past_until(&self, now: Timestamp) -> bool {
+        self.until.is_some_and(|until| now >= until)
+    }
+
+    pub fn stops_claiming(&self, lane: u32, now: Timestamp) -> Option<StopsClaiming> {
+        if self.ended_at.is_some() {
+            Some(StopsClaiming::RunClosed)
+        } else if self.past_until(now) {
+            Some(StopsClaiming::StopTime)
+        } else if lane > self.lanes {
+            Some(StopsClaiming::LaneRemoved)
+        } else {
+            None
+        }
+    }
+
+    pub fn fits(&self, expected: SignedDuration, now: Timestamp) -> bool {
+        self.until
+            .is_none_or(|until| now.checked_add(expected).is_ok_and(|done| done <= until))
+    }
+}
+
+pub fn lane_holder(lane: u32) -> String {
+    format!("{LANE_HOLDER_PREFIX}{lane}")
+}
+
+pub fn lane_of_holder(holder: &str) -> Option<u32> {
+    let digits = holder.strip_prefix(LANE_HOLDER_PREFIX)?;
+    if digits.starts_with('0') || !digits.bytes().all(|byte| byte.is_ascii_digit()) {
+        return None;
+    }
+    digits.parse().ok().filter(|lane| *lane > 0)
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Up {
+    pub lanes: Option<u32>,
+    pub until: Option<Timestamp>,
+    pub only: Option<Vec<String>>,
+    pub grace: Option<SignedDuration>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Opened {
+    pub run: Run,
+    pub new: bool,
+}
+
+pub struct Runs<'store> {
+    store: &'store mut Store,
+}
+
+impl<'store> Runs<'store> {
+    pub fn new(store: &'store mut Store) -> Runs<'store> {
+        Runs { store }
+    }
+
+    pub fn open_run(&self) -> Result<Option<Run>, Error> {
+        open_run(self.store.sql())
+    }
+
+    pub fn get(&self, id: RunId) -> Result<Run, Error> {
+        load(self.store.sql(), id)?.ok_or(Error::NoSuchRun(id))
+    }
+
+    pub fn up(&mut self, up: &Up, now: Timestamp) -> Result<Opened, Error> {
+        for label in up.only.iter().flatten() {
+            if !crate::is_label_name(label) {
+                return Err(Error::BadLabelName(label.clone()));
+            }
+        }
+        let change = self.store.change()?;
+        let found = open_run(change.sql())?;
+        let only = up
+            .only
+            .as_ref()
+            .map(|only| serde_json::json!(only).to_string());
+        let until = up.until.map(Timestamp::as_millisecond);
+        let grace = up.grace.map(grace_millis);
+        let (id, new) = match found {
+            None => {
+                let lanes = up.lanes.ok_or(Error::FirstUpNeedsLanes)?;
+                change.sql().execute(
+                    "INSERT INTO run (started_at, upped_at, lanes, only_labels, until, grace_ms) VALUES (?1, ?1, ?2, ?3, ?4, ?5)",
+                    params![
+                        now.as_millisecond(),
+                        lanes,
+                        only.unwrap_or_else(|| String::from("[]")),
+                        until,
+                        grace.unwrap_or_else(|| grace_millis(DEFAULT_GRACE)),
+                    ],
+                )?;
+                (RunId(change.sql().last_insert_rowid()), true)
+            }
+            Some(run) => {
+                change.sql().execute(
+                    "UPDATE run SET lanes = coalesce(?2, lanes), only_labels = coalesce(?3, only_labels),
+                       until = coalesce(?4, until), grace_ms = coalesce(?5, grace_ms),
+                       upped_at = max(?6, started_at) WHERE id = ?1",
+                    params![run.id.0, up.lanes, only, until, grace, now.as_millisecond()],
+                )?;
+                change.sql().execute(
+                    "DELETE FROM lane_left_down WHERE run = ?1",
+                    params![run.id.0],
+                )?;
+                (run.id, false)
+            }
+        };
+        let run = load(change.sql(), id)?.ok_or(Error::NoSuchRun(id))?;
+        change.commit()?;
+        let until = run.until.map(|until| until.to_string());
+        if new {
+            tracing::info!(
+                name: "run.opened",
+                run = run.id.0,
+                lanes = run.lanes,
+                until,
+                grace_ms = grace_millis(run.grace),
+                only = ?run.only,
+                "run.opened"
+            );
+        } else {
+            tracing::info!(
+                name: "run.changed",
+                run = run.id.0,
+                lanes = run.lanes,
+                until,
+                grace_ms = grace_millis(run.grace),
+                only = ?run.only,
+                "run.changed"
+            );
+        }
+        Ok(Opened { run, new })
+    }
+
+    pub fn down(&mut self, skip_grace: bool, now: Timestamp) -> Result<Run, Error> {
+        let change = self.store.change()?;
+        let run = open_run(change.sql())?.ok_or(Error::NoOpenRun)?;
+        let until = run.until.map_or(now, |until| until.min(now));
+        change.sql().execute(
+            "UPDATE run SET until = ?2, grace_ms = CASE WHEN ?3 THEN 0 ELSE grace_ms END WHERE id = ?1",
+            params![run.id.0, until.as_millisecond(), skip_grace],
+        )?;
+        let run = load(change.sql(), run.id)?.ok_or(Error::NoSuchRun(run.id))?;
+        change.commit()?;
+        tracing::info!(
+            name: "run.down",
+            run = run.id.0,
+            until = %until,
+            skip_grace,
+            "run.down"
+        );
+        Ok(run)
+    }
+
+    pub fn leave_down(
+        &mut self,
+        run: RunId,
+        lane: u32,
+        why: &str,
+        now: Timestamp,
+    ) -> Result<(), Error> {
+        let change = self.store.change()?;
+        change.sql().execute(
+            "INSERT INTO lane_left_down (run, lane, why, at) VALUES (?1, ?2, ?3, ?4)
+             ON CONFLICT (run, lane) DO NOTHING",
+            params![run.0, lane, why, now.as_millisecond()],
+        )?;
+        change.commit()?;
+        tracing::warn!(name: "run.lane_left_down", run = run.0, lane, why, "run.lane_left_down");
+        Ok(())
+    }
+
+    pub fn close(&mut self, seen: &Run, now: Timestamp) -> Result<bool, Error> {
+        let change = self.store.change()?;
+        let closed = change.sql().execute(
+            "UPDATE run SET ended_at = max(?2, started_at)
+             WHERE id = ?1 AND ended_at IS NULL AND upped_at = ?3 AND lanes = ?4
+               AND until IS ?5 AND grace_ms = ?6",
+            params![
+                seen.id.0,
+                now.as_millisecond(),
+                seen.upped_at.as_millisecond(),
+                seen.lanes,
+                seen.until.map(|until| until.as_millisecond()),
+                grace_millis(seen.grace)
+            ],
+        )? == 1;
+        change.commit()?;
+        if closed {
+            tracing::info!(name: "run.closed", run = seen.id.0, "run.closed");
+        } else {
+            tracing::info!(name: "run.not_closed", run = seen.id.0, "run.not_closed: it changed since the keeper read it");
+        }
+        Ok(closed)
+    }
+
+    pub fn do_not_count(
+        &mut self,
+        task: TaskId,
+        attempt: u32,
+        why: &str,
+        now: Timestamp,
+    ) -> Result<bool, Error> {
+        let change = self.store.change()?;
+        let written = change.sql().execute(
+            "INSERT INTO attempt_not_counted (task, attempt, why, at) VALUES (?1, ?2, ?3, ?4)
+             ON CONFLICT (task, attempt) DO NOTHING",
+            params![task.0, attempt, why, now.as_millisecond()],
+        )? == 1;
+        change.commit()?;
+        if written {
+            tracing::info!(
+                name: "task.attempt_not_counted",
+                task = task.0,
+                attempt,
+                why,
+                "task.attempt_not_counted"
+            );
+        }
+        Ok(written)
+    }
+}
+
+fn grace_millis(grace: SignedDuration) -> i64 {
+    i64::try_from(grace.as_millis()).unwrap_or(i64::MAX).max(0)
+}
+
+pub fn not_counted(conn: &Connection, task: TaskId, attempt: u32) -> Result<Option<String>, Error> {
+    Ok(conn
+        .query_row(
+            "SELECT why FROM attempt_not_counted WHERE task = ?1 AND attempt = ?2",
+            params![task.0, attempt],
+            |row| row.get(0),
+        )
+        .optional()?)
+}
+
+pub fn counted_attempts(conn: &Connection, task: TaskId, attempt: u32) -> Result<u32, Error> {
+    let not: i64 = conn.query_row(
+        "SELECT count(*) FROM attempt_not_counted WHERE task = ?1 AND attempt <= ?2",
+        params![task.0, attempt],
+        |row| row.get(0),
+    )?;
+    Ok(attempt.saturating_sub(u32::try_from(not).unwrap_or(u32::MAX)))
+}
+
+pub fn median_finished_attempt(
+    conn: &Connection,
+    kind: &str,
+) -> Result<Option<SignedDuration>, Error> {
+    let mut lengths: Vec<i64> = conn
+        .prepare(
+            "SELECT ended.at - claimed.at FROM transition AS claimed
+             JOIN task ON task.id = claimed.subject
+             JOIN transition AS ended ON ended.machine = 'task' AND ended.subject = claimed.subject
+               AND ended.from_state = 'claimed' AND ended.event IN ('finish', 'hand_off')
+               AND json_extract(ended.detail, '$.attempt') = json_extract(claimed.detail, '$.attempt')
+             WHERE claimed.machine = 'task' AND claimed.event = 'claim' AND task.kind = ?1",
+        )?
+        .query_map(params![kind], |row| row.get(0))?
+        .collect::<Result<_, _>>()?;
+    if lengths.is_empty() {
+        return Ok(None);
+    }
+    lengths.sort_unstable();
+    let middle = lengths.len() / 2;
+    let median = if lengths.len().is_multiple_of(2) {
+        lengths[middle - 1] / 2 + lengths[middle] / 2
+    } else {
+        lengths[middle]
+    };
+    Ok(Some(SignedDuration::from_millis(median.max(0))))
+}
+
+pub fn queued_kinds(conn: &Connection) -> Result<Vec<String>, Error> {
+    Ok(conn
+        .prepare("SELECT DISTINCT kind FROM task WHERE state = 'queued' ORDER BY kind")?
+        .query_map([], |row| row.get(0))?
+        .collect::<Result<_, _>>()?)
+}
+
+const RUN_COLUMNS: &str = "id, started_at, lanes, only_labels, until, grace_ms, ended_at, upped_at";
+
+fn open_run(conn: &Connection) -> Result<Option<Run>, Error> {
+    let id: Option<i64> = conn
+        .query_row("SELECT id FROM run WHERE ended_at IS NULL", [], |row| {
+            row.get(0)
+        })
+        .optional()?;
+    match id {
+        None => Ok(None),
+        Some(id) => load(conn, RunId(id)),
+    }
+}
+
+fn load(conn: &Connection, id: RunId) -> Result<Option<Run>, Error> {
+    let Some(found) = conn
+        .query_row(
+            &format!("SELECT {RUN_COLUMNS} FROM run WHERE id = ?1"),
+            params![id.0],
+            read,
+        )
+        .optional()?
+    else {
+        return Ok(None);
+    };
+    let mut run = found?;
+    let downs: Vec<(i64, String, i64)> = conn
+        .prepare("SELECT lane, why, at FROM lane_left_down WHERE run = ?1 ORDER BY lane")?
+        .query_map(params![id.0], |row| {
+            Ok((row.get(0)?, row.get(1)?, row.get(2)?))
+        })?
+        .collect::<Result<_, _>>()?;
+    for (lane, why, at) in downs {
+        run.left_down.insert(
+            corrupt_count(id, "lane", lane)?,
+            LeftDown {
+                why,
+                at: corrupt_time(id, "at", at)?,
+            },
+        );
+    }
+    Ok(Some(run))
+}
+
+fn read(row: &Row<'_>) -> rusqlite::Result<Result<Run, Error>> {
+    let id = RunId(row.get(0)?);
+    let started_at: i64 = row.get(1)?;
+    let lanes: i64 = row.get(2)?;
+    let only: String = row.get(3)?;
+    let until: Option<i64> = row.get(4)?;
+    let grace: i64 = row.get(5)?;
+    let ended_at: Option<i64> = row.get(6)?;
+    let upped_at: i64 = row.get(7)?;
+    Ok((|| {
+        Ok(Run {
+            id,
+            started_at: corrupt_time(id, "started_at", started_at)?,
+            upped_at: corrupt_time(id, "upped_at", upped_at)?,
+            lanes: corrupt_count(id, "lanes", lanes)?,
+            only: serde_json::from_str(&only).map_err(|_| Error::CorruptRun {
+                id,
+                column: "only_labels",
+                value: only.clone(),
+            })?,
+            until: until
+                .map(|until| corrupt_time(id, "until", until))
+                .transpose()?,
+            grace: SignedDuration::from_millis(grace),
+            ended_at: ended_at
+                .map(|ended| corrupt_time(id, "ended_at", ended))
+                .transpose()?,
+            left_down: BTreeMap::new(),
+        })
+    })())
+}
+
+fn corrupt_count(id: RunId, column: &'static str, value: i64) -> Result<u32, Error> {
+    u32::try_from(value).map_err(|_| Error::CorruptRun {
+        id,
+        column,
+        value: value.to_string(),
+    })
+}
+
+fn corrupt_time(id: RunId, column: &'static str, ms: i64) -> Result<Timestamp, Error> {
+    Timestamp::from_millisecond(ms).map_err(|_| Error::CorruptRun {
+        id,
+        column,
+        value: ms.to_string(),
+    })
+}

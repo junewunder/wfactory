@@ -824,6 +824,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "test-units"
+version = "0.1.0"
+
+[[package]]
 name = "thiserror"
 version = "2.0.21"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -911,9 +915,11 @@ dependencies = [
 name = "toy"
 version = "0.1.0"
 dependencies = [
+ "rusqlite",
  "serde",
  "serde_json",
  "tempfile",
+ "test-units",
  "wf",
 ]
 
