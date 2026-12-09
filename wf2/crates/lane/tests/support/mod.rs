@@ -74,6 +74,7 @@ pub struct SessionPlan {
     pub removes: Vec<String>,
     pub submits: Vec<(Submitted, String)>,
     pub then: Vec<Observed>,
+    pub output: Option<String>,
 }
 
 impl SessionPlan {
@@ -344,7 +345,11 @@ fn act(plan: &SessionPlan, spec: &JobSpec, db: &Path, now: Timestamp) {
     for file in &plan.removes {
         std::fs::remove_file(spec.dir.join(file)).unwrap();
     }
-    std::fs::write(&spec.output, SESSION_OUTPUT).unwrap();
+    std::fs::write(
+        &spec.output,
+        plan.output.as_deref().unwrap_or(SESSION_OUTPUT),
+    )
+    .unwrap();
     let var = |name: &str| spec.env[name].clone();
     for (outcome, report) in &plan.submits {
         let mut store = Store::open(db, Uuid::from_u128(STORE_ID)).unwrap();

@@ -250,6 +250,18 @@ A reviewer gets the read tools and the session tools and nothing that writes, an
 
 A session's id is made from the store's id and its step's row, so a lane that crashed after the launch knows the id without having written it anywhere first, and `Said` carries it. `Ask.continues` resumes that session (Claude Code's `--resume`), keeping its context warm for a fix instead of a new session reading everything again. Claude Code files a transcript under the directory it ran in, so a continue finds it only in the same work tree; when the transcript is gone the session starts fresh and logs `session.fresh_instead`, since a fresh session with the findings still does the work.
 
+## Attempts that judged nothing do not count
+
+A task is stuck after its maximum of attempts that ended with a verdict on the work. Refusals were already counted apart from attempts because a refusal is not a failed try; the same holds the other way, and a try that never judged the work is not a failure of it. Such tries get the mark the stop time uses: a session the usage limit ended, and a claim whose lane was gone when its lease lapsed. There is no memory wait that times out to mark: a launch waits for room with its lease kept. A lane that keeps crashing is left down by the keeper.
+
+## A session the usage limit ended ends the attempt, whatever its program does next
+
+The limit is read from Claude Code's own lines only (an error result, an API error message, a 429 retry, a refused rate-limit event), never the session's text, since a task about rate limits must not stop lanes. The session is recorded as lost and its work committed to the task's branch, and the step returns "called off" instead of handing the program a lost session, so no program gives up on a task because the plan ran out. The limit ended real sessions within a second, so three on one task would otherwise use up its attempts unseen.
+
+## Lanes pause on the 5-hour window only, from one reading per machine
+
+The plan belongs to the account, so every factory on a machine shares one file, where each window keeps its newest reading (an event can name one window only). A lane pauses before a claim until the reset when too little of the 5-hour window is left, reading again each minute so a fresher reading can end it early. The week does not pause lanes: wfactory 1 took out a weekly floor and then a pacing line (lessons 39 and 40) because the owner wanted the week spent. A window the plan refused pauses lanes until it resets, week included (every session would end at once); a limit no reading explains pauses them 30 minutes.
+
 ## A unit's state is the latest verdict of its checks on the branch, read when wanted
 
 Nothing stays done. wfactory 1 kept CI's states (stale, due, broken, known failing), computed units and a nightly score, and each was a copy of the latest verdict of a named check at a commit, kept by hand until it drifted. Here every check step records its check, commit, tree and verdict, a measuring task runs checks on the branch itself, and a factory files work from what the query reads. A measurement returns verdicts and never a `Checked`, so measuring cannot land anything. A check that gave no verdict says nothing about the code, so the query passes over it to an older run.

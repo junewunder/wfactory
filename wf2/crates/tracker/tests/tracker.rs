@@ -232,19 +232,27 @@ fn renew_extends_the_lease_for_the_holder() {
 }
 
 #[test]
-fn a_lease_that_lapses_on_the_last_attempt_escalates() {
+fn a_lease_its_gone_lane_left_to_lapse_does_not_count_and_the_task_goes_back() {
     let db = Db::new();
     let mut store = db.store();
     let mut tracker = Tracker::new(&mut store).with_max_attempts(1);
     let id = tracker.add("hard", "", "task", at(0)).unwrap();
     claimed(tracker.claim("lane", TTL, at(0)).unwrap());
     let expired = tracker.expire(at(61), &|_| true).unwrap();
-    assert_eq!(expired[0].state, State::Stuck);
+    assert_eq!(expired[0].state, State::Queued);
     assert_eq!(
-        tracker.claim("lane", TTL, at(61)).unwrap(),
-        Err(Wait::Empty)
+        tracker::not_counted(store.sql(), id, 1).unwrap().as_deref(),
+        Some(tracker::LANE_GONE)
     );
-    assert_eq!(task(&tracker, id).state, State::Stuck);
+    let mut tracker = Tracker::new(&mut store).with_max_attempts(1);
+    let claim = claimed(tracker.claim("lane", TTL, at(61)).unwrap());
+    assert_eq!(claim.attempt, 2);
+    let stuck = tracker.release(id, 2, "a real failure", at(62)).unwrap();
+    assert_eq!(
+        stuck.state,
+        State::Stuck,
+        "the one attempt that judged the work was its last"
+    );
 }
 
 #[test]

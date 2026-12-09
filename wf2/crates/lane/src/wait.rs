@@ -15,6 +15,7 @@ use crate::check::RunCheck;
 use crate::clock::{Clock, Stopwatch};
 use crate::session::Worker;
 use crate::tools::{SESSION_ENDED, SESSION_SUBMITTED, live_check_runs, past_its_limit};
+use crate::usage::{RateLimits, take_reading};
 use crate::{Cx, Error, JOBS_DIR, LANE_ACTOR, ROOM_LOG_EVERY, Stop};
 
 pub struct Launch<'r> {
@@ -31,6 +32,7 @@ pub(crate) struct Watch<'w> {
     pub effect: i64,
     pub checks: &'w [RunCheck],
     pub silent_after: SignedDuration,
+    pub resumed: bool,
 }
 
 pub struct Waited {
@@ -44,6 +46,8 @@ struct Hearing {
     partial: Vec<u8>,
     open_calls: BTreeSet<String>,
     quiet: Stopwatch,
+    rate_limits: RateLimits,
+    live_from: Option<u64>,
 }
 
 impl Hearing {
@@ -53,14 +57,19 @@ impl Hearing {
             partial: Vec::new(),
             open_calls: BTreeSet::new(),
             quiet: Stopwatch::start(clock),
+            rate_limits: RateLimits::default(),
+            live_from: None,
         }
     }
 
-    fn listen(&mut self, worker: &dyn Worker, output: &Path, clock: &dyn Clock) {
+    fn listen(&mut self, worker: &dyn Worker, output: &Path, clock: &dyn Clock, resumed: bool) {
         let Ok(mut file) = File::open(output) else {
             return;
         };
         let length = file.metadata().map_or(0, |metadata| metadata.len());
+        let live_from = *self
+            .live_from
+            .get_or_insert(if resumed { length } else { 0 });
         if length < self.read_to {
             self.read_to = 0;
             self.partial.clear();
@@ -78,9 +87,15 @@ impl Hearing {
         self.read_to += read as u64;
         self.quiet = Stopwatch::start(clock);
         self.partial.extend_from_slice(&heard);
+        let mut line_end = self.read_to - self.partial.len() as u64;
         while let Some(end) = self.partial.iter().position(|byte| *byte == b'\n') {
             let line: Vec<u8> = self.partial.drain(..=end).collect();
-            worker.hear(&String::from_utf8_lossy(&line), &mut self.open_calls);
+            line_end += line.len() as u64;
+            let line = String::from_utf8_lossy(&line);
+            worker.hear(&line, &mut self.open_calls);
+            if line_end > live_from {
+                self.rate_limits.update(worker.rate_limits(&line));
+            }
         }
     }
 
@@ -214,7 +229,8 @@ impl Cx<'_> {
                 timed_out = true;
             }
             if let Some(watch) = session {
-                hearing.listen(self.worker, &job.spec.output, self.clock);
+                hearing.listen(self.worker, &job.spec.output, self.clock, watch.resumed);
+                self.take_reading(&std::mem::take(&mut hearing.rate_limits), now);
                 if since_submitted.is_none()
                     && let Some(submitted_at) = self.submitted_at(watch.effect)?
                 {
@@ -253,6 +269,15 @@ impl Cx<'_> {
                 return Err(stop);
             }
             self.clock.sleep(self.settings.poll);
+        }
+    }
+
+    pub(crate) fn take_reading(&self, limits: &RateLimits, at: Timestamp) {
+        let Some(path) = &self.settings.usage_file else {
+            return;
+        };
+        if let Err(error) = take_reading(path, limits, at) {
+            tracing::warn!(name: "usage.not_kept", path = %path.display(), why = %error, "usage.not_kept");
         }
     }
 

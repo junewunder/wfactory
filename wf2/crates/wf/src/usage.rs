@@ -1,0 +1,111 @@
+use std::path::{Path, PathBuf};
+
+use jiff::Timestamp;
+use jiff::tz::TimeZone;
+use lane::{LimitHit, Usage, WindowName};
+use serde::Serialize;
+
+use crate::output::Render;
+
+#[derive(Debug, Serialize)]
+pub struct WindowLine {
+    pub window: WindowName,
+    pub used_percent: u32,
+    pub resets_at: Timestamp,
+    pub read_at: Timestamp,
+    pub refused: bool,
+}
+
+#[derive(Debug, Serialize)]
+pub struct PausedLine {
+    pub until: Timestamp,
+    pub why: String,
+}
+
+#[derive(Debug, Serialize)]
+pub struct UsageShown {
+    pub file: PathBuf,
+    pub windows: Vec<WindowLine>,
+    pub limit_hit: Option<LimitHit>,
+    pub pause_below: u32,
+    pub paused: Option<PausedLine>,
+}
+
+pub fn shown(file: &Path, pause_below: u32, now: Timestamp) -> UsageShown {
+    let usage = lane::read_usage(file).trusted(now);
+    let windows = [
+        (WindowName::FiveHour, usage.five_hour),
+        (WindowName::SevenDay, usage.seven_day),
+    ]
+    .into_iter()
+    .filter_map(|(window, reading)| {
+        let reading = reading?;
+        Some(WindowLine {
+            window,
+            used_percent: usage.used(window, now)?,
+            resets_at: reading.window.resets_at,
+            read_at: reading.read_at,
+            refused: reading.window.refused && reading.window.resets_at > now,
+        })
+    })
+    .collect();
+    let paused = Usage::pause(&usage, now, pause_below).map(|pause| PausedLine {
+        until: pause.until,
+        why: pause.why,
+    });
+    UsageShown {
+        file: file.to_path_buf(),
+        windows,
+        limit_hit: usage.limit_hit,
+        pause_below,
+        paused,
+    }
+}
+
+fn local(at: Timestamp, format: &str) -> String {
+    at.to_zoned_datetime(TimeZone::system())
+        .strftime(format)
+        .to_string()
+}
+
+impl Render for UsageShown {
+    fn human(&self) -> String {
+        let mut text = String::new();
+        if self.windows.is_empty() {
+            text.push_str("usage: not known yet, no session on this machine has reported it\n");
+        }
+        for line in &self.windows {
+            let refused = if line.refused {
+                ", sessions refused"
+            } else {
+                ""
+            };
+            text.push_str(&format!(
+                "{}: {}% used{refused}, resets {} (read {})\n",
+                line.window,
+                line.used_percent,
+                local(line.resets_at, "%a %H:%M"),
+                local(line.read_at, "%a %H:%M"),
+            ));
+        }
+        if let Some(hit) = &self.limit_hit {
+            text.push_str(&format!(
+                "last session ended by the limit: {} ({})\n",
+                local(hit.at, "%a %H:%M"),
+                hit.why
+            ));
+        }
+        match &self.paused {
+            Some(paused) => text.push_str(&format!(
+                "lanes are paused until {}: {}\n",
+                local(paused.until, "%a %H:%M"),
+                paused.why
+            )),
+            None => text.push_str(&format!(
+                "lanes are not paused for usage: they pause below {}% of the 5-hour window left\n",
+                self.pause_below
+            )),
+        }
+        text
+    }
+}
