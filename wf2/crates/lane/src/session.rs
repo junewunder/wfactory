@@ -212,6 +212,7 @@ pub(crate) struct WorkerAsk<'a> {
     pub time_limit: SignedDuration,
     pub memory_max: Option<u64>,
     pub memory_needed: Option<u64>,
+    pub slots: &'a [String],
     pub may_run: &'a [RunCheck],
     pub silent_after: SignedDuration,
     pub choice: WorkerChoice,
@@ -519,6 +520,7 @@ impl Cx<'_> {
                 time_limit: ask.time_limit,
                 memory_max: ask.memory_max,
                 memory_needed: ask.memory_needed,
+                slots: &ask.slots,
                 may_run: &ask.may_run,
                 silent_after: ask.silence_limit(),
                 choice: ask.worker.clone().unwrap_or_default(),
@@ -617,7 +619,7 @@ impl Cx<'_> {
                         env: vars,
                         memory_max: ask.memory_max,
                         memory_needed: ask.memory_needed,
-                        slots: ask.slots.clone(),
+                        slots: ask.slots.to_vec(),
                     },
                 )?
             }
