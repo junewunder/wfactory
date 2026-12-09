@@ -2,7 +2,10 @@ use std::collections::{BTreeMap, VecDeque};
 use std::fmt::Debug;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
-use crate::{JobName, JobSpec, Memory, Observed, Os, StartError, Unreachable};
+use crate::{
+    InstallError, Installed, JobName, JobSpec, Lingering, Memory, Observed, Os, Service,
+    StartError, Unreachable, unit_text,
+};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Call {
@@ -13,6 +16,9 @@ pub enum Call {
     Names(String),
     MemoryAvailable,
     MemoryHeld(JobName),
+    InstallService(Service),
+    StartService { name: JobName, restart: bool },
+    Lingering,
 }
 
 pub const NOT_SCRIPTED: &str = "the scripted OS was not told";
@@ -45,6 +51,8 @@ struct Script {
     available: Option<Memory>,
     held: BTreeMap<JobName, Memory>,
     hooks: Hooks,
+    installed: BTreeMap<JobName, String>,
+    lingering: Option<Lingering>,
 }
 
 impl Default for Script {
@@ -57,6 +65,8 @@ impl Default for Script {
             unreachable: None,
             available: None,
             held: BTreeMap::new(),
+            installed: BTreeMap::new(),
+            lingering: None,
             hooks: Hooks {
                 on_start: None,
                 on_stop: None,
@@ -99,6 +109,10 @@ impl Scripted {
 
     pub fn set_held(&self, name: &JobName, memory: Memory) {
         self.script().held.insert(name.clone(), memory);
+    }
+
+    pub fn set_lingering(&self, lingering: Lingering) {
+        self.script().lingering = Some(lingering);
     }
 
     pub fn fail_start(&self, error: StartError) {
@@ -226,6 +240,41 @@ impl Os for Scripted {
             Ok(script) => script.available.clone().unwrap_or_else(|| Memory::Unknown {
                 why: format!("{NOT_SCRIPTED} how much memory is available"),
             }),
+        }
+    }
+
+    fn install_service(&self, service: &Service) -> Result<Installed, InstallError> {
+        let mut script = self.record(Call::InstallService(service.clone()))?;
+        if service.command.is_empty() {
+            return Err(InstallError::EmptyCommand(service.name.clone()));
+        }
+        let text = unit_text(service);
+        Ok(
+            match script.installed.insert(service.name.clone(), text.clone()) {
+                None => Installed::New,
+                Some(found) if found == text => Installed::Unchanged,
+                Some(_) => Installed::Changed,
+            },
+        )
+    }
+
+    fn start_service(&self, name: &JobName, restart: bool) -> Result<(), Unreachable> {
+        drop(self.record(Call::StartService {
+            name: name.clone(),
+            restart,
+        })?);
+        Ok(())
+    }
+
+    fn lingering(&self) -> Lingering {
+        match self.record(Call::Lingering) {
+            Err(Unreachable { why }) => Lingering::Unknown { why },
+            Ok(script) => script
+                .lingering
+                .clone()
+                .unwrap_or_else(|| Lingering::Unknown {
+                    why: format!("{NOT_SCRIPTED} whether the user lingers"),
+                }),
         }
     }
 

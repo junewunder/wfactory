@@ -1,0 +1,376 @@
+use std::collections::BTreeMap;
+
+use jiff::{SignedDuration, Timestamp};
+use jobs::{Ended, Job, Jobs, Request};
+use machines::Machine;
+use machines::task::State;
+use os::Os;
+use store::Store;
+use tracker::{Run, RunId, Runs, Tracker};
+
+use crate::work::{CheckRunTag, StepTag};
+use crate::{Clock, Error};
+
+pub const KEEPER_ACTOR: &str = "keeper";
+pub const DIES_FAST_WITHIN: SignedDuration = SignedDuration::from_mins(10);
+pub const FAST_DEATHS_TO_LEAVE_DOWN: usize = 2;
+pub const LANDER_SEAT: u32 = 0;
+pub const STOPPED_AT_STOP_TIME: &str = "the run reached its stop time and its grace period ran out, so the keeper stopped this attempt's work";
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Member {
+    Lane(u32),
+    Lander,
+}
+
+impl Member {
+    pub fn seat(self) -> u32 {
+        match self {
+            Member::Lane(lane) => lane,
+            Member::Lander => LANDER_SEAT,
+        }
+    }
+
+    fn of_seat(seat: u32) -> Member {
+        if seat == LANDER_SEAT {
+            Member::Lander
+        } else {
+            Member::Lane(seat)
+        }
+    }
+}
+
+impl std::fmt::Display for Member {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Member::Lane(lane) => f.write_str(&tracker::lane_holder(*lane)),
+            Member::Lander => f.write_str("lander"),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub struct MemberTag {
+    pub run: RunId,
+    pub member: Member,
+    pub start: u32,
+}
+
+impl MemberTag {
+    pub fn parse(tag: &str) -> Option<MemberTag> {
+        let rest = tag.strip_prefix("run")?;
+        let (run, rest) = rest.split_once(".m")?;
+        let (seat, start) = rest.split_once(".n")?;
+        Some(MemberTag {
+            run: RunId(run.parse().ok()?),
+            member: Member::of_seat(seat.parse().ok()?),
+            start: start.parse().ok()?,
+        })
+    }
+
+    pub fn of_run(run: RunId) -> String {
+        format!("run{run}.m")
+    }
+}
+
+impl std::fmt::Display for MemberTag {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "{}{}.n{}",
+            MemberTag::of_run(self.run),
+            self.member.seat(),
+            self.start
+        )
+    }
+}
+
+pub type Launch<'a> = &'a dyn Fn(Member, &Run) -> Request;
+
+pub struct Keeper<'a> {
+    pub store: &'a mut Store,
+    pub os: &'a dyn Os,
+    pub clock: &'a dyn Clock,
+    pub launch: Launch<'a>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Kept {
+    NoRun,
+    Keeping(RunId),
+    Closed(RunId),
+}
+
+#[derive(Debug, Clone, Default)]
+struct Seen {
+    jobs: Vec<Job>,
+}
+
+impl Seen {
+    fn latest(&self) -> Option<&Job> {
+        self.jobs.last()
+    }
+
+    fn alive(&self) -> bool {
+        self.latest().is_some_and(|job| !job.state.is_final())
+    }
+
+    fn fast_deaths(&self) -> Vec<&Job> {
+        self.jobs
+            .iter()
+            .rev()
+            .take(FAST_DEATHS_TO_LEAVE_DOWN)
+            .filter(|job| died_fast(job))
+            .collect()
+    }
+}
+
+fn died_fast(job: &Job) -> bool {
+    let Some(ending) = &job.ending else {
+        return false;
+    };
+    let died = !matches!(ending.ended, Ended::Exited { code: 0 } | Ended::Stopped);
+    let lived = job
+        .ended_at
+        .map(|ended| ended.duration_since(job.launched_at));
+    died && lived.is_some_and(|lived| lived < DIES_FAST_WITHIN)
+}
+
+fn how_it_ended(job: &Job) -> String {
+    job.ending.as_ref().map_or_else(
+        || String::from("unknown"),
+        |ending| ending.ended.to_string(),
+    )
+}
+
+impl Keeper<'_> {
+    pub fn keep(&mut self, on_down: &mut dyn FnMut() -> Result<(), String>) -> Result<Kept, Error> {
+        let Some(run) = Runs::new(self.store).open_run()? else {
+            return Ok(Kept::NoRun);
+        };
+        let span = tracing::info_span!("keeper", run = run.id.0);
+        let _entered = span.enter();
+        let now = self.clock.now();
+        let mut seen = self.members(&run, now)?;
+        let held = self.held_by_lanes()?;
+        if run.past_grace(now) {
+            self.stop_overrunning(&held, now)?;
+        }
+        let mut lanes: Vec<u32> = (1..=run.lanes).collect();
+        lanes.extend(held.keys().copied());
+        lanes.sort_unstable();
+        lanes.dedup();
+        for lane in lanes {
+            let member = Member::Lane(lane);
+            let wanted = !run.left_down.contains_key(&lane)
+                && (held.contains_key(&lane) || (!run.past_until(now) && lane <= run.lanes));
+            self.bring_up(&run, member, wanted, &mut seen, now)?;
+        }
+        let lanes_alive = seen
+            .iter()
+            .any(|(member, seen)| matches!(member, Member::Lane(_)) && seen.alive());
+        let lander_wanted = !run.left_down.contains_key(&LANDER_SEAT)
+            && !run.past_grace(now)
+            && (!run.past_until(now) || lanes_alive || !crate::nothing_to_land(self.store)?);
+        let lander = seen.entry(Member::Lander).or_default().clone();
+        if lander.alive() && !lander_wanted {
+            if let Some(job) = lander.latest() {
+                self.stop_member(&run, Member::Lander, job, now)?;
+            }
+        } else {
+            self.bring_up(&run, Member::Lander, lander_wanted, &mut seen, now)?;
+        }
+        let anything_alive = seen.values().any(Seen::alive);
+        if run.past_until(now) && !anything_alive && !lander_wanted {
+            if let Err(why) = on_down() {
+                tracing::warn!(name: "keeper.on_down_failed", run = run.id.0, why, "keeper.on_down_failed");
+            }
+            Runs::new(self.store).close(run.id, self.clock.now())?;
+            return Ok(Kept::Closed(run.id));
+        }
+        Ok(Kept::Keeping(run.id))
+    }
+
+    fn members(&mut self, run: &Run, now: Timestamp) -> Result<BTreeMap<Member, Seen>, Error> {
+        let prefix = MemberTag::of_run(run.id);
+        let mut jobs = Jobs::new(self.store, self.os);
+        let ours: Vec<Job> = jobs
+            .list(None)?
+            .into_iter()
+            .filter(|job| {
+                job.tag
+                    .as_deref()
+                    .is_some_and(|tag| tag.starts_with(&prefix))
+            })
+            .collect();
+        let mut seen: BTreeMap<Member, Seen> = BTreeMap::new();
+        for job in ours {
+            let Some(tag) = job.tag.as_deref().and_then(MemberTag::parse) else {
+                continue;
+            };
+            let job = if job.state.is_final() {
+                job
+            } else {
+                jobs.observe(job.id, now)?
+            };
+            seen.entry(tag.member).or_default().jobs.push(job);
+        }
+        Ok(seen)
+    }
+
+    fn held_by_lanes(&mut self) -> Result<BTreeMap<u32, Vec<(tracker::TaskId, u32)>>, Error> {
+        let mut held: BTreeMap<u32, Vec<(tracker::TaskId, u32)>> = BTreeMap::new();
+        for task in Tracker::new(self.store).list(Some(State::Claimed))? {
+            if let Some(lane) = task.holder.as_deref().and_then(tracker::lane_of_holder) {
+                held.entry(lane).or_default().push((task.id, task.attempt));
+            }
+        }
+        Ok(held)
+    }
+
+    fn stop_overrunning(
+        &mut self,
+        held: &BTreeMap<u32, Vec<(tracker::TaskId, u32)>>,
+        now: Timestamp,
+    ) -> Result<(), Error> {
+        for &(task, attempt) in held.values().flatten() {
+            Runs::new(self.store).do_not_count(task, attempt, STOPPED_AT_STOP_TIME, now)?;
+            let mut jobs = Jobs::new(self.store, self.os);
+            for job in jobs.list(None)? {
+                if job.state.is_final() || job.state == machines::job::State::Stopping {
+                    continue;
+                }
+                let tag = job.tag.as_deref();
+                let of_attempt = tag
+                    .and_then(StepTag::parse)
+                    .map(|step| (step.task, step.attempt))
+                    .or_else(|| {
+                        tag.and_then(CheckRunTag::parse)
+                            .map(|run| (run.task, run.attempt))
+                    });
+                if of_attempt == Some((task, attempt)) {
+                    jobs.stop(job.id, KEEPER_ACTOR, STOPPED_AT_STOP_TIME, now)?;
+                    tracing::info!(
+                        name: "keeper.stopped_overrunning",
+                        task = task.0,
+                        attempt,
+                        job = job.id.0,
+                        "keeper.stopped_overrunning"
+                    );
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn stop_member(
+        &mut self,
+        run: &Run,
+        member: Member,
+        job: &Job,
+        now: Timestamp,
+    ) -> Result<(), Error> {
+        if job.state == machines::job::State::Stopping {
+            return Ok(());
+        }
+        Jobs::new(self.store, self.os).stop(
+            job.id,
+            KEEPER_ACTOR,
+            "the run no longer wants it",
+            now,
+        )?;
+        tracing::info!(
+            name: "keeper.stopped",
+            run = run.id.0,
+            member = %member,
+            job = job.id.0,
+            "keeper.stopped"
+        );
+        Ok(())
+    }
+
+    fn bring_up(
+        &mut self,
+        run: &Run,
+        member: Member,
+        wanted: bool,
+        seen: &mut BTreeMap<Member, Seen>,
+        now: Timestamp,
+    ) -> Result<(), Error> {
+        let found = seen.entry(member).or_default();
+        if !wanted || found.alive() {
+            return Ok(());
+        }
+        let deaths = found.fast_deaths();
+        if deaths.len() >= FAST_DEATHS_TO_LEAVE_DOWN {
+            let hows: Vec<String> = deaths.iter().map(|job| how_it_ended(job)).collect();
+            let output = deaths
+                .first()
+                .map(|job| job.spec.output.display().to_string())
+                .unwrap_or_default();
+            let why = format!(
+                "{member} died {} times within {:#} of starting ({}); its last output is in {output}. Fix it, then run up again to bring it back",
+                deaths.len(),
+                DIES_FAST_WITHIN,
+                hows.join(", ")
+            );
+            Runs::new(self.store).leave_down(run.id, member.seat(), &why, now)?;
+            return Ok(());
+        }
+        let start = u32::try_from(found.jobs.len()).unwrap_or(u32::MAX) + 1;
+        let tag = MemberTag {
+            run: run.id,
+            member,
+            start,
+        };
+        let request = Request {
+            tag: Some(tag.to_string()),
+            ..(self.launch)(member, run)
+        };
+        let job = Jobs::new(self.store, self.os).launch(&request, KEEPER_ACTOR, now)?;
+        tracing::info!(
+            name: "keeper.started",
+            run = run.id.0,
+            member = %member,
+            start,
+            job = job.id.0,
+            "keeper.started"
+        );
+        found.jobs.push(job);
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use tracker::RunId;
+
+    use super::{Member, MemberTag};
+
+    #[test]
+    fn a_member_tag_reads_back_and_is_never_taken_for_a_step() {
+        for member in [Member::Lane(3), Member::Lander] {
+            let tag = MemberTag {
+                run: RunId(7),
+                member,
+                start: 2,
+            };
+            assert_eq!(MemberTag::parse(&tag.to_string()), Some(tag));
+            assert!(tag.to_string().starts_with(&MemberTag::of_run(RunId(7))));
+            assert_eq!(crate::work::StepTag::parse(&tag.to_string()), None);
+        }
+        assert_eq!(
+            MemberTag {
+                run: RunId(7),
+                member: Member::Lander,
+                start: 1
+            }
+            .to_string(),
+            "run7.m0.n1"
+        );
+        assert!(!"run71.m1.n1".starts_with(&MemberTag::of_run(RunId(7))));
+        for bad in ["", "run7.m1", "run7.mx.n1", "t1.a2.s3"] {
+            assert_eq!(MemberTag::parse(bad), None, "{bad}");
+        }
+    }
+}

@@ -9,17 +9,19 @@ use lane::{
     ClaudeCode, Clock, DEFAULT_LEASE_TTL, Lander, LanderSettled, Mode, Prepare, Program, Programs,
     Repo, Settings, Settled, Setup, Worker,
 };
-use os::Systemd;
+use os::{Os, Systemd};
 use serde::Serialize;
 
 use crate::cli::{
-    FactoryCli, FactoryCommand, Global, LanderArgs, LaneArgs, McpArgs, ScheduleCommand,
+    DownArgs, FactoryCli, FactoryCommand, Global, LanderArgs, LaneArgs, McpArgs, ScheduleCommand,
+    UpArgs,
 };
 use crate::commands::open_store;
 use crate::hand::Hand;
 use crate::mcp::{Server, SessionTool, check_tool_names};
 use crate::output::{self, Output, Render};
 use crate::schedule::{CommandFn, EveryFn, LaneRun, OwnCommand, RunLine, Scheduled};
+use tracker::Tracker;
 
 pub const DEFAULT_MODEL: &str = "opus";
 
@@ -41,6 +43,8 @@ pub struct Factory {
     memory_reserve: u64,
     commands: Vec<OwnCommand>,
     scheduled: Vec<Scheduled>,
+    expects: BTreeMap<String, SignedDuration>,
+    on_down: Option<EveryFn>,
 }
 
 impl Factory {
@@ -63,7 +67,19 @@ impl Factory {
             memory_reserve: jobs::DEFAULT_MEMORY_RESERVE,
             commands: Vec::new(),
             scheduled: Vec::new(),
+            expects: BTreeMap::new(),
+            on_down: None,
         }
+    }
+
+    pub fn expects(mut self, kind: &str, duration: SignedDuration) -> Factory {
+        self.expects.insert(kind.to_owned(), duration);
+        self
+    }
+
+    pub fn on_down(mut self, run: EveryFn) -> Factory {
+        self.on_down = Some(run);
+        self
     }
 
     pub fn command(mut self, command: clap::Command, run: CommandFn) -> Factory {
@@ -204,6 +220,24 @@ impl Factory {
                     self.land(args, state_dir, out)
                 })
             }
+            FactoryCommand::Up(args) => crate::run(&cli.global, "up", |state_dir, clock, out| {
+                self.up(args, state_dir, clock, out)
+            }),
+            FactoryCommand::Down(args) => {
+                crate::run(&cli.global, "down", |state_dir, clock, out| {
+                    self.down(args, state_dir, clock, out)
+                })
+            }
+            FactoryCommand::Status => crate::run(&cli.global, "status", |state_dir, clock, out| {
+                std::fs::create_dir_all(state_dir)?;
+                let mut store = open_store(state_dir, clock())?;
+                let os = crate::up::systemd();
+                out.show(&crate::up::status(&mut store, &os, clock())?)?;
+                Ok(ExitCode::SUCCESS)
+            }),
+            FactoryCommand::Keep => crate::run(&cli.global, "keep", |state_dir, _, out| {
+                self.keep(state_dir, out)
+            }),
         };
         crate::exit_code(ran)
     }
@@ -245,7 +279,21 @@ impl Factory {
             root: &setup.repo.root.clone(),
             holder: &args.name,
         };
+        let run = args.run.map(tracker::RunId);
+        setup.settings.run = run;
         loop {
+            if let Some(run) = run {
+                let found = tracker::Runs::new(setup.store).get(run)?;
+                setup.settings.labels = tracker::LabelFilter {
+                    only: found.only.clone(),
+                    not: args.not.clone(),
+                };
+                if lane::stops_claiming(&args.name, &found, clock.now()).is_some()
+                    && Tracker::new(setup.store).held_by(&args.name)?.is_empty()
+                {
+                    return Ok(ExitCode::SUCCESS);
+                }
+            }
             let ran_scheduled = crate::schedule::run_one_due(
                 setup.store,
                 &self.scheduled,
@@ -415,6 +463,7 @@ impl Factory {
 
     fn settings(&self, holder: &str, submit: Vec<String>) -> Settings {
         Settings {
+            expects: self.expects.clone(),
             lease_ttl: self.lease,
             max_attempts: self.max_attempts,
             max_refusals: self.max_refusals,
@@ -459,6 +508,143 @@ impl Factory {
                 clock.sleep(args.idle);
             }
         }
+    }
+}
+
+impl Factory {
+    fn exe() -> anyhow::Result<String> {
+        let exe = std::env::current_exe().context("cannot find this executable's path")?;
+        Ok(exe.to_string_lossy().into_owned())
+    }
+
+    fn up(
+        &self,
+        args: &UpArgs,
+        state_dir: &Path,
+        clock: &dyn Fn() -> Timestamp,
+        out: Output,
+    ) -> anyhow::Result<ExitCode> {
+        let root = crate::logging::git_toplevel().context(
+            "up keeps lanes working the git checkout it runs in, and this directory is not in one",
+        )?;
+        std::fs::create_dir_all(state_dir)?;
+        let state_dir = std::path::absolute(state_dir)?;
+        let now = clock();
+        let mut store = open_store(&state_dir, now)?;
+        let until = args
+            .until
+            .map(|until| until.resolve(now, &jiff::tz::TimeZone::system()))
+            .transpose()
+            .map_err(anyhow::Error::msg)?;
+        let opened = tracker::Runs::new(&mut store).up(
+            &tracker::Up {
+                lanes: args.lanes,
+                until,
+                only: (!args.only.is_empty()).then(|| args.only.clone()),
+                grace: args.grace,
+            },
+            now,
+        )?;
+        let os = crate::up::systemd();
+        let name = crate::up::keeper_name(&store)?;
+        let exe = Factory::exe()?;
+        let unit = crate::up::KeeperUnit {
+            factory: &self.name,
+            exe: &exe,
+            state_dir: &state_dir,
+            root: &root,
+            env: self.passed_env(),
+        };
+        let installed = os.install_service(&unit.service(name.clone()))?;
+        os.start_service(&name, installed == os::Installed::Changed)?;
+        let lingering = crate::up::lingering(&os);
+        out.show(&crate::up::UpLine {
+            run: opened.run,
+            new: opened.new,
+            keeper: name.to_string(),
+            installed: crate::up::installed_name(installed),
+            lingering,
+        })?;
+        Ok(ExitCode::SUCCESS)
+    }
+
+    fn down(
+        &self,
+        args: &DownArgs,
+        state_dir: &Path,
+        clock: &dyn Fn() -> Timestamp,
+        out: Output,
+    ) -> anyhow::Result<ExitCode> {
+        std::fs::create_dir_all(state_dir)?;
+        let mut store = open_store(state_dir, clock())?;
+        let run = tracker::Runs::new(&mut store).down(args.now, clock())?;
+        let os = crate::up::systemd();
+        let name = crate::up::keeper_name(&store)?;
+        if let Err(error) = os.start_service(&name, false) {
+            tracing::warn!(name: "down.keeper_not_started", why = %error, "down.keeper_not_started");
+        }
+        out.show(&crate::up::DownLine { run, now: args.now })?;
+        Ok(ExitCode::SUCCESS)
+    }
+
+    fn keep(&self, state_dir: &Path, out: Output) -> anyhow::Result<ExitCode> {
+        let _held = lane::hold_keeper(state_dir)?;
+        let root = crate::logging::git_toplevel().context(
+            "the keeper runs in the factory's git checkout, and this directory is not in one",
+        )?;
+        let exe = Factory::exe()?;
+        let os = crate::up::systemd();
+        let clock = SystemClock;
+        let mut store = open_store(state_dir, clock.now())?;
+        let passed_env = self.passed_env();
+        let state = state_dir.to_string_lossy().into_owned();
+        let launch = |member: lane::Member, run: &tracker::Run| {
+            let mut command = vec![exe.clone(), String::from("--state-dir"), state.clone()];
+            match member {
+                lane::Member::Lane(lane) => command.extend([
+                    String::from("lane"),
+                    String::from("--name"),
+                    tracker::lane_holder(lane),
+                    String::from("--run"),
+                    run.id.to_string(),
+                ]),
+                lane::Member::Lander => command.push(String::from("lander")),
+            }
+            jobs::Request {
+                command,
+                dir: root.clone(),
+                env: passed_env.clone(),
+                output_dir: state_dir.join(lane::JOBS_DIR),
+                memory_max: None,
+                memory_needed: None,
+                stop_timeout: lane::DEFAULT_STOP_TIMEOUT,
+                tag: None,
+            }
+        };
+        let on_down = self.on_down;
+        let mut down_store = open_store(state_dir, clock.now())?;
+        let mut run_on_down = || -> Result<(), String> {
+            let Some(hook) = on_down else {
+                return Ok(());
+            };
+            let mut hand = crate::hand::Hand {
+                store: &mut down_store,
+                state_dir,
+                clock: &crate::now,
+                root: Some(root.clone()),
+                out,
+            };
+            hook(&mut hand)
+        };
+        let mut keeper = lane::Keeper {
+            store: &mut store,
+            os: &os,
+            clock: &clock,
+            launch: &launch,
+        };
+        let kept = crate::up::keep(&mut keeper, &mut run_on_down)?;
+        tracing::info!(name: "keeper.ended", kept = ?kept, "keeper.ended");
+        Ok(ExitCode::SUCCESS)
     }
 }
 

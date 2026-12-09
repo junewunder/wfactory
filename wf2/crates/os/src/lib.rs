@@ -5,6 +5,7 @@ mod memory;
 mod name;
 mod run;
 mod scripted;
+mod service;
 mod show;
 mod systemd;
 
@@ -18,6 +19,9 @@ pub use crate::awake::{AWAKE_WHAT, AWAKE_WHO, Awake, stay_awake};
 pub use crate::memory::{AVAILABLE_FIELD, MEMINFO, Memory, parse_meminfo};
 pub use crate::name::{BadName, JobName};
 pub use crate::scripted::{Call, NOT_SCRIPTED, OnStart, OnStop, Scripted};
+pub use crate::service::{
+    InstallError, Installed, Lingering, RESTART_AFTER_SECS, Service, unit_text,
+};
 pub use crate::show::{HELD_PROPERTY, SHOWN_PROPERTIES, parse_held, parse_show};
 pub use crate::systemd::{DEFAULT_LIMIT, STOP_TIMED_OUT_KILLS, Systemd};
 
@@ -81,4 +85,22 @@ pub trait Os {
     fn names(&self, prefix: &str) -> Result<Vec<JobName>, Unreachable>;
     fn memory_available(&self) -> Memory;
     fn memory_held(&self, name: &JobName) -> Memory;
+    fn install_service(&self, service: &Service) -> Result<Installed, InstallError> {
+        Err(InstallError::Unreachable(Unreachable {
+            why: format!("{SERVICES_UNSUPPORTED}: cannot install {}", service.name),
+        }))
+    }
+    fn start_service(&self, name: &JobName, restart: bool) -> Result<(), Unreachable> {
+        let verb = if restart { "restart" } else { "start" };
+        Err(Unreachable {
+            why: format!("{SERVICES_UNSUPPORTED}: cannot {verb} {name}"),
+        })
+    }
+    fn lingering(&self) -> Lingering {
+        Lingering::Unknown {
+            why: String::from(SERVICES_UNSUPPORTED),
+        }
+    }
 }
+
+pub const SERVICES_UNSUPPORTED: &str = "this OS has no persistent services";

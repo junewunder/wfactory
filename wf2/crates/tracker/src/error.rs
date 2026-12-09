@@ -56,6 +56,18 @@ pub enum Error {
         candidate: CandidateId,
         state: State,
     },
+    #[error("run {0}: no such run")]
+    NoSuchRun(crate::RunId),
+    #[error("no run is open: start one with up --lanes N")]
+    NoOpenRun,
+    #[error("no run is open, so up needs --lanes N to start one")]
+    FirstUpNeedsLanes,
+    #[error("run {id}: column {column} holds {value:?}, which is not a valid value")]
+    CorruptRun {
+        id: crate::RunId,
+        column: &'static str,
+        value: String,
+    },
     #[error("candidate {0}: no such candidate")]
     NoSuchCandidate(CandidateId),
     #[error("{0:?} is not a question name: {QUESTION_NAME_RULE}")]

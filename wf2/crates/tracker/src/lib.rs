@@ -5,6 +5,7 @@ mod error;
 mod labels;
 mod needs;
 mod questions;
+mod runs;
 mod schedule;
 mod types;
 
@@ -22,6 +23,11 @@ use crate::needs::{CLAIMABLE, IN_FLIGHT};
 
 pub use crate::error::Error;
 pub use crate::questions::answers;
+pub use crate::runs::{
+    DEFAULT_GRACE, LANE_HOLDER_PREFIX, LeftDown, Opened, Run, RunId, Runs, StopsClaiming, Up,
+    counted_attempts, lane_holder, lane_of_holder, median_finished_attempt, not_counted,
+    queued_kinds,
+};
 pub use crate::schedule::{
     Every, SCHEDULE_NAME_RULE, Schedule, ScheduleRow, TakenRun, is_schedule_name,
 };
@@ -49,6 +55,7 @@ pub struct Tracker<'store> {
     max_put_backs: u32,
     queue_cap: u32,
     labels: LabelFilter,
+    too_long: Vec<String>,
 }
 
 struct Hold {
@@ -71,7 +78,13 @@ impl<'store> Tracker<'store> {
             max_put_backs: DEFAULT_MAX_PUT_BACKS,
             queue_cap: DEFAULT_QUEUE_CAP,
             labels: LabelFilter::default(),
+            too_long: Vec::new(),
         }
+    }
+
+    pub fn with_too_long(mut self, kinds: Vec<String>) -> Tracker<'store> {
+        self.too_long = kinds;
+        self
     }
 
     pub fn with_labels(mut self, labels: LabelFilter) -> Tracker<'store> {
@@ -156,7 +169,8 @@ impl<'store> Tracker<'store> {
             }
             let id = TaskId(id);
             let attempt = count(id, "attempt", attempt)?;
-            let event = match after_handback(attempt, max_attempts) {
+            let counted = counted_attempts(change.sql(), id, attempt)?;
+            let event = match after_handback(counted, max_attempts) {
                 Event::Escalate => Event::Escalate,
                 _ => Event::Expire,
             };
@@ -183,23 +197,37 @@ impl<'store> Tracker<'store> {
         let until = lease_until(now, ttl)?;
         let queue_cap = self.queue_cap;
         let (only, not) = label_params(&self.labels);
+        let too_long = json!(self.too_long).to_string();
+        let fit_rule_applies = !self.too_long.is_empty();
         let mut change = self.begin()?;
         let next: Option<i64> = change
             .sql()
             .query_row(
                 &format!(
-                    "SELECT id FROM task WHERE {CLAIMABLE} AND {TAKEN} ORDER BY {QUEUE_ORDER} LIMIT 1"
+                    "SELECT id FROM task WHERE {CLAIMABLE} AND {TAKEN} AND {FITS} ORDER BY {QUEUE_ORDER} LIMIT 1"
                 ),
-                named_params! {":only": only, ":not": not},
+                named_params! {":only": only, ":not": not, ":too_long": too_long},
                 |row| row.get(0),
             )
             .optional()?;
+        let wont_fit: i64 = if next.is_none() && fit_rule_applies {
+            change.sql().query_row(
+                &format!("SELECT count(*) FROM task WHERE {CLAIMABLE} AND {TAKEN}"),
+                named_params! {":only": only, ":not": not},
+                |row| row.get(0),
+            )?
+        } else {
+            0
+        };
         let waiting: i64 = change.sql().query_row(
             "SELECT count(*) FROM task WHERE state IN ('ready_to_land', 'landing', 'recalling')",
             [],
             |row| row.get(0),
         )?;
         let outcome = match next {
+            None if wont_fit > 0 => Err(Wait::NothingFits {
+                queued: u32::try_from(wont_fit).unwrap_or(u32::MAX),
+            }),
             None => Err(blocked_or_empty(change.sql(), &only, &not)?),
             Some(_) if waiting >= i64::from(queue_cap) => Err(Wait::QueueFull),
             Some(id) => {
@@ -260,7 +288,7 @@ impl<'store> Tracker<'store> {
         note: &str,
         now: Timestamp,
     ) -> Result<Task, Error> {
-        self.hand_back(id, attempt, |_| Event::Finish, note, now)
+        self.hand_back(id, attempt, |_, _| Ok(Event::Finish), note, now)
     }
 
     pub fn release(
@@ -274,7 +302,12 @@ impl<'store> Tracker<'store> {
         self.hand_back(
             id,
             attempt,
-            |task| after_handback(task.attempt, max_attempts),
+            |conn, task| {
+                Ok(after_handback(
+                    counted_attempts(conn, task.id, task.attempt)?,
+                    max_attempts,
+                ))
+            },
             reason,
             now,
         )
@@ -287,7 +320,7 @@ impl<'store> Tracker<'store> {
         reason: &str,
         now: Timestamp,
     ) -> Result<Task, Error> {
-        self.hand_back(id, attempt, |_| Event::Release, reason, now)
+        self.hand_back(id, attempt, |_, _| Ok(Event::Release), reason, now)
     }
 
     pub fn escalate(
@@ -297,20 +330,20 @@ impl<'store> Tracker<'store> {
         reason: &str,
         now: Timestamp,
     ) -> Result<Task, Error> {
-        self.hand_back(id, attempt, |_| Event::Escalate, reason, now)
+        self.hand_back(id, attempt, |_, _| Ok(Event::Escalate), reason, now)
     }
 
     fn hand_back(
         &mut self,
         id: TaskId,
         attempt: u32,
-        pick: impl FnOnce(&Task) -> Event,
+        pick: impl FnOnce(&Connection, &Task) -> Result<Event, Error>,
         note: &str,
         now: Timestamp,
     ) -> Result<Task, Error> {
         let mut change = self.begin()?;
         let (task, holder) = fenced(change.sql(), id, attempt)?;
-        let event = pick(&task);
+        let event = pick(change.sql(), &task)?;
         let task = apply(
             &mut change,
             task.id,
@@ -666,6 +699,8 @@ fn label_params(labels: &LabelFilter) -> (String, String) {
 }
 
 pub(crate) const TAKEN: &str = "(json_array_length(:only) = 0 OR id IN (SELECT task FROM label WHERE name IN (SELECT value FROM json_each(:only)))) AND id NOT IN (SELECT task FROM label WHERE name IN (SELECT value FROM json_each(:not)))";
+
+const FITS: &str = "kind NOT IN (SELECT value FROM json_each(:too_long))";
 
 const QUEUE_ORDER: &str = "priority DESC, id";
 

@@ -5,7 +5,10 @@ use std::time::Duration;
 use crate::memory::{MEMINFO, read_meminfo};
 use crate::run::{Ran, run};
 use crate::show::{HELD_PROPERTY, SHOWN_PROPERTIES, parse_held, parse_show};
-use crate::{JobName, JobSpec, Memory, Observed, Os, StartError, Unreachable};
+use crate::{
+    InstallError, Installed, JobName, JobSpec, Lingering, Memory, Observed, Os, Service,
+    StartError, Unreachable, unit_text,
+};
 
 pub const DEFAULT_LIMIT: Duration = Duration::from_secs(5);
 
@@ -19,7 +22,11 @@ pub struct Systemd {
     systemd_run: PathBuf,
     meminfo: PathBuf,
     limit: Duration,
+    unit_dir: Option<PathBuf>,
+    linger_dir: PathBuf,
 }
+
+pub const LINGER_DIR: &str = "/var/lib/systemd/linger";
 
 impl Default for Systemd {
     fn default() -> Systemd {
@@ -28,6 +35,8 @@ impl Default for Systemd {
             systemd_run: PathBuf::from("systemd-run"),
             meminfo: PathBuf::from(MEMINFO),
             limit: DEFAULT_LIMIT,
+            unit_dir: None,
+            linger_dir: PathBuf::from(LINGER_DIR),
         }
     }
 }
@@ -50,6 +59,31 @@ impl Systemd {
     pub fn with_meminfo(mut self, path: impl Into<PathBuf>) -> Systemd {
         self.meminfo = path.into();
         self
+    }
+
+    pub fn with_runtime_unit_dir(mut self, dir: impl Into<PathBuf>) -> Systemd {
+        self.unit_dir = Some(dir.into());
+        self
+    }
+
+    pub fn with_linger_dir(mut self, dir: impl Into<PathBuf>) -> Systemd {
+        self.linger_dir = dir.into();
+        self
+    }
+
+    fn unit_dir(&self) -> Result<PathBuf, InstallError> {
+        if let Some(dir) = &self.unit_dir {
+            return Ok(dir.clone());
+        }
+        let config = std::env::var_os("XDG_CONFIG_HOME")
+            .map(PathBuf::from)
+            .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".config")))
+            .ok_or_else(|| InstallError::File {
+                what: "find the user unit folder for",
+                path: PathBuf::from("~/.config/systemd/user"),
+                why: String::from("neither XDG_CONFIG_HOME nor HOME is set"),
+            })?;
+        Ok(config.join("systemd").join("user"))
     }
 
     pub fn with_limit(mut self, limit: Duration) -> Systemd {
@@ -198,6 +232,78 @@ impl Os for Systemd {
                 why: refusal(&format!("systemctl show {unit}"), &ran),
             },
             Ok(ran) => parse_held(&ran.stdout),
+        }
+    }
+
+    fn install_service(&self, service: &Service) -> Result<Installed, InstallError> {
+        if service.command.is_empty() {
+            return Err(InstallError::EmptyCommand(service.name.clone()));
+        }
+        let dir = self.unit_dir()?;
+        let path = dir.join(service.name.unit());
+        let text = unit_text(service);
+        let file_error = |what: &'static str, path: &Path| {
+            let path = path.to_path_buf();
+            move |error: std::io::Error| InstallError::File {
+                what,
+                path,
+                why: error.to_string(),
+            }
+        };
+        let installed = match std::fs::read_to_string(&path) {
+            Ok(found) if found == text => Installed::Unchanged,
+            Ok(_) => Installed::Changed,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Installed::New,
+            Err(error) => return Err(file_error("read", &path)(error)),
+        };
+        if installed != Installed::Unchanged {
+            std::fs::create_dir_all(&dir).map_err(file_error("create", &dir))?;
+            let partial = dir.join(format!(".{}.partial", service.name.unit()));
+            std::fs::write(&partial, &text).map_err(file_error("write", &partial))?;
+            std::fs::rename(&partial, &path).map_err(file_error("write", &path))?;
+        }
+        if installed == Installed::Changed {
+            let ran = self.systemctl(&[], "daemon-reload")?;
+            if !ran.succeeded() {
+                return Err(Unreachable {
+                    why: refusal("systemctl daemon-reload", &ran),
+                }
+                .into());
+            }
+        }
+        let mut enable = vec!["enable", "--no-reload", "--quiet"];
+        if self.unit_dir.is_some() {
+            enable.push("--runtime");
+        }
+        self.unit_call(&enable, &service.name)?;
+        Ok(installed)
+    }
+
+    fn start_service(&self, name: &JobName, restart: bool) -> Result<(), Unreachable> {
+        let verb = if restart { "restart" } else { "start" };
+        let unit = name.unit();
+        let ran = self.systemctl(&[verb, "--no-block"], &unit)?;
+        if ran.succeeded() {
+            Ok(())
+        } else {
+            Err(Unreachable {
+                why: refusal(&format!("systemctl {verb} {unit}"), &ran),
+            })
+        }
+    }
+
+    fn lingering(&self) -> Lingering {
+        let Some(user) = std::env::var_os("USER").or_else(|| std::env::var_os("LOGNAME")) else {
+            return Lingering::Unknown {
+                why: String::from("neither USER nor LOGNAME is set"),
+            };
+        };
+        match std::fs::exists(self.linger_dir.join(user)) {
+            Ok(true) => Lingering::On,
+            Ok(false) => Lingering::Off,
+            Err(error) => Lingering::Unknown {
+                why: error.to_string(),
+            },
         }
     }
 }

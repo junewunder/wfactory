@@ -213,6 +213,9 @@ pub enum Wait {
     OnlyOtherLabels {
         queued: u32,
     },
+    NothingFits {
+        queued: u32,
+    },
 }
 
 impl Display for Wait {
@@ -256,6 +259,10 @@ impl Display for Wait {
             Wait::OnlyOtherLabels { queued } => write!(
                 f,
                 "{queued} tasks are queued, none with labels this lane takes: a lane with other --only or --not works them"
+            ),
+            Wait::NothingFits { queued } => write!(
+                f,
+                "{queued} tasks are queued, none expected to finish before the run's stop time: a later stop time (up --until) lets them be claimed"
             ),
         }
     }

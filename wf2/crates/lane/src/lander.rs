@@ -162,6 +162,15 @@ fn quiet(setup: &mut Setup<'_>) -> Result<bool, Error> {
     nothing_on_its_way(setup.store)
 }
 
+pub fn nothing_to_land(store: &store::Store) -> Result<bool, Error> {
+    let waiting: i64 = store.sql().query_row(
+        "SELECT count(*) FROM task WHERE state IN ('ready_to_land', 'landing', 'recalling')",
+        [],
+        |row| row.get(0),
+    )?;
+    Ok(waiting == 0)
+}
+
 pub fn nothing_on_its_way(store: &mut store::Store) -> Result<bool, Error> {
     Ok(Tracker::new(store).on_its_way()? == 0)
 }

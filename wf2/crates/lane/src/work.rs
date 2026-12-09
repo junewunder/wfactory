@@ -16,8 +16,8 @@ use crate::session::left_work_message;
 use crate::tools::SESSION_ENDED;
 use crate::workspace::{holders, is_work_tree_root, remove_work_tree};
 use crate::{
-    CANDIDATE_REFS, Cx, Error, LANDING_DIR, LANE_ACTOR, Outcome, Program, START_REFS, Setup, Stop,
-    WORK_DIR,
+    CANDIDATE_REFS, Cx, DEFAULT_EXPECTED, Error, LANDING_DIR, LANE_ACTOR, Outcome, Program,
+    START_REFS, Setup, Stop, WORK_DIR,
 };
 
 pub const LANES_DIR: &str = "lanes";
@@ -422,10 +422,31 @@ pub fn work(setup: &mut Setup<'_>, programs: &Programs, mode: Mode) -> Result<Ve
             }
         }
         let now = setup.clock.now();
+        let run = match setup.settings.run {
+            Some(id) => Some(tracker::Runs::new(setup.store).get(id)?),
+            None => None,
+        };
+        if let Some(run) = &run
+            && let Some(why) = stops_claiming(&setup.settings.holder, run, now)
+        {
+            tracing::info!(
+                name: "lane.stops_claiming",
+                holder = setup.settings.holder,
+                run = run.id.0,
+                why = %why,
+                "lane.stops_claiming"
+            );
+            return Ok(settled);
+        }
+        let too_long = match &run {
+            Some(run) => too_long_kinds(setup, run, now)?,
+            None => Vec::new(),
+        };
         let claimed = Tracker::new(setup.store)
             .with_max_attempts(setup.settings.max_attempts)
             .with_queue_cap(setup.settings.queue_cap)
             .with_labels(setup.settings.labels.clone())
+            .with_too_long(too_long)
             .claim(&setup.settings.holder, setup.settings.lease_ttl, now)?;
         match (claimed, mode) {
             (Ok(claim), Mode::Once) => {
@@ -470,6 +491,14 @@ pub fn work(setup: &mut Setup<'_>, programs: &Programs, mode: Mode) -> Result<Ve
                 );
                 setup.clock.sleep(idle);
             }
+            (Err(wait @ Wait::NothingFits { .. }), Mode::Forever { idle }) => {
+                tracing::info!(name: "lane.nothing_fits", holder = setup.settings.holder, waits = %wait, "lane.nothing_fits");
+                setup.clock.sleep(idle);
+            }
+            (Err(wait @ Wait::NothingFits { .. }), Mode::Once | Mode::UntilEmpty) => {
+                tracing::info!(name: "lane.nothing_fits", holder = setup.settings.holder, waits = %wait, "lane.nothing_fits");
+                return Ok(settled);
+            }
             (Err(Wait::OnlyOtherLabels { queued }), Mode::Once | Mode::UntilEmpty) => {
                 tracing::info!(
                     name: "lane.only_other_labels",
@@ -482,6 +511,43 @@ pub fn work(setup: &mut Setup<'_>, programs: &Programs, mode: Mode) -> Result<Ve
             }
         }
     }
+}
+
+pub fn stops_claiming(
+    holder: &str,
+    run: &tracker::Run,
+    now: Timestamp,
+) -> Option<tracker::StopsClaiming> {
+    let lane = tracker::lane_of_holder(holder).unwrap_or(u32::MAX);
+    run.stops_claiming(lane, now)
+}
+
+pub fn expected_length(setup: &Setup<'_>, kind: &str) -> Result<SignedDuration, Error> {
+    if let Some(expected) = setup.settings.expects.get(kind) {
+        return Ok(*expected);
+    }
+    Ok(tracker::median_finished_attempt(setup.store.sql(), kind)?.unwrap_or(DEFAULT_EXPECTED))
+}
+
+fn too_long_kinds(
+    setup: &Setup<'_>,
+    run: &tracker::Run,
+    now: Timestamp,
+) -> Result<Vec<String>, Error> {
+    let mut too_long = Vec::new();
+    for kind in tracker::queued_kinds(setup.store.sql())? {
+        let expected = expected_length(setup, &kind)?;
+        if !run.fits(expected, now) {
+            tracing::debug!(
+                name: "lane.kind_wont_fit",
+                kind,
+                expected_ms = expected.as_millis(),
+                "lane.kind_wont_fit"
+            );
+            too_long.push(kind);
+        }
+    }
+    Ok(too_long)
 }
 
 fn hand_back_held_outside_labels(setup: &mut Setup<'_>) -> Result<(), Error> {
@@ -590,6 +656,12 @@ pub const HOLD_RETRY_AFTER: std::time::Duration = std::time::Duration::from_mill
 
 pub fn hold_name(state_dir: &Path, holder: &str) -> Result<NameGuard, Error> {
     hold(state_dir, LANES_DIR, holder)
+}
+
+pub const KEEPERS_DIR: &str = "keepers";
+
+pub fn hold_keeper(state_dir: &Path) -> Result<NameGuard, Error> {
+    hold(state_dir, KEEPERS_DIR, "keeper")
 }
 
 pub fn hold_lander(state_dir: &Path, branch: &str) -> Result<NameGuard, Error> {

@@ -8,7 +8,7 @@ use crate::{BUSY_TIMEOUT, Error};
 
 const OPEN_RETRY: Duration = Duration::from_millis(20);
 
-pub const VERSION: i64 = 8;
+pub const VERSION: i64 = 9;
 
 pub const STORE_ID_KEY: &str = "store_id";
 
@@ -293,6 +293,40 @@ END;
 PRAGMA user_version = 8;
 ";
 
+const VERSION_9: &str = "
+CREATE TABLE run (
+  id INTEGER PRIMARY KEY,
+  started_at INTEGER NOT NULL,
+  lanes INTEGER NOT NULL CHECK (lanes >= 0),
+  only_labels TEXT NOT NULL DEFAULT '[]' CHECK (json_valid(only_labels) AND json_type(only_labels) = 'array'),
+  until INTEGER,
+  grace_ms INTEGER NOT NULL CHECK (grace_ms >= 0),
+  ended_at INTEGER,
+  CHECK (ended_at IS NULL OR ended_at >= started_at)
+) STRICT;
+CREATE UNIQUE INDEX run_one_open ON run((ended_at IS NULL)) WHERE ended_at IS NULL;
+CREATE TRIGGER run_closes_once BEFORE UPDATE ON run
+WHEN OLD.ended_at IS NOT NULL
+BEGIN
+  SELECT RAISE(ABORT, 'a closed run is never changed: start another with up');
+END;
+CREATE TABLE lane_left_down (
+  run INTEGER NOT NULL REFERENCES run(id),
+  lane INTEGER NOT NULL CHECK (lane >= 0),
+  why TEXT NOT NULL CHECK (length(why) > 0),
+  at INTEGER NOT NULL,
+  PRIMARY KEY (run, lane)
+) STRICT, WITHOUT ROWID;
+CREATE TABLE attempt_not_counted (
+  task INTEGER NOT NULL REFERENCES task(id),
+  attempt INTEGER NOT NULL CHECK (attempt > 0),
+  why TEXT NOT NULL CHECK (length(why) > 0),
+  at INTEGER NOT NULL,
+  PRIMARY KEY (task, attempt)
+) STRICT, WITHOUT ROWID;
+PRAGMA user_version = 9;
+";
+
 pub fn open(path: &Path, id_if_new: Uuid) -> Result<(Connection, Uuid), Error> {
     let tries = BUSY_TIMEOUT.as_millis() / OPEN_RETRY.as_millis();
     let mut tried = 0;
@@ -318,8 +352,8 @@ fn open_once(path: &Path, id_if_new: Uuid) -> Result<(Connection, Uuid), Error> 
     Ok((conn, id))
 }
 
-const AFTER_VERSION_1: [&str; 7] = [
-    VERSION_2, VERSION_3, VERSION_4, VERSION_5, VERSION_6, VERSION_7, VERSION_8,
+const AFTER_VERSION_1: [&str; 8] = [
+    VERSION_2, VERSION_3, VERSION_4, VERSION_5, VERSION_6, VERSION_7, VERSION_8, VERSION_9,
 ];
 
 fn apply_from(tx: &rusqlite::Transaction<'_>, first: i64) -> Result<(), Error> {
@@ -380,7 +414,7 @@ mod tests {
 
     use super::{
         STORE_ID_KEY, VERSION, VERSION_1, VERSION_2, VERSION_3, VERSION_4, VERSION_5, VERSION_6,
-        VERSION_7, open,
+        VERSION_7, VERSION_8, open,
     };
 
     #[test]
@@ -979,5 +1013,77 @@ mod tests {
         );
         conn.execute("UPDATE schedule SET run = 2, started_at = 9", [])
             .unwrap();
+    }
+
+    #[test]
+    fn a_file_at_version_8_gains_the_run_tables_and_keeps_its_tasks() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("state.db");
+        let old = Connection::open(&path).unwrap();
+        for version in [
+            VERSION_1, VERSION_2, VERSION_3, VERSION_4, VERSION_5, VERSION_6, VERSION_7, VERSION_8,
+        ] {
+            old.execute_batch(version).unwrap();
+        }
+        old.execute(
+            "INSERT INTO meta (key, value) VALUES (?1, ?2)",
+            params![STORE_ID_KEY, Uuid::from_u128(7).to_string()],
+        )
+        .unwrap();
+        old.execute(
+            "INSERT INTO task (title, state, created_at) VALUES ('kept', 'queued', 0)",
+            [],
+        )
+        .unwrap();
+        drop(old);
+        let (conn, _) = open(&path, Uuid::from_u128(8)).unwrap();
+        let found: (i64, i64, i64, i64) = conn
+            .query_row(
+                "SELECT (SELECT count(*) FROM task), (SELECT count(*) FROM run), (SELECT count(*) FROM attempt_not_counted), user_version FROM pragma_user_version",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+            )
+            .unwrap();
+        assert_eq!(found, (1, 0, 0, VERSION));
+    }
+
+    #[test]
+    fn one_run_is_open_at_a_time_and_a_closed_run_never_changes() {
+        let (_dir, conn) = fresh();
+        conn.execute(
+            "INSERT INTO run (started_at, lanes, grace_ms) VALUES (0, 2, 0)",
+            [],
+        )
+        .unwrap();
+        assert!(
+            refused(
+                &conn,
+                "INSERT INTO run (started_at, lanes, grace_ms) VALUES (1, 1, 0)"
+            )
+            .contains("UNIQUE"),
+            "a second open run"
+        );
+        for sql in [
+            "INSERT INTO run (started_at, lanes, grace_ms, ended_at) VALUES (5, 1, 0, 4)",
+            "INSERT INTO run (started_at, lanes, grace_ms, only_labels, ended_at) VALUES (0, 1, 0, '{}', 1)",
+            "INSERT INTO run (started_at, lanes, grace_ms, ended_at) VALUES (0, -1, 0, 1)",
+            "INSERT INTO lane_left_down (run, lane, why, at) VALUES (1, -1, 'x', 0)",
+            "INSERT INTO attempt_not_counted (task, attempt, why, at) VALUES (1, 1, '', 0)",
+        ] {
+            assert!(refused(&conn, sql).contains("CHECK"), "{sql}");
+        }
+        conn.execute("UPDATE run SET lanes = 3, until = 9 WHERE id = 1", [])
+            .unwrap();
+        conn.execute("UPDATE run SET ended_at = 10 WHERE id = 1", [])
+            .unwrap();
+        assert!(
+            refused(&conn, "UPDATE run SET lanes = 1 WHERE id = 1").contains("start another"),
+            "a closed run"
+        );
+        conn.execute(
+            "INSERT INTO run (started_at, lanes, grace_ms) VALUES (11, 1, 0)",
+            [],
+        )
+        .unwrap();
     }
 }

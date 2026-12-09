@@ -9,6 +9,7 @@ mod gather;
 mod git;
 mod hand_off;
 mod journal;
+mod keeper;
 mod land;
 mod lander;
 mod run;
@@ -45,10 +46,14 @@ pub use crate::gather::{
 };
 pub use crate::git::GitError;
 pub use crate::hand_off::HandedOff;
+pub use crate::keeper::{
+    DIES_FAST_WITHIN, FAST_DEATHS_TO_LEAVE_DOWN, KEEPER_ACTOR, Keeper, Kept, LANDER_SEAT, Launch,
+    Member, MemberTag, STOPPED_AT_STOP_TIME,
+};
 pub use crate::land::{LAND_ROUNDS, Landed, MOVED_WITHOUT_LANDING_CHECK, Refusal};
 pub use crate::lander::{
     Desk, Entry, LANDER_HOLDER, Lander, LanderSettled, Landing, land_queue, nothing_on_its_way,
-    serial,
+    nothing_to_land, serial,
 };
 pub use crate::run::{LEFT_WORK_NOT_COMMITTED, Settle, Settled, run, settle_of};
 pub use crate::script::Script;
@@ -65,9 +70,10 @@ pub use crate::tools::{
     served_name, session_scope,
 };
 pub use crate::work::{
-    CLAIM_NOT_LIVE, CheckRunTag, HOLD_RETRY_AFTER, HOLD_TRIES, LANDERS_DIR, LANES_DIR, Mode,
-    NameGuard, Programs, StepTag, Tidied, expire_claims_of_gone_holders, expire_lapsed,
-    hold_lander, hold_name, holder_gone, tidy, work, work_tree_of,
+    CLAIM_NOT_LIVE, CheckRunTag, HOLD_RETRY_AFTER, HOLD_TRIES, KEEPERS_DIR, LANDERS_DIR, LANES_DIR,
+    Mode, NameGuard, Programs, StepTag, Tidied, expected_length, expire_claims_of_gone_holders,
+    expire_lapsed, hold_keeper, hold_lander, hold_name, holder_gone, stops_claiming, tidy, work,
+    work_tree_of,
 };
 pub use crate::workspace::{PreviousRefusal, Workspace};
 
@@ -79,6 +85,7 @@ pub const DEFAULT_POLL: SignedDuration = SignedDuration::from_secs(1);
 pub const DEFAULT_STOP_TIMEOUT: Duration = Duration::from_secs(10);
 pub const DEFAULT_SUBMIT_GRACE: SignedDuration = SignedDuration::from_secs(60);
 pub const DEFAULT_GIT_LIMIT: Duration = Duration::from_secs(120);
+pub const DEFAULT_EXPECTED: SignedDuration = SignedDuration::from_mins(45);
 pub const DEFAULT_ROOM_POLL: SignedDuration = SignedDuration::from_secs(15);
 pub const ROOM_LOG_EVERY: SignedDuration = SignedDuration::from_mins(10);
 
@@ -116,6 +123,8 @@ pub struct Settings {
     pub memory_reserve: u64,
     pub room_poll: SignedDuration,
     pub labels: tracker::LabelFilter,
+    pub run: Option<tracker::RunId>,
+    pub expects: BTreeMap<String, SignedDuration>,
 }
 
 impl Settings {
@@ -136,6 +145,8 @@ impl Settings {
             memory_reserve: jobs::DEFAULT_MEMORY_RESERVE,
             room_poll: DEFAULT_ROOM_POLL,
             labels: tracker::LabelFilter::default(),
+            run: None,
+            expects: BTreeMap::new(),
         }
     }
 }
@@ -200,6 +211,8 @@ pub enum Stop {
     NoProgram { kind: String },
     #[error(transparent)]
     PayloadMisfit(#[from] tracker::PayloadMisfit),
+    #[error("this attempt was called off and does not count: {why}")]
+    CalledOff { why: String },
     #[error(transparent)]
     Broken(Error),
 }
