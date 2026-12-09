@@ -136,7 +136,7 @@ impl std::str::FromStr for LabelChange {
 pub const LABEL_NAME_RULE: &str = "a label name is lowercase letters, digits and dashes, starting with a letter or digit, such as gpu or mage";
 
 pub fn is_label_name(name: &str) -> bool {
-    is_gate_name(name) && !name.starts_with('-')
+    is_lowercase_name(name) && !name.starts_with('-')
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize)]
@@ -201,13 +201,18 @@ pub struct Claim {
     pub attempt: u32,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Wait {
     Empty,
     QueueFull,
-    Blocked { in_flight: u32 },
-    OnlyOtherLabels { queued: u32 },
+    Blocked {
+        in_flight: u32,
+        open_questions: Vec<Asking>,
+    },
+    OnlyOtherLabels {
+        queued: u32,
+    },
 }
 
 impl Display for Wait {
@@ -218,13 +223,35 @@ impl Display for Wait {
                 f,
                 "the landing queue is full: tasks wait until the lander takes some"
             ),
-            Wait::Blocked { in_flight: 0 } => write!(
+            Wait::Blocked {
+                in_flight: 0,
+                open_questions,
+            } if open_questions.is_empty() => write!(
                 f,
-                "every queued task waits on a need that only the owner can meet now: pass its gate, or requeue, unpark or add the task it needs (tracker list shows what each waits on)"
+                "every queued task waits on a need that only the owner can meet now: requeue, unpark or add the task it needs (tracker list shows what each waits on)"
             ),
-            Wait::Blocked { in_flight } => write!(
+            Wait::Blocked {
+                in_flight: 0,
+                open_questions,
+            } => write!(
+                f,
+                "every queued task waits on a need that only the owner can meet now: answer or withdraw {}, or requeue, unpark or add the task it needs (tracker list shows what each waits on)",
+                listed(open_questions)
+            ),
+            Wait::Blocked {
+                in_flight,
+                open_questions,
+            } if open_questions.is_empty() => write!(
                 f,
                 "every queued task waits on a need: {in_flight} tasks being worked or landed may meet some"
+            ),
+            Wait::Blocked {
+                in_flight,
+                open_questions,
+            } => write!(
+                f,
+                "every queued task waits on a need: {in_flight} tasks being worked or landed may meet some, and the owner can answer or withdraw {}",
+                listed(open_questions)
             ),
             Wait::OnlyOtherLabels { queued } => write!(
                 f,
@@ -234,29 +261,89 @@ impl Display for Wait {
     }
 }
 
-pub const GATE_PREFIX: &str = "gate:";
-pub const GATE_NAME_RULE: &str =
-    "a gate name is lowercase letters, digits and dashes, such as api-review";
+fn listed(open_questions: &[Asking]) -> String {
+    open_questions
+        .iter()
+        .map(ToString::to_string)
+        .collect::<Vec<_>>()
+        .join(", ")
+}
 
-pub fn is_gate_name(name: &str) -> bool {
+pub const QUESTION_PREFIX: &str = "q:";
+pub const QUESTION_NAME_RULE: &str = "a question's name is lowercase letters, digits and dashes with at least one letter, such as api-review";
+pub const OPTION_KEY_RULE: &str = "an option's key is lowercase letters, digits and dashes, starting with a letter or digit, such as keep";
+
+fn is_lowercase_name(name: &str) -> bool {
     !name.is_empty()
         && name
             .chars()
             .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
 }
 
+pub fn is_question_name(name: &str) -> bool {
+    is_lowercase_name(name) && name.chars().any(|c| c.is_ascii_lowercase())
+}
+
+pub fn is_option_key(key: &str) -> bool {
+    is_lowercase_name(key) && !key.starts_with('-')
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize)]
+#[serde(transparent)]
+pub struct QuestionId(pub i64);
+
+impl Display for QuestionId {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}", self.0)
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum QuestionRef {
+    Id(QuestionId),
+    Name(String),
+}
+
+impl Display for QuestionRef {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            QuestionRef::Id(id) => write!(f, "{QUESTION_PREFIX}{id}"),
+            QuestionRef::Name(name) => write!(f, "{QUESTION_PREFIX}{name}"),
+        }
+    }
+}
+
+impl std::str::FromStr for QuestionRef {
+    type Err = String;
+
+    fn from_str(text: &str) -> Result<QuestionRef, String> {
+        let bare = text.strip_prefix(QUESTION_PREFIX).unwrap_or(text);
+        if let Ok(id) = bare.parse::<i64>() {
+            return Ok(QuestionRef::Id(QuestionId(id)));
+        }
+        if is_question_name(bare) {
+            Ok(QuestionRef::Name(bare.to_owned()))
+        } else {
+            Err(format!(
+                "{bare:?} is neither a question's id such as 4 nor its name: {QUESTION_NAME_RULE}"
+            ))
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum On {
     Task(TaskId),
-    Gate(String),
+    Question(QuestionRef),
 }
 
 impl Display for On {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             On::Task(id) => write!(f, "task {id}"),
-            On::Gate(name) => write!(f, "{GATE_PREFIX}{name}"),
+            On::Question(question) => write!(f, "{question}"),
         }
     }
 }
@@ -265,18 +352,35 @@ impl std::str::FromStr for On {
     type Err = String;
 
     fn from_str(text: &str) -> Result<On, String> {
-        if let Some(name) = text.strip_prefix(GATE_PREFIX) {
-            return if is_gate_name(name) {
-                Ok(On::Gate(name.to_owned()))
-            } else {
-                Err(format!("{name:?} is not a gate name: {GATE_NAME_RULE}"))
-            };
+        if text.starts_with(QUESTION_PREFIX) {
+            return text.parse().map(On::Question);
+        }
+        if let Some(name) = text.strip_prefix("gate:") {
+            return Err(format!(
+                "gates are questions now: write {QUESTION_PREFIX}{name} for the gate {name}"
+            ));
         }
         text.parse().map(|id| On::Task(TaskId(id))).map_err(|_| {
             format!(
-                "{text:?} is neither a task id such as 4 nor a gate such as {GATE_PREFIX}api-review"
+                "{text:?} is neither a task id such as 4 nor a question such as {QUESTION_PREFIX}api-review or {QUESTION_PREFIX}7"
             )
         })
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Resolved {
+    Answered,
+    Withdrawn,
+}
+
+impl Display for Resolved {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Resolved::Answered => write!(f, "answered"),
+            Resolved::Withdrawn => write!(f, "withdrawn"),
+        }
     }
 }
 
@@ -289,10 +393,11 @@ pub enum Needed {
         #[serde(serialize_with = "as_text")]
         state: State,
     },
-    Gate {
-        name: String,
+    Question {
+        id: QuestionId,
+        name: Option<String>,
         title: String,
-        passed: bool,
+        resolved: Option<Resolved>,
     },
 }
 
@@ -300,29 +405,40 @@ impl Needed {
     pub fn met(&self) -> bool {
         match self {
             Needed::Task { state, .. } => *state == State::Done,
-            Needed::Gate { passed, .. } => *passed,
+            Needed::Question { resolved, .. } => resolved.is_some(),
         }
     }
 
     pub fn on(&self) -> On {
         match self {
             Needed::Task { id, .. } => On::Task(*id),
-            Needed::Gate { name, .. } => On::Gate(name.clone()),
+            Needed::Question { id, name, .. } => On::Question(question_ref(*id, name.as_deref())),
         }
     }
+}
+
+pub(crate) fn question_ref(id: QuestionId, name: Option<&str>) -> QuestionRef {
+    name.map_or(QuestionRef::Id(id), |name| {
+        QuestionRef::Name(name.to_owned())
+    })
 }
 
 impl Display for Needed {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Needed::Task { id, title, state } => write!(f, "{title:?} (task {id}, {state})"),
-            Needed::Gate {
+            Needed::Question {
+                id,
                 name,
                 title,
-                passed,
+                resolved,
             } => {
-                let passed = if *passed { "passed" } else { "not passed" };
-                write!(f, "{title:?} ({GATE_PREFIX}{name}, {passed})")
+                let resolved = resolved.map_or_else(|| String::from("open"), |r| r.to_string());
+                write!(
+                    f,
+                    "{title:?} ({}, {resolved})",
+                    question_ref(*id, name.as_deref())
+                )
             }
         }
     }
@@ -335,19 +451,172 @@ pub struct Need {
     pub met: bool,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-pub struct Passed {
-    pub at: Timestamp,
-    pub note: String,
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, serde::Deserialize)]
+pub struct QuestionOption {
+    pub key: String,
+    pub label: String,
+    pub changes: String,
+}
+
+impl Display for QuestionOption {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{} {:?}: {}", self.key, self.label, self.changes)
+    }
+}
+
+impl std::str::FromStr for QuestionOption {
+    type Err = String;
+
+    fn from_str(text: &str) -> Result<QuestionOption, String> {
+        let shape = "an option is written key=label::what choosing it changes, such as keep=\"Keep it\"::\"nothing moves\"";
+        let (key, rest) = text
+            .split_once('=')
+            .ok_or_else(|| format!("{text:?} has no '=': {shape}"))?;
+        let (label, changes) = rest
+            .split_once("::")
+            .ok_or_else(|| format!("{text:?} has no '::': {shape}"))?;
+        if !is_option_key(key) {
+            return Err(format!("{key:?} is not an option key: {OPTION_KEY_RULE}"));
+        }
+        if label.is_empty() || changes.is_empty() {
+            return Err(format!(
+                "option {key}: both its label and what choosing it changes are needed: {shape}"
+            ));
+        }
+        Ok(QuestionOption {
+            key: key.to_owned(),
+            label: label.to_owned(),
+            changes: changes.to_owned(),
+        })
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+pub struct AskedBy {
+    pub task: TaskId,
+    pub attempt: u32,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-pub struct Gate {
-    pub name: String,
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum Resolution {
+    Answered {
+        at: Timestamp,
+        chosen: Option<String>,
+        note: String,
+    },
+    Withdrawn {
+        at: Timestamp,
+        note: String,
+    },
+}
+
+impl Resolution {
+    pub fn resolved(&self) -> Resolved {
+        match self {
+            Resolution::Answered { .. } => Resolved::Answered,
+            Resolution::Withdrawn { .. } => Resolved::Withdrawn,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Question {
+    pub id: QuestionId,
+    pub name: Option<String>,
     pub title: String,
+    pub detail: String,
+    pub options: Vec<QuestionOption>,
+    pub default: Option<String>,
+    pub asked_by: Option<AskedBy>,
     pub created_at: Timestamp,
-    pub passed: Option<Passed>,
+    pub resolution: Option<Resolution>,
     pub waiting: u32,
+}
+
+impl Question {
+    pub fn reference(&self) -> QuestionRef {
+        question_ref(self.id, self.name.as_deref())
+    }
+
+    pub fn option(&self, key: &str) -> Option<&QuestionOption> {
+        self.options.iter().find(|option| option.key == key)
+    }
+
+    pub fn keys(&self) -> String {
+        self.options
+            .iter()
+            .map(|option| option.key.as_str())
+            .collect::<Vec<_>>()
+            .join(", ")
+    }
+
+    pub fn resolution_text(&self) -> Option<String> {
+        self.resolution.as_ref().map(|resolution| match resolution {
+            Resolution::Answered {
+                at,
+                chosen: Some(key),
+                note,
+            } => match self.option(key) {
+                Some(option) => format!("answered {key} ({:?}) at {at}: {note}", option.label),
+                None => format!("answered {key} at {at}: {note}"),
+            },
+            Resolution::Answered {
+                at,
+                chosen: None,
+                note,
+            } => format!("answered at {at}: {note}"),
+            Resolution::Withdrawn { at, note } => format!("withdrawn at {at}: {note}"),
+        })
+    }
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct NewQuestion<'a> {
+    pub title: &'a str,
+    pub detail: &'a str,
+    pub name: Option<&'a str>,
+    pub options: &'a [QuestionOption],
+    pub default: Option<&'a str>,
+    pub asked_by: Option<AskedBy>,
+    pub blocks: &'a [TaskId],
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Settled {
+    pub question: Question,
+    pub released: Vec<Task>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum Reply {
+    Answered {
+        option: Option<QuestionOption>,
+        note: String,
+    },
+    Withdrawn {
+        note: String,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Answer {
+    pub question: QuestionId,
+    pub title: String,
+    pub reply: Reply,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Asking {
+    pub question: QuestionRef,
+    pub title: String,
+}
+
+impl Display for Asking {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{:?} ({})", self.title, self.question)
+    }
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]

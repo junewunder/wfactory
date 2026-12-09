@@ -146,9 +146,17 @@ Leases are timed by the wall clock, which runs on through a suspend: in GBAA's f
 
 After the sleep above: tidy, the fences and `held_by` judged a claim by its lease, apart from the task's state, though a lease cannot tell whether its holder lives. Now a claim is live exactly while its task is `claimed` at that attempt, and only Expire ends it. Lanes and the lander send it once the lease lapsed and the holder's name lock is free or missing, as the kernel leaves it however a lane died; a suspended or stalled lane still holds it. The lease bounds how long a dead lane's claim waits for a restart. The cost: a hung lane keeps its tasks until the owner kills it, better than taking work from a lane that only slept.
 
-## Needs and gates are rows, and claiming skips a task with an unmet need
+## Needs are rows, and claiming skips a task with an unmet need
 
-A task can need another task done or a gate passed before it is claimed. Each need is a row, and the claim takes the oldest queued task with none unmet: a guard on data, not a state. A `blocked` state would be a second copy of what the need rows say, free to disagree with them the moment a need is met. A gate is a row, like a step: it has one transition, passed, written once with its note and never undone. A lane run until empty waits while work in flight may meet a need, and stops when only the owner can.
+A task can need another task done or a question resolved before it is claimed. Each need is a row, and the claim takes the oldest queued task with none unmet: a guard on data, not a state. A `blocked` state would be a second copy of what the need rows say, free to disagree with them the moment a need is met. A lane run until empty waits while work in flight may meet a need, and stops when only the owner can.
+
+## A question is a row, and a gate is a question with no options
+
+What the owner is asked lives in one `question` table: a title, optional detail and options (each saying what choosing it changes), a default, who asked, and the answer or withdrawal, written once. A gate was the same fact, "the owner says something once and work waits on it", with nothing to choose, so it moved into this table rather than staying beside it; a third table would have followed for work the owner did by hand. Like a step, a question has one transition, written once and never undone, so it is a row with triggers, not a machine. A need on a question is met by either ending, since a withdrawn question has nothing left to wait for.
+
+## An answer stays on its question and reaches only the tasks that need it
+
+wfactory 1 copied each answer into a store of decisions, with scopes, expiry and a pruning routine one factory ran 960 times. Here a program reads `cx.answers()`: the resolved questions its task needs, read from the rows themselves, which never change once resolved, so a replay reads the same and no journal entry is needed. An answer that should bind all later work is put into the repo, as a check or a rule, by a task.
 
 ## A task that starts from a commit stores the commit, not a branch made at add
 

@@ -295,6 +295,11 @@ impl<'a> Cx<'a> {
         self.attempt
     }
 
+    pub fn answers(&self) -> Result<Vec<tracker::Answer>, Stop> {
+        tracker::answers(self.store.sql(), self.task.id)
+            .map_err(|error| Stop::Broken(Error::Tracker(error)))
+    }
+
     fn git(&self) -> git::Git {
         git::Git {
             limit: self.settings.git_limit,
