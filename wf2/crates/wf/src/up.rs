@@ -402,6 +402,6 @@ pub fn keep(
                 tracing::warn!(name: "keeper.failed", why = %error, "keeper.failed");
             }
         }
-        keeper.clock.sleep(KEEP_EVERY);
+        keeper.clock().sleep(KEEP_EVERY);
     }
 }

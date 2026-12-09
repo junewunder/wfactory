@@ -636,12 +636,7 @@ impl Factory {
             };
             hook(&mut hand)
         };
-        let mut keeper = lane::Keeper {
-            store: &mut store,
-            os: &os,
-            clock: &clock,
-            launch: &launch,
-        };
+        let mut keeper = lane::Keeper::new(&mut store, &os, &clock, &launch);
         let kept = crate::up::keep(&mut keeper, &mut run_on_down)?;
         tracing::info!(name: "keeper.ended", kept = ?kept, "keeper.ended");
         Ok(ExitCode::SUCCESS)

@@ -9,7 +9,7 @@ use store::Store;
 use tracker::{Run, RunId, Runs, Tracker};
 
 use crate::work::{CheckRunTag, StepTag};
-use crate::{Clock, Error};
+use crate::{Clock, Error, Stopwatch};
 
 pub const KEEPER_ACTOR: &str = "keeper";
 pub const DIES_FAST_WITHIN: SignedDuration = SignedDuration::from_mins(10);
@@ -88,10 +88,11 @@ impl std::fmt::Display for MemberTag {
 pub type Launch<'a> = &'a dyn Fn(Member, &Run) -> Request;
 
 pub struct Keeper<'a> {
-    pub store: &'a mut Store,
-    pub os: &'a dyn Os,
-    pub clock: &'a dyn Clock,
-    pub launch: Launch<'a>,
+    store: &'a mut Store,
+    os: &'a dyn Os,
+    clock: &'a dyn Clock,
+    launch: Launch<'a>,
+    grace: Option<(RunId, Timestamp, Stopwatch)>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -115,12 +116,12 @@ impl Seen {
         self.latest().is_some_and(|job| !job.state.is_final())
     }
 
-    fn fast_deaths(&self) -> Vec<&Job> {
+    fn fast_deaths(&self, since: Timestamp) -> Vec<&Job> {
         self.jobs
             .iter()
             .rev()
             .take(FAST_DEATHS_TO_LEAVE_DOWN)
-            .filter(|job| died_fast(job))
+            .filter(|job| job.launched_at >= since && died_fast(job))
             .collect()
     }
 }
@@ -143,7 +144,45 @@ fn how_it_ended(job: &Job) -> String {
     )
 }
 
-impl Keeper<'_> {
+impl<'a> Keeper<'a> {
+    pub fn new(
+        store: &'a mut Store,
+        os: &'a dyn Os,
+        clock: &'a dyn Clock,
+        launch: Launch<'a>,
+    ) -> Keeper<'a> {
+        Keeper {
+            store,
+            os,
+            clock,
+            launch,
+            grace: None,
+        }
+    }
+
+    pub fn clock(&self) -> &dyn Clock {
+        self.clock
+    }
+
+    fn past_grace(&mut self, run: &Run) -> bool {
+        let Some(until) = run.until else {
+            self.grace = None;
+            return false;
+        };
+        if !run.past_until(self.clock.now()) {
+            self.grace = None;
+            return false;
+        }
+        let watch = match self.grace {
+            Some((id, since, watch)) if id == run.id && since == until => watch,
+            _ => {
+                let watch = Stopwatch::since(self.clock, until);
+                self.grace = Some((run.id, until, watch));
+                watch
+            }
+        };
+        watch.elapsed(self.clock) >= run.grace
+    }
     pub fn keep(&mut self, on_down: &mut dyn FnMut() -> Result<(), String>) -> Result<Kept, Error> {
         let Some(run) = Runs::new(self.store).open_run()? else {
             return Ok(Kept::NoRun);
@@ -153,7 +192,8 @@ impl Keeper<'_> {
         let now = self.clock.now();
         let mut seen = self.members(&run, now)?;
         let held = self.held_by_lanes()?;
-        if run.past_grace(now) {
+        let past_grace = self.past_grace(&run);
+        if past_grace {
             self.stop_overrunning(&held, now)?;
         }
         let mut lanes: Vec<u32> = (1..=run.lanes).collect();
@@ -170,7 +210,7 @@ impl Keeper<'_> {
             .iter()
             .any(|(member, seen)| matches!(member, Member::Lane(_)) && seen.alive());
         let lander_wanted = !run.left_down.contains_key(&LANDER_SEAT)
-            && !run.past_grace(now)
+            && !past_grace
             && (!run.past_until(now) || lanes_alive || !crate::nothing_to_land(self.store)?);
         let lander = seen.entry(Member::Lander).or_default().clone();
         if lander.alive() && !lander_wanted {
@@ -301,7 +341,7 @@ impl Keeper<'_> {
         if !wanted || found.alive() {
             return Ok(());
         }
-        let deaths = found.fast_deaths();
+        let deaths = found.fast_deaths(run.upped_at);
         if deaths.len() >= FAST_DEATHS_TO_LEAVE_DOWN {
             let hows: Vec<String> = deaths.iter().map(|job| how_it_ended(job)).collect();
             let output = deaths
@@ -327,6 +367,11 @@ impl Keeper<'_> {
             tag: Some(tag.to_string()),
             ..(self.launch)(member, run)
         };
+        std::fs::create_dir_all(&request.output_dir).map_err(|source| Error::Io {
+            what: "create",
+            path: request.output_dir.clone(),
+            source,
+        })?;
         let job = Jobs::new(self.store, self.os).launch(&request, KEEPER_ACTOR, now)?;
         tracing::info!(
             name: "keeper.started",

@@ -97,8 +97,6 @@ fn down_brings_the_stop_time_to_now_and_now_skips_the_grace_and_a_closed_run_sta
         (down.until, down.grace),
         (Some(at(30)), tracker::DEFAULT_GRACE)
     );
-    assert!(!down.past_grace(at(49)));
-    assert!(down.past_grace(at(50)));
     let now = runs.down(true, at(31)).unwrap();
     assert_eq!(
         (now.until, now.grace),

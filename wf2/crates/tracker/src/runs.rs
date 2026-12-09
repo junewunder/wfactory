@@ -30,6 +30,7 @@ pub struct LeftDown {
 pub struct Run {
     pub id: RunId,
     pub started_at: Timestamp,
+    pub upped_at: Timestamp,
     pub lanes: u32,
     pub only: Vec<String>,
     pub until: Option<Timestamp>,
@@ -76,15 +77,6 @@ impl Run {
 
     pub fn past_until(&self, now: Timestamp) -> bool {
         self.until.is_some_and(|until| now >= until)
-    }
-
-    pub fn grace_ends(&self) -> Option<Timestamp> {
-        self.until
-            .map(|until| until.checked_add(self.grace).unwrap_or(until))
-    }
-
-    pub fn past_grace(&self, now: Timestamp) -> bool {
-        self.grace_ends().is_some_and(|ends| now >= ends)
     }
 
     pub fn stops_claiming(&self, lane: u32, now: Timestamp) -> Option<StopsClaiming> {
@@ -166,7 +158,7 @@ impl<'store> Runs<'store> {
             None => {
                 let lanes = up.lanes.ok_or(Error::FirstUpNeedsLanes)?;
                 change.sql().execute(
-                    "INSERT INTO run (started_at, lanes, only_labels, until, grace_ms) VALUES (?1, ?2, ?3, ?4, ?5)",
+                    "INSERT INTO run (started_at, upped_at, lanes, only_labels, until, grace_ms) VALUES (?1, ?1, ?2, ?3, ?4, ?5)",
                     params![
                         now.as_millisecond(),
                         lanes,
@@ -180,8 +172,9 @@ impl<'store> Runs<'store> {
             Some(run) => {
                 change.sql().execute(
                     "UPDATE run SET lanes = coalesce(?2, lanes), only_labels = coalesce(?3, only_labels),
-                       until = coalesce(?4, until), grace_ms = coalesce(?5, grace_ms) WHERE id = ?1",
-                    params![run.id.0, up.lanes, only, until, grace],
+                       until = coalesce(?4, until), grace_ms = coalesce(?5, grace_ms),
+                       upped_at = max(?6, started_at) WHERE id = ?1",
+                    params![run.id.0, up.lanes, only, until, grace, now.as_millisecond()],
                 )?;
                 change.sql().execute(
                     "DELETE FROM lane_left_down WHERE run = ?1",
@@ -353,7 +346,7 @@ pub fn queued_kinds(conn: &Connection) -> Result<Vec<String>, Error> {
         .collect::<Result<_, _>>()?)
 }
 
-const RUN_COLUMNS: &str = "id, started_at, lanes, only_labels, until, grace_ms, ended_at";
+const RUN_COLUMNS: &str = "id, started_at, lanes, only_labels, until, grace_ms, ended_at, upped_at";
 
 fn open_run(conn: &Connection) -> Result<Option<Run>, Error> {
     let id: Option<i64> = conn
@@ -405,10 +398,12 @@ fn read(row: &Row<'_>) -> rusqlite::Result<Result<Run, Error>> {
     let until: Option<i64> = row.get(4)?;
     let grace: i64 = row.get(5)?;
     let ended_at: Option<i64> = row.get(6)?;
+    let upped_at: i64 = row.get(7)?;
     Ok((|| {
         Ok(Run {
             id,
             started_at: corrupt_time(id, "started_at", started_at)?,
+            upped_at: corrupt_time(id, "upped_at", upped_at)?,
             lanes: corrupt_count(id, "lanes", lanes)?,
             only: serde_json::from_str(&only).map_err(|_| Error::CorruptRun {
                 id,

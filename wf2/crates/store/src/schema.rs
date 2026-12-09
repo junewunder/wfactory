@@ -297,12 +297,14 @@ const VERSION_9: &str = "
 CREATE TABLE run (
   id INTEGER PRIMARY KEY,
   started_at INTEGER NOT NULL,
+  upped_at INTEGER NOT NULL,
   lanes INTEGER NOT NULL CHECK (lanes >= 0),
   only_labels TEXT NOT NULL DEFAULT '[]' CHECK (json_valid(only_labels) AND json_type(only_labels) = 'array'),
   until INTEGER,
   grace_ms INTEGER NOT NULL CHECK (grace_ms >= 0),
   ended_at INTEGER,
-  CHECK (ended_at IS NULL OR ended_at >= started_at)
+  CHECK (ended_at IS NULL OR ended_at >= started_at),
+  CHECK (upped_at >= started_at)
 ) STRICT;
 CREATE UNIQUE INDEX run_one_open ON run((ended_at IS NULL)) WHERE ended_at IS NULL;
 CREATE TRIGGER run_closes_once BEFORE UPDATE ON run
@@ -1051,22 +1053,23 @@ mod tests {
     fn one_run_is_open_at_a_time_and_a_closed_run_never_changes() {
         let (_dir, conn) = fresh();
         conn.execute(
-            "INSERT INTO run (started_at, lanes, grace_ms) VALUES (0, 2, 0)",
+            "INSERT INTO run (started_at, upped_at, lanes, grace_ms) VALUES (0, 0, 2, 0)",
             [],
         )
         .unwrap();
         assert!(
             refused(
                 &conn,
-                "INSERT INTO run (started_at, lanes, grace_ms) VALUES (1, 1, 0)"
+                "INSERT INTO run (started_at, upped_at, lanes, grace_ms) VALUES (1, 1, 1, 0)"
             )
             .contains("UNIQUE"),
             "a second open run"
         );
         for sql in [
-            "INSERT INTO run (started_at, lanes, grace_ms, ended_at) VALUES (5, 1, 0, 4)",
-            "INSERT INTO run (started_at, lanes, grace_ms, only_labels, ended_at) VALUES (0, 1, 0, '{}', 1)",
-            "INSERT INTO run (started_at, lanes, grace_ms, ended_at) VALUES (0, -1, 0, 1)",
+            "INSERT INTO run (started_at, upped_at, lanes, grace_ms, ended_at) VALUES (5, 5, 1, 0, 4)",
+            "INSERT INTO run (started_at, upped_at, lanes, grace_ms, only_labels, ended_at) VALUES (0, 0, 1, 0, '{}', 1)",
+            "INSERT INTO run (started_at, upped_at, lanes, grace_ms, ended_at) VALUES (0, 0, -1, 0, 1)",
+            "INSERT INTO run (started_at, upped_at, lanes, grace_ms, ended_at) VALUES (5, 4, 1, 0, 6)",
             "INSERT INTO lane_left_down (run, lane, why, at) VALUES (1, -1, 'x', 0)",
             "INSERT INTO attempt_not_counted (task, attempt, why, at) VALUES (1, 1, '', 0)",
         ] {
@@ -1081,7 +1084,7 @@ mod tests {
             "a closed run"
         );
         conn.execute(
-            "INSERT INTO run (started_at, lanes, grace_ms) VALUES (11, 1, 0)",
+            "INSERT INTO run (started_at, upped_at, lanes, grace_ms) VALUES (11, 11, 1, 0)",
             [],
         )
         .unwrap();
