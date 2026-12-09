@@ -442,15 +442,17 @@ fn a_hand_corrupted_state_fails_to_load_with_a_typed_error() {
 fn a_newer_schema_is_refused() {
     let db = Db::new();
     drop(db.store());
-    db.raw().pragma_update(None, "user_version", 4).unwrap();
+    let newer = store::SCHEMA_VERSION + 1;
+    db.raw().pragma_update(None, "user_version", newer).unwrap();
     let refused = Store::open(&db.path, Uuid::from_u128(1)).err().unwrap();
-    assert!(matches!(
-        refused,
-        store::Error::SchemaTooNew {
-            found: 4,
-            supported: 3
-        }
-    ));
+    assert!(
+        matches!(
+            refused,
+            store::Error::SchemaTooNew { found, supported }
+                if found == newer && supported == store::SCHEMA_VERSION
+        ),
+        "{refused:?}"
+    );
 }
 
 #[test]

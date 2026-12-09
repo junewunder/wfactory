@@ -3,12 +3,15 @@ use std::process::ExitCode;
 
 use anyhow::Context;
 use jiff::{SignedDuration, Timestamp};
+use machines::task::State;
 use serde::{Serialize, Serializer};
 use serde_json::{Map, Value};
 use store::Store;
-use tracker::{Candidate, Claim, Task, TaskId, Tracker, Transition, Wait};
+use tracker::{
+    Candidate, Claim, Gate, Need, Needed, NewTask, Task, TaskId, Tracker, Transition, Wait,
+};
 
-use crate::cli::{Command, ReportCommand, TrackerCommand};
+use crate::cli::{Command, GateCommand, ReportCommand, TrackerCommand};
 use crate::logging::log_path;
 use crate::output::{Output, Render};
 
@@ -131,31 +134,84 @@ fn execute_tracker(
     out: Output,
 ) -> anyhow::Result<()> {
     match command {
-        TrackerCommand::Add { title, body, kind } => {
-            let id = tracker(state_dir, now, |tracker| {
-                tracker.add(title, body, kind, now)
+        TrackerCommand::Add {
+            title,
+            body,
+            kind,
+            needs,
+        } => {
+            let (id, needs) = tracker(state_dir, now, |tracker| {
+                let id = tracker.add_task(
+                    &NewTask {
+                        title,
+                        body,
+                        kind,
+                        needs,
+                    },
+                    now,
+                )?;
+                Ok((id, tracker.needs(id)?))
             })?;
             out.show(&Added {
                 id,
                 title: title.clone(),
                 kind: kind.clone(),
+                needs,
             })
         }
         TrackerCommand::List { state } => {
-            out.show(&TaskTable(tracker(state_dir, now, |tracker| {
-                tracker.list(*state)
-            })?))
+            let (tasks, needs) = tracker(state_dir, now, |tracker| {
+                Ok((tracker.list(*state)?, tracker.all_needs()?))
+            })?;
+            out.show(&TaskTable(
+                tasks
+                    .into_iter()
+                    .map(|task| Listed {
+                        waits_on: waits_on(&task, &needs),
+                        task,
+                    })
+                    .collect(),
+            ))
         }
         TrackerCommand::Show { id } => {
-            let (task, transitions, candidates) = tracker(state_dir, now, |tracker| {
+            let (task, transitions, candidates, needs) = tracker(state_dir, now, |tracker| {
                 let (task, transitions) = tracker.show(TaskId(*id))?;
-                Ok((task, transitions, tracker.candidates(TaskId(*id))?))
+                Ok((
+                    task,
+                    transitions,
+                    tracker.candidates(TaskId(*id))?,
+                    tracker.needs(TaskId(*id))?,
+                ))
             })?;
             out.show(&Shown {
                 task,
+                needs,
                 transitions,
                 candidates,
             })
+        }
+        TrackerCommand::Need { id, on } => out.show(&NeedsOf {
+            task: TaskId(*id),
+            needs: tracker(state_dir, now, |tracker| tracker.need(TaskId(*id), on))?,
+        }),
+        TrackerCommand::Unneed { id, on } => out.show(&NeedsOf {
+            task: TaskId(*id),
+            needs: tracker(state_dir, now, |tracker| tracker.unneed(TaskId(*id), on))?,
+        }),
+        TrackerCommand::Gate(GateCommand::Add { name, title }) => {
+            out.show(&GateAdded(tracker(state_dir, now, |tracker| {
+                tracker.add_gate(name, title, now)
+            })?))
+        }
+        TrackerCommand::Gate(GateCommand::Pass { name, note }) => {
+            out.show(&GatePassed(tracker(state_dir, now, |tracker| {
+                tracker.pass_gate(name, note, now)
+            })?))
+        }
+        TrackerCommand::Gate(GateCommand::List) => {
+            out.show(&GateTable(tracker(state_dir, now, |tracker| {
+                tracker.gates()
+            })?))
         }
         TrackerCommand::Claim { holder, ttl } => {
             let mut store = open_store(state_dir, now)?;
@@ -289,17 +345,124 @@ struct Added {
     id: TaskId,
     title: String,
     kind: String,
+    needs: Vec<Need>,
 }
 
 impl Render for Added {
     fn human(&self) -> String {
-        format!("added task {}: {}", self.id, self.title)
+        let mut lines = vec![format!("added task {}: {}", self.id, self.title)];
+        lines.extend(self.needs.iter().map(need_line));
+        lines.join("\n")
+    }
+}
+
+fn need_line(need: &Need) -> String {
+    if need.met {
+        format!("needed {}, met", need.on)
+    } else {
+        format!("waits on {}", need.on)
+    }
+}
+
+fn waits_on(task: &Task, needs: &[Need]) -> Vec<Needed> {
+    if task.state != State::Queued {
+        return Vec::new();
+    }
+    needs
+        .iter()
+        .filter(|need| need.task == task.id && !need.met)
+        .map(|need| need.on.clone())
+        .collect()
+}
+
+#[derive(Debug, Serialize)]
+struct NeedsOf {
+    task: TaskId,
+    needs: Vec<Need>,
+}
+
+impl Render for NeedsOf {
+    fn human(&self) -> String {
+        if self.needs.is_empty() {
+            return format!("task {} needs nothing", self.task);
+        }
+        self.needs
+            .iter()
+            .map(|need| format!("task {}: {}", self.task, need_line(need)))
+            .collect::<Vec<_>>()
+            .join("\n")
     }
 }
 
 #[derive(Debug, Serialize)]
 #[serde(transparent)]
-struct TaskTable(Vec<Task>);
+struct GateAdded(Gate);
+
+impl Render for GateAdded {
+    fn human(&self) -> String {
+        format!(
+            "added gate {}: {}; tasks name it as {}{} in --needs",
+            self.0.name,
+            self.0.title,
+            tracker::GATE_PREFIX,
+            self.0.name
+        )
+    }
+}
+
+#[derive(Debug, Serialize)]
+#[serde(transparent)]
+struct GatePassed(Gate);
+
+impl Render for GatePassed {
+    fn human(&self) -> String {
+        let note = self
+            .0
+            .passed
+            .as_ref()
+            .map_or("", |passed| passed.note.as_str());
+        format!("passed gate {} ({}): {note}", self.0.name, self.0.title)
+    }
+}
+
+#[derive(Debug, Serialize)]
+#[serde(transparent)]
+struct GateTable(Vec<Gate>);
+
+impl Render for GateTable {
+    fn human(&self) -> String {
+        let mut rows = vec![[
+            String::from("NAME"),
+            String::from("PASSED"),
+            String::from("WAITING"),
+            String::from("TITLE"),
+        ]];
+        for gate in &self.0 {
+            rows.push([
+                gate.name.clone(),
+                gate.passed.as_ref().map_or_else(
+                    || String::from("not passed"),
+                    |passed| passed.at.to_string(),
+                ),
+                gate.waiting.to_string(),
+                gate.title.clone(),
+            ]);
+        }
+        table(&rows)
+    }
+}
+
+#[derive(Debug, Serialize)]
+struct Listed {
+    #[serde(flatten)]
+    task: Task,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    waits_on: Vec<Needed>,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(transparent)]
+struct TaskTable(Vec<Listed>);
 
 impl Render for TaskTable {
     fn human(&self) -> String {
@@ -313,7 +476,7 @@ impl Render for TaskTable {
             String::from("CANDIDATE"),
             String::from("TITLE"),
         ]];
-        for task in &self.0 {
+        for Listed { task, .. } in &self.0 {
             rows.push([
                 task.id.to_string(),
                 task.state.to_string(),
@@ -326,7 +489,19 @@ impl Render for TaskTable {
                 task.title.clone(),
             ]);
         }
-        table(&rows)
+        let rendered = table(&rows);
+        let mut lines = rendered.lines();
+        let mut shown: Vec<String> = lines.next().map(String::from).into_iter().collect();
+        for (listed, line) in self.0.iter().zip(lines) {
+            shown.push(line.to_owned());
+            shown.extend(
+                listed
+                    .waits_on
+                    .iter()
+                    .map(|needed| format!("    waits on {needed}")),
+            );
+        }
+        shown.join("\n")
     }
 }
 
@@ -380,6 +555,7 @@ fn describe(task: &Task) -> String {
 #[derive(Debug, Serialize)]
 struct Shown {
     task: Task,
+    needs: Vec<Need>,
     transitions: Vec<Transition>,
     candidates: Vec<Candidate>,
 }
@@ -411,6 +587,7 @@ impl Render for Shown {
             format!("kind: {}", self.task.kind),
             format!("created: {}", self.task.created_at),
         ];
+        lines.extend(self.needs.iter().map(need_line));
         if !self.task.body.is_empty() {
             lines.push(String::new());
             lines.push(self.task.body.clone());

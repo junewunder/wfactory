@@ -111,16 +111,17 @@ fn a_newer_schema_is_refused() {
     drop(Store::open(&db.path, id(1)).unwrap());
     rusqlite::Connection::open(&db.path)
         .unwrap()
-        .pragma_update(None, "user_version", 4)
+        .pragma_update(None, "user_version", store::SCHEMA_VERSION + 1)
         .unwrap();
     let refused = Store::open(&db.path, id(1)).err().unwrap();
-    assert!(matches!(
-        refused,
-        Error::SchemaTooNew {
-            found: 4,
-            supported: 3
-        }
-    ));
+    assert!(
+        matches!(
+            refused,
+            Error::SchemaTooNew { found, supported }
+                if found == store::SCHEMA_VERSION + 1 && supported == store::SCHEMA_VERSION
+        ),
+        "{refused:?}"
+    );
 }
 
 #[test]

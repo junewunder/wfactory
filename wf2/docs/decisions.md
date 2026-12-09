@@ -145,3 +145,7 @@ Leases are timed by the wall clock, which runs on through a suspend: in GBAA's f
 ## A claim ends only by a transition, and never while its lane is alive
 
 After the sleep above: tidy, the fences and `held_by` judged a claim by its lease, apart from the task's state, though a lease cannot tell whether its holder lives. Now a claim is live exactly while its task is `claimed` at that attempt, and only Expire ends it. Lanes and the lander send it once the lease lapsed and the holder's name lock is free or missing, as the kernel leaves it however a lane died; a suspended or stalled lane still holds it. The lease bounds how long a dead lane's claim waits for a restart. The cost: a hung lane keeps its tasks until the owner kills it, better than taking work from a lane that only slept.
+
+## Needs and gates are rows, and claiming skips a task with an unmet need
+
+A task can need another task done or a gate passed before it is claimed. Each need is a row, and the claim takes the oldest queued task with none unmet: a guard on data, not a state. A `blocked` state would be a second copy of what the need rows say, free to disagree with them the moment a need is met. A gate is a row, like a step: it has one transition, passed, written once with its note and never undone. A lane run until empty waits while work in flight may meet a need, and stops when only the owner can.

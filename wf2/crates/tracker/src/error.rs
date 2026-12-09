@@ -1,7 +1,7 @@
 use machines::Illegal;
 use machines::task::State;
 
-use crate::{CandidateId, TaskId};
+use crate::{CandidateId, GATE_NAME_RULE, On, TaskId};
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
@@ -47,6 +47,45 @@ pub enum Error {
     },
     #[error("candidate {0}: no such candidate")]
     NoSuchCandidate(CandidateId),
+    #[error("{0:?} is not a gate name: {GATE_NAME_RULE}")]
+    BadGateName(String),
+    #[error("a gate needs a title that is not empty")]
+    EmptyGateTitle,
+    #[error("a gate named {0} already exists: `tracker gate list` shows it")]
+    GateExists(String),
+    #[error(
+        "no gate named {0}: `tracker gate list` shows the gates and `tracker gate add` adds one"
+    )]
+    NoSuchGate(String),
+    #[error("passing a gate needs a note saying why it is passed")]
+    EmptyPassNote,
+    #[error("gate {name} was passed at {at}: {note}; a gate is passed once and stays passed")]
+    AlreadyPassed {
+        name: String,
+        at: jiff::Timestamp,
+        note: String,
+    },
+    #[error("gate {name}: column {column} holds {value:?}, which is not a valid value")]
+    CorruptGate {
+        name: String,
+        column: &'static str,
+        value: String,
+    },
+    #[error("task {id} {title:?} cannot need itself")]
+    NeedsItself { id: TaskId, title: String },
+    #[error(
+        "task {id} {title:?} cannot need task {on} {on_title:?}: task {on} already needs task {id}, directly or through other tasks, so neither could ever start"
+    )]
+    NeedCycle {
+        id: TaskId,
+        title: String,
+        on: TaskId,
+        on_title: String,
+    },
+    #[error("task {id} already needs {on}")]
+    AlreadyNeeds { id: TaskId, on: On },
+    #[error("task {id} does not need {on}")]
+    NoSuchNeed { id: TaskId, on: On },
     #[error(transparent)]
     Store(store::Error),
     #[error("the state database: {0}")]

@@ -8,7 +8,7 @@ use crate::{BUSY_TIMEOUT, Error};
 
 const OPEN_RETRY: Duration = Duration::from_millis(20);
 
-pub const VERSION: i64 = 3;
+pub const VERSION: i64 = 4;
 
 pub const STORE_ID_KEY: &str = "store_id";
 
@@ -116,6 +116,51 @@ END;
 PRAGMA user_version = 3;
 ";
 
+const VERSION_4: &str = "
+CREATE TABLE gate (
+  id INTEGER PRIMARY KEY,
+  name TEXT NOT NULL UNIQUE CHECK (length(name) > 0 AND name NOT GLOB '*[^a-z0-9-]*'),
+  title TEXT NOT NULL CHECK (length(title) > 0),
+  created_at INTEGER NOT NULL,
+  passed_at INTEGER,
+  passed_note TEXT CHECK (passed_note IS NULL OR length(passed_note) > 0),
+  CHECK ((passed_at IS NULL) = (passed_note IS NULL))
+) STRICT;
+CREATE TRIGGER gate_starts_closed BEFORE INSERT ON gate
+WHEN NEW.passed_at IS NOT NULL OR NEW.passed_note IS NOT NULL
+BEGIN
+  SELECT RAISE(ABORT, 'a gate is added closed: insert it with no passed_at and no passed_note, and pass it later');
+END;
+CREATE TRIGGER gate_passes_once BEFORE UPDATE OF passed_at, passed_note ON gate
+WHEN OLD.passed_at IS NOT NULL OR OLD.passed_note IS NOT NULL
+BEGIN
+  SELECT RAISE(ABORT, 'a passed gate stays passed with its note: a gate is passed once and never closed again');
+END;
+CREATE TRIGGER gate_keeps_its_name BEFORE UPDATE OF name ON gate
+BEGIN
+  SELECT RAISE(ABORT, 'a gate keeps its name: tasks name it in their needs');
+END;
+CREATE TABLE need (
+  id INTEGER PRIMARY KEY,
+  task INTEGER NOT NULL REFERENCES task(id),
+  on_task INTEGER REFERENCES task(id),
+  on_gate INTEGER REFERENCES gate(id),
+  CHECK ((on_task IS NULL) != (on_gate IS NULL)),
+  CHECK (on_task IS NULL OR on_task != task),
+  UNIQUE (task, on_task),
+  UNIQUE (task, on_gate)
+) STRICT;
+CREATE INDEX need_on_task ON need(on_task);
+CREATE INDEX need_on_gate ON need(on_gate);
+CREATE VIEW unmet_need AS
+  SELECT need.id, need.task, need.on_task, need.on_gate FROM need
+  LEFT JOIN task AS needed ON needed.id = need.on_task
+  LEFT JOIN gate ON gate.id = need.on_gate
+  WHERE (need.on_task IS NOT NULL AND needed.state != 'done')
+     OR (need.on_gate IS NOT NULL AND gate.passed_at IS NULL);
+PRAGMA user_version = 4;
+";
+
 pub fn open(path: &Path, id_if_new: Uuid) -> Result<(Connection, Uuid), Error> {
     let tries = BUSY_TIMEOUT.as_millis() / OPEN_RETRY.as_millis();
     let mut tried = 0;
@@ -153,12 +198,18 @@ fn migrate(conn: &mut Connection, id_if_new: Uuid) -> Result<Uuid, Error> {
             )?;
             tx.execute_batch(VERSION_2)?;
             tx.execute_batch(VERSION_3)?;
+            tx.execute_batch(VERSION_4)?;
         }
         1 => {
             tx.execute_batch(VERSION_2)?;
             tx.execute_batch(VERSION_3)?;
+            tx.execute_batch(VERSION_4)?;
         }
-        2 => tx.execute_batch(VERSION_3)?,
+        2 => {
+            tx.execute_batch(VERSION_3)?;
+            tx.execute_batch(VERSION_4)?;
+        }
+        3 => tx.execute_batch(VERSION_4)?,
         VERSION => {}
         found if found > VERSION => {
             return Err(Error::SchemaTooNew {
@@ -193,7 +244,7 @@ mod tests {
     use rusqlite::{Connection, params};
     use uuid::Uuid;
 
-    use super::{STORE_ID_KEY, VERSION, VERSION_1, VERSION_2, open};
+    use super::{STORE_ID_KEY, VERSION, VERSION_1, VERSION_2, VERSION_3, open};
 
     #[test]
     fn a_file_at_version_1_gains_the_candidate_table_and_keeps_its_tasks() {
@@ -264,5 +315,139 @@ mod tests {
             conn.execute("UPDATE effect SET result = '2', ended_at = 1", [])
                 .is_err()
         );
+    }
+
+    fn fresh() -> (tempfile::TempDir, Connection) {
+        let dir = tempfile::tempdir().unwrap();
+        let (conn, _) = open(&dir.path().join("state.db"), Uuid::from_u128(8)).unwrap();
+        conn.execute(
+            "INSERT INTO task (title, state, created_at) VALUES ('a', 'queued', 0), ('b', 'queued', 0)",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO gate (name, title, created_at) VALUES ('api-review', 'The API is reviewed', 0)",
+            [],
+        )
+        .unwrap();
+        (dir, conn)
+    }
+
+    fn refused(conn: &Connection, sql: &str) -> String {
+        conn.execute(sql, [])
+            .map(|changed| format!("changed {changed} rows"))
+            .unwrap_err()
+            .to_string()
+    }
+
+    #[test]
+    fn a_gate_is_passed_once_with_its_note_and_never_closed_again() {
+        let (_dir, conn) = fresh();
+        assert!(
+            refused(&conn, "UPDATE gate SET passed_at = 5").contains("CHECK"),
+            "a pass needs its note"
+        );
+        assert!(refused(
+            &conn,
+            "INSERT INTO gate (name, title, created_at, passed_at, passed_note) VALUES ('open', 'Open', 0, 1, 'why')"
+        )
+        .contains("a gate is added closed"));
+        conn.execute(
+            "UPDATE gate SET passed_at = 5, passed_note = 'reviewed by the owner'",
+            [],
+        )
+        .unwrap();
+        for sql in [
+            "UPDATE gate SET passed_at = NULL, passed_note = NULL",
+            "UPDATE gate SET passed_at = 6",
+            "UPDATE gate SET passed_note = 'changed my mind'",
+        ] {
+            assert!(
+                refused(&conn, sql).contains("a passed gate stays passed"),
+                "{sql}"
+            );
+        }
+        assert!(refused(&conn, "UPDATE gate SET name = 'other'").contains("keeps its name"));
+        assert!(
+            refused(
+                &conn,
+                "INSERT INTO gate (name, title, created_at) VALUES ('Has Caps', 'x', 0)"
+            )
+            .contains("CHECK")
+        );
+    }
+
+    #[test]
+    fn a_need_names_exactly_one_existing_task_or_gate_once_and_never_its_own_task() {
+        let (_dir, conn) = fresh();
+        conn.execute("INSERT INTO need (task, on_task) VALUES (2, 1)", [])
+            .unwrap();
+        conn.execute("INSERT INTO need (task, on_gate) VALUES (2, 1)", [])
+            .unwrap();
+        for sql in [
+            "INSERT INTO need (task, on_task) VALUES (2, 1)",
+            "INSERT INTO need (task, on_gate) VALUES (2, 1)",
+            "INSERT INTO need (task) VALUES (2)",
+            "INSERT INTO need (task, on_task, on_gate) VALUES (1, 2, 1)",
+            "INSERT INTO need (task, on_task) VALUES (1, 1)",
+            "INSERT INTO need (task, on_task) VALUES (1, 9)",
+            "INSERT INTO need (task, on_gate) VALUES (1, 9)",
+        ] {
+            refused(&conn, sql);
+        }
+        let unmet: i64 = conn
+            .query_row(
+                "SELECT count(*) FROM unmet_need WHERE task = 2",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(unmet, 2);
+        conn.execute("UPDATE task SET state = 'done' WHERE id = 1", [])
+            .unwrap();
+        conn.execute("UPDATE gate SET passed_at = 1, passed_note = 'ok'", [])
+            .unwrap();
+        let unmet: i64 = conn
+            .query_row("SELECT count(*) FROM unmet_need", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(unmet, 0);
+    }
+
+    #[test]
+    fn a_file_at_version_3_gains_needs_and_gates_and_keeps_its_tasks() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("state.db");
+        let old = Connection::open(&path).unwrap();
+        old.execute_batch(VERSION_1).unwrap();
+        old.execute_batch(VERSION_2).unwrap();
+        old.execute_batch(VERSION_3).unwrap();
+        old.execute(
+            "INSERT INTO meta (key, value) VALUES (?1, ?2)",
+            params![STORE_ID_KEY, Uuid::from_u128(7).to_string()],
+        )
+        .unwrap();
+        old.execute(
+            "INSERT INTO task (title, state, created_at) VALUES ('kept', 'queued', 0)",
+            [],
+        )
+        .unwrap();
+        drop(old);
+        let (conn, _) = open(&path, Uuid::from_u128(8)).unwrap();
+        let version: i64 = conn
+            .pragma_query_value(None, "user_version", |row| row.get(0))
+            .unwrap();
+        assert_eq!(version, VERSION);
+        let kept: String = conn
+            .query_row("SELECT title FROM task", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(kept, "kept");
+        let (needs, gates): (i64, i64) = conn
+            .query_row(
+                "SELECT (SELECT count(*) FROM need), (SELECT count(*) FROM gate)",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!((needs, gates), (0, 0));
     }
 }

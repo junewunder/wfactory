@@ -291,3 +291,115 @@ fn recall_is_an_owner_verb_that_refuses_a_task_not_being_landed() {
         "{stderr}"
     );
 }
+
+#[test]
+fn needs_and_gates_round_trip_through_the_binary() {
+    let temp = tempfile::tempdir().unwrap();
+    let state_dir = temp.path();
+    let text = |output: Output| String::from_utf8(output.stdout).unwrap();
+    let added = text(wf(
+        state_dir,
+        &[
+            "tracker",
+            "gate",
+            "add",
+            "api-review",
+            "The owner reviewed the API",
+        ],
+    ));
+    assert!(added.starts_with("added gate api-review"), "{added}");
+    wf(state_dir, &["tracker", "add", "Fold parameter copies"]);
+    let second = text(wf(
+        state_dir,
+        &[
+            "tracker",
+            "add",
+            "Use the folded copies",
+            "--needs",
+            "1",
+            "--needs",
+            "gate:api-review",
+        ],
+    ));
+    assert_eq!(
+        second,
+        "added task 2: Use the folded copies\nwaits on \"Fold parameter copies\" (task 1, queued)\nwaits on \"The owner reviewed the API\" (gate:api-review, not passed)\n"
+    );
+    wf(state_dir, &["tracker", "add", "Rename the module"]);
+    wf(
+        state_dir,
+        &["tracker", "drop", "1", "--note", "not worth it"],
+    );
+    let listed = text(wf(state_dir, &["tracker", "list"]));
+    assert!(
+        listed.contains(
+            "Use the folded copies\n    waits on \"Fold parameter copies\" (task 1, dropped)\n    waits on \"The owner reviewed the API\" (gate:api-review, not passed)\n3 "
+        ),
+        "{listed}"
+    );
+    let listed = wf_json(state_dir, &["tracker", "list"]);
+    assert_eq!(listed[1]["waits_on"][0]["state"], "dropped");
+    assert_eq!(listed[1]["waits_on"][1]["name"], "api-review");
+    assert!(listed[2].get("waits_on").is_none());
+    let shown = text(wf(state_dir, &["tracker", "show", "2"]));
+    assert!(
+        shown.contains("waits on \"Fold parameter copies\" (task 1, dropped)"),
+        "{shown}"
+    );
+    let claim = wf_json(state_dir, &["tracker", "claim", "--holder", "lane"]);
+    assert_eq!(claim["task"]["id"], 3);
+    let blocked = wf_json(state_dir, &["tracker", "claim", "--holder", "lane"]);
+    assert_eq!(
+        blocked,
+        serde_json::json!({"wait": {"blocked": {"in_flight": 1}}})
+    );
+    let looped = failing(state_dir, &["tracker", "need", "1", "2"]);
+    assert!(
+        String::from_utf8(looped.stderr).unwrap().contains(
+            "task 1 \"Fold parameter copies\" cannot need task 2 \"Use the folded copies\""
+        ),
+    );
+    let bad = failing(state_dir, &["tracker", "gate", "add", "API", "x"]);
+    assert!(
+        String::from_utf8(bad.stderr)
+            .unwrap()
+            .contains("lowercase letters, digits and dashes")
+    );
+    let unneeded = text(wf(state_dir, &["tracker", "unneed", "2", "1"]));
+    assert_eq!(
+        unneeded,
+        "task 2: waits on \"The owner reviewed the API\" (gate:api-review, not passed)\n"
+    );
+    let gates = text(wf(state_dir, &["tracker", "gate", "list"]));
+    assert!(
+        gates.contains("api-review  not passed  1        The owner reviewed the API"),
+        "{gates}"
+    );
+    let passed = text(wf(
+        state_dir,
+        &["tracker", "gate", "pass", "api-review", "--note", "read it"],
+    ));
+    assert_eq!(
+        passed,
+        "passed gate api-review (The owner reviewed the API): read it\n"
+    );
+    let again = failing(
+        state_dir,
+        &["tracker", "gate", "pass", "api-review", "--note", "twice"],
+    );
+    assert!(
+        String::from_utf8(again.stderr)
+            .unwrap()
+            .contains("a gate is passed once")
+    );
+    let gates = wf_json(state_dir, &["tracker", "gate", "list"]);
+    assert_eq!(gates[0]["passed"]["note"], "read it");
+    assert_eq!(gates[0]["waiting"], 0);
+    let claim = wf_json(state_dir, &["tracker", "claim", "--holder", "lane"]);
+    assert_eq!(claim["task"]["id"], 2);
+    let twice = failing(state_dir, &["tracker", "need", "2", "gate:api-review"]);
+    assert_eq!(
+        String::from_utf8(twice.stderr).unwrap(),
+        "error: task 2 already needs gate:api-review\n"
+    );
+}

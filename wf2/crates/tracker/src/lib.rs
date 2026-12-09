@@ -1,6 +1,7 @@
 #![deny(clippy::print_stdout, clippy::print_stderr)]
 
 mod error;
+mod needs;
 mod types;
 
 use std::str::FromStr;
@@ -12,9 +13,12 @@ use rusqlite::{Connection, OptionalExtension, Row, params};
 use serde_json::{Value, json};
 use store::{Change, Store};
 
+use crate::needs::{CLAIMABLE, IN_FLIGHT};
+
 pub use crate::error::Error;
 pub use crate::types::{
-    Candidate, CandidateId, Claim, HandOff, Taken, Task, TaskId, Transition, Wait,
+    Candidate, CandidateId, Claim, GATE_NAME_RULE, GATE_PREFIX, Gate, HandOff, Need, Needed,
+    NewTask, On, Passed, Taken, Task, TaskId, Transition, Wait, is_gate_name,
 };
 
 pub const DEFAULT_MAX_ATTEMPTS: u32 = 3;
@@ -91,27 +95,15 @@ impl<'store> Tracker<'store> {
         kind: &str,
         now: Timestamp,
     ) -> Result<TaskId, Error> {
-        if title.is_empty() {
-            return Err(Error::EmptyTitle);
-        }
-        if kind.is_empty() {
-            return Err(Error::EmptyKind);
-        }
-        let change = self.begin()?;
-        change.sql().execute(
-            "INSERT INTO task (title, body, kind, state, created_at) VALUES (?1, ?2, ?3, ?4, ?5)",
-            params![
+        self.add_task(
+            &NewTask {
                 title,
                 body,
                 kind,
-                State::INITIAL.to_string(),
-                now.as_millisecond()
-            ],
-        )?;
-        let id = TaskId(change.sql().last_insert_rowid());
-        change.commit()?;
-        tracing::info!(name: "task.added", machine = State::NAME, id = id.0, title, kind, "task.added");
-        Ok(id)
+                needs: &[],
+            },
+            now,
+        )
     }
 
     pub fn expire(
@@ -175,7 +167,7 @@ impl<'store> Tracker<'store> {
         let next: Option<i64> = change
             .sql()
             .query_row(
-                "SELECT id FROM task WHERE state = 'queued' ORDER BY id LIMIT 1",
+                &format!("SELECT id FROM task WHERE {CLAIMABLE} ORDER BY id LIMIT 1"),
                 [],
                 |row| row.get(0),
             )
@@ -186,7 +178,7 @@ impl<'store> Tracker<'store> {
             |row| row.get(0),
         )?;
         let outcome = match next {
-            None => Err(Wait::Empty),
+            None => Err(blocked_or_empty(change.sql())?),
             Some(_) if waiting >= i64::from(queue_cap) => Err(Wait::QueueFull),
             Some(id) => {
                 let hold = Hold {
@@ -620,6 +612,22 @@ impl<'store> Tracker<'store> {
             .collect::<Result<Vec<_>, _>>()?;
         Ok((task, transitions))
     }
+}
+
+fn blocked_or_empty(conn: &Connection) -> Result<Wait, Error> {
+    let (queued, in_flight): (i64, i64) = conn.query_row(
+        &format!(
+            "SELECT (SELECT count(*) FROM task WHERE state = 'queued'), (SELECT count(*) FROM task WHERE {IN_FLIGHT})"
+        ),
+        [],
+        |row| Ok((row.get(0)?, row.get(1)?)),
+    )?;
+    if queued == 0 {
+        return Ok(Wait::Empty);
+    }
+    Ok(Wait::Blocked {
+        in_flight: u32::try_from(in_flight).unwrap_or(u32::MAX),
+    })
 }
 
 fn lease_until(now: Timestamp, ttl: SignedDuration) -> Result<Timestamp, Error> {

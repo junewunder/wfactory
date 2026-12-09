@@ -6,6 +6,7 @@ use jiff::SignedDuration;
 use machines::job;
 use machines::task::State;
 use strum::IntoEnumIterator;
+use tracker::On;
 
 use crate::logging::Verbosity;
 
@@ -257,7 +258,41 @@ pub enum TrackerCommand {
             help = "Which program works the task, such as task or review"
         )]
         kind: String,
+        #[arg(
+            long = "needs",
+            value_name = "TASK|gate:NAME",
+            help = "A task id that must be done, or a gate that must be passed, before this task can be claimed; repeat for more"
+        )]
+        needs: Vec<On>,
     },
+    #[command(
+        about = "Hold a task back until another task is done or a gate is passed",
+        after_help = "A queued task is claimed only once every task it needs is done and every gate it needs is passed. A need that would close a loop is refused. A need on a dropped task is never met: remove it with unneed."
+    )]
+    Need {
+        #[arg(help = "The task's id")]
+        id: i64,
+        #[arg(
+            value_name = "TASK|gate:NAME",
+            help = "The task id it needs done, or gate:<name> it needs passed"
+        )]
+        on: On,
+    },
+    #[command(about = "Take back a need added with --needs or need")]
+    Unneed {
+        #[arg(help = "The task's id")]
+        id: i64,
+        #[arg(
+            value_name = "TASK|gate:NAME",
+            help = "The task id or gate:<name> it no longer needs"
+        )]
+        on: On,
+    },
+    #[command(
+        about = "Owner: add, pass and list gates, the sign-offs that hold tasks back until passed by hand",
+        subcommand
+    )]
+    Gate(GateCommand),
     #[command(about = "List tasks in queue order")]
     List {
         #[arg(long, value_parser = parse_state, help = "Only tasks in this state, such as queued or stuck")]
@@ -376,6 +411,43 @@ impl TrackerCommand {
             TrackerCommand::Recall { .. } => "tracker recall",
             TrackerCommand::Unpark { .. } => "tracker unpark",
             TrackerCommand::Drop { .. } => "tracker drop",
+            TrackerCommand::Need { .. } => "tracker need",
+            TrackerCommand::Unneed { .. } => "tracker unneed",
+            TrackerCommand::Gate(gate) => gate.name(),
+        }
+    }
+}
+
+#[derive(Debug, Subcommand)]
+pub enum GateCommand {
+    #[command(about = "Add a gate, not yet passed; tasks name it as gate:<name> in --needs")]
+    Add {
+        #[arg(help = "The gate's name: lowercase letters, digits and dashes, such as api-review")]
+        name: String,
+        #[arg(help = "What passing it means, such as \"The owner reviewed the API\"")]
+        title: String,
+    },
+    #[command(
+        about = "Pass a gate, once and for good: every task waiting only on it becomes claimable"
+    )]
+    Pass {
+        #[arg(help = "The gate's name")]
+        name: String,
+        #[arg(long, help = "Why it is passed")]
+        note: String,
+    },
+    #[command(
+        about = "List gates: whether each is passed and how many unfinished tasks wait on it"
+    )]
+    List,
+}
+
+impl GateCommand {
+    pub fn name(&self) -> &'static str {
+        match self {
+            GateCommand::Add { .. } => "tracker gate add",
+            GateCommand::Pass { .. } => "tracker gate pass",
+            GateCommand::List => "tracker gate list",
         }
     }
 }
