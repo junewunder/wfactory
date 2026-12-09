@@ -1,6 +1,7 @@
 #![deny(clippy::print_stdout, clippy::print_stderr)]
 
 mod added;
+mod checks;
 mod error;
 mod labels;
 mod needs;
@@ -20,6 +21,7 @@ use store::{Change, Store};
 use crate::labels::set_labels;
 use crate::needs::{CLAIMABLE, IN_FLIGHT};
 
+pub use crate::checks::{CheckVerdict, LatestCheck};
 pub use crate::error::Error;
 pub use crate::questions::answers;
 pub use crate::schedule::{

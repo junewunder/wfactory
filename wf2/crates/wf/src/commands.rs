@@ -30,6 +30,17 @@ pub fn execute(
         Command::Job(job) => {
             return crate::job::execute(job, state_dir, clock, memory_reserve, out);
         }
+        Command::Checks { at } => {
+            let root = crate::logging::git_toplevel().context(
+                "checks reads commits from the factory's checkout, and this directory is not in a git checkout: run it from the checkout the lanes work",
+            )?;
+            let rev = match at {
+                Some(rev) => rev.as_str(),
+                None => crate::checks::default_at(&root)?,
+            };
+            let mut store = open_store(state_dir, now)?;
+            out.show(&crate::checks::checks_at(&mut store, &root, rev)?)
+        }
         Command::Machines => out.show(&Diagrams(
             machines::diagrams()
                 .into_iter()

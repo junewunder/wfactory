@@ -150,6 +150,14 @@ pub enum Error {
         column: &'static str,
         value: String,
     },
+    #[error(
+        "check run of step {effect}: column {column} holds {value:?}, which is not a valid value"
+    )]
+    CorruptCheckRun {
+        effect: i64,
+        column: &'static str,
+        value: String,
+    },
     #[error(transparent)]
     Store(store::Error),
     #[error("the state database: {0}")]

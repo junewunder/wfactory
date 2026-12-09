@@ -8,7 +8,7 @@ use crate::{BUSY_TIMEOUT, Error};
 
 const OPEN_RETRY: Duration = Duration::from_millis(20);
 
-pub const VERSION: i64 = 8;
+pub const VERSION: i64 = 9;
 
 pub const STORE_ID_KEY: &str = "store_id";
 
@@ -293,6 +293,22 @@ END;
 PRAGMA user_version = 8;
 ";
 
+const VERSION_9: &str = "
+CREATE VIEW check_run AS
+  SELECT
+    COALESCE(json_extract(result, '$.check'), json_extract(input, '$.name')) AS check_name,
+    json_extract(input, '$.commit') AS commit_id,
+    json_extract(result, '$.tree') AS tree_id,
+    json_extract(result, '$.verdict') AS verdict,
+    task,
+    attempt,
+    ended_at,
+    id AS effect
+  FROM effect
+  WHERE kind = 'check' AND result IS NOT NULL;
+PRAGMA user_version = 9;
+";
+
 pub fn open(path: &Path, id_if_new: Uuid) -> Result<(Connection, Uuid), Error> {
     let tries = BUSY_TIMEOUT.as_millis() / OPEN_RETRY.as_millis();
     let mut tried = 0;
@@ -318,8 +334,8 @@ fn open_once(path: &Path, id_if_new: Uuid) -> Result<(Connection, Uuid), Error> 
     Ok((conn, id))
 }
 
-const AFTER_VERSION_1: [&str; 7] = [
-    VERSION_2, VERSION_3, VERSION_4, VERSION_5, VERSION_6, VERSION_7, VERSION_8,
+const AFTER_VERSION_1: [&str; 8] = [
+    VERSION_2, VERSION_3, VERSION_4, VERSION_5, VERSION_6, VERSION_7, VERSION_8, VERSION_9,
 ];
 
 fn apply_from(tx: &rusqlite::Transaction<'_>, first: i64) -> Result<(), Error> {
@@ -380,7 +396,7 @@ mod tests {
 
     use super::{
         STORE_ID_KEY, VERSION, VERSION_1, VERSION_2, VERSION_3, VERSION_4, VERSION_5, VERSION_6,
-        VERSION_7, open,
+        VERSION_7, VERSION_8, open,
     };
 
     #[test]
@@ -979,5 +995,99 @@ mod tests {
         );
         conn.execute("UPDATE schedule SET run = 2, started_at = 9", [])
             .unwrap();
+    }
+
+    #[test]
+    fn a_file_at_version_8_gains_the_check_run_view_over_its_check_steps() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("state.db");
+        let old = Connection::open(&path).unwrap();
+        for version in [
+            VERSION_1, VERSION_2, VERSION_3, VERSION_4, VERSION_5, VERSION_6, VERSION_7, VERSION_8,
+        ] {
+            old.execute_batch(version).unwrap();
+        }
+        old.execute(
+            "INSERT INTO meta (key, value) VALUES (?1, ?2)",
+            params![STORE_ID_KEY, Uuid::from_u128(7).to_string()],
+        )
+        .unwrap();
+        old.execute(
+            "INSERT INTO task (title, state, created_at) VALUES ('kept', 'queued', 0)",
+            [],
+        )
+        .unwrap();
+        for (seq, kind, input, result) in [
+            (
+                0,
+                "check",
+                r#"{"name":"tests","command":["true"],"commit":"c1"}"#,
+                Some(r#"{"verdict":"pass","job":4}"#),
+            ),
+            (
+                1,
+                "check",
+                r#"{"may_change":["a"],"base":"b","commit":"c1"}"#,
+                Some(r#"{"verdict":"pass","check":"may change","tree":"t1"}"#),
+            ),
+            (
+                2,
+                "check",
+                r#"{"name":"tests","command":["true"],"commit":"c2"}"#,
+                None,
+            ),
+            (3, "run", r#"{"name":"tests","commit":"c1"}"#, Some("{}")),
+        ] {
+            old.execute(
+                "INSERT INTO effect (task, attempt, seq, kind, input, started_at) VALUES (1, 1, ?1, ?2, ?3, 0)",
+                params![seq, kind, input],
+            )
+            .unwrap();
+            if let Some(result) = result {
+                old.execute(
+                    "UPDATE effect SET result = ?1, ended_at = 5 WHERE seq = ?2",
+                    params![result, seq],
+                )
+                .unwrap();
+            }
+        }
+        drop(old);
+        let (conn, _) = open(&path, Uuid::from_u128(8)).unwrap();
+        let rows: Vec<(String, String, Option<String>, String, i64, i64, i64)> = conn
+            .prepare(
+                "SELECT check_name, commit_id, tree_id, verdict, task, attempt, ended_at FROM check_run ORDER BY effect",
+            )
+            .unwrap()
+            .query_map([], |row| {
+                Ok((
+                    row.get(0)?,
+                    row.get(1)?,
+                    row.get(2)?,
+                    row.get(3)?,
+                    row.get(4)?,
+                    row.get(5)?,
+                    row.get(6)?,
+                ))
+            })
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap();
+        let text = String::from;
+        assert_eq!(
+            rows,
+            vec![
+                (text("tests"), text("c1"), None, text("pass"), 1, 1, 5),
+                (
+                    text("may change"),
+                    text("c1"),
+                    Some(text("t1")),
+                    text("pass"),
+                    1,
+                    1,
+                    5
+                ),
+            ],
+            "a step in flight and a step of another kind are not check runs"
+        );
     }
 }

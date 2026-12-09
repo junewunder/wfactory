@@ -11,6 +11,7 @@ mod hand_off;
 mod journal;
 mod land;
 mod lander;
+mod measure;
 mod review;
 mod run;
 mod script;
@@ -52,6 +53,7 @@ pub use crate::lander::{
     Desk, Entry, LANDER_HOLDER, Lander, LanderSettled, Landing, land_queue, nothing_on_its_way,
     serial,
 };
+pub use crate::measure::Measured;
 pub use crate::review::{
     DIFF_IN_PROMPT_MAX, NOT_AT_THE_CANDIDATE, REVIEW_DIFF, REVIEW_FOOTER, REVIEW_TOOLS_FOOTER,
     REVIEWS_DIR, ReviewAsk, Reviewed, change_section, review_prompt,
