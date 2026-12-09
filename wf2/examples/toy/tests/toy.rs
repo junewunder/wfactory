@@ -97,6 +97,7 @@ eval "$WF_SUBMIT --outcome done --report 'wrote $name from $round'"
             .args(args)
             .current_dir(&self.repo)
             .env_remove("WF_STATE_DIR")
+            .env("WF_USAGE_FILE", self.root.join("usage.json"))
             .env("TOY_WORKER", self.root.join("worker.sh"));
         command
     }
@@ -123,6 +124,7 @@ eval "$WF_SUBMIT --outcome done --report 'wrote $name from $round'"
             .args(args)
             .current_dir(&self.repo)
             .env_remove("WF_STATE_DIR")
+            .env("WF_USAGE_FILE", self.root.join("usage.json"))
             .env("TOY_WORKER", self.root.join("worker.sh"))
             .output()
             .unwrap();
@@ -788,4 +790,29 @@ fn a_reviewed_task_is_reviewed_once_it_passes_the_gate_hears_the_findings_and_la
         git(&toy.origin, &["show", "main:src/toy/clamp.py"]),
         RIGHT[1].1.trim_end()
     );
+}
+
+#[test]
+fn usage_shows_the_machines_reading_and_that_lanes_are_paused_for_it() {
+    let toy = Toy::new(&[]);
+    let shown = toy.json(&["usage"]);
+    assert_eq!(shown["windows"], serde_json::json!([]));
+    assert_eq!(shown["paused"], Value::Null);
+    let reset = "2100-01-01T05:00:00Z";
+    std::fs::write(
+        toy.root.join("usage.json"),
+        serde_json::json!({
+            "five_hour": {"used_percent": 95, "resets_at": reset, "read_at": "2026-01-01T00:00:00Z"},
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let shown = toy.json(&["usage"]);
+    assert_eq!(shown["windows"][0]["window"], "five_hour");
+    assert_eq!(shown["windows"][0]["used_percent"], 95);
+    assert_eq!(shown["paused"]["until"], reset);
+    let human = toy.toy(&["usage"]).output().unwrap();
+    let human = String::from_utf8(human.stdout).unwrap();
+    assert!(human.contains("5-hour window: 95% used"), "{human}");
+    assert!(human.contains("lanes are paused until"), "{human}");
 }

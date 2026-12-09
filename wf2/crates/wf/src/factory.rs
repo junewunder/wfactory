@@ -45,6 +45,7 @@ pub struct Factory {
     scheduled: Vec<Scheduled>,
     expects: BTreeMap<String, SignedDuration>,
     on_down: Option<EveryFn>,
+    pause_below: u32,
 }
 
 impl Factory {
@@ -69,7 +70,13 @@ impl Factory {
             scheduled: Vec::new(),
             expects: BTreeMap::new(),
             on_down: None,
+            pause_below: lane::DEFAULT_PAUSE_BELOW,
         }
+    }
+
+    pub fn pause_below(mut self, percent_left: u32) -> Factory {
+        self.pause_below = percent_left;
+        self
     }
 
     pub fn expects(mut self, kind: &str, duration: SignedDuration) -> Factory {
@@ -241,6 +248,13 @@ impl Factory {
                 let mut store = open_store(state_dir, clock())?;
                 let os = crate::up::systemd();
                 out.show(&crate::up::status(&mut store, &os, clock())?)?;
+                Ok(ExitCode::SUCCESS)
+            }),
+            FactoryCommand::Usage => crate::run(&cli.global, "usage", |_, clock, out| {
+                let file = lane::usage_file().context(
+                    "the usage file is under HOME, which is not set: set HOME or WF_USAGE_FILE",
+                )?;
+                out.show(&crate::usage::shown(&file, self.pause_below, clock()))?;
                 Ok(ExitCode::SUCCESS)
             }),
             FactoryCommand::Keep => crate::run(&cli.global, "keep", |state_dir, _, out| {
@@ -479,6 +493,8 @@ impl Factory {
             queue_cap: self.queue_cap,
             memory_reserve: self.memory_reserve,
             machine_file: Some(jobs::machine_file()),
+            usage_file: lane::usage_file(),
+            pause_below: self.pause_below,
             ..Settings::new(holder, submit)
         }
     }

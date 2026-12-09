@@ -280,23 +280,37 @@ impl<'store> Runs<'store> {
         now: Timestamp,
     ) -> Result<bool, Error> {
         let change = self.store.change()?;
-        let written = change.sql().execute(
-            "INSERT INTO attempt_not_counted (task, attempt, why, at) VALUES (?1, ?2, ?3, ?4)
-             ON CONFLICT (task, attempt) DO NOTHING",
-            params![task.0, attempt, why, now.as_millisecond()],
-        )? == 1;
+        let written = mark_not_counted(change.sql(), task, attempt, why, now)?;
         change.commit()?;
         if written {
-            tracing::info!(
-                name: "task.attempt_not_counted",
-                task = task.0,
-                attempt,
-                why,
-                "task.attempt_not_counted"
-            );
+            log_not_counted(task, attempt, why);
         }
         Ok(written)
     }
+}
+
+pub(crate) fn mark_not_counted(
+    conn: &Connection,
+    task: TaskId,
+    attempt: u32,
+    why: &str,
+    now: Timestamp,
+) -> Result<bool, Error> {
+    Ok(conn.execute(
+        "INSERT INTO attempt_not_counted (task, attempt, why, at) VALUES (?1, ?2, ?3, ?4)
+         ON CONFLICT (task, attempt) DO NOTHING",
+        params![task.0, attempt, why, now.as_millisecond()],
+    )? == 1)
+}
+
+pub(crate) fn log_not_counted(task: TaskId, attempt: u32, why: &str) {
+    tracing::info!(
+        name: "task.attempt_not_counted",
+        task = task.0,
+        attempt,
+        why,
+        "task.attempt_not_counted"
+    );
 }
 
 fn grace_millis(grace: SignedDuration) -> i64 {

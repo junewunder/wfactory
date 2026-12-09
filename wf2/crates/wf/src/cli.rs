@@ -66,6 +66,11 @@ pub enum FactoryCommand {
         about = "Show the open run: each lane with the task and step it is on and since when, the lander, and how many tasks are in each state"
     )]
     Status,
+    #[command(
+        about = "Show the plan's usage as this machine last read it, and whether lanes are paused for it",
+        after_help = "Sessions report the share of the plan's 5-hour window and week they have used, and when each resets. Every factory on the machine keeps the newest reading of each window in one file, ~/.local/state/wf/usage.json (WF_USAGE_FILE sets another). A lane claims nothing while less of the 5-hour window is left than the factory's pause_below (8% unless set), and picks up at the reset; it reads the file again each minute, so a fresher reading from another factory's session can end the pause early. The week is shown, never acted on, unless the plan refuses sessions for it. A session the usage limit ended does not count as an attempt: its work is kept on the task's branch and the task goes back to the queue. When no reading says when the limit resets, lanes wait 30 minutes."
+    )]
+    Usage,
     #[command(hide = true)]
     Keep,
     #[command(flatten)]

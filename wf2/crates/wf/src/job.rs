@@ -16,7 +16,7 @@ use crate::output::{Output, Render};
 
 pub const JOBS_DIR: &str = "jobs";
 pub const OWNER_ACTOR: &str = "owner";
-pub const PASSED_THROUGH: [&str; 2] = ["PATH", "HOME"];
+pub const PASSED_THROUGH: [&str; 3] = ["PATH", "HOME", lane::USAGE_FILE_ENV];
 
 const WAIT_SUCCEEDED: u8 = 0;
 const WAIT_ENDED_OTHERWISE: u8 = 1;

@@ -49,6 +49,8 @@ pub const TRACKER_ACTOR: &str = "tracker";
 pub const LANDER_ACTOR: &str = "lander";
 pub const OWNER_ACTOR: &str = "owner";
 pub const LEASE_EXPIRED: &str = "lease expired";
+pub const LANE_GONE: &str =
+    "its lane was gone before the attempt ended, which says nothing about the work";
 
 pub struct Tracker<'store> {
     store: &'store mut Store,
@@ -157,6 +159,7 @@ impl<'store> Tracker<'store> {
             })?
             .collect::<Result<_, _>>()?;
         let mut expired = Vec::new();
+        let mut gone_attempts = Vec::new();
         for (id, attempt, holder) in lapsed {
             if !holder.as_deref().is_none_or(gone) {
                 tracing::info!(
@@ -171,6 +174,9 @@ impl<'store> Tracker<'store> {
             }
             let id = TaskId(id);
             let attempt = count(id, "attempt", attempt)?;
+            if runs::mark_not_counted(change.sql(), id, attempt, LANE_GONE, now)? {
+                gone_attempts.push((id, attempt));
+            }
             let counted = counted_attempts(change.sql(), id, attempt)?;
             let event = match after_handback(counted, max_attempts) {
                 Event::Escalate => Event::Escalate,
@@ -187,6 +193,9 @@ impl<'store> Tracker<'store> {
             )?);
         }
         change.commit()?;
+        for (id, attempt) in gone_attempts {
+            runs::log_not_counted(id, attempt, LANE_GONE);
+        }
         Ok(expired)
     }
 
