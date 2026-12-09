@@ -34,6 +34,8 @@ pub struct RunCheck {
     pub memory_max: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub memory_needed: Option<u64>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub slots: Vec<String>,
 }
 
 pub const MAY_CHANGE_CHECK: &str = "may change";
@@ -218,6 +220,8 @@ struct CheckInput<'a> {
     memory_max: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     memory_needed: Option<u64>,
+    #[serde(skip_serializing_if = "<[String]>::is_empty")]
+    slots: &'a [String],
     commit: &'a str,
 }
 
@@ -292,6 +296,7 @@ impl Cx<'_> {
             time_limit: check.time_limit,
             memory_max: check.memory_max,
             memory_needed: check.memory_needed,
+            slots: &check.slots,
             commit: candidate.commit(),
         };
         self.step("check", &input, |cx, in_flight| {
@@ -405,6 +410,7 @@ impl Cx<'_> {
                         env: self.whose_job(),
                         memory_max: check.memory_max,
                         memory_needed: check.memory_needed,
+                        slots: check.slots.clone(),
                     },
                 )?
             }
@@ -588,6 +594,7 @@ mod tests {
             time_limit: check.time_limit,
             memory_max: None,
             memory_needed: None,
+            slots: &[],
             commit: "abc",
         };
         assert_eq!(

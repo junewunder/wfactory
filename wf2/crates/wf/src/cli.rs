@@ -677,6 +677,8 @@ pub enum JobCommand {
         memory_max: Option<u64>,
         #[arg(long, value_parser = parse_size, help = "Start the job only if this much memory is free, such as 10G, after the reserve and what running jobs that named a need have yet to grow into; refused otherwise, with the numbers")]
         memory_needed: Option<u64>,
+        #[arg(long = "slot", value_name = "SLOT", value_parser = parse_slot, help = "Start the job only while this slot has room on this machine, counted over every factory's jobs, such as heavy; repeat for more")]
+        slots: Vec<String>,
         #[arg(long, default_value = "10s", value_parser = parse_duration, help = "How long a stopped job has to exit before it is killed")]
         stop_timeout: SignedDuration,
         #[arg(
@@ -728,7 +730,8 @@ pub enum JobCommand {
     )]
     Sweep,
     #[command(
-        about = "Show why a job that names the memory it needs waits: what is available, the reserve, what each running job holds and has yet to grow into, and what is left to admit into"
+        about = "Show why a job that names the memory it needs or slots it takes waits: what is available, the reserve, what each running job on this machine holds and has yet to grow into, whichever factory started it, what is left to admit into, and who holds each slot",
+        after_help = "The reserve and the slots' capacities come from ~/.config/wf/machine.toml when it sets them, such as memory_reserve = \"4G\" and a [slots] table with heavy = 2; a slot with no capacity admits every job."
     )]
     Room,
 }
@@ -765,28 +768,16 @@ fn parse_env(text: &str) -> Result<(String, String), String> {
     }
 }
 
-pub fn parse_size(text: &str) -> Result<u64, String> {
-    let refused = || format!("{text:?} is not a size such as 512M, 2G or 1048576");
-    let (digits, shift) = match text.strip_suffix(['K', 'M', 'G', 'T']) {
-        Some(digits) => {
-            let shift = match text.chars().last() {
-                Some('K') => 10,
-                Some('M') => 20,
-                Some('G') => 30,
-                _ => 40,
-            };
-            (digits, shift)
-        }
-        None => (text, 0),
-    };
-    let number: u64 = digits.parse().map_err(|_| refused())?;
-    if number == 0 {
-        return Err(format!("{text:?} is not a positive size"));
+fn parse_slot(text: &str) -> Result<String, String> {
+    if jobs::is_slot_name(text) {
+        Ok(text.to_owned())
+    } else {
+        Err(format!("{text:?} {}", jobs::SLOT_NAME_RULE))
     }
-    number
-        .checked_shl(shift)
-        .filter(|bytes| bytes >> shift == number)
-        .ok_or_else(refused)
+}
+
+pub fn parse_size(text: &str) -> Result<u64, String> {
+    jobs::parse_size(text)
 }
 
 fn parse_label(text: &str) -> Result<String, String> {
@@ -860,6 +851,24 @@ mod tests {
         );
         assert!(super::parse_env("=v").is_err());
         assert!(super::parse_env("novalue").is_err());
+    }
+
+    #[test]
+    fn job_start_takes_slots_by_name_and_refuses_a_bad_one() {
+        use clap::Parser;
+
+        use super::{Cli, Command, JobCommand};
+        let started = Cli::try_parse_from([
+            "wf", "job", "start", "--slot", "heavy", "--slot", "gpu", "--", "make",
+        ])
+        .unwrap();
+        let Command::Job(JobCommand::Start { slots, .. }) = started.command else {
+            panic!("{started:?}");
+        };
+        assert_eq!(slots, ["heavy", "gpu"]);
+        assert!(
+            Cli::try_parse_from(["wf", "job", "start", "--slot", "a,b", "--", "make"]).is_err()
+        );
     }
 
     #[test]

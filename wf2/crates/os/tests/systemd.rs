@@ -46,6 +46,8 @@ impl Unit {
             env: BTreeMap::new(),
             output: self.output(),
             memory_max: None,
+            memory_needed: None,
+            slots: Vec::new(),
             stop_timeout: Duration::from_secs(5),
         }
     }

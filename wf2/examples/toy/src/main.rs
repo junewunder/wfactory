@@ -31,6 +31,7 @@ fn check(name: &str, command: &str) -> RunCheck {
         time_limit: SignedDuration::from_mins(5),
         memory_max: None,
         memory_needed: None,
+        slots: Vec::new(),
     }
 }
 
@@ -99,6 +100,7 @@ fn solve_with(cx: &mut Cx<'_>, task: &Task, review: Review) -> Result<Outcome, S
             time_limit: SignedDuration::from_mins(15),
             memory_max: None,
             memory_needed: None,
+            slots: Vec::new(),
             may_run: may_run.clone(),
             read_first: vec![inputs.clone()],
             worker: None,
@@ -187,6 +189,7 @@ fn run_the_suite(cx: &mut Cx<'_>, _task: &Task) -> Result<Outcome, Stop> {
             time_limit: SignedDuration::from_mins(5),
             memory_max: None,
             memory_needed: None,
+            slots: Vec::new(),
         },
     )?;
     Ok(Outcome::Finished {

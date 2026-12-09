@@ -392,6 +392,7 @@ impl Factory {
             tools: &self.tools,
             passed_env: self.passed_env(),
             memory_reserve: settings.memory_reserve,
+            machine_file: settings.machine_file.clone(),
             stop_timeout: settings.stop_timeout,
             poll: settings.poll,
             room_poll: settings.room_poll,
@@ -420,6 +421,7 @@ impl Factory {
             max_refusals: self.max_refusals,
             queue_cap: self.queue_cap,
             memory_reserve: self.memory_reserve,
+            machine_file: Some(jobs::machine_file()),
             ..Settings::new(holder, submit)
         }
     }

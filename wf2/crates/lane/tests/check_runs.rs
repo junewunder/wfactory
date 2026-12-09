@@ -76,6 +76,7 @@ fn run(
         state_dir: &harness.state_dir,
         passed_env: &env,
         memory_reserve: 3 * GIB,
+        machine_file: None,
         stop_timeout: Duration::from_secs(10),
         poll: SignedDuration::from_secs(10),
         room_poll: SignedDuration::from_secs(15),
@@ -549,6 +550,7 @@ fn sleeper(harness: &Harness, tag: &str, dir: &std::path::Path) -> Job {
         output_dir: harness.state_dir.join("jobs"),
         memory_max: None,
         memory_needed: None,
+        slots: Vec::new(),
         stop_timeout: Duration::from_secs(1),
         tag: Some(tag.to_owned()),
     };

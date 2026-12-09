@@ -380,6 +380,7 @@ fn build_and_finish(cx: &mut Cx<'_>, _task: &Task) -> Result<Outcome, Stop> {
             time_limit: jiff::SignedDuration::from_mins(5),
             memory_max: None,
             memory_needed: None,
+            slots: Vec::new(),
         },
     )?;
     Ok(Outcome::Finished {

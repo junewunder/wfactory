@@ -2,7 +2,10 @@ use std::collections::{BTreeMap, VecDeque};
 use std::fmt::Debug;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
-use crate::{JobName, JobSpec, Memory, Observed, Os, StartError, Unreachable};
+use crate::{
+    ADMISSION_WAIT, Admission, Gate, JobName, JobSpec, Memory, Observed, Os, Promised, StartError,
+    Unreachable,
+};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Call {
@@ -13,6 +16,8 @@ pub enum Call {
     Names(String),
     MemoryAvailable,
     MemoryHeld(JobName),
+    Promised,
+    Admission,
 }
 
 pub const NOT_SCRIPTED: &str = "the scripted OS was not told";
@@ -44,6 +49,7 @@ struct Script {
     unreachable: Option<String>,
     available: Option<Memory>,
     held: BTreeMap<JobName, Memory>,
+    started: BTreeMap<JobName, JobSpec>,
     hooks: Hooks,
 }
 
@@ -57,6 +63,7 @@ impl Default for Script {
             unreachable: None,
             available: None,
             held: BTreeMap::new(),
+            started: BTreeMap::new(),
             hooks: Hooks {
                 on_start: None,
                 on_stop: None,
@@ -68,6 +75,7 @@ impl Default for Script {
 #[derive(Debug, Default)]
 pub struct Scripted {
     script: Mutex<Script>,
+    gate: Arc<Gate>,
 }
 
 impl Scripted {
@@ -170,6 +178,7 @@ impl Os for Scripted {
             .seen
             .entry(spec.name.clone())
             .or_insert(Observed::Starting);
+        script.started.insert(spec.name.clone(), spec.clone());
         let on_start = script.hooks.on_start.clone();
         drop(script);
         if let Some(behave) = on_start {
@@ -241,6 +250,38 @@ impl Os for Scripted {
                 }),
         }
     }
+
+    fn promised(&self) -> Result<Vec<Promised>, Unreachable> {
+        let script = self.record(Call::Promised)?;
+        Ok(script
+            .started
+            .values()
+            .filter(|spec| spec.promises())
+            .filter(|spec| {
+                matches!(
+                    script.seen.get(&spec.name),
+                    Some(Observed::Starting | Observed::Running { .. } | Observed::Unknown { .. })
+                )
+            })
+            .map(|spec| Promised {
+                name: spec.name.clone(),
+                memory_needed: spec.memory_needed,
+                slots: spec.slots.clone(),
+                held: script
+                    .held
+                    .get(&spec.name)
+                    .cloned()
+                    .unwrap_or_else(|| Memory::Unknown {
+                        why: format!("{NOT_SCRIPTED} what {} holds", spec.name),
+                    }),
+            })
+            .collect())
+    }
+
+    fn admission(&self) -> Result<Admission, Unreachable> {
+        drop(self.record(Call::Admission)?);
+        Admission::through(&self.gate, ADMISSION_WAIT)
+    }
 }
 
 #[cfg(test)]
@@ -260,6 +301,8 @@ mod tests {
             env: BTreeMap::new(),
             output: PathBuf::from("/dev/null"),
             memory_max: None,
+            memory_needed: None,
+            slots: Vec::new(),
             stop_timeout: Duration::from_secs(1),
         }
     }

@@ -2,6 +2,7 @@
 
 mod decide;
 mod error;
+mod machine;
 mod types;
 
 use std::path::PathBuf;
@@ -10,16 +11,20 @@ use std::str::FromStr;
 use jiff::{SignedDuration, Timestamp};
 use machines::job::{Event, State};
 use machines::{Machine, step};
-use os::{End, JobName, JobSpec, Observed, Os};
+use os::{Admission, End, JobName, JobSpec, Memory, Observed, Os, Promised};
 use rusqlite::{Connection, OptionalExtension, Row, params};
 use serde_json::{Value, json};
 use store::{Store, Transition};
 
 pub use crate::decide::next_event;
 pub use crate::error::Error;
+pub use crate::machine::{
+    BadMachineFile, MACHINE_FILE, MachineLimits, SLOT_NAME_RULE, is_slot_name, machine_file,
+    parse_size,
+};
 pub use crate::types::{
     DEFAULT_LAUNCH_TIMEOUT, DEFAULT_MEMORY_RESERVE, Ended, Ending, Job, JobId, NoRoom, Policy,
-    Promise, Request, Room, StoredSpec, bytes_in_words,
+    Promise, Request, Room, Slot, StoredSpec, bytes_in_words,
 };
 
 pub const JOBS_ACTOR: &str = "jobs";
@@ -42,13 +47,6 @@ struct Outcome {
     ended_at: Timestamp,
 }
 
-enum Recorded {
-    Written(Box<(Job, JobSpec)>),
-    PromisesMoved,
-}
-
-pub const ADMISSION_TRIES: u32 = 10;
-
 impl<'a> Jobs<'a> {
     pub fn new(store: &'a mut Store, os: &'a dyn Os) -> Jobs<'a> {
         let prefix = name_prefix(&store.id().to_string());
@@ -69,26 +67,56 @@ impl<'a> Jobs<'a> {
         &self.prefix
     }
 
-    pub fn policy(&self) -> Policy {
-        self.policy
+    pub fn policy(&self) -> &Policy {
+        &self.policy
     }
 
     pub fn room(&self) -> Result<Room, Error> {
-        let promised: Vec<(Job, u64)> = promised_jobs(self.store.sql())?;
-        let promised: Vec<Promise> = promised
-            .iter()
-            .map(|(job, needed)| Promise::of(job, *needed, self.os.memory_held(&job.name)))
+        let (units, unseen) = match self.os.promised() {
+            Ok(units) => (units, None),
+            Err(unreachable) => (Vec::new(), Some(unreachable.why)),
+        };
+        let mut promised = Vec::new();
+        for unit in &units {
+            if let Some(needed) = unit.memory_needed {
+                let mut promise = Promise::of(&unit.name, needed, unit.held.clone());
+                if let Some(job) = by_name(self.store.sql(), &unit.name)? {
+                    promise.ours = Some(job.id);
+                    promise.tag = job.tag;
+                }
+                promised.push(promise);
+            }
+        }
+        let machine = match &self.policy.machine_file {
+            Some(path) => MachineLimits::read(path)?,
+            None => MachineLimits::default(),
+        };
+        let mut capacities = self.policy.slots.clone();
+        capacities.extend(machine.slots);
+        let mut names: Vec<String> = capacities.keys().cloned().collect();
+        names.extend(units.iter().flat_map(|unit| unit.slots.iter().cloned()));
+        names.sort();
+        names.dedup();
+        let slots = names
+            .into_iter()
+            .map(|name| Slot {
+                capacity: capacities.get(&name).copied(),
+                held_by: holders(&units, &name),
+                name,
+            })
             .collect();
-        let available = self.os.memory_available();
         Ok(Room {
-            available,
-            reserve: self.policy.memory_reserve,
+            available: self.os.memory_available(),
+            reserve: machine.memory_reserve.unwrap_or(self.policy.memory_reserve),
             promised,
+            slots,
+            unseen,
         })
     }
 
     pub fn launch(&mut self, request: &Request, actor: &str, now: Timestamp) -> Result<Job, Error> {
-        let (job, spec) = self.admit(request, actor, now)?;
+        let _admission = self.admit(request)?;
+        let (job, spec) = self.record(request, actor, now)?;
         match self.os.start(&spec) {
             Ok(()) => Ok(job),
             Err(error) => {
@@ -113,35 +141,47 @@ impl<'a> Jobs<'a> {
         }
     }
 
-    fn admit(
-        &mut self,
-        request: &Request,
-        actor: &str,
-        now: Timestamp,
-    ) -> Result<(Job, JobSpec), Error> {
-        let Some(needed) = request.memory_needed else {
-            return match self.record(request, None, actor, now)? {
-                Recorded::Written(written) => Ok(*written),
-                Recorded::PromisesMoved => unreachable!("a job with no need is never re-read"),
-            };
-        };
-        let mut room = self.room()?;
-        for _ in 0..ADMISSION_TRIES {
-            match self.record(request, Some((needed, &room)), actor, now)? {
-                Recorded::Written(written) => return Ok(*written),
-                Recorded::PromisesMoved => room = self.room()?,
-            }
+    fn admit(&self, request: &Request) -> Result<Option<Admission>, Error> {
+        if let Some(bad) = request.slots.iter().find(|slot| !is_slot_name(slot)) {
+            return Err(Error::BadSlot(bad.clone()));
         }
-        Err(Error::NoRoom(Box::new(NoRoom { needed, room })))
+        if request.memory_needed.is_none() && request.slots.is_empty() {
+            return Ok(None);
+        }
+        let refused = |room: Room| {
+            Error::NoRoom(Box::new(NoRoom {
+                needed: request.memory_needed,
+                slots: request.slots.clone(),
+                room,
+            }))
+        };
+        let admission = match self.os.admission() {
+            Ok(admission) => admission,
+            Err(unreachable) => {
+                return Err(refused(Room {
+                    available: Memory::Unknown {
+                        why: unreachable.why.clone(),
+                    },
+                    reserve: self.policy.memory_reserve,
+                    promised: Vec::new(),
+                    slots: Vec::new(),
+                    unseen: Some(unreachable.why),
+                }));
+            }
+        };
+        let room = self.room()?;
+        if room.refuses(request.memory_needed, &request.slots) {
+            return Err(refused(room));
+        }
+        Ok(Some(admission))
     }
 
     fn record(
         &mut self,
         request: &Request,
-        admission: Option<(u64, &Room)>,
         actor: &str,
         now: Timestamp,
-    ) -> Result<Recorded, Error> {
+    ) -> Result<(Job, JobSpec), Error> {
         let change = self.store.change()?;
         if let Some(tag) = &request.tag
             && let Some(job) = by_tag(change.sql(), tag)?
@@ -150,21 +190,6 @@ impl<'a> Jobs<'a> {
                 tag: tag.clone(),
                 job: job.id,
             });
-        }
-        if let Some((needed, room)) = admission {
-            let promised_now: Vec<JobId> = promised_jobs(change.sql())?
-                .iter()
-                .map(|(job, _)| job.id)
-                .collect();
-            if promised_now != room.promised_to() {
-                return Ok(Recorded::PromisesMoved);
-            }
-            if !room.admits(needed) {
-                return Err(Error::NoRoom(Box::new(NoRoom {
-                    needed,
-                    room: room.clone(),
-                })));
-            }
         }
         change.sql().execute(
             "INSERT INTO job (name, tag, state, spec, launched_at) VALUES ('', ?1, ?2, '{}', ?3)",
@@ -183,6 +208,7 @@ impl<'a> Jobs<'a> {
             output: output.clone(),
             memory_max: request.memory_max,
             memory_needed: request.memory_needed,
+            slots: request.slots.clone(),
             stop_timeout: SignedDuration::try_from(request.stop_timeout)
                 .unwrap_or(SignedDuration::MAX),
             env_names: request.env.keys().cloned().collect(),
@@ -202,6 +228,7 @@ impl<'a> Jobs<'a> {
             actor,
             argv = format!("{:?}", request.command),
             memory_needed = request.memory_needed,
+            slots = request.slots.join(","),
             "job.launched"
         );
         let spec = JobSpec {
@@ -211,9 +238,11 @@ impl<'a> Jobs<'a> {
             env: request.env.clone(),
             output,
             memory_max: request.memory_max,
+            memory_needed: request.memory_needed,
+            slots: request.slots.clone(),
             stop_timeout: request.stop_timeout,
         };
-        Ok(Recorded::Written(Box::new((job, spec))))
+        Ok((job, spec))
     }
 
     pub fn observe(&mut self, id: JobId, now: Timestamp) -> Result<Job, Error> {
@@ -474,23 +503,23 @@ fn log_ended(job: &Job, outcome: &Outcome) {
     );
 }
 
-fn promised_jobs(conn: &Connection) -> Result<Vec<(Job, u64)>, Error> {
-    let rows: Vec<JobRow> = conn
-        .prepare(&format!(
-            "SELECT {JOB_COLUMNS} FROM job WHERE json_extract(spec, '$.memory_needed') IS NOT NULL ORDER BY id"
-        ))?
-        .query_map([], JobRow::read)?
-        .collect::<Result<_, _>>()?;
-    let mut promised = Vec::new();
-    for row in rows {
-        let job = row.into_job()?;
-        if let Some(needed) = job.spec.memory_needed
-            && !job.state.is_final()
-        {
-            promised.push((job, needed));
-        }
-    }
-    Ok(promised)
+fn holders(units: &[Promised], slot: &str) -> Vec<JobName> {
+    units
+        .iter()
+        .filter(|unit| unit.slots.iter().any(|held| held == slot))
+        .map(|unit| unit.name.clone())
+        .collect()
+}
+
+fn by_name(conn: &Connection, name: &JobName) -> Result<Option<Job>, Error> {
+    conn.query_row(
+        &format!("SELECT {JOB_COLUMNS} FROM job WHERE name = ?1"),
+        params![name.as_str()],
+        JobRow::read,
+    )
+    .optional()?
+    .map(JobRow::into_job)
+    .transpose()
 }
 
 const JOB_COLUMNS: &str = "id, name, tag, state, spec, launched_at, ended_at, ending";
