@@ -18,6 +18,7 @@ fn run_of(command: &str) -> Run {
         time_limit: SignedDuration::from_mins(5),
         memory_max: None,
         memory_needed: None,
+        slots: Vec::new(),
     }
 }
 

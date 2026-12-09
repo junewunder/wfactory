@@ -10,7 +10,8 @@ use jiff::Timestamp;
 use jobs::{Ended, Error, Job, JobId, Jobs, NoRoom, Request};
 use machines::job::State;
 use os::{
-    Call, End, How, JobName, JobSpec, Memory, Observed, Os, Scripted, StartError, Unreachable,
+    Admission, Call, End, How, JobName, JobSpec, Memory, Observed, Os, Promised, Scripted,
+    StartError, Unreachable,
 };
 use store::Store;
 use tracing::field::{Field, Visit};
@@ -57,6 +58,7 @@ impl Fixture {
             output_dir: self.dir.path().join("jobs"),
             memory_max: Some(1 << 30),
             memory_needed: None,
+            slots: Vec::new(),
             stop_timeout: Duration::from_secs(10),
             tag: None,
         }
@@ -255,6 +257,7 @@ fn unknown_in_each_live_state_changes_nothing_and_writes_no_transition() {
     let fixture = Fixture::new();
     let capture = Capture::default();
     let subscriber = Registry::default().with(capture.clone());
+    every_callsite_stays_interesting();
     tracing::subscriber::with_default(subscriber, || {
         let mut store = fixture.store();
         let mut jobs = Jobs::new(&mut store, &fixture.os);
@@ -491,6 +494,14 @@ impl Os for CrashesOnStart {
     fn memory_held(&self, name: &JobName) -> Memory {
         self.0.memory_held(name)
     }
+
+    fn promised(&self) -> Result<Vec<Promised>, Unreachable> {
+        self.0.promised()
+    }
+
+    fn admission(&self) -> Result<Admission, Unreachable> {
+        self.0.admission()
+    }
 }
 
 #[test]
@@ -520,6 +531,7 @@ fn reaching_a_final_state_logs_one_job_ended_with_its_numbers() {
     let fixture = Fixture::new();
     let capture = Capture::default();
     let subscriber = Registry::default().with(capture.clone());
+    every_callsite_stays_interesting();
     tracing::subscriber::with_default(subscriber, || {
         let mut store = fixture.store();
         let mut jobs = Jobs::new(&mut store, &fixture.os);
@@ -552,6 +564,13 @@ fn reaching_a_final_state_logs_one_job_ended_with_its_numbers() {
 }
 
 type Fields = BTreeMap<String, String>;
+
+fn every_callsite_stays_interesting() {
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(|| {
+        let _ = tracing::subscriber::set_global_default(Registry::default());
+    });
+}
 
 #[derive(Clone, Default)]
 struct Capture(Arc<Mutex<Vec<(String, Fields)>>>);
@@ -678,7 +697,7 @@ fn a_job_that_names_its_need_starts_only_when_that_much_is_left_and_otherwise_wr
     let mut jobs = Jobs::new(&mut store, &fixture.os);
     fixture.os.set_available(gib(12));
     let refused = no_room(jobs.launch(&fixture.needing(10), "lane", at(0)));
-    assert_eq!(refused.needed, 10 * GIB);
+    assert_eq!(refused.needed, Some(10 * GIB));
     assert_eq!(refused.room.reserve, 3 * GIB);
     assert_eq!(refused.room.left(), Some(9 * GIB));
     assert_eq!(
@@ -782,71 +801,266 @@ fn the_reserve_is_the_policys() {
     jobs.launch(&fixture.needing(1), "lane", at(0)).unwrap();
 }
 
-struct LaunchesBetween {
-    inner: Scripted,
-    between: Mutex<Option<Box<dyn FnOnce()>>>,
+const OTHER_STORE_ID: u128 = 0x0190_0000_0000_7000_8000_0000_0bee_f002;
+
+impl Fixture {
+    fn other_store(&self) -> Store {
+        Store::open(
+            &self.dir.path().join("other.db"),
+            Uuid::from_u128(OTHER_STORE_ID),
+        )
+        .unwrap()
+    }
+
+    fn taking(&self, slots: &[&str]) -> Request {
+        Request {
+            slots: slots.iter().map(|slot| (*slot).to_owned()).collect(),
+            ..self.request()
+        }
+    }
 }
 
-impl Os for LaunchesBetween {
-    fn start(&self, spec: &JobSpec) -> Result<(), StartError> {
-        self.inner.start(spec)
-    }
-
-    fn observe(&self, name: &JobName) -> Observed {
-        self.inner.observe(name)
-    }
-
-    fn stop(&self, name: &JobName) -> Result<(), Unreachable> {
-        self.inner.stop(name)
-    }
-
-    fn forget(&self, name: &JobName) -> Result<(), Unreachable> {
-        self.inner.forget(name)
-    }
-
-    fn names(&self, prefix: &str) -> Result<Vec<JobName>, Unreachable> {
-        self.inner.names(prefix)
-    }
-
-    fn memory_available(&self) -> Memory {
-        let between = self.between.lock().unwrap().take();
-        if let Some(launch) = between {
-            launch();
-        }
-        self.inner.memory_available()
-    }
-
-    fn memory_held(&self, name: &JobName) -> Memory {
-        self.inner.memory_held(name)
+fn heavy_slots(capacity: u32) -> jobs::Policy {
+    jobs::Policy {
+        slots: BTreeMap::from([(String::from("heavy"), capacity)]),
+        ..jobs::Policy::default()
     }
 }
 
 #[test]
-fn two_launches_that_read_the_same_room_are_not_both_admitted_into_it() {
+fn a_job_from_another_store_with_a_promise_counts_against_the_room() {
     let fixture = Fixture::new();
-    let other_lane = fixture.store();
-    let other_os = Scripted::new();
-    other_os.set_available(gib(13));
-    let request = fixture.needing(10);
-    let launched_between = Arc::new(Mutex::new(None));
-    let record = launched_between.clone();
-    let between: Box<dyn FnOnce()> = Box::new(move || {
-        let mut store = other_lane;
-        let job = Jobs::new(&mut store, &other_os)
-            .launch(&request, "other lane", at(0))
-            .unwrap();
-        *record.lock().unwrap() = Some(job);
-    });
-    let racing = LaunchesBetween {
-        inner: Scripted::new(),
-        between: Mutex::new(Some(between)),
-    };
-    racing.inner.set_available(gib(13));
+    fixture.os.set_available(gib(16));
+    let mut other_store = fixture.other_store();
+    let theirs = Jobs::new(&mut other_store, &fixture.os)
+        .launch(&fixture.needing(10), "other factory", at(0))
+        .unwrap();
+    fixture.os.set_held(&theirs.name, gib(1));
     let mut store = fixture.store();
-    let refused =
-        no_room(Jobs::new(&mut store, &racing).launch(&fixture.needing(10), "lane", at(0)));
-    let other = launched_between.lock().unwrap().clone().unwrap();
-    assert_eq!(refused.room.promised_to(), vec![other.id]);
-    assert_eq!(fixture.count("SELECT count(*) FROM job"), 1);
-    assert!(racing.inner.starts().is_empty());
+    let mut jobs = Jobs::new(&mut store, &fixture.os);
+    let refused = no_room(jobs.launch(&fixture.needing(10), "lane", at(1)));
+    assert_eq!(refused.room.promised.len(), 1);
+    let promise = &refused.room.promised[0];
+    assert_eq!(promise.name, theirs.name);
+    assert_eq!(promise.ours, None, "another store's job is not ours");
+    assert_eq!(promise.yet_to_grow, 9 * GIB);
+    assert_eq!(refused.room.left(), Some(4 * GIB));
+    assert_eq!(fixture.count("SELECT count(*) FROM job"), 0);
+    jobs.launch(&fixture.needing(4), "lane", at(2)).unwrap();
+    let room = jobs.room().unwrap();
+    let ours: Vec<Option<JobId>> = room.promised.iter().map(|promise| promise.ours).collect();
+    assert_eq!(ours, vec![None, Some(JobId(1))]);
+}
+
+#[test]
+fn a_promise_is_read_from_the_running_job_so_it_ends_when_the_job_does() {
+    let fixture = Fixture::new();
+    fixture.os.set_available(gib(16));
+    let mut other_store = fixture.other_store();
+    let theirs = Jobs::new(&mut other_store, &fixture.os)
+        .launch(&fixture.needing(10), "other factory", at(0))
+        .unwrap();
+    let mut store = fixture.store();
+    let mut jobs = Jobs::new(&mut store, &fixture.os);
+    no_room(jobs.launch(&fixture.needing(10), "lane", at(1)));
+    fixture
+        .os
+        .set(&theirs.name, ended(How::Exited { code: 0 }, 2));
+    jobs.launch(&fixture.needing(10), "lane", at(3)).unwrap();
+}
+
+struct SlowToRead {
+    os: Scripted,
+    reading: Mutex<u32>,
+    most_at_once: Mutex<u32>,
+}
+
+impl Os for SlowToRead {
+    fn start(&self, spec: &JobSpec) -> Result<(), StartError> {
+        self.os.start(spec)
+    }
+
+    fn observe(&self, name: &JobName) -> Observed {
+        self.os.observe(name)
+    }
+
+    fn stop(&self, name: &JobName) -> Result<(), Unreachable> {
+        self.os.stop(name)
+    }
+
+    fn forget(&self, name: &JobName) -> Result<(), Unreachable> {
+        self.os.forget(name)
+    }
+
+    fn names(&self, prefix: &str) -> Result<Vec<JobName>, Unreachable> {
+        self.os.names(prefix)
+    }
+
+    fn memory_available(&self) -> Memory {
+        {
+            let mut reading = self.reading.lock().unwrap();
+            *reading += 1;
+            let mut most = self.most_at_once.lock().unwrap();
+            *most = (*most).max(*reading);
+        }
+        std::thread::sleep(Duration::from_millis(150));
+        *self.reading.lock().unwrap() -= 1;
+        self.os.memory_available()
+    }
+
+    fn memory_held(&self, name: &JobName) -> Memory {
+        self.os.memory_held(name)
+    }
+
+    fn promised(&self) -> Result<Vec<Promised>, Unreachable> {
+        self.os.promised()
+    }
+
+    fn admission(&self) -> Result<Admission, Unreachable> {
+        self.os.admission()
+    }
+}
+
+#[test]
+fn two_admissions_on_one_machine_never_overlap_so_two_factories_are_not_promised_the_same_memory() {
+    let fixture = Fixture::new();
+    let machine = SlowToRead {
+        os: Scripted::new(),
+        reading: Mutex::new(0),
+        most_at_once: Mutex::new(0),
+    };
+    machine.os.set_available(gib(13));
+    let both_ready = std::sync::Barrier::new(2);
+    let results: Vec<Result<Job, Error>> = std::thread::scope(|scope| {
+        let launches: Vec<_> = [fixture.store(), fixture.other_store()]
+            .into_iter()
+            .map(|mut store| {
+                let (machine, both_ready, request) = (&machine, &both_ready, fixture.needing(10));
+                scope.spawn(move || {
+                    both_ready.wait();
+                    Jobs::new(&mut store, machine).launch(&request, "lane", at(0))
+                })
+            })
+            .collect();
+        launches
+            .into_iter()
+            .map(|launch| launch.join().unwrap())
+            .collect()
+    });
+    assert_eq!(*machine.most_at_once.lock().unwrap(), 1);
+    let admitted = results.iter().filter(|result| result.is_ok()).count();
+    assert_eq!(admitted, 1, "{results:?}");
+    let refused = results
+        .into_iter()
+        .find_map(|result| match result {
+            Err(Error::NoRoom(no_room)) => Some(no_room),
+            _ => None,
+        })
+        .unwrap();
+    assert_eq!(refused.room.promised.len(), 1);
+    assert_eq!(machine.os.starts().len(), 1);
+}
+
+#[test]
+fn a_second_heavy_job_waits_while_one_runs_and_starts_when_it_ends() {
+    let fixture = Fixture::new();
+    let mut other_store = fixture.other_store();
+    let theirs = Jobs::new(&mut other_store, &fixture.os)
+        .with_policy(heavy_slots(1))
+        .launch(&fixture.taking(&["heavy"]), "other factory", at(0))
+        .unwrap();
+    let mut store = fixture.store();
+    let mut jobs = Jobs::new(&mut store, &fixture.os).with_policy(heavy_slots(1));
+    let refused = no_room(jobs.launch(&fixture.taking(&["heavy"]), "lane", at(1)));
+    assert_eq!(
+        refused.to_string(),
+        format!(
+            "no room: the slot heavy is full: 1 of 1 taken, by {}",
+            theirs.name
+        )
+    );
+    assert_eq!(fixture.count("SELECT count(*) FROM job"), 0);
+    jobs.launch(&fixture.request(), "lane", at(1)).unwrap();
+    fixture
+        .os
+        .set(&theirs.name, ended(How::Exited { code: 0 }, 2));
+    let ours = jobs
+        .launch(&fixture.taking(&["heavy"]), "lane", at(3))
+        .unwrap();
+    assert_eq!(ours.spec.slots, ["heavy"]);
+    let started = fixture.os.starts();
+    assert_eq!(started.last().unwrap().slots, ["heavy"]);
+    let room = jobs.room().unwrap();
+    assert_eq!(room.slot("heavy").held_by, vec![ours.name]);
+    assert_eq!(room.slot("heavy").capacity, Some(1));
+}
+
+#[test]
+fn a_slot_with_no_capacity_set_admits_every_job() {
+    let fixture = Fixture::new();
+    let mut store = fixture.store();
+    let mut jobs = Jobs::new(&mut store, &fixture.os).with_policy(heavy_slots(1));
+    for second in 0..3 {
+        jobs.launch(&fixture.taking(&["gpu"]), "lane", at(second))
+            .unwrap();
+    }
+    assert_eq!(jobs.room().unwrap().slot("gpu").held_by.len(), 3);
+    assert_eq!(jobs.room().unwrap().slot("gpu").capacity, None);
+}
+
+#[test]
+fn a_job_needing_memory_and_a_slot_waits_for_both() {
+    let fixture = Fixture::new();
+    fixture.os.set_available(gib(20));
+    let mut store = fixture.store();
+    let mut jobs = Jobs::new(&mut store, &fixture.os).with_policy(heavy_slots(1));
+    let both = Request {
+        slots: vec![String::from("heavy")],
+        ..fixture.needing(10)
+    };
+    let first = jobs.launch(&both, "lane", at(0)).unwrap();
+    fixture.os.set_held(&first.name, gib(10));
+    fixture.os.set_available(gib(5));
+    let refused = no_room(jobs.launch(&both, "lane", at(1)));
+    let said = refused.to_string();
+    assert!(
+        said.starts_with("no room: it needs 10.0 GiB free"),
+        "{said}"
+    );
+    assert!(
+        said.contains("; the slot heavy is full: 1 of 1 taken"),
+        "{said}"
+    );
+}
+
+#[test]
+fn a_bad_slot_name_is_refused_before_anything_is_written() {
+    let fixture = Fixture::new();
+    let mut store = fixture.store();
+    let mut jobs = Jobs::new(&mut store, &fixture.os);
+    let refused = jobs
+        .launch(&fixture.taking(&["Heavy,gpu"]), "lane", at(0))
+        .unwrap_err();
+    assert_eq!(
+        refused.to_string(),
+        "\"Heavy,gpu\" is not a slot name: use 1 to 40 of a-z, 0-9 and -, starting with a letter"
+    );
+    assert_eq!(fixture.count("SELECT count(*) FROM job"), 0);
+}
+
+#[test]
+fn a_machine_that_cannot_list_its_jobs_admits_nothing_that_promises() {
+    let fixture = Fixture::new();
+    fixture.os.set_available(gib(20));
+    let mut store = fixture.store();
+    let mut jobs = Jobs::new(&mut store, &fixture.os);
+    fixture.os.unreachable("jammed");
+    let refused = no_room(jobs.launch(&fixture.taking(&["heavy"]), "lane", at(0)));
+    assert!(
+        refused.to_string().contains("cannot be read: jammed"),
+        "{refused}"
+    );
+    fixture.os.reachable();
+    jobs.launch(&fixture.taking(&["heavy"]), "lane", at(1))
+        .unwrap();
 }

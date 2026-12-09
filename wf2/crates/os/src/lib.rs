@@ -3,6 +3,7 @@
 mod awake;
 mod memory;
 mod name;
+mod promised;
 mod run;
 mod scripted;
 mod show;
@@ -17,6 +18,10 @@ use serde::Serialize;
 pub use crate::awake::{AWAKE_WHAT, AWAKE_WHO, Awake, stay_awake};
 pub use crate::memory::{AVAILABLE_FIELD, MEMINFO, Memory, parse_meminfo};
 pub use crate::name::{BadName, JobName};
+pub use crate::promised::{
+    ADMISSION_LOCK, ADMISSION_WAIT, Admission, Gate, JOB_PREFIX, MEMORY_NEEDED_ENV,
+    PROMISED_PROPERTIES, Promised, SLOTS_ENV, parse_promised, runtime_dir,
+};
 pub use crate::scripted::{Call, NOT_SCRIPTED, OnStart, OnStop, Scripted};
 pub use crate::show::{HELD_PROPERTY, SHOWN_PROPERTIES, parse_held, parse_show};
 pub use crate::systemd::{DEFAULT_LIMIT, STOP_TIMED_OUT_KILLS, Systemd};
@@ -29,6 +34,8 @@ pub struct JobSpec {
     pub env: BTreeMap<String, String>,
     pub output: PathBuf,
     pub memory_max: Option<u64>,
+    pub memory_needed: Option<u64>,
+    pub slots: Vec<String>,
     pub stop_timeout: Duration,
 }
 
@@ -81,4 +88,6 @@ pub trait Os {
     fn names(&self, prefix: &str) -> Result<Vec<JobName>, Unreachable>;
     fn memory_available(&self) -> Memory;
     fn memory_held(&self, name: &JobName) -> Memory;
+    fn promised(&self) -> Result<Vec<Promised>, Unreachable>;
+    fn admission(&self) -> Result<Admission, Unreachable>;
 }

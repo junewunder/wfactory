@@ -27,6 +27,7 @@ fn shell_check(name: &str, script: &str, limit: SignedDuration) -> RunCheck {
         time_limit: limit,
         memory_max: None,
         memory_needed: None,
+        slots: Vec::new(),
     }
 }
 
@@ -72,6 +73,7 @@ impl Session {
             time_limit: SignedDuration::from_mins(10),
             memory_max: None,
             memory_needed: None,
+            slots: Vec::new(),
             may_run: vec![
                 shell_check("passes", "echo all good", SignedDuration::from_mins(1)),
                 shell_check(

@@ -3,9 +3,13 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use crate::memory::{MEMINFO, read_meminfo};
+use crate::promised::{
+    ADMISSION_LOCK, ADMISSION_WAIT, JOB_PREFIX, MEMORY_NEEDED_ENV, PROMISED_PROPERTIES, SLOTS_ENV,
+    parse_promised, runtime_dir,
+};
 use crate::run::{Ran, run};
 use crate::show::{HELD_PROPERTY, SHOWN_PROPERTIES, parse_held, parse_show};
-use crate::{JobName, JobSpec, Memory, Observed, Os, StartError, Unreachable};
+use crate::{Admission, JobName, JobSpec, Memory, Observed, Os, Promised, StartError, Unreachable};
 
 pub const DEFAULT_LIMIT: Duration = Duration::from_secs(5);
 
@@ -18,6 +22,7 @@ pub struct Systemd {
     systemctl: PathBuf,
     systemd_run: PathBuf,
     meminfo: PathBuf,
+    admission_lock: PathBuf,
     limit: Duration,
 }
 
@@ -27,6 +32,7 @@ impl Default for Systemd {
             systemctl: PathBuf::from("systemctl"),
             systemd_run: PathBuf::from("systemd-run"),
             meminfo: PathBuf::from(MEMINFO),
+            admission_lock: runtime_dir().join(ADMISSION_LOCK),
             limit: DEFAULT_LIMIT,
         }
     }
@@ -49,6 +55,11 @@ impl Systemd {
 
     pub fn with_meminfo(mut self, path: impl Into<PathBuf>) -> Systemd {
         self.meminfo = path.into();
+        self
+    }
+
+    pub fn with_admission_lock(mut self, path: impl Into<PathBuf>) -> Systemd {
+        self.admission_lock = path.into();
         self
     }
 
@@ -91,7 +102,12 @@ pub fn start_args(spec: &JobSpec) -> Vec<OsString> {
         .map(OsString::from)
         .collect();
     args.push(prefixed("--working-directory=", &spec.dir));
-    for (key, value) in &spec.env {
+    let promise_env = spec.promise_env();
+    let own = spec
+        .env
+        .iter()
+        .filter(|(key, _)| ![MEMORY_NEEDED_ENV, SLOTS_ENV].contains(&key.as_str()));
+    for (key, value) in own.chain(promise_env.iter().map(|(key, value)| (key, value))) {
         args.push(OsString::from("-E"));
         args.push(OsString::from(format!("{key}={value}")));
     }
@@ -200,6 +216,21 @@ impl Os for Systemd {
             Ok(ran) => parse_held(&ran.stdout),
         }
     }
+
+    fn promised(&self) -> Result<Vec<Promised>, Unreachable> {
+        let pattern = format!("{JOB_PREFIX}*.service");
+        let ran = self.systemctl(&["show", "-p", PROMISED_PROPERTIES], &pattern)?;
+        if !ran.succeeded() {
+            return Err(Unreachable {
+                why: refusal(&format!("systemctl show {pattern}"), &ran),
+            });
+        }
+        Ok(parse_promised(&ran.stdout))
+    }
+
+    fn admission(&self) -> Result<Admission, Unreachable> {
+        Admission::take(&self.admission_lock, ADMISSION_WAIT)
+    }
 }
 
 #[cfg(test)]
@@ -212,7 +243,7 @@ mod tests {
     use crate::{JobName, JobSpec};
 
     #[test]
-    fn start_keeps_the_result_caps_memory_and_passes_dollars_through() {
+    fn start_keeps_the_result_caps_memory_carries_its_promise_and_passes_dollars_through() {
         let spec = JobSpec {
             name: JobName::new("wf-1").unwrap(),
             command: vec![
@@ -221,9 +252,14 @@ mod tests {
                 String::from("echo $$"),
             ],
             dir: PathBuf::from("/work"),
-            env: BTreeMap::from([(String::from("K"), String::from("v w"))]),
+            env: BTreeMap::from([
+                (String::from("K"), String::from("v w")),
+                (String::from("WF_SLOTS"), String::from("inherited")),
+            ]),
             output: PathBuf::from("/out/1.out"),
             memory_max: Some(512),
+            memory_needed: Some(1024),
+            slots: vec![String::from("heavy"), String::from("gpu")],
             stop_timeout: Duration::from_millis(1500),
         };
         let args: Vec<String> = start_args(&spec)
@@ -240,6 +276,10 @@ mod tests {
                 "--working-directory=/work",
                 "-E",
                 "K=v w",
+                "-E",
+                "WF_MEMORY_NEEDED=1024",
+                "-E",
+                "WF_SLOTS=heavy,gpu",
                 "-p",
                 "StandardOutput=append:/out/1.out",
                 "-p",

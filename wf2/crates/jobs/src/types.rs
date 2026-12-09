@@ -8,6 +8,8 @@ use machines::job::State;
 use os::{JobName, Memory};
 use serde::{Deserialize, Serialize, Serializer};
 
+use crate::{BadMachineFile, MachineLimits};
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize)]
 #[serde(transparent)]
 pub struct JobId(pub i64);
@@ -30,6 +32,7 @@ pub struct Request {
     pub output_dir: PathBuf,
     pub memory_max: Option<u64>,
     pub memory_needed: Option<u64>,
+    pub slots: Vec<String>,
     pub stop_timeout: Duration,
     pub tag: Option<String>,
 }
@@ -42,6 +45,8 @@ pub struct StoredSpec {
     pub memory_max: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub memory_needed: Option<u64>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub slots: Vec<String>,
     pub stop_timeout: SignedDuration,
     pub env_names: Vec<String>,
 }
@@ -119,10 +124,11 @@ pub struct Job {
     pub ending: Option<Ending>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Policy {
     pub launch_timeout: SignedDuration,
     pub memory_reserve: u64,
+    pub slots: BTreeMap<String, u32>,
 }
 
 pub const DEFAULT_LAUNCH_TIMEOUT: SignedDuration = SignedDuration::from_secs(30);
@@ -133,7 +139,32 @@ impl Default for Policy {
         Policy {
             launch_timeout: DEFAULT_LAUNCH_TIMEOUT,
             memory_reserve: DEFAULT_MEMORY_RESERVE,
+            slots: BTreeMap::new(),
         }
+    }
+}
+
+impl Policy {
+    pub fn for_machine(
+        factory_reserve: u64,
+        machine_file: Option<&std::path::Path>,
+    ) -> Result<Policy, BadMachineFile> {
+        let policy = Policy {
+            memory_reserve: factory_reserve,
+            ..Policy::default()
+        };
+        Ok(match machine_file {
+            Some(path) => policy.on_machine(MachineLimits::read(path)?),
+            None => policy,
+        })
+    }
+
+    pub fn on_machine(mut self, limits: MachineLimits) -> Policy {
+        if let Some(reserve) = limits.memory_reserve {
+            self.memory_reserve = reserve;
+        }
+        self.slots = limits.slots;
+        self
     }
 }
 
@@ -149,8 +180,8 @@ pub fn bytes_in_words(bytes: u64) -> String {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Promise {
-    pub job: JobId,
     pub name: JobName,
+    pub ours: Option<JobId>,
     pub tag: Option<String>,
     pub needed: u64,
     pub held: Memory,
@@ -158,15 +189,15 @@ pub struct Promise {
 }
 
 impl Promise {
-    pub fn of(job: &Job, needed: u64, held: Memory) -> Promise {
+    pub fn of(name: &JobName, needed: u64, held: Memory) -> Promise {
         let yet_to_grow = match held {
             Memory::Known { bytes } => needed.saturating_sub(bytes),
             Memory::Unknown { .. } => needed,
         };
         Promise {
-            job: job.id,
-            name: job.name.clone(),
-            tag: job.tag.clone(),
+            name: name.clone(),
+            ours: None,
+            tag: None,
             needed,
             held,
             yet_to_grow,
@@ -175,10 +206,26 @@ impl Promise {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Slot {
+    pub name: String,
+    pub capacity: Option<u32>,
+    pub held_by: Vec<JobName>,
+}
+
+impl Slot {
+    pub fn has_room(&self) -> bool {
+        self.capacity
+            .is_none_or(|capacity| self.held_by.len() < capacity as usize)
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Room {
     pub available: Memory,
     pub reserve: u64,
     pub promised: Vec<Promise>,
+    pub slots: Vec<Slot>,
+    pub unseen: Option<String>,
 }
 
 impl Room {
@@ -189,6 +236,9 @@ impl Room {
     }
 
     pub fn left(&self) -> Option<u64> {
+        if self.unseen.is_some() {
+            return None;
+        }
         self.available.known().map(|available| {
             available
                 .saturating_sub(self.reserve)
@@ -200,32 +250,75 @@ impl Room {
         self.left().is_some_and(|left| left >= needed)
     }
 
-    pub fn promised_to(&self) -> Vec<JobId> {
-        self.promised.iter().map(|promise| promise.job).collect()
+    pub fn slot(&self, name: &str) -> Slot {
+        self.slots
+            .iter()
+            .find(|slot| slot.name == name)
+            .cloned()
+            .unwrap_or_else(|| Slot {
+                name: name.to_owned(),
+                capacity: None,
+                held_by: Vec::new(),
+            })
+    }
+
+    pub fn full_slots(&self, wanted: &[String]) -> Vec<Slot> {
+        wanted
+            .iter()
+            .map(|name| self.slot(name))
+            .filter(|slot| !slot.has_room())
+            .collect()
+    }
+
+    pub fn refuses(&self, needed: Option<u64>, slots: &[String]) -> bool {
+        self.unseen.is_some()
+            || needed.is_some_and(|needed| !self.admits(needed))
+            || !self.full_slots(slots).is_empty()
     }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct NoRoom {
-    pub needed: u64,
+    pub needed: Option<u64>,
+    pub slots: Vec<String>,
     pub room: Room,
 }
 
 impl Display for NoRoom {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         let room = &self.room;
-        let available = match &room.available {
-            Memory::Known { bytes } => bytes_in_words(*bytes),
-            Memory::Unknown { why } => format!("unknown ({why})"),
-        };
-        write!(
-            f,
-            "no room: it needs {} free, and {} is left to admit into: {available} available, less {} kept back for the rest of the machine, less {} that running jobs have yet to grow into",
-            bytes_in_words(self.needed),
-            room.left()
-                .map_or_else(|| String::from("nothing"), bytes_in_words),
-            bytes_in_words(room.reserve),
-            bytes_in_words(room.held_for_others())
-        )
+        let mut reasons: Vec<String> = Vec::new();
+        if let Some(unseen) = &room.unseen {
+            reasons.push(format!(
+                "the jobs running on this machine cannot be read: {unseen}"
+            ));
+        }
+        if let Some(needed) = self.needed
+            && (room.unseen.is_none() && !room.admits(needed))
+        {
+            let available = match &room.available {
+                Memory::Known { bytes } => bytes_in_words(*bytes),
+                Memory::Unknown { why } => format!("unknown ({why})"),
+            };
+            reasons.push(format!(
+                "it needs {} free, and {} is left to admit into: {available} available, less {} kept back for the rest of the machine, less {} that running jobs have yet to grow into",
+                bytes_in_words(needed),
+                room.left()
+                    .map_or_else(|| String::from("nothing"), bytes_in_words),
+                bytes_in_words(room.reserve),
+                bytes_in_words(room.held_for_others())
+            ));
+        }
+        for slot in room.full_slots(&self.slots) {
+            let holders: Vec<&str> = slot.held_by.iter().map(JobName::as_str).collect();
+            reasons.push(format!(
+                "the slot {} is full: {} of {} taken, by {}",
+                slot.name,
+                slot.held_by.len(),
+                slot.capacity.unwrap_or_default(),
+                holders.join(", ")
+            ));
+        }
+        write!(f, "no room: {}", reasons.join("; "))
     }
 }

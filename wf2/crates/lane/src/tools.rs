@@ -91,6 +91,7 @@ pub struct CheckRunner<'a> {
     pub state_dir: &'a Path,
     pub passed_env: &'a BTreeMap<String, String>,
     pub memory_reserve: u64,
+    pub machine_file: Option<&'a Path>,
     pub stop_timeout: Duration,
     pub poll: SignedDuration,
     pub room_poll: SignedDuration,
@@ -98,10 +99,12 @@ pub struct CheckRunner<'a> {
 
 impl CheckRunner<'_> {
     fn jobs(&mut self) -> Jobs<'_> {
-        Jobs::new(self.store, self.os).with_policy(Policy {
-            memory_reserve: self.memory_reserve,
-            ..Policy::default()
-        })
+        Jobs::new(self.store, self.os)
+    }
+
+    fn admitting(&mut self) -> Result<Jobs<'_>, jobs::Error> {
+        let policy = Policy::for_machine(self.memory_reserve, self.machine_file)?;
+        Ok(Jobs::new(self.store, self.os).with_policy(policy))
     }
 }
 
@@ -386,13 +389,14 @@ impl SessionScope {
             output_dir,
             memory_max: check.memory_max,
             memory_needed: check.memory_needed,
+            slots: check.slots.clone(),
             stop_timeout: runner.stop_timeout,
             tag: Some(tag.to_string()),
         };
         loop {
             self.still_open(runner.store)?;
             let now = runner.clock.now();
-            match runner.jobs().launch(&request, SESSION_ACTOR, now) {
+            match runner.admitting()?.launch(&request, SESSION_ACTOR, now) {
                 Ok(job) => return Ok(Ok(job)),
                 Err(jobs::Error::NoRoom(no_room)) if now >= deadline => return Ok(Err(no_room)),
                 Err(jobs::Error::NoRoom(_)) => {

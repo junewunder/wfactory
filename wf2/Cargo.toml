@@ -37,6 +37,7 @@ strum = { version = "0.28.0", features = ["derive"] }
 tempfile = "3.27.0"
 thiserror = "2.0.21"
 tracker = { path = "crates/tracker" }
+toml = "0.9"
 tracing = "0.1.44"
 tracing-subscriber = "0.3.23"
 uuid = { version = "1.29.3", features = ["v7"] }

@@ -1,0 +1,310 @@
+use std::fs::{File, OpenOptions, TryLockError};
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Condvar, Mutex, PoisonError};
+use std::time::Duration;
+
+use serde::Serialize;
+
+use crate::{JobName, JobSpec, Memory, Unreachable};
+
+pub const JOB_PREFIX: &str = "wf-";
+pub const MEMORY_NEEDED_ENV: &str = "WF_MEMORY_NEEDED";
+pub const SLOTS_ENV: &str = "WF_SLOTS";
+pub const PROMISED_PROPERTIES: &str = "Id,ActiveState,SubState,Environment,MemoryCurrent";
+pub const ADMISSION_LOCK: &str = "wf/admission.lock";
+pub const ADMISSION_WAIT: Duration = Duration::from_secs(60);
+const ADMISSION_POLL: Duration = Duration::from_millis(20);
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Promised {
+    pub name: JobName,
+    pub memory_needed: Option<u64>,
+    pub slots: Vec<String>,
+    pub held: Memory,
+}
+
+impl JobSpec {
+    pub fn promises(&self) -> bool {
+        self.memory_needed.is_some() || !self.slots.is_empty()
+    }
+
+    pub fn promise_env(&self) -> Vec<(String, String)> {
+        let mut env = Vec::new();
+        if let Some(bytes) = self.memory_needed {
+            env.push((MEMORY_NEEDED_ENV.to_owned(), bytes.to_string()));
+        }
+        if !self.slots.is_empty() {
+            env.push((SLOTS_ENV.to_owned(), self.slots.join(",")));
+        }
+        env
+    }
+}
+
+pub fn parse_promised(text: &str) -> Vec<Promised> {
+    text.split("\n\n")
+        .filter_map(|block| {
+            let props: Vec<(&str, &str)> = block
+                .lines()
+                .filter_map(|line| line.split_once('='))
+                .collect();
+            let get = |key: &str| {
+                props
+                    .iter()
+                    .find(|(name, _)| *name == key)
+                    .map(|(_, value)| *value)
+            };
+            let name = get("Id")?.strip_suffix(".service")?;
+            let name = JobName::new(name).ok()?;
+            if !holds_its_promise(get("ActiveState")?, get("SubState").unwrap_or("")) {
+                return None;
+            }
+            let env = environment(get("Environment").unwrap_or(""));
+            let entry = |key: &str| {
+                env.iter()
+                    .find_map(|word| word.strip_prefix(key)?.strip_prefix('='))
+            };
+            let memory_needed = entry(MEMORY_NEEDED_ENV).and_then(|text| text.parse().ok());
+            let slots: Vec<String> = entry(SLOTS_ENV)
+                .map(|text| {
+                    text.split(',')
+                        .filter(|slot| !slot.is_empty())
+                        .map(str::to_owned)
+                        .collect()
+                })
+                .unwrap_or_default();
+            if memory_needed.is_none() && slots.is_empty() {
+                return None;
+            }
+            let held = match get("MemoryCurrent").and_then(|text| text.parse::<u64>().ok()) {
+                Some(bytes) if bytes != u64::MAX => Memory::Known { bytes },
+                _ => Memory::Unknown {
+                    why: format!(
+                        "systemctl show gave MemoryCurrent={}",
+                        get("MemoryCurrent").unwrap_or("nothing")
+                    ),
+                },
+            };
+            Some(Promised {
+                name,
+                memory_needed,
+                slots,
+                held,
+            })
+        })
+        .collect()
+}
+
+fn holds_its_promise(active: &str, sub: &str) -> bool {
+    match active {
+        "activating" | "deactivating" | "reloading" | "refreshing" => true,
+        "active" => sub != "exited",
+        _ => false,
+    }
+}
+
+fn environment(text: &str) -> Vec<String> {
+    let mut words = Vec::new();
+    let mut word = String::new();
+    let mut quoted = false;
+    let mut chars = text.chars();
+    while let Some(c) = chars.next() {
+        match c {
+            '\\' => word.extend(chars.next()),
+            '"' => quoted = !quoted,
+            c if c.is_whitespace() && !quoted => {
+                if !word.is_empty() {
+                    words.push(std::mem::take(&mut word));
+                }
+            }
+            c => word.push(c),
+        }
+    }
+    if !word.is_empty() {
+        words.push(word);
+    }
+    words
+}
+
+#[derive(Debug)]
+pub struct Admission {
+    _held: Held,
+}
+
+#[derive(Debug)]
+enum Held {
+    File(#[expect(dead_code, reason = "held only to keep its lock until dropped")] File),
+    Gate(Arc<Gate>),
+}
+
+#[derive(Debug, Default)]
+pub struct Gate {
+    taken: Mutex<bool>,
+    freed: Condvar,
+}
+
+impl Drop for Held {
+    fn drop(&mut self) {
+        if let Held::Gate(gate) = self {
+            *gate.taken.lock().unwrap_or_else(PoisonError::into_inner) = false;
+            gate.freed.notify_one();
+        }
+    }
+}
+
+impl Admission {
+    pub fn through(gate: &Arc<Gate>, wait: Duration) -> Result<Admission, Unreachable> {
+        let taken = gate.taken.lock().unwrap_or_else(PoisonError::into_inner);
+        let (mut taken, waited) = gate
+            .freed
+            .wait_timeout_while(taken, wait, |taken| *taken)
+            .unwrap_or_else(PoisonError::into_inner);
+        if waited.timed_out() && *taken {
+            return Err(Unreachable {
+                why: format!("another admission held the gate for {wait:?}"),
+            });
+        }
+        *taken = true;
+        Ok(Admission {
+            _held: Held::Gate(gate.clone()),
+        })
+    }
+
+    pub fn take(path: &Path, wait: Duration) -> Result<Admission, Unreachable> {
+        let shown = path.display();
+        if let Some(dir) = path.parent() {
+            std::fs::create_dir_all(dir).map_err(|error| Unreachable {
+                why: format!("cannot create {}: {error}", dir.display()),
+            })?;
+        }
+        let file = OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .open(path)
+            .map_err(|error| Unreachable {
+                why: format!("cannot open the admission lock {shown}: {error}"),
+            })?;
+        let mut tries_left = wait.as_millis() / ADMISSION_POLL.as_millis();
+        loop {
+            match file.try_lock() {
+                Ok(()) => {
+                    return Ok(Admission {
+                        _held: Held::File(file),
+                    });
+                }
+                Err(TryLockError::WouldBlock) if tries_left > 0 => {
+                    tries_left -= 1;
+                    std::thread::sleep(ADMISSION_POLL);
+                }
+                Err(TryLockError::WouldBlock) => {
+                    return Err(Unreachable {
+                        why: format!(
+                            "another admission held {shown} for {wait:?}; the process holding it may be stopped"
+                        ),
+                    });
+                }
+                Err(TryLockError::Error(error)) => {
+                    return Err(Unreachable {
+                        why: format!("cannot lock {shown}: {error}"),
+                    });
+                }
+            }
+        }
+    }
+}
+
+pub fn runtime_dir() -> PathBuf {
+    std::env::var_os("XDG_RUNTIME_DIR")
+        .map(PathBuf::from)
+        .filter(|dir| dir.is_absolute())
+        .unwrap_or_else(std::env::temp_dir)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Duration;
+
+    use super::{Admission, Promised, environment, parse_promised};
+    use crate::{JobName, Memory};
+
+    const SHOWN: &str = "Id=wf-0a1b2c3d-1.service
+ActiveState=active
+SubState=running
+MemoryCurrent=221184
+Environment=WF_MEMORY_NEEDED=123 \"K=v w\" WF_SLOTS=heavy,gpu
+
+Id=wf-0a1b2c3d-2.service
+ActiveState=active
+SubState=exited
+MemoryCurrent=[not set]
+Environment=WF_SLOTS=heavy
+
+Id=wf-0a1b2c3d-3.service
+ActiveState=activating
+SubState=start
+MemoryCurrent=[not set]
+Environment=\"PATH=/usr/bin\" WF_SLOTS=heavy
+
+Id=wf-0a1b2c3d-4.service
+ActiveState=active
+SubState=running
+MemoryCurrent=1
+Environment=PATH=/usr/bin
+
+Id=wf-0a1b2c3d-5.service
+ActiveState=failed
+SubState=failed
+MemoryCurrent=[not set]
+Environment=WF_MEMORY_NEEDED=9
+";
+
+    #[test]
+    fn a_live_unit_that_carries_a_need_or_slots_is_a_promise_and_an_ended_one_is_not() {
+        let promised = parse_promised(SHOWN);
+        assert_eq!(
+            promised,
+            vec![
+                Promised {
+                    name: JobName::new("wf-0a1b2c3d-1").unwrap(),
+                    memory_needed: Some(123),
+                    slots: vec![String::from("heavy"), String::from("gpu")],
+                    held: Memory::Known { bytes: 221_184 },
+                },
+                Promised {
+                    name: JobName::new("wf-0a1b2c3d-3").unwrap(),
+                    memory_needed: None,
+                    slots: vec![String::from("heavy")],
+                    held: Memory::Unknown {
+                        why: String::from("systemctl show gave MemoryCurrent=[not set]")
+                    },
+                },
+            ]
+        );
+        assert!(parse_promised("").is_empty());
+    }
+
+    #[test]
+    fn an_entry_inside_another_quoted_value_is_not_read_as_a_promise() {
+        assert_eq!(
+            environment(r#"A=1 "B=x WF_SLOTS=heavy" C=a\ b"#),
+            ["A=1", "B=x WF_SLOTS=heavy", "C=a b"]
+        );
+        let shown = "Id=wf-1.service\nActiveState=active\nSubState=running\nEnvironment=\"B=x WF_SLOTS=heavy\"\n";
+        assert!(parse_promised(shown).is_empty());
+    }
+
+    #[test]
+    fn a_second_admission_waits_for_the_first_and_gives_up_after_its_wait() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("wf").join("admission.lock");
+        let first = Admission::take(&path, Duration::from_secs(1)).unwrap();
+        let refused = Admission::take(&path, Duration::from_millis(100)).unwrap_err();
+        assert!(
+            refused.why.contains("another admission held"),
+            "{}",
+            refused.why
+        );
+        drop(first);
+        Admission::take(&path, Duration::from_millis(100)).unwrap();
+    }
+}
