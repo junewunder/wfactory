@@ -1164,7 +1164,8 @@ mod tests {
         }
         drop(old);
         let (conn, _) = open(&path, Uuid::from_u128(8)).unwrap();
-        let rows: Vec<(String, String, Option<String>, String, i64, i64, i64)> = conn
+        type CheckRunRow = (String, String, Option<String>, String, i64, i64, i64);
+        let rows: Vec<CheckRunRow> = conn
             .prepare(
                 "SELECT check_name, commit_id, tree_id, verdict, task, attempt, ended_at FROM check_run ORDER BY effect",
             )
