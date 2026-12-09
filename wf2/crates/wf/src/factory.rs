@@ -600,6 +600,10 @@ mod tests {
             may_run: Vec::new(),
             workspace: std::path::PathBuf::from("/work"),
             tools_command: None,
+            choice: lane::WorkerChoice::default(),
+            session: lane::SessionStart::Fresh {
+                id: String::from("s1"),
+            },
         };
         let command = Factory::new("f").worker.command("Fix it.", &env);
         let model = command

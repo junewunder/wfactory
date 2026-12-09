@@ -217,3 +217,15 @@ A session that stopped calling tools and writing sat out its whole time limit, 1
 ## Time limits run on a clock that stops with the machine
 
 A limit is a budget of work, and a sleeping machine does none. `Clock::awake` does not advance through a suspend (the monotonic clock), and a `Stopwatch` on it measures time limits, the submit grace, silence and `run_check`'s wait. What is stored or compared across processes stays on the wall clock: leases, rows' times, when a scheduled function is due, a job's launch timeout. A stopwatch for a job that began before its process saw it counts that earlier time on the wall clock, so a suspend nobody watched still counts. A check run is past its limit when its stop says so, not by comparing stored times, which a suspend stretches.
+
+## A review is a step, and the program decides what a fix means
+
+`cx.review` runs a second session on a candidate and returns pass, fix with findings, or no verdict. It is not a check and yields no `Checked`, so nothing a reviewer says can land work on its own; the gate still judges that. wfactory 1's review loop sent branches back from the top, and a second fix request made the unit stuck, as rules fixed in the harness. How many rounds a review gets, and who fixes, differs by kind of work, so the program says it: usually another session round with the findings.
+
+## A reviewer only reads, with none of the owner's connectors
+
+A reviewer gets the read tools and the session tools and nothing that writes, and Claude Code is started with `--strict-mcp-config`, so it loads the factory's session server and no other. In wfactory 1 (lesson 48) every review loaded all the owner's account connectors, hundreds of tools none of which it could call, and paid for them in every request. A worker that submits by command still needs a shell for the submit, so the harness checks the tree afterwards: a review that changed it gives no verdict and the change is undone, since what a reviewer wrote is not the task's work, and the next session continues from the candidate it read.
+
+## The harness names each session, and continuing one reuses its name
+
+A session's id is made from the store's id and its step's row, so a lane that crashed after the launch knows the id without having written it anywhere first, and `Said` carries it. `Ask.continues` resumes that session (Claude Code's `--resume`), keeping its context warm for a fix instead of a new session reading everything again. Claude Code files a transcript under the directory it ran in, so a continue finds it only in the same work tree; when the transcript is gone the session starts fresh and logs `session.fresh_instead`, since a fresh session with the findings still does the work.

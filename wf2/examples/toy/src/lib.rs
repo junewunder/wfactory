@@ -71,7 +71,7 @@ pub const FUNCTIONS: [Function; 5] = [
     },
     Function {
         name: "roman",
-        description: "Write a whole number from 1 to 3999 in Roman numerals, using subtractive pairs such as IV and CM.",
+        description: "Write a whole number from 1 to 3999 in Roman numerals, using subtractive pairs such as IV and CM; a number outside that range raises ValueError.",
         signature: "number",
         tests: r#"    def test_small_numbers(self):
         self.assertEqual(roman(4), "IV")
@@ -123,6 +123,8 @@ if __name__ == "__main__":
         )
     }
 }
+
+pub const REVIEWED: &str = "reviewed";
 
 pub const NOT_WRITTEN: &str = "raise NotImplementedError";
 
