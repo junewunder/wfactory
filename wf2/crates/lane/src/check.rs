@@ -226,15 +226,19 @@ struct CheckInput<'a> {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-struct CheckRecord {
+pub(crate) struct CheckRecord {
+    #[serde(default)]
+    pub(crate) check: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) tree: Option<String>,
     #[serde(flatten)]
-    judged: Judged,
+    pub(crate) judged: Judged,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     job: Option<i64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     reused_from: Option<i64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    output_tail: Option<String>,
+    pub(crate) output_tail: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     diffed_from: Option<String>,
 }
@@ -284,7 +288,7 @@ impl Cx<'_> {
         }))
     }
 
-    fn check_by_running(
+    pub(crate) fn check_by_running(
         &mut self,
         workspace: &Workspace,
         candidate: &Candidate,
@@ -337,6 +341,8 @@ impl Cx<'_> {
                 .map(String::from)
                 .collect();
             let record = CheckRecord {
+                check: String::from(MAY_CHANGE_CHECK),
+                tree: Some(cx.tree_of(candidate.commit())?),
                 diffed_from: Some(diffed_from),
                 ..judge_changes(may_change, &changed)
             };
@@ -373,6 +379,8 @@ impl Cx<'_> {
                     && git.is_clean(&workspace.path).map_err(Error::from)?;
                 if !at_candidate {
                     let record = CheckRecord {
+                        check: check.name.clone(),
+                        tree: Some(self.tree_of(candidate.commit())?),
                         judged: Judged::NoVerdict {
                             why: String::from(NOT_AT_CANDIDATE),
                         },
@@ -395,6 +403,8 @@ impl Cx<'_> {
                         "check.reused"
                     );
                     return Ok(CheckRecord {
+                        check: check.name.clone(),
+                        tree: Some(self.tree_of(candidate.commit())?),
                         judged: Judged::Pass,
                         job: None,
                         reused_from: Some(effect),
@@ -431,6 +441,8 @@ impl Cx<'_> {
             _ => None,
         };
         let record = CheckRecord {
+            check: check.name.clone(),
+            tree: Some(self.tree_of(candidate.commit())?),
             judged,
             job: Some(waited.job.id.0),
             reused_from: None,
@@ -439,6 +451,13 @@ impl Cx<'_> {
         };
         self.log_check(&check.name, &record, run_ms(&waited.job));
         Ok(record)
+    }
+
+    pub(crate) fn tree_of(&self, commit: &str) -> Result<String, Error> {
+        Ok(self.git().run(
+            &self.repo.root,
+            &["rev-parse", &format!("{commit}^{{tree}}")],
+        )?)
     }
 
     pub(crate) fn whose_job(&self) -> BTreeMap<String, String> {
@@ -508,6 +527,8 @@ fn judge_changes(may_change: &MayChange, changed: &[String]) -> CheckRecord {
     let outside = may_change.outside(changed);
     if outside.is_empty() {
         return CheckRecord {
+            check: String::new(),
+            tree: None,
             judged: Judged::Pass,
             job: None,
             reused_from: None,
@@ -524,6 +545,8 @@ fn judge_changes(may_change: &MayChange, changed: &[String]) -> CheckRecord {
         listed.push_str(&format!("  {pattern}\n"));
     }
     CheckRecord {
+        check: String::new(),
+        tree: None,
         judged: Judged::Fail {
             exit: None,
             why: outside_what_it_may_change(&outside),

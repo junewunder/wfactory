@@ -323,6 +323,9 @@ pub fn file_unwritten(hand: &mut wf::Hand<'_>) -> Result<(), String> {
         .tracker()
         .list(None)
         .map_err(|error| error.to_string())?;
+    if unwritten.is_empty() {
+        file_measuring(hand, now)?;
+    }
     for name in unwritten {
         let key = format!("toy/{name}");
         let dropped_last = tasks
@@ -356,5 +359,37 @@ pub fn file_unwritten(hand: &mut wf::Hand<'_>) -> Result<(), String> {
             )
             .map_err(|error| format!("filing toy/{name}: {error}"))?;
     }
+    Ok(())
+}
+
+pub const MEASURING: &str = "measure";
+pub const MEASURING_KEY: &str = "toy/measure";
+pub const SUITE_CHECK: &str = "suite";
+
+pub fn suite_command() -> Vec<String> {
+    ["python3", "-m", "unittest", "discover", "-q", "-s", "tests"]
+        .map(String::from)
+        .to_vec()
+}
+
+fn file_measuring(hand: &mut wf::Hand<'_>, now: wf::Timestamp) -> Result<(), String> {
+    let at = hand
+        .checks_at(REMOTE_BRANCH)
+        .map_err(|error| format!("{error:#}"))?;
+    if at.at_this_commit(SUITE_CHECK).is_some() {
+        return Ok(());
+    }
+    hand.tracker()
+        .ensure(
+            MEASURING_KEY,
+            &wf::NewTask {
+                title: "Measure the whole suite on main",
+                body: "Every function is written: run the whole suite on the tip of main, which has no verdict of it yet.",
+                kind: MEASURING,
+                ..wf::NewTask::default()
+            },
+            now,
+        )
+        .map_err(|error| format!("filing {MEASURING_KEY}: {error}"))?;
     Ok(())
 }

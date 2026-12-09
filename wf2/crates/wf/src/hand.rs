@@ -37,6 +37,11 @@ impl Hand<'_> {
         })
     }
 
+    pub fn checks_at(&mut self, rev: &str) -> anyhow::Result<crate::ChecksAt> {
+        let root = self.root()?.to_path_buf();
+        crate::checks::checks_at(self.store, &root, rev)
+    }
+
     pub fn say(&self, text: &str) -> anyhow::Result<()> {
         self.out.show(&Said {
             said: text.to_owned(),

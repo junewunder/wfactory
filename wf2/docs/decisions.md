@@ -261,3 +261,11 @@ The limit is read from Claude Code's own lines only (an error result, an API err
 ## Lanes pause on the 5-hour window only, from one reading per machine
 
 The plan belongs to the account, so every factory on a machine shares one file, where each window keeps its newest reading (an event can name one window only). A lane pauses before a claim until the reset when too little of the 5-hour window is left, reading again each minute so a fresher reading can end it early. The week does not pause lanes: wfactory 1 took out a weekly floor and then a pacing line (lessons 39 and 40) because the owner wanted the week spent. A window the plan refused pauses lanes until it resets, week included (every session would end at once); a limit no reading explains pauses them 30 minutes.
+
+## A unit's state is the latest verdict of its checks on the branch, read when wanted
+
+Nothing stays done. wfactory 1 kept CI's states (stale, due, broken, known failing), computed units and a nightly score, and each was a copy of the latest verdict of a named check at a commit, kept by hand until it drifted. Here every check step records its check, commit, tree and verdict, a measuring task runs checks on the branch itself, and a factory files work from what the query reads. A measurement returns verdicts and never a `Checked`, so measuring cannot land anything. A check that gave no verdict says nothing about the code, so the query passes over it to an older run.
+
+## Check runs are a view over the step rows
+
+A results table beside the step rows would be a second copy of each verdict. The check's name and tree are added to a check step's result, not its input: replay compares a step's input with the journal, so a changed input would stop every task whose journal was written before.

@@ -234,10 +234,19 @@ fn a_lanes_scheduled_function_files_both_functions_and_the_lane_lands_them_on_th
     }
     assert!(units_left(&toy).is_empty(), "{:?}", units_left(&toy));
     toy.json(&["schedule", "run", toy::FILE_UNWRITTEN]);
+    let kinds: Vec<(Value, Value)> = toy
+        .tasks()
+        .iter()
+        .map(|task| (task["key"].clone(), task["kind"].clone()))
+        .collect();
     assert_eq!(
-        toy.tasks().len(),
-        2,
-        "a written function is not filed again"
+        kinds,
+        vec![
+            (Value::from("toy/slugify"), Value::from("task")),
+            (Value::from("toy/clamp"), Value::from("task")),
+            (Value::from(toy::MEASURING_KEY), Value::from(toy::MEASURING)),
+        ],
+        "a written function is not filed again, and the tip with every function written is measured"
     );
     let listed = toy.json(&["schedule", "list"]);
     assert_eq!(listed[0]["last"]["run"], 2, "{listed}");
@@ -255,6 +264,93 @@ fn a_lanes_scheduled_function_files_both_functions_and_the_lane_lands_them_on_th
         "",
         "landed branches are deleted"
     );
+}
+
+#[test]
+fn the_tip_with_every_function_written_is_measured_once_and_checks_falls_back_to_that_commit() {
+    let toy = Toy::unfiled(&RIGHT);
+    toy.lane();
+    toy.lander();
+    toy.json(&["schedule", "run", toy::FILE_UNWRITTEN]);
+    let printed = String::from_utf8(toy.lane().stdout).unwrap();
+    assert!(
+        printed.contains("task 3 at attempt 1: finished"),
+        "{printed}"
+    );
+    let tip = git(&toy.origin, &["rev-parse", "main"]);
+    let at = toy.json(&["checks"]);
+    assert_eq!(
+        (&at["asked"], &at["commit"]),
+        (&Value::from(toy::REMOTE_BRANCH), &Value::from(tip.as_str())),
+        "with no --at it reads the branch the factory lands on: {at}"
+    );
+    let suite = at["checks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|latest| latest["check"] == toy::SUITE_CHECK)
+        .unwrap_or_else(|| panic!("{at}"));
+    assert_eq!(
+        (
+            &suite["verdict"],
+            &suite["commit"],
+            &suite["commits_back"],
+            &suite["task"]
+        ),
+        (
+            &Value::from("pass"),
+            &Value::from(tip.as_str()),
+            &Value::from(0),
+            &Value::from(3)
+        ),
+        "{at}"
+    );
+    toy.json(&["schedule", "run", toy::FILE_UNWRITTEN]);
+    assert_eq!(toy.tasks().len(), 3, "a measured tip is not measured again");
+    let elsewhere = toy.root.join("elsewhere");
+    git(
+        &toy.root,
+        &["clone", "-q", toy.origin.to_str().unwrap(), "elsewhere"],
+    );
+    std::fs::write(elsewhere.join("NOTES"), "later\n").unwrap();
+    git(&elsewhere, &["add", "-A"]);
+    git(
+        &elsewhere,
+        &[
+            "-c",
+            "user.name=elsewhere",
+            "-c",
+            "user.email=elsewhere@localhost",
+            "commit",
+            "-q",
+            "-m",
+            "a later commit",
+        ],
+    );
+    git(&elsewhere, &["push", "-q", "origin", "main"]);
+    git(&toy.repo, &["fetch", "-q", "origin"]);
+    let human = toy
+        .toy(&["checks", "--at", toy::REMOTE_BRANCH])
+        .output()
+        .unwrap();
+    assert!(human.status.success(), "{human:?}");
+    let human = String::from_utf8(human.stdout).unwrap();
+    assert!(
+        human.contains(&format!(
+            "suite: pass on {}, 1 commit before, none since (task 3, attempt 1)",
+            &tip[..12]
+        )),
+        "{human}"
+    );
+    toy.json(&["schedule", "run", toy::FILE_UNWRITTEN]);
+    let tasks = toy.tasks();
+    assert_eq!(
+        tasks.len(),
+        4,
+        "the new tip has no verdict, so it is measured"
+    );
+    assert_eq!(tasks[3]["kind"], toy::MEASURING);
+    assert_eq!(tasks[3]["state"], "queued");
 }
 
 #[test]
