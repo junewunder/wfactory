@@ -152,11 +152,11 @@ A task can need another task done or a question resolved before it is claimed. E
 
 ## A question is a row, and a gate is a question with no options
 
-What the owner is asked lives in one `question` table: a title, optional detail and options (each saying what choosing it changes), a default, who asked, and the answer or withdrawal, written once. A gate was the same fact, "the owner says something once and work waits on it", with nothing to choose, so it moved into this table rather than staying beside it; a third table would have followed for work the owner did by hand. Like a step, a question has one transition, written once and never undone, so it is a row with triggers, not a machine. A need on a question is met by either ending, since a withdrawn question has nothing left to wait for.
+What the owner is asked lives in one `question` table. A gate was the same fact, "the owner says something once and work waits on it", with nothing to choose, so it moved into this table rather than staying beside it; a third table would have followed for work the owner did by hand. A gate whose name reads as an id or a flag moved in under its id alone, since `q:42` names question 42. Like a step, a question has one transition, written once and never undone, so it is a row with triggers, not a machine. A need on a question is met by either ending, since a withdrawn question has nothing left to wait for.
 
 ## An answer stays on its question and reaches only the tasks that need it
 
-wfactory 1 copied each answer into a store of decisions, with scopes, expiry and a pruning routine one factory ran 960 times. Here a program reads `cx.answers()`: the resolved questions its task needs, read from the rows themselves, which never change once resolved, so a replay reads the same and no journal entry is needed. An answer that should bind all later work is put into the repo, as a check or a rule, by a task.
+wfactory 1 copied each answer into a store of decisions, with scopes, expiry and a pruning routine one factory ran 960 times. Here a program reads `cx.answers()`: the resolved questions its task needs, read from the rows themselves, which never change once resolved, so a replay reads the same and no journal entry is needed. The cost: the need rows are not frozen for an attempt, so an owner who adds or removes a need of a task in flight between a crash and its replay changes what the replay hears. An answer that should bind all later work is put into the repo, as a check or a rule, by a task.
 
 ## A task that starts from a commit stores the commit, not a branch made at add
 

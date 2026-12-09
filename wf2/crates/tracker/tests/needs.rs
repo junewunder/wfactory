@@ -262,6 +262,12 @@ fn a_need_is_written_as_a_task_id_or_a_question_by_name_or_id() {
             .unwrap_err()
             .contains("lowercase letters, digits and dashes")
     );
+    for refused in ["q:-3", "q:+3", "q:-x", "q:"] {
+        assert!(
+            refused.parse::<On>().is_err(),
+            "{refused} is neither an id nor a name"
+        );
+    }
     assert_eq!(
         "gate:api-review".parse::<On>().unwrap_err(),
         "gates are questions now: write q:api-review for the gate api-review"

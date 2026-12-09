@@ -196,7 +196,7 @@ PRAGMA user_version = 6;
 const VERSION_7: &str = "
 CREATE TABLE question (
   id INTEGER PRIMARY KEY,
-  name TEXT UNIQUE CHECK (name IS NULL OR (length(name) > 0 AND name NOT GLOB '*[^a-z0-9-]*')),
+  name TEXT UNIQUE CHECK (name IS NULL OR (name GLOB '*[a-z]*' AND name NOT GLOB '*[^a-z0-9-]*' AND name NOT GLOB '-*')),
   title TEXT NOT NULL CHECK (length(title) > 0),
   detail TEXT NOT NULL DEFAULT '',
   options TEXT NOT NULL DEFAULT '[]'
@@ -216,7 +216,7 @@ CREATE TABLE question (
   CHECK (default_option IS NULL OR json_array_length(options) > 0)
 ) STRICT;
 INSERT INTO question (id, name, title, created_at, resolved_at, resolution, note)
-  SELECT id, name, title, created_at, passed_at, CASE WHEN passed_at IS NULL THEN NULL ELSE 'answered' END, passed_note
+  SELECT id, CASE WHEN name GLOB '*[a-z]*' AND name NOT GLOB '-*' THEN name END, title, created_at, passed_at, CASE WHEN passed_at IS NULL THEN NULL ELSE 'answered' END, passed_note
   FROM gate;
 CREATE TRIGGER question_starts_open BEFORE INSERT ON question
 WHEN NEW.resolved_at IS NOT NULL OR NEW.resolution IS NOT NULL OR NEW.chosen IS NOT NULL OR NEW.note IS NOT NULL
@@ -494,13 +494,18 @@ mod tests {
         ] {
             assert!(refused(&conn, sql).contains("keeps what it asks"), "{sql}");
         }
-        assert!(
-            refused(
-                &conn,
-                "INSERT INTO question (name, title, created_at) VALUES ('Has Caps', 'x', 0)"
-            )
-            .contains("CHECK")
-        );
+        for name in ["Has Caps", "2026", "-x"] {
+            assert!(
+                refused(
+                    &conn,
+                    &format!(
+                        "INSERT INTO question (name, title, created_at) VALUES ('{name}', 'x', 0)"
+                    )
+                )
+                .contains("CHECK"),
+                "{name}"
+            );
+        }
         conn.execute(
             "INSERT INTO question (title, created_at) VALUES ('Unnamed, found by id', 0), ('Another', 0)",
             [],
@@ -788,7 +793,7 @@ mod tests {
         .unwrap();
         old.execute_batch(
             "INSERT INTO task (title, state, created_at) VALUES ('first', 'queued', 0), ('second', 'queued', 0), ('third', 'queued', 0);
-             INSERT INTO gate (name, title, created_at) VALUES ('api-review', 'The API is reviewed', 10), ('go', 'Go ahead', 20);
+             INSERT INTO gate (name, title, created_at) VALUES ('api-review', 'The API is reviewed', 10), ('go', 'Go ahead', 20), ('2026', 'The year is planned', 25), ('-x', 'Dashed', 26);
              UPDATE gate SET passed_at = 30, passed_note = 'read it' WHERE name = 'go';
              INSERT INTO need (task, on_gate) VALUES (2, 1);
              INSERT INTO need (task, on_task) VALUES (2, 1);
@@ -803,7 +808,7 @@ mod tests {
         assert_eq!(version, VERSION);
         type Moved = (
             i64,
-            String,
+            Option<String>,
             String,
             i64,
             Option<i64>,
@@ -824,7 +829,7 @@ mod tests {
             vec![
                 (
                     1,
-                    String::from("api-review"),
+                    Some(String::from("api-review")),
                     String::from("The API is reviewed"),
                     10,
                     None,
@@ -833,14 +838,25 @@ mod tests {
                 ),
                 (
                     2,
-                    String::from("go"),
+                    Some(String::from("go")),
                     String::from("Go ahead"),
                     20,
                     Some(30),
                     Some(String::from("answered")),
                     Some(String::from("read it"))
                 ),
-            ]
+                (
+                    3,
+                    None,
+                    String::from("The year is planned"),
+                    25,
+                    None,
+                    None,
+                    None
+                ),
+                (4, None, String::from("Dashed"), 26, None, None, None),
+            ],
+            "a gate whose name reads as an id or a flag is kept under its id"
         );
         let needs: Vec<(i64, i64, Option<i64>, Option<i64>)> = conn
             .prepare("SELECT id, task, on_task, on_question FROM need ORDER BY id")

@@ -270,7 +270,7 @@ fn listed(open_questions: &[Asking]) -> String {
 }
 
 pub const QUESTION_PREFIX: &str = "q:";
-pub const QUESTION_NAME_RULE: &str = "a question's name is lowercase letters, digits and dashes with at least one letter, such as api-review";
+pub const QUESTION_NAME_RULE: &str = "a question's name is lowercase letters, digits and dashes with at least one letter, starting with a letter or digit, such as api-review";
 pub const OPTION_KEY_RULE: &str = "an option's key is lowercase letters, digits and dashes, starting with a letter or digit, such as keep";
 
 fn is_lowercase_name(name: &str) -> bool {
@@ -281,7 +281,9 @@ fn is_lowercase_name(name: &str) -> bool {
 }
 
 pub fn is_question_name(name: &str) -> bool {
-    is_lowercase_name(name) && name.chars().any(|c| c.is_ascii_lowercase())
+    is_lowercase_name(name)
+        && !name.starts_with('-')
+        && name.chars().any(|c| c.is_ascii_lowercase())
 }
 
 pub fn is_option_key(key: &str) -> bool {
@@ -319,7 +321,10 @@ impl std::str::FromStr for QuestionRef {
 
     fn from_str(text: &str) -> Result<QuestionRef, String> {
         let bare = text.strip_prefix(QUESTION_PREFIX).unwrap_or(text);
-        if let Ok(id) = bare.parse::<i64>() {
+        if !bare.is_empty()
+            && bare.chars().all(|c| c.is_ascii_digit())
+            && let Ok(id) = bare.parse::<i64>()
+        {
             return Ok(QuestionRef::Id(QuestionId(id)));
         }
         if is_question_name(bare) {

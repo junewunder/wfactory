@@ -30,12 +30,7 @@ impl Tracker<'_> {
         {
             return Err(Error::QuestionExists(name.to_owned()));
         }
-        let options =
-            serde_json::to_string(new.options).map_err(|error| Error::CorruptQuestion {
-                id: QuestionId(0),
-                column: "options",
-                value: error.to_string(),
-            })?;
+        let options = serde_json::json!(new.options).to_string();
         change.sql().execute(
             "INSERT INTO question (name, title, detail, options, default_option, asked_by_task, asked_by_attempt, created_at)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",

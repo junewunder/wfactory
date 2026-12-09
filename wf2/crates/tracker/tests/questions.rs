@@ -374,7 +374,7 @@ fn a_new_question_is_refused_by_name_when_its_options_or_name_are_malformed() {
                 name: Some("42"),
                 ..NewQuestion::default()
             },
-            "\"42\" is not a question name: a question's name is lowercase letters, digits and dashes with at least one letter, such as api-review",
+            "\"42\" is not a question name: a question's name is lowercase letters, digits and dashes with at least one letter, starting with a letter or digit, such as api-review",
         ),
         (
             NewQuestion {
