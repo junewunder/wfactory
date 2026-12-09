@@ -6,6 +6,7 @@ mod name;
 mod promised;
 mod run;
 mod scripted;
+mod service;
 mod show;
 mod systemd;
 
@@ -23,6 +24,9 @@ pub use crate::promised::{
     PROMISED_PROPERTIES, Promised, SLOTS_ENV, parse_promised, runtime_dir,
 };
 pub use crate::scripted::{Call, NOT_SCRIPTED, OnStart, OnStop, Scripted};
+pub use crate::service::{
+    InstallError, Installed, LOOK_AGAIN_EXIT, Lingering, RESTART_AFTER_SECS, Service, unit_text,
+};
 pub use crate::show::{HELD_PROPERTY, SHOWN_PROPERTIES, parse_held, parse_show};
 pub use crate::systemd::{DEFAULT_LIMIT, STOP_TIMED_OUT_KILLS, Systemd};
 
@@ -90,4 +94,22 @@ pub trait Os {
     fn memory_held(&self, name: &JobName) -> Memory;
     fn promised(&self) -> Result<Vec<Promised>, Unreachable>;
     fn admission(&self) -> Result<Admission, Unreachable>;
+    fn install_service(&self, service: &Service) -> Result<Installed, InstallError> {
+        Err(InstallError::Unreachable(Unreachable {
+            why: format!("{SERVICES_UNSUPPORTED}: cannot install {}", service.name),
+        }))
+    }
+    fn start_service(&self, name: &JobName, restart: bool) -> Result<(), Unreachable> {
+        let verb = if restart { "restart" } else { "start" };
+        Err(Unreachable {
+            why: format!("{SERVICES_UNSUPPORTED}: cannot {verb} {name}"),
+        })
+    }
+    fn lingering(&self) -> Lingering {
+        Lingering::Unknown {
+            why: String::from(SERVICES_UNSUPPORTED),
+        }
+    }
 }
+
+pub const SERVICES_UNSUPPORTED: &str = "this OS has no persistent services";

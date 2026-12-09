@@ -1,0 +1,254 @@
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
+use jiff::{SignedDuration, Timestamp};
+use machines::task::State;
+use store::Store;
+use tracker::{Error, Runs, StopsClaiming, Tracker, Up, Wait};
+use uuid::Uuid;
+
+const TTL: SignedDuration = SignedDuration::from_mins(30);
+
+fn at(minute: i64) -> Timestamp {
+    Timestamp::from_second(1_800_000_000 + minute * 60).unwrap()
+}
+
+fn store() -> (tempfile::TempDir, Store) {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(&dir.path().join("state.db"), Uuid::from_u128(1)).unwrap();
+    (dir, store)
+}
+
+#[test]
+fn up_opens_one_run_and_on_an_open_run_changes_it_in_place() {
+    let (_dir, mut store) = store();
+    let mut runs = Runs::new(&mut store);
+    assert!(matches!(
+        runs.up(&Up::default(), at(0)),
+        Err(Error::FirstUpNeedsLanes)
+    ));
+    let opened = runs
+        .up(
+            &Up {
+                lanes: Some(2),
+                until: Some(at(60)),
+                ..Up::default()
+            },
+            at(0),
+        )
+        .unwrap();
+    assert!(opened.new);
+    assert_eq!(opened.run.grace, tracker::DEFAULT_GRACE);
+    runs.leave_down(opened.run.id, 2, "died twice", at(5))
+        .unwrap();
+    assert!(runs.get(opened.run.id).unwrap().left_down.contains_key(&2));
+    let changed = runs
+        .up(
+            &Up {
+                lanes: Some(3),
+                only: Some(vec![String::from("docs")]),
+                ..Up::default()
+            },
+            at(10),
+        )
+        .unwrap();
+    assert!(!changed.new);
+    assert_eq!(changed.run.id, opened.run.id);
+    assert_eq!(
+        (
+            changed.run.lanes,
+            changed.run.until,
+            changed.run.only.clone()
+        ),
+        (3, Some(at(60)), vec![String::from("docs")])
+    );
+    assert!(
+        changed.run.left_down.is_empty(),
+        "up again brings back a lane left down"
+    );
+    assert_eq!(changed.run.stops_claiming(3, at(10)), None);
+    assert_eq!(
+        changed.run.stops_claiming(4, at(10)),
+        Some(StopsClaiming::LaneRemoved)
+    );
+    assert_eq!(
+        changed.run.stops_claiming(1, at(60)),
+        Some(StopsClaiming::StopTime)
+    );
+}
+
+#[test]
+fn down_brings_the_stop_time_to_now_and_now_skips_the_grace_and_a_closed_run_stays_closed() {
+    let (_dir, mut store) = store();
+    let mut runs = Runs::new(&mut store);
+    assert!(matches!(runs.down(false, at(0)), Err(Error::NoOpenRun)));
+    let run = runs
+        .up(
+            &Up {
+                lanes: Some(1),
+                ..Up::default()
+            },
+            at(0),
+        )
+        .unwrap()
+        .run;
+    assert_eq!(run.until, None);
+    let down = runs.down(false, at(30)).unwrap();
+    assert_eq!(
+        (down.until, down.grace),
+        (Some(at(30)), tracker::DEFAULT_GRACE)
+    );
+    let now = runs.down(true, at(31)).unwrap();
+    assert_eq!(
+        (now.until, now.grace),
+        (Some(at(30)), SignedDuration::ZERO),
+        "down never moves a stop time later"
+    );
+    let changed = runs
+        .up(
+            &Up {
+                lanes: Some(2),
+                ..Up::default()
+            },
+            at(32),
+        )
+        .unwrap()
+        .run;
+    assert!(
+        !runs.close(&now, at(32)).unwrap(),
+        "a run changed since the keeper read it stays open"
+    );
+    assert_eq!(changed.lanes, 2);
+    assert!(runs.close(&changed, at(32)).unwrap());
+    assert!(!runs.close(&changed, at(33)).unwrap());
+    assert_eq!(runs.open_run().unwrap(), None);
+    assert_eq!(runs.get(run.id).unwrap().ended_at, Some(at(32)));
+    let next = runs
+        .up(
+            &Up {
+                lanes: Some(1),
+                ..Up::default()
+            },
+            at(40),
+        )
+        .unwrap();
+    assert!(next.new);
+    assert_ne!(next.run.id, run.id);
+}
+
+#[test]
+fn an_attempt_that_does_not_count_leaves_the_task_queued_on_what_would_be_its_last_attempt() {
+    let (_dir, mut store) = store();
+    let id = Tracker::new(&mut store)
+        .add("t", "", "task", at(0))
+        .unwrap();
+    let claim = Tracker::new(&mut store)
+        .with_max_attempts(1)
+        .claim("lane-1", TTL, at(0))
+        .unwrap()
+        .unwrap();
+    assert!(
+        Runs::new(&mut store)
+            .do_not_count(id, claim.attempt, "stopped at the stop time", at(1))
+            .unwrap()
+    );
+    assert!(
+        !Runs::new(&mut store)
+            .do_not_count(id, claim.attempt, "again", at(1))
+            .unwrap()
+    );
+    assert_eq!(
+        tracker::counted_attempts(store.sql(), id, claim.attempt).unwrap(),
+        0
+    );
+    let task = Tracker::new(&mut store)
+        .with_max_attempts(1)
+        .release(id, claim.attempt, "stopped", at(2))
+        .unwrap();
+    assert_eq!((task.state, task.attempt), (State::Queued, 1));
+    let again = Tracker::new(&mut store)
+        .with_max_attempts(1)
+        .claim("lane-1", TTL, at(3))
+        .unwrap()
+        .unwrap();
+    assert_eq!(again.attempt, 2);
+    assert_eq!(
+        tracker::not_counted(store.sql(), id, 2).unwrap(),
+        None,
+        "only the attempt called off is not counted"
+    );
+    let task = Tracker::new(&mut store)
+        .with_max_attempts(1)
+        .release(id, again.attempt, "failed", at(4))
+        .unwrap();
+    assert_eq!(task.state, State::Stuck, "the counted attempt was its last");
+}
+
+#[test]
+fn a_kind_too_long_for_the_stop_time_is_not_claimed_and_the_wait_says_so() {
+    let (_dir, mut store) = store();
+    Tracker::new(&mut store)
+        .add("long", "", "long", at(0))
+        .unwrap();
+    let wait = Tracker::new(&mut store)
+        .with_too_long(vec![String::from("long")])
+        .claim("lane-1", TTL, at(0))
+        .unwrap()
+        .unwrap_err();
+    assert_eq!(wait, Wait::NothingFits { queued: 1 });
+    assert!(wait.to_string().contains("stop time"), "{wait}");
+    let short = Tracker::new(&mut store)
+        .add("short", "", "short", at(0))
+        .unwrap();
+    let claim = Tracker::new(&mut store)
+        .with_too_long(vec![String::from("long")])
+        .claim("lane-1", TTL, at(0))
+        .unwrap()
+        .unwrap();
+    assert_eq!(claim.task.id, short);
+}
+
+#[test]
+fn the_median_attempt_of_a_kind_counts_only_attempts_that_finished_or_handed_off() {
+    let (_dir, mut store) = store();
+    assert_eq!(
+        tracker::median_finished_attempt(store.sql(), "task").unwrap(),
+        None
+    );
+    for (minutes, finished) in [(10, true), (20, true), (40, true), (600, false)] {
+        let id = Tracker::new(&mut store)
+            .add("t", "", "task", at(0))
+            .unwrap();
+        let claim = Tracker::new(&mut store)
+            .claim("lane-1", TTL, at(0))
+            .unwrap()
+            .unwrap();
+        assert_eq!(claim.task.id, id);
+        let mut tracker = Tracker::new(&mut store);
+        if finished {
+            tracker
+                .finish(id, claim.attempt, "done", at(minutes))
+                .unwrap();
+        } else {
+            tracker
+                .escalate(id, claim.attempt, "gave up", at(minutes))
+                .unwrap();
+        }
+    }
+    assert_eq!(
+        tracker::median_finished_attempt(store.sql(), "task").unwrap(),
+        Some(SignedDuration::from_mins(20))
+    );
+    assert_eq!(
+        tracker::median_finished_attempt(store.sql(), "other").unwrap(),
+        None
+    );
+}
+
+#[test]
+fn a_lane_holder_names_its_seat() {
+    assert_eq!(tracker::lane_holder(3), "lane-3");
+    assert_eq!(tracker::lane_of_holder("lane-3"), Some(3));
+    for other in ["lane-0", "lane-03", "lane-", "lane-x", "lander", "a"] {
+        assert_eq!(tracker::lane_of_holder(other), None, "{other}");
+    }
+}

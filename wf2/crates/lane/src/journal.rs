@@ -140,6 +140,12 @@ impl Cx<'_> {
         if crate::fenced(fence, change.sql(), task, attempt)?.state == State::Recalling {
             return Err(Stop::Recalled);
         }
+        if fence == crate::Fence::Claim
+            && let Some(why) =
+                tracker::not_counted(change.sql(), task, attempt).map_err(Error::from)?
+        {
+            return Err(Stop::CalledOff { why });
+        }
         change
             .sql()
             .execute(

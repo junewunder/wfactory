@@ -222,6 +222,22 @@ A session that stopped calling tools and writing sat out its whole time limit, 1
 
 A limit is a budget of work, and a sleeping machine does none. `Clock::awake` does not advance through a suspend (the monotonic clock), and a `Stopwatch` on it measures time limits, the submit grace, silence and `run_check`'s wait. What is stored or compared across processes stays on the wall clock: leases, rows' times, when a scheduled function is due, a job's launch timeout. A stopwatch for a job that began before its process saw it counts that earlier time on the wall clock, so a suspend nobody watched still counts. A check run is past its limit when its stop says so, not by comparing stored times, which a suspend stretches.
 
+## One run row says what should run, and one keeper per factory makes it so
+
+wfactory 1 stored "should lane N be running, and until when" in about fourteen places. A run row holds it once: lanes, labels, stop time, grace, and when it ended. `up` starts the keeper, one persistent user service per factory, which compares the row with the jobs running and starts or leaves down what differs. A unit per lane was the other way: enabled units would be a second copy of the row, and the two would disagree after a crash between writing one and the other. The unit is reloaded only when its text changed, since bursts of reloads jammed the user manager in wfactory 1's suites.
+
+## The run needs no machine of its own
+
+A run is opened once and closed once, and its lanes and lander are jobs, which have their machine. What else the keeper needs is a guard on data: a lane left down is a row with its reason, a lane past the run's lanes or stop time is not wanted, and a lane that died twice within ten minutes of starting since the last `up` is left down rather than restarted in a loop. `up` again clears what was left down, since the owner asking again is the fix being tried.
+
+## A lane reads its run before each claim and stops itself
+
+The stop time, the number of lanes and the labels are read live, so `up` and `down` change a running fleet by writing one row. A lane past the stop time, or numbered above the run's lanes, stops claiming and exits once it holds nothing; the keeper never kills a lane to shrink the fleet, so no claim is left to wait out its lease. A lane does not claim a task it is not expected to finish by the stop time: the factory's `expects` for that kind, else the median of its finished attempts, else 45 minutes.
+
+## An attempt called off by the harness does not count
+
+At the stop time plus the grace period the keeper marks each attempt a lane still holds as not counted, then stops its jobs; the lane hands the task back with its work committed, and the attempt starts no new step. A row per attempt, not a counter on the task, keeps the reason and is written once. Attempts counted against the limit are the task's attempt less these rows. Pausing for usage, or anything else stopping work through no fault of the task, uses the same mark. The grace runs on a stopwatch from the stop time, so a suspend does not use it up; the stop time is a time of day, on the wall clock.
+
 ## A review is a step, and the program decides what a fix means
 
 `cx.review` runs a second session on a candidate and returns pass, fix with findings, or no verdict. It is not a check and yields no `Checked`, so nothing a reviewer says can land work on its own; the gate still judges that. wfactory 1's review loop sent branches back from the top, and a second fix request made the unit stuck, as rules fixed in the harness. How many rounds a review gets, and who fixes, differs by kind of work, so the program says it: usually another session round with the findings.

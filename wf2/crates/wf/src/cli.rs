@@ -52,6 +52,22 @@ pub enum FactoryCommand {
         about = "The factory's scheduled functions: list them with when each last ran, or run one now"
     )]
     Schedule(ScheduleCommand),
+    #[command(
+        about = "Start a run: lanes and a lander kept running by a service of their own until a stop time",
+        after_help = "Opens the run and starts the factory's keeper, a user service that starts lane-1 to lane-N and the lander, starts again any that die, and comes back after a reboot. A lane that dies twice within ten minutes of starting is left down, and status says why. Lanes stop claiming at the stop time, and claim no task they are not expected to finish by it. Sessions still running then get the grace period, after which the keeper stops them: their work is kept on the task's branch and the attempt does not count. On a run already open, up changes its lanes, stop time, labels or grace in place, and brings back lanes left down. Run it inside the factory's git checkout."
+    )]
+    Up(UpArgs),
+    #[command(
+        about = "Stop the run: lanes stop claiming now, and sessions still running get the grace period",
+        after_help = "Sets the run's stop time to now. With --now, sessions still running are stopped at once, their work kept on the task's branch and their attempt not counted. The keeper closes the run once nothing of it is left."
+    )]
+    Down(DownArgs),
+    #[command(
+        about = "Show the open run: each lane with the task and step it is on and since when, the lander, and how many tasks are in each state"
+    )]
+    Status,
+    #[command(hide = true)]
+    Keep,
     #[command(flatten)]
     Wf(Command),
 }
@@ -75,6 +91,35 @@ pub enum ScheduleCommand {
         #[arg(long, hide = true, requires = "taken")]
         lane: Option<u32>,
     },
+}
+
+#[derive(Debug, Args)]
+pub struct UpArgs {
+    #[arg(
+        long,
+        help = "How many lanes to run; needed to start a run, and changes an open one"
+    )]
+    pub lanes: Option<u32>,
+    #[arg(long, value_parser = crate::up::parse_until, help = "When lanes stop claiming: a time of day such as 07:30, a date and time such as 2026-12-10T07:30, or a length such as 8h; with none the run lasts until down")]
+    pub until: Option<crate::up::Until>,
+    #[arg(
+        long,
+        value_name = "LABEL",
+        value_parser = parse_label,
+        help = "Lanes take only tasks carrying this label; repeat to take tasks carrying any of them"
+    )]
+    pub only: Vec<String>,
+    #[arg(long, value_parser = crate::up::parse_grace, help = "How long sessions still running at the stop time get to finish before they are stopped, such as 20m or 0s; 20m unless set")]
+    pub grace: Option<SignedDuration>,
+}
+
+#[derive(Debug, Args)]
+pub struct DownArgs {
+    #[arg(
+        long,
+        help = "Skip the grace period: stop sessions still running at once"
+    )]
+    pub now: bool,
 }
 
 #[derive(Debug, Args)]
@@ -118,6 +163,8 @@ pub struct LaneArgs {
         help = "Never claim or resume a task carrying this label; repeat for more"
     )]
     pub not: Vec<String>,
+    #[arg(long, hide = true)]
+    pub run: Option<i64>,
 }
 
 impl LaneArgs {
