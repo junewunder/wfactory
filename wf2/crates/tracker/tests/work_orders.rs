@@ -357,7 +357,10 @@ fn a_lane_with_only_is_blocked_not_idle_when_its_own_label_waits_on_a_need() {
     gpu_lane.claim("gpu-lane", TTL, at(1)).unwrap().unwrap();
     assert_eq!(
         gpu_lane.claim("gpu-lane", TTL, at(1)).unwrap(),
-        Err(Wait::Blocked { in_flight: 1 })
+        Err(Wait::Blocked {
+            in_flight: 1,
+            open_questions: Vec::new(),
+        })
     );
 }
 

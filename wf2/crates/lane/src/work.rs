@@ -443,19 +443,20 @@ pub fn work(setup: &mut Setup<'_>, programs: &Programs, mode: Mode) -> Result<Ve
                 tracing::info!(name: "lane.queue_full", holder = setup.settings.holder, "lane.queue_full");
                 setup.clock.sleep(setup.settings.poll);
             }
-            (Err(Wait::Blocked { .. }), Mode::Forever { idle }) => {
-                tracing::info!(name: "lane.blocked", holder = setup.settings.holder, "lane.blocked");
+            (Err(wait @ Wait::Blocked { .. }), Mode::Forever { idle }) => {
+                tracing::info!(name: "lane.blocked", holder = setup.settings.holder, waits = %wait, "lane.blocked");
                 setup.clock.sleep(idle);
             }
-            (Err(Wait::Blocked { in_flight: 0 }), Mode::Once | Mode::UntilEmpty) => {
+            (Err(wait @ Wait::Blocked { in_flight: 0, .. }), Mode::Once | Mode::UntilEmpty) => {
                 tracing::info!(
                     name: "lane.blocked_on_owner",
                     holder = setup.settings.holder,
+                    waits = %wait,
                     "lane.blocked_on_owner"
                 );
                 return Ok(settled);
             }
-            (Err(Wait::Blocked { in_flight }), Mode::Once | Mode::UntilEmpty) => {
+            (Err(Wait::Blocked { in_flight, .. }), Mode::Once | Mode::UntilEmpty) => {
                 tracing::info!(name: "lane.blocked", holder = setup.settings.holder, in_flight, "lane.blocked");
                 setup.clock.sleep(setup.settings.poll);
             }

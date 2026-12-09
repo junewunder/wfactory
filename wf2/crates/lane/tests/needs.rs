@@ -8,12 +8,15 @@ use std::sync::{Arc, Mutex};
 
 use jiff::{SignedDuration, Timestamp};
 use lane::{Clock, Mode, Programs};
+use lane::{Outcome, Stop};
 use machines::task::State;
+use os::Observed;
 use store::Store;
 use support::{
     Harness, STORE_ID, SessionPlan, TTL, captured, exited, fix_and_check, fix_and_hand_off,
+    starts_of,
 };
-use tracker::{NewTask, On, TaskId, Tracker};
+use tracker::{NewQuestion, NewTask, On, QuestionOption, QuestionRef, Task, TaskId, Tracker};
 use uuid::Uuid;
 
 const IDLE: SignedDuration = SignedDuration::from_mins(7);
@@ -34,11 +37,18 @@ fn add(harness: &Harness, title: &str, needs: &[On]) -> TaskId {
         .unwrap()
 }
 
-fn add_gate(harness: &Harness, name: &str) -> On {
+fn ask(harness: &Harness, name: &str) -> On {
     Tracker::new(&mut harness.store())
-        .add_gate(name, "The owner looked", harness.clock.now())
+        .add_question(
+            &NewQuestion {
+                title: "The owner looked",
+                name: Some(name),
+                ..NewQuestion::default()
+            },
+            harness.clock.now(),
+        )
         .unwrap();
-    On::Gate(name.to_owned())
+    On::Question(QuestionRef::Name(name.to_owned()))
 }
 
 fn work(harness: &Harness, mode: Mode) -> Vec<lane::Settled> {
@@ -63,13 +73,18 @@ fn open(db: &std::path::Path) -> Store {
 fn a_lane_run_once_or_until_empty_stops_when_only_the_owner_can_unblock_the_queue() {
     for mode in [Mode::Once, Mode::UntilEmpty] {
         let harness = Harness::new();
-        let gate = add_gate(&harness, "api-review");
-        let blocked = add(&harness, "publish the API", &[gate]);
+        let question = ask(&harness, "api-review");
+        let blocked = add(&harness, "publish the API", &[question]);
         let started = harness.clock.now();
         let (settled, capture) = captured(|| work(&harness, mode));
         assert!(settled.is_empty(), "{mode:?}: {settled:?}");
         assert_eq!(harness.clock.now(), started, "{mode:?} slept");
-        assert_eq!(capture.named("lane.blocked_on_owner").len(), 1, "{mode:?}");
+        let blocked_on_owner = capture.named("lane.blocked_on_owner");
+        assert_eq!(blocked_on_owner.len(), 1, "{mode:?}");
+        assert!(
+            blocked_on_owner[0]["waits"].contains("\"The owner looked\" (q:api-review)"),
+            "{blocked_on_owner:?}"
+        );
         assert_eq!(state(&harness, blocked), State::Queued);
     }
 }
@@ -113,10 +128,10 @@ fn a_lane_run_once_or_until_empty_waits_while_another_lane_works_what_the_queue_
 }
 
 #[test]
-fn a_lane_run_forever_idles_on_a_blocked_queue_and_claims_the_moment_the_gate_is_passed() {
+fn a_lane_run_forever_idles_on_a_blocked_queue_and_claims_the_moment_the_question_is_answered() {
     let harness = Harness::new();
-    let gate = add_gate(&harness, "api-review");
-    let blocked = add(&harness, "fix the greeting", &[gate]);
+    let question = ask(&harness, "api-review");
+    let blocked = add(&harness, "fix the greeting", &[question]);
     let db = harness.db.clone();
     let slept: Arc<Mutex<Vec<(Timestamp, State)>>> = Arc::new(Mutex::new(Vec::new()));
     let seen = slept.clone();
@@ -131,7 +146,12 @@ fn a_lane_run_forever_idles_on_a_blocked_queue_and_claims_the_moment_the_gate_is
         };
         if sleeps == 1 {
             tracker
-                .pass_gate("api-review", "looked at it", now)
+                .answer(
+                    &QuestionRef::Name(String::from("api-review")),
+                    None,
+                    "looked at it",
+                    now,
+                )
                 .unwrap();
         } else if tracker.show(blocked).unwrap().0.state == State::Done {
             std::panic::panic_any(support::CRASH);
@@ -150,7 +170,7 @@ fn a_lane_run_forever_idles_on_a_blocked_queue_and_claims_the_moment_the_gate_is
     assert_eq!(
         (slept[0].0.duration_since(started), slept[0].1),
         (IDLE, State::Queued),
-        "the lane idled once on the blocked task before the gate was passed"
+        "the lane idled once on the blocked task before the question was answered"
     );
 }
 
@@ -158,9 +178,9 @@ fn a_lane_run_forever_idles_on_a_blocked_queue_and_claims_the_moment_the_gate_is
 fn a_lander_run_until_empty_stops_when_only_the_owner_can_unblock_the_queue() {
     let harness = Harness::new();
     harness.check_ends("suite", vec![exited(0)]);
-    let gate = add_gate(&harness, "api-review");
+    let question = ask(&harness, "api-review");
     let first = add(&harness, "fix the greeting", &[]);
-    add(&harness, "publish the API", &[gate]);
+    add(&harness, "publish the API", &[question]);
     harness.plan(SessionPlan::done("hello, world"));
     let mut store = harness.store();
     let settled = lane::work(
@@ -180,4 +200,100 @@ fn a_lander_run_until_empty_stops_when_only_the_owner_can_unblock_the_queue() {
     assert_eq!(landed.len(), 1);
     assert_eq!(landed[0].task, first);
     assert!(lane::nothing_on_its_way(&mut harness.store()).unwrap());
+}
+
+fn hears_answers_then_fixes(cx: &mut lane::Cx<'_>, task: &Task) -> Result<Outcome, Stop> {
+    let answers = cx.answers()?;
+    tracing::info!(name: "test.answers", answers = ?answers, "test.answers");
+    fix_and_check(cx, task)
+}
+
+#[test]
+fn a_program_hears_the_same_answers_when_its_run_is_replayed_after_a_crash() {
+    let harness = Harness::new();
+    let options = [
+        "keep=Keep the old API::callers stay as they are"
+            .parse::<QuestionOption>()
+            .unwrap(),
+        "cut=Cut it::every caller moves".parse().unwrap(),
+    ];
+    Tracker::new(&mut harness.store())
+        .add_question(
+            &NewQuestion {
+                title: "Keep the old API?",
+                name: Some("old-api"),
+                options: &options,
+                ..NewQuestion::default()
+            },
+            harness.clock.now(),
+        )
+        .unwrap();
+    let task = add(
+        &harness,
+        "fix the greeting",
+        &[On::Question(QuestionRef::Name(String::from("old-api")))],
+    );
+    Tracker::new(&mut harness.store())
+        .answer(
+            &QuestionRef::Name(String::from("old-api")),
+            Some("cut"),
+            "nobody calls it",
+            harness.clock.now(),
+        )
+        .unwrap();
+    let claim = harness.claim_next("lane");
+    assert_eq!(claim.task.id, task);
+    harness.plan(SessionPlan {
+        then: vec![Observed::Running { pid: 5 }],
+        ..SessionPlan::done("hello, world")
+    });
+    let armed = std::sync::atomic::AtomicBool::new(true);
+    harness.clock.on_sleep(move |_| {
+        if armed.swap(false, Ordering::SeqCst) {
+            std::panic::panic_any(support::CRASH);
+        }
+    });
+    support::quiet_crashes();
+    let (crashed, first) = captured(|| {
+        catch_unwind(AssertUnwindSafe(|| {
+            let mut store = harness.store();
+            lane::run(
+                &mut harness.setup(&mut store, &harness.worker),
+                hears_answers_then_fixes,
+                &claim,
+            )
+        }))
+    });
+    assert!(
+        crashed.is_err(),
+        "the run was meant to crash in its session"
+    );
+    let session = starts_of(&harness, "claude")[0].name.clone();
+    let os = Arc::clone(&harness.os);
+    let sleeps = AtomicU32::new(0);
+    harness.clock.on_sleep(move |_| {
+        if sleeps.fetch_add(1, Ordering::SeqCst) == 2 {
+            os.set(&session, exited(0));
+        }
+    });
+    let (settled, replayed) = captured(|| {
+        let mut store = harness.store();
+        lane::run(
+            &mut harness.setup(&mut store, &harness.worker),
+            hears_answers_then_fixes,
+            &claim,
+        )
+    });
+    harness.clock.clear_on_sleep();
+    assert!(
+        matches!(settled.ended, Ok(Outcome::Landed { .. })),
+        "{settled:?}"
+    );
+    let heard = |capture: &support::Capture| capture.named("test.answers")[0]["answers"].clone();
+    assert!(
+        heard(&first).contains("key: \"cut\"") && heard(&first).contains("nobody calls it"),
+        "{}",
+        heard(&first)
+    );
+    assert_eq!(heard(&replayed), heard(&first));
 }

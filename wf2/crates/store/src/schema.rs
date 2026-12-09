@@ -8,7 +8,7 @@ use crate::{BUSY_TIMEOUT, Error};
 
 const OPEN_RETRY: Duration = Duration::from_millis(20);
 
-pub const VERSION: i64 = 6;
+pub const VERSION: i64 = 7;
 
 pub const STORE_ID_KEY: &str = "store_id";
 
@@ -193,6 +193,86 @@ CREATE INDEX label_name ON label(name, task);
 PRAGMA user_version = 6;
 ";
 
+const VERSION_7: &str = "
+CREATE TABLE question (
+  id INTEGER PRIMARY KEY,
+  name TEXT UNIQUE CHECK (name IS NULL OR (name GLOB '*[a-z]*' AND name NOT GLOB '*[^a-z0-9-]*' AND name NOT GLOB '-*')),
+  title TEXT NOT NULL CHECK (length(title) > 0),
+  detail TEXT NOT NULL DEFAULT '',
+  options TEXT NOT NULL DEFAULT '[]'
+    CHECK (json_valid(options) AND json_type(options) = 'array' AND json_array_length(options) != 1),
+  default_option TEXT,
+  asked_by_task INTEGER REFERENCES task(id),
+  asked_by_attempt INTEGER,
+  created_at INTEGER NOT NULL,
+  resolved_at INTEGER,
+  resolution TEXT CHECK (resolution IS NULL OR resolution IN ('answered', 'withdrawn')),
+  chosen TEXT,
+  note TEXT CHECK (note IS NULL OR length(note) > 0),
+  CHECK ((asked_by_task IS NULL) = (asked_by_attempt IS NULL)),
+  CHECK ((resolved_at IS NULL) = (resolution IS NULL)),
+  CHECK ((resolved_at IS NULL) = (note IS NULL)),
+  CHECK (chosen IS NULL OR resolution = 'answered'),
+  CHECK (default_option IS NULL OR json_array_length(options) > 0)
+) STRICT;
+INSERT INTO question (id, name, title, created_at, resolved_at, resolution, note)
+  SELECT id, CASE WHEN name GLOB '*[a-z]*' AND name NOT GLOB '-*' THEN name END, title, created_at, passed_at, CASE WHEN passed_at IS NULL THEN NULL ELSE 'answered' END, passed_note
+  FROM gate;
+CREATE TRIGGER question_starts_open BEFORE INSERT ON question
+WHEN NEW.resolved_at IS NOT NULL OR NEW.resolution IS NOT NULL OR NEW.chosen IS NOT NULL OR NEW.note IS NOT NULL
+BEGIN
+  SELECT RAISE(ABORT, 'a question is added open: insert it with no resolution, and answer or withdraw it later');
+END;
+CREATE TRIGGER question_defaults_to_an_option_it_offers BEFORE INSERT ON question
+WHEN NEW.default_option IS NOT NULL
+  AND NEW.default_option NOT IN (SELECT json_extract(value, '$.key') FROM json_each(NEW.options))
+BEGIN
+  SELECT RAISE(ABORT, 'a question''s default is the key of one of its options');
+END;
+CREATE TRIGGER question_resolves_once BEFORE UPDATE OF resolved_at, resolution, chosen, note ON question
+WHEN OLD.resolved_at IS NOT NULL
+BEGIN
+  SELECT RAISE(ABORT, 'a resolved question keeps its answer: a question is answered or withdrawn once and never changed after');
+END;
+CREATE TRIGGER question_is_answered_with_an_option_it_offers BEFORE UPDATE OF resolution, chosen ON question
+WHEN NEW.resolution = 'answered' AND (
+  (json_array_length(NEW.options) = 0 AND NEW.chosen IS NOT NULL)
+  OR (json_array_length(NEW.options) > 0 AND (NEW.chosen IS NULL
+      OR NEW.chosen NOT IN (SELECT json_extract(value, '$.key') FROM json_each(NEW.options))))
+)
+BEGIN
+  SELECT RAISE(ABORT, 'a question with options is answered with the key of one of them, and one without options with none');
+END;
+CREATE TRIGGER question_keeps_what_it_asks BEFORE UPDATE OF id, name, title, detail, options, default_option, asked_by_task, asked_by_attempt, created_at ON question
+BEGIN
+  SELECT RAISE(ABORT, 'a question keeps what it asks: tasks name it in their needs and its answer is read against it; add a new question to ask another');
+END;
+CREATE TABLE need_on_question (
+  id INTEGER PRIMARY KEY,
+  task INTEGER NOT NULL REFERENCES task(id),
+  on_task INTEGER REFERENCES task(id),
+  on_question INTEGER REFERENCES question(id),
+  CHECK ((on_task IS NULL) != (on_question IS NULL)),
+  CHECK (on_task IS NULL OR on_task != task),
+  UNIQUE (task, on_task),
+  UNIQUE (task, on_question)
+) STRICT;
+INSERT INTO need_on_question (id, task, on_task, on_question) SELECT id, task, on_task, on_gate FROM need;
+DROP VIEW unmet_need;
+DROP TABLE need;
+DROP TABLE gate;
+ALTER TABLE need_on_question RENAME TO need;
+CREATE INDEX need_on_task ON need(on_task);
+CREATE INDEX need_on_question ON need(on_question);
+CREATE VIEW unmet_need AS
+  SELECT need.id, need.task, need.on_task, need.on_question FROM need
+  LEFT JOIN task AS needed ON needed.id = need.on_task
+  LEFT JOIN question ON question.id = need.on_question
+  WHERE (need.on_task IS NOT NULL AND needed.state != 'done')
+     OR (need.on_question IS NOT NULL AND question.resolved_at IS NULL);
+PRAGMA user_version = 7;
+";
+
 pub fn open(path: &Path, id_if_new: Uuid) -> Result<(Connection, Uuid), Error> {
     let tries = BUSY_TIMEOUT.as_millis() / OPEN_RETRY.as_millis();
     let mut tried = 0;
@@ -218,6 +298,19 @@ fn open_once(path: &Path, id_if_new: Uuid) -> Result<(Connection, Uuid), Error> 
     Ok((conn, id))
 }
 
+const AFTER_VERSION_1: [&str; 6] = [
+    VERSION_2, VERSION_3, VERSION_4, VERSION_5, VERSION_6, VERSION_7,
+];
+
+fn apply_from(tx: &rusqlite::Transaction<'_>, first: i64) -> Result<(), Error> {
+    for (version, sql) in (2..).zip(AFTER_VERSION_1) {
+        if version >= first {
+            tx.execute_batch(sql)?;
+        }
+    }
+    Ok(())
+}
+
 fn migrate(conn: &mut Connection, id_if_new: Uuid) -> Result<Uuid, Error> {
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
     let found: i64 = tx.pragma_query_value(None, "user_version", |row| row.get(0))?;
@@ -228,35 +321,9 @@ fn migrate(conn: &mut Connection, id_if_new: Uuid) -> Result<Uuid, Error> {
                 "INSERT INTO meta (key, value) VALUES (?1, ?2)",
                 params![STORE_ID_KEY, id_if_new.to_string()],
             )?;
-            tx.execute_batch(VERSION_2)?;
-            tx.execute_batch(VERSION_3)?;
-            tx.execute_batch(VERSION_4)?;
-            tx.execute_batch(VERSION_5)?;
-            tx.execute_batch(VERSION_6)?;
+            apply_from(&tx, 2)?;
         }
-        1 => {
-            tx.execute_batch(VERSION_2)?;
-            tx.execute_batch(VERSION_3)?;
-            tx.execute_batch(VERSION_4)?;
-            tx.execute_batch(VERSION_5)?;
-            tx.execute_batch(VERSION_6)?;
-        }
-        2 => {
-            tx.execute_batch(VERSION_3)?;
-            tx.execute_batch(VERSION_4)?;
-            tx.execute_batch(VERSION_5)?;
-            tx.execute_batch(VERSION_6)?;
-        }
-        3 => {
-            tx.execute_batch(VERSION_4)?;
-            tx.execute_batch(VERSION_5)?;
-            tx.execute_batch(VERSION_6)?;
-        }
-        4 => {
-            tx.execute_batch(VERSION_5)?;
-            tx.execute_batch(VERSION_6)?;
-        }
-        5 => tx.execute_batch(VERSION_6)?,
+        found @ 1..VERSION => apply_from(&tx, found + 1)?,
         VERSION => {}
         found if found > VERSION => {
             return Err(Error::SchemaTooNew {
@@ -292,7 +359,8 @@ mod tests {
     use uuid::Uuid;
 
     use super::{
-        STORE_ID_KEY, VERSION, VERSION_1, VERSION_2, VERSION_3, VERSION_4, VERSION_5, open,
+        STORE_ID_KEY, VERSION, VERSION_1, VERSION_2, VERSION_3, VERSION_4, VERSION_5, VERSION_6,
+        open,
     };
 
     #[test]
@@ -375,7 +443,7 @@ mod tests {
         )
         .unwrap();
         conn.execute(
-            "INSERT INTO gate (name, title, created_at) VALUES ('api-review', 'The API is reviewed', 0)",
+            "INSERT INTO question (name, title, created_at) VALUES ('api-review', 'The API is reviewed', 0)",
             [],
         )
         .unwrap();
@@ -390,57 +458,123 @@ mod tests {
     }
 
     #[test]
-    fn a_gate_is_passed_once_with_its_note_and_never_closed_again() {
+    fn a_question_is_resolved_once_with_its_note_and_never_changed_again() {
         let (_dir, conn) = fresh();
         assert!(
-            refused(&conn, "UPDATE gate SET passed_at = 5").contains("CHECK"),
-            "a pass needs its note"
+            refused(
+                &conn,
+                "UPDATE question SET resolved_at = 5, resolution = 'answered'"
+            )
+            .contains("CHECK"),
+            "an answer needs its note"
         );
         assert!(refused(
             &conn,
-            "INSERT INTO gate (name, title, created_at, passed_at, passed_note) VALUES ('open', 'Open', 0, 1, 'why')"
+            "INSERT INTO question (name, title, created_at, resolved_at, resolution, note) VALUES ('open', 'Open', 0, 1, 'answered', 'why')"
         )
-        .contains("a gate is added closed"));
+        .contains("a question is added open"));
         conn.execute(
-            "UPDATE gate SET passed_at = 5, passed_note = 'reviewed by the owner'",
+            "UPDATE question SET resolved_at = 5, resolution = 'answered', note = 'reviewed by the owner'",
             [],
         )
         .unwrap();
         for sql in [
-            "UPDATE gate SET passed_at = NULL, passed_note = NULL",
-            "UPDATE gate SET passed_at = 6",
-            "UPDATE gate SET passed_note = 'changed my mind'",
+            "UPDATE question SET resolved_at = NULL, resolution = NULL, note = NULL",
+            "UPDATE question SET resolution = 'withdrawn'",
+            "UPDATE question SET note = 'changed my mind'",
         ] {
             assert!(
-                refused(&conn, sql).contains("a passed gate stays passed"),
+                refused(&conn, sql).contains("a resolved question keeps its answer"),
                 "{sql}"
             );
         }
-        assert!(refused(&conn, "UPDATE gate SET name = 'other'").contains("keeps its name"));
-        assert!(
-            refused(
-                &conn,
-                "INSERT INTO gate (name, title, created_at) VALUES ('Has Caps', 'x', 0)"
-            )
-            .contains("CHECK")
-        );
+        for sql in [
+            "UPDATE question SET name = 'other'",
+            "UPDATE question SET title = 'Other'",
+        ] {
+            assert!(refused(&conn, sql).contains("keeps what it asks"), "{sql}");
+        }
+        for name in ["Has Caps", "2026", "-x"] {
+            assert!(
+                refused(
+                    &conn,
+                    &format!(
+                        "INSERT INTO question (name, title, created_at) VALUES ('{name}', 'x', 0)"
+                    )
+                )
+                .contains("CHECK"),
+                "{name}"
+            );
+        }
+        conn.execute(
+            "INSERT INTO question (title, created_at) VALUES ('Unnamed, found by id', 0), ('Another', 0)",
+            [],
+        )
+        .unwrap();
     }
 
     #[test]
-    fn a_need_names_exactly_one_existing_task_or_gate_once_and_never_its_own_task() {
+    fn a_question_with_options_offers_two_or_more_and_is_answered_with_one_of_their_keys() {
+        let (_dir, conn) = fresh();
+        let options = r#"[{"key":"keep","label":"Keep it","changes":"nothing"},{"key":"cut","label":"Cut it","changes":"the API shrinks"}]"#;
+        assert!(
+            refused(
+                &conn,
+                r#"INSERT INTO question (title, created_at, options) VALUES ('One option', 0, '[{"key":"only"}]')"#
+            )
+            .contains("CHECK")
+        );
+        assert!(
+            refused(
+                &conn,
+                &format!("INSERT INTO question (title, created_at, options, default_option) VALUES ('q', 0, '{options}', 'other')")
+            )
+            .contains("default is the key of one of its options")
+        );
+        conn.execute(
+            &format!("INSERT INTO question (title, created_at, options, default_option) VALUES ('Keep the API?', 0, '{options}', 'keep')"),
+            [],
+        )
+        .unwrap();
+        for sql in [
+            "UPDATE question SET resolved_at = 1, resolution = 'answered', note = 'n' WHERE id = 2",
+            "UPDATE question SET resolved_at = 1, resolution = 'answered', note = 'n', chosen = 'other' WHERE id = 2",
+            "UPDATE question SET resolved_at = 1, resolution = 'answered', note = 'n', chosen = 'keep' WHERE id = 1",
+        ] {
+            assert!(
+                refused(&conn, sql).contains("answered with the key of one of them"),
+                "{sql}"
+            );
+        }
+        assert!(
+            refused(
+                &conn,
+                "UPDATE question SET resolved_at = 1, resolution = 'withdrawn', note = 'n', chosen = 'keep' WHERE id = 2"
+            )
+            .contains("CHECK")
+        );
+        conn.execute(
+            "UPDATE question SET resolved_at = 1, resolution = 'answered', note = 'n', chosen = 'cut' WHERE id = 2",
+            [],
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn a_need_names_exactly_one_existing_task_or_question_once_and_never_its_own_task() {
         let (_dir, conn) = fresh();
         conn.execute("INSERT INTO need (task, on_task) VALUES (2, 1)", [])
             .unwrap();
-        conn.execute("INSERT INTO need (task, on_gate) VALUES (2, 1)", [])
+        conn.execute("INSERT INTO need (task, on_question) VALUES (2, 1)", [])
             .unwrap();
         for sql in [
             "INSERT INTO need (task, on_task) VALUES (2, 1)",
-            "INSERT INTO need (task, on_gate) VALUES (2, 1)",
+            "INSERT INTO need (task, on_question) VALUES (2, 1)",
             "INSERT INTO need (task) VALUES (2)",
-            "INSERT INTO need (task, on_task, on_gate) VALUES (1, 2, 1)",
+            "INSERT INTO need (task, on_task, on_question) VALUES (1, 2, 1)",
             "INSERT INTO need (task, on_task) VALUES (1, 1)",
             "INSERT INTO need (task, on_task) VALUES (1, 9)",
-            "INSERT INTO need (task, on_gate) VALUES (1, 9)",
+            "INSERT INTO need (task, on_question) VALUES (1, 9)",
         ] {
             refused(&conn, sql);
         }
@@ -454,8 +588,11 @@ mod tests {
         assert_eq!(unmet, 2);
         conn.execute("UPDATE task SET state = 'done' WHERE id = 1", [])
             .unwrap();
-        conn.execute("UPDATE gate SET passed_at = 1, passed_note = 'ok'", [])
-            .unwrap();
+        conn.execute(
+            "UPDATE question SET resolved_at = 1, resolution = 'withdrawn', note = 'ok'",
+            [],
+        )
+        .unwrap();
         let unmet: i64 = conn
             .query_row("SELECT count(*) FROM unmet_need", [], |row| row.get(0))
             .unwrap();
@@ -463,7 +600,7 @@ mod tests {
     }
 
     #[test]
-    fn a_file_at_version_3_gains_needs_and_gates_and_keeps_its_tasks() {
+    fn a_file_at_version_3_gains_needs_and_questions_and_keeps_its_tasks() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("state.db");
         let old = Connection::open(&path).unwrap();
@@ -490,14 +627,14 @@ mod tests {
             .query_row("SELECT title FROM task", [], |row| row.get(0))
             .unwrap();
         assert_eq!(kept, "kept");
-        let (needs, gates): (i64, i64) = conn
+        let (needs, questions): (i64, i64) = conn
             .query_row(
-                "SELECT (SELECT count(*) FROM need), (SELECT count(*) FROM gate)",
+                "SELECT (SELECT count(*) FROM need), (SELECT count(*) FROM question)",
                 [],
                 |row| Ok((row.get(0)?, row.get(1)?)),
             )
             .unwrap();
-        assert_eq!((needs, gates), (0, 0));
+        assert_eq!((needs, questions), (0, 0));
     }
 
     #[test]
@@ -637,5 +774,127 @@ mod tests {
         ] {
             refused(&conn, sql);
         }
+    }
+
+    #[test]
+    fn a_file_at_version_6_moves_its_gates_into_questions_with_their_needs_intact() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("state.db");
+        let old = Connection::open(&path).unwrap();
+        for version in [
+            VERSION_1, VERSION_2, VERSION_3, VERSION_4, VERSION_5, VERSION_6,
+        ] {
+            old.execute_batch(version).unwrap();
+        }
+        old.execute(
+            "INSERT INTO meta (key, value) VALUES (?1, ?2)",
+            params![STORE_ID_KEY, Uuid::from_u128(7).to_string()],
+        )
+        .unwrap();
+        old.execute_batch(
+            "INSERT INTO task (title, state, created_at) VALUES ('first', 'queued', 0), ('second', 'queued', 0), ('third', 'queued', 0);
+             INSERT INTO gate (name, title, created_at) VALUES ('api-review', 'The API is reviewed', 10), ('go', 'Go ahead', 20), ('2026', 'The year is planned', 25), ('-x', 'Dashed', 26);
+             UPDATE gate SET passed_at = 30, passed_note = 'read it' WHERE name = 'go';
+             INSERT INTO need (task, on_gate) VALUES (2, 1);
+             INSERT INTO need (task, on_task) VALUES (2, 1);
+             INSERT INTO need (task, on_gate) VALUES (3, 2);",
+        )
+        .unwrap();
+        drop(old);
+        let (conn, _) = open(&path, Uuid::from_u128(8)).unwrap();
+        let version: i64 = conn
+            .pragma_query_value(None, "user_version", |row| row.get(0))
+            .unwrap();
+        assert_eq!(version, VERSION);
+        type Moved = (
+            i64,
+            Option<String>,
+            String,
+            i64,
+            Option<i64>,
+            Option<String>,
+            Option<String>,
+        );
+        let questions: Vec<Moved> = conn
+            .prepare("SELECT id, name, title, created_at, resolved_at, resolution, note FROM question ORDER BY id")
+            .unwrap()
+            .query_map([], |row| {
+                Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?, row.get(5)?, row.get(6)?))
+            })
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap();
+        assert_eq!(
+            questions,
+            vec![
+                (
+                    1,
+                    Some(String::from("api-review")),
+                    String::from("The API is reviewed"),
+                    10,
+                    None,
+                    None,
+                    None
+                ),
+                (
+                    2,
+                    Some(String::from("go")),
+                    String::from("Go ahead"),
+                    20,
+                    Some(30),
+                    Some(String::from("answered")),
+                    Some(String::from("read it"))
+                ),
+                (
+                    3,
+                    None,
+                    String::from("The year is planned"),
+                    25,
+                    None,
+                    None,
+                    None
+                ),
+                (4, None, String::from("Dashed"), 26, None, None, None),
+            ],
+            "a gate whose name reads as an id or a flag is kept under its id"
+        );
+        let needs: Vec<(i64, i64, Option<i64>, Option<i64>)> = conn
+            .prepare("SELECT id, task, on_task, on_question FROM need ORDER BY id")
+            .unwrap()
+            .query_map([], |row| {
+                Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
+            })
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap();
+        assert_eq!(
+            needs,
+            vec![
+                (1, 2, None, Some(1)),
+                (2, 2, Some(1), None),
+                (3, 3, None, Some(2))
+            ]
+        );
+        let unmet: Vec<(i64, Option<i64>, Option<i64>)> = conn
+            .prepare("SELECT task, on_task, on_question FROM unmet_need ORDER BY id")
+            .unwrap()
+            .query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap();
+        assert_eq!(unmet, vec![(2, None, Some(1)), (2, Some(1), None)]);
+        assert!(
+            conn.execute("UPDATE question SET note = 'again' WHERE id = 2", [])
+                .is_err(),
+            "a passed gate moves in as a resolved question"
+        );
+        let gates: i64 = conn
+            .query_row(
+                "SELECT count(*) FROM sqlite_schema WHERE name = 'gate'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(gates, 0);
     }
 }

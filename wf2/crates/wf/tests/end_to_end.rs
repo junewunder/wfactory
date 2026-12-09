@@ -293,7 +293,7 @@ fn recall_is_an_owner_verb_that_refuses_a_task_not_being_landed() {
 }
 
 #[test]
-fn needs_and_gates_round_trip_through_the_binary() {
+fn needs_and_questions_round_trip_through_the_binary() {
     let temp = tempfile::tempdir().unwrap();
     let state_dir = temp.path();
     let text = |output: Output| String::from_utf8(output.stdout).unwrap();
@@ -301,13 +301,17 @@ fn needs_and_gates_round_trip_through_the_binary() {
         state_dir,
         &[
             "tracker",
-            "gate",
+            "question",
             "add",
-            "api-review",
             "The owner reviewed the API",
+            "--name",
+            "api-review",
         ],
     ));
-    assert!(added.starts_with("added gate api-review"), "{added}");
+    assert_eq!(
+        added,
+        "added question q:api-review: The owner reviewed the API; tasks name it as q:api-review in --needs\n"
+    );
     wf(state_dir, &["tracker", "add", "Fold parameter copies"]);
     let second = text(wf(
         state_dir,
@@ -318,12 +322,12 @@ fn needs_and_gates_round_trip_through_the_binary() {
             "--needs",
             "1",
             "--needs",
-            "gate:api-review",
+            "q:api-review",
         ],
     ));
     assert_eq!(
         second,
-        "added task 2: Use the folded copies\nwaits on \"Fold parameter copies\" (task 1, queued)\nwaits on \"The owner reviewed the API\" (gate:api-review, not passed)\n"
+        "added task 2: Use the folded copies\nwaits on \"Fold parameter copies\" (task 1, queued)\nwaits on \"The owner reviewed the API\" (q:api-review, open)\n"
     );
     wf(state_dir, &["tracker", "add", "Rename the module"]);
     wf(
@@ -333,13 +337,17 @@ fn needs_and_gates_round_trip_through_the_binary() {
     let listed = text(wf(state_dir, &["tracker", "list"]));
     assert!(
         listed.contains(
-            "Use the folded copies\n    waits on \"Fold parameter copies\" (task 1, dropped)\n    waits on \"The owner reviewed the API\" (gate:api-review, not passed)\n3 "
+            "Use the folded copies\n    waits on \"Fold parameter copies\" (task 1, dropped)\n    waits on \"The owner reviewed the API\" (q:api-review, open)\n3 "
         ),
         "{listed}"
     );
     let listed = wf_json(state_dir, &["tracker", "list"]);
     assert_eq!(listed[1]["waits_on"][0]["state"], "dropped");
     assert_eq!(listed[1]["waits_on"][1]["name"], "api-review");
+    assert_eq!(
+        listed[1]["waits_on"][1]["title"],
+        "The owner reviewed the API"
+    );
     assert!(listed[2].get("waits_on").is_none());
     let shown = text(wf(state_dir, &["tracker", "show", "2"]));
     assert!(
@@ -351,7 +359,9 @@ fn needs_and_gates_round_trip_through_the_binary() {
     let blocked = wf_json(state_dir, &["tracker", "claim", "--holder", "lane"]);
     assert_eq!(
         blocked,
-        serde_json::json!({"wait": {"blocked": {"in_flight": 1}}})
+        serde_json::json!({"wait": {"blocked": {"in_flight": 1, "open_questions": [
+            {"question": {"name": "api-review"}, "title": "The owner reviewed the API"}
+        ]}}})
     );
     let looped = failing(state_dir, &["tracker", "need", "1", "2"]);
     assert!(
@@ -359,7 +369,10 @@ fn needs_and_gates_round_trip_through_the_binary() {
             "task 1 \"Fold parameter copies\" cannot need task 2 \"Use the folded copies\""
         ),
     );
-    let bad = failing(state_dir, &["tracker", "gate", "add", "API", "x"]);
+    let bad = failing(
+        state_dir,
+        &["tracker", "question", "add", "x", "--name", "API"],
+    );
     assert!(
         String::from_utf8(bad.stderr)
             .unwrap()
@@ -368,40 +381,114 @@ fn needs_and_gates_round_trip_through_the_binary() {
     let unneeded = text(wf(state_dir, &["tracker", "unneed", "2", "1"]));
     assert_eq!(
         unneeded,
-        "task 2: waits on \"The owner reviewed the API\" (gate:api-review, not passed)\n"
+        "task 2: waits on \"The owner reviewed the API\" (q:api-review, open)\n"
     );
-    let gates = text(wf(state_dir, &["tracker", "gate", "list"]));
+    let questions = text(wf(state_dir, &["tracker", "question", "list"]));
     assert!(
-        gates.contains("api-review  not passed  1        The owner reviewed the API"),
-        "{gates}"
+        questions.contains("q:api-review  open   1        The owner reviewed the API"),
+        "{questions}"
     );
-    let passed = text(wf(
+    let answered = text(wf(
         state_dir,
-        &["tracker", "gate", "pass", "api-review", "--note", "read it"],
+        &["tracker", "answer", "api-review", "--note", "read it"],
     ));
-    assert_eq!(
-        passed,
-        "passed gate api-review (The owner reviewed the API): read it\n"
+    assert!(
+        answered.starts_with("q:api-review The owner reviewed the API: answered at ")
+            && answered.ends_with(": read it\nreleased task 2 \"Use the folded copies\"\n"),
+        "{answered}"
     );
     let again = failing(
         state_dir,
-        &["tracker", "gate", "pass", "api-review", "--note", "twice"],
+        &["tracker", "answer", "q:api-review", "--note", "twice"],
     );
+    let again = String::from_utf8(again.stderr).unwrap();
     assert!(
-        String::from_utf8(again.stderr)
-            .unwrap()
-            .contains("a gate is passed once")
+        again.contains("was already answered at")
+            && again.contains(": read it; a question is answered or withdrawn once"),
+        "{again}"
     );
-    let gates = wf_json(state_dir, &["tracker", "gate", "list"]);
-    assert_eq!(gates[0]["passed"]["note"], "read it");
-    assert_eq!(gates[0]["waiting"], 0);
+    let questions = wf_json(state_dir, &["tracker", "question", "list"]);
+    assert_eq!(questions[0]["resolution"]["note"], "read it");
+    assert_eq!(questions[0]["waiting"], 0);
     let claim = wf_json(state_dir, &["tracker", "claim", "--holder", "lane"]);
     assert_eq!(claim["task"]["id"], 2);
-    let twice = failing(state_dir, &["tracker", "need", "2", "gate:api-review"]);
+    let twice = failing(state_dir, &["tracker", "need", "2", "q:api-review"]);
     assert_eq!(
         String::from_utf8(twice.stderr).unwrap(),
-        "error: task 2 already needs gate:api-review\n"
+        "error: task 2 already needs q:api-review\n"
     );
+}
+
+#[test]
+fn a_question_with_options_is_added_shown_and_answered_with_a_key_through_the_binary() {
+    let temp = tempfile::tempdir().unwrap();
+    let state_dir = temp.path();
+    let text = |output: Output| String::from_utf8(output.stdout).unwrap();
+    wf(state_dir, &["tracker", "add", "Move the callers"]);
+    let added = text(wf(
+        state_dir,
+        &[
+            "tracker",
+            "question",
+            "add",
+            "Keep the old API?",
+            "--detail",
+            "Two callers still use it.",
+            "--option",
+            "keep=Keep it::callers stay as they are",
+            "--option",
+            "cut=Cut it::every caller moves to the new API",
+            "--default",
+            "keep",
+            "--blocks",
+            "1",
+        ],
+    ));
+    assert_eq!(
+        added,
+        "added question q:1: Keep the old API?; tasks name it as q:1 in --needs\n  keep \"Keep it\": callers stay as they are (default)\n  cut \"Cut it\": every caller moves to the new API\ntask 1 waits on it\n"
+    );
+    let bad = failing(
+        state_dir,
+        &["tracker", "question", "add", "x", "--option", "keep"],
+    );
+    assert!(
+        String::from_utf8(bad.stderr)
+            .unwrap()
+            .contains("has no '='")
+    );
+    let no_key = failing(state_dir, &["tracker", "answer", "1", "--note", "hm"]);
+    assert_eq!(
+        String::from_utf8(no_key.stderr).unwrap(),
+        "error: q:1 \"Keep the old API?\" offers options: answer it with one of its keys: keep, cut\n"
+    );
+    let answered = text(wf(
+        state_dir,
+        &[
+            "tracker",
+            "answer",
+            "q:1",
+            "cut",
+            "--note",
+            "nobody calls it",
+        ],
+    ));
+    assert!(answered.contains("answered cut (\"Cut it\")"), "{answered}");
+    let shown = text(wf(state_dir, &["tracker", "question", "show", "1"]));
+    assert!(
+        shown.starts_with("question q:1: Keep the old API?\nTwo callers still use it.\n  keep")
+            && shown.contains("answered cut (\"Cut it\") at ")
+            && shown.ends_with("needed by task 1 \"Move the callers\" (queued)\n"),
+        "{shown}"
+    );
+    let withdrawn = failing(state_dir, &["tracker", "withdraw", "1", "--note", "late"]);
+    assert!(
+        String::from_utf8(withdrawn.stderr)
+            .unwrap()
+            .contains("was already answered cut")
+    );
+    let claim = wf_json(state_dir, &["tracker", "claim", "--holder", "lane"]);
+    assert_eq!(claim["task"]["id"], 1);
 }
 
 fn wf_in(dir: &Path, state_dir: &Path, args: &[&str]) -> Output {
