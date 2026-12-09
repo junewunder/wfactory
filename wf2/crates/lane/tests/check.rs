@@ -189,3 +189,29 @@ fn a_check_passed_in_an_earlier_attempt_is_not_run_again() {
     let greeting = support::git(&harness.root, &["show", &format!("wf/task-1:{GREETING}")]);
     assert_eq!(greeting, "hello, world");
 }
+
+#[test]
+fn a_gate_check_is_told_the_state_dir_task_and_attempt_it_checks() {
+    let harness = Harness::new();
+    let (verdict, task) = with_candidate(&harness, |cx, workspace, candidate| {
+        (
+            cx.check(workspace, candidate, &greeting_checks()).unwrap(),
+            cx.task(),
+        )
+    });
+    assert!(matches!(verdict, Verdict::Pass(_)), "{verdict:?}");
+    let started = &starts_of(&harness, "check-greeting")[0];
+    assert_eq!(
+        (
+            started.env.get(lane::WF_STATE_DIR).map(String::as_str),
+            started.env.get(lane::WF_TASK).map(String::as_str),
+            started.env.get(lane::WF_ATTEMPT).map(String::as_str),
+        ),
+        (
+            harness.state_dir.to_str(),
+            Some(task.to_string().as_str()),
+            Some("1"),
+        )
+    );
+    assert_eq!(started.env["PATH"], "/usr/bin");
+}

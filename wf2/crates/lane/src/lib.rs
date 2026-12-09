@@ -52,8 +52,8 @@ pub use crate::run::{Settle, Settled, run, settle_of};
 pub use crate::script::Script;
 pub use crate::session::{
     Ask, Candidate, FOOTER, PROMPTS_DIR, PreviousAttempt, Said, SessionEnded, SessionEnv,
-    TOOLS_FOOTER, ToolCall, Transcript, WF_PROMPT_FILE, WF_SUBMIT, Worker, log_session_ended,
-    prompt_with_footer, prompt_with_tools_footer, shell_join,
+    TOOLS_FOOTER, ToolCall, Transcript, WF_ATTEMPT, WF_PROMPT_FILE, WF_STATE_DIR, WF_SUBMIT,
+    WF_TASK, Worker, log_session_ended, prompt_with_footer, prompt_with_tools_footer, shell_join,
 };
 pub use crate::submit::{Submitted, submit};
 pub use crate::tools::{

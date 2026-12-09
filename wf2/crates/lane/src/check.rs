@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::journal::InFlight;
-use crate::session::Candidate;
+use crate::session::{Candidate, WF_ATTEMPT, WF_STATE_DIR, WF_TASK};
 use crate::wait::{Launch, run_ms};
 use crate::workspace::Workspace;
 use crate::{Cx, Error, Stop};
@@ -397,7 +397,7 @@ impl Cx<'_> {
                     Launch {
                         command: check.command.clone(),
                         dir: &workspace.path,
-                        env: BTreeMap::new(),
+                        env: self.whose_check(),
                         memory_max: check.memory_max,
                     },
                 )?
@@ -427,6 +427,17 @@ impl Cx<'_> {
         };
         self.log_check(&check.name, &record, run_ms(&waited.job));
         Ok(record)
+    }
+
+    fn whose_check(&self) -> BTreeMap<String, String> {
+        BTreeMap::from([
+            (
+                String::from(WF_STATE_DIR),
+                self.state_dir.to_string_lossy().into_owned(),
+            ),
+            (String::from(WF_TASK), self.task.id.to_string()),
+            (String::from(WF_ATTEMPT), self.attempt.to_string()),
+        ])
     }
 
     fn passed_before(&self, check: &RunCheck, candidate: &Candidate) -> Result<Option<i64>, Error> {

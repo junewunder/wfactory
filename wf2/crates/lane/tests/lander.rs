@@ -137,6 +137,33 @@ fn the_lander_lands_a_handed_off_candidate_and_clears_its_ref_branch_and_work_tr
 }
 
 #[test]
+fn a_landing_check_is_told_the_state_dir_task_and_attempt_it_checks() {
+    let harness = Harness::new();
+    harness.check_ends("suite", vec![exited(0)]);
+    let id = hand_off(&harness, SessionPlan::done("hello, world"));
+    let settled = land(&harness, Mode::UntilEmpty);
+    assert_eq!(settled[0].outcome_name(), "landed");
+    let started = &starts_of(&harness, "suite")[0];
+    assert!(
+        started
+            .dir
+            .starts_with(harness.state_dir.join(lane::LANDING_DIR))
+    );
+    assert_eq!(
+        (
+            started.env.get(lane::WF_STATE_DIR).map(String::as_str),
+            started.env.get(lane::WF_TASK).map(String::as_str),
+            started.env.get(lane::WF_ATTEMPT).map(String::as_str),
+        ),
+        (
+            harness.state_dir.to_str(),
+            Some(id.to_string().as_str()),
+            Some("1"),
+        )
+    );
+}
+
+#[test]
 fn a_conflict_is_refused_back_to_the_queue_with_the_reason_and_the_work_kept() {
     let harness = Harness::new();
     let id = hand_off(&harness, SessionPlan::done("hello, world"));
