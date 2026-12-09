@@ -402,7 +402,7 @@ impl Cx<'_> {
                     Launch {
                         command: check.command.clone(),
                         dir: &workspace.path,
-                        env: self.whose_check(),
+                        env: self.whose_job(),
                         memory_max: check.memory_max,
                         memory_needed: check.memory_needed,
                     },
@@ -435,7 +435,7 @@ impl Cx<'_> {
         Ok(record)
     }
 
-    pub(crate) fn whose_check(&self) -> BTreeMap<String, String> {
+    pub(crate) fn whose_job(&self) -> BTreeMap<String, String> {
         BTreeMap::from([
             (
                 String::from(WF_STATE_DIR),
@@ -604,11 +604,12 @@ mod tests {
             let path = entry.unwrap().path();
             let text = std::fs::read_to_string(&path).unwrap();
             let makes = text.lines().any(|line| {
-                let line = line.trim();
+                let line: String = line.chars().filter(|c| !c.is_whitespace()).collect();
                 line.contains("Checked::of(")
-                    || (line.contains("Checked {")
-                        && !line.starts_with("pub struct")
-                        && !line.starts_with("impl"))
+                    || (line.contains("Checked{")
+                        && !line.starts_with("pubstruct")
+                        && !line.starts_with("impl")
+                        && !line.contains("Checked{..}"))
             });
             if makes {
                 makers.insert(path.file_name().unwrap().to_string_lossy().into_owned());

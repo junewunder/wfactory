@@ -148,7 +148,7 @@ fn a_program_that_finishes_with_a_changed_tree_keeps_the_change_on_its_branch_an
             &harness.root,
             &["log", "-1", "--format=%s%n%n%b", "wf/task-1"]
         ),
-        "task 1: build the site\n\nWork left by attempt 1, whose program finished without landing: build exit 0."
+        "task 1: build the site\n\nWork left by attempt 1, whose program ended (finished: build exit 0)."
     );
     let mut store = harness.store();
     lane::tidy(&mut harness.setup(&mut store, &harness.worker)).unwrap();
@@ -223,5 +223,68 @@ fn a_replayed_run_returns_its_recorded_result_without_running_again() {
     assert_eq!(
         std::fs::read_to_string(workspace.path.join(GREETING)).unwrap(),
         "hello"
+    );
+}
+
+fn build_then_cant(cx: &mut Cx<'_>, _task: &Task) -> Result<Outcome, Stop> {
+    let workspace = cx.workspace()?;
+    cx.run(&workspace, run_of("build"))?;
+    Ok(Outcome::Cant {
+        why: String::from("the upload server is down"),
+    })
+}
+
+#[test]
+fn work_a_run_left_is_kept_on_the_branch_whatever_way_the_program_ends() {
+    let harness = Harness::new();
+    add(&harness, "build the site");
+    writes_built(&harness);
+    let settled = work(&harness, build_then_cant);
+    assert_eq!(settled[0].outcome_name(), "cant");
+    assert_eq!(task(&harness).state, State::Stuck);
+    assert_eq!(
+        support::git(&harness.root, &["show", &format!("wf/task-1:{BUILT}")]),
+        "built"
+    );
+    assert_eq!(
+        support::git(&harness.root, &["log", "-1", "--format=%b", "wf/task-1"]),
+        "Work left by attempt 1, whose program ended (can't: the upload server is down)."
+    );
+}
+
+#[test]
+fn a_tree_whose_left_work_cannot_be_committed_is_kept_for_tidy_and_the_task_released() {
+    let harness = Harness::new();
+    add(&harness, "build the site");
+    writes_built(&harness);
+    let hook = harness.root.join(".git/hooks/pre-commit");
+    std::fs::write(&hook, "#!/bin/sh\nexit 1\n").unwrap();
+    std::fs::set_permissions(&hook, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    let claim = harness.claim_next("lane");
+    let mut store = harness.store();
+    let settled = lane::run(
+        &mut harness.setup(&mut store, &harness.worker),
+        build_and_finish,
+        &claim,
+    );
+    let Settle::Release { reason } = &settled.settle else {
+        panic!("{settled:?}");
+    };
+    assert!(
+        reason.starts_with(lane::LEFT_WORK_NOT_COMMITTED),
+        "{reason}"
+    );
+    assert_eq!(task(&harness).state, State::Queued);
+    let tree = lane::work_tree(&harness.state_dir, TaskId(1), 1);
+    assert_eq!(
+        std::fs::read_to_string(tree.join(BUILT)).unwrap(),
+        "built\n"
+    );
+    std::fs::remove_file(&hook).unwrap();
+    lane::tidy(&mut harness.setup(&mut store, &harness.worker)).unwrap();
+    assert!(!tree.exists());
+    assert_eq!(
+        support::git(&harness.root, &["show", &format!("wf/task-1:{BUILT}")]),
+        "built"
     );
 }

@@ -14,6 +14,8 @@ pub enum Settle {
     Nothing,
 }
 
+pub const LEFT_WORK_NOT_COMMITTED: &str =
+    "the work the program left could not be committed, so its tree is kept for tidy";
 pub const DIVERGED: &str = "the program diverged from its journal";
 
 pub fn settle_of(ended: &Result<Outcome, Stop>) -> Settle {
@@ -114,10 +116,11 @@ pub fn run(setup: &mut Setup<'_>, program: Program, claim: &Claim) -> Settled {
         let mut cx = Cx::new(setup, claim);
         program(&mut cx, task)
     };
-    let settle = match keep_finished_work(setup, claim, &ended) {
+    let kept = keep_left_work(setup, claim, &ended);
+    let settle = match &kept {
         Ok(()) => settle_of(&ended),
         Err(error) => Settle::Release {
-            reason: format!("the work a finished program left could not be committed: {error}"),
+            reason: format!("{LEFT_WORK_NOT_COMMITTED}: {error}"),
         },
     };
     let now = setup.clock.now();
@@ -140,7 +143,7 @@ pub fn run(setup: &mut Setup<'_>, program: Program, claim: &Claim) -> Settled {
         settle,
         wrote,
     };
-    if !settled.claim_lost() {
+    if !settled.claim_lost() && kept.is_ok() {
         let git = Git {
             limit: setup.settings.git_limit,
         };
@@ -188,13 +191,15 @@ pub fn run(setup: &mut Setup<'_>, program: Program, claim: &Claim) -> Settled {
     settled
 }
 
-fn keep_finished_work(
+fn keep_left_work(
     setup: &Setup<'_>,
     claim: &Claim,
     ended: &Result<Outcome, Stop>,
 ) -> Result<(), Error> {
-    let Ok(Outcome::Finished { note }) = ended else {
-        return Ok(());
+    let how = match settle_of(ended) {
+        Settle::Finish { note } | Settle::HandedOff { note } => note,
+        Settle::Release { reason } | Settle::Escalate { reason } => reason,
+        Settle::Nothing => return Ok(()),
     };
     let git = Git {
         limit: setup.settings.git_limit,
@@ -208,15 +213,15 @@ fn keep_finished_work(
         task.id,
         &task.title,
         claim.attempt,
-        &format!("whose program finished without landing: {note}"),
+        &format!("whose program ended ({how})"),
     );
     if git.commit_all(&path, &message)? {
         tracing::info!(
-            name: "run.kept_finished_work",
+            name: "run.kept_left_work",
             task = task.id.0,
             attempt = claim.attempt,
             commit = git.head(&path)?,
-            "run.kept_finished_work"
+            "run.kept_left_work"
         );
     }
     Ok(())

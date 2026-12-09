@@ -91,7 +91,7 @@ impl Cx<'_> {
                     Launch {
                         command: run.command.clone(),
                         dir: &workspace.path,
-                        env: cx.whose_check(),
+                        env: cx.whose_job(),
                         memory_max: run.memory_max,
                         memory_needed: run.memory_needed,
                     },

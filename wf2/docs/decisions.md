@@ -176,8 +176,8 @@ wfactory 1's lesson "priority isn't file order": a pure first-in queue cannot pu
 
 ## Work with no session is a task whose program runs commands
 
-wfactory 1 put builds, publishing and nightly scores in a CI subsystem with eight states of its own, under the rule "publishing is CI, not a unit", because publish units starved behind other units. Priority now answers the starving, so such work is an ordinary task: `cx.run` is a journaled step on a job, found by its tag after a crash, admitted by memory and stopped past its limit like a check, and `Outcome::Finished` ends the task done without landing. A `Ran` says how the command ended and never becomes a `Checked`, so nothing a run did can land.
+wfactory 1 put builds, publishing and nightly scores in a CI subsystem with eight states of its own, under the rule "publishing is CI, not a unit", because publish units starved behind other units. Priority now answers the starving, so such work is an ordinary task whose program runs commands as steps and finishes without landing. A command run this way gets the journal, memory admission and the log that a check already has, instead of a second set of states. Its result never becomes a `Checked`, so nothing a command did can land.
 
-## A finished task keeps what it left on its branch
+## Work a program leaves is committed before its task settles
 
-A program that finishes with a changed tree has the change committed to the task's branch before the task is marked done, so a crash between the two cannot leave a done task whose tree tidy removes uncommitted. Tidy deletes a done task's branch only once the task landed or the remote branch holds every commit on it, so the kept work stays until the owner takes it.
+A step that runs a command may leave files in the tree, and the lane removes the tree once the task settles. So whatever way the program ends, a changed tree is committed to the task's branch first; a crash between the two cannot leave a done task whose tree tidy would remove uncommitted. A tree whose commit fails is not removed, and its task is released, so tidy commits it later. Tidy deletes a done task's branch only once the task landed or the remote branch holds every commit on it, so a finished task's work stays on its branch until the owner takes it.
