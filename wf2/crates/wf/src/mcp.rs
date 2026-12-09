@@ -191,7 +191,7 @@ impl Server<'_> {
     fn tool_list(&self) -> Vec<Value> {
         let mut tools = vec![json!({
             "name": SUBMIT_TOOL,
-            "description": "End this session: record how it ended, then stop. Call it once, as your last action. The harness commits the work tree after a done, so do not commit.",
+            "description": "End this session: record how it ended, then stop. Call it once, as your last action: once it is called the session is over, and a session that keeps running after it is stopped. The harness commits the work tree after a done, so do not commit.",
             "inputSchema": {
                 "type": "object",
                 "properties": {

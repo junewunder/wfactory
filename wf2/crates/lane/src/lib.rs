@@ -72,6 +72,7 @@ pub const JOBS_DIR: &str = "jobs";
 pub const DEFAULT_LEASE_TTL: SignedDuration = SignedDuration::from_mins(30);
 pub const DEFAULT_POLL: SignedDuration = SignedDuration::from_secs(1);
 pub const DEFAULT_STOP_TIMEOUT: Duration = Duration::from_secs(10);
+pub const DEFAULT_SUBMIT_GRACE: SignedDuration = SignedDuration::from_secs(60);
 pub const DEFAULT_GIT_LIMIT: Duration = Duration::from_secs(120);
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -104,6 +105,7 @@ pub struct Settings {
     pub max_put_backs: u32,
     pub queue_cap: u32,
     pub tools_command: Option<Vec<String>>,
+    pub submit_grace: SignedDuration,
 }
 
 impl Settings {
@@ -120,6 +122,7 @@ impl Settings {
             max_put_backs: tracker::DEFAULT_MAX_PUT_BACKS,
             queue_cap: tracker::DEFAULT_QUEUE_CAP,
             tools_command: None,
+            submit_grace: DEFAULT_SUBMIT_GRACE,
         }
     }
 }

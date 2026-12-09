@@ -403,7 +403,7 @@ impl Cx<'_> {
                 )?
             }
         };
-        let waited = self.wait(job.id, check.time_limit)?;
+        let waited = self.wait(job.id, check.time_limit, None)?;
         self.git()
             .restore(&workspace.path, candidate.commit())
             .map_err(Error::from)?;

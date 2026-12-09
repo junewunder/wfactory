@@ -240,7 +240,7 @@ pub(crate) struct Submitted {
 impl Render for Submitted {
     fn human(&self) -> String {
         format!(
-            "recorded {} for task {} at attempt {}: now stop",
+            "recorded {} for task {} at attempt {}: the session is over, so stop now",
             self.outcome, self.task, self.attempt
         )
     }

@@ -68,7 +68,7 @@ The tag is the task, attempt and step number, written with the job's row and uni
 
 ## A session reports by running a command
 
-The session ends by running `submit` with one of four outcomes (done, can't, needs a decision, hands back), and the harness, not the session, commits the work tree as the candidate. A command needs nothing but a shell, so any agent can be the worker. The same function sits behind the `submit` tool of a session's MCP server.
+The session ends by running `submit` with one of four outcomes (done, can't, needs a decision, hands back), and the harness, not the session, commits the work tree as the candidate. A command needs nothing but a shell, so any agent can be the worker. The same function sits behind the `submit` tool of a session's MCP server. A session still running a minute after it submitted is stopped, its outcome still the one it submitted: in GBAA's first batch one submitted `done`, was woken three times by its own background jobs, and ran on for ten minutes.
 
 ## Each session gets its own MCP server, scoped to its task
 

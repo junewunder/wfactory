@@ -5,6 +5,7 @@ use jiff::SignedDuration;
 use jobs::{Job, JobId, Jobs, Request};
 use machines::Machine;
 use machines::job::State;
+use rusqlite::{OptionalExtension, params};
 use tracker::Tracker;
 
 use crate::{Cx, Error, JOBS_DIR, LANE_ACTOR, Stop};
@@ -53,7 +54,12 @@ impl Cx<'_> {
             .map_err(Error::from)?)
     }
 
-    pub(crate) fn wait(&mut self, id: JobId, time_limit: SignedDuration) -> Result<Waited, Stop> {
+    pub(crate) fn wait(
+        &mut self,
+        id: JobId,
+        time_limit: SignedDuration,
+        stops_after_submit: Option<i64>,
+    ) -> Result<Waited, Stop> {
         let mut asked = false;
         let mut timed_out = false;
         loop {
@@ -76,12 +82,47 @@ impl Cx<'_> {
                 asked = true;
                 timed_out = true;
             }
+            if !asked
+                && job.state != State::Stopping
+                && let Some(effect) = stops_after_submit
+                && let Some(submitted_at) = self.submitted_at(effect)?
+                && now.duration_since(submitted_at) >= self.settings.submit_grace
+            {
+                let note = format!(
+                    "it had submitted and kept running for {:#}",
+                    self.settings.submit_grace
+                );
+                Jobs::new(self.store, self.os)
+                    .stop(id, LANE_ACTOR, &note, now)
+                    .map_err(Error::from)?;
+                asked = true;
+            }
             if let Err(stop) = self.keep_lease(now) {
                 self.stop_job(id, "the claim on its task was lost");
                 return Err(stop);
             }
             self.clock.sleep(self.settings.poll);
         }
+    }
+
+    fn submitted_at(&self, effect: i64) -> Result<Option<jiff::Timestamp>, Error> {
+        let at: Option<i64> = self
+            .store
+            .sql()
+            .query_row(
+                "SELECT at FROM submission WHERE effect = ?1",
+                params![effect],
+                |row| row.get(0),
+            )
+            .optional()?;
+        at.map(|at| {
+            jiff::Timestamp::from_millisecond(at).map_err(|_| Error::Corrupt {
+                effect,
+                column: "submission.at",
+                value: at.to_string(),
+            })
+        })
+        .transpose()
     }
 
     fn keep_lease(&mut self, now: jiff::Timestamp) -> Result<(), Stop> {

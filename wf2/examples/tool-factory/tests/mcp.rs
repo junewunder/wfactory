@@ -222,7 +222,7 @@ fn a_submit_over_mcp_records_exactly_what_the_cli_submit_records() {
     assert!(!refused, "{text}");
     assert_eq!(
         text,
-        "recorded hands_back for task 1 at attempt 1: now stop"
+        "recorded hands_back for task 1 at attempt 1: the session is over, so stop now"
     );
     let cli = Command::new(FACTORY)
         .args([

@@ -187,3 +187,70 @@ fn a_script_worker_keeps_the_submit_command_even_when_the_factory_serves_tools()
     assert!(prompt.contains("--outcome done"), "{prompt}");
     assert!(!prompt.contains("mcp__wf"), "{prompt}");
 }
+
+fn submits_then(then: Vec<Observed>) -> (Said, Harness) {
+    let harness = Harness::new();
+    let claim = harness.claim("fix the greeting");
+    harness.plan(SessionPlan {
+        greeting: Some(String::from("hello, world")),
+        submits: vec![(Submitted::Done, String::from("wrote it"))],
+        then,
+        ..SessionPlan::default()
+    });
+    harness.os.on_stop(|_| Some(Observed::Absent));
+    let said = {
+        let mut store = harness.store();
+        let mut setup = harness.setup(&mut store, &harness.worker);
+        setup.settings.poll = SignedDuration::from_secs(20);
+        setup.settings.submit_grace = SignedDuration::from_secs(60);
+        let mut cx = Cx::new(&mut setup, &claim);
+        let workspace = cx.workspace().unwrap();
+        let mut asked = ask("fix it");
+        asked.time_limit = SignedDuration::from_mins(30);
+        cx.session(&workspace, &asked).unwrap()
+    };
+    (said, harness)
+}
+
+#[test]
+fn a_session_that_submitted_and_keeps_running_is_stopped_after_the_grace_and_says_what_it_submitted()
+ {
+    let (said, harness) = submits_then(vec![Observed::Running { pid: 4 }]);
+    let Said::Done { candidate, report } = said else {
+        panic!("not done: {said:?}");
+    };
+    assert_eq!(report, "wrote it");
+    assert_eq!(
+        support::git(
+            &harness.root,
+            &["show", &format!("{}:greeting.txt", candidate.commit())]
+        ),
+        "hello, world"
+    );
+    let session = &starts_of(&harness, "claude")[0];
+    assert_eq!(harness.os.stops(), vec![session.name.clone()]);
+    let (note, at): (String, i64) = harness
+        .sql()
+        .query_row(
+            "SELECT note, at FROM transition WHERE machine = 'job' AND event = 'stop'",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .unwrap();
+    assert_eq!(note, "it had submitted and kept running for 1m");
+    assert_eq!(
+        at,
+        (support::start() + SignedDuration::from_mins(1)).as_millisecond()
+    );
+}
+
+#[test]
+fn a_session_that_exits_by_itself_within_the_grace_after_submitting_is_never_asked_to_stop() {
+    let (said, harness) = submits_then(vec![
+        Observed::Running { pid: 4 },
+        Observed::Running { pid: 4 },
+        exited(0),
+    ]);
+    assert!(matches!(said, Said::Done { .. }), "{said:?}");
+    assert!(harness.os.stops().is_empty(), "{:?}", harness.os.stops());
+}

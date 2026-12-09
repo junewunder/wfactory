@@ -56,7 +56,7 @@ fn a_session_submits_through_the_binary_and_without_its_env_is_told_why_not() {
     assert!(done.status.success(), "{done:?}");
     assert_eq!(
         String::from_utf8(done.stdout).unwrap(),
-        "recorded hands_back for task 1 at attempt 1: now stop\n"
+        "recorded hands_back for task 1 at attempt 1: the session is over, so stop now\n"
     );
     let row: (String, String) = conn
         .query_row("SELECT outcome, report FROM submission", [], |row| {

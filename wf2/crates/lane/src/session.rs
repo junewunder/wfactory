@@ -185,6 +185,7 @@ When you are finished, end the session by running exactly one of these commands,
 - `{submit} --outcome cant --report \"<why it cannot be done>\"` if it cannot be done.
 - `{submit} --outcome needs --report \"<the question>\"` if the owner must decide something first.
 - `{submit} --outcome hands-back --report \"<why>\"` if it should be tried again later.
+Submitting ends the session: once you have submitted, do nothing more and stop. A session still running after it submitted is stopped.
 Do not commit: the harness commits the work tree.";
 
 pub const TOOLS_FOOTER: &str = "
@@ -195,6 +196,7 @@ When you are finished, end the session by calling the `submit` tool ({submit_too
 - `cant` if it cannot be done; `report` says why.
 - `needs` if the owner must decide something first; `report` is the question.
 - `hands_back` if it should be tried again later; `report` says why.
+Submitting ends the session: once you have submitted, do nothing more and stop. A session still running after it submitted is stopped.
 {checks}{inputs}Do not commit: the harness commits the work tree.";
 
 pub fn shell_join(words: &[String]) -> String {
@@ -326,7 +328,7 @@ impl Cx<'_> {
                 )?
             }
         };
-        let waited = self.wait(job.id, ask.time_limit)?;
+        let waited = self.wait(job.id, ask.time_limit, Some(in_flight.effect))?;
         let submitted = self.submission(in_flight.effect)?;
         let said = match submitted {
             Some((Submitted::Done, report)) => {
@@ -444,6 +446,7 @@ mod tests {
         }
         assert!(prompt.contains("`run_check` tool (mcp__wf__run_check)"));
         assert!(prompt.contains("Checks: `tests`."));
+        assert!(prompt.contains("Submitting ends the session"), "{prompt}");
         assert!(!prompt.contains("--outcome"));
         assert!(!prompt.contains('{'), "{prompt}");
         ask.may_run.clear();
@@ -464,6 +467,7 @@ mod tests {
                 .contains("`'/opt/my tools/wf' submit --outcome done --report \"<what you did>\"`")
         );
         assert!(prompt.contains("--outcome hands-back"));
+        assert!(prompt.contains("Submitting ends the session"), "{prompt}");
         assert!(prompt.contains("Do not commit: the harness commits the work tree."));
         assert!(!prompt.contains("{submit}"));
     }
