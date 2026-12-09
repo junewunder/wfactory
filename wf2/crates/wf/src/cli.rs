@@ -6,7 +6,7 @@ use jiff::SignedDuration;
 use machines::job;
 use machines::task::State;
 use strum::IntoEnumIterator;
-use tracker::On;
+use tracker::{LabelChange, On};
 
 use crate::logging::Verbosity;
 
@@ -78,6 +78,29 @@ pub struct LaneArgs {
     pub until_empty: bool,
     #[arg(long, default_value = "5s", value_parser = parse_duration, help = "How long to wait before looking again when nothing is queued, such as 5s or 1m")]
     pub idle: SignedDuration,
+    #[arg(
+        long,
+        value_name = "LABEL",
+        value_parser = parse_label,
+        help = "Claim and resume only tasks carrying this label; repeat to take tasks carrying any of them"
+    )]
+    pub only: Vec<String>,
+    #[arg(
+        long,
+        value_name = "LABEL",
+        value_parser = parse_label,
+        help = "Never claim or resume a task carrying this label; repeat for more"
+    )]
+    pub not: Vec<String>,
+}
+
+impl LaneArgs {
+    pub fn labels(&self) -> tracker::LabelFilter {
+        tracker::LabelFilter {
+            only: self.only.clone(),
+            not: self.not.clone(),
+        }
+    }
 }
 
 #[derive(Debug, Args)]
@@ -270,6 +293,57 @@ pub enum TrackerCommand {
             help = "Start the task's first work tree at this commit of the factory's checkout, such as a branch an older harness left, instead of the remote branch's tip"
         )]
         from: Option<String>,
+        #[arg(
+            long,
+            value_name = "JSON",
+            value_parser = parse_json,
+            help = "Data the task's program reads, as one JSON value such as '{\"function\":\"clamp\"}'; fixed once added"
+        )]
+        payload: Option<serde_json::Value>,
+        #[arg(
+            long,
+            help = "What the task is about in the project's words, such as mage/fireball: added only when no task with this key is still open, otherwise that task is shown"
+        )]
+        key: Option<String>,
+        #[arg(
+            long = "label",
+            value_name = "LABEL",
+            value_parser = parse_label,
+            help = "A label for lanes to choose by with --only and --not; repeat for more"
+        )]
+        labels: Vec<String>,
+        #[arg(
+            long,
+            default_value_t = 0,
+            allow_negative_numbers = true,
+            help = "Claimed before every task of lower priority, oldest first among equals"
+        )]
+        priority: i64,
+    },
+    #[command(
+        about = "Add labels to a task and remove them, such as +gpu -small",
+        after_help = "Lanes started with --only or --not choose tasks by their labels. Removing a label the task does not carry does nothing. To remove a label that reads as one of this command's own flags, such as -v or -h, put -- before the changes: tracker label 3 -- -v"
+    )]
+    Label {
+        #[arg(help = "The task's id")]
+        id: i64,
+        #[arg(
+            required = true,
+            allow_hyphen_values = true,
+            value_name = "+LABEL|-LABEL",
+            help = "+name adds a label, -name removes one"
+        )]
+        changes: Vec<LabelChange>,
+    },
+    #[command(
+        about = "Set a task's priority: claiming takes the highest first, then the oldest",
+        after_help = "Every task starts at 0. A negative priority waits behind the rest."
+    )]
+    Prioritize {
+        #[arg(help = "The task's id")]
+        id: i64,
+        #[arg(allow_negative_numbers = true, help = "The new priority")]
+        priority: i64,
     },
     #[command(
         about = "Hold a task back until another task is done or a gate is passed",
@@ -299,10 +373,17 @@ pub enum TrackerCommand {
         subcommand
     )]
     Gate(GateCommand),
-    #[command(about = "List tasks in queue order")]
+    #[command(about = "List tasks in queue order: highest priority first, then oldest")]
     List {
         #[arg(long, value_parser = parse_state, help = "Only tasks in this state, such as queued or stuck")]
         state: Option<State>,
+        #[arg(
+            long = "label",
+            value_name = "LABEL",
+            value_parser = parse_label,
+            help = "Only tasks carrying this label; repeat to list tasks carrying any of them"
+        )]
+        labels: Vec<String>,
     },
     #[command(about = "Show one task and every transition it went through")]
     Show {
@@ -418,6 +499,8 @@ impl TrackerCommand {
             TrackerCommand::Unpark { .. } => "tracker unpark",
             TrackerCommand::Drop { .. } => "tracker drop",
             TrackerCommand::Need { .. } => "tracker need",
+            TrackerCommand::Label { .. } => "tracker label",
+            TrackerCommand::Prioritize { .. } => "tracker prioritize",
             TrackerCommand::Unneed { .. } => "tracker unneed",
             TrackerCommand::Gate(gate) => gate.name(),
         }
@@ -614,6 +697,23 @@ pub fn parse_size(text: &str) -> Result<u64, String> {
         .checked_shl(shift)
         .filter(|bytes| bytes >> shift == number)
         .ok_or_else(refused)
+}
+
+fn parse_label(text: &str) -> Result<String, String> {
+    if tracker::is_label_name(text) {
+        Ok(text.to_owned())
+    } else {
+        Err(format!(
+            "{text:?} is not a label name: {}",
+            tracker::LABEL_NAME_RULE
+        ))
+    }
+}
+
+fn parse_json(text: &str) -> Result<serde_json::Value, String> {
+    serde_json::from_str(text).map_err(|error| {
+        format!("{text:?} is not one JSON value: {error}; quote a string as '\"text\"'")
+    })
 }
 
 fn parse_state(text: &str) -> Result<State, String> {

@@ -34,7 +34,8 @@ fn landing_tests_bin() -> String {
 }
 
 fn solve(cx: &mut Cx<'_>, task: &Task) -> Result<Outcome, Stop> {
-    let name = &task.title;
+    let toy::Payload { function: name } = task.payload()?;
+    let name = &name;
     let tests = check(
         "tests",
         &format!("python3 -m unittest -q {}", toy::test_module(name)),

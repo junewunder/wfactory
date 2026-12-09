@@ -524,3 +524,53 @@ fn a_landing_whose_rebased_tree_breaks_a_written_functions_tests_is_refused() {
     assert!(refusal.contains("test_clamp"), "{refusal}");
     assert!(units_left(&toy).is_empty());
 }
+
+#[test]
+fn a_seeded_task_names_its_function_in_the_payload_not_the_title() {
+    let toy = Toy::new(&[]);
+    let tasks = toy.tasks();
+    let named: Vec<(&Value, &Value, &Value)> = tasks
+        .iter()
+        .map(|task| (&task["payload"]["function"], &task["key"], &task["title"]))
+        .collect();
+    assert_eq!(
+        named,
+        vec![
+            (
+                &Value::from("slugify"),
+                &Value::from("toy/slugify"),
+                &Value::from("Write slugify")
+            ),
+            (
+                &Value::from("clamp"),
+                &Value::from("toy/clamp"),
+                &Value::from("Write clamp")
+            ),
+        ]
+    );
+}
+
+#[test]
+fn a_lane_started_with_only_works_just_the_tasks_carrying_its_label() {
+    let toy = Toy::new(&[("slugify", RIGHT[0].1), ("clamp", RIGHT[1].1)]);
+    let added = toy
+        .toy(&["tracker", "label", "2", "+small"])
+        .output()
+        .unwrap();
+    assert!(added.status.success(), "{added:?}");
+    toy.run_until_empty(&["lane", "--name", "t", "--until-empty", "--only", "small"]);
+    let tasks = toy.tasks();
+    let states: Vec<(&Value, &Value)> = tasks
+        .iter()
+        .map(|task| (&task["payload"]["function"], &task["state"]))
+        .collect();
+    assert_eq!(
+        states,
+        vec![
+            (&Value::from("slugify"), &Value::from("queued")),
+            (&Value::from("clamp"), &Value::from("ready_to_land")),
+        ]
+    );
+    let waited = toy.logged("lane.only_other_labels");
+    assert_eq!(waited.len(), 1, "{waited:?}");
+}

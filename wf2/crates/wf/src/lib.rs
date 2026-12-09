@@ -27,7 +27,7 @@ pub use lane::{
     PreviousRefusal, Program, Refusal, RunCheck, Said, Script, Stop, Verdict, Worker, Workspace,
 };
 pub use serde_json::{Value, json};
-pub use tracker::Task;
+pub use tracker::{Ensured, LabelFilter, NewTask, PayloadMisfit, Task};
 
 pub fn plain_main() -> ExitCode {
     let cli = Cli::parse();
@@ -53,6 +53,13 @@ pub fn add_task(state_dir: &Path, title: &str, body: &str, kind: &str) -> anyhow
     Ok(tracker::Tracker::new(&mut store)
         .add(title, body, kind, now)?
         .0)
+}
+
+pub fn ensure_task(state_dir: &Path, key: &str, new: &NewTask<'_>) -> anyhow::Result<Ensured> {
+    std::fs::create_dir_all(state_dir)?;
+    let now = now();
+    let mut store = commands::open_store(state_dir, now)?;
+    Ok(tracker::Tracker::new(&mut store).ensure(key, new, now)?)
 }
 
 fn exit_code(result: anyhow::Result<ExitCode>) -> ExitCode {

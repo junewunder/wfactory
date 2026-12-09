@@ -366,8 +366,11 @@ pub fn work(setup: &mut Setup<'_>, programs: &Programs, mode: Mode) -> Result<Ve
     let mut settled = Vec::new();
     loop {
         expire_lapsed(setup)?;
+        hand_back_held_outside_labels(setup)?;
         tidy(setup)?;
-        let held = Tracker::new(setup.store).held_by(&setup.settings.holder)?;
+        let held = Tracker::new(setup.store)
+            .with_labels(setup.settings.labels.clone())
+            .held_by(&setup.settings.holder)?;
         for claim in held {
             settled.push(work_one(setup, programs, &claim));
             if mode == Mode::Once {
@@ -378,6 +381,7 @@ pub fn work(setup: &mut Setup<'_>, programs: &Programs, mode: Mode) -> Result<Ve
         let claimed = Tracker::new(setup.store)
             .with_max_attempts(setup.settings.max_attempts)
             .with_queue_cap(setup.settings.queue_cap)
+            .with_labels(setup.settings.labels.clone())
             .claim(&setup.settings.holder, setup.settings.lease_ttl, now)?;
         match (claimed, mode) {
             (Ok(claim), Mode::Once) => {
@@ -411,8 +415,58 @@ pub fn work(setup: &mut Setup<'_>, programs: &Programs, mode: Mode) -> Result<Ve
                 tracing::info!(name: "lane.blocked", holder = setup.settings.holder, in_flight, "lane.blocked");
                 setup.clock.sleep(setup.settings.poll);
             }
+            (Err(Wait::OnlyOtherLabels { queued }), Mode::Forever { idle }) => {
+                tracing::info!(
+                    name: "lane.only_other_labels",
+                    holder = setup.settings.holder,
+                    labels = %setup.settings.labels,
+                    queued,
+                    "lane.only_other_labels"
+                );
+                setup.clock.sleep(idle);
+            }
+            (Err(Wait::OnlyOtherLabels { queued }), Mode::Once | Mode::UntilEmpty) => {
+                tracing::info!(
+                    name: "lane.only_other_labels",
+                    holder = setup.settings.holder,
+                    labels = %setup.settings.labels,
+                    queued,
+                    "lane.only_other_labels"
+                );
+                return Ok(settled);
+            }
         }
     }
+}
+
+fn hand_back_held_outside_labels(setup: &mut Setup<'_>) -> Result<(), Error> {
+    if setup.settings.labels.is_everything() {
+        return Ok(());
+    }
+    let taken = Tracker::new(setup.store)
+        .with_labels(setup.settings.labels.clone())
+        .held_by(&setup.settings.holder)?;
+    let reason = format!(
+        "lane {} now runs with labels {}, which do not take this task: handed back for a lane that does, without counting as a failed attempt",
+        setup.settings.holder, setup.settings.labels
+    );
+    for claim in Tracker::new(setup.store).held_by(&setup.settings.holder)? {
+        if taken.iter().any(|taken| taken.task.id == claim.task.id) {
+            continue;
+        }
+        let now = setup.clock.now();
+        let task = Tracker::new(setup.store).let_go(claim.task.id, claim.attempt, &reason, now)?;
+        tracing::info!(
+            name: "lane.handed_back_outside_labels",
+            holder = setup.settings.holder,
+            task = claim.task.id.0,
+            attempt = claim.attempt,
+            labels = %setup.settings.labels,
+            state = %task.state,
+            "lane.handed_back_outside_labels"
+        );
+    }
+    Ok(())
 }
 
 #[derive(Debug)]
@@ -567,6 +621,10 @@ mod tests {
             refusals: 0,
             candidate: None,
             starts_from: None,
+            payload: serde_json::Value::Null,
+            key: None,
+            labels: Vec::new(),
+            priority: 0,
         }]
     }
 

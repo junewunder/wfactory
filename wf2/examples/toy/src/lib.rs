@@ -3,6 +3,12 @@ use std::process::Command;
 
 pub type Error = Box<dyn std::error::Error + Send + Sync>;
 
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Payload {
+    pub function: String,
+}
+
 pub struct Function {
     pub name: &'static str,
     pub description: &'static str,
@@ -263,7 +269,20 @@ pub fn seed(dir: &Path, names: &[&str]) -> Result<Seeded, Error> {
     git(&repo, &["push", "-q", "origin", "main"])?;
     let state_dir = repo.join(".wf");
     for function in &chosen {
-        wf::add_task(&state_dir, function.name, function.description, "task")?;
+        let payload = wf::json!(Payload {
+            function: function.name.to_owned(),
+        });
+        wf::ensure_task(
+            &state_dir,
+            &format!("toy/{}", function.name),
+            &wf::NewTask {
+                title: &format!("Write {}", function.name),
+                body: function.description,
+                kind: "task",
+                payload: Some(&payload),
+                ..wf::NewTask::default()
+            },
+        )?;
     }
     Ok(Seeded { origin, repo })
 }

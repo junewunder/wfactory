@@ -1,7 +1,7 @@
 use machines::Illegal;
 use machines::task::State;
 
-use crate::{CandidateId, GATE_NAME_RULE, On, TaskId};
+use crate::{CandidateId, GATE_NAME_RULE, LABEL_NAME_RULE, On, TaskId};
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
@@ -15,6 +15,10 @@ pub enum Error {
         "a task starts from a full commit id, 40 or 64 lowercase hex digits, and {0:?} is not one: resolve it in the checkout first"
     )]
     NotACommitId(String),
+    #[error("a task's key names what it is about, such as mage/fireball, and cannot be empty")]
+    EmptyKey,
+    #[error("{0:?} is not a label name: {LABEL_NAME_RULE}")]
+    BadLabelName(String),
     #[error(transparent)]
     Illegal(#[from] Illegal),
     #[error("task {id}: attempt {attempt} no longer holds it (now at attempt {current}, {state})")]
