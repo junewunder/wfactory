@@ -435,7 +435,7 @@ impl Cx<'_> {
         Ok(record)
     }
 
-    fn whose_check(&self) -> BTreeMap<String, String> {
+    pub(crate) fn whose_check(&self) -> BTreeMap<String, String> {
         BTreeMap::from([
             (
                 String::from(WF_STATE_DIR),
@@ -593,6 +593,31 @@ mod tests {
         assert_eq!(
             serde_json::to_string(&input).unwrap(),
             r#"{"name":"tests","command":["cargo","test"],"time_limit":"PT5M","memory_max":null,"commit":"abc"}"#
+        );
+    }
+
+    #[test]
+    fn only_a_passing_check_or_the_lander_reading_one_back_makes_a_checked() {
+        let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        let mut makers = std::collections::BTreeSet::new();
+        for entry in std::fs::read_dir(&src).unwrap() {
+            let path = entry.unwrap().path();
+            let text = std::fs::read_to_string(&path).unwrap();
+            let makes = text.lines().any(|line| {
+                let line = line.trim();
+                line.contains("Checked::of(")
+                    || (line.contains("Checked {")
+                        && !line.starts_with("pub struct")
+                        && !line.starts_with("impl"))
+            });
+            if makes {
+                makers.insert(path.file_name().unwrap().to_string_lossy().into_owned());
+            }
+        }
+        assert_eq!(
+            makers,
+            ["check.rs", "lander.rs"].map(String::from).into(),
+            "a Checked is the only key to landing: make one only from a passing check (check.rs) or a candidate the gate passed (lander.rs), never from a Ran or anything else"
         );
     }
 
