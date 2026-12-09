@@ -5,7 +5,7 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use os::{JobName, JobSpec, Memory, Observed, Os, StartError, Systemd};
+use os::{Installed, JobName, JobSpec, Memory, Observed, Os, Service, StartError, Systemd};
 
 const LIMIT: Duration = Duration::from_millis(300);
 
@@ -117,4 +117,55 @@ fn every_call_has_a_time_limit_and_a_bad_answer_is_never_absent() {
     garbage_or_a_failing_systemctl_is_unknown();
     a_missing_systemctl_is_unknown();
     a_meminfo_that_never_answers_is_unknown_within_the_limit();
+}
+
+fn service(command: &str, dir: &Path) -> Service {
+    Service {
+        name: JobName::new("wf-test-keeper-never-started").unwrap(),
+        description: String::from("a service never started"),
+        command: vec![String::from(command)],
+        dir: dir.to_path_buf(),
+        env: BTreeMap::new(),
+        output: dir.join("out"),
+    }
+}
+
+#[test]
+fn a_changed_unit_whose_reload_failed_is_reloaded_on_the_next_install() {
+    let dir = tempfile::tempdir().unwrap();
+    let units = dir.path().join("units");
+    let calls = dir.path().join("calls");
+    let fail_once = dir.path().join("fail-once");
+    let systemctl = script(
+        dir.path(),
+        "systemctl",
+        &format!(
+            "echo \"$*\" >> {calls}\ncase \"$*\" in *daemon-reload*) if [ -e {fail} ]; then rm {fail}; exit 1; fi;; esac\nexit 0",
+            calls = calls.display(),
+            fail = fail_once.display()
+        ),
+    );
+    let os = Systemd::new()
+        .with_systemctl(&systemctl)
+        .with_runtime_unit_dir(&units);
+    let first = service("/bin/first", dir.path());
+    let second = service("/bin/second", dir.path());
+    assert_eq!(os.install_service(&first).unwrap(), Installed::New);
+    std::fs::write(&fail_once, "").unwrap();
+    assert!(os.install_service(&second).is_err());
+    let unit = std::fs::read_to_string(units.join(first.name.unit())).unwrap();
+    assert!(
+        unit.contains("/bin/first"),
+        "a unit systemd was never told about is put back:\n{unit}"
+    );
+    assert_eq!(os.install_service(&second).unwrap(), Installed::Changed);
+    let reloads = std::fs::read_to_string(&calls)
+        .unwrap()
+        .lines()
+        .filter(|line| line.contains("daemon-reload"))
+        .count();
+    assert_eq!(
+        reloads, 2,
+        "the second install of the changed unit reloads again"
+    );
 }

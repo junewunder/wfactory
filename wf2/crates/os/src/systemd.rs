@@ -288,10 +288,10 @@ impl Os for Systemd {
                 why: error.to_string(),
             }
         };
-        let installed = match std::fs::read_to_string(&path) {
-            Ok(found) if found == text => Installed::Unchanged,
-            Ok(_) => Installed::Changed,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Installed::New,
+        let (installed, before) = match std::fs::read_to_string(&path) {
+            Ok(found) if found == text => (Installed::Unchanged, None),
+            Ok(found) => (Installed::Changed, Some(found)),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => (Installed::New, None),
             Err(error) => return Err(file_error("read", &path)(error)),
         };
         if installed != Installed::Unchanged {
@@ -301,12 +301,20 @@ impl Os for Systemd {
             std::fs::rename(&partial, &path).map_err(file_error("write", &path))?;
         }
         if installed == Installed::Changed {
-            let ran = self.systemctl(&[], "daemon-reload")?;
-            if !ran.succeeded() {
-                return Err(Unreachable {
-                    why: refusal("systemctl daemon-reload", &ran),
+            let reloaded = self.systemctl(&[], "daemon-reload").and_then(|ran| {
+                if ran.succeeded() {
+                    Ok(())
+                } else {
+                    Err(Unreachable {
+                        why: refusal("systemctl daemon-reload", &ran),
+                    })
                 }
-                .into());
+            });
+            if let Err(error) = reloaded {
+                if let Some(before) = before {
+                    std::fs::write(&path, before).map_err(file_error("restore", &path))?;
+                }
+                return Err(error.into());
             }
         }
         let mut enable = vec!["enable", "--no-reload", "--quiet"];
