@@ -1,0 +1,99 @@
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
+use jiff::Timestamp;
+use rusqlite::params;
+use store::Store;
+use tracker::{CheckVerdict, Tracker};
+use uuid::Uuid;
+
+struct Runs {
+    _dir: tempfile::TempDir,
+    store: Store,
+    seq: i64,
+}
+
+impl Runs {
+    fn new() -> Runs {
+        let dir = tempfile::tempdir().unwrap();
+        let mut store = Store::open(&dir.path().join("state.db"), Uuid::from_u128(1)).unwrap();
+        Tracker::new(&mut store)
+            .add("checked", "", "task", Timestamp::UNIX_EPOCH)
+            .unwrap();
+        Runs {
+            _dir: dir,
+            store,
+            seq: 0,
+        }
+    }
+
+    fn ran(&mut self, check: &str, commit: &str, verdict: &str, ended_at: i64) {
+        let input = format!(r#"{{"name":"{check}","command":["x"],"commit":"{commit}"}}"#);
+        let result = format!(r#"{{"check":"{check}","tree":"t-{commit}","verdict":"{verdict}"}}"#);
+        self.store
+            .sql()
+            .execute(
+                "INSERT INTO effect (task, attempt, seq, kind, input, started_at) VALUES (1, 1, ?1, 'check', ?2, 0)",
+                params![self.seq, input],
+            )
+            .unwrap();
+        self.store
+            .sql()
+            .execute(
+                "UPDATE effect SET result = ?1, ended_at = ?2 WHERE seq = ?3",
+                params![result, ended_at, self.seq],
+            )
+            .unwrap();
+        self.seq += 1;
+    }
+
+    fn latest(&mut self, newest_first: &[&str]) -> Vec<(String, CheckVerdict, String, u32)> {
+        Tracker::new(&mut self.store)
+            .latest_checks(newest_first.iter().copied())
+            .unwrap()
+            .into_iter()
+            .map(|one| (one.check, one.verdict, one.commit, one.commits_back))
+            .collect()
+    }
+}
+
+#[test]
+fn the_run_that_ended_last_at_a_commit_is_its_verdict_and_no_verdict_is_passed_over() {
+    let mut runs = Runs::new();
+    runs.ran("lint", "c1", "fail", 10);
+    runs.ran("lint", "c1", "pass", 20);
+    runs.ran("tests", "c1", "pass", 5);
+    runs.ran("tests", "c2", "no_verdict", 30);
+    let text = String::from;
+    assert_eq!(
+        runs.latest(&["c2", "c1"]),
+        vec![
+            (text("lint"), CheckVerdict::Pass, text("c1"), 1),
+            (text("tests"), CheckVerdict::Pass, text("c1"), 1),
+        ]
+    );
+    runs.ran("tests", "c2", "fail", 40);
+    assert_eq!(
+        runs.latest(&["c2", "c1"]),
+        vec![
+            (text("lint"), CheckVerdict::Pass, text("c1"), 1),
+            (text("tests"), CheckVerdict::Fail, text("c2"), 0),
+        ]
+    );
+}
+
+#[test]
+fn a_check_run_only_off_the_ancestry_is_not_listed() {
+    let mut runs = Runs::new();
+    runs.ran("tests", "elsewhere", "pass", 10);
+    runs.ran("lint", "c1", "pass", 10);
+    assert_eq!(
+        runs.latest(&["c2", "c1"]),
+        vec![(
+            String::from("lint"),
+            CheckVerdict::Pass,
+            String::from("c1"),
+            1
+        )]
+    );
+    assert!(runs.latest(&[]).is_empty());
+}
