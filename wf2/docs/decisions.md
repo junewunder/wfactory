@@ -201,3 +201,15 @@ A schedule has one fact, when it last ran, as a step has one. Its row holds the 
 ## A lane runs a scheduled function in its own process, for at most its interval
 
 A lane takes one due function in a transaction, between tasks and while idle, so two lanes never take the same one. It runs it as a child process, so a panic or hang in the factory's code never stops the lane. The child stops itself, recording why, when its lane is gone and a moment before its interval has passed since it was taken, by wall clock, which runs on through a suspend; the lane stops it at the interval as a backstop. A function is due once its interval has passed since it last started and since it last ended, so one that overruns is not run back to back.
+
+## A review is a step, and the program decides what a fix means
+
+`cx.review` runs a second session on a candidate and returns pass, fix with findings, or no verdict. It is not a check and yields no `Checked`, so nothing a reviewer says can land work on its own; the gate still judges that. wfactory 1's review loop sent branches back from the top, and a second fix request made the unit stuck, as rules fixed in the harness. How many rounds a review gets, and who fixes, differs by kind of work, so the program says it: usually another session round with the findings.
+
+## A reviewer only reads, with none of the owner's connectors
+
+A reviewer gets the read tools and the session tools and nothing that writes, and Claude Code is started with `--strict-mcp-config`, so it loads the factory's session server and no other. In wfactory 1 (lesson 48) every review loaded all the owner's account connectors, hundreds of tools none of which it could call, and paid for them in every request. A worker that submits by command still needs a shell for the submit, so the harness checks the tree afterwards: a review that changed it gives no verdict and the change is undone, since what a reviewer wrote is not the task's work, and the next session continues from the candidate it read.
+
+## The harness names each session, and continuing one reuses its name
+
+A session's id is made from the store's id and its step's row, so a lane that crashed after the launch knows the id without having written it anywhere first, and `Said` carries it. `Ask.continues` resumes that session (Claude Code's `--resume`), keeping its context warm for a fix instead of a new session reading everything again. Claude Code files a transcript under the directory it ran in, so a continue finds it only in the same work tree; when the transcript is gone the session starts fresh and logs `session.fresh_instead`, since a fresh session with the findings still does the work.

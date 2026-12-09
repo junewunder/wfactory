@@ -51,6 +51,12 @@ pub enum Error {
     MovedOn,
     #[error("{name:?} is not a check this session may run: run_check's check is one of: {names}")]
     NotMayRun { name: String, names: String },
+    #[error("{outcome} is not how a {step} ends: submit one of {offered}")]
+    NotThisStepsOutcome {
+        outcome: &'static str,
+        step: &'static str,
+        offered: String,
+    },
     #[error(
         "cannot land from {}: the work tree must be clean and at {checked}, and it is at {head}{}",
         path.display(),

@@ -227,15 +227,15 @@ pub enum Command {
     )]
     Job(JobCommand),
     #[command(
-        about = "End a session the harness started: record how it ended, then stop",
-        after_help = "A session runs this once, as its last command. It reads WF_TASK, WF_ATTEMPT, WF_EFFECT and WF_STATE_DIR, which the harness sets; a second run replaces the first. The harness commits the work tree after a done."
+        about = "End a session or a review the harness started: record how it ended, then stop",
+        after_help = "A session runs this once, as its last command, with done, cant, needs or hands-back; a review with pass or fix. It reads WF_TASK, WF_ATTEMPT, WF_EFFECT and WF_STATE_DIR, which the harness sets; a second run replaces the first. The harness commits the work tree after a done."
     )]
     Submit {
-        #[arg(long, value_enum, help = "How the session ended")]
+        #[arg(long, value_enum, help = "How the session or review ended")]
         outcome: SubmitOutcome,
         #[arg(
             long,
-            help = "What was done, why it cannot be done, the question for the owner, or why to try later"
+            help = "What was done, why it cannot be done, the question for the owner, why to try later, what the review checked, or its findings"
         )]
         report: String,
         #[arg(long, env = "WF_TASK", hide = true)]
@@ -280,6 +280,10 @@ pub enum SubmitOutcome {
     Needs,
     #[value(help = "Try it again later")]
     HandsBack,
+    #[value(help = "A review: the work is right as it is")]
+    Pass,
+    #[value(help = "A review: the work needs the findings fixed before it lands")]
+    Fix,
 }
 
 impl SubmitOutcome {
@@ -289,6 +293,8 @@ impl SubmitOutcome {
             SubmitOutcome::Cant => lane::Submitted::Cant,
             SubmitOutcome::Needs => lane::Submitted::Needs,
             SubmitOutcome::HandsBack => lane::Submitted::HandsBack,
+            SubmitOutcome::Pass => lane::Submitted::Pass,
+            SubmitOutcome::Fix => lane::Submitted::Fix,
         }
     }
 }

@@ -340,7 +340,7 @@ impl Cx<'_> {
         })
     }
 
-    fn own_changes_start(&self, base: &str, commit: &str) -> Result<String, Error> {
+    pub(crate) fn own_changes_start(&self, base: &str, commit: &str) -> Result<String, Error> {
         let git = self.git();
         let root = &self.repo.root;
         let tracking = format!("refs/remotes/{}/{}", self.repo.remote, self.repo.branch);

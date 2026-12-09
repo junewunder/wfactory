@@ -29,8 +29,8 @@ pub use jiff::{SignedDuration, Timestamp};
 pub use lane::{
     Ask, Candidate, Check, Checked, ClaudeCode, Cx, Findings, Gathered, HandedOff, HowItRan,
     KEPT_DIR, Landed, Lander, MayChange, Outcome, PermissionMode, Prepare, PrepareTree,
-    PreviousAttempt, PreviousRefusal, Program, Ran, Refusal, Run, RunCheck, Said, Script, Stop,
-    Verdict, Worker, Workspace,
+    PreviousAttempt, PreviousRefusal, Program, Ran, Refusal, ReviewAsk, Reviewed, Run, RunCheck,
+    Said, Script, SessionRef, Stop, Verdict, Worker, WorkerChoice, Workspace,
 };
 pub use machines::task::State as TaskState;
 pub use serde_json::{Value, json};

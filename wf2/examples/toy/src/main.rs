@@ -1,13 +1,14 @@
 use std::process::ExitCode;
 
 use wf::{
-    Ask, Check, ClaudeCode, Cx, Factory, Findings, Outcome, PreviousRefusal, Refusal, Run,
-    RunCheck, Said, Script, SignedDuration, Stop, Task, Verdict,
+    Ask, Check, ClaudeCode, Cx, Factory, Findings, Outcome, PreviousRefusal, Refusal, ReviewAsk,
+    Reviewed, Run, RunCheck, Said, Script, SignedDuration, Stop, Task, Verdict,
 };
 
 fn main() -> ExitCode {
     let factory = Factory::new("toy")
         .program("task", solve)
+        .program(toy::REVIEWED, solve_reviewed)
         .program("suite", run_the_suite)
         .every(
             toy::FILE_UNWRITTEN,
@@ -41,6 +42,20 @@ fn landing_tests_bin() -> String {
 }
 
 fn solve(cx: &mut Cx<'_>, task: &Task) -> Result<Outcome, Stop> {
+    solve_with(cx, task, Review::No)
+}
+
+fn solve_reviewed(cx: &mut Cx<'_>, task: &Task) -> Result<Outcome, Stop> {
+    solve_with(cx, task, Review::BeforeTheGate)
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Review {
+    No,
+    BeforeTheGate,
+}
+
+fn solve_with(cx: &mut Cx<'_>, task: &Task, review: Review) -> Result<Outcome, Stop> {
     let toy::Payload { function: name } = task.payload()?;
     let name = &name;
     let tests = check(
@@ -64,23 +79,51 @@ fn solve(cx: &mut Cx<'_>, task: &Task) -> Result<Outcome, Stop> {
         Some(previous) => refused(&previous),
         None => String::new(),
     };
+    let mut continues = None;
     for _ in 0..3 {
-        let ask = Ask {
-            prompt: format!(
+        let prompt = match &continues {
+            None => format!(
                 "Implement the function `{name}` in src/toy/{name}.py.\n\n{}{feedback}",
                 task.body
             ),
+            Some(_) => {
+                format!("Keep working on the function `{name}` in src/toy/{name}.py.{feedback}")
+            }
+        };
+        let ask = Ask {
+            prompt,
             time_limit: SignedDuration::from_mins(15),
             memory_max: None,
             memory_needed: None,
             may_run: may_run.clone(),
             read_first: vec![inputs.clone()],
+            worker: None,
+            continues: continues.take(),
         };
         let candidate = match cx.session(&workspace, &ask)? {
+            Said::Done {
+                candidate, session, ..
+            } if review == Review::BeforeTheGate => {
+                match cx.review(&workspace, &candidate, &review_ask(name, task))? {
+                    Reviewed::Pass { .. } => candidate,
+                    Reviewed::Fix { findings } => {
+                        feedback = format!(
+                            "\n\nA reviewer read your work and asks for these fixes. Where they differ from the task's description, the reviewer is right:\n{findings}"
+                        );
+                        continues = Some(session);
+                        continue;
+                    }
+                    Reviewed::NoVerdict { why } => {
+                        return Ok(Outcome::HandedBack {
+                            why: format!("the review gave no verdict: {why}"),
+                        });
+                    }
+                }
+            }
             Said::Done { candidate, .. } => candidate,
-            Said::Cant { why } => return Ok(Outcome::Cant { why }),
-            Said::Needs { question } => return Ok(Outcome::Needs { question }),
-            Said::HandsBack { why } => return Ok(Outcome::HandedBack { why }),
+            Said::Cant { why, .. } => return Ok(Outcome::Cant { why }),
+            Said::Needs { question, .. } => return Ok(Outcome::Needs { question }),
+            Said::HandsBack { why, .. } => return Ok(Outcome::HandedBack { why }),
             Said::Silent => {
                 return Ok(Outcome::HandedBack {
                     why: String::from("the session ended without submitting"),
@@ -105,6 +148,24 @@ fn solve(cx: &mut Cx<'_>, task: &Task) -> Result<Outcome, Stop> {
     Ok(Outcome::Needs {
         question: String::from("three rounds did not pass the checks"),
     })
+}
+
+fn review_ask(name: &str, task: &Task) -> ReviewAsk {
+    let specification = toy::FUNCTIONS
+        .iter()
+        .find(|function| function.name == name)
+        .map_or("Its tests are its specification.", |function| {
+            function.description
+        });
+    ReviewAsk {
+        prompt: format!(
+            "Review the implementation of `{name}` in src/toy/{name}.py, written for the task below.\n\nThe function's specification, which is right wherever the task's description says otherwise: {specification}\nIts tests are in tests/test_{name}.py.\n\nThe task's description, which may hold a mistake:\n{}\n\nAsk for a fix if the code departs from the specification anywhere, including in a case the tests do not cover, such as a special case written to match a wrong example. Pass it if it follows the specification.",
+            task.body
+        ),
+        read_first: Vec::new(),
+        time_limit: SignedDuration::from_mins(10),
+        worker: None,
+    }
 }
 
 fn run_the_suite(cx: &mut Cx<'_>, _task: &Task) -> Result<Outcome, Stop> {

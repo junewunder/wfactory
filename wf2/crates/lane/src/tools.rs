@@ -13,7 +13,9 @@ use tracker::{Task, TaskId};
 
 use crate::check::{Judged, RunCheck, output_tail, verdict_of};
 use crate::clock::Clock;
+use crate::review::ReviewStep;
 use crate::session::{Ask, WF_ATTEMPT, WF_STATE_DIR, WF_TASK};
+use crate::submit::Submitter;
 use crate::work::CheckRunTag;
 use crate::{Error, JOBS_DIR, work_tree};
 
@@ -43,6 +45,7 @@ pub fn past_its_limit(time_limit: SignedDuration) -> String {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SessionScope {
+    pub submitter: Submitter,
     pub task: Task,
     pub attempt: u32,
     pub effect: i64,
@@ -57,25 +60,33 @@ pub fn session_scope(
     attempt: u32,
     effect: i64,
 ) -> Result<SessionScope, Error> {
-    let input: Option<String> = store
+    let found: Option<(String, String)> = store
         .sql()
         .query_row(
-            "SELECT input FROM effect WHERE id = ?1 AND task = ?2 AND attempt = ?3 AND kind = 'session' AND result IS NULL",
+            "SELECT kind, input FROM effect WHERE id = ?1 AND task = ?2 AND attempt = ?3 AND kind IN ('session', 'review') AND result IS NULL",
             params![effect, task.0, attempt],
-            |row| row.get(0),
+            |row| Ok((row.get(0)?, row.get(1)?)),
         )
         .optional()?;
-    let input = input.ok_or(Error::MovedOn)?;
-    let ask: Ask = serde_json::from_str(&input).map_err(|_| Error::Corrupt {
+    let (kind, input) = found.ok_or(Error::MovedOn)?;
+    let corrupt = || Error::Corrupt {
         effect,
         column: "input",
         value: input.clone(),
-    })?;
+    };
+    let submitter = Submitter::of_kind(&kind).ok_or_else(corrupt)?;
+    let ask: Ask = match submitter {
+        Submitter::Session => serde_json::from_str(&input).map_err(|_| corrupt())?,
+        Submitter::Review => serde_json::from_str::<ReviewStep>(&input)
+            .map_err(|_| corrupt())?
+            .as_ask(),
+    };
     let task = tracker::fence(store.sql(), task, attempt).map_err(|error| match error {
         tracker::Error::Stale { .. } | tracker::Error::NoSuchTask(_) => Error::MovedOn,
         other => Error::Tracker(other),
     })?;
     Ok(SessionScope {
+        submitter,
         workspace: work_tree(state_dir, task.id, attempt),
         task,
         attempt,
@@ -344,7 +355,7 @@ impl SessionScope {
         let open: Option<i64> = store
             .sql()
             .query_row(
-                "SELECT id FROM effect WHERE id = ?1 AND kind = 'session' AND result IS NULL",
+                "SELECT id FROM effect WHERE id = ?1 AND kind IN ('session', 'review') AND result IS NULL",
                 params![self.effect],
                 |row| row.get(0),
             )

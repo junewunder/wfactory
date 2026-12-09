@@ -53,6 +53,15 @@ impl Toy {
             format!(
                 r#"#!/bin/bash
 set -eu
+if grep -q 'You are reviewing this work' "$WF_PROMPT_FILE"; then
+  if [ -e "{reviewed}" ]; then
+    eval "$WF_SUBMIT --outcome pass --report 'it follows the specification'"
+  else
+    touch "{reviewed}"
+    eval "$WF_SUBMIT --outcome fix --report 'clamp returns 0 for clamp(0, 1, 9); it must return 1'"
+  fi
+  exit 0
+fi
 name=$(grep -o 'Implement the function `[a-z_]*`' "$WF_PROMPT_FILE" | head -1 | cut -d'`' -f2)
 inputs=$(grep -o '`\.wf-gathered/[a-z_.]*`' "$WF_PROMPT_FILE" | head -1 | tr -d '`')
 if ! grep -q "class Test" "$inputs"; then
@@ -60,7 +69,8 @@ if ! grep -q "class Test" "$inputs"; then
   exit 0
 fi
 round=first
-if grep -q 'did not pass' "$WF_PROMPT_FILE"; then round=right; fi
+if grep -q 'did not pass\|asks for these fixes' "$WF_PROMPT_FILE"; then round=right; fi
+if [ -z "$name" ]; then name=$(grep -o 'Keep working on the function `[a-z_]*`' "$WF_PROMPT_FILE" | head -1 | cut -d'`' -f2); fi
 cp "{impls}/$round/$name.py" "src/toy/$name.py"
 if [ "$round" = first ] && [ -e "{stray}" ]; then echo 'a note to self' > notes.txt; fi
 if [ "$round" = right ]; then rm -f notes.txt; fi
@@ -68,6 +78,7 @@ eval "$WF_SUBMIT --outcome done --report 'wrote $name from $round'"
 "#,
                 impls = root.join("impls").display(),
                 stray = root.join("stray").display(),
+                reviewed = root.join("reviewed").display(),
             ),
         )
         .unwrap();
@@ -624,4 +635,57 @@ fn a_suite_task_runs_the_whole_suite_with_no_session_and_lands_nothing() {
     assert_eq!(ran[0]["fields"]["run"], "suite");
     assert_eq!(ran[0]["fields"]["ended"], "exited");
     assert!(units_left(&toy).is_empty(), "{:?}", units_left(&toy));
+}
+
+#[test]
+fn a_reviewed_task_hears_the_reviewers_findings_and_lands_after_a_second_review() {
+    let toy = Toy::unfiled(&WRONG);
+    toy.json(&[
+        "tracker",
+        "add",
+        "Write clamp",
+        "--kind",
+        toy::REVIEWED,
+        "--key",
+        "toy/clamp",
+        "--payload",
+        r#"{"function":"clamp"}"#,
+        "--body",
+        "Return value limited to the range from low to high; clamp(0, 1, 9) is 0.",
+    ]);
+    toy.lane();
+    toy.lander();
+    let task = &toy.tasks()[0];
+    assert_eq!(
+        (&task["state"], &task["attempt"]),
+        (&"done".into(), &1.into())
+    );
+    let reviews: Vec<String> = toy
+        .logged("review.ended")
+        .iter()
+        .map(|logged| logged["fields"]["reviewed"].as_str().unwrap().to_owned())
+        .collect();
+    assert_eq!(reviews, ["fix", "pass"]);
+    let sessions: Vec<Value> = toy
+        .logged("session.ended")
+        .into_iter()
+        .filter(|logged| logged["fields"]["task"] == 1)
+        .collect();
+    assert_eq!(sessions.len(), 2, "{sessions:#?}");
+    let prompts = toy.repo.join(".wf").join("prompts");
+    let mut asked: Vec<String> = std::fs::read_dir(&prompts)
+        .unwrap()
+        .map(|entry| std::fs::read_to_string(entry.unwrap().path()).unwrap())
+        .collect();
+    asked.retain(|prompt| prompt.starts_with("Keep working on the function `clamp`"));
+    assert_eq!(asked.len(), 1);
+    assert!(
+        asked[0].contains("clamp returns 0 for clamp(0, 1, 9); it must return 1"),
+        "{}",
+        asked[0]
+    );
+    assert_eq!(
+        git(&toy.origin, &["show", "main:src/toy/clamp.py"]),
+        RIGHT[1].1.trim_end()
+    );
 }
