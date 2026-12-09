@@ -642,7 +642,10 @@ impl Factory {
         let mut keeper = lane::Keeper::new(&mut store, &os, &clock, &launch);
         let kept = crate::up::keep(&mut keeper, &mut run_on_down)?;
         tracing::info!(name: "keeper.ended", kept = ?kept, "keeper.ended");
-        Ok(ExitCode::SUCCESS)
+        Ok(match kept {
+            lane::Kept::Closed(_) => ExitCode::from(os::LOOK_AGAIN_EXIT),
+            _ => ExitCode::SUCCESS,
+        })
     }
 }
 

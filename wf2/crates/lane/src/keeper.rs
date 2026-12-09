@@ -225,8 +225,9 @@ impl<'a> Keeper<'a> {
             if let Err(why) = on_down() {
                 tracing::warn!(name: "keeper.on_down_failed", run = run.id.0, why, "keeper.on_down_failed");
             }
-            Runs::new(self.store).close(run.id, self.clock.now())?;
-            return Ok(Kept::Closed(run.id));
+            if Runs::new(self.store).close(&run, self.clock.now())? {
+                return Ok(Kept::Closed(run.id));
+            }
         }
         Ok(Kept::Keeping(run.id))
     }

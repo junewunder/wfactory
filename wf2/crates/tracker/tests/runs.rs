@@ -103,8 +103,23 @@ fn down_brings_the_stop_time_to_now_and_now_skips_the_grace_and_a_closed_run_sta
         (Some(at(30)), SignedDuration::ZERO),
         "down never moves a stop time later"
     );
-    assert!(runs.close(run.id, at(32)).unwrap());
-    assert!(!runs.close(run.id, at(33)).unwrap());
+    let changed = runs
+        .up(
+            &Up {
+                lanes: Some(2),
+                ..Up::default()
+            },
+            at(32),
+        )
+        .unwrap()
+        .run;
+    assert!(
+        !runs.close(&now, at(32)).unwrap(),
+        "a run changed since the keeper read it stays open"
+    );
+    assert_eq!(changed.lanes, 2);
+    assert!(runs.close(&changed, at(32)).unwrap());
+    assert!(!runs.close(&changed, at(33)).unwrap());
     assert_eq!(runs.open_run().unwrap(), None);
     assert_eq!(runs.get(run.id).unwrap().ended_at, Some(at(32)));
     let next = runs

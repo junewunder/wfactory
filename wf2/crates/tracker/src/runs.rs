@@ -248,15 +248,26 @@ impl<'store> Runs<'store> {
         Ok(())
     }
 
-    pub fn close(&mut self, run: RunId, now: Timestamp) -> Result<bool, Error> {
+    pub fn close(&mut self, seen: &Run, now: Timestamp) -> Result<bool, Error> {
         let change = self.store.change()?;
         let closed = change.sql().execute(
-            "UPDATE run SET ended_at = max(?2, started_at) WHERE id = ?1 AND ended_at IS NULL",
-            params![run.0, now.as_millisecond()],
+            "UPDATE run SET ended_at = max(?2, started_at)
+             WHERE id = ?1 AND ended_at IS NULL AND upped_at = ?3 AND lanes = ?4
+               AND until IS ?5 AND grace_ms = ?6",
+            params![
+                seen.id.0,
+                now.as_millisecond(),
+                seen.upped_at.as_millisecond(),
+                seen.lanes,
+                seen.until.map(|until| until.as_millisecond()),
+                grace_millis(seen.grace)
+            ],
         )? == 1;
         change.commit()?;
         if closed {
-            tracing::info!(name: "run.closed", run = run.0, "run.closed");
+            tracing::info!(name: "run.closed", run = seen.id.0, "run.closed");
+        } else {
+            tracing::info!(name: "run.not_closed", run = seen.id.0, "run.not_closed: it changed since the keeper read it");
         }
         Ok(closed)
     }
