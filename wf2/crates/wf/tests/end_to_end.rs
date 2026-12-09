@@ -505,7 +505,18 @@ fn a_task_carries_its_payload_key_labels_and_priority_through_show_and_list() {
             "-2",
         ],
     );
-    assert_eq!(added["id"], 1);
+    assert_eq!(
+        (&added["id"], &added["added"]),
+        (&Value::from(1), &Value::from(true))
+    );
+    let open = wf_json(
+        state_dir,
+        &["tracker", "add", "fireball again", "--key", "mage/fireball"],
+    );
+    assert_eq!(
+        (&open["task"]["id"], &open["added"]),
+        (&Value::from(1), &Value::from(false))
+    );
     let again = wf(
         state_dir,
         &["tracker", "add", "fireball again", "--key", "mage/fireball"],
@@ -551,4 +562,16 @@ fn a_task_carries_its_payload_key_labels_and_priority_through_show_and_list() {
     failing(state_dir, &["tracker", "add", "x", "--label", "Big"]);
     failing(state_dir, &["tracker", "add", "x", "--payload", "{nope"]);
     failing(state_dir, &["tracker", "label", "1", "gpu"]);
+    failing(state_dir, &["tracker", "add", "x", "--label=-weird"]);
+    failing(state_dir, &["tracker", "label", "1", "+-odd"]);
+
+    wf(state_dir, &["tracker", "label", "1", "+v"]);
+    wf(state_dir, &["tracker", "label", "1", "--", "-v"]);
+    let shown = wf_json(state_dir, &["tracker", "show", "1"]);
+    assert_eq!(shown["task"]["labels"], serde_json::json!(["gpu", "mage"]));
+    let both = wf_json(
+        state_dir,
+        &["tracker", "list", "--state", "queued", "--label", "mage"],
+    );
+    assert_eq!(both.as_array().unwrap().len(), 1);
 }

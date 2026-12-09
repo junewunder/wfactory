@@ -186,7 +186,7 @@ BEGIN
 END;
 CREATE TABLE label (
   task INTEGER NOT NULL REFERENCES task(id),
-  name TEXT NOT NULL CHECK (length(name) > 0 AND name NOT GLOB '*[^a-z0-9-]*'),
+  name TEXT NOT NULL CHECK (length(name) > 0 AND name NOT GLOB '*[^a-z0-9-]*' AND name NOT GLOB '-*'),
   PRIMARY KEY (task, name)
 ) STRICT, WITHOUT ROWID;
 CREATE INDEX label_name ON label(name, task);
@@ -632,6 +632,7 @@ mod tests {
             "INSERT INTO label (task, name) VALUES (1, 'gpu-2')",
             "INSERT INTO label (task, name) VALUES (1, 'GPU')",
             "INSERT INTO label (task, name) VALUES (1, '')",
+            "INSERT INTO label (task, name) VALUES (1, '-gpu')",
             "INSERT INTO label (task, name) VALUES (9, 'gpu')",
         ] {
             refused(&conn, sql);

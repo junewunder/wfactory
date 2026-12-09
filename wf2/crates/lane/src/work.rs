@@ -370,7 +370,7 @@ pub fn work(setup: &mut Setup<'_>, programs: &Programs, mode: Mode) -> Result<Ve
         let held = Tracker::new(setup.store)
             .with_labels(setup.settings.labels.clone())
             .held_by(&setup.settings.holder)?;
-        log_held_outside_labels(setup, &held)?;
+        hand_back_held_outside_labels(setup, &held)?;
         for claim in held {
             settled.push(work_one(setup, programs, &claim));
             if mode == Mode::Once {
@@ -439,21 +439,31 @@ pub fn work(setup: &mut Setup<'_>, programs: &Programs, mode: Mode) -> Result<Ve
     }
 }
 
-fn log_held_outside_labels(setup: &mut Setup<'_>, taken: &[Claim]) -> Result<(), Error> {
+fn hand_back_held_outside_labels(setup: &mut Setup<'_>, taken: &[Claim]) -> Result<(), Error> {
     if setup.settings.labels.is_everything() {
         return Ok(());
     }
+    let reason = format!(
+        "lane {} now takes only {}: handed back for a lane that takes it",
+        setup.settings.holder, setup.settings.labels
+    );
     for claim in Tracker::new(setup.store).held_by(&setup.settings.holder)? {
-        if !taken.iter().any(|taken| taken.task.id == claim.task.id) {
-            tracing::warn!(
-                name: "lane.holds_outside_labels",
-                holder = setup.settings.holder,
-                task = claim.task.id.0,
-                attempt = claim.attempt,
-                labels = %setup.settings.labels,
-                "lane.holds_outside_labels"
-            );
+        if taken.iter().any(|taken| taken.task.id == claim.task.id) {
+            continue;
         }
+        let now = setup.clock.now();
+        let task = Tracker::new(setup.store)
+            .with_max_attempts(setup.settings.max_attempts)
+            .release(claim.task.id, claim.attempt, &reason, now)?;
+        tracing::info!(
+            name: "lane.handed_back_outside_labels",
+            holder = setup.settings.holder,
+            task = claim.task.id.0,
+            attempt = claim.attempt,
+            labels = %setup.settings.labels,
+            state = %task.state,
+            "lane.handed_back_outside_labels"
+        );
     }
     Ok(())
 }

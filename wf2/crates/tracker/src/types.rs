@@ -51,10 +51,6 @@ impl Task {
             why: error.into_inner().to_string(),
         })
     }
-
-    pub fn has_label(&self, name: &str) -> bool {
-        self.labels.iter().any(|label| label == name)
-    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -69,8 +65,7 @@ pub struct PayloadMisfit {
     pub why: String,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "snake_case")]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Ensured {
     Added(TaskId),
     Exists(Box<Task>),
@@ -92,11 +87,6 @@ pub struct LabelFilter {
 }
 
 impl LabelFilter {
-    pub fn takes(&self, task: &Task) -> bool {
-        (self.only.is_empty() || self.only.iter().any(|label| task.has_label(label)))
-            && !self.not.iter().any(|label| task.has_label(label))
-    }
-
     pub fn is_everything(&self) -> bool {
         self.only.is_empty() && self.not.is_empty()
     }
@@ -143,11 +133,10 @@ impl std::str::FromStr for LabelChange {
     }
 }
 
-pub const LABEL_NAME_RULE: &str =
-    "a label name is lowercase letters, digits and dashes, such as gpu or mage";
+pub const LABEL_NAME_RULE: &str = "a label name is lowercase letters, digits and dashes, starting with a letter or digit, such as gpu or mage";
 
 pub fn is_label_name(name: &str) -> bool {
-    is_gate_name(name)
+    is_gate_name(name) && !name.starts_with('-')
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize)]

@@ -122,7 +122,7 @@ fn a_lane_with_only_claims_its_label_and_leaves_the_rest() {
 }
 
 #[test]
-fn a_lane_with_only_never_resumes_a_claim_it_holds_without_the_label() {
+fn a_lane_with_only_hands_back_rather_than_resumes_a_claim_it_holds_without_the_label() {
     let harness = Harness::new();
     let plain = add(&harness, "plain", &[]);
     let claim = Tracker::new(&mut harness.store())
@@ -140,14 +140,62 @@ fn a_lane_with_only_never_resumes_a_claim_it_holds_without_the_label() {
         )
     });
     assert!(settled.is_empty(), "{settled:?}");
-    let held = capture.named("lane.holds_outside_labels");
-    assert_eq!(held.len(), 1);
+    let handed = capture.named("lane.handed_back_outside_labels");
+    assert_eq!(handed.len(), 1);
     assert_eq!(
-        held[0].get("task").map(String::as_str),
+        handed[0].get("task").map(String::as_str),
         Some(plain.to_string().as_str())
     );
-    let task = show(&harness, plain);
-    assert_eq!((task.state, task.attempt), (State::Claimed, 1));
+    assert_eq!(capture.named("lane.only_other_labels").len(), 1);
+    let (task, transitions) = Tracker::new(&mut harness.store()).show(plain).unwrap();
+    assert_eq!((task.state, task.attempt), (State::Queued, 1));
+    assert!(
+        transitions
+            .last()
+            .unwrap()
+            .note
+            .contains("now takes only +gpu"),
+        "{transitions:?}"
+    );
+    harness.plan(SessionPlan::done("hello, world"));
+    let settled = work_with(
+        &harness,
+        LabelFilter::default(),
+        &Programs::new().with("task", fix_and_check),
+        Mode::UntilEmpty,
+    );
+    assert_eq!(settled.len(), 1);
+    assert_eq!(show(&harness, plain).state, State::Done);
+}
+
+#[test]
+fn a_lane_with_not_never_claims_or_resumes_a_task_carrying_the_label() {
+    let harness = Harness::new();
+    let big = add(&harness, "big", &["big"]);
+    let held = Tracker::new(&mut harness.store())
+        .claim("lane", TTL, harness.clock.now())
+        .unwrap()
+        .unwrap();
+    assert_eq!(held.task.id, big);
+    let small = add(&harness, "small", &[]);
+    let also_big = add(&harness, "also big", &["big", "gpu"]);
+    let _lane = lane::hold_name(&harness.state_dir, "lane").unwrap();
+    harness.plan(SessionPlan::done("hello, world"));
+    let settled = work_with(
+        &harness,
+        LabelFilter {
+            only: Vec::new(),
+            not: vec![String::from("big")],
+        },
+        &Programs::new().with("task", fix_and_check),
+        Mode::UntilEmpty,
+    );
+    assert_eq!(
+        settled.iter().map(|one| one.task).collect::<Vec<_>>(),
+        vec![small]
+    );
+    assert_eq!(show(&harness, big).state, State::Queued);
+    assert_eq!(show(&harness, also_big).state, State::Queued);
 }
 
 #[derive(Debug, Deserialize)]

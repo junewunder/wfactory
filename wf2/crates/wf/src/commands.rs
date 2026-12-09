@@ -168,12 +168,16 @@ fn execute_tracker(
                 Ok((ensured, needs))
             })?;
             match ensured {
-                Ensured::Exists(task) => out.show(&AlreadyOpen(*task)),
+                Ensured::Exists(task) => out.show(&AlreadyOpen {
+                    added: false,
+                    task: *task,
+                }),
                 Ensured::Added(id) => {
                     if let Some(start) = &start {
                         pin_start(start, id)?;
                     }
                     out.show(&Added {
+                        added: true,
                         id,
                         title: title.clone(),
                         kind: kind.clone(),
@@ -421,6 +425,7 @@ impl Render for Diagrams {
 
 #[derive(Debug, Serialize)]
 struct Added {
+    added: bool,
     id: TaskId,
     title: String,
     kind: String,
@@ -452,16 +457,19 @@ impl Render for Added {
 }
 
 #[derive(Debug, Serialize)]
-struct AlreadyOpen(Task);
+struct AlreadyOpen {
+    added: bool,
+    task: Task,
+}
 
 impl Render for AlreadyOpen {
     fn human(&self) -> String {
         format!(
             "not added: task {} {:?} has key {} and is still open\n{}",
-            self.0.id,
-            self.0.title,
-            self.0.key.as_deref().unwrap_or_default(),
-            describe(&self.0)
+            self.task.id,
+            self.task.title,
+            self.task.key.as_deref().unwrap_or_default(),
+            describe(&self.task)
         )
     }
 }

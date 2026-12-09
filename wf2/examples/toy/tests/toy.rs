@@ -549,3 +549,28 @@ fn a_seeded_task_names_its_function_in_the_payload_not_the_title() {
         ]
     );
 }
+
+#[test]
+fn a_lane_started_with_only_works_just_the_tasks_carrying_its_label() {
+    let toy = Toy::new(&[("slugify", RIGHT[0].1), ("clamp", RIGHT[1].1)]);
+    let added = toy
+        .toy(&["tracker", "label", "2", "+small"])
+        .output()
+        .unwrap();
+    assert!(added.status.success(), "{added:?}");
+    toy.run_until_empty(&["lane", "--name", "t", "--until-empty", "--only", "small"]);
+    let tasks = toy.tasks();
+    let states: Vec<(&Value, &Value)> = tasks
+        .iter()
+        .map(|task| (&task["payload"]["function"], &task["state"]))
+        .collect();
+    assert_eq!(
+        states,
+        vec![
+            (&Value::from("slugify"), &Value::from("queued")),
+            (&Value::from("clamp"), &Value::from("ready_to_land")),
+        ]
+    );
+    let waited = toy.logged("lane.only_other_labels");
+    assert_eq!(waited.len(), 1, "{waited:?}");
+}

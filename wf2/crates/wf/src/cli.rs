@@ -322,7 +322,7 @@ pub enum TrackerCommand {
     },
     #[command(
         about = "Add labels to a task and remove them, such as +gpu -small",
-        after_help = "Lanes started with --only or --not choose tasks by their labels. Removing a label the task does not carry does nothing."
+        after_help = "Lanes started with --only or --not choose tasks by their labels. Removing a label the task does not carry does nothing. To remove a label that reads as one of this command's own flags, such as -v or -h, put -- before the changes: tracker label 3 -- -v"
     )]
     Label {
         #[arg(help = "The task's id")]
