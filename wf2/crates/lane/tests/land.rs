@@ -238,6 +238,10 @@ impl Clock for PanicsOncePushed {
         self.inner.now()
     }
 
+    fn awake(&self) -> SignedDuration {
+        self.inner.awake()
+    }
+
     fn sleep(&self, duration: SignedDuration) {
         self.inner.sleep(duration);
     }

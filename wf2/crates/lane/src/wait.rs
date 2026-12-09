@@ -1,4 +1,6 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
+use std::fs::File;
+use std::io::{Read, Seek, SeekFrom};
 use std::path::Path;
 
 use jiff::SignedDuration;
@@ -10,6 +12,8 @@ use rusqlite::{OptionalExtension, params};
 use tracker::Tracker;
 
 use crate::check::RunCheck;
+use crate::clock::{Clock, Stopwatch};
+use crate::session::Worker;
 use crate::tools::{SESSION_ENDED, SESSION_SUBMITTED, live_check_runs, past_its_limit};
 use crate::{Cx, Error, JOBS_DIR, LANE_ACTOR, ROOM_LOG_EVERY, Stop};
 
@@ -26,11 +30,67 @@ pub struct Launch<'r> {
 pub(crate) struct Watch<'w> {
     pub effect: i64,
     pub checks: &'w [RunCheck],
+    pub silent_after: SignedDuration,
 }
 
 pub struct Waited {
     pub job: Job,
     pub timed_out: bool,
+    pub silent: bool,
+}
+
+struct Hearing {
+    read_to: u64,
+    partial: Vec<u8>,
+    open_calls: BTreeSet<String>,
+    quiet: Stopwatch,
+}
+
+impl Hearing {
+    fn start(clock: &dyn Clock) -> Hearing {
+        Hearing {
+            read_to: 0,
+            partial: Vec::new(),
+            open_calls: BTreeSet::new(),
+            quiet: Stopwatch::start(clock),
+        }
+    }
+
+    fn listen(&mut self, worker: &dyn Worker, output: &Path, clock: &dyn Clock) {
+        let Ok(mut file) = File::open(output) else {
+            return;
+        };
+        let length = file.metadata().map_or(0, |metadata| metadata.len());
+        if length < self.read_to {
+            self.read_to = 0;
+            self.partial.clear();
+        }
+        if length == self.read_to || file.seek(SeekFrom::Start(self.read_to)).is_err() {
+            return;
+        }
+        let mut heard = Vec::new();
+        let Ok(read) = file.read_to_end(&mut heard) else {
+            return;
+        };
+        if read == 0 {
+            return;
+        }
+        self.read_to += read as u64;
+        self.quiet = Stopwatch::start(clock);
+        self.partial.extend_from_slice(&heard);
+        while let Some(end) = self.partial.iter().position(|byte| *byte == b'\n') {
+            let line: Vec<u8> = self.partial.drain(..=end).collect();
+            worker.hear(&String::from_utf8_lossy(&line), &mut self.open_calls);
+        }
+    }
+
+    fn silent_for(&self, clock: &dyn Clock, limit: SignedDuration) -> bool {
+        self.open_calls.is_empty() && self.quiet.elapsed(clock) >= limit
+    }
+}
+
+pub fn silent_for(limit: SignedDuration) -> String {
+    format!("it was silent for {limit:#} with no tool call open")
 }
 
 impl Cx<'_> {
@@ -117,6 +177,11 @@ impl Cx<'_> {
     ) -> Result<Waited, Stop> {
         let mut asked = false;
         let mut timed_out = false;
+        let mut silent = false;
+        let mut ran: Option<Stopwatch> = None;
+        let mut since_submitted: Option<Stopwatch> = None;
+        let mut runs_ran: BTreeMap<JobId, Stopwatch> = BTreeMap::new();
+        let mut hearing = Hearing::start(self.clock);
         loop {
             let now = self.clock.now();
             let job = Jobs::new(self.store, self.os)
@@ -126,12 +191,17 @@ impl Cx<'_> {
                 if let Some(watch) = session {
                     self.stop_check_runs(watch, SESSION_ENDED, now)?;
                 }
-                return Ok(Waited { job, timed_out });
+                return Ok(Waited {
+                    job,
+                    timed_out,
+                    silent,
+                });
             }
             if let Some(watch) = session {
-                self.stop_check_runs_past_their_limit(watch, now)?;
+                self.stop_check_runs_past_their_limit(watch, &mut runs_ran, now)?;
             }
-            let past_limit = now.duration_since(job.launched_at) > time_limit;
+            let ran = *ran.get_or_insert_with(|| Stopwatch::since(self.clock, job.launched_at));
+            let past_limit = ran.elapsed(self.clock) > time_limit;
             if past_limit && job.state == State::Stopping {
                 timed_out = true;
             }
@@ -143,21 +213,40 @@ impl Cx<'_> {
                 asked = true;
                 timed_out = true;
             }
-            if !asked
-                && job.state != State::Stopping
-                && let Some(watch) = session
-                && let Some(submitted_at) = self.submitted_at(watch.effect)?
-                && now.duration_since(submitted_at) >= self.settings.submit_grace
-            {
-                let note = format!(
-                    "it had submitted and kept running for {:#}",
-                    self.settings.submit_grace
-                );
-                Jobs::new(self.store, self.os)
-                    .stop(id, LANE_ACTOR, &note, now)
-                    .map_err(Error::from)?;
-                self.stop_check_runs(watch, SESSION_SUBMITTED, now)?;
-                asked = true;
+            if let Some(watch) = session {
+                hearing.listen(self.worker, &job.spec.output, self.clock);
+                if since_submitted.is_none()
+                    && let Some(submitted_at) = self.submitted_at(watch.effect)?
+                {
+                    since_submitted = Some(Stopwatch::since(self.clock, submitted_at));
+                }
+                if !asked
+                    && job.state != State::Stopping
+                    && since_submitted.is_some_and(|since| {
+                        since.elapsed(self.clock) >= self.settings.submit_grace
+                    })
+                {
+                    let note = format!(
+                        "it had submitted and kept running for {:#}",
+                        self.settings.submit_grace
+                    );
+                    Jobs::new(self.store, self.os)
+                        .stop(id, LANE_ACTOR, &note, now)
+                        .map_err(Error::from)?;
+                    self.stop_check_runs(watch, SESSION_SUBMITTED, now)?;
+                    asked = true;
+                }
+                if !asked
+                    && job.state != State::Stopping
+                    && self.worker.follows_tool_calls()
+                    && hearing.silent_for(self.clock, watch.silent_after)
+                {
+                    Jobs::new(self.store, self.os)
+                        .stop(id, LANE_ACTOR, &silent_for(watch.silent_after), now)
+                        .map_err(Error::from)?;
+                    asked = true;
+                    silent = true;
+                }
             }
             if let Err(stop) = self.keep_lease(now) {
                 self.stop_job(id, "the claim on its task was lost");
@@ -183,15 +272,20 @@ impl Cx<'_> {
     fn stop_check_runs_past_their_limit(
         &mut self,
         watch: Watch<'_>,
+        runs_ran: &mut BTreeMap<JobId, Stopwatch>,
         now: Timestamp,
     ) -> Result<(), Error> {
+        let clock = self.clock;
         let mut jobs = Jobs::new(self.store, self.os);
         for (tag, run) in live_check_runs(&mut jobs, self.task.id, self.attempt, watch.effect, now)?
         {
             let Some(check) = watch.checks.get(tag.check) else {
                 continue;
             };
-            if now.duration_since(run.launched_at) > check.time_limit {
+            let ran = runs_ran
+                .entry(run.id)
+                .or_insert_with(|| Stopwatch::since(clock, run.launched_at));
+            if ran.elapsed(clock) > check.time_limit {
                 jobs.stop(run.id, LANE_ACTOR, &past_its_limit(check.time_limit), now)?;
             }
         }

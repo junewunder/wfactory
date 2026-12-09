@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 use jiff::SignedDuration;
@@ -25,7 +25,17 @@ pub struct Ask {
     pub may_run: Vec<RunCheck>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub read_first: Vec<Gathered>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub silent_after: Option<SignedDuration>,
 }
+
+impl Ask {
+    pub fn silence_limit(&self) -> SignedDuration {
+        self.silent_after.unwrap_or(DEFAULT_SILENT_AFTER)
+    }
+}
+
+pub const DEFAULT_SILENT_AFTER: SignedDuration = SignedDuration::from_mins(30);
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Candidate {
@@ -241,6 +251,10 @@ pub fn log_session_ended(ended: &SessionEnded<'_>) {
 pub trait Worker {
     fn command(&self, prompt: &str, env: &SessionEnv) -> Vec<String>;
     fn read(&self, output: &Path) -> Transcript;
+    fn hear(&self, _line: &str, _open_calls: &mut BTreeSet<String>) {}
+    fn follows_tool_calls(&self) -> bool {
+        false
+    }
     fn speaks_mcp(&self) -> bool {
         false
     }
@@ -429,6 +443,7 @@ impl Cx<'_> {
             Some(Watch {
                 effect: in_flight.effect,
                 checks: &ask.may_run,
+                silent_after: ask.silence_limit(),
             }),
         )?;
         let submitted = self.submission(in_flight.effect)?;
@@ -446,6 +461,7 @@ impl Cx<'_> {
             Some((Submitted::Cant, why)) => SaidRecord::Cant { why },
             Some((Submitted::Needs, question)) => SaidRecord::Needs { question },
             Some((Submitted::HandsBack, why)) => SaidRecord::HandsBack { why },
+            None if waited.silent => SaidRecord::Silent,
             None if !waited.timed_out
                 && waited
                     .job
@@ -565,6 +581,7 @@ mod tests {
                 slots: Vec::new(),
             }],
             read_first: Vec::new(),
+            silent_after: None,
         };
         let prompt = prompt_with_tools_footer("Fix it.", &ask);
         assert!(prompt.starts_with("Fix it.\n\n---\n"), "{prompt}");

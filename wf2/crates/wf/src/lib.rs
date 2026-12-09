@@ -114,6 +114,14 @@ fn now() -> jiff::Timestamp {
     jiff::Timestamp::now()
 }
 
+#[expect(
+    clippy::disallowed_methods,
+    reason = "the binary is the edge: time limits are measured on the monotonic clock, which stops through a suspend"
+)]
+fn monotonic() -> std::time::Instant {
+    std::time::Instant::now()
+}
+
 fn clock_after(first: jiff::Timestamp) -> impl Fn() -> jiff::Timestamp {
     let read = std::cell::Cell::new(false);
     move || {

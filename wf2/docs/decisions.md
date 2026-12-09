@@ -209,3 +209,11 @@ A schedule has one fact, when it last ran, as a step has one. Its row holds the 
 ## A lane runs a scheduled function in its own process, for at most its interval
 
 A lane takes one due function in a transaction, between tasks and while idle, so two lanes never take the same one. It runs it as a child process, so a panic or hang in the factory's code never stops the lane. The child stops itself, recording why, when its lane is gone and a moment before its interval has passed since it was taken, by wall clock, which runs on through a suspend; the lane stops it at the interval as a backstop. A function is due once its interval has passed since it last started and since it last ended, so one that overruns is not run back to back.
+
+## A session silent for half an hour is stopped, and its silence is its verdict
+
+A session that stopped calling tools and writing sat out its whole time limit, 150 minutes in one real factory; wfactory 1 ended one after 30 minutes of silence. The lane already reads the session's stream, so it notes when the last line came and which tool calls are open. With no line for the `Ask`'s `silent_after` (30 minutes by default) and no call open, it stops the session, which ends `silent` with its work kept, and the attempt counts. An open call is not silence: a long build writes nothing until it returns, so a worker that cannot say which calls are open is never stopped. The cost: a restarted lane counts silence from its restart.
+
+## Time limits run on a clock that stops with the machine
+
+A limit is a budget of work, and a sleeping machine does none. `Clock::awake` does not advance through a suspend (the monotonic clock), and a `Stopwatch` on it measures time limits, the submit grace, silence and `run_check`'s wait. What is stored or compared across processes stays on the wall clock: leases, rows' times, when a scheduled function is due, a job's launch timeout. A stopwatch for a job that began before its process saw it counts that earlier time on the wall clock, so a suspend nobody watched still counts. A check run is past its limit when its stop says so, not by comparing stored times, which a suspend stretches.
