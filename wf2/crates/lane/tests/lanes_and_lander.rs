@@ -22,6 +22,10 @@ impl Clock for PausesForReal {
         self.inner.now()
     }
 
+    fn awake(&self) -> SignedDuration {
+        self.inner.awake()
+    }
+
     fn sleep(&self, _duration: SignedDuration) {
         std::thread::sleep(Duration::from_millis(2));
     }

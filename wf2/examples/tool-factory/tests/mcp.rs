@@ -87,6 +87,7 @@ impl Session {
                 ),
             ],
             read_first: Vec::new(),
+            silent_after: None,
         };
         let mut input = serde_json::to_value(&ask).unwrap();
         input["read_first"] = json!([{"name": "inputs.md", "bytes": 13}]);
