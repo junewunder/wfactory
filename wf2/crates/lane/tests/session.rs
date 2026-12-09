@@ -274,3 +274,43 @@ fn the_candidate_commit_is_titled_by_the_task_and_carries_the_report_as_its_body
     );
     assert_eq!(message, format!("task 1: fix the greeting\n\n{report}"));
 }
+
+#[test]
+fn work_a_session_leaves_without_saying_done_is_committed_to_the_task_branch_with_how_it_ended() {
+    let cases = [
+        (
+            SessionPlan {
+                writes: vec![(String::from("half.txt"), String::from("half"))],
+                ..SessionPlan::says(Submitted::HandsBack, "the network is down")
+            },
+            "hands_back: the network is down",
+        ),
+        (
+            SessionPlan {
+                writes: vec![(String::from("half.txt"), String::from("half"))],
+                ..SessionPlan::ends(vec![exited(3)])
+            },
+            "lost: exit code 3",
+        ),
+        (
+            SessionPlan {
+                writes: vec![(String::from("half.txt"), String::from("half"))],
+                ..SessionPlan::ends(vec![exited(0)])
+            },
+            "silent",
+        ),
+    ];
+    for (plan, ended) in cases {
+        let (_, harness) = said(plan);
+        assert_eq!(
+            support::git(&harness.root, &["log", "-1", "--format=%B", "wf/task-1"]),
+            format!(
+                "task 1: fix the greeting\n\nWork left by attempt 1, whose session ended {ended}."
+            )
+        );
+        assert_eq!(
+            support::git(&harness.root, &["show", "wf/task-1:half.txt"]),
+            "half"
+        );
+    }
+}

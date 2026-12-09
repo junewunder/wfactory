@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{File, TryLockError};
 use std::path::{Path, PathBuf};
 
@@ -11,7 +11,8 @@ use tracker::{Claim, Task, TaskId, Tracker, Wait};
 use crate::git::Git;
 use crate::lander::delete_ref;
 use crate::run::{Settled, run};
-use crate::workspace::{holders, remove_work_tree};
+use crate::session::left_work_message;
+use crate::workspace::{holders, is_work_tree_root, remove_work_tree};
 use crate::{
     CANDIDATE_REFS, Cx, Error, LANDING_DIR, LANE_ACTOR, Outcome, Program, Setup, Stop, WORK_DIR,
 };
@@ -148,24 +149,60 @@ pub fn tidy(setup: &mut Setup<'_>) -> Result<Tidied, Error> {
     }
     jobs.observe_all(now)?;
     jobs.sweep()?;
+    let unfinished: BTreeSet<(TaskId, u32)> = jobs
+        .list(None)?
+        .into_iter()
+        .filter(|job| !job.state.is_final())
+        .filter_map(|job| job.tag.as_deref().and_then(StepTag::parse))
+        .map(|tag| (tag.task, tag.attempt))
+        .collect();
     let git = Git {
         limit: setup.settings.git_limit,
     };
     let mut stale = Vec::new();
-    for (dir, kept) in [(WORK_DIR, true), (LANDING_DIR, false)] {
+    for (dir, in_work_dir) in [(WORK_DIR, true), (LANDING_DIR, false)] {
         for (task, attempt, path) in trees_in(&setup.state_dir.join(dir))? {
-            let alive = if kept {
+            let alive = if in_work_dir {
                 live(&tasks, task, attempt, now)
             } else {
                 being_landed(&tasks, task, attempt)
             };
             if !alive {
-                stale.push((task, attempt, path));
+                stale.push((task, attempt, path, in_work_dir));
             }
         }
     }
     stale.sort();
-    for (task, attempt, path) in stale {
+    for (task, attempt, path, in_work_dir) in stale {
+        let found = tasks.iter().find(|found| found.id == task);
+        let unfinished_task =
+            found.is_some_and(|found| !matches!(found.state, State::Done | State::Dropped));
+        if in_work_dir
+            && unfinished_task
+            && is_work_tree_root(&git, &path)
+            && !git.is_clean(&path)?
+        {
+            if unfinished.contains(&(task, attempt)) {
+                tracing::info!(
+                    name: "tidy.left_for_later",
+                    task = task.0,
+                    attempt,
+                    path = %path.display(),
+                    "tidy.left_for_later"
+                );
+                continue;
+            }
+            let title = found.map_or("", |found| found.title.as_str());
+            let message = left_work_message(task, title, attempt, "whose claim ended");
+            git.commit_all(&path, &message)?;
+            tracing::info!(
+                name: "tidy.kept_left_work",
+                task = task.0,
+                attempt,
+                commit = git.head(&path)?,
+                "tidy.kept_left_work"
+            );
+        }
         remove_work_tree(&git, &setup.repo.root, &path)?;
         tracing::info!(
             name: "tidy.removed",

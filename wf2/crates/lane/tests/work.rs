@@ -258,3 +258,118 @@ fn a_second_lane_by_the_same_name_is_refused_until_the_first_is_gone() {
     let again = lane::hold_name(&harness.state_dir, "night").unwrap();
     drop((again, other));
 }
+
+static TOLD: std::sync::Mutex<Vec<Option<lane::PreviousAttempt>>> =
+    std::sync::Mutex::new(Vec::new());
+
+fn told_and_land(cx: &mut Cx<'_>, task: &Task) -> Result<Outcome, Stop> {
+    TOLD.lock().unwrap().push(cx.previous_attempt()?);
+    write_and_land(cx, task)
+}
+
+#[test]
+fn the_next_attempt_starts_from_the_work_a_handed_back_attempt_left_and_is_told_how_it_ended() {
+    let harness = Harness::new();
+    harness.check_ends("suite", vec![exited(0)]);
+    add(&harness, "a", "task");
+    harness.plan(SessionPlan {
+        writes: vec![(String::from("half.txt"), String::from("half"))],
+        ..SessionPlan::says(lane::Submitted::HandsBack, "ran out of road")
+    });
+    harness.plan(SessionPlan {
+        copies: vec![(String::from("half.txt"), String::from("whole.txt"))],
+        ..SessionPlan::writes("a.txt", "a")
+    });
+    let mut store = harness.store();
+    let settled = lane::work(
+        &mut harness.setup(&mut store, &harness.worker),
+        &Programs::new().with("task", told_and_land),
+        Mode::UntilEmpty,
+    )
+    .unwrap();
+    assert_eq!(settled.len(), 2, "{settled:?}");
+    assert!(
+        matches!(settled[1].ended, Ok(Outcome::Landed(_))),
+        "{settled:?}"
+    );
+    assert_eq!(support::remote_file(&harness, "whole.txt"), "half");
+    let left = support::git(&harness.origin, &["rev-parse", "main~1"]);
+    let told = TOLD.lock().unwrap().clone();
+    assert_eq!(
+        told,
+        vec![
+            None,
+            Some(lane::PreviousAttempt {
+                attempt: 1,
+                said: "hands_back",
+                text: String::from("ran out of road"),
+                kept: Some(left),
+            })
+        ]
+    );
+}
+
+#[test]
+fn tidy_commits_the_work_a_lapsed_attempt_left_once_its_jobs_are_gone_then_removes_the_tree() {
+    let harness = Harness::new();
+    harness.check_ends("sleeper", vec![Observed::Running { pid: 9 }]);
+    harness.os.on_stop(|_| None);
+    add(&harness, "a", "task");
+    let mut store = harness.store();
+    let lapsed = harness.claim_next("lane");
+    let tree = {
+        let mut setup = harness.setup(&mut store, &harness.worker);
+        Cx::new(&mut setup, &lapsed).workspace().unwrap().path
+    };
+    std::fs::write(tree.join("half.txt"), "half").unwrap();
+    sleeper(&harness, &mut store, "t1.a1.s1", &tree);
+    harness.clock.advance(SignedDuration::from_mins(31));
+    let mut setup = harness.setup(&mut store, &harness.worker);
+    let first = lane::tidy(&mut setup).unwrap();
+    assert!(first.removed.is_empty(), "{first:?}");
+    assert_eq!(
+        std::fs::read_to_string(tree.join("half.txt")).unwrap(),
+        "half"
+    );
+    let job = Jobs::new(setup.store, &*harness.os).list(None).unwrap()[0].clone();
+    harness.os.set(&job.name, Observed::Absent);
+    let second = lane::tidy(&mut setup).unwrap();
+    assert_eq!(second.removed, vec![tree.clone()]);
+    assert!(!tree.exists());
+    assert_eq!(
+        support::git(&harness.root, &["log", "-1", "--format=%B", "wf/task-1"]),
+        "task 1: a\n\nWork left by attempt 1, whose claim ended."
+    );
+    assert_eq!(
+        support::git(&harness.root, &["show", "wf/task-1:half.txt"]),
+        "half"
+    );
+}
+
+#[test]
+fn a_new_attempt_that_takes_the_branch_from_a_lapsed_tree_keeps_the_work_left_in_it() {
+    let harness = Harness::new();
+    add(&harness, "a", "task");
+    let mut store = harness.store();
+    let lapsed = harness.claim_next("old");
+    let old_tree = {
+        let mut setup = harness.setup(&mut store, &harness.worker);
+        Cx::new(&mut setup, &lapsed).workspace().unwrap().path
+    };
+    std::fs::write(old_tree.join("half.txt"), "half").unwrap();
+    harness.clock.advance(SignedDuration::from_mins(31));
+    let next = harness.claim_next("new");
+    let new_tree = {
+        let mut setup = harness.setup(&mut store, &harness.worker);
+        Cx::new(&mut setup, &next).workspace().unwrap().path
+    };
+    assert!(!old_tree.exists());
+    assert_eq!(
+        std::fs::read_to_string(new_tree.join("half.txt")).unwrap(),
+        "half"
+    );
+    assert_eq!(
+        support::git(&harness.root, &["log", "-1", "--format=%B", "wf/task-1"]),
+        "task 1: a\n\nWork left by attempt 1, kept when attempt 2 took the branch."
+    );
+}

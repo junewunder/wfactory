@@ -4,6 +4,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::git::Git;
 use crate::land::Refusal;
+use crate::work::work_tree_of;
 use crate::{Cx, Error, PrepareTree, Stop, kept_dir, landing_tree, task_branch, work_tree};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -143,6 +144,27 @@ impl Cx<'_> {
         })
     }
 
+    fn keep_work_left_in(&self, git: &Git, tree: &Path) -> Result<(), Error> {
+        if !is_work_tree_root(git, tree) || git.is_clean(tree)? {
+            return Ok(());
+        }
+        let left_by = tree
+            .file_name()
+            .and_then(|name| name.to_str())
+            .and_then(work_tree_of)
+            .map_or_else(
+                || format!("in {}", tree.display()),
+                |(_, attempt)| format!("by attempt {attempt}"),
+            );
+        let message = format!(
+            "{}\n\nWork left {left_by}, kept when attempt {} took the branch.",
+            self.commit_subject(),
+            self.attempt
+        );
+        git.commit_all(tree, &message)?;
+        Ok(())
+    }
+
     fn make_workspace(&self, resuming: bool, start: Option<&str>) -> Result<Workspace, Error> {
         let git = self.git();
         let root = &self.repo.root;
@@ -165,6 +187,7 @@ impl Cx<'_> {
             &git.run(root, &["worktree", "list", "--porcelain"])?,
             &local,
         ) {
+            self.keep_work_left_in(&git, Path::new(&holder))?;
             git.run(root, &["worktree", "remove", "--force", &holder])?;
         }
         match start {
@@ -204,6 +227,16 @@ impl Cx<'_> {
             base,
         })
     }
+}
+
+pub(crate) fn is_work_tree_root(git: &Git, path: &Path) -> bool {
+    let (Ok(top), Ok(path)) = (
+        git.run(path, &["rev-parse", "--show-toplevel"]),
+        std::fs::canonicalize(path),
+    ) else {
+        return false;
+    };
+    std::fs::canonicalize(top).is_ok_and(|top| top == path)
 }
 
 fn on_branch(git: &Git, path: &Path, branch: &str) -> bool {

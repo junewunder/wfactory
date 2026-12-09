@@ -99,11 +99,76 @@ impl From<SaidRecord> for Said {
     }
 }
 
+impl SaidRecord {
+    fn name(&self) -> &'static str {
+        match self {
+            SaidRecord::Done { .. } => "done",
+            SaidRecord::Cant { .. } => "cant",
+            SaidRecord::Needs { .. } => "needs",
+            SaidRecord::HandsBack { .. } => "hands_back",
+            SaidRecord::Silent => "silent",
+            SaidRecord::Lost { .. } => "lost",
+        }
+    }
+
+    fn text(&self) -> &str {
+        match self {
+            SaidRecord::Done { report: text, .. }
+            | SaidRecord::Cant { why: text }
+            | SaidRecord::Needs { question: text }
+            | SaidRecord::HandsBack { why: text }
+            | SaidRecord::Lost { how: text } => text,
+            SaidRecord::Silent => "",
+        }
+    }
+
+    fn ended_in_words(&self) -> String {
+        match self.text() {
+            "" => String::from(self.name()),
+            text => format!("{}: {text}", self.name()),
+        }
+    }
+}
+
+pub fn left_work_message(
+    task: tracker::TaskId,
+    title: &str,
+    attempt: u32,
+    how_it_ended: &str,
+) -> String {
+    format!("task {task}: {title}\n\nWork left by attempt {attempt}, {how_it_ended}.")
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 struct SessionRecord {
     #[serde(flatten)]
     said: SaidRecord,
     job: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    kept: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PreviousAttempt {
+    pub attempt: u32,
+    pub said: &'static str,
+    pub text: String,
+    pub kept: Option<String>,
+}
+
+impl PreviousAttempt {
+    fn of(attempt: u32, record: SessionRecord) -> PreviousAttempt {
+        let kept = match &record.said {
+            SaidRecord::Done { commit, .. } => Some(commit.clone()),
+            _ => record.kept,
+        };
+        PreviousAttempt {
+            attempt,
+            said: record.said.name(),
+            text: record.said.text().to_owned(),
+            kept,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -273,6 +338,30 @@ impl Cx<'_> {
         Ok(record.said.into())
     }
 
+    pub fn previous_attempt(&self) -> Result<Option<PreviousAttempt>, Stop> {
+        let latest: Option<(i64, u32, String)> = self
+            .store
+            .sql()
+            .query_row(
+                "SELECT id, attempt, result FROM effect
+                 WHERE task = ?1 AND attempt < ?2 AND kind = 'session' AND result IS NOT NULL
+                 ORDER BY attempt DESC, seq DESC LIMIT 1",
+                params![self.task.id.0, self.attempt],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            )
+            .optional()
+            .map_err(Error::from)?;
+        let Some((effect, attempt, result)) = latest else {
+            return Ok(None);
+        };
+        let record: SessionRecord = serde_json::from_str(&result).map_err(|_| Error::Corrupt {
+            effect,
+            column: "result",
+            value: result.clone(),
+        })?;
+        Ok(Some(PreviousAttempt::of(attempt, record)))
+    }
+
     fn run_session(
         &mut self,
         workspace: &Workspace,
@@ -357,16 +446,34 @@ impl Cx<'_> {
                 how: ended_in_words(&waited, ask.time_limit),
             },
         };
+        let kept = match &said {
+            SaidRecord::Done { .. } => None,
+            left => self.keep_left_work(workspace, &left.ended_in_words())?,
+        };
         let record = SessionRecord {
             said,
             job: waited.job.id.0,
+            kept,
         };
         self.log_session(&record, &waited.job);
         Ok(record)
     }
 
-    fn commit_subject(&self) -> String {
+    pub(crate) fn commit_subject(&self) -> String {
         format!("task {}: {}", self.task.id, self.task.title)
+    }
+
+    fn keep_left_work(&self, workspace: &Workspace, ended: &str) -> Result<Option<String>, Error> {
+        let git = self.git();
+        let message = left_work_message(
+            self.task.id,
+            &self.task.title,
+            self.attempt,
+            &format!("whose session ended {ended}"),
+        );
+        git.commit_all(&workspace.path, &message)?;
+        let head = git.head(&workspace.path)?;
+        Ok((head != workspace.head).then_some(head))
     }
 
     fn write_prompt(&self, seq: u32, prompt: &str) -> Result<PathBuf, Error> {
