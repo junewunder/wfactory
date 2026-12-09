@@ -75,6 +75,7 @@ fn solve(cx: &mut Cx<'_>, task: &Task) -> Result<Outcome, Stop> {
             memory_needed: None,
             may_run: may_run.clone(),
             read_first: vec![inputs.clone()],
+            silent_after: None,
         };
         let candidate = match cx.session(&workspace, &ask)? {
             Said::Done { candidate, .. } => candidate,

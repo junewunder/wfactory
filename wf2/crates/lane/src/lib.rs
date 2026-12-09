@@ -36,7 +36,7 @@ pub use crate::check::{
 pub use crate::claude::{
     BASH_COMMAND_CHARS, ClaudeCode, PermissionMode, TOOL_INPUT_CHARS, mcp_config, parse_stream_json,
 };
-pub use crate::clock::{Clock, OnSleep, VirtualClock};
+pub use crate::clock::{Clock, OnSleep, Stopwatch, VirtualClock};
 pub use crate::command::{HowItRan, Ran, Run};
 pub use crate::error::Error;
 pub use crate::gather::{
