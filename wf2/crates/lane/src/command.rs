@@ -110,7 +110,7 @@ impl Cx<'_> {
     fn log_ran(&self, ran: &Ran) {
         tracing::info!(
             name: "run.step_ended",
-            task = self.task.id.0,
+            unit = self.unit.id.0,
             attempt = self.attempt,
             run = ran.name,
             ended = ran.how.name(),

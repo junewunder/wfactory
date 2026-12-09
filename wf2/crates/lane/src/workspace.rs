@@ -7,13 +7,15 @@ use crate::git::Git;
 use crate::land::Refusal;
 use crate::work::work_tree_of;
 use crate::{
-    Cx, Error, PrepareTree, Stop, TREES_LOCK, base_tree, kept_dir, landing_tree, task_branch,
+    Cx, Error, PrepareTree, Stop, TREES_LOCK, base_tree, kept_dir, landing_tree, unit_branch,
     work_tree,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Workspace {
+    #[serde(deserialize_with = "crate::old_spelling::path_in_the_new_spelling")]
     pub path: PathBuf,
+    #[serde(deserialize_with = "crate::old_spelling::branch_in_the_new_spelling")]
     pub branch: String,
     pub base: String,
     pub head: String,
@@ -53,7 +55,7 @@ impl Cx<'_> {
     pub fn workspace(&mut self) -> Result<Workspace, Stop> {
         let repo = self.repo;
         let from_candidate =
-            tracker::previous_candidate(self.store.sql(), self.task.id, self.attempt)
+            tracker::previous_candidate(self.store.sql(), self.unit.id, self.attempt)
                 .map_err(Error::from)?
                 .map(|candidate| FromCandidate {
                     id: candidate.id.0,
@@ -63,7 +65,7 @@ impl Cx<'_> {
         let start = from_candidate
             .as_ref()
             .map(|candidate| candidate.commit.clone());
-        let starts_from = self.task.starts_from.clone();
+        let starts_from = self.unit.starts_from.clone();
         let input = WorkspaceInput {
             remote: &repo.remote,
             branch: &repo.branch,
@@ -80,7 +82,7 @@ impl Cx<'_> {
 
     pub fn previous_refusal(&self) -> Result<Option<PreviousRefusal>, Stop> {
         let Some(candidate) =
-            tracker::previous_candidate(self.store.sql(), self.task.id, self.attempt)
+            tracker::previous_candidate(self.store.sql(), self.unit.id, self.attempt)
                 .map_err(Error::from)?
         else {
             return Ok(None);
@@ -96,14 +98,14 @@ impl Cx<'_> {
             })?;
         Ok(Some(PreviousRefusal {
             refusal,
-            refusals: self.task.refusals,
+            refusals: self.unit.refusals,
         }))
     }
 
     pub(crate) fn landing_workspace(&mut self, commit: &str) -> Result<Workspace, Stop> {
         let input = LandingWorkspaceInput { commit };
         self.step("landing_workspace", &input, |cx, _| {
-            let path = landing_tree(cx.state_dir, cx.task.id, cx.attempt);
+            let path = landing_tree(cx.state_dir, cx.unit.id, cx.attempt);
             let workspace = cx.make_detached_workspace(path, commit)?;
             cx.prepare(&workspace)?;
             Ok(workspace)
@@ -113,7 +115,7 @@ impl Cx<'_> {
     pub(crate) fn base_workspace(&mut self, commit: &str) -> Result<Workspace, Stop> {
         let input = LandingWorkspaceInput { commit };
         self.step("base_workspace", &input, |cx, _| {
-            let path = base_tree(cx.state_dir, cx.task.id, cx.attempt);
+            let path = base_tree(cx.state_dir, cx.unit.id, cx.attempt);
             let workspace = cx.make_detached_workspace(path, commit)?;
             cx.prepare(&workspace)?;
             Ok(workspace)
@@ -194,8 +196,8 @@ impl Cx<'_> {
     ) -> Result<Workspace, Error> {
         let git = self.git();
         let root = &self.repo.root;
-        let branch = task_branch(self.task.id);
-        let path = work_tree(self.state_dir, self.task.id, self.attempt);
+        let branch = unit_branch(self.unit.id);
+        let path = work_tree(self.state_dir, self.unit.id, self.attempt);
         let upstream = format!("{}/{}", self.repo.remote, self.repo.branch);
         if resuming && on_branch(&git, &path, &branch) {
             return Ok(Workspace {
@@ -235,7 +237,7 @@ impl Cx<'_> {
                             == Some(0);
                         if !present {
                             return Err(Error::StartMissing {
-                                task: self.task.id,
+                                unit: self.unit.id,
                                 commit: commit.to_owned(),
                             });
                         }
@@ -366,7 +368,7 @@ mod tests {
 
     #[test]
     fn only_work_trees_on_the_branch_hold_it() {
-        let porcelain = "worktree /repo\nHEAD 1\nbranch refs/heads/main\n\nworktree /w/a1\nHEAD 2\nbranch refs/heads/wf/task-1\n\nworktree /w/other\nHEAD 3\nbranch refs/heads/wf/task-12\n\nworktree /w/detached\nHEAD 4\ndetached\n";
-        assert_eq!(holders(porcelain, "refs/heads/wf/task-1"), vec!["/w/a1"]);
+        let porcelain = "worktree /repo\nHEAD 1\nbranch refs/heads/main\n\nworktree /w/a1\nHEAD 2\nbranch refs/heads/wf/unit-1\n\nworktree /w/other\nHEAD 3\nbranch refs/heads/wf/unit-12\n\nworktree /w/detached\nHEAD 4\ndetached\n";
+        assert_eq!(holders(porcelain, "refs/heads/wf/unit-1"), vec!["/w/a1"]);
     }
 }

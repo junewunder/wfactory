@@ -11,7 +11,7 @@ use crate::run::{Ran, run};
 use crate::show::{HELD_PROPERTY, SHOWN_PROPERTIES, parse_held, parse_show};
 use crate::{
     Admission, InstallError, Installed, JobName, JobSpec, Lingering, Memory, Observed, Os,
-    Promised, Service, StartError, Unreachable, unit_text,
+    Promised, Service, StartError, Unreachable, systemd_unit_text,
 };
 
 pub const DEFAULT_LIMIT: Duration = Duration::from_secs(5);
@@ -69,7 +69,7 @@ impl Systemd {
         self
     }
 
-    pub fn with_runtime_unit_dir(mut self, dir: impl Into<PathBuf>) -> Systemd {
+    pub fn with_runtime_systemd_unit_dir(mut self, dir: impl Into<PathBuf>) -> Systemd {
         self.unit_dir = Some(dir.into());
         self
     }
@@ -117,7 +117,7 @@ impl Systemd {
     }
 
     fn unit_call(&self, args: &[&str], name: &JobName) -> Result<(), Unreachable> {
-        let unit = name.unit();
+        let unit = name.systemd_unit();
         let ran = self.systemctl(args, &unit)?;
         if ran.succeeded() || ran.stderr.contains(NOT_LOADED) {
             Ok(())
@@ -200,14 +200,14 @@ impl Os for Systemd {
     fn observe(&self, name: &JobName) -> Observed {
         let ran = match self.systemctl(
             &["show", "--timestamp=us+utc", "-p", SHOWN_PROPERTIES],
-            &name.unit(),
+            &name.systemd_unit(),
         ) {
             Ok(ran) => ran,
             Err(Unreachable { why }) => return Observed::Unknown { why },
         };
         if !ran.succeeded() {
             return Observed::Unknown {
-                why: refusal(&format!("systemctl show {}", name.unit()), &ran),
+                why: refusal(&format!("systemctl show {}", name.systemd_unit()), &ran),
             };
         }
         parse_show(&ran.stdout)
@@ -248,7 +248,7 @@ impl Os for Systemd {
     }
 
     fn memory_held(&self, name: &JobName) -> Memory {
-        let unit = name.unit();
+        let unit = name.systemd_unit();
         match self.systemctl(&["show", "-p", HELD_PROPERTY], &unit) {
             Err(Unreachable { why }) => Memory::Unknown { why },
             Ok(ran) if !ran.succeeded() => Memory::Unknown {
@@ -278,8 +278,8 @@ impl Os for Systemd {
             return Err(InstallError::EmptyCommand(service.name.clone()));
         }
         let dir = self.unit_dir()?;
-        let path = dir.join(service.name.unit());
-        let text = unit_text(service);
+        let path = dir.join(service.name.systemd_unit());
+        let text = systemd_unit_text(service);
         let file_error = |what: &'static str, path: &Path| {
             let path = path.to_path_buf();
             move |error: std::io::Error| InstallError::File {
@@ -296,7 +296,7 @@ impl Os for Systemd {
         };
         if installed != Installed::Unchanged {
             std::fs::create_dir_all(&dir).map_err(file_error("create", &dir))?;
-            let partial = dir.join(format!(".{}.partial", service.name.unit()));
+            let partial = dir.join(format!(".{}.partial", service.name.systemd_unit()));
             std::fs::write(&partial, &text).map_err(file_error("write", &partial))?;
             std::fs::rename(&partial, &path).map_err(file_error("write", &path))?;
         }
@@ -327,7 +327,7 @@ impl Os for Systemd {
 
     fn start_service(&self, name: &JobName, restart: bool) -> Result<(), Unreachable> {
         let verb = if restart { "restart" } else { "start" };
-        let unit = name.unit();
+        let unit = name.systemd_unit();
         let ran = self.systemctl(&[verb, "--no-block"], &unit)?;
         if ran.succeeded() {
             Ok(())

@@ -7,7 +7,7 @@ use support::{
     Harness, SessionPlan, exited, fix_and_gate_with, gate_within_greeting, landing_checks,
     push_elsewhere, remote_head, run_check,
 };
-use tracker::{CheckVerdict, TaskId, Tracker};
+use tracker::{CheckVerdict, Tracker, UnitId};
 
 type Row = (String, String, Option<String>, String, i64);
 
@@ -15,7 +15,7 @@ fn check_runs(harness: &Harness) -> Vec<Row> {
     harness
         .sql()
         .prepare(
-            "SELECT check_name, commit_id, tree_id, verdict, task FROM check_run ORDER BY effect",
+            "SELECT check_name, commit_id, tree_id, verdict, unit FROM check_run ORDER BY effect",
         )
         .unwrap()
         .query_map([], |row| {
@@ -42,7 +42,7 @@ fn land_one(harness: &Harness) -> (String, String) {
     let mut store = harness.store();
     let mut setup = harness.setup(&mut store, &harness.worker);
     let mut cx = Cx::new(&mut setup, &claim);
-    let (workspace, checked) = fix_and_gate_with(&mut cx, &claim.task, &gate_within_greeting())
+    let (workspace, checked) = fix_and_gate_with(&mut cx, &claim.unit, &gate_within_greeting())
         .unwrap()
         .unwrap();
     push_elsewhere(&harness.origin, "other.txt", "from elsewhere");
@@ -194,7 +194,7 @@ fn the_latest_verdict_of_a_check_falls_back_to_the_newest_ancestor_that_has_one(
     let latest = Tracker::new(&mut store)
         .latest_checks(ancestry.lines())
         .unwrap();
-    let found: Vec<(&str, CheckVerdict, &str, u32, TaskId)> = latest
+    let found: Vec<(&str, CheckVerdict, &str, u32, UnitId)> = latest
         .iter()
         .map(|one| {
             (
@@ -202,7 +202,7 @@ fn the_latest_verdict_of_a_check_falls_back_to_the_newest_ancestor_that_has_one(
                 one.verdict,
                 one.commit.as_str(),
                 one.commits_back,
-                one.task,
+                one.unit,
             )
         })
         .collect();
@@ -214,9 +214,9 @@ fn the_latest_verdict_of_a_check_falls_back_to_the_newest_ancestor_that_has_one(
                 CheckVerdict::Pass,
                 landed.as_str(),
                 1,
-                TaskId(1)
+                UnitId(1)
             ),
-            ("suite", CheckVerdict::Pass, landed.as_str(), 1, TaskId(1)),
+            ("suite", CheckVerdict::Pass, landed.as_str(), 1, UnitId(1)),
         ],
         "the gate's verdicts at the candidate are not on the branch, and may change has none there"
     );

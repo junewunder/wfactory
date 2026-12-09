@@ -3,7 +3,7 @@
 mod support;
 
 use lane::{Cx, Error, Outcome, Settle, Stop, candidate_ref};
-use machines::task::State;
+use machines::unit::State;
 use support::{Harness, SessionPlan, fix_and_gate, fix_and_hand_off, ref_of, remote_head};
 use tracker::Tracker;
 
@@ -26,13 +26,13 @@ fn a_hand_off_pins_the_candidate_records_it_and_lands_nothing() {
     assert!(matches!(settled.wrote, Ok(None)), "{settled:?}");
     assert_eq!(settled.outcome_name(), "handed_off");
     assert_eq!(remote_head(&harness), before);
-    let task = harness.task(&claim);
+    let unit = harness.unit(&claim);
     assert_eq!(
-        (task.state, task.holder, task.candidate),
+        (unit.state, unit.holder, unit.candidate),
         (State::ReadyToLand, None, Some(handed.candidate()))
     );
     let candidates = Tracker::new(&mut harness.store())
-        .candidates(claim.task.id)
+        .candidates(claim.unit.id)
         .unwrap();
     let recorded = &candidates[0];
     assert_eq!(recorded.commit, handed.commit());
@@ -47,14 +47,14 @@ fn a_hand_off_pins_the_candidate_records_it_and_lands_nothing() {
     assert_eq!(names, ["greeting", "suite"]);
     assert_eq!(recorded.checked["commit"], handed.commit());
     assert_eq!(
-        ref_of(&harness, &candidate_ref(claim.task.id, 1)).as_deref(),
+        ref_of(&harness, &candidate_ref(claim.unit.id, 1)).as_deref(),
         Some(handed.commit())
     );
     assert_eq!(
-        ref_of(&harness, "refs/heads/wf/task-1").as_deref(),
+        ref_of(&harness, "refs/heads/wf/unit-1").as_deref(),
         Some(handed.commit())
     );
-    assert!(!lane::work_tree(&harness.state_dir, claim.task.id, 1).exists());
+    assert!(!lane::work_tree(&harness.state_dir, claim.unit.id, 1).exists());
 }
 
 #[test]
@@ -65,7 +65,7 @@ fn a_work_tree_that_moved_past_the_checked_commit_is_not_handed_off() {
     let mut store = harness.store();
     let mut setup = harness.setup(&mut store, &harness.worker);
     let mut cx = Cx::new(&mut setup, &claim);
-    let (workspace, checked) = fix_and_gate(&mut cx, &claim.task).unwrap().unwrap();
+    let (workspace, checked) = fix_and_gate(&mut cx, &claim.unit).unwrap().unwrap();
     std::fs::write(workspace.path.join("stray.txt"), "unchecked").unwrap();
     let refused = cx.hand_off(&workspace, checked, &[]);
     assert!(
@@ -76,8 +76,8 @@ fn a_work_tree_that_moved_past_the_checked_commit_is_not_handed_off() {
         "{refused:?}"
     );
     drop(cx);
-    assert_eq!(harness.task(&claim).state, State::Claimed);
-    assert!(ref_of(&harness, &candidate_ref(claim.task.id, 1)).is_none());
+    assert_eq!(harness.unit(&claim).state, State::Claimed);
+    assert!(ref_of(&harness, &candidate_ref(claim.unit.id, 1)).is_none());
 }
 
 #[test]
@@ -88,7 +88,7 @@ fn a_hand_off_after_the_claim_was_lost_writes_nothing() {
     let mut store = harness.store();
     let mut setup = harness.setup(&mut store, &harness.worker);
     let mut cx = Cx::new(&mut setup, &claim);
-    let (workspace, checked) = fix_and_gate(&mut cx, &claim.task).unwrap().unwrap();
+    let (workspace, checked) = fix_and_gate(&mut cx, &claim.unit).unwrap().unwrap();
     harness.clock.advance(support::TTL * 2);
     harness.expire();
     let refused = cx.hand_off(&workspace, checked, &[]);
@@ -96,7 +96,7 @@ fn a_hand_off_after_the_claim_was_lost_writes_nothing() {
     drop(cx);
     assert!(
         Tracker::new(&mut harness.store())
-            .candidates(claim.task.id)
+            .candidates(claim.unit.id)
             .unwrap()
             .is_empty()
     );

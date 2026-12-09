@@ -106,10 +106,10 @@ impl Render for ChecksAt {
                 ),
             };
             text.push_str(&format!(
-                "  {}: {} {ran_on} (task {}, attempt {})\n",
+                "  {}: {} {ran_on} (unit {}, attempt {})\n",
                 latest.check,
                 latest.verdict.name(),
-                latest.task,
+                latest.unit,
                 latest.attempt
             ));
         }

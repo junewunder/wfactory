@@ -42,7 +42,7 @@ fn add_claim_finish_list_and_the_log_agree() {
     wf(state_dir, &["tracker", "add", "second"]);
 
     let claim = wf_json(state_dir, &["tracker", "claim", "--holder", "lane-1"]);
-    assert_eq!(claim["task"]["id"], 1);
+    assert_eq!(claim["unit"]["id"], 1);
     let attempt = claim["attempt"].as_u64().unwrap().to_string();
     wf(
         state_dir,
@@ -62,7 +62,7 @@ fn add_claim_finish_list_and_the_log_agree() {
         .as_array()
         .unwrap()
         .iter()
-        .map(|task| (&task["id"], &task["state"]))
+        .map(|unit| (&unit["id"], &unit["state"]))
         .collect();
     assert_eq!(
         states,
@@ -72,7 +72,7 @@ fn add_claim_finish_list_and_the_log_agree() {
         ]
     );
 
-    let logged = wf_json(state_dir, &["log", "--name", "transition", "--task", "1"]);
+    let logged = wf_json(state_dir, &["log", "--name", "transition", "--unit", "1"]);
     let events: Vec<&str> = logged
         .as_array()
         .unwrap()
@@ -96,11 +96,11 @@ fn park_and_unpark_through_the_binary() {
     let parked_list = wf_json(state_dir, &["tracker", "list", "--state", "parked"]);
     assert_eq!(parked_list.as_array().unwrap().len(), 1);
     let claim = wf_json(state_dir, &["tracker", "claim", "--holder", "lane"]);
-    assert_eq!(claim["task"]["id"], 2);
+    assert_eq!(claim["unit"]["id"], 2);
     let unparked = wf_json(state_dir, &["tracker", "unpark", "1"]);
     assert_eq!(unparked["state"], "queued");
     let claim = wf_json(state_dir, &["tracker", "claim", "--holder", "lane"]);
-    assert_eq!(claim["task"]["id"], 1);
+    assert_eq!(claim["unit"]["id"], 1);
     let shown = wf_json(state_dir, &["tracker", "show", "1"]);
     let events: Vec<&str> = shown["transitions"]
         .as_array()
@@ -133,7 +133,7 @@ fn a_stale_finish_fails_with_the_reason_on_stderr() {
     assert!(output.stdout.is_empty());
     let stderr = String::from_utf8(output.stderr).unwrap();
     assert!(
-        stderr.contains("task 1: attempt 1 no longer holds it (now at attempt 0, queued)"),
+        stderr.contains("unit 1: attempt 1 no longer holds it (now at attempt 0, queued)"),
         "{stderr}"
     );
     let ended = wf_json(
@@ -154,14 +154,14 @@ fn a_stale_finish_fails_with_the_reason_on_stderr() {
 }
 
 #[test]
-fn log_task_shows_that_tasks_transitions_and_no_others() {
+fn log_unit_shows_that_units_transitions_and_no_others() {
     let temp = tempfile::tempdir().unwrap();
     let state_dir = temp.path();
     wf(state_dir, &["tracker", "add", "one"]);
     wf(state_dir, &["tracker", "add", "two"]);
     wf(state_dir, &["tracker", "claim", "--holder", "lane"]);
     wf(state_dir, &["tracker", "park", "2"]);
-    let logged = wf_json(state_dir, &["log", "--task", "1"]);
+    let logged = wf_json(state_dir, &["log", "--unit", "1"]);
     let seen: Vec<(String, i64)> = logged
         .as_array()
         .unwrap()
@@ -176,18 +176,18 @@ fn log_task_shows_that_tasks_transitions_and_no_others() {
     assert_eq!(
         seen,
         vec![
-            (String::from("task.added"), 1),
+            (String::from("unit.added"), 1),
             (String::from("transition"), 1)
         ]
     );
     let human =
-        String::from_utf8(wf(state_dir, &["log", "--task", "2", "--name", "transition"]).stdout)
+        String::from_utf8(wf(state_dir, &["log", "--unit", "2", "--name", "transition"]).stdout)
             .unwrap();
     let lines: Vec<&str> = human.lines().collect();
     assert_eq!(lines.len(), 2, "{human}");
     assert!(lines[0].starts_with("TIME"), "{human}");
     assert!(
-        lines[1].contains(r#"{"machine":"task","id":2,"from":"queued","event":"park""#),
+        lines[1].contains(r#"{"machine":"unit","id":2,"from":"queued","event":"park""#),
         "{human}"
     );
 }
@@ -203,7 +203,7 @@ fn log_sql_joins_the_state_to_the_transitions() {
         &[
             "log",
             "--sql",
-            "SELECT t.title, t.state, x.event, x.actor FROM state.task t JOIN transition x ON x.machine = 'task' AND x.subject = t.id",
+            "SELECT t.title, t.state, x.event, x.actor FROM state.unit t JOIN transition x ON x.machine = 'unit' AND x.subject = t.id",
         ],
     );
     assert_eq!(
@@ -213,7 +213,7 @@ fn log_sql_joins_the_state_to_the_transitions() {
     let human = String::from_utf8(
         wf(
             state_dir,
-            &["log", "--sql", "SELECT title, attempt FROM state.task"],
+            &["log", "--sql", "SELECT title, attempt FROM state.unit"],
         )
         .stdout,
     )
@@ -231,18 +231,18 @@ fn log_sql_cannot_write() {
             .as_i64()
             .unwrap()
     };
-    let before = count("SELECT count(*) AS n FROM event WHERE name = 'task.added'");
+    let before = count("SELECT count(*) AS n FROM event WHERE name = 'unit.added'");
     assert_eq!(before, 1);
-    for statement in ["DELETE FROM event", "DELETE FROM state.task"] {
+    for statement in ["DELETE FROM event", "DELETE FROM state.unit"] {
         let refused = failing(state_dir, &["log", "--sql", statement]);
         let stderr = String::from_utf8(refused.stderr).unwrap();
         assert!(stderr.contains("readonly"), "{stderr}");
     }
     assert_eq!(
-        count("SELECT count(*) AS n FROM event WHERE name = 'task.added'"),
+        count("SELECT count(*) AS n FROM event WHERE name = 'unit.added'"),
         1
     );
-    assert_eq!(count("SELECT count(*) AS n FROM state.task"), 1);
+    assert_eq!(count("SELECT count(*) AS n FROM state.unit"), 1);
 }
 
 #[test]
@@ -265,12 +265,12 @@ fn tracker_verbs_live_under_tracker_only() {
 }
 
 #[test]
-fn a_task_added_with_a_kind_shows_it_in_list_and_show() {
+fn a_unit_added_with_a_kind_shows_it_in_list_and_show() {
     let temp = tempfile::tempdir().unwrap();
     wf(temp.path(), &["tracker", "add", "plain"]);
     wf(temp.path(), &["tracker", "add", "look", "--kind", "review"]);
     let list = wf_json(temp.path(), &["tracker", "list"]);
-    assert_eq!(list[0]["kind"], "task");
+    assert_eq!(list[0]["kind"], "unit");
     assert_eq!(list[1]["kind"], "review");
     let human = String::from_utf8(wf(temp.path(), &["tracker", "list"]).stdout).unwrap();
     assert!(human.lines().next().unwrap().contains("KIND"), "{human}");
@@ -280,14 +280,14 @@ fn a_task_added_with_a_kind_shows_it_in_list_and_show() {
 }
 
 #[test]
-fn recall_is_an_owner_verb_that_refuses_a_task_not_being_landed() {
+fn recall_is_an_owner_verb_that_refuses_a_unit_not_being_landed() {
     let temp = tempfile::tempdir().unwrap();
     let state_dir = temp.path();
     wf(state_dir, &["tracker", "add", "a"]);
     let refused = failing(state_dir, &["tracker", "recall", "1", "--note", "stop"]);
     let stderr = String::from_utf8(refused.stderr).unwrap();
     assert!(
-        stderr.contains("task: cannot recall while queued"),
+        stderr.contains("unit: cannot recall while queued"),
         "{stderr}"
     );
 }
@@ -310,7 +310,7 @@ fn needs_and_questions_round_trip_through_the_binary() {
     ));
     assert_eq!(
         added,
-        "added question q:api-review: The owner reviewed the API; tasks name it as q:api-review in --needs\n"
+        "added question q:api-review: The owner reviewed the API; units name it as q:api-review in --needs\n"
     );
     wf(state_dir, &["tracker", "add", "Fold parameter copies"]);
     let second = text(wf(
@@ -327,7 +327,7 @@ fn needs_and_questions_round_trip_through_the_binary() {
     ));
     assert_eq!(
         second,
-        "added task 2: Use the folded copies\nwaits on \"Fold parameter copies\" (task 1, queued)\nwaits on \"The owner reviewed the API\" (q:api-review, open)\n"
+        "added unit 2: Use the folded copies\nwaits on \"Fold parameter copies\" (unit 1, queued)\nwaits on \"The owner reviewed the API\" (q:api-review, open)\n"
     );
     wf(state_dir, &["tracker", "add", "Rename the module"]);
     wf(
@@ -337,7 +337,7 @@ fn needs_and_questions_round_trip_through_the_binary() {
     let listed = text(wf(state_dir, &["tracker", "list"]));
     assert!(
         listed.contains(
-            "Use the folded copies\n    waits on \"Fold parameter copies\" (task 1, dropped)\n    waits on \"The owner reviewed the API\" (q:api-review, open)\n3 "
+            "Use the folded copies\n    waits on \"Fold parameter copies\" (unit 1, dropped)\n    waits on \"The owner reviewed the API\" (q:api-review, open)\n3 "
         ),
         "{listed}"
     );
@@ -351,11 +351,11 @@ fn needs_and_questions_round_trip_through_the_binary() {
     assert!(listed[2].get("waits_on").is_none());
     let shown = text(wf(state_dir, &["tracker", "show", "2"]));
     assert!(
-        shown.contains("waits on \"Fold parameter copies\" (task 1, dropped)"),
+        shown.contains("waits on \"Fold parameter copies\" (unit 1, dropped)"),
         "{shown}"
     );
     let claim = wf_json(state_dir, &["tracker", "claim", "--holder", "lane"]);
-    assert_eq!(claim["task"]["id"], 3);
+    assert_eq!(claim["unit"]["id"], 3);
     let blocked = wf_json(state_dir, &["tracker", "claim", "--holder", "lane"]);
     assert_eq!(
         blocked,
@@ -366,7 +366,7 @@ fn needs_and_questions_round_trip_through_the_binary() {
     let looped = failing(state_dir, &["tracker", "need", "1", "2"]);
     assert!(
         String::from_utf8(looped.stderr).unwrap().contains(
-            "task 1 \"Fold parameter copies\" cannot need task 2 \"Use the folded copies\""
+            "unit 1 \"Fold parameter copies\" cannot need unit 2 \"Use the folded copies\""
         ),
     );
     let bad = failing(
@@ -381,7 +381,7 @@ fn needs_and_questions_round_trip_through_the_binary() {
     let unneeded = text(wf(state_dir, &["tracker", "unneed", "2", "1"]));
     assert_eq!(
         unneeded,
-        "task 2: waits on \"The owner reviewed the API\" (q:api-review, open)\n"
+        "unit 2: waits on \"The owner reviewed the API\" (q:api-review, open)\n"
     );
     let questions = text(wf(state_dir, &["tracker", "question", "list"]));
     assert!(
@@ -394,7 +394,7 @@ fn needs_and_questions_round_trip_through_the_binary() {
     ));
     assert!(
         answered.starts_with("q:api-review The owner reviewed the API: answered at ")
-            && answered.ends_with(": read it\nreleased task 2 \"Use the folded copies\"\n"),
+            && answered.ends_with(": read it\nreleased unit 2 \"Use the folded copies\"\n"),
         "{answered}"
     );
     let again = failing(
@@ -411,11 +411,11 @@ fn needs_and_questions_round_trip_through_the_binary() {
     assert_eq!(questions[0]["resolution"]["note"], "read it");
     assert_eq!(questions[0]["waiting"], 0);
     let claim = wf_json(state_dir, &["tracker", "claim", "--holder", "lane"]);
-    assert_eq!(claim["task"]["id"], 2);
+    assert_eq!(claim["unit"]["id"], 2);
     let twice = failing(state_dir, &["tracker", "need", "2", "q:api-review"]);
     assert_eq!(
         String::from_utf8(twice.stderr).unwrap(),
-        "error: task 2 already needs q:api-review\n"
+        "error: unit 2 already needs q:api-review\n"
     );
 }
 
@@ -446,7 +446,7 @@ fn a_question_with_options_is_added_shown_and_answered_with_a_key_through_the_bi
     ));
     assert_eq!(
         added,
-        "added question q:1: Keep the old API?; tasks name it as q:1 in --needs\n  keep \"Keep it\": callers stay as they are (default)\n  cut \"Cut it\": every caller moves to the new API\ntask 1 waits on it\n"
+        "added question q:1: Keep the old API?; units name it as q:1 in --needs\n  keep \"Keep it\": callers stay as they are (default)\n  cut \"Cut it\": every caller moves to the new API\nunit 1 waits on it\n"
     );
     let bad = failing(
         state_dir,
@@ -478,7 +478,7 @@ fn a_question_with_options_is_added_shown_and_answered_with_a_key_through_the_bi
     assert!(
         shown.starts_with("question q:1: Keep the old API?\nTwo callers still use it.\n  keep")
             && shown.contains("answered cut (\"Cut it\") at ")
-            && shown.ends_with("needed by task 1 \"Move the callers\" (queued)\n"),
+            && shown.ends_with("needed by unit 1 \"Move the callers\" (queued)\n"),
         "{shown}"
     );
     let withdrawn = failing(state_dir, &["tracker", "withdraw", "1", "--note", "late"]);
@@ -488,7 +488,7 @@ fn a_question_with_options_is_added_shown_and_answered_with_a_key_through_the_bi
             .contains("was already answered cut")
     );
     let claim = wf_json(state_dir, &["tracker", "claim", "--holder", "lane"]);
-    assert_eq!(claim["task"]["id"], 1);
+    assert_eq!(claim["unit"]["id"], 1);
 }
 
 fn wf_in(dir: &Path, state_dir: &Path, args: &[&str]) -> Output {
@@ -520,7 +520,7 @@ fn git_in(dir: &Path, args: &[&str]) -> String {
 }
 
 #[test]
-fn add_from_resolves_the_rev_in_the_checkout_pins_it_and_show_says_where_the_task_starts() {
+fn add_from_resolves_the_rev_in_the_checkout_pins_it_and_show_says_where_the_unit_starts() {
     let temp = tempfile::tempdir().unwrap();
     let state_dir = temp.path().join("state");
     let repo = temp.path().join("repo");
@@ -571,7 +571,7 @@ fn add_from_resolves_the_rev_in_the_checkout_pins_it_and_show_says_where_the_tas
 }
 
 #[test]
-fn a_task_carries_its_payload_key_labels_and_priority_through_show_and_list() {
+fn a_unit_carries_its_payload_key_labels_and_priority_through_show_and_list() {
     let temp = tempfile::tempdir().unwrap();
     let state_dir = temp.path();
     let added = wf_json(
@@ -601,7 +601,7 @@ fn a_task_carries_its_payload_key_labels_and_priority_through_show_and_list() {
         &["tracker", "add", "fireball again", "--key", "mage/fireball"],
     );
     assert_eq!(
-        (&open["task"]["id"], &open["added"]),
+        (&open["unit"]["id"], &open["added"]),
         (&Value::from(1), &Value::from(false))
     );
     let again = wf(
@@ -609,18 +609,18 @@ fn a_task_carries_its_payload_key_labels_and_priority_through_show_and_list() {
         &["tracker", "add", "fireball again", "--key", "mage/fireball"],
     );
     let again = String::from_utf8(again.stdout).unwrap();
-    assert!(again.contains("not added: task 1"), "{again}");
+    assert!(again.contains("not added: unit 1"), "{again}");
     wf(state_dir, &["tracker", "add", "plain"]);
     wf(state_dir, &["tracker", "add", "later"]);
     wf(state_dir, &["tracker", "label", "1", "-big", "+gpu"]);
     wf(state_dir, &["tracker", "prioritize", "3", "-5"]);
 
     let shown = wf_json(state_dir, &["tracker", "show", "1"]);
-    let task = &shown["task"];
-    assert_eq!(task["payload"]["move"], "fireball");
-    assert_eq!(task["key"], "mage/fireball");
-    assert_eq!(task["labels"], serde_json::json!(["gpu", "mage"]));
-    assert_eq!(task["priority"], -2);
+    let unit = &shown["unit"];
+    assert_eq!(unit["payload"]["move"], "fireball");
+    assert_eq!(unit["key"], "mage/fireball");
+    assert_eq!(unit["labels"], serde_json::json!(["gpu", "mage"]));
+    assert_eq!(unit["priority"], -2);
     let human = String::from_utf8(wf(state_dir, &["tracker", "show", "1"]).stdout).unwrap();
     for line in [
         "key: mage/fireball",
@@ -636,7 +636,7 @@ fn a_task_carries_its_payload_key_labels_and_priority_through_show_and_list() {
         .as_array()
         .unwrap()
         .iter()
-        .map(|task| &task["id"])
+        .map(|unit| &unit["id"])
         .collect();
     assert_eq!(ids, vec![&Value::from(2), &Value::from(1), &Value::from(3)]);
     assert_eq!(list[1]["payload"]["character"], "mage");
@@ -655,7 +655,7 @@ fn a_task_carries_its_payload_key_labels_and_priority_through_show_and_list() {
     wf(state_dir, &["tracker", "label", "1", "+v"]);
     wf(state_dir, &["tracker", "label", "1", "--", "-v"]);
     let shown = wf_json(state_dir, &["tracker", "show", "1"]);
-    assert_eq!(shown["task"]["labels"], serde_json::json!(["gpu", "mage"]));
+    assert_eq!(shown["unit"]["labels"], serde_json::json!(["gpu", "mage"]));
     let both = wf_json(
         state_dir,
         &["tracker", "list", "--state", "queued", "--label", "mage"],

@@ -14,6 +14,7 @@ mod keeper;
 mod land;
 mod lander;
 mod measure;
+mod old_spelling;
 mod review;
 mod run;
 mod script;
@@ -32,7 +33,7 @@ use std::time::Duration;
 use jiff::SignedDuration;
 use os::Os;
 use store::Store;
-use tracker::{CandidateId, Claim, Task, TaskId};
+use tracker::{CandidateId, Claim, Unit, UnitId};
 
 pub use crate::check::{
     Check, Checked, Findings, Judged, MAY_CHANGE_CHECK, MayChange, NO_CHECKS, NOT_AT_CANDIDATE,
@@ -71,7 +72,7 @@ pub use crate::script::Script;
 pub use crate::session::{
     Ask, Candidate, FOOTER, PROMPTS_DIR, PreviousAttempt, Said, SessionEnded, SessionEnv,
     SessionRef, SessionStart, TOOLS_FOOTER, ToolCall, Transcript, WF_ATTEMPT, WF_PROMPT_FILE,
-    WF_STATE_DIR, WF_SUBMIT, WF_TASK, Worker, WorkerChoice, fresh_session_id, log_session_ended,
+    WF_STATE_DIR, WF_SUBMIT, WF_UNIT, Worker, WorkerChoice, fresh_session_id, log_session_ended,
     prompt_with_footer, prompt_with_tools_footer, shell_join,
 };
 pub use crate::submit::{Submitted, Submitter, submit};
@@ -201,7 +202,7 @@ pub fn kept_dir(state_dir: &std::path::Path, holder: &str) -> PathBuf {
 
 pub type Prepare = fn(&PrepareTree<'_>) -> Result<(), String>;
 
-pub type Program = fn(&mut Cx<'_>, &Task) -> Result<Outcome, Stop>;
+pub type Program = fn(&mut Cx<'_>, &Unit) -> Result<Outcome, Stop>;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Outcome {
@@ -215,7 +216,7 @@ pub enum Outcome {
 
 #[derive(Debug, thiserror::Error)]
 pub enum Stop {
-    #[error("the claim on this task was lost")]
+    #[error("the claim on this unit was lost")]
     ClaimLost,
     #[error(
         "step {seq} diverged from the journal: the journal has {journal}, the program asked for {program}"
@@ -225,7 +226,7 @@ pub enum Stop {
         journal: String,
         program: String,
     },
-    #[error("the owner recalled this task before it was pushed")]
+    #[error("the owner recalled this unit before it was pushed")]
     Recalled,
     #[error("gathering {name} failed: {why}")]
     GatherFailed { name: String, why: String },
@@ -272,7 +273,7 @@ pub struct Cx<'a> {
     settings: &'a Settings,
     passed_env: &'a BTreeMap<String, String>,
     prepare: Option<Prepare>,
-    task: Task,
+    unit: Unit,
     attempt: u32,
     next_seq: u32,
     fence: Fence,
@@ -290,7 +291,7 @@ impl<'a> Cx<'a> {
             settings: &setup.settings,
             passed_env: &setup.passed_env,
             prepare: setup.prepare,
-            task: claim.task.clone(),
+            unit: claim.unit.clone(),
             attempt: claim.attempt,
             next_seq: 0,
             fence: Fence::Claim,
@@ -308,7 +309,7 @@ impl<'a> Cx<'a> {
             settings: &setup.settings,
             passed_env: &setup.passed_env,
             prepare: setup.prepare,
-            task: entry.task.clone(),
+            unit: entry.unit.clone(),
             attempt: entry.attempt,
             next_seq: entry.steps_from,
             fence: Fence::Candidate(entry.candidate),
@@ -319,16 +320,16 @@ impl<'a> Cx<'a> {
         let Fence::Candidate(candidate) = self.fence else {
             return false;
         };
-        tracker::fence_candidate(self.store.sql(), self.task.id, candidate)
-            .is_ok_and(|task| task.state == machines::task::State::Recalling)
+        tracker::fence_candidate(self.store.sql(), self.unit.id, candidate)
+            .is_ok_and(|unit| unit.state == machines::unit::State::Recalling)
     }
 
-    fn fenced(&self, conn: &rusqlite::Connection) -> Result<Task, Stop> {
-        fenced(self.fence, conn, self.task.id, self.attempt)
+    fn fenced(&self, conn: &rusqlite::Connection) -> Result<Unit, Stop> {
+        fenced(self.fence, conn, self.unit.id, self.attempt)
     }
 
-    pub fn task(&self) -> TaskId {
-        self.task.id
+    pub fn unit(&self) -> UnitId {
+        self.unit.id
     }
 
     pub fn attempt(&self) -> u32 {
@@ -336,7 +337,7 @@ impl<'a> Cx<'a> {
     }
 
     pub fn answers(&self) -> Result<Vec<tracker::Answer>, Stop> {
-        tracker::answers(self.store.sql(), self.task.id)
+        tracker::answers(self.store.sql(), self.unit.id)
             .map_err(|error| Stop::Broken(Error::Tracker(error)))
     }
 
@@ -347,57 +348,57 @@ impl<'a> Cx<'a> {
     }
 
     fn tag(&self, seq: u32) -> String {
-        format!("t{}.a{}.s{seq}", self.task.id, self.attempt)
+        format!("t{}.a{}.s{seq}", self.unit.id, self.attempt)
     }
 }
 
-pub fn work_tree(state_dir: &std::path::Path, task: TaskId, attempt: u32) -> PathBuf {
+pub fn work_tree(state_dir: &std::path::Path, unit: UnitId, attempt: u32) -> PathBuf {
     state_dir
         .join(WORK_DIR)
-        .join(format!("task-{task}-a{attempt}"))
+        .join(format!("unit-{unit}-a{attempt}"))
 }
 
 fn fenced(
     fence: Fence,
     conn: &rusqlite::Connection,
-    task: TaskId,
+    unit: UnitId,
     attempt: u32,
-) -> Result<Task, Stop> {
+) -> Result<Unit, Stop> {
     match fence {
-        Fence::Claim => tracker::fence(conn, task, attempt),
-        Fence::Candidate(candidate) => tracker::fence_candidate(conn, task, candidate),
+        Fence::Claim => tracker::fence(conn, unit, attempt),
+        Fence::Candidate(candidate) => tracker::fence_candidate(conn, unit, candidate),
     }
     .map_err(Stop::from_fence)
 }
 
 pub const LANDING_DIR: &str = "landing";
 
-pub fn landing_tree(state_dir: &std::path::Path, task: TaskId, attempt: u32) -> PathBuf {
+pub fn landing_tree(state_dir: &std::path::Path, unit: UnitId, attempt: u32) -> PathBuf {
     state_dir
         .join(LANDING_DIR)
-        .join(format!("task-{task}-a{attempt}"))
+        .join(format!("unit-{unit}-a{attempt}"))
 }
 
 pub const BASE_DIR: &str = "base";
 
-pub fn base_tree(state_dir: &std::path::Path, task: TaskId, attempt: u32) -> PathBuf {
+pub fn base_tree(state_dir: &std::path::Path, unit: UnitId, attempt: u32) -> PathBuf {
     state_dir
         .join(BASE_DIR)
-        .join(format!("task-{task}-a{attempt}"))
+        .join(format!("unit-{unit}-a{attempt}"))
 }
 
-pub fn task_branch(task: TaskId) -> String {
-    format!("wf/task-{task}")
+pub fn unit_branch(unit: UnitId) -> String {
+    format!("wf/unit-{unit}")
 }
 
 pub const CANDIDATE_REFS: &str = "refs/wf/candidate/";
 
-pub fn candidate_ref(task: TaskId, attempt: u32) -> String {
-    format!("{CANDIDATE_REFS}t{task}.a{attempt}")
+pub fn candidate_ref(unit: UnitId, attempt: u32) -> String {
+    format!("{CANDIDATE_REFS}t{unit}.a{attempt}")
 }
 
 pub const START_REFS: &str = "refs/wf/start/";
 
-pub fn start_ref(task: TaskId) -> String {
-    format!("{START_REFS}t{task}")
+pub fn start_ref(unit: UnitId) -> String {
+    format!("{START_REFS}t{unit}")
 }

@@ -18,7 +18,7 @@ const SHOWN_CHARS: usize = 100;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct SessionKey {
-    pub task: i64,
+    pub unit: i64,
     pub attempt: i64,
     pub job: Option<i64>,
 }
@@ -206,7 +206,7 @@ pub fn tools_report(sources: &Sources, kind: Option<&str>, top: usize) -> ToolsR
     for (session, calls) in sessions {
         let session_kind = sources
             .kinds
-            .get(&session.key.task)
+            .get(&session.key.unit)
             .cloned()
             .unwrap_or_else(|| String::from(UNKNOWN_KIND));
         if kind.is_some_and(|wanted| wanted != session_kind) {
@@ -373,9 +373,11 @@ fn text(fields: &Value, name: &str) -> String {
     }
 }
 
+const LOGGED_BEFORE_THE_UNIT_RENAME: &str = "task";
+
 fn session_of(fields: &Value) -> Option<SessionKey> {
     Some(SessionKey {
-        task: integer(fields, "task")?,
+        unit: integer(fields, "unit").or_else(|| integer(fields, LOGGED_BEFORE_THE_UNIT_RENAME))?,
         attempt: integer(fields, "attempt")?,
         job: integer(fields, "job"),
     })
@@ -411,7 +413,7 @@ pub fn load(
             let attempt = u32::try_from(call.session.attempt).ok()?;
             Some((
                 call.session,
-                lane::work_tree(state_dir, tracker::TaskId(call.session.task), attempt),
+                lane::work_tree(state_dir, tracker::UnitId(call.session.unit), attempt),
             ))
         })
         .collect();
@@ -431,7 +433,7 @@ pub fn load(
     }
     let kinds = if state_attached {
         reader
-            .query("SELECT id, kind FROM state.task")?
+            .query("SELECT id, kind FROM state.unit")?
             .rows
             .into_iter()
             .filter_map(|row| Some((row.first()?.as_i64()?, row.get(1)?.as_str()?.to_owned())))
@@ -582,5 +584,15 @@ mod tests {
             "src/a.rs"
         );
         assert_eq!(super::relative("./src/a.rs", None), "src/a.rs");
+    }
+
+    #[test]
+    fn a_session_logged_before_units_were_called_units_is_still_counted() {
+        let logged = serde_json::json!({"task": 3, "attempt": 1, "job": 7});
+        let session = super::session_of(&logged).unwrap();
+        assert_eq!(
+            (session.unit, session.attempt, session.job),
+            (3, 1, Some(7))
+        );
     }
 }

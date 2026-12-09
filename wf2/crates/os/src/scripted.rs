@@ -4,7 +4,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use crate::{
     ADMISSION_WAIT, Admission, Gate, InstallError, Installed, JobName, JobSpec, Lingering, Memory,
-    Observed, Os, Promised, Service, StartError, Unreachable, unit_text,
+    Observed, Os, Promised, Service, StartError, Unreachable, systemd_unit_text,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -254,7 +254,7 @@ impl Os for Scripted {
         if service.command.is_empty() {
             return Err(InstallError::EmptyCommand(service.name.clone()));
         }
-        let text = unit_text(service);
+        let text = systemd_unit_text(service);
         Ok(
             match script.installed.insert(service.name.clone(), text.clone()) {
                 None => Installed::New,

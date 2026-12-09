@@ -6,9 +6,9 @@ use std::sync::Mutex;
 use jiff::{SignedDuration, Timestamp};
 use jobs::{JobId, Jobs};
 use machines::Machine;
-use machines::task::{State, holds_a_candidate};
+use machines::unit::{State, holds_a_candidate};
 use store::Store;
-use tracker::{Claim, Task, TaskId, Tracker, Wait};
+use tracker::{Claim, Tracker, Unit, UnitId, Wait};
 
 use crate::git::Git;
 use crate::lander::delete_ref;
@@ -70,7 +70,7 @@ pub struct Tidied {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub struct StepTag {
-    pub task: TaskId,
+    pub unit: UnitId,
     pub attempt: u32,
     pub seq: u32,
 }
@@ -78,10 +78,10 @@ pub struct StepTag {
 impl StepTag {
     pub fn parse(tag: &str) -> Option<StepTag> {
         let rest = tag.strip_prefix('t')?;
-        let (task, rest) = rest.split_once(".a")?;
+        let (unit, rest) = rest.split_once(".a")?;
         let (attempt, seq) = rest.split_once(".s")?;
         Some(StepTag {
-            task: TaskId(task.parse().ok()?),
+            unit: UnitId(unit.parse().ok()?),
             attempt: attempt.parse().ok()?,
             seq: seq.parse().ok()?,
         })
@@ -90,7 +90,7 @@ impl StepTag {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub struct CheckRunTag {
-    pub task: TaskId,
+    pub unit: UnitId,
     pub attempt: u32,
     pub effect: i64,
     pub check: usize,
@@ -100,12 +100,12 @@ pub struct CheckRunTag {
 impl CheckRunTag {
     pub fn parse(tag: &str) -> Option<CheckRunTag> {
         let rest = tag.strip_prefix('t')?;
-        let (task, rest) = rest.split_once(".a")?;
+        let (unit, rest) = rest.split_once(".a")?;
         let (attempt, rest) = rest.split_once(".e")?;
         let (effect, rest) = rest.split_once(".c")?;
         let (check, run) = rest.split_once(".r")?;
         Some(CheckRunTag {
-            task: TaskId(task.parse().ok()?),
+            unit: UnitId(unit.parse().ok()?),
             attempt: attempt.parse().ok()?,
             effect: effect.parse().ok()?,
             check: check.parse().ok()?,
@@ -113,14 +113,14 @@ impl CheckRunTag {
         })
     }
 
-    pub fn of_session(task: TaskId, attempt: u32, effect: i64) -> String {
-        format!("t{task}.a{attempt}.e{effect}.c")
+    pub fn of_session(unit: UnitId, attempt: u32, effect: i64) -> String {
+        format!("t{unit}.a{attempt}.e{effect}.c")
     }
 
-    pub fn of_check(task: TaskId, attempt: u32, effect: i64, check: usize) -> String {
+    pub fn of_check(unit: UnitId, attempt: u32, effect: i64, check: usize) -> String {
         format!(
             "{}{check}.r",
-            CheckRunTag::of_session(task, attempt, effect)
+            CheckRunTag::of_session(unit, attempt, effect)
         )
     }
 }
@@ -130,53 +130,53 @@ impl std::fmt::Display for CheckRunTag {
         write!(
             f,
             "{}{}",
-            CheckRunTag::of_check(self.task, self.attempt, self.effect, self.check),
+            CheckRunTag::of_check(self.unit, self.attempt, self.effect, self.check),
             self.run
         )
     }
 }
 
-pub fn task_of_ref(name: &str) -> Option<TaskId> {
+pub fn unit_of_ref(name: &str) -> Option<UnitId> {
     let digits = if let Some(rest) = name.strip_prefix(CANDIDATE_REFS) {
         rest.strip_prefix('t')?.split_once(".a")?.0
     } else if let Some(rest) = name.strip_prefix(START_REFS) {
         rest.strip_prefix('t')?
     } else {
-        name.strip_prefix("refs/heads/wf/task-")?
+        name.strip_prefix("refs/heads/wf/unit-")?
     };
-    Some(TaskId(digits.parse().ok()?))
+    Some(UnitId(digits.parse().ok()?))
 }
 
-pub fn work_tree_of(name: &str) -> Option<(TaskId, u32)> {
-    let rest = name.strip_prefix("task-")?;
-    let (task, attempt) = rest.split_once("-a")?;
-    Some((TaskId(task.parse().ok()?), attempt.parse().ok()?))
+pub fn work_tree_of(name: &str) -> Option<(UnitId, u32)> {
+    let rest = name.strip_prefix("unit-")?;
+    let (unit, attempt) = rest.split_once("-a")?;
+    Some((UnitId(unit.parse().ok()?), attempt.parse().ok()?))
 }
 
-fn newer_than_known(tasks: &[Task], task: TaskId, attempt: u32) -> bool {
-    tasks
+fn newer_than_known(units: &[Unit], unit: UnitId, attempt: u32) -> bool {
+    units
         .iter()
-        .find(|found| found.id == task)
+        .find(|found| found.id == unit)
         .is_none_or(|found| found.attempt < attempt)
 }
 
-fn live(tasks: &[Task], task: TaskId, attempt: u32) -> bool {
-    newer_than_known(tasks, task, attempt)
-        || tasks.iter().any(|found| {
-            found.id == task && found.attempt == attempt && found.state == State::Claimed
+fn live(units: &[Unit], unit: UnitId, attempt: u32) -> bool {
+    newer_than_known(units, unit, attempt)
+        || units.iter().any(|found| {
+            found.id == unit && found.attempt == attempt && found.state == State::Claimed
         })
 }
 
-fn being_landed(tasks: &[Task], task: TaskId, attempt: u32) -> bool {
-    newer_than_known(tasks, task, attempt)
-        || tasks.iter().any(|found| {
-            found.id == task && found.attempt == attempt && holds_a_candidate(found.state)
+fn being_landed(units: &[Unit], unit: UnitId, attempt: u32) -> bool {
+    newer_than_known(units, unit, attempt)
+        || units.iter().any(|found| {
+            found.id == unit && found.attempt == attempt && holds_a_candidate(found.state)
         })
 }
 
 pub fn tidy(setup: &mut Setup<'_>) -> Result<Tidied, Error> {
     let now = setup.clock.now();
-    let tasks = Tracker::new(setup.store).list(None)?;
+    let units = Tracker::new(setup.store).list(None)?;
     let mut tidied = Tidied::default();
     let listed = Jobs::new(setup.store, setup.os).list(None)?;
     let open_sessions = open_sessions(setup.store)?;
@@ -186,18 +186,18 @@ pub fn tidy(setup: &mut Setup<'_>) -> Result<Tidied, Error> {
             continue;
         }
         let tag = job.tag.as_deref();
-        let (task, attempt, why) = if let Some(step) = tag.and_then(StepTag::parse) {
-            if live(&tasks, step.task, step.attempt)
-                || being_landed(&tasks, step.task, step.attempt)
+        let (unit, attempt, why) = if let Some(step) = tag.and_then(StepTag::parse) {
+            if live(&units, step.unit, step.attempt)
+                || being_landed(&units, step.unit, step.attempt)
             {
                 continue;
             }
-            (step.task, step.attempt, CLAIM_NOT_LIVE)
+            (step.unit, step.attempt, CLAIM_NOT_LIVE)
         } else if let Some(run) = tag.and_then(CheckRunTag::parse) {
-            if !live(&tasks, run.task, run.attempt) {
-                (run.task, run.attempt, CLAIM_NOT_LIVE)
+            if !live(&units, run.unit, run.attempt) {
+                (run.unit, run.attempt, CLAIM_NOT_LIVE)
             } else if !open_sessions.contains(&run.effect) {
-                (run.task, run.attempt, SESSION_ENDED)
+                (run.unit, run.attempt, SESSION_ENDED)
             } else {
                 continue;
             }
@@ -207,7 +207,7 @@ pub fn tidy(setup: &mut Setup<'_>) -> Result<Tidied, Error> {
         jobs.stop(job.id, LANE_ACTOR, why, now)?;
         tracing::info!(
             name: "tidy.stopped",
-            task = task.0,
+            unit = unit.0,
             attempt,
             job = job.id.0,
             why,
@@ -217,15 +217,15 @@ pub fn tidy(setup: &mut Setup<'_>) -> Result<Tidied, Error> {
     }
     jobs.observe_all(now)?;
     jobs.sweep()?;
-    let unfinished: BTreeSet<(TaskId, u32)> = jobs
+    let unfinished: BTreeSet<(UnitId, u32)> = jobs
         .list(None)?
         .into_iter()
         .filter(|job| !job.state.is_final())
         .filter_map(|job| {
             let tag = job.tag.as_deref()?;
             StepTag::parse(tag)
-                .map(|step| (step.task, step.attempt))
-                .or_else(|| CheckRunTag::parse(tag).map(|run| (run.task, run.attempt)))
+                .map(|step| (step.unit, step.attempt))
+                .or_else(|| CheckRunTag::parse(tag).map(|run| (run.unit, run.attempt)))
         })
         .collect();
     let git = Git {
@@ -234,31 +234,31 @@ pub fn tidy(setup: &mut Setup<'_>) -> Result<Tidied, Error> {
     let trees = hold_trees(&setup.state_dir)?;
     let mut stale = Vec::new();
     for (dir, in_work_dir) in [(WORK_DIR, true), (LANDING_DIR, false), (BASE_DIR, false)] {
-        for (task, attempt, path) in trees_in(&setup.state_dir.join(dir))? {
+        for (unit, attempt, path) in trees_in(&setup.state_dir.join(dir))? {
             let alive = match dir {
-                WORK_DIR => live(&tasks, task, attempt),
-                BASE_DIR => live(&tasks, task, attempt) || being_landed(&tasks, task, attempt),
-                _ => being_landed(&tasks, task, attempt),
+                WORK_DIR => live(&units, unit, attempt),
+                BASE_DIR => live(&units, unit, attempt) || being_landed(&units, unit, attempt),
+                _ => being_landed(&units, unit, attempt),
             };
             if !alive {
-                stale.push((task, attempt, path, in_work_dir));
+                stale.push((unit, attempt, path, in_work_dir));
             }
         }
     }
     stale.sort();
-    for (task, attempt, path, in_work_dir) in stale {
-        let found = tasks.iter().find(|found| found.id == task);
-        let unfinished_task =
+    for (unit, attempt, path, in_work_dir) in stale {
+        let found = units.iter().find(|found| found.id == unit);
+        let unfinished_unit =
             found.is_some_and(|found| !matches!(found.state, State::Done | State::Dropped));
         if in_work_dir
-            && unfinished_task
+            && unfinished_unit
             && is_work_tree_root(&git, &path)
             && !git.is_clean(&path)?
         {
-            if unfinished.contains(&(task, attempt)) {
+            if unfinished.contains(&(unit, attempt)) {
                 tracing::info!(
                     name: "tidy.left_for_later",
-                    task = task.0,
+                    unit = unit.0,
                     attempt,
                     path = %path.display(),
                     "tidy.left_for_later"
@@ -266,11 +266,11 @@ pub fn tidy(setup: &mut Setup<'_>) -> Result<Tidied, Error> {
                 continue;
             }
             let title = found.map_or("", |found| found.title.as_str());
-            let message = left_work_message(task, title, attempt, "whose claim ended");
+            let message = left_work_message(unit, title, attempt, "whose claim ended");
             git.commit_all(&path, &message)?;
             tracing::info!(
                 name: "tidy.kept_left_work",
-                task = task.0,
+                unit = unit.0,
                 attempt,
                 commit = git.head(&path)?,
                 "tidy.kept_left_work"
@@ -279,7 +279,7 @@ pub fn tidy(setup: &mut Setup<'_>) -> Result<Tidied, Error> {
         remove_work_tree(&trees, &git, &setup.repo.root, &path)?;
         tracing::info!(
             name: "tidy.removed",
-            task = task.0,
+            unit = unit.0,
             attempt,
             path = %path.display(),
             "tidy.removed"
@@ -303,20 +303,20 @@ pub fn tidy(setup: &mut Setup<'_>) -> Result<Tidied, Error> {
     )?;
     let porcelain = git.run(root, &["worktree", "list", "--porcelain"])?;
     for name in listed.lines() {
-        let Some(task) = task_of_ref(name) else {
+        let Some(unit) = unit_of_ref(name) else {
             continue;
         };
-        let finished = tasks
+        let finished = units
             .iter()
-            .any(|found| found.id == task && matches!(found.state, State::Done | State::Dropped));
+            .any(|found| found.id == unit && matches!(found.state, State::Done | State::Dropped));
         if !finished || !holders(&porcelain, name).is_empty() {
             continue;
         }
-        if keeps_finished_work(setup, &git, &tasks, task, name)? {
+        if keeps_finished_work(setup, &git, &units, unit, name)? {
             continue;
         }
         delete_ref(&git, root, name)?;
-        tracing::info!(name: "tidy.deleted_ref", task = task.0, git_ref = name, "tidy.deleted_ref");
+        tracing::info!(name: "tidy.deleted_ref", unit = unit.0, git_ref = name, "tidy.deleted_ref");
         tidied.deleted_refs.push(name.to_owned());
     }
     Ok(tidied)
@@ -325,14 +325,14 @@ pub fn tidy(setup: &mut Setup<'_>) -> Result<Tidied, Error> {
 fn keeps_finished_work(
     setup: &Setup<'_>,
     git: &Git,
-    tasks: &[Task],
-    task: TaskId,
+    units: &[Unit],
+    unit: UnitId,
     name: &str,
 ) -> Result<bool, Error> {
-    let done = tasks
+    let done = units
         .iter()
-        .any(|found| found.id == task && found.state == State::Done);
-    if !done || !name.starts_with("refs/heads/") || landed(setup.store, task)? {
+        .any(|found| found.id == unit && found.state == State::Done);
+    if !done || !name.starts_with("refs/heads/") || landed(setup.store, unit)? {
         return Ok(false);
     }
     let tracking = format!("refs/remotes/{}/{}", setup.repo.remote, setup.repo.branch);
@@ -346,7 +346,7 @@ fn keeps_finished_work(
     if !on_the_remote {
         tracing::debug!(
             name: "tidy.kept_finished_branch",
-            task = task.0,
+            unit = unit.0,
             git_ref = name,
             "tidy.kept_finished_branch"
         );
@@ -354,11 +354,11 @@ fn keeps_finished_work(
     Ok(!on_the_remote)
 }
 
-fn landed(store: &Store, task: TaskId) -> Result<bool, Error> {
+fn landed(store: &Store, unit: UnitId) -> Result<bool, Error> {
     Ok(store.sql().query_row(
-        "SELECT EXISTS (SELECT 1 FROM effect WHERE task = ?1 AND kind = 'push'
+        "SELECT EXISTS (SELECT 1 FROM effect WHERE unit = ?1 AND kind = 'push'
            AND json_extract(result, '$.push') = 'landed')",
-        [task.0],
+        [unit.0],
         |row| row.get(0),
     )?)
 }
@@ -371,7 +371,7 @@ fn open_sessions(store: &Store) -> Result<BTreeSet<i64>, Error> {
         .collect::<Result<_, _>>()?)
 }
 
-fn trees_in(dir: &Path) -> Result<Vec<(TaskId, u32, PathBuf)>, Error> {
+fn trees_in(dir: &Path) -> Result<Vec<(UnitId, u32, PathBuf)>, Error> {
     let entries = match std::fs::read_dir(dir) {
         Ok(entries) => entries,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
@@ -390,27 +390,28 @@ fn trees_in(dir: &Path) -> Result<Vec<(TaskId, u32, PathBuf)>, Error> {
             path: dir.to_path_buf(),
             source,
         })?;
-        if let Some((task, attempt)) = entry.file_name().to_str().and_then(work_tree_of) {
-            found.push((task, attempt, entry.path()));
+        if let Some((unit, attempt)) = entry.file_name().to_str().and_then(work_tree_of) {
+            found.push((unit, attempt, entry.path()));
         }
     }
     Ok(found)
 }
 
-fn no_program(_cx: &mut Cx<'_>, task: &Task) -> Result<Outcome, Stop> {
+fn no_program(_cx: &mut Cx<'_>, unit: &Unit) -> Result<Outcome, Stop> {
     Err(Stop::NoProgram {
-        kind: task.kind.clone(),
+        kind: unit.kind.clone(),
     })
 }
 
 fn work_one(setup: &mut Setup<'_>, programs: &Programs, claim: &Claim) -> Settled {
-    let program = programs.get(&claim.task.kind).unwrap_or(no_program);
+    let program = programs.get(&claim.unit.kind).unwrap_or(no_program);
     run(setup, program, claim)
 }
 
 pub fn work(setup: &mut Setup<'_>, programs: &Programs, mode: Mode) -> Result<Vec<Settled>, Error> {
     let span = tracing::info_span!("lane", holder = setup.settings.holder);
     let _entered = span.enter();
+    crate::old_spelling::refuse_work_under_the_old_spelling(setup)?;
     let mut settled = Vec::new();
     loop {
         expire_lapsed(setup)?;
@@ -608,22 +609,22 @@ fn hand_back_held_outside_labels(setup: &mut Setup<'_>) -> Result<(), Error> {
         .with_labels(setup.settings.labels.clone())
         .held_by(&setup.settings.holder)?;
     let reason = format!(
-        "lane {} now runs with labels {}, which do not take this task: handed back for a lane that does, without counting as a failed attempt",
+        "lane {} now runs with labels {}, which do not take this unit: handed back for a lane that does, without counting as a failed attempt",
         setup.settings.holder, setup.settings.labels
     );
     for claim in Tracker::new(setup.store).held_by(&setup.settings.holder)? {
-        if taken.iter().any(|taken| taken.task.id == claim.task.id) {
+        if taken.iter().any(|taken| taken.unit.id == claim.unit.id) {
             continue;
         }
         let now = setup.clock.now();
-        let task = Tracker::new(setup.store).let_go(claim.task.id, claim.attempt, &reason, now)?;
+        let unit = Tracker::new(setup.store).let_go(claim.unit.id, claim.attempt, &reason, now)?;
         tracing::info!(
             name: "lane.handed_back_outside_labels",
             holder = setup.settings.holder,
-            task = claim.task.id.0,
+            unit = claim.unit.id.0,
             attempt = claim.attempt,
             labels = %setup.settings.labels,
-            state = %task.state,
+            state = %unit.state,
             "lane.handed_back_outside_labels"
         );
     }
@@ -642,7 +643,7 @@ impl NameGuard {
     }
 }
 
-pub fn expire_lapsed(setup: &mut Setup<'_>) -> Result<Vec<Task>, Error> {
+pub fn expire_lapsed(setup: &mut Setup<'_>) -> Result<Vec<Unit>, Error> {
     let now = setup.clock.now();
     expire_claims_of_gone_holders(
         setup.store,
@@ -657,7 +658,7 @@ pub fn expire_claims_of_gone_holders(
     state_dir: &Path,
     max_attempts: u32,
     now: Timestamp,
-) -> Result<Vec<Task>, Error> {
+) -> Result<Vec<Unit>, Error> {
     let gone = |holder: &str| match holder_gone(state_dir, holder) {
         Ok(gone) => gone,
         Err(error) => {
@@ -769,17 +770,17 @@ fn hold(state_dir: &Path, under: &str, holder: &str) -> Result<NameGuard, Error>
 #[cfg(test)]
 mod tests {
     use jiff::Timestamp;
-    use machines::task::State;
-    use tracker::{Task, TaskId};
+    use machines::unit::State;
+    use tracker::{Unit, UnitId};
 
     use super::{CheckRunTag, StepTag, being_landed, live, work_tree_of};
 
-    fn known(state: State, attempt: u32) -> Vec<Task> {
-        vec![Task {
-            id: TaskId(5),
+    fn known(state: State, attempt: u32) -> Vec<Unit> {
+        vec![Unit {
+            id: UnitId(5),
             title: String::from("t"),
             body: String::new(),
-            kind: String::from("task"),
+            kind: String::from("unit"),
             state,
             attempt,
             holder: None,
@@ -796,20 +797,20 @@ mod tests {
     }
 
     #[test]
-    fn what_another_lane_made_after_tidy_read_the_tasks_is_kept() {
-        assert!(live(&known(State::Queued, 0), TaskId(5), 1));
-        assert!(live(&[], TaskId(5), 1));
-        assert!(!live(&known(State::Queued, 1), TaskId(5), 1));
-        assert!(!live(&known(State::Claimed, 2), TaskId(5), 1));
-        assert!(being_landed(&known(State::ReadyToLand, 1), TaskId(5), 1));
-        assert!(being_landed(&known(State::Claimed, 0), TaskId(5), 1));
-        assert!(!being_landed(&known(State::Done, 1), TaskId(5), 1));
+    fn what_another_lane_made_after_tidy_read_the_units_is_kept() {
+        assert!(live(&known(State::Queued, 0), UnitId(5), 1));
+        assert!(live(&[], UnitId(5), 1));
+        assert!(!live(&known(State::Queued, 1), UnitId(5), 1));
+        assert!(!live(&known(State::Claimed, 2), UnitId(5), 1));
+        assert!(being_landed(&known(State::ReadyToLand, 1), UnitId(5), 1));
+        assert!(being_landed(&known(State::Claimed, 0), UnitId(5), 1));
+        assert!(!being_landed(&known(State::Done, 1), UnitId(5), 1));
     }
 
     #[test]
     fn a_check_run_tag_reads_back_and_is_never_taken_for_a_step() {
         let tag = CheckRunTag {
-            task: TaskId(12),
+            unit: UnitId(12),
             attempt: 3,
             effect: 40,
             check: 1,
@@ -820,11 +821,11 @@ mod tests {
         assert_eq!(StepTag::parse(&tag.to_string()), None);
         assert!(
             tag.to_string()
-                .starts_with(&CheckRunTag::of_check(TaskId(12), 3, 40, 1))
+                .starts_with(&CheckRunTag::of_check(UnitId(12), 3, 40, 1))
         );
         assert!(
             !tag.to_string()
-                .starts_with(&CheckRunTag::of_check(TaskId(12), 3, 4, 1))
+                .starts_with(&CheckRunTag::of_check(UnitId(12), 3, 4, 1))
         );
         for bad in [
             "",
@@ -838,11 +839,11 @@ mod tests {
     }
 
     #[test]
-    fn a_step_tag_and_a_work_tree_name_read_back_as_task_and_attempt() {
+    fn a_step_tag_and_a_work_tree_name_read_back_as_unit_and_attempt() {
         assert_eq!(
             StepTag::parse("t12.a3.s7"),
             Some(StepTag {
-                task: TaskId(12),
+                unit: UnitId(12),
                 attempt: 3,
                 seq: 7
             })
@@ -851,17 +852,17 @@ mod tests {
             assert_eq!(StepTag::parse(bad), None, "{bad}");
         }
         assert_eq!(StepTag::parse("t12.a3.e40.c1.r2"), None);
-        assert_eq!(work_tree_of("task-4-a2"), Some((TaskId(4), 2)));
-        assert_eq!(work_tree_of("task-4"), None);
+        assert_eq!(work_tree_of("unit-4-a2"), Some((UnitId(4), 2)));
+        assert_eq!(work_tree_of("unit-4"), None);
         assert_eq!(work_tree_of("notes"), None);
         assert_eq!(
-            super::task_of_ref("refs/wf/candidate/t12.a3"),
-            Some(TaskId(12))
+            super::unit_of_ref("refs/wf/candidate/t12.a3"),
+            Some(UnitId(12))
         );
-        assert_eq!(super::task_of_ref("refs/heads/wf/task-7"), Some(TaskId(7)));
-        assert_eq!(super::task_of_ref("refs/wf/start/t9"), Some(TaskId(9)));
-        assert_eq!(super::task_of_ref("refs/wf/start/9"), None);
-        assert_eq!(super::task_of_ref("refs/heads/wf/task-7x"), None);
-        assert_eq!(super::task_of_ref("refs/heads/main"), None);
+        assert_eq!(super::unit_of_ref("refs/heads/wf/unit-7"), Some(UnitId(7)));
+        assert_eq!(super::unit_of_ref("refs/wf/start/t9"), Some(UnitId(9)));
+        assert_eq!(super::unit_of_ref("refs/wf/start/9"), None);
+        assert_eq!(super::unit_of_ref("refs/heads/wf/unit-7x"), None);
+        assert_eq!(super::unit_of_ref("refs/heads/main"), None);
     }
 }

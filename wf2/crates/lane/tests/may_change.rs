@@ -55,7 +55,7 @@ fn refused_for(verdict: &Verdict) -> &Findings {
 }
 
 #[test]
-fn a_candidate_inside_what_the_task_may_change_passes_and_is_listed_as_checked() {
+fn a_candidate_inside_what_the_unit_may_change_passes_and_is_listed_as_checked() {
     let harness = Harness::new();
     let verdict = gated(
         &harness,
@@ -87,14 +87,14 @@ fn a_file_outside_fails_naming_it_and_the_later_checks_do_not_run() {
     );
     assert!(
         findings.why.starts_with(
-            "changed files outside what this task may change: notes.txt, todo.txt. Undo those changes, or if the task really needs them, say so with `submit --outcome needs`"
+            "changed files outside what this unit may change: notes.txt, todo.txt. Undo those changes, or if the unit really needs them, say so with `submit --outcome needs`"
         ),
         "{}",
         findings.why
     );
     assert_eq!(
         findings.output_tail,
-        "Changed outside what this task may change:\n  notes.txt\n  todo.txt\nThis task may change only:\n  greeting.txt\n"
+        "Changed outside what this unit may change:\n  notes.txt\n  todo.txt\nThis unit may change only:\n  greeting.txt\n"
     );
     assert!(starts_of(&harness, "check-greeting").is_empty());
 }
@@ -172,7 +172,7 @@ fn a_pattern_that_does_not_parse_is_refused_where_it_is_declared_and_named() {
     assert!(
         error
             .to_string()
-            .starts_with("the pattern \"src/[unclosed\" of what a task may change does not parse"),
+            .starts_with("the pattern \"src/[unclosed\" of what a unit may change does not parse"),
         "{error}"
     );
 }

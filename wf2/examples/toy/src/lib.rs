@@ -317,7 +317,7 @@ pub fn file_unwritten(hand: &mut wf::Hand<'_>) -> Result<(), String> {
         .to_path_buf();
     let unwritten = unwritten_on_remote(&root).map_err(|error| error.to_string())?;
     let now = hand.now();
-    let tasks = hand
+    let units = hand
         .tracker()
         .list(None)
         .map_err(|error| error.to_string())?;
@@ -326,11 +326,11 @@ pub fn file_unwritten(hand: &mut wf::Hand<'_>) -> Result<(), String> {
     }
     for name in unwritten {
         let key = format!("toy/{name}");
-        let dropped_last = tasks
+        let dropped_last = units
             .iter()
-            .filter(|task| task.key.as_deref() == Some(key.as_str()))
-            .max_by_key(|task| task.id)
-            .is_some_and(|task| task.state == wf::TaskState::Dropped);
+            .filter(|unit| unit.key.as_deref() == Some(key.as_str()))
+            .max_by_key(|unit| unit.id)
+            .is_some_and(|unit| unit.state == wf::UnitState::Dropped);
         if dropped_last {
             continue;
         }
@@ -346,12 +346,12 @@ pub fn file_unwritten(hand: &mut wf::Hand<'_>) -> Result<(), String> {
         hand.tracker()
             .ensure(
                 &key,
-                &wf::NewTask {
+                &wf::NewUnit {
                     title: &format!("Write {name}"),
                     body,
-                    kind: "task",
+                    kind: "unit",
                     payload: Some(&payload),
-                    ..wf::NewTask::default()
+                    ..wf::NewUnit::default()
                 },
                 now,
             )
@@ -380,11 +380,11 @@ fn file_measuring(hand: &mut wf::Hand<'_>, now: wf::Timestamp) -> Result<(), Str
     hand.tracker()
         .ensure(
             MEASURING_KEY,
-            &wf::NewTask {
+            &wf::NewUnit {
                 title: "Measure the whole suite on main",
                 body: "Every function is written: run the whole suite on the tip of main, which has no verdict of it yet.",
                 kind: MEASURING,
-                ..wf::NewTask::default()
+                ..wf::NewUnit::default()
             },
             now,
         )

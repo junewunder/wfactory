@@ -20,7 +20,7 @@ fn submit(state_dir: &Path, env: &[(&str, &str)], args: &[&str]) -> Output {
     command
         .arg("submit")
         .args(args)
-        .env_remove("WF_TASK")
+        .env_remove("WF_UNIT")
         .env_remove("WF_ATTEMPT")
         .env_remove("WF_EFFECT")
         .env("WF_STATE_DIR", state_dir);
@@ -36,18 +36,18 @@ fn a_session_submits_through_the_binary_and_without_its_env_is_told_why_not() {
     let db = temp.path().join("state.db");
     let mut store = Store::open(&db, uuid::Uuid::from_u128(1)).unwrap();
     let mut tracker = Tracker::new(&mut store);
-    tracker.add("fix it", "", "task", wall_clock()).unwrap();
+    tracker.add("fix it", "", "unit", wall_clock()).unwrap();
     tracker
         .claim("lane", SignedDuration::from_hours(1), wall_clock())
         .unwrap()
         .unwrap();
     let conn = rusqlite::Connection::open(&db).unwrap();
     conn.execute(
-        "INSERT INTO effect (task, attempt, seq, kind, input, started_at) VALUES (1, 1, 1, 'session', '{}', 0)",
+        "INSERT INTO effect (unit, attempt, seq, kind, input, started_at) VALUES (1, 1, 1, 'session', '{}', 0)",
         [],
     )
     .unwrap();
-    let env = [("WF_TASK", "1"), ("WF_ATTEMPT", "1"), ("WF_EFFECT", "1")];
+    let env = [("WF_UNIT", "1"), ("WF_ATTEMPT", "1"), ("WF_EFFECT", "1")];
     let done = submit(
         temp.path(),
         &env,
@@ -56,7 +56,7 @@ fn a_session_submits_through_the_binary_and_without_its_env_is_told_why_not() {
     assert!(done.status.success(), "{done:?}");
     assert_eq!(
         String::from_utf8(done.stdout).unwrap(),
-        "recorded hands_back for task 1 at attempt 1: the session is over, so stop now\n"
+        "recorded hands_back for unit 1 at attempt 1: the session is over, so stop now\n"
     );
     let row: (String, String) = conn
         .query_row("SELECT outcome, report FROM submission", [], |row| {
@@ -73,14 +73,14 @@ fn a_session_submits_through_the_binary_and_without_its_env_is_told_why_not() {
 
     let stale = submit(
         temp.path(),
-        &[("WF_TASK", "1"), ("WF_ATTEMPT", "2"), ("WF_EFFECT", "1")],
+        &[("WF_UNIT", "1"), ("WF_ATTEMPT", "2"), ("WF_EFFECT", "1")],
         &["--outcome", "done", "--report", "x"],
     );
     assert_eq!(stale.status.code(), Some(1));
     assert!(
         String::from_utf8(stale.stderr)
             .unwrap()
-            .contains("this session's task has moved on: nothing was recorded")
+            .contains("this session's unit has moved on: nothing was recorded")
     );
 
     let bare = submit(temp.path(), &[], &["--outcome", "done", "--report", "x"]);
@@ -98,18 +98,18 @@ fn a_review_submits_pass_or_fix_through_the_binary_and_is_refused_a_sessions_out
     let db = temp.path().join("state.db");
     let mut store = Store::open(&db, uuid::Uuid::from_u128(1)).unwrap();
     let mut tracker = Tracker::new(&mut store);
-    tracker.add("fix it", "", "task", wall_clock()).unwrap();
+    tracker.add("fix it", "", "unit", wall_clock()).unwrap();
     tracker
         .claim("lane", SignedDuration::from_hours(1), wall_clock())
         .unwrap()
         .unwrap();
     let conn = rusqlite::Connection::open(&db).unwrap();
     conn.execute(
-        "INSERT INTO effect (task, attempt, seq, kind, input, started_at) VALUES (1, 1, 1, 'review', '{}', 0)",
+        "INSERT INTO effect (unit, attempt, seq, kind, input, started_at) VALUES (1, 1, 1, 'review', '{}', 0)",
         [],
     )
     .unwrap();
-    let env = [("WF_TASK", "1"), ("WF_ATTEMPT", "1"), ("WF_EFFECT", "1")];
+    let env = [("WF_UNIT", "1"), ("WF_ATTEMPT", "1"), ("WF_EFFECT", "1")];
     let done = submit(temp.path(), &env, &["--outcome", "done", "--report", "x"]);
     assert_eq!(done.status.code(), Some(1));
     let stderr = String::from_utf8(done.stderr).unwrap();

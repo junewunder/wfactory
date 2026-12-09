@@ -70,12 +70,12 @@ fn a_session_silent_for_30_minutes_with_no_call_open_is_stopped_as_silent_and_it
     let stopped_at = minutes_since(&harness, start);
     assert!((30..=32).contains(&stopped_at), "stopped at {stopped_at}m");
     assert_eq!(
-        support::git(&harness.root, &["show", "wf/task-1:half.txt"]),
+        support::git(&harness.root, &["show", "wf/unit-1:half.txt"]),
         "half"
     );
     assert_eq!(
-        support::git(&harness.root, &["log", "-1", "--format=%B", "wf/task-1"]),
-        "task 1: fix the greeting\n\nWork left by attempt 1, whose session ended silent."
+        support::git(&harness.root, &["log", "-1", "--format=%B", "wf/unit-1"]),
+        "unit 1: fix the greeting\n\nWork left by attempt 1, whose session ended silent."
     );
 }
 
@@ -170,7 +170,7 @@ fn an_hour_suspended_inside_a_10_minute_check_is_not_past_its_limit_and_the_leas
         let clock = Arc::downgrade(&harness.clock);
         let db = harness.db.clone();
         let lease_lapsed = lease_lapsed.clone();
-        let task = claim.task.id;
+        let unit = claim.unit.id;
         harness.clock.on_sleep(move |_| {
             let Some(clock) = clock.upgrade() else {
                 return;
@@ -183,9 +183,9 @@ fn an_hour_suspended_inside_a_10_minute_check_is_not_past_its_limit_and_the_leas
                 clock.suspend(SignedDuration::from_hours(1));
                 let mut store =
                     store::Store::open(&db, uuid::Uuid::from_u128(support::STORE_ID)).unwrap();
-                let (task, _) = Tracker::new(&mut store).show(task).unwrap();
+                let (unit, _) = Tracker::new(&mut store).show(unit).unwrap();
                 *lease_lapsed.lock().unwrap() =
-                    Some(task.lease_until.is_some_and(|until| until < clock.now()));
+                    Some(unit.lease_until.is_some_and(|until| until < clock.now()));
             }
         });
     }

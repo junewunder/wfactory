@@ -36,10 +36,10 @@ pub use lane::{
     PrepareTree, PreviousAttempt, PreviousRefusal, Program, Ran, Refusal, ReviewAsk, Reviewed, Run,
     RunCheck, Said, Script, SessionRef, Stop, Verdict, Worker, WorkerChoice, Workspace,
 };
-pub use machines::task::State as TaskState;
+pub use machines::unit::State as UnitState;
 pub use serde_json::{Value, json};
 pub use tracker::{
-    CheckVerdict, Ensured, LabelFilter, LatestCheck, NewTask, PayloadMisfit, Task, Tracker,
+    CheckVerdict, Ensured, LabelFilter, LatestCheck, NewUnit, PayloadMisfit, Tracker, Unit,
 };
 
 pub fn plain_main() -> ExitCode {
@@ -60,7 +60,7 @@ pub fn plain_main() -> ExitCode {
     ))
 }
 
-pub fn add_task(state_dir: &Path, title: &str, body: &str, kind: &str) -> anyhow::Result<i64> {
+pub fn add_unit(state_dir: &Path, title: &str, body: &str, kind: &str) -> anyhow::Result<i64> {
     std::fs::create_dir_all(state_dir)?;
     let now = now();
     let mut store = commands::open_store(state_dir, now)?;
@@ -69,7 +69,7 @@ pub fn add_task(state_dir: &Path, title: &str, body: &str, kind: &str) -> anyhow
         .0)
 }
 
-pub fn ensure_task(state_dir: &Path, key: &str, new: &NewTask<'_>) -> anyhow::Result<Ensured> {
+pub fn ensure_unit(state_dir: &Path, key: &str, new: &NewUnit<'_>) -> anyhow::Result<Ensured> {
     std::fs::create_dir_all(state_dir)?;
     let now = now();
     let mut store = commands::open_store(state_dir, now)?;

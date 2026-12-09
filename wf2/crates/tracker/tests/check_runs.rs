@@ -17,7 +17,7 @@ impl Runs {
         let dir = tempfile::tempdir().unwrap();
         let mut store = Store::open(&dir.path().join("state.db"), Uuid::from_u128(1)).unwrap();
         Tracker::new(&mut store)
-            .add("checked", "", "task", Timestamp::UNIX_EPOCH)
+            .add("checked", "", "unit", Timestamp::UNIX_EPOCH)
             .unwrap();
         Runs {
             _dir: dir,
@@ -44,7 +44,7 @@ impl Runs {
         self.store
             .sql()
             .execute(
-                "INSERT INTO effect (task, attempt, seq, kind, input, started_at) VALUES (1, 1, ?1, 'check', ?2, 0)",
+                "INSERT INTO effect (unit, attempt, seq, kind, input, started_at) VALUES (1, 1, ?1, 'check', ?2, 0)",
                 params![self.seq, input],
             )
             .unwrap();

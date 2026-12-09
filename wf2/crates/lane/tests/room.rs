@@ -45,13 +45,13 @@ fn a_session_that_needs_more_than_is_left_waits_with_its_claim_kept_and_starts_w
     assert_eq!(jobs.len(), 1);
     assert_eq!(jobs[0].launched_at, room_at);
     assert_eq!(jobs[0].spec.memory_needed, Some(10 * GIB));
-    let task = Tracker::new(&mut store).show(claim.task.id).unwrap().0;
-    assert_eq!(task.attempt, claim.attempt);
-    assert_eq!(task.holder.as_deref(), Some("lane"));
+    let unit = Tracker::new(&mut store).show(claim.unit.id).unwrap().0;
+    assert_eq!(unit.attempt, claim.attempt);
+    assert_eq!(unit.holder.as_deref(), Some("lane"));
     assert!(
-        task.lease_until.unwrap() > room_at,
+        unit.lease_until.unwrap() > room_at,
         "the lease ran out while the step waited: {:?}",
-        task.lease_until
+        unit.lease_until
     );
     let waits = capture.named("job.waits_for_room");
     assert_eq!(waits.len(), 12, "once at first, then every ten minutes");

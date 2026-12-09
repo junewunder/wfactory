@@ -5,9 +5,9 @@ mod support;
 use std::cell::Cell;
 
 use lane::{Check, Cx, GATHER_NAME_RULE, Outcome, Said, Settle, Stop, Verdict};
-use machines::task::State;
+use machines::unit::State;
 use support::{GREETING, Harness, SessionPlan, ask, captured, exited};
-use tracker::Task;
+use tracker::Unit;
 
 const SEEN: &str = "seen.txt";
 const INPUTS: &str = ".wf-gathered/inputs.md";
@@ -43,7 +43,7 @@ fn the_session_is_told_the_gathered_path_and_reads_the_gathered_content_there() 
     assert_eq!(logged.len(), 1, "{logged:?}");
     assert_eq!(logged[0]["gathered"], "inputs.md");
     assert_eq!(logged[0]["bytes"], gathered.bytes().to_string());
-    assert_eq!(logged[0]["task"], "1");
+    assert_eq!(logged[0]["unit"], "1");
     assert_eq!(logged[0]["attempt"], "1");
     assert_eq!(
         support::git(&workspace.path, &["status", "--porcelain"]),
@@ -64,7 +64,7 @@ fn the_session_is_told_the_gathered_path_and_reads_the_gathered_content_there() 
     .unwrap();
     assert!(
         prompt.starts_with(&format!(
-            "Copy the inputs to seen.txt.\n\nRead these first: the harness gathered them for this task before the session started.\n- `{INPUTS}` (26 bytes)\n\n---\n"
+            "Copy the inputs to seen.txt.\n\nRead these first: the harness gathered them for this unit before the session started.\n- `{INPUTS}` (26 bytes)\n\n---\n"
         )),
         "{prompt}"
     );
@@ -109,7 +109,7 @@ fn a_replay_returns_the_recorded_content_and_never_gathers_again() {
         let workspace = cx.workspace().unwrap();
         cx.gather(&workspace, "inputs.md", gather).unwrap()
     };
-    let tree = lane::work_tree(&harness.state_dir, claim.task.id, claim.attempt);
+    let tree = lane::work_tree(&harness.state_dir, claim.unit.id, claim.attempt);
     std::fs::write(tree.join(GREETING), "the source changed").unwrap();
     std::fs::remove_dir_all(tree.join(".wf-gathered")).unwrap();
     let replayed = {
@@ -127,7 +127,7 @@ fn a_replay_returns_the_recorded_content_and_never_gathers_again() {
     );
 }
 
-fn gathers_from_nowhere(cx: &mut Cx<'_>, _task: &Task) -> Result<Outcome, Stop> {
+fn gathers_from_nowhere(cx: &mut Cx<'_>, _unit: &Unit) -> Result<Outcome, Stop> {
     let workspace = cx.workspace()?;
     let gathered = cx.gather(&workspace, "inputs.md", |workspace| {
         std::fs::read_to_string(workspace.path.join("reference.json"))
@@ -164,7 +164,7 @@ fn a_failed_gather_stops_the_program_before_any_session_and_the_owner_hears_why(
         settled.settle
     );
     assert_eq!(settled.outcome_name(), "gather_failed");
-    assert_eq!(harness.task(&claim).state, State::Stuck);
+    assert_eq!(harness.unit(&claim).state, State::Stuck);
     assert!(harness.os.starts().is_empty(), "no session was started");
     assert_eq!(capture.named("gather.failed").len(), 1);
     let recorded: String = harness

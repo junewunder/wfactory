@@ -6,7 +6,7 @@ use jiff::civil::{DateTime, Time};
 use jiff::tz::TimeZone;
 use jiff::{SignedDuration, Timestamp};
 use lane::{Keeper, Kept, Member};
-use machines::task::State;
+use machines::unit::State;
 use os::{Installed, JobName, Lingering, Os, Service};
 use serde::Serialize;
 use store::Store;
@@ -17,7 +17,7 @@ use crate::output::Render;
 
 pub const KEEPER_OUTPUT: &str = "keeper.out";
 pub const KEEP_EVERY: SignedDuration = SignedDuration::from_secs(2);
-pub const UNIT_DIR_ENV: &str = "WF_UNIT_DIR";
+pub const SERVICE_DIR_ENV: &str = "WF_SERVICE_DIR";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Until {
@@ -94,7 +94,7 @@ pub fn keeper_name(store: &Store) -> Result<JobName, os::BadName> {
     JobName::new(format!("wf-keeper-{tail}"))
 }
 
-pub struct KeeperUnit<'a> {
+pub struct KeeperService<'a> {
     pub factory: &'a str,
     pub exe: &'a str,
     pub state_dir: &'a Path,
@@ -102,11 +102,14 @@ pub struct KeeperUnit<'a> {
     pub env: BTreeMap<String, String>,
 }
 
-impl KeeperUnit<'_> {
+impl KeeperService<'_> {
     pub fn service(&self, name: JobName) -> Service {
         let mut env = self.env.clone();
-        if let Some(dir) = std::env::var_os(UNIT_DIR_ENV) {
-            env.insert(UNIT_DIR_ENV.to_owned(), dir.to_string_lossy().into_owned());
+        if let Some(dir) = std::env::var_os(SERVICE_DIR_ENV) {
+            env.insert(
+                SERVICE_DIR_ENV.to_owned(),
+                dir.to_string_lossy().into_owned(),
+            );
         }
         Service {
             name,
@@ -129,8 +132,8 @@ impl KeeperUnit<'_> {
 }
 
 pub fn systemd() -> os::Systemd {
-    match std::env::var_os(UNIT_DIR_ENV) {
-        Some(dir) => os::Systemd::new().with_runtime_unit_dir(PathBuf::from(dir)),
+    match std::env::var_os(SERVICE_DIR_ENV) {
+        Some(dir) => os::Systemd::new().with_runtime_systemd_unit_dir(PathBuf::from(dir)),
         None => os::Systemd::new(),
     }
 }
@@ -228,7 +231,7 @@ pub struct LaneLine {
     pub lane: String,
     pub running: bool,
     pub job: Option<String>,
-    pub task: Option<i64>,
+    pub unit: Option<i64>,
     pub attempt: Option<u32>,
     pub step: Option<String>,
     pub since: Option<Timestamp>,
@@ -252,8 +255,8 @@ impl Render for Status {
         for line in self.lanes.iter().chain(&self.lander) {
             let state = if line.running { "running" } else { "down" };
             text.push_str(&format!("  {}: {state}", line.lane));
-            if let (Some(task), Some(attempt)) = (line.task, line.attempt) {
-                text.push_str(&format!(", task {task} at attempt {attempt}"));
+            if let (Some(unit), Some(attempt)) = (line.unit, line.attempt) {
+                text.push_str(&format!(", unit {unit} at attempt {attempt}"));
             }
             if let Some(step) = &line.step {
                 text.push_str(&format!(", {step}"));
@@ -278,7 +281,7 @@ impl Render for Status {
             .map(|(state, count)| format!("{count} {state}"))
             .collect();
         text.push_str(&format!(
-            "tasks: {}\n",
+            "units: {}\n",
             if counts.is_empty() {
                 String::from("none")
             } else {
@@ -293,8 +296,8 @@ pub fn status(store: &mut Store, os: &dyn Os, now: Timestamp) -> anyhow::Result<
     let run = Runs::new(store).open_run()?;
     let mut counts: BTreeMap<String, u32> =
         State::iter().map(|state| (state.to_string(), 0)).collect();
-    for task in Tracker::new(store).list(None)? {
-        *counts.entry(task.state.to_string()).or_default() += 1;
+    for unit in Tracker::new(store).list(None)? {
+        *counts.entry(unit.state.to_string()).or_default() += 1;
     }
     let Some(run) = run else {
         return Ok(Status {
@@ -337,17 +340,17 @@ pub fn status(store: &mut Store, os: &dyn Os, now: Timestamp) -> anyhow::Result<
         let holder = member.to_string();
         let held = claimed
             .iter()
-            .find(|task| task.holder.as_deref() == Some(holder.as_str()));
+            .find(|unit| unit.holder.as_deref() == Some(holder.as_str()));
         let step = match held {
-            Some(task) => current_step(store, task.id.0, task.attempt)?,
+            Some(unit) => current_step(store, unit.id.0, unit.attempt)?,
             None => None,
         };
         Ok(LaneLine {
             lane: holder,
             running: job.is_some_and(|job| !job.state.is_final()),
             job: job.map(|job| job.name.to_string()),
-            task: held.map(|task| task.id.0),
-            attempt: held.map(|task| task.attempt),
+            unit: held.map(|unit| unit.id.0),
+            attempt: held.map(|unit| unit.attempt),
             since: step.as_ref().map(|(_, since)| *since),
             step: step.map(|(kind, _)| kind),
             left_down: run
@@ -373,15 +376,15 @@ use machines::Machine;
 
 fn current_step(
     store: &Store,
-    task: i64,
+    unit: i64,
     attempt: u32,
 ) -> anyhow::Result<Option<(String, Timestamp)>> {
     let found: Option<(String, i64)> = store
         .sql()
         .prepare(
-            "SELECT kind, started_at FROM effect WHERE task = ?1 AND attempt = ?2 ORDER BY seq DESC LIMIT 1",
+            "SELECT kind, started_at FROM effect WHERE unit = ?1 AND attempt = ?2 ORDER BY seq DESC LIMIT 1",
         )?
-        .query_map([task, i64::from(attempt)], |row| Ok((row.get(0)?, row.get(1)?)))?
+        .query_map([unit, i64::from(attempt)], |row| Ok((row.get(0)?, row.get(1)?)))?
         .next()
         .transpose()?;
     Ok(match found {

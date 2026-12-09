@@ -7,14 +7,14 @@ use crate::needs::{CLAIMABLE, insert_need, resolved};
 use crate::types::question_ref;
 use crate::{
     Answer, AskedBy, Asking, Error, NewQuestion, On, Question, QuestionId, QuestionOption,
-    QuestionRef, Reply, Resolution, Resolved, Settled, TAKEN, Task, TaskId, Tracker, is_option_key,
+    QuestionRef, Reply, Resolution, Resolved, Settled, TAKEN, Tracker, Unit, UnitId, is_option_key,
     is_question_name, load,
 };
 
-const QUESTION_COLUMNS: &str = "question.id, question.name, question.title, question.detail, question.options, question.default_option, question.asked_by_task, question.asked_by_attempt, question.created_at, question.resolved_at, question.resolution, question.chosen, question.note,
+const QUESTION_COLUMNS: &str = "question.id, question.name, question.title, question.detail, question.options, question.default_option, question.asked_by_unit, question.asked_by_attempt, question.created_at, question.resolved_at, question.resolution, question.chosen, question.note,
   CASE WHEN question.resolved_at IS NULL THEN (
-    SELECT count(*) FROM need JOIN task ON task.id = need.task
-    WHERE need.on_question = question.id AND task.state NOT IN ('done', 'dropped')
+    SELECT count(*) FROM need JOIN unit ON unit.id = need.unit
+    WHERE need.on_question = question.id AND unit.state NOT IN ('done', 'dropped')
   ) ELSE 0 END";
 
 impl Tracker<'_> {
@@ -32,7 +32,7 @@ impl Tracker<'_> {
         }
         let options = serde_json::json!(new.options).to_string();
         change.sql().execute(
-            "INSERT INTO question (name, title, detail, options, default_option, asked_by_task, asked_by_attempt, created_at)
+            "INSERT INTO question (name, title, detail, options, default_option, asked_by_unit, asked_by_attempt, created_at)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
             params![
                 new.name,
@@ -40,15 +40,15 @@ impl Tracker<'_> {
                 new.detail,
                 options,
                 new.default,
-                new.asked_by.map(|asked| asked.task.0),
+                new.asked_by.map(|asked| asked.unit.0),
                 new.asked_by.map(|asked| asked.attempt),
                 now.as_millisecond()
             ],
         )?;
         let id = QuestionId(change.sql().last_insert_rowid());
         let reference = question_ref(id, new.name);
-        for task in new.blocks {
-            insert_need(change.sql(), *task, &On::Question(reference.clone()))?;
+        for unit in new.blocks {
+            insert_need(change.sql(), *unit, &On::Question(reference.clone()))?;
         }
         let question = load_question(change.sql(), &QuestionRef::Id(id))?;
         change.commit()?;
@@ -58,12 +58,12 @@ impl Tracker<'_> {
             reference = %reference,
             title = new.title,
             options = question.keys(),
-            asked_by_task = new.asked_by.map(|asked| asked.task.0),
+            asked_by_unit = new.asked_by.map(|asked| asked.unit.0),
             asked_by_attempt = new.asked_by.map(|asked| asked.attempt),
             "question.added"
         );
-        for task in new.blocks {
-            tracing::info!(name: "need.added", task = task.0, on = %reference, "need.added");
+        for unit in new.blocks {
+            tracing::info!(name: "need.added", unit = unit.0, on = %reference, "need.added");
         }
         Ok(question)
     }
@@ -125,7 +125,7 @@ impl Tracker<'_> {
             resolution = %how,
             chosen = key,
             note,
-            released = released.iter().map(|task| task.id.to_string()).collect::<Vec<_>>().join(" "),
+            released = released.iter().map(|unit| unit.id.to_string()).collect::<Vec<_>>().join(" "),
             "question.resolved"
         );
         Ok(Settled { question, released })
@@ -143,32 +143,32 @@ impl Tracker<'_> {
         rows.into_iter().map(QuestionRow::into_question).collect()
     }
 
-    pub fn question(&self, reference: &QuestionRef) -> Result<(Question, Vec<Task>), Error> {
+    pub fn question(&self, reference: &QuestionRef) -> Result<(Question, Vec<Unit>), Error> {
         let conn = self.store.sql();
         let question = load_question(conn, reference)?;
         let needing: Vec<i64> = conn
-            .prepare("SELECT task FROM need WHERE on_question = ?1 ORDER BY task")?
+            .prepare("SELECT unit FROM need WHERE on_question = ?1 ORDER BY unit")?
             .query_map(params![question.id.0], |row| row.get(0))?
             .collect::<Result<_, _>>()?;
-        let tasks = needing
+        let units = needing
             .into_iter()
-            .map(|id| load(conn, TaskId(id)))
+            .map(|id| load(conn, UnitId(id)))
             .collect::<Result<_, _>>()?;
-        Ok((question, tasks))
+        Ok((question, units))
     }
 
-    pub fn answers(&self, task: TaskId) -> Result<Vec<Answer>, Error> {
-        answers(self.store.sql(), task)
+    pub fn answers(&self, unit: UnitId) -> Result<Vec<Answer>, Error> {
+        answers(self.store.sql(), unit)
     }
 }
 
-pub fn answers(conn: &Connection, task: TaskId) -> Result<Vec<Answer>, Error> {
+pub fn answers(conn: &Connection, unit: UnitId) -> Result<Vec<Answer>, Error> {
     let rows: Vec<QuestionRow> = conn
         .prepare(&format!(
             "SELECT {QUESTION_COLUMNS} FROM need JOIN question ON question.id = need.on_question
-             WHERE need.task = ?1 AND question.resolved_at IS NOT NULL ORDER BY need.id"
+             WHERE need.unit = ?1 AND question.resolved_at IS NOT NULL ORDER BY need.id"
         ))?
-        .query_map(params![task.0], QuestionRow::read)?
+        .query_map(params![unit.0], QuestionRow::read)?
         .collect::<Result<_, _>>()?;
     rows.into_iter()
         .map(QuestionRow::into_question)
@@ -255,15 +255,15 @@ fn check_key(question: &Question, key: Option<&str>) -> Result<(), Error> {
     }
 }
 
-fn released_by(conn: &Connection, question: QuestionId) -> Result<Vec<Task>, Error> {
+fn released_by(conn: &Connection, question: QuestionId) -> Result<Vec<Unit>, Error> {
     let ids: Vec<i64> = conn
         .prepare(&format!(
-            "SELECT id FROM task WHERE {CLAIMABLE}
-             AND id IN (SELECT task FROM need WHERE on_question = ?1) ORDER BY id"
+            "SELECT id FROM unit WHERE {CLAIMABLE}
+             AND id IN (SELECT unit FROM need WHERE on_question = ?1) ORDER BY id"
         ))?
         .query_map(params![question.0], |row| row.get(0))?
         .collect::<Result<_, _>>()?;
-    ids.into_iter().map(|id| load(conn, TaskId(id))).collect()
+    ids.into_iter().map(|id| load(conn, UnitId(id))).collect()
 }
 
 pub(crate) fn open_questions_waited_on(
@@ -275,9 +275,9 @@ pub(crate) fn open_questions_waited_on(
         .prepare(&format!(
             "SELECT DISTINCT question.id, question.name, question.title
              FROM need JOIN question ON question.id = need.on_question
-             JOIN task ON task.id = need.task
-             WHERE question.resolved_at IS NULL AND task.state = 'queued'
-               AND task.id IN (SELECT id FROM task WHERE {TAKEN})
+             JOIN unit ON unit.id = need.unit
+             WHERE question.resolved_at IS NULL AND unit.state = 'queued'
+               AND unit.id IN (SELECT id FROM unit WHERE {TAKEN})
              ORDER BY question.id"
         ))?
         .query_map(named_params! {":only": only, ":not": not}, |row| {
@@ -334,7 +334,7 @@ struct QuestionRow {
     detail: String,
     options: String,
     default: Option<String>,
-    asked_by_task: Option<i64>,
+    asked_by_unit: Option<i64>,
     asked_by_attempt: Option<u32>,
     created_at: i64,
     resolved_at: Option<i64>,
@@ -353,7 +353,7 @@ impl QuestionRow {
             detail: row.get(3)?,
             options: row.get(4)?,
             default: row.get(5)?,
-            asked_by_task: row.get(6)?,
+            asked_by_unit: row.get(6)?,
             asked_by_attempt: row.get(7)?,
             created_at: row.get(8)?,
             resolved_at: row.get(9)?,
@@ -393,9 +393,9 @@ impl QuestionRow {
                 ));
             }
         };
-        let asked_by = match (self.asked_by_task, self.asked_by_attempt) {
-            (Some(task), Some(attempt)) => Some(AskedBy {
-                task: TaskId(task),
+        let asked_by = match (self.asked_by_unit, self.asked_by_attempt) {
+            (Some(unit), Some(attempt)) => Some(AskedBy {
+                unit: UnitId(unit),
                 attempt,
             }),
             _ => None,

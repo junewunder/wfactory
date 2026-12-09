@@ -25,7 +25,8 @@ pub use crate::promised::{
 };
 pub use crate::scripted::{Call, NOT_SCRIPTED, OnStart, OnStop, Scripted};
 pub use crate::service::{
-    InstallError, Installed, LOOK_AGAIN_EXIT, Lingering, RESTART_AFTER_SECS, Service, unit_text,
+    InstallError, Installed, LOOK_AGAIN_EXIT, Lingering, RESTART_AFTER_SECS, Service,
+    systemd_unit_text,
 };
 pub use crate::show::{HELD_PROPERTY, SHOWN_PROPERTIES, parse_held, parse_show};
 pub use crate::systemd::{DEFAULT_LIMIT, STOP_TIMED_OUT_KILLS, Systemd};

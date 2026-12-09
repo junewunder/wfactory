@@ -1,58 +1,58 @@
 use machines::Illegal;
-use machines::task::State;
+use machines::unit::State;
 
 use crate::{
     CandidateId, LABEL_NAME_RULE, OPTION_KEY_RULE, On, QUESTION_NAME_RULE, QuestionId, QuestionRef,
-    SCHEDULE_NAME_RULE, TaskId,
+    SCHEDULE_NAME_RULE, UnitId,
 };
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
-    #[error("task {0}: no such task")]
-    NoSuchTask(TaskId),
-    #[error("a task needs a title that is not empty")]
+    #[error("unit {0}: no such unit")]
+    NoSuchUnit(UnitId),
+    #[error("a unit needs a title that is not empty")]
     EmptyTitle,
-    #[error("a task needs a kind that is not empty")]
+    #[error("a unit needs a kind that is not empty")]
     EmptyKind,
     #[error(
-        "a task starts from a full commit id, 40 or 64 lowercase hex digits, and {0:?} is not one: resolve it in the checkout first"
+        "a unit starts from a full commit id, 40 or 64 lowercase hex digits, and {0:?} is not one: resolve it in the checkout first"
     )]
     NotACommitId(String),
-    #[error("a task's key names what it is about, such as mage/fireball, and cannot be empty")]
+    #[error("a unit's key names what it is about, such as mage/fireball, and cannot be empty")]
     EmptyKey,
     #[error("{0:?} is not a label name: {LABEL_NAME_RULE}")]
     BadLabelName(String),
     #[error(transparent)]
     Illegal(#[from] Illegal),
-    #[error("task {id}: attempt {attempt} no longer holds it (now at attempt {current}, {state})")]
+    #[error("unit {id}: attempt {attempt} no longer holds it (now at attempt {current}, {state})")]
     Stale {
-        id: TaskId,
+        id: UnitId,
         attempt: u32,
         current: u32,
         state: State,
     },
-    #[error("task {id}: column {column} holds {value:?}, which is not a valid value")]
+    #[error("unit {id}: column {column} holds {value:?}, which is not a valid value")]
     Corrupt {
-        id: TaskId,
+        id: UnitId,
         column: &'static str,
         value: String,
     },
     #[error("the lease length must be positive and fit in a timestamp, got {ttl}")]
     BadTtl { ttl: jiff::SignedDuration },
-    #[error("task {id}: entering claimed by {event} needs a holder and a lease")]
+    #[error("unit {id}: entering claimed by {event} needs a holder and a lease")]
     ClaimWithoutLease {
-        id: TaskId,
-        event: machines::task::Event,
+        id: UnitId,
+        event: machines::unit::Event,
     },
-    #[error("task {id}: entering {state} by {event} needs a candidate")]
+    #[error("unit {id}: entering {state} by {event} needs a candidate")]
     LandingWithoutCandidate {
-        id: TaskId,
-        event: machines::task::Event,
+        id: UnitId,
+        event: machines::unit::Event,
         state: State,
     },
-    #[error("task {id}: candidate {candidate} is no longer being landed (the task is {state})")]
+    #[error("unit {id}: candidate {candidate} is no longer being landed (the unit is {state})")]
     NotLanding {
-        id: TaskId,
+        id: UnitId,
         candidate: CandidateId,
         state: State,
     },
@@ -129,21 +129,21 @@ pub enum Error {
         column: &'static str,
         value: String,
     },
-    #[error("task {id} {title:?} cannot need itself")]
-    NeedsItself { id: TaskId, title: String },
+    #[error("unit {id} {title:?} cannot need itself")]
+    NeedsItself { id: UnitId, title: String },
     #[error(
-        "task {id} {title:?} cannot need task {on} {on_title:?}: task {on} already needs task {id}, directly or through other tasks, so neither could ever start"
+        "unit {id} {title:?} cannot need unit {on} {on_title:?}: unit {on} already needs unit {id}, directly or through other units, so neither could ever start"
     )]
     NeedCycle {
-        id: TaskId,
+        id: UnitId,
         title: String,
-        on: TaskId,
+        on: UnitId,
         on_title: String,
     },
-    #[error("task {id} already needs {on}")]
-    AlreadyNeeds { id: TaskId, on: On },
-    #[error("task {id} does not need {on}")]
-    NoSuchNeed { id: TaskId, on: On },
+    #[error("unit {id} already needs {on}")]
+    AlreadyNeeds { id: UnitId, on: On },
+    #[error("unit {id} does not need {on}")]
+    NoSuchNeed { id: UnitId, on: On },
     #[error("{0:?} is not a scheduled function's name: {SCHEDULE_NAME_RULE}")]
     BadScheduleName(String),
     #[error(

@@ -30,7 +30,7 @@ fn add(harness: &Harness) {
         .add(
             "fix the greeting",
             "Make the greeting say hello, world.",
-            "task",
+            "unit",
             harness.clock.now(),
         )
         .unwrap();
@@ -47,7 +47,7 @@ fn the_factorys_prepare_runs_in_every_lane_and_landing_work_tree_with_a_folder_k
     setup.prepare = Some(note_the_tree);
     let settled = lane::work(
         &mut setup,
-        &Programs::new().with("task", fix_and_hand_off),
+        &Programs::new().with("unit", fix_and_hand_off),
         Mode::Once,
     )
     .unwrap();
@@ -59,7 +59,7 @@ fn the_factorys_prepare_runs_in_every_lane_and_landing_work_tree_with_a_folder_k
     let landed = lane::land_queue(&mut setup, lane::serial, Mode::UntilEmpty).unwrap();
     assert_eq!(landed[0].outcome_name(), "landed");
     assert_eq!(remote_file(&harness, GREETING), "hello, world");
-    let id = tracker::TaskId(1);
+    let id = tracker::UnitId(1);
     assert_eq!(
         *PREPARED.lock().unwrap(),
         [
@@ -80,7 +80,7 @@ fn the_factorys_prepare_runs_in_every_lane_and_landing_work_tree_with_a_folder_k
 }
 
 #[test]
-fn a_work_tree_the_factory_cannot_prepare_escalates_the_task_without_a_session() {
+fn a_work_tree_the_factory_cannot_prepare_escalates_the_unit_without_a_session() {
     let harness = Harness::new();
     add(&harness);
     let mut store = harness.store();
@@ -88,7 +88,7 @@ fn a_work_tree_the_factory_cannot_prepare_escalates_the_task_without_a_session()
     setup.prepare = Some(refuse_the_tree);
     let settled = lane::work(
         &mut setup,
-        &Programs::new().with("task", fix_and_hand_off),
+        &Programs::new().with("unit", fix_and_hand_off),
         Mode::Once,
     )
     .unwrap();

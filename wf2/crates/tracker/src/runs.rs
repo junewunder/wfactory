@@ -5,7 +5,7 @@ use rusqlite::{Connection, OptionalExtension, Row, params};
 use serde::Serialize;
 use store::Store;
 
-use crate::{Error, LabelFilter, TaskId};
+use crate::{Error, LabelFilter, UnitId};
 
 pub const DEFAULT_GRACE: SignedDuration = SignedDuration::from_mins(20);
 pub const LANE_HOLDER_PREFIX: &str = "lane-";
@@ -274,16 +274,16 @@ impl<'store> Runs<'store> {
 
     pub fn do_not_count(
         &mut self,
-        task: TaskId,
+        unit: UnitId,
         attempt: u32,
         why: &str,
         now: Timestamp,
     ) -> Result<bool, Error> {
         let change = self.store.change()?;
-        let written = mark_not_counted(change.sql(), task, attempt, why, now)?;
+        let written = mark_not_counted(change.sql(), unit, attempt, why, now)?;
         change.commit()?;
         if written {
-            log_not_counted(task, attempt, why);
+            log_not_counted(unit, attempt, why);
         }
         Ok(written)
     }
@@ -291,25 +291,25 @@ impl<'store> Runs<'store> {
 
 pub(crate) fn mark_not_counted(
     conn: &Connection,
-    task: TaskId,
+    unit: UnitId,
     attempt: u32,
     why: &str,
     now: Timestamp,
 ) -> Result<bool, Error> {
     Ok(conn.execute(
-        "INSERT INTO attempt_not_counted (task, attempt, why, at) VALUES (?1, ?2, ?3, ?4)
-         ON CONFLICT (task, attempt) DO NOTHING",
-        params![task.0, attempt, why, now.as_millisecond()],
+        "INSERT INTO attempt_not_counted (unit, attempt, why, at) VALUES (?1, ?2, ?3, ?4)
+         ON CONFLICT (unit, attempt) DO NOTHING",
+        params![unit.0, attempt, why, now.as_millisecond()],
     )? == 1)
 }
 
-pub(crate) fn log_not_counted(task: TaskId, attempt: u32, why: &str) {
+pub(crate) fn log_not_counted(unit: UnitId, attempt: u32, why: &str) {
     tracing::info!(
-        name: "task.attempt_not_counted",
-        task = task.0,
+        name: "unit.attempt_not_counted",
+        unit = unit.0,
         attempt,
         why,
-        "task.attempt_not_counted"
+        "unit.attempt_not_counted"
     );
 }
 
@@ -317,20 +317,20 @@ fn grace_millis(grace: SignedDuration) -> i64 {
     i64::try_from(grace.as_millis()).unwrap_or(i64::MAX).max(0)
 }
 
-pub fn not_counted(conn: &Connection, task: TaskId, attempt: u32) -> Result<Option<String>, Error> {
+pub fn not_counted(conn: &Connection, unit: UnitId, attempt: u32) -> Result<Option<String>, Error> {
     Ok(conn
         .query_row(
-            "SELECT why FROM attempt_not_counted WHERE task = ?1 AND attempt = ?2",
-            params![task.0, attempt],
+            "SELECT why FROM attempt_not_counted WHERE unit = ?1 AND attempt = ?2",
+            params![unit.0, attempt],
             |row| row.get(0),
         )
         .optional()?)
 }
 
-pub fn counted_attempts(conn: &Connection, task: TaskId, attempt: u32) -> Result<u32, Error> {
+pub fn counted_attempts(conn: &Connection, unit: UnitId, attempt: u32) -> Result<u32, Error> {
     let not: i64 = conn.query_row(
-        "SELECT count(*) FROM attempt_not_counted WHERE task = ?1 AND attempt <= ?2",
-        params![task.0, attempt],
+        "SELECT count(*) FROM attempt_not_counted WHERE unit = ?1 AND attempt <= ?2",
+        params![unit.0, attempt],
         |row| row.get(0),
     )?;
     Ok(attempt.saturating_sub(u32::try_from(not).unwrap_or(u32::MAX)))
@@ -343,11 +343,11 @@ pub fn median_finished_attempt(
     let mut lengths: Vec<i64> = conn
         .prepare(
             "SELECT ended.at - claimed.at FROM transition AS claimed
-             JOIN task ON task.id = claimed.subject
-             JOIN transition AS ended ON ended.machine = 'task' AND ended.subject = claimed.subject
+             JOIN unit ON unit.id = claimed.subject
+             JOIN transition AS ended ON ended.machine = 'unit' AND ended.subject = claimed.subject
                AND ended.from_state = 'claimed' AND ended.event IN ('finish', 'hand_off')
                AND json_extract(ended.detail, '$.attempt') = json_extract(claimed.detail, '$.attempt')
-             WHERE claimed.machine = 'task' AND claimed.event = 'claim' AND task.kind = ?1",
+             WHERE claimed.machine = 'unit' AND claimed.event = 'claim' AND unit.kind = ?1",
         )?
         .query_map(params![kind], |row| row.get(0))?
         .collect::<Result<_, _>>()?;
@@ -366,7 +366,7 @@ pub fn median_finished_attempt(
 
 pub fn queued_kinds(conn: &Connection) -> Result<Vec<String>, Error> {
     Ok(conn
-        .prepare("SELECT DISTINCT kind FROM task WHERE state = 'queued' ORDER BY kind")?
+        .prepare("SELECT DISTINCT kind FROM unit WHERE state = 'queued' ORDER BY kind")?
         .query_map([], |row| row.get(0))?
         .collect::<Result<_, _>>()?)
 }

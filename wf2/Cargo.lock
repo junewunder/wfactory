@@ -824,7 +824,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "test-units"
+name = "test-services"
 version = "0.1.0"
 
 [[package]]
@@ -919,7 +919,7 @@ dependencies = [
  "serde",
  "serde_json",
  "tempfile",
- "test-units",
+ "test-services",
  "wf",
 ]
 

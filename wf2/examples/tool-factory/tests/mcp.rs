@@ -13,7 +13,7 @@ fn factory(state_dir: &Path, args: &[&str]) -> Output {
     Command::new(FACTORY)
         .args(args)
         .env("WF_STATE_DIR", state_dir)
-        .env_remove("WF_TASK")
+        .env_remove("WF_UNIT")
         .env_remove("WF_ATTEMPT")
         .env_remove("WF_EFFECT")
         .output()
@@ -45,7 +45,7 @@ impl Session {
         assert!(added.status.success(), "{added:?}");
         let claimed = factory(&state_dir, &["tracker", "claim", "--holder", "lane"]);
         assert!(claimed.status.success(), "{claimed:?}");
-        let work_tree = state_dir.join("work").join("task-1-a1");
+        let work_tree = state_dir.join("work").join("unit-1-a1");
         std::fs::create_dir_all(work_tree.join(".wf-gathered")).unwrap();
         std::fs::write(
             work_tree.join(".wf-gathered").join("inputs.md"),
@@ -97,7 +97,7 @@ impl Session {
         input["read_first"] = json!([{"name": "inputs.md", "bytes": 13}]);
         self.sql()
             .execute(
-                "INSERT INTO effect (task, attempt, seq, kind, input, started_at) VALUES (1, 1, ?1, 'session', ?2, 0)",
+                "INSERT INTO effect (unit, attempt, seq, kind, input, started_at) VALUES (1, 1, ?1, 'session', ?2, 0)",
                 rusqlite::params![seq, input.to_string()],
             )
             .unwrap();
@@ -123,7 +123,7 @@ impl Session {
         let mut child = Command::new(FACTORY)
             .arg("mcp")
             .env("WF_STATE_DIR", &self.state_dir)
-            .env("WF_TASK", "1")
+            .env("WF_UNIT", "1")
             .env("WF_ATTEMPT", "1")
             .env("WF_EFFECT", effect.to_string())
             .stdin(Stdio::piped())
@@ -269,7 +269,7 @@ fn a_submit_over_mcp_records_exactly_what_the_cli_submit_records() {
     assert!(!refused, "{text}");
     assert_eq!(
         text,
-        "recorded hands_back for task 1 at attempt 1: the session is over, so stop now"
+        "recorded hands_back for unit 1 at attempt 1: the session is over, so stop now"
     );
     let cli = Command::new(FACTORY)
         .args([
@@ -280,7 +280,7 @@ fn a_submit_over_mcp_records_exactly_what_the_cli_submit_records() {
             "the network is down",
         ])
         .env("WF_STATE_DIR", &session.state_dir)
-        .env("WF_TASK", "1")
+        .env("WF_UNIT", "1")
         .env("WF_ATTEMPT", "1")
         .env("WF_EFFECT", "2")
         .output()
@@ -332,7 +332,7 @@ fn a_submit_after_the_session_step_ended_is_refused() {
     assert!(refused);
     assert_eq!(
         text,
-        "this session's task has moved on: nothing was recorded"
+        "this session's unit has moved on: nothing was recorded"
     );
 }
 
@@ -379,7 +379,7 @@ fn run_check_runs_the_named_check_as_a_job_under_its_limit_and_writes_no_step() 
             "log",
             "--json",
             "--sql",
-            "SELECT json_extract(fields, '$.check') AS tried, json_extract(fields, '$.verdict') AS verdict, json_extract(fields, '$.task') AS task FROM event WHERE name = 'check.tried' ORDER BY id",
+            "SELECT json_extract(fields, '$.check') AS tried, json_extract(fields, '$.verdict') AS verdict, json_extract(fields, '$.unit') AS unit FROM event WHERE name = 'check.tried' ORDER BY id",
         ],
     );
     assert!(logged.status.success(), "{logged:?}");
@@ -387,9 +387,9 @@ fn run_check_runs_the_named_check_as_a_job_under_its_limit_and_writes_no_step() 
     assert_eq!(
         rows,
         json!([
-            {"tried": "passes", "verdict": "pass", "task": 1},
-            {"tried": "fails", "verdict": "fail", "task": 1},
-            {"tried": "slow", "verdict": "fail", "task": 1}
+            {"tried": "passes", "verdict": "pass", "unit": 1},
+            {"tried": "fails", "verdict": "fail", "unit": 1},
+            {"tried": "slow", "verdict": "fail", "unit": 1}
         ])
     );
     let spans = factory(
@@ -437,14 +437,14 @@ fn read_inputs_returns_each_gathered_file_under_its_path() {
 }
 
 #[test]
-fn a_factory_tool_is_called_with_the_task_and_its_work_tree() {
+fn a_factory_tool_is_called_with_the_unit_and_its_work_tree() {
     let session = Session::new();
     let mut mcp = session.mcp(1);
     let (refused, text) = mcp.call("count_lines", json!({"path": "notes.txt"}));
     assert!(!refused, "{text}");
     assert_eq!(
         text,
-        "notes.txt has 3 lines, in the work tree of task 1 (count the words) at attempt 1"
+        "notes.txt has 3 lines, in the work tree of unit 1 (count the words) at attempt 1"
     );
     let (refused, text) = mcp.call("count_lines", json!({"path": "missing.txt"}));
     assert!(refused);
@@ -484,12 +484,12 @@ fn mcp_without_its_session_or_for_a_step_that_is_not_an_open_session_says_why() 
     assert!(
         String::from_utf8(bare.stderr)
             .unwrap()
-            .contains("WF_TASK, WF_ATTEMPT and WF_EFFECT are not all set")
+            .contains("WF_UNIT, WF_ATTEMPT and WF_EFFECT are not all set")
     );
     let stale = Command::new(FACTORY)
         .arg("mcp")
         .env("WF_STATE_DIR", &session.state_dir)
-        .env("WF_TASK", "1")
+        .env("WF_UNIT", "1")
         .env("WF_ATTEMPT", "1")
         .env("WF_EFFECT", "99")
         .stdin(Stdio::null())
@@ -499,7 +499,7 @@ fn mcp_without_its_session_or_for_a_step_that_is_not_an_open_session_says_why() 
     assert!(
         String::from_utf8(stale.stderr)
             .unwrap()
-            .contains("this session's task has moved on")
+            .contains("this session's unit has moved on")
     );
 }
 
@@ -551,7 +551,7 @@ fn a_reviews_server_offers_a_submit_of_pass_or_fix_only() {
     session
         .sql()
         .execute(
-            "INSERT INTO effect (task, attempt, seq, kind, input, started_at) VALUES (1, 1, 3, 'review', ?1, 0)",
+            "INSERT INTO effect (unit, attempt, seq, kind, input, started_at) VALUES (1, 1, 3, 'review', ?1, 0)",
             [input.to_string()],
         )
         .unwrap();

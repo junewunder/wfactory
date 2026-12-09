@@ -11,14 +11,14 @@ use jiff::SignedDuration;
 use jobs::{Jobs, Request};
 use lane::{Clock, Cx, Error, Mode, Outcome, Programs, Stop, Verdict};
 use machines::Machine;
-use machines::task::State;
+use machines::unit::State;
 use os::Observed;
 use support::{Harness, SessionPlan, ask, check, exited, outcome_of, outcome_of_land, starts_of};
-use tracker::{Task, Tracker};
+use tracker::{Tracker, Unit};
 
-fn write_and_land(cx: &mut Cx<'_>, task: &Task) -> Result<Outcome, Stop> {
+fn write_and_land(cx: &mut Cx<'_>, unit: &Unit) -> Result<Outcome, Stop> {
     let workspace = cx.workspace()?;
-    let candidate = match outcome_of(cx.session(&workspace, &ask(&task.body))?) {
+    let candidate = match outcome_of(cx.session(&workspace, &ask(&unit.body))?) {
         Ok(outcome) => return Ok(outcome),
         Err(lane::Said::Done { candidate, .. }) => candidate,
         Err(other) => unreachable!("{other:?}"),
@@ -32,7 +32,7 @@ fn write_and_land(cx: &mut Cx<'_>, task: &Task) -> Result<Outcome, Stop> {
 }
 
 fn programs() -> Programs {
-    Programs::new().with("task", write_and_land)
+    Programs::new().with("unit", write_and_land)
 }
 
 fn add(harness: &Harness, title: &str, kind: &str) {
@@ -41,7 +41,7 @@ fn add(harness: &Harness, title: &str, kind: &str) {
         .unwrap();
 }
 
-fn tasks(harness: &Harness) -> Vec<Task> {
+fn units(harness: &Harness) -> Vec<Unit> {
     Tracker::new(&mut harness.store()).list(None).unwrap()
 }
 
@@ -60,7 +60,7 @@ fn a_queue_of_three_is_worked_to_empty_in_order() {
     let harness = Harness::new();
     harness.check_ends("suite", vec![exited(0)]);
     for name in ["a", "b", "c"] {
-        add(&harness, name, "task");
+        add(&harness, name, "unit");
         harness.plan(SessionPlan::writes(&format!("{name}.txt"), name));
     }
     let settled = work(&harness, Mode::UntilEmpty);
@@ -71,10 +71,10 @@ fn a_queue_of_three_is_worked_to_empty_in_order() {
             .all(|one| matches!(one.ended, Ok(Outcome::Landed(_)))),
         "{settled:?}"
     );
-    assert!(tasks(&harness).iter().all(|task| task.state == State::Done));
+    assert!(units(&harness).iter().all(|unit| unit.state == State::Done));
     assert_eq!(
         support::git(&harness.origin, &["log", "--format=%s", "main"]),
-        "task 3: c\ntask 2: b\ntask 1: a\nseed"
+        "unit 3: c\nunit 2: b\nunit 1: a\nseed"
     );
     assert!(work(&harness, Mode::UntilEmpty).is_empty());
 }
@@ -84,33 +84,33 @@ fn a_kind_with_no_program_is_escalated_and_the_lane_carries_on() {
     let harness = Harness::new();
     harness.check_ends("suite", vec![exited(0)]);
     add(&harness, "review it", "review");
-    add(&harness, "a", "task");
+    add(&harness, "a", "unit");
     harness.plan(SessionPlan::writes("a.txt", "a"));
     let settled = work(&harness, Mode::UntilEmpty);
     assert!(
         matches!(&settled[0].ended, Err(Stop::NoProgram { kind }) if kind == "review"),
         "{settled:?}"
     );
-    let (task, transitions) = Tracker::new(&mut harness.store())
-        .show(tracker::TaskId(1))
+    let (unit, transitions) = Tracker::new(&mut harness.store())
+        .show(tracker::UnitId(1))
         .unwrap();
-    assert_eq!(task.state, State::Stuck);
+    assert_eq!(unit.state, State::Stuck);
     assert_eq!(
         transitions.last().unwrap().note,
         "no program for kind review"
     );
-    assert_eq!(tasks(&harness)[1].state, State::Done);
+    assert_eq!(units(&harness)[1].state, State::Done);
 }
 
 #[test]
-fn once_works_one_task_and_returns() {
+fn once_works_one_unit_and_returns() {
     let harness = Harness::new();
     harness.check_ends("suite", vec![exited(0)]);
-    add(&harness, "a", "task");
-    add(&harness, "b", "task");
+    add(&harness, "a", "unit");
+    add(&harness, "b", "unit");
     harness.plan(SessionPlan::writes("a.txt", "a"));
     assert_eq!(work(&harness, Mode::Once).len(), 1);
-    let states: Vec<State> = tasks(&harness).iter().map(|task| task.state).collect();
+    let states: Vec<State> = units(&harness).iter().map(|unit| unit.state).collect();
     assert_eq!(states, [State::Done, State::Queued]);
 }
 
@@ -118,8 +118,8 @@ fn once_works_one_task_and_returns() {
 fn after_a_crash_mid_session_the_next_lane_resumes_that_attempt_before_claiming_another() {
     let harness = Harness::new();
     harness.check_ends("suite", vec![exited(0)]);
-    add(&harness, "a", "task");
-    add(&harness, "b", "task");
+    add(&harness, "a", "unit");
+    add(&harness, "b", "unit");
     harness.plan(SessionPlan {
         then: vec![Observed::Running { pid: 3 }, exited(0)],
         ..SessionPlan::writes("a.txt", "a")
@@ -136,19 +136,19 @@ fn after_a_crash_mid_session_the_next_lane_resumes_that_attempt_before_claiming_
     harness.plan(SessionPlan::writes("b.txt", "b"));
     let settled = work(&harness, Mode::UntilEmpty);
     assert_eq!(settled.len(), 2);
-    let worked: Vec<(i64, u32)> = tasks(&harness)
+    let worked: Vec<(i64, u32)> = units(&harness)
         .iter()
-        .map(|task| (task.id.0, task.attempt))
+        .map(|unit| (unit.id.0, unit.attempt))
         .collect();
     assert_eq!(worked, [(1, 1), (2, 1)]);
-    assert!(tasks(&harness).iter().all(|task| task.state == State::Done));
+    assert!(units(&harness).iter().all(|unit| unit.state == State::Done));
     let sessions = starts_of(&harness, "claude");
     assert_eq!(sessions.len(), 2);
-    assert!(sessions[0].dir.ends_with("task-1-a1"));
-    assert!(sessions[1].dir.ends_with("task-2-a1"));
+    assert!(sessions[0].dir.ends_with("unit-1-a1"));
+    assert!(sessions[1].dir.ends_with("unit-2-a1"));
     assert_eq!(
         support::git(&harness.origin, &["log", "--format=%s", "main"]),
-        "task 2: b\ntask 1: a\nseed"
+        "unit 2: b\nunit 1: a\nseed"
     );
 }
 
@@ -175,7 +175,7 @@ fn tidy_stops_and_removes_what_a_lapsed_attempt_left_and_keeps_the_live_one() {
     let harness = Harness::new();
     harness.check_ends("sleeper", vec![Observed::Running { pid: 9 }]);
     harness.os.on_stop(|_| Some(Observed::Absent));
-    add(&harness, "a", "task");
+    add(&harness, "a", "unit");
     let mut store = harness.store();
     let old = harness.claim_next("old");
     let old_tree = {
@@ -216,7 +216,7 @@ fn tidy_stops_and_removes_what_a_lapsed_attempt_left_and_keeps_the_live_one() {
     assert_eq!(harness.os.stops(), vec![jobs[0].name.clone()]);
     assert!(!old_tree.exists());
     assert!(new_tree.is_dir());
-    assert!(!support::git(&harness.root, &["worktree", "list"]).contains("task-1-a1"));
+    assert!(!support::git(&harness.root, &["worktree", "list"]).contains("unit-1-a1"));
     assert_eq!(capture.named("tidy.stopped").len(), 1);
     assert_eq!(capture.named("tidy.removed").len(), 1);
 }
@@ -224,7 +224,7 @@ fn tidy_stops_and_removes_what_a_lapsed_attempt_left_and_keeps_the_live_one() {
 #[test]
 fn tidy_waits_for_whoever_holds_the_trees_lock_before_it_touches_a_tree() {
     let harness = Harness::new();
-    add(&harness, "a", "task");
+    add(&harness, "a", "unit");
     let mut store = harness.store();
     let claim = harness.claim_next("lane");
     let tree = {
@@ -234,7 +234,7 @@ fn tidy_waits_for_whoever_holds_the_trees_lock_before_it_touches_a_tree() {
     std::fs::write(tree.join("left.txt"), "left by the lane").unwrap();
     Tracker::new(&mut store)
         .release(
-            claim.task.id,
+            claim.unit.id,
             claim.attempt,
             "handed back",
             harness.clock.now(),
@@ -266,7 +266,7 @@ fn tidy_waits_for_whoever_holds_the_trees_lock_before_it_touches_a_tree() {
     assert!(!tree.exists());
     let kept = support::git(
         &harness.root,
-        &["show", "--name-only", "--format=", "wf/task-1"],
+        &["show", "--name-only", "--format=", "wf/unit-1"],
     );
     assert!(kept.contains("left.txt"), "{kept}");
 }
@@ -276,7 +276,7 @@ fn tidy_leaves_a_job_it_already_asked_to_stop_alone_until_it_is_gone() {
     let harness = Harness::new();
     harness.check_ends("sleeper", vec![Observed::Running { pid: 9 }]);
     harness.os.on_stop(|_| None);
-    add(&harness, "a", "task");
+    add(&harness, "a", "unit");
     let mut store = harness.store();
     let lapsed = harness.claim_next("lane");
     let tree = {
@@ -315,16 +315,16 @@ fn a_second_lane_by_the_same_name_is_refused_until_the_first_is_gone() {
 static TOLD: std::sync::Mutex<Vec<Option<lane::PreviousAttempt>>> =
     std::sync::Mutex::new(Vec::new());
 
-fn told_and_land(cx: &mut Cx<'_>, task: &Task) -> Result<Outcome, Stop> {
+fn told_and_land(cx: &mut Cx<'_>, unit: &Unit) -> Result<Outcome, Stop> {
     TOLD.lock().unwrap().push(cx.previous_attempt()?);
-    write_and_land(cx, task)
+    write_and_land(cx, unit)
 }
 
 #[test]
 fn the_next_attempt_starts_from_the_work_a_handed_back_attempt_left_and_is_told_how_it_ended() {
     let harness = Harness::new();
     harness.check_ends("suite", vec![exited(0)]);
-    add(&harness, "a", "task");
+    add(&harness, "a", "unit");
     harness.plan(SessionPlan {
         writes: vec![(String::from("half.txt"), String::from("half"))],
         ..SessionPlan::says(lane::Submitted::HandsBack, "ran out of road")
@@ -336,7 +336,7 @@ fn the_next_attempt_starts_from_the_work_a_handed_back_attempt_left_and_is_told_
     let mut store = harness.store();
     let settled = lane::work(
         &mut harness.setup(&mut store, &harness.worker),
-        &Programs::new().with("task", told_and_land),
+        &Programs::new().with("unit", told_and_land),
         Mode::UntilEmpty,
     )
     .unwrap();
@@ -367,7 +367,7 @@ fn tidy_commits_the_work_a_lapsed_attempt_left_once_its_jobs_are_gone_then_remov
     let harness = Harness::new();
     harness.check_ends("sleeper", vec![Observed::Running { pid: 9 }]);
     harness.os.on_stop(|_| None);
-    add(&harness, "a", "task");
+    add(&harness, "a", "unit");
     let mut store = harness.store();
     let lapsed = harness.claim_next("lane");
     let tree = {
@@ -391,11 +391,11 @@ fn tidy_commits_the_work_a_lapsed_attempt_left_once_its_jobs_are_gone_then_remov
     assert_eq!(second.removed, vec![tree.clone()]);
     assert!(!tree.exists());
     assert_eq!(
-        support::git(&harness.root, &["log", "-1", "--format=%B", "wf/task-1"]),
-        "task 1: a\n\nWork left by attempt 1, whose claim ended."
+        support::git(&harness.root, &["log", "-1", "--format=%B", "wf/unit-1"]),
+        "unit 1: a\n\nWork left by attempt 1, whose claim ended."
     );
     assert_eq!(
-        support::git(&harness.root, &["show", "wf/task-1:half.txt"]),
+        support::git(&harness.root, &["show", "wf/unit-1:half.txt"]),
         "half"
     );
 }
@@ -403,7 +403,7 @@ fn tidy_commits_the_work_a_lapsed_attempt_left_once_its_jobs_are_gone_then_remov
 #[test]
 fn a_new_attempt_that_takes_the_branch_from_a_lapsed_tree_keeps_the_work_left_in_it() {
     let harness = Harness::new();
-    add(&harness, "a", "task");
+    add(&harness, "a", "unit");
     let mut store = harness.store();
     let lapsed = harness.claim_next("old");
     let old_tree = {
@@ -423,8 +423,8 @@ fn a_new_attempt_that_takes_the_branch_from_a_lapsed_tree_keeps_the_work_left_in
         "half"
     );
     assert_eq!(
-        support::git(&harness.root, &["log", "-1", "--format=%B", "wf/task-1"]),
-        "task 1: a\n\nWork left by attempt 1, kept when attempt 2 took the branch."
+        support::git(&harness.root, &["log", "-1", "--format=%B", "wf/unit-1"]),
+        "unit 1: a\n\nWork left by attempt 1, kept when attempt 2 took the branch."
     );
 }
 
@@ -492,7 +492,7 @@ fn a_lane_that_slept_past_its_lease_keeps_its_claim_and_its_session_and_lands() 
     harness.check_ends("suite", vec![exited(0)]);
     harness.os.on_stop(|_| Some(Observed::Absent));
     let _name = lane::hold_name(&harness.state_dir, "lane").unwrap();
-    add(&harness, "a", "task");
+    add(&harness, "a", "unit");
     let mut running = vec![Observed::Running { pid: 7 }; 4];
     running.push(exited(0));
     harness.plan(SessionPlan {
@@ -511,7 +511,7 @@ fn a_lane_that_slept_past_its_lease_keeps_its_claim_and_its_session_and_lands() 
             .unwrap();
         lane::submit(
             &mut store,
-            tracker::TaskId(1),
+            tracker::UnitId(1),
             1,
             session,
             lane::Submitted::Done,
@@ -530,24 +530,24 @@ fn a_lane_that_slept_past_its_lease_keeps_its_claim_and_its_session_and_lands() 
     assert!(capture.named("tidy.removed").is_empty());
     assert!(
         capture
-            .named("task.lapsed_holder_alive")
+            .named("unit.lapsed_holder_alive")
             .iter()
             .any(|fields| fields["holder"] == "lane")
     );
-    let (task, transitions) = Tracker::new(&mut harness.store())
-        .show(tracker::TaskId(1))
+    let (unit, transitions) = Tracker::new(&mut harness.store())
+        .show(tracker::UnitId(1))
         .unwrap();
-    assert_eq!((task.state, task.attempt), (State::Done, 1));
+    assert_eq!((unit.state, unit.attempt), (State::Done, 1));
     assert!(
         transitions
             .iter()
-            .any(|row| row.event == machines::task::Event::Renew && row.at >= woke),
+            .any(|row| row.event == machines::unit::Event::Renew && row.at >= woke),
         "{transitions:?}"
     );
     assert!(
         transitions
             .iter()
-            .all(|row| row.event != machines::task::Event::Expire && row.attempt == 1),
+            .all(|row| row.event != machines::unit::Event::Expire && row.attempt == 1),
         "{transitions:?}"
     );
     assert_eq!(support::remote_file(&harness, "a.txt"), "a");
@@ -559,7 +559,7 @@ fn a_lapsed_claim_whose_lane_is_gone_is_expired_by_the_lander_and_its_left_work_
     harness.check_ends("sleeper", vec![Observed::Running { pid: 9 }]);
     harness.os.on_stop(|_| Some(Observed::Absent));
     drop(lane::hold_name(&harness.state_dir, "dead").unwrap());
-    add(&harness, "a", "task");
+    add(&harness, "a", "unit");
     let mut store = harness.store();
     let claim = harness.claim_next("dead");
     let tree = {
@@ -575,19 +575,19 @@ fn a_lapsed_claim_whose_lane_is_gone_is_expired_by_the_lander_and_its_left_work_
             .unwrap()
             .is_empty()
     );
-    let (task, transitions) = Tracker::new(&mut harness.store())
-        .show(tracker::TaskId(1))
+    let (unit, transitions) = Tracker::new(&mut harness.store())
+        .show(tracker::UnitId(1))
         .unwrap();
-    assert_eq!((task.state, task.attempt), (State::Queued, 1));
+    assert_eq!((unit.state, unit.attempt), (State::Queued, 1));
     let last = transitions.last().unwrap();
     assert_eq!(
         (last.event, last.actor.as_str(), last.note.as_str()),
-        (machines::task::Event::Expire, "tracker", "lease expired")
+        (machines::unit::Event::Expire, "tracker", "lease expired")
     );
     assert_eq!(harness.os.stops().len(), 1);
     assert!(!tree.exists());
     assert_eq!(
-        support::git(&harness.root, &["show", "wf/task-1:half.txt"]),
+        support::git(&harness.root, &["show", "wf/unit-1:half.txt"]),
         "half"
     );
 }
@@ -596,7 +596,7 @@ fn a_lapsed_claim_whose_lane_is_gone_is_expired_by_the_lander_and_its_left_work_
 fn a_claim_whose_lane_is_gone_but_whose_lease_holds_waits_for_that_lane_to_start_again() {
     let harness = Harness::new();
     harness.check_ends("suite", vec![exited(0)]);
-    add(&harness, "a", "task");
+    add(&harness, "a", "unit");
     let claim = harness.claim_next("lane");
     harness.clock.advance(SignedDuration::from_mins(10));
     another_lane_and_the_lander_pass(
@@ -606,12 +606,12 @@ fn a_claim_whose_lane_is_gone_but_whose_lease_holds_waits_for_that_lane_to_start
         &harness.root,
         &harness.state_dir,
     );
-    assert_eq!(harness.task(&claim).state, State::Claimed);
+    assert_eq!(harness.unit(&claim).state, State::Claimed);
     assert!(harness.os.stops().is_empty());
     let _name = lane::hold_name(&harness.state_dir, "lane").unwrap();
     harness.plan(SessionPlan::writes("a.txt", "a"));
     let settled = work(&harness, Mode::Once);
-    assert_eq!((settled[0].task, settled[0].attempt), (claim.task.id, 1));
+    assert_eq!((settled[0].unit, settled[0].attempt), (claim.unit.id, 1));
     assert!(
         matches!(settled[0].ended, Ok(Outcome::Landed(_))),
         "{settled:?}"
@@ -622,13 +622,13 @@ fn a_claim_whose_lane_is_gone_but_whose_lease_holds_waits_for_that_lane_to_start
 fn a_lane_started_again_after_its_lease_lapsed_resumes_its_claim_if_nobody_expired_it() {
     let harness = Harness::new();
     harness.check_ends("suite", vec![exited(0)]);
-    add(&harness, "a", "task");
+    add(&harness, "a", "unit");
     let claim = harness.claim_next("lane");
     harness.clock.advance(SignedDuration::from_mins(54));
     let _name = lane::hold_name(&harness.state_dir, "lane").unwrap();
     harness.plan(SessionPlan::writes("a.txt", "a"));
     let settled = work(&harness, Mode::Once);
-    assert_eq!((settled[0].task, settled[0].attempt), (claim.task.id, 1));
+    assert_eq!((settled[0].unit, settled[0].attempt), (claim.unit.id, 1));
     assert!(
         matches!(settled[0].ended, Ok(Outcome::Landed(_))),
         "{settled:?}"

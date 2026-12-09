@@ -44,7 +44,7 @@ pub enum InstallError {
 pub const RESTART_AFTER_SECS: u32 = 5;
 pub const LOOK_AGAIN_EXIT: u8 = 75;
 
-pub fn unit_text(service: &Service) -> String {
+pub fn systemd_unit_text(service: &Service) -> String {
     let mut text = format!(
         "[Unit]\nDescription={}\n\n[Service]\nType=simple\nWorkingDirectory={}\n",
         one_line(&service.description),
@@ -104,7 +104,7 @@ mod tests {
     use std::collections::BTreeMap;
     use std::path::PathBuf;
 
-    use super::{Service, unit_text};
+    use super::{Service, systemd_unit_text};
     use crate::JobName;
 
     #[test]
@@ -118,7 +118,7 @@ mod tests {
             output: PathBuf::from("/out/keeper.out"),
         };
         assert_eq!(
-            unit_text(&service),
+            systemd_unit_text(&service),
             "[Unit]\nDescription=keeper of toy at 100%%\n\n[Service]\nType=simple\nWorkingDirectory=/work dir\nEnvironment=\"K=v $w\"\nExecStart=\"/bin/toy\" \"a \\\"b\\\" $$c\"\nRestart=on-failure\nRestartSec=5\nRestartForceExitStatus=75\nSuccessExitStatus=75\nStandardOutput=append:/out/keeper.out\nStandardError=append:/out/keeper.out\n\n[Install]\nWantedBy=default.target\n"
         );
     }

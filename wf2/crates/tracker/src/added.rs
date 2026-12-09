@@ -1,18 +1,18 @@
 use jiff::Timestamp;
 use machines::Machine;
-use machines::task::State;
+use machines::unit::State;
 use rusqlite::{Connection, OptionalExtension, params};
 
 use crate::needs::insert_need;
 use crate::{
-    Ensured, Error, NewTask, TaskId, Tracker, is_commit_id, is_label_name, load, set_labels,
+    Ensured, Error, NewUnit, Tracker, UnitId, is_commit_id, is_label_name, load, set_labels,
 };
 
 impl Tracker<'_> {
-    pub fn add_task(&mut self, new: &NewTask<'_>, now: Timestamp) -> Result<TaskId, Error> {
+    pub fn add_unit(&mut self, new: &NewUnit<'_>, now: Timestamp) -> Result<UnitId, Error> {
         refuse_unfit(new, None)?;
         let change = self.begin()?;
-        let id = insert_task(change.sql(), new, None, now)?;
+        let id = insert_unit(change.sql(), new, None, now)?;
         change.commit()?;
         log_added(id, new, None);
         Ok(id)
@@ -21,7 +21,7 @@ impl Tracker<'_> {
     pub fn ensure(
         &mut self,
         key: &str,
-        new: &NewTask<'_>,
+        new: &NewUnit<'_>,
         now: Timestamp,
     ) -> Result<Ensured, Error> {
         refuse_unfit(new, Some(key))?;
@@ -29,32 +29,32 @@ impl Tracker<'_> {
         let open: Option<i64> = change
             .sql()
             .query_row(
-                "SELECT id FROM task WHERE key = ?1 AND state NOT IN ('done', 'dropped') ORDER BY id DESC LIMIT 1",
+                "SELECT id FROM unit WHERE key = ?1 AND state NOT IN ('done', 'dropped') ORDER BY id DESC LIMIT 1",
                 params![key],
                 |row| row.get(0),
             )
             .optional()?;
         if let Some(id) = open {
-            let task = load(change.sql(), TaskId(id))?;
+            let unit = load(change.sql(), UnitId(id))?;
             change.commit()?;
             tracing::info!(
-                name: "task.ensured",
+                name: "unit.ensured",
                 machine = State::NAME,
                 id,
                 key,
-                state = %task.state,
-                "task.ensured"
+                state = %unit.state,
+                "unit.ensured"
             );
-            return Ok(Ensured::Exists(Box::new(task)));
+            return Ok(Ensured::Exists(Box::new(unit)));
         }
-        let id = insert_task(change.sql(), new, Some(key), now)?;
+        let id = insert_unit(change.sql(), new, Some(key), now)?;
         change.commit()?;
         log_added(id, new, Some(key));
         Ok(Ensured::Added(id))
     }
 }
 
-fn refuse_unfit(new: &NewTask<'_>, key: Option<&str>) -> Result<(), Error> {
+fn refuse_unfit(new: &NewUnit<'_>, key: Option<&str>) -> Result<(), Error> {
     if new.title.is_empty() {
         return Err(Error::EmptyTitle);
     }
@@ -73,17 +73,17 @@ fn refuse_unfit(new: &NewTask<'_>, key: Option<&str>) -> Result<(), Error> {
     Ok(())
 }
 
-fn insert_task(
+fn insert_unit(
     conn: &Connection,
-    new: &NewTask<'_>,
+    new: &NewUnit<'_>,
     key: Option<&str>,
     now: Timestamp,
-) -> Result<TaskId, Error> {
+) -> Result<UnitId, Error> {
     let payload = new
         .payload
         .map_or_else(|| String::from("null"), ToString::to_string);
     conn.execute(
-        "INSERT INTO task (title, body, kind, state, created_at, starts_from, payload, key, priority)
+        "INSERT INTO unit (title, body, kind, state, created_at, starts_from, payload, key, priority)
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
         params![
             new.title,
@@ -97,7 +97,7 @@ fn insert_task(
             new.priority
         ],
     )?;
-    let id = TaskId(conn.last_insert_rowid());
+    let id = UnitId(conn.last_insert_rowid());
     for on in new.needs {
         insert_need(conn, id, on)?;
     }
@@ -105,9 +105,9 @@ fn insert_task(
     Ok(id)
 }
 
-fn log_added(id: TaskId, new: &NewTask<'_>, key: Option<&str>) {
+fn log_added(id: UnitId, new: &NewUnit<'_>, key: Option<&str>) {
     tracing::info!(
-        name: "task.added",
+        name: "unit.added",
         machine = State::NAME,
         id = id.0,
         title = new.title,
@@ -116,9 +116,9 @@ fn log_added(id: TaskId, new: &NewTask<'_>, key: Option<&str>) {
         key,
         labels = new.labels.join(" "),
         priority = new.priority,
-        "task.added"
+        "unit.added"
     );
     for on in new.needs {
-        tracing::info!(name: "need.added", task = id.0, on = %on, "need.added");
+        tracing::info!(name: "need.added", unit = id.0, on = %on, "need.added");
     }
 }

@@ -243,12 +243,12 @@ pub fn fresh_session_id(store: uuid::Uuid, effect: i64) -> String {
 }
 
 pub fn left_work_message(
-    task: tracker::TaskId,
+    unit: tracker::UnitId,
     title: &str,
     attempt: u32,
     how_it_ended: &str,
 ) -> String {
-    format!("task {task}: {title}\n\nWork left by attempt {attempt}, {how_it_ended}.")
+    format!("unit {unit}: {title}\n\nWork left by attempt {attempt}, {how_it_ended}.")
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -327,7 +327,7 @@ pub struct Transcript {
 
 #[derive(Debug, Clone, Copy)]
 pub struct SessionEnded<'a> {
-    pub task: tracker::TaskId,
+    pub unit: tracker::UnitId,
     pub attempt: u32,
     pub job: jobs::JobId,
     pub workspace: &'a Path,
@@ -340,7 +340,7 @@ pub fn log_session_ended(ended: &SessionEnded<'_>) {
     let transcript = ended.transcript;
     tracing::info!(
         name: "session.ended",
-        task = ended.task.0,
+        unit = ended.unit.0,
         attempt = ended.attempt,
         said = ended.said.name(),
         session = ended.said.session().map(SessionRef::id),
@@ -356,7 +356,7 @@ pub fn log_session_ended(ended: &SessionEnded<'_>) {
     for (n, tool) in transcript.tools.iter().enumerate() {
         tracing::debug!(
             name: "session.tool",
-            task = ended.task.0,
+            unit = ended.unit.0,
             attempt = ended.attempt,
             job = ended.job.0,
             n,
@@ -466,7 +466,7 @@ pub fn prompt_with_footer(prompt: &str, submit_command: &[String]) -> String {
 }
 
 pub const WF_STATE_DIR: &str = "WF_STATE_DIR";
-pub const WF_TASK: &str = "WF_TASK";
+pub const WF_UNIT: &str = "WF_UNIT";
 pub const WF_ATTEMPT: &str = "WF_ATTEMPT";
 pub const WF_EFFECT: &str = "WF_EFFECT";
 pub const WF_PROMPT_FILE: &str = "WF_PROMPT_FILE";
@@ -489,9 +489,9 @@ impl Cx<'_> {
             .sql()
             .query_row(
                 "SELECT id, attempt, result FROM effect
-                 WHERE task = ?1 AND attempt < ?2 AND kind = 'session' AND result IS NOT NULL
+                 WHERE unit = ?1 AND attempt < ?2 AND kind = 'session' AND result IS NOT NULL
                  ORDER BY attempt DESC, seq DESC LIMIT 1",
-                params![self.task.id.0, self.attempt],
+                params![self.unit.id.0, self.attempt],
                 |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
             )
             .optional()
@@ -611,7 +611,7 @@ impl Cx<'_> {
                         String::from(WF_STATE_DIR),
                         self.state_dir.to_string_lossy().into_owned(),
                     ),
-                    (String::from(WF_TASK), self.task.id.to_string()),
+                    (String::from(WF_UNIT), self.unit.id.to_string()),
                     (String::from(WF_ATTEMPT), self.attempt.to_string()),
                     (String::from(WF_EFFECT), in_flight.effect.to_string()),
                     (
@@ -674,7 +674,7 @@ impl Cx<'_> {
         }
         tracker::Runs::new(self.store)
             .do_not_count(
-                self.task.id,
+                self.unit.id,
                 self.attempt,
                 &format!("{USAGE_LIMIT_ENDED}: {words}"),
                 now,
@@ -687,7 +687,7 @@ impl Cx<'_> {
         if self.fence != crate::Fence::Claim {
             return Ok(());
         }
-        match tracker::not_counted(self.store.sql(), self.task.id, self.attempt)
+        match tracker::not_counted(self.store.sql(), self.unit.id, self.attempt)
             .map_err(Error::from)?
         {
             Some(why) => Err(Stop::CalledOff { why }),
@@ -723,7 +723,7 @@ impl Cx<'_> {
             Err(why) => {
                 tracing::info!(
                     name: "session.fresh_instead",
-                    task = self.task.id.0,
+                    unit = self.unit.id.0,
                     attempt = self.attempt,
                     effect,
                     continues = earlier.id(),
@@ -737,14 +737,14 @@ impl Cx<'_> {
     }
 
     pub(crate) fn commit_subject(&self) -> String {
-        format!("task {}: {}", self.task.id, self.task.title)
+        format!("unit {}: {}", self.unit.id, self.unit.title)
     }
 
     fn keep_left_work(&self, workspace: &Workspace, ended: &str) -> Result<Option<String>, Error> {
         let git = self.git();
         let message = left_work_message(
-            self.task.id,
-            &self.task.title,
+            self.unit.id,
+            &self.unit.title,
             self.attempt,
             &format!("whose session ended {ended}"),
         );
@@ -794,7 +794,7 @@ impl Cx<'_> {
     fn log_session(&self, record: &SessionRecord, job: &jobs::Job) {
         let transcript = self.worker.read(&job.spec.output);
         log_session_ended(&SessionEnded {
-            task: self.task.id,
+            unit: self.unit.id,
             attempt: self.attempt,
             job: job.id,
             workspace: &job.spec.dir,

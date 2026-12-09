@@ -6,20 +6,20 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use lane::{Clock, LanderSettled, Mode, Programs, Refusal, Settings, candidate_ref};
-use machines::task::{Event, State};
+use machines::unit::{Event, State};
 use os::Observed;
 use support::{
     GREETING, Harness, SessionPlan, captured, effects, exited, fix_and_hand_off, push_elsewhere,
     ref_of, remote_file, remote_head, starts_of,
 };
-use tracker::{Task, TaskId, Tracker};
+use tracker::{Tracker, Unit, UnitId};
 
-fn add(harness: &Harness, title: &str) -> TaskId {
+fn add(harness: &Harness, title: &str) -> UnitId {
     Tracker::new(&mut harness.store())
         .add(
             title,
             "Make the greeting say hello, world.",
-            "task",
+            "unit",
             harness.clock.now(),
         )
         .unwrap()
@@ -35,13 +35,13 @@ fn work(harness: &Harness, mode: Mode, tune: impl Fn(Settings) -> Settings) -> V
     setup.settings = tune(setup.settings);
     lane::work(
         &mut setup,
-        &Programs::new().with("task", fix_and_hand_off),
+        &Programs::new().with("unit", fix_and_hand_off),
         mode,
     )
     .unwrap()
 }
 
-fn hand_off(harness: &Harness, plan: SessionPlan) -> TaskId {
+fn hand_off(harness: &Harness, plan: SessionPlan) -> UnitId {
     let id = add(harness, "fix the greeting");
     harness.plan(plan);
     let settled = work(harness, Mode::Once, lane_settings);
@@ -67,11 +67,11 @@ fn land(harness: &Harness, mode: Mode) -> Vec<LanderSettled> {
     land_with(harness, mode, lane_settings)
 }
 
-fn task(harness: &Harness, id: TaskId) -> Task {
+fn unit(harness: &Harness, id: UnitId) -> Unit {
     Tracker::new(&mut harness.store()).show(id).unwrap().0
 }
 
-fn events(harness: &Harness, id: TaskId) -> Vec<Event> {
+fn events(harness: &Harness, id: UnitId) -> Vec<Event> {
     Tracker::new(&mut harness.store())
         .show(id)
         .unwrap()
@@ -81,7 +81,7 @@ fn events(harness: &Harness, id: TaskId) -> Vec<Event> {
         .collect()
 }
 
-fn candidate(harness: &Harness, id: TaskId) -> tracker::Candidate {
+fn candidate(harness: &Harness, id: UnitId) -> tracker::Candidate {
     Tracker::new(&mut harness.store())
         .candidates(id)
         .unwrap()
@@ -101,7 +101,7 @@ fn the_lander_lands_a_handed_off_candidate_and_clears_its_ref_branch_and_work_tr
     let (settled, capture) = captured(|| land(&harness, Mode::UntilEmpty));
     assert_eq!(settled.len(), 1);
     assert_eq!(settled[0].outcome_name(), "landed");
-    let done = task(&harness, id);
+    let done = unit(&harness, id);
     assert_eq!(
         (done.state, done.attempt, done.candidate),
         (State::Done, 1, None)
@@ -129,7 +129,7 @@ fn the_lander_lands_a_handed_off_candidate_and_clears_its_ref_branch_and_work_tr
     assert_eq!(seqs, [0, 1, 2, 3, 4, 5, 6, 7]);
     assert_eq!(starts_of(&harness, "suite").len(), 1);
     assert!(ref_of(&harness, &candidate_ref(id, 1)).is_none());
-    assert!(ref_of(&harness, "refs/heads/wf/task-1").is_none());
+    assert!(ref_of(&harness, "refs/heads/wf/unit-1").is_none());
     assert!(!lane::landing_tree(&harness.state_dir, id, 1).exists());
     let spans = capture.named("landing.ended");
     assert_eq!(spans[0]["outcome"], "landed");
@@ -137,7 +137,7 @@ fn the_lander_lands_a_handed_off_candidate_and_clears_its_ref_branch_and_work_tr
 }
 
 #[test]
-fn a_landing_check_is_told_the_state_dir_task_and_attempt_it_checks() {
+fn a_landing_check_is_told_the_state_dir_unit_and_attempt_it_checks() {
     let harness = Harness::new();
     harness.check_ends("suite", vec![exited(0)]);
     let id = hand_off(&harness, SessionPlan::done("hello, world"));
@@ -152,7 +152,7 @@ fn a_landing_check_is_told_the_state_dir_task_and_attempt_it_checks() {
     assert_eq!(
         (
             started.env.get(lane::WF_STATE_DIR).map(String::as_str),
-            started.env.get(lane::WF_TASK).map(String::as_str),
+            started.env.get(lane::WF_UNIT).map(String::as_str),
             started.env.get(lane::WF_ATTEMPT).map(String::as_str),
         ),
         (
@@ -170,7 +170,7 @@ fn a_conflict_is_refused_back_to_the_queue_with_the_reason_and_the_work_kept() {
     push_elsewhere(&harness.origin, GREETING, "hi there");
     let settled = land(&harness, Mode::Once);
     assert_eq!(settled[0].outcome_name(), "refused");
-    let refused = task(&harness, id);
+    let refused = unit(&harness, id);
     assert_eq!(
         (
             refused.state,
@@ -193,7 +193,7 @@ fn a_conflict_is_refused_back_to_the_queue_with_the_reason_and_the_work_kept() {
         Some(recorded.commit.clone())
     );
     assert_eq!(
-        ref_of(&harness, "refs/heads/wf/task-1"),
+        ref_of(&harness, "refs/heads/wf/unit-1"),
         Some(recorded.commit)
     );
     assert!(!lane::landing_tree(&harness.state_dir, id, 1).exists());
@@ -212,7 +212,7 @@ fn a_failed_landing_check_is_refused_and_the_last_allowed_refusal_escalates() {
         panic!("{settled:?}");
     };
     assert_eq!(findings.check, "suite");
-    let stuck = task(&harness, id);
+    let stuck = unit(&harness, id);
     assert_eq!((stuck.state, stuck.refusals), (State::Stuck, 1));
     assert_eq!(*events(&harness, id).last().unwrap(), Event::Escalate);
 }
@@ -225,7 +225,7 @@ fn a_check_with_no_verdict_is_put_back_and_retried_then_escalated_without_a_refu
     let settled = land(&harness, Mode::UntilEmpty);
     let outcomes: Vec<&str> = settled.iter().map(LanderSettled::outcome_name).collect();
     assert_eq!(outcomes, ["put_back", "put_back", "put_back"]);
-    let stuck = task(&harness, id);
+    let stuck = unit(&harness, id);
     assert_eq!(
         (stuck.state, stuck.refusals, stuck.attempt),
         (State::Stuck, 0, 1)
@@ -252,7 +252,7 @@ fn a_check_with_no_verdict_is_put_back_and_retried_then_escalated_without_a_refu
 }
 
 #[test]
-fn the_lander_resumes_a_task_already_landing_before_taking_a_waiting_one() {
+fn the_lander_resumes_a_unit_already_landing_before_taking_a_waiting_one() {
     let harness = Harness::new();
     harness.check_ends("suite", vec![exited(0)]);
     let first = hand_off(&harness, support::fixes_and_writes("a.txt"));
@@ -262,7 +262,7 @@ fn the_lander_resumes_a_task_already_landing_before_taking_a_waiting_one() {
         let mut tracker = Tracker::new(&mut store);
         let now = harness.clock.now();
         let taken = tracker.take(now, None).unwrap().unwrap();
-        assert_eq!(taken.task.id, first);
+        assert_eq!(taken.unit.id, first);
         tracker.take(now, None).unwrap().unwrap();
         tracker
             .put_back(first, taken.candidate.id, &serde_json::json!({}), "", now)
@@ -270,9 +270,9 @@ fn the_lander_resumes_a_task_already_landing_before_taking_a_waiting_one() {
     }
     let settled = land(&harness, Mode::Once);
     assert_eq!(settled.len(), 1);
-    assert_eq!(settled[0].task, second);
-    assert_eq!(task(&harness, second).state, State::Done);
-    assert_eq!(task(&harness, first).state, State::ReadyToLand);
+    assert_eq!(settled[0].unit, second);
+    assert_eq!(unit(&harness, second).state, State::Done);
+    assert_eq!(unit(&harness, first).state, State::ReadyToLand);
 }
 
 #[test]
@@ -323,7 +323,7 @@ fn a_lanes_tidy_leaves_the_landers_running_check_and_work_tree_alone() {
     let settled = land(&harness, Mode::Once);
     harness.clock.clear_on_sleep();
     assert_eq!(settled[0].outcome_name(), "landed", "{settled:?}");
-    assert_eq!(task(&harness, id).state, State::Done);
+    assert_eq!(unit(&harness, id).state, State::Done);
     let tidied = tidied.lock().unwrap();
     assert!(!tidied.is_empty());
     assert!(
@@ -372,7 +372,7 @@ fn a_lane_facing_a_full_queue_waits_until_the_lander_makes_room() {
                 prepare: None,
             };
             for one in lane::land_queue(&mut setup, lane::serial, Mode::Once).unwrap() {
-                landed.lock().unwrap().push(one.task);
+                landed.lock().unwrap().push(one.unit);
             }
             busy.store(false, Ordering::SeqCst);
         });
@@ -386,12 +386,12 @@ fn a_lane_facing_a_full_queue_waits_until_the_lander_makes_room() {
     harness.clock.clear_on_sleep();
     assert_eq!(settled.len(), 2);
     assert!(!capture.named("lane.queue_full").is_empty());
-    assert_eq!(landed.lock().unwrap()[0], TaskId(1));
-    assert_eq!(task(&harness, TaskId(1)).state, State::Done);
-    assert_eq!(task(&harness, TaskId(2)).state, State::ReadyToLand);
+    assert_eq!(landed.lock().unwrap()[0], UnitId(1));
+    assert_eq!(unit(&harness, UnitId(1)).state, State::Done);
+    assert_eq!(unit(&harness, UnitId(2)).state, State::ReadyToLand);
 }
 
-fn recall(harness: &Harness, id: TaskId) {
+fn recall(harness: &Harness, id: UnitId) {
     Tracker::new(&mut harness.store())
         .recall(id, "the owner changed their mind", harness.clock.now())
         .unwrap();
@@ -415,14 +415,14 @@ fn push_row(harness: &Harness) -> Option<bool> {
         .ok()
 }
 
-fn handed_off_world() -> (Harness, TaskId) {
+fn handed_off_world() -> (Harness, UnitId) {
     let harness = Harness::new();
     harness.check_ends("suite", vec![exited(0)]);
     let id = hand_off(&harness, SessionPlan::done("hello, world"));
     (harness, id)
 }
 
-fn crashed_lander_where(found: impl Fn(&Harness) -> bool) -> (Harness, TaskId) {
+fn crashed_lander_where(found: impl Fn(&Harness) -> bool) -> (Harness, UnitId) {
     support::quiet_crashes();
     for k in 0.. {
         let (harness, id) = handed_off_world();
@@ -446,13 +446,13 @@ fn crashed_lander_where(found: impl Fn(&Harness) -> bool) -> (Harness, TaskId) {
 }
 
 #[test]
-fn a_recall_before_the_push_stops_the_landing_and_parks_the_task_with_its_work() {
+fn a_recall_before_the_push_stops_the_landing_and_parks_the_unit_with_its_work() {
     let (harness, id) = handed_off_world();
     let db = harness.db.clone();
     let now = harness.clock.now();
     harness.check_does("suite", move |_| {
         let mut store = store::Store::open(&db, uuid::Uuid::from_u128(support::STORE_ID)).unwrap();
-        Tracker::new(&mut store).recall(TaskId(1), "", now).unwrap();
+        Tracker::new(&mut store).recall(UnitId(1), "", now).unwrap();
         vec![exited(0)]
     });
     let before = remote_head(&harness);
@@ -464,7 +464,7 @@ fn a_recall_before_the_push_stops_the_landing_and_parks_the_task_with_its_work()
     assert_eq!(settled[0].outcome_name(), "stopped");
     assert_eq!(remote_head(&harness), before);
     assert_eq!(push_row(&harness), None);
-    let parked = task(&harness, id);
+    let parked = unit(&harness, id);
     assert_eq!(
         (parked.state, parked.refusals, parked.candidate),
         (State::Parked, 0, None)
@@ -484,14 +484,14 @@ fn a_recall_before_the_push_stops_the_landing_and_parks_the_task_with_its_work()
 }
 
 #[test]
-fn a_recall_after_the_push_landed_ends_the_task_done() {
+fn a_recall_after_the_push_landed_ends_the_unit_done() {
     let (harness, id) = crashed_lander_where(|harness| push_row(harness) == Some(true));
-    assert_eq!(task(&harness, id).state, State::Landing);
+    assert_eq!(unit(&harness, id).state, State::Landing);
     let pushed = remote_head(&harness);
     recall(&harness, id);
     let settled = land(&harness, Mode::Once);
     assert_eq!(settled[0].outcome_name(), "landed", "{settled:?}");
-    assert_eq!(task(&harness, id).state, State::Done);
+    assert_eq!(unit(&harness, id).state, State::Done);
     assert_eq!(remote_head(&harness), pushed);
     assert_eq!(candidate(&harness, id).landed, Some(pushed));
     assert_eq!(
@@ -515,10 +515,10 @@ fn a_recall_while_a_push_was_in_flight_and_never_ran_does_not_push_it() {
         "{settled:?}"
     );
     assert_eq!(remote_head(&harness), before);
-    assert_eq!(task(&harness, id).state, State::Parked);
+    assert_eq!(unit(&harness, id).state, State::Parked);
 }
 
-fn look(cx: &mut lane::Cx<'_>, _task: &Task) -> Result<lane::Outcome, lane::Stop> {
+fn look(cx: &mut lane::Cx<'_>, _unit: &Unit) -> Result<lane::Outcome, lane::Stop> {
     let workspace = cx.workspace()?;
     let previous = cx.previous_refusal()?.map(|previous| {
         serde_json::json!({
@@ -535,7 +535,7 @@ fn next_attempt_sees(harness: &Harness) -> serde_json::Value {
     let mut store = harness.store();
     let settled = lane::work(
         &mut harness.setup(&mut store, &harness.worker),
-        &Programs::new().with("task", look),
+        &Programs::new().with("unit", look),
         Mode::Once,
     )
     .unwrap();
@@ -565,7 +565,7 @@ fn the_attempt_after_a_refusal_starts_from_the_refused_candidate_and_knows_why()
     push_elsewhere(&harness.origin, GREETING, "hi there");
     land(&harness, Mode::Once);
     let refused = candidate(&harness, id);
-    support::git(&harness.root, &["branch", "-f", "wf/task-1", "origin/main"]);
+    support::git(&harness.root, &["branch", "-f", "wf/unit-1", "origin/main"]);
     let seen = next_attempt_sees(&harness);
     assert_eq!(seen["head"], refused.commit.as_str());
     assert_eq!(seen["previous"]["refusals"], 1);
@@ -587,7 +587,7 @@ fn the_attempt_after_a_recall_starts_from_the_recalled_candidate_with_no_refusal
     let now = harness.clock.now();
     harness.check_does("suite", move |_| {
         let mut store = store::Store::open(&db, uuid::Uuid::from_u128(support::STORE_ID)).unwrap();
-        Tracker::new(&mut store).recall(TaskId(1), "", now).unwrap();
+        Tracker::new(&mut store).recall(UnitId(1), "", now).unwrap();
         vec![exited(0)]
     });
     land(&harness, Mode::Once);
@@ -600,7 +600,7 @@ fn the_attempt_after_a_recall_starts_from_the_recalled_candidate_with_no_refusal
 }
 
 #[test]
-fn tidy_deletes_the_refs_and_branches_of_finished_tasks_and_keeps_a_parked_ones_work() {
+fn tidy_deletes_the_refs_and_branches_of_finished_units_and_keeps_a_parked_ones_work() {
     let harness = Harness::new();
     let done = add(&harness, "done");
     let dropped = add(&harness, "dropped");
@@ -611,9 +611,9 @@ fn tidy_deletes_the_refs_and_branches_of_finished_tasks_and_keeps_a_parked_ones_
         let now = harness.clock.now();
         let claim = tracker.claim("lane", support::TTL, now).unwrap().unwrap();
         tracker
-            .finish(claim.task.id, claim.attempt, "", now)
+            .finish(claim.unit.id, claim.attempt, "", now)
             .unwrap();
-        tracker.drop_task(dropped, "", now).unwrap();
+        tracker.drop_unit(dropped, "", now).unwrap();
         tracker.park(parked, "", now).unwrap();
     }
     let tip = remote_head(&harness);
@@ -621,7 +621,7 @@ fn tidy_deletes_the_refs_and_branches_of_finished_tasks_and_keeps_a_parked_ones_
         support::git(&harness.root, &["update-ref", &candidate_ref(id, 1), &tip]);
         support::git(
             &harness.root,
-            &["branch", &format!("wf/task-{}", id.0), &tip],
+            &["branch", &format!("wf/unit-{}", id.0), &tip],
         );
     }
     let mut store = harness.store();
@@ -629,21 +629,21 @@ fn tidy_deletes_the_refs_and_branches_of_finished_tasks_and_keeps_a_parked_ones_
     assert_eq!(
         tidied.deleted_refs,
         [
-            "refs/heads/wf/task-1",
-            "refs/heads/wf/task-2",
+            "refs/heads/wf/unit-1",
+            "refs/heads/wf/unit-2",
             "refs/wf/candidate/t1.a1",
             "refs/wf/candidate/t2.a1"
         ]
     );
     for id in [done, dropped] {
         assert!(ref_of(&harness, &candidate_ref(id, 1)).is_none());
-        assert!(ref_of(&harness, &format!("refs/heads/wf/task-{}", id.0)).is_none());
+        assert!(ref_of(&harness, &format!("refs/heads/wf/unit-{}", id.0)).is_none());
     }
     assert_eq!(
         ref_of(&harness, &candidate_ref(parked, 1)),
         Some(tip.clone())
     );
-    assert_eq!(ref_of(&harness, "refs/heads/wf/task-3"), Some(tip));
+    assert_eq!(ref_of(&harness, "refs/heads/wf/unit-3"), Some(tip));
 }
 
 #[test]
@@ -678,8 +678,8 @@ fn suite_passes_once(harness: &Harness, file: &'static str) {
     });
 }
 
-fn three_put_back_on_a_broken_branch(harness: &Harness) -> (Vec<TaskId>, support::Capture) {
-    let ids: Vec<TaskId> = ["a.txt", "b.txt", "c.txt"]
+fn three_put_back_on_a_broken_branch(harness: &Harness) -> (Vec<UnitId>, support::Capture) {
+    let ids: Vec<UnitId> = ["a.txt", "b.txt", "c.txt"]
         .into_iter()
         .map(|file| hand_off(harness, support::fixes_and_writes(file)))
         .collect();
@@ -700,7 +700,7 @@ fn on_a_failing_branch_three_candidates_are_put_back_with_nothing_counted_and_no
     let (ids, capture) = three_put_back_on_a_broken_branch(&harness);
     let tip = remote_head(&harness);
     for id in &ids {
-        let waiting = task(&harness, *id);
+        let waiting = unit(&harness, *id);
         assert_eq!(
             (waiting.state, waiting.refusals, waiting.attempt),
             (State::ReadyToLand, 0, 1)
@@ -757,7 +757,7 @@ fn a_fix_lands_on_a_broken_branch_and_the_candidates_put_back_land_after_it() {
     let fix = hand_off(&harness, support::fixes_and_writes("fix.txt"));
     let (landed, capture) = captured(|| land(&harness, Mode::Once));
     assert_eq!(landed.len(), 1);
-    assert_eq!(landed[0].task, fix, "only the fix is new to this tip");
+    assert_eq!(landed[0].unit, fix, "only the fix is new to this tip");
     assert_eq!(landed[0].outcome_name(), "landed", "{landed:?}");
     let mended = capture.named("branch.mended");
     assert_eq!(mended.len(), 1, "{mended:?}");
@@ -766,7 +766,7 @@ fn a_fix_lands_on_a_broken_branch_and_the_candidates_put_back_land_after_it() {
     let outcomes: Vec<&str> = rest.iter().map(LanderSettled::outcome_name).collect();
     assert_eq!(outcomes, ["landed"; 3], "{rest:?}");
     for id in ids.iter().chain([&fix]) {
-        let done = task(&harness, *id);
+        let done = unit(&harness, *id);
         assert_eq!((done.state, done.refusals), (State::Done, 0));
     }
     for file in ["a.txt", "b.txt", "c.txt", "fix.txt"] {
@@ -784,7 +784,7 @@ fn a_failing_landing_check_with_a_passing_base_is_measured_there_once_then_read_
     let outcomes: Vec<&str> = settled.iter().map(LanderSettled::outcome_name).collect();
     assert_eq!(outcomes, ["refused", "refused"]);
     for id in [first, second] {
-        let refused = task(&harness, id);
+        let refused = unit(&harness, id);
         assert_eq!((refused.state, refused.refusals), (State::Queued, 1));
         assert_eq!(candidate(&harness, id).broken_base, None);
     }
@@ -816,7 +816,7 @@ fn crashed_lander_after_measuring_the_base() -> Harness {
             .find(|row| row.2 == "check")
             .is_some_and(|row| row.3)
             && base_starts(&harness) == 1;
-        if measured && task(&harness, TaskId(1)).state == State::Landing {
+        if measured && unit(&harness, UnitId(1)).state == State::Landing {
             return harness;
         }
     }
@@ -829,11 +829,11 @@ fn a_crash_between_measuring_the_base_and_deciding_replays_to_the_same_decision(
     let settled = land(&harness, Mode::Once);
     assert_eq!(settled[0].outcome_name(), "branch_broken", "{settled:?}");
     assert_eq!(base_starts(&harness), 1, "the base is not measured again");
-    let waiting = task(&harness, TaskId(1));
+    let waiting = unit(&harness, UnitId(1));
     assert_eq!((waiting.state, waiting.refusals), (State::ReadyToLand, 0));
     assert_eq!(
-        candidate(&harness, TaskId(1)).broken_base,
+        candidate(&harness, UnitId(1)).broken_base,
         Some(remote_head(&harness))
     );
-    assert!(!lane::base_tree(&harness.state_dir, TaskId(1), 1).exists());
+    assert!(!lane::base_tree(&harness.state_dir, UnitId(1), 1).exists());
 }

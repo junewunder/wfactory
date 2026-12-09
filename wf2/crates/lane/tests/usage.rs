@@ -6,9 +6,9 @@ use std::path::{Path, PathBuf};
 
 use jiff::{SignedDuration, Timestamp};
 use lane::{Clock, Cx, Mode, Outcome, Programs, RateLimits, Said, Stop, Window};
-use machines::task::State;
+use machines::unit::State;
 use support::{Harness, SessionPlan, ask, captured, exited, outcome_of};
-use tracker::{Task, TaskId, Tracker};
+use tracker::{Tracker, Unit, UnitId};
 
 fn usage_path(harness: &Harness) -> PathBuf {
     harness.dir.path().join("machine-state").join("usage.json")
@@ -25,23 +25,23 @@ fn five_hour(used_percent: u32, resets_at: Timestamp) -> RateLimits {
     }
 }
 
-fn add(harness: &Harness, title: &str) -> TaskId {
+fn add(harness: &Harness, title: &str) -> UnitId {
     Tracker::new(&mut harness.store())
         .add(
             title,
             "Make the greeting say hello, world.",
-            "task",
+            "unit",
             harness.clock.now(),
         )
         .unwrap()
 }
 
-fn claimed_at(harness: &Harness, task: TaskId) -> Vec<Timestamp> {
+fn claimed_at(harness: &Harness, unit: UnitId) -> Vec<Timestamp> {
     harness
         .sql()
-        .prepare("SELECT at FROM transition WHERE machine = 'task' AND subject = ?1 AND event = 'claim' ORDER BY id")
+        .prepare("SELECT at FROM transition WHERE machine = 'unit' AND subject = ?1 AND event = 'claim' ORDER BY id")
         .unwrap()
-        .query_map([task.0], |row| row.get::<_, i64>(0))
+        .query_map([unit.0], |row| row.get::<_, i64>(0))
         .unwrap()
         .map(|at| Timestamp::from_millisecond(at.unwrap()).unwrap())
         .collect()
@@ -57,7 +57,7 @@ fn work(
     let mut setup = harness.setup(&mut store, &harness.worker);
     setup.settings.usage_file = usage.map(Path::to_path_buf);
     setup.settings.max_attempts = max_attempts;
-    let programs = Programs::new().with("task", program);
+    let programs = Programs::new().with("unit", program);
     let mut settled = Vec::new();
     for _ in 0..1000 {
         settled.extend(lane::work(&mut setup, &programs, Mode::UntilEmpty).unwrap());
@@ -68,18 +68,18 @@ fn work(
     panic!("the queue never emptied: {settled:?}");
 }
 
-fn session_only(cx: &mut Cx<'_>, task: &Task) -> Result<Outcome, Stop> {
+fn session_only(cx: &mut Cx<'_>, unit: &Unit) -> Result<Outcome, Stop> {
     let workspace = cx.workspace()?;
-    match outcome_of(cx.session(&workspace, &ask(&task.body))?) {
+    match outcome_of(cx.session(&workspace, &ask(&unit.body))?) {
         Ok(outcome) => Ok(outcome),
         Err(Said::Done { report, .. }) => Ok(Outcome::Finished { note: report }),
         Err(other) => unreachable!("{other:?}"),
     }
 }
 
-fn gives_up_when_lost(cx: &mut Cx<'_>, task: &Task) -> Result<Outcome, Stop> {
+fn gives_up_when_lost(cx: &mut Cx<'_>, unit: &Unit) -> Result<Outcome, Stop> {
     let workspace = cx.workspace()?;
-    match cx.session(&workspace, &ask(&task.body))? {
+    match cx.session(&workspace, &ask(&unit.body))? {
         Said::Lost { how } => Ok(Outcome::Cant { why: how }),
         Said::Done { report, .. } => Ok(Outcome::Finished { note: report }),
         other => unreachable!("{other:?}"),
@@ -120,11 +120,11 @@ fn a_reading_under_the_share_left_pauses_the_claim_until_the_reset() {
     let usage = usage_path(&harness);
     let reset = reset_of(&harness);
     lane::take_reading(&usage, &five_hour(93, reset), harness.clock.now()).unwrap();
-    let task = add(&harness, "greet");
+    let unit = add(&harness, "greet");
     harness.plan(SessionPlan::done("hello, world"));
     let (settled, logs) = captured(|| work(&harness, Some(&usage), 3, session_only));
     assert_eq!(settled.len(), 1);
-    let claimed = claimed_at(&harness, task);
+    let claimed = claimed_at(&harness, unit);
     assert_eq!(claimed.len(), 1);
     assert!(
         claimed[0] >= reset && claimed[0] < reset + SignedDuration::from_mins(2),
@@ -148,7 +148,7 @@ fn a_fresher_reading_from_another_process_ends_the_pause_early() {
     let started = harness.clock.now();
     let reset = reset_of(&harness);
     lane::take_reading(&usage, &five_hour(95, reset), started).unwrap();
-    let task = add(&harness, "greet");
+    let unit = add(&harness, "greet");
     harness.plan(SessionPlan::done("hello, world"));
     let (path, clock) = (usage.clone(), harness.clock.clone());
     harness.clock.on_sleep(move |now| {
@@ -158,28 +158,28 @@ fn a_fresher_reading_from_another_process_ends_the_pause_early() {
     });
     work(&harness, Some(&usage), 3, session_only);
     harness.clock.clear_on_sleep();
-    let claimed = claimed_at(&harness, task);
+    let claimed = claimed_at(&harness, unit);
     assert!(
         claimed[0] < started + SignedDuration::from_mins(5),
         "claimed at {}: the fresher reading came at {}",
         claimed[0],
         started + SignedDuration::from_mins(3)
     );
-    let (found, _) = Tracker::new(&mut harness.store()).show(task).unwrap();
+    let (found, _) = Tracker::new(&mut harness.store()).show(unit).unwrap();
     assert_eq!(found.state, State::Done);
 }
 
 #[test]
 fn a_session_the_limit_ended_is_lost_with_its_work_on_the_branch_and_does_not_count() {
     let harness = Harness::new();
-    let task = add(&harness, "draft");
+    let unit = add(&harness, "draft");
     harness.plan(ended_by_the_limit("half a draft", LIMIT_TEXT_ONLY));
     let mut store = harness.store();
     let mut setup = harness.setup(&mut store, &harness.worker);
     setup.settings.max_attempts = 1;
     let settled = lane::work(
         &mut setup,
-        &Programs::new().with("task", gives_up_when_lost),
+        &Programs::new().with("unit", gives_up_when_lost),
         Mode::Once,
     )
     .unwrap();
@@ -189,26 +189,26 @@ fn a_session_the_limit_ended_is_lost_with_its_work_on_the_branch_and_does_not_co
         "{:?}",
         settled[0].ended
     );
-    let (found, _) = Tracker::new(&mut harness.store()).show(task).unwrap();
+    let (found, _) = Tracker::new(&mut harness.store()).show(unit).unwrap();
     assert_eq!(
         (found.state, found.attempt),
         (State::Queued, 1),
         "on its last attempt, and its program would have given up"
     );
     let store = harness.store();
-    assert_eq!(tracker::counted_attempts(store.sql(), task, 1).unwrap(), 0);
-    let why = tracker::not_counted(store.sql(), task, 1).unwrap().unwrap();
+    assert_eq!(tracker::counted_attempts(store.sql(), unit, 1).unwrap(), 0);
+    let why = tracker::not_counted(store.sql(), unit, 1).unwrap().unwrap();
     assert!(why.contains("You've hit your limit"), "{why}");
     assert_eq!(
-        support::git(&harness.root, &["show", "wf/task-1:draft.txt"]),
+        support::git(&harness.root, &["show", "wf/unit-1:draft.txt"]),
         "half a draft",
-        "the session's work is on the task's branch"
+        "the session's work is on the unit's branch"
     );
     let result: String = harness
         .sql()
         .query_row(
-            "SELECT result FROM effect WHERE task = ?1 AND kind = 'session'",
-            [task.0],
+            "SELECT result FROM effect WHERE unit = ?1 AND kind = 'session'",
+            [unit.0],
             |row| row.get(0),
         )
         .unwrap();
@@ -224,25 +224,25 @@ fn a_session_the_limit_ended_is_lost_with_its_work_on_the_branch_and_does_not_co
 }
 
 #[test]
-fn three_sessions_the_limit_ended_within_a_second_do_not_make_a_task_stuck() {
+fn three_sessions_the_limit_ended_within_a_second_do_not_make_a_unit_stuck() {
     let harness = Harness::new();
-    let task = add(&harness, "draft");
+    let unit = add(&harness, "draft");
     for n in 1..=3 {
         harness.plan(ended_by_the_limit(&format!("draft {n}"), LIMIT_TEXT_ONLY));
     }
     harness.plan(SessionPlan::done("hello, world"));
     let settled = work(&harness, None, 3, session_only);
     assert_eq!(settled.len(), 4, "{settled:?}");
-    let (found, _) = Tracker::new(&mut harness.store()).show(task).unwrap();
+    let (found, _) = Tracker::new(&mut harness.store()).show(unit).unwrap();
     assert_eq!((found.state, found.attempt), (State::Done, 4));
     let store = harness.store();
-    assert_eq!(tracker::counted_attempts(store.sql(), task, 4).unwrap(), 1);
+    assert_eq!(tracker::counted_attempts(store.sql(), unit, 4).unwrap(), 1);
 }
 
 #[test]
-fn three_real_failures_still_make_a_task_stuck() {
+fn three_real_failures_still_make_a_unit_stuck() {
     let harness = Harness::new();
-    let task = add(&harness, "draft");
+    let unit = add(&harness, "draft");
     for n in 1..=3 {
         harness.plan(SessionPlan {
             writes: vec![(String::from("draft.txt"), format!("draft {n}"))],
@@ -251,10 +251,10 @@ fn three_real_failures_still_make_a_task_stuck() {
     }
     let settled = work(&harness, None, 3, session_only);
     assert_eq!(settled.len(), 3, "{settled:?}");
-    let (found, _) = Tracker::new(&mut harness.store()).show(task).unwrap();
+    let (found, _) = Tracker::new(&mut harness.store()).show(unit).unwrap();
     assert_eq!((found.state, found.attempt), (State::Stuck, 3));
     let store = harness.store();
-    assert_eq!(tracker::counted_attempts(store.sql(), task, 3).unwrap(), 3);
+    assert_eq!(tracker::counted_attempts(store.sql(), unit, 3).unwrap(), 3);
 }
 
 #[test]
@@ -262,11 +262,11 @@ fn a_session_the_plan_refused_pauses_the_next_claim_until_its_window_resets() {
     let harness = Harness::new();
     let usage = usage_path(&harness);
     let reset = reset_of(&harness);
-    let task = add(&harness, "draft");
+    let unit = add(&harness, "draft");
     harness.plan(ended_by_the_limit("half a draft", &limit_hit_output(reset)));
     harness.plan(SessionPlan::done("hello, world"));
     work(&harness, Some(&usage), 3, session_only);
-    let claimed = claimed_at(&harness, task);
+    let claimed = claimed_at(&harness, unit);
     assert_eq!(claimed.len(), 2, "{claimed:?}");
     assert!(
         claimed[1] >= reset && claimed[1] < reset + SignedDuration::from_mins(2),
@@ -284,11 +284,11 @@ fn a_session_the_plan_refused_pauses_the_next_claim_until_its_window_resets() {
 fn a_limit_that_no_reading_explains_holds_claims_for_the_limit_wait() {
     let harness = Harness::new();
     let usage = usage_path(&harness);
-    let task = add(&harness, "draft");
+    let unit = add(&harness, "draft");
     harness.plan(ended_by_the_limit("half a draft", LIMIT_TEXT_ONLY));
     harness.plan(SessionPlan::done("hello, world"));
     work(&harness, Some(&usage), 3, session_only);
-    let claimed = claimed_at(&harness, task);
+    let claimed = claimed_at(&harness, unit);
     assert_eq!(claimed.len(), 2, "{claimed:?}");
     let waited = claimed[1].duration_since(claimed[0]);
     assert!(

@@ -85,7 +85,7 @@ impl Cx<'_> {
         if let Err(error) = removed {
             tracing::warn!(
                 name: "landing.work_tree_kept",
-                task = self.task.id.0,
+                unit = self.unit.id.0,
                 path = %path.display(),
                 why = %error,
                 "landing.work_tree_kept"

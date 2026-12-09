@@ -120,14 +120,14 @@ fn a_command_that_clashes_with_a_built_in_is_refused_at_start_naming_both() {
 #[test]
 fn a_factorys_own_command_runs_beside_the_built_ins_with_the_tracker_in_hand() {
     let checkout = Checkout::new();
-    for (title, kind) in [("a", "task"), ("b", "task"), ("c", "other")] {
+    for (title, kind) in [("a", "unit"), ("b", "unit"), ("c", "other")] {
         let added = checkout.run(&["tracker", "add", title, "--kind", kind]);
         assert!(added.status.success(), "{added:?}");
     }
-    let counted = checkout.json(&["count", "--kind", "task"]);
+    let counted = checkout.json(&["count", "--kind", "unit"]);
     assert_eq!(counted["count"], 2, "{counted}");
     let (stdout, _) = text(&checkout.run(&["count", "--kind", "other"]));
-    assert_eq!(stdout.trim(), "1 tasks of kind other");
+    assert_eq!(stdout.trim(), "1 units of kind other");
     let (help, _) = text(&checkout.run(&["--help"]));
     assert!(
         help.contains("count") && help.contains("schedule"),
@@ -136,9 +136,9 @@ fn a_factorys_own_command_runs_beside_the_built_ins_with_the_tracker_in_hand() {
 }
 
 #[test]
-fn a_failing_function_leaves_its_error_in_the_list_and_the_lane_goes_on_to_its_task() {
+fn a_failing_function_leaves_its_error_in_the_list_and_the_lane_goes_on_to_its_unit() {
     let checkout = Checkout::new();
-    let added = checkout.run(&["tracker", "add", "a task"]);
+    let added = checkout.run(&["tracker", "add", "a unit"]);
     assert!(added.status.success(), "{added:?}");
     let lane = checkout
         .command(&["lane", "--name", "a", "--until-empty"])
@@ -153,7 +153,7 @@ fn a_failing_function_leaves_its_error_in_the_list_and_the_lane_goes_on_to_its_t
         )),
         "{stdout}"
     );
-    assert!(stdout.contains("task 1 at attempt 1"), "{stdout}");
+    assert!(stdout.contains("unit 1 at attempt 1"), "{stdout}");
     let listed = checkout.listed("fails");
     assert_eq!(listed["last"]["error"], hook_missing(), "{listed}");
     assert_eq!(listed["last"]["holder"], "a", "{listed}");

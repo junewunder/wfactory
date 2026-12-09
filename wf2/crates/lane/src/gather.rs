@@ -51,7 +51,7 @@ pub fn read_first_section(read_first: &[Gathered]) -> String {
         return String::new();
     }
     let mut section = String::from(
-        "\n\nRead these first: the harness gathered them for this task before the session started.",
+        "\n\nRead these first: the harness gathered them for this unit before the session started.",
     );
     for gathered in read_first {
         section.push_str(&format!(
@@ -113,7 +113,7 @@ impl Cx<'_> {
         match record {
             GatherRecord::Content { content } => tracing::info!(
                 name: "gather.ended",
-                task = self.task.id.0,
+                unit = self.unit.id.0,
                 attempt = self.attempt,
                 gathered = name,
                 bytes = content.len(),
@@ -121,7 +121,7 @@ impl Cx<'_> {
             ),
             GatherRecord::Failed { why } => tracing::warn!(
                 name: "gather.failed",
-                task = self.task.id.0,
+                unit = self.unit.id.0,
                 attempt = self.attempt,
                 gathered = name,
                 why,
@@ -174,7 +174,7 @@ mod tests {
         ]);
         assert_eq!(
             section,
-            "\n\nRead these first: the harness gathered them for this task before the session started.\n- `.wf-gathered/inputs.md` (12 bytes)\n- `.wf-gathered/rules.md` (3 bytes)"
+            "\n\nRead these first: the harness gathered them for this unit before the session started.\n- `.wf-gathered/inputs.md` (12 bytes)\n- `.wf-gathered/rules.md` (3 bytes)"
         );
     }
 }

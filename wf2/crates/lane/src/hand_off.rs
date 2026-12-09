@@ -39,7 +39,7 @@ impl Cx<'_> {
             }
             .into());
         }
-        let pinned = candidate_ref(self.task.id, self.attempt);
+        let pinned = candidate_ref(self.unit.id, self.attempt);
         git.run(&self.repo.root, &["update-ref", &pinned, checked.commit()])
             .map_err(Error::from)?;
         let hand_off = HandOff {
@@ -50,7 +50,7 @@ impl Cx<'_> {
         };
         let now = self.clock.now();
         let (_, candidate) = Tracker::new(self.store)
-            .hand_off(self.task.id, self.attempt, &hand_off, now)
+            .hand_off(self.unit.id, self.attempt, &hand_off, now)
             .map_err(Stop::from_fence)?;
         Ok(HandedOff {
             candidate,

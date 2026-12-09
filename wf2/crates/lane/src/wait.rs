@@ -150,7 +150,7 @@ impl Cx<'_> {
                     if let Some(since) = first_refused {
                         tracing::info!(
                             name: "job.found_room",
-                            task = self.task.id.0,
+                            unit = self.unit.id.0,
                             attempt = self.attempt,
                             tag = request.tag,
                             job = job.id.0,
@@ -265,7 +265,7 @@ impl Cx<'_> {
                 }
             }
             if let Err(stop) = self.keep_lease(now) {
-                self.stop_job(id, "the claim on its task was lost");
+                self.stop_job(id, "the claim on its unit was lost");
                 return Err(stop);
             }
             self.clock.sleep(self.settings.poll);
@@ -288,7 +288,7 @@ impl Cx<'_> {
         now: Timestamp,
     ) -> Result<(), Error> {
         let mut jobs = Jobs::new(self.store, self.os);
-        for (_, run) in live_check_runs(&mut jobs, self.task.id, self.attempt, watch.effect, now)? {
+        for (_, run) in live_check_runs(&mut jobs, self.unit.id, self.attempt, watch.effect, now)? {
             jobs.stop(run.id, LANE_ACTOR, note, now)?;
         }
         Ok(())
@@ -302,7 +302,7 @@ impl Cx<'_> {
     ) -> Result<(), Error> {
         let clock = self.clock;
         let mut jobs = Jobs::new(self.store, self.os);
-        for (tag, run) in live_check_runs(&mut jobs, self.task.id, self.attempt, watch.effect, now)?
+        for (tag, run) in live_check_runs(&mut jobs, self.unit.id, self.attempt, watch.effect, now)?
         {
             let Some(check) = watch.checks.get(tag.check) else {
                 continue;
@@ -338,16 +338,16 @@ impl Cx<'_> {
     }
 
     fn keep_lease(&mut self, now: jiff::Timestamp) -> Result<(), Stop> {
-        let task = self.fenced(self.store.sql())?;
-        if task.state != machines::task::State::Claimed {
+        let unit = self.fenced(self.store.sql())?;
+        if unit.state != machines::unit::State::Claimed {
             return Ok(());
         }
-        let remaining = task
+        let remaining = unit
             .lease_until
             .map_or(SignedDuration::ZERO, |until| until.duration_since(now));
         if remaining < self.settings.lease_ttl / 2 {
             Tracker::new(self.store)
-                .renew(self.task.id, self.attempt, self.settings.lease_ttl, now)
+                .renew(self.unit.id, self.attempt, self.settings.lease_ttl, now)
                 .map_err(Stop::from_fence)?;
         }
         Ok(())
@@ -371,7 +371,7 @@ fn log_waits_for_room(cx: &Cx<'_>, request: &Request, no_room: &NoRoom, waited: 
     let room = &no_room.room;
     tracing::info!(
         name: "job.waits_for_room",
-        task = cx.task.id.0,
+        unit = cx.unit.id.0,
         attempt = cx.attempt,
         tag = request.tag,
         needed = no_room.needed,

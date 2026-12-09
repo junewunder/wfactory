@@ -14,7 +14,7 @@ use std::str::FromStr;
 
 use jiff::{SignedDuration, Timestamp};
 use machines::Machine;
-use machines::task::{Event, State, after_handback, after_refusal, holds_a_candidate};
+use machines::unit::{Event, State, after_handback, after_refusal, holds_a_candidate};
 use rusqlite::{Connection, OptionalExtension, Row, named_params, params};
 use serde_json::{Value, json};
 use store::{Change, Store};
@@ -35,9 +35,9 @@ pub use crate::schedule::{
 };
 pub use crate::types::{
     Answer, AskedBy, Asking, Candidate, CandidateId, Claim, Ensured, HandOff, LABEL_NAME_RULE,
-    LabelChange, LabelFilter, Need, Needed, NewQuestion, NewTask, OPTION_KEY_RULE, On,
+    LabelChange, LabelFilter, Need, Needed, NewQuestion, NewUnit, OPTION_KEY_RULE, On,
     PayloadMisfit, QUESTION_NAME_RULE, QUESTION_PREFIX, Question, QuestionId, QuestionOption,
-    QuestionRef, Reply, Resolution, Resolved, Settled, Taken, Task, TaskId, Transition, Wait,
+    QuestionRef, Reply, Resolution, Resolved, Settled, Taken, Transition, Unit, UnitId, Wait,
     is_commit_id, is_label_name, is_option_key, is_question_name,
 };
 
@@ -130,13 +130,13 @@ impl<'store> Tracker<'store> {
         body: &str,
         kind: &str,
         now: Timestamp,
-    ) -> Result<TaskId, Error> {
-        self.add_task(
-            &NewTask {
+    ) -> Result<UnitId, Error> {
+        self.add_unit(
+            &NewUnit {
                 title,
                 body,
                 kind,
-                ..NewTask::default()
+                ..NewUnit::default()
             },
             now,
         )
@@ -146,13 +146,13 @@ impl<'store> Tracker<'store> {
         &mut self,
         now: Timestamp,
         gone: &dyn Fn(&str) -> bool,
-    ) -> Result<Vec<Task>, Error> {
+    ) -> Result<Vec<Unit>, Error> {
         let max_attempts = self.max_attempts;
         let mut change = self.begin()?;
         let lapsed: Vec<(i64, i64, Option<String>)> = change
             .sql()
             .prepare(
-                "SELECT id, attempt, holder FROM task WHERE state = 'claimed' AND lease_until <= ?1 ORDER BY id",
+                "SELECT id, attempt, holder FROM unit WHERE state = 'claimed' AND lease_until <= ?1 ORDER BY id",
             )?
             .query_map(params![now.as_millisecond()], |row| {
                 Ok((row.get(0)?, row.get(1)?, row.get(2)?))
@@ -163,16 +163,16 @@ impl<'store> Tracker<'store> {
         for (id, attempt, holder) in lapsed {
             if !holder.as_deref().is_none_or(gone) {
                 tracing::info!(
-                    name: "task.lapsed_holder_alive",
+                    name: "unit.lapsed_holder_alive",
                     machine = State::NAME,
                     id,
                     attempt,
                     holder,
-                    "task.lapsed_holder_alive"
+                    "unit.lapsed_holder_alive"
                 );
                 continue;
             }
-            let id = TaskId(id);
+            let id = UnitId(id);
             let attempt = count(id, "attempt", attempt)?;
             if runs::mark_not_counted(change.sql(), id, attempt, LANE_GONE, now)? {
                 gone_attempts.push((id, attempt));
@@ -215,7 +215,7 @@ impl<'store> Tracker<'store> {
             .sql()
             .query_row(
                 &format!(
-                    "SELECT id FROM task WHERE {CLAIMABLE} AND {TAKEN} AND {FITS} ORDER BY {QUEUE_ORDER} LIMIT 1"
+                    "SELECT id FROM unit WHERE {CLAIMABLE} AND {TAKEN} AND {FITS} ORDER BY {QUEUE_ORDER} LIMIT 1"
                 ),
                 named_params! {":only": only, ":not": not, ":too_long": too_long},
                 |row| row.get(0),
@@ -223,7 +223,7 @@ impl<'store> Tracker<'store> {
             .optional()?;
         let wont_fit: i64 = if next.is_none() && fit_rule_applies {
             change.sql().query_row(
-                &format!("SELECT count(*) FROM task WHERE {CLAIMABLE} AND {TAKEN}"),
+                &format!("SELECT count(*) FROM unit WHERE {CLAIMABLE} AND {TAKEN}"),
                 named_params! {":only": only, ":not": not},
                 |row| row.get(0),
             )?
@@ -232,7 +232,7 @@ impl<'store> Tracker<'store> {
         };
         let waiting: i64 = change.sql().query_row(
             &format!(
-                "SELECT count(*) FROM task WHERE state IN ('ready_to_land', 'landing', 'recalling') AND NOT {WAITING_ON_BROKEN_BASE}"
+                "SELECT count(*) FROM unit WHERE state IN ('ready_to_land', 'landing', 'recalling') AND NOT {WAITING_ON_BROKEN_BASE}"
             ),
             [],
             |row| row.get(0),
@@ -248,9 +248,9 @@ impl<'store> Tracker<'store> {
                     holder: holder.to_owned(),
                     until,
                 };
-                let task = apply(
+                let unit = apply(
                     &mut change,
-                    TaskId(id),
+                    UnitId(id),
                     Event::Claim,
                     holder,
                     "",
@@ -258,8 +258,8 @@ impl<'store> Tracker<'store> {
                     Keeps::Lease(hold),
                 )?;
                 Ok(Claim {
-                    attempt: task.attempt,
-                    task,
+                    attempt: unit.attempt,
+                    unit,
                 })
             }
         };
@@ -269,21 +269,21 @@ impl<'store> Tracker<'store> {
 
     pub fn renew(
         &mut self,
-        id: TaskId,
+        id: UnitId,
         attempt: u32,
         ttl: SignedDuration,
         now: Timestamp,
-    ) -> Result<Task, Error> {
+    ) -> Result<Unit, Error> {
         let until = lease_until(now, ttl)?;
         let mut change = self.begin()?;
-        let (task, holder) = fenced(change.sql(), id, attempt)?;
+        let (unit, holder) = fenced(change.sql(), id, attempt)?;
         let hold = Hold {
             holder: holder.clone(),
             until,
         };
-        let task = apply(
+        let unit = apply(
             &mut change,
-            task.id,
+            unit.id,
             Event::Renew,
             &holder,
             "",
@@ -291,33 +291,33 @@ impl<'store> Tracker<'store> {
             Keeps::Lease(hold),
         )?;
         change.commit()?;
-        Ok(task)
+        Ok(unit)
     }
 
     pub fn finish(
         &mut self,
-        id: TaskId,
+        id: UnitId,
         attempt: u32,
         note: &str,
         now: Timestamp,
-    ) -> Result<Task, Error> {
+    ) -> Result<Unit, Error> {
         self.hand_back(id, attempt, |_, _| Ok(Event::Finish), note, now)
     }
 
     pub fn release(
         &mut self,
-        id: TaskId,
+        id: UnitId,
         attempt: u32,
         reason: &str,
         now: Timestamp,
-    ) -> Result<Task, Error> {
+    ) -> Result<Unit, Error> {
         let max_attempts = self.max_attempts;
         self.hand_back(
             id,
             attempt,
-            |conn, task| {
+            |conn, unit| {
                 Ok(after_handback(
-                    counted_attempts(conn, task.id, task.attempt)?,
+                    counted_attempts(conn, unit.id, unit.attempt)?,
                     max_attempts,
                 ))
             },
@@ -328,38 +328,38 @@ impl<'store> Tracker<'store> {
 
     pub fn let_go(
         &mut self,
-        id: TaskId,
+        id: UnitId,
         attempt: u32,
         reason: &str,
         now: Timestamp,
-    ) -> Result<Task, Error> {
+    ) -> Result<Unit, Error> {
         self.hand_back(id, attempt, |_, _| Ok(Event::Release), reason, now)
     }
 
     pub fn escalate(
         &mut self,
-        id: TaskId,
+        id: UnitId,
         attempt: u32,
         reason: &str,
         now: Timestamp,
-    ) -> Result<Task, Error> {
+    ) -> Result<Unit, Error> {
         self.hand_back(id, attempt, |_, _| Ok(Event::Escalate), reason, now)
     }
 
     fn hand_back(
         &mut self,
-        id: TaskId,
+        id: UnitId,
         attempt: u32,
-        pick: impl FnOnce(&Connection, &Task) -> Result<Event, Error>,
+        pick: impl FnOnce(&Connection, &Unit) -> Result<Event, Error>,
         note: &str,
         now: Timestamp,
-    ) -> Result<Task, Error> {
+    ) -> Result<Unit, Error> {
         let mut change = self.begin()?;
-        let (task, holder) = fenced(change.sql(), id, attempt)?;
-        let event = pick(change.sql(), &task)?;
-        let task = apply(
+        let (unit, holder) = fenced(change.sql(), id, attempt)?;
+        let event = pick(change.sql(), &unit)?;
+        let unit = apply(
             &mut change,
-            task.id,
+            unit.id,
             event,
             &holder,
             note,
@@ -367,23 +367,23 @@ impl<'store> Tracker<'store> {
             Keeps::Nothing,
         )?;
         change.commit()?;
-        Ok(task)
+        Ok(unit)
     }
 
     pub fn hand_off(
         &mut self,
-        id: TaskId,
+        id: UnitId,
         attempt: u32,
         hand_off: &HandOff,
         now: Timestamp,
-    ) -> Result<(Task, CandidateId), Error> {
+    ) -> Result<(Unit, CandidateId), Error> {
         let mut change = self.begin()?;
-        let (task, holder) = fenced(change.sql(), id, attempt)?;
+        let (unit, holder) = fenced(change.sql(), id, attempt)?;
         change.sql().execute(
-            "INSERT INTO candidate (task, attempt, commit_sha, base, handed_at, checked, checks)
+            "INSERT INTO candidate (unit, attempt, commit_sha, base, handed_at, checked, checks)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
             params![
-                task.id.0,
+                unit.id.0,
                 attempt,
                 hand_off.commit,
                 hand_off.base,
@@ -394,9 +394,9 @@ impl<'store> Tracker<'store> {
         )?;
         let candidate = CandidateId(change.sql().last_insert_rowid());
         let note = format!("candidate {candidate} at {}", hand_off.commit);
-        let task = apply(
+        let unit = apply(
             &mut change,
-            task.id,
+            unit.id,
             Event::HandOff,
             &holder,
             &note,
@@ -404,7 +404,7 @@ impl<'store> Tracker<'store> {
             Keeps::Candidate(candidate),
         )?;
         change.commit()?;
-        Ok((task, candidate))
+        Ok((unit, candidate))
     }
 
     pub fn take(&mut self, now: Timestamp, tip: Option<&str>) -> Result<Option<Taken>, Error> {
@@ -412,8 +412,8 @@ impl<'store> Tracker<'store> {
         let next: Option<(i64, i64, i64)> = change
             .sql()
             .query_row(
-                "SELECT task.id, task.attempt, candidate.id FROM task JOIN candidate ON candidate.id = task.candidate
-                 WHERE task.state = 'ready_to_land'
+                "SELECT unit.id, unit.attempt, candidate.id FROM unit JOIN candidate ON candidate.id = unit.candidate
+                 WHERE unit.state = 'ready_to_land'
                    AND (candidate.broken_base IS NULL OR (?1 IS NOT NULL AND candidate.broken_base != ?1))
                  ORDER BY candidate.id LIMIT 1",
                 params![tip],
@@ -426,13 +426,13 @@ impl<'store> Tracker<'store> {
         };
         change.sql().execute(
             "UPDATE candidate SET steps_from = (
-               SELECT coalesce(max(seq) + 1, 0) FROM effect WHERE task = ?1 AND attempt = ?2
+               SELECT coalesce(max(seq) + 1, 0) FROM effect WHERE unit = ?1 AND attempt = ?2
              ) WHERE id = ?3",
             params![id, attempt, candidate],
         )?;
-        let task = apply(
+        let unit = apply(
             &mut change,
-            TaskId(id),
+            UnitId(id),
             Event::Take,
             LANDER_ACTOR,
             "",
@@ -441,28 +441,28 @@ impl<'store> Tracker<'store> {
         )?;
         let candidate = load_candidate(change.sql(), CandidateId(candidate))?;
         change.commit()?;
-        Ok(Some(Taken { task, candidate }))
+        Ok(Some(Taken { unit, candidate }))
     }
 
     pub fn landing(&self) -> Result<Vec<Taken>, Error> {
         let conn = self.store.sql();
-        let rows: Vec<TaskRow> = conn
+        let rows: Vec<UnitRow> = conn
             .prepare(&format!(
-                "SELECT {TASK_COLUMNS} FROM task WHERE state IN ('landing', 'recalling') ORDER BY candidate"
+                "SELECT {UNIT_COLUMNS} FROM unit WHERE state IN ('landing', 'recalling') ORDER BY candidate"
             ))?
-            .query_map([], TaskRow::read)?
+            .query_map([], UnitRow::read)?
             .collect::<Result<_, _>>()?;
         rows.into_iter()
             .map(|row| {
-                let task = row.into_task()?;
-                let id = task.candidate.ok_or(Error::LandingWithoutCandidate {
-                    id: task.id,
+                let unit = row.into_unit()?;
+                let id = unit.candidate.ok_or(Error::LandingWithoutCandidate {
+                    id: unit.id,
                     event: Event::Take,
-                    state: task.state,
+                    state: unit.state,
                 })?;
                 Ok(Taken {
                     candidate: load_candidate(conn, id)?,
-                    task,
+                    unit,
                 })
             })
             .collect()
@@ -470,11 +470,11 @@ impl<'store> Tracker<'store> {
 
     pub fn land(
         &mut self,
-        id: TaskId,
+        id: UnitId,
         candidate: CandidateId,
         commit: &str,
         now: Timestamp,
-    ) -> Result<Task, Error> {
+    ) -> Result<Unit, Error> {
         let mut change = self.begin()?;
         fence_candidate(change.sql(), id, candidate)?;
         change.sql().execute(
@@ -482,7 +482,7 @@ impl<'store> Tracker<'store> {
             params![commit, candidate.0],
         )?;
         let note = format!("landed {commit}");
-        let task = apply(
+        let unit = apply(
             &mut change,
             id,
             Event::Land,
@@ -492,31 +492,31 @@ impl<'store> Tracker<'store> {
             Keeps::Nothing,
         )?;
         change.commit()?;
-        Ok(task)
+        Ok(unit)
     }
 
     pub fn refuse(
         &mut self,
-        id: TaskId,
+        id: UnitId,
         candidate: CandidateId,
         refusal: &Value,
         note: &str,
         now: Timestamp,
-    ) -> Result<Task, Error> {
+    ) -> Result<Unit, Error> {
         let max_refusals = self.max_refusals;
         let mut change = self.begin()?;
-        let task = fence_candidate(change.sql(), id, candidate)?;
-        let refusals = task.refusals.saturating_add(1);
+        let unit = fence_candidate(change.sql(), id, candidate)?;
+        let refusals = unit.refusals.saturating_add(1);
         change.sql().execute(
             "UPDATE candidate SET refusal = ?1 WHERE id = ?2",
             params![refusal.to_string(), candidate.0],
         )?;
         change.sql().execute(
-            "UPDATE task SET refusals = ?1 WHERE id = ?2",
+            "UPDATE unit SET refusals = ?1 WHERE id = ?2",
             params![refusals, id.0],
         )?;
         let event = after_refusal(refusals, max_refusals);
-        let task = apply(
+        let unit = apply(
             &mut change,
             id,
             event,
@@ -526,17 +526,17 @@ impl<'store> Tracker<'store> {
             Keeps::Nothing,
         )?;
         change.commit()?;
-        Ok(task)
+        Ok(unit)
     }
 
     pub fn put_back(
         &mut self,
-        id: TaskId,
+        id: UnitId,
         candidate: CandidateId,
         why: &Value,
         note: &str,
         now: Timestamp,
-    ) -> Result<Task, Error> {
+    ) -> Result<Unit, Error> {
         let max_put_backs = self.max_put_backs;
         let mut change = self.begin()?;
         fence_candidate(change.sql(), id, candidate)?;
@@ -556,7 +556,7 @@ impl<'store> Tracker<'store> {
         } else {
             Event::PutBack
         };
-        let task = apply(
+        let unit = apply(
             &mut change,
             id,
             event,
@@ -566,24 +566,24 @@ impl<'store> Tracker<'store> {
             Keeps::Nothing,
         )?;
         change.commit()?;
-        Ok(task)
+        Ok(unit)
     }
 
     pub fn put_back_on_broken_base(
         &mut self,
-        id: TaskId,
+        id: UnitId,
         candidate: CandidateId,
         base: &str,
         note: &str,
         now: Timestamp,
-    ) -> Result<Task, Error> {
+    ) -> Result<Unit, Error> {
         let mut change = self.begin()?;
         fence_candidate(change.sql(), id, candidate)?;
         change.sql().execute(
             "UPDATE candidate SET broken_base = ?1 WHERE id = ?2",
             params![base, candidate.0],
         )?;
-        let task = apply(
+        let unit = apply(
             &mut change,
             id,
             Event::PutBack,
@@ -593,7 +593,7 @@ impl<'store> Tracker<'store> {
             Keeps::Nothing,
         )?;
         change.commit()?;
-        Ok(task)
+        Ok(unit)
     }
 
     pub fn broken_bases_waiting(&self) -> Result<Vec<String>, Error> {
@@ -601,8 +601,8 @@ impl<'store> Tracker<'store> {
             .store
             .sql()
             .prepare(
-                "SELECT DISTINCT candidate.broken_base FROM task JOIN candidate ON candidate.id = task.candidate
-                 WHERE task.state = 'ready_to_land' AND candidate.broken_base IS NOT NULL
+                "SELECT DISTINCT candidate.broken_base FROM unit JOIN candidate ON candidate.id = unit.candidate
+                 WHERE unit.state = 'ready_to_land' AND candidate.broken_base IS NOT NULL
                  ORDER BY candidate.broken_base",
             )?
             .query_map([], |row| row.get(0))?
@@ -612,14 +612,14 @@ impl<'store> Tracker<'store> {
 
     pub fn stop(
         &mut self,
-        id: TaskId,
+        id: UnitId,
         candidate: CandidateId,
         note: &str,
         now: Timestamp,
-    ) -> Result<Task, Error> {
+    ) -> Result<Unit, Error> {
         let mut change = self.begin()?;
         fence_candidate(change.sql(), id, candidate)?;
-        let task = apply(
+        let unit = apply(
             &mut change,
             id,
             Event::Stop,
@@ -629,51 +629,51 @@ impl<'store> Tracker<'store> {
             Keeps::Nothing,
         )?;
         change.commit()?;
-        Ok(task)
+        Ok(unit)
     }
 
-    pub fn candidates(&self, id: TaskId) -> Result<Vec<Candidate>, Error> {
+    pub fn candidates(&self, id: UnitId) -> Result<Vec<Candidate>, Error> {
         load(self.store.sql(), id)?;
         let rows: Vec<CandidateRow> = self
             .store
             .sql()
             .prepare(&format!(
-                "SELECT {CANDIDATE_COLUMNS} FROM candidate WHERE task = ?1 ORDER BY id"
+                "SELECT {CANDIDATE_COLUMNS} FROM candidate WHERE unit = ?1 ORDER BY id"
             ))?
             .query_map(params![id.0], CandidateRow::read)?
             .collect::<Result<_, _>>()?;
         rows.into_iter().map(CandidateRow::into_candidate).collect()
     }
 
-    pub fn requeue(&mut self, id: TaskId, note: &str, now: Timestamp) -> Result<Task, Error> {
+    pub fn requeue(&mut self, id: UnitId, note: &str, now: Timestamp) -> Result<Unit, Error> {
         self.owner(id, Event::Requeue, note, now)
     }
 
-    pub fn recall(&mut self, id: TaskId, note: &str, now: Timestamp) -> Result<Task, Error> {
+    pub fn recall(&mut self, id: UnitId, note: &str, now: Timestamp) -> Result<Unit, Error> {
         self.owner(id, Event::Recall, note, now)
     }
 
-    pub fn park(&mut self, id: TaskId, note: &str, now: Timestamp) -> Result<Task, Error> {
+    pub fn park(&mut self, id: UnitId, note: &str, now: Timestamp) -> Result<Unit, Error> {
         self.owner(id, Event::Park, note, now)
     }
 
-    pub fn unpark(&mut self, id: TaskId, note: &str, now: Timestamp) -> Result<Task, Error> {
+    pub fn unpark(&mut self, id: UnitId, note: &str, now: Timestamp) -> Result<Unit, Error> {
         self.owner(id, Event::Unpark, note, now)
     }
 
-    pub fn drop_task(&mut self, id: TaskId, note: &str, now: Timestamp) -> Result<Task, Error> {
+    pub fn drop_unit(&mut self, id: UnitId, note: &str, now: Timestamp) -> Result<Unit, Error> {
         self.owner(id, Event::Drop, note, now)
     }
 
     fn owner(
         &mut self,
-        id: TaskId,
+        id: UnitId,
         event: Event,
         note: &str,
         now: Timestamp,
-    ) -> Result<Task, Error> {
+    ) -> Result<Unit, Error> {
         let mut change = self.begin()?;
-        let task = apply(
+        let unit = apply(
             &mut change,
             id,
             event,
@@ -683,10 +683,10 @@ impl<'store> Tracker<'store> {
             Keeps::Nothing,
         )?;
         change.commit()?;
-        Ok(task)
+        Ok(unit)
     }
 
-    pub fn list(&self, state: Option<State>) -> Result<Vec<Task>, Error> {
+    pub fn list(&self, state: Option<State>) -> Result<Vec<Unit>, Error> {
         self.list_labelled(state, &[])
     }
 
@@ -694,56 +694,56 @@ impl<'store> Tracker<'store> {
         &self,
         state: Option<State>,
         any_of: &[String],
-    ) -> Result<Vec<Task>, Error> {
+    ) -> Result<Vec<Unit>, Error> {
         let only = json!(any_of).to_string();
         let state = state.map(|state| state.to_string());
-        let rows: Vec<TaskRow> = self
+        let rows: Vec<UnitRow> = self
             .store
             .sql()
             .prepare(&format!(
-                "SELECT {TASK_COLUMNS} FROM task WHERE (:state IS NULL OR state = :state) AND {TAKEN} ORDER BY {QUEUE_ORDER}"
+                "SELECT {UNIT_COLUMNS} FROM unit WHERE (:state IS NULL OR state = :state) AND {TAKEN} ORDER BY {QUEUE_ORDER}"
             ))?
             .query_map(
                 named_params! {":state": state, ":only": only, ":not": "[]"},
-                TaskRow::read,
+                UnitRow::read,
             )?
             .collect::<Result<_, _>>()?;
-        rows.into_iter().map(TaskRow::into_task).collect()
+        rows.into_iter().map(UnitRow::into_unit).collect()
     }
 
     pub fn held_by(&self, holder: &str) -> Result<Vec<Claim>, Error> {
         let (only, not) = label_params(&self.labels);
-        let rows: Vec<TaskRow> = self
+        let rows: Vec<UnitRow> = self
             .store
             .sql()
             .prepare(&format!(
-                "SELECT {TASK_COLUMNS} FROM task WHERE state = 'claimed' AND holder = :holder AND {TAKEN} ORDER BY id"
+                "SELECT {UNIT_COLUMNS} FROM unit WHERE state = 'claimed' AND holder = :holder AND {TAKEN} ORDER BY id"
             ))?
             .query_map(
                 named_params! {":holder": holder, ":only": only, ":not": not},
-                TaskRow::read,
+                UnitRow::read,
             )?
             .collect::<Result<_, _>>()?;
         rows.into_iter()
             .map(|row| {
-                let task = row.into_task()?;
+                let unit = row.into_unit()?;
                 Ok(Claim {
-                    attempt: task.attempt,
-                    task,
+                    attempt: unit.attempt,
+                    unit,
                 })
             })
             .collect()
     }
 
-    pub fn show(&self, id: TaskId) -> Result<(Task, Vec<Transition>), Error> {
-        let task = load(self.store.sql(), id)?;
+    pub fn show(&self, id: UnitId) -> Result<(Unit, Vec<Transition>), Error> {
+        let unit = load(self.store.sql(), id)?;
         let transitions = self
             .store
             .transitions(State::NAME, id.0)?
             .into_iter()
             .map(|row| typed_transition(id, row))
             .collect::<Result<Vec<_>, _>>()?;
-        Ok((task, transitions))
+        Ok((unit, transitions))
     }
 }
 
@@ -754,7 +754,7 @@ fn label_params(labels: &LabelFilter) -> (String, String) {
     )
 }
 
-pub(crate) const TAKEN: &str = "(json_array_length(:only) = 0 OR id IN (SELECT task FROM label WHERE name IN (SELECT value FROM json_each(:only)))) AND id NOT IN (SELECT task FROM label WHERE name IN (SELECT value FROM json_each(:not)))";
+pub(crate) const TAKEN: &str = "(json_array_length(:only) = 0 OR id IN (SELECT unit FROM label WHERE name IN (SELECT value FROM json_each(:only)))) AND id NOT IN (SELECT unit FROM label WHERE name IN (SELECT value FROM json_each(:not)))";
 
 const FITS: &str = "kind NOT IN (SELECT value FROM json_each(:too_long))";
 
@@ -763,7 +763,7 @@ const QUEUE_ORDER: &str = "priority DESC, id";
 fn blocked_or_empty(conn: &Connection, only: &str, not: &str) -> Result<Wait, Error> {
     let (queued, taken, in_flight): (i64, i64, i64) = conn.query_row(
         &format!(
-            "SELECT (SELECT count(*) FROM task WHERE state = 'queued'), (SELECT count(*) FROM task WHERE state = 'queued' AND {TAKEN}), (SELECT count(*) FROM task WHERE {IN_FLIGHT})"
+            "SELECT (SELECT count(*) FROM unit WHERE state = 'queued'), (SELECT count(*) FROM unit WHERE state = 'queued' AND {TAKEN}), (SELECT count(*) FROM unit WHERE {IN_FLIGHT})"
         ),
         named_params! {":only": only, ":not": not},
         |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
@@ -790,36 +790,36 @@ fn lease_until(now: Timestamp, ttl: SignedDuration) -> Result<Timestamp, Error> 
     Timestamp::from_millisecond(until.as_millisecond()).map_err(|_| Error::BadTtl { ttl })
 }
 
-pub fn fence(conn: &Connection, id: TaskId, attempt: u32) -> Result<Task, Error> {
-    fenced(conn, id, attempt).map(|(task, _)| task)
+pub fn fence(conn: &Connection, id: UnitId, attempt: u32) -> Result<Unit, Error> {
+    fenced(conn, id, attempt).map(|(unit, _)| unit)
 }
 
 pub fn fence_candidate(
     conn: &Connection,
-    id: TaskId,
+    id: UnitId,
     candidate: CandidateId,
-) -> Result<Task, Error> {
-    let task = load(conn, id)?;
-    if matches!(task.state, State::Landing | State::Recalling) && task.candidate == Some(candidate)
+) -> Result<Unit, Error> {
+    let unit = load(conn, id)?;
+    if matches!(unit.state, State::Landing | State::Recalling) && unit.candidate == Some(candidate)
     {
-        Ok(task)
+        Ok(unit)
     } else {
         Err(Error::NotLanding {
             id,
             candidate,
-            state: task.state,
+            state: unit.state,
         })
     }
 }
 
 pub fn previous_candidate(
     conn: &Connection,
-    id: TaskId,
+    id: UnitId,
     attempt: u32,
 ) -> Result<Option<Candidate>, Error> {
     conn.query_row(
         &format!(
-            "SELECT {CANDIDATE_COLUMNS} FROM candidate WHERE task = ?1 AND attempt < ?2 ORDER BY attempt DESC LIMIT 1"
+            "SELECT {CANDIDATE_COLUMNS} FROM candidate WHERE unit = ?1 AND attempt < ?2 ORDER BY attempt DESC LIMIT 1"
         ),
         params![id.0, attempt],
         CandidateRow::read,
@@ -829,31 +829,31 @@ pub fn previous_candidate(
     .transpose()
 }
 
-fn fenced(tx: &Connection, id: TaskId, attempt: u32) -> Result<(Task, String), Error> {
-    let task = load(tx, id)?;
-    match (&task.holder, task.state) {
-        (Some(holder), State::Claimed) if task.attempt == attempt => {
+fn fenced(tx: &Connection, id: UnitId, attempt: u32) -> Result<(Unit, String), Error> {
+    let unit = load(tx, id)?;
+    match (&unit.holder, unit.state) {
+        (Some(holder), State::Claimed) if unit.attempt == attempt => {
             let holder = holder.clone();
-            Ok((task, holder))
+            Ok((unit, holder))
         }
         _ => Err(Error::Stale {
             id,
             attempt,
-            current: task.attempt,
-            state: task.state,
+            current: unit.attempt,
+            state: unit.state,
         }),
     }
 }
 
 fn apply(
     change: &mut Change<'_>,
-    id: TaskId,
+    id: UnitId,
     event: Event,
     actor: &str,
     note: &str,
     now: Timestamp,
     keeps: Keeps,
-) -> Result<Task, Error> {
+) -> Result<Unit, Error> {
     let before = load(change.sql(), id)?;
     let attempt = match event {
         Event::Claim => before.attempt.saturating_add(1),
@@ -882,7 +882,7 @@ fn apply(
     }
     change.transition(id.0, before.state, event, actor, note, detail, now)?;
     change.sql().execute(
-        "UPDATE task SET state = ?1, attempt = ?2, holder = ?3, lease_until = ?4, candidate = ?5 WHERE id = ?6",
+        "UPDATE unit SET state = ?1, attempt = ?2, holder = ?3, lease_until = ?4, candidate = ?5 WHERE id = ?6",
         params![
             to.to_string(),
             attempt,
@@ -892,7 +892,7 @@ fn apply(
             id.0
         ],
     )?;
-    Ok(Task {
+    Ok(Unit {
         state: to,
         attempt,
         holder,
@@ -905,10 +905,10 @@ fn apply(
 const ATTEMPT: &str = "attempt";
 const CANDIDATE: &str = "candidate";
 
-const TASK_COLUMNS: &str = "id, title, body, kind, state, attempt, holder, lease_until, created_at, refusals, candidate, starts_from, payload, key, priority,
-  (SELECT json_group_array(name) FROM (SELECT name FROM label WHERE label.task = task.id ORDER BY name))";
+const UNIT_COLUMNS: &str = "id, title, body, kind, state, attempt, holder, lease_until, created_at, refusals, candidate, starts_from, payload, key, priority,
+  (SELECT json_group_array(name) FROM (SELECT name FROM label WHERE label.unit = unit.id ORDER BY name))";
 
-const CANDIDATE_COLUMNS: &str = "id, task, attempt, commit_sha, base, handed_at, checked, checks, refusal, landed, put_backs, steps_from, broken_base";
+const CANDIDATE_COLUMNS: &str = "id, unit, attempt, commit_sha, base, handed_at, checked, checks, refusal, landed, put_backs, steps_from, broken_base";
 
 pub fn load_candidate(conn: &Connection, id: CandidateId) -> Result<Candidate, Error> {
     conn.query_row(
@@ -923,7 +923,7 @@ pub fn load_candidate(conn: &Connection, id: CandidateId) -> Result<Candidate, E
 
 struct CandidateRow {
     id: i64,
-    task: i64,
+    unit: i64,
     attempt: i64,
     commit: String,
     base: String,
@@ -941,7 +941,7 @@ impl CandidateRow {
     fn read(row: &Row<'_>) -> rusqlite::Result<CandidateRow> {
         Ok(CandidateRow {
             id: row.get(0)?,
-            task: row.get(1)?,
+            unit: row.get(1)?,
             attempt: row.get(2)?,
             commit: row.get(3)?,
             base: row.get(4)?,
@@ -957,22 +957,22 @@ impl CandidateRow {
     }
 
     fn into_candidate(self) -> Result<Candidate, Error> {
-        let task = TaskId(self.task);
+        let unit = UnitId(self.unit);
         Ok(Candidate {
             id: CandidateId(self.id),
-            task,
-            attempt: count(task, "candidate.attempt", self.attempt)?,
-            handed_at: timestamp(task, "candidate.handed_at", self.handed_at)?,
-            checked: json_of(task, "candidate.checked", &self.checked)?,
-            checks: json_of(task, "candidate.checks", &self.checks)?,
+            unit,
+            attempt: count(unit, "candidate.attempt", self.attempt)?,
+            handed_at: timestamp(unit, "candidate.handed_at", self.handed_at)?,
+            checked: json_of(unit, "candidate.checked", &self.checked)?,
+            checks: json_of(unit, "candidate.checks", &self.checks)?,
             refusal: self
                 .refusal
-                .map(|text| json_of(task, "candidate.refusal", &text))
+                .map(|text| json_of(unit, "candidate.refusal", &text))
                 .transpose()?,
-            put_backs: count(task, "candidate.put_backs", self.put_backs)?,
+            put_backs: count(unit, "candidate.put_backs", self.put_backs)?,
             steps_from: self
                 .steps_from
-                .map(|seq| count(task, "candidate.steps_from", seq))
+                .map(|seq| count(unit, "candidate.steps_from", seq))
                 .transpose()?,
             commit: self.commit,
             base: self.base,
@@ -982,7 +982,7 @@ impl CandidateRow {
     }
 }
 
-fn json_of(id: TaskId, column: &'static str, text: &str) -> Result<Value, Error> {
+fn json_of(id: UnitId, column: &'static str, text: &str) -> Result<Value, Error> {
     serde_json::from_str(text).map_err(|_| Error::Corrupt {
         id,
         column,
@@ -990,18 +990,18 @@ fn json_of(id: TaskId, column: &'static str, text: &str) -> Result<Value, Error>
     })
 }
 
-fn load(conn: &Connection, id: TaskId) -> Result<Task, Error> {
+fn load(conn: &Connection, id: UnitId) -> Result<Unit, Error> {
     conn.query_row(
-        &format!("SELECT {TASK_COLUMNS} FROM task WHERE id = ?1"),
+        &format!("SELECT {UNIT_COLUMNS} FROM unit WHERE id = ?1"),
         params![id.0],
-        TaskRow::read,
+        UnitRow::read,
     )
     .optional()?
-    .ok_or(Error::NoSuchTask(id))?
-    .into_task()
+    .ok_or(Error::NoSuchUnit(id))?
+    .into_unit()
 }
 
-struct TaskRow {
+struct UnitRow {
     id: i64,
     title: String,
     body: String,
@@ -1020,9 +1020,9 @@ struct TaskRow {
     labels: String,
 }
 
-impl TaskRow {
-    fn read(row: &Row<'_>) -> rusqlite::Result<TaskRow> {
-        Ok(TaskRow {
+impl UnitRow {
+    fn read(row: &Row<'_>) -> rusqlite::Result<UnitRow> {
+        Ok(UnitRow {
             id: row.get(0)?,
             title: row.get(1)?,
             body: row.get(2)?,
@@ -1042,9 +1042,9 @@ impl TaskRow {
         })
     }
 
-    fn into_task(self) -> Result<Task, Error> {
-        let id = TaskId(self.id);
-        Ok(Task {
+    fn into_unit(self) -> Result<Unit, Error> {
+        let id = UnitId(self.id);
+        Ok(Unit {
             id,
             state: parse(id, "state", &self.state)?,
             attempt: count(id, "attempt", self.attempt)?,
@@ -1072,30 +1072,30 @@ impl TaskRow {
     }
 }
 
-fn typed_transition(task: TaskId, row: store::Transition) -> Result<Transition, Error> {
+fn typed_transition(unit: UnitId, row: store::Transition) -> Result<Transition, Error> {
     let attempt = row
         .detail
         .get(ATTEMPT)
         .and_then(serde_json::Value::as_i64)
         .ok_or_else(|| Error::Corrupt {
-            id: task,
+            id: unit,
             column: "transition.detail",
             value: row.detail.to_string(),
         })?;
     Ok(Transition {
         id: row.id,
-        task,
+        unit,
         at: row.at,
-        from: parse(task, "transition.from_state", &row.from)?,
-        event: parse(task, "transition.event", &row.event)?,
-        to: parse(task, "transition.to_state", &row.to)?,
-        attempt: count(task, "transition.detail", attempt)?,
+        from: parse(unit, "transition.from_state", &row.from)?,
+        event: parse(unit, "transition.event", &row.event)?,
+        to: parse(unit, "transition.to_state", &row.to)?,
+        attempt: count(unit, "transition.detail", attempt)?,
         actor: row.actor,
         note: row.note,
     })
 }
 
-fn parse<T: FromStr>(id: TaskId, column: &'static str, value: &str) -> Result<T, Error> {
+fn parse<T: FromStr>(id: UnitId, column: &'static str, value: &str) -> Result<T, Error> {
     value.parse().map_err(|_| Error::Corrupt {
         id,
         column,
@@ -1103,7 +1103,7 @@ fn parse<T: FromStr>(id: TaskId, column: &'static str, value: &str) -> Result<T,
     })
 }
 
-fn count(id: TaskId, column: &'static str, value: i64) -> Result<u32, Error> {
+fn count(id: UnitId, column: &'static str, value: i64) -> Result<u32, Error> {
     u32::try_from(value).map_err(|_| Error::Corrupt {
         id,
         column,
@@ -1111,7 +1111,7 @@ fn count(id: TaskId, column: &'static str, value: i64) -> Result<u32, Error> {
     })
 }
 
-fn timestamp(id: TaskId, column: &'static str, ms: i64) -> Result<Timestamp, Error> {
+fn timestamp(id: UnitId, column: &'static str, ms: i64) -> Result<Timestamp, Error> {
     Timestamp::from_millisecond(ms).map_err(|_| Error::Corrupt {
         id,
         column,

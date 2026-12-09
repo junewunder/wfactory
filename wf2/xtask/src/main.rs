@@ -12,8 +12,8 @@ const USAGE: &str = "usage: cargo xtask check | cargo xtask machines";
 
 fn main() -> anyhow::Result<()> {
     let root = workspace_root()?;
-    let task = std::env::args().nth(1);
-    match task.as_deref() {
+    let command = std::env::args().nth(1);
+    match command.as_deref() {
         Some("check") => check(&root),
         Some("machines") => machine_diagrams::write(&root),
         _ => bail!(USAGE),

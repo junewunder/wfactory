@@ -287,7 +287,7 @@ impl Cx<'_> {
     fn log_review(&self, record: &ReviewRecord, effect: i64) {
         tracing::info!(
             name: "review.ended",
-            task = self.task.id.0,
+            unit = self.unit.id.0,
             attempt = self.attempt,
             effect,
             reviewed = record.reviewed.name(),
