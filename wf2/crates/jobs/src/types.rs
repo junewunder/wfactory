@@ -8,8 +8,6 @@ use machines::job::State;
 use os::{JobName, Memory};
 use serde::{Deserialize, Serialize, Serializer};
 
-use crate::{BadMachineFile, MachineLimits};
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize)]
 #[serde(transparent)]
 pub struct JobId(pub i64);
@@ -129,6 +127,7 @@ pub struct Policy {
     pub launch_timeout: SignedDuration,
     pub memory_reserve: u64,
     pub slots: BTreeMap<String, u32>,
+    pub machine_file: Option<PathBuf>,
 }
 
 pub const DEFAULT_LAUNCH_TIMEOUT: SignedDuration = SignedDuration::from_secs(30);
@@ -140,31 +139,8 @@ impl Default for Policy {
             launch_timeout: DEFAULT_LAUNCH_TIMEOUT,
             memory_reserve: DEFAULT_MEMORY_RESERVE,
             slots: BTreeMap::new(),
+            machine_file: None,
         }
-    }
-}
-
-impl Policy {
-    pub fn for_machine(
-        factory_reserve: u64,
-        machine_file: Option<&std::path::Path>,
-    ) -> Result<Policy, BadMachineFile> {
-        let policy = Policy {
-            memory_reserve: factory_reserve,
-            ..Policy::default()
-        };
-        Ok(match machine_file {
-            Some(path) => policy.on_machine(MachineLimits::read(path)?),
-            None => policy,
-        })
-    }
-
-    pub fn on_machine(mut self, limits: MachineLimits) -> Policy {
-        if let Some(reserve) = limits.memory_reserve {
-            self.memory_reserve = reserve;
-        }
-        self.slots = limits.slots;
-        self
     }
 }
 
@@ -311,6 +287,13 @@ impl Display for NoRoom {
         }
         for slot in room.full_slots(&self.slots) {
             let holders: Vec<&str> = slot.held_by.iter().map(JobName::as_str).collect();
+            if holders.is_empty() {
+                reasons.push(format!(
+                    "the slot {} has a capacity of 0 on this machine, so it admits nothing",
+                    slot.name
+                ));
+                continue;
+            }
             reasons.push(format!(
                 "the slot {} is full: {} of {} taken, by {}",
                 slot.name,

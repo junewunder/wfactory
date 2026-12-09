@@ -214,10 +214,22 @@ impl Admission {
 }
 
 pub fn runtime_dir() -> PathBuf {
-    std::env::var_os("XDG_RUNTIME_DIR")
+    use std::os::unix::fs::MetadataExt;
+    let from_env = std::env::var_os("XDG_RUNTIME_DIR")
         .map(PathBuf::from)
-        .filter(|dir| dir.is_absolute())
-        .unwrap_or_else(std::env::temp_dir)
+        .filter(|dir| dir.is_absolute());
+    let uid = std::fs::metadata("/proc/self").map(|own| own.uid());
+    from_env
+        .or_else(|| {
+            uid.as_ref()
+                .ok()
+                .map(|uid| PathBuf::from(format!("/run/user/{uid}")))
+                .filter(|dir| dir.is_dir())
+        })
+        .unwrap_or_else(|| {
+            let who = uid.map_or_else(|_| String::from("unknown"), |uid| uid.to_string());
+            std::env::temp_dir().join(format!("wf-{who}"))
+        })
 }
 
 #[cfg(test)]

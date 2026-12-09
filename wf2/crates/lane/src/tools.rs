@@ -102,9 +102,13 @@ impl CheckRunner<'_> {
         Jobs::new(self.store, self.os)
     }
 
-    fn admitting(&mut self) -> Result<Jobs<'_>, jobs::Error> {
-        let policy = Policy::for_machine(self.memory_reserve, self.machine_file)?;
-        Ok(Jobs::new(self.store, self.os).with_policy(policy))
+    fn admitting(&mut self) -> Jobs<'_> {
+        let policy = Policy {
+            memory_reserve: self.memory_reserve,
+            machine_file: self.machine_file.map(Path::to_path_buf),
+            ..Policy::default()
+        };
+        Jobs::new(self.store, self.os).with_policy(policy)
     }
 }
 
@@ -418,7 +422,7 @@ impl SessionScope {
         loop {
             self.still_open(runner.store)?;
             let now = runner.clock.now();
-            match runner.admitting()?.launch(&request, SESSION_ACTOR, now) {
+            match runner.admitting().launch(&request, SESSION_ACTOR, now) {
                 Ok(job) => return Ok(Ok(job)),
                 Err(jobs::Error::NoRoom(no_room)) if budget.left(runner.clock).is_zero() => {
                     return Ok(Err(no_room));

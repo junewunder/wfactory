@@ -102,7 +102,10 @@ fn a_session_that_takes_a_full_slot_waits_for_another_factorys_job_to_end_and_th
     )
     .unwrap();
     let theirs = Jobs::new(&mut other_factory, &*harness.os)
-        .with_policy(jobs::Policy::for_machine(0, Some(&machine_file)).unwrap())
+        .with_policy(jobs::Policy {
+            machine_file: Some(machine_file.clone()),
+            ..jobs::Policy::default()
+        })
         .launch(
             &jobs::Request {
                 command: vec![String::from("cargo"), String::from("build")],

@@ -32,7 +32,11 @@ pub fn execute(
     let now = clock();
     let os = Systemd::new();
     let mut store = open_store(state_dir, now)?;
-    let policy = Policy::for_machine(memory_reserve, Some(&jobs::machine_file()))?;
+    let policy = Policy {
+        memory_reserve,
+        machine_file: Some(jobs::machine_file()),
+        ..Policy::default()
+    };
     let mut jobs = Jobs::new(&mut store, &os).with_policy(policy);
     match command {
         JobCommand::Start {

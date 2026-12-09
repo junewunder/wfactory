@@ -848,6 +848,24 @@ mod tests {
     }
 
     #[test]
+    fn job_start_takes_slots_by_name_and_refuses_a_bad_one() {
+        use clap::Parser;
+
+        use super::{Cli, Command, JobCommand};
+        let started = Cli::try_parse_from([
+            "wf", "job", "start", "--slot", "heavy", "--slot", "gpu", "--", "make",
+        ])
+        .unwrap();
+        let Command::Job(JobCommand::Start { slots, .. }) = started.command else {
+            panic!("{started:?}");
+        };
+        assert_eq!(slots, ["heavy", "gpu"]);
+        assert!(
+            Cli::try_parse_from(["wf", "job", "start", "--slot", "a,b", "--", "make"]).is_err()
+        );
+    }
+
+    #[test]
     fn a_factory_has_a_lane_and_every_wf_command_and_plain_wf_has_no_lane() {
         use clap::Parser;
 

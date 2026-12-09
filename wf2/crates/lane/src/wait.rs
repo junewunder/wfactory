@@ -125,7 +125,7 @@ impl Cx<'_> {
         let mut logged_at: Option<Timestamp> = None;
         loop {
             let now = self.clock.now();
-            let policy = self.policy()?;
+            let policy = self.policy();
             match Jobs::new(self.store, self.os).with_policy(policy).launch(
                 &request,
                 &self.settings.holder,
@@ -161,12 +161,12 @@ impl Cx<'_> {
         }
     }
 
-    pub(crate) fn policy(&self) -> Result<Policy, Error> {
-        Policy::for_machine(
-            self.settings.memory_reserve,
-            self.settings.machine_file.as_deref(),
-        )
-        .map_err(|bad| Error::Jobs(bad.into()))
+    pub(crate) fn policy(&self) -> Policy {
+        Policy {
+            memory_reserve: self.settings.memory_reserve,
+            machine_file: self.settings.machine_file.clone(),
+            ..Policy::default()
+        }
     }
 
     pub(crate) fn wait(

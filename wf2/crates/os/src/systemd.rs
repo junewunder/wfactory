@@ -23,6 +23,7 @@ pub struct Systemd {
     systemd_run: PathBuf,
     meminfo: PathBuf,
     admission_lock: PathBuf,
+    promised_prefix: String,
     limit: Duration,
 }
 
@@ -33,6 +34,7 @@ impl Default for Systemd {
             systemd_run: PathBuf::from("systemd-run"),
             meminfo: PathBuf::from(MEMINFO),
             admission_lock: runtime_dir().join(ADMISSION_LOCK),
+            promised_prefix: JOB_PREFIX.to_owned(),
             limit: DEFAULT_LIMIT,
         }
     }
@@ -60,6 +62,11 @@ impl Systemd {
 
     pub fn with_admission_lock(mut self, path: impl Into<PathBuf>) -> Systemd {
         self.admission_lock = path.into();
+        self
+    }
+
+    pub fn with_promised_prefix(mut self, prefix: impl Into<String>) -> Systemd {
+        self.promised_prefix = prefix.into();
         self
     }
 
@@ -218,7 +225,7 @@ impl Os for Systemd {
     }
 
     fn promised(&self) -> Result<Vec<Promised>, Unreachable> {
-        let pattern = format!("{JOB_PREFIX}*.service");
+        let pattern = format!("{}*.service", self.promised_prefix);
         let ran = self.systemctl(&["show", "-p", PROMISED_PROPERTIES], &pattern)?;
         if !ran.succeeded() {
             return Err(Unreachable {

@@ -15,13 +15,13 @@ const GIB: u64 = 1 << 30;
 const DEADLINE: Duration = Duration::from_secs(15);
 const POLL: Duration = Duration::from_millis(100);
 
-fn random_id() -> Uuid {
-    let mut bytes = [0u8; 16];
+fn random_bytes<const N: usize>() -> [u8; N] {
+    let mut bytes = [0u8; N];
     std::fs::File::open("/dev/urandom")
         .unwrap()
         .read_exact(&mut bytes)
         .unwrap();
-    Uuid::from_bytes(bytes)
+    bytes
 }
 
 #[expect(
@@ -35,6 +35,8 @@ fn now() -> Timestamp {
 struct Machine {
     dir: tempfile::TempDir,
     os: Systemd,
+    stem: [u8; 3],
+    stores: u8,
     started: Vec<JobName>,
 }
 
@@ -48,18 +50,31 @@ impl Machine {
             format!("MemTotal: 1 kB\nMemAvailable: {} kB\n", bytes / 1024),
         )
         .unwrap();
+        let stem: [u8; 3] = random_bytes();
+        let stem_hex: String = stem.iter().map(|byte| format!("{byte:02x}")).collect();
         let os = Systemd::new()
             .with_meminfo(&meminfo)
-            .with_admission_lock(dir.path().join("admission.lock"));
+            .with_admission_lock(dir.path().join("admission.lock"))
+            .with_promised_prefix(format!("wf-{stem_hex}"));
         Machine {
             dir,
             os,
+            stem,
+            stores: 0,
             started: Vec::new(),
         }
     }
 
-    fn store(&self, name: &str) -> Store {
-        Store::open(&self.dir.path().join(format!("{name}.db")), random_id()).unwrap()
+    fn store(&mut self, name: &str) -> Store {
+        self.stores += 1;
+        let mut id: [u8; 16] = random_bytes();
+        id[12..15].copy_from_slice(&self.stem);
+        id[15] = self.stores;
+        Store::open(
+            &self.dir.path().join(format!("{name}.db")),
+            Uuid::from_bytes(id),
+        )
+        .unwrap()
     }
 
     fn sleeper(&self, needed: u64) -> Request {
@@ -129,10 +144,10 @@ fn no_room(result: Result<Job, Error>) -> NoRoom {
 
 #[test]
 fn a_second_stores_job_waits_for_the_first_stores_promise_on_the_same_machine() {
-    let mut machine = Machine::with_available(15 * GIB);
+    let mut machine = Machine::with_available(3 * GIB);
     let mut first = machine.store("first");
     let mut second = machine.store("second");
-    let sleeper = machine.sleeper(10 * GIB);
+    let sleeper = machine.sleeper(2 * GIB);
     let theirs = machine.launch(&mut first, &sleeper).unwrap();
     let refused = no_room(machine.launch(&mut second, &sleeper));
     let promise = refused
@@ -141,7 +156,7 @@ fn a_second_stores_job_waits_for_the_first_stores_promise_on_the_same_machine() 
         .iter()
         .find(|promise| promise.name == theirs.name)
         .unwrap_or_else(|| panic!("{} is not among {refused}", theirs.name));
-    assert_eq!(promise.needed, 10 * GIB);
+    assert_eq!(promise.needed, 2 * GIB);
     assert_eq!(promise.ours, None);
     Jobs::new(&mut first, &machine.os)
         .stop(theirs.id, "test", "the room is wanted", now())
@@ -156,7 +171,7 @@ fn a_second_stores_job_waits_for_the_first_stores_promise_on_the_same_machine() 
 
 #[test]
 fn a_heavy_slot_held_by_one_stores_job_is_full_for_another_store() {
-    let mut machine = Machine::with_available(64 * GIB);
+    let mut machine = Machine::with_available(GIB);
     let mut first = machine.store("first");
     let mut second = machine.store("second");
     let heavy = Request {

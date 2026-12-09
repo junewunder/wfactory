@@ -87,21 +87,27 @@ impl<'a> Jobs<'a> {
                 promised.push(promise);
             }
         }
-        let mut names: Vec<String> = self.policy.slots.keys().cloned().collect();
+        let machine = match &self.policy.machine_file {
+            Some(path) => MachineLimits::read(path)?,
+            None => MachineLimits::default(),
+        };
+        let mut capacities = self.policy.slots.clone();
+        capacities.extend(machine.slots);
+        let mut names: Vec<String> = capacities.keys().cloned().collect();
         names.extend(units.iter().flat_map(|unit| unit.slots.iter().cloned()));
         names.sort();
         names.dedup();
         let slots = names
             .into_iter()
             .map(|name| Slot {
-                capacity: self.policy.slots.get(&name).copied(),
+                capacity: capacities.get(&name).copied(),
                 held_by: holders(&units, &name),
                 name,
             })
             .collect();
         Ok(Room {
             available: self.os.memory_available(),
-            reserve: self.policy.memory_reserve,
+            reserve: machine.memory_reserve.unwrap_or(self.policy.memory_reserve),
             promised,
             slots,
             unseen,

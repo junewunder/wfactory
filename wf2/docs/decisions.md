@@ -168,11 +168,11 @@ In GBAA's first batch two sessions sat out their time limits in an outside runne
 
 ## A promise is read from the running job, on every factory's jobs alike
 
-Two factories on one machine, each with builds of 10 GB and more, must not both be promised the last 10 GB. A job's need and slots travel on its unit, and admission reads them from every wf unit on the machine, whichever store started it. A shared ledger would be a second copy of "this job runs and needs this much", stale the moment a job dies; the running unit ends its promise when it ends. A lock file in the user's runtime directory is held from reading the room to the start, so two admissions never overlap. A machine whose jobs cannot be listed admits nothing that promises.
+Two factories on one machine must not both be promised the last 10 GB. A job's need and slots travel on its unit, and admission reads them from every wf unit on the machine, whichever store started it. A shared ledger would be a second copy of "this job runs and needs this much", stale the moment a job dies; the running unit ends its promise when it ends. A lock file in the user's runtime directory is held from reading the room to the start, so two admissions never overlap. A machine whose jobs cannot be listed admits nothing that promises. The cost: a job started before units carried promises holds none.
 
 ## A slot caps heavy jobs, set per machine
 
-Memory admission keeps a machine out of swap, not out of a thermal shutdown: in wfactory 1 two full checks side by side took a laptop to 99.9 °C. A job may name slots such as `heavy`, and starts only while each has room, counted over every wf job on the machine. Capacities and the memory reserve are in `~/.config/wf/machine.toml`, because a machine's capacity is a fact about the machine, not about any factory on it; the factory's reserve is the fallback. A slot with no capacity admits everything. Waiting for a slot is waiting for room: no state, no row.
+Memory admission keeps a machine out of swap, not out of a thermal shutdown: in wfactory 1 two full checks side by side took a laptop to 99.9 °C. A job may name slots such as `heavy`, and starts only while each has room, counted over every wf job on the machine. Capacities and the memory reserve are in `~/.config/wf/machine.toml`, because a machine's capacity is a fact about the machine, not about any factory on it; the factory's reserve is the fallback. A slot with no capacity admits everything. Waiting for a slot, like waiting for memory, writes no row. The cost: a session and a check it runs that take one slot of capacity 1 wait on each other.
 
 ## A check a session runs is a job, and a call waits for it only so long
 

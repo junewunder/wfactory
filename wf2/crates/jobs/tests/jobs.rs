@@ -1064,3 +1064,66 @@ fn a_machine_that_cannot_list_its_jobs_admits_nothing_that_promises() {
     jobs.launch(&fixture.taking(&["heavy"]), "lane", at(1))
         .unwrap();
 }
+
+#[test]
+fn the_machine_file_sets_the_reserve_and_slot_capacities_over_the_factorys() {
+    let fixture = Fixture::new();
+    let machine_file = fixture.dir.path().join("machine.toml");
+    std::fs::write(
+        &machine_file,
+        "memory_reserve = \"1G\"\n[slots]\nheavy = 1\n",
+    )
+    .unwrap();
+    fixture.os.set_available(gib(5));
+    let mut store = fixture.store();
+    let mut jobs = Jobs::new(&mut store, &fixture.os).with_policy(jobs::Policy {
+        machine_file: Some(machine_file),
+        ..jobs::Policy::default()
+    });
+    jobs.launch(&fixture.needing(4), "lane", at(0)).unwrap();
+    jobs.launch(&fixture.taking(&["heavy"]), "lane", at(1))
+        .unwrap();
+    let refused = no_room(jobs.launch(&fixture.taking(&["heavy"]), "lane", at(2)));
+    assert_eq!(refused.room.reserve, GIB);
+    assert_eq!(refused.room.slot("heavy").capacity, Some(1));
+}
+
+#[test]
+fn a_bad_machine_file_refuses_only_jobs_that_need_admission() {
+    let fixture = Fixture::new();
+    let machine_file = fixture.dir.path().join("machine.toml");
+    std::fs::write(&machine_file, "[slot]\nheavy = 1\n").unwrap();
+    fixture.os.set_available(gib(20));
+    let mut store = fixture.store();
+    let mut jobs = Jobs::new(&mut store, &fixture.os).with_policy(jobs::Policy {
+        machine_file: Some(machine_file.clone()),
+        ..jobs::Policy::default()
+    });
+    jobs.launch(&fixture.request(), "lane", at(0)).unwrap();
+    let refused = jobs
+        .launch(&fixture.taking(&["heavy"]), "lane", at(1))
+        .unwrap_err();
+    assert!(matches!(refused, Error::BadMachineFile(_)), "{refused:?}");
+    assert!(
+        refused
+            .to_string()
+            .starts_with(&format!("{}: ", machine_file.display())),
+        "{refused}"
+    );
+    assert!(
+        refused.to_string().ends_with("fix it or remove it"),
+        "{refused}"
+    );
+}
+
+#[test]
+fn a_slot_with_a_capacity_of_zero_says_so() {
+    let fixture = Fixture::new();
+    let mut store = fixture.store();
+    let mut jobs = Jobs::new(&mut store, &fixture.os).with_policy(heavy_slots(0));
+    let refused = no_room(jobs.launch(&fixture.taking(&["heavy"]), "lane", at(0)));
+    assert_eq!(
+        refused.to_string(),
+        "no room: the slot heavy has a capacity of 0 on this machine, so it admits nothing"
+    );
+}
