@@ -207,6 +207,10 @@ pub struct Seeded {
 }
 
 fn git(dir: &Path, args: &[&str]) -> Result<(), Error> {
+    git_output(dir, args).map(drop)
+}
+
+fn git_output(dir: &Path, args: &[&str]) -> Result<String, Error> {
     let output = Command::new("git")
         .args([
             "-c",
@@ -220,7 +224,7 @@ fn git(dir: &Path, args: &[&str]) -> Result<(), Error> {
         .current_dir(dir)
         .output()?;
     if output.status.success() {
-        Ok(())
+        Ok(String::from_utf8(output.stdout)?)
     } else {
         Err(format!(
             "git {} in {}: {}",
@@ -267,22 +271,88 @@ pub fn seed(dir: &Path, names: &[&str]) -> Result<Seeded, Error> {
     git(&repo, &["add", "-A"])?;
     git(&repo, &["commit", "-q", "-m", "seed the toy functions"])?;
     git(&repo, &["push", "-q", "origin", "main"])?;
-    let state_dir = repo.join(".wf");
-    for function in &chosen {
-        let payload = wf::json!(Payload {
-            function: function.name.to_owned(),
-        });
-        wf::ensure_task(
-            &state_dir,
-            &format!("toy/{}", function.name),
-            &wf::NewTask {
-                title: &format!("Write {}", function.name),
-                body: function.description,
-                kind: "task",
-                payload: Some(&payload),
-                ..wf::NewTask::default()
-            },
-        )?;
-    }
     Ok(Seeded { origin, repo })
+}
+
+pub const FILE_UNWRITTEN: &str = "file-unwritten";
+pub const REMOTE_BRANCH: &str = "origin/main";
+
+pub fn unwritten_on_remote(root: &Path) -> Result<Vec<String>, Error> {
+    git(root, &["fetch", "-q", "origin"])?;
+    let listed = git_output(root, &["ls-tree", "--name-only", REMOTE_BRANCH, "src/toy/"])?;
+    let mut unwritten = Vec::new();
+    for path in listed.lines() {
+        let Some(name) = path
+            .strip_prefix("src/toy/")
+            .and_then(|file| file.strip_suffix(".py"))
+        else {
+            continue;
+        };
+        if name.starts_with('_') {
+            continue;
+        }
+        let code = git_output(root, &["show", &format!("{REMOTE_BRANCH}:{path}")])?;
+        let file = FunctionFile {
+            name: name.to_owned(),
+            code,
+        };
+        if !file.is_written() {
+            unwritten.push(file.name);
+        }
+    }
+    let order = |name: &String| {
+        FUNCTIONS
+            .iter()
+            .position(|function| function.name == name)
+            .unwrap_or(FUNCTIONS.len())
+    };
+    unwritten.sort_by(|a, b| order(a).cmp(&order(b)).then_with(|| a.cmp(b)));
+    Ok(unwritten)
+}
+
+pub fn file_unwritten(hand: &mut wf::Hand<'_>) -> Result<(), String> {
+    let root = hand
+        .root()
+        .map_err(|error| format!("{error:#}"))?
+        .to_path_buf();
+    let unwritten = unwritten_on_remote(&root).map_err(|error| error.to_string())?;
+    let now = hand.now();
+    let tasks = hand
+        .tracker()
+        .list(None)
+        .map_err(|error| error.to_string())?;
+    for name in unwritten {
+        let key = format!("toy/{name}");
+        let dropped_last = tasks
+            .iter()
+            .filter(|task| task.key.as_deref() == Some(key.as_str()))
+            .max_by_key(|task| task.id)
+            .is_some_and(|task| task.state == wf::TaskState::Dropped);
+        if dropped_last {
+            continue;
+        }
+        let body = FUNCTIONS
+            .iter()
+            .find(|function| function.name == name)
+            .map_or("Implement it so that its tests pass.", |function| {
+                function.description
+            });
+        let payload = wf::json!(Payload {
+            function: name.clone(),
+        });
+        hand.tracker()
+            .ensure(
+                &key,
+                &wf::NewTask {
+                    title: &format!("Write {name}"),
+                    body,
+                    kind: "task",
+                    payload: Some(&payload),
+                    ..wf::NewTask::default()
+                },
+                now,
+            )
+            .map_err(|error| format!("filing toy/{name}: {error}"))?;
+    }
+    Ok(())
 }

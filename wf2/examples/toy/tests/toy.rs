@@ -31,6 +31,12 @@ struct Toy {
 
 impl Toy {
     fn new(first_try: &[(&str, &str)]) -> Toy {
+        let toy = Toy::unfiled(first_try);
+        toy.json(&["schedule", "run", toy::FILE_UNWRITTEN]);
+        toy
+    }
+
+    fn unfiled(first_try: &[(&str, &str)]) -> Toy {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path().to_path_buf();
         let seeded = toy::seed(&root.join("world"), &["slugify", "clamp"]).unwrap();
@@ -156,11 +162,16 @@ fn units_left(toy: &Toy) -> Vec<String> {
 }
 
 #[test]
-fn a_lane_lands_both_seeded_functions_on_the_remote() {
-    let toy = Toy::new(&RIGHT);
+fn a_lanes_scheduled_function_files_both_functions_and_the_lane_lands_them_on_the_remote() {
+    let toy = Toy::unfiled(&RIGHT);
+    assert!(toy.tasks().is_empty());
     let lane = toy.lane();
     let printed = String::from_utf8(lane.stdout).unwrap();
-    assert_eq!(printed.lines().count(), 2, "{printed}");
+    assert_eq!(printed.lines().count(), 3, "{printed}");
+    assert!(
+        printed.starts_with("scheduled function file-unwritten ran (run 1)\n"),
+        "{printed}"
+    );
     assert!(
         printed.contains("task 1 at attempt 1: handed_off: handed off candidate 1"),
         "{printed}"
@@ -209,6 +220,15 @@ fn a_lane_lands_both_seeded_functions_on_the_remote() {
         );
     }
     assert!(units_left(&toy).is_empty(), "{:?}", units_left(&toy));
+    toy.json(&["schedule", "run", toy::FILE_UNWRITTEN]);
+    assert_eq!(
+        toy.tasks().len(),
+        2,
+        "a written function is not filed again"
+    );
+    let listed = toy.json(&["schedule", "list"]);
+    assert_eq!(listed[0]["last"]["run"], 2, "{listed}");
+    assert_eq!(listed[0]["last"]["holder"], "owner", "{listed}");
     for dir in ["work", "landing"] {
         let trees = toy.repo.join(".wf").join(dir);
         let left: Vec<_> = std::fs::read_dir(&trees)
@@ -526,7 +546,7 @@ fn a_landing_whose_rebased_tree_breaks_a_written_functions_tests_is_refused() {
 }
 
 #[test]
-fn a_seeded_task_names_its_function_in_the_payload_not_the_title() {
+fn a_filed_task_names_its_function_in_the_payload_not_the_title() {
     let toy = Toy::new(&[]);
     let tasks = toy.tasks();
     let named: Vec<(&Value, &Value, &Value)> = tasks
@@ -547,6 +567,13 @@ fn a_seeded_task_names_its_function_in_the_payload_not_the_title() {
                 &Value::from("Write clamp")
             ),
         ]
+    );
+    toy.json(&["tracker", "drop", "2"]);
+    toy.json(&["schedule", "run", toy::FILE_UNWRITTEN]);
+    assert_eq!(
+        toy.tasks().len(),
+        2,
+        "a function the owner dropped is not filed again"
     );
 }
 

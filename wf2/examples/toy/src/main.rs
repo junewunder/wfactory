@@ -8,7 +8,12 @@ use wf::{
 fn main() -> ExitCode {
     let factory = Factory::new("toy")
         .program("task", solve)
-        .program("suite", run_the_suite);
+        .program("suite", run_the_suite)
+        .every(
+            toy::FILE_UNWRITTEN,
+            SignedDuration::from_secs(30),
+            toy::file_unwritten,
+        );
     match std::env::var("TOY_WORKER") {
         Ok(command) => factory.worker(Script {
             command: vec![command],

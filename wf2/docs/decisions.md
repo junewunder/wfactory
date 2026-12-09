@@ -189,3 +189,15 @@ wfactory 1 put builds, publishing and nightly scores in a CI subsystem with eigh
 ## Work a program leaves is committed before its task settles
 
 A step that runs a command may leave files in the tree, and the lane removes the tree once the task settles. So whatever way the program ends, a changed tree is committed to the task's branch first; a crash between the two cannot leave a done task whose tree tidy would remove uncommitted. A tree whose commit fails is not removed, and its task is released, so tidy commits it later. Tidy deletes a done task's branch only once the task landed or the remote branch holds every commit on it, so a finished task's work stays on its branch until the owner takes it.
+
+## A factory's planner is plain code on two hooks, with no planner trait
+
+The owner's rule from before the rewrite: abstract the tracker once two real ones exist, not before. One factory's model of its work is a table of characters and moves, another's a list of functions with scores. `Factory::command` adds the factory's own subcommands beside the built-in ones, and `Factory::every` runs its code on a schedule, which reads the project's state and files tasks by key. A `Planner` trait waits until two planners show what they share.
+
+## A scheduled function is a row, not a machine
+
+A schedule has one fact, when it last ran, as a step has one. Its row holds the last run's number, who took it, when it started, and when the last run ended and its error. Running is "the last run has not ended", read off the row, not a second state column. A run number fences the end, as an attempt fences a claim: the end of a run taken again is dropped.
+
+## A lane runs a scheduled function in its own process, for at most its interval
+
+A lane takes one due function in a transaction, between tasks and while idle, so two lanes never take the same one. It runs it as a child process, so a panic or hang in the factory's code never stops the lane. The child stops itself, recording why, when its lane is gone and a moment before its interval has passed since it was taken, by wall clock, which runs on through a suspend; the lane stops it at the interval as a backstop. A function is due once its interval has passed since it last started and since it last ended, so one that overruns is not run back to back.

@@ -5,7 +5,7 @@ use std::process::ExitCode;
 fn main() -> ExitCode {
     let Some(dir) = std::env::args_os().nth(1).map(PathBuf::from) else {
         eprintln!(
-            "usage: toy-seed <dir>: makes <dir>/origin.git and <dir>/repo with a task per toy function"
+            "usage: toy-seed <dir>: makes <dir>/origin.git and <dir>/repo with a stub and tests per toy function"
         );
         return ExitCode::FAILURE;
     };
@@ -16,7 +16,7 @@ fn main() -> ExitCode {
     match toy::seed(&dir, &names) {
         Ok(seeded) => {
             println!(
-                "seeded {} tasks in {}; run toy lane --name <name> and toy lander there",
+                "seeded {} functions in {}; run toy lane --name <name> and toy lander there, and the lane's scheduled function files a task for each",
                 names.len(),
                 seeded.repo.display()
             );

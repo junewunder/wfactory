@@ -8,7 +8,7 @@ use crate::{BUSY_TIMEOUT, Error};
 
 const OPEN_RETRY: Duration = Duration::from_millis(20);
 
-pub const VERSION: i64 = 7;
+pub const VERSION: i64 = 8;
 
 pub const STORE_ID_KEY: &str = "store_id";
 
@@ -273,6 +273,26 @@ CREATE VIEW unmet_need AS
 PRAGMA user_version = 7;
 ";
 
+const VERSION_8: &str = "
+CREATE TABLE schedule (
+  name TEXT PRIMARY KEY CHECK (length(name) > 0 AND name NOT GLOB '*[^a-z0-9-]*' AND name NOT GLOB '-*'),
+  run INTEGER NOT NULL CHECK (run > 0),
+  holder TEXT NOT NULL CHECK (length(holder) > 0),
+  started_at INTEGER NOT NULL,
+  ended_run INTEGER CHECK (ended_run IS NULL OR (ended_run > 0 AND ended_run <= run)),
+  ended_at INTEGER,
+  error TEXT,
+  CHECK ((ended_run IS NULL) = (ended_at IS NULL)),
+  CHECK (error IS NULL OR ended_at IS NOT NULL)
+) STRICT, WITHOUT ROWID;
+CREATE TRIGGER schedule_run_only_rises BEFORE UPDATE OF run ON schedule
+WHEN NEW.run <= OLD.run
+BEGIN
+  SELECT RAISE(ABORT, 'a scheduled function is taken under a higher run number each time');
+END;
+PRAGMA user_version = 8;
+";
+
 pub fn open(path: &Path, id_if_new: Uuid) -> Result<(Connection, Uuid), Error> {
     let tries = BUSY_TIMEOUT.as_millis() / OPEN_RETRY.as_millis();
     let mut tried = 0;
@@ -298,8 +318,8 @@ fn open_once(path: &Path, id_if_new: Uuid) -> Result<(Connection, Uuid), Error> 
     Ok((conn, id))
 }
 
-const AFTER_VERSION_1: [&str; 6] = [
-    VERSION_2, VERSION_3, VERSION_4, VERSION_5, VERSION_6, VERSION_7,
+const AFTER_VERSION_1: [&str; 7] = [
+    VERSION_2, VERSION_3, VERSION_4, VERSION_5, VERSION_6, VERSION_7, VERSION_8,
 ];
 
 fn apply_from(tx: &rusqlite::Transaction<'_>, first: i64) -> Result<(), Error> {
@@ -360,7 +380,7 @@ mod tests {
 
     use super::{
         STORE_ID_KEY, VERSION, VERSION_1, VERSION_2, VERSION_3, VERSION_4, VERSION_5, VERSION_6,
-        open,
+        VERSION_7, open,
     };
 
     #[test]
@@ -896,5 +916,68 @@ mod tests {
             )
             .unwrap();
         assert_eq!(gates, 0);
+    }
+
+    #[test]
+    fn a_file_at_version_7_gains_the_schedule_table_and_keeps_its_tasks() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("state.db");
+        let old = Connection::open(&path).unwrap();
+        for version in [
+            VERSION_1, VERSION_2, VERSION_3, VERSION_4, VERSION_5, VERSION_6, VERSION_7,
+        ] {
+            old.execute_batch(version).unwrap();
+        }
+        old.execute(
+            "INSERT INTO meta (key, value) VALUES (?1, ?2)",
+            params![STORE_ID_KEY, Uuid::from_u128(7).to_string()],
+        )
+        .unwrap();
+        old.execute(
+            "INSERT INTO task (title, state, created_at) VALUES ('kept', 'queued', 0)",
+            [],
+        )
+        .unwrap();
+        drop(old);
+        let (conn, _) = open(&path, Uuid::from_u128(8)).unwrap();
+        let found: (i64, i64, i64) = conn
+            .query_row(
+                "SELECT (SELECT count(*) FROM task), (SELECT count(*) FROM schedule), user_version FROM pragma_user_version",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            )
+            .unwrap();
+        assert_eq!(found, (1, 0, VERSION));
+    }
+
+    #[test]
+    fn a_schedule_row_ends_only_a_run_it_took_and_its_run_only_rises() {
+        let (_dir, conn) = fresh();
+        conn.execute(
+            "INSERT INTO schedule (name, run, holder, started_at) VALUES ('file-unwritten', 1, 'a', 0)",
+            [],
+        )
+        .unwrap();
+        for sql in [
+            "INSERT INTO schedule (name, run, holder, started_at) VALUES ('Upper', 1, 'a', 0)",
+            "INSERT INTO schedule (name, run, holder, started_at) VALUES ('-dash', 1, 'a', 0)",
+            "INSERT INTO schedule (name, run, holder, started_at) VALUES ('zero', 0, 'a', 0)",
+            "UPDATE schedule SET ended_run = 2, ended_at = 5",
+            "UPDATE schedule SET ended_run = 1",
+            "UPDATE schedule SET error = 'boom'",
+        ] {
+            assert!(refused(&conn, sql).contains("CHECK"), "{sql}");
+        }
+        conn.execute(
+            "UPDATE schedule SET ended_run = 1, ended_at = 5, error = 'boom'",
+            [],
+        )
+        .unwrap();
+        assert!(
+            refused(&conn, "UPDATE schedule SET run = 1").contains("higher run number"),
+            "a run is never taken twice under one number"
+        );
+        conn.execute("UPDATE schedule SET run = 2, started_at = 9", [])
+            .unwrap();
     }
 }

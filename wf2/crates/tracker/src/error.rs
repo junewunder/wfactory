@@ -3,7 +3,7 @@ use machines::task::State;
 
 use crate::{
     CandidateId, LABEL_NAME_RULE, OPTION_KEY_RULE, On, QUESTION_NAME_RULE, QuestionId, QuestionRef,
-    TaskId,
+    SCHEDULE_NAME_RULE, TaskId,
 };
 
 #[derive(Debug, thiserror::Error)]
@@ -132,6 +132,24 @@ pub enum Error {
     AlreadyNeeds { id: TaskId, on: On },
     #[error("task {id} does not need {on}")]
     NoSuchNeed { id: TaskId, on: On },
+    #[error("{0:?} is not a scheduled function's name: {SCHEDULE_NAME_RULE}")]
+    BadScheduleName(String),
+    #[error(
+        "the scheduled function {name} is running in {holder} since {since}: it can be run again once that run ends or its interval has passed"
+    )]
+    ScheduleRunning {
+        name: String,
+        holder: String,
+        since: jiff::Timestamp,
+    },
+    #[error(
+        "scheduled function {name}: column {column} holds {value:?}, which is not a valid value"
+    )]
+    CorruptSchedule {
+        name: String,
+        column: &'static str,
+        value: String,
+    },
     #[error(transparent)]
     Store(store::Error),
     #[error("the state database: {0}")]

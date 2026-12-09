@@ -12,10 +12,14 @@ use lane::{
 use os::Systemd;
 use serde::Serialize;
 
-use crate::cli::{FactoryCli, FactoryCommand, LanderArgs, LaneArgs, McpArgs};
+use crate::cli::{
+    FactoryCli, FactoryCommand, Global, LanderArgs, LaneArgs, McpArgs, ScheduleCommand,
+};
 use crate::commands::open_store;
+use crate::hand::Hand;
 use crate::mcp::{Server, SessionTool, check_tool_names};
-use crate::output::{Output, Render};
+use crate::output::{self, Output, Render};
+use crate::schedule::{CommandFn, EveryFn, LaneRun, OwnCommand, RunLine, Scheduled};
 
 pub const DEFAULT_MODEL: &str = "opus";
 
@@ -35,6 +39,8 @@ pub struct Factory {
     env: Vec<(String, String)>,
     prepare: Option<Prepare>,
     memory_reserve: u64,
+    commands: Vec<OwnCommand>,
+    scheduled: Vec<Scheduled>,
 }
 
 impl Factory {
@@ -55,7 +61,23 @@ impl Factory {
             env: Vec::new(),
             prepare: None,
             memory_reserve: jobs::DEFAULT_MEMORY_RESERVE,
+            commands: Vec::new(),
+            scheduled: Vec::new(),
         }
+    }
+
+    pub fn command(mut self, command: clap::Command, run: CommandFn) -> Factory {
+        self.commands.push(OwnCommand { command, run });
+        self
+    }
+
+    pub fn every(mut self, name: &str, interval: SignedDuration, run: EveryFn) -> Factory {
+        self.scheduled.push(Scheduled {
+            name: name.to_owned(),
+            interval,
+            run,
+        });
+        self
     }
 
     pub fn memory_reserve(mut self, bytes: u64) -> Factory {
@@ -131,10 +153,31 @@ impl Factory {
             self.name,
             kinds.join(", ")
         );
-        let matches = FactoryCli::command()
-            .name(self.name.clone())
-            .about(about)
-            .get_matches();
+        let mut command = FactoryCli::command().name(self.name.clone()).about(about);
+        if let Err(clash) =
+            crate::schedule::check_own_names(&command, &self.commands, &self.scheduled)
+        {
+            output::error(&anyhow::anyhow!(clash));
+            return ExitCode::FAILURE;
+        }
+        for own in &self.commands {
+            command = command.subcommand(own.command.clone());
+        }
+        let matches = command.get_matches();
+        if let Some((name, sub)) = matches.subcommand()
+            && let Some(own) = self
+                .commands
+                .iter()
+                .find(|own| own.command.get_name() == name)
+        {
+            let global = match Global::from_arg_matches(sub) {
+                Ok(global) => global,
+                Err(error) => error.exit(),
+            };
+            return crate::exit_code(crate::run(&global, "factory", |state_dir, clock, out| {
+                self.own_command(own, sub, state_dir, clock, out)
+            }));
+        }
         let cli = match FactoryCli::from_arg_matches(&matches) {
             Ok(cli) => cli,
             Err(error) => error.exit(),
@@ -151,6 +194,11 @@ impl Factory {
             FactoryCommand::Mcp(args) => crate::run(&cli.global, "mcp", |state_dir, _, _| {
                 self.mcp(args, state_dir)
             }),
+            FactoryCommand::Schedule(command) => {
+                crate::run(&cli.global, "schedule", |state_dir, clock, out| {
+                    self.schedule(command, state_dir, clock, out)
+                })
+            }
             FactoryCommand::Lander(args) => {
                 crate::run(&cli.global, "lander", |state_dir, _, out| {
                     self.land(args, state_dir, out)
@@ -190,16 +238,131 @@ impl Factory {
             passed_env: self.passed_env(),
             prepare: self.prepare,
         };
+        let clock_now = || clock.now();
+        let lane_run = LaneRun {
+            exe: &exe,
+            state_dir,
+            root: &setup.repo.root.clone(),
+            holder: &args.name,
+        };
         loop {
+            let ran_scheduled = crate::schedule::run_one_due(
+                setup.store,
+                &self.scheduled,
+                &lane_run,
+                &clock_now,
+                out,
+            )?;
             let settled = lane::work(&mut setup, &self.programs, Mode::Once)?;
             for one in &settled {
                 out.show(&SettledLine::from(one))?;
             }
-            if args.once || (settled.is_empty() && args.until_empty) {
+            if args.once || (settled.is_empty() && !ran_scheduled && args.until_empty) {
                 return Ok(ExitCode::SUCCESS);
             }
-            if settled.is_empty() {
+            if settled.is_empty() && !ran_scheduled {
                 clock.sleep(args.idle);
+            }
+        }
+    }
+
+    fn own_command(
+        &self,
+        own: &OwnCommand,
+        matches: &clap::ArgMatches,
+        state_dir: &Path,
+        clock: &dyn Fn() -> Timestamp,
+        out: Output,
+    ) -> anyhow::Result<ExitCode> {
+        let span = tracing::info_span!("factory_command", name = own.command.get_name());
+        let _entered = span.enter();
+        std::fs::create_dir_all(state_dir)?;
+        let mut store = open_store(state_dir, clock())?;
+        let mut hand = Hand {
+            store: &mut store,
+            state_dir,
+            clock,
+            root: crate::logging::git_toplevel(),
+            out,
+        };
+        (own.run)(matches, &mut hand)?;
+        Ok(ExitCode::SUCCESS)
+    }
+
+    fn schedule(
+        &self,
+        command: &ScheduleCommand,
+        state_dir: &Path,
+        clock: &dyn Fn() -> Timestamp,
+        out: Output,
+    ) -> anyhow::Result<ExitCode> {
+        std::fs::create_dir_all(state_dir)?;
+        let mut store = open_store(state_dir, clock())?;
+        match command {
+            ScheduleCommand::List => {
+                out.show(&crate::schedule::list(&mut store, &self.scheduled)?)?;
+                Ok(ExitCode::SUCCESS)
+            }
+            ScheduleCommand::Run { name, taken, lane } => {
+                let every = crate::schedule::find(&self.scheduled, name)?;
+                let by_hand = crate::schedule::take_by_hand(&mut store, every, *taken, clock())?;
+                let (sent, finished) = std::sync::mpsc::channel();
+                let (function, state, root) = (
+                    every.run,
+                    state_dir.to_path_buf(),
+                    crate::logging::git_toplevel(),
+                );
+                let run = by_hand.taken.clone();
+                let span = tracing::info_span!("schedule", function = run.name, run = run.run);
+                std::thread::spawn(move || {
+                    let _entered = span.enter();
+                    let outcome = open_store(&state, crate::now()).map(|mut store| {
+                        let mut hand = Hand {
+                            store: &mut store,
+                            state_dir: &state,
+                            clock: &crate::now,
+                            root,
+                            out,
+                        };
+                        function(&mut hand).err()
+                    });
+                    let _ = sent.send(outcome);
+                });
+                let error = loop {
+                    match finished.recv_timeout(crate::schedule::WATCH_EVERY) {
+                        Ok(outcome) => break outcome?,
+                        Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
+                            break Some(String::from("it panicked"));
+                        }
+                        Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
+                    }
+                    if let Some(why) =
+                        crate::schedule::why_abandoned(every, *lane, by_hand.stop_at, clock())
+                    {
+                        tracing::warn!(
+                            name: "schedule.abandoned",
+                            function = by_hand.taken.name,
+                            run = by_hand.taken.run,
+                            why,
+                            "schedule.abandoned"
+                        );
+                        tracker::Schedule::new(&mut store).end(
+                            &by_hand.taken,
+                            Some(&why),
+                            clock(),
+                        )?;
+                        out.show(&RunLine::new(&by_hand.taken, Some(why)))?;
+                        return Ok(ExitCode::from(crate::schedule::ABANDONED_EXIT));
+                    }
+                };
+                tracker::Schedule::new(&mut store).end(
+                    &by_hand.taken,
+                    error.as_deref(),
+                    clock(),
+                )?;
+                let line = RunLine::new(&by_hand.taken, error);
+                out.show(&line)?;
+                Ok(line.exit_code())
             }
         }
     }
