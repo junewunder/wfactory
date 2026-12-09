@@ -22,6 +22,7 @@ fn check(name: &str, command: &str) -> RunCheck {
         command: command.split(' ').map(String::from).collect(),
         time_limit: SignedDuration::from_mins(5),
         memory_max: None,
+        memory_needed: None,
     }
 }
 
@@ -63,6 +64,7 @@ fn solve(cx: &mut Cx<'_>, task: &Task) -> Result<Outcome, Stop> {
             ),
             time_limit: SignedDuration::from_mins(15),
             memory_max: None,
+            memory_needed: None,
             may_run: may_run.clone(),
             read_first: vec![inputs.clone()],
         };

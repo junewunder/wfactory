@@ -18,7 +18,8 @@ use store::{Store, Transition};
 pub use crate::decide::next_event;
 pub use crate::error::Error;
 pub use crate::types::{
-    DEFAULT_LAUNCH_TIMEOUT, Ended, Ending, Job, JobId, Policy, Request, StoredSpec,
+    DEFAULT_LAUNCH_TIMEOUT, DEFAULT_MEMORY_RESERVE, Ended, Ending, Job, JobId, NoRoom, Policy,
+    Promise, Request, Room, StoredSpec, bytes_in_words,
 };
 
 pub const JOBS_ACTOR: &str = "jobs";
@@ -41,6 +42,13 @@ struct Outcome {
     ended_at: Timestamp,
 }
 
+enum Recorded {
+    Written(Box<(Job, JobSpec)>),
+    PromisesMoved,
+}
+
+pub const ADMISSION_TRIES: u32 = 10;
+
 impl<'a> Jobs<'a> {
     pub fn new(store: &'a mut Store, os: &'a dyn Os) -> Jobs<'a> {
         let prefix = name_prefix(&store.id().to_string());
@@ -61,8 +69,26 @@ impl<'a> Jobs<'a> {
         &self.prefix
     }
 
+    pub fn policy(&self) -> Policy {
+        self.policy
+    }
+
+    pub fn room(&self) -> Result<Room, Error> {
+        let promised: Vec<(Job, u64)> = promised_jobs(self.store.sql())?;
+        let promised: Vec<Promise> = promised
+            .iter()
+            .map(|(job, needed)| Promise::of(job, *needed, self.os.memory_held(&job.name)))
+            .collect();
+        let available = self.os.memory_available();
+        Ok(Room {
+            available,
+            reserve: self.policy.memory_reserve,
+            promised,
+        })
+    }
+
     pub fn launch(&mut self, request: &Request, actor: &str, now: Timestamp) -> Result<Job, Error> {
-        let (job, spec) = self.record(request, actor, now)?;
+        let (job, spec) = self.admit(request, actor, now)?;
         match self.os.start(&spec) {
             Ok(()) => Ok(job),
             Err(error) => {
@@ -87,12 +113,35 @@ impl<'a> Jobs<'a> {
         }
     }
 
-    fn record(
+    fn admit(
         &mut self,
         request: &Request,
         actor: &str,
         now: Timestamp,
     ) -> Result<(Job, JobSpec), Error> {
+        let Some(needed) = request.memory_needed else {
+            return match self.record(request, None, actor, now)? {
+                Recorded::Written(written) => Ok(*written),
+                Recorded::PromisesMoved => unreachable!("a job with no need is never re-read"),
+            };
+        };
+        let mut room = self.room()?;
+        for _ in 0..ADMISSION_TRIES {
+            match self.record(request, Some((needed, &room)), actor, now)? {
+                Recorded::Written(written) => return Ok(*written),
+                Recorded::PromisesMoved => room = self.room()?,
+            }
+        }
+        Err(Error::NoRoom(Box::new(NoRoom { needed, room })))
+    }
+
+    fn record(
+        &mut self,
+        request: &Request,
+        admission: Option<(u64, &Room)>,
+        actor: &str,
+        now: Timestamp,
+    ) -> Result<Recorded, Error> {
         let change = self.store.change()?;
         if let Some(tag) = &request.tag
             && let Some(job) = by_tag(change.sql(), tag)?
@@ -101,6 +150,21 @@ impl<'a> Jobs<'a> {
                 tag: tag.clone(),
                 job: job.id,
             });
+        }
+        if let Some((needed, room)) = admission {
+            let promised_now: Vec<JobId> = promised_jobs(change.sql())?
+                .iter()
+                .map(|(job, _)| job.id)
+                .collect();
+            if promised_now != room.promised_to() {
+                return Ok(Recorded::PromisesMoved);
+            }
+            if !room.admits(needed) {
+                return Err(Error::NoRoom(Box::new(NoRoom {
+                    needed,
+                    room: room.clone(),
+                })));
+            }
         }
         change.sql().execute(
             "INSERT INTO job (name, tag, state, spec, launched_at) VALUES ('', ?1, ?2, '{}', ?3)",
@@ -118,6 +182,7 @@ impl<'a> Jobs<'a> {
             dir: request.dir.clone(),
             output: output.clone(),
             memory_max: request.memory_max,
+            memory_needed: request.memory_needed,
             stop_timeout: SignedDuration::try_from(request.stop_timeout)
                 .unwrap_or(SignedDuration::MAX),
             env_names: request.env.keys().cloned().collect(),
@@ -136,6 +201,7 @@ impl<'a> Jobs<'a> {
             tag = request.tag,
             actor,
             argv = format!("{:?}", request.command),
+            memory_needed = request.memory_needed,
             "job.launched"
         );
         let spec = JobSpec {
@@ -147,7 +213,7 @@ impl<'a> Jobs<'a> {
             memory_max: request.memory_max,
             stop_timeout: request.stop_timeout,
         };
-        Ok((job, spec))
+        Ok(Recorded::Written(Box::new((job, spec))))
     }
 
     pub fn observe(&mut self, id: JobId, now: Timestamp) -> Result<Job, Error> {
@@ -394,6 +460,25 @@ fn log_ended(job: &Job, outcome: &Outcome) {
         cpu_ns = outcome.ending.cpu_ns,
         "job.ended"
     );
+}
+
+fn promised_jobs(conn: &Connection) -> Result<Vec<(Job, u64)>, Error> {
+    let rows: Vec<JobRow> = conn
+        .prepare(&format!(
+            "SELECT {JOB_COLUMNS} FROM job WHERE json_extract(spec, '$.memory_needed') IS NOT NULL ORDER BY id"
+        ))?
+        .query_map([], JobRow::read)?
+        .collect::<Result<_, _>>()?;
+    let mut promised = Vec::new();
+    for row in rows {
+        let job = row.into_job()?;
+        if let Some(needed) = job.spec.memory_needed
+            && !job.state.is_final()
+        {
+            promised.push((job, needed));
+        }
+    }
+    Ok(promised)
 }
 
 const JOB_COLUMNS: &str = "id, name, tag, state, spec, launched_at, ended_at, ending";

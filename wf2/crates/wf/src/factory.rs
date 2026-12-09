@@ -34,6 +34,7 @@ pub struct Factory {
     tools: Vec<SessionTool>,
     env: Vec<(String, String)>,
     prepare: Option<Prepare>,
+    memory_reserve: u64,
 }
 
 impl Factory {
@@ -53,7 +54,13 @@ impl Factory {
             tools: Vec::new(),
             env: Vec::new(),
             prepare: None,
+            memory_reserve: jobs::DEFAULT_MEMORY_RESERVE,
         }
+    }
+
+    pub fn memory_reserve(mut self, bytes: u64) -> Factory {
+        self.memory_reserve = bytes;
+        self
     }
 
     pub fn session_tools(mut self, served: bool) -> Factory {
@@ -135,7 +142,7 @@ impl Factory {
         let ran = match &cli.command {
             FactoryCommand::Wf(command) => {
                 crate::run(&cli.global, command.name(), |state_dir, clock, out| {
-                    crate::commands::execute(command, state_dir, clock, out)
+                    crate::commands::execute(command, state_dir, clock, self.memory_reserve, out)
                 })
             }
             FactoryCommand::Lane(args) => crate::run(&cli.global, "lane", |state_dir, _, out| {
@@ -239,6 +246,7 @@ impl Factory {
             max_attempts: self.max_attempts,
             max_refusals: self.max_refusals,
             queue_cap: self.queue_cap,
+            memory_reserve: self.memory_reserve,
             ..Settings::new(holder, submit)
         }
     }
@@ -385,6 +393,23 @@ mod tests {
         let env = Factory::new("f").env("CARGO_BUILD_JOBS", "6").passed_env();
         assert_eq!(env["CARGO_BUILD_JOBS"], "6");
         assert!(env.contains_key("PATH"));
+    }
+
+    #[test]
+    fn a_factorys_memory_reserve_reaches_its_lanes_and_is_three_gib_unless_set() {
+        assert_eq!(
+            Factory::new("f")
+                .settings("lane", Vec::new())
+                .memory_reserve,
+            3 << 30
+        );
+        assert_eq!(
+            Factory::new("f")
+                .memory_reserve(1 << 30)
+                .settings("lane", Vec::new())
+                .memory_reserve,
+            1 << 30
+        );
     }
 
     #[test]

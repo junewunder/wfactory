@@ -21,11 +21,14 @@ pub fn execute(
     command: &Command,
     state_dir: &Path,
     clock: &dyn Fn() -> Timestamp,
+    memory_reserve: u64,
     out: Output,
 ) -> anyhow::Result<ExitCode> {
     let now = clock();
     let shown = match command {
-        Command::Job(job) => return crate::job::execute(job, state_dir, clock, out),
+        Command::Job(job) => {
+            return crate::job::execute(job, state_dir, clock, memory_reserve, out);
+        }
         Command::Machines => out.show(&Diagrams(
             machines::diagrams()
                 .into_iter()

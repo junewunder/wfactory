@@ -26,6 +26,7 @@ fn shell_check(name: &str, script: &str, limit: SignedDuration) -> RunCheck {
         command: vec![String::from("sh"), String::from("-c"), script.to_owned()],
         time_limit: limit,
         memory_max: None,
+        memory_needed: None,
     }
 }
 
@@ -70,6 +71,7 @@ impl Session {
             prompt: String::from("Count the words."),
             time_limit: SignedDuration::from_mins(10),
             memory_max: None,
+            memory_needed: None,
             may_run: vec![
                 shell_check("passes", "echo all good", SignedDuration::from_mins(1)),
                 shell_check(

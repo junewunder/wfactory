@@ -502,6 +502,8 @@ pub enum JobCommand {
         env: Vec<(String, String)>,
         #[arg(long, value_parser = parse_size, help = "Kill the job past this much memory, such as 512M or 2G; no swap")]
         memory_max: Option<u64>,
+        #[arg(long, value_parser = parse_size, help = "Start the job only if this much memory is free, such as 10G, after the reserve and what running jobs that named a need have yet to grow into; refused otherwise, with the numbers")]
+        memory_needed: Option<u64>,
         #[arg(long, default_value = "10s", value_parser = parse_duration, help = "How long a stopped job has to exit before it is killed")]
         stop_timeout: SignedDuration,
         #[arg(
@@ -552,6 +554,10 @@ pub enum JobCommand {
         about = "Forget every job the OS still has under this state's prefix that no live job accounts for"
     )]
     Sweep,
+    #[command(
+        about = "Show why a job that names the memory it needs waits: what is available, the reserve, what each running job holds and has yet to grow into, and what is left to admit into"
+    )]
+    Room,
 }
 
 impl JobCommand {
@@ -564,6 +570,7 @@ impl JobCommand {
             JobCommand::Observe { .. } => "job observe",
             JobCommand::Wait { .. } => "job wait",
             JobCommand::Sweep => "job sweep",
+            JobCommand::Room => "job room",
         }
     }
 }

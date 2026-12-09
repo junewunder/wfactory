@@ -75,6 +75,8 @@ pub const DEFAULT_POLL: SignedDuration = SignedDuration::from_secs(1);
 pub const DEFAULT_STOP_TIMEOUT: Duration = Duration::from_secs(10);
 pub const DEFAULT_SUBMIT_GRACE: SignedDuration = SignedDuration::from_secs(60);
 pub const DEFAULT_GIT_LIMIT: Duration = Duration::from_secs(120);
+pub const DEFAULT_ROOM_POLL: SignedDuration = SignedDuration::from_secs(15);
+pub const ROOM_LOG_EVERY: SignedDuration = SignedDuration::from_mins(10);
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Repo {
@@ -107,6 +109,8 @@ pub struct Settings {
     pub queue_cap: u32,
     pub tools_command: Option<Vec<String>>,
     pub submit_grace: SignedDuration,
+    pub memory_reserve: u64,
+    pub room_poll: SignedDuration,
 }
 
 impl Settings {
@@ -124,6 +128,8 @@ impl Settings {
             queue_cap: tracker::DEFAULT_QUEUE_CAP,
             tools_command: None,
             submit_grace: DEFAULT_SUBMIT_GRACE,
+            memory_reserve: jobs::DEFAULT_MEMORY_RESERVE,
+            room_poll: DEFAULT_ROOM_POLL,
         }
     }
 }

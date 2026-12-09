@@ -257,6 +257,7 @@ mod tests {
             ],
             time_limit: SignedDuration::from_secs(1),
             memory_max: None,
+            memory_needed: None,
         };
         let judged = run_with_limit(&check, temp.path(), &temp.path().join("out")).unwrap();
         assert!(

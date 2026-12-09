@@ -7,9 +7,11 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use jiff::Timestamp;
-use jobs::{Ended, Error, Job, JobId, Jobs, Request};
+use jobs::{Ended, Error, Job, JobId, Jobs, NoRoom, Request};
 use machines::job::State;
-use os::{End, How, JobName, JobSpec, Memory, Observed, Os, Scripted, StartError, Unreachable};
+use os::{
+    Call, End, How, JobName, JobSpec, Memory, Observed, Os, Scripted, StartError, Unreachable,
+};
 use store::Store;
 use tracing::field::{Field, Visit};
 use tracing_subscriber::layer::{Context, SubscriberExt};
@@ -54,8 +56,16 @@ impl Fixture {
             ]),
             output_dir: self.dir.path().join("jobs"),
             memory_max: Some(1 << 30),
+            memory_needed: None,
             stop_timeout: Duration::from_secs(10),
             tag: None,
+        }
+    }
+
+    fn needing(&self, gib: u64) -> Request {
+        Request {
+            memory_needed: Some(gib << 30),
+            ..self.request()
         }
     }
 
@@ -619,4 +629,197 @@ fn a_tag_names_one_job_and_a_second_launch_with_it_is_refused() {
         fixture.count("SELECT count(*) FROM job WHERE tag IS NULL"),
         2
     );
+}
+
+const GIB: u64 = 1 << 30;
+
+fn gib(n: u64) -> Memory {
+    Memory::Known { bytes: n * GIB }
+}
+
+fn no_room(result: Result<Job, Error>) -> NoRoom {
+    match result {
+        Err(Error::NoRoom(no_room)) => *no_room,
+        other => panic!("admitted, or refused for another reason: {other:?}"),
+    }
+}
+
+#[test]
+fn a_job_that_names_its_need_starts_only_when_that_much_is_left_and_otherwise_writes_no_row() {
+    let fixture = Fixture::new();
+    let mut store = fixture.store();
+    let mut jobs = Jobs::new(&mut store, &fixture.os);
+    fixture.os.set_available(gib(12));
+    let refused = no_room(jobs.launch(&fixture.needing(10), "lane", at(0)));
+    assert_eq!(refused.needed, 10 * GIB);
+    assert_eq!(refused.room.reserve, 3 * GIB);
+    assert_eq!(refused.room.left(), Some(9 * GIB));
+    assert_eq!(
+        refused.to_string(),
+        "no room: it needs 10.0 GiB free, and 9.0 GiB is left to admit into: 12.0 GiB available, less 3.0 GiB kept back for the rest of the machine, less 0 MiB that running jobs have yet to grow into"
+    );
+    assert_eq!(fixture.count("SELECT count(*) FROM job"), 0);
+    assert!(fixture.os.starts().is_empty());
+    fixture.os.set_available(gib(13));
+    let job = jobs.launch(&fixture.needing(10), "lane", at(1)).unwrap();
+    assert_eq!(job.spec.memory_needed, Some(10 * GIB));
+    assert_eq!(fixture.os.starts().len(), 1);
+}
+
+#[test]
+fn what_running_jobs_have_yet_to_grow_into_is_held_for_them() {
+    let fixture = Fixture::new();
+    let mut store = fixture.store();
+    let mut jobs = Jobs::new(&mut store, &fixture.os);
+    fixture.os.set_available(gib(16));
+    let first = jobs.launch(&fixture.needing(8), "lane", at(0)).unwrap();
+    fixture.os.set(&first.name, Observed::Running { pid: 4 });
+    jobs.observe(first.id, at(1)).unwrap();
+    fixture.os.set_held(&first.name, gib(2));
+    let refused = no_room(jobs.launch(&fixture.needing(8), "lane", at(2)));
+    assert_eq!(refused.room.held_for_others(), 6 * GIB);
+    assert_eq!(refused.room.left(), Some(7 * GIB));
+    fixture.os.set_held(&first.name, gib(8));
+    fixture.os.set_available(gib(10));
+    let refused = no_room(jobs.launch(&fixture.needing(8), "lane", at(3)));
+    assert_eq!(refused.room.held_for_others(), 0);
+    assert_eq!(refused.room.left(), Some(7 * GIB));
+    jobs.launch(&fixture.needing(7), "lane", at(4)).unwrap();
+}
+
+#[test]
+fn a_job_that_ended_holds_nothing_for_itself() {
+    let fixture = Fixture::new();
+    let mut store = fixture.store();
+    let mut jobs = Jobs::new(&mut store, &fixture.os);
+    fixture.os.set_available(gib(14));
+    let first = jobs.launch(&fixture.needing(8), "lane", at(0)).unwrap();
+    no_room(jobs.launch(&fixture.needing(8), "lane", at(1)));
+    fixture
+        .os
+        .set(&first.name, ended(How::Exited { code: 0 }, 2));
+    jobs.observe(first.id, at(2)).unwrap();
+    jobs.launch(&fixture.needing(8), "lane", at(3)).unwrap();
+}
+
+#[test]
+fn unknown_availability_admits_nothing_and_an_unknown_holding_holds_the_whole_need() {
+    let fixture = Fixture::new();
+    let mut store = fixture.store();
+    let mut jobs = Jobs::new(&mut store, &fixture.os);
+    let refused = no_room(jobs.launch(&fixture.needing(1), "lane", at(0)));
+    assert_eq!(refused.room.left(), None);
+    assert!(
+        refused
+            .to_string()
+            .contains("and nothing is left to admit into: unknown ("),
+        "{refused}"
+    );
+    fixture.os.set_available(gib(20));
+    let first = jobs.launch(&fixture.needing(8), "lane", at(1)).unwrap();
+    fixture.os.set(&first.name, Observed::Running { pid: 4 });
+    let refused = no_room(jobs.launch(&fixture.needing(10), "lane", at(2)));
+    assert!(matches!(
+        refused.room.promised[0].held,
+        Memory::Unknown { .. }
+    ));
+    assert_eq!(refused.room.held_for_others(), 8 * GIB);
+}
+
+#[test]
+fn a_job_with_no_need_is_admitted_at_once_and_holds_nothing_for_itself() {
+    let fixture = Fixture::new();
+    let mut store = fixture.store();
+    let mut jobs = Jobs::new(&mut store, &fixture.os);
+    jobs.launch(&fixture.request(), "lane", at(0)).unwrap();
+    assert!(
+        !fixture
+            .os
+            .calls()
+            .iter()
+            .any(|call| matches!(call, Call::MemoryAvailable | Call::MemoryHeld(_)))
+    );
+    fixture.os.set_available(gib(4));
+    jobs.launch(&fixture.needing(1), "lane", at(1)).unwrap();
+}
+
+#[test]
+fn the_reserve_is_the_policys() {
+    let fixture = Fixture::new();
+    let mut store = fixture.store();
+    let mut jobs = Jobs::new(&mut store, &fixture.os).with_policy(jobs::Policy {
+        memory_reserve: 0,
+        ..jobs::Policy::default()
+    });
+    fixture.os.set_available(gib(1));
+    jobs.launch(&fixture.needing(1), "lane", at(0)).unwrap();
+}
+
+struct LaunchesBetween {
+    inner: Scripted,
+    between: Mutex<Option<Box<dyn FnOnce()>>>,
+}
+
+impl Os for LaunchesBetween {
+    fn start(&self, spec: &JobSpec) -> Result<(), StartError> {
+        self.inner.start(spec)
+    }
+
+    fn observe(&self, name: &JobName) -> Observed {
+        self.inner.observe(name)
+    }
+
+    fn stop(&self, name: &JobName) -> Result<(), Unreachable> {
+        self.inner.stop(name)
+    }
+
+    fn forget(&self, name: &JobName) -> Result<(), Unreachable> {
+        self.inner.forget(name)
+    }
+
+    fn names(&self, prefix: &str) -> Result<Vec<JobName>, Unreachable> {
+        self.inner.names(prefix)
+    }
+
+    fn memory_available(&self) -> Memory {
+        let between = self.between.lock().unwrap().take();
+        if let Some(launch) = between {
+            launch();
+        }
+        self.inner.memory_available()
+    }
+
+    fn memory_held(&self, name: &JobName) -> Memory {
+        self.inner.memory_held(name)
+    }
+}
+
+#[test]
+fn two_launches_that_read_the_same_room_are_not_both_admitted_into_it() {
+    let fixture = Fixture::new();
+    let other_lane = fixture.store();
+    let other_os = Scripted::new();
+    other_os.set_available(gib(13));
+    let request = fixture.needing(10);
+    let launched_between = Arc::new(Mutex::new(None));
+    let record = launched_between.clone();
+    let between: Box<dyn FnOnce()> = Box::new(move || {
+        let mut store = other_lane;
+        let job = Jobs::new(&mut store, &other_os)
+            .launch(&request, "other lane", at(0))
+            .unwrap();
+        *record.lock().unwrap() = Some(job);
+    });
+    let racing = LaunchesBetween {
+        inner: Scripted::new(),
+        between: Mutex::new(Some(between)),
+    };
+    racing.inner.set_available(gib(13));
+    let mut store = fixture.store();
+    let refused =
+        no_room(Jobs::new(&mut store, &racing).launch(&fixture.needing(10), "lane", at(0)));
+    let other = launched_between.lock().unwrap().clone().unwrap();
+    assert_eq!(refused.room.promised_to(), vec![other.id]);
+    assert_eq!(fixture.count("SELECT count(*) FROM job"), 1);
+    assert!(racing.inner.starts().is_empty());
 }

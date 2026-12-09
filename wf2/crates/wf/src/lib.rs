@@ -34,7 +34,15 @@ pub fn plain_main() -> ExitCode {
     exit_code(run(
         &cli.global,
         cli.command.name(),
-        |state_dir, clock, out| commands::execute(&cli.command, state_dir, clock, out),
+        |state_dir, clock, out| {
+            commands::execute(
+                &cli.command,
+                state_dir,
+                clock,
+                jobs::DEFAULT_MEMORY_RESERVE,
+                out,
+            )
+        },
     ))
 }
 

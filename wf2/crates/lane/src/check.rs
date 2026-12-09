@@ -32,6 +32,8 @@ pub struct RunCheck {
     pub command: Vec<String>,
     pub time_limit: SignedDuration,
     pub memory_max: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub memory_needed: Option<u64>,
 }
 
 pub const MAY_CHANGE_CHECK: &str = "may change";
@@ -214,6 +216,8 @@ struct CheckInput<'a> {
     command: &'a [String],
     time_limit: SignedDuration,
     memory_max: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    memory_needed: Option<u64>,
     commit: &'a str,
 }
 
@@ -287,6 +291,7 @@ impl Cx<'_> {
             command: &check.command,
             time_limit: check.time_limit,
             memory_max: check.memory_max,
+            memory_needed: check.memory_needed,
             commit: candidate.commit(),
         };
         self.step("check", &input, |cx, in_flight| {
@@ -399,6 +404,7 @@ impl Cx<'_> {
                         dir: &workspace.path,
                         env: self.whose_check(),
                         memory_max: check.memory_max,
+                        memory_needed: check.memory_needed,
                     },
                 )?
             }
@@ -547,7 +553,7 @@ mod tests {
     use jiff::SignedDuration;
     use jobs::Ended;
 
-    use super::{Judged, MayChange, verdict_of};
+    use super::{CheckInput, Judged, MayChange, RunCheck, verdict_of};
 
     #[test]
     fn a_single_star_stays_in_its_directory_and_a_double_star_goes_deeper() {
@@ -567,6 +573,27 @@ mod tests {
         for (path, allowed) in table {
             assert_eq!(may_change.allows(path), allowed, "{path}");
         }
+    }
+
+    #[test]
+    fn a_check_with_no_need_is_journaled_and_read_as_before_needs_existed() {
+        let recorded_before =
+            r#"{"name":"tests","command":["cargo","test"],"time_limit":"PT5M","memory_max":null}"#;
+        let check: RunCheck = serde_json::from_str(recorded_before).unwrap();
+        assert_eq!(check.memory_needed, None);
+        assert_eq!(serde_json::to_string(&check).unwrap(), recorded_before);
+        let input = CheckInput {
+            name: &check.name,
+            command: &check.command,
+            time_limit: check.time_limit,
+            memory_max: None,
+            memory_needed: None,
+            commit: "abc",
+        };
+        assert_eq!(
+            serde_json::to_string(&input).unwrap(),
+            r#"{"name":"tests","command":["cargo","test"],"time_limit":"PT5M","memory_max":null,"commit":"abc"}"#
+        );
     }
 
     #[test]

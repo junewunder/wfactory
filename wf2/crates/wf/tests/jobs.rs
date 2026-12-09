@@ -154,3 +154,42 @@ fn a_stopped_job_ends_stopped_and_leaves_no_unit() {
     assert_eq!(json(&swept), Value::Array(Vec::new()));
     assert_eq!(units_left(&prefix_of(&name)), "");
 }
+
+#[test]
+fn a_job_that_needs_more_than_the_machine_has_is_refused_with_the_numbers_and_leaves_no_row() {
+    let factory = Factory::new();
+    let refused = factory.run(&[
+        "job",
+        "start",
+        "--memory-needed",
+        "999T",
+        "--",
+        "sleep",
+        "30",
+    ]);
+    assert_eq!(refused.status.code(), Some(1), "{refused:?}");
+    let said = String::from_utf8(refused.stderr).unwrap();
+    assert!(
+        said.contains("no room: it needs 1022976.0 GiB free, and "),
+        "{said}"
+    );
+    assert!(
+        said.contains("less 3.0 GiB kept back for the rest of the machine"),
+        "{said}"
+    );
+    let listed = json(&factory.run(&["--json", "job", "list"]));
+    assert_eq!(listed, Value::Array(Vec::new()));
+    let room = json(&factory.run(&["--json", "job", "room"]));
+    assert_eq!(room["available"]["memory"], "known", "{room}");
+    assert!(room["available"]["bytes"].as_u64().unwrap() > 0, "{room}");
+    assert_eq!(room["reserve"], 3u64 << 30);
+    assert_eq!(room["promised"], Value::Array(Vec::new()));
+    assert_eq!(room["held_for_others"], 0);
+    let human = String::from_utf8(factory.run(&["job", "room"]).stdout).unwrap();
+    assert!(human.starts_with("available: "), "{human}");
+    assert!(
+        human.contains("kept back for the rest of the machine: 3.0 GiB\nno running job named the memory it needs"),
+        "{human}"
+    );
+    assert!(human.contains("left to admit into: "), "{human}");
+}

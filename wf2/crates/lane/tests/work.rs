@@ -159,6 +159,7 @@ fn sleeper(harness: &Harness, store: &mut store::Store, tag: &str, dir: &std::pa
         env: BTreeMap::new(),
         output_dir: harness.state_dir.join("jobs"),
         memory_max: None,
+        memory_needed: None,
         stop_timeout: Duration::from_secs(1),
         tag: Some(tag.to_owned()),
     };

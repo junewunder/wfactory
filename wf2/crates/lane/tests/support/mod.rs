@@ -359,6 +359,7 @@ pub fn ask(prompt: &str) -> Ask {
         prompt: prompt.to_owned(),
         time_limit: SignedDuration::from_mins(10),
         memory_max: None,
+        memory_needed: None,
         may_run: vec![run_check("tests", "cargo test")],
         read_first: Vec::new(),
     }
@@ -370,6 +371,7 @@ pub fn run_check(name: &str, command: &str) -> RunCheck {
         command: command.split(' ').map(String::from).collect(),
         time_limit: SignedDuration::from_mins(5),
         memory_max: None,
+        memory_needed: None,
     }
 }
 

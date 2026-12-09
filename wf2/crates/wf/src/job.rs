@@ -4,9 +4,9 @@ use std::process::ExitCode;
 
 use anyhow::Context;
 use jiff::{SignedDuration, Timestamp};
-use jobs::{Job, JobId, Jobs, Request};
+use jobs::{Job, JobId, Jobs, Policy, Promise, Request, Room, bytes_in_words};
 use machines::Machine;
-use os::{JobName, Systemd};
+use os::{JobName, Memory, Systemd};
 use serde::Serialize;
 use store::Transition;
 
@@ -26,17 +26,22 @@ pub fn execute(
     command: &JobCommand,
     state_dir: &Path,
     clock: &dyn Fn() -> Timestamp,
+    memory_reserve: u64,
     out: Output,
 ) -> anyhow::Result<ExitCode> {
     let now = clock();
     let os = Systemd::new();
     let mut store = open_store(state_dir, now)?;
-    let mut jobs = Jobs::new(&mut store, &os);
+    let mut jobs = Jobs::new(&mut store, &os).with_policy(Policy {
+        memory_reserve,
+        ..Policy::default()
+    });
     match command {
         JobCommand::Start {
             dir,
             env,
             memory_max,
+            memory_needed,
             stop_timeout,
             command,
         } => {
@@ -54,6 +59,7 @@ pub fn execute(
                 env: job_env(env),
                 output_dir,
                 memory_max: *memory_max,
+                memory_needed: *memory_needed,
                 stop_timeout: stop_timeout.unsigned_abs(),
                 tag: None,
             };
@@ -92,6 +98,10 @@ pub fn execute(
         }
         JobCommand::Sweep => {
             out.show(&Swept(jobs.sweep()?))?;
+            Ok(ExitCode::SUCCESS)
+        }
+        JobCommand::Room => {
+            out.show(&RoomShown::from(jobs.room()?))?;
             Ok(ExitCode::SUCCESS)
         }
     }
@@ -305,5 +315,134 @@ impl Render for Swept {
                 .collect::<Vec<_>>()
                 .join("\n")
         }
+    }
+}
+
+#[derive(Debug, Serialize)]
+struct RoomShown {
+    available: Memory,
+    reserve: u64,
+    promised: Vec<Promise>,
+    held_for_others: u64,
+    left: Option<u64>,
+}
+
+impl From<Room> for RoomShown {
+    fn from(room: Room) -> RoomShown {
+        RoomShown {
+            held_for_others: room.held_for_others(),
+            left: room.left(),
+            available: room.available,
+            reserve: room.reserve,
+            promised: room.promised,
+        }
+    }
+}
+
+fn memory_in_words(memory: &Memory) -> String {
+    match memory {
+        Memory::Known { bytes } => bytes_in_words(*bytes),
+        Memory::Unknown { why } => format!("unknown ({why})"),
+    }
+}
+
+impl Render for RoomShown {
+    fn human(&self) -> String {
+        let mut lines = vec![
+            format!("available: {}", memory_in_words(&self.available)),
+            format!(
+                "kept back for the rest of the machine: {}",
+                bytes_in_words(self.reserve)
+            ),
+        ];
+        if self.promised.is_empty() {
+            lines.push(String::from(
+                "no running job named the memory it needs, so none is held for one",
+            ));
+        } else {
+            lines.push(format!(
+                "held for running jobs that named a need: {}",
+                bytes_in_words(self.held_for_others)
+            ));
+            let mut rows = vec![[
+                String::from("ID"),
+                String::from("TAG"),
+                String::from("NEEDS"),
+                String::from("HOLDS"),
+                String::from("YET TO GROW INTO"),
+            ]];
+            for promise in &self.promised {
+                rows.push([
+                    promise.job.to_string(),
+                    promise.tag.clone().unwrap_or_else(|| String::from("-")),
+                    bytes_in_words(promise.needed),
+                    memory_in_words(&promise.held),
+                    bytes_in_words(promise.yet_to_grow),
+                ]);
+            }
+            lines.push(table(&rows));
+        }
+        lines.push(format!(
+            "left to admit into: {}",
+            self.left.map_or_else(
+                || String::from("nothing, while the available memory is unknown"),
+                bytes_in_words
+            )
+        ));
+        lines.join("\n")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use jobs::{JobId, Promise, Room};
+    use os::{JobName, Memory};
+
+    use super::RoomShown;
+    use crate::output::Render;
+
+    const GIB: u64 = 1 << 30;
+
+    #[test]
+    fn room_shows_each_running_need_with_what_it_holds_and_has_yet_to_grow_into() {
+        let promise = |id: i64, tag: &str, needed: u64, held: Memory| {
+            let yet_to_grow = match held {
+                Memory::Known { bytes } => needed.saturating_sub(bytes),
+                Memory::Unknown { .. } => needed,
+            };
+            Promise {
+                job: JobId(id),
+                name: JobName::new(format!("wf-1-{id}")).unwrap(),
+                tag: Some(tag.to_owned()),
+                needed,
+                held,
+                yet_to_grow,
+            }
+        };
+        let room = Room {
+            available: Memory::Known { bytes: 16 * GIB },
+            reserve: 3 * GIB,
+            promised: vec![
+                promise(4, "t1.a1.s3", 10 * GIB, Memory::Known { bytes: 4 * GIB }),
+                promise(
+                    7,
+                    "t2.a1.s5",
+                    2 * GIB,
+                    Memory::Unknown {
+                        why: String::from("not started"),
+                    },
+                ),
+            ],
+        };
+        assert_eq!(
+            RoomShown::from(room).human(),
+            "available: 16.0 GiB
+kept back for the rest of the machine: 3.0 GiB
+held for running jobs that named a need: 8.0 GiB
+ID  TAG       NEEDS     HOLDS                  YET TO GROW INTO
+4   t1.a1.s3  10.0 GiB  4.0 GiB                6.0 GiB
+7   t2.a1.s5  2.0 GiB   unknown (not started)  2.0 GiB
+left to admit into: 5.0 GiB"
+        );
     }
 }

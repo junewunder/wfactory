@@ -177,6 +177,7 @@ mod tests {
             command: command.iter().map(|word| String::from(*word)).collect(),
             time_limit: SignedDuration::from_mins(5),
             memory_max: None,
+            memory_needed: None,
         }
     }
 

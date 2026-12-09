@@ -2,19 +2,21 @@ use std::collections::BTreeMap;
 use std::path::Path;
 
 use jiff::SignedDuration;
-use jobs::{Job, JobId, Jobs, Request};
+use jiff::Timestamp;
+use jobs::{Job, JobId, Jobs, NoRoom, Policy, Request};
 use machines::Machine;
 use machines::job::State;
 use rusqlite::{OptionalExtension, params};
 use tracker::Tracker;
 
-use crate::{Cx, Error, JOBS_DIR, LANE_ACTOR, Stop};
+use crate::{Cx, Error, JOBS_DIR, LANE_ACTOR, ROOM_LOG_EVERY, Stop};
 
 pub struct Launch<'r> {
     pub command: Vec<String>,
     pub dir: &'r Path,
     pub env: BTreeMap<String, String>,
     pub memory_max: Option<u64>,
+    pub memory_needed: Option<u64>,
 }
 
 pub struct Waited {
@@ -45,13 +47,54 @@ impl Cx<'_> {
             env,
             output_dir,
             memory_max: launch.memory_max,
+            memory_needed: launch.memory_needed,
             stop_timeout: self.settings.stop_timeout,
             tag: Some(self.tag(seq)),
         };
-        let now = self.clock.now();
-        Ok(Jobs::new(self.store, self.os)
-            .launch(&request, &self.settings.holder, now)
-            .map_err(Error::from)?)
+        let mut first_refused: Option<Timestamp> = None;
+        let mut logged_at: Option<Timestamp> = None;
+        loop {
+            let now = self.clock.now();
+            let policy = self.policy();
+            match Jobs::new(self.store, self.os).with_policy(policy).launch(
+                &request,
+                &self.settings.holder,
+                now,
+            ) {
+                Ok(job) => {
+                    if let Some(since) = first_refused {
+                        tracing::info!(
+                            name: "job.found_room",
+                            task = self.task.id.0,
+                            attempt = self.attempt,
+                            tag = request.tag,
+                            job = job.id.0,
+                            needed = request.memory_needed,
+                            waited_ms = now.duration_since(since).as_millis(),
+                            "job.found_room"
+                        );
+                    }
+                    return Ok(job);
+                }
+                Err(jobs::Error::NoRoom(no_room)) => {
+                    let since = *first_refused.get_or_insert(now);
+                    if logged_at.is_none_or(|logged| now.duration_since(logged) >= ROOM_LOG_EVERY) {
+                        log_waits_for_room(self, &request, &no_room, now.duration_since(since));
+                        logged_at = Some(now);
+                    }
+                    self.keep_lease(now)?;
+                    self.clock.sleep(self.settings.room_poll);
+                }
+                Err(other) => return Err(Error::from(other).into()),
+            }
+        }
+    }
+
+    pub(crate) fn policy(&self) -> Policy {
+        Policy {
+            memory_reserve: self.settings.memory_reserve,
+            ..Policy::default()
+        }
     }
 
     pub(crate) fn wait(
@@ -153,6 +196,24 @@ impl Cx<'_> {
             );
         }
     }
+}
+
+fn log_waits_for_room(cx: &Cx<'_>, request: &Request, no_room: &NoRoom, waited: SignedDuration) {
+    let room = &no_room.room;
+    tracing::info!(
+        name: "job.waits_for_room",
+        task = cx.task.id.0,
+        attempt = cx.attempt,
+        tag = request.tag,
+        needed = no_room.needed,
+        available = room.available.known(),
+        reserve = room.reserve,
+        held_for_others = room.held_for_others(),
+        left = room.left(),
+        waited_ms = waited.as_millis(),
+        why = %no_room,
+        "job.waits_for_room"
+    );
 }
 
 pub fn ended_in_words(waited: &Waited, time_limit: SignedDuration) -> String {

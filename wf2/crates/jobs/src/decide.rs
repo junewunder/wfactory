@@ -151,6 +151,7 @@ mod tests {
     fn the_launch_timeout_is_the_policys() {
         let policy = Policy {
             launch_timeout: SignedDuration::from_secs(5),
+            ..Policy::default()
         };
         assert_eq!(
             next_event(

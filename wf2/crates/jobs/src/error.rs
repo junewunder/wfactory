@@ -1,6 +1,6 @@
 use machines::Illegal;
 
-use crate::JobId;
+use crate::{JobId, NoRoom};
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
@@ -8,6 +8,8 @@ pub enum Error {
     NoSuchJob(JobId),
     #[error("tag {tag} already names job {job}: a tag starts one job, never a second")]
     TagTaken { tag: String, job: JobId },
+    #[error("{0}")]
+    NoRoom(Box<NoRoom>),
     #[error(transparent)]
     Illegal(#[from] Illegal),
     #[error("job {id}: column {column} holds {value:?}, which is not a valid value")]

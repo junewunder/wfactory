@@ -18,6 +18,8 @@ pub struct Ask {
     pub prompt: String,
     pub time_limit: SignedDuration,
     pub memory_max: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub memory_needed: Option<u64>,
     pub may_run: Vec<RunCheck>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub read_first: Vec<Gathered>,
@@ -413,6 +415,7 @@ impl Cx<'_> {
                         dir: &workspace.path,
                         env: vars,
                         memory_max: ask.memory_max,
+                        memory_needed: ask.memory_needed,
                     },
                 )?
             }
@@ -541,11 +544,13 @@ mod tests {
             prompt: String::from("Fix it."),
             time_limit: SignedDuration::from_mins(10),
             memory_max: None,
+            memory_needed: None,
             may_run: vec![RunCheck {
                 name: String::from("tests"),
                 command: vec![String::from("cargo"), String::from("test")],
                 time_limit: SignedDuration::from_mins(5),
                 memory_max: None,
+                memory_needed: None,
             }],
             read_first: Vec::new(),
         };
