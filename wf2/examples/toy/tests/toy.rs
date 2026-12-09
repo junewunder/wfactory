@@ -276,8 +276,12 @@ fn the_tip_with_every_function_written_is_measured_once_and_checks_falls_back_to
         "{printed}"
     );
     let tip = git(&toy.origin, &["rev-parse", "main"]);
-    let at = toy.json(&["checks", "--at", toy::REMOTE_BRANCH]);
-    assert_eq!(at["commit"], tip.as_str(), "{at}");
+    let at = toy.json(&["checks"]);
+    assert_eq!(
+        (&at["asked"], &at["commit"]),
+        (&Value::from(toy::REMOTE_BRANCH), &Value::from(tip.as_str())),
+        "with no --at it reads the branch the factory lands on: {at}"
+    );
     let suite = at["checks"]
         .as_array()
         .unwrap()

@@ -35,7 +35,7 @@ pub fn checks_at(store: &mut Store, root: &Path, rev: &str) -> anyhow::Result<Ch
             root.display()
         )
     })?;
-    let listed = git(root, &["rev-list", &commit])?;
+    let listed = git(root, &["rev-list", "--topo-order", &commit])?;
     let checks = Tracker::new(store).latest_checks(listed.lines())?;
     Ok(ChecksAt {
         asked: rev.to_owned(),
@@ -44,11 +44,14 @@ pub fn checks_at(store: &mut Store, root: &Path, rev: &str) -> anyhow::Result<Ch
     })
 }
 
-pub fn default_at(root: &Path) -> anyhow::Result<&'static str> {
-    Ok(match resolve(root, UPSTREAM)? {
+pub fn default_at(root: &Path, factory_branch: Option<&str>) -> anyhow::Result<String> {
+    if let Some(branch) = factory_branch {
+        return Ok(branch.to_owned());
+    }
+    Ok(String::from(match resolve(root, UPSTREAM)? {
         Some(_) => UPSTREAM,
         None => HEAD,
-    })
+    }))
 }
 
 fn resolve(root: &Path, rev: &str) -> anyhow::Result<Option<String>> {

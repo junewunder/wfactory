@@ -23,6 +23,7 @@ pub fn execute(
     state_dir: &Path,
     clock: &dyn Fn() -> Timestamp,
     memory_reserve: u64,
+    factory_branch: Option<&str>,
     out: Output,
 ) -> anyhow::Result<ExitCode> {
     let now = clock();
@@ -35,11 +36,11 @@ pub fn execute(
                 "checks reads commits from the factory's checkout, and this directory is not in a git checkout: run it from the checkout the lanes work",
             )?;
             let rev = match at {
-                Some(rev) => rev.as_str(),
-                None => crate::checks::default_at(&root)?,
+                Some(rev) => rev.clone(),
+                None => crate::checks::default_at(&root, factory_branch)?,
             };
             let mut store = open_store(state_dir, now)?;
-            out.show(&crate::checks::checks_at(&mut store, &root, rev)?)
+            out.show(&crate::checks::checks_at(&mut store, &root, &rev)?)
         }
         Command::Machines => out.show(&Diagrams(
             machines::diagrams()

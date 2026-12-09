@@ -304,7 +304,7 @@ pub enum Command {
     Checks {
         #[arg(
             long,
-            help = "The commit to look at: a branch, tag or commit id; defaults to the upstream of the checked-out branch, such as origin/main, else HEAD"
+            help = "The commit to look at: a branch, tag or commit id; defaults to the branch a factory lands on, such as origin/main, as last fetched (lanes fetch it); plain wf defaults to the upstream of the checked-out branch, else HEAD"
         )]
         at: Option<String>,
     },

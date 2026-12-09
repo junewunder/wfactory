@@ -3,7 +3,7 @@ use serde::Serialize;
 use crate::check::{Judged, RunCheck};
 use crate::session::Candidate;
 use crate::workspace::Workspace;
-use crate::{Cx, Stop};
+use crate::{Cx, Error, Stop};
 
 #[doc = "```compile_fail,E0308
 fn hand_off(cx: &mut lane::Cx<'_>, workspace: &lane::Workspace, measured: lane::Measured) {
@@ -32,7 +32,8 @@ impl Cx<'_> {
         workspace: &Workspace,
         checks: &[RunCheck],
     ) -> Result<Vec<Measured>, Stop> {
-        let at = Candidate::of(workspace.head.clone());
+        let head = self.git().head(&workspace.path).map_err(Error::from)?;
+        let at = Candidate::of(head);
         let mut measured = Vec::new();
         for check in checks {
             let record = self.check_by_running(workspace, &at, check)?;

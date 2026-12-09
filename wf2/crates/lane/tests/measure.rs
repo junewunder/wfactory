@@ -221,3 +221,41 @@ fn the_latest_verdict_of_a_check_falls_back_to_the_newest_ancestor_that_has_one(
         "the gate's verdicts at the candidate are not on the branch, and may change has none there"
     );
 }
+
+#[test]
+fn a_measurement_judges_the_commit_the_work_tree_is_at_now() {
+    let harness = Harness::new();
+    harness.check_ends("suite", vec![exited(0)]);
+    let mut store = harness.store();
+    Tracker::new(&mut store)
+        .add("measure after a commit", "", "measure", harness.clock.now())
+        .unwrap();
+    drop(store);
+    let claim = harness.claim_next("lane");
+    let mut store = harness.store();
+    let mut setup = harness.setup(&mut store, &harness.worker);
+    let mut cx = Cx::new(&mut setup, &claim);
+    let workspace = cx.workspace().unwrap();
+    std::fs::write(workspace.path.join("made.txt"), "made").unwrap();
+    support::git(&workspace.path, &["add", "-A"]);
+    support::git(
+        &workspace.path,
+        &[
+            "-c",
+            "user.name=t",
+            "-c",
+            "user.email=t@localhost",
+            "commit",
+            "-q",
+            "-m",
+            "made",
+        ],
+    );
+    let moved = support::git(&workspace.path, &["rev-parse", "HEAD"]);
+    assert_ne!(moved, workspace.head);
+    let measured = cx
+        .measure(&workspace, &[run_check("suite", "suite")])
+        .unwrap();
+    assert_eq!(measured[0].commit, moved);
+    assert_eq!(measured[0].judged, Judged::Pass);
+}
