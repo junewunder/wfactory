@@ -11,6 +11,7 @@ mod output;
 mod report;
 mod schedule;
 mod up;
+mod usage;
 
 use std::path::Path;
 use std::process::ExitCode;

@@ -14,6 +14,7 @@ use crate::lander::delete_ref;
 use crate::run::{Settled, run};
 use crate::session::left_work_message;
 use crate::tools::SESSION_ENDED;
+use crate::usage::{Pause, USAGE_RECHECK, read_usage};
 use crate::workspace::{hold_trees, holders, is_work_tree_root, remove_work_tree};
 use crate::{
     CANDIDATE_REFS, Cx, DEFAULT_EXPECTED, Error, LANDING_DIR, LANE_ACTOR, Outcome, Program,
@@ -410,6 +411,7 @@ pub fn work(setup: &mut Setup<'_>, programs: &Programs, mode: Mode) -> Result<Ve
     let span = tracing::info_span!("lane", holder = setup.settings.holder);
     let _entered = span.enter();
     let mut settled = Vec::new();
+    let mut paused: Option<Pause> = None;
     loop {
         expire_lapsed(setup)?;
         hand_back_held_outside_labels(setup)?;
@@ -439,6 +441,27 @@ pub fn work(setup: &mut Setup<'_>, programs: &Programs, mode: Mode) -> Result<Ve
                 "lane.stops_claiming"
             );
             return Ok(settled);
+        }
+        if let Some(pause) = usage_pause(setup, now) {
+            if paused
+                .as_ref()
+                .is_none_or(|logged| logged.until != pause.until)
+            {
+                tracing::info!(
+                    name: "lane.paused_for_usage",
+                    holder = setup.settings.holder,
+                    until = %pause.until,
+                    why = pause.why,
+                    "lane.paused_for_usage"
+                );
+            }
+            let wake = pause.until.duration_since(now).min(USAGE_RECHECK);
+            paused = Some(pause);
+            setup.clock.sleep(wake.max(SignedDuration::from_secs(1)));
+            continue;
+        }
+        if paused.take().is_some() {
+            tracing::info!(name: "lane.resumed_after_usage", holder = setup.settings.holder, "lane.resumed_after_usage");
         }
         let too_long = match &run {
             Some(run) => too_long_kinds(setup, run, now)?,
@@ -513,6 +536,11 @@ pub fn work(setup: &mut Setup<'_>, programs: &Programs, mode: Mode) -> Result<Ve
             }
         }
     }
+}
+
+pub fn usage_pause(setup: &Setup<'_>, now: Timestamp) -> Option<Pause> {
+    let path = setup.settings.usage_file.as_ref()?;
+    read_usage(path).pause(now, setup.settings.pause_below)
 }
 
 pub fn stops_claiming(

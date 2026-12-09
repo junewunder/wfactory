@@ -6,6 +6,7 @@ use serde_json::Value;
 
 use crate::session::{SessionEnv, SessionStart, ToolCall, Transcript, Worker, shell_join};
 use crate::tools::{TOOLS_SERVER, all_served_tools};
+use crate::usage::{RateLimits, Window, WindowName, used_percent};
 
 pub const TOOL_INPUT_CHARS: usize = 300;
 pub const BASH_COMMAND_CHARS: usize = 2000;
@@ -13,6 +14,15 @@ pub const ALLOWED_TOOLS: [&str; 5] = ["Read", "Edit", "Write", "Glob", "Grep"];
 pub const READ_TOOLS: [&str; 3] = ["Read", "Glob", "Grep"];
 pub const PROJECTS_DIR: &str = "projects";
 pub const CONFIG_DIR_VAR: &str = "CLAUDE_CONFIG_DIR";
+pub const LIMIT_WORDS_CHARS: usize = 300;
+pub const LIMIT_PHRASES: [&str; 6] = [
+    "usage limit",
+    "session limit",
+    "rate limit",
+    "rate_limit",
+    "hit your limit",
+    "429",
+];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -176,6 +186,12 @@ impl Worker for ClaudeCode {
         follow_tool_calls(line, open_calls);
     }
 
+    fn rate_limits(&self, line: &str) -> RateLimits {
+        serde_json::from_str::<Value>(line)
+            .map(|value| rate_limits_of(&value))
+            .unwrap_or_default()
+    }
+
     fn follows_tool_calls(&self) -> bool {
         true
     }
@@ -207,6 +223,91 @@ pub fn follow_tool_calls(line: &str, open_calls: &mut BTreeSet<String>) {
     }
 }
 
+fn window_of(value: &Value) -> Option<Window> {
+    Some(Window {
+        used_percent: used_percent(value["utilization"].as_f64()?)?,
+        resets_at: jiff::Timestamp::from_second(value["resetsAt"].as_i64()?).ok()?,
+        refused: value["status"] == "rejected",
+    })
+}
+
+pub fn rate_limits_of(value: &Value) -> RateLimits {
+    let mut limits = RateLimits::default();
+    if value["type"] != "rate_limit_event" {
+        return limits;
+    }
+    let info = &value["rate_limit_info"];
+    for (name, window) in info["unifiedWindows"].as_object().into_iter().flatten() {
+        if let (Some(name), Some(window)) = (WindowName::of(name), window_of(window)) {
+            limits.set(name, window);
+        }
+    }
+    if info["status"] == "rejected"
+        && let Some(name) = info["rateLimitType"].as_str().and_then(WindowName::of)
+        && let Some(resets_at) = info["resetsAt"]
+            .as_i64()
+            .and_then(|at| jiff::Timestamp::from_second(at).ok())
+    {
+        let known = match name {
+            WindowName::FiveHour => limits.five_hour,
+            WindowName::SevenDay => limits.seven_day,
+        };
+        limits.set(
+            name,
+            Window {
+                used_percent: known.map_or(100, |window| window.used_percent.max(100)),
+                resets_at,
+                refused: true,
+            },
+        );
+    }
+    limits
+}
+
+fn names_a_limit(text: &str) -> bool {
+    let lower = text.to_lowercase();
+    LIMIT_PHRASES.iter().any(|phrase| lower.contains(phrase))
+}
+
+fn limit_words(text: &str) -> String {
+    text.trim().chars().take(LIMIT_WORDS_CHARS).collect()
+}
+
+pub fn limit_ended_by(value: &Value) -> Option<String> {
+    match value["type"].as_str()? {
+        "result" if value["is_error"] == true => value["result"]
+            .as_str()
+            .filter(|text| names_a_limit(text))
+            .map(limit_words),
+        "assistant" => {
+            if let Some(error) = value["error"].as_str().filter(|error| {
+                let lower = error.to_lowercase();
+                lower.contains("rate_limit") || lower.contains("usage")
+            }) {
+                return Some(limit_words(error));
+            }
+            if value["isApiErrorMessage"] != true {
+                return None;
+            }
+            let text: Vec<&str> = value["message"]["content"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|block| block["text"].as_str())
+                .collect();
+            let text = text.join(" ");
+            names_a_limit(&text).then(|| limit_words(&text))
+        }
+        "system" if value["subtype"] == "api_retry" && value["error_status"] == 429 => {
+            Some(String::from("the API answered 429, too many requests"))
+        }
+        "rate_limit_event" => rate_limits_of(value)
+            .refused()
+            .map(|name| format!("the plan refused it for the {name}")),
+        _ => None,
+    }
+}
+
 pub fn mcp_config(tools_command: &[String]) -> Value {
     let command = tools_command.first().cloned().unwrap_or_default();
     let args = tools_command.get(1..).unwrap_or_default();
@@ -227,6 +328,10 @@ pub fn parse_stream_json(text: &str) -> Transcript {
         let Ok(value) = serde_json::from_str::<Value>(line) else {
             continue;
         };
+        transcript.rate_limits.update(rate_limits_of(&value));
+        if let Some(words) = limit_ended_by(&value) {
+            transcript.limit_ended = Some(words);
+        }
         match value["type"].as_str() {
             Some("assistant") => {
                 let blocks = value["message"]["content"].as_array().into_iter().flatten();
@@ -269,7 +374,10 @@ mod tests {
 
     use std::collections::BTreeSet;
 
-    use super::{ClaudeCode, PermissionMode, follow_tool_calls, parse_stream_json};
+    use super::{
+        ClaudeCode, PermissionMode, follow_tool_calls, limit_ended_by, parse_stream_json,
+        rate_limits_of,
+    };
     use crate::check::RunCheck;
     use crate::session::{SessionEnv, SessionStart, ToolCall, Worker, WorkerChoice};
 
@@ -560,5 +668,62 @@ mod tests {
         };
         let argv = ClaudeCode::new("haiku").command("--help is not a flag here", &env);
         assert_eq!(argv[argv.len() - 2..], ["--", "--help is not a flag here"]);
+    }
+
+    const WARNING: &str = r#"{"type":"rate_limit_event","rate_limit_info":{"status":"allowed_warning","resetsAt":1791670800,"rateLimitType":"five_hour","utilization":0.91,"overageStatus":"rejected","overageDisabledReason":"org_level_disabled","isUsingOverage":false,"surpassedThreshold":0.9,"unifiedWindows":{"five_hour":{"utilization":0.925,"resetsAt":1791670800},"seven_day":{"utilization":0.65,"resetsAt":1791961200}},"overageEnabled":false},"uuid":"u","session_id":"s"}"#;
+    const WEEK_ONLY: &str = r#"{"type":"rate_limit_event","rate_limit_info":{"status":"allowed","resetsAt":1796799600,"rateLimitType":"seven_day","overageStatus":"rejected","isUsingOverage":false,"unifiedWindows":{"seven_day":{"utilization":0.72,"resetsAt":1796799600,"status":"allowed"}}},"uuid":"u","session_id":"s"}"#;
+
+    #[test]
+    fn a_rate_limit_event_reads_as_each_windows_share_used_and_reset() {
+        let value: serde_json::Value = serde_json::from_str(WARNING).unwrap();
+        let limits = rate_limits_of(&value);
+        let five = limits.five_hour.unwrap();
+        assert_eq!(five.used_percent, 93);
+        assert_eq!(five.resets_at.as_second(), 1_791_670_800);
+        assert!(!five.refused);
+        assert_eq!(limits.seven_day.unwrap().used_percent, 65);
+        assert_eq!(limit_ended_by(&value), None);
+    }
+
+    #[test]
+    fn a_transcript_keeps_each_windows_newest_reading_even_from_an_event_naming_one_window() {
+        let transcript = parse_stream_json(&format!("{WARNING}\n{WEEK_ONLY}\n"));
+        assert_eq!(transcript.rate_limits.five_hour.unwrap().used_percent, 93);
+        assert_eq!(transcript.rate_limits.seven_day.unwrap().used_percent, 72);
+        assert_eq!(transcript.limit_ended, None);
+    }
+
+    #[test]
+    fn a_session_ended_by_the_limit_says_so_in_the_cli_s_own_lines_and_not_in_its_text() {
+        let ended = parse_stream_json(
+            r#"{"type":"result","subtype":"success","is_error":true,"duration_ms":412,"num_turns":1,"result":"You've hit your limit · resets 3pm"}
+"#,
+        );
+        assert_eq!(
+            ended.limit_ended.as_deref(),
+            Some("You've hit your limit · resets 3pm")
+        );
+        let retried = parse_stream_json(
+            r#"{"type":"system","subtype":"api_retry","error_status":429}
+"#,
+        );
+        assert!(retried.limit_ended.is_some());
+        let refused = parse_stream_json(
+            r#"{"type":"rate_limit_event","rate_limit_info":{"status":"rejected","resetsAt":1791670800,"rateLimitType":"five_hour"}}
+"#,
+        );
+        assert_eq!(
+            refused.limit_ended.as_deref(),
+            Some("the plan refused it for the 5-hour window")
+        );
+        let window = refused.rate_limits.five_hour.unwrap();
+        assert!(window.refused);
+        assert_eq!(window.used_percent, 100);
+        let about_limits = parse_stream_json(
+            r#"{"type":"assistant","message":{"content":[{"type":"text","text":"The API's rate limit answers 429 here."}]}}
+{"type":"result","subtype":"success","is_error":false,"result":"Handled the usage limit and 429s."}
+"#,
+        );
+        assert_eq!(about_limits.limit_ended, None);
     }
 }

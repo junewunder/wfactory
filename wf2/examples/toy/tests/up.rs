@@ -103,6 +103,7 @@ eval "$WF_SUBMIT --outcome done --report 'wrote $name'"
             .current_dir(&self.repo)
             .env_remove("WF_STATE_DIR")
             .env("WF_UNIT_DIR", runtime_unit_dir())
+            .env("WF_USAGE_FILE", self.root.join("usage.json"))
             .env("TOY_WORKER", self.root.join("worker.sh"));
         command
     }

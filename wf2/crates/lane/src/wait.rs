@@ -15,6 +15,7 @@ use crate::check::RunCheck;
 use crate::clock::{Clock, Stopwatch};
 use crate::session::Worker;
 use crate::tools::{SESSION_ENDED, SESSION_SUBMITTED, live_check_runs, past_its_limit};
+use crate::usage::{RateLimits, take_reading};
 use crate::{Cx, Error, JOBS_DIR, LANE_ACTOR, ROOM_LOG_EVERY, Stop};
 
 pub struct Launch<'r> {
@@ -44,6 +45,7 @@ struct Hearing {
     partial: Vec<u8>,
     open_calls: BTreeSet<String>,
     quiet: Stopwatch,
+    rate_limits: RateLimits,
 }
 
 impl Hearing {
@@ -53,6 +55,7 @@ impl Hearing {
             partial: Vec::new(),
             open_calls: BTreeSet::new(),
             quiet: Stopwatch::start(clock),
+            rate_limits: RateLimits::default(),
         }
     }
 
@@ -80,7 +83,9 @@ impl Hearing {
         self.partial.extend_from_slice(&heard);
         while let Some(end) = self.partial.iter().position(|byte| *byte == b'\n') {
             let line: Vec<u8> = self.partial.drain(..=end).collect();
-            worker.hear(&String::from_utf8_lossy(&line), &mut self.open_calls);
+            let line = String::from_utf8_lossy(&line);
+            worker.hear(&line, &mut self.open_calls);
+            self.rate_limits.update(worker.rate_limits(&line));
         }
     }
 
@@ -215,6 +220,7 @@ impl Cx<'_> {
             }
             if let Some(watch) = session {
                 hearing.listen(self.worker, &job.spec.output, self.clock);
+                self.take_reading(&std::mem::take(&mut hearing.rate_limits), now);
                 if since_submitted.is_none()
                     && let Some(submitted_at) = self.submitted_at(watch.effect)?
                 {
@@ -253,6 +259,15 @@ impl Cx<'_> {
                 return Err(stop);
             }
             self.clock.sleep(self.settings.poll);
+        }
+    }
+
+    pub(crate) fn take_reading(&self, limits: &RateLimits, at: Timestamp) {
+        let Some(path) = &self.settings.usage_file else {
+            return;
+        };
+        if let Err(error) = take_reading(path, limits, at) {
+            tracing::warn!(name: "usage.not_kept", path = %path.display(), why = %error, "usage.not_kept");
         }
     }
 

@@ -9,6 +9,7 @@ use crate::session::{
 };
 use crate::submit::Submitted;
 use crate::tools::{SUBMIT_TOOL, served_name};
+use crate::usage::USAGE_LIMIT_ENDED;
 use crate::wait::ended_in_words;
 use crate::workspace::Workspace;
 use crate::{Cx, Error, Stop};
@@ -132,6 +133,7 @@ impl Cx<'_> {
         let record: ReviewRecord = self.step("review", &step, |cx, in_flight| {
             cx.run_review(workspace, &step, in_flight)
         })?;
+        self.unless_called_off()?;
         Ok(record.reviewed)
     }
 
@@ -219,6 +221,12 @@ impl Cx<'_> {
                 },
                 Some((other, _)) => Reviewed::NoVerdict {
                     why: format!("the reviewer submitted {}, not pass or fix", other.stored()),
+                },
+                None if worked.limit_ended.is_some() => Reviewed::NoVerdict {
+                    why: format!(
+                        "{USAGE_LIMIT_ENDED}: {}",
+                        worked.limit_ended.as_deref().unwrap_or_default()
+                    ),
                 },
                 None if worked.waited.silent => Reviewed::NoVerdict {
                     why: String::from("the reviewer fell silent without submitting pass or fix"),

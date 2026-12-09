@@ -10,6 +10,7 @@ use crate::claude::PermissionMode;
 use crate::gather::{Gathered, read_first_section};
 use crate::submit::Submitted;
 use crate::tools::{READ_INPUTS_TOOL, RUN_CHECK_TOOL, SUBMIT_TOOL, served_name};
+use crate::usage::{RateLimits, USAGE_LIMIT_ENDED, take_limit_hit};
 use crate::wait::{Launch, Waited, Watch, ended_in_words};
 use crate::workspace::Workspace;
 use crate::{Cx, Error, Stop};
@@ -219,6 +220,7 @@ pub(crate) struct Worked {
     pub waited: Waited,
     pub submitted: Option<(Submitted, String)>,
     pub session: SessionStart,
+    pub limit_ended: Option<String>,
 }
 
 impl Worked {
@@ -319,6 +321,8 @@ pub struct Transcript {
     pub turns: Option<u32>,
     pub duration_ms: Option<u64>,
     pub tools: Vec<ToolCall>,
+    pub rate_limits: RateLimits,
+    pub limit_ended: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -367,6 +371,9 @@ pub trait Worker {
     fn command(&self, prompt: &str, env: &SessionEnv) -> Vec<String>;
     fn read(&self, output: &Path) -> Transcript;
     fn hear(&self, _line: &str, _open_calls: &mut BTreeSet<String>) {}
+    fn rate_limits(&self, _line: &str) -> RateLimits {
+        RateLimits::default()
+    }
     fn follows_tool_calls(&self) -> bool {
         false
     }
@@ -471,6 +478,7 @@ impl Cx<'_> {
         let record: SessionRecord = self.step("session", ask, |cx, in_flight| {
             cx.run_session(workspace, ask, in_flight)
         })?;
+        self.unless_called_off()?;
         let session = SessionRef::of(record.session.unwrap_or_default());
         Ok(record.said.said(session))
     }
@@ -543,6 +551,12 @@ impl Cx<'_> {
                 how: format!(
                     "submitted {}, an outcome of a review, not of a session: {report}",
                     other.stored()
+                ),
+            },
+            None if worked.limit_ended.is_some() => SaidRecord::Lost {
+                how: format!(
+                    "{USAGE_LIMIT_ENDED}: {}",
+                    worked.limit_ended.as_deref().unwrap_or_default()
                 ),
             },
             None if worked.waited.silent || worked.ended_well() => SaidRecord::Silent,
@@ -631,11 +645,54 @@ impl Cx<'_> {
             }),
         )?;
         let submitted = self.submission(in_flight.effect)?;
+        let transcript = self.worker.read(&waited.job.spec.output);
+        let now = self.clock.now();
+        self.take_reading(
+            &transcript.rate_limits,
+            waited.job.ended_at.unwrap_or(now).min(now),
+        );
+        let limit_ended = transcript.limit_ended.filter(|_| submitted.is_none());
+        if let Some(words) = &limit_ended {
+            self.limit_ended(words, now)?;
+        }
         Ok(Worked {
             waited,
             submitted,
             session,
+            limit_ended,
         })
+    }
+
+    fn limit_ended(&mut self, words: &str, now: jiff::Timestamp) -> Result<(), Stop> {
+        if let Some(path) = &self.settings.usage_file
+            && let Err(error) = take_limit_hit(path, words, now)
+        {
+            tracing::warn!(name: "usage.not_kept", path = %path.display(), why = %error, "usage.not_kept");
+        }
+        if self.fence != crate::Fence::Claim {
+            return Ok(());
+        }
+        tracker::Runs::new(self.store)
+            .do_not_count(
+                self.task.id,
+                self.attempt,
+                &format!("{USAGE_LIMIT_ENDED}: {words}"),
+                now,
+            )
+            .map_err(Error::from)?;
+        Ok(())
+    }
+
+    pub(crate) fn unless_called_off(&self) -> Result<(), Stop> {
+        if self.fence != crate::Fence::Claim {
+            return Ok(());
+        }
+        match tracker::not_counted(self.store.sql(), self.task.id, self.attempt)
+            .map_err(Error::from)?
+        {
+            Some(why) => Err(Stop::CalledOff { why }),
+            None => Ok(()),
+        }
     }
 
     fn session_start(

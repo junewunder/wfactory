@@ -18,6 +18,7 @@ mod script;
 mod session;
 mod submit;
 mod tools;
+mod usage;
 mod wait;
 mod work;
 mod workspace;
@@ -36,8 +37,9 @@ pub use crate::check::{
     RunCheck, Verdict, outside_what_it_may_change, verdict_of,
 };
 pub use crate::claude::{
-    BASH_COMMAND_CHARS, CONFIG_DIR_VAR, ClaudeCode, PROJECTS_DIR, PermissionMode, READ_TOOLS,
-    TOOL_INPUT_CHARS, default_projects_dir, mcp_config, parse_stream_json, project_dir_name,
+    BASH_COMMAND_CHARS, CONFIG_DIR_VAR, ClaudeCode, LIMIT_PHRASES, LIMIT_WORDS_CHARS, PROJECTS_DIR,
+    PermissionMode, READ_TOOLS, TOOL_INPUT_CHARS, default_projects_dir, limit_ended_by, mcp_config,
+    parse_stream_json, project_dir_name, rate_limits_of,
 };
 pub use crate::clock::{Clock, OnSleep, Stopwatch, VirtualClock};
 pub use crate::command::{HowItRan, Ran, Run};
@@ -76,11 +78,16 @@ pub use crate::tools::{
     SUBMIT_TOOL, SessionScope, TOOLS_SERVER, Unanswered, all_served_tools, past_its_limit,
     served_name, session_scope,
 };
+pub use crate::usage::{
+    DEFAULT_PAUSE_BELOW, LIMIT_WAIT, LimitHit, Pause, RateLimits, Reading, USAGE_FILE,
+    USAGE_FILE_ENV, USAGE_LIMIT_ENDED, USAGE_RECHECK, Usage, Window, WindowName, read_usage,
+    take_limit_hit, take_reading, usage_file, used_percent,
+};
 pub use crate::work::{
     CLAIM_NOT_LIVE, CheckRunTag, HOLD_RETRY_AFTER, HOLD_TRIES, KEEPERS_DIR, LANDERS_DIR, LANES_DIR,
     Mode, NameGuard, Programs, StepTag, Tidied, expected_length, expire_claims_of_gone_holders,
-    expire_lapsed, hold_keeper, hold_lander, hold_name, holder_gone, stops_claiming, tidy, work,
-    work_tree_of,
+    expire_lapsed, hold_keeper, hold_lander, hold_name, holder_gone, stops_claiming, tidy,
+    usage_pause, work, work_tree_of,
 };
 pub use crate::workspace::{PreviousRefusal, Workspace};
 
@@ -134,6 +141,8 @@ pub struct Settings {
     pub labels: tracker::LabelFilter,
     pub run: Option<tracker::RunId>,
     pub expects: BTreeMap<String, SignedDuration>,
+    pub usage_file: Option<PathBuf>,
+    pub pause_below: u32,
 }
 
 impl Settings {
@@ -157,6 +166,8 @@ impl Settings {
             labels: tracker::LabelFilter::default(),
             run: None,
             expects: BTreeMap::new(),
+            usage_file: None,
+            pause_below: DEFAULT_PAUSE_BELOW,
         }
     }
 }
