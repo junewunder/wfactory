@@ -173,3 +173,11 @@ wfactory 1 had groups for selection, host pins, capabilities and `--only`/`--uni
 ## Claiming takes the highest priority first, then the oldest
 
 wfactory 1's lesson "priority isn't file order": a pure first-in queue cannot put a fix ahead of the work it unblocks. A priority is an integer, 0 unless set, which the owner can change at any time; it is not a state, so it goes through no machine.
+
+## Work with no session is a task whose program runs commands
+
+wfactory 1 put builds, publishing and nightly scores in a CI subsystem with eight states of its own, under the rule "publishing is CI, not a unit", because publish units starved behind other units. Priority now answers the starving, so such work is an ordinary task whose program runs commands as steps and finishes without landing. A command run this way gets the journal, memory admission and the log that a check already has, instead of a second set of states. Its result never becomes a `Checked`, so nothing a command did can land.
+
+## Work a program leaves is committed before its task settles
+
+A step that runs a command may leave files in the tree, and the lane removes the tree once the task settles. So whatever way the program ends, a changed tree is committed to the task's branch first; a crash between the two cannot leave a done task whose tree tidy would remove uncommitted. A tree whose commit fails is not removed, and its task is released, so tidy commits it later. Tidy deletes a done task's branch only once the task landed or the remote branch holds every commit on it, so a finished task's work stays on its branch until the owner takes it.

@@ -3,6 +3,7 @@
 mod check;
 mod claude;
 mod clock;
+mod command;
 mod error;
 mod gather;
 mod git;
@@ -36,6 +37,7 @@ pub use crate::claude::{
     BASH_COMMAND_CHARS, ClaudeCode, PermissionMode, TOOL_INPUT_CHARS, mcp_config, parse_stream_json,
 };
 pub use crate::clock::{Clock, OnSleep, VirtualClock};
+pub use crate::command::{HowItRan, Ran, Run};
 pub use crate::error::Error;
 pub use crate::gather::{
     GATHER_NAME_RULE, GATHERED_DIR, Gathered, IGNORES_ITSELF_AND_ALL_IT_HOLDS, gathered_dir,
@@ -48,7 +50,7 @@ pub use crate::lander::{
     Desk, Entry, LANDER_HOLDER, Lander, LanderSettled, Landing, land_queue, nothing_on_its_way,
     serial,
 };
-pub use crate::run::{Settle, Settled, run, settle_of};
+pub use crate::run::{LEFT_WORK_NOT_COMMITTED, Settle, Settled, run, settle_of};
 pub use crate::script::Script;
 pub use crate::session::{
     Ask, Candidate, FOOTER, PROMPTS_DIR, PreviousAttempt, Said, SessionEnded, SessionEnv,
@@ -173,6 +175,7 @@ pub enum Outcome {
     HandedBack { why: String },
     Cant { why: String },
     Needs { question: String },
+    Finished { note: String },
 }
 
 #[derive(Debug, thiserror::Error)]

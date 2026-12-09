@@ -22,9 +22,10 @@ pub use crate::factory::{DEFAULT_MODEL, Factory, SystemClock};
 pub use crate::mcp::{SessionTool, ToolFn, ToolScope};
 pub use jiff::SignedDuration;
 pub use lane::{
-    Ask, Candidate, Check, Checked, ClaudeCode, Cx, Findings, Gathered, HandedOff, KEPT_DIR,
-    Landed, Lander, MayChange, Outcome, PermissionMode, Prepare, PrepareTree, PreviousAttempt,
-    PreviousRefusal, Program, Refusal, RunCheck, Said, Script, Stop, Verdict, Worker, Workspace,
+    Ask, Candidate, Check, Checked, ClaudeCode, Cx, Findings, Gathered, HandedOff, HowItRan,
+    KEPT_DIR, Landed, Lander, MayChange, Outcome, PermissionMode, Prepare, PrepareTree,
+    PreviousAttempt, PreviousRefusal, Program, Ran, Refusal, Run, RunCheck, Said, Script, Stop,
+    Verdict, Worker, Workspace,
 };
 pub use serde_json::{Value, json};
 pub use tracker::{Ensured, LabelFilter, NewTask, PayloadMisfit, Task};

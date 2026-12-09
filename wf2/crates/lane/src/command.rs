@@ -1,0 +1,206 @@
+use std::path::PathBuf;
+
+use jiff::SignedDuration;
+use jobs::Ended;
+use serde::{Deserialize, Serialize};
+
+use crate::check::output_tail;
+use crate::tools::past_its_limit;
+use crate::wait::{Launch, Waited, run_ms};
+use crate::workspace::Workspace;
+use crate::{Cx, Error, Stop};
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Run {
+    pub name: String,
+    pub command: Vec<String>,
+    pub time_limit: SignedDuration,
+    pub memory_max: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub memory_needed: Option<u64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "ended", rename_all = "snake_case")]
+pub enum HowItRan {
+    Exited { code: i32 },
+    TimedOut { limit: SignedDuration },
+    Lost { why: String },
+}
+
+impl HowItRan {
+    pub fn of(ended: &Ended, timed_out: bool, limit: SignedDuration) -> HowItRan {
+        match ended {
+            Ended::Exited { code } => HowItRan::Exited { code: *code },
+            _ if timed_out => HowItRan::TimedOut { limit },
+            other => HowItRan::Lost {
+                why: other.to_string(),
+            },
+        }
+    }
+
+    pub fn succeeded(&self) -> bool {
+        *self == HowItRan::Exited { code: 0 }
+    }
+
+    fn name(&self) -> &'static str {
+        match self {
+            HowItRan::Exited { .. } => "exited",
+            HowItRan::TimedOut { .. } => "timed_out",
+            HowItRan::Lost { .. } => "lost",
+        }
+    }
+}
+
+impl std::fmt::Display for HowItRan {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            HowItRan::Exited { code } => write!(f, "exit {code}"),
+            HowItRan::TimedOut { limit } => f.write_str(&past_its_limit(*limit)),
+            HowItRan::Lost { why } => write!(f, "lost: {why}"),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Ran {
+    pub name: String,
+    pub how: HowItRan,
+    pub output: PathBuf,
+    pub ms: i64,
+    pub job: i64,
+}
+
+impl Ran {
+    pub fn succeeded(&self) -> bool {
+        self.how.succeeded()
+    }
+
+    pub fn output_tail(&self) -> Result<String, Error> {
+        output_tail(&self.output)
+    }
+}
+
+impl Cx<'_> {
+    pub fn run(&mut self, workspace: &Workspace, run: Run) -> Result<Ran, Stop> {
+        self.step("run", &run, |cx, in_flight| {
+            let job = match cx.found_by_tag(in_flight.seq)? {
+                Some(job) => job,
+                None => cx.launch(
+                    in_flight.seq,
+                    Launch {
+                        command: run.command.clone(),
+                        dir: &workspace.path,
+                        env: cx.whose_job(),
+                        memory_max: run.memory_max,
+                        memory_needed: run.memory_needed,
+                    },
+                )?,
+            };
+            let waited = cx.wait(job.id, run.time_limit, None)?;
+            let ran = ran_of(&run, &waited);
+            cx.log_ran(&ran);
+            Ok(ran)
+        })
+    }
+
+    fn log_ran(&self, ran: &Ran) {
+        tracing::info!(
+            name: "run.step_ended",
+            task = self.task.id.0,
+            attempt = self.attempt,
+            run = ran.name,
+            ended = ran.how.name(),
+            how = %ran.how,
+            job = ran.job,
+            run_ms = ran.ms,
+            "run.step_ended"
+        );
+    }
+}
+
+fn ran_of(run: &Run, waited: &Waited) -> Ran {
+    let ended = waited.job.ending.as_ref().map_or_else(
+        || Ended::Lost {
+            why: String::from("no ending recorded"),
+        },
+        |ending| ending.ended.clone(),
+    );
+    Ran {
+        name: run.name.clone(),
+        how: HowItRan::of(&ended, waited.timed_out, run.time_limit),
+        output: waited.job.spec.output.clone(),
+        ms: run_ms(&waited.job),
+        job: waited.job.id.0,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use jiff::SignedDuration;
+    use jobs::Ended;
+
+    use super::{HowItRan, Run};
+
+    #[test]
+    fn every_ending_says_how_it_ran() {
+        let limit = SignedDuration::from_mins(5);
+        let lost = |why: &str| HowItRan::Lost {
+            why: why.to_owned(),
+        };
+        let table = [
+            (
+                Ended::Exited { code: 0 },
+                false,
+                HowItRan::Exited { code: 0 },
+            ),
+            (
+                Ended::Exited { code: 3 },
+                false,
+                HowItRan::Exited { code: 3 },
+            ),
+            (
+                Ended::Exited { code: 0 },
+                true,
+                HowItRan::Exited { code: 0 },
+            ),
+            (Ended::Stopped, true, HowItRan::TimedOut { limit }),
+            (
+                Ended::Signaled { signal: 9 },
+                true,
+                HowItRan::TimedOut { limit },
+            ),
+            (Ended::Stopped, false, lost("stopped")),
+            (Ended::OutOfMemory, false, lost("out of memory")),
+            (
+                Ended::Lost {
+                    why: String::from("vanished"),
+                },
+                false,
+                lost("lost: vanished"),
+            ),
+        ];
+        for (ended, timed_out, expected) in table {
+            assert_eq!(
+                HowItRan::of(&ended, timed_out, limit),
+                expected,
+                "{ended} timed out {timed_out}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_run_is_journaled_by_what_it_runs() {
+        let run = Run {
+            name: String::from("publish"),
+            command: vec![String::from("./publish.sh")],
+            time_limit: SignedDuration::from_mins(5),
+            memory_max: None,
+            memory_needed: None,
+        };
+        assert_eq!(
+            serde_json::to_string(&run).unwrap_or_default(),
+            r#"{"name":"publish","command":["./publish.sh"],"time_limit":"PT5M","memory_max":null}"#
+        );
+    }
+}
