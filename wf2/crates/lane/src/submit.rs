@@ -1,7 +1,7 @@
 use jiff::Timestamp;
 use rusqlite::{OptionalExtension, params};
 use store::Store;
-use tracker::TaskId;
+use tracker::UnitId;
 
 use crate::Error;
 
@@ -95,7 +95,7 @@ impl Submitted {
 
 pub fn submit(
     store: &mut Store,
-    task: TaskId,
+    unit: UnitId,
     attempt: u32,
     effect: i64,
     outcome: Submitted,
@@ -104,15 +104,15 @@ pub fn submit(
 ) -> Result<(), Error> {
     let change = store.change()?;
     let moved_on = |error: tracker::Error| match error {
-        tracker::Error::Stale { .. } | tracker::Error::NoSuchTask(_) => Error::MovedOn,
+        tracker::Error::Stale { .. } | tracker::Error::NoSuchUnit(_) => Error::MovedOn,
         other => Error::Tracker(other),
     };
-    tracker::fence(change.sql(), task, attempt).map_err(moved_on)?;
+    tracker::fence(change.sql(), unit, attempt).map_err(moved_on)?;
     let open: Option<String> = change
         .sql()
         .query_row(
-            "SELECT kind FROM effect WHERE id = ?1 AND task = ?2 AND attempt = ?3 AND kind IN ('session', 'review') AND result IS NULL",
-            params![effect, task.0, attempt],
+            "SELECT kind FROM effect WHERE id = ?1 AND unit = ?2 AND attempt = ?3 AND kind IN ('session', 'review') AND result IS NULL",
+            params![effect, unit.0, attempt],
             |row| row.get(0),
         )
         .optional()?;
@@ -135,7 +135,7 @@ pub fn submit(
     change.commit()?;
     tracing::info!(
         name: "session.submitted",
-        task = task.0,
+        unit = unit.0,
         attempt,
         effect,
         outcome = outcome.stored(),

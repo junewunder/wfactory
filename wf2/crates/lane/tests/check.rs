@@ -185,18 +185,18 @@ fn a_check_passed_in_an_earlier_attempt_is_not_run_again() {
     assert_eq!(starts_of(&harness, "check-greeting").len(), 1);
     assert_eq!(starts_of(&harness, "claude").len(), 2);
     let second_tree = &starts_of(&harness, "claude")[1].dir;
-    assert!(second_tree.ends_with("task-1-a2"));
-    let greeting = support::git(&harness.root, &["show", &format!("wf/task-1:{GREETING}")]);
+    assert!(second_tree.ends_with("unit-1-a2"));
+    let greeting = support::git(&harness.root, &["show", &format!("wf/unit-1:{GREETING}")]);
     assert_eq!(greeting, "hello, world");
 }
 
 #[test]
-fn a_gate_check_is_told_the_state_dir_task_and_attempt_it_checks() {
+fn a_gate_check_is_told_the_state_dir_unit_and_attempt_it_checks() {
     let harness = Harness::new();
-    let (verdict, task) = with_candidate(&harness, |cx, workspace, candidate| {
+    let (verdict, unit) = with_candidate(&harness, |cx, workspace, candidate| {
         (
             cx.check(workspace, candidate, &greeting_checks()).unwrap(),
-            cx.task(),
+            cx.unit(),
         )
     });
     assert!(matches!(verdict, Verdict::Pass(_)), "{verdict:?}");
@@ -204,12 +204,12 @@ fn a_gate_check_is_told_the_state_dir_task_and_attempt_it_checks() {
     assert_eq!(
         (
             started.env.get(lane::WF_STATE_DIR).map(String::as_str),
-            started.env.get(lane::WF_TASK).map(String::as_str),
+            started.env.get(lane::WF_UNIT).map(String::as_str),
             started.env.get(lane::WF_ATTEMPT).map(String::as_str),
         ),
         (
             harness.state_dir.to_str(),
-            Some(task.to_string().as_str()),
+            Some(unit.to_string().as_str()),
             Some("1"),
         )
     );

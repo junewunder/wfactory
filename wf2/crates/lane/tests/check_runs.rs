@@ -37,9 +37,9 @@ fn asked(checks: Vec<RunCheck>) -> Ask {
 fn open_session(harness: &Harness, claim: &Claim, ask: &Ask) -> i64 {
     let sql = harness.sql();
     sql.execute(
-        "INSERT INTO effect (task, attempt, seq, kind, input, started_at)
-         SELECT ?1, ?2, COALESCE(MAX(seq) + 1, 0), 'session', ?3, 0 FROM effect WHERE task = ?1 AND attempt = ?2",
-        rusqlite::params![claim.task.id.0, claim.attempt, serde_json::to_string(ask).unwrap()],
+        "INSERT INTO effect (unit, attempt, seq, kind, input, started_at)
+         SELECT ?1, ?2, COALESCE(MAX(seq) + 1, 0), 'session', ?3, 0 FROM effect WHERE unit = ?1 AND attempt = ?2",
+        rusqlite::params![claim.unit.id.0, claim.attempt, serde_json::to_string(ask).unwrap()],
     )
     .unwrap();
     sql.last_insert_rowid()
@@ -64,7 +64,7 @@ fn run(
     let scope = session_scope(
         &store,
         &harness.state_dir,
-        claim.task.id,
+        claim.unit.id,
         claim.attempt,
         effect,
     )?;
@@ -152,14 +152,14 @@ fn a_check_run_is_a_job_of_its_own_with_the_variables_a_steps_check_gets_and_wri
     assert_eq!(
         CheckRunTag::parse(&runs(&harness)[0].tag.clone().unwrap()),
         Some(CheckRunTag {
-            task: claim.task.id,
+            unit: claim.unit.id,
             attempt: claim.attempt,
             effect,
             check: 0,
             run: 1
         })
     );
-    assert_eq!(spec.env["WF_TASK"], claim.task.id.to_string());
+    assert_eq!(spec.env["WF_UNIT"], claim.unit.id.to_string());
     assert_eq!(spec.env["WF_ATTEMPT"], claim.attempt.to_string());
     assert_eq!(
         spec.env["WF_STATE_DIR"],
@@ -169,7 +169,7 @@ fn a_check_run_is_a_job_of_its_own_with_the_variables_a_steps_check_gets_and_wri
     assert_eq!(spec.memory_max, Some(GIB));
     assert_eq!(
         spec.dir,
-        work_tree(&harness.state_dir, claim.task.id, claim.attempt)
+        work_tree(&harness.state_dir, claim.unit.id, claim.attempt)
     );
     assert!(spec.output.starts_with(harness.state_dir.join("jobs")));
     assert_eq!(effects(&harness), before);

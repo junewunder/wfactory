@@ -14,7 +14,7 @@ pub struct Reader {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Filter {
     pub name: Option<String>,
-    pub task: Option<i64>,
+    pub unit: Option<i64>,
     pub job: Option<i64>,
     pub since_micros: Option<i64>,
     pub level: Option<Level>,
@@ -77,16 +77,16 @@ impl Reader {
         let mut rows = self
             .conn
             .prepare(
-                "WITH RECURSIVE about_task(id) AS (
-                   SELECT id FROM span WHERE ?2 IS NOT NULL AND json_extract(fields, '$.task') = ?2
-                   UNION SELECT span.id FROM span JOIN about_task ON span.parent = about_task.id
+                "WITH RECURSIVE about_unit(id) AS (
+                   SELECT id FROM span WHERE ?2 IS NOT NULL AND json_extract(fields, '$.unit') = ?2
+                   UNION SELECT span.id FROM span JOIN about_unit ON span.parent = about_unit.id
                  )
                  SELECT id, at, level, target, name, span, invocation, fields FROM event
                  WHERE (?1 IS NULL OR name = ?1)
-                   AND (?2 IS NULL OR (json_extract(fields, '$.machine') = 'task'
+                   AND (?2 IS NULL OR (json_extract(fields, '$.machine') = 'unit'
                                        AND json_extract(fields, '$.id') = ?2)
-                                   OR json_extract(fields, '$.task') = ?2
-                                   OR span IN (SELECT id FROM about_task))
+                                   OR json_extract(fields, '$.unit') = ?2
+                                   OR span IN (SELECT id FROM about_unit))
                    AND (?6 IS NULL OR (json_extract(fields, '$.machine') = 'job'
                                        AND json_extract(fields, '$.id') = ?6))
                    AND (?3 IS NULL OR at >= ?3)
@@ -97,7 +97,7 @@ impl Reader {
             .query_map(
                 params![
                     filter.name,
-                    filter.task,
+                    filter.unit,
                     filter.since_micros,
                     levels_at_or_above(filter.level),
                     filter.limit,

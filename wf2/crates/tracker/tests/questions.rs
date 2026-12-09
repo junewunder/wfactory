@@ -3,8 +3,8 @@
 use jiff::{SignedDuration, Timestamp};
 use store::Store;
 use tracker::{
-    Answer, AskedBy, Error, NewQuestion, NewTask, On, QuestionId, QuestionOption, QuestionRef,
-    Reply, Resolved, TaskId, Tracker, Wait,
+    Answer, AskedBy, Error, NewQuestion, NewUnit, On, QuestionId, QuestionOption, QuestionRef,
+    Reply, Resolved, Tracker, UnitId, Wait,
 };
 use uuid::Uuid;
 
@@ -20,25 +20,25 @@ fn store() -> (tempfile::TempDir, Store) {
     (dir, store)
 }
 
-fn add(tracker: &mut Tracker<'_>, title: &str, needs: &[On]) -> TaskId {
+fn add(tracker: &mut Tracker<'_>, title: &str, needs: &[On]) -> UnitId {
     tracker
-        .add_task(
-            &NewTask {
+        .add_unit(
+            &NewUnit {
                 title,
-                kind: "task",
+                kind: "unit",
                 needs,
-                ..NewTask::default()
+                ..NewUnit::default()
             },
             at(0),
         )
         .unwrap()
 }
 
-fn claim(tracker: &mut Tracker<'_>) -> Result<TaskId, Wait> {
+fn claim(tracker: &mut Tracker<'_>) -> Result<UnitId, Wait> {
     tracker
         .claim("lane", TTL, at(1))
         .unwrap()
-        .map(|claim| claim.task.id)
+        .map(|claim| claim.unit.id)
 }
 
 fn option(key: &str, label: &str, changes: &str) -> QuestionOption {
@@ -179,7 +179,7 @@ fn a_resolved_question_refuses_a_second_answer_and_quotes_the_first() {
 }
 
 #[test]
-fn a_task_needing_an_open_question_is_skipped_by_claim_and_taken_once_it_is_resolved_either_way() {
+fn a_unit_needing_an_open_question_is_skipped_by_claim_and_taken_once_it_is_resolved_either_way() {
     let (_dir, mut store) = store();
     let mut tracker = Tracker::new(&mut store);
     let options = keep_or_cut();
@@ -210,7 +210,7 @@ fn a_task_needing_an_open_question_is_skipped_by_claim_and_taken_once_it_is_reso
         .unwrap();
     assert_eq!(claim(&mut tracker), Ok(free));
     let Err(Wait::Blocked { open_questions, .. }) = claim(&mut tracker) else {
-        panic!("both tasks wait on their questions");
+        panic!("both units wait on their questions");
     };
     assert_eq!(
         open_questions
@@ -251,11 +251,11 @@ fn a_task_needing_an_open_question_is_skipped_by_claim_and_taken_once_it_is_reso
 }
 
 #[test]
-fn a_task_hears_each_resolved_question_it_needs_with_the_chosen_option() {
+fn a_unit_hears_each_resolved_question_it_needs_with_the_chosen_option() {
     let (_dir, mut store) = store();
     let mut tracker = Tracker::new(&mut store);
     let options = keep_or_cut();
-    let task = add(&mut tracker, "Move the callers", &[]);
+    let unit = add(&mut tracker, "Move the callers", &[]);
     for (name, title) in [
         ("old-api", "Keep the old API?"),
         ("friday", "Ship on Friday?"),
@@ -266,15 +266,15 @@ fn a_task_hears_each_resolved_question_it_needs_with_the_chosen_option() {
                     title,
                     name: Some(name),
                     options: if name == "old-api" { &options } else { &[] },
-                    blocks: &[task],
-                    asked_by: (name == "friday").then_some(AskedBy { task, attempt: 1 }),
+                    blocks: &[unit],
+                    asked_by: (name == "friday").then_some(AskedBy { unit, attempt: 1 }),
                     ..NewQuestion::default()
                 },
                 at(0),
             )
             .unwrap();
     }
-    assert_eq!(tracker.answers(task).unwrap(), Vec::<Answer>::new());
+    assert_eq!(tracker.answers(unit).unwrap(), Vec::<Answer>::new());
     tracker
         .answer(&named("old-api"), Some("cut"), "nobody calls it", at(1))
         .unwrap();
@@ -282,7 +282,7 @@ fn a_task_hears_each_resolved_question_it_needs_with_the_chosen_option() {
         .withdraw(&named("friday"), "not this week", at(1))
         .unwrap();
     assert_eq!(
-        tracker.answers(task).unwrap(),
+        tracker.answers(unit).unwrap(),
         vec![
             Answer {
                 question: QuestionId(1),
@@ -302,12 +302,12 @@ fn a_task_hears_each_resolved_question_it_needs_with_the_chosen_option() {
         ]
     );
     let (question, needing) = tracker.question(&named("friday")).unwrap();
-    assert_eq!(question.asked_by, Some(AskedBy { task, attempt: 1 }));
+    assert_eq!(question.asked_by, Some(AskedBy { unit, attempt: 1 }));
     assert_eq!(
         question.resolution.map(|resolution| resolution.resolved()),
         Some(Resolved::Withdrawn)
     );
-    assert_eq!(needing[0].id, task);
+    assert_eq!(needing[0].id, unit);
 }
 
 #[test]
@@ -386,10 +386,10 @@ fn a_new_question_is_refused_by_name_when_its_options_or_name_are_malformed() {
         (
             NewQuestion {
                 title: "q",
-                blocks: &[TaskId(9)],
+                blocks: &[UnitId(9)],
                 ..NewQuestion::default()
             },
-            "task 9: no such task",
+            "unit 9: no such unit",
         ),
     ] {
         assert_eq!(refused(ask(&mut tracker, new)), expected);

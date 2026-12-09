@@ -12,7 +12,7 @@ use lane::{
     Check, Checked, Clock, Cx, Landed, MOVED_WITHOUT_LANDING_CHECK, NO_CHECKS, Outcome, Refusal,
     Verdict,
 };
-use machines::task::State;
+use machines::unit::State;
 use support::{
     GREETING, Harness, SessionPlan, captured, check, effects, exited, fix_and_gate, fix_and_land,
     landing_checks, push_elsewhere, remote_file, remote_head, starts_of,
@@ -30,7 +30,7 @@ fn land_after_gate(harness: &Harness, between: impl FnOnce(), checks: &[Check]) 
     let mut store = harness.store();
     let mut setup = harness.setup(&mut store, &harness.worker);
     let mut cx = Cx::new(&mut setup, &claim);
-    let (workspace, checked) = fix_and_gate(&mut cx, &claim.task).unwrap().unwrap();
+    let (workspace, checked) = fix_and_gate(&mut cx, &claim.unit).unwrap().unwrap();
     between();
     let landed = cx.land(&workspace, checked.clone(), checks).unwrap();
     Landing {
@@ -84,12 +84,12 @@ fn lands_the_candidate_itself_when_the_remote_did_not_move_and_runs_a_gate_check
     assert_eq!(remote_head(&harness), landed.commit());
     assert_eq!(
         support::git(&harness.origin, &["log", "-1", "--format=%s", "main"]),
-        "task 1: fix the greeting"
+        "unit 1: fix the greeting"
     );
     assert_eq!(starts_of(&harness, "check-greeting").len(), 1);
     assert_eq!(starts_of(&harness, "suite").len(), 1);
     assert_eq!(capture.named("check.reused").len(), 1);
-    assert_eq!(harness.task(&claim).state, State::Done);
+    assert_eq!(harness.unit(&claim).state, State::Done);
     let ended = capture.named("land.ended");
     assert_eq!(ended[0]["commit"], landed.commit());
 }
@@ -131,7 +131,7 @@ fn a_conflict_is_refused_with_the_tree_clean_and_the_branch_at_the_candidate() {
     assert!(support::git(&landing.work_tree, &["status", "--porcelain"]).is_empty());
     assert!(!rebase_in_progress(&landing.work_tree));
     assert_eq!(
-        support::git(&harness.root, &["rev-parse", "wf/task-1"]),
+        support::git(&harness.root, &["rev-parse", "wf/unit-1"]),
         landing.checked.commit()
     );
     assert_eq!(remote_file(&harness, GREETING), "hi there");
@@ -166,7 +166,7 @@ fn a_lane_landing_on_a_broken_branch_hears_so_and_its_base_tree_is_removed() {
         (base.as_str(), findings.check.as_str()),
         (before.as_str(), "suite")
     );
-    assert!(!lane::base_tree(&harness.state_dir, tracker::TaskId(1), 1).exists());
+    assert!(!lane::base_tree(&harness.state_dir, tracker::UnitId(1), 1).exists());
     assert_eq!(remote_head(&harness), before);
 }
 
@@ -212,7 +212,7 @@ fn a_remote_that_moves_before_every_push_is_refused_after_three_rounds() {
     assert_eq!(
         support::git(
             &harness.origin,
-            &["log", "--format=%s", "--grep", "task 1", "main"]
+            &["log", "--format=%s", "--grep", "unit 1", "main"]
         ),
         ""
     );
@@ -307,7 +307,7 @@ fn a_crash_after_the_push_is_found_landed_on_resume_and_pushes_nothing() {
     assert!(pushes.is_empty(), "{pushes:?}");
     assert!(effects(&harness).iter().all(|row| row.3));
     assert_eq!(starts_of(&harness, "suite").len(), 1);
-    assert_eq!(harness.task(&claim).state, State::Done);
+    assert_eq!(harness.unit(&claim).state, State::Done);
 }
 
 #[test]

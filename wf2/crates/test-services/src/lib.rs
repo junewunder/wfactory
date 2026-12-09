@@ -4,14 +4,14 @@ use std::path::PathBuf;
 use std::process::{Command, Stdio};
 
 pub const OWNER_ENV: &str = "WF_TEST_OWNER";
-pub const UNITS_ENV: &str = "WF_TEST_UNITS";
+pub const SERVICES_ENV: &str = "WF_TEST_SERVICES";
 pub const FILES_ENV: &str = "WF_TEST_FILES";
 
 const SWEEP: &str = r#"
-printf '%s\n' "$WF_TEST_UNITS" | while IFS= read -r unit; do
-  [ -n "$unit" ] || continue
-  timeout 60 systemctl --user stop "$unit" >/dev/null 2>&1
-  timeout 60 systemctl --user reset-failed "$unit" >/dev/null 2>&1
+printf '%s\n' "$WF_TEST_SERVICES" | while IFS= read -r service; do
+  [ -n "$service" ] || continue
+  timeout 60 systemctl --user stop "$service" >/dev/null 2>&1
+  timeout 60 systemctl --user reset-failed "$service" >/dev/null 2>&1
 done
 printf '%s\n' "$WF_TEST_FILES" | while IFS= read -r file; do
   [ -n "$file" ] && rm -f "$file"
@@ -24,14 +24,14 @@ while kill -0 "$WF_TEST_OWNER" 2>/dev/null; do sleep 1; done
 "#;
 
 #[derive(Debug)]
-pub struct OwnedUnits {
-    units: Vec<String>,
+pub struct OwnedServices {
+    services: Vec<String>,
     files: Vec<PathBuf>,
 }
 
-pub fn own_units(units: &[String], files: &[PathBuf]) -> OwnedUnits {
-    let owned = OwnedUnits {
-        units: units.to_vec(),
+pub fn own_services(services: &[String], files: &[PathBuf]) -> OwnedServices {
+    let owned = OwnedServices {
+        services: services.to_vec(),
         files: files.to_vec(),
     };
     let mut reaper = owned.command(&format!("{REAPER}{SWEEP}"));
@@ -52,19 +52,19 @@ pub fn own_units(units: &[String], files: &[PathBuf]) -> OwnedUnits {
     if let Err(error) = detached.status() {
         tracing_free_warning(&format!(
             "could not leave a reaper for {:?}: {error}",
-            owned.units
+            owned.services
         ));
     }
     owned
 }
 
-impl OwnedUnits {
+impl OwnedServices {
     fn command(&self, script: &str) -> Command {
         let mut command = Command::new("sh");
         command
             .arg("-c")
             .arg(script)
-            .env(UNITS_ENV, self.units.join("\n"))
+            .env(SERVICES_ENV, self.services.join("\n"))
             .env(
                 FILES_ENV,
                 self.files
@@ -78,12 +78,12 @@ impl OwnedUnits {
 
     pub fn sweep(&self) {
         if let Err(error) = self.command(SWEEP).status() {
-            tracing_free_warning(&format!("could not sweep {:?}: {error}", self.units));
+            tracing_free_warning(&format!("could not sweep {:?}: {error}", self.services));
         }
     }
 }
 
-impl Drop for OwnedUnits {
+impl Drop for OwnedServices {
     fn drop(&mut self) {
         self.sweep();
     }
@@ -94,5 +94,5 @@ impl Drop for OwnedUnits {
     reason = "a test helper with no logger says why it could not clean up"
 )]
 fn tracing_free_warning(text: &str) {
-    eprintln!("test-units: {text}");
+    eprintln!("test-services: {text}");
 }

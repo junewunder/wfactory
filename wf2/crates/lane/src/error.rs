@@ -34,20 +34,25 @@ pub enum Error {
         column: &'static str,
         value: String,
     },
-    #[error("the pattern {pattern:?} of what a task may change does not parse: {why}")]
+    #[error("the pattern {pattern:?} of what a unit may change does not parse: {why}")]
     BadPattern { pattern: String, why: String },
     #[error(
-        "task {task} starts from commit {commit}, which is not in the checkout: fetch it, or drop the task and add it again with a --from that resolves here"
+        "unit {unit} starts from commit {commit}, which is not in the checkout: fetch it, or drop the unit and add it again with a --from that resolves here"
     )]
     StartMissing {
-        task: tracker::TaskId,
+        unit: tracker::UnitId,
         commit: String,
     },
+    #[error(
+        "this checkout holds work named in the old spelling \"task\", which no unit would find again: run these in {} before starting a lane or a lander\n{commands}",
+        checkout.display()
+    )]
+    WorkUnderTheOldSpelling { checkout: PathBuf, commands: String },
     #[error("a lander for branch {branch} is already running here")]
     LanderTaken { branch: String },
     #[error("a lane named {holder} is already running here")]
     NameTaken { holder: String },
-    #[error("this session's task has moved on: nothing was recorded")]
+    #[error("this session's unit has moved on: nothing was recorded")]
     MovedOn,
     #[error("{name:?} is not a check this session may run: run_check's check is one of: {names}")]
     NotMayRun { name: String, names: String },

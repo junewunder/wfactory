@@ -170,7 +170,7 @@ impl Cx<'_> {
         };
         tracing::info!(
             name: "land.ended",
-            task = self.task.id.0,
+            unit = self.unit.id.0,
             attempt = self.attempt,
             landed = ended.is_ok(),
             commit,

@@ -172,7 +172,7 @@ impl Factory {
     pub fn main(self) -> ExitCode {
         let kinds: Vec<&str> = self.programs.kinds().collect();
         let about = format!(
-            "{}: a factory on wfactory 2, working tasks of kind {}",
+            "{}: a factory on wfactory 2, working units of kind {}",
             self.name,
             kinds.join(", ")
         );
@@ -441,17 +441,17 @@ impl Factory {
 impl Factory {
     fn mcp(&self, args: &McpArgs, state_dir: &Path) -> anyhow::Result<ExitCode> {
         check_tool_names(&self.tools).map_err(anyhow::Error::msg)?;
-        let (Some(task), Some(attempt), Some(effect)) = (args.task, args.attempt, args.effect)
+        let (Some(unit), Some(attempt), Some(effect)) = (args.unit, args.attempt, args.effect)
         else {
             anyhow::bail!(
-                "mcp is started for a session the harness started: WF_TASK, WF_ATTEMPT and WF_EFFECT are not all set"
+                "mcp is started for a session the harness started: WF_UNIT, WF_ATTEMPT and WF_EFFECT are not all set"
             );
         };
         let clock = SystemClock;
         let store = open_store(state_dir, clock.now())?;
-        let scope = lane::session_scope(&store, state_dir, tracker::TaskId(task), attempt, effect)?;
+        let scope = lane::session_scope(&store, state_dir, tracker::UnitId(unit), attempt, effect)?;
         let os = Systemd::new();
-        let settings = self.settings(&format!("mcp of task {task}"), Vec::new());
+        let settings = self.settings(&format!("mcp of unit {unit}"), Vec::new());
         let mut server = Server {
             factory: &self.name,
             scope,
@@ -574,14 +574,14 @@ impl Factory {
         let os = crate::up::systemd();
         let name = crate::up::keeper_name(&store)?;
         let exe = Factory::exe()?;
-        let unit = crate::up::KeeperUnit {
+        let keeper = crate::up::KeeperService {
             factory: &self.name,
             exe: &exe,
             state_dir: &state_dir,
             root: &root,
             env: self.passed_env(),
         };
-        let installed = os.install_service(&unit.service(name.clone()))?;
+        let installed = os.install_service(&keeper.service(name.clone()))?;
         os.start_service(&name, installed == os::Installed::Changed)?;
         let lingering = crate::up::lingering(&os);
         out.show(&crate::up::UpLine {
@@ -687,7 +687,7 @@ fn awake(why: &str) -> os::Awake {
 
 #[derive(Debug, Serialize)]
 struct LandingLine {
-    task: i64,
+    unit: i64,
     attempt: u32,
     candidate: i64,
     outcome: &'static str,
@@ -698,11 +698,11 @@ impl From<&LanderSettled> for LandingLine {
     fn from(settled: &LanderSettled) -> LandingLine {
         let note = match &settled.wrote {
             Err(error) => format!("not recorded: {error}"),
-            Ok(Some(task)) => format!("{}: task now {}", settled.note(), task.state),
+            Ok(Some(unit)) => format!("{}: unit now {}", settled.note(), unit.state),
             Ok(None) => settled.note(),
         };
         LandingLine {
-            task: settled.task.0,
+            unit: settled.unit.0,
             attempt: settled.attempt,
             candidate: settled.candidate.0,
             outcome: settled.outcome_name(),
@@ -714,8 +714,8 @@ impl From<&LanderSettled> for LandingLine {
 impl Render for LandingLine {
     fn human(&self) -> String {
         format!(
-            "task {} at attempt {}, candidate {}: {}: {}",
-            self.task, self.attempt, self.candidate, self.outcome, self.note
+            "unit {} at attempt {}, candidate {}: {}: {}",
+            self.unit, self.attempt, self.candidate, self.outcome, self.note
         )
     }
 }
@@ -740,7 +740,7 @@ impl Clock for SystemClock {
 
 #[derive(Debug, Serialize)]
 struct SettledLine {
-    task: i64,
+    unit: i64,
     attempt: u32,
     outcome: &'static str,
     note: String,
@@ -757,7 +757,7 @@ impl From<&Settled> for SettledLine {
             (lane::Settle::Nothing, _) => String::from("the claim was lost"),
         };
         SettledLine {
-            task: settled.task.0,
+            unit: settled.unit.0,
             attempt: settled.attempt,
             outcome: settled.outcome_name(),
             note,
@@ -768,8 +768,8 @@ impl From<&Settled> for SettledLine {
 impl Render for SettledLine {
     fn human(&self) -> String {
         format!(
-            "task {} at attempt {}: {}: {}",
-            self.task, self.attempt, self.outcome, self.note
+            "unit {} at attempt {}: {}: {}",
+            self.unit, self.attempt, self.outcome, self.note
         )
     }
 }

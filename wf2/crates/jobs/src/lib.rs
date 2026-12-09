@@ -72,15 +72,15 @@ impl<'a> Jobs<'a> {
     }
 
     pub fn room(&self) -> Result<Room, Error> {
-        let (units, unseen) = match self.os.promised() {
-            Ok(units) => (units, None),
+        let (services, unseen) = match self.os.promised() {
+            Ok(services) => (services, None),
             Err(unreachable) => (Vec::new(), Some(unreachable.why)),
         };
         let mut promised = Vec::new();
-        for unit in &units {
-            if let Some(needed) = unit.memory_needed {
-                let mut promise = Promise::of(&unit.name, needed, unit.held.clone());
-                if let Some(job) = by_name(self.store.sql(), &unit.name)? {
+        for service in &services {
+            if let Some(needed) = service.memory_needed {
+                let mut promise = Promise::of(&service.name, needed, service.held.clone());
+                if let Some(job) = by_name(self.store.sql(), &service.name)? {
                     promise.ours = Some(job.id);
                     promise.tag = job.tag;
                 }
@@ -94,14 +94,18 @@ impl<'a> Jobs<'a> {
         let mut capacities = self.policy.slots.clone();
         capacities.extend(machine.slots);
         let mut names: Vec<String> = capacities.keys().cloned().collect();
-        names.extend(units.iter().flat_map(|unit| unit.slots.iter().cloned()));
+        names.extend(
+            services
+                .iter()
+                .flat_map(|service| service.slots.iter().cloned()),
+        );
         names.sort();
         names.dedup();
         let slots = names
             .into_iter()
             .map(|name| Slot {
                 capacity: capacities.get(&name).copied(),
-                held_by: holders(&units, &name),
+                held_by: holders(&services, &name),
                 name,
             })
             .collect();
@@ -503,11 +507,11 @@ fn log_ended(job: &Job, outcome: &Outcome) {
     );
 }
 
-fn holders(units: &[Promised], slot: &str) -> Vec<JobName> {
-    units
+fn holders(services: &[Promised], slot: &str) -> Vec<JobName> {
+    services
         .iter()
-        .filter(|unit| unit.slots.iter().any(|held| held == slot))
-        .map(|unit| unit.name.clone())
+        .filter(|service| service.slots.iter().any(|held| held == slot))
+        .map(|service| service.name.clone())
         .collect()
 }
 

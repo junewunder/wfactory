@@ -1,7 +1,7 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 use jiff::{SignedDuration, Timestamp};
-use machines::task::State;
+use machines::unit::State;
 use store::Store;
 use tracker::{Error, Runs, StopsClaiming, Tracker, Up, Wait};
 use uuid::Uuid;
@@ -136,10 +136,10 @@ fn down_brings_the_stop_time_to_now_and_now_skips_the_grace_and_a_closed_run_sta
 }
 
 #[test]
-fn an_attempt_that_does_not_count_leaves_the_task_queued_on_what_would_be_its_last_attempt() {
+fn an_attempt_that_does_not_count_leaves_the_unit_queued_on_what_would_be_its_last_attempt() {
     let (_dir, mut store) = store();
     let id = Tracker::new(&mut store)
-        .add("t", "", "task", at(0))
+        .add("t", "", "unit", at(0))
         .unwrap();
     let claim = Tracker::new(&mut store)
         .with_max_attempts(1)
@@ -160,11 +160,11 @@ fn an_attempt_that_does_not_count_leaves_the_task_queued_on_what_would_be_its_la
         tracker::counted_attempts(store.sql(), id, claim.attempt).unwrap(),
         0
     );
-    let task = Tracker::new(&mut store)
+    let unit = Tracker::new(&mut store)
         .with_max_attempts(1)
         .release(id, claim.attempt, "stopped", at(2))
         .unwrap();
-    assert_eq!((task.state, task.attempt), (State::Queued, 1));
+    assert_eq!((unit.state, unit.attempt), (State::Queued, 1));
     let again = Tracker::new(&mut store)
         .with_max_attempts(1)
         .claim("lane-1", TTL, at(3))
@@ -176,11 +176,11 @@ fn an_attempt_that_does_not_count_leaves_the_task_queued_on_what_would_be_its_la
         None,
         "only the attempt called off is not counted"
     );
-    let task = Tracker::new(&mut store)
+    let unit = Tracker::new(&mut store)
         .with_max_attempts(1)
         .release(id, again.attempt, "failed", at(4))
         .unwrap();
-    assert_eq!(task.state, State::Stuck, "the counted attempt was its last");
+    assert_eq!(unit.state, State::Stuck, "the counted attempt was its last");
 }
 
 #[test]
@@ -204,25 +204,25 @@ fn a_kind_too_long_for_the_stop_time_is_not_claimed_and_the_wait_says_so() {
         .claim("lane-1", TTL, at(0))
         .unwrap()
         .unwrap();
-    assert_eq!(claim.task.id, short);
+    assert_eq!(claim.unit.id, short);
 }
 
 #[test]
 fn the_median_attempt_of_a_kind_counts_only_attempts_that_finished_or_handed_off() {
     let (_dir, mut store) = store();
     assert_eq!(
-        tracker::median_finished_attempt(store.sql(), "task").unwrap(),
+        tracker::median_finished_attempt(store.sql(), "unit").unwrap(),
         None
     );
     for (minutes, finished) in [(10, true), (20, true), (40, true), (600, false)] {
         let id = Tracker::new(&mut store)
-            .add("t", "", "task", at(0))
+            .add("t", "", "unit", at(0))
             .unwrap();
         let claim = Tracker::new(&mut store)
             .claim("lane-1", TTL, at(0))
             .unwrap()
             .unwrap();
-        assert_eq!(claim.task.id, id);
+        assert_eq!(claim.unit.id, id);
         let mut tracker = Tracker::new(&mut store);
         if finished {
             tracker
@@ -235,7 +235,7 @@ fn the_median_attempt_of_a_kind_counts_only_attempts_that_finished_or_handed_off
         }
     }
     assert_eq!(
-        tracker::median_finished_attempt(store.sql(), "task").unwrap(),
+        tracker::median_finished_attempt(store.sql(), "unit").unwrap(),
         Some(SignedDuration::from_mins(20))
     );
     assert_eq!(

@@ -53,7 +53,7 @@ fn every_row_carries_the_invocation() {
     log.record("first", || {
         let span = tracing::info_span!("cmd", command = "add");
         let _entered = span.enter();
-        tracing::info!(id = 1, "task.added");
+        tracing::info!(id = 1, "unit.added");
         tracing::trace!("deep");
     });
     log.record("second", || tracing::warn!("alone"));
@@ -247,10 +247,10 @@ fn a_newer_log_schema_is_refused() {
 fn the_reader_filters_and_refuses_to_write() {
     let log = Log::new();
     log.record("one", || {
-        tracing::info!(machine = "task", id = 1, "transition");
-        tracing::info!(machine = "task", id = 2, "transition");
+        tracing::info!(machine = "unit", id = 1, "transition");
+        tracing::info!(machine = "unit", id = 2, "transition");
         tracing::info!(machine = "job", id = 1, "transition");
-        tracing::debug!(machine = "task", id = 1, "detail");
+        tracing::debug!(machine = "unit", id = 1, "detail");
         tracing::warn!("trouble");
     });
     let reader = Reader::open(&log.path, None).unwrap();
@@ -268,7 +268,7 @@ fn the_reader_filters_and_refuses_to_write() {
     };
     assert_eq!(
         names(Filter {
-            task: Some(1),
+            unit: Some(1),
             ..all.clone()
         }),
         vec![(String::from("transition"), 1), (String::from("detail"), 4)]
@@ -300,13 +300,13 @@ fn the_reader_filters_and_refuses_to_write() {
 }
 
 #[test]
-fn a_task_filter_takes_events_carrying_the_task_and_events_inside_its_spans() {
+fn a_unit_filter_takes_events_carrying_the_unit_and_events_inside_its_spans() {
     let log = Log::new();
     log.record("one", || {
-        tracing::info!(machine = "task", id = 4, "transition");
-        tracing::info!(task = 4, attempt = 1, "step.started");
-        tracing::info!(task = 5, attempt = 1, "step.started");
-        let run = tracing::info_span!("run", task = 4);
+        tracing::info!(machine = "unit", id = 4, "transition");
+        tracing::info!(unit = 4, attempt = 1, "step.started");
+        tracing::info!(unit = 5, attempt = 1, "step.started");
+        let run = tracing::info_span!("run", unit = 4);
         let _run = run.enter();
         let step = tracing::info_span!("step", seq = 0);
         let _step = step.enter();
@@ -315,7 +315,7 @@ fn a_task_filter_takes_events_carrying_the_task_and_events_inside_its_spans() {
     let reader = Reader::open(&log.path, None).unwrap();
     let names: Vec<String> = reader
         .events(&Filter {
-            task: Some(4),
+            unit: Some(4),
             limit: 50,
             ..Filter::default()
         })
@@ -331,7 +331,7 @@ fn the_transition_view_shows_the_detail_and_the_attempt_inside_it() {
     let log = Log::new();
     log.record("one", || {
         tracing::info!(
-            machine = "task",
+            machine = "unit",
             id = 3,
             from = "queued",
             event = "claim",
@@ -357,7 +357,7 @@ fn the_transition_view_shows_the_detail_and_the_attempt_inside_it() {
         rows.rows,
         vec![
             vec![
-                serde_json::Value::from("task"),
+                serde_json::Value::from("unit"),
                 serde_json::Value::from(3),
                 serde_json::Value::from("claim"),
                 serde_json::Value::from(r#"{"attempt":2}"#),

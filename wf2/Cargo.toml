@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/jobs", "crates/lane", "crates/logdb", "crates/machines", "crates/os", "crates/store", "crates/test-units", "crates/tracker", "crates/wf", "examples/hook-factory", "examples/tool-factory", "examples/toy", "xtask"]
+members = ["crates/jobs", "crates/lane", "crates/logdb", "crates/machines", "crates/os", "crates/store", "crates/test-services", "crates/tracker", "crates/wf", "examples/hook-factory", "examples/tool-factory", "examples/toy", "xtask"]
 
 [workspace.package]
 version = "0.1.0"
@@ -35,7 +35,7 @@ serde_path_to_error = "0.1.20"
 store = { path = "crates/store" }
 strum = { version = "0.28.0", features = ["derive"] }
 tempfile = "3.27.0"
-test-units = { path = "crates/test-units" }
+test-services = { path = "crates/test-services" }
 thiserror = "2.0.21"
 tracker = { path = "crates/tracker" }
 toml = "0.9.12"

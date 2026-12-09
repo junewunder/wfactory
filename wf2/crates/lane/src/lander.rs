@@ -1,18 +1,18 @@
 use serde::Deserialize;
-use tracker::{CandidateId, Taken, Task, TaskId, Tracker};
+use tracker::{CandidateId, Taken, Tracker, Unit, UnitId};
 
 use crate::check::{Check, Checked};
 use crate::git::Git;
 use crate::land::{Landed, Refusal};
 use crate::work::{Mode, expire_lapsed, tidy};
 use crate::workspace::{hold_trees, remove_work_tree};
-use crate::{Cx, Error, Setup, Stop, base_tree, candidate_ref, landing_tree, task_branch};
+use crate::{Cx, Error, Setup, Stop, base_tree, candidate_ref, landing_tree, unit_branch};
 
 pub const LANDER_HOLDER: &str = tracker::LANDER_ACTOR;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Entry {
-    pub task: Task,
+    pub unit: Unit,
     pub attempt: u32,
     pub candidate: CandidateId,
     pub commit: String,
@@ -43,7 +43,7 @@ impl Entry {
             .steps_from
             .ok_or_else(|| corrupt("steps_from", String::from("NULL")))?;
         Ok(Entry {
-            task: taken.task,
+            unit: taken.unit,
             attempt: candidate.attempt,
             candidate: candidate.id,
             commit: candidate.commit,
@@ -70,7 +70,7 @@ impl Desk<'_, '_> {
     ) -> Result<T, Stop> {
         let span = tracing::info_span!(
             "landing",
-            task = entry.task.id.0,
+            unit = entry.unit.id.0,
             attempt = entry.attempt,
             candidate = entry.candidate.0
         );
@@ -94,11 +94,11 @@ pub fn serial(desk: &mut Desk<'_, '_>, entries: &[Entry]) -> Vec<Landing> {
 
 #[derive(Debug)]
 pub struct LanderSettled {
-    pub task: TaskId,
+    pub unit: UnitId,
     pub attempt: u32,
     pub candidate: CandidateId,
     pub ended: Landing,
-    pub wrote: Result<Option<Task>, Error>,
+    pub wrote: Result<Option<Unit>, Error>,
 }
 
 impl LanderSettled {
@@ -130,6 +130,7 @@ pub fn land_queue(
 ) -> Result<Vec<LanderSettled>, Error> {
     let span = tracing::info_span!("lander", branch = setup.repo.branch);
     let _entered = span.enter();
+    crate::old_spelling::refuse_work_under_the_old_spelling(setup)?;
     let mut settled = Vec::new();
     let mut branch = BranchWatch::of(setup)?;
     loop {
@@ -191,7 +192,7 @@ impl BranchWatch {
                         name: "branch.broken",
                         check = findings.check,
                         commit = base,
-                        task = settled.task.0,
+                        unit = settled.unit.0,
                         "branch.broken"
                     );
                     self.broken = Some(base.clone());
@@ -203,7 +204,7 @@ impl BranchWatch {
                         name: "branch.mended",
                         commit = landed.commit(),
                         was,
-                        task = settled.task.0,
+                        unit = settled.unit.0,
                         "branch.mended"
                     );
                 }
@@ -232,7 +233,7 @@ fn quiet(setup: &mut Setup<'_>) -> Result<bool, Error> {
 
 pub fn nothing_to_land(store: &store::Store) -> Result<bool, Error> {
     let waiting: i64 = store.sql().query_row(
-        "SELECT count(*) FROM task WHERE state IN ('ready_to_land', 'landing', 'recalling')",
+        "SELECT count(*) FROM unit WHERE state IN ('ready_to_land', 'landing', 'recalling')",
         [],
         |row| row.get(0),
     )?;
@@ -252,13 +253,13 @@ fn land_batch(
     let mut entries = Vec::new();
     let mut settled = Vec::new();
     for taken in batch {
-        let (task, attempt, candidate) =
-            (taken.task.id, taken.candidate.attempt, taken.candidate.id);
+        let (unit, attempt, candidate) =
+            (taken.unit.id, taken.candidate.attempt, taken.candidate.id);
         match Entry::of(taken) {
             Ok(entry) => entries.push(entry),
             Err(error) => settled.push(settle(
                 setup,
-                task,
+                unit,
                 attempt,
                 candidate,
                 Err(Stop::Broken(error)),
@@ -269,7 +270,7 @@ fn land_batch(
     for (entry, landing) in entries.iter().zip(landings) {
         let ended = settle(
             setup,
-            entry.task.id,
+            entry.unit.id,
             entry.attempt,
             entry.candidate,
             landing,
@@ -282,7 +283,7 @@ fn land_batch(
 
 fn settle(
     setup: &mut Setup<'_>,
-    task: TaskId,
+    unit: UnitId,
     attempt: u32,
     candidate: CandidateId,
     ended: Landing,
@@ -293,11 +294,11 @@ fn settle(
         .with_max_put_backs(setup.settings.max_put_backs);
     let wrote = match &ended {
         Ok(Ok(landed)) => tracker
-            .land(task, candidate, landed.commit(), now)
+            .land(unit, candidate, landed.commit(), now)
             .map(Some)
             .map_err(Error::from),
         Ok(Err(refusal @ Refusal::BranchBroken { base, .. })) => tracker
-            .put_back_on_broken_base(task, candidate, base, &refusal.describe(), now)
+            .put_back_on_broken_base(unit, candidate, base, &refusal.describe(), now)
             .map(Some)
             .map_err(Error::from),
         Ok(Err(refusal)) => {
@@ -306,9 +307,9 @@ fn settle(
                 .and_then(|recorded| {
                     let note = refusal.describe();
                     if refusal.is_verdict_on_the_work() {
-                        tracker.refuse(task, candidate, &recorded, &note, now)
+                        tracker.refuse(unit, candidate, &recorded, &note, now)
                     } else {
-                        tracker.put_back(task, candidate, &recorded, &note, now)
+                        tracker.put_back(unit, candidate, &recorded, &note, now)
                     }
                     .map(Some)
                     .map_err(Error::from)
@@ -316,7 +317,7 @@ fn settle(
         }
         Err(Stop::ClaimLost) => Ok(None),
         Err(Stop::Recalled) => tracker
-            .stop(task, candidate, &Stop::Recalled.to_string(), now)
+            .stop(unit, candidate, &Stop::Recalled.to_string(), now)
             .map(Some)
             .map_err(Error::from),
         Err(stop) => {
@@ -327,14 +328,14 @@ fn settle(
                 .map_err(Error::from)
                 .and_then(|recorded| {
                     tracker
-                        .put_back(task, candidate, &recorded, &refusal.describe(), now)
+                        .put_back(unit, candidate, &recorded, &refusal.describe(), now)
                         .map(Some)
                         .map_err(Error::from)
                 })
         }
     };
     let settled = LanderSettled {
-        task,
+        unit,
         attempt,
         candidate,
         ended,
@@ -345,7 +346,7 @@ fn settle(
     }
     tracing::info!(
         name: "landing.ended",
-        task = task.0,
+        unit = unit.0,
         attempt,
         candidate = candidate.0,
         outcome = settled.outcome_name(),
@@ -361,8 +362,8 @@ fn clear_away(setup: &Setup<'_>, settled: &LanderSettled) {
         limit: setup.settings.git_limit,
     };
     let root = &setup.repo.root;
-    let path = landing_tree(&setup.state_dir, settled.task, settled.attempt);
-    let base = base_tree(&setup.state_dir, settled.task, settled.attempt);
+    let path = landing_tree(&setup.state_dir, settled.unit, settled.attempt);
+    let base = base_tree(&setup.state_dir, settled.unit, settled.attempt);
     let mut removed = Ok(());
     for tree in [&base, &path] {
         let gone = hold_trees(&setup.state_dir)
@@ -370,7 +371,7 @@ fn clear_away(setup: &Setup<'_>, settled: &LanderSettled) {
         if let Err(error) = gone {
             tracing::warn!(
                 name: "landing.work_tree_kept",
-                task = settled.task.0,
+                unit = settled.unit.0,
                 path = %tree.display(),
                 why = %error,
                 "landing.work_tree_kept"
@@ -380,13 +381,13 @@ fn clear_away(setup: &Setup<'_>, settled: &LanderSettled) {
     }
     let landed = matches!(settled.ended, Ok(Ok(_))) && settled.wrote.is_ok();
     if landed && removed.is_ok() {
-        let pinned = candidate_ref(settled.task, settled.attempt);
-        let branch = format!("refs/heads/{}", task_branch(settled.task));
+        let pinned = candidate_ref(settled.unit, settled.attempt);
+        let branch = format!("refs/heads/{}", unit_branch(settled.unit));
         for name in [pinned, branch] {
             if let Err(error) = delete_ref(&git, root, &name) {
                 tracing::warn!(
                     name: "landing.ref_kept",
-                    task = settled.task.0,
+                    unit = settled.unit.0,
                     git_ref = name,
                     why = %error,
                     "landing.ref_kept"

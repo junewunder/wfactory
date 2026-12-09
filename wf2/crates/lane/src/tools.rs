@@ -9,12 +9,12 @@ use machines::job::{Event, State};
 use os::Os;
 use rusqlite::{OptionalExtension, params};
 use store::Store;
-use tracker::{Task, TaskId};
+use tracker::{Unit, UnitId};
 
 use crate::check::{Judged, RunCheck, output_tail, verdict_of};
 use crate::clock::{Clock, Stopwatch};
 use crate::review::ReviewStep;
-use crate::session::{Ask, WF_ATTEMPT, WF_STATE_DIR, WF_TASK};
+use crate::session::{Ask, WF_ATTEMPT, WF_STATE_DIR, WF_UNIT};
 use crate::submit::Submitter;
 use crate::work::CheckRunTag;
 use crate::{Error, JOBS_DIR, work_tree};
@@ -46,7 +46,7 @@ pub fn past_its_limit(time_limit: SignedDuration) -> String {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SessionScope {
     pub submitter: Submitter,
-    pub task: Task,
+    pub unit: Unit,
     pub attempt: u32,
     pub effect: i64,
     pub ask: Ask,
@@ -56,15 +56,15 @@ pub struct SessionScope {
 pub fn session_scope(
     store: &Store,
     state_dir: &Path,
-    task: TaskId,
+    unit: UnitId,
     attempt: u32,
     effect: i64,
 ) -> Result<SessionScope, Error> {
     let found: Option<(String, String)> = store
         .sql()
         .query_row(
-            "SELECT kind, input FROM effect WHERE id = ?1 AND task = ?2 AND attempt = ?3 AND kind IN ('session', 'review') AND result IS NULL",
-            params![effect, task.0, attempt],
+            "SELECT kind, input FROM effect WHERE id = ?1 AND unit = ?2 AND attempt = ?3 AND kind IN ('session', 'review') AND result IS NULL",
+            params![effect, unit.0, attempt],
             |row| Ok((row.get(0)?, row.get(1)?)),
         )
         .optional()?;
@@ -81,14 +81,14 @@ pub fn session_scope(
             .map_err(|_| corrupt())?
             .as_ask(),
     };
-    let task = tracker::fence(store.sql(), task, attempt).map_err(|error| match error {
-        tracker::Error::Stale { .. } | tracker::Error::NoSuchTask(_) => Error::MovedOn,
+    let unit = tracker::fence(store.sql(), unit, attempt).map_err(|error| match error {
+        tracker::Error::Stale { .. } | tracker::Error::NoSuchUnit(_) => Error::MovedOn,
         other => Error::Tracker(other),
     })?;
     Ok(SessionScope {
         submitter,
-        workspace: work_tree(state_dir, task.id, attempt),
-        task,
+        workspace: work_tree(state_dir, unit.id, attempt),
+        unit,
         attempt,
         effect,
         ask,
@@ -269,14 +269,14 @@ impl SessionScope {
         };
         let span = tracing::info_span!(
             "try_check",
-            task = self.task.id.0,
+            unit = self.unit.id.0,
             attempt = self.attempt,
             effect = self.effect,
             check = check.name
         );
         let _entered = span.enter();
         let budget = Budget::start(runner.clock, ask.wait);
-        let prefix = CheckRunTag::of_check(self.task.id, self.attempt, self.effect, index);
+        let prefix = CheckRunTag::of_check(self.unit.id, self.attempt, self.effect, index);
         let mut last_run = 0;
         let mut latest: Option<Job> = None;
         let mut in_flight: Option<Job> = None;
@@ -306,7 +306,7 @@ impl SessionScope {
             Some(job) if !ask.restart => {
                 tracing::info!(
                     name: "check.run_attached",
-                    task = self.task.id.0,
+                    unit = self.unit.id.0,
                     attempt = self.attempt,
                     effect = self.effect,
                     check = check.name,
@@ -323,7 +323,7 @@ impl SessionScope {
                     unanswered.ran.remove(&job.id);
                 }
                 let tag = CheckRunTag {
-                    task: self.task.id,
+                    unit: self.unit.id,
                     attempt: self.attempt,
                     effect: self.effect,
                     check: index,
@@ -369,7 +369,7 @@ impl SessionScope {
         };
         tracing::info!(
             name: "check.tried",
-            task = self.task.id.0,
+            unit = self.unit.id.0,
             attempt = self.attempt,
             effect = self.effect,
             check,
@@ -390,8 +390,8 @@ impl SessionScope {
             )
             .optional()?;
         open.ok_or(Error::MovedOn)?;
-        tracker::fence(store.sql(), self.task.id, self.attempt).map_err(|error| match error {
-            tracker::Error::Stale { .. } | tracker::Error::NoSuchTask(_) => Error::MovedOn,
+        tracker::fence(store.sql(), self.unit.id, self.attempt).map_err(|error| match error {
+            tracker::Error::Stale { .. } | tracker::Error::NoSuchUnit(_) => Error::MovedOn,
             other => Error::Tracker(other),
         })?;
         Ok(())
@@ -416,7 +416,7 @@ impl SessionScope {
                 String::from(WF_STATE_DIR),
                 runner.state_dir.to_string_lossy().into_owned(),
             ),
-            (String::from(WF_TASK), self.task.id.to_string()),
+            (String::from(WF_UNIT), self.unit.id.to_string()),
             (String::from(WF_ATTEMPT), self.attempt.to_string()),
         ]);
         let request = Request {
@@ -513,13 +513,13 @@ fn ended(runner: &mut CheckRunner<'_>, check: &RunCheck, job: &Job) -> Result<Ch
 
 pub(crate) fn live_check_runs(
     jobs: &mut Jobs<'_>,
-    task: TaskId,
+    unit: UnitId,
     attempt: u32,
     effect: i64,
     now: Timestamp,
 ) -> Result<Vec<(CheckRunTag, Job)>, Error> {
     let mut live = Vec::new();
-    for job in jobs.tagged_from(&CheckRunTag::of_session(task, attempt, effect))? {
+    for job in jobs.tagged_from(&CheckRunTag::of_session(unit, attempt, effect))? {
         let Some(tag) = job.tag.as_deref().and_then(CheckRunTag::parse) else {
             continue;
         };

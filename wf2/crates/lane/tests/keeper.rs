@@ -8,19 +8,19 @@ use std::time::Duration;
 use jiff::SignedDuration;
 use jobs::Request;
 use lane::{Clock, Cx, Keeper, Kept, Member, Mode, Outcome, Programs, Stop};
-use machines::task::State;
+use machines::unit::State;
 use os::{How, Observed};
 use support::{Harness, SessionPlan, ask, ended, exited, outcome_of};
-use tracker::{Run, RunId, Runs, Task, Tracker, Up};
+use tracker::{Run, RunId, Runs, Tracker, Unit, Up};
 
 const LANE: &str = "lane-1";
 
-fn writes_and_lands(cx: &mut Cx<'_>, task: &Task) -> Result<Outcome, Stop> {
+fn writes_and_lands(cx: &mut Cx<'_>, unit: &Unit) -> Result<Outcome, Stop> {
     let workspace = cx.workspace()?;
     let long = lane::Ask {
         time_limit: SignedDuration::from_hours(5),
         silent_after: Some(SignedDuration::from_hours(5)),
-        ..ask(&task.body)
+        ..ask(&unit.body)
     };
     match outcome_of(cx.session(&workspace, &long)?) {
         Ok(outcome) => Ok(outcome),
@@ -37,7 +37,7 @@ fn open_run(harness: &Harness, up: Up) -> Run {
         .run
 }
 
-fn add(harness: &Harness, kind: &str) -> tracker::TaskId {
+fn add(harness: &Harness, kind: &str) -> tracker::UnitId {
     Tracker::new(&mut harness.store())
         .add("write a draft", "Write a draft.", kind, harness.clock.now())
         .unwrap()
@@ -100,9 +100,9 @@ fn member_jobs(harness: &Harness, member: &str) -> Vec<jobs::Job> {
 }
 
 #[test]
-fn a_lane_is_not_given_a_task_it_is_not_expected_to_finish_before_the_stop_time() {
+fn a_lane_is_not_given_a_unit_it_is_not_expected_to_finish_before_the_stop_time() {
     let harness = Harness::new();
-    let task = add(&harness, "task");
+    let unit = add(&harness, "unit");
     let run = open_run(
         &harness,
         Up {
@@ -111,7 +111,7 @@ fn a_lane_is_not_given_a_task_it_is_not_expected_to_finish_before_the_stop_time(
             ..Up::default()
         },
     );
-    let programs = Programs::new().with("task", writes_and_lands);
+    let programs = Programs::new().with("unit", writes_and_lands);
     let mut store = harness.store();
     let settled = lane::work(
         &mut lane_setup(&harness, &mut store, run.id),
@@ -120,7 +120,7 @@ fn a_lane_is_not_given_a_task_it_is_not_expected_to_finish_before_the_stop_time(
     )
     .unwrap();
     assert!(settled.is_empty(), "{settled:?}");
-    let (found, _) = Tracker::new(&mut harness.store()).show(task).unwrap();
+    let (found, _) = Tracker::new(&mut harness.store()).show(unit).unwrap();
     assert_eq!(
         (found.state, found.attempt),
         (State::Queued, 0),
@@ -132,22 +132,22 @@ fn a_lane_is_not_given_a_task_it_is_not_expected_to_finish_before_the_stop_time(
     setup
         .settings
         .expects
-        .insert(String::from("task"), SignedDuration::from_mins(20));
+        .insert(String::from("unit"), SignedDuration::from_mins(20));
     let settled = lane::work(&mut setup, &programs, Mode::UntilEmpty).unwrap();
     assert_eq!(
         settled.len(),
         1,
         "a kind the factory expects to take 20 minutes fits"
     );
-    assert_eq!(settled[0].task, task);
+    assert_eq!(settled[0].unit, unit);
 }
 
-fn gives_up_once_its_session_ends(cx: &mut Cx<'_>, task: &Task) -> Result<Outcome, Stop> {
+fn gives_up_once_its_session_ends(cx: &mut Cx<'_>, unit: &Unit) -> Result<Outcome, Stop> {
     let workspace = cx.workspace()?;
     let long = lane::Ask {
         time_limit: SignedDuration::from_hours(5),
         silent_after: Some(SignedDuration::from_hours(5)),
-        ..ask(&task.body)
+        ..ask(&unit.body)
     };
     let said = cx.session(&workspace, &long)?;
     Ok(Outcome::Cant {
@@ -162,7 +162,7 @@ fn at_the_stop_time_plus_grace_the_keeper_stops_the_session_keeps_its_work_and_t
 }
 
 #[test]
-fn a_program_that_gives_up_after_its_session_was_stopped_at_the_stop_time_hands_the_task_back() {
+fn a_program_that_gives_up_after_its_session_was_stopped_at_the_stop_time_hands_the_unit_back() {
     stopped_at_grace_end(gives_up_once_its_session_ends);
 }
 
@@ -170,7 +170,7 @@ fn stopped_at_grace_end(program: lane::Program) {
     let harness = Harness::new();
     harness.os.on_stop(|_| Some(Observed::Absent));
     members_run(&harness);
-    let task = add(&harness, "task");
+    let unit = add(&harness, "unit");
     let start = harness.clock.now();
     let until = start + SignedDuration::from_hours(1);
     let grace = SignedDuration::from_mins(20);
@@ -207,7 +207,7 @@ fn stopped_at_grace_end(program: lane::Program) {
     let mut store = harness.store();
     let settled = lane::work(
         &mut lane_setup(&harness, &mut store, run.id),
-        &Programs::new().with("task", program),
+        &Programs::new().with("unit", program),
         Mode::UntilEmpty,
     )
     .unwrap();
@@ -219,7 +219,7 @@ fn stopped_at_grace_end(program: lane::Program) {
         "stopped at {settled_at}, the grace ran out at {}",
         until + grace
     );
-    let (found, _) = Tracker::new(&mut harness.store()).show(task).unwrap();
+    let (found, _) = Tracker::new(&mut harness.store()).show(unit).unwrap();
     assert_eq!(
         (found.state, found.attempt),
         (State::Queued, 1),
@@ -227,16 +227,16 @@ fn stopped_at_grace_end(program: lane::Program) {
     );
     let store = harness.store();
     assert_eq!(
-        tracker::not_counted(store.sql(), task, 1)
+        tracker::not_counted(store.sql(), unit, 1)
             .unwrap()
             .as_deref(),
         Some(lane::STOPPED_AT_STOP_TIME)
     );
-    assert_eq!(tracker::counted_attempts(store.sql(), task, 1).unwrap(), 0);
+    assert_eq!(tracker::counted_attempts(store.sql(), unit, 1).unwrap(), 0);
     assert_eq!(
-        support::git(&harness.root, &["show", "wf/task-1:draft.txt"]),
+        support::git(&harness.root, &["show", "wf/unit-1:draft.txt"]),
         "half a draft",
-        "the stopped session's work is on the task's branch"
+        "the stopped session's work is on the unit's branch"
     );
     assert!(
         kept.lock()

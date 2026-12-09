@@ -4,7 +4,7 @@ use jiff::Timestamp;
 use rusqlite::OptionalExtension;
 use serde::Serialize;
 
-use crate::{Error, TaskId, Tracker};
+use crate::{Error, Tracker, UnitId};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -29,7 +29,7 @@ pub struct LatestCheck {
     pub commit: String,
     pub tree: Option<String>,
     pub commits_back: u32,
-    pub task: TaskId,
+    pub unit: UnitId,
     pub attempt: u32,
     pub at: Timestamp,
 }
@@ -73,7 +73,7 @@ impl Tracker<'_> {
         newest_first: impl IntoIterator<Item = &'c str>,
     ) -> Result<Vec<LatestCheck>, Error> {
         let mut statement = self.store.sql().prepare(
-            "SELECT effect, check_name, commit_id, tree_id, verdict, task, attempt, ended_at FROM check_run
+            "SELECT effect, check_name, commit_id, tree_id, verdict, unit, attempt, ended_at FROM check_run
              WHERE verdict IN ('pass', 'fail') AND check_name IS NOT NULL AND commit_id IS NOT NULL
              ORDER BY ended_at DESC, effect DESC",
         )?;
@@ -92,7 +92,7 @@ impl Tracker<'_> {
         let mut by_commit: HashMap<String, Vec<LatestCheck>> = HashMap::new();
         let mut names = BTreeSet::new();
         for row in rows {
-            let (effect, check, commit, tree, verdict, task, attempt, ended_at) = row?;
+            let (effect, check, commit, tree, verdict, unit, attempt, ended_at) = row?;
             let corrupt = |column: &'static str, value: String| Error::CorruptCheckRun {
                 effect,
                 column,
@@ -117,7 +117,7 @@ impl Tracker<'_> {
                     commit,
                     tree,
                     commits_back: 0,
-                    task: TaskId(task),
+                    unit: UnitId(unit),
                     attempt,
                     at,
                 });

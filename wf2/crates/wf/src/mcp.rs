@@ -12,7 +12,7 @@ use os::Os;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use store::Store;
-use tracker::Task;
+use tracker::Unit;
 
 use crate::output::Render;
 
@@ -35,7 +35,7 @@ pub struct SessionTool {
 
 #[derive(Debug, Clone, Copy)]
 pub struct ToolScope<'a> {
-    pub task: &'a Task,
+    pub unit: &'a Unit,
     pub attempt: u32,
     pub workspace: &'a Path,
 }
@@ -198,9 +198,9 @@ impl Server<'_> {
             "capabilities": { "tools": { "listChanged": false } },
             "serverInfo": { "name": self.factory, "version": env!("CARGO_PKG_VERSION") },
             "instructions": format!(
-                "The harness's tools for task {} ({}) at attempt {}. End the {} with submit.",
-                self.scope.task.id,
-                self.scope.task.title,
+                "The harness's tools for unit {} ({}) at attempt {}. End the {} with submit.",
+                self.scope.unit.id,
+                self.scope.unit.title,
                 self.scope.attempt,
                 self.scope.submitter.kind()
             ),
@@ -265,7 +265,7 @@ impl Server<'_> {
             tools.push(json!({
                 "name": READ_INPUTS_TOOL,
                 "description": format!(
-                    "Return every input the harness gathered for this task before the session started, in one call: {}.",
+                    "Return every input the harness gathered for this unit before the session started, in one call: {}.",
                     names.join(", ")
                 ),
                 "inputSchema": { "type": "object", "properties": {}, "additionalProperties": false }
@@ -369,7 +369,7 @@ impl Server<'_> {
         let scope = &self.scope;
         let span = tracing::info_span!(
             "tool",
-            task = scope.task.id.0,
+            unit = scope.unit.id.0,
             attempt = scope.attempt,
             effect = scope.effect,
             tool = name
@@ -383,7 +383,7 @@ impl Server<'_> {
         };
         tracing::info!(
             name: "tool.called",
-            task = self.scope.task.id.0,
+            unit = self.scope.unit.id.0,
             attempt = self.scope.attempt,
             effect = self.scope.effect,
             tool = name,
@@ -414,7 +414,7 @@ impl Server<'_> {
         let scope = &self.scope;
         match lane::submit(
             &mut self.store,
-            scope.task.id,
+            scope.unit.id,
             scope.attempt,
             scope.effect,
             outcome,
@@ -423,7 +423,7 @@ impl Server<'_> {
         ) {
             Ok(()) => Answer::ok(
                 crate::commands::Submitted {
-                    task: scope.task.id,
+                    unit: scope.unit.id,
                     attempt: scope.attempt,
                     outcome: outcome.stored(),
                 }
@@ -504,7 +504,7 @@ impl Server<'_> {
             return Answer::refused(format!("no tool named {name:?}"));
         };
         let scope = ToolScope {
-            task: &self.scope.task,
+            unit: &self.scope.unit,
             attempt: self.scope.attempt,
             workspace: &self.scope.workspace,
         };

@@ -1,9 +1,9 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 use jiff::{SignedDuration, Timestamp};
-use machines::task::State;
+use machines::unit::State;
 use store::Store;
-use tracker::{Asking, Error, NewQuestion, NewTask, On, QuestionRef, TaskId, Tracker, Wait};
+use tracker::{Asking, Error, NewQuestion, NewUnit, On, QuestionRef, Tracker, UnitId, Wait};
 use uuid::Uuid;
 
 const TTL: SignedDuration = SignedDuration::from_secs(60);
@@ -29,27 +29,27 @@ impl Db {
     }
 }
 
-fn add(tracker: &mut Tracker<'_>, title: &str, needs: &[On]) -> TaskId {
+fn add(tracker: &mut Tracker<'_>, title: &str, needs: &[On]) -> UnitId {
     tracker
-        .add_task(
-            &NewTask {
+        .add_unit(
+            &NewUnit {
                 title,
                 body: "",
-                kind: "task",
+                kind: "unit",
                 needs,
                 starts_from: None,
-                ..NewTask::default()
+                ..NewUnit::default()
             },
             at(0),
         )
         .unwrap()
 }
 
-fn claim(tracker: &mut Tracker<'_>) -> Result<TaskId, Wait> {
+fn claim(tracker: &mut Tracker<'_>) -> Result<UnitId, Wait> {
     tracker
         .claim("lane", TTL, at(1))
         .unwrap()
-        .map(|claim| claim.task.id)
+        .map(|claim| claim.unit.id)
 }
 
 fn question(name: &str) -> On {
@@ -77,19 +77,19 @@ fn blocked(in_flight: u32) -> Wait {
 }
 
 #[test]
-fn a_later_task_without_needs_is_claimed_past_an_earlier_one_that_waits_on_a_task() {
+fn a_later_unit_without_needs_is_claimed_past_an_earlier_one_that_waits_on_a_unit() {
     let db = Db::new();
     let mut store = db.store();
     let mut tracker = Tracker::new(&mut store);
     let first = add(&mut tracker, "fold the copies", &[]);
-    let waiting = add(&mut tracker, "use the folded copies", &[On::Task(first)]);
+    let waiting = add(&mut tracker, "use the folded copies", &[On::Unit(first)]);
     let free = add(&mut tracker, "rename the module", &[]);
     assert_eq!(claim(&mut tracker), Ok(first));
     assert_eq!(claim(&mut tracker), Ok(free));
     assert_eq!(
         claim(&mut tracker),
         Err(blocked(2)),
-        "the blocked task waits while its need is worked"
+        "the blocked unit waits while its need is worked"
     );
     tracker.finish(free, 1, "", at(2)).unwrap();
     assert_eq!(claim(&mut tracker), Err(blocked(1)));
@@ -98,12 +98,12 @@ fn a_later_task_without_needs_is_claimed_past_an_earlier_one_that_waits_on_a_tas
 }
 
 #[test]
-fn a_task_waiting_on_a_question_is_claimable_the_moment_it_is_answered_and_the_wait_names_it() {
+fn a_unit_waiting_on_a_question_is_claimable_the_moment_it_is_answered_and_the_wait_names_it() {
     let db = Db::new();
     let mut store = db.store();
     let mut tracker = Tracker::new(&mut store);
     ask(&mut tracker, "api-review", "The owner reviewed the API");
-    let blocked_task = add(&mut tracker, "publish the API", &[question("api-review")]);
+    let blocked_unit = add(&mut tracker, "publish the API", &[question("api-review")]);
     let wait = claim(&mut tracker).unwrap_err();
     assert_eq!(
         wait,
@@ -139,30 +139,30 @@ fn a_task_waiting_on_a_question_is_claimable_the_moment_it_is_answered_and_the_w
         settled
             .released
             .iter()
-            .map(|task| task.id)
+            .map(|unit| unit.id)
             .collect::<Vec<_>>(),
-        vec![blocked_task]
+        vec![blocked_unit]
     );
-    assert_eq!(claim(&mut tracker), Ok(blocked_task));
+    assert_eq!(claim(&mut tracker), Ok(blocked_unit));
 }
 
 #[test]
-fn a_need_on_a_dropped_task_is_kept_and_shown_but_never_met() {
+fn a_need_on_a_dropped_unit_is_kept_and_shown_but_never_met() {
     let db = Db::new();
     let mut store = db.store();
     let mut tracker = Tracker::new(&mut store);
     let needed = add(&mut tracker, "Fold parameter copies", &[]);
-    let waiting = add(&mut tracker, "Use the folded copies", &[On::Task(needed)]);
-    tracker.drop_task(needed, "not worth it", at(1)).unwrap();
+    let waiting = add(&mut tracker, "Use the folded copies", &[On::Unit(needed)]);
+    tracker.drop_unit(needed, "not worth it", at(1)).unwrap();
     assert_eq!(claim(&mut tracker), Err(blocked(0)));
     let needs = tracker.needs(waiting).unwrap();
     assert_eq!(needs.len(), 1);
     assert!(!needs[0].met);
     assert_eq!(
         needs[0].on.to_string(),
-        "\"Fold parameter copies\" (task 1, dropped)"
+        "\"Fold parameter copies\" (unit 1, dropped)"
     );
-    tracker.unneed(waiting, &On::Task(needed)).unwrap();
+    tracker.unneed(waiting, &On::Unit(needed)).unwrap();
     assert_eq!(claim(&mut tracker), Ok(waiting));
 }
 
@@ -176,7 +176,7 @@ fn needs_added_later_and_taken_away_change_what_can_be_claimed() {
     let b = add(&mut tracker, "b", &[]);
     let needs = tracker.need(a, &question("go")).unwrap();
     assert_eq!(needs[0].on.to_string(), "\"Go ahead\" (q:go, open)");
-    tracker.need(a, &On::Task(b)).unwrap();
+    tracker.need(a, &On::Unit(b)).unwrap();
     assert_eq!(tracker.needs(a).unwrap().len(), 2);
     assert_eq!(tracker.all_needs().unwrap().len(), 2);
     assert_eq!(claim(&mut tracker), Ok(b));
@@ -194,48 +194,48 @@ fn a_need_on_nothing_on_itself_twice_or_closing_a_loop_is_refused_by_name() {
     let mut store = db.store();
     let mut tracker = Tracker::new(&mut store);
     let a = add(&mut tracker, "first", &[]);
-    let b = add(&mut tracker, "second", &[On::Task(a)]);
-    let c = add(&mut tracker, "third", &[On::Task(b)]);
+    let b = add(&mut tracker, "second", &[On::Unit(a)]);
+    let c = add(&mut tracker, "third", &[On::Unit(b)]);
     let refused = |result: Result<_, Error>| result.unwrap_err().to_string();
     assert_eq!(
-        refused(tracker.need(a, &On::Task(TaskId(99)))),
-        "task 99: no such task"
+        refused(tracker.need(a, &On::Unit(UnitId(99)))),
+        "unit 99: no such unit"
     );
     assert_eq!(
-        refused(tracker.need(TaskId(99), &On::Task(a))),
-        "task 99: no such task"
+        refused(tracker.need(UnitId(99), &On::Unit(a))),
+        "unit 99: no such unit"
     );
     assert_eq!(
         refused(tracker.need(a, &question("nowhere"))),
         "no question q:nowhere: `tracker question list` shows the questions and `tracker question add` adds one"
     );
     assert_eq!(
-        refused(tracker.need(a, &On::Task(a))),
-        "task 1 \"first\" cannot need itself"
+        refused(tracker.need(a, &On::Unit(a))),
+        "unit 1 \"first\" cannot need itself"
     );
     assert_eq!(
-        refused(tracker.need(c, &On::Task(b))),
-        "task 3 already needs task 2"
+        refused(tracker.need(c, &On::Unit(b))),
+        "unit 3 already needs unit 2"
     );
     assert_eq!(
-        refused(tracker.need(a, &On::Task(c))),
-        "task 1 \"first\" cannot need task 3 \"third\": task 3 already needs task 1, directly or through other tasks, so neither could ever start"
+        refused(tracker.need(a, &On::Unit(c))),
+        "unit 1 \"first\" cannot need unit 3 \"third\": unit 3 already needs unit 1, directly or through other units, so neither could ever start"
     );
     assert_eq!(
-        refused(tracker.need(b, &On::Task(c))),
-        "task 2 \"second\" cannot need task 3 \"third\": task 3 already needs task 2, directly or through other tasks, so neither could ever start"
+        refused(tracker.need(b, &On::Unit(c))),
+        "unit 2 \"second\" cannot need unit 3 \"third\": unit 3 already needs unit 2, directly or through other units, so neither could ever start"
     );
     let before = tracker.list(None).unwrap().len();
     assert!(
         tracker
-            .add_task(
-                &NewTask {
+            .add_unit(
+                &NewUnit {
                     title: "fourth",
                     body: "",
-                    kind: "task",
-                    needs: &[On::Task(a), On::Task(TaskId(42))],
+                    kind: "unit",
+                    needs: &[On::Unit(a), On::Unit(UnitId(42))],
                     starts_from: None,
-                    ..NewTask::default()
+                    ..NewUnit::default()
                 },
                 at(0),
             )
@@ -244,13 +244,13 @@ fn a_need_on_nothing_on_itself_twice_or_closing_a_loop_is_refused_by_name() {
     assert_eq!(
         tracker.list(None).unwrap().len(),
         before,
-        "a task whose need is refused is not added"
+        "a unit whose need is refused is not added"
     );
 }
 
 #[test]
-fn a_need_is_written_as_a_task_id_or_a_question_by_name_or_id() {
-    assert_eq!("4".parse::<On>(), Ok(On::Task(TaskId(4))));
+fn a_need_is_written_as_a_unit_id_or_a_question_by_name_or_id() {
+    assert_eq!("4".parse::<On>(), Ok(On::Unit(UnitId(4))));
     assert_eq!("q:api-review".parse::<On>(), Ok(question("api-review")));
     assert_eq!(
         "q:7".parse::<On>(),
@@ -276,22 +276,22 @@ fn a_need_is_written_as_a_task_id_or_a_question_by_name_or_id() {
         "soon"
             .parse::<On>()
             .unwrap_err()
-            .contains("neither a task id")
+            .contains("neither a unit id")
     );
 }
 
 #[test]
-fn a_task_needed_by_a_queued_one_is_listed_by_state() {
+fn a_unit_needed_by_a_queued_one_is_listed_by_state() {
     let db = Db::new();
     let mut store = db.store();
     let mut tracker = Tracker::new(&mut store);
     let a = add(&mut tracker, "a", &[]);
-    add(&mut tracker, "b", &[On::Task(a)]);
+    add(&mut tracker, "b", &[On::Unit(a)]);
     assert_eq!(claim(&mut tracker), Ok(a));
     let needs = tracker.all_needs().unwrap();
     assert!(matches!(
         &needs[0].on,
-        tracker::Needed::Task {
+        tracker::Needed::Unit {
             state: State::Claimed,
             ..
         }

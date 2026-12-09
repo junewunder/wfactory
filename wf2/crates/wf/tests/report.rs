@@ -7,7 +7,7 @@ use serde_json::{Value, json};
 use tracing_subscriber::layer::SubscriberExt;
 
 struct Session {
-    task: i64,
+    unit: i64,
     attempt: u32,
     job: i64,
     workspace: &'static str,
@@ -46,7 +46,7 @@ fn log_sessions(state_dir: &Path, sessions: &[Session]) {
     tracing::subscriber::with_default(tracing_subscriber::registry().with(layer), || {
         for session in sessions {
             lane::log_session_ended(&lane::SessionEnded {
-                task: tracker::TaskId(session.task),
+                unit: tracker::UnitId(session.unit),
                 attempt: session.attempt,
                 job: jobs::JobId(session.job),
                 workspace: Path::new(session.workspace),
@@ -83,13 +83,13 @@ fn fixture() -> tempfile::TempDir {
         ("six", "submits"),
         ("seven", "submits"),
     ] {
-        wf::add_task(state_dir, title, "", kind).unwrap();
+        wf::add_unit(state_dir, title, "", kind).unwrap();
     }
     log_sessions(
         state_dir,
         &[
             Session {
-                task: 1,
+                unit: 1,
                 attempt: 1,
                 job: 10,
                 submit: WF_SUBMIT,
@@ -103,7 +103,7 @@ fn fixture() -> tempfile::TempDir {
                 ],
             },
             Session {
-                task: 1,
+                unit: 1,
                 attempt: 1,
                 job: 11,
                 submit: WF_SUBMIT,
@@ -115,7 +115,7 @@ fn fixture() -> tempfile::TempDir {
                 ],
             },
             Session {
-                task: 2,
+                unit: 2,
                 attempt: 1,
                 job: 12,
                 submit: WF_SUBMIT,
@@ -128,7 +128,7 @@ fn fixture() -> tempfile::TempDir {
                 ],
             },
             Session {
-                task: 3,
+                unit: 3,
                 attempt: 1,
                 job: 13,
                 submit: WF_SUBMIT,
@@ -141,7 +141,7 @@ fn fixture() -> tempfile::TempDir {
                 ],
             },
             Session {
-                task: 3,
+                unit: 3,
                 attempt: 2,
                 job: 14,
                 submit: WF_SUBMIT,
@@ -149,7 +149,7 @@ fn fixture() -> tempfile::TempDir {
                 calls: vec![bash("just check")],
             },
             Session {
-                task: 4,
+                unit: 4,
                 attempt: 1,
                 job: 15,
                 submit: WF_SUBMIT,
@@ -161,7 +161,7 @@ fn fixture() -> tempfile::TempDir {
                 ],
             },
             Session {
-                task: 5,
+                unit: 5,
                 attempt: 1,
                 job: 16,
                 submit: WF_SUBMIT,
@@ -174,7 +174,7 @@ fn fixture() -> tempfile::TempDir {
                 ],
             },
             Session {
-                task: 6,
+                unit: 6,
                 attempt: 1,
                 job: 17,
                 submit: TOY_SUBMIT,
@@ -187,7 +187,7 @@ fn fixture() -> tempfile::TempDir {
                 ],
             },
             Session {
-                task: 7,
+                unit: 7,
                 attempt: 1,
                 job: 18,
                 submit: TOY_SUBMIT,
@@ -368,7 +368,7 @@ fn the_submit_the_prompt_named_is_a_call_by_tool_but_not_a_recurring_command_or_
 fn a_call_to_the_submit_tool_is_the_sessions_submit_too() {
     let temp = tempfile::tempdir().unwrap();
     for title in ["eight", "nine"] {
-        wf::add_task(temp.path(), title, "", "tools").unwrap();
+        wf::add_unit(temp.path(), title, "", "tools").unwrap();
     }
     let submit = |outcome: &str| {
         (
@@ -380,7 +380,7 @@ fn a_call_to_the_submit_tool_is_the_sessions_submit_too() {
         temp.path(),
         &[
             Session {
-                task: 1,
+                unit: 1,
                 attempt: 1,
                 job: 20,
                 submit: TOY_SUBMIT,
@@ -392,7 +392,7 @@ fn a_call_to_the_submit_tool_is_the_sessions_submit_too() {
                 ],
             },
             Session {
-                task: 2,
+                unit: 2,
                 attempt: 1,
                 job: 21,
                 submit: TOY_SUBMIT,

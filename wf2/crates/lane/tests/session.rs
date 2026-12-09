@@ -67,7 +67,7 @@ fn each_submitted_outcome_is_said_with_its_report() {
         assert_eq!(
             support::git(
                 &harness.root,
-                &["rev-list", "--count", "origin/main..wf/task-1"]
+                &["rev-list", "--count", "origin/main..wf/unit-1"]
             ),
             "0"
         );
@@ -274,7 +274,7 @@ fn a_session_that_exits_by_itself_within_the_grace_after_submitting_is_never_ask
 }
 
 #[test]
-fn the_candidate_commit_is_titled_by_the_task_and_carries_the_report_as_its_body() {
+fn the_candidate_commit_is_titled_by_the_unit_and_carries_the_report_as_its_body() {
     let report =
         "Changed the greeting.\n\n# Evidence\n- check-greeting passes\n- no other file touched";
     let (said, harness) = said(SessionPlan {
@@ -290,11 +290,11 @@ fn the_candidate_commit_is_titled_by_the_task_and_carries_the_report_as_its_body
         &harness.root,
         &["log", "-1", "--format=%B", candidate.commit()],
     );
-    assert_eq!(message, format!("task 1: fix the greeting\n\n{report}"));
+    assert_eq!(message, format!("unit 1: fix the greeting\n\n{report}"));
 }
 
 #[test]
-fn work_a_session_leaves_without_saying_done_is_committed_to_the_task_branch_with_how_it_ended() {
+fn work_a_session_leaves_without_saying_done_is_committed_to_the_unit_branch_with_how_it_ended() {
     let cases = [
         (
             SessionPlan {
@@ -321,13 +321,13 @@ fn work_a_session_leaves_without_saying_done_is_committed_to_the_task_branch_wit
     for (plan, ended) in cases {
         let (_, harness) = said(plan);
         assert_eq!(
-            support::git(&harness.root, &["log", "-1", "--format=%B", "wf/task-1"]),
+            support::git(&harness.root, &["log", "-1", "--format=%B", "wf/unit-1"]),
             format!(
-                "task 1: fix the greeting\n\nWork left by attempt 1, whose session ended {ended}."
+                "unit 1: fix the greeting\n\nWork left by attempt 1, whose session ended {ended}."
             )
         );
         assert_eq!(
-            support::git(&harness.root, &["show", "wf/task-1:half.txt"]),
+            support::git(&harness.root, &["show", "wf/unit-1:half.txt"]),
             "half"
         );
     }

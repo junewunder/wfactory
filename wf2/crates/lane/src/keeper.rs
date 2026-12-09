@@ -3,7 +3,7 @@ use std::collections::BTreeMap;
 use jiff::{SignedDuration, Timestamp};
 use jobs::{Ended, Job, Jobs, Request};
 use machines::Machine;
-use machines::task::State;
+use machines::unit::State;
 use os::Os;
 use store::Store;
 use tracker::{Run, RunId, Runs, Tracker};
@@ -259,11 +259,11 @@ impl<'a> Keeper<'a> {
         Ok(seen)
     }
 
-    fn held_by_lanes(&mut self) -> Result<BTreeMap<u32, Vec<(tracker::TaskId, u32)>>, Error> {
-        let mut held: BTreeMap<u32, Vec<(tracker::TaskId, u32)>> = BTreeMap::new();
-        for task in Tracker::new(self.store).list(Some(State::Claimed))? {
-            if let Some(lane) = task.holder.as_deref().and_then(tracker::lane_of_holder) {
-                held.entry(lane).or_default().push((task.id, task.attempt));
+    fn held_by_lanes(&mut self) -> Result<BTreeMap<u32, Vec<(tracker::UnitId, u32)>>, Error> {
+        let mut held: BTreeMap<u32, Vec<(tracker::UnitId, u32)>> = BTreeMap::new();
+        for unit in Tracker::new(self.store).list(Some(State::Claimed))? {
+            if let Some(lane) = unit.holder.as_deref().and_then(tracker::lane_of_holder) {
+                held.entry(lane).or_default().push((unit.id, unit.attempt));
             }
         }
         Ok(held)
@@ -271,11 +271,11 @@ impl<'a> Keeper<'a> {
 
     fn stop_overrunning(
         &mut self,
-        held: &BTreeMap<u32, Vec<(tracker::TaskId, u32)>>,
+        held: &BTreeMap<u32, Vec<(tracker::UnitId, u32)>>,
         now: Timestamp,
     ) -> Result<(), Error> {
-        for &(task, attempt) in held.values().flatten() {
-            Runs::new(self.store).do_not_count(task, attempt, STOPPED_AT_STOP_TIME, now)?;
+        for &(unit, attempt) in held.values().flatten() {
+            Runs::new(self.store).do_not_count(unit, attempt, STOPPED_AT_STOP_TIME, now)?;
             let mut jobs = Jobs::new(self.store, self.os);
             for job in jobs.list(None)? {
                 if job.state.is_final() || job.state == machines::job::State::Stopping {
@@ -284,16 +284,16 @@ impl<'a> Keeper<'a> {
                 let tag = job.tag.as_deref();
                 let of_attempt = tag
                     .and_then(StepTag::parse)
-                    .map(|step| (step.task, step.attempt))
+                    .map(|step| (step.unit, step.attempt))
                     .or_else(|| {
                         tag.and_then(CheckRunTag::parse)
-                            .map(|run| (run.task, run.attempt))
+                            .map(|run| (run.unit, run.attempt))
                     });
-                if of_attempt == Some((task, attempt)) {
+                if of_attempt == Some((unit, attempt)) {
                     jobs.stop(job.id, KEEPER_ACTOR, STOPPED_AT_STOP_TIME, now)?;
                     tracing::info!(
                         name: "keeper.stopped_overrunning",
-                        task = task.0,
+                        unit = unit.0,
                         attempt,
                         job = job.id.0,
                         "keeper.stopped_overrunning"

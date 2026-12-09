@@ -6,7 +6,7 @@ use jiff::{SignedDuration, Timestamp};
 use serde::Deserialize;
 use serde_json::json;
 use store::Store;
-use tracker::{Ensured, Error, LabelChange, LabelFilter, NewTask, TaskId, Tracker, Wait};
+use tracker::{Ensured, Error, LabelChange, LabelFilter, NewUnit, Tracker, UnitId, Wait};
 use uuid::Uuid;
 
 const TTL: SignedDuration = SignedDuration::from_secs(60);
@@ -32,21 +32,21 @@ impl Db {
     }
 }
 
-fn task<'a>(title: &'a str) -> NewTask<'a> {
-    NewTask {
+fn unit<'a>(title: &'a str) -> NewUnit<'a> {
+    NewUnit {
         title,
-        kind: "task",
-        ..NewTask::default()
+        kind: "unit",
+        ..NewUnit::default()
     }
 }
 
-fn labelled(tracker: &mut Tracker<'_>, title: &str, labels: &[&str]) -> TaskId {
+fn labelled(tracker: &mut Tracker<'_>, title: &str, labels: &[&str]) -> UnitId {
     let labels: Vec<String> = labels.iter().map(|label| (*label).to_owned()).collect();
     tracker
-        .add_task(
-            &NewTask {
+        .add_unit(
+            &NewUnit {
                 labels: &labels,
-                ..task(title)
+                ..unit(title)
             },
             at(0),
         )
@@ -78,18 +78,18 @@ fn a_payload_reaches_the_program_typed() {
     let mut tracker = Tracker::new(&mut store);
     let payload = json!({"character": "mage", "frames": {"startup": 7}});
     let id = tracker
-        .add_task(
-            &NewTask {
+        .add_unit(
+            &NewUnit {
                 payload: Some(&payload),
-                ..task("fireball")
+                ..unit("fireball")
             },
             at(0),
         )
         .unwrap();
     let claim = tracker.claim("lane", TTL, at(1)).unwrap().unwrap();
-    assert_eq!(claim.task.id, id);
+    assert_eq!(claim.unit.id, id);
     assert_eq!(
-        claim.task.payload::<Move>().unwrap(),
+        claim.unit.payload::<Move>().unwrap(),
         Move {
             character: String::from("mage"),
             frames: Frames { startup: 7 }
@@ -109,17 +109,17 @@ fn a_payload_that_does_not_fit_names_the_field() {
         (&missing, ".", "missing field `frames`"),
     ] {
         let id = tracker
-            .add_task(
-                &NewTask {
+            .add_unit(
+                &NewUnit {
                     payload: Some(payload),
-                    ..task("fireball")
+                    ..unit("fireball")
                 },
                 at(0),
             )
             .unwrap();
         let (shown, _) = tracker.show(id).unwrap();
         let misfit = shown.payload::<Move>().unwrap_err();
-        assert_eq!(misfit.task, id);
+        assert_eq!(misfit.unit, id);
         assert_eq!(misfit.field, field);
         assert!(misfit.why.contains(why), "{misfit}");
         assert!(misfit.expected.ends_with("Move"), "{misfit}");
@@ -128,11 +128,11 @@ fn a_payload_that_does_not_fit_names_the_field() {
 }
 
 #[test]
-fn a_task_added_without_a_payload_carries_null() {
+fn a_unit_added_without_a_payload_carries_null() {
     let db = Db::new();
     let mut store = db.store();
     let mut tracker = Tracker::new(&mut store);
-    let id = tracker.add_task(&task("plain"), at(0)).unwrap();
+    let id = tracker.add_unit(&unit("plain"), at(0)).unwrap();
     let (shown, _) = tracker.show(id).unwrap();
     assert_eq!(shown.payload, serde_json::Value::Null);
     assert_eq!(shown.payload::<Option<Move>>().unwrap(), None);
@@ -154,7 +154,7 @@ fn ensure_adds_once_across_two_racing_callers() {
                 let mut store = Store::open(&path, Uuid::from_u128(1)).unwrap();
                 barrier.wait();
                 Tracker::new(&mut store)
-                    .ensure("mage/fireball", &task("fireball"), at(0))
+                    .ensure("mage/fireball", &unit("fireball"), at(0))
                     .unwrap()
             })
         })
@@ -163,7 +163,7 @@ fn ensure_adds_once_across_two_racing_callers() {
         .into_iter()
         .map(|handle| handle.join().unwrap())
         .collect();
-    let added: Vec<TaskId> = ensured
+    let added: Vec<UnitId> = ensured
         .iter()
         .filter_map(|ensured| match ensured {
             Ensured::Added(id) => Some(*id),
@@ -173,22 +173,22 @@ fn ensure_adds_once_across_two_racing_callers() {
     assert_eq!(added.len(), 1, "{ensured:?}");
     assert!(ensured.iter().all(|ensured| ensured.id() == added[0]));
     let mut store = db.store();
-    let tasks = Tracker::new(&mut store).list(None).unwrap();
-    assert_eq!(tasks.len(), 1);
-    assert_eq!(tasks[0].key.as_deref(), Some("mage/fireball"));
+    let units = Tracker::new(&mut store).list(None).unwrap();
+    assert_eq!(units.len(), 1);
+    assert_eq!(units[0].key.as_deref(), Some("mage/fireball"));
 }
 
 #[test]
-fn ensure_adds_again_once_the_earlier_task_is_done_or_dropped() {
+fn ensure_adds_again_once_the_earlier_unit_is_done_or_dropped() {
     let db = Db::new();
     let mut store = db.store();
     let mut tracker = Tracker::new(&mut store);
     let first = tracker
-        .ensure("mage/fireball", &task("fireball"), at(0))
+        .ensure("mage/fireball", &unit("fireball"), at(0))
         .unwrap()
         .id();
     let again = tracker
-        .ensure("mage/fireball", &task("fireball again"), at(1))
+        .ensure("mage/fireball", &unit("fireball again"), at(1))
         .unwrap();
     assert!(
         matches!(&again, Ensured::Exists(existing) if existing.id == first && existing.title == "fireball")
@@ -196,35 +196,35 @@ fn ensure_adds_again_once_the_earlier_task_is_done_or_dropped() {
     let claim = tracker.claim("lane", TTL, at(2)).unwrap().unwrap();
     tracker.finish(first, claim.attempt, "", at(3)).unwrap();
     let second = tracker
-        .ensure("mage/fireball", &task("fireball, round two"), at(4))
+        .ensure("mage/fireball", &unit("fireball, round two"), at(4))
         .unwrap();
     let Ensured::Added(second) = second else {
         panic!("{second:?}");
     };
     assert_ne!(second, first);
-    tracker.drop_task(second, "", at(5)).unwrap();
+    tracker.drop_unit(second, "", at(5)).unwrap();
     let third = tracker
-        .ensure("mage/fireball", &task("fireball, round three"), at(6))
+        .ensure("mage/fireball", &unit("fireball, round three"), at(6))
         .unwrap();
     assert!(matches!(third, Ensured::Added(id) if id != second));
     assert!(matches!(
-        tracker.ensure("", &task("no key"), at(7)),
+        tracker.ensure("", &unit("no key"), at(7)),
         Err(Error::EmptyKey)
     ));
 }
 
 #[test]
-fn a_task_stuck_or_parked_under_a_key_is_found_again_not_added_twice() {
+fn a_unit_stuck_or_parked_under_a_key_is_found_again_not_added_twice() {
     let db = Db::new();
     let mut store = db.store();
     let mut tracker = Tracker::new(&mut store);
     let first = tracker
-        .ensure("game/fn-ptrs", &task("fn ptrs"), at(0))
+        .ensure("game/fn-ptrs", &unit("fn ptrs"), at(0))
         .unwrap()
         .id();
     tracker.park(first, "later", at(1)).unwrap();
     let again = tracker
-        .ensure("game/fn-ptrs", &task("fn ptrs"), at(2))
+        .ensure("game/fn-ptrs", &unit("fn ptrs"), at(2))
         .unwrap();
     assert_eq!(again.id(), first);
     assert!(matches!(again, Ensured::Exists(_)));
@@ -235,28 +235,28 @@ fn claiming_takes_the_highest_priority_first_then_the_oldest() {
     let db = Db::new();
     let mut store = db.store();
     let mut tracker = Tracker::new(&mut store);
-    let old = tracker.add_task(&task("old"), at(0)).unwrap();
+    let old = tracker.add_unit(&unit("old"), at(0)).unwrap();
     let urgent = tracker
-        .add_task(
-            &NewTask {
+        .add_unit(
+            &NewUnit {
                 priority: 5,
-                ..task("urgent")
+                ..unit("urgent")
             },
             at(1),
         )
         .unwrap();
-    let newer = tracker.add_task(&task("newer"), at(2)).unwrap();
+    let newer = tracker.add_unit(&unit("newer"), at(2)).unwrap();
     let fix = tracker
-        .add_task(&task("the fix that unblocks"), at(3))
+        .add_unit(&unit("the fix that unblocks"), at(3))
         .unwrap();
     assert_eq!(tracker.prioritize(fix, 9).unwrap().priority, 9);
-    let order: Vec<TaskId> = (0..4)
-        .map(|_| tracker.claim("lane", TTL, at(4)).unwrap().unwrap().task.id)
+    let order: Vec<UnitId> = (0..4)
+        .map(|_| tracker.claim("lane", TTL, at(4)).unwrap().unwrap().unit.id)
         .collect();
     assert_eq!(order, vec![fix, urgent, old, newer]);
     assert!(matches!(
-        tracker.prioritize(TaskId(99), 1),
-        Err(Error::NoSuchTask(_))
+        tracker.prioritize(UnitId(99), 1),
+        Err(Error::NoSuchUnit(_))
     ));
 }
 
@@ -266,32 +266,32 @@ fn a_negative_priority_waits_behind_the_rest() {
     let mut store = db.store();
     let mut tracker = Tracker::new(&mut store);
     let later = tracker
-        .add_task(
-            &NewTask {
+        .add_unit(
+            &NewUnit {
                 priority: -1,
-                ..task("whenever")
+                ..unit("whenever")
             },
             at(0),
         )
         .unwrap();
-    let now = tracker.add_task(&task("now"), at(1)).unwrap();
+    let now = tracker.add_unit(&unit("now"), at(1)).unwrap();
     assert_eq!(
         tracker
             .list(None)
             .unwrap()
             .iter()
-            .map(|task| task.id)
+            .map(|unit| unit.id)
             .collect::<Vec<_>>(),
         vec![now, later]
     );
     assert_eq!(
-        tracker.claim("lane", TTL, at(2)).unwrap().unwrap().task.id,
+        tracker.claim("lane", TTL, at(2)).unwrap().unwrap().unit.id,
         now
     );
 }
 
 #[test]
-fn a_lane_with_only_never_claims_a_task_without_one_of_its_labels() {
+fn a_lane_with_only_never_claims_a_unit_without_one_of_its_labels() {
     let db = Db::new();
     let mut store = db.store();
     let mut tracker = Tracker::new(&mut store);
@@ -304,7 +304,7 @@ fn a_lane_with_only_never_claims_a_task_without_one_of_its_labels() {
             .claim("gpu-lane", TTL, at(1))
             .unwrap()
             .unwrap()
-            .task
+            .unit
             .id,
         gpu
     );
@@ -318,7 +318,7 @@ fn a_lane_with_only_never_claims_a_task_without_one_of_its_labels() {
             .claim("plain-lane", TTL, at(1))
             .unwrap()
             .unwrap()
-            .task
+            .unit
             .id,
         plain
     );
@@ -328,7 +328,7 @@ fn a_lane_with_only_never_claims_a_task_without_one_of_its_labels() {
     );
     let mut any_lane = Tracker::new(&mut store);
     assert_eq!(
-        any_lane.claim("any", TTL, at(1)).unwrap().unwrap().task.id,
+        any_lane.claim("any", TTL, at(1)).unwrap().unwrap().unit.id,
         cpu
     );
     assert_eq!(any_lane.claim("any", TTL, at(1)).unwrap(), Err(Wait::Empty));
@@ -340,14 +340,14 @@ fn a_lane_with_only_is_blocked_not_idle_when_its_own_label_waits_on_a_need() {
     let mut store = db.store();
     let mut tracker = Tracker::new(&mut store);
     let first = labelled(&mut tracker, "first", &["gpu"]);
-    let needs = [tracker::On::Task(first)];
+    let needs = [tracker::On::Unit(first)];
     let labels = [String::from("gpu")];
     tracker
-        .add_task(
-            &NewTask {
+        .add_unit(
+            &NewUnit {
                 needs: &needs,
                 labels: &labels,
-                ..task("second")
+                ..unit("second")
             },
             at(0),
         )
@@ -365,13 +365,13 @@ fn a_lane_with_only_is_blocked_not_idle_when_its_own_label_waits_on_a_need() {
 }
 
 #[test]
-fn held_by_under_a_filter_leaves_out_held_tasks_outside_it() {
+fn held_by_under_a_filter_leaves_out_held_units_outside_it() {
     let db = Db::new();
     let mut store = db.store();
     let mut tracker = Tracker::new(&mut store);
     let cpu = labelled(&mut tracker, "cpu", &["cpu"]);
     tracker.claim("lane", TTL, at(1)).unwrap().unwrap();
-    assert_eq!(tracker.held_by("lane").unwrap()[0].task.id, cpu);
+    assert_eq!(tracker.held_by("lane").unwrap()[0].unit.id, cpu);
     let gpu_lane = Tracker::new(&mut store).with_labels(filter(&["gpu"], &[]));
     assert!(gpu_lane.held_by("lane").unwrap().is_empty());
 }
@@ -402,11 +402,11 @@ fn labels_are_added_and_removed_and_list_narrows_to_any_of_them() {
         .label(b, &[LabelChange::Remove(String::from("big"))])
         .unwrap();
     assert_eq!(changed.labels, vec![String::from("mage")]);
-    let listed: Vec<TaskId> = tracker
+    let listed: Vec<UnitId> = tracker
         .list_labelled(None, &[String::from("mage")])
         .unwrap()
         .iter()
-        .map(|task| task.id)
+        .map(|unit| unit.id)
         .collect();
     assert_eq!(listed, vec![a, b]);
     assert!(matches!(
@@ -415,10 +415,10 @@ fn labels_are_added_and_removed_and_list_narrows_to_any_of_them() {
     ));
     let bad = [String::from("UPPER")];
     assert!(matches!(
-        tracker.add_task(
-            &NewTask {
+        tracker.add_unit(
+            &NewUnit {
                 labels: &bad,
-                ..task("d")
+                ..unit("d")
             },
             at(0)
         ),

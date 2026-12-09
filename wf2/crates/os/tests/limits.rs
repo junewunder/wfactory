@@ -147,13 +147,13 @@ fn a_changed_unit_whose_reload_failed_is_reloaded_on_the_next_install() {
     );
     let os = Systemd::new()
         .with_systemctl(&systemctl)
-        .with_runtime_unit_dir(&units);
+        .with_runtime_systemd_unit_dir(&units);
     let first = service("/bin/first", dir.path());
     let second = service("/bin/second", dir.path());
     assert_eq!(os.install_service(&first).unwrap(), Installed::New);
     std::fs::write(&fail_once, "").unwrap();
     assert!(os.install_service(&second).is_err());
-    let unit = std::fs::read_to_string(units.join(first.name.unit())).unwrap();
+    let unit = std::fs::read_to_string(units.join(first.name.systemd_unit())).unwrap();
     assert!(
         unit.contains("/bin/first"),
         "a unit systemd was never told about is put back:\n{unit}"

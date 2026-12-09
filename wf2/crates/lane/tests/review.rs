@@ -10,19 +10,19 @@ use lane::{
     Ask, Clock, Cx, Error, Mode, NOT_AT_THE_CANDIDATE, Outcome, Programs, ReviewAsk, Reviewed,
     Said, SessionRef, Stop, Submitted, Verdict, WorkerChoice,
 };
-use machines::task::State;
+use machines::unit::State;
 use os::JobSpec;
 use support::{
     CLAUDE_PROJECTS, GREETING, Harness, PanicAt, SessionPlan, arg_after, ask, captured,
     greeting_checks, outcome_of, outcome_of_land, prompt_of, starts_of,
 };
-use tracker::{Task, Tracker};
+use tracker::{Tracker, Unit};
 
-const FINDINGS: &str = "greeting.txt says hello there; the task asks for hello, world";
+const FINDINGS: &str = "greeting.txt says hello there; the unit asks for hello, world";
 
 fn review_ask() -> ReviewAsk {
     ReviewAsk {
-        prompt: String::from("Review the greeting change against its task."),
+        prompt: String::from("Review the greeting change against its unit."),
         read_first: Vec::new(),
         time_limit: SignedDuration::from_mins(10),
         worker: Some(WorkerChoice::model("opus")),
@@ -36,9 +36,9 @@ fn fix_after_review(findings: &str, session: SessionRef) -> Ask {
     }
 }
 
-fn work_review_and_land(cx: &mut Cx<'_>, task: &Task) -> Result<Outcome, Stop> {
+fn work_review_and_land(cx: &mut Cx<'_>, unit: &Unit) -> Result<Outcome, Stop> {
     let workspace = cx.workspace()?;
-    let mut said = cx.session(&workspace, &ask(&task.body))?;
+    let mut said = cx.session(&workspace, &ask(&unit.body))?;
     for _ in 0..3 {
         let (candidate, session) = match outcome_of(said) {
             Ok(outcome) => return Ok(outcome),
@@ -74,7 +74,7 @@ fn add(harness: &Harness) {
         .add(
             "fix the greeting",
             "Make the greeting say hello, world.",
-            "task",
+            "unit",
             harness.clock.now(),
         )
         .unwrap();
@@ -84,7 +84,7 @@ fn work(harness: &Harness) -> Vec<lane::Settled> {
     let mut store = harness.store();
     lane::work(
         &mut harness.setup(&mut store, &harness.worker),
-        &Programs::new().with("task", work_review_and_land),
+        &Programs::new().with("unit", work_review_and_land),
         Mode::UntilEmpty,
     )
     .unwrap()
@@ -95,7 +95,7 @@ fn claude_starts(harness: &Harness) -> Vec<JobSpec> {
 }
 
 #[test]
-fn a_reviews_findings_reach_the_same_session_continued_and_the_task_lands() {
+fn a_reviews_findings_reach_the_same_session_continued_and_the_unit_lands() {
     let harness = Harness::new();
     add(&harness);
     harness.plan(SessionPlan::done("hello there"));
@@ -276,15 +276,15 @@ fn a_review_takes_only_pass_or_fix_and_a_session_never_takes_them() {
     let conn = harness.sql();
     for (seq, kind) in [(1, "review"), (2, "session")] {
         conn.execute(
-            "INSERT INTO effect (task, attempt, seq, kind, input, started_at) VALUES (?1, ?2, ?3, ?4, '{}', 0)",
-            rusqlite::params![claim.task.id.0, claim.attempt, seq, kind],
+            "INSERT INTO effect (unit, attempt, seq, kind, input, started_at) VALUES (?1, ?2, ?3, ?4, '{}', 0)",
+            rusqlite::params![claim.unit.id.0, claim.attempt, seq, kind],
         )
         .unwrap();
     }
     let submit = |effect: i64, outcome: Submitted| {
         lane::submit(
             &mut harness.store(),
-            claim.task.id,
+            claim.unit.id,
             claim.attempt,
             effect,
             outcome,
@@ -307,11 +307,11 @@ fn a_review_takes_only_pass_or_fix_and_a_session_never_takes_them() {
     );
     submit(1, Submitted::Fix).unwrap();
     submit(2, Submitted::Done).unwrap();
-    let task = Tracker::new(&mut harness.store())
-        .show(claim.task.id)
+    let unit = Tracker::new(&mut harness.store())
+        .show(claim.unit.id)
         .unwrap()
         .0;
-    assert_eq!(task.state, State::Claimed);
+    assert_eq!(unit.state, State::Claimed);
 }
 
 fn crash_sweep(

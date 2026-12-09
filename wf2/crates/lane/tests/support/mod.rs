@@ -17,7 +17,7 @@ use store::Store;
 use tracing::field::{Field, Visit};
 use tracing_subscriber::Layer;
 use tracing_subscriber::layer::Context;
-use tracker::{Claim, Task, Tracker};
+use tracker::{Claim, Tracker, Unit};
 use uuid::Uuid;
 
 pub const STORE_ID: u128 = 0x0190_0000_0000_7000_8000_0000_0000_1a4e;
@@ -206,14 +206,14 @@ impl Harness {
             .add(
                 title,
                 "Make the greeting say hello, world.",
-                "task",
+                "unit",
                 self.clock.now(),
             )
             .unwrap();
         self.claim_next("lane")
     }
 
-    pub fn expire(&self) -> Vec<Task> {
+    pub fn expire(&self) -> Vec<Unit> {
         lane::expire_claims_of_gone_holders(
             &mut self.store(),
             &self.state_dir,
@@ -235,9 +235,9 @@ impl Harness {
         }
     }
 
-    pub fn task(&self, claim: &Claim) -> Task {
+    pub fn unit(&self, claim: &Claim) -> Unit {
         let mut store = self.store();
-        Tracker::new(&mut store).show(claim.task.id).unwrap().0
+        Tracker::new(&mut store).show(claim.unit.id).unwrap().0
     }
 
     pub fn plan(&self, plan: SessionPlan) {
@@ -355,7 +355,7 @@ fn act(plan: &SessionPlan, spec: &JobSpec, db: &Path, now: Timestamp) {
         let mut store = Store::open(db, Uuid::from_u128(STORE_ID)).unwrap();
         lane::submit(
             &mut store,
-            tracker::TaskId(var("WF_TASK").parse().unwrap()),
+            tracker::UnitId(var("WF_UNIT").parse().unwrap()),
             var("WF_ATTEMPT").parse().unwrap(),
             var("WF_EFFECT").parse().unwrap(),
             *outcome,
@@ -456,18 +456,18 @@ pub fn gate_within_greeting() -> Vec<Check> {
 
 pub fn fix_and_gate(
     cx: &mut lane::Cx<'_>,
-    task: &Task,
+    unit: &Unit,
 ) -> Result<Result<(Workspace, Checked), Outcome>, Stop> {
-    fix_and_gate_with(cx, task, &greeting_checks())
+    fix_and_gate_with(cx, unit, &greeting_checks())
 }
 
 pub fn fix_and_gate_with(
     cx: &mut lane::Cx<'_>,
-    task: &Task,
+    unit: &Unit,
     gate: &[Check],
 ) -> Result<Result<(Workspace, Checked), Outcome>, Stop> {
     let workspace = cx.workspace()?;
-    let said = cx.session(&workspace, &ask(&task.body))?;
+    let said = cx.session(&workspace, &ask(&unit.body))?;
     let candidate = match outcome_of(said) {
         Ok(outcome) => return Ok(Err(outcome)),
         Err(Said::Done { candidate, .. }) => candidate,
@@ -491,15 +491,15 @@ pub fn outcome_of_land(landed: Result<Landed, Refusal>) -> Outcome {
     }
 }
 
-pub fn fix_and_check(cx: &mut lane::Cx<'_>, task: &Task) -> Result<Outcome, Stop> {
-    match fix_and_gate(cx, task)? {
+pub fn fix_and_check(cx: &mut lane::Cx<'_>, unit: &Unit) -> Result<Outcome, Stop> {
+    match fix_and_gate(cx, unit)? {
         Ok((workspace, checked)) => Ok(outcome_of_land(cx.land(&workspace, checked, &[])?)),
         Err(outcome) => Ok(outcome),
     }
 }
 
-pub fn fix_and_land(cx: &mut lane::Cx<'_>, task: &Task) -> Result<Outcome, Stop> {
-    match fix_and_gate(cx, task)? {
+pub fn fix_and_land(cx: &mut lane::Cx<'_>, unit: &Unit) -> Result<Outcome, Stop> {
+    match fix_and_gate(cx, unit)? {
         Ok((workspace, checked)) => {
             let mut landing = greeting_checks();
             landing.push(check("suite", "suite"));
@@ -509,8 +509,8 @@ pub fn fix_and_land(cx: &mut lane::Cx<'_>, task: &Task) -> Result<Outcome, Stop>
     }
 }
 
-pub fn fix_and_hand_back(cx: &mut lane::Cx<'_>, task: &Task) -> Result<Outcome, Stop> {
-    match fix_and_gate(cx, task)? {
+pub fn fix_and_hand_back(cx: &mut lane::Cx<'_>, unit: &Unit) -> Result<Outcome, Stop> {
+    match fix_and_gate(cx, unit)? {
         Ok((_, checked)) => Ok(Outcome::HandedBack {
             why: format!("checked {}, landing comes later", checked.commit()),
         }),
@@ -681,8 +681,8 @@ pub fn landing_checks() -> Vec<Check> {
     checks
 }
 
-pub fn fix_within_greeting_and_check(cx: &mut lane::Cx<'_>, task: &Task) -> Result<Outcome, Stop> {
-    match fix_and_gate_with(cx, task, &gate_within_greeting())? {
+pub fn fix_within_greeting_and_check(cx: &mut lane::Cx<'_>, unit: &Unit) -> Result<Outcome, Stop> {
+    match fix_and_gate_with(cx, unit, &gate_within_greeting())? {
         Ok((workspace, checked)) => Ok(outcome_of_land(cx.land(&workspace, checked, &[])?)),
         Err(outcome) => Ok(outcome),
     }
@@ -690,9 +690,9 @@ pub fn fix_within_greeting_and_check(cx: &mut lane::Cx<'_>, task: &Task) -> Resu
 
 pub fn fix_within_greeting_and_hand_off(
     cx: &mut lane::Cx<'_>,
-    task: &Task,
+    unit: &Unit,
 ) -> Result<Outcome, Stop> {
-    match fix_and_gate_with(cx, task, &gate_within_greeting())? {
+    match fix_and_gate_with(cx, unit, &gate_within_greeting())? {
         Ok((workspace, checked)) => Ok(Outcome::HandedOff(cx.hand_off(
             &workspace,
             checked,
@@ -702,8 +702,8 @@ pub fn fix_within_greeting_and_hand_off(
     }
 }
 
-pub fn fix_and_hand_off(cx: &mut lane::Cx<'_>, task: &Task) -> Result<Outcome, Stop> {
-    match fix_and_gate(cx, task)? {
+pub fn fix_and_hand_off(cx: &mut lane::Cx<'_>, unit: &Unit) -> Result<Outcome, Stop> {
+    match fix_and_gate(cx, unit)? {
         Ok((workspace, checked)) => Ok(Outcome::HandedOff(cx.hand_off(
             &workspace,
             checked,

@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::journal::InFlight;
-use crate::session::{Candidate, WF_ATTEMPT, WF_STATE_DIR, WF_TASK};
+use crate::session::{Candidate, WF_ATTEMPT, WF_STATE_DIR, WF_UNIT};
 use crate::wait::{Launch, run_ms};
 use crate::workspace::Workspace;
 use crate::{Cx, Error, Stop};
@@ -395,7 +395,7 @@ impl Cx<'_> {
                 if let Some(effect) = self.passed_before(check, candidate)? {
                     tracing::info!(
                         name: "check.reused",
-                        task = self.task.id.0,
+                        unit = self.unit.id.0,
                         attempt = self.attempt,
                         check = check.name,
                         commit = candidate.commit(),
@@ -466,7 +466,7 @@ impl Cx<'_> {
                 String::from(WF_STATE_DIR),
                 self.state_dir.to_string_lossy().into_owned(),
             ),
-            (String::from(WF_TASK), self.task.id.to_string()),
+            (String::from(WF_UNIT), self.unit.id.to_string()),
             (String::from(WF_ATTEMPT), self.attempt.to_string()),
         ])
     }
@@ -477,9 +477,9 @@ impl Cx<'_> {
             .sql()
             .prepare(
                 "SELECT id, input, result FROM effect
-                 WHERE task = ?1 AND kind = 'check' AND result IS NOT NULL ORDER BY id",
+                 WHERE unit = ?1 AND kind = 'check' AND result IS NOT NULL ORDER BY id",
             )?
-            .query_map(params![self.task.id.0], |row| {
+            .query_map(params![self.unit.id.0], |row| {
                 Ok((row.get(0)?, row.get(1)?, row.get(2)?))
             })?
             .collect::<Result<_, _>>()?;
@@ -505,7 +505,7 @@ impl Cx<'_> {
     fn log_check(&self, check: &str, record: &CheckRecord, run_ms: i64) {
         tracing::info!(
             name: "check.ended",
-            task = self.task.id.0,
+            unit = self.unit.id.0,
             attempt = self.attempt,
             check,
             verdict = record.judged.name(),
@@ -518,7 +518,7 @@ impl Cx<'_> {
 
 pub fn outside_what_it_may_change(outside: &[&str]) -> String {
     format!(
-        "changed files outside what this task may change: {}. Undo those changes, or if the task really needs them, say so with `submit --outcome needs` so it can be split",
+        "changed files outside what this unit may change: {}. Undo those changes, or if the unit really needs them, say so with `submit --outcome needs` so it can be split",
         outside.join(", ")
     )
 }
@@ -536,11 +536,11 @@ fn judge_changes(may_change: &MayChange, changed: &[String]) -> CheckRecord {
             diffed_from: None,
         };
     }
-    let mut listed = String::from("Changed outside what this task may change:\n");
+    let mut listed = String::from("Changed outside what this unit may change:\n");
     for path in &outside {
         listed.push_str(&format!("  {path}\n"));
     }
-    listed.push_str("This task may change only:\n");
+    listed.push_str("This unit may change only:\n");
     for pattern in may_change.patterns() {
         listed.push_str(&format!("  {pattern}\n"));
     }

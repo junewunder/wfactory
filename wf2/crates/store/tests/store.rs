@@ -172,7 +172,7 @@ fn a_committed_transition_is_one_row_and_one_log_event_after_the_commit() {
             )
         );
         assert_eq!(row.detail, json!({"pid": 9}));
-        assert!(store.transitions("task", 4).unwrap().is_empty());
+        assert!(store.transitions("unit", 4).unwrap().is_empty());
     });
     let events = capture.0.lock().unwrap();
     assert_eq!(events.len(), 1);
@@ -236,22 +236,22 @@ fn an_illegal_transition_is_refused_and_writes_nothing() {
 }
 
 #[test]
-fn a_step_is_one_row_per_task_attempt_and_seq_and_a_submission_names_its_step() {
+fn a_step_is_one_row_per_unit_attempt_and_seq_and_a_submission_names_its_step() {
     let db = Db::new();
     let store = Store::open(&db.path, id(1)).unwrap();
     let conn = store.sql();
     conn.execute(
-        "INSERT INTO task (title, state, created_at) VALUES ('t', 'queued', 0)",
+        "INSERT INTO unit (title, state, created_at) VALUES ('t', 'queued', 0)",
         [],
     )
     .unwrap();
-    let step = "INSERT INTO effect (task, attempt, seq, kind, input, started_at) VALUES (1, 1, ?1, 'session', '{}', 0)";
+    let step = "INSERT INTO effect (unit, attempt, seq, kind, input, started_at) VALUES (1, 1, ?1, 'session', '{}', 0)";
     conn.execute(step, [0]).unwrap();
     conn.execute(step, [1]).unwrap();
     assert!(conn.execute(step, [1]).is_err());
     assert!(
         conn.execute(
-            "INSERT INTO effect (task, attempt, seq, kind, input, started_at) VALUES (9, 1, 0, 'x', '{}', 0)",
+            "INSERT INTO effect (unit, attempt, seq, kind, input, started_at) VALUES (9, 1, 0, 'x', '{}', 0)",
             [],
         )
         .is_err()
@@ -281,13 +281,13 @@ fn a_step_is_in_flight_until_its_result_is_written_and_the_result_is_written_onc
     let store = Store::open(&db.path, id(1)).unwrap();
     let conn = store.sql();
     conn.execute(
-        "INSERT INTO task (title, state, created_at) VALUES ('t', 'queued', 0)",
+        "INSERT INTO unit (title, state, created_at) VALUES ('t', 'queued', 0)",
         [],
     )
     .unwrap();
     let born_finished = conn
         .execute(
-            "INSERT INTO effect (task, attempt, seq, kind, input, result, ended_at, started_at) VALUES (1, 1, 0, 'x', '{}', '1', 0, 0)",
+            "INSERT INTO effect (unit, attempt, seq, kind, input, result, ended_at, started_at) VALUES (1, 1, 0, 'x', '{}', '1', 0, 0)",
             [],
         )
         .unwrap_err();
@@ -298,7 +298,7 @@ fn a_step_is_in_flight_until_its_result_is_written_and_the_result_is_written_onc
         "{born_finished}"
     );
     conn.execute(
-        "INSERT INTO effect (task, attempt, seq, kind, input, started_at) VALUES (1, 1, 0, 'x', '{}', 0)",
+        "INSERT INTO effect (unit, attempt, seq, kind, input, started_at) VALUES (1, 1, 0, 'x', '{}', 0)",
         [],
     )
     .unwrap();
@@ -340,19 +340,19 @@ fn a_step_is_in_flight_until_its_result_is_written_and_the_result_is_written_onc
 }
 
 #[test]
-fn a_task_holds_a_candidate_exactly_while_it_is_ready_to_land_landing_or_recalling() {
-    use machines::task::{State, holds_a_candidate};
+fn a_unit_holds_a_candidate_exactly_while_it_is_ready_to_land_landing_or_recalling() {
+    use machines::unit::{State, holds_a_candidate};
     use strum::IntoEnumIterator;
     let db = Db::new();
     let store = Store::open(&db.path, id(1)).unwrap();
     let conn = store.sql();
     conn.execute(
-        "INSERT INTO task (title, state, created_at) VALUES ('t', 'queued', 0)",
+        "INSERT INTO unit (title, state, created_at) VALUES ('t', 'queued', 0)",
         [],
     )
     .unwrap();
     conn.execute(
-        "INSERT INTO candidate (task, attempt, commit_sha, base, handed_at, checked, checks) VALUES (1, 1, 'c', 'b', 0, '{}', '[]')",
+        "INSERT INTO candidate (unit, attempt, commit_sha, base, handed_at, checked, checks) VALUES (1, 1, 'c', 'b', 0, '{}', '[]')",
         [],
     )
     .unwrap();
@@ -361,7 +361,7 @@ fn a_task_holds_a_candidate_exactly_while_it_is_ready_to_land_landing_or_recalli
         let holder = lease.map(|_| "lane");
         let set = |candidate: Option<i64>| {
             conn.execute(
-                "UPDATE task SET state = ?1, holder = ?2, lease_until = ?3, candidate = ?4 WHERE id = 1",
+                "UPDATE unit SET state = ?1, holder = ?2, lease_until = ?3, candidate = ?4 WHERE id = 1",
                 rusqlite::params![state.to_string(), holder, lease, candidate],
             )
         };

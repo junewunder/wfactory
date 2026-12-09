@@ -6,7 +6,7 @@ use std::process::Command;
 use std::time::{Duration, Instant};
 
 use serde_json::Value;
-use test_units::{OwnedUnits, own_units};
+use test_services::{OwnedServices, own_services};
 
 const WAIT: Duration = Duration::from_secs(120);
 const POLL: Duration = Duration::from_millis(250);
@@ -23,13 +23,13 @@ const RIGHT: [(&str, &str); 2] = [
 ];
 
 struct Kept {
-    _units: Option<OwnedUnits>,
+    _services: Option<OwnedServices>,
     _dir: tempfile::TempDir,
     root: PathBuf,
     repo: PathBuf,
 }
 
-fn runtime_unit_dir() -> PathBuf {
+fn runtime_service_dir() -> PathBuf {
     let runtime = std::env::var_os("XDG_RUNTIME_DIR").expect("a systemd user session");
     PathBuf::from(runtime).join("systemd").join("user")
 }
@@ -64,7 +64,7 @@ eval "$WF_SUBMIT --outcome done --report 'wrote $name'"
         std::fs::set_permissions(&worker, std::fs::Permissions::from_mode(0o755)).unwrap();
         std::fs::write(root.join("hold"), "").unwrap();
         let mut kept = Kept {
-            _units: None,
+            _services: None,
             _dir: dir,
             root,
             repo: seeded.repo,
@@ -72,12 +72,12 @@ eval "$WF_SUBMIT --outcome done --report 'wrote $name'"
         kept.json(&["schedule", "run", toy::FILE_UNWRITTEN]);
         let tail = kept.store_tail();
         let keeper = format!("wf-keeper-{tail}");
-        let unit_dir = runtime_unit_dir();
-        kept._units = Some(own_units(
+        let service_dir = runtime_service_dir();
+        kept._services = Some(own_services(
             &[format!("{keeper}.service"), format!("wf-{tail}-*")],
             &[
-                unit_dir.join(format!("{keeper}.service")),
-                unit_dir
+                service_dir.join(format!("{keeper}.service")),
+                service_dir
                     .join("default.target.wants")
                     .join(format!("{keeper}.service")),
             ],
@@ -102,7 +102,7 @@ eval "$WF_SUBMIT --outcome done --report 'wrote $name'"
             .args(args)
             .current_dir(&self.repo)
             .env_remove("WF_STATE_DIR")
-            .env("WF_UNIT_DIR", runtime_unit_dir())
+            .env("WF_SERVICE_DIR", runtime_service_dir())
             .env("WF_USAGE_FILE", self.root.join("usage.json"))
             .env("TOY_WORKER", self.root.join("worker.sh"));
         command
@@ -138,12 +138,12 @@ eval "$WF_SUBMIT --outcome done --report 'wrote $name'"
             .unwrap_or(Value::Null)
     }
 
-    fn task(&self, id: i64) -> Value {
+    fn unit(&self, id: i64) -> Value {
         self.json(&["tracker", "list"])
             .as_array()
             .unwrap()
             .iter()
-            .find(|task| task["id"] == id)
+            .find(|unit| unit["id"] == id)
             .cloned()
             .unwrap()
     }
@@ -189,7 +189,7 @@ fn kill(job: &str) {
 
 #[expect(
     clippy::disallowed_methods,
-    reason = "a test waiting on real units measures its deadline on the clock"
+    reason = "a test waiting on real services measures its deadline on the clock"
 )]
 fn until(kept: &Kept, what: &str, done: impl Fn() -> bool) {
     let started = Instant::now();
@@ -218,16 +218,16 @@ fn a_killed_lane_is_started_again_and_resumes_its_claim() {
     assert_eq!(up["new"], true, "{up}");
     until(&kept, "the session starts", || kept.started("slugify"));
     let first = kept.lane("lane-1");
-    assert_eq!(first["task"], 1, "{first}");
+    assert_eq!(first["unit"], 1, "{first}");
     kill(&job_of(&first));
     until(&kept, "lane-1 is started again", || {
         let line = kept.lane("lane-1");
         running(&line) && job_of(&line) != job_of(&first)
     });
     kept.release();
-    until(&kept, "the task lands", || kept.task(1)["state"] == "done");
+    until(&kept, "the unit lands", || kept.unit(1)["state"] == "done");
     assert_eq!(
-        kept.task(1)["attempt"],
+        kept.unit(1)["attempt"],
         1,
         "the restarted lane resumed the claim"
     );
@@ -282,14 +282,14 @@ fn down_lets_a_running_session_finish() {
     assert_eq!(down["now"], false, "{down}");
     std::thread::sleep(Duration::from_secs(5));
     assert!(!kept.closed(), "a session is still running");
-    assert_eq!(kept.task(1)["state"], "claimed");
+    assert_eq!(kept.unit(1)["state"], "claimed");
     kept.release();
     until(&kept, "the run closes", || kept.closed());
-    let task = kept.task(1);
+    let unit = kept.unit(1);
     assert_eq!(
-        (&task["state"], &task["attempt"]),
+        (&unit["state"], &unit["attempt"]),
         (&"done".into(), &1.into()),
-        "{task}"
+        "{unit}"
     );
 }
 
@@ -300,14 +300,14 @@ fn down_now_stops_the_session_keeps_its_work_and_does_not_count_the_attempt() {
     until(&kept, "the session starts", || kept.started("slugify"));
     kept.json(&["down", "--now"]);
     until(&kept, "the run closes", || kept.closed());
-    let task = kept.task(1);
+    let unit = kept.unit(1);
     assert_eq!(
-        (&task["state"], &task["attempt"]),
+        (&unit["state"], &unit["attempt"]),
         (&"queued".into(), &1.into()),
-        "{task}"
+        "{unit}"
     );
     assert_eq!(
-        kept.sql("SELECT count(*) FROM attempt_not_counted WHERE task = 1 AND attempt = 1"),
+        kept.sql("SELECT count(*) FROM attempt_not_counted WHERE unit = 1 AND attempt = 1"),
         1
     );
     assert_eq!(
@@ -339,13 +339,13 @@ fn changing_lanes_on_an_open_run_adds_and_removes_lanes() {
             .all(|lane| !running(&kept.lane(lane)))
     });
     assert!(running(&kept.lane("lane-1")), "lane-1 keeps its claim");
-    assert_eq!(kept.lane("lane-1")["task"], 1);
+    assert_eq!(kept.lane("lane-1")["unit"], 1);
     kept.json(&["down", "--now"]);
     until(&kept, "the run closes", || kept.closed());
 }
 
 #[test]
-fn a_keeper_unit_is_installed_once_and_left_alone_when_its_text_is_the_same() {
+fn a_keeper_service_is_installed_once_and_left_alone_when_its_text_is_the_same() {
     let kept = Kept::new(&["slugify"]);
     let first = kept.json(&["up", "--lanes", "1"]);
     assert_eq!(first["installed"], "new", "{first}");
@@ -354,7 +354,7 @@ fn a_keeper_unit_is_installed_once_and_left_alone_when_its_text_is_the_same() {
     kept.json(&["down", "--now"]);
     until(&kept, "the run closes", || kept.closed());
     assert!(
-        Path::new(&runtime_unit_dir())
+        Path::new(&runtime_service_dir())
             .join(format!("{}.service", first["keeper"].as_str().unwrap()))
             .exists()
     );
