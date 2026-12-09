@@ -18,7 +18,7 @@ use crate::needs::{CLAIMABLE, IN_FLIGHT};
 pub use crate::error::Error;
 pub use crate::types::{
     Candidate, CandidateId, Claim, GATE_NAME_RULE, GATE_PREFIX, Gate, HandOff, Need, Needed,
-    NewTask, On, Passed, Taken, Task, TaskId, Transition, Wait, is_gate_name,
+    NewTask, On, Passed, Taken, Task, TaskId, Transition, Wait, is_commit_id, is_gate_name,
 };
 
 pub const DEFAULT_MAX_ATTEMPTS: u32 = 3;
@@ -101,6 +101,7 @@ impl<'store> Tracker<'store> {
                 body,
                 kind,
                 needs: &[],
+                starts_from: None,
             },
             now,
         )
@@ -753,8 +754,7 @@ fn apply(
 const ATTEMPT: &str = "attempt";
 const CANDIDATE: &str = "candidate";
 
-const TASK_COLUMNS: &str =
-    "id, title, body, kind, state, attempt, holder, lease_until, created_at, refusals, candidate";
+const TASK_COLUMNS: &str = "id, title, body, kind, state, attempt, holder, lease_until, created_at, refusals, candidate, starts_from";
 
 const CANDIDATE_COLUMNS: &str = "id, task, attempt, commit_sha, base, handed_at, checked, checks, refusal, landed, put_backs, steps_from";
 
@@ -858,6 +858,7 @@ struct TaskRow {
     created_at: i64,
     refusals: i64,
     candidate: Option<i64>,
+    starts_from: Option<String>,
 }
 
 impl TaskRow {
@@ -874,6 +875,7 @@ impl TaskRow {
             created_at: row.get(8)?,
             refusals: row.get(9)?,
             candidate: row.get(10)?,
+            starts_from: row.get(11)?,
         })
     }
 
@@ -894,6 +896,7 @@ impl TaskRow {
             body: self.body,
             kind: self.kind,
             holder: self.holder,
+            starts_from: self.starts_from,
         })
     }
 }

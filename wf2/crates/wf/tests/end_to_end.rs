@@ -403,3 +403,82 @@ fn needs_and_gates_round_trip_through_the_binary() {
         "error: task 2 already needs gate:api-review\n"
     );
 }
+
+fn wf_in(dir: &Path, state_dir: &Path, args: &[&str]) -> Output {
+    Command::new(env!("CARGO_BIN_EXE_wf"))
+        .args(args)
+        .current_dir(dir)
+        .env("WF_STATE_DIR", state_dir)
+        .env("GIT_CEILING_DIRECTORIES", state_dir.parent().unwrap())
+        .output()
+        .unwrap()
+}
+
+fn git_in(dir: &Path, args: &[&str]) -> String {
+    let output = Command::new("git")
+        .args([
+            "-c",
+            "user.name=test",
+            "-c",
+            "user.email=test@localhost",
+            "-c",
+            "commit.gpgsign=false",
+        ])
+        .args(args)
+        .current_dir(dir)
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "git {args:?}: {output:?}");
+    String::from_utf8(output.stdout).unwrap().trim().to_owned()
+}
+
+#[test]
+fn add_from_resolves_the_rev_in_the_checkout_pins_it_and_show_says_where_the_task_starts() {
+    let temp = tempfile::tempdir().unwrap();
+    let state_dir = temp.path().join("state");
+    let repo = temp.path().join("repo");
+    let plain = temp.path().join("plain");
+    std::fs::create_dir_all(&plain).unwrap();
+    std::fs::create_dir_all(&repo).unwrap();
+    git_in(&repo, &["init", "-q"]);
+    std::fs::write(repo.join("a.txt"), "a").unwrap();
+    git_in(&repo, &["add", "-A"]);
+    git_in(&repo, &["commit", "-q", "-m", "begun"]);
+    let sha = git_in(&repo, &["rev-parse", "HEAD"]);
+    let stderr = |output: Output| {
+        assert!(!output.status.success(), "{output:?}");
+        String::from_utf8(output.stderr).unwrap()
+    };
+    let unresolved = stderr(wf_in(
+        &repo,
+        &state_dir,
+        &["tracker", "add", "t", "--from", "no-such-branch"],
+    ));
+    assert!(
+        unresolved.contains("--from \"no-such-branch\" does not resolve to a commit"),
+        "{unresolved}"
+    );
+    let outside = stderr(wf_in(
+        &plain,
+        &state_dir,
+        &["tracker", "add", "t", "--from", "HEAD"],
+    ));
+    assert!(outside.contains("not in a git checkout"), "{outside}");
+    let listed = wf_in(&repo, &state_dir, &["--json", "tracker", "list"]);
+    assert_eq!(String::from_utf8(listed.stdout).unwrap(), "[]\n");
+    let added = wf_in(
+        &repo,
+        &state_dir,
+        &["--json", "tracker", "add", "carry on", "--from", "HEAD"],
+    );
+    assert!(added.status.success(), "{added:?}");
+    let added: Value = serde_json::from_slice(&added.stdout).unwrap();
+    assert_eq!(added["starts_from"], sha.as_str());
+    assert_eq!(git_in(&repo, &["rev-parse", "refs/wf/start/t1"]), sha);
+    let shown = wf_in(&repo, &state_dir, &["tracker", "show", "1"]);
+    assert!(
+        String::from_utf8(shown.stdout)
+            .unwrap()
+            .contains(&format!("starts from: {sha}")),
+    );
+}

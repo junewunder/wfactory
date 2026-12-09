@@ -26,6 +26,7 @@ fn add(harness: &Harness, title: &str, needs: &[On]) -> TaskId {
                 body: "Make the greeting say hello, world.",
                 kind: "task",
                 needs,
+                starts_from: None,
             },
             harness.clock.now(),
         )

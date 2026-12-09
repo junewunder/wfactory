@@ -149,3 +149,7 @@ After the sleep above: tidy, the fences and `held_by` judged a claim by its leas
 ## Needs and gates are rows, and claiming skips a task with an unmet need
 
 A task can need another task done or a gate passed before it is claimed. Each need is a row, and the claim takes the oldest queued task with none unmet: a guard on data, not a state. A `blocked` state would be a second copy of what the need rows say, free to disagree with them the moment a need is met. A gate is a row, like a step: it has one transition, passed, written once with its note and never undone. A lane run until empty waits while work in flight may meet a need, and stops when only the owner can.
+
+## A task that starts from a commit stores the commit, not a branch made at add
+
+`tracker add --from` resolves the commit and stores its id on the task, and the first workspace step makes the task's branch there. Making the branch at add time would split one fact across two writes: a crash between inserting the task and creating the branch leaves a task that silently starts from the remote tip. A ref under `refs/wf/start/` keeps the commit from being collected until the task is done or dropped. A commit missing when the workspace is made escalates by name rather than falling back to the tip, because every later attempt would miss it the same way.

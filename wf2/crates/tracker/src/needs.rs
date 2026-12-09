@@ -4,7 +4,8 @@ use machines::task::State;
 use rusqlite::{Connection, OptionalExtension, Row, params};
 
 use crate::{
-    Error, Gate, Need, Needed, NewTask, On, Passed, TaskId, Tracker, is_gate_name, load, parse,
+    Error, Gate, Need, Needed, NewTask, On, Passed, TaskId, Tracker, is_commit_id, is_gate_name,
+    load, parse,
 };
 
 const NEED_COLUMNS: &str = "need.task, need.on_task, needed.title, needed.state, gate.name, gate.title, gate.passed_at IS NOT NULL";
@@ -19,15 +20,19 @@ impl Tracker<'_> {
         if new.kind.is_empty() {
             return Err(Error::EmptyKind);
         }
+        if let Some(commit) = new.starts_from.filter(|commit| !is_commit_id(commit)) {
+            return Err(Error::NotACommitId(commit.to_owned()));
+        }
         let change = self.begin()?;
         change.sql().execute(
-            "INSERT INTO task (title, body, kind, state, created_at) VALUES (?1, ?2, ?3, ?4, ?5)",
+            "INSERT INTO task (title, body, kind, state, created_at, starts_from) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
             params![
                 new.title,
                 new.body,
                 new.kind,
                 State::INITIAL.to_string(),
-                now.as_millisecond()
+                now.as_millisecond(),
+                new.starts_from
             ],
         )?;
         let id = TaskId(change.sql().last_insert_rowid());
@@ -41,6 +46,7 @@ impl Tracker<'_> {
             id = id.0,
             title = new.title,
             kind = new.kind,
+            starts_from = new.starts_from,
             "task.added"
         );
         for on in new.needs {

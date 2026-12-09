@@ -8,7 +8,7 @@ use crate::{BUSY_TIMEOUT, Error};
 
 const OPEN_RETRY: Duration = Duration::from_millis(20);
 
-pub const VERSION: i64 = 4;
+pub const VERSION: i64 = 5;
 
 pub const STORE_ID_KEY: &str = "store_id";
 
@@ -161,6 +161,16 @@ CREATE VIEW unmet_need AS
 PRAGMA user_version = 4;
 ";
 
+const VERSION_5: &str = "
+ALTER TABLE task ADD COLUMN starts_from TEXT
+  CHECK (starts_from IS NULL OR (length(starts_from) IN (40, 64) AND starts_from NOT GLOB '*[^0-9a-f]*'));
+CREATE TRIGGER task_keeps_where_it_starts BEFORE UPDATE OF starts_from ON task
+BEGIN
+  SELECT RAISE(ABORT, 'a task keeps the commit it starts from: add a new task to start from another');
+END;
+PRAGMA user_version = 5;
+";
+
 pub fn open(path: &Path, id_if_new: Uuid) -> Result<(Connection, Uuid), Error> {
     let tries = BUSY_TIMEOUT.as_millis() / OPEN_RETRY.as_millis();
     let mut tried = 0;
@@ -199,17 +209,24 @@ fn migrate(conn: &mut Connection, id_if_new: Uuid) -> Result<Uuid, Error> {
             tx.execute_batch(VERSION_2)?;
             tx.execute_batch(VERSION_3)?;
             tx.execute_batch(VERSION_4)?;
+            tx.execute_batch(VERSION_5)?;
         }
         1 => {
             tx.execute_batch(VERSION_2)?;
             tx.execute_batch(VERSION_3)?;
             tx.execute_batch(VERSION_4)?;
+            tx.execute_batch(VERSION_5)?;
         }
         2 => {
             tx.execute_batch(VERSION_3)?;
             tx.execute_batch(VERSION_4)?;
+            tx.execute_batch(VERSION_5)?;
         }
-        3 => tx.execute_batch(VERSION_4)?,
+        3 => {
+            tx.execute_batch(VERSION_4)?;
+            tx.execute_batch(VERSION_5)?;
+        }
+        4 => tx.execute_batch(VERSION_5)?,
         VERSION => {}
         found if found > VERSION => {
             return Err(Error::SchemaTooNew {
@@ -244,7 +261,7 @@ mod tests {
     use rusqlite::{Connection, params};
     use uuid::Uuid;
 
-    use super::{STORE_ID_KEY, VERSION, VERSION_1, VERSION_2, VERSION_3, open};
+    use super::{STORE_ID_KEY, VERSION, VERSION_1, VERSION_2, VERSION_3, VERSION_4, open};
 
     #[test]
     fn a_file_at_version_1_gains_the_candidate_table_and_keeps_its_tasks() {
@@ -449,5 +466,65 @@ mod tests {
             )
             .unwrap();
         assert_eq!((needs, gates), (0, 0));
+    }
+
+    #[test]
+    fn a_file_at_version_4_gains_where_a_task_starts_and_its_tasks_start_from_nothing_given() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("state.db");
+        let old = Connection::open(&path).unwrap();
+        for version in [VERSION_1, VERSION_2, VERSION_3, VERSION_4] {
+            old.execute_batch(version).unwrap();
+        }
+        old.execute(
+            "INSERT INTO meta (key, value) VALUES (?1, ?2)",
+            params![STORE_ID_KEY, Uuid::from_u128(7).to_string()],
+        )
+        .unwrap();
+        old.execute(
+            "INSERT INTO task (title, state, created_at) VALUES ('kept', 'queued', 0)",
+            [],
+        )
+        .unwrap();
+        drop(old);
+        let (conn, _) = open(&path, Uuid::from_u128(8)).unwrap();
+        let version: i64 = conn
+            .pragma_query_value(None, "user_version", |row| row.get(0))
+            .unwrap();
+        assert_eq!(version, VERSION);
+        let starts_from: Option<String> = conn
+            .query_row("SELECT starts_from FROM task", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(starts_from, None);
+    }
+
+    #[test]
+    fn a_task_starts_from_a_full_commit_id_written_once() {
+        let (_dir, conn) = fresh();
+        let sha = "0123456789abcdef0123456789abcdef01234567";
+        for refused_sha in ["main", "0123456", &sha.to_uppercase()] {
+            assert!(
+                refused(
+                    &conn,
+                    &format!(
+                        "INSERT INTO task (title, state, created_at, starts_from) VALUES ('c', 'queued', 0, '{refused_sha}')"
+                    )
+                )
+                .contains("CHECK"),
+                "{refused_sha}"
+            );
+        }
+        conn.execute(
+            "INSERT INTO task (title, state, created_at, starts_from) VALUES ('c', 'queued', 0, ?1)",
+            params![sha],
+        )
+        .unwrap();
+        assert!(
+            refused(
+                &conn,
+                "UPDATE task SET starts_from = NULL WHERE title = 'c'"
+            )
+            .contains("keeps the commit it starts from")
+        );
     }
 }

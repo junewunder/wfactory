@@ -28,6 +28,8 @@ struct WorkspaceInput<'a> {
     branch: &'a str,
     #[serde(skip_serializing_if = "Option::is_none")]
     from_candidate: Option<FromCandidate>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    starts_from: Option<&'a str>,
 }
 
 #[derive(Serialize)]
@@ -57,13 +59,16 @@ impl Cx<'_> {
         let start = from_candidate
             .as_ref()
             .map(|candidate| candidate.commit.clone());
+        let starts_from = self.task.starts_from.clone();
         let input = WorkspaceInput {
             remote: &repo.remote,
             branch: &repo.branch,
             from_candidate,
+            starts_from: starts_from.as_deref(),
         };
         self.step("workspace", &input, |cx, in_flight| {
-            let workspace = cx.make_workspace(in_flight.resuming, start.as_deref())?;
+            let workspace =
+                cx.make_workspace(in_flight.resuming, start.as_deref(), starts_from.as_deref())?;
             cx.prepare(&workspace)?;
             Ok(workspace)
         })
@@ -165,7 +170,12 @@ impl Cx<'_> {
         Ok(())
     }
 
-    fn make_workspace(&self, resuming: bool, start: Option<&str>) -> Result<Workspace, Error> {
+    fn make_workspace(
+        &self,
+        resuming: bool,
+        start: Option<&str>,
+        starts_from: Option<&str>,
+    ) -> Result<Workspace, Error> {
         let git = self.git();
         let root = &self.repo.root;
         let branch = task_branch(self.task.id);
@@ -199,8 +209,24 @@ impl Cx<'_> {
                     .ran(root, &["rev-parse", "--verify", "--quiet", &local])?
                     .code
                     == Some(0);
-                if !exists {
-                    git.run(root, &["branch", &branch, &upstream])?;
+                match starts_from {
+                    _ if exists => {}
+                    Some(commit) => {
+                        let present = git
+                            .ran(root, &["cat-file", "-e", &format!("{commit}^{{commit}}")])?
+                            .code
+                            == Some(0);
+                        if !present {
+                            return Err(Error::StartMissing {
+                                task: self.task.id,
+                                commit: commit.to_owned(),
+                            });
+                        }
+                        git.run(root, &["branch", &branch, commit])?;
+                    }
+                    None => {
+                        git.run(root, &["branch", &branch, &upstream])?;
+                    }
                 }
             }
         }

@@ -330,3 +330,9 @@ pub const CANDIDATE_REFS: &str = "refs/wf/candidate/";
 pub fn candidate_ref(task: TaskId, attempt: u32) -> String {
     format!("{CANDIDATE_REFS}t{task}.a{attempt}")
 }
+
+pub const START_REFS: &str = "refs/wf/start/";
+
+pub fn start_ref(task: TaskId) -> String {
+    format!("{START_REFS}t{task}")
+}

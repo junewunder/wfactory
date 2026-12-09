@@ -11,6 +11,10 @@ pub enum Error {
     EmptyTitle,
     #[error("a task needs a kind that is not empty")]
     EmptyKind,
+    #[error(
+        "a task starts from a full commit id, 40 or 64 lowercase hex digits, and {0:?} is not one: resolve it in the checkout first"
+    )]
+    NotACommitId(String),
     #[error(transparent)]
     Illegal(#[from] Illegal),
     #[error("task {id}: attempt {attempt} no longer holds it (now at attempt {current}, {state})")]

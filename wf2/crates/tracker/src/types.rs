@@ -33,6 +33,7 @@ pub struct Task {
     pub created_at: Timestamp,
     pub refusals: u32,
     pub candidate: Option<CandidateId>,
+    pub starts_from: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize)]
@@ -247,4 +248,12 @@ pub struct NewTask<'a> {
     pub body: &'a str,
     pub kind: &'a str,
     pub needs: &'a [On],
+    pub starts_from: Option<&'a str>,
+}
+
+pub fn is_commit_id(text: &str) -> bool {
+    matches!(text.len(), 40 | 64)
+        && text
+            .chars()
+            .all(|c| c.is_ascii_digit() || ('a'..='f').contains(&c))
 }

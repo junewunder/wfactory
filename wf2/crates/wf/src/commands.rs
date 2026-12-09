@@ -139,7 +139,9 @@ fn execute_tracker(
             body,
             kind,
             needs,
+            from,
         } => {
+            let start = from.as_deref().map(resolve_start).transpose()?;
             let (id, needs) = tracker(state_dir, now, |tracker| {
                 let id = tracker.add_task(
                     &NewTask {
@@ -147,16 +149,21 @@ fn execute_tracker(
                         body,
                         kind,
                         needs,
+                        starts_from: start.as_ref().map(|start| start.commit.as_str()),
                     },
                     now,
                 )?;
                 Ok((id, tracker.needs(id)?))
             })?;
+            if let Some(start) = &start {
+                pin_start(start, id)?;
+            }
             out.show(&Added {
                 id,
                 title: title.clone(),
                 kind: kind.clone(),
                 needs,
+                starts_from: start.map(|start| start.commit),
             })
         }
         TrackerCommand::List { state } => {
@@ -278,6 +285,48 @@ fn execute_tracker(
     }
 }
 
+struct Start {
+    checkout: PathBuf,
+    commit: String,
+}
+
+fn resolve_start(rev: &str) -> anyhow::Result<Start> {
+    let checkout = crate::logging::git_toplevel().context(
+        "--from names a commit in the factory's checkout, and this directory is not in a git checkout: run tracker add from the checkout the lanes work",
+    )?;
+    let resolved = std::process::Command::new("git")
+        .args(["rev-parse", "--verify", "--quiet", "--end-of-options"])
+        .arg(format!("{rev}^{{commit}}"))
+        .current_dir(&checkout)
+        .output()
+        .with_context(|| format!("cannot run git in {}", checkout.display()))?;
+    let commit = String::from_utf8_lossy(&resolved.stdout).trim().to_owned();
+    if !resolved.status.success() || commit.is_empty() {
+        anyhow::bail!(
+            "--from {rev:?} does not resolve to a commit in {}: name a branch, tag or commit id that git rev-parse finds there",
+            checkout.display()
+        );
+    }
+    Ok(Start { checkout, commit })
+}
+
+fn pin_start(start: &Start, id: TaskId) -> anyhow::Result<()> {
+    let name = lane::start_ref(id);
+    let pinned = std::process::Command::new("git")
+        .args(["update-ref", &name, &start.commit])
+        .current_dir(&start.checkout)
+        .output()
+        .with_context(|| format!("cannot run git in {}", start.checkout.display()))?;
+    if !pinned.status.success() {
+        anyhow::bail!(
+            "task {id} was added to start from {}, but writing {name} to keep that commit failed: {}",
+            start.commit,
+            String::from_utf8_lossy(&pinned.stderr).trim()
+        );
+    }
+    Ok(())
+}
+
 pub fn open_store(state_dir: &Path, now: Timestamp) -> anyhow::Result<Store> {
     let path = state_dir.join(DATABASE_FILE);
     Store::open(&path, crate::uuid_v7(now))
@@ -346,11 +395,17 @@ struct Added {
     title: String,
     kind: String,
     needs: Vec<Need>,
+    starts_from: Option<String>,
 }
 
 impl Render for Added {
     fn human(&self) -> String {
         let mut lines = vec![format!("added task {}: {}", self.id, self.title)];
+        lines.extend(
+            self.starts_from
+                .iter()
+                .map(|commit| format!("starts from {commit}")),
+        );
         lines.extend(self.needs.iter().map(need_line));
         lines.join("\n")
     }
@@ -587,6 +642,9 @@ impl Render for Shown {
             format!("kind: {}", self.task.kind),
             format!("created: {}", self.task.created_at),
         ];
+        if let Some(commit) = &self.task.starts_from {
+            lines.push(format!("starts from: {commit}"));
+        }
         lines.extend(self.needs.iter().map(need_line));
         if !self.task.body.is_empty() {
             lines.push(String::new());

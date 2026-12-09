@@ -264,6 +264,12 @@ pub enum TrackerCommand {
             help = "A task id that must be done, or a gate that must be passed, before this task can be claimed; repeat for more"
         )]
         needs: Vec<On>,
+        #[arg(
+            long,
+            value_name = "REV",
+            help = "Start the task's first work tree at this commit of the factory's checkout, such as a branch an older harness left, instead of the remote branch's tip"
+        )]
+        from: Option<String>,
     },
     #[command(
         about = "Hold a task back until another task is done or a gate is passed",

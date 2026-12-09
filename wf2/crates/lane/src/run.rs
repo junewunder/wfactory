@@ -46,6 +46,9 @@ pub fn settle_of(ended: &Result<Outcome, Stop>) -> Settle {
         ) => Settle::Escalate {
             reason: stop.to_string(),
         },
+        Err(stop @ Stop::Broken(Error::StartMissing { .. })) => Settle::Escalate {
+            reason: stop.to_string(),
+        },
         Err(stop @ Stop::Broken(_)) => Settle::Release {
             reason: stop.to_string(),
         },
@@ -221,6 +224,17 @@ mod tests {
                 },
             ),
             (Err(Stop::ClaimLost), Settle::Nothing),
+            (
+                Err(Stop::Broken(crate::Error::StartMissing {
+                    task: tracker::TaskId(3),
+                    commit: text("0123"),
+                })),
+                Settle::Escalate {
+                    reason: text(
+                        "task 3 starts from commit 0123, which is not in the checkout: fetch it, or drop the task and add it again with a --from that resolves here",
+                    ),
+                },
+            ),
             (
                 Err(Stop::NoProgram {
                     kind: text("review"),

@@ -15,7 +15,8 @@ use crate::run::{Settled, run};
 use crate::session::left_work_message;
 use crate::workspace::{holders, is_work_tree_root, remove_work_tree};
 use crate::{
-    CANDIDATE_REFS, Cx, Error, LANDING_DIR, LANE_ACTOR, Outcome, Program, Setup, Stop, WORK_DIR,
+    CANDIDATE_REFS, Cx, Error, LANDING_DIR, LANE_ACTOR, Outcome, Program, START_REFS, Setup, Stop,
+    WORK_DIR,
 };
 
 pub const LANES_DIR: &str = "lanes";
@@ -85,9 +86,12 @@ impl StepTag {
 }
 
 pub fn task_of_ref(name: &str) -> Option<TaskId> {
-    let digits = match name.strip_prefix(CANDIDATE_REFS) {
-        Some(rest) => rest.strip_prefix('t')?.split_once(".a")?.0,
-        None => name.strip_prefix("refs/heads/wf/task-")?,
+    let digits = if let Some(rest) = name.strip_prefix(CANDIDATE_REFS) {
+        rest.strip_prefix('t')?.split_once(".a")?.0
+    } else if let Some(rest) = name.strip_prefix(START_REFS) {
+        rest.strip_prefix('t')?
+    } else {
+        name.strip_prefix("refs/heads/wf/task-")?
     };
     Some(TaskId(digits.parse().ok()?))
 }
@@ -221,6 +225,7 @@ pub fn tidy(setup: &mut Setup<'_>) -> Result<Tidied, Error> {
             "for-each-ref",
             "--format=%(refname)",
             CANDIDATE_REFS,
+            START_REFS,
             "refs/heads/wf/",
         ],
     )?;
@@ -485,6 +490,7 @@ mod tests {
             created_at: Timestamp::UNIX_EPOCH,
             refusals: 0,
             candidate: None,
+            starts_from: None,
         }]
     }
 
@@ -520,6 +526,8 @@ mod tests {
             Some(TaskId(12))
         );
         assert_eq!(super::task_of_ref("refs/heads/wf/task-7"), Some(TaskId(7)));
+        assert_eq!(super::task_of_ref("refs/wf/start/t9"), Some(TaskId(9)));
+        assert_eq!(super::task_of_ref("refs/wf/start/9"), None);
         assert_eq!(super::task_of_ref("refs/heads/wf/task-7x"), None);
         assert_eq!(super::task_of_ref("refs/heads/main"), None);
     }

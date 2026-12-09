@@ -37,6 +37,7 @@ fn add(tracker: &mut Tracker<'_>, title: &str, needs: &[On]) -> TaskId {
                 body: "",
                 kind: "task",
                 needs,
+                starts_from: None,
             },
             at(0),
         )
@@ -190,6 +191,7 @@ fn a_need_on_nothing_on_itself_twice_or_closing_a_loop_is_refused_by_name() {
                     body: "",
                     kind: "task",
                     needs: &[On::Task(a), On::Task(TaskId(42))],
+                    starts_from: None,
                 },
                 at(0),
             )
