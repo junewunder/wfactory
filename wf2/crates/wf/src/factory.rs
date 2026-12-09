@@ -17,7 +17,7 @@ use crate::commands::open_store;
 use crate::mcp::{Server, SessionTool, check_tool_names};
 use crate::output::{Output, Render};
 
-pub const DEFAULT_MODEL: &str = "sonnet";
+pub const DEFAULT_MODEL: &str = "opus";
 
 pub struct Factory {
     name: String,
@@ -392,5 +392,21 @@ mod tests {
         let env = Factory::new("f").env("CARGO_BUILD_JOBS", "6").passed_env();
         assert_eq!(env["CARGO_BUILD_JOBS"], "6");
         assert!(env.contains_key("PATH"));
+    }
+
+    #[test]
+    fn sessions_run_on_opus_unless_the_factory_names_another_worker() {
+        let env = lane::SessionEnv {
+            submit_command: vec![String::from("wf"), String::from("submit")],
+            may_run: Vec::new(),
+            workspace: std::path::PathBuf::from("/work"),
+            tools_command: None,
+        };
+        let command = Factory::new("f").worker.command("Fix it.", &env);
+        let model = command
+            .windows(2)
+            .find(|pair| pair[0] == "--model")
+            .map(|pair| pair[1].as_str());
+        assert_eq!(model, Some("opus"), "{command:?}");
     }
 }
