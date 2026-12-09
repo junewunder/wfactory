@@ -301,7 +301,7 @@ test("the daemon's service: a manager that says every unit needs a reload reload
 case "$1" in
   daemon-reload) echo reload >> "${log}" ;;
   show) for u; do :; done
-    if [ -f "${units}/$u" ]; then printf 'LoadState=loaded\\nFragmentPath=%s\\nNeedDaemonReload=yes\\n' "${units}/$u"
+    if [ -z "$OLD_SYSTEMD" ] && [ -f "${units}/$u" ]; then printf 'LoadState=loaded\\nFragmentPath=%s\\nNeedDaemonReload=yes\\n' "${units}/$u"
     else printf 'LoadState=not-found\\nFragmentPath=\\nNeedDaemonReload=no\\n'; fi ;;
 esac
 exit 0
@@ -316,7 +316,12 @@ exit 0
     assert.equal(reloads(), 0, "nor one written as it was");
     platform.installService(n, "a test service", ["sleep", "301"], { PATH });
     assert.equal(reloads(), 1, "a changed one is reloaded");
+    // An older systemd keeps saying not-found for a unit it looked for before its file was there.
+    process.env.OLD_SYSTEMD = "1";
+    platform.installService(name("svc259old"), "a test service", ["sleep", "300"], { PATH });
+    assert.equal(reloads(), 2, "a new one the manager still can't find is reloaded");
   } finally {
+    delete process.env.OLD_SYSTEMD;
     for (const [k, v] of Object.entries(was)) { if (v === undefined) delete process.env[k]; else process.env[k] = v; }
   }
 });
