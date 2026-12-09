@@ -22,7 +22,7 @@ mod tests {
     use std::path::{Path, PathBuf};
 
     use super::Script;
-    use crate::session::{SessionEnv, Worker};
+    use crate::session::{SessionEnv, SessionStart, Worker, WorkerChoice};
 
     #[test]
     fn a_script_runs_its_command_as_given_and_reads_no_transcript() {
@@ -34,6 +34,10 @@ mod tests {
             may_run: Vec::new(),
             workspace: PathBuf::from("/work"),
             tools_command: None,
+            choice: WorkerChoice::default(),
+            session: SessionStart::Fresh {
+                id: String::from("s1"),
+            },
         };
         assert_eq!(script.command("the prompt", &env), ["./agent.sh", "--fast"]);
         assert_eq!(script.read(Path::new("/nowhere")), Default::default());

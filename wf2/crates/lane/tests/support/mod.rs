@@ -23,6 +23,7 @@ use uuid::Uuid;
 pub const STORE_ID: u128 = 0x0190_0000_0000_7000_8000_0000_0000_1a4e;
 pub const GREETING: &str = "greeting.txt";
 pub const TTL: SignedDuration = SignedDuration::from_mins(30);
+pub const CLAUDE_PROJECTS: &str = "claude-projects";
 
 pub fn start() -> Timestamp {
     Timestamp::from_second(1_800_000_000).unwrap()
@@ -152,6 +153,7 @@ impl Harness {
             &["clone", "-q", origin.to_str().unwrap(), "factory"],
         );
         let db = state_dir.join("state.db");
+        let projects_dir = Some(dir.path().join(CLAUDE_PROJECTS));
         let harness = Harness {
             dir,
             origin,
@@ -160,7 +162,10 @@ impl Harness {
             db,
             os: Arc::new(Scripted::new()),
             clock: Arc::new(VirtualClock::new(start())),
-            worker: ClaudeCode::new("haiku"),
+            worker: ClaudeCode {
+                projects_dir,
+                ..ClaudeCode::new("haiku")
+            },
             sessions: Arc::new(Mutex::new(VecDeque::new())),
             checks: Arc::new(Mutex::new(BTreeMap::new())),
         };
@@ -270,8 +275,10 @@ impl Harness {
         let checks = self.checks.clone();
         let clock = self.clock.clone();
         let db = self.db.clone();
+        let projects = self.dir.path().join(CLAUDE_PROJECTS);
         self.os.on_start(move |spec| {
             if spec.command.first().map(String::as_str) == Some("claude") {
+                keep_transcript(&projects, spec);
                 let plan = sessions
                     .lock()
                     .unwrap()
@@ -284,6 +291,26 @@ impl Harness {
             }
         });
     }
+}
+
+fn keep_transcript(projects: &Path, spec: &JobSpec) {
+    let Some(at) = spec.command.iter().position(|arg| arg == "--session-id") else {
+        return;
+    };
+    let dir = projects.join(lane::project_dir_name(&spec.dir));
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join(format!("{}.jsonl", spec.command[at + 1])), "{}\n").unwrap();
+}
+
+pub fn arg_after<'a>(spec: &'a JobSpec, flag: &str) -> Option<&'a str> {
+    spec.command
+        .iter()
+        .position(|arg| arg == flag)
+        .map(|at| spec.command[at + 1].as_str())
+}
+
+pub fn prompt_of(spec: &JobSpec) -> String {
+    std::fs::read_to_string(&spec.env["WF_PROMPT_FILE"]).unwrap()
 }
 
 fn act(plan: &SessionPlan, spec: &JobSpec, db: &Path, now: Timestamp) {
@@ -363,6 +390,8 @@ pub fn ask(prompt: &str) -> Ask {
         slots: Vec::new(),
         may_run: vec![run_check("tests", "cargo test")],
         read_first: Vec::new(),
+        worker: None,
+        continues: None,
         silent_after: None,
     }
 }
@@ -388,9 +417,9 @@ pub fn greeting_checks() -> Vec<Check> {
 
 pub fn outcome_of(said: Said) -> Result<Outcome, Said> {
     match said {
-        Said::Cant { why } => Ok(Outcome::Cant { why }),
-        Said::Needs { question } => Ok(Outcome::Needs { question }),
-        Said::HandsBack { why } => Ok(Outcome::HandedBack { why }),
+        Said::Cant { why, .. } => Ok(Outcome::Cant { why }),
+        Said::Needs { question, .. } => Ok(Outcome::Needs { question }),
+        Said::HandsBack { why, .. } => Ok(Outcome::HandedBack { why }),
         Said::Silent => Ok(Outcome::HandedBack {
             why: String::from("the session ended without a word"),
         }),

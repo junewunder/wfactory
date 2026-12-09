@@ -131,7 +131,7 @@ impl Cx<'_> {
     }
 }
 
-fn write_gathered(work_tree: &Path, name: &str, content: &str) -> Result<(), Error> {
+pub(crate) fn write_gathered(work_tree: &Path, name: &str, content: &str) -> Result<(), Error> {
     let dir = gathered_dir(work_tree);
     let io = |what, path: &Path| {
         let path = path.to_path_buf();

@@ -1,0 +1,321 @@
+use std::path::Path;
+
+use jiff::SignedDuration;
+use serde::{Deserialize, Serialize};
+
+use crate::gather::{GATHERED_DIR, Gathered, read_first_section, write_gathered};
+use crate::session::{
+    Ask, Candidate, DEFAULT_SILENT_AFTER, Worked, WorkerAsk, WorkerChoice, shell_join,
+};
+use crate::submit::Submitted;
+use crate::tools::{SUBMIT_TOOL, served_name};
+use crate::wait::ended_in_words;
+use crate::workspace::Workspace;
+use crate::{Cx, Error, Stop};
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReviewAsk {
+    pub prompt: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub read_first: Vec<Gathered>,
+    pub time_limit: SignedDuration,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub worker: Option<WorkerChoice>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct ReviewStep {
+    #[serde(flatten)]
+    pub ask: ReviewAsk,
+    pub commit: String,
+}
+
+impl ReviewStep {
+    pub fn as_ask(&self) -> Ask {
+        Ask {
+            prompt: self.ask.prompt.clone(),
+            time_limit: self.ask.time_limit,
+            memory_max: None,
+            memory_needed: None,
+            slots: Vec::new(),
+            may_run: Vec::new(),
+            read_first: self.ask.read_first.clone(),
+            worker: Some(self.choice()),
+            continues: None,
+            silent_after: None,
+        }
+    }
+
+    fn choice(&self) -> WorkerChoice {
+        self.ask.worker.clone().unwrap_or_default().read_only()
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "reviewed", rename_all = "snake_case")]
+pub enum Reviewed {
+    Pass { report: String },
+    Fix { findings: String },
+    NoVerdict { why: String },
+}
+
+impl Reviewed {
+    pub fn name(&self) -> &'static str {
+        match self {
+            Reviewed::Pass { .. } => "pass",
+            Reviewed::Fix { .. } => "fix",
+            Reviewed::NoVerdict { .. } => "no_verdict",
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+struct ReviewRecord {
+    #[serde(flatten)]
+    reviewed: Reviewed,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    job: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    diffed_from: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    session: Option<String>,
+}
+
+pub const REVIEW_FOOTER: &str = "
+
+---
+You are reviewing this work, not changing it: you cannot edit files, and a change you make anyway is undone and the review counts for nothing. When you have read the change, end the review by running exactly one of these commands, then stop:
+- `{submit} --outcome pass --report \"<what you checked>\"` if the work is right as it is.
+- `{submit} --outcome fix --report \"<each finding: where, what is wrong, and why>\"` if it needs changes before it lands.
+Submitting ends the review: once you have submitted, do nothing more and stop.";
+
+pub const REVIEW_TOOLS_FOOTER: &str = "
+
+---
+You are reviewing this work, not changing it: you cannot edit files, and a change you make anyway is undone and the review counts for nothing. When you have read the change, end the review by calling the `submit` tool ({submit_tool}) once, then stop. Its `outcome` is one of:
+- `pass` if the work is right as it is; `report` says what you checked.
+- `fix` if it needs changes before it lands; `report` gives each finding: where, what is wrong, and why.
+Submitting ends the review: once you have submitted, do nothing more and stop.";
+
+pub fn review_prompt(asked: &str, change: &str, tools: bool, submit_command: &[String]) -> String {
+    let footer = match tools {
+        true => REVIEW_TOOLS_FOOTER.replace("{submit_tool}", &served_name(SUBMIT_TOOL)),
+        false => REVIEW_FOOTER.replace("{submit}", &shell_join(submit_command)),
+    };
+    format!("{asked}{change}{footer}")
+}
+
+pub const DIFF_IN_PROMPT_MAX: usize = 64 * 1024;
+pub const REVIEW_DIFF: &str = "review.diff";
+pub const REVIEWS_DIR: &str = "reviews";
+
+pub fn change_section(commit: &str, diffed_from: &str, shown: &str) -> String {
+    format!(
+        "\n\n## The change under review\n\nCommit {commit}, against {diffed_from}, where it meets the branch it lands on. The work tree you are in holds it.\n\n{shown}\n"
+    )
+}
+
+pub const NOT_AT_THE_CANDIDATE: &str =
+    "the work tree is not clean at the candidate, so a reviewer would read something else";
+
+impl Cx<'_> {
+    pub fn review(
+        &mut self,
+        workspace: &Workspace,
+        candidate: &Candidate,
+        ask: &ReviewAsk,
+    ) -> Result<Reviewed, Stop> {
+        let step = ReviewStep {
+            ask: ask.clone(),
+            commit: candidate.commit().to_owned(),
+        };
+        let record: ReviewRecord = self.step("review", &step, |cx, in_flight| {
+            cx.run_review(workspace, &step, in_flight)
+        })?;
+        Ok(record.reviewed)
+    }
+
+    fn run_review(
+        &mut self,
+        workspace: &Workspace,
+        step: &ReviewStep,
+        in_flight: crate::journal::InFlight,
+    ) -> Result<ReviewRecord, Stop> {
+        let git = self.git();
+        let dir = &workspace.path;
+        let at_candidate = |cx: &Self| -> Result<bool, Error> {
+            Ok(cx.git().head(dir)? == step.commit && cx.git().is_clean(dir)?)
+        };
+        if !in_flight.resuming && !at_candidate(self)? {
+            let record = ReviewRecord {
+                reviewed: Reviewed::NoVerdict {
+                    why: String::from(NOT_AT_THE_CANDIDATE),
+                },
+                job: None,
+                diffed_from: None,
+                session: None,
+            };
+            self.log_review(&record, in_flight.effect);
+            return Ok(record);
+        }
+        let diffed_from = self.own_changes_start(&workspace.base, &step.commit)?;
+        let diff = git
+            .run(&self.repo.root, &["diff", &diffed_from, &step.commit])
+            .map_err(Error::from)?;
+        let asked = format!(
+            "{}{}",
+            step.ask.prompt,
+            read_first_section(&step.ask.read_first)
+        );
+        let shown = match diff.len() <= DIFF_IN_PROMPT_MAX {
+            true => format!("```diff\n{diff}\n```"),
+            false => {
+                write_gathered(dir, REVIEW_DIFF, &diff)?;
+                let stat = git
+                    .run(
+                        &self.repo.root,
+                        &["diff", "--stat", &diffed_from, &step.commit],
+                    )
+                    .map_err(Error::from)?;
+                format!(
+                    "The diff is {} bytes, too long to show here: read it at `{}/{REVIEW_DIFF}`. What it changes:\n\n```\n{stat}\n```",
+                    diff.len(),
+                    GATHERED_DIR
+                )
+            }
+        };
+        let change = change_section(&step.commit, &diffed_from, &shown);
+        let submit_command = self.settings.submit_command.clone();
+        let worked: Worked = self.run_worker(
+            dir,
+            &WorkerAsk {
+                prompt: &|tools| review_prompt(&asked, &change, tools, &submit_command),
+                time_limit: step.ask.time_limit,
+                memory_max: None,
+                memory_needed: None,
+                slots: &[],
+                may_run: &[],
+                silent_after: DEFAULT_SILENT_AFTER,
+                choice: step.choice(),
+                continues: None,
+            },
+            in_flight,
+        )?;
+        let changed = self.reviewer_changed(dir, &step.commit, in_flight.seq)?;
+        let reviewed = if let Some(changed) = changed {
+            git.restore(dir, &step.commit).map_err(Error::from)?;
+            Reviewed::NoVerdict {
+                why: format!(
+                    "the reviewer changed the work tree, which a review only reads, so its changes were undone:\n{changed}"
+                ),
+            }
+        } else {
+            match &worked.submitted {
+                Some((Submitted::Pass, report)) => Reviewed::Pass {
+                    report: report.clone(),
+                },
+                Some((Submitted::Fix, findings)) => Reviewed::Fix {
+                    findings: findings.clone(),
+                },
+                Some((other, _)) => Reviewed::NoVerdict {
+                    why: format!("the reviewer submitted {}, not pass or fix", other.stored()),
+                },
+                None if worked.waited.silent => Reviewed::NoVerdict {
+                    why: String::from("the reviewer fell silent without submitting pass or fix"),
+                },
+                None if worked.ended_well() => Reviewed::NoVerdict {
+                    why: String::from("the reviewer ended without submitting pass or fix"),
+                },
+                None => Reviewed::NoVerdict {
+                    why: ended_in_words(&worked.waited, step.ask.time_limit),
+                },
+            }
+        };
+        let record = ReviewRecord {
+            reviewed,
+            job: Some(worked.waited.job.id.0),
+            diffed_from: Some(diffed_from),
+            session: Some(worked.session.id().to_owned()),
+        };
+        self.log_review(&record, in_flight.effect);
+        Ok(record)
+    }
+
+    fn reviewer_changed(
+        &self,
+        dir: &Path,
+        commit: &str,
+        seq: u32,
+    ) -> Result<Option<String>, Error> {
+        let marker = self
+            .state_dir
+            .join(REVIEWS_DIR)
+            .join(format!("{}.changed", self.tag(seq)));
+        let io = |what: &'static str, path: &Path| {
+            let path = path.to_path_buf();
+            move |source| Error::Io { what, path, source }
+        };
+        match std::fs::read_to_string(&marker) {
+            Ok(changed) => return Ok(Some(changed)),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(source) => return Err(io("read", &marker)(source)),
+        }
+        let git = self.git();
+        let mut changed = git.run(dir, &["status", "--porcelain"])?;
+        let head = git.head(dir)?;
+        if head != commit {
+            changed.push_str(&format!("\nHEAD moved from {commit} to {head}"));
+        }
+        if changed.trim().is_empty() {
+            return Ok(None);
+        }
+        if let Some(parent) = marker.parent() {
+            std::fs::create_dir_all(parent).map_err(io("create", parent))?;
+        }
+        std::fs::write(&marker, &changed).map_err(io("write", &marker))?;
+        Ok(Some(changed))
+    }
+
+    fn log_review(&self, record: &ReviewRecord, effect: i64) {
+        tracing::info!(
+            name: "review.ended",
+            task = self.task.id.0,
+            attempt = self.attempt,
+            effect,
+            reviewed = record.reviewed.name(),
+            job = record.job,
+            session = record.session.as_deref(),
+            diffed_from = record.diffed_from,
+            "review.ended"
+        );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{change_section, review_prompt};
+
+    #[test]
+    fn the_review_prompt_offers_only_pass_and_fix_and_says_it_only_reads() {
+        let change = change_section("abc", "def", "```diff\n+x\n```");
+        let tools = review_prompt("Review it.", &change, true, &[]);
+        assert!(
+            tools.contains("calling the `submit` tool (mcp__wf__submit)"),
+            "{tools}"
+        );
+        assert!(
+            tools.contains("`pass`") && tools.contains("`fix`"),
+            "{tools}"
+        );
+        assert!(!tools.contains("`done`"), "{tools}");
+        assert!(tools.contains("```diff\n+x\n```"), "{tools}");
+        let words = vec![String::from("wf"), String::from("submit")];
+        let command = review_prompt("Review it.", &change, false, &words);
+        assert!(
+            command.contains("`wf submit --outcome fix --report"),
+            "{command}"
+        );
+        assert!(command.contains("not changing it"), "{command}");
+        assert!(!command.contains('{'), "{command}");
+    }
+}
