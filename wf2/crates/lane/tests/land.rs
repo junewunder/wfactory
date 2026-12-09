@@ -142,7 +142,7 @@ fn a_conflict_is_refused_with_the_tree_clean_and_the_branch_at_the_candidate() {
 #[test]
 fn a_landing_check_that_fails_is_refused_and_nothing_is_pushed() {
     let harness = Harness::new();
-    harness.check_ends("suite", vec![exited(1)]);
+    harness.check_fails_on_the_work_only("suite", 1);
     let before = remote_head(&harness);
     let landing = land_after_gate(&harness, || {}, &landing_checks());
     let Err(Refusal::Failed(findings)) = landing.landed else {
@@ -151,6 +151,23 @@ fn a_landing_check_that_fails_is_refused_and_nothing_is_pushed() {
     assert_eq!((findings.check.as_str(), findings.exit), ("suite", Some(1)));
     assert_eq!(remote_head(&harness), before);
     assert!(!kinds(&harness).contains(&String::from("push")));
+}
+
+#[test]
+fn a_lane_landing_on_a_broken_branch_hears_so_and_its_base_tree_is_removed() {
+    let harness = Harness::new();
+    harness.check_ends("suite", vec![exited(1)]);
+    let before = remote_head(&harness);
+    let landing = land_after_gate(&harness, || {}, &landing_checks());
+    let Err(Refusal::BranchBroken { base, findings }) = landing.landed else {
+        panic!("{:?}", landing.landed);
+    };
+    assert_eq!(
+        (base.as_str(), findings.check.as_str()),
+        (before.as_str(), "suite")
+    );
+    assert!(!lane::base_tree(&harness.state_dir, tracker::TaskId(1), 1).exists());
+    assert_eq!(remote_head(&harness), before);
 }
 
 #[test]

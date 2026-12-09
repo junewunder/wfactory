@@ -28,6 +28,7 @@ pub enum Refusal {
     NoVerdict { check: String, why: String },
     KeptMoving { rounds: u32 },
     Broken { why: String },
+    BranchBroken { base: String, findings: Findings },
 }
 
 impl Refusal {
@@ -50,6 +51,10 @@ impl Refusal {
                 format!("the branch moved {rounds} times while it landed")
             }
             Refusal::Broken { why } => format!("the lander could not finish: {why}"),
+            Refusal::BranchBroken { base, findings } => format!(
+                "the landing check {} fails at the branch's tip {base} too, so the branch is broken, not the work",
+                findings.check
+            ),
         }
     }
 
@@ -60,6 +65,7 @@ impl Refusal {
             Refusal::NoVerdict { .. } => "no_verdict",
             Refusal::KeptMoving { .. } => "kept_moving",
             Refusal::Broken { .. } => "broken",
+            Refusal::BranchBroken { .. } => "branch_broken",
         }
     }
 }
@@ -138,7 +144,9 @@ impl Cx<'_> {
             } else {
                 match self.check(workspace, &Candidate::of(head.clone()), checks)? {
                     Verdict::Pass(_) => {}
-                    Verdict::Fail(findings) => break Err(Refusal::Failed(findings)),
+                    Verdict::Fail(findings) => {
+                        break Err(self.blame(findings, checks, &onto)?);
+                    }
                     Verdict::NoVerdict { check, why } => {
                         break Err(Refusal::NoVerdict { check, why });
                     }

@@ -20,7 +20,7 @@ use serde_json::{Value, json};
 use store::{Change, Store};
 
 use crate::labels::set_labels;
-use crate::needs::{CLAIMABLE, IN_FLIGHT};
+use crate::needs::{CLAIMABLE, IN_FLIGHT, WAITING_ON_BROKEN_BASE};
 
 pub use crate::checks::{CheckVerdict, LatestCheck};
 pub use crate::error::Error;
@@ -231,7 +231,9 @@ impl<'store> Tracker<'store> {
             0
         };
         let waiting: i64 = change.sql().query_row(
-            "SELECT count(*) FROM task WHERE state IN ('ready_to_land', 'landing', 'recalling')",
+            &format!(
+                "SELECT count(*) FROM task WHERE state IN ('ready_to_land', 'landing', 'recalling') AND NOT {WAITING_ON_BROKEN_BASE}"
+            ),
             [],
             |row| row.get(0),
         )?;
@@ -405,14 +407,16 @@ impl<'store> Tracker<'store> {
         Ok((task, candidate))
     }
 
-    pub fn take(&mut self, now: Timestamp) -> Result<Option<Taken>, Error> {
+    pub fn take(&mut self, now: Timestamp, tip: Option<&str>) -> Result<Option<Taken>, Error> {
         let mut change = self.begin()?;
         let next: Option<(i64, i64, i64)> = change
             .sql()
             .query_row(
                 "SELECT task.id, task.attempt, candidate.id FROM task JOIN candidate ON candidate.id = task.candidate
-                 WHERE task.state = 'ready_to_land' ORDER BY candidate.id LIMIT 1",
-                [],
+                 WHERE task.state = 'ready_to_land'
+                   AND (candidate.broken_base IS NULL OR (?1 IS NOT NULL AND candidate.broken_base != ?1))
+                 ORDER BY candidate.id LIMIT 1",
+                params![tip],
                 |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
             )
             .optional()?;
@@ -563,6 +567,47 @@ impl<'store> Tracker<'store> {
         )?;
         change.commit()?;
         Ok(task)
+    }
+
+    pub fn put_back_on_broken_base(
+        &mut self,
+        id: TaskId,
+        candidate: CandidateId,
+        base: &str,
+        note: &str,
+        now: Timestamp,
+    ) -> Result<Task, Error> {
+        let mut change = self.begin()?;
+        fence_candidate(change.sql(), id, candidate)?;
+        change.sql().execute(
+            "UPDATE candidate SET broken_base = ?1 WHERE id = ?2",
+            params![base, candidate.0],
+        )?;
+        let task = apply(
+            &mut change,
+            id,
+            Event::PutBack,
+            LANDER_ACTOR,
+            note,
+            now,
+            Keeps::Nothing,
+        )?;
+        change.commit()?;
+        Ok(task)
+    }
+
+    pub fn broken_bases_waiting(&self) -> Result<Vec<String>, Error> {
+        let bases = self
+            .store
+            .sql()
+            .prepare(
+                "SELECT DISTINCT candidate.broken_base FROM task JOIN candidate ON candidate.id = task.candidate
+                 WHERE task.state = 'ready_to_land' AND candidate.broken_base IS NOT NULL
+                 ORDER BY candidate.broken_base",
+            )?
+            .query_map([], |row| row.get(0))?
+            .collect::<Result<_, _>>()?;
+        Ok(bases)
     }
 
     pub fn stop(
@@ -863,7 +908,7 @@ const CANDIDATE: &str = "candidate";
 const TASK_COLUMNS: &str = "id, title, body, kind, state, attempt, holder, lease_until, created_at, refusals, candidate, starts_from, payload, key, priority,
   (SELECT json_group_array(name) FROM (SELECT name FROM label WHERE label.task = task.id ORDER BY name))";
 
-const CANDIDATE_COLUMNS: &str = "id, task, attempt, commit_sha, base, handed_at, checked, checks, refusal, landed, put_backs, steps_from";
+const CANDIDATE_COLUMNS: &str = "id, task, attempt, commit_sha, base, handed_at, checked, checks, refusal, landed, put_backs, steps_from, broken_base";
 
 pub fn load_candidate(conn: &Connection, id: CandidateId) -> Result<Candidate, Error> {
     conn.query_row(
@@ -889,6 +934,7 @@ struct CandidateRow {
     landed: Option<String>,
     put_backs: i64,
     steps_from: Option<i64>,
+    broken_base: Option<String>,
 }
 
 impl CandidateRow {
@@ -906,6 +952,7 @@ impl CandidateRow {
             landed: row.get(9)?,
             put_backs: row.get(10)?,
             steps_from: row.get(11)?,
+            broken_base: row.get(12)?,
         })
     }
 
@@ -930,6 +977,7 @@ impl CandidateRow {
             commit: self.commit,
             base: self.base,
             landed: self.landed,
+            broken_base: self.broken_base,
         })
     }
 }

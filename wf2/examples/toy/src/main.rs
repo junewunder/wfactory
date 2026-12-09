@@ -70,7 +70,7 @@ fn solve_with(cx: &mut Cx<'_>, task: &Task, review: Review) -> Result<Outcome, S
         Check::Run(tests),
     ];
     let suite = [Check::Run(RunCheck {
-        command: vec![landing_tests_bin(), name.clone()],
+        command: vec![landing_tests_bin()],
         ..check("written tests", "")
     })];
     let workspace = cx.workspace()?;

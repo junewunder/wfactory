@@ -27,7 +27,19 @@ impl Runs {
     }
 
     fn ran(&mut self, check: &str, commit: &str, verdict: &str, ended_at: i64) {
-        let input = format!(r#"{{"name":"{check}","command":["x"],"commit":"{commit}"}}"#);
+        self.ran_command(check, "x", commit, verdict, ended_at);
+    }
+
+    fn ran_command(
+        &mut self,
+        check: &str,
+        command: &str,
+        commit: &str,
+        verdict: &str,
+        ended_at: i64,
+    ) {
+        let input =
+            format!(r#"{{"name":"{check}","command":["{command}", "arg"],"commit":"{commit}"}}"#);
         let result = format!(r#"{{"check":"{check}","tree":"t-{commit}","verdict":"{verdict}"}}"#);
         self.store
             .sql()
@@ -96,4 +108,33 @@ fn a_check_run_only_off_the_ancestry_is_not_listed() {
         )]
     );
     assert!(runs.latest(&[]).is_empty());
+}
+
+#[test]
+fn a_verdict_at_a_commit_is_read_only_from_runs_of_the_same_check_and_command() {
+    let mut runs = Runs::new();
+    runs.ran_command("tests", "one", "c1", "fail", 10);
+    runs.ran_command("tests", "two", "c1", "pass", 20);
+    runs.ran_command("tests", "one", "c2", "pass", 30);
+    runs.ran_command("tests", "one", "c1", "no_verdict", 40);
+    let command = |name: &str| vec![name.to_owned(), String::from("arg")];
+    let tracker = Tracker::new(&mut runs.store);
+    assert_eq!(
+        tracker.verdict_at("tests", &command("one"), "c1").unwrap(),
+        Some(CheckVerdict::Fail)
+    );
+    assert_eq!(
+        tracker.verdict_at("tests", &command("two"), "c1").unwrap(),
+        Some(CheckVerdict::Pass)
+    );
+    assert_eq!(
+        tracker
+            .verdict_at("tests", &command("three"), "c1")
+            .unwrap(),
+        None
+    );
+    assert_eq!(
+        tracker.verdict_at("lint", &command("one"), "c1").unwrap(),
+        None
+    );
 }
