@@ -1387,6 +1387,13 @@ mod tests {
             0
         );
         assert_eq!(
+            count(
+                "INSERT INTO unit (title, state, created_at) VALUES ('later', 'queued', 0) RETURNING kind = 'unit'"
+            ),
+            1,
+            "a unit added after the migration takes the new default kind"
+        );
+        assert_eq!(
             count("SELECT count(*) FROM unit WHERE kind = 'unit' AND key = 'k1'"),
             1
         );

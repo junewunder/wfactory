@@ -327,6 +327,31 @@ fn a_unit_filter_takes_events_carrying_the_unit_and_events_inside_its_spans() {
 }
 
 #[test]
+fn a_unit_filter_also_takes_events_logged_before_units_were_called_units() {
+    let log = Log::new();
+    log.record("one", || {
+        tracing::info!(machine = "task", id = 4, "transition");
+        tracing::info!(task = 4, attempt = 1, "step.started");
+        tracing::info!(task = 5, attempt = 1, "step.started");
+        let run = tracing::info_span!("run", task = 4);
+        let _run = run.enter();
+        tracing::info!(machine = "job", id = 9, "job.launched");
+    });
+    let reader = Reader::open(&log.path, None).unwrap();
+    let names: Vec<String> = reader
+        .events(&Filter {
+            unit: Some(4),
+            limit: 50,
+            ..Filter::default()
+        })
+        .unwrap()
+        .into_iter()
+        .map(|row| row.name)
+        .collect();
+    assert_eq!(names, ["transition", "step.started", "job.launched"]);
+}
+
+#[test]
 fn the_transition_view_shows_the_detail_and_the_attempt_inside_it() {
     let log = Log::new();
     log.record("one", || {

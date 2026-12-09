@@ -13,7 +13,9 @@ use crate::{
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Workspace {
+    #[serde(deserialize_with = "crate::old_spelling::path_in_the_new_spelling")]
     pub path: PathBuf,
+    #[serde(deserialize_with = "crate::old_spelling::branch_in_the_new_spelling")]
     pub branch: String,
     pub base: String,
     pub head: String,

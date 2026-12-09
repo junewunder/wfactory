@@ -78,14 +78,14 @@ impl Reader {
             .conn
             .prepare(
                 "WITH RECURSIVE about_unit(id) AS (
-                   SELECT id FROM span WHERE ?2 IS NOT NULL AND json_extract(fields, '$.unit') = ?2
+                   SELECT id FROM span WHERE ?2 IS NOT NULL AND COALESCE(json_extract(fields, '$.unit'), json_extract(fields, '$.task')) = ?2
                    UNION SELECT span.id FROM span JOIN about_unit ON span.parent = about_unit.id
                  )
                  SELECT id, at, level, target, name, span, invocation, fields FROM event
                  WHERE (?1 IS NULL OR name = ?1)
-                   AND (?2 IS NULL OR (json_extract(fields, '$.machine') = 'unit'
+                   AND (?2 IS NULL OR (json_extract(fields, '$.machine') IN ('unit', 'task')
                                        AND json_extract(fields, '$.id') = ?2)
-                                   OR json_extract(fields, '$.unit') = ?2
+                                   OR COALESCE(json_extract(fields, '$.unit'), json_extract(fields, '$.task')) = ?2
                                    OR span IN (SELECT id FROM about_unit))
                    AND (?6 IS NULL OR (json_extract(fields, '$.machine') = 'job'
                                        AND json_extract(fields, '$.id') = ?6))

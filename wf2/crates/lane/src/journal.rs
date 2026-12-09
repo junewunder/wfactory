@@ -52,10 +52,7 @@ impl Cx<'_> {
                         column: "input",
                         value: row.input.clone(),
                     })?;
-                if row.kind != kind
-                    || (recorded != input
-                        && crate::old_spelling::words_in_the_new_spelling(recorded) != input)
-                {
+                if row.kind != kind || recorded != input {
                     return Err(Stop::Diverged {
                         seq,
                         journal: format!("{} {}", row.kind, row.input),
@@ -63,16 +60,11 @@ impl Cx<'_> {
                     });
                 }
                 if let Some(result) = row.result {
-                    let corrupt = || Error::Corrupt {
+                    let value = serde_json::from_str(&result).map_err(|_| Error::Corrupt {
                         effect: row.id,
                         column: "result",
                         value: result.clone(),
-                    };
-                    let stored: Value = serde_json::from_str(&result).map_err(|_| corrupt())?;
-                    let value = serde_json::from_value(
-                        crate::old_spelling::names_in_the_new_spelling(stored),
-                    )
-                    .map_err(|_| corrupt())?;
+                    })?;
                     tracing::debug!(
                         name: "step.replayed",
                         unit = self.unit.id.0,

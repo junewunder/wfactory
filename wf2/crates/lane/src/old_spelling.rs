@@ -1,6 +1,6 @@
 use std::path::{Path, PathBuf};
 
-use serde_json::Value;
+use serde::Deserialize;
 
 use crate::git::Git;
 use crate::{BASE_DIR, Error, LANDING_DIR, Setup, WORK_DIR};
@@ -103,80 +103,57 @@ fn respelled_segment(segment: &str) -> Option<String> {
     Some(format!("unit-{rest}"))
 }
 
-pub(crate) fn names_in_the_new_spelling(value: Value) -> Value {
-    map_strings(value, &|text| {
-        if !text.contains('/') {
-            return text.to_owned();
-        }
-        text.split('/')
-            .map(|segment| respelled_segment(segment).unwrap_or_else(|| segment.to_owned()))
-            .collect::<Vec<_>>()
-            .join("/")
+pub(crate) fn path_in_the_new_spelling<'de, D>(deserializer: D) -> Result<PathBuf, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let path = PathBuf::deserialize(deserializer)?;
+    let respelled = path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .and_then(respelled_segment);
+    Ok(match respelled {
+        Some(name) => path.with_file_name(name),
+        None => path,
     })
 }
 
-pub(crate) fn words_in_the_new_spelling(value: Value) -> Value {
-    map_strings(value, &|text| {
-        text.replace(OLD_WORD, "unit")
-            .replace("Task", "Unit")
-            .replace("TASK", "UNIT")
-    })
-}
-
-fn map_strings(value: Value, respell: &dyn Fn(&str) -> String) -> Value {
-    match value {
-        Value::String(text) => Value::String(respell(&text)),
-        Value::Array(items) => Value::Array(
-            items
-                .into_iter()
-                .map(|item| map_strings(item, respell))
-                .collect(),
-        ),
-        Value::Object(fields) => Value::Object(
-            fields
-                .into_iter()
-                .map(|(key, item)| (key, map_strings(item, respell)))
-                .collect(),
-        ),
-        other => other,
-    }
+pub(crate) fn branch_in_the_new_spelling<'de, D>(deserializer: D) -> Result<String, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let branch = String::deserialize(deserializer)?;
+    let respelled = branch
+        .strip_prefix("wf/")
+        .and_then(respelled_segment)
+        .map(|name| format!("wf/{name}"));
+    Ok(respelled.unwrap_or(branch))
 }
 
 #[cfg(test)]
 mod tests {
-    use serde_json::json;
+    use std::path::PathBuf;
 
-    use super::{names_in_the_new_spelling, respelled_segment, words_in_the_new_spelling};
+    use super::respelled_segment;
+    use crate::Workspace;
 
     #[test]
-    fn a_branch_and_a_work_tree_named_in_the_old_spelling_read_in_the_new_one() {
+    fn a_work_tree_and_branch_named_in_the_old_spelling_read_in_the_new_one() {
         assert_eq!(respelled_segment("task-4-a2").as_deref(), Some("unit-4-a2"));
         assert_eq!(respelled_segment("task-4").as_deref(), Some("unit-4"));
         assert_eq!(respelled_segment("task-4x"), None);
         assert_eq!(respelled_segment("tasks"), None);
-        assert_eq!(
-            names_in_the_new_spelling(json!({
-                "path": "/state/work/task-3-a1",
-                "branch": "wf/task-3",
-                "head": "task-3",
-                "base": "abc"
-            })),
-            json!({
-                "path": "/state/work/unit-3-a1",
-                "branch": "wf/unit-3",
-                "head": "task-3",
-                "base": "abc"
-            })
-        );
-    }
-
-    #[test]
-    fn a_recorded_input_in_the_old_words_reads_as_the_new_ones() {
-        assert_eq!(
-            words_in_the_new_spelling(
-                json!({"prompt": ["Task 3: fix this task", "WF_TASK"], "n": 1})
-            ),
-            json!({"prompt": ["Unit 3: fix this unit", "WF_UNIT"], "n": 1})
-        );
+        let recorded: Workspace = serde_json::from_str(
+            r#"{"path":"/state/work/task-3-a1","branch":"wf/task-3","base":"b","head":"h"}"#,
+        )
+        .unwrap();
+        assert_eq!(recorded.path, PathBuf::from("/state/work/unit-3-a1"));
+        assert_eq!(recorded.branch, "wf/unit-3");
+        let detached: Workspace = serde_json::from_str(
+            r#"{"path":"/task-3-a1/landing/x","branch":"HEAD","base":"b","head":"h"}"#,
+        )
+        .unwrap();
+        assert_eq!(detached.path, PathBuf::from("/task-3-a1/landing/x"));
+        assert_eq!(detached.branch, "HEAD");
     }
 }

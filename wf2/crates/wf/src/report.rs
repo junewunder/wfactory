@@ -373,9 +373,11 @@ fn text(fields: &Value, name: &str) -> String {
     }
 }
 
+const LOGGED_BEFORE_THE_UNIT_RENAME: &str = "task";
+
 fn session_of(fields: &Value) -> Option<SessionKey> {
     Some(SessionKey {
-        unit: integer(fields, "unit")?,
+        unit: integer(fields, "unit").or_else(|| integer(fields, LOGGED_BEFORE_THE_UNIT_RENAME))?,
         attempt: integer(fields, "attempt")?,
         job: integer(fields, "job"),
     })
@@ -582,5 +584,15 @@ mod tests {
             "src/a.rs"
         );
         assert_eq!(super::relative("./src/a.rs", None), "src/a.rs");
+    }
+
+    #[test]
+    fn a_session_logged_before_units_were_called_units_is_still_counted() {
+        let logged = serde_json::json!({"task": 3, "attempt": 1, "job": 7});
+        let session = super::session_of(&logged).unwrap();
+        assert_eq!(
+            (session.unit, session.attempt, session.job),
+            (3, 1, Some(7))
+        );
     }
 }
