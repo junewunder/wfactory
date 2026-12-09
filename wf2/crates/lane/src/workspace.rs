@@ -1,3 +1,4 @@
+use std::fs::File;
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
@@ -5,7 +6,9 @@ use serde::{Deserialize, Serialize};
 use crate::git::Git;
 use crate::land::Refusal;
 use crate::work::work_tree_of;
-use crate::{Cx, Error, PrepareTree, Stop, kept_dir, landing_tree, task_branch, work_tree};
+use crate::{
+    Cx, Error, PrepareTree, Stop, TREES_LOCK, kept_dir, landing_tree, task_branch, work_tree,
+};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Workspace {
@@ -129,7 +132,8 @@ impl Cx<'_> {
         let git = self.git();
         let root = &self.repo.root;
         let path = landing_tree(self.state_dir, self.task.id, self.attempt);
-        remove_work_tree(&git, root, &path)?;
+        let trees = hold_trees(self.state_dir)?;
+        remove_work_tree(&trees, &git, root, &path)?;
         git.run(root, &["worktree", "prune"])?;
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent).map_err(|source| Error::Io {
@@ -140,6 +144,7 @@ impl Cx<'_> {
         }
         let shown = path.to_string_lossy().into_owned();
         git.run(root, &["worktree", "add", "-q", "--detach", &shown, commit])?;
+        drop(trees);
         let upstream = format!("{}/{}", self.repo.remote, self.repo.branch);
         Ok(Workspace {
             base: git.run(root, &["rev-parse", &upstream])?,
@@ -149,7 +154,7 @@ impl Cx<'_> {
         })
     }
 
-    fn keep_work_left_in(&self, git: &Git, tree: &Path) -> Result<(), Error> {
+    fn keep_work_left_in(&self, _trees: &TreesHeld, git: &Git, tree: &Path) -> Result<(), Error> {
         if !is_work_tree_root(git, tree) || git.is_clean(tree)? {
             return Ok(());
         }
@@ -192,12 +197,13 @@ impl Cx<'_> {
         git.run(root, &["fetch", "-q", &self.repo.remote])?;
         let base = git.run(root, &["rev-parse", &upstream])?;
         let local = format!("refs/heads/{branch}");
+        let trees = hold_trees(self.state_dir)?;
         git.run(root, &["worktree", "prune"])?;
         for holder in holders(
             &git.run(root, &["worktree", "list", "--porcelain"])?,
             &local,
         ) {
-            self.keep_work_left_in(&git, Path::new(&holder))?;
+            self.keep_work_left_in(&trees, &git, Path::new(&holder))?;
             git.run(root, &["worktree", "remove", "--force", &holder])?;
         }
         match start {
@@ -246,6 +252,7 @@ impl Cx<'_> {
         }
         let shown = path.to_string_lossy().into_owned();
         git.run(root, &["worktree", "add", "-q", &shown, &branch])?;
+        drop(trees);
         Ok(Workspace {
             head: git.head(&path)?,
             path,
@@ -287,7 +294,42 @@ pub(crate) fn holders(porcelain: &str, local: &str) -> Vec<String> {
     found
 }
 
-pub fn remove_work_tree(git: &Git, root: &Path, path: &Path) -> Result<(), Error> {
+#[derive(Debug)]
+pub(crate) struct TreesHeld {
+    _file: File,
+}
+
+pub(crate) fn hold_trees(state_dir: &Path) -> Result<TreesHeld, Error> {
+    std::fs::create_dir_all(state_dir).map_err(|source| Error::Io {
+        what: "create",
+        path: state_dir.to_path_buf(),
+        source,
+    })?;
+    let path = state_dir.join(TREES_LOCK);
+    let file = File::options()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(&path)
+        .map_err(|source| Error::Io {
+            what: "open",
+            path: path.clone(),
+            source,
+        })?;
+    file.lock().map_err(|source| Error::Io {
+        what: "lock",
+        path,
+        source,
+    })?;
+    Ok(TreesHeld { _file: file })
+}
+
+pub(crate) fn remove_work_tree(
+    _trees: &TreesHeld,
+    git: &Git,
+    root: &Path,
+    path: &Path,
+) -> Result<(), Error> {
     if !path.exists() {
         return Ok(());
     }
