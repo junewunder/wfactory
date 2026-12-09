@@ -1,26 +1,33 @@
-use std::fs::File;
-use std::os::unix::process::{CommandExt, ExitStatusExt};
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::time::Duration;
 
-use jobs::Ended;
+use jiff::{SignedDuration, Timestamp};
+use jobs::{Ended, Job, JobId, Jobs, NoRoom, Policy, Request};
+use machines::Machine;
+use machines::job::{Event, State};
+use os::Os;
 use rusqlite::{OptionalExtension, params};
-use serde::Serialize;
 use store::Store;
 use tracker::{Task, TaskId};
-use wait_timeout::ChildExt;
 
 use crate::check::{Judged, RunCheck, output_tail, verdict_of};
 use crate::clock::Clock;
-use crate::session::Ask;
-use crate::{Error, work_tree};
+use crate::session::{Ask, WF_ATTEMPT, WF_STATE_DIR, WF_TASK};
+use crate::work::CheckRunTag;
+use crate::{Error, JOBS_DIR, work_tree};
 
 pub const TOOLS_SERVER: &str = "wf";
 pub const SUBMIT_TOOL: &str = "submit";
 pub const RUN_CHECK_TOOL: &str = "run_check";
 pub const READ_INPUTS_TOOL: &str = "read_inputs";
 pub const HARNESS_TOOLS: [&str; 3] = [SUBMIT_TOOL, RUN_CHECK_TOOL, READ_INPUTS_TOOL];
-pub const TRIES_DIR: &str = "tries";
+pub const SESSION_ACTOR: &str = "session";
+pub const DEFAULT_CHECK_WAIT: SignedDuration = SignedDuration::from_secs(540);
+pub const MAX_CHECK_WAIT: SignedDuration = SignedDuration::from_secs(1200);
+pub const RESTARTED: &str = "the session asked for a fresh run";
+pub const SESSION_ENDED: &str = "the session that started it has ended";
+pub const SESSION_SUBMITTED: &str = "the session that started it submitted";
 
 pub fn served_name(tool: &str) -> String {
     format!("mcp__{TOOLS_SERVER}__{tool}")
@@ -28,6 +35,10 @@ pub fn served_name(tool: &str) -> String {
 
 pub fn all_served_tools() -> String {
     format!("mcp__{TOOLS_SERVER}")
+}
+
+pub fn past_its_limit(time_limit: SignedDuration) -> String {
+    format!("ran past its limit of {time_limit:#}")
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -73,30 +84,117 @@ pub fn session_scope(
     })
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-pub struct Tried {
-    pub check: String,
-    #[serde(flatten)]
-    pub judged: Judged,
-    pub output_tail: String,
-    pub ms: u64,
+pub struct CheckRunner<'a> {
+    pub store: &'a mut Store,
+    pub os: &'a dyn Os,
+    pub clock: &'a dyn Clock,
+    pub state_dir: &'a Path,
+    pub passed_env: &'a BTreeMap<String, String>,
+    pub memory_reserve: u64,
+    pub stop_timeout: Duration,
+    pub poll: SignedDuration,
+    pub room_poll: SignedDuration,
 }
 
-impl Tried {
-    pub fn passed(&self) -> bool {
-        self.judged == Judged::Pass
+impl CheckRunner<'_> {
+    fn jobs(&mut self) -> Jobs<'_> {
+        Jobs::new(self.store, self.os).with_policy(Policy {
+            memory_reserve: self.memory_reserve,
+            ..Policy::default()
+        })
+    }
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Unanswered(BTreeSet<JobId>);
+
+impl Unanswered {
+    pub fn new() -> Unanswered {
+        Unanswered::default()
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RunAsk {
+    pub check: String,
+    pub wait: SignedDuration,
+    pub restart: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CheckRun {
+    Ended {
+        check: String,
+        job: JobId,
+        judged: Judged,
+        ran: SignedDuration,
+        output_tail: String,
+    },
+    Running {
+        check: String,
+        job: JobId,
+        since: Timestamp,
+        ran: SignedDuration,
+        time_limit: SignedDuration,
+        output_tail: String,
+    },
+    WaitingForRoom {
+        check: String,
+        no_room: Box<NoRoom>,
+    },
+}
+
+fn whole_seconds(duration: SignedDuration) -> SignedDuration {
+    SignedDuration::from_secs(duration.as_secs())
+}
+
+impl CheckRun {
+    pub fn in_words(&self) -> String {
+        match self {
+            CheckRun::Ended {
+                check,
+                judged,
+                ran,
+                output_tail,
+                ..
+            } => {
+                let verdict = match judged {
+                    Judged::Pass => String::from("passed"),
+                    Judged::Fail { why, .. } => format!("failed: {why}"),
+                    Judged::NoVerdict { why } => format!("gave no verdict: {why}"),
+                };
+                format!(
+                    "the check {check} {verdict}. It ran {:#}. This run is advisory: the gate runs it again after you submit.\n{output_tail}",
+                    whole_seconds(*ran)
+                )
+            }
+            CheckRun::Running {
+                check,
+                since,
+                ran,
+                time_limit,
+                output_tail,
+                ..
+            } => format!(
+                "the check {check} is still running: it started at {since}, {:#} ago, and is stopped at its limit of {time_limit:#}. Call run_check with the same check to keep waiting for this run; do not poll it with sleep in Bash. Its output so far ends:\n{output_tail}",
+                whole_seconds(*ran)
+            ),
+            CheckRun::WaitingForRoom { check, no_room } => format!(
+                "the check {check} has not started: it waits for memory, {no_room}. Call run_check with the same check to keep waiting. A check that is also in the gate is run there after you submit, where waiting costs this session nothing."
+            ),
+        }
     }
 
-    pub fn in_words(&self) -> String {
-        let verdict = match &self.judged {
-            Judged::Pass => String::from("passed"),
-            Judged::Fail { why, .. } => format!("failed: {why}"),
-            Judged::NoVerdict { why } => format!("gave no verdict: {why}"),
-        };
-        format!(
-            "the check {} {verdict}. This run is advisory: the gate runs it again after you submit.\n{}",
-            self.check, self.output_tail
-        )
+    pub fn verdict(&self) -> &'static str {
+        match self {
+            CheckRun::Ended { judged, .. } => match judged {
+                Judged::Pass => "pass",
+                Judged::Fail { .. } => "fail",
+                Judged::NoVerdict { .. } => "no_verdict",
+            },
+            CheckRun::Running { .. } => "running",
+            CheckRun::WaitingForRoom { .. } => "waiting_for_room",
+        }
     }
 }
 
@@ -109,21 +207,21 @@ impl SessionScope {
             .collect()
     }
 
-    pub fn try_check(
+    pub fn run_check(
         &self,
-        state_dir: &Path,
-        name: &str,
-        clock: &dyn Clock,
-    ) -> Result<Tried, Error> {
+        runner: &mut CheckRunner<'_>,
+        ask: &RunAsk,
+        unanswered: &mut Unanswered,
+    ) -> Result<CheckRun, Error> {
         let Some((index, check)) = self
             .ask
             .may_run
             .iter()
             .enumerate()
-            .find(|(_, check)| check.name == name)
+            .find(|(_, check)| check.name == ask.check)
         else {
             return Err(Error::NotMayRun {
-                name: name.to_owned(),
+                name: ask.check.clone(),
                 names: self.check_names().join(", "),
             });
         };
@@ -135,150 +233,262 @@ impl SessionScope {
             check = check.name
         );
         let _entered = span.enter();
-        let dir = state_dir.join(TRIES_DIR);
-        std::fs::create_dir_all(&dir).map_err(|source| Error::Io {
-            what: "create",
-            path: dir.clone(),
-            source,
-        })?;
-        let output = dir.join(format!(
-            "t{}.a{}.e{}.c{index}.out",
-            self.task.id, self.attempt, self.effect
-        ));
-        let started = clock.now();
-        let judged = run_with_limit(check, &self.workspace, &output)?;
-        let tried = Tried {
-            check: check.name.clone(),
-            output_tail: output_tail(&output)?,
-            ms: u64::try_from(clock.now().duration_since(started).as_millis()).unwrap_or(0),
-            judged,
+        let deadline = runner
+            .clock
+            .now()
+            .checked_add(ask.wait)
+            .unwrap_or(Timestamp::MAX);
+        let prefix = CheckRunTag::of_check(self.task.id, self.attempt, self.effect, index);
+        let mut last_run = 0;
+        let mut latest: Option<Job> = None;
+        let mut in_flight: Option<Job> = None;
+        for job in runner.jobs().tagged_from(&prefix)? {
+            let Some(tag) = job.tag.as_deref().and_then(CheckRunTag::parse) else {
+                continue;
+            };
+            let now = runner.clock.now();
+            let job = runner.jobs().observe(job.id, now)?;
+            if !job.state.is_final() && job.state != State::Stopping {
+                in_flight = Some(job.clone());
+            }
+            if tag.run >= last_run {
+                last_run = tag.run;
+                latest = Some(job);
+            }
+        }
+        if !ask.restart
+            && in_flight.is_none()
+            && let Some(job) = latest
+            && unanswered.0.contains(&job.id)
+        {
+            let answer = follow(runner, check, job.id, deadline)?;
+            return Ok(self.answered(answer, unanswered));
+        }
+        let job = match in_flight {
+            Some(job) if !ask.restart => {
+                tracing::info!(
+                    name: "check.run_attached",
+                    task = self.task.id.0,
+                    attempt = self.attempt,
+                    effect = self.effect,
+                    check = check.name,
+                    job = job.id.0,
+                    "check.run_attached"
+                );
+                job
+            }
+            found => {
+                if let Some(job) = found {
+                    let now = runner.clock.now();
+                    runner.jobs().stop(job.id, SESSION_ACTOR, RESTARTED, now)?;
+                    unanswered.0.remove(&job.id);
+                }
+                let tag = CheckRunTag {
+                    task: self.task.id,
+                    attempt: self.attempt,
+                    effect: self.effect,
+                    check: index,
+                    run: last_run + 1,
+                };
+                match self.start_run(runner, check, tag, deadline)? {
+                    Ok(job) => job,
+                    Err(no_room) => {
+                        return Ok(self.answered(
+                            CheckRun::WaitingForRoom {
+                                check: check.name.clone(),
+                                no_room,
+                            },
+                            unanswered,
+                        ));
+                    }
+                }
+            }
+        };
+        let answer = follow(runner, check, job.id, deadline)?;
+        Ok(self.answered(answer, unanswered))
+    }
+
+    fn answered(&self, answer: CheckRun, unanswered: &mut Unanswered) -> CheckRun {
+        match &answer {
+            CheckRun::Running { job, .. } => {
+                unanswered.0.insert(*job);
+            }
+            CheckRun::Ended { job, .. } => {
+                unanswered.0.remove(job);
+            }
+            CheckRun::WaitingForRoom { .. } => {}
+        }
+        let job = match &answer {
+            CheckRun::Ended { job, .. } | CheckRun::Running { job, .. } => Some(job.0),
+            CheckRun::WaitingForRoom { .. } => None,
+        };
+        let check = match &answer {
+            CheckRun::Ended { check, .. }
+            | CheckRun::Running { check, .. }
+            | CheckRun::WaitingForRoom { check, .. } => check.clone(),
         };
         tracing::info!(
             name: "check.tried",
             task = self.task.id.0,
             attempt = self.attempt,
             effect = self.effect,
-            check = tried.check,
-            verdict = match &tried.judged {
-                Judged::Pass => "pass",
-                Judged::Fail { .. } => "fail",
-                Judged::NoVerdict { .. } => "no_verdict",
-            },
-            ms = tried.ms,
+            check,
+            job,
+            verdict = answer.verdict(),
             "check.tried"
         );
-        Ok(tried)
+        answer
+    }
+
+    fn still_open(&self, store: &Store) -> Result<(), Error> {
+        let open: Option<i64> = store
+            .sql()
+            .query_row(
+                "SELECT id FROM effect WHERE id = ?1 AND kind = 'session' AND result IS NULL",
+                params![self.effect],
+                |row| row.get(0),
+            )
+            .optional()?;
+        open.ok_or(Error::MovedOn)?;
+        tracker::fence(store.sql(), self.task.id, self.attempt).map_err(|error| match error {
+            tracker::Error::Stale { .. } | tracker::Error::NoSuchTask(_) => Error::MovedOn,
+            other => Error::Tracker(other),
+        })?;
+        Ok(())
+    }
+
+    fn start_run(
+        &self,
+        runner: &mut CheckRunner<'_>,
+        check: &RunCheck,
+        tag: CheckRunTag,
+        deadline: Timestamp,
+    ) -> Result<Result<Job, Box<NoRoom>>, Error> {
+        let output_dir = runner.state_dir.join(JOBS_DIR);
+        std::fs::create_dir_all(&output_dir).map_err(|source| Error::Io {
+            what: "create",
+            path: output_dir.clone(),
+            source,
+        })?;
+        let mut env = runner.passed_env.clone();
+        env.extend([
+            (
+                String::from(WF_STATE_DIR),
+                runner.state_dir.to_string_lossy().into_owned(),
+            ),
+            (String::from(WF_TASK), self.task.id.to_string()),
+            (String::from(WF_ATTEMPT), self.attempt.to_string()),
+        ]);
+        let request = Request {
+            command: check.command.clone(),
+            dir: self.workspace.clone(),
+            env,
+            output_dir,
+            memory_max: check.memory_max,
+            memory_needed: check.memory_needed,
+            stop_timeout: runner.stop_timeout,
+            tag: Some(tag.to_string()),
+        };
+        loop {
+            self.still_open(runner.store)?;
+            let now = runner.clock.now();
+            match runner.jobs().launch(&request, SESSION_ACTOR, now) {
+                Ok(job) => return Ok(Ok(job)),
+                Err(jobs::Error::NoRoom(no_room)) if now >= deadline => return Ok(Err(no_room)),
+                Err(jobs::Error::NoRoom(_)) => {
+                    runner
+                        .clock
+                        .sleep(runner.room_poll.min(deadline.duration_since(now)));
+                }
+                Err(other) => return Err(other.into()),
+            }
+        }
     }
 }
 
-fn run_with_limit(check: &RunCheck, dir: &Path, output: &Path) -> Result<Judged, Error> {
-    let io = |what, path: &Path| {
-        let path = path.to_path_buf();
-        move |source| Error::Io { what, path, source }
-    };
-    let Some((program, args)) = check.command.split_first() else {
-        return Ok(Judged::NoVerdict {
-            why: String::from("could not run: the check has no command"),
-        });
-    };
-    let stdout = File::create(output).map_err(io("write", output))?;
-    let stderr = stdout.try_clone().map_err(io("write", output))?;
-    let spawned = Command::new(program)
-        .args(args)
-        .current_dir(dir)
-        .stdin(Stdio::null())
-        .stdout(stdout)
-        .stderr(stderr)
-        .process_group(0)
-        .spawn();
-    let mut child = match spawned {
-        Ok(child) => child,
-        Err(error) => {
-            return Ok(Judged::NoVerdict {
-                why: format!("could not run: {program}: {error}"),
+fn follow(
+    runner: &mut CheckRunner<'_>,
+    check: &RunCheck,
+    id: JobId,
+    deadline: Timestamp,
+) -> Result<CheckRun, Error> {
+    loop {
+        let now = runner.clock.now();
+        let job = runner.jobs().observe(id, now)?;
+        if job.state.is_final() {
+            return ended(runner, check, &job);
+        }
+        let ran = now.duration_since(job.launched_at);
+        if job.state != State::Stopping && ran > check.time_limit {
+            runner
+                .jobs()
+                .stop(id, SESSION_ACTOR, &past_its_limit(check.time_limit), now)?;
+        }
+        if now >= deadline {
+            return Ok(CheckRun::Running {
+                check: check.name.clone(),
+                job: job.id,
+                since: job.launched_at,
+                ran,
+                time_limit: check.time_limit,
+                output_tail: output_tail(&job.spec.output)?,
             });
         }
-    };
-    let limit = check.time_limit.unsigned_abs();
-    let waited = child.wait_timeout(limit).map_err(io("wait for", dir))?;
-    let (ended, timed_out) = match waited {
-        Some(status) => (ended_of(status), false),
-        None => {
-            stop_group(&child).map_err(io("stop", dir))?;
-            child.wait().map_err(io("wait for", dir))?;
-            (Ended::Stopped, true)
-        }
-    };
-    Ok(verdict_of(&ended, timed_out, check.time_limit))
-}
-
-fn stop_group(child: &std::process::Child) -> std::io::Result<()> {
-    let group = rustix::process::Pid::from_raw(i32::try_from(child.id()).unwrap_or(0))
-        .ok_or_else(|| std::io::Error::other("the check has no process id"))?;
-    rustix::process::kill_process_group(group, rustix::process::Signal::KILL)
-        .map_err(std::io::Error::from)
-}
-
-fn ended_of(status: std::process::ExitStatus) -> Ended {
-    match (status.code(), status.signal()) {
-        (Some(code), _) => Ended::Exited { code },
-        (None, Some(signal)) => Ended::Signaled { signal },
-        (None, None) => Ended::Lost {
-            why: format!("{status}"),
-        },
+        runner
+            .clock
+            .sleep(runner.poll.min(deadline.duration_since(now)));
     }
+}
+
+fn ended(runner: &mut CheckRunner<'_>, check: &RunCheck, job: &Job) -> Result<CheckRun, Error> {
+    let (_, transitions) = runner.jobs().show(job.id)?;
+    let stop = Event::Stop.to_string();
+    let stopped_past_limit = transitions.iter().any(|transition| {
+        transition.event == stop && transition.at.duration_since(job.launched_at) > check.time_limit
+    });
+    let ending = job.ending.as_ref().map_or_else(
+        || Ended::Lost {
+            why: String::from("no ending recorded"),
+        },
+        |ending| ending.ended.clone(),
+    );
+    Ok(CheckRun::Ended {
+        check: check.name.clone(),
+        job: job.id,
+        judged: verdict_of(&ending, stopped_past_limit, check.time_limit),
+        ran: job.ended_at.map_or(SignedDuration::ZERO, |at| {
+            at.duration_since(job.launched_at)
+        }),
+        output_tail: output_tail(&job.spec.output)?,
+    })
+}
+
+pub(crate) fn live_check_runs(
+    jobs: &mut Jobs<'_>,
+    task: TaskId,
+    attempt: u32,
+    effect: i64,
+    now: Timestamp,
+) -> Result<Vec<(CheckRunTag, Job)>, Error> {
+    let mut live = Vec::new();
+    for job in jobs.tagged_from(&CheckRunTag::of_session(task, attempt, effect))? {
+        let Some(tag) = job.tag.as_deref().and_then(CheckRunTag::parse) else {
+            continue;
+        };
+        if job.state.is_final() {
+            continue;
+        }
+        let job = jobs.observe(job.id, now)?;
+        if !job.state.is_final() && job.state != State::Stopping {
+            live.push((tag, job));
+        }
+    }
+    Ok(live)
 }
 
 #[cfg(test)]
 mod tests {
-    use jiff::SignedDuration;
-
-    use super::{TOOLS_SERVER, all_served_tools, run_with_limit, served_name};
-    use crate::check::{Judged, RunCheck};
-
-    fn still_running(pid: &str) -> bool {
-        std::fs::read_to_string(format!("/proc/{pid}/stat")).is_ok_and(|stat| {
-            stat.rsplit(')')
-                .next()
-                .is_some_and(|rest| !rest.trim_start().starts_with('Z'))
-        })
-    }
-
-    #[test]
-    fn a_check_past_its_time_limit_is_stopped_with_every_process_it_started() {
-        let temp = tempfile::tempdir().unwrap();
-        let pid_file = temp.path().join("child.pid");
-        let check = RunCheck {
-            name: String::from("slow"),
-            command: vec![
-                String::from("sh"),
-                String::from("-c"),
-                format!("sleep 120 & echo $! > {}; wait", pid_file.display()),
-            ],
-            time_limit: SignedDuration::from_secs(1),
-            memory_max: None,
-            memory_needed: None,
-        };
-        let judged = run_with_limit(&check, temp.path(), &temp.path().join("out")).unwrap();
-        assert!(
-            matches!(judged, Judged::NoVerdict { .. } | Judged::Fail { .. }),
-            "{judged:?}"
-        );
-        let pid = std::fs::read_to_string(&pid_file).unwrap();
-        let pid = pid.trim();
-        let mut alive = still_running(pid);
-        for _ in 0..50 {
-            if !alive {
-                break;
-            }
-            std::thread::sleep(std::time::Duration::from_millis(20));
-            alive = still_running(pid);
-        }
-        assert!(
-            !alive,
-            "the check's child {pid} outlived the check's time limit"
-        );
-    }
+    use super::{TOOLS_SERVER, all_served_tools, served_name};
 
     #[test]
     fn a_served_tool_is_named_as_claude_code_names_an_mcp_servers_tool() {

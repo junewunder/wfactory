@@ -383,7 +383,6 @@ dependencies = [
  "machines",
  "os",
  "rusqlite",
- "rustix",
  "serde",
  "serde_json",
  "store",

@@ -9,6 +9,8 @@ use machines::job::State;
 use rusqlite::{OptionalExtension, params};
 use tracker::Tracker;
 
+use crate::check::RunCheck;
+use crate::tools::{SESSION_ENDED, SESSION_SUBMITTED, live_check_runs, past_its_limit};
 use crate::{Cx, Error, JOBS_DIR, LANE_ACTOR, ROOM_LOG_EVERY, Stop};
 
 pub struct Launch<'r> {
@@ -17,6 +19,12 @@ pub struct Launch<'r> {
     pub env: BTreeMap<String, String>,
     pub memory_max: Option<u64>,
     pub memory_needed: Option<u64>,
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct Watch<'w> {
+    pub effect: i64,
+    pub checks: &'w [RunCheck],
 }
 
 pub struct Waited {
@@ -101,7 +109,7 @@ impl Cx<'_> {
         &mut self,
         id: JobId,
         time_limit: SignedDuration,
-        stops_after_submit: Option<i64>,
+        session: Option<Watch<'_>>,
     ) -> Result<Waited, Stop> {
         let mut asked = false;
         let mut timed_out = false;
@@ -111,14 +119,20 @@ impl Cx<'_> {
                 .observe(id, now)
                 .map_err(Error::from)?;
             if job.state.is_final() {
+                if let Some(watch) = session {
+                    self.stop_check_runs(watch, SESSION_ENDED, now)?;
+                }
                 return Ok(Waited { job, timed_out });
+            }
+            if let Some(watch) = session {
+                self.stop_check_runs_past_their_limit(watch, now)?;
             }
             let past_limit = now.duration_since(job.launched_at) > time_limit;
             if past_limit && job.state == State::Stopping {
                 timed_out = true;
             }
             if past_limit && !asked && job.state != State::Stopping {
-                let note = format!("ran past its limit of {time_limit:#}");
+                let note = past_its_limit(time_limit);
                 Jobs::new(self.store, self.os)
                     .stop(id, LANE_ACTOR, &note, now)
                     .map_err(Error::from)?;
@@ -127,8 +141,8 @@ impl Cx<'_> {
             }
             if !asked
                 && job.state != State::Stopping
-                && let Some(effect) = stops_after_submit
-                && let Some(submitted_at) = self.submitted_at(effect)?
+                && let Some(watch) = session
+                && let Some(submitted_at) = self.submitted_at(watch.effect)?
                 && now.duration_since(submitted_at) >= self.settings.submit_grace
             {
                 let note = format!(
@@ -138,6 +152,7 @@ impl Cx<'_> {
                 Jobs::new(self.store, self.os)
                     .stop(id, LANE_ACTOR, &note, now)
                     .map_err(Error::from)?;
+                self.stop_check_runs(watch, SESSION_SUBMITTED, now)?;
                 asked = true;
             }
             if let Err(stop) = self.keep_lease(now) {
@@ -146,6 +161,37 @@ impl Cx<'_> {
             }
             self.clock.sleep(self.settings.poll);
         }
+    }
+
+    fn stop_check_runs(
+        &mut self,
+        watch: Watch<'_>,
+        note: &str,
+        now: Timestamp,
+    ) -> Result<(), Error> {
+        let mut jobs = Jobs::new(self.store, self.os);
+        for (_, run) in live_check_runs(&mut jobs, self.task.id, self.attempt, watch.effect, now)? {
+            jobs.stop(run.id, LANE_ACTOR, note, now)?;
+        }
+        Ok(())
+    }
+
+    fn stop_check_runs_past_their_limit(
+        &mut self,
+        watch: Watch<'_>,
+        now: Timestamp,
+    ) -> Result<(), Error> {
+        let mut jobs = Jobs::new(self.store, self.os);
+        for (tag, run) in live_check_runs(&mut jobs, self.task.id, self.attempt, watch.effect, now)?
+        {
+            let Some(check) = watch.checks.get(tag.check) else {
+                continue;
+            };
+            if now.duration_since(run.launched_at) > check.time_limit {
+                jobs.stop(run.id, LANE_ACTOR, &past_its_limit(check.time_limit), now)?;
+            }
+        }
+        Ok(())
     }
 
     fn submitted_at(&self, effect: i64) -> Result<Option<jiff::Timestamp>, Error> {
@@ -218,7 +264,7 @@ fn log_waits_for_room(cx: &Cx<'_>, request: &Request, no_room: &NoRoom, waited: 
 
 pub fn ended_in_words(waited: &Waited, time_limit: SignedDuration) -> String {
     if waited.timed_out {
-        return format!("ran past its limit of {time_limit:#}");
+        return past_its_limit(time_limit);
     }
     waited.job.ending.as_ref().map_or_else(
         || String::from("ended with no ending recorded"),

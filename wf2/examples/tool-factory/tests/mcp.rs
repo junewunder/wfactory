@@ -80,6 +80,11 @@ impl Session {
                     SignedDuration::from_mins(1),
                 ),
                 shell_check("slow", "sleep 30", SignedDuration::from_secs(1)),
+                shell_check(
+                    "long",
+                    "echo started; sleep 30",
+                    SignedDuration::from_mins(1),
+                ),
             ],
             read_first: Vec::new(),
         };
@@ -138,6 +143,29 @@ impl Session {
         mcp.send(&json!({"jsonrpc": "2.0", "method": "notifications/initialized"}));
         mcp
     }
+}
+
+impl Drop for Session {
+    fn drop(&mut self) {
+        let listed = factory(&self.state_dir, &["--json", "job", "list"]);
+        let jobs: Value = serde_json::from_slice(&listed.stdout).unwrap_or(Value::Null);
+        for job in jobs.as_array().into_iter().flatten() {
+            let id = job["id"].to_string();
+            factory(&self.state_dir, &["job", "stop", &id]);
+            factory(&self.state_dir, &["job", "wait", &id, "--timeout", "15s"]);
+        }
+        factory(&self.state_dir, &["job", "sweep"]);
+    }
+}
+
+fn jobs(state_dir: &Path) -> Vec<Value> {
+    let listed = factory(state_dir, &["--json", "job", "list"]);
+    assert!(listed.status.success(), "{listed:?}");
+    serde_json::from_slice::<Value>(&listed.stdout)
+        .unwrap()
+        .as_array()
+        .unwrap()
+        .clone()
 }
 
 struct Mcp {
@@ -203,11 +231,23 @@ fn the_tools_listed_are_submit_the_sessions_checks_its_inputs_and_the_factorys_o
     );
     assert_eq!(
         tools[1]["inputSchema"]["properties"]["check"]["enum"],
-        json!(["passes", "fails", "slow"])
+        json!(["passes", "fails", "slow", "long"])
+    );
+    assert_eq!(
+        tools[1]["inputSchema"]["properties"]["wait_seconds"]["maximum"],
+        1200
+    );
+    assert_eq!(
+        tools[1]["inputSchema"]["properties"]["wait_seconds"]["default"],
+        540
     );
     let described = tools[1]["description"].as_str().unwrap();
     assert!(
         described.contains("slow: `sh -c 'sleep 30'`, limit 1s"),
+        "{described}"
+    );
+    assert!(
+        described.contains("call run_check again with the same check"),
         "{described}"
     );
     assert_eq!(mcp.request("ping", json!({}))["result"], json!({}));
@@ -292,16 +332,17 @@ fn a_submit_after_the_session_step_ended_is_refused() {
 }
 
 #[test]
-fn run_check_runs_the_named_check_under_its_limit_and_writes_no_step() {
+fn run_check_runs_the_named_check_as_a_job_under_its_limit_and_writes_no_step() {
     let session = Session::new();
     let effects = session.effects();
     let mut mcp = session.mcp(1);
     let (refused, passed) = mcp.call("run_check", json!({"check": "passes"}));
     assert!(!refused);
     assert!(
-        passed.starts_with("the check passes passed. This run is advisory"),
+        passed.starts_with("the check passes passed. It ran "),
         "{passed}"
     );
+    assert!(passed.contains("This run is advisory"), "{passed}");
     assert!(passed.contains("all good"), "{passed}");
     let (refused, failed) = mcp.call("run_check", json!({"check": "fails"}));
     assert!(!refused);
@@ -318,6 +359,14 @@ fn run_check_runs_the_named_check_under_its_limit_and_writes_no_step() {
     );
     assert_eq!(session.effects(), effects);
     assert_eq!(session.submission(1), None);
+    let ran = jobs(&session.state_dir);
+    let tags: Vec<&str> = ran.iter().map(|job| job["tag"].as_str().unwrap()).collect();
+    assert_eq!(tags, ["t1.a1.e1.c0.r1", "t1.a1.e1.c1.r1", "t1.a1.e1.c2.r1"]);
+    let states: Vec<&str> = ran
+        .iter()
+        .map(|job| job["state"].as_str().unwrap())
+        .collect();
+    assert_eq!(states, ["exited", "exited", "stopped"]);
     drop(mcp);
     let logged = factory(
         &session.state_dir,
@@ -362,7 +411,11 @@ fn run_check_runs_the_named_check_under_its_limit_and_writes_no_step() {
 fn run_check_refuses_a_name_the_session_may_not_run() {
     let session = Session::new();
     let mut mcp = session.mcp(1);
-    for arguments in [json!({"check": "cargo test"}), json!({"name": "passes"})] {
+    for arguments in [
+        json!({"check": "cargo test"}),
+        json!({"name": "passes"}),
+        json!({"check": "passes", "wait_seconds": 5000}),
+    ] {
         let (refused, text) = mcp.call("run_check", arguments.clone());
         assert!(refused, "{arguments}: {text}");
         assert!(text.contains("passes, fails, slow"), "{arguments}: {text}");
@@ -443,4 +496,38 @@ fn mcp_without_its_session_or_for_a_step_that_is_not_an_open_session_says_why() 
             .unwrap()
             .contains("this session's task has moved on")
     );
+}
+
+#[test]
+fn a_long_check_answers_still_running_is_attached_to_by_the_next_call_and_restarted_on_asking() {
+    let session = Session::new();
+    let mut mcp = session.mcp(1);
+    let (refused, first) = mcp.call("run_check", json!({"check": "long", "wait_seconds": 0}));
+    assert!(!refused, "{first}");
+    assert!(
+        first.starts_with("the check long is still running: it started at "),
+        "{first}"
+    );
+    assert!(
+        first.contains("Call run_check with the same check to keep waiting for this run"),
+        "{first}"
+    );
+    let (refused, second) = mcp.call("run_check", json!({"check": "long", "wait_seconds": 2}));
+    assert!(!refused, "{second}");
+    assert!(second.contains("is still running"), "{second}");
+    assert!(second.ends_with("started\n"), "{second}");
+    let ran = jobs(&session.state_dir);
+    assert_eq!(ran.len(), 1, "{ran:?}");
+    assert_eq!(ran[0]["tag"], "t1.a1.e1.c3.r1");
+    assert_eq!(ran[0]["state"], "running");
+    let (refused, third) = mcp.call(
+        "run_check",
+        json!({"check": "long", "wait_seconds": 0, "restart": true}),
+    );
+    assert!(!refused, "{third}");
+    assert!(third.contains("is still running"), "{third}");
+    let ran = jobs(&session.state_dir);
+    let tags: Vec<&str> = ran.iter().map(|job| job["tag"].as_str().unwrap()).collect();
+    assert_eq!(tags, ["t1.a1.e1.c3.r1", "t1.a1.e1.c3.r2"]);
+    assert_eq!(ran[0]["state"], "stopping");
 }

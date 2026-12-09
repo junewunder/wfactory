@@ -216,13 +216,22 @@ impl Factory {
         let clock = SystemClock;
         let store = open_store(state_dir, clock.now())?;
         let scope = lane::session_scope(&store, state_dir, tracker::TaskId(task), attempt, effect)?;
+        let os = Systemd::new();
+        let settings = self.settings(&format!("mcp of task {task}"), Vec::new());
         let mut server = Server {
             factory: &self.name,
             scope,
             state_dir: state_dir.to_path_buf(),
             store,
+            os: &os,
             clock: &clock,
             tools: &self.tools,
+            passed_env: self.passed_env(),
+            memory_reserve: settings.memory_reserve,
+            stop_timeout: settings.stop_timeout,
+            poll: settings.poll,
+            room_poll: settings.room_poll,
+            unanswered: lane::Unanswered::new(),
         };
         server.serve(std::io::stdin().lock(), std::io::stdout().lock())?;
         Ok(ExitCode::SUCCESS)

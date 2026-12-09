@@ -1,0 +1,612 @@
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
+mod support;
+
+use std::collections::BTreeMap;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use jiff::SignedDuration;
+use jobs::{Job, Jobs, Request};
+use lane::{
+    Ask, CheckRun, CheckRunTag, CheckRunner, Clock, Cx, Error, Judged, RESTARTED, RunAsk, RunCheck,
+    SESSION_ENDED, SESSION_SUBMITTED, Said, Submitted, Unanswered, session_scope, work_tree,
+};
+use machines::job::State;
+use os::{Memory, Observed};
+use support::{Harness, SessionPlan, ask, exited, run_check, starts_of};
+use tracker::Claim;
+
+const GIB: u64 = 1 << 30;
+
+fn check(name: &str, command: &str, limit: SignedDuration) -> RunCheck {
+    RunCheck {
+        time_limit: limit,
+        ..run_check(name, command)
+    }
+}
+
+fn asked(checks: Vec<RunCheck>) -> Ask {
+    Ask {
+        may_run: checks,
+        time_limit: SignedDuration::from_hours(1),
+        ..ask("fix it")
+    }
+}
+
+fn open_session(harness: &Harness, claim: &Claim, ask: &Ask) -> i64 {
+    let sql = harness.sql();
+    sql.execute(
+        "INSERT INTO effect (task, attempt, seq, kind, input, started_at)
+         SELECT ?1, ?2, COALESCE(MAX(seq) + 1, 0), 'session', ?3, 0 FROM effect WHERE task = ?1 AND attempt = ?2",
+        rusqlite::params![claim.task.id.0, claim.attempt, serde_json::to_string(ask).unwrap()],
+    )
+    .unwrap();
+    sql.last_insert_rowid()
+}
+
+fn wait(check: &str, seconds: i64) -> RunAsk {
+    RunAsk {
+        check: check.to_owned(),
+        wait: SignedDuration::from_secs(seconds),
+        restart: false,
+    }
+}
+
+fn run(
+    harness: &Harness,
+    claim: &Claim,
+    effect: i64,
+    ask: &RunAsk,
+    unanswered: &mut Unanswered,
+) -> Result<CheckRun, Error> {
+    let mut store = harness.store();
+    let scope = session_scope(
+        &store,
+        &harness.state_dir,
+        claim.task.id,
+        claim.attempt,
+        effect,
+    )?;
+    let env = BTreeMap::from([(String::from("PATH"), String::from("/usr/bin"))]);
+    let mut runner = CheckRunner {
+        store: &mut store,
+        os: &*harness.os,
+        clock: &*harness.clock,
+        state_dir: &harness.state_dir,
+        passed_env: &env,
+        memory_reserve: 3 * GIB,
+        stop_timeout: Duration::from_secs(10),
+        poll: SignedDuration::from_secs(10),
+        room_poll: SignedDuration::from_secs(15),
+    };
+    scope.run_check(&mut runner, ask, unanswered)
+}
+
+fn runs(harness: &Harness) -> Vec<Job> {
+    let mut store = harness.store();
+    Jobs::new(&mut store, &*harness.os).list(None).unwrap()
+}
+
+fn stop_notes(harness: &Harness, job: &Job) -> Vec<String> {
+    let mut store = harness.store();
+    Jobs::new(&mut store, &*harness.os)
+        .show(job.id)
+        .unwrap()
+        .1
+        .into_iter()
+        .filter(|transition| transition.event == "stop")
+        .map(|transition| transition.note)
+        .collect()
+}
+
+fn effects(harness: &Harness) -> i64 {
+    harness
+        .sql()
+        .query_row("SELECT count(*) FROM effect", [], |row| row.get(0))
+        .unwrap()
+}
+
+#[test]
+fn a_check_run_is_a_job_of_its_own_with_the_variables_a_steps_check_gets_and_writes_no_step() {
+    let harness = Harness::new();
+    let claim = harness.claim("fix the greeting");
+    harness.check_does("fast-tests", |spec| {
+        std::fs::write(&spec.output, "all good\n").unwrap();
+        vec![Observed::Running { pid: 7 }, exited(0)]
+    });
+    let ask = asked(vec![RunCheck {
+        memory_max: Some(GIB),
+        ..check("tests", "fast-tests", SignedDuration::from_mins(5))
+    }]);
+    let effect = open_session(&harness, &claim, &ask);
+    let before = effects(&harness);
+    let answer = run(
+        &harness,
+        &claim,
+        effect,
+        &wait("tests", 540),
+        &mut Unanswered::new(),
+    )
+    .unwrap();
+    assert!(
+        matches!(
+            &answer,
+            CheckRun::Ended {
+                judged: Judged::Pass,
+                ..
+            }
+        ),
+        "{answer:?}"
+    );
+    let words = answer.in_words();
+    assert!(
+        words.starts_with("the check tests passed. It ran 10s. This run is advisory"),
+        "{words}"
+    );
+    assert!(words.ends_with("all good\n"), "{words}");
+    let started = harness.os.starts();
+    assert_eq!(started.len(), 1);
+    let spec = &started[0];
+    assert_eq!(
+        CheckRunTag::parse(&runs(&harness)[0].tag.clone().unwrap()),
+        Some(CheckRunTag {
+            task: claim.task.id,
+            attempt: claim.attempt,
+            effect,
+            check: 0,
+            run: 1
+        })
+    );
+    assert_eq!(spec.env["WF_TASK"], claim.task.id.to_string());
+    assert_eq!(spec.env["WF_ATTEMPT"], claim.attempt.to_string());
+    assert_eq!(
+        spec.env["WF_STATE_DIR"],
+        harness.state_dir.display().to_string()
+    );
+    assert_eq!(spec.env["PATH"], "/usr/bin");
+    assert_eq!(spec.memory_max, Some(GIB));
+    assert_eq!(
+        spec.dir,
+        work_tree(&harness.state_dir, claim.task.id, claim.attempt)
+    );
+    assert!(spec.output.starts_with(harness.state_dir.join("jobs")));
+    assert_eq!(effects(&harness), before);
+}
+
+#[test]
+fn a_long_check_answers_still_running_and_the_next_call_waits_for_that_same_run() {
+    let harness = Harness::new();
+    let claim = harness.claim("fix the greeting");
+    harness.check_does("long-tests", |spec| {
+        std::fs::write(&spec.output, "compiling 3 of 90\n").unwrap();
+        vec![Observed::Running { pid: 7 }]
+    });
+    let ask = asked(vec![check(
+        "tests",
+        "long-tests",
+        SignedDuration::from_mins(30),
+    )]);
+    let effect = open_session(&harness, &claim, &ask);
+    let mut unanswered = Unanswered::new();
+    let started = harness.clock.now();
+    let first = run(
+        &harness,
+        &claim,
+        effect,
+        &wait("tests", 540),
+        &mut unanswered,
+    )
+    .unwrap();
+    assert_eq!(
+        harness.clock.now(),
+        started + SignedDuration::from_secs(540)
+    );
+    let words = first.in_words();
+    assert!(
+        words.starts_with(&format!(
+            "the check tests is still running: it started at {started}, 9m ago, and is stopped at its limit of 30m. Call run_check with the same check to keep waiting for this run; do not poll it with sleep in Bash."
+        )),
+        "{words}"
+    );
+    assert!(words.ends_with("compiling 3 of 90\n"), "{words}");
+    let second = run(
+        &harness,
+        &claim,
+        effect,
+        &wait("tests", 60),
+        &mut unanswered,
+    )
+    .unwrap();
+    assert!(matches!(second, CheckRun::Running { .. }), "{second:?}");
+    assert_eq!(
+        harness.os.starts().len(),
+        1,
+        "the second call started a second run"
+    );
+    let job = runs(&harness)[0].clone();
+    std::fs::write(&job.spec.output, "test result: FAILED\n").unwrap();
+    harness.os.set(&job.name, exited(101));
+    let third = run(
+        &harness,
+        &claim,
+        effect,
+        &wait("tests", 540),
+        &mut unanswered,
+    )
+    .unwrap();
+    assert!(
+        third
+            .in_words()
+            .starts_with("the check tests failed: exit 101. It ran 10m. This run is advisory"),
+        "{}",
+        third.in_words()
+    );
+    assert_eq!(harness.os.starts().len(), 1);
+}
+
+#[test]
+fn a_call_with_no_wait_starts_the_check_and_answers_at_once() {
+    let harness = Harness::new();
+    let claim = harness.claim("fix the greeting");
+    harness.check_ends("long-tests", vec![Observed::Running { pid: 7 }]);
+    let ask = asked(vec![check(
+        "tests",
+        "long-tests",
+        SignedDuration::from_mins(30),
+    )]);
+    let effect = open_session(&harness, &claim, &ask);
+    let started = harness.clock.now();
+    let answer = run(
+        &harness,
+        &claim,
+        effect,
+        &wait("tests", 0),
+        &mut Unanswered::new(),
+    )
+    .unwrap();
+    assert!(matches!(answer, CheckRun::Running { .. }), "{answer:?}");
+    assert_eq!(harness.clock.now(), started);
+    assert_eq!(harness.os.starts().len(), 1);
+}
+
+#[test]
+fn restart_stops_the_run_in_flight_and_starts_a_fresh_one() {
+    let harness = Harness::new();
+    let claim = harness.claim("fix the greeting");
+    harness.check_ends("long-tests", vec![Observed::Running { pid: 7 }]);
+    harness.os.on_stop(|_| Some(Observed::Absent));
+    let ask = asked(vec![check(
+        "tests",
+        "long-tests",
+        SignedDuration::from_mins(30),
+    )]);
+    let effect = open_session(&harness, &claim, &ask);
+    let mut unanswered = Unanswered::new();
+    run(&harness, &claim, effect, &wait("tests", 0), &mut unanswered).unwrap();
+    let restart = RunAsk {
+        restart: true,
+        ..wait("tests", 0)
+    };
+    run(&harness, &claim, effect, &restart, &mut unanswered).unwrap();
+    let jobs = runs(&harness);
+    assert_eq!(jobs.len(), 2);
+    assert_eq!(harness.os.stops(), vec![jobs[0].name.clone()]);
+    assert_eq!(stop_notes(&harness, &jobs[0]), [RESTARTED]);
+    assert_eq!(
+        CheckRunTag::parse(jobs[1].tag.as_deref().unwrap())
+            .unwrap()
+            .run,
+        2
+    );
+    assert_eq!(jobs[1].state, State::Running);
+}
+
+#[test]
+fn a_check_that_needs_more_memory_than_is_left_answers_that_it_waits_for_room_and_leaves_no_job() {
+    let harness = Harness::new();
+    let claim = harness.claim("fix the greeting");
+    harness.os.set_available(Memory::Known { bytes: 5 * GIB });
+    let ask = asked(vec![RunCheck {
+        memory_needed: Some(10 * GIB),
+        ..check("build", "big-build", SignedDuration::from_mins(30))
+    }]);
+    let effect = open_session(&harness, &claim, &ask);
+    let started = harness.clock.now();
+    let answer = run(
+        &harness,
+        &claim,
+        effect,
+        &wait("build", 60),
+        &mut Unanswered::new(),
+    )
+    .unwrap();
+    assert_eq!(harness.clock.now(), started + SignedDuration::from_secs(60));
+    let words = answer.in_words();
+    assert!(
+        words.starts_with("the check build has not started: it waits for memory, no room: it needs 10.0 GiB free, and 2.0 GiB is left"),
+        "{words}"
+    );
+    assert!(
+        words.ends_with("A check that is also in the gate is run there after you submit, where waiting costs this session nothing."),
+        "{words}"
+    );
+    assert!(runs(&harness).is_empty());
+    assert!(harness.os.starts().is_empty());
+}
+
+#[test]
+fn a_run_past_its_limit_during_a_call_is_stopped_and_fails_as_past_its_limit() {
+    let harness = Harness::new();
+    let claim = harness.claim("fix the greeting");
+    harness.check_ends("slow-tests", vec![Observed::Running { pid: 7 }]);
+    harness.os.on_stop(|_| Some(Observed::Absent));
+    let ask = asked(vec![check(
+        "tests",
+        "slow-tests",
+        SignedDuration::from_mins(1),
+    )]);
+    let effect = open_session(&harness, &claim, &ask);
+    let answer = run(
+        &harness,
+        &claim,
+        effect,
+        &wait("tests", 540),
+        &mut Unanswered::new(),
+    )
+    .unwrap();
+    assert!(
+        answer
+            .in_words()
+            .starts_with("the check tests failed: ran past its limit of 1m."),
+        "{}",
+        answer.in_words()
+    );
+    let job = runs(&harness)[0].clone();
+    assert_eq!(stop_notes(&harness, &job), ["ran past its limit of 1m"]);
+}
+
+#[test]
+fn a_call_after_the_session_step_ended_is_refused_and_starts_nothing() {
+    let harness = Harness::new();
+    let claim = harness.claim("fix the greeting");
+    let ask = asked(vec![check(
+        "tests",
+        "long-tests",
+        SignedDuration::from_mins(30),
+    )]);
+    let effect = open_session(&harness, &claim, &ask);
+    harness
+        .sql()
+        .execute(
+            "UPDATE effect SET result = '{}', ended_at = 0 WHERE id = ?1",
+            [effect],
+        )
+        .unwrap();
+    let refused = run(
+        &harness,
+        &claim,
+        effect,
+        &wait("tests", 0),
+        &mut Unanswered::new(),
+    );
+    assert!(matches!(refused, Err(Error::MovedOn)), "{refused:?}");
+    assert!(harness.os.starts().is_empty());
+}
+
+type Act = Box<dyn Fn(&Harness, &Claim, i64, &mut Unanswered) + Send + Sync>;
+
+struct Timeline {
+    at_minute: Vec<(i64, Act)>,
+}
+
+fn session_with_runs(
+    plan: SessionPlan,
+    submit_grace: SignedDuration,
+    timeline: Timeline,
+) -> (Said, Arc<Harness>) {
+    let harness = Arc::new(Harness::new());
+    let claim = harness.claim("fix the greeting");
+    harness.plan(plan);
+    harness.check_ends("long-tests", vec![Observed::Running { pid: 9 }]);
+    harness.os.on_stop(|_| Some(Observed::Absent));
+    let start = harness.clock.now();
+    let hooked = Arc::downgrade(&harness);
+    let hooked_claim = claim.clone();
+    let unanswered = Mutex::new(Unanswered::new());
+    harness.clock.on_sleep(move |now| {
+        let Some(harness) = hooked.upgrade() else {
+            return;
+        };
+        let minute = now.duration_since(start).as_mins();
+        for (at, act) in &timeline.at_minute {
+            if *at == minute {
+                let effect: i64 = harness
+                    .sql()
+                    .query_row(
+                        "SELECT id FROM effect WHERE kind = 'session' ORDER BY id DESC LIMIT 1",
+                        [],
+                        |row| row.get(0),
+                    )
+                    .unwrap();
+                act(
+                    &harness,
+                    &hooked_claim,
+                    effect,
+                    &mut unanswered.lock().unwrap(),
+                );
+            }
+        }
+    });
+    let said = {
+        let mut store = harness.store();
+        let mut setup = harness.setup(&mut store, &harness.worker);
+        setup.settings.poll = SignedDuration::from_mins(1);
+        setup.settings.submit_grace = submit_grace;
+        let mut cx = Cx::new(&mut setup, &claim);
+        let workspace = cx.workspace().unwrap();
+        cx.session(
+            &workspace,
+            &asked(vec![check(
+                "tests",
+                "long-tests",
+                SignedDuration::from_mins(5),
+            )]),
+        )
+        .unwrap()
+    };
+    harness.clock.clear_on_sleep();
+    (said, harness)
+}
+
+fn ask_now(answers: &Arc<Mutex<Vec<CheckRun>>>) -> Act {
+    let answers = answers.clone();
+    Box::new(move |harness, claim, effect, unanswered| {
+        let answer = run(harness, claim, effect, &wait("tests", 0), unanswered).unwrap();
+        answers.lock().unwrap().push(answer);
+    })
+}
+
+fn session_ends(harness: &Harness, _: &Claim, _: i64, _: &mut Unanswered) {
+    let session = starts_of(harness, "claude")[0].name.clone();
+    harness.os.set(&session, exited(0));
+}
+
+#[test]
+fn the_lane_stops_a_run_past_its_limit_which_then_reads_as_past_its_limit_and_stops_the_rest_when_the_session_ends()
+ {
+    let answers = Arc::new(Mutex::new(Vec::new()));
+    let timeline = Timeline {
+        at_minute: vec![
+            (1, ask_now(&answers)),
+            (10, ask_now(&answers)),
+            (12, ask_now(&answers)),
+            (15, Box::new(session_ends)),
+        ],
+    };
+    let (said, harness) = session_with_runs(
+        SessionPlan::ends(vec![Observed::Running { pid: 4 }]),
+        SignedDuration::from_mins(60),
+        timeline,
+    );
+    assert_eq!(said, Said::Silent);
+    let answers = answers.lock().unwrap();
+    assert!(
+        matches!(answers[0], CheckRun::Running { .. }),
+        "{:?}",
+        answers[0]
+    );
+    assert!(
+        answers[1]
+            .in_words()
+            .starts_with("the check tests failed: ran past its limit of 5m."),
+        "{}",
+        answers[1].in_words()
+    );
+    assert!(
+        matches!(answers[2], CheckRun::Running { .. }),
+        "{:?}",
+        answers[2]
+    );
+    let jobs: Vec<Job> = runs(&harness)
+        .into_iter()
+        .filter(|job| job.tag.as_deref().and_then(CheckRunTag::parse).is_some())
+        .collect();
+    assert_eq!(jobs.len(), 2);
+    assert_eq!(stop_notes(&harness, &jobs[0]), ["ran past its limit of 5m"]);
+    assert_eq!(stop_notes(&harness, &jobs[1]), [SESSION_ENDED]);
+}
+
+#[test]
+fn a_session_stopped_after_it_submitted_has_its_runs_stopped_with_it() {
+    let answers = Arc::new(Mutex::new(Vec::new()));
+    let timeline = Timeline {
+        at_minute: vec![(1, ask_now(&answers))],
+    };
+    let (said, harness) = session_with_runs(
+        SessionPlan {
+            submits: vec![(Submitted::HandsBack, String::from("later"))],
+            then: vec![Observed::Running { pid: 4 }],
+            ..SessionPlan::default()
+        },
+        SignedDuration::from_mins(3),
+        timeline,
+    );
+    assert!(matches!(said, Said::HandsBack { .. }), "{said:?}");
+    let run = runs(&harness)
+        .into_iter()
+        .find(|job| job.tag.as_deref().and_then(CheckRunTag::parse).is_some())
+        .unwrap();
+    assert_eq!(stop_notes(&harness, &run), [SESSION_SUBMITTED]);
+}
+
+fn sleeper(harness: &Harness, tag: &str, dir: &std::path::Path) -> Job {
+    let mut store = harness.store();
+    let request = Request {
+        command: vec![String::from("sleeper")],
+        dir: dir.to_path_buf(),
+        env: BTreeMap::new(),
+        output_dir: harness.state_dir.join("jobs"),
+        memory_max: None,
+        memory_needed: None,
+        stop_timeout: Duration::from_secs(1),
+        tag: Some(tag.to_owned()),
+    };
+    std::fs::create_dir_all(&request.output_dir).unwrap();
+    Jobs::new(&mut store, &*harness.os)
+        .launch(&request, "session", harness.clock.now())
+        .unwrap()
+}
+
+#[test]
+fn tidy_stops_a_run_whose_session_step_ended_and_keeps_one_whose_session_is_open() {
+    let harness = Harness::new();
+    let claim = harness.claim("fix the greeting");
+    harness.check_ends("sleeper", vec![Observed::Running { pid: 9 }]);
+    harness.os.on_stop(|_| Some(Observed::Absent));
+    let ask = asked(Vec::new());
+    let ended = open_session(&harness, &claim, &ask);
+    harness
+        .sql()
+        .execute(
+            "UPDATE effect SET result = '{}', ended_at = 0 WHERE id = ?1",
+            [ended],
+        )
+        .unwrap();
+    let open = open_session(&harness, &claim, &ask);
+    let tree = harness.state_dir.join("elsewhere");
+    let of_ended = sleeper(&harness, &format!("t1.a1.e{ended}.c0.r1"), &tree);
+    let of_open = sleeper(&harness, &format!("t1.a1.e{open}.c0.r1"), &tree);
+    let mut store = harness.store();
+    let mut setup = harness.setup(&mut store, &harness.worker);
+    let tidied = lane::tidy(&mut setup).unwrap();
+    assert_eq!(tidied.stopped, vec![of_ended.id]);
+    assert_eq!(stop_notes(&harness, &of_ended), [SESSION_ENDED]);
+    assert!(stop_notes(&harness, &of_open).is_empty());
+}
+
+#[test]
+fn tidy_stops_a_run_whose_claim_ended_and_leaves_its_dirty_tree_while_the_run_is_still_going() {
+    let harness = Harness::new();
+    let claim = harness.claim("fix the greeting");
+    harness.check_ends("sleeper", vec![Observed::Running { pid: 9 }]);
+    harness.os.on_stop(|_| None);
+    let tree = {
+        let mut store = harness.store();
+        let mut setup = harness.setup(&mut store, &harness.worker);
+        Cx::new(&mut setup, &claim).workspace().unwrap().path
+    };
+    let effect = open_session(&harness, &claim, &asked(Vec::new()));
+    std::fs::write(tree.join("half-done.txt"), "work in progress").unwrap();
+    let job = sleeper(&harness, &format!("t1.a1.e{effect}.c0.r1"), &tree);
+    harness.clock.advance(SignedDuration::from_mins(31));
+    harness.expire();
+    let mut store = harness.store();
+    let mut setup = harness.setup(&mut store, &harness.worker);
+    let (tidied, capture) = support::captured(|| lane::tidy(&mut setup).unwrap());
+    assert_eq!(tidied.stopped, vec![job.id]);
+    assert!(tidied.removed.is_empty(), "{tidied:?}");
+    assert!(tree.join("half-done.txt").exists());
+    assert_eq!(capture.named("tidy.left_for_later").len(), 1);
+    assert_eq!(stop_notes(&harness, &job), [lane::CLAIM_NOT_LIVE]);
+}

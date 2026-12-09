@@ -9,7 +9,7 @@ use crate::check::RunCheck;
 use crate::gather::{Gathered, read_first_section};
 use crate::submit::Submitted;
 use crate::tools::{READ_INPUTS_TOOL, RUN_CHECK_TOOL, SUBMIT_TOOL, served_name};
-use crate::wait::{Launch, ended_in_words};
+use crate::wait::{Launch, Watch, ended_in_words};
 use crate::workspace::Workspace;
 use crate::{Cx, Error, Stop};
 
@@ -295,7 +295,7 @@ pub fn prompt_with_tools_footer(prompt: &str, ask: &Ask) -> String {
             .map(|check| format!("`{}`", check.name))
             .collect();
         format!(
-            "Before you submit, run the checks with the `run_check` tool ({}): it runs the exact command the harness checks the work with, under its time limit. Checks: {}.\n",
+            "Before you submit, run the checks with the `run_check` tool ({}): it runs the exact command the harness checks the work with, as a job of its own under its time limit. A check may take long: `run_check` waits a while and may answer that the check is still running, and then you call `run_check` again with the same check to keep waiting for that same run. Do not run a check in the background in Bash or poll it with sleep. Checks: {}.\n",
             served_name(RUN_CHECK_TOOL),
             names.join(", ")
         )
@@ -420,7 +420,14 @@ impl Cx<'_> {
                 )?
             }
         };
-        let waited = self.wait(job.id, ask.time_limit, Some(in_flight.effect))?;
+        let waited = self.wait(
+            job.id,
+            ask.time_limit,
+            Some(Watch {
+                effect: in_flight.effect,
+                checks: &ask.may_run,
+            }),
+        )?;
         let submitted = self.submission(in_flight.effect)?;
         let said = match submitted {
             Some((Submitted::Done, report)) => {
@@ -562,6 +569,15 @@ mod tests {
         }
         assert!(prompt.contains("`run_check` tool (mcp__wf__run_check)"));
         assert!(prompt.contains("Checks: `tests`."));
+        assert!(
+            prompt.contains("may answer that the check is still running"),
+            "{prompt}"
+        );
+        assert!(
+            prompt.contains("call `run_check` again with the same check to keep waiting"),
+            "{prompt}"
+        );
+        assert!(prompt.contains("poll it with sleep"), "{prompt}");
         assert!(prompt.contains("Submitting ends the session"), "{prompt}");
         assert!(!prompt.contains("--outcome"));
         assert!(!prompt.contains('{'), "{prompt}");

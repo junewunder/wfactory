@@ -592,6 +592,33 @@ impl<S: tracing::Subscriber> Layer<S> for Capture {
 }
 
 #[test]
+fn jobs_are_found_by_the_start_of_their_tag_and_only_by_its_start() {
+    let fixture = Fixture::new();
+    let mut store = fixture.store();
+    let mut jobs = Jobs::new(&mut store, &fixture.os);
+    for tag in [
+        "t1.a1.e5.c1.r1",
+        "t1.a1.e5.c11.r1",
+        "t1.a1.e5.c1.r2",
+        "x.t1.a1.e5.c1.r3",
+    ] {
+        let tagged = Request {
+            tag: Some(tag.to_owned()),
+            ..fixture.request()
+        };
+        jobs.launch(&tagged, "lane", at(0)).unwrap();
+    }
+    jobs.launch(&fixture.request(), "owner", at(0)).unwrap();
+    let found: Vec<String> = jobs
+        .tagged_from("t1.a1.e5.c1.r")
+        .unwrap()
+        .into_iter()
+        .filter_map(|job| job.tag)
+        .collect();
+    assert_eq!(found, ["t1.a1.e5.c1.r1", "t1.a1.e5.c1.r2"]);
+}
+
+#[test]
 fn two_stores_made_in_the_same_minute_get_different_job_name_prefixes() {
     let first = jobs::name_prefix("019a2535-9b41-753a-a60c-64e77f8c9b6f");
     let second = jobs::name_prefix("019a2535-9b42-7f01-8d2e-0b1c2d3e4f50");

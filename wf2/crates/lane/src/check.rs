@@ -195,7 +195,7 @@ pub fn verdict_of(ended: &Ended, timed_out: bool, limit: SignedDuration) -> Judg
         },
         _ if timed_out => Judged::Fail {
             exit: None,
-            why: format!("ran past its limit of {limit:#}"),
+            why: crate::tools::past_its_limit(limit),
         },
         other => Judged::NoVerdict {
             why: other.to_string(),

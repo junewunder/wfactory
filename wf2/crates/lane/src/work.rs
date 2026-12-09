@@ -13,6 +13,7 @@ use crate::git::Git;
 use crate::lander::delete_ref;
 use crate::run::{Settled, run};
 use crate::session::left_work_message;
+use crate::tools::SESSION_ENDED;
 use crate::workspace::{holders, is_work_tree_root, remove_work_tree};
 use crate::{
     CANDIDATE_REFS, Cx, Error, LANDING_DIR, LANE_ACTOR, Outcome, Program, START_REFS, Setup, Stop,
@@ -85,6 +86,54 @@ impl StepTag {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub struct CheckRunTag {
+    pub task: TaskId,
+    pub attempt: u32,
+    pub effect: i64,
+    pub check: usize,
+    pub run: u32,
+}
+
+impl CheckRunTag {
+    pub fn parse(tag: &str) -> Option<CheckRunTag> {
+        let rest = tag.strip_prefix('t')?;
+        let (task, rest) = rest.split_once(".a")?;
+        let (attempt, rest) = rest.split_once(".e")?;
+        let (effect, rest) = rest.split_once(".c")?;
+        let (check, run) = rest.split_once(".r")?;
+        Some(CheckRunTag {
+            task: TaskId(task.parse().ok()?),
+            attempt: attempt.parse().ok()?,
+            effect: effect.parse().ok()?,
+            check: check.parse().ok()?,
+            run: run.parse().ok()?,
+        })
+    }
+
+    pub fn of_session(task: TaskId, attempt: u32, effect: i64) -> String {
+        format!("t{task}.a{attempt}.e{effect}.c")
+    }
+
+    pub fn of_check(task: TaskId, attempt: u32, effect: i64, check: usize) -> String {
+        format!(
+            "{}{check}.r",
+            CheckRunTag::of_session(task, attempt, effect)
+        )
+    }
+}
+
+impl std::fmt::Display for CheckRunTag {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "{}{}",
+            CheckRunTag::of_check(self.task, self.attempt, self.effect, self.check),
+            self.run
+        )
+    }
+}
+
 pub fn task_of_ref(name: &str) -> Option<TaskId> {
     let digits = if let Some(rest) = name.strip_prefix(CANDIDATE_REFS) {
         rest.strip_prefix('t')?.split_once(".a")?.0
@@ -127,24 +176,39 @@ pub fn tidy(setup: &mut Setup<'_>) -> Result<Tidied, Error> {
     let now = setup.clock.now();
     let tasks = Tracker::new(setup.store).list(None)?;
     let mut tidied = Tidied::default();
+    let listed = Jobs::new(setup.store, setup.os).list(None)?;
+    let open_sessions = open_sessions(setup.store)?;
     let mut jobs = Jobs::new(setup.store, setup.os);
-    for job in jobs.list(None)? {
-        let Some(tag) = job.tag.as_deref().and_then(StepTag::parse) else {
-            continue;
-        };
-        if job.state.is_final()
-            || job.state == machines::job::State::Stopping
-            || live(&tasks, tag.task, tag.attempt)
-            || being_landed(&tasks, tag.task, tag.attempt)
-        {
+    for job in listed {
+        if job.state.is_final() || job.state == machines::job::State::Stopping {
             continue;
         }
-        jobs.stop(job.id, LANE_ACTOR, CLAIM_NOT_LIVE, now)?;
+        let tag = job.tag.as_deref();
+        let (task, attempt, why) = if let Some(step) = tag.and_then(StepTag::parse) {
+            if live(&tasks, step.task, step.attempt)
+                || being_landed(&tasks, step.task, step.attempt)
+            {
+                continue;
+            }
+            (step.task, step.attempt, CLAIM_NOT_LIVE)
+        } else if let Some(run) = tag.and_then(CheckRunTag::parse) {
+            if !live(&tasks, run.task, run.attempt) {
+                (run.task, run.attempt, CLAIM_NOT_LIVE)
+            } else if !open_sessions.contains(&run.effect) {
+                (run.task, run.attempt, SESSION_ENDED)
+            } else {
+                continue;
+            }
+        } else {
+            continue;
+        };
+        jobs.stop(job.id, LANE_ACTOR, why, now)?;
         tracing::info!(
             name: "tidy.stopped",
-            task = tag.task.0,
-            attempt = tag.attempt,
+            task = task.0,
+            attempt,
             job = job.id.0,
+            why,
             "tidy.stopped"
         );
         tidied.stopped.push(job.id);
@@ -155,8 +219,12 @@ pub fn tidy(setup: &mut Setup<'_>) -> Result<Tidied, Error> {
         .list(None)?
         .into_iter()
         .filter(|job| !job.state.is_final())
-        .filter_map(|job| job.tag.as_deref().and_then(StepTag::parse))
-        .map(|tag| (tag.task, tag.attempt))
+        .filter_map(|job| {
+            let tag = job.tag.as_deref()?;
+            StepTag::parse(tag)
+                .map(|step| (step.task, step.attempt))
+                .or_else(|| CheckRunTag::parse(tag).map(|run| (run.task, run.attempt)))
+        })
         .collect();
     let git = Git {
         limit: setup.settings.git_limit,
@@ -245,6 +313,14 @@ pub fn tidy(setup: &mut Setup<'_>) -> Result<Tidied, Error> {
         tidied.deleted_refs.push(name.to_owned());
     }
     Ok(tidied)
+}
+
+fn open_sessions(store: &Store) -> Result<BTreeSet<i64>, Error> {
+    Ok(store
+        .sql()
+        .prepare("SELECT id FROM effect WHERE kind = 'session' AND result IS NULL")?
+        .query_map([], |row| row.get(0))?
+        .collect::<Result<_, _>>()?)
 }
 
 fn trees_in(dir: &Path) -> Result<Vec<(TaskId, u32, PathBuf)>, Error> {
@@ -475,7 +551,7 @@ mod tests {
     use machines::task::State;
     use tracker::{Task, TaskId};
 
-    use super::{StepTag, being_landed, live, work_tree_of};
+    use super::{CheckRunTag, StepTag, being_landed, live, work_tree_of};
 
     fn known(state: State, attempt: u32) -> Vec<Task> {
         vec![Task {
@@ -506,6 +582,37 @@ mod tests {
     }
 
     #[test]
+    fn a_check_run_tag_reads_back_and_is_never_taken_for_a_step() {
+        let tag = CheckRunTag {
+            task: TaskId(12),
+            attempt: 3,
+            effect: 40,
+            check: 1,
+            run: 2,
+        };
+        assert_eq!(tag.to_string(), "t12.a3.e40.c1.r2");
+        assert_eq!(CheckRunTag::parse("t12.a3.e40.c1.r2"), Some(tag));
+        assert_eq!(StepTag::parse(&tag.to_string()), None);
+        assert!(
+            tag.to_string()
+                .starts_with(&CheckRunTag::of_check(TaskId(12), 3, 40, 1))
+        );
+        assert!(
+            !tag.to_string()
+                .starts_with(&CheckRunTag::of_check(TaskId(12), 3, 4, 1))
+        );
+        for bad in [
+            "",
+            "t12.a3.s7",
+            "t12.a3.e40.c1",
+            "t12.a3.e40.c1.r",
+            "t12.a3.ex.c1.r2",
+        ] {
+            assert_eq!(CheckRunTag::parse(bad), None, "{bad}");
+        }
+    }
+
+    #[test]
     fn a_step_tag_and_a_work_tree_name_read_back_as_task_and_attempt() {
         assert_eq!(
             StepTag::parse("t12.a3.s7"),
@@ -518,6 +625,7 @@ mod tests {
         for bad in ["", "t1.a2", "x1.a2.s3", "t1.a2.s"] {
             assert_eq!(StepTag::parse(bad), None, "{bad}");
         }
+        assert_eq!(StepTag::parse("t12.a3.e40.c1.r2"), None);
         assert_eq!(work_tree_of("task-4-a2"), Some((TaskId(4), 2)));
         assert_eq!(work_tree_of("task-4"), None);
         assert_eq!(work_tree_of("notes"), None);

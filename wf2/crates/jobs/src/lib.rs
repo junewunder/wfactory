@@ -329,6 +329,18 @@ impl<'a> Jobs<'a> {
         by_tag(self.store.sql(), tag)
     }
 
+    pub fn tagged_from(&self, prefix: &str) -> Result<Vec<Job>, Error> {
+        let rows: Vec<JobRow> = self
+            .store
+            .sql()
+            .prepare(&format!(
+                "SELECT {JOB_COLUMNS} FROM job WHERE substr(tag, 1, length(?1)) = ?1 ORDER BY id"
+            ))?
+            .query_map(params![prefix], JobRow::read)?
+            .collect::<Result<_, _>>()?;
+        rows.into_iter().map(JobRow::into_job).collect()
+    }
+
     pub fn show(&self, id: JobId) -> Result<(Job, Vec<Transition>), Error> {
         let job = load(self.store.sql(), id)?;
         let transitions = self.store.transitions(State::NAME, id.0)?;

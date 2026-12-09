@@ -157,3 +157,7 @@ A task can need another task done or a gate passed before it is claimed. Each ne
 ## A job that names the memory it needs waits for room before it starts
 
 In GBAA's first batch two sessions sat out their time limits in an outside runner waiting for 10 GB the laptop never had free, unseen by the harness. A need is a reservation checked at launch against available memory, less a reserve for the machine and what admitted jobs have yet to grow into, so two jobs are never promised the same memory. Waiting is not a job state: a waiter writes no row, so a crash leaves nothing to clean up, and its step in flight already says it. The cost: waiters are not queued in order, `job list` omits them (the log and `job room` show them), and two factories on one machine miss each other's promises.
+
+## A check a session runs is a job, and a call waits for it only so long
+
+A check run as a child of the session's MCP server could not outlive one tool call, was missing from `job list` and shared the session's memory cap, so sessions kept Bash background jobs alive with sleep loops. Each run is now a job of its own, tagged with its session and check. A call waits up to a budget (540 s, at most 1200), then says the check is still running; the next call attaches to that run. Claude Code aborts a stdio tool call silent for 30 minutes, and a session should get its turn back well before. Nobody may come back, so the lane stops runs past their limit and those of a session that ended.

@@ -1,9 +1,14 @@
+use std::collections::BTreeMap;
 use std::io::{BufRead, Write};
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
+use jiff::SignedDuration;
 use lane::{
-    Clock, READ_INPUTS_TOOL, RUN_CHECK_TOOL, SUBMIT_TOOL, SessionScope, Submitted, TOOLS_SERVER,
+    CheckRunner, Clock, DEFAULT_CHECK_WAIT, MAX_CHECK_WAIT, READ_INPUTS_TOOL, RUN_CHECK_TOOL,
+    RunAsk, SUBMIT_TOOL, SessionScope, Submitted, TOOLS_SERVER, Unanswered,
 };
+use os::Os;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use store::Store;
@@ -71,8 +76,15 @@ pub struct Server<'a> {
     pub scope: SessionScope,
     pub state_dir: PathBuf,
     pub store: Store,
+    pub os: &'a dyn Os,
     pub clock: &'a dyn Clock,
     pub tools: &'a [SessionTool],
+    pub passed_env: BTreeMap<String, String>,
+    pub memory_reserve: u64,
+    pub stop_timeout: Duration,
+    pub poll: SignedDuration,
+    pub room_poll: SignedDuration,
+    pub unanswered: Unanswered,
 }
 
 struct RpcError {
@@ -91,6 +103,10 @@ struct SubmitArgs {
 #[serde(deny_unknown_fields)]
 struct RunCheckArgs {
     check: String,
+    #[serde(default)]
+    wait_seconds: Option<u64>,
+    #[serde(default)]
+    restart: bool,
 }
 
 struct Answer {
@@ -225,7 +241,7 @@ impl Server<'_> {
             tools.push(json!({
                 "name": RUN_CHECK_TOOL,
                 "description": format!(
-                    "Run one of the checks the harness will check this work with, exactly as the harness runs it, in the work tree and under its time limit. Returns pass or fail and the end of its output. Advisory: the harness runs its checks again after submit. Checks: {}.",
+                    "Run one of the checks the harness will check this work with, exactly as the harness runs it: in the work tree, as a job of its own, under its time limit. Waits for it up to wait_seconds, then answers: passed or failed with the end of its output, still running, or waiting for memory to start. When it is still running, call run_check again with the same check: that waits for the same run rather than starting another. Never run a check in the background in Bash or poll it with sleep. Advisory: the harness runs its checks again after submit. Checks: {}.",
                     listed.join("; ")
                 ),
                 "inputSchema": {
@@ -235,6 +251,18 @@ impl Server<'_> {
                             "type": "string",
                             "enum": self.scope.check_names(),
                             "description": "Which check to run"
+                        },
+                        "wait_seconds": {
+                            "type": "integer",
+                            "minimum": 0,
+                            "maximum": MAX_CHECK_WAIT.as_secs(),
+                            "default": DEFAULT_CHECK_WAIT.as_secs(),
+                            "description": "How long to wait for the check before answering; 0 starts it and answers at once"
+                        },
+                        "restart": {
+                            "type": "boolean",
+                            "default": false,
+                            "description": "Stop the run of this check in flight, if any, and start a fresh one"
                         }
                     },
                     "required": ["check"],
@@ -365,21 +393,50 @@ impl Server<'_> {
         }
     }
 
-    fn run_check(&self, arguments: Value) -> Answer {
+    fn run_check(&mut self, arguments: Value) -> Answer {
+        let shape = format!(
+            "run_check takes check, one of: {}; wait_seconds, from 0 to {}; and restart, true or false",
+            self.scope.check_names().join(", "),
+            MAX_CHECK_WAIT.as_secs()
+        );
         let args: RunCheckArgs = match serde_json::from_value(arguments) {
             Ok(args) => args,
-            Err(error) => {
-                return Answer::refused(format!(
-                    "run_check takes check, one of: {}: {error}",
-                    self.scope.check_names().join(", ")
-                ));
-            }
+            Err(error) => return Answer::refused(format!("{shape}: {error}")),
+        };
+        let wait = match args.wait_seconds {
+            None => DEFAULT_CHECK_WAIT,
+            Some(seconds) => match i64::try_from(seconds) {
+                Ok(seconds) if seconds <= MAX_CHECK_WAIT.as_secs() => {
+                    SignedDuration::from_secs(seconds)
+                }
+                _ => {
+                    return Answer::refused(format!(
+                        "{shape}: wait_seconds {seconds} is past the most a call waits"
+                    ));
+                }
+            },
+        };
+        let mut runner = CheckRunner {
+            store: &mut self.store,
+            os: self.os,
+            clock: self.clock,
+            state_dir: &self.state_dir,
+            passed_env: &self.passed_env,
+            memory_reserve: self.memory_reserve,
+            stop_timeout: self.stop_timeout,
+            poll: self.poll,
+            room_poll: self.room_poll,
+        };
+        let ask = RunAsk {
+            check: args.check,
+            wait,
+            restart: args.restart,
         };
         match self
             .scope
-            .try_check(&self.state_dir, &args.check, self.clock)
+            .run_check(&mut runner, &ask, &mut self.unanswered)
         {
-            Ok(tried) => Answer::ok(tried.in_words()),
+            Ok(run) => Answer::ok(run.in_words()),
             Err(error) => Answer::refused(error.to_string()),
         }
     }
