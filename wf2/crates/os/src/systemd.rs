@@ -2,9 +2,10 @@ use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use crate::memory::{MEMINFO, read_meminfo};
 use crate::run::{Ran, run};
-use crate::show::{SHOWN_PROPERTIES, parse_show};
-use crate::{JobName, JobSpec, Observed, Os, StartError, Unreachable};
+use crate::show::{HELD_PROPERTY, SHOWN_PROPERTIES, parse_held, parse_show};
+use crate::{JobName, JobSpec, Memory, Observed, Os, StartError, Unreachable};
 
 pub const DEFAULT_LIMIT: Duration = Duration::from_secs(5);
 
@@ -16,6 +17,7 @@ pub const STOP_TIMED_OUT_KILLS: &str = "WatchdogSignal=SIGKILL";
 pub struct Systemd {
     systemctl: PathBuf,
     systemd_run: PathBuf,
+    meminfo: PathBuf,
     limit: Duration,
 }
 
@@ -24,6 +26,7 @@ impl Default for Systemd {
         Systemd {
             systemctl: PathBuf::from("systemctl"),
             systemd_run: PathBuf::from("systemd-run"),
+            meminfo: PathBuf::from(MEMINFO),
             limit: DEFAULT_LIMIT,
         }
     }
@@ -41,6 +44,11 @@ impl Systemd {
 
     pub fn with_systemd_run(mut self, program: impl Into<PathBuf>) -> Systemd {
         self.systemd_run = program.into();
+        self
+    }
+
+    pub fn with_meminfo(mut self, path: impl Into<PathBuf>) -> Systemd {
+        self.meminfo = path.into();
         self
     }
 
@@ -176,6 +184,21 @@ impl Os for Systemd {
         names.sort();
         names.dedup();
         Ok(names)
+    }
+
+    fn memory_available(&self) -> Memory {
+        read_meminfo(&self.meminfo, self.limit)
+    }
+
+    fn memory_held(&self, name: &JobName) -> Memory {
+        let unit = name.unit();
+        match self.systemctl(&["show", "-p", HELD_PROPERTY], &unit) {
+            Err(Unreachable { why }) => Memory::Unknown { why },
+            Ok(ran) if !ran.succeeded() => Memory::Unknown {
+                why: refusal(&format!("systemctl show {unit}"), &ran),
+            },
+            Ok(ran) => parse_held(&ran.stdout),
+        }
     }
 }
 

@@ -1,6 +1,8 @@
 use std::collections::BTreeMap;
 
-use crate::{End, How, Observed};
+use crate::{End, How, Memory, Observed};
+
+pub const HELD_PROPERTY: &str = "MemoryCurrent";
 
 pub const SHOWN_PROPERTIES: &str = "LoadState,ActiveState,SubState,Result,ExecMainStatus,ExecMainCode,MainPID,MemoryPeak,CPUUsageNSec,ExecMainExitTimestamp";
 
@@ -71,6 +73,19 @@ fn utc_timestamp(text: &str) -> Option<jiff::Timestamp> {
     }
 }
 
+pub fn parse_held(text: &str) -> Memory {
+    let props = Props::parse(text);
+    match props.quantity(HELD_PROPERTY) {
+        Some(bytes) => Memory::Known { bytes },
+        None => Memory::Unknown {
+            why: format!(
+                "systemctl show gave {HELD_PROPERTY}={}, which is not a number of bytes",
+                props.0.get(HELD_PROPERTY).copied().unwrap_or("nothing")
+            ),
+        },
+    }
+}
+
 pub fn parse_show(text: &str) -> Observed {
     match observed(&Props::parse(text)) {
         Ok(observed) => observed,
@@ -130,8 +145,8 @@ fn ended(props: &Props<'_>) -> Result<Observed, String> {
 
 #[cfg(test)]
 mod tests {
-    use super::parse_show;
-    use crate::{End, How, Observed};
+    use super::{parse_held, parse_show};
+    use crate::{End, How, Memory, Observed};
 
     const NOT_FOUND: &str = "LoadState=not-found
 ActiveState=inactive
@@ -349,6 +364,25 @@ CPUUsageNSec=31046000
             (end.ended_at, end.memory_peak, end.cpu_ns),
             (None, None, None)
         );
+    }
+
+    #[test]
+    fn what_a_job_holds_is_its_memory_current_and_not_set_is_unknown() {
+        assert_eq!(
+            parse_held("MemoryCurrent=8941568\n"),
+            Memory::Known { bytes: 8_941_568 }
+        );
+        for text in [
+            "MemoryCurrent=[not set]\n",
+            "MemoryCurrent=infinity\n",
+            "",
+            "x=1\n",
+        ] {
+            assert!(
+                matches!(parse_held(text), Memory::Unknown { .. }),
+                "{text:?}"
+            );
+        }
     }
 
     #[test]

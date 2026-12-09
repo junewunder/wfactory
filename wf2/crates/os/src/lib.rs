@@ -1,6 +1,7 @@
 #![deny(clippy::print_stdout, clippy::print_stderr)]
 
 mod awake;
+mod memory;
 mod name;
 mod run;
 mod scripted;
@@ -14,9 +15,10 @@ use std::time::Duration;
 use serde::Serialize;
 
 pub use crate::awake::{AWAKE_WHAT, AWAKE_WHO, Awake, stay_awake};
+pub use crate::memory::{AVAILABLE_FIELD, MEMINFO, Memory, parse_meminfo};
 pub use crate::name::{BadName, JobName};
-pub use crate::scripted::{Call, OnStart, OnStop, Scripted};
-pub use crate::show::{SHOWN_PROPERTIES, parse_show};
+pub use crate::scripted::{Call, NOT_SCRIPTED, OnStart, OnStop, Scripted};
+pub use crate::show::{HELD_PROPERTY, SHOWN_PROPERTIES, parse_held, parse_show};
 pub use crate::systemd::{DEFAULT_LIMIT, STOP_TIMED_OUT_KILLS, Systemd};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -77,4 +79,6 @@ pub trait Os {
     fn stop(&self, name: &JobName) -> Result<(), Unreachable>;
     fn forget(&self, name: &JobName) -> Result<(), Unreachable>;
     fn names(&self, prefix: &str) -> Result<Vec<JobName>, Unreachable>;
+    fn memory_available(&self) -> Memory;
+    fn memory_held(&self, name: &JobName) -> Memory;
 }

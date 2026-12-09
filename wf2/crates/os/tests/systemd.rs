@@ -5,7 +5,7 @@ use std::io::Read;
 use std::path::Path;
 use std::time::{Duration, Instant};
 
-use os::{End, How, JobName, JobSpec, Observed, Os, Systemd};
+use os::{End, How, JobName, JobSpec, Memory, Observed, Os, Systemd};
 
 const DEADLINE: Duration = Duration::from_secs(15);
 const POLL: Duration = Duration::from_millis(100);
@@ -239,6 +239,84 @@ fn until_output(unit: &Unit, wanted: &str) {
         .contains(wanted)
     {
         assert!(started.elapsed() < DEADLINE, "{wanted} never written");
+        std::thread::sleep(POLL);
+    }
+}
+
+#[test]
+fn a_running_job_holds_memory_and_one_never_started_holds_an_unknown_amount() {
+    let unit = Unit::new("held");
+    unit.start(&["sleep", "30"]);
+    unit.until(|seen| matches!(seen, Observed::Running { .. }));
+    let held = unit.os.memory_held(&unit.name);
+    assert!(
+        matches!(held, Memory::Known { bytes } if bytes > 0),
+        "{held:?}"
+    );
+    let never = Unit::new("neverheld");
+    assert!(
+        matches!(never.os.memory_held(&never.name), Memory::Unknown { .. }),
+        "a job the OS does not have holds an unknown amount, never zero"
+    );
+}
+
+#[test]
+fn the_machine_has_some_memory_available() {
+    let available = Systemd::new().memory_available();
+    assert!(
+        matches!(available, Memory::Known { bytes } if bytes > 0),
+        "{available:?}"
+    );
+    let missing = Systemd::new()
+        .with_meminfo("/nonexistent/meminfo")
+        .memory_available();
+    assert!(matches!(missing, Memory::Unknown { .. }), "{missing:?}");
+}
+
+fn still_running(pid: &str) -> bool {
+    std::fs::read_to_string(format!("/proc/{pid}/stat")).is_ok_and(|stat| {
+        stat.rsplit(')')
+            .next()
+            .is_some_and(|rest| !rest.trim_start().starts_with('Z'))
+    })
+}
+
+#[expect(
+    clippy::disallowed_methods,
+    reason = "a test waiting on a real process measures its deadline on the clock"
+)]
+#[test]
+fn a_stop_ends_every_process_the_job_started() {
+    let unit = Unit::new("group");
+    let pid_file = unit.dir.path().join("child.pid");
+    let script = format!(
+        "setsid sleep 120 & echo $! > {}; sleep 120",
+        pid_file.display()
+    );
+    unit.start(&["sh", "-c", &script]);
+    unit.until(|seen| matches!(seen, Observed::Running { .. }));
+    let started = Instant::now();
+    while std::fs::read_to_string(&pid_file)
+        .unwrap_or_default()
+        .trim()
+        .is_empty()
+    {
+        assert!(
+            started.elapsed() < DEADLINE,
+            "the job never wrote its child"
+        );
+        std::thread::sleep(POLL);
+    }
+    let pid = std::fs::read_to_string(&pid_file).unwrap();
+    let pid = pid.trim();
+    assert!(still_running(pid));
+    unit.os.stop(&unit.name).unwrap();
+    let stopped = Instant::now();
+    while still_running(pid) {
+        assert!(
+            stopped.elapsed() < DEADLINE,
+            "the job's child {pid}, in a session of its own, outlived the stop"
+        );
         std::thread::sleep(POLL);
     }
 }

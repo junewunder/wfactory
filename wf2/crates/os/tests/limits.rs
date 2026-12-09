@@ -5,7 +5,7 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use os::{JobName, JobSpec, Observed, Os, StartError, Systemd};
+use os::{JobName, JobSpec, Memory, Observed, Os, StartError, Systemd};
 
 const LIMIT: Duration = Duration::from_millis(300);
 
@@ -45,6 +45,26 @@ fn a_hanging_systemctl_is_unknown_within_the_limit_and_never_absent() {
     assert!(took < Duration::from_secs(3), "{took:?}");
     assert!(os.forget(&name()).is_err());
     assert!(os.names("wf-test-limits-").is_err());
+    let (held, took) = timed(|| os.memory_held(&name()));
+    assert!(matches!(held, Memory::Unknown { .. }), "{held:?}");
+    assert!(took < Duration::from_secs(3), "{took:?}");
+}
+
+fn a_meminfo_that_never_answers_is_unknown_within_the_limit() {
+    let dir = tempfile::tempdir().unwrap();
+    let fifo = dir.path().join("meminfo");
+    let made = std::process::Command::new("mkfifo")
+        .arg(&fifo)
+        .status()
+        .unwrap();
+    assert!(made.success());
+    let os = Systemd::new().with_meminfo(&fifo).with_limit(LIMIT);
+    let (available, took) = timed(|| os.memory_available());
+    assert!(
+        matches!(&available, Memory::Unknown { why } if why.contains("no answer")),
+        "{available:?}"
+    );
+    assert!(took < Duration::from_secs(3), "{took:?}");
 }
 
 fn a_hanging_systemd_run_is_an_unreachable_start() {
@@ -94,4 +114,5 @@ fn every_call_has_a_time_limit_and_a_bad_answer_is_never_absent() {
     a_hanging_systemd_run_is_an_unreachable_start();
     garbage_or_a_failing_systemctl_is_unknown();
     a_missing_systemctl_is_unknown();
+    a_meminfo_that_never_answers_is_unknown_within_the_limit();
 }

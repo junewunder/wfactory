@@ -9,7 +9,7 @@ use std::time::Duration;
 use jiff::Timestamp;
 use jobs::{Ended, Error, Job, JobId, Jobs, Request};
 use machines::job::State;
-use os::{End, How, JobName, JobSpec, Observed, Os, Scripted, StartError, Unreachable};
+use os::{End, How, JobName, JobSpec, Memory, Observed, Os, Scripted, StartError, Unreachable};
 use store::Store;
 use tracing::field::{Field, Visit};
 use tracing_subscriber::layer::{Context, SubscriberExt};
@@ -472,6 +472,14 @@ impl Os for CrashesOnStart {
 
     fn names(&self, prefix: &str) -> Result<Vec<JobName>, Unreachable> {
         self.0.names(prefix)
+    }
+
+    fn memory_available(&self) -> Memory {
+        self.0.memory_available()
+    }
+
+    fn memory_held(&self, name: &JobName) -> Memory {
+        self.0.memory_held(name)
     }
 }
 

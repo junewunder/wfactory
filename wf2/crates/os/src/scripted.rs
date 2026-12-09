@@ -2,7 +2,7 @@ use std::collections::{BTreeMap, VecDeque};
 use std::fmt::Debug;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
-use crate::{JobName, JobSpec, Observed, Os, StartError, Unreachable};
+use crate::{JobName, JobSpec, Memory, Observed, Os, StartError, Unreachable};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Call {
@@ -11,7 +11,11 @@ pub enum Call {
     Stop(JobName),
     Forget(JobName),
     Names(String),
+    MemoryAvailable,
+    MemoryHeld(JobName),
 }
+
+pub const NOT_SCRIPTED: &str = "the scripted OS was not told";
 
 pub type OnStart = Arc<dyn Fn(&JobSpec) -> Vec<Observed> + Send + Sync>;
 pub type OnStop = Arc<dyn Fn(&JobName) -> Option<Observed> + Send + Sync>;
@@ -38,6 +42,8 @@ struct Script {
     planned: BTreeMap<JobName, VecDeque<Observed>>,
     start_error: Option<StartError>,
     unreachable: Option<String>,
+    available: Option<Memory>,
+    held: BTreeMap<JobName, Memory>,
     hooks: Hooks,
 }
 
@@ -49,6 +55,8 @@ impl Default for Script {
             planned: BTreeMap::new(),
             start_error: None,
             unreachable: None,
+            available: None,
+            held: BTreeMap::new(),
             hooks: Hooks {
                 on_start: None,
                 on_stop: None,
@@ -83,6 +91,14 @@ impl Scripted {
 
     pub fn on_stop(&self, behave: impl Fn(&JobName) -> Option<Observed> + Send + Sync + 'static) {
         self.script().hooks.on_stop = Some(Arc::new(behave));
+    }
+
+    pub fn set_available(&self, memory: Memory) {
+        self.script().available = Some(memory);
+    }
+
+    pub fn set_held(&self, name: &JobName, memory: Memory) {
+        self.script().held.insert(name.clone(), memory);
     }
 
     pub fn fail_start(&self, error: StartError) {
@@ -203,6 +219,28 @@ impl Os for Scripted {
             .map(|(name, _)| name.clone())
             .collect())
     }
+
+    fn memory_available(&self) -> Memory {
+        match self.record(Call::MemoryAvailable) {
+            Err(Unreachable { why }) => Memory::Unknown { why },
+            Ok(script) => script.available.clone().unwrap_or_else(|| Memory::Unknown {
+                why: format!("{NOT_SCRIPTED} how much memory is available"),
+            }),
+        }
+    }
+
+    fn memory_held(&self, name: &JobName) -> Memory {
+        match self.record(Call::MemoryHeld(name.clone())) {
+            Err(Unreachable { why }) => Memory::Unknown { why },
+            Ok(script) => script
+                .held
+                .get(name)
+                .cloned()
+                .unwrap_or_else(|| Memory::Unknown {
+                    why: format!("{NOT_SCRIPTED} what {name} holds"),
+                }),
+        }
+    }
 }
 
 #[cfg(test)]
@@ -212,7 +250,7 @@ mod tests {
     use std::time::Duration;
 
     use super::{Call, Scripted};
-    use crate::{JobName, JobSpec, Observed, Os, StartError, Unreachable};
+    use crate::{JobName, JobSpec, Memory, Observed, Os, StartError, Unreachable};
 
     fn spec(name: &str) -> JobSpec {
         JobSpec {
@@ -280,6 +318,21 @@ mod tests {
         os.stop(&job.name).unwrap();
         assert_eq!(os.observe(&job.name), Observed::Absent);
         assert_eq!(os.stops(), vec![job.name]);
+    }
+
+    #[test]
+    fn memory_is_unknown_until_scripted_and_while_unreachable() {
+        let os = Scripted::new();
+        let job = spec("wf-a-1");
+        assert!(matches!(os.memory_available(), Memory::Unknown { .. }));
+        assert!(matches!(os.memory_held(&job.name), Memory::Unknown { .. }));
+        os.set_available(Memory::Known { bytes: 10 });
+        os.set_held(&job.name, Memory::Known { bytes: 4 });
+        assert_eq!(os.memory_available(), Memory::Known { bytes: 10 });
+        assert_eq!(os.memory_held(&job.name), Memory::Known { bytes: 4 });
+        os.unreachable("jammed");
+        assert!(matches!(os.memory_available(), Memory::Unknown { why } if why == "jammed"));
+        assert!(matches!(os.memory_held(&job.name), Memory::Unknown { why } if why == "jammed"));
     }
 
     #[test]
