@@ -208,14 +208,7 @@ impl Factory {
         };
         let clock = SystemClock;
         let store = open_store(state_dir, clock.now())?;
-        let scope = lane::session_scope(
-            &store,
-            state_dir,
-            tracker::TaskId(task),
-            attempt,
-            effect,
-            clock.now(),
-        )?;
+        let scope = lane::session_scope(&store, state_dir, tracker::TaskId(task), attempt, effect)?;
         let mut server = Server {
             factory: &self.name,
             scope,

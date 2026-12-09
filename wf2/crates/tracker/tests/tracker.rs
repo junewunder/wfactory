@@ -127,6 +127,19 @@ fn an_expired_lease_goes_to_the_next_claim_and_fences_out_the_first_holder() {
     let id = tracker.add("slow", "", "task", at(0)).unwrap();
     let first = claimed(tracker.claim("first", TTL, at(0)).unwrap());
     let later = at(0) + TTL + SignedDuration::from_secs(1);
+    assert_eq!(
+        tracker.claim("second", TTL, later).unwrap(),
+        Err(Wait::Empty),
+        "claiming never ends another's claim: only expire does"
+    );
+    let expired = tracker.expire(later, &|holder| holder == "first").unwrap();
+    assert_eq!(
+        expired
+            .iter()
+            .map(|task| (task.id, task.state))
+            .collect::<Vec<_>>(),
+        vec![(id, State::Queued)]
+    );
     let second = claimed(tracker.claim("second", TTL, later).unwrap());
     assert_eq!(second.task.id, id);
     assert_eq!(second.attempt, 2);
@@ -159,26 +172,48 @@ fn an_expired_lease_goes_to_the_next_claim_and_fences_out_the_first_holder() {
 }
 
 #[test]
-fn a_lapsed_lease_is_refused_before_anyone_else_claims() {
+fn a_lapsed_lease_still_holds_until_its_claim_is_expired() {
     let db = Db::new();
     let mut store = db.store();
     let mut tracker = Tracker::new(&mut store);
     let id = tracker.add("lapsed", "", "task", at(0)).unwrap();
     let claim = claimed(tracker.claim("lane", TTL, at(0)).unwrap());
-    let lapsed = at(0) + TTL;
-    let transitions = db.transition_count();
-    assert!(matches!(
-        tracker.renew(id, claim.attempt, TTL, lapsed),
-        Err(Error::LeaseLapsed { attempt: 1, .. })
-    ));
-    let refused = tracker.finish(id, claim.attempt, "", lapsed).unwrap_err();
-    assert!(matches!(refused, Error::LeaseLapsed { attempt: 1, until, .. } if until == lapsed));
+    let woke = at(0) + SignedDuration::from_mins(54);
+    let renewed = tracker.renew(id, claim.attempt, TTL, woke).unwrap();
     assert_eq!(
-        refused.to_string(),
-        format!("task {id}: the lease of attempt 1 ran out at {lapsed}")
+        (renewed.state, renewed.lease_until),
+        (State::Claimed, Some(woke + TTL))
     );
-    assert_eq!(db.transition_count(), transitions);
-    assert_eq!(task(&tracker, id).state, State::Claimed);
+    let done = tracker.finish(id, claim.attempt, "", woke).unwrap();
+    assert_eq!(done.state, State::Done);
+}
+
+#[test]
+fn expire_ends_only_a_lapsed_claim_whose_holder_is_gone() {
+    let db = Db::new();
+    let mut store = db.store();
+    let mut tracker = Tracker::new(&mut store);
+    for title in ["asleep", "dead", "dead but in time"] {
+        tracker.add(title, "", "task", at(0)).unwrap();
+    }
+    claimed(tracker.claim("asleep", TTL, at(0)).unwrap());
+    claimed(tracker.claim("dead", TTL, at(0)).unwrap());
+    claimed(tracker.claim("dead", TTL * 10, at(0)).unwrap());
+    let lapsed = at(0) + TTL * 2;
+    let transitions = db.transition_count();
+    let gone = |holder: &str| holder == "dead";
+    let expired = tracker.expire(lapsed, &gone).unwrap();
+    assert_eq!(
+        expired
+            .iter()
+            .map(|task| (task.id, task.state, task.attempt))
+            .collect::<Vec<_>>(),
+        vec![(TaskId(2), State::Queued, 1)]
+    );
+    assert_eq!(db.transition_count(), transitions + 1);
+    assert_eq!(task(&tracker, TaskId(1)).state, State::Claimed);
+    assert_eq!(task(&tracker, TaskId(3)).state, State::Claimed);
+    assert!(tracker.expire(lapsed, &gone).unwrap().is_empty());
 }
 
 #[test]
@@ -203,6 +238,8 @@ fn a_lease_that_lapses_on_the_last_attempt_escalates() {
     let mut tracker = Tracker::new(&mut store).with_max_attempts(1);
     let id = tracker.add("hard", "", "task", at(0)).unwrap();
     claimed(tracker.claim("lane", TTL, at(0)).unwrap());
+    let expired = tracker.expire(at(61), &|_| true).unwrap();
+    assert_eq!(expired[0].state, State::Stuck);
     assert_eq!(
         tracker.claim("lane", TTL, at(61)).unwrap(),
         Err(Wait::Empty)
@@ -540,14 +577,10 @@ fn the_fence_passes_only_the_live_claim_inside_another_crates_change() {
         .unwrap();
     let first = claimed(Tracker::new(&mut store).claim("a", TTL, at(1)).unwrap());
     let change = store.change().unwrap();
-    let held = tracker::fence(change.sql(), id, first.attempt, at(2)).unwrap();
+    let held = tracker::fence(change.sql(), id, first.attempt).unwrap();
     assert_eq!((held.attempt, held.holder.as_deref()), (1, Some("a")));
     assert!(matches!(
-        tracker::fence(change.sql(), id, first.attempt, at(61)),
-        Err(Error::LeaseLapsed { attempt: 1, .. })
-    ));
-    assert!(matches!(
-        tracker::fence(change.sql(), id, 2, at(2)),
+        tracker::fence(change.sql(), id, 2),
         Err(Error::Stale {
             attempt: 2,
             current: 1,
@@ -555,11 +588,12 @@ fn the_fence_passes_only_the_live_claim_inside_another_crates_change() {
         })
     ));
     drop(change);
+    Tracker::new(&mut store).expire(at(100), &|_| true).unwrap();
     let second = claimed(Tracker::new(&mut store).claim("b", TTL, at(100)).unwrap());
     assert_eq!(second.attempt, 2);
     let change = store.change().unwrap();
     assert!(matches!(
-        tracker::fence(change.sql(), id, first.attempt, at(101)),
+        tracker::fence(change.sql(), id, first.attempt),
         Err(Error::Stale {
             attempt: 1,
             current: 2,
@@ -567,15 +601,15 @@ fn the_fence_passes_only_the_live_claim_inside_another_crates_change() {
             ..
         })
     ));
-    assert!(tracker::fence(change.sql(), id, 2, at(101)).is_ok());
+    assert!(tracker::fence(change.sql(), id, 2).is_ok());
     assert!(matches!(
-        tracker::fence(change.sql(), TaskId(99), 1, at(101)),
+        tracker::fence(change.sql(), TaskId(99), 1),
         Err(Error::NoSuchTask(TaskId(99)))
     ));
 }
 
 #[test]
-fn held_by_lists_a_holders_live_claims_only() {
+fn held_by_lists_every_claim_a_holder_still_has_however_long_its_lease_lapsed() {
     let db = Db::new();
     let mut store = db.store();
     let mut tracker = Tracker::new(&mut store);
@@ -590,11 +624,14 @@ fn held_by_lists_a_holders_live_claims_only() {
             .unwrap(),
     );
     assert_eq!(
-        tracker.held_by("lane", at(1)).unwrap(),
-        vec![first, third.clone()]
+        tracker.held_by("lane").unwrap(),
+        vec![first.clone(), third.clone()]
     );
-    assert_eq!(tracker.held_by("lane", at(60)).unwrap(), vec![third]);
-    assert!(tracker.held_by("nobody", at(1)).unwrap().is_empty());
+    tracker.expire(at(60), &|_| false).unwrap();
+    assert_eq!(tracker.held_by("lane").unwrap(), vec![first, third.clone()]);
+    tracker.expire(at(60), &|_| true).unwrap();
+    assert_eq!(tracker.held_by("lane").unwrap(), vec![third]);
+    assert!(tracker.held_by("nobody").unwrap().is_empty());
 }
 
 #[test]

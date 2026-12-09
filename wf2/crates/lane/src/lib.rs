@@ -61,8 +61,9 @@ pub use crate::tools::{
     TRIES_DIR, Tried, all_served_tools, served_name, session_scope,
 };
 pub use crate::work::{
-    CLAIM_NOT_LIVE, LANDERS_DIR, LANES_DIR, Mode, NameGuard, Programs, StepTag, Tidied,
-    hold_lander, hold_name, tidy, work, work_tree_of,
+    CLAIM_NOT_LIVE, HOLD_RETRY_AFTER, HOLD_TRIES, LANDERS_DIR, LANES_DIR, Mode, NameGuard,
+    Programs, StepTag, Tidied, expire_claims_of_gone_holders, expire_lapsed, hold_lander,
+    hold_name, holder_gone, tidy, work, work_tree_of,
 };
 pub use crate::workspace::{PreviousRefusal, Workspace};
 
@@ -203,9 +204,7 @@ impl From<Error> for Stop {
 impl Stop {
     fn from_fence(error: tracker::Error) -> Stop {
         match error {
-            tracker::Error::Stale { .. }
-            | tracker::Error::LeaseLapsed { .. }
-            | tracker::Error::NotLanding { .. } => Stop::ClaimLost,
+            tracker::Error::Stale { .. } | tracker::Error::NotLanding { .. } => Stop::ClaimLost,
             other => Stop::Broken(Error::Tracker(other)),
         }
     }
@@ -272,8 +271,8 @@ impl<'a> Cx<'a> {
             .is_ok_and(|task| task.state == machines::task::State::Recalling)
     }
 
-    fn fenced(&self, conn: &rusqlite::Connection, now: jiff::Timestamp) -> Result<Task, Stop> {
-        fenced(self.fence, conn, self.task.id, self.attempt, now)
+    fn fenced(&self, conn: &rusqlite::Connection) -> Result<Task, Stop> {
+        fenced(self.fence, conn, self.task.id, self.attempt)
     }
 
     pub fn task(&self) -> TaskId {
@@ -306,10 +305,9 @@ fn fenced(
     conn: &rusqlite::Connection,
     task: TaskId,
     attempt: u32,
-    now: jiff::Timestamp,
 ) -> Result<Task, Stop> {
     match fence {
-        Fence::Claim => tracker::fence(conn, task, attempt, now),
+        Fence::Claim => tracker::fence(conn, task, attempt),
         Fence::Candidate(candidate) => tracker::fence_candidate(conn, task, candidate),
     }
     .map_err(Stop::from_fence)

@@ -114,33 +114,42 @@ impl<'store> Tracker<'store> {
         Ok(id)
     }
 
-    pub fn claim(
+    pub fn expire(
         &mut self,
-        holder: &str,
-        ttl: SignedDuration,
         now: Timestamp,
-    ) -> Result<Result<Claim, Wait>, Error> {
-        let until = lease_until(now, ttl)?;
+        gone: &dyn Fn(&str) -> bool,
+    ) -> Result<Vec<Task>, Error> {
         let max_attempts = self.max_attempts;
-        let queue_cap = self.queue_cap;
         let mut change = self.begin()?;
-        let lapsed: Vec<(i64, i64)> = change
+        let lapsed: Vec<(i64, i64, Option<String>)> = change
             .sql()
             .prepare(
-                "SELECT id, attempt FROM task WHERE state = 'claimed' AND lease_until <= ?1 ORDER BY id",
+                "SELECT id, attempt, holder FROM task WHERE state = 'claimed' AND lease_until <= ?1 ORDER BY id",
             )?
             .query_map(params![now.as_millisecond()], |row| {
-                Ok((row.get(0)?, row.get(1)?))
+                Ok((row.get(0)?, row.get(1)?, row.get(2)?))
             })?
             .collect::<Result<_, _>>()?;
-        for (id, attempt) in lapsed {
+        let mut expired = Vec::new();
+        for (id, attempt, holder) in lapsed {
+            if !holder.as_deref().is_none_or(gone) {
+                tracing::info!(
+                    name: "task.lapsed_holder_alive",
+                    machine = State::NAME,
+                    id,
+                    attempt,
+                    holder,
+                    "task.lapsed_holder_alive"
+                );
+                continue;
+            }
             let id = TaskId(id);
             let attempt = count(id, "attempt", attempt)?;
             let event = match after_handback(attempt, max_attempts) {
                 Event::Escalate => Event::Escalate,
                 _ => Event::Expire,
             };
-            apply(
+            expired.push(apply(
                 &mut change,
                 id,
                 event,
@@ -148,8 +157,21 @@ impl<'store> Tracker<'store> {
                 LEASE_EXPIRED,
                 now,
                 Keeps::Nothing,
-            )?;
+            )?);
         }
+        change.commit()?;
+        Ok(expired)
+    }
+
+    pub fn claim(
+        &mut self,
+        holder: &str,
+        ttl: SignedDuration,
+        now: Timestamp,
+    ) -> Result<Result<Claim, Wait>, Error> {
+        let until = lease_until(now, ttl)?;
+        let queue_cap = self.queue_cap;
+        let mut change = self.begin()?;
         let next: Option<i64> = change
             .sql()
             .query_row(
@@ -199,7 +221,7 @@ impl<'store> Tracker<'store> {
     ) -> Result<Task, Error> {
         let until = lease_until(now, ttl)?;
         let mut change = self.begin()?;
-        let (task, holder) = fenced(change.sql(), id, attempt, now)?;
+        let (task, holder) = fenced(change.sql(), id, attempt)?;
         let hold = Hold {
             holder: holder.clone(),
             until,
@@ -263,7 +285,7 @@ impl<'store> Tracker<'store> {
         now: Timestamp,
     ) -> Result<Task, Error> {
         let mut change = self.begin()?;
-        let (task, holder) = fenced(change.sql(), id, attempt, now)?;
+        let (task, holder) = fenced(change.sql(), id, attempt)?;
         let event = pick(&task);
         let task = apply(
             &mut change,
@@ -286,7 +308,7 @@ impl<'store> Tracker<'store> {
         now: Timestamp,
     ) -> Result<(Task, CandidateId), Error> {
         let mut change = self.begin()?;
-        let (task, holder) = fenced(change.sql(), id, attempt, now)?;
+        let (task, holder) = fenced(change.sql(), id, attempt)?;
         change.sql().execute(
             "INSERT INTO candidate (task, attempt, commit_sha, base, handed_at, checked, checks)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
@@ -568,14 +590,14 @@ impl<'store> Tracker<'store> {
         rows.into_iter().map(TaskRow::into_task).collect()
     }
 
-    pub fn held_by(&self, holder: &str, now: Timestamp) -> Result<Vec<Claim>, Error> {
+    pub fn held_by(&self, holder: &str) -> Result<Vec<Claim>, Error> {
         let rows: Vec<TaskRow> = self
             .store
             .sql()
             .prepare(&format!(
-                "SELECT {TASK_COLUMNS} FROM task WHERE state = 'claimed' AND holder = ?1 AND lease_until > ?2 ORDER BY id"
+                "SELECT {TASK_COLUMNS} FROM task WHERE state = 'claimed' AND holder = ?1 ORDER BY id"
             ))?
-            .query_map(params![holder, now.as_millisecond()], TaskRow::read)?
+            .query_map(params![holder], TaskRow::read)?
             .collect::<Result<_, _>>()?;
         rows.into_iter()
             .map(|row| {
@@ -608,8 +630,8 @@ fn lease_until(now: Timestamp, ttl: SignedDuration) -> Result<Timestamp, Error> 
     Timestamp::from_millisecond(until.as_millisecond()).map_err(|_| Error::BadTtl { ttl })
 }
 
-pub fn fence(conn: &Connection, id: TaskId, attempt: u32, now: Timestamp) -> Result<Task, Error> {
-    fenced(conn, id, attempt, now).map(|(task, _)| task)
+pub fn fence(conn: &Connection, id: TaskId, attempt: u32) -> Result<Task, Error> {
+    fenced(conn, id, attempt).map(|(task, _)| task)
 }
 
 pub fn fence_candidate(
@@ -647,21 +669,12 @@ pub fn previous_candidate(
     .transpose()
 }
 
-fn fenced(
-    tx: &Connection,
-    id: TaskId,
-    attempt: u32,
-    now: Timestamp,
-) -> Result<(Task, String), Error> {
+fn fenced(tx: &Connection, id: TaskId, attempt: u32) -> Result<(Task, String), Error> {
     let task = load(tx, id)?;
-    match (&task.holder, task.state, task.lease_until) {
-        (Some(holder), State::Claimed, Some(until)) if task.attempt == attempt => {
-            if until > now {
-                let holder = holder.clone();
-                Ok((task, holder))
-            } else {
-                Err(Error::LeaseLapsed { id, attempt, until })
-            }
+    match (&task.holder, task.state) {
+        (Some(holder), State::Claimed) if task.attempt == attempt => {
+            let holder = holder.clone();
+            Ok((task, holder))
         }
         _ => Err(Error::Stale {
             id,

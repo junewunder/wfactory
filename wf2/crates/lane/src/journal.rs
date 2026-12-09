@@ -137,7 +137,7 @@ impl Cx<'_> {
         let now = self.clock.now();
         let (fence, task, attempt) = (self.fence, self.task.id, self.attempt);
         let change = self.store.change().map_err(Error::from)?;
-        if crate::fenced(fence, change.sql(), task, attempt, now)?.state == State::Recalling {
+        if crate::fenced(fence, change.sql(), task, attempt)?.state == State::Recalling {
             return Err(Stop::Recalled);
         }
         change
@@ -168,7 +168,7 @@ impl Cx<'_> {
         let result = serde_json::to_string(result).map_err(Error::from)?;
         let (fence, task, attempt) = (self.fence, self.task.id, self.attempt);
         let change = self.store.change().map_err(Error::from)?;
-        crate::fenced(fence, change.sql(), task, attempt, now)?;
+        crate::fenced(fence, change.sql(), task, attempt)?;
         change
             .sql()
             .execute(

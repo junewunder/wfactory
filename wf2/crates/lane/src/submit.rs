@@ -48,12 +48,10 @@ pub fn submit(
 ) -> Result<(), Error> {
     let change = store.change()?;
     let moved_on = |error: tracker::Error| match error {
-        tracker::Error::Stale { .. }
-        | tracker::Error::LeaseLapsed { .. }
-        | tracker::Error::NoSuchTask(_) => Error::MovedOn,
+        tracker::Error::Stale { .. } | tracker::Error::NoSuchTask(_) => Error::MovedOn,
         other => Error::Tracker(other),
     };
-    tracker::fence(change.sql(), task, attempt, now).map_err(moved_on)?;
+    tracker::fence(change.sql(), task, attempt).map_err(moved_on)?;
     let open: Option<i64> = change
         .sql()
         .query_row(

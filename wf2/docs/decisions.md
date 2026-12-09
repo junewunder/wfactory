@@ -12,7 +12,7 @@ Over JSON files on a git branch, lock files and marker files. A transaction writ
 
 ## A claim is fenced by its attempt number
 
-Each claim of a task raises its attempt number, and every later write about that claim names the attempt. A holder that stalled past its lease is refused, because the task has moved to a higher attempt. Without this a slow holder overwrites the next one's work.
+Each claim of a task raises its attempt number, and every later write about that claim names the attempt. A holder whose claim was expired is refused, because the task has moved to a higher attempt. Without this a slow holder overwrites the next one's work.
 
 ## Each component's states are a table, and its diagram is generated
 
@@ -140,4 +140,8 @@ The toy's sessions run only the edit tools, submit and their listed checks. A re
 
 ## Lanes and landers keep the machine awake
 
-Leases are timed by the wall clock, which runs on through a suspend: in GBAA's first batch the laptop slept 54 minutes during a session, and on waking the lander's tidy found the lease lapsed and stopped the session and removed its work tree, though no other lane had taken the task. A lane and a lander hold a logind inhibitor on sleep, idle and the lid switch while they run, as wfactory 1's lanes do, released when they exit or are killed. Where logind refuses one, they run without it and log `awake.not_held`. A lease that lapses while its holder is still alive (a forced suspend, a stall) still ends the attempt.
+Leases are timed by the wall clock, which runs on through a suspend: in GBAA's first batch the laptop slept 54 minutes during a session, and on waking the lander's tidy found the lease lapsed and stopped the session and removed its work tree, though no other lane had taken the task. A lane and a lander hold a logind inhibitor on sleep, idle and the lid switch while they run, as wfactory 1's lanes do, released when they exit or are killed. Where logind refuses one, they run without it and log `awake.not_held`. Since a live lane's claim is no longer expired (below), staying awake keeps the work moving, not the claim.
+
+## A claim ends only by a transition, and never while its lane is alive
+
+After the sleep above: tidy, the fences and `held_by` judged a claim by its lease, apart from the task's state, though a lease cannot tell whether its holder lives. Now a claim is live exactly while its task is `claimed` at that attempt, and only Expire ends it. Lanes and the lander send it once the lease lapsed and the holder's name lock is free or missing, as the kernel leaves it however a lane died; a suspended or stalled lane still holds it. The lease bounds how long a dead lane's claim waits for a restart. The cost: a hung lane keeps its tasks until the owner kills it, better than taking work from a lane that only slept.

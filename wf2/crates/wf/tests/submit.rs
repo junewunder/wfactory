@@ -9,7 +9,7 @@ use tracker::Tracker;
 
 #[expect(
     clippy::disallowed_methods,
-    reason = "the binary checks the lease against the wall clock, so the test claims on it too"
+    reason = "the binary stamps what it records with the wall clock, so the test stamps its rows on it too"
 )]
 fn wall_clock() -> Timestamp {
     Timestamp::now()

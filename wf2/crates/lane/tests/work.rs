@@ -233,6 +233,7 @@ fn tidy_leaves_a_job_it_already_asked_to_stop_alone_until_it_is_gone() {
     };
     sleeper(&harness, &mut store, "t1.a1.s1", &tree);
     harness.clock.advance(SignedDuration::from_mins(31));
+    harness.expire();
     let mut setup = harness.setup(&mut store, &harness.worker);
     let first = lane::tidy(&mut setup).unwrap();
     let second = lane::tidy(&mut setup).unwrap();
@@ -324,6 +325,7 @@ fn tidy_commits_the_work_a_lapsed_attempt_left_once_its_jobs_are_gone_then_remov
     std::fs::write(tree.join("half.txt"), "half").unwrap();
     sleeper(&harness, &mut store, "t1.a1.s1", &tree);
     harness.clock.advance(SignedDuration::from_mins(31));
+    harness.expire();
     let mut setup = harness.setup(&mut store, &harness.worker);
     let first = lane::tidy(&mut setup).unwrap();
     assert!(first.removed.is_empty(), "{first:?}");
@@ -372,4 +374,240 @@ fn a_new_attempt_that_takes_the_branch_from_a_lapsed_tree_keeps_the_work_left_in
         support::git(&harness.root, &["log", "-1", "--format=%B", "wf/task-1"]),
         "task 1: a\n\nWork left by attempt 1, kept when attempt 2 took the branch."
     );
+}
+
+fn another_lane_and_the_lander_pass(
+    db: &std::path::Path,
+    os: &os::Scripted,
+    clock: &dyn Clock,
+    root: &std::path::Path,
+    state_dir: &std::path::Path,
+) {
+    let mut store = store::Store::open(db, uuid::Uuid::from_u128(support::STORE_ID)).unwrap();
+    let worker = lane::ClaudeCode::new("haiku");
+    let mut setup = lane::Setup {
+        store: &mut store,
+        os,
+        clock,
+        worker: &worker,
+        repo: lane::Repo::new(root),
+        state_dir: state_dir.to_path_buf(),
+        settings: lane::Settings::new("other", vec![String::from("submit")]),
+        passed_env: BTreeMap::new(),
+        prepare: None,
+    };
+    assert!(
+        lane::work(&mut setup, &Programs::new(), Mode::Once)
+            .unwrap()
+            .is_empty()
+    );
+    assert!(
+        lane::land_queue(&mut setup, lane::serial, Mode::Once)
+            .unwrap()
+            .is_empty()
+    );
+}
+
+fn passes_while_asleep(
+    harness: &Harness,
+    asleep_for: SignedDuration,
+    after: impl Fn(&std::path::Path, jiff::Timestamp) + Send + Sync + 'static,
+) -> std::sync::Arc<AtomicBool> {
+    let slept = std::sync::Arc::new(AtomicBool::new(false));
+    let once = slept.clone();
+    let clock = std::sync::Arc::downgrade(&harness.clock);
+    let os = harness.os.clone();
+    let (db, root, state_dir) = (
+        harness.db.clone(),
+        harness.root.clone(),
+        harness.state_dir.clone(),
+    );
+    harness.clock.on_sleep(move |_| {
+        if once.swap(true, Ordering::SeqCst) {
+            return;
+        }
+        let clock = clock.upgrade().unwrap();
+        clock.advance(asleep_for);
+        another_lane_and_the_lander_pass(&db, &os, &*clock, &root, &state_dir);
+        after(&db, clock.now());
+    });
+    slept
+}
+
+#[test]
+fn a_lane_that_slept_past_its_lease_keeps_its_claim_and_its_session_and_lands() {
+    let harness = Harness::new();
+    harness.check_ends("suite", vec![exited(0)]);
+    harness.os.on_stop(|_| Some(Observed::Absent));
+    let _name = lane::hold_name(&harness.state_dir, "lane").unwrap();
+    add(&harness, "a", "task");
+    let mut running = vec![Observed::Running { pid: 7 }; 4];
+    running.push(exited(0));
+    harness.plan(SessionPlan {
+        submits: Vec::new(),
+        then: running,
+        ..SessionPlan::writes("a.txt", "a")
+    });
+    let woke = harness.clock.now() + SignedDuration::from_mins(54);
+    let slept = passes_while_asleep(&harness, SignedDuration::from_mins(54), |db, now| {
+        let mut store = store::Store::open(db, uuid::Uuid::from_u128(support::STORE_ID)).unwrap();
+        let session: i64 = store
+            .sql()
+            .query_row("SELECT id FROM effect WHERE kind = 'session'", [], |row| {
+                row.get(0)
+            })
+            .unwrap();
+        lane::submit(
+            &mut store,
+            tracker::TaskId(1),
+            1,
+            session,
+            lane::Submitted::Done,
+            "wrote a.txt after waking",
+            now,
+        )
+        .unwrap();
+    });
+    let (settled, capture) = support::captured(|| work(&harness, Mode::Once));
+    assert!(slept.load(Ordering::SeqCst));
+    assert!(
+        matches!(settled[0].ended, Ok(Outcome::Landed(_))),
+        "{settled:?}"
+    );
+    assert!(capture.named("tidy.stopped").is_empty());
+    assert!(capture.named("tidy.removed").is_empty());
+    assert!(
+        capture
+            .named("task.lapsed_holder_alive")
+            .iter()
+            .any(|fields| fields["holder"] == "lane")
+    );
+    let (task, transitions) = Tracker::new(&mut harness.store())
+        .show(tracker::TaskId(1))
+        .unwrap();
+    assert_eq!((task.state, task.attempt), (State::Done, 1));
+    assert!(
+        transitions
+            .iter()
+            .any(|row| row.event == machines::task::Event::Renew && row.at >= woke),
+        "{transitions:?}"
+    );
+    assert!(
+        transitions
+            .iter()
+            .all(|row| row.event != machines::task::Event::Expire && row.attempt == 1),
+        "{transitions:?}"
+    );
+    assert_eq!(support::remote_file(&harness, "a.txt"), "a");
+}
+
+#[test]
+fn a_lapsed_claim_whose_lane_is_gone_is_expired_by_the_lander_and_its_left_work_kept() {
+    let harness = Harness::new();
+    harness.check_ends("sleeper", vec![Observed::Running { pid: 9 }]);
+    harness.os.on_stop(|_| Some(Observed::Absent));
+    drop(lane::hold_name(&harness.state_dir, "dead").unwrap());
+    add(&harness, "a", "task");
+    let mut store = harness.store();
+    let claim = harness.claim_next("dead");
+    let tree = {
+        let mut setup = harness.setup(&mut store, &harness.worker);
+        Cx::new(&mut setup, &claim).workspace().unwrap().path
+    };
+    std::fs::write(tree.join("half.txt"), "half").unwrap();
+    sleeper(&harness, &mut store, "t1.a1.s1", &tree);
+    harness.clock.advance(SignedDuration::from_mins(31));
+    let mut setup = harness.setup(&mut store, &harness.worker);
+    assert!(
+        lane::land_queue(&mut setup, lane::serial, Mode::Once)
+            .unwrap()
+            .is_empty()
+    );
+    let (task, transitions) = Tracker::new(&mut harness.store())
+        .show(tracker::TaskId(1))
+        .unwrap();
+    assert_eq!((task.state, task.attempt), (State::Queued, 1));
+    let last = transitions.last().unwrap();
+    assert_eq!(
+        (last.event, last.actor.as_str(), last.note.as_str()),
+        (machines::task::Event::Expire, "tracker", "lease expired")
+    );
+    assert_eq!(harness.os.stops().len(), 1);
+    assert!(!tree.exists());
+    assert_eq!(
+        support::git(&harness.root, &["show", "wf/task-1:half.txt"]),
+        "half"
+    );
+}
+
+#[test]
+fn a_claim_whose_lane_is_gone_but_whose_lease_holds_waits_for_that_lane_to_start_again() {
+    let harness = Harness::new();
+    harness.check_ends("suite", vec![exited(0)]);
+    add(&harness, "a", "task");
+    let claim = harness.claim_next("lane");
+    harness.clock.advance(SignedDuration::from_mins(10));
+    another_lane_and_the_lander_pass(
+        &harness.db,
+        &harness.os,
+        &*harness.clock,
+        &harness.root,
+        &harness.state_dir,
+    );
+    assert_eq!(harness.task(&claim).state, State::Claimed);
+    assert!(harness.os.stops().is_empty());
+    let _name = lane::hold_name(&harness.state_dir, "lane").unwrap();
+    harness.plan(SessionPlan::writes("a.txt", "a"));
+    let settled = work(&harness, Mode::Once);
+    assert_eq!((settled[0].task, settled[0].attempt), (claim.task.id, 1));
+    assert!(
+        matches!(settled[0].ended, Ok(Outcome::Landed(_))),
+        "{settled:?}"
+    );
+}
+
+#[test]
+fn a_lane_started_again_after_its_lease_lapsed_resumes_its_claim_if_nobody_expired_it() {
+    let harness = Harness::new();
+    harness.check_ends("suite", vec![exited(0)]);
+    add(&harness, "a", "task");
+    let claim = harness.claim_next("lane");
+    harness.clock.advance(SignedDuration::from_mins(54));
+    let _name = lane::hold_name(&harness.state_dir, "lane").unwrap();
+    harness.plan(SessionPlan::writes("a.txt", "a"));
+    let settled = work(&harness, Mode::Once);
+    assert_eq!((settled[0].task, settled[0].attempt), (claim.task.id, 1));
+    assert!(
+        matches!(settled[0].ended, Ok(Outcome::Landed(_))),
+        "{settled:?}"
+    );
+}
+
+#[test]
+fn a_lane_is_alive_exactly_while_it_holds_its_name() {
+    let harness = Harness::new();
+    let state_dir = &harness.state_dir;
+    assert!(lane::holder_gone(state_dir, "night").unwrap());
+    let held = lane::hold_name(state_dir, "night").unwrap();
+    assert!(!lane::holder_gone(state_dir, "night").unwrap());
+    assert!(lane::holder_gone(state_dir, "day").unwrap());
+    drop(held);
+    assert!(state_dir.join("lanes/night.lock").exists());
+    assert!(lane::holder_gone(state_dir, "night").unwrap());
+    drop(lane::hold_name(state_dir, "night").unwrap());
+}
+
+#[test]
+fn a_probe_that_holds_the_lock_for_a_moment_does_not_stop_a_lane_from_starting() {
+    let harness = Harness::new();
+    drop(lane::hold_name(&harness.state_dir, "night").unwrap());
+    let probing = std::fs::File::open(harness.state_dir.join("lanes/night.lock")).unwrap();
+    probing.try_lock_shared().unwrap();
+    let released = std::thread::spawn(move || {
+        std::thread::sleep(lane::HOLD_RETRY_AFTER * 2);
+        drop(probing);
+    });
+    let held = lane::hold_name(&harness.state_dir, "night");
+    released.join().unwrap();
+    assert!(held.is_ok(), "{held:?}");
 }

@@ -158,7 +158,14 @@ fn execute_tracker(
             })
         }
         TrackerCommand::Claim { holder, ttl } => {
-            match tracker(state_dir, now, |tracker| tracker.claim(holder, *ttl, now))? {
+            let mut store = open_store(state_dir, now)?;
+            lane::expire_claims_of_gone_holders(
+                &mut store,
+                state_dir,
+                tracker::DEFAULT_MAX_ATTEMPTS,
+                now,
+            )?;
+            match Tracker::new(&mut store).claim(holder, *ttl, now)? {
                 Ok(claim) => out.show(&Claimed(claim)),
                 Err(wait) => out.show(&Waiting { wait }),
             }

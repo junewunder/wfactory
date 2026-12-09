@@ -126,7 +126,7 @@ impl Cx<'_> {
     }
 
     fn keep_lease(&mut self, now: jiff::Timestamp) -> Result<(), Stop> {
-        let task = self.fenced(self.store.sql(), now)?;
+        let task = self.fenced(self.store.sql())?;
         if task.state != machines::task::State::Claimed {
             return Ok(());
         }

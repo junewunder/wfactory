@@ -6,6 +6,7 @@ use jiff::{SignedDuration, Timestamp};
 use jobs::{JobId, Jobs};
 use machines::Machine;
 use machines::task::{State, holds_a_candidate};
+use store::Store;
 use tracker::{Claim, Task, TaskId, Tracker, Wait};
 
 use crate::git::Git;
@@ -104,13 +105,10 @@ fn newer_than_known(tasks: &[Task], task: TaskId, attempt: u32) -> bool {
         .is_none_or(|found| found.attempt < attempt)
 }
 
-fn live(tasks: &[Task], task: TaskId, attempt: u32, now: Timestamp) -> bool {
+fn live(tasks: &[Task], task: TaskId, attempt: u32) -> bool {
     newer_than_known(tasks, task, attempt)
         || tasks.iter().any(|found| {
-            found.id == task
-                && found.attempt == attempt
-                && found.state == State::Claimed
-                && found.lease_until.is_some_and(|until| until > now)
+            found.id == task && found.attempt == attempt && found.state == State::Claimed
         })
 }
 
@@ -132,7 +130,7 @@ pub fn tidy(setup: &mut Setup<'_>) -> Result<Tidied, Error> {
         };
         if job.state.is_final()
             || job.state == machines::job::State::Stopping
-            || live(&tasks, tag.task, tag.attempt, now)
+            || live(&tasks, tag.task, tag.attempt)
             || being_landed(&tasks, tag.task, tag.attempt)
         {
             continue;
@@ -163,7 +161,7 @@ pub fn tidy(setup: &mut Setup<'_>) -> Result<Tidied, Error> {
     for (dir, in_work_dir) in [(WORK_DIR, true), (LANDING_DIR, false)] {
         for (task, attempt, path) in trees_in(&setup.state_dir.join(dir))? {
             let alive = if in_work_dir {
-                live(&tasks, task, attempt, now)
+                live(&tasks, task, attempt)
             } else {
                 being_landed(&tasks, task, attempt)
             };
@@ -286,9 +284,9 @@ pub fn work(setup: &mut Setup<'_>, programs: &Programs, mode: Mode) -> Result<Ve
     let _entered = span.enter();
     let mut settled = Vec::new();
     loop {
+        expire_lapsed(setup)?;
         tidy(setup)?;
-        let now = setup.clock.now();
-        let held = Tracker::new(setup.store).held_by(&setup.settings.holder, now)?;
+        let held = Tracker::new(setup.store).held_by(&setup.settings.holder)?;
         for claim in held {
             settled.push(work_one(setup, programs, &claim));
             if mode == Mode::Once {
@@ -332,6 +330,68 @@ impl NameGuard {
     }
 }
 
+pub fn expire_lapsed(setup: &mut Setup<'_>) -> Result<Vec<Task>, Error> {
+    let now = setup.clock.now();
+    expire_claims_of_gone_holders(
+        setup.store,
+        &setup.state_dir,
+        setup.settings.max_attempts,
+        now,
+    )
+}
+
+pub fn expire_claims_of_gone_holders(
+    store: &mut Store,
+    state_dir: &Path,
+    max_attempts: u32,
+    now: Timestamp,
+) -> Result<Vec<Task>, Error> {
+    let gone = |holder: &str| match holder_gone(state_dir, holder) {
+        Ok(gone) => gone,
+        Err(error) => {
+            tracing::warn!(name: "lane.probe_failed", holder, why = %error, "lane.probe_failed");
+            false
+        }
+    };
+    Ok(Tracker::new(store)
+        .with_max_attempts(max_attempts)
+        .expire(now, &gone)?)
+}
+
+pub fn holder_gone(state_dir: &Path, holder: &str) -> Result<bool, Error> {
+    let path = name_lock(state_dir, LANES_DIR, holder);
+    let file = match File::open(&path) {
+        Ok(file) => file,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(true),
+        Err(source) => {
+            return Err(Error::Io {
+                what: "open",
+                path,
+                source,
+            });
+        }
+    };
+    match file.try_lock_shared() {
+        Ok(()) => {
+            drop(file);
+            Ok(true)
+        }
+        Err(TryLockError::WouldBlock) => Ok(false),
+        Err(TryLockError::Error(source)) => Err(Error::Io {
+            what: "probe the lock on",
+            path,
+            source,
+        }),
+    }
+}
+
+fn name_lock(state_dir: &Path, under: &str, holder: &str) -> PathBuf {
+    state_dir.join(under).join(format!("{holder}.lock"))
+}
+
+pub const HOLD_TRIES: u32 = 10;
+pub const HOLD_RETRY_AFTER: std::time::Duration = std::time::Duration::from_millis(20);
+
 pub fn hold_name(state_dir: &Path, holder: &str) -> Result<NameGuard, Error> {
     hold(state_dir, LANES_DIR, holder)
 }
@@ -352,7 +412,7 @@ fn hold(state_dir: &Path, under: &str, holder: &str) -> Result<NameGuard, Error>
         path: dir.clone(),
         source,
     })?;
-    let path = dir.join(format!("{holder}.lock"));
+    let path = name_lock(state_dir, under, holder);
     let io = |source| Error::Io {
         what: "open",
         path: path.clone(),
@@ -364,16 +424,27 @@ fn hold(state_dir: &Path, under: &str, holder: &str) -> Result<NameGuard, Error>
         .write(true)
         .open(&path)
         .map_err(io)?;
-    match file.try_lock() {
-        Ok(()) => Ok(NameGuard { _file: file, path }),
-        Err(TryLockError::WouldBlock) => Err(Error::NameTaken {
-            holder: holder.to_owned(),
-        }),
-        Err(TryLockError::Error(source)) => Err(Error::Io {
-            what: "lock",
-            path,
-            source,
-        }),
+    let mut tries = 1;
+    loop {
+        match file.try_lock() {
+            Ok(()) => return Ok(NameGuard { _file: file, path }),
+            Err(TryLockError::WouldBlock) if tries < HOLD_TRIES => {
+                tries += 1;
+                std::thread::sleep(HOLD_RETRY_AFTER);
+            }
+            Err(TryLockError::WouldBlock) => {
+                return Err(Error::NameTaken {
+                    holder: holder.to_owned(),
+                });
+            }
+            Err(TryLockError::Error(source)) => {
+                return Err(Error::Io {
+                    what: "lock",
+                    path,
+                    source,
+                });
+            }
+        }
     }
 }
 
@@ -403,11 +474,10 @@ mod tests {
 
     #[test]
     fn what_another_lane_made_after_tidy_read_the_tasks_is_kept() {
-        let now = Timestamp::UNIX_EPOCH;
-        assert!(live(&known(State::Queued, 0), TaskId(5), 1, now));
-        assert!(live(&[], TaskId(5), 1, now));
-        assert!(!live(&known(State::Queued, 1), TaskId(5), 1, now));
-        assert!(!live(&known(State::Claimed, 2), TaskId(5), 1, now));
+        assert!(live(&known(State::Queued, 0), TaskId(5), 1));
+        assert!(live(&[], TaskId(5), 1));
+        assert!(!live(&known(State::Queued, 1), TaskId(5), 1));
+        assert!(!live(&known(State::Claimed, 2), TaskId(5), 1));
         assert!(being_landed(&known(State::ReadyToLand, 1), TaskId(5), 1));
         assert!(being_landed(&known(State::Claimed, 0), TaskId(5), 1));
         assert!(!being_landed(&known(State::Done, 1), TaskId(5), 1));

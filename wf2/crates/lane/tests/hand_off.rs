@@ -90,6 +90,7 @@ fn a_hand_off_after_the_claim_was_lost_writes_nothing() {
     let mut cx = Cx::new(&mut setup, &claim);
     let (workspace, checked) = fix_and_gate(&mut cx, &claim.task).unwrap().unwrap();
     harness.clock.advance(support::TTL * 2);
+    harness.expire();
     let refused = cx.hand_off(&workspace, checked, &[]);
     assert!(matches!(refused, Err(Stop::ClaimLost)), "{refused:?}");
     drop(cx);

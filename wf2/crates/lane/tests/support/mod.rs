@@ -207,7 +207,18 @@ impl Harness {
         self.claim_next("lane")
     }
 
+    pub fn expire(&self) -> Vec<Task> {
+        lane::expire_claims_of_gone_holders(
+            &mut self.store(),
+            &self.state_dir,
+            tracker::DEFAULT_MAX_ATTEMPTS,
+            self.clock.now(),
+        )
+        .unwrap()
+    }
+
     pub fn claim_next(&self, holder: &str) -> Claim {
+        self.expire();
         let mut store = self.store();
         match Tracker::new(&mut store)
             .claim(holder, TTL, self.clock.now())

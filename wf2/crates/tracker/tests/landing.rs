@@ -110,17 +110,13 @@ fn a_hand_off_records_the_candidate_and_lets_go_of_the_claim() {
 }
 
 #[test]
-fn a_hand_off_is_fenced_by_the_attempt_and_its_lease_like_any_claim_write() {
+fn a_hand_off_is_fenced_by_the_attempt_like_any_claim_write() {
     let db = Db::new();
     let mut store = db.store();
     let mut tracker = Tracker::new(&mut store);
     let id = tracker.add("a", "", "task", at(0)).unwrap();
     let first = claim(&mut tracker, 0);
-    let lapsed = tracker.hand_off(id, first.attempt, &hand_off_of("c"), at(61));
-    assert!(
-        matches!(lapsed, Err(Error::LeaseLapsed { .. })),
-        "{lapsed:?}"
-    );
+    tracker.expire(at(61), &|_| true).unwrap();
     let second = claim(&mut tracker, 61);
     let stale = tracker.hand_off(id, first.attempt, &hand_off_of("c"), at(62));
     assert!(matches!(stale, Err(Error::Stale { .. })), "{stale:?}");

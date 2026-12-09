@@ -4,7 +4,7 @@ use tracker::{CandidateId, Taken, Task, TaskId, Tracker};
 use crate::check::{Check, Checked};
 use crate::git::Git;
 use crate::land::{Landed, Refusal};
-use crate::work::{Mode, tidy};
+use crate::work::{Mode, expire_lapsed, tidy};
 use crate::workspace::remove_work_tree;
 use crate::{Cx, Error, Setup, Stop, candidate_ref, landing_tree, task_branch};
 
@@ -131,6 +131,7 @@ pub fn land_queue(
     let _entered = span.enter();
     let mut settled = Vec::new();
     loop {
+        expire_lapsed(setup)?;
         tidy(setup)?;
         let resumed = Tracker::new(setup.store).landing()?;
         let batch = if resumed.is_empty() {

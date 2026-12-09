@@ -114,7 +114,7 @@ fn a_transition_that_is_rolled_back_is_never_logged() {
             .execute("UPDATE task SET attempt = -1 WHERE id = 2", [])
             .unwrap();
         capture.0.lock().unwrap().clear();
-        assert!(tracker.claim("third", TTL, at(1000)).is_err());
+        assert!(tracker.expire(at(1000), &|_| true).is_err());
     });
     let state: String = rusqlite::Connection::open(&path)
         .unwrap()

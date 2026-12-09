@@ -66,9 +66,7 @@ impl Settled {
         matches!(self.ended, Err(Stop::ClaimLost))
             || matches!(
                 self.wrote,
-                Err(Error::Tracker(
-                    tracker::Error::Stale { .. } | tracker::Error::LeaseLapsed { .. }
-                ))
+                Err(Error::Tracker(tracker::Error::Stale { .. }))
             )
     }
 

@@ -3,7 +3,6 @@ use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
-use jiff::Timestamp;
 use jobs::Ended;
 use rusqlite::{OptionalExtension, params};
 use serde::Serialize;
@@ -46,7 +45,6 @@ pub fn session_scope(
     task: TaskId,
     attempt: u32,
     effect: i64,
-    now: Timestamp,
 ) -> Result<SessionScope, Error> {
     let input: Option<String> = store
         .sql()
@@ -62,10 +60,8 @@ pub fn session_scope(
         column: "input",
         value: input.clone(),
     })?;
-    let task = tracker::fence(store.sql(), task, attempt, now).map_err(|error| match error {
-        tracker::Error::Stale { .. }
-        | tracker::Error::LeaseLapsed { .. }
-        | tracker::Error::NoSuchTask(_) => Error::MovedOn,
+    let task = tracker::fence(store.sql(), task, attempt).map_err(|error| match error {
+        tracker::Error::Stale { .. } | tracker::Error::NoSuchTask(_) => Error::MovedOn,
         other => Error::Tracker(other),
     })?;
     Ok(SessionScope {

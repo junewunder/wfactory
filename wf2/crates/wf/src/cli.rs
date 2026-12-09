@@ -269,7 +269,7 @@ pub enum TrackerCommand {
         id: i64,
     },
     #[command(
-        about = "Claim the oldest queued task, after returning any claim whose lease ran out"
+        about = "Claim the oldest queued task, after returning any claim whose lease ran out and whose lane is gone"
     )]
     Claim {
         #[arg(
