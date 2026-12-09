@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, ChildStdout, Command, Output, Stdio};
 
 use serde_json::{Value, json};
-use wf::{Ask, RunCheck, SignedDuration};
+use wf::{Ask, ReviewAsk, RunCheck, SignedDuration};
 
 const FACTORY: &str = env!("CARGO_BIN_EXE_tool-factory");
 
@@ -89,6 +89,8 @@ impl Session {
                 ),
             ],
             read_first: Vec::new(),
+            worker: None,
+            continues: None,
             silent_after: None,
         };
         let mut input = serde_json::to_value(&ask).unwrap();
@@ -533,4 +535,56 @@ fn a_long_check_answers_still_running_is_attached_to_by_the_next_call_and_restar
     let tags: Vec<&str> = ran.iter().map(|job| job["tag"].as_str().unwrap()).collect();
     assert_eq!(tags, ["t1.a1.e1.c3.r1", "t1.a1.e1.c3.r2"]);
     assert_eq!(ran[0]["state"], "stopping");
+}
+
+#[test]
+fn a_reviews_server_offers_a_submit_of_pass_or_fix_only() {
+    let session = Session::new();
+    let review = ReviewAsk {
+        prompt: String::from("Review the word count."),
+        read_first: Vec::new(),
+        time_limit: SignedDuration::from_mins(10),
+        worker: None,
+    };
+    let mut input = serde_json::to_value(&review).unwrap();
+    input["commit"] = json!("0123abcd");
+    session
+        .sql()
+        .execute(
+            "INSERT INTO effect (task, attempt, seq, kind, input, started_at) VALUES (1, 1, 3, 'review', ?1, 0)",
+            [input.to_string()],
+        )
+        .unwrap();
+    let mut mcp = session.mcp(3);
+    let tools = mcp.request("tools/list", json!({}))["result"]["tools"].clone();
+    let names: Vec<&str> = tools
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|tool| tool["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(names, ["submit", "count_lines"]);
+    assert_eq!(
+        tools[0]["inputSchema"]["properties"]["outcome"]["enum"],
+        json!(["pass", "fix"])
+    );
+    let (refused, text) = mcp.call("submit", json!({"outcome": "done", "report": "x"}));
+    assert!(refused, "{text}");
+    assert!(
+        text.starts_with("submit takes outcome, one of pass or fix"),
+        "{text}"
+    );
+    assert_eq!(session.submission(3), None);
+    let (refused, text) = mcp.call(
+        "submit",
+        json!({"outcome": "fix", "report": "count_lines miscounts a last line with no newline"}),
+    );
+    assert!(!refused, "{text}");
+    assert_eq!(
+        session.submission(3),
+        Some((
+            String::from("fix"),
+            String::from("count_lines miscounts a last line with no newline")
+        ))
+    );
 }

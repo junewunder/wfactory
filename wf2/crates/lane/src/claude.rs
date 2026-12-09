@@ -1,20 +1,26 @@
 use std::collections::BTreeSet;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::session::{SessionEnv, ToolCall, Transcript, Worker, shell_join};
+use crate::session::{SessionEnv, SessionStart, ToolCall, Transcript, Worker, shell_join};
 use crate::tools::{TOOLS_SERVER, all_served_tools};
 
 pub const TOOL_INPUT_CHARS: usize = 300;
 pub const BASH_COMMAND_CHARS: usize = 2000;
 pub const ALLOWED_TOOLS: [&str; 5] = ["Read", "Edit", "Write", "Glob", "Grep"];
+pub const READ_TOOLS: [&str; 3] = ["Read", "Glob", "Grep"];
+pub const PROJECTS_DIR: &str = "projects";
+pub const CONFIG_DIR_VAR: &str = "CLAUDE_CONFIG_DIR";
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum PermissionMode {
     #[default]
     AcceptEdits,
     Auto,
+    ReadOnly,
 }
 
 impl PermissionMode {
@@ -22,8 +28,25 @@ impl PermissionMode {
         match self {
             PermissionMode::AcceptEdits => "acceptEdits",
             PermissionMode::Auto => "auto",
+            PermissionMode::ReadOnly => "dontAsk",
         }
     }
+}
+
+pub fn project_dir_name(workspace: &Path) -> String {
+    workspace
+        .to_string_lossy()
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
+        .collect()
+}
+
+pub fn default_projects_dir() -> Option<PathBuf> {
+    match std::env::var_os(CONFIG_DIR_VAR) {
+        Some(dir) => Some(PathBuf::from(dir)),
+        None => std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".claude")),
+    }
+    .map(|dir| dir.join(PROJECTS_DIR))
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -32,6 +55,7 @@ pub struct ClaudeCode {
     pub permission_mode: PermissionMode,
     pub settings: Option<String>,
     pub extra_args: Vec<String>,
+    pub projects_dir: Option<PathBuf>,
 }
 
 impl ClaudeCode {
@@ -41,6 +65,7 @@ impl ClaudeCode {
             permission_mode: PermissionMode::default(),
             settings: None,
             extra_args: Vec::new(),
+            projects_dir: default_projects_dir(),
         }
     }
 
@@ -53,48 +78,92 @@ impl ClaudeCode {
         self.settings = Some(path_in_work_tree.to_owned());
         self
     }
+
+    pub fn transcript(&self, id: &str, workspace: &Path) -> Option<PathBuf> {
+        self.projects_dir.as_ref().map(|dir| {
+            dir.join(project_dir_name(workspace))
+                .join(format!("{id}.jsonl"))
+        })
+    }
 }
 
 impl Worker for ClaudeCode {
     fn command(&self, prompt: &str, env: &SessionEnv) -> Vec<String> {
+        let model = env.choice.model.as_deref().unwrap_or(&self.model);
+        let mode = env.choice.permission_mode.unwrap_or(self.permission_mode);
+        let read_only = mode == PermissionMode::ReadOnly;
         let mut argv: Vec<String> = [
             "claude",
             "-p",
             "--model",
-            &self.model,
+            model,
             "--output-format",
             "stream-json",
             "--verbose",
             "--permission-mode",
-            self.permission_mode.flag(),
+            mode.flag(),
         ]
         .into_iter()
         .map(String::from)
         .collect();
-        if let Some(settings) = &self.settings {
+        match &env.session {
+            SessionStart::Fresh { id } => argv.extend([String::from("--session-id"), id.clone()]),
+            SessionStart::Continues { id } => argv.extend([String::from("--resume"), id.clone()]),
+        }
+        if let Some(settings) = self.settings.as_ref().filter(|_| !read_only) {
             argv.push(String::from("--settings"));
             argv.push(settings.clone());
         }
         argv.extend(self.extra_args.iter().cloned());
+        if read_only {
+            let mut tools = READ_TOOLS.join(",");
+            if env.tools_command.is_none() {
+                tools.push_str(",Bash");
+            }
+            argv.push(String::from("--tools"));
+            argv.push(tools);
+        }
         if let Some(tools_command) = &env.tools_command {
             argv.push(String::from("--strict-mcp-config"));
             argv.push(String::from("--mcp-config"));
             argv.push(mcp_config(tools_command).to_string());
+        } else if read_only {
+            argv.push(String::from("--strict-mcp-config"));
         }
         argv.push(String::from("--allowedTools"));
-        argv.extend(ALLOWED_TOOLS.into_iter().map(String::from));
+        if read_only {
+            argv.extend(READ_TOOLS.into_iter().map(String::from));
+        } else {
+            argv.extend(ALLOWED_TOOLS.into_iter().map(String::from));
+        }
         if env.tools_command.is_some() {
             argv.push(all_served_tools());
+        } else {
+            argv.push(format!("Bash({}:*)", shell_join(&env.submit_command)));
         }
-        argv.push(format!("Bash({}:*)", shell_join(&env.submit_command)));
-        argv.extend(
-            env.may_run
-                .iter()
-                .map(|check| format!("Bash({})", shell_join(&check.command))),
-        );
+        if !read_only {
+            if env.tools_command.is_some() {
+                argv.push(format!("Bash({}:*)", shell_join(&env.submit_command)));
+            }
+            argv.extend(
+                env.may_run
+                    .iter()
+                    .map(|check| format!("Bash({})", shell_join(&check.command))),
+            );
+        }
         argv.push(String::from("--"));
         argv.push(prompt.to_owned());
         argv
+    }
+
+    fn can_continue(&self, id: &str, workspace: &Path) -> Result<(), String> {
+        let transcript = self.transcript(id, workspace).ok_or_else(|| {
+            String::from("no Claude Code config folder to find its transcript in")
+        })?;
+        match transcript.is_file() {
+            true => Ok(()),
+            false => Err(format!("its transcript {} is gone", transcript.display())),
+        }
     }
 
     fn read(&self, output: &Path) -> Transcript {
@@ -202,7 +271,7 @@ mod tests {
 
     use super::{ClaudeCode, PermissionMode, follow_tool_calls, parse_stream_json};
     use crate::check::RunCheck;
-    use crate::session::{SessionEnv, ToolCall, Worker};
+    use crate::session::{SessionEnv, SessionStart, ToolCall, Worker, WorkerChoice};
 
     fn allowed_check(name: &str, command: &[&str]) -> RunCheck {
         RunCheck {
@@ -305,6 +374,10 @@ mod tests {
             ],
             workspace: PathBuf::from("/work"),
             tools_command: None,
+            choice: WorkerChoice::default(),
+            session: SessionStart::Fresh {
+                id: String::from("s1"),
+            },
         };
         assert_eq!(
             worker.command("Fix the bug.", &env),
@@ -318,6 +391,8 @@ mod tests {
                 "--verbose",
                 "--permission-mode",
                 "acceptEdits",
+                "--session-id",
+                "s1",
                 "--max-turns",
                 "40",
                 "--allowedTools",
@@ -342,6 +417,10 @@ mod tests {
             may_run: vec![allowed_check("tests", &["cargo", "test"])],
             workspace: PathBuf::from("/work"),
             tools_command: Some(vec![String::from("/bin/toy"), String::from("mcp")]),
+            choice: WorkerChoice::default(),
+            session: SessionStart::Fresh {
+                id: String::from("s1"),
+            },
         };
         let worker = ClaudeCode::new("haiku");
         assert!(worker.speaks_mcp());
@@ -373,12 +452,69 @@ mod tests {
     }
 
     #[test]
+    fn a_read_only_choice_gets_the_read_tools_and_the_factorys_server_and_nothing_that_writes() {
+        let env = SessionEnv {
+            submit_command: vec![String::from("/bin/toy"), String::from("submit")],
+            may_run: vec![allowed_check("tests", &["cargo", "test"])],
+            workspace: PathBuf::from("/work"),
+            tools_command: Some(vec![String::from("/bin/toy"), String::from("mcp")]),
+            choice: WorkerChoice::model("opus").read_only(),
+            session: SessionStart::Fresh {
+                id: String::from("s1"),
+            },
+        };
+        let worker = ClaudeCode::new("haiku")
+            .permission_mode(PermissionMode::Auto)
+            .settings("factory/auto-mode.json");
+        let argv = worker.command("Review it.", &env);
+        let after = |flag: &str| {
+            let at = argv.iter().position(|arg| arg == flag).unwrap();
+            argv[at + 1].clone()
+        };
+        assert_eq!(after("--model"), "opus");
+        assert_eq!(after("--permission-mode"), "dontAsk");
+        assert_eq!(after("--tools"), "Read,Glob,Grep");
+        assert!(!argv.iter().any(|arg| arg == "--settings"), "{argv:?}");
+        assert!(
+            argv.iter().any(|arg| arg == "--strict-mcp-config"),
+            "{argv:?}"
+        );
+        let allowed_at = argv.iter().position(|arg| arg == "--allowedTools").unwrap();
+        assert_eq!(
+            argv[allowed_at + 1..],
+            ["Read", "Glob", "Grep", "mcp__wf", "--", "Review it."]
+        );
+    }
+
+    #[test]
+    fn a_continued_session_is_resumed_by_its_id() {
+        let env = SessionEnv {
+            submit_command: vec![String::from("wf"), String::from("submit")],
+            may_run: Vec::new(),
+            workspace: PathBuf::from("/work"),
+            tools_command: None,
+            choice: WorkerChoice::default(),
+            session: SessionStart::Continues {
+                id: String::from("earlier"),
+            },
+        };
+        let argv = ClaudeCode::new("haiku").command("Fix it.", &env);
+        let at = argv.iter().position(|arg| arg == "--resume").unwrap();
+        assert_eq!(argv[at + 1], "earlier");
+        assert!(!argv.iter().any(|arg| arg == "--session-id"), "{argv:?}");
+    }
+
+    #[test]
     fn without_session_tools_no_mcp_server_is_loaded() {
         let env = SessionEnv {
             submit_command: vec![String::from("wf"), String::from("submit")],
             may_run: Vec::new(),
             workspace: PathBuf::from("/work"),
             tools_command: None,
+            choice: WorkerChoice::default(),
+            session: SessionStart::Fresh {
+                id: String::from("s1"),
+            },
         };
         let argv = ClaudeCode::new("haiku").command("Fix it.", &env);
         assert!(!argv.iter().any(|arg| arg.contains("mcp")), "{argv:?}");
@@ -391,6 +527,10 @@ mod tests {
             may_run: Vec::new(),
             workspace: PathBuf::from("/work"),
             tools_command: None,
+            choice: WorkerChoice::default(),
+            session: SessionStart::Fresh {
+                id: String::from("s1"),
+            },
         };
         let worker = ClaudeCode::new("haiku")
             .permission_mode(PermissionMode::Auto)
@@ -413,6 +553,10 @@ mod tests {
             may_run: Vec::new(),
             workspace: PathBuf::from("/work"),
             tools_command: None,
+            choice: WorkerChoice::default(),
+            session: SessionStart::Fresh {
+                id: String::from("s1"),
+            },
         };
         let argv = ClaudeCode::new("haiku").command("--help is not a flag here", &env);
         assert_eq!(argv[argv.len() - 2..], ["--", "--help is not a flag here"]);

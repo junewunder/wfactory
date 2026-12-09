@@ -362,7 +362,7 @@ fn landed(store: &Store, task: TaskId) -> Result<bool, Error> {
 fn open_sessions(store: &Store) -> Result<BTreeSet<i64>, Error> {
     Ok(store
         .sql()
-        .prepare("SELECT id FROM effect WHERE kind = 'session' AND result IS NULL")?
+        .prepare("SELECT id FROM effect WHERE kind IN ('session', 'review') AND result IS NULL")?
         .query_map([], |row| row.get(0))?
         .collect::<Result<_, _>>()?)
 }

@@ -91,3 +91,45 @@ fn a_session_submits_through_the_binary_and_without_its_env_is_told_why_not() {
         "{stderr}"
     );
 }
+
+#[test]
+fn a_review_submits_pass_or_fix_through_the_binary_and_is_refused_a_sessions_outcome() {
+    let temp = tempfile::tempdir().unwrap();
+    let db = temp.path().join("state.db");
+    let mut store = Store::open(&db, uuid::Uuid::from_u128(1)).unwrap();
+    let mut tracker = Tracker::new(&mut store);
+    tracker.add("fix it", "", "task", wall_clock()).unwrap();
+    tracker
+        .claim("lane", SignedDuration::from_hours(1), wall_clock())
+        .unwrap()
+        .unwrap();
+    let conn = rusqlite::Connection::open(&db).unwrap();
+    conn.execute(
+        "INSERT INTO effect (task, attempt, seq, kind, input, started_at) VALUES (1, 1, 1, 'review', '{}', 0)",
+        [],
+    )
+    .unwrap();
+    let env = [("WF_TASK", "1"), ("WF_ATTEMPT", "1"), ("WF_EFFECT", "1")];
+    let done = submit(temp.path(), &env, &["--outcome", "done", "--report", "x"]);
+    assert_eq!(done.status.code(), Some(1));
+    let stderr = String::from_utf8(done.stderr).unwrap();
+    assert!(
+        stderr.contains("done is not how a review ends: submit one of pass or fix"),
+        "{stderr}"
+    );
+    let fix = submit(
+        temp.path(),
+        &env,
+        &["--outcome", "fix", "--report", "the greeting is wrong"],
+    );
+    assert!(fix.status.success(), "{fix:?}");
+    let row: (String, String) = conn
+        .query_row("SELECT outcome, report FROM submission", [], |row| {
+            Ok((row.get(0)?, row.get(1)?))
+        })
+        .unwrap();
+    assert_eq!(
+        row,
+        (String::from("fix"), String::from("the greeting is wrong"))
+    );
+}

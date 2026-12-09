@@ -20,9 +20,9 @@ store.workspace = true
 thiserror.workspace = true
 tracing.workspace = true
 tracker.workspace = true
+uuid.workspace = true
 wait-timeout.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true
 tracing-subscriber.workspace = true
-uuid.workspace = true

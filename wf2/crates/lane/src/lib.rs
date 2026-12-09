@@ -12,6 +12,7 @@ mod journal;
 mod keeper;
 mod land;
 mod lander;
+mod review;
 mod run;
 mod script;
 mod session;
@@ -35,7 +36,8 @@ pub use crate::check::{
     RunCheck, Verdict, outside_what_it_may_change, verdict_of,
 };
 pub use crate::claude::{
-    BASH_COMMAND_CHARS, ClaudeCode, PermissionMode, TOOL_INPUT_CHARS, mcp_config, parse_stream_json,
+    BASH_COMMAND_CHARS, CONFIG_DIR_VAR, ClaudeCode, PROJECTS_DIR, PermissionMode, READ_TOOLS,
+    TOOL_INPUT_CHARS, default_projects_dir, mcp_config, parse_stream_json, project_dir_name,
 };
 pub use crate::clock::{Clock, OnSleep, Stopwatch, VirtualClock};
 pub use crate::command::{HowItRan, Ran, Run};
@@ -55,14 +57,19 @@ pub use crate::lander::{
     Desk, Entry, LANDER_HOLDER, Lander, LanderSettled, Landing, land_queue, nothing_on_its_way,
     nothing_to_land, serial,
 };
+pub use crate::review::{
+    DIFF_IN_PROMPT_MAX, NOT_AT_THE_CANDIDATE, REVIEW_DIFF, REVIEW_FOOTER, REVIEW_TOOLS_FOOTER,
+    REVIEWS_DIR, ReviewAsk, Reviewed, change_section, review_prompt,
+};
 pub use crate::run::{LEFT_WORK_NOT_COMMITTED, Settle, Settled, run, settle_of};
 pub use crate::script::Script;
 pub use crate::session::{
     Ask, Candidate, FOOTER, PROMPTS_DIR, PreviousAttempt, Said, SessionEnded, SessionEnv,
-    TOOLS_FOOTER, ToolCall, Transcript, WF_ATTEMPT, WF_PROMPT_FILE, WF_STATE_DIR, WF_SUBMIT,
-    WF_TASK, Worker, log_session_ended, prompt_with_footer, prompt_with_tools_footer, shell_join,
+    SessionRef, SessionStart, TOOLS_FOOTER, ToolCall, Transcript, WF_ATTEMPT, WF_PROMPT_FILE,
+    WF_STATE_DIR, WF_SUBMIT, WF_TASK, Worker, WorkerChoice, fresh_session_id, log_session_ended,
+    prompt_with_footer, prompt_with_tools_footer, shell_join,
 };
-pub use crate::submit::{Submitted, submit};
+pub use crate::submit::{Submitted, Submitter, submit};
 pub use crate::tools::{
     CheckRun, CheckRunner, DEFAULT_CHECK_WAIT, HARNESS_TOOLS, MAX_CHECK_WAIT, READ_INPUTS_TOOL,
     RESTARTED, RUN_CHECK_TOOL, RunAsk, SESSION_ACTOR, SESSION_ENDED, SESSION_SUBMITTED,

@@ -7,7 +7,10 @@ use std::collections::BTreeSet;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::atomic::{AtomicU32, Ordering};
 
-use lane::{Check, Cx, Mode, Outcome, Programs, Said, Stop, Verdict};
+use jiff::SignedDuration;
+use lane::{
+    Ask, Check, Cx, Mode, Outcome, Programs, ReviewAsk, Reviewed, Said, Stop, Submitted, Verdict,
+};
 use machines::Machine;
 use machines::task::State;
 use support::{
@@ -39,10 +42,32 @@ fn gather_fix_and_gate(
     })?;
     let mut asked = ask(&task.body);
     asked.read_first = vec![gathered];
-    let candidate = match outcome_of(cx.session(&workspace, &asked)?) {
-        Ok(outcome) => return Ok(Err(outcome)),
-        Err(Said::Done { candidate, .. }) => candidate,
-        Err(other) => unreachable!("{other:?}"),
+    let mut said = cx.session(&workspace, &asked)?;
+    let candidate = loop {
+        let (candidate, session) = match outcome_of(said) {
+            Ok(outcome) => return Ok(Err(outcome)),
+            Err(Said::Done {
+                candidate, session, ..
+            }) => (candidate, session),
+            Err(other) => unreachable!("{other:?}"),
+        };
+        let review = ReviewAsk {
+            prompt: String::from("Review the greeting."),
+            read_first: Vec::new(),
+            time_limit: SignedDuration::from_mins(10),
+            worker: None,
+        };
+        match cx.review(&workspace, &candidate, &review)? {
+            Reviewed::Pass { .. } => break candidate,
+            Reviewed::Fix { findings } => {
+                let fix = Ask {
+                    continues: Some(session),
+                    ..ask(&findings)
+                };
+                said = cx.session(&workspace, &fix)?;
+            }
+            Reviewed::NoVerdict { why } => return Ok(Err(Outcome::HandedBack { why })),
+        }
     };
     let mut gate = vec![Check::may_change([GREETING, SEEN]).unwrap()];
     gate.extend(greeting_checks());
@@ -85,8 +110,14 @@ fn world() -> Harness {
         .unwrap();
     harness.plan(SessionPlan {
         copies: vec![(String::from(".wf-gathered/inputs.md"), String::from(SEEN))],
-        ..SessionPlan::done("hello, world")
+        ..SessionPlan::done("hello, there")
     });
+    harness.plan(SessionPlan::says(
+        Submitted::Fix,
+        "the greeting must say hello, world",
+    ));
+    harness.plan(SessionPlan::done("hello, world"));
+    harness.plan(SessionPlan::says(Submitted::Pass, "the greeting is right"));
     harness.check_ends("suite", vec![exited(0)]);
     harness
 }
@@ -308,7 +339,15 @@ fn sweep(lands: Lands, inside: &[&str]) {
 fn a_crash_at_every_clock_read_resumes_to_the_same_landing() {
     sweep(
         Lands::InTheLane,
-        &["workspace", "gather", "session", "check", "rebase", "push"],
+        &[
+            "workspace",
+            "gather",
+            "session",
+            "review",
+            "check",
+            "rebase",
+            "push",
+        ],
     );
 }
 
@@ -320,6 +359,7 @@ fn a_crash_at_every_clock_read_of_a_hand_off_and_its_lander_lands_the_task_once(
             "workspace",
             "gather",
             "session",
+            "review",
             "check",
             "landing_workspace",
             "rebase",
