@@ -232,6 +232,15 @@ fn a_killed_lane_is_started_again_and_resumes_its_claim() {
     );
     kept.json(&["down"]);
     until(&kept, "the run closes", || kept.closed());
+    until(
+        &kept,
+        "the keeper starts once more after closing, so an up that came as it exited is kept",
+        || {
+            std::fs::read_to_string(kept.repo.join(".wf").join("keeper.out"))
+                .unwrap_or_default()
+                .contains("kept=NoRun")
+        },
+    );
 }
 
 #[test]
