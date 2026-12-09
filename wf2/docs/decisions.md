@@ -96,7 +96,7 @@ The lane writes `refs/wf/candidate/t<task>.a<attempt>` at the checked commit, th
 
 ## One lander lands what the lanes hand off, one at a time
 
-Over each lane landing its own work, where two lanes racing for the branch run the expensive landing check twice. The lander takes the oldest candidate in one transaction and lands it with the lane's journaled rebase, check and push steps, under the candidate's task and attempt, numbered after the lane's steps, fenced by "the task is landing with this candidate". A conflict or a failed landing check is a verdict on the work: refused, back to the queue. No verdict or a branch that kept moving says nothing about the work: put back and retried a few times, then stuck, never counted as a refusal.
+Over each lane landing its own work, where two lanes racing for the branch run the expensive landing check twice. The lander takes the oldest candidate in one transaction and lands it with the lane's journaled rebase, check and push steps, under the candidate's task and attempt, numbered after the lane's steps, fenced by "the task is landing with this candidate". A conflict or a failed landing check is a verdict on the work: refused, back to the queue, unless the check fails at the branch's tip too. No verdict or a branch that kept moving says nothing about the work: put back and retried a few times, then stuck, never counted as a refusal.
 
 ## Tidy keeps what is newer than the tasks it read
 
@@ -257,3 +257,7 @@ Nothing stays done. wfactory 1 kept CI's states (stale, due, broken, known faili
 ## Check runs are a view over the step rows
 
 A results table beside the step rows would be a second copy of each verdict. The check's name and tree are added to a check step's result, not its input: replay compares a step's input with the journal, so a changed input would stop every task whose journal was written before.
+
+## A failed landing check is asked of the branch before the work is refused
+
+A refusal is the lander's verdict on good work, so it must never be spent on a fault in the branch. wfactory 1 learned this as lesson 45: when the branch itself was broken every candidate failed the same check, and a night's work went stuck for a fault none of it had. So before refusing, the lander reads that check's verdict at the tip the candidate was rebased onto, from the check runs, and runs it there in a tree of its own when there is none. Passing there, the work broke it and is refused. Failing there, the candidate is put back marked with that tip, with nothing counted, and is not taken again until the tip moves; a candidate not yet tried on it is taken as usual, so the fix lands and the rest follow. The mark is a column on the candidate, not a state: whether the tip moved is a fact about the remote, read when taking. Both answers are journaled steps, so a crash between them and the put-back replays to the same decision. The harness files no fix: a factory's scheduled function sees the failing verdict at the tip and adds the task.

@@ -202,7 +202,7 @@ fn a_conflict_is_refused_back_to_the_queue_with_the_reason_and_the_work_kept() {
 #[test]
 fn a_failed_landing_check_is_refused_and_the_last_allowed_refusal_escalates() {
     let harness = Harness::new();
-    harness.check_ends("suite", vec![exited(1)]);
+    harness.check_fails_on_the_work_only("suite", 1);
     let id = hand_off(&harness, SessionPlan::done("hello, world"));
     let settled = land_with(&harness, Mode::Once, |settings| Settings {
         max_refusals: 1,
@@ -261,9 +261,9 @@ fn the_lander_resumes_a_task_already_landing_before_taking_a_waiting_one() {
         let mut store = harness.store();
         let mut tracker = Tracker::new(&mut store);
         let now = harness.clock.now();
-        let taken = tracker.take(now).unwrap().unwrap();
+        let taken = tracker.take(now, None).unwrap().unwrap();
         assert_eq!(taken.task.id, first);
-        tracker.take(now).unwrap().unwrap();
+        tracker.take(now, None).unwrap().unwrap();
         tracker
             .put_back(first, taken.candidate.id, &serde_json::json!({}), "", now)
             .unwrap();
@@ -658,4 +658,182 @@ fn one_lander_runs_per_branch() {
     let other = lane::hold_lander(dir.path(), "main").unwrap();
     assert!(lane::hold_name(dir.path(), "main").is_ok());
     drop((held, other));
+}
+
+fn base_starts(harness: &Harness) -> usize {
+    let base = harness.state_dir.join(lane::BASE_DIR);
+    starts_of(harness, "suite")
+        .iter()
+        .filter(|spec| spec.dir.starts_with(&base))
+        .count()
+}
+
+fn suite_passes_once(harness: &Harness, file: &'static str) {
+    harness.check_does("suite", move |spec| {
+        if spec.dir.join(file).exists() {
+            vec![exited(0)]
+        } else {
+            vec![exited(1)]
+        }
+    });
+}
+
+fn three_put_back_on_a_broken_branch(harness: &Harness) -> (Vec<TaskId>, support::Capture) {
+    let ids: Vec<TaskId> = ["a.txt", "b.txt", "c.txt"]
+        .into_iter()
+        .map(|file| hand_off(harness, support::fixes_and_writes(file)))
+        .collect();
+    let (settled, capture) = captured(|| {
+        (0..3)
+            .flat_map(|_| land(harness, Mode::Once))
+            .collect::<Vec<_>>()
+    });
+    let outcomes: Vec<&str> = settled.iter().map(LanderSettled::outcome_name).collect();
+    assert_eq!(outcomes, ["branch_broken"; 3], "{settled:?}");
+    (ids, capture)
+}
+
+#[test]
+fn on_a_failing_branch_three_candidates_are_put_back_with_nothing_counted_and_none_stuck() {
+    let harness = Harness::new();
+    harness.check_ends("suite", vec![exited(1)]);
+    let (ids, capture) = three_put_back_on_a_broken_branch(&harness);
+    let tip = remote_head(&harness);
+    for id in &ids {
+        let waiting = task(&harness, *id);
+        assert_eq!(
+            (waiting.state, waiting.refusals, waiting.attempt),
+            (State::ReadyToLand, 0, 1)
+        );
+        let recorded = candidate(&harness, *id);
+        assert_eq!(
+            (recorded.put_backs, recorded.refusal, recorded.broken_base),
+            (0, None, Some(tip.clone()))
+        );
+        assert_eq!(events(&harness, *id)[2..], [Event::Take, Event::PutBack]);
+    }
+    assert_eq!(
+        base_starts(&harness),
+        1,
+        "the branch is measured once, then read back"
+    );
+    let broken = capture.named("branch.broken");
+    assert_eq!(broken.len(), 1, "{broken:?}");
+    assert_eq!(
+        (broken[0]["check"].as_str(), broken[0]["commit"].as_str()),
+        ("suite", tip.as_str())
+    );
+    let again = land(&harness, Mode::Once);
+    assert!(
+        again.is_empty(),
+        "a candidate is not taken again on the tip it failed on: {again:?}"
+    );
+    assert_eq!(starts_of(&harness, "suite").len(), 4);
+}
+
+#[test]
+fn a_candidate_put_back_on_a_broken_tip_is_tried_again_once_the_tip_moves() {
+    let harness = Harness::new();
+    harness.check_ends("suite", vec![exited(1)]);
+    let id = hand_off(&harness, support::fixes_and_writes("a.txt"));
+    let first = land(&harness, Mode::Once);
+    assert_eq!(first[0].outcome_name(), "branch_broken");
+    assert!(land(&harness, Mode::Once).is_empty());
+    push_elsewhere(&harness.origin, "other.txt", "moved");
+    let (second, capture) = captured(|| land(&harness, Mode::Once));
+    assert_eq!(second[0].outcome_name(), "branch_broken", "{second:?}");
+    let moved = remote_head(&harness);
+    assert_eq!(candidate(&harness, id).broken_base, Some(moved.clone()));
+    let broken = capture.named("branch.broken");
+    assert_eq!(broken.len(), 1, "a new broken tip is logged: {broken:?}");
+    assert_eq!(broken[0]["commit"], moved);
+}
+
+#[test]
+fn a_fix_lands_on_a_broken_branch_and_the_candidates_put_back_land_after_it() {
+    let harness = Harness::new();
+    suite_passes_once(&harness, "fix.txt");
+    let (ids, _) = three_put_back_on_a_broken_branch(&harness);
+    let fix = hand_off(&harness, support::fixes_and_writes("fix.txt"));
+    let (landed, capture) = captured(|| land(&harness, Mode::Once));
+    assert_eq!(landed.len(), 1);
+    assert_eq!(landed[0].task, fix, "only the fix is new to this tip");
+    assert_eq!(landed[0].outcome_name(), "landed", "{landed:?}");
+    let mended = capture.named("branch.mended");
+    assert_eq!(mended.len(), 1, "{mended:?}");
+    assert_eq!(mended[0]["commit"], remote_head(&harness));
+    let rest = land(&harness, Mode::UntilEmpty);
+    let outcomes: Vec<&str> = rest.iter().map(LanderSettled::outcome_name).collect();
+    assert_eq!(outcomes, ["landed"; 3], "{rest:?}");
+    for id in ids.iter().chain([&fix]) {
+        let done = task(&harness, *id);
+        assert_eq!((done.state, done.refusals), (State::Done, 0));
+    }
+    for file in ["a.txt", "b.txt", "c.txt", "fix.txt"] {
+        assert_eq!(remote_file(&harness, file), file);
+    }
+}
+
+#[test]
+fn a_failing_landing_check_with_a_passing_base_is_measured_there_once_then_read_back() {
+    let harness = Harness::new();
+    harness.check_fails_on_the_work_only("suite", 1);
+    let first = hand_off(&harness, support::fixes_and_writes("a.txt"));
+    let second = hand_off(&harness, support::fixes_and_writes("b.txt"));
+    let settled: Vec<LanderSettled> = (0..2).flat_map(|_| land(&harness, Mode::Once)).collect();
+    let outcomes: Vec<&str> = settled.iter().map(LanderSettled::outcome_name).collect();
+    assert_eq!(outcomes, ["refused", "refused"]);
+    for id in [first, second] {
+        let refused = task(&harness, id);
+        assert_eq!((refused.state, refused.refusals), (State::Queued, 1));
+        assert_eq!(candidate(&harness, id).broken_base, None);
+    }
+    assert_eq!(base_starts(&harness), 1);
+    assert!(!lane::base_tree(&harness.state_dir, first, 1).exists());
+}
+
+fn crashed_lander_after_measuring_the_base() -> Harness {
+    support::quiet_crashes();
+    for k in 0.. {
+        let harness = Harness::new();
+        harness.check_ends("suite", vec![exited(1)]);
+        hand_off(&harness, SessionPlan::done("hello, world"));
+        let crashing = support::PanicAt {
+            inner: harness.clock.clone(),
+            calls: std::sync::atomic::AtomicU32::new(0),
+            at: Some(k),
+        };
+        let crashed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            land_on(&harness, &crashing)
+        }));
+        assert!(
+            crashed.is_err(),
+            "the lander finished before {k} clock reads"
+        );
+        let measured = effects(&harness)
+            .iter()
+            .rev()
+            .find(|row| row.2 == "check")
+            .is_some_and(|row| row.3)
+            && base_starts(&harness) == 1;
+        if measured && task(&harness, TaskId(1)).state == State::Landing {
+            return harness;
+        }
+    }
+    unreachable!()
+}
+
+#[test]
+fn a_crash_between_measuring_the_base_and_deciding_replays_to_the_same_decision() {
+    let harness = crashed_lander_after_measuring_the_base();
+    let settled = land(&harness, Mode::Once);
+    assert_eq!(settled[0].outcome_name(), "branch_broken", "{settled:?}");
+    assert_eq!(base_starts(&harness), 1, "the base is not measured again");
+    let waiting = task(&harness, TaskId(1));
+    assert_eq!((waiting.state, waiting.refusals), (State::ReadyToLand, 0));
+    assert_eq!(
+        candidate(&harness, TaskId(1)).broken_base,
+        Some(remote_head(&harness))
+    );
+    assert!(!lane::base_tree(&harness.state_dir, TaskId(1), 1).exists());
 }

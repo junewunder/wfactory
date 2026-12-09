@@ -142,7 +142,7 @@ fn a_conflict_is_refused_with_the_tree_clean_and_the_branch_at_the_candidate() {
 #[test]
 fn a_landing_check_that_fails_is_refused_and_nothing_is_pushed() {
     let harness = Harness::new();
-    harness.check_ends("suite", vec![exited(1)]);
+    harness.check_fails_on_the_work_only("suite", 1);
     let before = remote_head(&harness);
     let landing = land_after_gate(&harness, || {}, &landing_checks());
     let Err(Refusal::Failed(findings)) = landing.landed else {

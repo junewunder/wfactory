@@ -7,7 +7,8 @@ use crate::git::Git;
 use crate::land::Refusal;
 use crate::work::work_tree_of;
 use crate::{
-    Cx, Error, PrepareTree, Stop, TREES_LOCK, kept_dir, landing_tree, task_branch, work_tree,
+    Cx, Error, PrepareTree, Stop, TREES_LOCK, base_tree, kept_dir, landing_tree, task_branch,
+    work_tree,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -102,7 +103,18 @@ impl Cx<'_> {
     pub(crate) fn landing_workspace(&mut self, commit: &str) -> Result<Workspace, Stop> {
         let input = LandingWorkspaceInput { commit };
         self.step("landing_workspace", &input, |cx, _| {
-            let workspace = cx.make_landing_workspace(commit)?;
+            let path = landing_tree(cx.state_dir, cx.task.id, cx.attempt);
+            let workspace = cx.make_detached_workspace(path, commit)?;
+            cx.prepare(&workspace)?;
+            Ok(workspace)
+        })
+    }
+
+    pub(crate) fn base_workspace(&mut self, commit: &str) -> Result<Workspace, Stop> {
+        let input = LandingWorkspaceInput { commit };
+        self.step("base_workspace", &input, |cx, _| {
+            let path = base_tree(cx.state_dir, cx.task.id, cx.attempt);
+            let workspace = cx.make_detached_workspace(path, commit)?;
             cx.prepare(&workspace)?;
             Ok(workspace)
         })
@@ -128,10 +140,9 @@ impl Cx<'_> {
         .map_err(failed)
     }
 
-    fn make_landing_workspace(&self, commit: &str) -> Result<Workspace, Error> {
+    fn make_detached_workspace(&self, path: PathBuf, commit: &str) -> Result<Workspace, Error> {
         let git = self.git();
         let root = &self.repo.root;
-        let path = landing_tree(self.state_dir, self.task.id, self.attempt);
         let trees = hold_trees(self.state_dir)?;
         remove_work_tree(&trees, &git, root, &path)?;
         git.run(root, &["worktree", "prune"])?;

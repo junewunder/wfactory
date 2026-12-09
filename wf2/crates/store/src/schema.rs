@@ -8,7 +8,7 @@ use crate::{BUSY_TIMEOUT, Error};
 
 const OPEN_RETRY: Duration = Duration::from_millis(20);
 
-pub const VERSION: i64 = 10;
+pub const VERSION: i64 = 11;
 
 pub const STORE_ID_KEY: &str = "store_id";
 
@@ -345,6 +345,11 @@ CREATE VIEW check_run AS
 PRAGMA user_version = 10;
 ";
 
+const VERSION_11: &str = "
+ALTER TABLE candidate ADD COLUMN broken_base TEXT CHECK (broken_base IS NULL OR length(broken_base) > 0);
+PRAGMA user_version = 11;
+";
+
 pub fn open(path: &Path, id_if_new: Uuid) -> Result<(Connection, Uuid), Error> {
     let tries = BUSY_TIMEOUT.as_millis() / OPEN_RETRY.as_millis();
     let mut tried = 0;
@@ -370,9 +375,9 @@ fn open_once(path: &Path, id_if_new: Uuid) -> Result<(Connection, Uuid), Error> 
     Ok((conn, id))
 }
 
-const AFTER_VERSION_1: [&str; 9] = [
+const AFTER_VERSION_1: [&str; 10] = [
     VERSION_2, VERSION_3, VERSION_4, VERSION_5, VERSION_6, VERSION_7, VERSION_8, VERSION_9,
-    VERSION_10,
+    VERSION_10, VERSION_11,
 ];
 
 fn apply_from(tx: &rusqlite::Transaction<'_>, first: i64) -> Result<(), Error> {
@@ -433,7 +438,7 @@ mod tests {
 
     use super::{
         STORE_ID_KEY, VERSION, VERSION_1, VERSION_2, VERSION_3, VERSION_4, VERSION_5, VERSION_6,
-        VERSION_7, VERSION_8, VERSION_9, open,
+        VERSION_7, VERSION_8, VERSION_9, VERSION_10, open,
     };
 
     #[test]
@@ -1201,5 +1206,46 @@ mod tests {
             ],
             "a step in flight and a step of another kind are not check runs"
         );
+    }
+
+    #[test]
+    fn a_file_at_version_10_gains_an_empty_broken_base_on_each_candidate() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("state.db");
+        let old = Connection::open(&path).unwrap();
+        for version in [
+            VERSION_1, VERSION_2, VERSION_3, VERSION_4, VERSION_5, VERSION_6, VERSION_7, VERSION_8,
+            VERSION_9, VERSION_10,
+        ] {
+            old.execute_batch(version).unwrap();
+        }
+        old.execute(
+            "INSERT INTO meta (key, value) VALUES (?1, ?2)",
+            params![STORE_ID_KEY, Uuid::from_u128(7).to_string()],
+        )
+        .unwrap();
+        old.execute(
+            "INSERT INTO task (title, state, created_at) VALUES ('kept', 'queued', 0)",
+            [],
+        )
+        .unwrap();
+        old.execute(
+            "INSERT INTO candidate (task, attempt, commit_sha, base, handed_at, checked, checks)
+             VALUES (1, 1, 'c1', 'b1', 0, '{}', '[]')",
+            [],
+        )
+        .unwrap();
+        drop(old);
+        let (conn, _) = open(&path, Uuid::from_u128(8)).unwrap();
+        let broken_base: Option<String> = conn
+            .query_row(
+                "SELECT broken_base FROM candidate WHERE id = 1",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(broken_base, None);
+        let empty = conn.execute("UPDATE candidate SET broken_base = '' WHERE id = 1", []);
+        assert!(empty.is_err(), "a broken base names a commit");
     }
 }

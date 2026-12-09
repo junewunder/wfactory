@@ -1,5 +1,6 @@
 #![deny(clippy::print_stdout, clippy::print_stderr)]
 
+mod blame;
 mod check;
 mod claude;
 mod clock;
@@ -363,6 +364,14 @@ pub const LANDING_DIR: &str = "landing";
 pub fn landing_tree(state_dir: &std::path::Path, task: TaskId, attempt: u32) -> PathBuf {
     state_dir
         .join(LANDING_DIR)
+        .join(format!("task-{task}-a{attempt}"))
+}
+
+pub const BASE_DIR: &str = "base";
+
+pub fn base_tree(state_dir: &std::path::Path, task: TaskId, attempt: u32) -> PathBuf {
+    state_dir
+        .join(BASE_DIR)
         .join(format!("task-{task}-a{attempt}"))
 }
 

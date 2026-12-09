@@ -6,7 +6,7 @@ use crate::git::Git;
 use crate::land::{Landed, Refusal};
 use crate::work::{Mode, expire_lapsed, tidy};
 use crate::workspace::{hold_trees, remove_work_tree};
-use crate::{Cx, Error, Setup, Stop, candidate_ref, landing_tree, task_branch};
+use crate::{Cx, Error, Setup, Stop, base_tree, candidate_ref, landing_tree, task_branch};
 
 pub const LANDER_HOLDER: &str = tracker::LANDER_ACTOR;
 
@@ -105,6 +105,7 @@ impl LanderSettled {
     pub fn outcome_name(&self) -> &'static str {
         match &self.ended {
             Ok(Ok(_)) => "landed",
+            Ok(Err(Refusal::BranchBroken { .. })) => "branch_broken",
             Ok(Err(refusal)) if refusal.is_verdict_on_the_work() => "refused",
             Ok(Err(_)) => "put_back",
             Err(Stop::ClaimLost) => "lost",
@@ -130,13 +131,19 @@ pub fn land_queue(
     let span = tracing::info_span!("lander", branch = setup.repo.branch);
     let _entered = span.enter();
     let mut settled = Vec::new();
+    let mut branch = BranchWatch::of(setup)?;
     loop {
         expire_lapsed(setup)?;
         tidy(setup)?;
         let resumed = Tracker::new(setup.store).landing()?;
         let batch = if resumed.is_empty() {
+            let tip = if Tracker::new(setup.store).broken_bases_waiting()?.is_empty() {
+                None
+            } else {
+                tip(setup)
+            };
             let now = setup.clock.now();
-            match Tracker::new(setup.store).take(now)? {
+            match Tracker::new(setup.store).take(now, tip.as_deref())? {
                 Some(taken) => vec![taken],
                 None => {
                     match mode {
@@ -151,11 +158,72 @@ pub fn land_queue(
         } else {
             resumed
         };
-        settled.extend(land_batch(setup, lander, batch));
+        settled.extend(land_batch(setup, lander, batch, &mut branch));
         if mode == Mode::Once {
             return Ok(settled);
         }
     }
+}
+
+struct BranchWatch {
+    broken: Option<String>,
+}
+
+impl BranchWatch {
+    fn of(setup: &mut Setup<'_>) -> Result<BranchWatch, Error> {
+        let waiting = Tracker::new(setup.store).broken_bases_waiting()?;
+        let broken = if waiting.is_empty() {
+            None
+        } else {
+            tip(setup).filter(|tip| waiting.contains(tip))
+        };
+        Ok(BranchWatch { broken })
+    }
+
+    fn saw(&mut self, settled: &LanderSettled) {
+        if settled.wrote.is_err() {
+            return;
+        }
+        match &settled.ended {
+            Ok(Err(Refusal::BranchBroken { base, findings })) => {
+                if self.broken.as_deref() != Some(base.as_str()) {
+                    tracing::warn!(
+                        name: "branch.broken",
+                        check = findings.check,
+                        commit = base,
+                        task = settled.task.0,
+                        "branch.broken"
+                    );
+                    self.broken = Some(base.clone());
+                }
+            }
+            Ok(Ok(landed)) => {
+                if let Some(was) = self.broken.take() {
+                    tracing::info!(
+                        name: "branch.mended",
+                        commit = landed.commit(),
+                        was,
+                        task = settled.task.0,
+                        "branch.mended"
+                    );
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+fn tip(setup: &Setup<'_>) -> Option<String> {
+    let git = Git {
+        limit: setup.settings.git_limit,
+    };
+    let root = &setup.repo.root;
+    if let Err(error) = git.run(root, &["fetch", "-q", &setup.repo.remote]) {
+        tracing::warn!(name: "lander.fetch_failed", why = %error, "lander.fetch_failed");
+    }
+    let tracking = format!("refs/remotes/{}/{}", setup.repo.remote, setup.repo.branch);
+    git.run(root, &["rev-parse", "--verify", "--quiet", &tracking])
+        .ok()
 }
 
 fn quiet(setup: &mut Setup<'_>) -> Result<bool, Error> {
@@ -175,7 +243,12 @@ pub fn nothing_on_its_way(store: &mut store::Store) -> Result<bool, Error> {
     Ok(Tracker::new(store).on_its_way()? == 0)
 }
 
-fn land_batch(setup: &mut Setup<'_>, lander: Lander, batch: Vec<Taken>) -> Vec<LanderSettled> {
+fn land_batch(
+    setup: &mut Setup<'_>,
+    lander: Lander,
+    batch: Vec<Taken>,
+    branch: &mut BranchWatch,
+) -> Vec<LanderSettled> {
     let mut entries = Vec::new();
     let mut settled = Vec::new();
     for taken in batch {
@@ -194,13 +267,15 @@ fn land_batch(setup: &mut Setup<'_>, lander: Lander, batch: Vec<Taken>) -> Vec<L
     }
     let landings = lander(&mut Desk { setup }, &entries);
     for (entry, landing) in entries.iter().zip(landings) {
-        settled.push(settle(
+        let ended = settle(
             setup,
             entry.task.id,
             entry.attempt,
             entry.candidate,
             landing,
-        ));
+        );
+        branch.saw(&ended);
+        settled.push(ended);
     }
     settled
 }
@@ -219,6 +294,10 @@ fn settle(
     let wrote = match &ended {
         Ok(Ok(landed)) => tracker
             .land(task, candidate, landed.commit(), now)
+            .map(Some)
+            .map_err(Error::from),
+        Ok(Err(refusal @ Refusal::BranchBroken { base, .. })) => tracker
+            .put_back_on_broken_base(task, candidate, base, &refusal.describe(), now)
             .map(Some)
             .map_err(Error::from),
         Ok(Err(refusal)) => {
@@ -283,8 +362,11 @@ fn clear_away(setup: &Setup<'_>, settled: &LanderSettled) {
     };
     let root = &setup.repo.root;
     let path = landing_tree(&setup.state_dir, settled.task, settled.attempt);
-    let removed =
-        hold_trees(&setup.state_dir).and_then(|trees| remove_work_tree(&trees, &git, root, &path));
+    let base = base_tree(&setup.state_dir, settled.task, settled.attempt);
+    let removed = hold_trees(&setup.state_dir).and_then(|trees| {
+        remove_work_tree(&trees, &git, root, &base)?;
+        remove_work_tree(&trees, &git, root, &path)
+    });
     if let Err(error) = &removed {
         tracing::warn!(
             name: "landing.work_tree_kept",

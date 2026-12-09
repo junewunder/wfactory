@@ -163,6 +163,7 @@ pub struct Candidate {
     pub landed: Option<String>,
     pub put_backs: u32,
     pub steps_from: Option<u32>,
+    pub broken_base: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq)]

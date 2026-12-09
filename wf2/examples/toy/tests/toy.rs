@@ -544,19 +544,18 @@ fn the_landing_tests_are_those_of_the_functions_written_in_the_tree_and_none_ski
         assert!(!function.test_file().contains("skip"), "{}", function.name);
     }
     assert_eq!(
-        toy::landing_test_modules("slugify", &seeded.repo).unwrap(),
-        ["tests.test_slugify"],
-        "the task's own tests run even while its function is a stub in the tree"
+        toy::landing_test_modules(&seeded.repo).unwrap(),
+        Vec::<String>::new(),
+        "a stub's tests wait until it is written, so the check says the same of a tree whichever task runs it"
     );
     for (name, code) in RIGHT {
         std::fs::write(seeded.repo.join("src/toy").join(format!("{name}.py")), code).unwrap();
     }
     assert_eq!(
-        toy::landing_test_modules("slugify", &seeded.repo).unwrap(),
+        toy::landing_test_modules(&seeded.repo).unwrap(),
         ["tests.test_clamp", "tests.test_slugify"]
     );
     let landing = Command::new(env!("CARGO_BIN_EXE_toy-landing-tests"))
-        .arg("slugify")
         .current_dir(&seeded.repo)
         .output()
         .unwrap();
@@ -613,17 +612,15 @@ fn a_landing_while_another_function_is_still_a_stub_passes() {
     assert!(units_left(&toy).is_empty());
 }
 
-#[test]
-fn a_landing_whose_rebased_tree_breaks_a_written_functions_tests_is_refused() {
-    let toy = Toy::new(&RIGHT);
-    toy.json(&["tracker", "drop", "2"]);
-    toy.lane();
+fn push_from_elsewhere(toy: &Toy, file: &str, edit: impl FnOnce(String) -> String, message: &str) {
     let elsewhere = toy.root.join("elsewhere");
     git(
         &toy.root,
         &["clone", "-q", toy.origin.to_str().unwrap(), "elsewhere"],
     );
-    std::fs::write(elsewhere.join("src/toy/clamp.py"), WRONG[1].1).unwrap();
+    let path = elsewhere.join(file);
+    let edited = edit(std::fs::read_to_string(&path).unwrap_or_default());
+    std::fs::write(&path, edited).unwrap();
     git(&elsewhere, &["add", "-A"]);
     git(
         &elsewhere,
@@ -635,20 +632,66 @@ fn a_landing_whose_rebased_tree_breaks_a_written_functions_tests_is_refused() {
             "commit",
             "-q",
             "-m",
-            "clamp, written wrong elsewhere",
+            message,
         ],
     );
     git(&elsewhere, &["push", "-q", "origin", "main"]);
+}
+
+#[test]
+fn a_landing_whose_rebased_tree_breaks_a_written_functions_tests_is_refused() {
+    let toy = Toy::new(&RIGHT);
+    toy.json(&["tracker", "drop", "2"]);
+    toy.lane();
+    push_from_elsewhere(
+        &toy,
+        "tests/test_slugify.py",
+        |tests| {
+            tests.replace(
+                "    def test_nothing_left_is_empty(self):",
+                "    def test_underscores_stay(self):\n        self.assertEqual(slugify(\"a_b\"), \"a_b\")\n\n    def test_nothing_left_is_empty(self):",
+            )
+        },
+        "slugify, a test added elsewhere",
+    );
     let lander = toy.toy(&["lander", "--once"]).output().unwrap();
     let printed = String::from_utf8(lander.stdout).unwrap();
     assert!(
         printed.contains(": refused: the landing check written tests failed"),
-        "the lane saw clamp as a stub, the rebased tree has it written, so its tests run: {printed}"
+        "the lane never saw the new test, the rebased tree has it, and at the branch's tip slugify is a stub so its tests wait: {printed}"
     );
     let shown = toy.json(&["tracker", "show", "1"]);
     assert_eq!(shown["task"]["state"], "queued", "{shown}");
     let refusal = shown["candidates"][0]["refusal"].to_string();
-    assert!(refusal.contains("test_clamp"), "{refusal}");
+    assert!(refusal.contains("test_underscores_stay"), "{refusal}");
+    assert!(units_left(&toy).is_empty());
+}
+
+#[test]
+fn a_landing_onto_a_branch_whose_written_function_fails_its_tests_is_put_back_not_refused() {
+    let toy = Toy::new(&RIGHT);
+    toy.json(&["tracker", "drop", "2"]);
+    toy.lane();
+    push_from_elsewhere(
+        &toy,
+        "src/toy/clamp.py",
+        |_| WRONG[1].1.to_owned(),
+        "clamp, written wrong elsewhere",
+    );
+    let lander = toy.toy(&["lander", "--once"]).output().unwrap();
+    let printed = String::from_utf8(lander.stdout).unwrap();
+    assert!(
+        printed
+            .contains(": branch_broken: the landing check written tests fails at the branch's tip"),
+        "clamp fails its tests on the branch itself: {printed}"
+    );
+    let shown = toy.json(&["tracker", "show", "1"]);
+    assert_eq!(
+        (&shown["task"]["state"], &shown["task"]["refusals"]),
+        (&Value::from("ready_to_land"), &Value::from(0)),
+        "{shown}"
+    );
+    assert_eq!(shown["candidates"][0]["put_backs"], 0, "{shown}");
     assert!(units_left(&toy).is_empty());
 }
 

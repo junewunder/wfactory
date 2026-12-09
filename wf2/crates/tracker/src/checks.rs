@@ -1,6 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use jiff::Timestamp;
+use rusqlite::OptionalExtension;
 use serde::Serialize;
 
 use crate::{Error, TaskId, Tracker};
@@ -34,6 +35,39 @@ pub struct LatestCheck {
 }
 
 impl Tracker<'_> {
+    pub fn verdict_at(
+        &self,
+        check: &str,
+        command: &[String],
+        commit: &str,
+    ) -> Result<Option<CheckVerdict>, Error> {
+        let command = serde_json::Value::from(command.to_vec()).to_string();
+        let found: Option<(i64, String)> = self
+            .store
+            .sql()
+            .query_row(
+                "SELECT check_run.effect, check_run.verdict FROM check_run JOIN effect ON effect.id = check_run.effect
+                 WHERE check_run.check_name = ?1 AND check_run.commit_id = ?3
+                   AND check_run.verdict IN ('pass', 'fail')
+                   AND json_extract(effect.input, '$.command') = json(?2)
+                 ORDER BY check_run.ended_at DESC, check_run.effect DESC LIMIT 1",
+                rusqlite::params![check, command, commit],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .optional()?;
+        found
+            .map(|(effect, verdict)| match verdict.as_str() {
+                "pass" => Ok(CheckVerdict::Pass),
+                "fail" => Ok(CheckVerdict::Fail),
+                _ => Err(Error::CorruptCheckRun {
+                    effect,
+                    column: "verdict",
+                    value: verdict,
+                }),
+            })
+            .transpose()
+    }
+
     pub fn latest_checks<'c>(
         &self,
         newest_first: impl IntoIterator<Item = &'c str>,

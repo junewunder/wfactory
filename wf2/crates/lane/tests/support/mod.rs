@@ -247,6 +247,17 @@ impl Harness {
         self.check_does(command, move |_| then.clone());
     }
 
+    pub fn check_fails_on_the_work_only(&self, command: &str, code: i32) {
+        let base = self.state_dir.join(lane::BASE_DIR);
+        self.check_does(command, move |spec| {
+            if spec.dir.starts_with(&base) {
+                vec![exited(0)]
+            } else {
+                vec![exited(code)]
+            }
+        });
+    }
+
     pub fn check_does(
         &self,
         command: &str,

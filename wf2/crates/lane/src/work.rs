@@ -16,8 +16,8 @@ use crate::session::left_work_message;
 use crate::tools::SESSION_ENDED;
 use crate::workspace::{hold_trees, holders, is_work_tree_root, remove_work_tree};
 use crate::{
-    CANDIDATE_REFS, Cx, DEFAULT_EXPECTED, Error, LANDING_DIR, LANE_ACTOR, Outcome, Program,
-    START_REFS, Setup, Stop, WORK_DIR,
+    BASE_DIR, CANDIDATE_REFS, Cx, DEFAULT_EXPECTED, Error, LANDING_DIR, LANE_ACTOR, Outcome,
+    Program, START_REFS, Setup, Stop, WORK_DIR,
 };
 
 pub const LANES_DIR: &str = "lanes";
@@ -231,7 +231,7 @@ pub fn tidy(setup: &mut Setup<'_>) -> Result<Tidied, Error> {
     };
     let trees = hold_trees(&setup.state_dir)?;
     let mut stale = Vec::new();
-    for (dir, in_work_dir) in [(WORK_DIR, true), (LANDING_DIR, false)] {
+    for (dir, in_work_dir) in [(WORK_DIR, true), (LANDING_DIR, false), (BASE_DIR, false)] {
         for (task, attempt, path) in trees_in(&setup.state_dir.join(dir))? {
             let alive = if in_work_dir {
                 live(&tasks, task, attempt)

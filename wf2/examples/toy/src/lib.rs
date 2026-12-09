@@ -163,15 +163,13 @@ pub fn test_module(name: &str) -> String {
     format!("tests.test_{name}")
 }
 
-pub fn landing_test_modules(name: &str, tree: &Path) -> Result<Vec<String>, Error> {
+pub fn landing_test_modules(tree: &Path) -> Result<Vec<String>, Error> {
     let mut names: Vec<String> = function_files(tree)?
         .into_iter()
         .filter(FunctionFile::is_written)
         .map(|file| file.name)
         .collect();
-    names.push(name.to_owned());
     names.sort();
-    names.dedup();
     Ok(names.iter().map(|name| test_module(name)).collect())
 }
 
