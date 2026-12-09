@@ -482,3 +482,73 @@ fn add_from_resolves_the_rev_in_the_checkout_pins_it_and_show_says_where_the_tas
             .contains(&format!("starts from: {sha}")),
     );
 }
+
+#[test]
+fn a_task_carries_its_payload_key_labels_and_priority_through_show_and_list() {
+    let temp = tempfile::tempdir().unwrap();
+    let state_dir = temp.path();
+    let added = wf_json(
+        state_dir,
+        &[
+            "tracker",
+            "add",
+            "fireball",
+            "--payload",
+            r#"{"character":"mage","move":"fireball"}"#,
+            "--key",
+            "mage/fireball",
+            "--label",
+            "mage",
+            "--label",
+            "big",
+            "--priority",
+            "-2",
+        ],
+    );
+    assert_eq!(added["id"], 1);
+    let again = wf(
+        state_dir,
+        &["tracker", "add", "fireball again", "--key", "mage/fireball"],
+    );
+    let again = String::from_utf8(again.stdout).unwrap();
+    assert!(again.contains("not added: task 1"), "{again}");
+    wf(state_dir, &["tracker", "add", "plain"]);
+    wf(state_dir, &["tracker", "add", "later"]);
+    wf(state_dir, &["tracker", "label", "1", "-big", "+gpu"]);
+    wf(state_dir, &["tracker", "prioritize", "3", "-5"]);
+
+    let shown = wf_json(state_dir, &["tracker", "show", "1"]);
+    let task = &shown["task"];
+    assert_eq!(task["payload"]["move"], "fireball");
+    assert_eq!(task["key"], "mage/fireball");
+    assert_eq!(task["labels"], serde_json::json!(["gpu", "mage"]));
+    assert_eq!(task["priority"], -2);
+    let human = String::from_utf8(wf(state_dir, &["tracker", "show", "1"]).stdout).unwrap();
+    for line in [
+        "key: mage/fireball",
+        "labels: gpu mage",
+        "priority: -2",
+        r#"payload: {"character":"mage","move":"fireball"}"#,
+    ] {
+        assert!(human.contains(line), "{line} in {human}");
+    }
+
+    let list = wf_json(state_dir, &["tracker", "list"]);
+    let ids: Vec<&Value> = list
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|task| &task["id"])
+        .collect();
+    assert_eq!(ids, vec![&Value::from(2), &Value::from(1), &Value::from(3)]);
+    assert_eq!(list[1]["payload"]["character"], "mage");
+    assert_eq!(list[1]["key"], "mage/fireball");
+    assert_eq!(list[1]["priority"], -2);
+    let gpu = wf_json(state_dir, &["tracker", "list", "--label", "gpu"]);
+    assert_eq!(gpu.as_array().unwrap().len(), 1);
+    assert_eq!(gpu[0]["labels"], serde_json::json!(["gpu", "mage"]));
+
+    failing(state_dir, &["tracker", "add", "x", "--label", "Big"]);
+    failing(state_dir, &["tracker", "add", "x", "--payload", "{nope"]);
+    failing(state_dir, &["tracker", "label", "1", "gpu"]);
+}

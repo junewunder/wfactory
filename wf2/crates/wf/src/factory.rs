@@ -184,6 +184,7 @@ impl Factory {
                 tools_command: self
                     .session_tools
                     .then(|| vec![exe.clone(), String::from("mcp")]),
+                labels: args.labels(),
                 ..self.settings(&args.name, submit)
             },
             passed_env: self.passed_env(),

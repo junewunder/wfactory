@@ -8,7 +8,7 @@ use serde::{Serialize, Serializer};
 use serde_json::{Map, Value};
 use store::Store;
 use tracker::{
-    Candidate, Claim, Gate, Need, Needed, NewTask, Task, TaskId, Tracker, Transition, Wait,
+    Candidate, Claim, Ensured, Gate, Need, Needed, NewTask, Task, TaskId, Tracker, Transition, Wait,
 };
 
 use crate::cli::{Command, GateCommand, ReportCommand, TrackerCommand};
@@ -143,35 +143,62 @@ fn execute_tracker(
             kind,
             needs,
             from,
+            payload,
+            key,
+            labels,
+            priority,
         } => {
             let start = from.as_deref().map(resolve_start).transpose()?;
-            let (id, needs) = tracker(state_dir, now, |tracker| {
-                let id = tracker.add_task(
-                    &NewTask {
-                        title,
-                        body,
-                        kind,
-                        needs,
-                        starts_from: start.as_ref().map(|start| start.commit.as_str()),
-                    },
-                    now,
-                )?;
-                Ok((id, tracker.needs(id)?))
-            })?;
-            if let Some(start) = &start {
-                pin_start(start, id)?;
-            }
-            out.show(&Added {
-                id,
-                title: title.clone(),
-                kind: kind.clone(),
+            let new = NewTask {
+                title,
+                body,
+                kind,
                 needs,
-                starts_from: start.map(|start| start.commit),
-            })
+                starts_from: start.as_ref().map(|start| start.commit.as_str()),
+                payload: payload.as_ref(),
+                labels,
+                priority: *priority,
+            };
+            let (ensured, needs) = tracker(state_dir, now, |tracker| {
+                let ensured = match key {
+                    Some(key) => tracker.ensure(key, &new, now)?,
+                    None => Ensured::Added(tracker.add_task(&new, now)?),
+                };
+                let needs = tracker.needs(ensured.id())?;
+                Ok((ensured, needs))
+            })?;
+            match ensured {
+                Ensured::Exists(task) => out.show(&AlreadyOpen(*task)),
+                Ensured::Added(id) => {
+                    if let Some(start) = &start {
+                        pin_start(start, id)?;
+                    }
+                    out.show(&Added {
+                        id,
+                        title: title.clone(),
+                        kind: kind.clone(),
+                        needs,
+                        starts_from: start.map(|start| start.commit),
+                        key: key.clone(),
+                        labels: labels.clone(),
+                        priority: *priority,
+                    })
+                }
+            }
         }
-        TrackerCommand::List { state } => {
+        TrackerCommand::Label { id, changes } => {
+            out.show(&Relabelled(tracker(state_dir, now, |tracker| {
+                tracker.label(TaskId(*id), changes)
+            })?))
+        }
+        TrackerCommand::Prioritize { id, priority } => {
+            out.show(&Reprioritized(tracker(state_dir, now, |tracker| {
+                tracker.prioritize(TaskId(*id), *priority)
+            })?))
+        }
+        TrackerCommand::List { state, labels } => {
             let (tasks, needs) = tracker(state_dir, now, |tracker| {
-                Ok((tracker.list(*state)?, tracker.all_needs()?))
+                Ok((tracker.list_labelled(*state, labels)?, tracker.all_needs()?))
             })?;
             out.show(&TaskTable(
                 tasks
@@ -399,11 +426,21 @@ struct Added {
     kind: String,
     needs: Vec<Need>,
     starts_from: Option<String>,
+    key: Option<String>,
+    labels: Vec<String>,
+    priority: i64,
 }
 
 impl Render for Added {
     fn human(&self) -> String {
         let mut lines = vec![format!("added task {}: {}", self.id, self.title)];
+        lines.extend(self.key.iter().map(|key| format!("key: {key}")));
+        if !self.labels.is_empty() {
+            lines.push(format!("labels: {}", self.labels.join(" ")));
+        }
+        if self.priority != 0 {
+            lines.push(format!("priority: {}", self.priority));
+        }
         lines.extend(
             self.starts_from
                 .iter()
@@ -411,6 +448,49 @@ impl Render for Added {
         );
         lines.extend(self.needs.iter().map(need_line));
         lines.join("\n")
+    }
+}
+
+#[derive(Debug, Serialize)]
+struct AlreadyOpen(Task);
+
+impl Render for AlreadyOpen {
+    fn human(&self) -> String {
+        format!(
+            "not added: task {} {:?} has key {} and is still open\n{}",
+            self.0.id,
+            self.0.title,
+            self.0.key.as_deref().unwrap_or_default(),
+            describe(&self.0)
+        )
+    }
+}
+
+#[derive(Debug, Serialize)]
+#[serde(transparent)]
+struct Relabelled(Task);
+
+impl Render for Relabelled {
+    fn human(&self) -> String {
+        format!("task {} labels: {}", self.0.id, labels_cell(&self.0))
+    }
+}
+
+#[derive(Debug, Serialize)]
+#[serde(transparent)]
+struct Reprioritized(Task);
+
+impl Render for Reprioritized {
+    fn human(&self) -> String {
+        format!("task {} priority: {}", self.0.id, self.0.priority)
+    }
+}
+
+fn labels_cell(task: &Task) -> String {
+    if task.labels.is_empty() {
+        String::from("-")
+    } else {
+        task.labels.join(" ")
     }
 }
 
@@ -528,6 +608,8 @@ impl Render for TaskTable {
             String::from("ID"),
             String::from("STATE"),
             String::from("KIND"),
+            String::from("PRIORITY"),
+            String::from("LABELS"),
             String::from("ATTEMPT"),
             String::from("REFUSALS"),
             String::from("HOLDER"),
@@ -539,6 +621,8 @@ impl Render for TaskTable {
                 task.id.to_string(),
                 task.state.to_string(),
                 task.kind.clone(),
+                task.priority.to_string(),
+                labels_cell(task),
                 task.attempt.to_string(),
                 task.refusals.to_string(),
                 task.holder.clone().unwrap_or_else(|| String::from("-")),
@@ -644,7 +728,15 @@ impl Render for Shown {
             format!("title: {}", self.task.title),
             format!("kind: {}", self.task.kind),
             format!("created: {}", self.task.created_at),
+            format!("priority: {}", self.task.priority),
+            format!("labels: {}", labels_cell(&self.task)),
         ];
+        if let Some(key) = &self.task.key {
+            lines.push(format!("key: {key}"));
+        }
+        if !self.task.payload.is_null() {
+            lines.push(format!("payload: {}", self.task.payload));
+        }
         if let Some(commit) = &self.task.starts_from {
             lines.push(format!("starts from: {commit}"));
         }

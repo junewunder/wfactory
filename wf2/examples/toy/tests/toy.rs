@@ -524,3 +524,28 @@ fn a_landing_whose_rebased_tree_breaks_a_written_functions_tests_is_refused() {
     assert!(refusal.contains("test_clamp"), "{refusal}");
     assert!(units_left(&toy).is_empty());
 }
+
+#[test]
+fn a_seeded_task_names_its_function_in_the_payload_not_the_title() {
+    let toy = Toy::new(&[]);
+    let tasks = toy.tasks();
+    let named: Vec<(&Value, &Value, &Value)> = tasks
+        .iter()
+        .map(|task| (&task["payload"]["function"], &task["key"], &task["title"]))
+        .collect();
+    assert_eq!(
+        named,
+        vec![
+            (
+                &Value::from("slugify"),
+                &Value::from("toy/slugify"),
+                &Value::from("Write slugify")
+            ),
+            (
+                &Value::from("clamp"),
+                &Value::from("toy/clamp"),
+                &Value::from("Write clamp")
+            ),
+        ]
+    );
+}

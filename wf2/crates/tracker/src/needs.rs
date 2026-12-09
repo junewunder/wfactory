@@ -1,60 +1,13 @@
 use jiff::Timestamp;
-use machines::Machine;
-use machines::task::State;
 use rusqlite::{Connection, OptionalExtension, Row, params};
 
-use crate::{
-    Error, Gate, Need, Needed, NewTask, On, Passed, TaskId, Tracker, is_commit_id, is_gate_name,
-    load, parse,
-};
+use crate::{Error, Gate, Need, Needed, On, Passed, TaskId, Tracker, is_gate_name, load, parse};
 
 const NEED_COLUMNS: &str = "need.task, need.on_task, needed.title, needed.state, gate.name, gate.title, gate.passed_at IS NOT NULL";
 
 const NEED_JOINS: &str = "need LEFT JOIN task AS needed ON needed.id = need.on_task LEFT JOIN gate ON gate.id = need.on_gate";
 
 impl Tracker<'_> {
-    pub fn add_task(&mut self, new: &NewTask<'_>, now: Timestamp) -> Result<TaskId, Error> {
-        if new.title.is_empty() {
-            return Err(Error::EmptyTitle);
-        }
-        if new.kind.is_empty() {
-            return Err(Error::EmptyKind);
-        }
-        if let Some(commit) = new.starts_from.filter(|commit| !is_commit_id(commit)) {
-            return Err(Error::NotACommitId(commit.to_owned()));
-        }
-        let change = self.begin()?;
-        change.sql().execute(
-            "INSERT INTO task (title, body, kind, state, created_at, starts_from) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-            params![
-                new.title,
-                new.body,
-                new.kind,
-                State::INITIAL.to_string(),
-                now.as_millisecond(),
-                new.starts_from
-            ],
-        )?;
-        let id = TaskId(change.sql().last_insert_rowid());
-        for on in new.needs {
-            insert_need(change.sql(), id, on)?;
-        }
-        change.commit()?;
-        tracing::info!(
-            name: "task.added",
-            machine = State::NAME,
-            id = id.0,
-            title = new.title,
-            kind = new.kind,
-            starts_from = new.starts_from,
-            "task.added"
-        );
-        for on in new.needs {
-            tracing::info!(name: "need.added", task = id.0, on = %on, "need.added");
-        }
-        Ok(id)
-    }
-
     pub fn need(&mut self, id: TaskId, on: &On) -> Result<Vec<Need>, Error> {
         let change = self.begin()?;
         insert_need(change.sql(), id, on)?;
@@ -172,7 +125,7 @@ pub(crate) const CLAIMABLE: &str = "state = 'queued' AND id NOT IN (SELECT task 
 
 pub(crate) const IN_FLIGHT: &str = "state IN ('claimed', 'ready_to_land', 'landing', 'recalling')";
 
-fn insert_need(conn: &Connection, id: TaskId, on: &On) -> Result<(), Error> {
+pub(crate) fn insert_need(conn: &Connection, id: TaskId, on: &On) -> Result<(), Error> {
     let task = load(conn, id)?;
     let (column, target) = match on {
         On::Task(needed) => {

@@ -1,6 +1,8 @@
 #![deny(clippy::print_stdout, clippy::print_stderr)]
 
+mod added;
 mod error;
+mod labels;
 mod needs;
 mod types;
 
@@ -9,16 +11,18 @@ use std::str::FromStr;
 use jiff::{SignedDuration, Timestamp};
 use machines::Machine;
 use machines::task::{Event, State, after_handback, after_refusal, holds_a_candidate};
-use rusqlite::{Connection, OptionalExtension, Row, params};
+use rusqlite::{Connection, OptionalExtension, Row, named_params, params};
 use serde_json::{Value, json};
 use store::{Change, Store};
 
+use crate::labels::set_labels;
 use crate::needs::{CLAIMABLE, IN_FLIGHT};
 
 pub use crate::error::Error;
 pub use crate::types::{
-    Candidate, CandidateId, Claim, GATE_NAME_RULE, GATE_PREFIX, Gate, HandOff, Need, Needed,
-    NewTask, On, Passed, Taken, Task, TaskId, Transition, Wait, is_commit_id, is_gate_name,
+    Candidate, CandidateId, Claim, Ensured, GATE_NAME_RULE, GATE_PREFIX, Gate, HandOff,
+    LABEL_NAME_RULE, LabelChange, LabelFilter, Need, Needed, NewTask, On, Passed, PayloadMisfit,
+    Taken, Task, TaskId, Transition, Wait, is_commit_id, is_gate_name, is_label_name,
 };
 
 pub const DEFAULT_MAX_ATTEMPTS: u32 = 3;
@@ -36,6 +40,7 @@ pub struct Tracker<'store> {
     max_refusals: u32,
     max_put_backs: u32,
     queue_cap: u32,
+    labels: LabelFilter,
 }
 
 struct Hold {
@@ -57,7 +62,13 @@ impl<'store> Tracker<'store> {
             max_refusals: DEFAULT_MAX_REFUSALS,
             max_put_backs: DEFAULT_MAX_PUT_BACKS,
             queue_cap: DEFAULT_QUEUE_CAP,
+            labels: LabelFilter::default(),
         }
+    }
+
+    pub fn with_labels(mut self, labels: LabelFilter) -> Tracker<'store> {
+        self.labels = labels;
+        self
     }
 
     pub fn with_max_refusals(mut self, max_refusals: u32) -> Tracker<'store> {
@@ -100,8 +111,7 @@ impl<'store> Tracker<'store> {
                 title,
                 body,
                 kind,
-                needs: &[],
-                starts_from: None,
+                ..NewTask::default()
             },
             now,
         )
@@ -164,12 +174,15 @@ impl<'store> Tracker<'store> {
     ) -> Result<Result<Claim, Wait>, Error> {
         let until = lease_until(now, ttl)?;
         let queue_cap = self.queue_cap;
+        let (only, not) = label_params(&self.labels);
         let mut change = self.begin()?;
         let next: Option<i64> = change
             .sql()
             .query_row(
-                &format!("SELECT id FROM task WHERE {CLAIMABLE} ORDER BY id LIMIT 1"),
-                [],
+                &format!(
+                    "SELECT id FROM task WHERE {CLAIMABLE} AND {TAKEN} ORDER BY {QUEUE_ORDER} LIMIT 1"
+                ),
+                named_params! {":only": only, ":not": not},
                 |row| row.get(0),
             )
             .optional()?;
@@ -179,7 +192,7 @@ impl<'store> Tracker<'store> {
             |row| row.get(0),
         )?;
         let outcome = match next {
-            None => Err(blocked_or_empty(change.sql())?),
+            None => Err(blocked_or_empty(change.sql(), &only, &not)?),
             Some(_) if waiting >= i64::from(queue_cap) => Err(Wait::QueueFull),
             Some(id) => {
                 let hold = Hold {
@@ -567,30 +580,42 @@ impl<'store> Tracker<'store> {
     }
 
     pub fn list(&self, state: Option<State>) -> Result<Vec<Task>, Error> {
-        let conn = self.store.sql();
-        let rows: Vec<TaskRow> = match state {
-            Some(state) => conn
-                .prepare(&format!(
-                    "SELECT {TASK_COLUMNS} FROM task WHERE state = ?1 ORDER BY id"
-                ))?
-                .query_map(params![state.to_string()], TaskRow::read)?
-                .collect::<Result<_, _>>()?,
-            None => conn
-                .prepare(&format!("SELECT {TASK_COLUMNS} FROM task ORDER BY id"))?
-                .query_map([], TaskRow::read)?
-                .collect::<Result<_, _>>()?,
-        };
-        rows.into_iter().map(TaskRow::into_task).collect()
+        self.list_labelled(state, &[])
     }
 
-    pub fn held_by(&self, holder: &str) -> Result<Vec<Claim>, Error> {
+    pub fn list_labelled(
+        &self,
+        state: Option<State>,
+        any_of: &[String],
+    ) -> Result<Vec<Task>, Error> {
+        let only = json!(any_of).to_string();
+        let state = state.map(|state| state.to_string());
         let rows: Vec<TaskRow> = self
             .store
             .sql()
             .prepare(&format!(
-                "SELECT {TASK_COLUMNS} FROM task WHERE state = 'claimed' AND holder = ?1 ORDER BY id"
+                "SELECT {TASK_COLUMNS} FROM task WHERE (:state IS NULL OR state = :state) AND {TAKEN} ORDER BY {QUEUE_ORDER}"
             ))?
-            .query_map(params![holder], TaskRow::read)?
+            .query_map(
+                named_params! {":state": state, ":only": only, ":not": "[]"},
+                TaskRow::read,
+            )?
+            .collect::<Result<_, _>>()?;
+        rows.into_iter().map(TaskRow::into_task).collect()
+    }
+
+    pub fn held_by(&self, holder: &str) -> Result<Vec<Claim>, Error> {
+        let (only, not) = label_params(&self.labels);
+        let rows: Vec<TaskRow> = self
+            .store
+            .sql()
+            .prepare(&format!(
+                "SELECT {TASK_COLUMNS} FROM task WHERE state = 'claimed' AND holder = :holder AND {TAKEN} ORDER BY id"
+            ))?
+            .query_map(
+                named_params! {":holder": holder, ":only": only, ":not": not},
+                TaskRow::read,
+            )?
             .collect::<Result<_, _>>()?;
         rows.into_iter()
             .map(|row| {
@@ -615,16 +640,32 @@ impl<'store> Tracker<'store> {
     }
 }
 
-fn blocked_or_empty(conn: &Connection) -> Result<Wait, Error> {
-    let (queued, in_flight): (i64, i64) = conn.query_row(
+fn label_params(labels: &LabelFilter) -> (String, String) {
+    (
+        json!(labels.only).to_string(),
+        json!(labels.not).to_string(),
+    )
+}
+
+pub(crate) const TAKEN: &str = "(json_array_length(:only) = 0 OR id IN (SELECT task FROM label WHERE name IN (SELECT value FROM json_each(:only)))) AND id NOT IN (SELECT task FROM label WHERE name IN (SELECT value FROM json_each(:not)))";
+
+const QUEUE_ORDER: &str = "priority DESC, id";
+
+fn blocked_or_empty(conn: &Connection, only: &str, not: &str) -> Result<Wait, Error> {
+    let (queued, taken, in_flight): (i64, i64, i64) = conn.query_row(
         &format!(
-            "SELECT (SELECT count(*) FROM task WHERE state = 'queued'), (SELECT count(*) FROM task WHERE {IN_FLIGHT})"
+            "SELECT (SELECT count(*) FROM task WHERE state = 'queued'), (SELECT count(*) FROM task WHERE state = 'queued' AND {TAKEN}), (SELECT count(*) FROM task WHERE {IN_FLIGHT})"
         ),
-        [],
-        |row| Ok((row.get(0)?, row.get(1)?)),
+        named_params! {":only": only, ":not": not},
+        |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
     )?;
     if queued == 0 {
         return Ok(Wait::Empty);
+    }
+    if taken == 0 {
+        return Ok(Wait::OnlyOtherLabels {
+            queued: u32::try_from(queued).unwrap_or(u32::MAX),
+        });
     }
     Ok(Wait::Blocked {
         in_flight: u32::try_from(in_flight).unwrap_or(u32::MAX),
@@ -754,7 +795,8 @@ fn apply(
 const ATTEMPT: &str = "attempt";
 const CANDIDATE: &str = "candidate";
 
-const TASK_COLUMNS: &str = "id, title, body, kind, state, attempt, holder, lease_until, created_at, refusals, candidate, starts_from";
+const TASK_COLUMNS: &str = "id, title, body, kind, state, attempt, holder, lease_until, created_at, refusals, candidate, starts_from, payload, key, priority,
+  (SELECT json_group_array(name) FROM (SELECT name FROM label WHERE label.task = task.id ORDER BY name))";
 
 const CANDIDATE_COLUMNS: &str = "id, task, attempt, commit_sha, base, handed_at, checked, checks, refusal, landed, put_backs, steps_from";
 
@@ -859,6 +901,10 @@ struct TaskRow {
     refusals: i64,
     candidate: Option<i64>,
     starts_from: Option<String>,
+    payload: String,
+    key: Option<String>,
+    priority: i64,
+    labels: String,
 }
 
 impl TaskRow {
@@ -876,6 +922,10 @@ impl TaskRow {
             refusals: row.get(9)?,
             candidate: row.get(10)?,
             starts_from: row.get(11)?,
+            payload: row.get(12)?,
+            key: row.get(13)?,
+            priority: row.get(14)?,
+            labels: row.get(15)?,
         })
     }
 
@@ -897,6 +947,14 @@ impl TaskRow {
             kind: self.kind,
             holder: self.holder,
             starts_from: self.starts_from,
+            payload: json_of(id, "payload", &self.payload)?,
+            labels: serde_json::from_str(&self.labels).map_err(|_| Error::Corrupt {
+                id,
+                column: "label.name",
+                value: self.labels.clone(),
+            })?,
+            key: self.key,
+            priority: self.priority,
         })
     }
 }

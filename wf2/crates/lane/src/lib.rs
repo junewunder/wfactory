@@ -113,6 +113,7 @@ pub struct Settings {
     pub submit_grace: SignedDuration,
     pub memory_reserve: u64,
     pub room_poll: SignedDuration,
+    pub labels: tracker::LabelFilter,
 }
 
 impl Settings {
@@ -132,6 +133,7 @@ impl Settings {
             submit_grace: DEFAULT_SUBMIT_GRACE,
             memory_reserve: jobs::DEFAULT_MEMORY_RESERVE,
             room_poll: DEFAULT_ROOM_POLL,
+            labels: tracker::LabelFilter::default(),
         }
     }
 }
@@ -193,6 +195,8 @@ pub enum Stop {
     PrepareFailed { tree: PathBuf, why: String },
     #[error("no program for kind {kind}")]
     NoProgram { kind: String },
+    #[error(transparent)]
+    PayloadMisfit(#[from] tracker::PayloadMisfit),
     #[error(transparent)]
     Broken(Error),
 }

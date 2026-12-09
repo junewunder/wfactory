@@ -31,6 +31,7 @@ ra-ap-rustc_lexer = "0.189.0"
 rusqlite = { version = "0.43.0", features = ["bundled"] }
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = { version = "1.0.157", features = ["preserve_order"] }
+serde_path_to_error = "0.1.20"
 store = { path = "crates/store" }
 strum = { version = "0.28.0", features = ["derive"] }
 tempfile = "3.27.0"

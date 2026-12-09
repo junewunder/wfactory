@@ -22,6 +22,7 @@ fn add_from(harness: &Harness, starts_from: &str) -> TaskId {
                 kind: "task",
                 needs: &[],
                 starts_from: Some(starts_from),
+                ..NewTask::default()
             },
             harness.clock.now(),
         )

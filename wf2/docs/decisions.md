@@ -161,3 +161,15 @@ In GBAA's first batch two sessions sat out their time limits in an outside runne
 ## A check a session runs is a job, and a call waits for it only so long
 
 A check run as a child of the session's MCP server could not outlive one tool call, was missing from `job list` and shared the session's memory cap, so sessions kept Bash background jobs alive with sleep loops. Each run is now a job of its own, tagged with its session and check. A call waits up to a budget (540 s, at most 1200), then says the check is still running; the next call attaches to that run. Claude Code aborts a stdio tool call silent for 30 minutes, and a session should get its turn back well before. Nobody may come back, so the lane stops runs past their limit and those of a session that ended.
+
+## A task carries its project's data as a payload, found again by a key
+
+The harness owns the queue; each project owns its model of the work. wfactory 1's tracker grew groups, templates, host pins and rounds that every factory carried whether it used them or not, and GBAA's first factory parsed its own fields out of the task's body. A payload is JSON the harness never reads, fixed at add like a task's starting commit, and a program reads it typed. One that does not fit escalates, naming the field, since every attempt would fail the same way. A key lets a factory's planner find its task again: `ensure` adds only when no task under the key is still open. The key is not unique, because the same work comes round again.
+
+## A label is the one way to narrow what a lane takes
+
+wfactory 1 had groups for selection, host pins, capabilities and `--only`/`--units`, four mechanisms for one question: which tasks may this lane take. A label is a name on a task, and a lane's `--only` and `--not` answer that question for claiming and for resuming alike. A lane that finds only other labels queued says so, rather than reporting an empty queue, so its owner sees that work waits for a lane that does not run. A claim it already holds outside its labels stays held and is logged, never taken from it: only Expire ends a claim.
+
+## Claiming takes the highest priority first, then the oldest
+
+wfactory 1's lesson "priority isn't file order": a pure first-in queue cannot put a fix ahead of the work it unblocks. A priority is an integer, 0 unless set, which the owner can change at any time; it is not a state, so it goes through no machine.
