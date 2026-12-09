@@ -254,3 +254,23 @@ fn a_session_that_exits_by_itself_within_the_grace_after_submitting_is_never_ask
     assert!(matches!(said, Said::Done { .. }), "{said:?}");
     assert!(harness.os.stops().is_empty(), "{:?}", harness.os.stops());
 }
+
+#[test]
+fn the_candidate_commit_is_titled_by_the_task_and_carries_the_report_as_its_body() {
+    let report =
+        "Changed the greeting.\n\n# Evidence\n- check-greeting passes\n- no other file touched";
+    let (said, harness) = said(SessionPlan {
+        greeting: Some(String::from("hello, world")),
+        submits: vec![(Submitted::Done, String::from(report))],
+        then: vec![exited(0)],
+        ..SessionPlan::default()
+    });
+    let Said::Done { candidate, .. } = said else {
+        panic!("not done: {said:?}");
+    };
+    let message = support::git(
+        &harness.root,
+        &["log", "-1", "--format=%B", candidate.commit()],
+    );
+    assert_eq!(message, format!("task 1: fix the greeting\n\n{report}"));
+}

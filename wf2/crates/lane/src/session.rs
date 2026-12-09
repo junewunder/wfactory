@@ -333,7 +333,7 @@ impl Cx<'_> {
         let said = match submitted {
             Some((Submitted::Done, report)) => {
                 let git = self.git();
-                let message = format!("task {}: {}", self.task.id, self.task.title);
+                let message = format!("{}\n\n{report}", self.commit_subject());
                 git.commit_all(&workspace.path, &message)
                     .map_err(Error::from)?;
                 SaidRecord::Done {
@@ -363,6 +363,10 @@ impl Cx<'_> {
         };
         self.log_session(&record, &waited.job);
         Ok(record)
+    }
+
+    fn commit_subject(&self) -> String {
+        format!("task {}: {}", self.task.id, self.task.title)
     }
 
     fn write_prompt(&self, seq: u32, prompt: &str) -> Result<PathBuf, Error> {
