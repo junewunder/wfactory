@@ -92,7 +92,10 @@ fn solve_with(cx: &mut Cx<'_>, task: &Task, review: Review) -> Result<Outcome, S
                 task.body
             ),
             Some(_) => {
-                format!("Keep working on the function `{name}` in src/toy/{name}.py.{feedback}")
+                format!(
+                    "Keep working on the function `{name}` in src/toy/{name}.py.\n\n{}{feedback}",
+                    task.body
+                )
             }
         };
         let ask = Ask {

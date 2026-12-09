@@ -452,6 +452,59 @@ mod tests {
     }
 
     #[test]
+    fn a_read_only_choice_gets_the_read_tools_and_the_factorys_server_and_nothing_that_writes() {
+        let env = SessionEnv {
+            submit_command: vec![String::from("/bin/toy"), String::from("submit")],
+            may_run: vec![allowed_check("tests", &["cargo", "test"])],
+            workspace: PathBuf::from("/work"),
+            tools_command: Some(vec![String::from("/bin/toy"), String::from("mcp")]),
+            choice: WorkerChoice::model("opus").read_only(),
+            session: SessionStart::Fresh {
+                id: String::from("s1"),
+            },
+        };
+        let worker = ClaudeCode::new("haiku")
+            .permission_mode(PermissionMode::Auto)
+            .settings("factory/auto-mode.json");
+        let argv = worker.command("Review it.", &env);
+        let after = |flag: &str| {
+            let at = argv.iter().position(|arg| arg == flag).unwrap();
+            argv[at + 1].clone()
+        };
+        assert_eq!(after("--model"), "opus");
+        assert_eq!(after("--permission-mode"), "dontAsk");
+        assert_eq!(after("--tools"), "Read,Glob,Grep");
+        assert!(!argv.iter().any(|arg| arg == "--settings"), "{argv:?}");
+        assert!(
+            argv.iter().any(|arg| arg == "--strict-mcp-config"),
+            "{argv:?}"
+        );
+        let allowed_at = argv.iter().position(|arg| arg == "--allowedTools").unwrap();
+        assert_eq!(
+            argv[allowed_at + 1..],
+            ["Read", "Glob", "Grep", "mcp__wf", "--", "Review it."]
+        );
+    }
+
+    #[test]
+    fn a_continued_session_is_resumed_by_its_id() {
+        let env = SessionEnv {
+            submit_command: vec![String::from("wf"), String::from("submit")],
+            may_run: Vec::new(),
+            workspace: PathBuf::from("/work"),
+            tools_command: None,
+            choice: WorkerChoice::default(),
+            session: SessionStart::Continues {
+                id: String::from("earlier"),
+            },
+        };
+        let argv = ClaudeCode::new("haiku").command("Fix it.", &env);
+        let at = argv.iter().position(|arg| arg == "--resume").unwrap();
+        assert_eq!(argv[at + 1], "earlier");
+        assert!(!argv.iter().any(|arg| arg == "--session-id"), "{argv:?}");
+    }
+
+    #[test]
     fn without_session_tools_no_mcp_server_is_loaded() {
         let env = SessionEnv {
             submit_command: vec![String::from("wf"), String::from("submit")],

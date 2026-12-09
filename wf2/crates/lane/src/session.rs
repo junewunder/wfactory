@@ -56,10 +56,6 @@ impl WorkerChoice {
             ..self
         }
     }
-
-    pub fn is_read_only(&self) -> bool {
-        self.permission_mode == Some(PermissionMode::ReadOnly)
-    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -574,8 +570,9 @@ impl Cx<'_> {
         ask: &WorkerAsk<'_>,
         in_flight: crate::journal::InFlight,
     ) -> Result<Worked, Stop> {
-        let session = self.session_start(dir, ask.continues, in_flight.effect);
-        let job = match self.found_by_tag(in_flight.seq)? {
+        let found = self.found_by_tag(in_flight.seq)?;
+        let session = self.session_start(dir, ask.continues, in_flight.effect, found.as_ref());
+        let job = match found {
             Some(job) => job,
             None => {
                 let tools_command = self
@@ -646,6 +643,7 @@ impl Cx<'_> {
         dir: &Path,
         continues: Option<&SessionRef>,
         effect: i64,
+        launched: Option<&jobs::Job>,
     ) -> SessionStart {
         let fresh = SessionStart::Fresh {
             id: fresh_session_id(self.store.id(), effect),
@@ -653,6 +651,14 @@ impl Cx<'_> {
         let Some(earlier) = continues else {
             return fresh;
         };
+        if let Some(job) = launched {
+            return match job.spec.command.iter().any(|arg| arg == earlier.id()) {
+                true => SessionStart::Continues {
+                    id: earlier.id().to_owned(),
+                },
+                false => fresh,
+            };
+        }
         match self.worker.can_continue(earlier.id(), dir) {
             Ok(()) => SessionStart::Continues {
                 id: earlier.id().to_owned(),

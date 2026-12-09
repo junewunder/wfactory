@@ -1,7 +1,9 @@
+use std::path::Path;
+
 use jiff::SignedDuration;
 use serde::{Deserialize, Serialize};
 
-use crate::gather::{Gathered, read_first_section};
+use crate::gather::{GATHERED_DIR, Gathered, read_first_section, write_gathered};
 use crate::session::{
     Ask, Candidate, DEFAULT_SILENT_AFTER, Worked, WorkerAsk, WorkerChoice, shell_join,
 };
@@ -103,9 +105,13 @@ pub fn review_prompt(asked: &str, change: &str, tools: bool, submit_command: &[S
     format!("{asked}{change}{footer}")
 }
 
-pub fn change_section(commit: &str, diffed_from: &str, diff: &str) -> String {
+pub const DIFF_IN_PROMPT_MAX: usize = 64 * 1024;
+pub const REVIEW_DIFF: &str = "review.diff";
+pub const REVIEWS_DIR: &str = "reviews";
+
+pub fn change_section(commit: &str, diffed_from: &str, shown: &str) -> String {
     format!(
-        "\n\n## The change under review\n\nCommit {commit}, against {diffed_from}, where it meets the branch it lands on. The work tree you are in holds it.\n\n```diff\n{diff}```\n"
+        "\n\n## The change under review\n\nCommit {commit}, against {diffed_from}, where it meets the branch it lands on. The work tree you are in holds it.\n\n{shown}\n"
     )
 }
 
@@ -161,7 +167,24 @@ impl Cx<'_> {
             step.ask.prompt,
             read_first_section(&step.ask.read_first)
         );
-        let change = change_section(&step.commit, &diffed_from, &format!("{diff}\n"));
+        let shown = match diff.len() <= DIFF_IN_PROMPT_MAX {
+            true => format!("```diff\n{diff}\n```"),
+            false => {
+                write_gathered(dir, REVIEW_DIFF, &diff)?;
+                let stat = git
+                    .run(
+                        &self.repo.root,
+                        &["diff", "--stat", &diffed_from, &step.commit],
+                    )
+                    .map_err(Error::from)?;
+                format!(
+                    "The diff is {} bytes, too long to show here: read it at `{}/{REVIEW_DIFF}`. What it changes:\n\n```\n{stat}\n```",
+                    diff.len(),
+                    GATHERED_DIR
+                )
+            }
+        };
+        let change = change_section(&step.commit, &diffed_from, &shown);
         let submit_command = self.settings.submit_command.clone();
         let worked: Worked = self.run_worker(
             dir,
@@ -178,11 +201,8 @@ impl Cx<'_> {
             },
             in_flight,
         )?;
-        let changed = git
-            .run(dir, &["status", "--porcelain"])
-            .map_err(Error::from)?;
-        let head = git.head(dir).map_err(Error::from)?;
-        let reviewed = if !changed.is_empty() || head != step.commit {
+        let changed = self.reviewer_changed(dir, &step.commit, in_flight.seq)?;
+        let reviewed = if let Some(changed) = changed {
             git.restore(dir, &step.commit).map_err(Error::from)?;
             Reviewed::NoVerdict {
                 why: format!(
@@ -221,6 +241,41 @@ impl Cx<'_> {
         Ok(record)
     }
 
+    fn reviewer_changed(
+        &self,
+        dir: &Path,
+        commit: &str,
+        seq: u32,
+    ) -> Result<Option<String>, Error> {
+        let marker = self
+            .state_dir
+            .join(REVIEWS_DIR)
+            .join(format!("{}.changed", self.tag(seq)));
+        let io = |what: &'static str, path: &Path| {
+            let path = path.to_path_buf();
+            move |source| Error::Io { what, path, source }
+        };
+        match std::fs::read_to_string(&marker) {
+            Ok(changed) => return Ok(Some(changed)),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(source) => return Err(io("read", &marker)(source)),
+        }
+        let git = self.git();
+        let mut changed = git.run(dir, &["status", "--porcelain"])?;
+        let head = git.head(dir)?;
+        if head != commit {
+            changed.push_str(&format!("\nHEAD moved from {commit} to {head}"));
+        }
+        if changed.trim().is_empty() {
+            return Ok(None);
+        }
+        if let Some(parent) = marker.parent() {
+            std::fs::create_dir_all(parent).map_err(io("create", parent))?;
+        }
+        std::fs::write(&marker, &changed).map_err(io("write", &marker))?;
+        Ok(Some(changed))
+    }
+
     fn log_review(&self, record: &ReviewRecord, effect: i64) {
         tracing::info!(
             name: "review.ended",
@@ -242,7 +297,7 @@ mod tests {
 
     #[test]
     fn the_review_prompt_offers_only_pass_and_fix_and_says_it_only_reads() {
-        let change = change_section("abc", "def", "+x\n");
+        let change = change_section("abc", "def", "```diff\n+x\n```");
         let tools = review_prompt("Review it.", &change, true, &[]);
         assert!(
             tools.contains("calling the `submit` tool (mcp__wf__submit)"),
