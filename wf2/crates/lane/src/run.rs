@@ -2,7 +2,7 @@ use tracker::{Claim, Task, TaskId, Tracker};
 
 use crate::git::Git;
 use crate::session::left_work_message;
-use crate::workspace::{is_work_tree_root, remove_work_tree};
+use crate::workspace::{hold_trees, is_work_tree_root, remove_work_tree};
 use crate::{Cx, Error, Outcome, Program, Setup, Stop, task_branch, work_tree};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -148,7 +148,8 @@ pub fn run(setup: &mut Setup<'_>, program: Program, claim: &Claim) -> Settled {
             limit: setup.settings.git_limit,
         };
         let path = work_tree(&setup.state_dir, task.id, claim.attempt);
-        let removed = remove_work_tree(&git, &setup.repo.root, &path);
+        let removed = hold_trees(&setup.state_dir)
+            .and_then(|trees| remove_work_tree(&trees, &git, &setup.repo.root, &path));
         if let Err(error) = &removed {
             tracing::warn!(
                 name: "run.work_tree_kept",
@@ -206,6 +207,7 @@ fn keep_left_work(
     };
     let task = &claim.task;
     let path = work_tree(&setup.state_dir, task.id, claim.attempt);
+    let _trees = hold_trees(&setup.state_dir)?;
     if !is_work_tree_root(&git, &path) {
         return Ok(());
     }

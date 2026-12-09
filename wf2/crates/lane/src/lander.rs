@@ -5,7 +5,7 @@ use crate::check::{Check, Checked};
 use crate::git::Git;
 use crate::land::{Landed, Refusal};
 use crate::work::{Mode, expire_lapsed, tidy};
-use crate::workspace::remove_work_tree;
+use crate::workspace::{hold_trees, remove_work_tree};
 use crate::{Cx, Error, Setup, Stop, candidate_ref, landing_tree, task_branch};
 
 pub const LANDER_HOLDER: &str = tracker::LANDER_ACTOR;
@@ -274,7 +274,8 @@ fn clear_away(setup: &Setup<'_>, settled: &LanderSettled) {
     };
     let root = &setup.repo.root;
     let path = landing_tree(&setup.state_dir, settled.task, settled.attempt);
-    let removed = remove_work_tree(&git, root, &path);
+    let removed =
+        hold_trees(&setup.state_dir).and_then(|trees| remove_work_tree(&trees, &git, root, &path));
     if let Err(error) = &removed {
         tracing::warn!(
             name: "landing.work_tree_kept",

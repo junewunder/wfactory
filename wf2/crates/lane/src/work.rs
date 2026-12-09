@@ -14,7 +14,7 @@ use crate::lander::delete_ref;
 use crate::run::{Settled, run};
 use crate::session::left_work_message;
 use crate::tools::SESSION_ENDED;
-use crate::workspace::{holders, is_work_tree_root, remove_work_tree};
+use crate::workspace::{hold_trees, holders, is_work_tree_root, remove_work_tree};
 use crate::{
     CANDIDATE_REFS, Cx, Error, LANDING_DIR, LANE_ACTOR, Outcome, Program, START_REFS, Setup, Stop,
     WORK_DIR,
@@ -229,6 +229,7 @@ pub fn tidy(setup: &mut Setup<'_>) -> Result<Tidied, Error> {
     let git = Git {
         limit: setup.settings.git_limit,
     };
+    let trees = hold_trees(&setup.state_dir)?;
     let mut stale = Vec::new();
     for (dir, in_work_dir) in [(WORK_DIR, true), (LANDING_DIR, false)] {
         for (task, attempt, path) in trees_in(&setup.state_dir.join(dir))? {
@@ -273,7 +274,7 @@ pub fn tidy(setup: &mut Setup<'_>) -> Result<Tidied, Error> {
                 "tidy.kept_left_work"
             );
         }
-        remove_work_tree(&git, &setup.repo.root, &path)?;
+        remove_work_tree(&trees, &git, &setup.repo.root, &path)?;
         tracing::info!(
             name: "tidy.removed",
             task = task.0,
@@ -286,6 +287,7 @@ pub fn tidy(setup: &mut Setup<'_>) -> Result<Tidied, Error> {
     if !tidied.removed.is_empty() {
         git.run(&setup.repo.root, &["worktree", "prune"])?;
     }
+    drop(trees);
     let root = &setup.repo.root;
     let listed = git.run(
         root,
