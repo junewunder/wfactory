@@ -7,6 +7,7 @@ use crate::Machine;
 pub enum State {
     Queued,
     Claimed,
+    Waiting,
     ReadyToLand,
     Landing,
     Recalling,
@@ -36,6 +37,8 @@ pub enum Event {
     PutBack,
     Recall,
     Stop,
+    Suspend,
+    Resume,
 }
 
 use Event as E;
@@ -55,6 +58,10 @@ impl Machine for State {
         (S::Claimed, E::Expire, S::Queued),
         (S::Claimed, E::Escalate, S::Stuck),
         (S::Claimed, E::HandOff, S::ReadyToLand),
+        (S::Claimed, E::Suspend, S::Waiting),
+        (S::Waiting, E::Resume, S::Claimed),
+        (S::Waiting, E::Park, S::Parked),
+        (S::Waiting, E::Drop, S::Dropped),
         (S::ReadyToLand, E::Take, S::Landing),
         (S::ReadyToLand, E::Park, S::Parked),
         (S::ReadyToLand, E::Drop, S::Dropped),
