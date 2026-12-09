@@ -159,7 +159,7 @@ fn review_ask(name: &str, task: &Task) -> ReviewAsk {
         });
     ReviewAsk {
         prompt: format!(
-            "Review the implementation of `{name}` in src/toy/{name}.py, written for the task below.\n\nThe function's specification, which is right wherever the task's description says otherwise: {specification}\nIts tests are in tests/test_{name}.py.\n\nThe task's description, which may hold a mistake:\n{}\n\nAsk for a fix if the code departs from the specification anywhere, including in a case the tests do not cover, such as a special case written to match a wrong example. Pass it if it follows the specification.",
+            "Review the implementation of `{name}` in src/toy/{name}.py, written for the task below.\n\nThe function's specification, which is right wherever the task's description says otherwise: {specification}\nIts tests are in tests/test_{name}.py.\n\nThe task's description, which may hold a mistake:\n{}\n\nThe specification overrides the description, even where the description gives an explicit example. Ask for a fix if the code departs from the specification anywhere, including in a case the tests do not cover. The task may change only src/toy/{name}.py, so ask for nothing outside it, such as a new test. Pass it if it follows the specification.",
             task.body
         ),
         read_first: Vec::new(),
