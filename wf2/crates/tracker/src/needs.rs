@@ -62,7 +62,9 @@ impl Tracker<'_> {
 
     pub fn on_its_way(&self) -> Result<u32, Error> {
         let count: i64 = self.store.sql().query_row(
-            &format!("SELECT count(*) FROM task WHERE ({CLAIMABLE}) OR {IN_FLIGHT}"),
+            &format!(
+                "SELECT count(*) FROM task WHERE (({CLAIMABLE}) OR {IN_FLIGHT}) AND NOT {WAITING_ON_BROKEN_BASE}"
+            ),
             [],
             |row| row.get(0),
         )?;
@@ -73,6 +75,8 @@ impl Tracker<'_> {
 pub(crate) const CLAIMABLE: &str = "state = 'queued' AND id NOT IN (SELECT task FROM unmet_need)";
 
 pub(crate) const IN_FLIGHT: &str = "state IN ('claimed', 'ready_to_land', 'landing', 'recalling')";
+
+pub(crate) const WAITING_ON_BROKEN_BASE: &str = "(state = 'ready_to_land' AND candidate IN (SELECT id FROM candidate WHERE broken_base IS NOT NULL))";
 
 pub(crate) fn insert_need(conn: &Connection, id: TaskId, on: &On) -> Result<(), Error> {
     let task = load(conn, id)?;

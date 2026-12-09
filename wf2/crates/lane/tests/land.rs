@@ -154,6 +154,23 @@ fn a_landing_check_that_fails_is_refused_and_nothing_is_pushed() {
 }
 
 #[test]
+fn a_lane_landing_on_a_broken_branch_hears_so_and_its_base_tree_is_removed() {
+    let harness = Harness::new();
+    harness.check_ends("suite", vec![exited(1)]);
+    let before = remote_head(&harness);
+    let landing = land_after_gate(&harness, || {}, &landing_checks());
+    let Err(Refusal::BranchBroken { base, findings }) = landing.landed else {
+        panic!("{:?}", landing.landed);
+    };
+    assert_eq!(
+        (base.as_str(), findings.check.as_str()),
+        (before.as_str(), "suite")
+    );
+    assert!(!lane::base_tree(&harness.state_dir, tracker::TaskId(1), 1).exists());
+    assert_eq!(remote_head(&harness), before);
+}
+
+#[test]
 fn a_remote_that_moves_between_the_rebase_and_the_push_is_landed_in_a_second_round() {
     let harness = Harness::new();
     let origin = harness.origin.clone();

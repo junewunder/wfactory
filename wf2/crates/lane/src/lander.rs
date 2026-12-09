@@ -363,18 +363,20 @@ fn clear_away(setup: &Setup<'_>, settled: &LanderSettled) {
     let root = &setup.repo.root;
     let path = landing_tree(&setup.state_dir, settled.task, settled.attempt);
     let base = base_tree(&setup.state_dir, settled.task, settled.attempt);
-    let removed = hold_trees(&setup.state_dir).and_then(|trees| {
-        remove_work_tree(&trees, &git, root, &base)?;
-        remove_work_tree(&trees, &git, root, &path)
-    });
-    if let Err(error) = &removed {
-        tracing::warn!(
-            name: "landing.work_tree_kept",
-            task = settled.task.0,
-            path = %path.display(),
-            why = %error,
-            "landing.work_tree_kept"
-        );
+    let mut removed = Ok(());
+    for tree in [&base, &path] {
+        let gone = hold_trees(&setup.state_dir)
+            .and_then(|trees| remove_work_tree(&trees, &git, root, tree));
+        if let Err(error) = gone {
+            tracing::warn!(
+                name: "landing.work_tree_kept",
+                task = settled.task.0,
+                path = %tree.display(),
+                why = %error,
+                "landing.work_tree_kept"
+            );
+            removed = Err(());
+        }
     }
     let landed = matches!(settled.ended, Ok(Ok(_))) && settled.wrote.is_ok();
     if landed && removed.is_ok() {

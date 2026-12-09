@@ -4,6 +4,7 @@ use tracker::{CheckVerdict, Tracker};
 use crate::check::{Check, Findings, Judged, RunCheck};
 use crate::land::Refusal;
 use crate::session::Candidate;
+use crate::workspace::{hold_trees, remove_work_tree};
 use crate::{Cx, Error, Stop};
 
 #[derive(Serialize)]
@@ -45,8 +46,11 @@ impl Cx<'_> {
             },
             AtBase::Unknown => {
                 let workspace = self.base_workspace(base)?;
-                self.check_by_running(&workspace, &Candidate::of(base.to_owned()), run)?
-                    .judged
+                let judged = self
+                    .check_by_running(&workspace, &Candidate::of(base.to_owned()), run)?
+                    .judged;
+                self.remove_base_tree(&workspace.path);
+                judged
             }
         };
         Ok(match judged {
@@ -71,6 +75,22 @@ impl Cx<'_> {
             Some(CheckVerdict::Fail) => AtBase::Fail,
             None => AtBase::Unknown,
         })
+    }
+}
+
+impl Cx<'_> {
+    fn remove_base_tree(&self, path: &std::path::Path) {
+        let removed = hold_trees(self.state_dir)
+            .and_then(|trees| remove_work_tree(&trees, &self.git(), &self.repo.root, path));
+        if let Err(error) = removed {
+            tracing::warn!(
+                name: "landing.work_tree_kept",
+                task = self.task.id.0,
+                path = %path.display(),
+                why = %error,
+                "landing.work_tree_kept"
+            );
+        }
     }
 }
 

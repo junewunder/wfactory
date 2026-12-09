@@ -20,7 +20,7 @@ use serde_json::{Value, json};
 use store::{Change, Store};
 
 use crate::labels::set_labels;
-use crate::needs::{CLAIMABLE, IN_FLIGHT};
+use crate::needs::{CLAIMABLE, IN_FLIGHT, WAITING_ON_BROKEN_BASE};
 
 pub use crate::checks::{CheckVerdict, LatestCheck};
 pub use crate::error::Error;
@@ -222,7 +222,9 @@ impl<'store> Tracker<'store> {
             0
         };
         let waiting: i64 = change.sql().query_row(
-            "SELECT count(*) FROM task WHERE state IN ('ready_to_land', 'landing', 'recalling')",
+            &format!(
+                "SELECT count(*) FROM task WHERE state IN ('ready_to_land', 'landing', 'recalling') AND NOT {WAITING_ON_BROKEN_BASE}"
+            ),
             [],
             |row| row.get(0),
         )?;

@@ -457,3 +457,24 @@ fn a_put_back_on_a_broken_base_counts_nothing_and_waits_until_the_tip_moves() {
     let again = tracker.take(at(7), Some("t2")).unwrap().unwrap();
     assert_eq!(again.task.id, id, "once the tip moves it is tried again");
 }
+
+#[test]
+fn candidates_waiting_on_a_broken_base_leave_room_to_claim_the_fix_and_are_not_on_their_way() {
+    let db = Db::new();
+    let mut store = db.store();
+    let mut tracker = Tracker::new(&mut store);
+    for n in 0..10 {
+        let (id, candidate) = handed(&mut tracker, &format!("t{n}"), n);
+        tracker.take(at(n), None).unwrap().unwrap();
+        tracker
+            .put_back_on_broken_base(id, candidate, "tip", "the branch is broken", at(n))
+            .unwrap();
+    }
+    assert_eq!(tracker.on_its_way().unwrap(), 0);
+    tracker.add("the fix", "", "task", at(20)).unwrap();
+    assert_eq!(tracker.on_its_way().unwrap(), 1);
+    assert!(
+        tracker.claim("lane", TTL, at(21)).unwrap().is_ok(),
+        "ten candidates waiting on a broken branch must not keep the fix from being claimed"
+    );
+}

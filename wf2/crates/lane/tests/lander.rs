@@ -723,10 +723,10 @@ fn on_a_failing_branch_three_candidates_are_put_back_with_nothing_counted_and_no
         (broken[0]["check"].as_str(), broken[0]["commit"].as_str()),
         ("suite", tip.as_str())
     );
-    let again = land(&harness, Mode::Once);
+    let again = land(&harness, Mode::UntilEmpty);
     assert!(
         again.is_empty(),
-        "a candidate is not taken again on the tip it failed on: {again:?}"
+        "a candidate is not taken again on the tip it failed on, and a lander run until empty stops: {again:?}"
     );
     assert_eq!(starts_of(&harness, "suite").len(), 4);
 }

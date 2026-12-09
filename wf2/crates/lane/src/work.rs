@@ -233,10 +233,10 @@ pub fn tidy(setup: &mut Setup<'_>) -> Result<Tidied, Error> {
     let mut stale = Vec::new();
     for (dir, in_work_dir) in [(WORK_DIR, true), (LANDING_DIR, false), (BASE_DIR, false)] {
         for (task, attempt, path) in trees_in(&setup.state_dir.join(dir))? {
-            let alive = if in_work_dir {
-                live(&tasks, task, attempt)
-            } else {
-                being_landed(&tasks, task, attempt)
+            let alive = match dir {
+                WORK_DIR => live(&tasks, task, attempt),
+                BASE_DIR => live(&tasks, task, attempt) || being_landed(&tasks, task, attempt),
+                _ => being_landed(&tasks, task, attempt),
             };
             if !alive {
                 stale.push((task, attempt, path, in_work_dir));
