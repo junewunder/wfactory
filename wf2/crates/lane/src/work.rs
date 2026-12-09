@@ -1,6 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{File, TryLockError};
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 
 use jiff::{SignedDuration, Timestamp};
 use jobs::{JobId, Jobs};
@@ -411,7 +412,6 @@ pub fn work(setup: &mut Setup<'_>, programs: &Programs, mode: Mode) -> Result<Ve
     let span = tracing::info_span!("lane", holder = setup.settings.holder);
     let _entered = span.enter();
     let mut settled = Vec::new();
-    let mut paused: Option<Pause> = None;
     loop {
         expire_lapsed(setup)?;
         hand_back_held_outside_labels(setup)?;
@@ -443,26 +443,19 @@ pub fn work(setup: &mut Setup<'_>, programs: &Programs, mode: Mode) -> Result<Ve
             return Ok(settled);
         }
         if let Some(pause) = usage_pause(setup, now) {
-            if paused
-                .as_ref()
-                .is_none_or(|logged| logged.until != pause.until)
-            {
-                tracing::info!(
-                    name: "lane.paused_for_usage",
-                    holder = setup.settings.holder,
-                    until = %pause.until,
-                    why = pause.why,
-                    "lane.paused_for_usage"
-                );
+            log_paused(setup, Some(&pause));
+            let wake = pause
+                .until
+                .duration_since(now)
+                .min(USAGE_RECHECK)
+                .max(SignedDuration::from_secs(1));
+            setup.clock.sleep(wake);
+            match mode {
+                Mode::Forever { .. } => continue,
+                Mode::Once | Mode::UntilEmpty => return Ok(settled),
             }
-            let wake = pause.until.duration_since(now).min(USAGE_RECHECK);
-            paused = Some(pause);
-            setup.clock.sleep(wake.max(SignedDuration::from_secs(1)));
-            continue;
         }
-        if paused.take().is_some() {
-            tracing::info!(name: "lane.resumed_after_usage", holder = setup.settings.holder, "lane.resumed_after_usage");
-        }
+        log_paused(setup, None);
         let too_long = match &run {
             Some(run) => too_long_kinds(setup, run, now)?,
             None => Vec::new(),
@@ -533,6 +526,33 @@ pub fn work(setup: &mut Setup<'_>, programs: &Programs, mode: Mode) -> Result<Ve
                     "lane.only_other_labels"
                 );
                 return Ok(settled);
+            }
+        }
+    }
+}
+
+static PAUSES_LOGGED: Mutex<BTreeMap<String, Timestamp>> = Mutex::new(BTreeMap::new());
+
+fn log_paused(setup: &Setup<'_>, pause: Option<&Pause>) {
+    let key = format!("{}\n{}", setup.state_dir.display(), setup.settings.holder);
+    let mut logged = PAUSES_LOGGED
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    match pause {
+        Some(pause) if logged.get(&key) != Some(&pause.until) => {
+            tracing::info!(
+                name: "lane.paused_for_usage",
+                holder = setup.settings.holder,
+                until = %pause.until,
+                why = pause.why,
+                "lane.paused_for_usage"
+            );
+            logged.insert(key, pause.until);
+        }
+        Some(_) => {}
+        None => {
+            if logged.remove(&key).is_some() {
+                tracing::info!(name: "lane.resumed_after_usage", holder = setup.settings.holder, "lane.resumed_after_usage");
             }
         }
     }

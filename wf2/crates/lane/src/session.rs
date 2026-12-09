@@ -586,6 +586,7 @@ impl Cx<'_> {
     ) -> Result<Worked, Stop> {
         let found = self.found_by_tag(in_flight.seq)?;
         let session = self.session_start(dir, ask.continues, in_flight.effect, found.as_ref());
+        let resumed = found.is_some();
         let job = match found {
             Some(job) => job,
             None => {
@@ -642,18 +643,17 @@ impl Cx<'_> {
                 effect: in_flight.effect,
                 checks: ask.may_run,
                 silent_after: ask.silent_after,
+                resumed,
             }),
         )?;
         let submitted = self.submission(in_flight.effect)?;
         let transcript = self.worker.read(&waited.job.spec.output);
         let now = self.clock.now();
-        self.take_reading(
-            &transcript.rate_limits,
-            waited.job.ended_at.unwrap_or(now).min(now),
-        );
+        let ended_at = waited.job.ended_at.unwrap_or(now).min(now);
+        self.take_reading(&transcript.rate_limits, ended_at);
         let limit_ended = transcript.limit_ended.filter(|_| submitted.is_none());
         if let Some(words) = &limit_ended {
-            self.limit_ended(words, now)?;
+            self.limit_ended(words, ended_at)?;
         }
         Ok(Worked {
             waited,

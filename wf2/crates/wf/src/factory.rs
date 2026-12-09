@@ -243,11 +243,10 @@ impl Factory {
                 Ok(ExitCode::SUCCESS)
             }),
             FactoryCommand::Usage => crate::run(&cli.global, "usage", |_, clock, out| {
-                out.show(&crate::usage::shown(
-                    &lane::usage_file(),
-                    self.pause_below,
-                    clock(),
-                ))?;
+                let file = lane::usage_file().context(
+                    "the usage file is under HOME, which is not set: set HOME or WF_USAGE_FILE",
+                )?;
+                out.show(&crate::usage::shown(&file, self.pause_below, clock()))?;
                 Ok(ExitCode::SUCCESS)
             }),
             FactoryCommand::Keep => crate::run(&cli.global, "keep", |state_dir, _, out| {
@@ -486,7 +485,7 @@ impl Factory {
             queue_cap: self.queue_cap,
             memory_reserve: self.memory_reserve,
             machine_file: Some(jobs::machine_file()),
-            usage_file: Some(lane::usage_file()),
+            usage_file: lane::usage_file(),
             pause_below: self.pause_below,
             ..Settings::new(holder, submit)
         }

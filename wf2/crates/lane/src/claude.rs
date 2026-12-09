@@ -15,13 +15,12 @@ pub const READ_TOOLS: [&str; 3] = ["Read", "Glob", "Grep"];
 pub const PROJECTS_DIR: &str = "projects";
 pub const CONFIG_DIR_VAR: &str = "CLAUDE_CONFIG_DIR";
 pub const LIMIT_WORDS_CHARS: usize = 300;
-pub const LIMIT_PHRASES: [&str; 6] = [
+pub const LIMIT_PHRASES: [&str; 5] = [
     "usage limit",
     "session limit",
     "rate limit",
     "rate_limit",
     "hit your limit",
-    "429",
 ];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -298,9 +297,6 @@ pub fn limit_ended_by(value: &Value) -> Option<String> {
             let text = text.join(" ");
             names_a_limit(&text).then(|| limit_words(&text))
         }
-        "system" if value["subtype"] == "api_retry" && value["error_status"] == 429 => {
-            Some(String::from("the API answered 429, too many requests"))
-        }
         "rate_limit_event" => rate_limits_of(value)
             .refused()
             .map(|name| format!("the plan refused it for the {name}")),
@@ -331,6 +327,8 @@ pub fn parse_stream_json(text: &str) -> Transcript {
         transcript.rate_limits.update(rate_limits_of(&value));
         if let Some(words) = limit_ended_by(&value) {
             transcript.limit_ended = Some(words);
+        } else if value["type"] == "assistant" {
+            transcript.limit_ended = None;
         }
         match value["type"].as_str() {
             Some("assistant") => {
@@ -703,11 +701,17 @@ mod tests {
             ended.limit_ended.as_deref(),
             Some("You've hit your limit · resets 3pm")
         );
-        let retried = parse_stream_json(
+        let retried_and_went_on = parse_stream_json(
             r#"{"type":"system","subtype":"api_retry","error_status":429}
+{"type":"assistant","isApiErrorMessage":true,"message":{"content":[{"type":"text","text":"API Error: Rate limit reached"}]}}
+{"type":"assistant","message":{"content":[{"type":"text","text":"Carrying on."}]}}
+{"type":"result","subtype":"error_during_execution","is_error":true,"result":"request req_4291 failed"}
 "#,
         );
-        assert!(retried.limit_ended.is_some());
+        assert_eq!(
+            retried_and_went_on.limit_ended, None,
+            "a limit the session got past, and a 429 inside an id, did not end it"
+        );
         let refused = parse_stream_json(
             r#"{"type":"rate_limit_event","rate_limit_info":{"status":"rejected","resetsAt":1791670800,"rateLimitType":"five_hour"}}
 "#,

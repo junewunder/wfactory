@@ -150,7 +150,7 @@ impl Usage {
                 continue;
             };
             let slot = self.slot(name);
-            if slot.is_none_or(|kept| kept.read_at <= read_at) {
+            if slot.is_none_or(|kept| kept.read_at <= read_at || ahead_of(kept.read_at, read_at)) {
                 *slot = Some(Reading { window, read_at });
                 changed = true;
             }
@@ -159,7 +159,7 @@ impl Usage {
     }
 
     pub fn trusted(&self, now: Timestamp) -> Usage {
-        let ahead = |at: Timestamp| at > now.saturating_add(READING_AHEAD).unwrap_or(now);
+        let ahead = |at: Timestamp| ahead_of(at, now);
         Usage {
             five_hour: self.five_hour.filter(|reading| !ahead(reading.read_at)),
             seven_day: self.seven_day.filter(|reading| !ahead(reading.read_at)),
@@ -226,21 +226,21 @@ impl Usage {
     }
 }
 
-pub fn usage_file() -> PathBuf {
+fn ahead_of(at: Timestamp, now: Timestamp) -> bool {
+    at > now.saturating_add(READING_AHEAD).unwrap_or(now)
+}
+
+pub fn usage_file() -> Option<PathBuf> {
     if let Some(path) = std::env::var_os(USAGE_FILE_ENV)
         .map(PathBuf::from)
         .filter(|path| path.is_absolute())
     {
-        return path;
+        return Some(path);
     }
-    let state = std::env::var_os("XDG_STATE_HOME")
+    std::env::var_os("HOME")
         .map(PathBuf::from)
-        .filter(|dir| dir.is_absolute())
-        .or_else(|| {
-            std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".local").join("state"))
-        })
-        .unwrap_or_else(|| PathBuf::from(".local/state"));
-    state.join(USAGE_FILE)
+        .filter(|home| home.is_absolute())
+        .map(|home| home.join(".local").join("state").join(USAGE_FILE))
 }
 
 pub fn read_usage(path: &Path) -> Usage {
@@ -264,9 +264,6 @@ fn write_usage(path: &Path, usage: &Usage) -> Result<(), Error> {
         let path = path.to_path_buf();
         move |source| Error::Io { what, path, source }
     };
-    if let Some(dir) = path.parent() {
-        std::fs::create_dir_all(dir).map_err(io("create", dir))?;
-    }
     let text = serde_json::to_string(usage)?;
     let partial = path.with_extension(format!("{}.partial", std::process::id()));
     std::fs::write(&partial, format!("{text}\n")).map_err(io("write", &partial))?;
@@ -274,33 +271,62 @@ fn write_usage(path: &Path, usage: &Usage) -> Result<(), Error> {
     Ok(())
 }
 
-pub fn take_reading(path: &Path, limits: &RateLimits, read_at: Timestamp) -> Result<(), Error> {
-    if limits.is_empty() {
-        return Ok(());
+fn change_usage(path: &Path, change: impl FnOnce(&mut Usage) -> bool) -> Result<(), Error> {
+    let io = |what: &'static str, path: &Path| {
+        let path = path.to_path_buf();
+        move |source| Error::Io { what, path, source }
+    };
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir).map_err(io("create", dir))?;
     }
+    let lock_path = path.with_extension("lock");
+    let lock = std::fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(&lock_path)
+        .map_err(io("open", &lock_path))?;
+    lock.lock().map_err(io("lock", &lock_path))?;
     let mut usage = read_usage(path);
-    if usage.take(limits, read_at) {
+    if change(&mut usage) {
         write_usage(path, &usage)?;
-        tracing::debug!(
-            name: "usage.read",
-            five_hour = usage.five_hour.map(|reading| reading.window.used_percent),
-            seven_day = usage.seven_day.map(|reading| reading.window.used_percent),
-            "usage.read"
-        );
     }
     Ok(())
 }
 
-pub fn take_limit_hit(path: &Path, why: &str, at: Timestamp) -> Result<(), Error> {
-    let mut usage = read_usage(path);
-    if usage.limit_hit.as_ref().is_some_and(|hit| hit.at >= at) {
+pub fn take_reading(path: &Path, limits: &RateLimits, read_at: Timestamp) -> Result<(), Error> {
+    if limits.is_empty() {
         return Ok(());
     }
-    usage.limit_hit = Some(LimitHit {
-        at,
-        why: why.to_owned(),
-    });
-    write_usage(path, &usage)
+    change_usage(path, |usage| {
+        let changed = usage.take(limits, read_at);
+        if changed {
+            tracing::debug!(
+                name: "usage.read",
+                five_hour = usage.five_hour.map(|reading| reading.window.used_percent),
+                seven_day = usage.seven_day.map(|reading| reading.window.used_percent),
+                "usage.read"
+            );
+        }
+        changed
+    })
+}
+
+pub fn take_limit_hit(path: &Path, why: &str, at: Timestamp) -> Result<(), Error> {
+    change_usage(path, |usage| {
+        if usage
+            .limit_hit
+            .as_ref()
+            .is_some_and(|hit| hit.at >= at && !ahead_of(hit.at, at))
+        {
+            return false;
+        }
+        usage.limit_hit = Some(LimitHit {
+            at,
+            why: why.to_owned(),
+        });
+        true
+    })
 }
 
 #[cfg(test)]
@@ -424,5 +450,43 @@ mod tests {
             at(0) + SignedDuration::from_hours(2),
         );
         assert_eq!(usage.pause(at(0), 8), None);
+        assert!(
+            usage.take(
+                &RateLimits {
+                    five_hour: Some(window(97, at(600))),
+                    seven_day: None,
+                },
+                at(1),
+            ),
+            "a reading dated well ahead does not block a real one"
+        );
+        assert_eq!(usage.pause(at(2), 8).unwrap().until, at(600));
+    }
+
+    #[test]
+    fn writers_on_one_file_each_keep_their_window() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("wf").join("usage.json");
+        std::thread::scope(|scope| {
+            for n in 0..8u32 {
+                let path = &path;
+                scope.spawn(move || {
+                    let limits = match n % 2 {
+                        0 => RateLimits {
+                            five_hour: Some(window(50 + n, at(600))),
+                            seven_day: None,
+                        },
+                        _ => RateLimits {
+                            five_hour: None,
+                            seven_day: Some(window(10 + n, at(6000))),
+                        },
+                    };
+                    super::take_reading(path, &limits, at(i64::from(n))).unwrap();
+                });
+            }
+        });
+        let kept = super::read_usage(&path);
+        assert_eq!(kept.five_hour.unwrap().window.used_percent, 56);
+        assert_eq!(kept.seven_day.unwrap().window.used_percent, 17);
     }
 }

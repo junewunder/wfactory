@@ -57,12 +57,15 @@ fn work(
     let mut setup = harness.setup(&mut store, &harness.worker);
     setup.settings.usage_file = usage.map(Path::to_path_buf);
     setup.settings.max_attempts = max_attempts;
-    lane::work(
-        &mut setup,
-        &Programs::new().with("task", program),
-        Mode::UntilEmpty,
-    )
-    .unwrap()
+    let programs = Programs::new().with("task", program);
+    let mut settled = Vec::new();
+    for _ in 0..1000 {
+        settled.extend(lane::work(&mut setup, &programs, Mode::UntilEmpty).unwrap());
+        if lane::nothing_on_its_way(setup.store).unwrap() {
+            return settled;
+        }
+    }
+    panic!("the queue never emptied: {settled:?}");
 }
 
 fn session_only(cx: &mut Cx<'_>, task: &Task) -> Result<Outcome, Stop> {
@@ -291,5 +294,25 @@ fn a_limit_that_no_reading_explains_holds_claims_for_the_limit_wait() {
     assert!(
         waited >= lane::LIMIT_WAIT && waited < lane::LIMIT_WAIT + SignedDuration::from_mins(2),
         "claimed again after {waited:#}"
+    );
+}
+
+#[test]
+fn a_paused_lane_with_nothing_queued_comes_back_at_once_so_its_caller_runs_the_rest() {
+    let harness = Harness::new();
+    let usage = usage_path(&harness);
+    let started = harness.clock.now();
+    lane::take_reading(&usage, &five_hour(99, reset_of(&harness)), started).unwrap();
+    let mut store = harness.store();
+    let mut setup = harness.setup(&mut store, &harness.worker);
+    setup.settings.usage_file = Some(usage);
+    for mode in [Mode::Once, Mode::UntilEmpty] {
+        let settled = lane::work(&mut setup, &Programs::new(), mode).unwrap();
+        assert!(settled.is_empty());
+    }
+    assert!(
+        harness.clock.now() <= started + SignedDuration::from_mins(2),
+        "each call waited at most a minute, not until the reset: {}",
+        harness.clock.now()
     );
 }

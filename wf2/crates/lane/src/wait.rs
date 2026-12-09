@@ -32,6 +32,7 @@ pub(crate) struct Watch<'w> {
     pub effect: i64,
     pub checks: &'w [RunCheck],
     pub silent_after: SignedDuration,
+    pub resumed: bool,
 }
 
 pub struct Waited {
@@ -46,6 +47,7 @@ struct Hearing {
     open_calls: BTreeSet<String>,
     quiet: Stopwatch,
     rate_limits: RateLimits,
+    live_from: Option<u64>,
 }
 
 impl Hearing {
@@ -56,14 +58,18 @@ impl Hearing {
             open_calls: BTreeSet::new(),
             quiet: Stopwatch::start(clock),
             rate_limits: RateLimits::default(),
+            live_from: None,
         }
     }
 
-    fn listen(&mut self, worker: &dyn Worker, output: &Path, clock: &dyn Clock) {
+    fn listen(&mut self, worker: &dyn Worker, output: &Path, clock: &dyn Clock, resumed: bool) {
         let Ok(mut file) = File::open(output) else {
             return;
         };
         let length = file.metadata().map_or(0, |metadata| metadata.len());
+        let live_from = *self
+            .live_from
+            .get_or_insert(if resumed { length } else { 0 });
         if length < self.read_to {
             self.read_to = 0;
             self.partial.clear();
@@ -81,11 +87,15 @@ impl Hearing {
         self.read_to += read as u64;
         self.quiet = Stopwatch::start(clock);
         self.partial.extend_from_slice(&heard);
+        let mut line_end = self.read_to - self.partial.len() as u64;
         while let Some(end) = self.partial.iter().position(|byte| *byte == b'\n') {
             let line: Vec<u8> = self.partial.drain(..=end).collect();
+            line_end += line.len() as u64;
             let line = String::from_utf8_lossy(&line);
             worker.hear(&line, &mut self.open_calls);
-            self.rate_limits.update(worker.rate_limits(&line));
+            if line_end > live_from {
+                self.rate_limits.update(worker.rate_limits(&line));
+            }
         }
     }
 
@@ -219,7 +229,7 @@ impl Cx<'_> {
                 timed_out = true;
             }
             if let Some(watch) = session {
-                hearing.listen(self.worker, &job.spec.output, self.clock);
+                hearing.listen(self.worker, &job.spec.output, self.clock, watch.resumed);
                 self.take_reading(&std::mem::take(&mut hearing.rate_limits), now);
                 if since_submitted.is_none()
                     && let Some(submitted_at) = self.submitted_at(watch.effect)?
