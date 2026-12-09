@@ -4,6 +4,7 @@ mod added;
 mod error;
 mod labels;
 mod needs;
+mod questions;
 mod schedule;
 mod types;
 
@@ -20,13 +21,16 @@ use crate::labels::set_labels;
 use crate::needs::{CLAIMABLE, IN_FLIGHT};
 
 pub use crate::error::Error;
+pub use crate::questions::answers;
 pub use crate::schedule::{
     Every, SCHEDULE_NAME_RULE, Schedule, ScheduleRow, TakenRun, is_schedule_name,
 };
 pub use crate::types::{
-    Candidate, CandidateId, Claim, Ensured, GATE_NAME_RULE, GATE_PREFIX, Gate, HandOff,
-    LABEL_NAME_RULE, LabelChange, LabelFilter, Need, Needed, NewTask, On, Passed, PayloadMisfit,
-    Taken, Task, TaskId, Transition, Wait, is_commit_id, is_gate_name, is_label_name,
+    Answer, AskedBy, Asking, Candidate, CandidateId, Claim, Ensured, HandOff, LABEL_NAME_RULE,
+    LabelChange, LabelFilter, Need, Needed, NewQuestion, NewTask, OPTION_KEY_RULE, On,
+    PayloadMisfit, QUESTION_NAME_RULE, QUESTION_PREFIX, Question, QuestionId, QuestionOption,
+    QuestionRef, Reply, Resolution, Resolved, Settled, Taken, Task, TaskId, Transition, Wait,
+    is_commit_id, is_label_name, is_option_key, is_question_name,
 };
 
 pub const DEFAULT_MAX_ATTEMPTS: u32 = 3;
@@ -683,6 +687,7 @@ fn blocked_or_empty(conn: &Connection, only: &str, not: &str) -> Result<Wait, Er
     }
     Ok(Wait::Blocked {
         in_flight: u32::try_from(in_flight).unwrap_or(u32::MAX),
+        open_questions: crate::questions::open_questions_waited_on(conn, only, not)?,
     })
 }
 

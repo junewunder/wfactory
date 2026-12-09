@@ -308,11 +308,55 @@ pub fn tidy(setup: &mut Setup<'_>) -> Result<Tidied, Error> {
         if !finished || !holders(&porcelain, name).is_empty() {
             continue;
         }
+        if keeps_finished_work(setup, &git, &tasks, task, name)? {
+            continue;
+        }
         delete_ref(&git, root, name)?;
         tracing::info!(name: "tidy.deleted_ref", task = task.0, git_ref = name, "tidy.deleted_ref");
         tidied.deleted_refs.push(name.to_owned());
     }
     Ok(tidied)
+}
+
+fn keeps_finished_work(
+    setup: &Setup<'_>,
+    git: &Git,
+    tasks: &[Task],
+    task: TaskId,
+    name: &str,
+) -> Result<bool, Error> {
+    let done = tasks
+        .iter()
+        .any(|found| found.id == task && found.state == State::Done);
+    if !done || !name.starts_with("refs/heads/") || landed(setup.store, task)? {
+        return Ok(false);
+    }
+    let tracking = format!("refs/remotes/{}/{}", setup.repo.remote, setup.repo.branch);
+    let on_the_remote = git
+        .ran(
+            &setup.repo.root,
+            &["merge-base", "--is-ancestor", name, &tracking],
+        )?
+        .code
+        == Some(0);
+    if !on_the_remote {
+        tracing::debug!(
+            name: "tidy.kept_finished_branch",
+            task = task.0,
+            git_ref = name,
+            "tidy.kept_finished_branch"
+        );
+    }
+    Ok(!on_the_remote)
+}
+
+fn landed(store: &Store, task: TaskId) -> Result<bool, Error> {
+    Ok(store.sql().query_row(
+        "SELECT EXISTS (SELECT 1 FROM effect WHERE task = ?1 AND kind = 'push'
+           AND json_extract(result, '$.push') = 'landed')",
+        [task.0],
+        |row| row.get(0),
+    )?)
 }
 
 fn open_sessions(store: &Store) -> Result<BTreeSet<i64>, Error> {
@@ -399,19 +443,20 @@ pub fn work(setup: &mut Setup<'_>, programs: &Programs, mode: Mode) -> Result<Ve
                 tracing::info!(name: "lane.queue_full", holder = setup.settings.holder, "lane.queue_full");
                 setup.clock.sleep(setup.settings.poll);
             }
-            (Err(Wait::Blocked { .. }), Mode::Forever { idle }) => {
-                tracing::info!(name: "lane.blocked", holder = setup.settings.holder, "lane.blocked");
+            (Err(wait @ Wait::Blocked { .. }), Mode::Forever { idle }) => {
+                tracing::info!(name: "lane.blocked", holder = setup.settings.holder, waits = %wait, "lane.blocked");
                 setup.clock.sleep(idle);
             }
-            (Err(Wait::Blocked { in_flight: 0 }), Mode::Once | Mode::UntilEmpty) => {
+            (Err(wait @ Wait::Blocked { in_flight: 0, .. }), Mode::Once | Mode::UntilEmpty) => {
                 tracing::info!(
                     name: "lane.blocked_on_owner",
                     holder = setup.settings.holder,
+                    waits = %wait,
                     "lane.blocked_on_owner"
                 );
                 return Ok(settled);
             }
-            (Err(Wait::Blocked { in_flight }), Mode::Once | Mode::UntilEmpty) => {
+            (Err(Wait::Blocked { in_flight, .. }), Mode::Once | Mode::UntilEmpty) => {
                 tracing::info!(name: "lane.blocked", holder = setup.settings.holder, in_flight, "lane.blocked");
                 setup.clock.sleep(setup.settings.poll);
             }

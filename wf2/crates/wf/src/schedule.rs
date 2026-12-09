@@ -178,15 +178,52 @@ pub fn take_by_hand(
     };
     let row = Schedule::new(store).row(&every.name)?;
     match row {
-        Some(row) if row.run == run && row.running() => Ok(TakenRun {
-            name: every.name.clone(),
-            run,
-        }),
+        Some(row) if row.run == run && row.running() => {
+            let stop_at = row
+                .started_at
+                .checked_add(every.interval)
+                .unwrap_or(row.started_at);
+            stop_with_the_lane(&every.name, run, stop_at);
+            Ok(TakenRun {
+                name: every.name.clone(),
+                run,
+            })
+        }
         _ => anyhow::bail!(
             "run {run} of the scheduled function {} is no longer in flight: it ended or was taken again",
             every.name
         ),
     }
+}
+
+pub const WATCH_EVERY: std::time::Duration = std::time::Duration::from_millis(200);
+pub const ABANDONED_EXIT: i32 = 3;
+
+fn stop_with_the_lane(name: &str, run: u32, stop_at: Timestamp) {
+    let lane = std::os::unix::process::parent_id();
+    let name = name.to_owned();
+    std::thread::spawn(move || {
+        loop {
+            let why = if std::os::unix::process::parent_id() != lane {
+                Some("the lane that took it is gone")
+            } else if crate::now() >= stop_at {
+                Some("its interval has passed")
+            } else {
+                None
+            };
+            if let Some(why) = why {
+                tracing::warn!(
+                    name: "schedule.abandoned",
+                    function = name,
+                    run,
+                    why,
+                    "schedule.abandoned: the run stops unrecorded, and is taken again once it is due"
+                );
+                std::process::exit(ABANDONED_EXIT);
+            }
+            std::thread::sleep(WATCH_EVERY);
+        }
+    });
 }
 
 #[derive(Debug, Serialize)]
@@ -265,7 +302,13 @@ pub fn run_one_due(
     };
     let every = find(scheduled, &taken.name)?;
     let left = every.interval - clock().duration_since(taken_at);
-    let unrecorded = run_child(lane, &taken, every.interval, left);
+    let span = tracing::info_span!(
+        "schedule",
+        function = taken.name,
+        run = taken.run,
+        lane = lane.holder
+    );
+    let unrecorded = span.in_scope(|| run_child(lane, &taken, every.interval, left));
     if let Some(why) = unrecorded {
         let still_running = Schedule::new(store)
             .row(&taken.name)?
@@ -295,9 +338,18 @@ fn run_child(
             Ok(file) => file,
             Err(error) => return Some(format!("cannot write {}: {error}", stderr_path.display())),
         };
+    let state_dir = match std::path::absolute(lane.state_dir) {
+        Ok(dir) => dir,
+        Err(error) => {
+            return Some(format!(
+                "cannot resolve {}: {error}",
+                lane.state_dir.display()
+            ));
+        }
+    };
     let child = Command::new(lane.exe)
         .arg("--state-dir")
-        .arg(lane.state_dir)
+        .arg(&state_dir)
         .args([
             "schedule",
             "run",
@@ -322,14 +374,100 @@ fn run_child(
     };
     match waited {
         Ok(Some(status)) if status.success() => None,
-        Ok(Some(status)) => Some(format!("its process ended with {status}: {}", tail())),
-        Ok(None) => {
-            let _ = child.kill();
-            let _ = child.wait();
+        Ok(Some(status)) if status.code() != Some(ABANDONED_EXIT) => {
+            Some(format!("its process ended with {status}: {}", tail()))
+        }
+        Ok(found) => {
+            if found.is_none() {
+                let _ = child.kill();
+                let _ = child.wait();
+            }
             Some(format!(
                 "it ran past its interval of {interval:#} and was stopped: a scheduled function is for seconds of work, and files a task for anything longer"
             ))
         }
         Err(error) => Some(format!("cannot wait for its process: {error}")),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use clap::Command;
+    use jiff::SignedDuration;
+
+    use super::{OwnCommand, Scheduled, check_own_names};
+
+    fn nothing(_: &clap::ArgMatches, _: &mut crate::Hand<'_>) -> anyhow::Result<()> {
+        Ok(())
+    }
+
+    fn fine(_: &mut crate::Hand<'_>) -> Result<(), String> {
+        Ok(())
+    }
+
+    fn own(command: Command) -> OwnCommand {
+        OwnCommand {
+            command,
+            run: nothing,
+        }
+    }
+
+    fn every(name: &str, interval: SignedDuration) -> Scheduled {
+        Scheduled {
+            name: name.to_owned(),
+            interval,
+            run: fine,
+        }
+    }
+
+    fn builtin() -> Command {
+        Command::new("f")
+            .subcommand(Command::new("lane"))
+            .subcommand(Command::new("tracker").alias("t"))
+    }
+
+    #[test]
+    fn a_command_named_like_a_built_in_or_its_alias_is_refused_naming_both() {
+        let refused = check_own_names(&builtin(), &[own(Command::new("lane"))], &[]).unwrap_err();
+        assert!(refused.contains("\"lane\""), "{refused}");
+        let refused =
+            check_own_names(&builtin(), &[own(Command::new("tally").alias("t"))], &[]).unwrap_err();
+        assert!(
+            refused.contains("\"tally\"") && refused.contains("\"tracker\""),
+            "{refused}"
+        );
+        let refused = check_own_names(&builtin(), &[own(Command::new("help"))], &[]).unwrap_err();
+        assert!(refused.contains("\"help\""), "{refused}");
+    }
+
+    #[test]
+    fn two_of_the_factorys_commands_answering_to_one_name_are_refused_naming_both() {
+        let refused = check_own_names(
+            &builtin(),
+            &[
+                own(Command::new("count")),
+                own(Command::new("tally").alias("count")),
+            ],
+            &[],
+        )
+        .unwrap_err();
+        assert!(
+            refused.contains("\"count\"") && refused.contains("\"tally\""),
+            "{refused}"
+        );
+    }
+
+    #[test]
+    fn a_scheduled_function_needs_a_plain_unique_name_and_a_positive_interval() {
+        let minute = SignedDuration::from_mins(1);
+        assert!(check_own_names(&builtin(), &[], &[every("file-unwritten", minute)]).is_ok());
+        let refused = check_own_names(&builtin(), &[], &[every("File", minute)]).unwrap_err();
+        assert!(refused.contains("lowercase"), "{refused}");
+        let refused = check_own_names(&builtin(), &[], &[every("a", minute), every("a", minute)])
+            .unwrap_err();
+        assert!(refused.contains("two scheduled functions"), "{refused}");
+        let refused =
+            check_own_names(&builtin(), &[], &[every("a", SignedDuration::ZERO)]).unwrap_err();
+        assert!(refused.contains("positive interval"), "{refused}");
     }
 }

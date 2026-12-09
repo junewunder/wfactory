@@ -146,9 +146,17 @@ Leases are timed by the wall clock, which runs on through a suspend: in GBAA's f
 
 After the sleep above: tidy, the fences and `held_by` judged a claim by its lease, apart from the task's state, though a lease cannot tell whether its holder lives. Now a claim is live exactly while its task is `claimed` at that attempt, and only Expire ends it. Lanes and the lander send it once the lease lapsed and the holder's name lock is free or missing, as the kernel leaves it however a lane died; a suspended or stalled lane still holds it. The lease bounds how long a dead lane's claim waits for a restart. The cost: a hung lane keeps its tasks until the owner kills it, better than taking work from a lane that only slept.
 
-## Needs and gates are rows, and claiming skips a task with an unmet need
+## Needs are rows, and claiming skips a task with an unmet need
 
-A task can need another task done or a gate passed before it is claimed. Each need is a row, and the claim takes the oldest queued task with none unmet: a guard on data, not a state. A `blocked` state would be a second copy of what the need rows say, free to disagree with them the moment a need is met. A gate is a row, like a step: it has one transition, passed, written once with its note and never undone. A lane run until empty waits while work in flight may meet a need, and stops when only the owner can.
+A task can need another task done or a question resolved before it is claimed. Each need is a row, and the claim takes the oldest queued task with none unmet: a guard on data, not a state. A `blocked` state would be a second copy of what the need rows say, free to disagree with them the moment a need is met. A lane run until empty waits while work in flight may meet a need, and stops when only the owner can.
+
+## A question is a row, and a gate is a question with no options
+
+What the owner is asked lives in one `question` table. A gate was the same fact, "the owner says something once and work waits on it", with nothing to choose, so it moved into this table rather than staying beside it; a third table would have followed for work the owner did by hand. A gate whose name reads as an id or a flag moved in under its id alone, since `q:42` names question 42. Like a step, a question has one transition, written once and never undone, so it is a row with triggers, not a machine. A need on a question is met by either ending, since a withdrawn question has nothing left to wait for.
+
+## An answer stays on its question and reaches only the tasks that need it
+
+wfactory 1 copied each answer into a store of decisions, with scopes, expiry and a pruning routine one factory ran 960 times. Here a program reads `cx.answers()`: the resolved questions its task needs, read from the rows themselves, which never change once resolved, so a replay reads the same and no journal entry is needed. The cost: the need rows are not frozen for an attempt, so an owner who adds or removes a need of a task in flight between a crash and its replay changes what the replay hears. An answer that should bind all later work is put into the repo, as a check or a rule, by a task.
 
 ## A task that starts from a commit stores the commit, not a branch made at add
 
@@ -174,6 +182,14 @@ wfactory 1 had groups for selection, host pins, capabilities and `--only`/`--uni
 
 wfactory 1's lesson "priority isn't file order": a pure first-in queue cannot put a fix ahead of the work it unblocks. A priority is an integer, 0 unless set, which the owner can change at any time; it is not a state, so it goes through no machine.
 
+## Work with no session is a task whose program runs commands
+
+wfactory 1 put builds, publishing and nightly scores in a CI subsystem with eight states of its own, under the rule "publishing is CI, not a unit", because publish units starved behind other units. Priority now answers the starving, so such work is an ordinary task whose program runs commands as steps and finishes without landing. A command run this way gets the journal, memory admission and the log that a check already has, instead of a second set of states. Its result never becomes a `Checked`, so nothing a command did can land.
+
+## Work a program leaves is committed before its task settles
+
+A step that runs a command may leave files in the tree, and the lane removes the tree once the task settles. So whatever way the program ends, a changed tree is committed to the task's branch first; a crash between the two cannot leave a done task whose tree tidy would remove uncommitted. A tree whose commit fails is not removed, and its task is released, so tidy commits it later. Tidy deletes a done task's branch only once the task landed or the remote branch holds every commit on it, so a finished task's work stays on its branch until the owner takes it.
+
 ## A factory's planner is plain code on two hooks, with no planner trait
 
 The owner's rule from before the rewrite: abstract the tracker once two real ones exist, not before. One factory's model of its work is a table of characters and moves, another's a list of functions with scores. `Factory::command` adds the factory's own subcommands beside the built-in ones, and `Factory::every` runs its code on a schedule, which reads the project's state and files tasks by key. A `Planner` trait waits until two planners show what they share.
@@ -184,4 +200,4 @@ A schedule has one fact, when it last ran, as a step has one. Its row holds the 
 
 ## A lane runs a scheduled function in its own process, for at most its interval
 
-A lane takes one due function in a transaction, between tasks and while idle, so two lanes never take the same one. It runs it as a child process, so a panic or a hang in the factory's code never stops the lane, and stops it once its interval has passed. A run whose lane died is taken again after its interval; stopping at the interval means a live run is never taken twice. A function is due once its interval has passed since it last started and since it last ended, so one that overruns is not run back to back.
+A lane takes one due function in a transaction, between tasks and while idle, so two lanes never take the same one. It runs it as a child process, so a panic or a hang in the factory's code never stops the lane. The run stops once its interval has passed since it was taken, by wall clock in the child and by the lane's own count, and the child stops when its lane is gone. A run whose lane died is taken again after its interval, by when it has stopped. A function is due once its interval has passed since it last started and since it last ended, so one that overruns is not run back to back.

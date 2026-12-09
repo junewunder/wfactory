@@ -327,3 +327,119 @@ fn a_crash_at_every_clock_read_of_a_hand_off_and_its_lander_lands_the_task_once(
         ],
     );
 }
+
+const BUILT: &str = "built.txt";
+
+fn build_and_finish(cx: &mut Cx<'_>, _task: &Task) -> Result<Outcome, Stop> {
+    let workspace = cx.workspace()?;
+    let ran = cx.run(
+        &workspace,
+        lane::Run {
+            name: String::from("build"),
+            command: vec![String::from("build")],
+            time_limit: jiff::SignedDuration::from_mins(5),
+            memory_max: None,
+            memory_needed: None,
+        },
+    )?;
+    Ok(Outcome::Finished {
+        note: format!("build {}", ran.how),
+    })
+}
+
+fn sessionless_world() -> Harness {
+    let harness = Harness::new();
+    Tracker::new(&mut harness.store())
+        .add(
+            "build the site",
+            "",
+            "task",
+            lane::Clock::now(&*harness.clock),
+        )
+        .unwrap();
+    harness.check_does("build", |spec| {
+        std::fs::write(spec.dir.join(BUILT), "built\n").unwrap();
+        vec![os::Observed::Running { pid: 7 }, exited(0)]
+    });
+    harness
+}
+
+fn work_sessionless(harness: &Harness, clock: &dyn lane::Clock) -> Result<usize, lane::Error> {
+    let mut store = harness.store();
+    Ok(lane::work(
+        &mut harness.setup_on(&mut store, &harness.worker, clock),
+        &Programs::new().with("task", build_and_finish),
+        Mode::UntilEmpty,
+    )?
+    .len())
+}
+
+fn sessionless_laws(harness: &Harness, remote_before: &World) -> Result<(), String> {
+    let builds = support::starts_of(harness, "build").len();
+    if builds != 1 {
+        return Err(format!("the build ran {builds} times"));
+    }
+    let task = Tracker::new(&mut harness.store())
+        .show(TaskId(1))
+        .unwrap()
+        .0;
+    if (task.state, task.attempt) != (State::Done, 1) {
+        return Err(format!(
+            "the task is {} at attempt {}",
+            task.state, task.attempt
+        ));
+    }
+    let found = remote(harness);
+    if found.commits != remote_before.commits || found.tree != remote_before.tree {
+        return Err(String::from("something landed on the remote"));
+    }
+    let built = support::git(&harness.root, &["show", &format!("wf/task-1:{BUILT}")]);
+    if built != "built" {
+        return Err(format!("the task's branch holds {built:?}, not the build"));
+    }
+    let effects = support::effects(harness);
+    let kinds: Vec<&str> = effects
+        .iter()
+        .map(|(_, _, kind, _)| kind.as_str())
+        .collect();
+    if kinds != ["workspace", "run"] || effects.iter().any(|(.., finished)| !finished) {
+        return Err(format!("the journal is {effects:?}"));
+    }
+    Ok(())
+}
+
+#[test]
+fn a_crash_at_every_clock_read_of_a_sessionless_task_runs_its_command_once_and_keeps_its_work() {
+    quiet_crashes();
+    let baseline = sessionless_world();
+    let before = remote(&baseline);
+    let counting = panic_at(&baseline, None);
+    assert_eq!(work_sessionless(&baseline, &counting).unwrap(), 1);
+    sessionless_laws(&baseline, &before).unwrap();
+    let n = counting.calls.load(Ordering::SeqCst);
+    let mut crashed_in = BTreeSet::new();
+    let mut failures = Vec::new();
+    for k in 0..n {
+        let harness = sessionless_world();
+        let crashing = panic_at(&harness, Some(k));
+        let crashed = catch_unwind(AssertUnwindSafe(|| work_sessionless(&harness, &crashing)));
+        assert!(crashed.is_err(), "clock read {k} of {n} did not crash");
+        let step = interrupted(&harness);
+        crashed_in.insert(step.clone());
+        let checked = match work_sessionless(&harness, &*harness.clock) {
+            Ok(_) => sessionless_laws(&harness, &before),
+            Err(error) => Err(format!("the resumed run failed: {error}")),
+        };
+        if let Err(why) = checked {
+            failures.push(format!("crash at clock read {k} of {n}, in {step}: {why}"));
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+    for kind in ["workspace", "run", "after run"] {
+        assert!(
+            crashed_in.contains(kind),
+            "no crash inside {kind}: {crashed_in:?}"
+        );
+    }
+    println!("sessionless crash sweep: {n} clock reads: {crashed_in:?}");
+}

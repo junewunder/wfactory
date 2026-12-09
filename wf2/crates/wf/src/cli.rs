@@ -6,7 +6,7 @@ use jiff::SignedDuration;
 use machines::job;
 use machines::task::State;
 use strum::IntoEnumIterator;
-use tracker::{LabelChange, On};
+use tracker::{LabelChange, On, QuestionOption, QuestionRef};
 
 use crate::logging::Verbosity;
 
@@ -307,8 +307,8 @@ pub enum TrackerCommand {
         kind: String,
         #[arg(
             long = "needs",
-            value_name = "TASK|gate:NAME",
-            help = "A task id that must be done, or a gate that must be passed, before this task can be claimed; repeat for more"
+            value_name = "TASK|q:QUESTION",
+            help = "A task id that must be done, or a question (q:<name> or q:<id>) that must be answered or withdrawn, before this task can be claimed; repeat for more"
         )]
         needs: Vec<On>,
         #[arg(
@@ -370,15 +370,15 @@ pub enum TrackerCommand {
         priority: i64,
     },
     #[command(
-        about = "Hold a task back until another task is done or a gate is passed",
-        after_help = "A queued task is claimed only once every task it needs is done and every gate it needs is passed. A need that would close a loop is refused. A need on a dropped task is never met: remove it with unneed."
+        about = "Hold a task back until another task is done or a question is resolved",
+        after_help = "A queued task is claimed only once every task it needs is done and every question it needs is answered or withdrawn. A need that would close a loop is refused. A need on a dropped task is never met: remove it with unneed."
     )]
     Need {
         #[arg(help = "The task's id")]
         id: i64,
         #[arg(
-            value_name = "TASK|gate:NAME",
-            help = "The task id it needs done, or gate:<name> it needs passed"
+            value_name = "TASK|q:QUESTION",
+            help = "The task id it needs done, or q:<name> or q:<id> it needs resolved"
         )]
         on: On,
     },
@@ -387,16 +387,43 @@ pub enum TrackerCommand {
         #[arg(help = "The task's id")]
         id: i64,
         #[arg(
-            value_name = "TASK|gate:NAME",
-            help = "The task id or gate:<name> it no longer needs"
+            value_name = "TASK|q:QUESTION",
+            help = "The task id or q:<name> or q:<id> it no longer needs"
         )]
         on: On,
     },
     #[command(
-        about = "Owner: add, pass and list gates, the sign-offs that hold tasks back until passed by hand",
+        about = "Owner: add, list and show questions, which hold back the tasks that need them until answered or withdrawn",
         subcommand
     )]
-    Gate(GateCommand),
+    Question(QuestionCommand),
+    #[command(
+        about = "Owner: answer a question, once and for good; prints the tasks this makes claimable",
+        after_help = "A question with options is answered with one of their keys; one without options with none. The answer reaches every task that needs the question, in cx.answers()."
+    )]
+    Answer {
+        #[arg(
+            value_name = "QUESTION",
+            help = "The question: its name or id, with or without q:"
+        )]
+        question: QuestionRef,
+        #[arg(help = "The key of the option chosen, when the question offers options")]
+        key: Option<String>,
+        #[arg(long, help = "Why this answer")]
+        note: String,
+    },
+    #[command(
+        about = "Owner: withdraw a question that no longer needs an answer; the tasks that need it go ahead, told it was withdrawn"
+    )]
+    Withdraw {
+        #[arg(
+            value_name = "QUESTION",
+            help = "The question: its name or id, with or without q:"
+        )]
+        question: QuestionRef,
+        #[arg(long, help = "Why it is withdrawn")]
+        note: String,
+    },
     #[command(about = "List tasks in queue order: highest priority first, then oldest")]
     List {
         #[arg(long, value_parser = parse_state, help = "Only tasks in this state, such as queued or stuck")]
@@ -526,41 +553,72 @@ impl TrackerCommand {
             TrackerCommand::Label { .. } => "tracker label",
             TrackerCommand::Prioritize { .. } => "tracker prioritize",
             TrackerCommand::Unneed { .. } => "tracker unneed",
-            TrackerCommand::Gate(gate) => gate.name(),
+            TrackerCommand::Question(question) => question.name(),
+            TrackerCommand::Answer { .. } => "tracker answer",
+            TrackerCommand::Withdraw { .. } => "tracker withdraw",
         }
     }
 }
 
 #[derive(Debug, Subcommand)]
-pub enum GateCommand {
-    #[command(about = "Add a gate, not yet passed; tasks name it as gate:<name> in --needs")]
-    Add {
-        #[arg(help = "The gate's name: lowercase letters, digits and dashes, such as api-review")]
-        name: String,
-        #[arg(help = "What passing it means, such as \"The owner reviewed the API\"")]
-        title: String,
-    },
+pub enum QuestionCommand {
     #[command(
-        about = "Pass a gate, once and for good: every task waiting only on it becomes claimable"
+        about = "Add a question, open until answered or withdrawn; tasks name it as q:<name> or q:<id> in --needs",
+        after_help = "A question with no options is answered with a note alone, as a sign-off. With options, the answer picks one of their keys, and each option says what choosing it changes."
     )]
-    Pass {
-        #[arg(help = "The gate's name")]
-        name: String,
-        #[arg(long, help = "Why it is passed")]
-        note: String,
+    Add {
+        #[arg(help = "What the owner is asked, such as \"Keep the old API?\"")]
+        title: String,
+        #[arg(
+            long,
+            help = "A name tasks can use instead of its id: lowercase letters, digits and dashes with a letter, such as api-review"
+        )]
+        name: Option<String>,
+        #[arg(
+            long,
+            default_value = "",
+            help = "What the owner needs to know to answer"
+        )]
+        detail: String,
+        #[arg(
+            long = "option",
+            value_name = "KEY=LABEL::CHANGES",
+            help = "One choice: its key, its label and what choosing it changes, such as keep=\"Keep it\"::\"callers stay as they are\"; two or more, or none"
+        )]
+        options: Vec<QuestionOption>,
+        #[arg(
+            long,
+            value_name = "KEY",
+            help = "The option to take if the owner has no view"
+        )]
+        default: Option<String>,
+        #[arg(
+            long = "blocks",
+            value_name = "TASK",
+            help = "A task that needs this question resolved before it is claimed; repeat for more"
+        )]
+        blocks: Vec<i64>,
     },
     #[command(
-        about = "List gates: whether each is passed and how many unfinished tasks wait on it"
+        about = "List questions, open ones first, each with how many unfinished tasks wait on it"
     )]
     List,
+    #[command(about = "Show one question: its options, its answer and the tasks that need it")]
+    Show {
+        #[arg(
+            value_name = "QUESTION",
+            help = "The question: its name or id, with or without q:"
+        )]
+        question: QuestionRef,
+    },
 }
 
-impl GateCommand {
+impl QuestionCommand {
     pub fn name(&self) -> &'static str {
         match self {
-            GateCommand::Add { .. } => "tracker gate add",
-            GateCommand::Pass { .. } => "tracker gate pass",
-            GateCommand::List => "tracker gate list",
+            QuestionCommand::Add { .. } => "tracker question add",
+            QuestionCommand::List => "tracker question list",
+            QuestionCommand::Show { .. } => "tracker question show",
         }
     }
 }

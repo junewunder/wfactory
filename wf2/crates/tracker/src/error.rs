@@ -1,7 +1,10 @@
 use machines::Illegal;
 use machines::task::State;
 
-use crate::{CandidateId, GATE_NAME_RULE, LABEL_NAME_RULE, On, SCHEDULE_NAME_RULE, TaskId};
+use crate::{
+    CandidateId, LABEL_NAME_RULE, OPTION_KEY_RULE, On, QUESTION_NAME_RULE, QuestionId, QuestionRef,
+    SCHEDULE_NAME_RULE, TaskId,
+};
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
@@ -55,27 +58,62 @@ pub enum Error {
     },
     #[error("candidate {0}: no such candidate")]
     NoSuchCandidate(CandidateId),
-    #[error("{0:?} is not a gate name: {GATE_NAME_RULE}")]
-    BadGateName(String),
-    #[error("a gate needs a title that is not empty")]
-    EmptyGateTitle,
-    #[error("a gate named {0} already exists: `tracker gate list` shows it")]
-    GateExists(String),
+    #[error("{0:?} is not a question name: {QUESTION_NAME_RULE}")]
+    BadQuestionName(String),
+    #[error("a question needs a title that is not empty")]
+    EmptyQuestionTitle,
+    #[error("a question named {0} already exists: `tracker question show {0}` shows it")]
+    QuestionExists(String),
     #[error(
-        "no gate named {0}: `tracker gate list` shows the gates and `tracker gate add` adds one"
+        "no question {0}: `tracker question list` shows the questions and `tracker question add` adds one"
     )]
-    NoSuchGate(String),
-    #[error("passing a gate needs a note saying why it is passed")]
-    EmptyPassNote,
-    #[error("gate {name} was passed at {at}: {note}; a gate is passed once and stays passed")]
-    AlreadyPassed {
-        name: String,
-        at: jiff::Timestamp,
-        note: String,
+    NoSuchQuestion(QuestionRef),
+    #[error(
+        "a question offers two or more options or none: the one option {0} leaves nothing to choose"
+    )]
+    OneOption(String),
+    #[error("the question offers option {0} twice: each option has a key of its own")]
+    RepeatedOption(String),
+    #[error("{0:?} is not an option key: {OPTION_KEY_RULE}")]
+    BadOptionKey(String),
+    #[error("option {0}: both its label and what choosing it changes are needed")]
+    IncompleteOption(String),
+    #[error("the default {default} is not one of the question's options: {offered}")]
+    DefaultNotOffered { default: String, offered: String },
+    #[error("the default {0} needs options to choose from: add them with --option")]
+    DefaultWithoutOptions(String),
+    #[error("{0} a question needs a note saying why")]
+    EmptyResolutionNote(&'static str),
+    #[error("{question} {title:?} offers options: answer it with one of its keys: {offered}")]
+    AnswerNeedsKey {
+        question: QuestionRef,
+        title: String,
+        offered: String,
     },
-    #[error("gate {name}: column {column} holds {value:?}, which is not a valid value")]
-    CorruptGate {
-        name: String,
+    #[error("{question} {title:?} offers no option {key}: its keys are {offered}")]
+    KeyNotOffered {
+        question: QuestionRef,
+        title: String,
+        key: String,
+        offered: String,
+    },
+    #[error("{question} {title:?} offers no options, so it is answered without a key, not {key}")]
+    KeyWithoutOptions {
+        question: QuestionRef,
+        title: String,
+        key: String,
+    },
+    #[error(
+        "{question} {title:?} was already {first}; a question is answered or withdrawn once and never changed after"
+    )]
+    AlreadyResolved {
+        question: QuestionRef,
+        title: String,
+        first: String,
+    },
+    #[error("question {id}: column {column} holds {value:?}, which is not a valid value")]
+    CorruptQuestion {
+        id: QuestionId,
         column: &'static str,
         value: String,
     },

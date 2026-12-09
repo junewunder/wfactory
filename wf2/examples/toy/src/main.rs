@@ -1,16 +1,19 @@
 use std::process::ExitCode;
 
 use wf::{
-    Ask, Check, ClaudeCode, Cx, Factory, Findings, Outcome, PreviousRefusal, Refusal, RunCheck,
-    Said, Script, SignedDuration, Stop, Task, Verdict,
+    Ask, Check, ClaudeCode, Cx, Factory, Findings, Outcome, PreviousRefusal, Refusal, Run,
+    RunCheck, Said, Script, SignedDuration, Stop, Task, Verdict,
 };
 
 fn main() -> ExitCode {
-    let factory = Factory::new("toy").program("task", solve).every(
-        toy::FILE_UNWRITTEN,
-        SignedDuration::from_secs(30),
-        toy::file_unwritten,
-    );
+    let factory = Factory::new("toy")
+        .program("task", solve)
+        .program("suite", run_the_suite)
+        .every(
+            toy::FILE_UNWRITTEN,
+            SignedDuration::from_secs(30),
+            toy::file_unwritten,
+        );
     match std::env::var("TOY_WORKER") {
         Ok(command) => factory.worker(Script {
             command: vec![command],
@@ -101,6 +104,25 @@ fn solve(cx: &mut Cx<'_>, task: &Task) -> Result<Outcome, Stop> {
     }
     Ok(Outcome::Needs {
         question: String::from("three rounds did not pass the checks"),
+    })
+}
+
+fn run_the_suite(cx: &mut Cx<'_>, _task: &Task) -> Result<Outcome, Stop> {
+    let workspace = cx.workspace()?;
+    let ran = cx.run(
+        &workspace,
+        Run {
+            name: String::from("suite"),
+            command: ["python3", "-m", "unittest", "discover", "-q", "-s", "tests"]
+                .map(String::from)
+                .to_vec(),
+            time_limit: SignedDuration::from_mins(5),
+            memory_max: None,
+            memory_needed: None,
+        },
+    )?;
+    Ok(Outcome::Finished {
+        note: format!("the whole suite ran: {}", ran.how),
     })
 }
 

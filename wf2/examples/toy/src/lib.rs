@@ -317,7 +317,20 @@ pub fn file_unwritten(hand: &mut wf::Hand<'_>) -> Result<(), String> {
         .to_path_buf();
     let unwritten = unwritten_on_remote(&root).map_err(|error| error.to_string())?;
     let now = hand.now();
+    let tasks = hand
+        .tracker()
+        .list(None)
+        .map_err(|error| error.to_string())?;
     for name in unwritten {
+        let key = format!("toy/{name}");
+        let dropped_last = tasks
+            .iter()
+            .filter(|task| task.key.as_deref() == Some(key.as_str()))
+            .max_by_key(|task| task.id)
+            .is_some_and(|task| task.state == wf::TaskState::Dropped);
+        if dropped_last {
+            continue;
+        }
         let body = FUNCTIONS
             .iter()
             .find(|function| function.name == name)
@@ -329,7 +342,7 @@ pub fn file_unwritten(hand: &mut wf::Hand<'_>) -> Result<(), String> {
         });
         hand.tracker()
             .ensure(
-                &format!("toy/{name}"),
+                &key,
                 &wf::NewTask {
                     title: &format!("Write {name}"),
                     body,

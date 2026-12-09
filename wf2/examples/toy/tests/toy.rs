@@ -568,6 +568,13 @@ fn a_filed_task_names_its_function_in_the_payload_not_the_title() {
             ),
         ]
     );
+    toy.json(&["tracker", "drop", "2"]);
+    toy.json(&["schedule", "run", toy::FILE_UNWRITTEN]);
+    assert_eq!(
+        toy.tasks().len(),
+        2,
+        "a function the owner dropped is not filed again"
+    );
 }
 
 #[test]
@@ -593,4 +600,28 @@ fn a_lane_started_with_only_works_just_the_tasks_carrying_its_label() {
     );
     let waited = toy.logged("lane.only_other_labels");
     assert_eq!(waited.len(), 1, "{waited:?}");
+}
+
+#[test]
+fn a_suite_task_runs_the_whole_suite_with_no_session_and_lands_nothing() {
+    let toy = Toy::new(&RIGHT);
+    toy.json(&["tracker", "drop", "1"]);
+    toy.json(&["tracker", "drop", "2"]);
+    let remote_before = git(&toy.origin, &["rev-parse", "main"]);
+    toy.json(&["tracker", "add", "run the whole suite", "--kind", "suite"]);
+    let lane = toy.lane();
+    let printed = String::from_utf8(lane.stdout).unwrap();
+    assert!(
+        printed.contains("task 3 at attempt 1: finished"),
+        "{printed}"
+    );
+    let task = &toy.tasks()[2];
+    assert_eq!(task["state"], "done", "{task}");
+    assert_eq!(git(&toy.origin, &["rev-parse", "main"]), remote_before);
+    assert!(toy.logged("session.ended").is_empty());
+    let ran = toy.logged("run.step_ended");
+    assert_eq!(ran.len(), 1, "{ran:?}");
+    assert_eq!(ran[0]["fields"]["run"], "suite");
+    assert_eq!(ran[0]["fields"]["ended"], "exited");
+    assert!(units_left(&toy).is_empty(), "{:?}", units_left(&toy));
 }

@@ -1,7 +1,8 @@
 use tracker::{Claim, Task, TaskId, Tracker};
 
 use crate::git::Git;
-use crate::workspace::remove_work_tree;
+use crate::session::left_work_message;
+use crate::workspace::{is_work_tree_root, remove_work_tree};
 use crate::{Cx, Error, Outcome, Program, Setup, Stop, task_branch, work_tree};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -13,6 +14,8 @@ pub enum Settle {
     Nothing,
 }
 
+pub const LEFT_WORK_NOT_COMMITTED: &str =
+    "the work the program left could not be committed, so its tree is kept for tidy";
 pub const DIVERGED: &str = "the program diverged from its journal";
 
 pub fn settle_of(ended: &Result<Outcome, Stop>) -> Settle {
@@ -35,6 +38,9 @@ pub fn settle_of(ended: &Result<Outcome, Stop>) -> Settle {
         },
         Ok(Outcome::Needs { question }) => Settle::Escalate {
             reason: format!("needs: {question}"),
+        },
+        Ok(Outcome::Finished { note }) => Settle::Finish {
+            note: format!("finished: {note}"),
         },
         Err(Stop::ClaimLost | Stop::Recalled) => Settle::Nothing,
         Err(stop @ Stop::Diverged { .. }) => Settle::Escalate {
@@ -82,6 +88,7 @@ impl Settled {
             Ok(Outcome::HandedBack { .. }) => "handed_back",
             Ok(Outcome::Cant { .. }) => "cant",
             Ok(Outcome::Needs { .. }) => "needs",
+            Ok(Outcome::Finished { .. }) => "finished",
             Err(Stop::ClaimLost) => "claim_lost",
             Err(Stop::Recalled) => "recalled",
             Err(Stop::Diverged { .. }) => "diverged",
@@ -109,7 +116,13 @@ pub fn run(setup: &mut Setup<'_>, program: Program, claim: &Claim) -> Settled {
         let mut cx = Cx::new(setup, claim);
         program(&mut cx, task)
     };
-    let settle = settle_of(&ended);
+    let kept = keep_left_work(setup, claim, &ended);
+    let settle = match &kept {
+        Ok(()) => settle_of(&ended),
+        Err(error) => Settle::Release {
+            reason: format!("{LEFT_WORK_NOT_COMMITTED}: {error}"),
+        },
+    };
     let now = setup.clock.now();
     let mut tracker = Tracker::new(setup.store).with_max_attempts(setup.settings.max_attempts);
     let wrote = match &settle {
@@ -130,7 +143,7 @@ pub fn run(setup: &mut Setup<'_>, program: Program, claim: &Claim) -> Settled {
         settle,
         wrote,
     };
-    if !settled.claim_lost() {
+    if !settled.claim_lost() && kept.is_ok() {
         let git = Git {
             limit: setup.settings.git_limit,
         };
@@ -176,6 +189,42 @@ pub fn run(setup: &mut Setup<'_>, program: Program, claim: &Claim) -> Settled {
         "run.ended"
     );
     settled
+}
+
+fn keep_left_work(
+    setup: &Setup<'_>,
+    claim: &Claim,
+    ended: &Result<Outcome, Stop>,
+) -> Result<(), Error> {
+    let how = match settle_of(ended) {
+        Settle::Finish { note } | Settle::HandedOff { note } => note,
+        Settle::Release { reason } | Settle::Escalate { reason } => reason,
+        Settle::Nothing => return Ok(()),
+    };
+    let git = Git {
+        limit: setup.settings.git_limit,
+    };
+    let task = &claim.task;
+    let path = work_tree(&setup.state_dir, task.id, claim.attempt);
+    if !is_work_tree_root(&git, &path) {
+        return Ok(());
+    }
+    let message = left_work_message(
+        task.id,
+        &task.title,
+        claim.attempt,
+        &format!("whose program ended ({how})"),
+    );
+    if git.commit_all(&path, &message)? {
+        tracing::info!(
+            name: "run.kept_left_work",
+            task = task.id.0,
+            attempt = claim.attempt,
+            commit = git.head(&path)?,
+            "run.kept_left_work"
+        );
+    }
+    Ok(())
 }
 
 #[cfg(test)]

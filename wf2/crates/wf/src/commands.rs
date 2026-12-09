@@ -8,10 +8,11 @@ use serde::{Serialize, Serializer};
 use serde_json::{Map, Value};
 use store::Store;
 use tracker::{
-    Candidate, Claim, Ensured, Gate, Need, Needed, NewTask, Task, TaskId, Tracker, Transition, Wait,
+    Candidate, Claim, Ensured, Need, Needed, NewQuestion, NewTask, Question, Settled, Task, TaskId,
+    Tracker, Transition, Wait,
 };
 
-use crate::cli::{Command, GateCommand, ReportCommand, TrackerCommand};
+use crate::cli::{Command, QuestionCommand, ReportCommand, TrackerCommand};
 use crate::logging::log_path;
 use crate::output::{Output, Render};
 
@@ -239,19 +240,48 @@ fn execute_tracker(
             task: TaskId(*id),
             needs: tracker(state_dir, now, |tracker| tracker.unneed(TaskId(*id), on))?,
         }),
-        TrackerCommand::Gate(GateCommand::Add { name, title }) => {
-            out.show(&GateAdded(tracker(state_dir, now, |tracker| {
-                tracker.add_gate(name, title, now)
+        TrackerCommand::Question(QuestionCommand::Add {
+            title,
+            name,
+            detail,
+            options,
+            default,
+            blocks,
+        }) => {
+            let blocks: Vec<TaskId> = blocks.iter().copied().map(TaskId).collect();
+            let new = NewQuestion {
+                title,
+                detail,
+                name: name.as_deref(),
+                options,
+                default: default.as_deref(),
+                asked_by: None,
+                blocks: &blocks,
+            };
+            out.show(&QuestionAdded {
+                question: tracker(state_dir, now, |tracker| tracker.add_question(&new, now))?,
+                blocks,
+            })
+        }
+        TrackerCommand::Question(QuestionCommand::List) => {
+            out.show(&QuestionTable(tracker(state_dir, now, |tracker| {
+                tracker.questions()
             })?))
         }
-        TrackerCommand::Gate(GateCommand::Pass { name, note }) => {
-            out.show(&GatePassed(tracker(state_dir, now, |tracker| {
-                tracker.pass_gate(name, note, now)
-            })?))
+        TrackerCommand::Question(QuestionCommand::Show { question }) => {
+            let (question, tasks) = tracker(state_dir, now, |tracker| tracker.question(question))?;
+            out.show(&QuestionShown { question, tasks })
         }
-        TrackerCommand::Gate(GateCommand::List) => {
-            out.show(&GateTable(tracker(state_dir, now, |tracker| {
-                tracker.gates()
+        TrackerCommand::Answer {
+            question,
+            key,
+            note,
+        } => out.show(&Resolved(tracker(state_dir, now, |tracker| {
+            tracker.answer(question, key.as_deref(), note, now)
+        })?)),
+        TrackerCommand::Withdraw { question, note } => {
+            out.show(&Resolved(tracker(state_dir, now, |tracker| {
+                tracker.withdraw(question, note, now)
             })?))
         }
         TrackerCommand::Claim { holder, ttl } => {
@@ -541,60 +571,142 @@ impl Render for NeedsOf {
 }
 
 #[derive(Debug, Serialize)]
-#[serde(transparent)]
-struct GateAdded(Gate);
+struct QuestionAdded {
+    #[serde(flatten)]
+    question: Question,
+    blocks: Vec<TaskId>,
+}
 
-impl Render for GateAdded {
+impl Render for QuestionAdded {
     fn human(&self) -> String {
-        format!(
-            "added gate {}: {}; tasks name it as {}{} in --needs",
-            self.0.name,
-            self.0.title,
-            tracker::GATE_PREFIX,
-            self.0.name
-        )
+        let reference = self.question.reference();
+        let mut lines = vec![format!(
+            "added question {reference}: {}; tasks name it as {reference} in --needs",
+            self.question.title
+        )];
+        lines.extend(option_lines(&self.question));
+        lines.extend(
+            self.blocks
+                .iter()
+                .map(|task| format!("task {task} waits on it")),
+        );
+        lines.join("\n")
     }
+}
+
+fn option_lines(question: &Question) -> Vec<String> {
+    question
+        .options
+        .iter()
+        .map(|option| {
+            let default = if question.default.as_deref() == Some(option.key.as_str()) {
+                " (default)"
+            } else {
+                ""
+            };
+            format!("  {option}{default}")
+        })
+        .collect()
+}
+
+fn resolution_cell(question: &Question) -> String {
+    question.resolution.as_ref().map_or_else(
+        || String::from("open"),
+        |resolution| match resolution {
+            tracker::Resolution::Answered {
+                chosen: Some(key), ..
+            } => format!("answered {key}"),
+            other => other.resolved().to_string(),
+        },
+    )
 }
 
 #[derive(Debug, Serialize)]
 #[serde(transparent)]
-struct GatePassed(Gate);
+struct QuestionTable(Vec<Question>);
 
-impl Render for GatePassed {
-    fn human(&self) -> String {
-        let note = self
-            .0
-            .passed
-            .as_ref()
-            .map_or("", |passed| passed.note.as_str());
-        format!("passed gate {} ({}): {note}", self.0.name, self.0.title)
-    }
-}
-
-#[derive(Debug, Serialize)]
-#[serde(transparent)]
-struct GateTable(Vec<Gate>);
-
-impl Render for GateTable {
+impl Render for QuestionTable {
     fn human(&self) -> String {
         let mut rows = vec![[
-            String::from("NAME"),
-            String::from("PASSED"),
+            String::from("QUESTION"),
+            String::from("STATE"),
             String::from("WAITING"),
             String::from("TITLE"),
         ]];
-        for gate in &self.0 {
+        for question in &self.0 {
             rows.push([
-                gate.name.clone(),
-                gate.passed.as_ref().map_or_else(
-                    || String::from("not passed"),
-                    |passed| passed.at.to_string(),
-                ),
-                gate.waiting.to_string(),
-                gate.title.clone(),
+                question.reference().to_string(),
+                resolution_cell(question),
+                question.waiting.to_string(),
+                question.title.clone(),
             ]);
         }
         table(&rows)
+    }
+}
+
+#[derive(Debug, Serialize)]
+struct QuestionShown {
+    question: Question,
+    tasks: Vec<Task>,
+}
+
+impl Render for QuestionShown {
+    fn human(&self) -> String {
+        let question = &self.question;
+        let mut lines = vec![format!(
+            "question {}: {}",
+            question.reference(),
+            question.title
+        )];
+        if !question.detail.is_empty() {
+            lines.push(question.detail.clone());
+        }
+        if let Some(asked) = question.asked_by {
+            lines.push(format!(
+                "asked by task {} at attempt {}",
+                asked.task, asked.attempt
+            ));
+        }
+        lines.extend(option_lines(question));
+        lines.push(
+            question
+                .resolution_text()
+                .unwrap_or_else(|| String::from("open")),
+        );
+        lines.extend(self.tasks.iter().map(|task| {
+            format!(
+                "needed by task {} {:?} ({})",
+                task.id, task.title, task.state
+            )
+        }));
+        lines.join("\n")
+    }
+}
+
+#[derive(Debug, Serialize)]
+#[serde(transparent)]
+struct Resolved(Settled);
+
+impl Render for Resolved {
+    fn human(&self) -> String {
+        let question = &self.0.question;
+        let mut lines = vec![format!(
+            "{} {}: {}",
+            question.reference(),
+            question.title,
+            question.resolution_text().unwrap_or_default()
+        )];
+        if self.0.released.is_empty() {
+            lines.push(String::from("released no task"));
+        }
+        lines.extend(
+            self.0
+                .released
+                .iter()
+                .map(|task| format!("released task {} {:?}", task.id, task.title)),
+        );
+        lines.join("\n")
     }
 }
 

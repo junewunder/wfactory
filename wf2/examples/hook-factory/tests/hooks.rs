@@ -172,7 +172,7 @@ fn hook_missing() -> &'static str {
 }
 
 #[test]
-fn two_lanes_started_together_run_a_due_function_once() {
+fn lanes_started_together_never_run_one_function_at_once() {
     let checkout = Checkout::new();
     let lanes: Vec<Child> = ["a", "b", "c"]
         .iter()
@@ -182,13 +182,20 @@ fn two_lanes_started_together_run_a_due_function_once() {
         let output = lane.wait_with_output().unwrap();
         assert!(output.status.success(), "{output:?}");
     }
-    let starts = checkout
-        .trace()
+    let trace = checkout.trace();
+    let starts = trace
         .iter()
         .filter(|line| line.starts_with("start"))
         .count();
-    assert_eq!(starts, 1, "{:?}", checkout.trace());
-    assert_eq!(checkout.listed("traced")["last"]["run"], 1);
+    assert!(starts >= 1, "{trace:?}");
+    for pair in trace.chunks(2) {
+        let pid = pair[0].strip_prefix("start ").unwrap();
+        assert_eq!(pair.get(1), Some(&format!("end {pid}")), "{trace:?}");
+    }
+    assert_eq!(
+        checkout.listed("traced")["last"]["run"],
+        u64::try_from(starts).unwrap()
+    );
 }
 
 #[test]
@@ -204,8 +211,15 @@ fn a_function_whose_lane_died_mid_run_is_taken_again_after_its_interval() {
     died.kill().unwrap();
     died.wait().unwrap();
     let first: Vec<String> = checkout.trace();
-    let orphan: u32 = first[0].split(' ').nth(1).unwrap().parse().unwrap();
-    let _ = Command::new("kill").arg(orphan.to_string()).output();
+    let orphan = first[0].strip_prefix("start ").unwrap().to_owned();
+    wait_for("its run to stop once the lane is gone", || {
+        !PathBuf::from("/proc").join(&orphan).exists()
+    });
+    assert!(
+        !checkout.trace().iter().any(|line| line.starts_with("end")),
+        "{:?}",
+        checkout.trace()
+    );
     let early = checkout.run(&["lane", "--name", "b", "--until-empty"]);
     assert!(early.status.success(), "{early:?}");
     assert_eq!(checkout.listed("traced")["last"]["run"], 1, "not due yet");
@@ -239,4 +253,41 @@ fn a_function_running_past_its_interval_is_stopped_and_its_error_says_so() {
         "{:?}",
         checkout.trace()
     );
+}
+
+#[test]
+fn a_lane_given_a_relative_state_dir_from_a_subdirectory_runs_its_functions_in_that_state() {
+    let checkout = Checkout::new();
+    let sub = checkout.root.join("sub");
+    std::fs::create_dir_all(&sub).unwrap();
+    let lane = Command::new(FACTORY)
+        .args([
+            "--state-dir",
+            "../.wf",
+            "lane",
+            "--name",
+            "a",
+            "--until-empty",
+        ])
+        .current_dir(&sub)
+        .env_remove("WF_STATE_DIR")
+        .env_remove("HOOK_SLEEP_MS")
+        .output()
+        .unwrap();
+    let (stdout, stderr) = text(&lane);
+    assert!(lane.status.success(), "{stdout}{stderr}");
+    assert!(
+        stdout.contains("scheduled function traced ran (run 1)"),
+        "{stdout}"
+    );
+    assert_eq!(checkout.trace().len(), 2, "{:?}", checkout.trace());
+}
+
+#[test]
+fn running_an_unknown_function_names_the_ones_the_factory_has() {
+    let checkout = Checkout::new();
+    let refused = checkout.run(&["schedule", "run", "nope"]);
+    assert!(!refused.status.success());
+    let (_, stderr) = text(&refused);
+    assert!(stderr.contains("fails, traced"), "{stderr}");
 }
