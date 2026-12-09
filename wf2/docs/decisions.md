@@ -164,7 +164,15 @@ wfactory 1 copied each answer into a store of decisions, with scopes, expiry and
 
 ## A job that names the memory it needs waits for room before it starts
 
-In GBAA's first batch two sessions sat out their time limits in an outside runner waiting for 10 GB the laptop never had free, unseen by the harness. A need is a reservation checked at launch against available memory, less a reserve for the machine and what admitted jobs have yet to grow into, so two jobs are never promised the same memory. Waiting is not a job state: a waiter writes no row, so a crash leaves nothing to clean up, and its step in flight already says it. The cost: waiters are not queued in order, `job list` omits them (the log and `job room` show them), and two factories on one machine miss each other's promises.
+In GBAA's first batch two sessions sat out their time limits in an outside runner waiting for 10 GB the laptop never had free, unseen by the harness. A need is a reservation checked at launch against available memory, less a reserve for the machine and what admitted jobs have yet to grow into, so two jobs are never promised the same memory. Waiting is not a job state: a waiter writes no row, so a crash leaves nothing to clean up, and its step in flight already says it. The cost: waiters are not queued in order, and `job list` omits them (the log and `job room` show them).
+
+## A promise is read from the running job, on every factory's jobs alike
+
+Two factories on one machine must not both be promised the last 10 GB. A job's need and slots travel on its unit, and admission reads them from every wf unit on the machine, whichever store started it. A shared ledger would be a second copy of "this job runs and needs this much", stale the moment a job dies; the running unit ends its promise when it ends. A lock file in the user's runtime directory is held from reading the room to the start, so two admissions never overlap. A machine whose jobs cannot be listed admits nothing that promises. The cost: a job started before units carried promises holds none.
+
+## A slot caps heavy jobs, set per machine
+
+Memory admission keeps a machine out of swap, not out of a thermal shutdown: in wfactory 1 two full checks side by side took a laptop to 99.9 °C. A job may name slots such as `heavy`, and starts only while each has room, counted over every wf job on the machine. Capacities and the memory reserve are in `~/.config/wf/machine.toml`, because a machine's capacity is a fact about the machine, not about any factory on it; the factory's reserve is the fallback. A slot with no capacity admits everything. Waiting for a slot, like waiting for memory, writes no row. The cost: a session and a check it runs that take one slot of capacity 1 wait on each other.
 
 ## A check a session runs is a job, and a call waits for it only so long
 

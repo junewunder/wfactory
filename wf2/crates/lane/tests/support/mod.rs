@@ -360,6 +360,7 @@ pub fn ask(prompt: &str) -> Ask {
         time_limit: SignedDuration::from_mins(10),
         memory_max: None,
         memory_needed: None,
+        slots: Vec::new(),
         may_run: vec![run_check("tests", "cargo test")],
         read_first: Vec::new(),
         silent_after: None,
@@ -373,6 +374,7 @@ pub fn run_check(name: &str, command: &str) -> RunCheck {
         time_limit: SignedDuration::from_mins(5),
         memory_max: None,
         memory_needed: None,
+        slots: Vec::new(),
     }
 }
 

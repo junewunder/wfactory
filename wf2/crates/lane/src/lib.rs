@@ -114,6 +114,7 @@ pub struct Settings {
     pub tools_command: Option<Vec<String>>,
     pub submit_grace: SignedDuration,
     pub memory_reserve: u64,
+    pub machine_file: Option<PathBuf>,
     pub room_poll: SignedDuration,
     pub labels: tracker::LabelFilter,
 }
@@ -134,6 +135,7 @@ impl Settings {
             tools_command: None,
             submit_grace: DEFAULT_SUBMIT_GRACE,
             memory_reserve: jobs::DEFAULT_MEMORY_RESERVE,
+            machine_file: None,
             room_poll: DEFAULT_ROOM_POLL,
             labels: tracker::LabelFilter::default(),
         }
