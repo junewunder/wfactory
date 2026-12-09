@@ -7,14 +7,17 @@ use std::collections::BTreeSet;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::atomic::{AtomicU32, Ordering};
 
-use lane::{Check, Cx, Mode, Outcome, Programs, Said, Stop, Verdict};
+use jiff::SignedDuration;
+use lane::{
+    Ask, Check, Cx, Mode, Outcome, Programs, ReviewAsk, Reviewed, Said, Stop, Submitted, Verdict,
+};
 use machines::Machine;
-use machines::task::State;
+use machines::unit::State;
 use support::{
     GREETING, Harness, PanicAt, SessionPlan, ask, exited, greeting_checks, landing_checks,
     outcome_of, outcome_of_land, quiet_crashes,
 };
-use tracker::{Task, TaskId, Tracker};
+use tracker::{Tracker, Unit, UnitId};
 
 const SEEN: &str = "seen.txt";
 const GATHERED: &str = "the greeting read: hello\n";
@@ -29,7 +32,7 @@ fn gathers() -> u32 {
 
 fn gather_fix_and_gate(
     cx: &mut Cx<'_>,
-    task: &Task,
+    unit: &Unit,
 ) -> Result<Result<(lane::Workspace, lane::Checked), Outcome>, Stop> {
     let workspace = cx.workspace()?;
     let gathered = cx.gather(&workspace, "inputs.md", |workspace| {
@@ -37,12 +40,34 @@ fn gather_fix_and_gate(
         std::fs::read_to_string(workspace.path.join(GREETING))
             .map(|greeting| format!("the greeting read: {greeting}\n"))
     })?;
-    let mut asked = ask(&task.body);
+    let mut asked = ask(&unit.body);
     asked.read_first = vec![gathered];
-    let candidate = match outcome_of(cx.session(&workspace, &asked)?) {
-        Ok(outcome) => return Ok(Err(outcome)),
-        Err(Said::Done { candidate, .. }) => candidate,
-        Err(other) => unreachable!("{other:?}"),
+    let mut said = cx.session(&workspace, &asked)?;
+    let candidate = loop {
+        let (candidate, session) = match outcome_of(said) {
+            Ok(outcome) => return Ok(Err(outcome)),
+            Err(Said::Done {
+                candidate, session, ..
+            }) => (candidate, session),
+            Err(other) => unreachable!("{other:?}"),
+        };
+        let review = ReviewAsk {
+            prompt: String::from("Review the greeting."),
+            read_first: Vec::new(),
+            time_limit: SignedDuration::from_mins(10),
+            worker: None,
+        };
+        match cx.review(&workspace, &candidate, &review)? {
+            Reviewed::Pass { .. } => break candidate,
+            Reviewed::Fix { findings } => {
+                let fix = Ask {
+                    continues: Some(session),
+                    ..ask(&findings)
+                };
+                said = cx.session(&workspace, &fix)?;
+            }
+            Reviewed::NoVerdict { why } => return Ok(Err(Outcome::HandedBack { why })),
+        }
     };
     let mut gate = vec![Check::may_change([GREETING, SEEN]).unwrap()];
     gate.extend(greeting_checks());
@@ -55,15 +80,15 @@ fn gather_fix_and_gate(
     })
 }
 
-fn gather_fix_and_check(cx: &mut Cx<'_>, task: &Task) -> Result<Outcome, Stop> {
-    match gather_fix_and_gate(cx, task)? {
+fn gather_fix_and_check(cx: &mut Cx<'_>, unit: &Unit) -> Result<Outcome, Stop> {
+    match gather_fix_and_gate(cx, unit)? {
         Ok((workspace, checked)) => Ok(outcome_of_land(cx.land(&workspace, checked, &[])?)),
         Err(outcome) => Ok(outcome),
     }
 }
 
-fn gather_fix_and_hand_off(cx: &mut Cx<'_>, task: &Task) -> Result<Outcome, Stop> {
-    match gather_fix_and_gate(cx, task)? {
+fn gather_fix_and_hand_off(cx: &mut Cx<'_>, unit: &Unit) -> Result<Outcome, Stop> {
+    match gather_fix_and_gate(cx, unit)? {
         Ok((workspace, checked)) => Ok(Outcome::HandedOff(cx.hand_off(
             &workspace,
             checked,
@@ -79,14 +104,20 @@ fn world() -> Harness {
         .add(
             "fix the greeting",
             "Make the greeting say hello, world.",
-            "task",
+            "unit",
             lane::Clock::now(&*harness.clock),
         )
         .unwrap();
     harness.plan(SessionPlan {
         copies: vec![(String::from(".wf-gathered/inputs.md"), String::from(SEEN))],
-        ..SessionPlan::done("hello, world")
+        ..SessionPlan::done("hello, there")
     });
+    harness.plan(SessionPlan::says(
+        Submitted::Fix,
+        "the greeting must say hello, world",
+    ));
+    harness.plan(SessionPlan::done("hello, world"));
+    harness.plan(SessionPlan::says(Submitted::Pass, "the greeting is right"));
     harness.check_ends("suite", vec![exited(0)]);
     harness
 }
@@ -105,7 +136,7 @@ fn work(harness: &Harness, clock: &dyn lane::Clock, lands: Lands) -> Result<usiz
     let mut store = harness.store();
     let worked = lane::work(
         &mut harness.setup_on(&mut store, &harness.worker, clock),
-        &Programs::new().with("task", program),
+        &Programs::new().with("unit", program),
         Mode::UntilEmpty,
     )?
     .len();
@@ -175,13 +206,13 @@ fn laws(harness: &Harness, expected: &World, lands: Lands) -> Result<(), String>
         let lands: i64 = harness
             .sql()
             .query_row(
-                "SELECT count(*) FROM transition WHERE machine = 'task' AND event = 'land'",
+                "SELECT count(*) FROM transition WHERE machine = 'unit' AND event = 'land'",
                 [],
                 |row| row.get(0),
             )
             .unwrap();
         if lands != 1 {
-            return Err(format!("the task landed {lands} times"));
+            return Err(format!("the unit landed {lands} times"));
         }
     }
     let starts = harness.os.starts();
@@ -210,14 +241,14 @@ fn laws(harness: &Harness, expected: &World, lands: Lands) -> Result<(), String>
             jobs.len()
         ));
     }
-    let task = Tracker::new(&mut harness.store())
-        .show(TaskId(1))
+    let unit = Tracker::new(&mut harness.store())
+        .show(UnitId(1))
         .unwrap()
         .0;
-    if (task.state, task.attempt) != (State::Done, 1) {
+    if (unit.state, unit.attempt) != (State::Done, 1) {
         return Err(format!(
-            "the task is {} at attempt {}",
-            task.state, task.attempt
+            "the unit is {} at attempt {}",
+            unit.state, unit.attempt
         ));
     }
     let found = remote(harness);
@@ -237,7 +268,7 @@ fn laws(harness: &Harness, expected: &World, lands: Lands) -> Result<(), String>
         ],
     );
     if !left.is_empty() {
-        return Err(format!("refs of the finished task are left: {left}"));
+        return Err(format!("refs of the finished unit are left: {left}"));
     }
     let greeting = support::remote_file(harness, GREETING);
     if greeting != "hello, world" {
@@ -308,18 +339,27 @@ fn sweep(lands: Lands, inside: &[&str]) {
 fn a_crash_at_every_clock_read_resumes_to_the_same_landing() {
     sweep(
         Lands::InTheLane,
-        &["workspace", "gather", "session", "check", "rebase", "push"],
+        &[
+            "workspace",
+            "gather",
+            "session",
+            "review",
+            "check",
+            "rebase",
+            "push",
+        ],
     );
 }
 
 #[test]
-fn a_crash_at_every_clock_read_of_a_hand_off_and_its_lander_lands_the_task_once() {
+fn a_crash_at_every_clock_read_of_a_hand_off_and_its_lander_lands_the_unit_once() {
     sweep(
         Lands::ByTheLander,
         &[
             "workspace",
             "gather",
             "session",
+            "review",
             "check",
             "landing_workspace",
             "rebase",
@@ -330,7 +370,7 @@ fn a_crash_at_every_clock_read_of_a_hand_off_and_its_lander_lands_the_task_once(
 
 const BUILT: &str = "built.txt";
 
-fn build_and_finish(cx: &mut Cx<'_>, _task: &Task) -> Result<Outcome, Stop> {
+fn build_and_finish(cx: &mut Cx<'_>, _unit: &Unit) -> Result<Outcome, Stop> {
     let workspace = cx.workspace()?;
     let ran = cx.run(
         &workspace,
@@ -340,6 +380,7 @@ fn build_and_finish(cx: &mut Cx<'_>, _task: &Task) -> Result<Outcome, Stop> {
             time_limit: jiff::SignedDuration::from_mins(5),
             memory_max: None,
             memory_needed: None,
+            slots: Vec::new(),
         },
     )?;
     Ok(Outcome::Finished {
@@ -353,7 +394,7 @@ fn sessionless_world() -> Harness {
         .add(
             "build the site",
             "",
-            "task",
+            "unit",
             lane::Clock::now(&*harness.clock),
         )
         .unwrap();
@@ -368,7 +409,7 @@ fn work_sessionless(harness: &Harness, clock: &dyn lane::Clock) -> Result<usize,
     let mut store = harness.store();
     Ok(lane::work(
         &mut harness.setup_on(&mut store, &harness.worker, clock),
-        &Programs::new().with("task", build_and_finish),
+        &Programs::new().with("unit", build_and_finish),
         Mode::UntilEmpty,
     )?
     .len())
@@ -379,23 +420,23 @@ fn sessionless_laws(harness: &Harness, remote_before: &World) -> Result<(), Stri
     if builds != 1 {
         return Err(format!("the build ran {builds} times"));
     }
-    let task = Tracker::new(&mut harness.store())
-        .show(TaskId(1))
+    let unit = Tracker::new(&mut harness.store())
+        .show(UnitId(1))
         .unwrap()
         .0;
-    if (task.state, task.attempt) != (State::Done, 1) {
+    if (unit.state, unit.attempt) != (State::Done, 1) {
         return Err(format!(
-            "the task is {} at attempt {}",
-            task.state, task.attempt
+            "the unit is {} at attempt {}",
+            unit.state, unit.attempt
         ));
     }
     let found = remote(harness);
     if found.commits != remote_before.commits || found.tree != remote_before.tree {
         return Err(String::from("something landed on the remote"));
     }
-    let built = support::git(&harness.root, &["show", &format!("wf/task-1:{BUILT}")]);
+    let built = support::git(&harness.root, &["show", &format!("wf/unit-1:{BUILT}")]);
     if built != "built" {
-        return Err(format!("the task's branch holds {built:?}, not the build"));
+        return Err(format!("the unit's branch holds {built:?}, not the build"));
     }
     let effects = support::effects(harness);
     let kinds: Vec<&str> = effects
@@ -409,7 +450,7 @@ fn sessionless_laws(harness: &Harness, remote_before: &World) -> Result<(), Stri
 }
 
 #[test]
-fn a_crash_at_every_clock_read_of_a_sessionless_task_runs_its_command_once_and_keeps_its_work() {
+fn a_crash_at_every_clock_read_of_a_sessionless_unit_runs_its_command_once_and_keeps_its_work() {
     quiet_crashes();
     let baseline = sessionless_world();
     let before = remote(&baseline);

@@ -77,12 +77,12 @@ mod tests {
     #[test]
     fn a_diagram_whose_machine_is_gone_is_an_orphan() {
         let files = vec![
-            String::from("task.mmd"),
+            String::from("unit.mmd"),
             String::from("lane.mmd"),
-            String::from("task.png"),
+            String::from("unit.png"),
         ];
-        let orphans = without_a_machine(files, &["task", "job"]);
-        assert_eq!(orphans, vec!["lane.mmd", "task.png"]);
+        let orphans = without_a_machine(files, &["unit", "job"]);
+        assert_eq!(orphans, vec!["lane.mmd", "unit.png"]);
         assert_eq!(
             orphan_message(&orphans[0]),
             "machines/lane.mmd belongs to no machine: delete it"

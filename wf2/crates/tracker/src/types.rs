@@ -1,16 +1,16 @@
 use std::fmt::Display;
 
 use jiff::Timestamp;
-use machines::task::{Event, State};
+use machines::unit::{Event, State};
 use serde::de::DeserializeOwned;
 use serde::{Serialize, Serializer};
 use serde_json::Value;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize)]
 #[serde(transparent)]
-pub struct TaskId(pub i64);
+pub struct UnitId(pub i64);
 
-impl Display for TaskId {
+impl Display for UnitId {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(f, "{}", self.0)
     }
@@ -21,8 +21,8 @@ fn as_text<T: Display, S: Serializer>(value: &T, serializer: S) -> Result<S::Ok,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-pub struct Task {
-    pub id: TaskId,
+pub struct Unit {
+    pub id: UnitId,
     pub title: String,
     pub body: String,
     pub kind: String,
@@ -41,10 +41,10 @@ pub struct Task {
     pub priority: i64,
 }
 
-impl Task {
+impl Unit {
     pub fn payload<T: DeserializeOwned>(&self) -> Result<T, PayloadMisfit> {
         serde_path_to_error::deserialize(&self.payload).map_err(|error| PayloadMisfit {
-            task: self.id,
+            unit: self.id,
             title: self.title.clone(),
             expected: std::any::type_name::<T>(),
             field: error.path().to_string(),
@@ -55,10 +55,10 @@ impl Task {
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 #[error(
-    "task {task} {title:?}: its payload does not fit {expected}: at {field}: {why}; the payload is fixed at add, so drop the task and add it again with a payload that fits"
+    "unit {unit} {title:?}: its payload does not fit {expected}: at {field}: {why}; the payload is fixed at add, so drop the unit and add it again with a payload that fits"
 )]
 pub struct PayloadMisfit {
-    pub task: TaskId,
+    pub unit: UnitId,
     pub title: String,
     pub expected: &'static str,
     pub field: String,
@@ -67,15 +67,15 @@ pub struct PayloadMisfit {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Ensured {
-    Added(TaskId),
-    Exists(Box<Task>),
+    Added(UnitId),
+    Exists(Box<Unit>),
 }
 
 impl Ensured {
-    pub fn id(&self) -> TaskId {
+    pub fn id(&self) -> UnitId {
         match self {
             Ensured::Added(id) => *id,
-            Ensured::Exists(task) => task.id,
+            Ensured::Exists(unit) => unit.id,
         }
     }
 }
@@ -152,7 +152,7 @@ impl Display for CandidateId {
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct Candidate {
     pub id: CandidateId,
-    pub task: TaskId,
+    pub unit: UnitId,
     pub attempt: u32,
     pub commit: String,
     pub base: String,
@@ -163,6 +163,7 @@ pub struct Candidate {
     pub landed: Option<String>,
     pub put_backs: u32,
     pub steps_from: Option<u32>,
+    pub broken_base: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -175,14 +176,14 @@ pub struct HandOff {
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct Taken {
-    pub task: Task,
+    pub unit: Unit,
     pub candidate: Candidate,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Transition {
     pub id: i64,
-    pub task: TaskId,
+    pub unit: UnitId,
     pub at: Timestamp,
     #[serde(serialize_with = "as_text")]
     pub from: State,
@@ -197,7 +198,7 @@ pub struct Transition {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Claim {
-    pub task: Task,
+    pub unit: Unit,
     pub attempt: u32,
 }
 
@@ -213,6 +214,9 @@ pub enum Wait {
     OnlyOtherLabels {
         queued: u32,
     },
+    NothingFits {
+        queued: u32,
+    },
 }
 
 impl Display for Wait {
@@ -221,21 +225,21 @@ impl Display for Wait {
             Wait::Empty => write!(f, "nothing queued"),
             Wait::QueueFull => write!(
                 f,
-                "the landing queue is full: tasks wait until the lander takes some"
+                "the landing queue is full: units wait until the lander takes some"
             ),
             Wait::Blocked {
                 in_flight: 0,
                 open_questions,
             } if open_questions.is_empty() => write!(
                 f,
-                "every queued task waits on a need that only the owner can meet now: requeue, unpark or add the task it needs (tracker list shows what each waits on)"
+                "every queued unit waits on a need that only the owner can meet now: requeue, unpark or add the unit it needs (tracker list shows what each waits on)"
             ),
             Wait::Blocked {
                 in_flight: 0,
                 open_questions,
             } => write!(
                 f,
-                "every queued task waits on a need that only the owner can meet now: answer or withdraw {}, or requeue, unpark or add the task it needs (tracker list shows what each waits on)",
+                "every queued unit waits on a need that only the owner can meet now: answer or withdraw {}, or requeue, unpark or add the unit it needs (tracker list shows what each waits on)",
                 listed(open_questions)
             ),
             Wait::Blocked {
@@ -243,19 +247,23 @@ impl Display for Wait {
                 open_questions,
             } if open_questions.is_empty() => write!(
                 f,
-                "every queued task waits on a need: {in_flight} tasks being worked or landed may meet some"
+                "every queued unit waits on a need: {in_flight} units being worked or landed may meet some"
             ),
             Wait::Blocked {
                 in_flight,
                 open_questions,
             } => write!(
                 f,
-                "every queued task waits on a need: {in_flight} tasks being worked or landed may meet some, and the owner can answer or withdraw {}",
+                "every queued unit waits on a need: {in_flight} units being worked or landed may meet some, and the owner can answer or withdraw {}",
                 listed(open_questions)
             ),
             Wait::OnlyOtherLabels { queued } => write!(
                 f,
-                "{queued} tasks are queued, none with labels this lane takes: a lane with other --only or --not works them"
+                "{queued} units are queued, none with labels this lane takes: a lane with other --only or --not works them"
+            ),
+            Wait::NothingFits { queued } => write!(
+                f,
+                "{queued} units are queued, none expected to finish before the run's stop time: a later stop time (up --until) lets them be claimed"
             ),
         }
     }
@@ -340,14 +348,14 @@ impl std::str::FromStr for QuestionRef {
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum On {
-    Task(TaskId),
+    Unit(UnitId),
     Question(QuestionRef),
 }
 
 impl Display for On {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            On::Task(id) => write!(f, "task {id}"),
+            On::Unit(id) => write!(f, "unit {id}"),
             On::Question(question) => write!(f, "{question}"),
         }
     }
@@ -365,9 +373,9 @@ impl std::str::FromStr for On {
                 "gates are questions now: write {QUESTION_PREFIX}{name} for the gate {name}"
             ));
         }
-        text.parse().map(|id| On::Task(TaskId(id))).map_err(|_| {
+        text.parse().map(|id| On::Unit(UnitId(id))).map_err(|_| {
             format!(
-                "{text:?} is neither a task id such as 4 nor a question such as {QUESTION_PREFIX}api-review or {QUESTION_PREFIX}7"
+                "{text:?} is neither a unit id such as 4 nor a question such as {QUESTION_PREFIX}api-review or {QUESTION_PREFIX}7"
             )
         })
     }
@@ -392,8 +400,8 @@ impl Display for Resolved {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Needed {
-    Task {
-        id: TaskId,
+    Unit {
+        id: UnitId,
         title: String,
         #[serde(serialize_with = "as_text")]
         state: State,
@@ -409,14 +417,14 @@ pub enum Needed {
 impl Needed {
     pub fn met(&self) -> bool {
         match self {
-            Needed::Task { state, .. } => *state == State::Done,
+            Needed::Unit { state, .. } => *state == State::Done,
             Needed::Question { resolved, .. } => resolved.is_some(),
         }
     }
 
     pub fn on(&self) -> On {
         match self {
-            Needed::Task { id, .. } => On::Task(*id),
+            Needed::Unit { id, .. } => On::Unit(*id),
             Needed::Question { id, name, .. } => On::Question(question_ref(*id, name.as_deref())),
         }
     }
@@ -431,7 +439,7 @@ pub(crate) fn question_ref(id: QuestionId, name: Option<&str>) -> QuestionRef {
 impl Display for Needed {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Needed::Task { id, title, state } => write!(f, "{title:?} (task {id}, {state})"),
+            Needed::Unit { id, title, state } => write!(f, "{title:?} (unit {id}, {state})"),
             Needed::Question {
                 id,
                 name,
@@ -451,7 +459,7 @@ impl Display for Needed {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Need {
-    pub task: TaskId,
+    pub unit: UnitId,
     pub on: Needed,
     pub met: bool,
 }
@@ -498,7 +506,7 @@ impl std::str::FromStr for QuestionOption {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 pub struct AskedBy {
-    pub task: TaskId,
+    pub unit: UnitId,
     pub attempt: u32,
 }
 
@@ -584,13 +592,13 @@ pub struct NewQuestion<'a> {
     pub options: &'a [QuestionOption],
     pub default: Option<&'a str>,
     pub asked_by: Option<AskedBy>,
-    pub blocks: &'a [TaskId],
+    pub blocks: &'a [UnitId],
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Settled {
     pub question: Question,
-    pub released: Vec<Task>,
+    pub released: Vec<Unit>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -625,7 +633,7 @@ impl Display for Asking {
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub struct NewTask<'a> {
+pub struct NewUnit<'a> {
     pub title: &'a str,
     pub body: &'a str,
     pub kind: &'a str,

@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 use jiff::SignedDuration;
@@ -6,10 +6,12 @@ use rusqlite::{OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 
 use crate::check::RunCheck;
+use crate::claude::PermissionMode;
 use crate::gather::{Gathered, read_first_section};
 use crate::submit::Submitted;
 use crate::tools::{READ_INPUTS_TOOL, RUN_CHECK_TOOL, SUBMIT_TOOL, served_name};
-use crate::wait::{Launch, Watch, ended_in_words};
+use crate::usage::{RateLimits, USAGE_LIMIT_ENDED, take_limit_hit};
+use crate::wait::{Launch, Waited, Watch, ended_in_words};
 use crate::workspace::Workspace;
 use crate::{Cx, Error, Stop};
 
@@ -20,10 +22,65 @@ pub struct Ask {
     pub memory_max: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub memory_needed: Option<u64>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub slots: Vec<String>,
     pub may_run: Vec<RunCheck>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub read_first: Vec<Gathered>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub worker: Option<WorkerChoice>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub continues: Option<SessionRef>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub silent_after: Option<SignedDuration>,
 }
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WorkerChoice {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub permission_mode: Option<PermissionMode>,
+}
+
+impl WorkerChoice {
+    pub fn model(model: &str) -> WorkerChoice {
+        WorkerChoice {
+            model: Some(model.to_owned()),
+            permission_mode: None,
+        }
+    }
+
+    pub fn read_only(self) -> WorkerChoice {
+        WorkerChoice {
+            permission_mode: Some(PermissionMode::ReadOnly),
+            ..self
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SessionRef {
+    id: String,
+}
+
+impl SessionRef {
+    pub fn id(&self) -> &str {
+        &self.id
+    }
+
+    pub(crate) fn of(id: String) -> SessionRef {
+        SessionRef { id }
+    }
+}
+
+impl Ask {
+    pub fn silence_limit(&self) -> SignedDuration {
+        self.silent_after.unwrap_or(DEFAULT_SILENT_AFTER)
+    }
+}
+
+pub const DEFAULT_SILENT_AFTER: SignedDuration = SignedDuration::from_mins(30);
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Candidate {
@@ -45,15 +102,19 @@ pub enum Said {
     Done {
         candidate: Candidate,
         report: String,
+        session: SessionRef,
     },
     Cant {
         why: String,
+        session: SessionRef,
     },
     Needs {
         question: String,
+        session: SessionRef,
     },
     HandsBack {
         why: String,
+        session: SessionRef,
     },
     Silent,
     Lost {
@@ -72,6 +133,16 @@ impl Said {
             Said::Lost { .. } => "lost",
         }
     }
+
+    pub fn session(&self) -> Option<&SessionRef> {
+        match self {
+            Said::Done { session, .. }
+            | Said::Cant { session, .. }
+            | Said::Needs { session, .. }
+            | Said::HandsBack { session, .. } => Some(session),
+            Said::Silent | Said::Lost { .. } => None,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -85,16 +156,17 @@ enum SaidRecord {
     Lost { how: String },
 }
 
-impl From<SaidRecord> for Said {
-    fn from(record: SaidRecord) -> Said {
-        match record {
+impl SaidRecord {
+    fn said(self, session: SessionRef) -> Said {
+        match self {
             SaidRecord::Done { commit, report } => Said::Done {
                 candidate: Candidate::of(commit),
                 report,
+                session,
             },
-            SaidRecord::Cant { why } => Said::Cant { why },
-            SaidRecord::Needs { question } => Said::Needs { question },
-            SaidRecord::HandsBack { why } => Said::HandsBack { why },
+            SaidRecord::Cant { why } => Said::Cant { why, session },
+            SaidRecord::Needs { question } => Said::Needs { question, session },
+            SaidRecord::HandsBack { why } => Said::HandsBack { why, session },
             SaidRecord::Silent => Said::Silent,
             SaidRecord::Lost { how } => Said::Lost { how },
         }
@@ -132,13 +204,51 @@ impl SaidRecord {
     }
 }
 
+pub(crate) struct WorkerAsk<'a> {
+    pub prompt: &'a dyn Fn(bool) -> String,
+    pub time_limit: SignedDuration,
+    pub memory_max: Option<u64>,
+    pub memory_needed: Option<u64>,
+    pub slots: &'a [String],
+    pub may_run: &'a [RunCheck],
+    pub silent_after: SignedDuration,
+    pub choice: WorkerChoice,
+    pub continues: Option<&'a SessionRef>,
+}
+
+pub(crate) struct Worked {
+    pub waited: Waited,
+    pub submitted: Option<(Submitted, String)>,
+    pub session: SessionStart,
+    pub limit_ended: Option<String>,
+}
+
+impl Worked {
+    pub fn ended_well(&self) -> bool {
+        !self.waited.timed_out
+            && self
+                .waited
+                .job
+                .ending
+                .as_ref()
+                .is_some_and(jobs::Ending::succeeded)
+    }
+}
+
+pub fn fresh_session_id(store: uuid::Uuid, effect: i64) -> String {
+    let effect = u128::from(effect.unsigned_abs() & 0x0000_ffff_ffff_ffff);
+    uuid::Uuid::from_u128(store.as_u128() ^ effect)
+        .hyphenated()
+        .to_string()
+}
+
 pub fn left_work_message(
-    task: tracker::TaskId,
+    unit: tracker::UnitId,
     title: &str,
     attempt: u32,
     how_it_ended: &str,
 ) -> String {
-    format!("task {task}: {title}\n\nWork left by attempt {attempt}, {how_it_ended}.")
+    format!("unit {unit}: {title}\n\nWork left by attempt {attempt}, {how_it_ended}.")
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -148,6 +258,8 @@ struct SessionRecord {
     job: i64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     kept: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    session: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -179,6 +291,22 @@ pub struct SessionEnv {
     pub may_run: Vec<RunCheck>,
     pub workspace: PathBuf,
     pub tools_command: Option<Vec<String>>,
+    pub choice: WorkerChoice,
+    pub session: SessionStart,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SessionStart {
+    Fresh { id: String },
+    Continues { id: String },
+}
+
+impl SessionStart {
+    pub fn id(&self) -> &str {
+        match self {
+            SessionStart::Fresh { id } | SessionStart::Continues { id } => id,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -193,11 +321,13 @@ pub struct Transcript {
     pub turns: Option<u32>,
     pub duration_ms: Option<u64>,
     pub tools: Vec<ToolCall>,
+    pub rate_limits: RateLimits,
+    pub limit_ended: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy)]
 pub struct SessionEnded<'a> {
-    pub task: tracker::TaskId,
+    pub unit: tracker::UnitId,
     pub attempt: u32,
     pub job: jobs::JobId,
     pub workspace: &'a Path,
@@ -210,9 +340,10 @@ pub fn log_session_ended(ended: &SessionEnded<'_>) {
     let transcript = ended.transcript;
     tracing::info!(
         name: "session.ended",
-        task = ended.task.0,
+        unit = ended.unit.0,
         attempt = ended.attempt,
         said = ended.said.name(),
+        session = ended.said.session().map(SessionRef::id),
         job = ended.job.0,
         workspace = %ended.workspace.display(),
         submit = shell_join(ended.submit_command),
@@ -225,7 +356,7 @@ pub fn log_session_ended(ended: &SessionEnded<'_>) {
     for (n, tool) in transcript.tools.iter().enumerate() {
         tracing::debug!(
             name: "session.tool",
-            task = ended.task.0,
+            unit = ended.unit.0,
             attempt = ended.attempt,
             job = ended.job.0,
             n,
@@ -239,8 +370,18 @@ pub fn log_session_ended(ended: &SessionEnded<'_>) {
 pub trait Worker {
     fn command(&self, prompt: &str, env: &SessionEnv) -> Vec<String>;
     fn read(&self, output: &Path) -> Transcript;
+    fn hear(&self, _line: &str, _open_calls: &mut BTreeSet<String>) {}
+    fn rate_limits(&self, _line: &str) -> RateLimits {
+        RateLimits::default()
+    }
+    fn follows_tool_calls(&self) -> bool {
+        false
+    }
     fn speaks_mcp(&self) -> bool {
         false
+    }
+    fn can_continue(&self, _id: &str, _workspace: &Path) -> Result<(), String> {
+        Err(String::from("this worker cannot continue a session"))
     }
 }
 
@@ -325,7 +466,7 @@ pub fn prompt_with_footer(prompt: &str, submit_command: &[String]) -> String {
 }
 
 pub const WF_STATE_DIR: &str = "WF_STATE_DIR";
-pub const WF_TASK: &str = "WF_TASK";
+pub const WF_UNIT: &str = "WF_UNIT";
 pub const WF_ATTEMPT: &str = "WF_ATTEMPT";
 pub const WF_EFFECT: &str = "WF_EFFECT";
 pub const WF_PROMPT_FILE: &str = "WF_PROMPT_FILE";
@@ -337,7 +478,9 @@ impl Cx<'_> {
         let record: SessionRecord = self.step("session", ask, |cx, in_flight| {
             cx.run_session(workspace, ask, in_flight)
         })?;
-        Ok(record.said.into())
+        self.unless_called_off()?;
+        let session = SessionRef::of(record.session.unwrap_or_default());
+        Ok(record.said.said(session))
     }
 
     pub fn previous_attempt(&self) -> Result<Option<PreviousAttempt>, Stop> {
@@ -346,9 +489,9 @@ impl Cx<'_> {
             .sql()
             .query_row(
                 "SELECT id, attempt, result FROM effect
-                 WHERE task = ?1 AND attempt < ?2 AND kind = 'session' AND result IS NOT NULL
+                 WHERE unit = ?1 AND attempt < ?2 AND kind = 'session' AND result IS NOT NULL
                  ORDER BY attempt DESC, seq DESC LIMIT 1",
-                params![self.task.id.0, self.attempt],
+                params![self.unit.id.0, self.attempt],
                 |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
             )
             .optional()
@@ -370,7 +513,81 @@ impl Cx<'_> {
         ask: &Ask,
         in_flight: crate::journal::InFlight,
     ) -> Result<SessionRecord, Stop> {
-        let job = match self.found_by_tag(in_flight.seq)? {
+        let asked = format!("{}{}", ask.prompt, read_first_section(&ask.read_first));
+        let worked = self.run_worker(
+            &workspace.path,
+            &WorkerAsk {
+                prompt: &|tools| match tools {
+                    true => prompt_with_tools_footer(&asked, ask),
+                    false => prompt_with_footer(&asked, &self.settings.submit_command),
+                },
+                time_limit: ask.time_limit,
+                memory_max: ask.memory_max,
+                memory_needed: ask.memory_needed,
+                slots: &ask.slots,
+                may_run: &ask.may_run,
+                silent_after: ask.silence_limit(),
+                choice: ask.worker.clone().unwrap_or_default(),
+                continues: ask.continues.as_ref(),
+            },
+            in_flight,
+        )?;
+        let waited = &worked.waited;
+        let said = match worked.submitted {
+            Some((Submitted::Done, report)) => {
+                let git = self.git();
+                let message = format!("{}\n\n{report}", self.commit_subject());
+                git.commit_all(&workspace.path, &message)
+                    .map_err(Error::from)?;
+                SaidRecord::Done {
+                    commit: git.head(&workspace.path).map_err(Error::from)?,
+                    report,
+                }
+            }
+            Some((Submitted::Cant, why)) => SaidRecord::Cant { why },
+            Some((Submitted::Needs, question)) => SaidRecord::Needs { question },
+            Some((Submitted::HandsBack, why)) => SaidRecord::HandsBack { why },
+            Some((other @ (Submitted::Pass | Submitted::Fix), report)) => SaidRecord::Lost {
+                how: format!(
+                    "submitted {}, an outcome of a review, not of a session: {report}",
+                    other.stored()
+                ),
+            },
+            None if worked.limit_ended.is_some() => SaidRecord::Lost {
+                how: format!(
+                    "{USAGE_LIMIT_ENDED}: {}",
+                    worked.limit_ended.as_deref().unwrap_or_default()
+                ),
+            },
+            None if worked.waited.silent || worked.ended_well() => SaidRecord::Silent,
+            None => SaidRecord::Lost {
+                how: ended_in_words(waited, ask.time_limit),
+            },
+        };
+        let kept = match &said {
+            SaidRecord::Done { .. } => None,
+            left => self.keep_left_work(workspace, &left.ended_in_words())?,
+        };
+        let record = SessionRecord {
+            said,
+            job: waited.job.id.0,
+            kept,
+            session: Some(worked.session.id().to_owned()),
+        };
+        self.log_session(&record, &waited.job);
+        Ok(record)
+    }
+
+    pub(crate) fn run_worker(
+        &mut self,
+        dir: &Path,
+        ask: &WorkerAsk<'_>,
+        in_flight: crate::journal::InFlight,
+    ) -> Result<Worked, Stop> {
+        let found = self.found_by_tag(in_flight.seq)?;
+        let session = self.session_start(dir, ask.continues, in_flight.effect, found.as_ref());
+        let resumed = found.is_some();
+        let job = match found {
             Some(job) => job,
             None => {
                 let tools_command = self
@@ -378,16 +595,14 @@ impl Cx<'_> {
                     .tools_command
                     .clone()
                     .filter(|_| self.worker.speaks_mcp());
-                let asked = format!("{}{}", ask.prompt, read_first_section(&ask.read_first));
-                let prompt = match tools_command {
-                    Some(_) => prompt_with_tools_footer(&asked, ask),
-                    None => prompt_with_footer(&asked, &self.settings.submit_command),
-                };
+                let prompt = (ask.prompt)(tools_command.is_some());
                 let env = SessionEnv {
                     submit_command: self.settings.submit_command.clone(),
-                    may_run: ask.may_run.clone(),
-                    workspace: workspace.path.clone(),
+                    may_run: ask.may_run.to_vec(),
+                    workspace: dir.to_path_buf(),
                     tools_command,
+                    choice: ask.choice.clone(),
+                    session: session.clone(),
                 };
                 let command = self.worker.command(&prompt, &env);
                 let prompt_file = self.write_prompt(in_flight.seq, &prompt)?;
@@ -396,7 +611,7 @@ impl Cx<'_> {
                         String::from(WF_STATE_DIR),
                         self.state_dir.to_string_lossy().into_owned(),
                     ),
-                    (String::from(WF_TASK), self.task.id.to_string()),
+                    (String::from(WF_UNIT), self.unit.id.to_string()),
                     (String::from(WF_ATTEMPT), self.attempt.to_string()),
                     (String::from(WF_EFFECT), in_flight.effect.to_string()),
                     (
@@ -412,10 +627,11 @@ impl Cx<'_> {
                     in_flight.seq,
                     Launch {
                         command,
-                        dir: &workspace.path,
+                        dir,
                         env: vars,
                         memory_max: ask.memory_max,
                         memory_needed: ask.memory_needed,
+                        slots: ask.slots.to_vec(),
                     },
                 )?
             }
@@ -425,59 +641,110 @@ impl Cx<'_> {
             ask.time_limit,
             Some(Watch {
                 effect: in_flight.effect,
-                checks: &ask.may_run,
+                checks: ask.may_run,
+                silent_after: ask.silent_after,
+                resumed,
             }),
         )?;
         let submitted = self.submission(in_flight.effect)?;
-        let said = match submitted {
-            Some((Submitted::Done, report)) => {
-                let git = self.git();
-                let message = format!("{}\n\n{report}", self.commit_subject());
-                git.commit_all(&workspace.path, &message)
-                    .map_err(Error::from)?;
-                SaidRecord::Done {
-                    commit: git.head(&workspace.path).map_err(Error::from)?,
-                    report,
-                }
-            }
-            Some((Submitted::Cant, why)) => SaidRecord::Cant { why },
-            Some((Submitted::Needs, question)) => SaidRecord::Needs { question },
-            Some((Submitted::HandsBack, why)) => SaidRecord::HandsBack { why },
-            None if !waited.timed_out
-                && waited
-                    .job
-                    .ending
-                    .as_ref()
-                    .is_some_and(jobs::Ending::succeeded) =>
-            {
-                SaidRecord::Silent
-            }
-            None => SaidRecord::Lost {
-                how: ended_in_words(&waited, ask.time_limit),
+        let transcript = self.worker.read(&waited.job.spec.output);
+        let now = self.clock.now();
+        let ended_at = waited.job.ended_at.unwrap_or(now).min(now);
+        self.take_reading(&transcript.rate_limits, ended_at);
+        let limit_ended = transcript.limit_ended.filter(|_| submitted.is_none());
+        if let Some(words) = &limit_ended {
+            self.limit_ended(words, ended_at)?;
+        }
+        Ok(Worked {
+            waited,
+            submitted,
+            session,
+            limit_ended,
+        })
+    }
+
+    fn limit_ended(&mut self, words: &str, now: jiff::Timestamp) -> Result<(), Stop> {
+        if let Some(path) = &self.settings.usage_file
+            && let Err(error) = take_limit_hit(path, words, now)
+        {
+            tracing::warn!(name: "usage.not_kept", path = %path.display(), why = %error, "usage.not_kept");
+        }
+        if self.fence != crate::Fence::Claim {
+            return Ok(());
+        }
+        tracker::Runs::new(self.store)
+            .do_not_count(
+                self.unit.id,
+                self.attempt,
+                &format!("{USAGE_LIMIT_ENDED}: {words}"),
+                now,
+            )
+            .map_err(Error::from)?;
+        Ok(())
+    }
+
+    pub(crate) fn unless_called_off(&self) -> Result<(), Stop> {
+        if self.fence != crate::Fence::Claim {
+            return Ok(());
+        }
+        match tracker::not_counted(self.store.sql(), self.unit.id, self.attempt)
+            .map_err(Error::from)?
+        {
+            Some(why) => Err(Stop::CalledOff { why }),
+            None => Ok(()),
+        }
+    }
+
+    fn session_start(
+        &self,
+        dir: &Path,
+        continues: Option<&SessionRef>,
+        effect: i64,
+        launched: Option<&jobs::Job>,
+    ) -> SessionStart {
+        let fresh = SessionStart::Fresh {
+            id: fresh_session_id(self.store.id(), effect),
+        };
+        let Some(earlier) = continues else {
+            return fresh;
+        };
+        if let Some(job) = launched {
+            return match job.spec.command.iter().any(|arg| arg == earlier.id()) {
+                true => SessionStart::Continues {
+                    id: earlier.id().to_owned(),
+                },
+                false => fresh,
+            };
+        }
+        match self.worker.can_continue(earlier.id(), dir) {
+            Ok(()) => SessionStart::Continues {
+                id: earlier.id().to_owned(),
             },
-        };
-        let kept = match &said {
-            SaidRecord::Done { .. } => None,
-            left => self.keep_left_work(workspace, &left.ended_in_words())?,
-        };
-        let record = SessionRecord {
-            said,
-            job: waited.job.id.0,
-            kept,
-        };
-        self.log_session(&record, &waited.job);
-        Ok(record)
+            Err(why) => {
+                tracing::info!(
+                    name: "session.fresh_instead",
+                    unit = self.unit.id.0,
+                    attempt = self.attempt,
+                    effect,
+                    continues = earlier.id(),
+                    session = fresh.id(),
+                    why,
+                    "session.fresh_instead"
+                );
+                fresh
+            }
+        }
     }
 
     pub(crate) fn commit_subject(&self) -> String {
-        format!("task {}: {}", self.task.id, self.task.title)
+        format!("unit {}: {}", self.unit.id, self.unit.title)
     }
 
     fn keep_left_work(&self, workspace: &Workspace, ended: &str) -> Result<Option<String>, Error> {
         let git = self.git();
         let message = left_work_message(
-            self.task.id,
-            &self.task.title,
+            self.unit.id,
+            &self.unit.title,
             self.attempt,
             &format!("whose session ended {ended}"),
         );
@@ -527,12 +794,15 @@ impl Cx<'_> {
     fn log_session(&self, record: &SessionRecord, job: &jobs::Job) {
         let transcript = self.worker.read(&job.spec.output);
         log_session_ended(&SessionEnded {
-            task: self.task.id,
+            unit: self.unit.id,
             attempt: self.attempt,
             job: job.id,
             workspace: &job.spec.dir,
             submit_command: &self.settings.submit_command,
-            said: &record.said.clone().into(),
+            said: &record
+                .said
+                .clone()
+                .said(SessionRef::of(record.session.clone().unwrap_or_default())),
             transcript: &transcript,
         });
     }
@@ -552,14 +822,19 @@ mod tests {
             time_limit: SignedDuration::from_mins(10),
             memory_max: None,
             memory_needed: None,
+            slots: Vec::new(),
             may_run: vec![RunCheck {
                 name: String::from("tests"),
                 command: vec![String::from("cargo"), String::from("test")],
                 time_limit: SignedDuration::from_mins(5),
                 memory_max: None,
                 memory_needed: None,
+                slots: Vec::new(),
             }],
             read_first: Vec::new(),
+            worker: None,
+            continues: None,
+            silent_after: None,
         };
         let prompt = prompt_with_tools_footer("Fix it.", &ask);
         assert!(prompt.starts_with("Fix it.\n\n---\n"), "{prompt}");

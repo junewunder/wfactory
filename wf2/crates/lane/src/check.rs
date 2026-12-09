@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::journal::InFlight;
-use crate::session::{Candidate, WF_ATTEMPT, WF_STATE_DIR, WF_TASK};
+use crate::session::{Candidate, WF_ATTEMPT, WF_STATE_DIR, WF_UNIT};
 use crate::wait::{Launch, run_ms};
 use crate::workspace::Workspace;
 use crate::{Cx, Error, Stop};
@@ -34,6 +34,8 @@ pub struct RunCheck {
     pub memory_max: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub memory_needed: Option<u64>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub slots: Vec<String>,
 }
 
 pub const MAY_CHANGE_CHECK: &str = "may change";
@@ -218,19 +220,25 @@ struct CheckInput<'a> {
     memory_max: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     memory_needed: Option<u64>,
+    #[serde(skip_serializing_if = "<[String]>::is_empty")]
+    slots: &'a [String],
     commit: &'a str,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-struct CheckRecord {
+pub(crate) struct CheckRecord {
+    #[serde(default)]
+    pub(crate) check: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) tree: Option<String>,
     #[serde(flatten)]
-    judged: Judged,
+    pub(crate) judged: Judged,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     job: Option<i64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     reused_from: Option<i64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    output_tail: Option<String>,
+    pub(crate) output_tail: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     diffed_from: Option<String>,
 }
@@ -280,7 +288,7 @@ impl Cx<'_> {
         }))
     }
 
-    fn check_by_running(
+    pub(crate) fn check_by_running(
         &mut self,
         workspace: &Workspace,
         candidate: &Candidate,
@@ -292,6 +300,7 @@ impl Cx<'_> {
             time_limit: check.time_limit,
             memory_max: check.memory_max,
             memory_needed: check.memory_needed,
+            slots: &check.slots,
             commit: candidate.commit(),
         };
         self.step("check", &input, |cx, in_flight| {
@@ -332,6 +341,8 @@ impl Cx<'_> {
                 .map(String::from)
                 .collect();
             let record = CheckRecord {
+                check: String::from(MAY_CHANGE_CHECK),
+                tree: Some(cx.tree_of(candidate.commit())?),
                 diffed_from: Some(diffed_from),
                 ..judge_changes(may_change, &changed)
             };
@@ -340,7 +351,7 @@ impl Cx<'_> {
         })
     }
 
-    fn own_changes_start(&self, base: &str, commit: &str) -> Result<String, Error> {
+    pub(crate) fn own_changes_start(&self, base: &str, commit: &str) -> Result<String, Error> {
         let git = self.git();
         let root = &self.repo.root;
         let tracking = format!("refs/remotes/{}/{}", self.repo.remote, self.repo.branch);
@@ -368,6 +379,8 @@ impl Cx<'_> {
                     && git.is_clean(&workspace.path).map_err(Error::from)?;
                 if !at_candidate {
                     let record = CheckRecord {
+                        check: check.name.clone(),
+                        tree: Some(self.tree_of(candidate.commit())?),
                         judged: Judged::NoVerdict {
                             why: String::from(NOT_AT_CANDIDATE),
                         },
@@ -382,7 +395,7 @@ impl Cx<'_> {
                 if let Some(effect) = self.passed_before(check, candidate)? {
                     tracing::info!(
                         name: "check.reused",
-                        task = self.task.id.0,
+                        unit = self.unit.id.0,
                         attempt = self.attempt,
                         check = check.name,
                         commit = candidate.commit(),
@@ -390,6 +403,8 @@ impl Cx<'_> {
                         "check.reused"
                     );
                     return Ok(CheckRecord {
+                        check: check.name.clone(),
+                        tree: Some(self.tree_of(candidate.commit())?),
                         judged: Judged::Pass,
                         job: None,
                         reused_from: Some(effect),
@@ -405,6 +420,7 @@ impl Cx<'_> {
                         env: self.whose_job(),
                         memory_max: check.memory_max,
                         memory_needed: check.memory_needed,
+                        slots: check.slots.clone(),
                     },
                 )?
             }
@@ -425,6 +441,8 @@ impl Cx<'_> {
             _ => None,
         };
         let record = CheckRecord {
+            check: check.name.clone(),
+            tree: Some(self.tree_of(candidate.commit())?),
             judged,
             job: Some(waited.job.id.0),
             reused_from: None,
@@ -435,13 +453,20 @@ impl Cx<'_> {
         Ok(record)
     }
 
+    pub(crate) fn tree_of(&self, commit: &str) -> Result<String, Error> {
+        Ok(self.git().run(
+            &self.repo.root,
+            &["rev-parse", &format!("{commit}^{{tree}}")],
+        )?)
+    }
+
     pub(crate) fn whose_job(&self) -> BTreeMap<String, String> {
         BTreeMap::from([
             (
                 String::from(WF_STATE_DIR),
                 self.state_dir.to_string_lossy().into_owned(),
             ),
-            (String::from(WF_TASK), self.task.id.to_string()),
+            (String::from(WF_UNIT), self.unit.id.to_string()),
             (String::from(WF_ATTEMPT), self.attempt.to_string()),
         ])
     }
@@ -452,9 +477,9 @@ impl Cx<'_> {
             .sql()
             .prepare(
                 "SELECT id, input, result FROM effect
-                 WHERE task = ?1 AND kind = 'check' AND result IS NOT NULL ORDER BY id",
+                 WHERE unit = ?1 AND kind = 'check' AND result IS NOT NULL ORDER BY id",
             )?
-            .query_map(params![self.task.id.0], |row| {
+            .query_map(params![self.unit.id.0], |row| {
                 Ok((row.get(0)?, row.get(1)?, row.get(2)?))
             })?
             .collect::<Result<_, _>>()?;
@@ -480,7 +505,7 @@ impl Cx<'_> {
     fn log_check(&self, check: &str, record: &CheckRecord, run_ms: i64) {
         tracing::info!(
             name: "check.ended",
-            task = self.task.id.0,
+            unit = self.unit.id.0,
             attempt = self.attempt,
             check,
             verdict = record.judged.name(),
@@ -493,7 +518,7 @@ impl Cx<'_> {
 
 pub fn outside_what_it_may_change(outside: &[&str]) -> String {
     format!(
-        "changed files outside what this task may change: {}. Undo those changes, or if the task really needs them, say so with `submit --outcome needs` so it can be split",
+        "changed files outside what this unit may change: {}. Undo those changes, or if the unit really needs them, say so with `submit --outcome needs` so it can be split",
         outside.join(", ")
     )
 }
@@ -502,6 +527,8 @@ fn judge_changes(may_change: &MayChange, changed: &[String]) -> CheckRecord {
     let outside = may_change.outside(changed);
     if outside.is_empty() {
         return CheckRecord {
+            check: String::new(),
+            tree: None,
             judged: Judged::Pass,
             job: None,
             reused_from: None,
@@ -509,15 +536,17 @@ fn judge_changes(may_change: &MayChange, changed: &[String]) -> CheckRecord {
             diffed_from: None,
         };
     }
-    let mut listed = String::from("Changed outside what this task may change:\n");
+    let mut listed = String::from("Changed outside what this unit may change:\n");
     for path in &outside {
         listed.push_str(&format!("  {path}\n"));
     }
-    listed.push_str("This task may change only:\n");
+    listed.push_str("This unit may change only:\n");
     for pattern in may_change.patterns() {
         listed.push_str(&format!("  {pattern}\n"));
     }
     CheckRecord {
+        check: String::new(),
+        tree: None,
         judged: Judged::Fail {
             exit: None,
             why: outside_what_it_may_change(&outside),
@@ -588,6 +617,7 @@ mod tests {
             time_limit: check.time_limit,
             memory_max: None,
             memory_needed: None,
+            slots: &[],
             commit: "abc",
         };
         assert_eq!(

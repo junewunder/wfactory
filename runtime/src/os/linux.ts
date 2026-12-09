@@ -221,14 +221,19 @@ WantedBy=default.target
     const f = path.join(dir, `${name}.service`);
     let was = ""; try { was = fs.readFileSync(f, "utf8"); } catch {}
     if (was !== text) {
-      fs.mkdirSync(dir, { recursive: true });
-      fs.writeFileSync(`${f}.tmp`, text); fs.renameSync(`${f}.tmp`, f);
       // A reload only when the manager holds an older copy: one it hasn't loaded it reads from the
       // file when asked (systemd 245 on; an older one says not-found, and gets its reload). Each
       // reload rereads every unit, and a test run's worth side by side jammed the user's manager.
-      const p = Object.fromEntries((systemctl("show", "-p", "LoadState,NeedDaemonReload,FragmentPath", svc(name)).stdout ?? "")
+      // Whether it holds one is asked before the file is written, not read from NeedDaemonReload
+      // after: systemd 259 says yes there for every unit once any unit folder has changed since
+      // the last reload (a transient unit's start changes one), a new unit's too.
+      const loaded = () => Object.fromEntries((systemctl("show", "-p", "LoadState,FragmentPath", svc(name)).stdout ?? "")
         .split("\n").filter((l) => l.includes("=")).map((l) => [l.slice(0, l.indexOf("=")), l.slice(l.indexOf("=") + 1)]));
-      if (p.LoadState !== "loaded" || p.NeedDaemonReload !== "no" || p.FragmentPath !== f) systemctl("daemon-reload");
+      const before = loaded();
+      fs.mkdirSync(dir, { recursive: true });
+      fs.writeFileSync(`${f}.tmp`, text); fs.renameSync(`${f}.tmp`, f);
+      const after = loaded();
+      if (before.LoadState !== "not-found" || after.LoadState !== "loaded" || after.FragmentPath !== f) systemctl("daemon-reload");
     }
     if (dir === own && systemctl("is-enabled", "-q", svc(name)).status !== 0) systemctl("enable", "-q", svc(name));
   },

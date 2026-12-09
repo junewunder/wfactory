@@ -4,7 +4,7 @@ use std::process::ExitCode;
 
 use anyhow::Context;
 use jiff::{SignedDuration, Timestamp};
-use jobs::{Job, JobId, Jobs, Policy, Promise, Request, Room, bytes_in_words};
+use jobs::{Job, JobId, Jobs, Policy, Promise, Request, Room, Slot, bytes_in_words};
 use machines::Machine;
 use os::{JobName, Memory, Systemd};
 use serde::Serialize;
@@ -16,7 +16,7 @@ use crate::output::{Output, Render};
 
 pub const JOBS_DIR: &str = "jobs";
 pub const OWNER_ACTOR: &str = "owner";
-pub const PASSED_THROUGH: [&str; 2] = ["PATH", "HOME"];
+pub const PASSED_THROUGH: [&str; 3] = ["PATH", "HOME", lane::USAGE_FILE_ENV];
 
 const WAIT_SUCCEEDED: u8 = 0;
 const WAIT_ENDED_OTHERWISE: u8 = 1;
@@ -32,16 +32,19 @@ pub fn execute(
     let now = clock();
     let os = Systemd::new();
     let mut store = open_store(state_dir, now)?;
-    let mut jobs = Jobs::new(&mut store, &os).with_policy(Policy {
+    let policy = Policy {
         memory_reserve,
+        machine_file: Some(jobs::machine_file()),
         ..Policy::default()
-    });
+    };
+    let mut jobs = Jobs::new(&mut store, &os).with_policy(policy);
     match command {
         JobCommand::Start {
             dir,
             env,
             memory_max,
             memory_needed,
+            slots,
             stop_timeout,
             command,
         } => {
@@ -60,6 +63,7 @@ pub fn execute(
                 output_dir,
                 memory_max: *memory_max,
                 memory_needed: *memory_needed,
+                slots: slots.clone(),
                 stop_timeout: stop_timeout.unsigned_abs(),
                 tag: None,
             };
@@ -325,6 +329,8 @@ struct RoomShown {
     promised: Vec<Promise>,
     held_for_others: u64,
     left: Option<u64>,
+    slots: Vec<Slot>,
+    unseen: Option<String>,
 }
 
 impl From<Room> for RoomShown {
@@ -335,6 +341,8 @@ impl From<Room> for RoomShown {
             available: room.available,
             reserve: room.reserve,
             promised: room.promised,
+            slots: room.slots,
+            unseen: room.unseen,
         }
     }
 }
@@ -355,6 +363,11 @@ impl Render for RoomShown {
                 bytes_in_words(self.reserve)
             ),
         ];
+        if let Some(unseen) = &self.unseen {
+            lines.push(format!(
+                "the jobs running on this machine cannot be read, so nothing is admitted: {unseen}"
+            ));
+        }
         if self.promised.is_empty() {
             lines.push(String::from(
                 "no running job named the memory it needs, so none is held for one",
@@ -365,6 +378,7 @@ impl Render for RoomShown {
                 bytes_in_words(self.held_for_others)
             ));
             let mut rows = vec![[
+                String::from("JOB"),
                 String::from("ID"),
                 String::from("TAG"),
                 String::from("NEEDS"),
@@ -373,7 +387,10 @@ impl Render for RoomShown {
             ]];
             for promise in &self.promised {
                 rows.push([
-                    promise.job.to_string(),
+                    promise.name.to_string(),
+                    promise
+                        .ours
+                        .map_or_else(|| String::from("another factory's"), |id| id.to_string()),
                     promise.tag.clone().unwrap_or_else(|| String::from("-")),
                     bytes_in_words(promise.needed),
                     memory_in_words(&promise.held),
@@ -389,13 +406,38 @@ impl Render for RoomShown {
                 bytes_in_words
             )
         ));
+        if self.slots.is_empty() {
+            lines.push(String::from(
+                "no slot has a capacity on this machine, and no running job takes one",
+            ));
+        } else {
+            let mut rows = vec![[
+                String::from("SLOT"),
+                String::from("CAPACITY"),
+                String::from("TAKEN BY"),
+            ]];
+            for slot in &self.slots {
+                let holders: Vec<&str> = slot.held_by.iter().map(JobName::as_str).collect();
+                rows.push([
+                    slot.name.clone(),
+                    slot.capacity
+                        .map_or_else(|| String::from("unset, admits all"), |c| c.to_string()),
+                    if holders.is_empty() {
+                        String::from("-")
+                    } else {
+                        holders.join(", ")
+                    },
+                ]);
+            }
+            lines.push(table(&rows));
+        }
         lines.join("\n")
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use jobs::{JobId, Promise, Room};
+    use jobs::{JobId, Promise, Room, Slot};
     use os::{JobName, Memory};
 
     use super::RoomShown;
@@ -404,14 +446,15 @@ mod tests {
     const GIB: u64 = 1 << 30;
 
     #[test]
-    fn room_shows_each_running_need_with_what_it_holds_and_has_yet_to_grow_into() {
+    fn room_shows_each_running_need_with_what_it_holds_and_has_yet_to_grow_into_and_who_holds_each_slot()
+     {
         let promise = |id: i64, tag: &str, needed: u64, held: Memory| {
             let yet_to_grow = match held {
                 Memory::Known { bytes } => needed.saturating_sub(bytes),
                 Memory::Unknown { .. } => needed,
             };
             Promise {
-                job: JobId(id),
+                ours: (id != 9).then_some(JobId(id)),
                 name: JobName::new(format!("wf-1-{id}")).unwrap(),
                 tag: Some(tag.to_owned()),
                 needed,
@@ -432,17 +475,35 @@ mod tests {
                         why: String::from("not started"),
                     },
                 ),
+                promise(9, "t5.a2.s1", GIB, Memory::Known { bytes: GIB }),
             ],
+            slots: vec![
+                Slot {
+                    name: String::from("heavy"),
+                    capacity: Some(2),
+                    held_by: vec![JobName::new("wf-1-4").unwrap()],
+                },
+                Slot {
+                    name: String::from("gpu"),
+                    capacity: None,
+                    held_by: Vec::new(),
+                },
+            ],
+            unseen: None,
         };
         assert_eq!(
             RoomShown::from(room).human(),
             "available: 16.0 GiB
 kept back for the rest of the machine: 3.0 GiB
 held for running jobs that named a need: 8.0 GiB
-ID  TAG       NEEDS     HOLDS                  YET TO GROW INTO
-4   t1.a1.s3  10.0 GiB  4.0 GiB                6.0 GiB
-7   t2.a1.s5  2.0 GiB   unknown (not started)  2.0 GiB
-left to admit into: 5.0 GiB"
+JOB     ID                 TAG       NEEDS     HOLDS                  YET TO GROW INTO
+wf-1-4  4                  t1.a1.s3  10.0 GiB  4.0 GiB                6.0 GiB
+wf-1-7  7                  t2.a1.s5  2.0 GiB   unknown (not started)  2.0 GiB
+wf-1-9  another factory's  t5.a2.s1  1.0 GiB   1.0 GiB                0 MiB
+left to admit into: 5.0 GiB
+SLOT   CAPACITY           TAKEN BY
+heavy  2                  wf-1-4
+gpu    unset, admits all  -"
         );
     }
 }

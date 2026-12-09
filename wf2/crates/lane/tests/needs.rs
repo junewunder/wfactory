@@ -9,28 +9,28 @@ use std::sync::{Arc, Mutex};
 use jiff::{SignedDuration, Timestamp};
 use lane::{Clock, Mode, Programs};
 use lane::{Outcome, Stop};
-use machines::task::State;
+use machines::unit::State;
 use os::Observed;
 use store::Store;
 use support::{
     Harness, STORE_ID, SessionPlan, TTL, captured, exited, fix_and_check, fix_and_hand_off,
     starts_of,
 };
-use tracker::{NewQuestion, NewTask, On, QuestionOption, QuestionRef, Task, TaskId, Tracker};
+use tracker::{NewQuestion, NewUnit, On, QuestionOption, QuestionRef, Tracker, Unit, UnitId};
 use uuid::Uuid;
 
 const IDLE: SignedDuration = SignedDuration::from_mins(7);
 
-fn add(harness: &Harness, title: &str, needs: &[On]) -> TaskId {
+fn add(harness: &Harness, title: &str, needs: &[On]) -> UnitId {
     Tracker::new(&mut harness.store())
-        .add_task(
-            &NewTask {
+        .add_unit(
+            &NewUnit {
                 title,
                 body: "Make the greeting say hello, world.",
-                kind: "task",
+                kind: "unit",
                 needs,
                 starts_from: None,
-                ..NewTask::default()
+                ..NewUnit::default()
             },
             harness.clock.now(),
         )
@@ -55,13 +55,13 @@ fn work(harness: &Harness, mode: Mode) -> Vec<lane::Settled> {
     let mut store = harness.store();
     lane::work(
         &mut harness.setup(&mut store, &harness.worker),
-        &Programs::new().with("task", fix_and_check),
+        &Programs::new().with("unit", fix_and_check),
         mode,
     )
     .unwrap()
 }
 
-fn state(harness: &Harness, id: TaskId) -> State {
+fn state(harness: &Harness, id: UnitId) -> State {
     Tracker::new(&mut harness.store()).show(id).unwrap().0.state
 }
 
@@ -94,12 +94,12 @@ fn a_lane_run_once_or_until_empty_waits_while_another_lane_works_what_the_queue_
     for mode in [Mode::Once, Mode::UntilEmpty] {
         let harness = Harness::new();
         let needed = add(&harness, "fold the copies", &[]);
-        let blocked = add(&harness, "fix the greeting", &[On::Task(needed)]);
+        let blocked = add(&harness, "fix the greeting", &[On::Unit(needed)]);
         let other = Tracker::new(&mut harness.store())
             .claim("other", TTL, harness.clock.now())
             .unwrap()
             .unwrap();
-        assert_eq!(other.task.id, needed);
+        assert_eq!(other.unit.id, needed);
         let _other_lane = lane::hold_name(&harness.state_dir, "other").unwrap();
         let db = harness.db.clone();
         let sleeps = Arc::new(AtomicU32::new(0));
@@ -116,7 +116,7 @@ fn a_lane_run_once_or_until_empty_waits_while_another_lane_works_what_the_queue_
         let settled = work(&harness, mode);
         harness.clock.clear_on_sleep();
         assert_eq!(settled.len(), 1, "{mode:?}: {settled:?}");
-        assert_eq!(settled[0].task, blocked);
+        assert_eq!(settled[0].unit, blocked);
         assert_eq!(state(&harness, blocked), State::Done, "{mode:?}");
         assert_eq!(sleeps.load(Ordering::SeqCst), 1, "{mode:?}");
         assert_eq!(
@@ -170,7 +170,7 @@ fn a_lane_run_forever_idles_on_a_blocked_queue_and_claims_the_moment_the_questio
     assert_eq!(
         (slept[0].0.duration_since(started), slept[0].1),
         (IDLE, State::Queued),
-        "the lane idled once on the blocked task before the question was answered"
+        "the lane idled once on the blocked unit before the question was answered"
     );
 }
 
@@ -185,7 +185,7 @@ fn a_lander_run_until_empty_stops_when_only_the_owner_can_unblock_the_queue() {
     let mut store = harness.store();
     let settled = lane::work(
         &mut harness.setup(&mut store, &harness.worker),
-        &Programs::new().with("task", fix_and_hand_off),
+        &Programs::new().with("unit", fix_and_hand_off),
         Mode::Once,
     )
     .unwrap();
@@ -198,14 +198,14 @@ fn a_lander_run_until_empty_stops_when_only_the_owner_can_unblock_the_queue() {
     let landed = lane::land_queue(&mut setup, lane::serial, Mode::UntilEmpty).unwrap();
     harness.clock.clear_on_sleep();
     assert_eq!(landed.len(), 1);
-    assert_eq!(landed[0].task, first);
+    assert_eq!(landed[0].unit, first);
     assert!(lane::nothing_on_its_way(&mut harness.store()).unwrap());
 }
 
-fn hears_answers_then_fixes(cx: &mut lane::Cx<'_>, task: &Task) -> Result<Outcome, Stop> {
+fn hears_answers_then_fixes(cx: &mut lane::Cx<'_>, unit: &Unit) -> Result<Outcome, Stop> {
     let answers = cx.answers()?;
     tracing::info!(name: "test.answers", answers = ?answers, "test.answers");
-    fix_and_check(cx, task)
+    fix_and_check(cx, unit)
 }
 
 #[test]
@@ -228,7 +228,7 @@ fn a_program_hears_the_same_answers_when_its_run_is_replayed_after_a_crash() {
             harness.clock.now(),
         )
         .unwrap();
-    let task = add(
+    let unit = add(
         &harness,
         "fix the greeting",
         &[On::Question(QuestionRef::Name(String::from("old-api")))],
@@ -242,7 +242,7 @@ fn a_program_hears_the_same_answers_when_its_run_is_replayed_after_a_crash() {
         )
         .unwrap();
     let claim = harness.claim_next("lane");
-    assert_eq!(claim.task.id, task);
+    assert_eq!(claim.unit.id, unit);
     harness.plan(SessionPlan {
         then: vec![Observed::Running { pid: 5 }],
         ..SessionPlan::done("hello, world")

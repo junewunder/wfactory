@@ -17,12 +17,13 @@ use store::Store;
 use tracing::field::{Field, Visit};
 use tracing_subscriber::Layer;
 use tracing_subscriber::layer::Context;
-use tracker::{Claim, Task, Tracker};
+use tracker::{Claim, Tracker, Unit};
 use uuid::Uuid;
 
 pub const STORE_ID: u128 = 0x0190_0000_0000_7000_8000_0000_0000_1a4e;
 pub const GREETING: &str = "greeting.txt";
 pub const TTL: SignedDuration = SignedDuration::from_mins(30);
+pub const CLAUDE_PROJECTS: &str = "claude-projects";
 
 pub fn start() -> Timestamp {
     Timestamp::from_second(1_800_000_000).unwrap()
@@ -73,6 +74,7 @@ pub struct SessionPlan {
     pub removes: Vec<String>,
     pub submits: Vec<(Submitted, String)>,
     pub then: Vec<Observed>,
+    pub output: Option<String>,
 }
 
 impl SessionPlan {
@@ -152,6 +154,7 @@ impl Harness {
             &["clone", "-q", origin.to_str().unwrap(), "factory"],
         );
         let db = state_dir.join("state.db");
+        let projects_dir = Some(dir.path().join(CLAUDE_PROJECTS));
         let harness = Harness {
             dir,
             origin,
@@ -160,7 +163,10 @@ impl Harness {
             db,
             os: Arc::new(Scripted::new()),
             clock: Arc::new(VirtualClock::new(start())),
-            worker: ClaudeCode::new("haiku"),
+            worker: ClaudeCode {
+                projects_dir,
+                ..ClaudeCode::new("haiku")
+            },
             sessions: Arc::new(Mutex::new(VecDeque::new())),
             checks: Arc::new(Mutex::new(BTreeMap::new())),
         };
@@ -200,14 +206,14 @@ impl Harness {
             .add(
                 title,
                 "Make the greeting say hello, world.",
-                "task",
+                "unit",
                 self.clock.now(),
             )
             .unwrap();
         self.claim_next("lane")
     }
 
-    pub fn expire(&self) -> Vec<Task> {
+    pub fn expire(&self) -> Vec<Unit> {
         lane::expire_claims_of_gone_holders(
             &mut self.store(),
             &self.state_dir,
@@ -229,9 +235,9 @@ impl Harness {
         }
     }
 
-    pub fn task(&self, claim: &Claim) -> Task {
+    pub fn unit(&self, claim: &Claim) -> Unit {
         let mut store = self.store();
-        Tracker::new(&mut store).show(claim.task.id).unwrap().0
+        Tracker::new(&mut store).show(claim.unit.id).unwrap().0
     }
 
     pub fn plan(&self, plan: SessionPlan) {
@@ -240,6 +246,17 @@ impl Harness {
 
     pub fn check_ends(&self, command: &str, then: Vec<Observed>) {
         self.check_does(command, move |_| then.clone());
+    }
+
+    pub fn check_fails_on_the_work_only(&self, command: &str, code: i32) {
+        let base = self.state_dir.join(lane::BASE_DIR);
+        self.check_does(command, move |spec| {
+            if spec.dir.starts_with(&base) {
+                vec![exited(0)]
+            } else {
+                vec![exited(code)]
+            }
+        });
     }
 
     pub fn check_does(
@@ -270,8 +287,10 @@ impl Harness {
         let checks = self.checks.clone();
         let clock = self.clock.clone();
         let db = self.db.clone();
+        let projects = self.dir.path().join(CLAUDE_PROJECTS);
         self.os.on_start(move |spec| {
             if spec.command.first().map(String::as_str) == Some("claude") {
+                keep_transcript(&projects, spec);
                 let plan = sessions
                     .lock()
                     .unwrap()
@@ -284,6 +303,26 @@ impl Harness {
             }
         });
     }
+}
+
+fn keep_transcript(projects: &Path, spec: &JobSpec) {
+    let Some(at) = spec.command.iter().position(|arg| arg == "--session-id") else {
+        return;
+    };
+    let dir = projects.join(lane::project_dir_name(&spec.dir));
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join(format!("{}.jsonl", spec.command[at + 1])), "{}\n").unwrap();
+}
+
+pub fn arg_after<'a>(spec: &'a JobSpec, flag: &str) -> Option<&'a str> {
+    spec.command
+        .iter()
+        .position(|arg| arg == flag)
+        .map(|at| spec.command[at + 1].as_str())
+}
+
+pub fn prompt_of(spec: &JobSpec) -> String {
+    std::fs::read_to_string(&spec.env["WF_PROMPT_FILE"]).unwrap()
 }
 
 fn act(plan: &SessionPlan, spec: &JobSpec, db: &Path, now: Timestamp) {
@@ -306,13 +345,17 @@ fn act(plan: &SessionPlan, spec: &JobSpec, db: &Path, now: Timestamp) {
     for file in &plan.removes {
         std::fs::remove_file(spec.dir.join(file)).unwrap();
     }
-    std::fs::write(&spec.output, SESSION_OUTPUT).unwrap();
+    std::fs::write(
+        &spec.output,
+        plan.output.as_deref().unwrap_or(SESSION_OUTPUT),
+    )
+    .unwrap();
     let var = |name: &str| spec.env[name].clone();
     for (outcome, report) in &plan.submits {
         let mut store = Store::open(db, Uuid::from_u128(STORE_ID)).unwrap();
         lane::submit(
             &mut store,
-            tracker::TaskId(var("WF_TASK").parse().unwrap()),
+            tracker::UnitId(var("WF_UNIT").parse().unwrap()),
             var("WF_ATTEMPT").parse().unwrap(),
             var("WF_EFFECT").parse().unwrap(),
             *outcome,
@@ -360,8 +403,12 @@ pub fn ask(prompt: &str) -> Ask {
         time_limit: SignedDuration::from_mins(10),
         memory_max: None,
         memory_needed: None,
+        slots: Vec::new(),
         may_run: vec![run_check("tests", "cargo test")],
         read_first: Vec::new(),
+        worker: None,
+        continues: None,
+        silent_after: None,
     }
 }
 
@@ -372,6 +419,7 @@ pub fn run_check(name: &str, command: &str) -> RunCheck {
         time_limit: SignedDuration::from_mins(5),
         memory_max: None,
         memory_needed: None,
+        slots: Vec::new(),
     }
 }
 
@@ -385,9 +433,9 @@ pub fn greeting_checks() -> Vec<Check> {
 
 pub fn outcome_of(said: Said) -> Result<Outcome, Said> {
     match said {
-        Said::Cant { why } => Ok(Outcome::Cant { why }),
-        Said::Needs { question } => Ok(Outcome::Needs { question }),
-        Said::HandsBack { why } => Ok(Outcome::HandedBack { why }),
+        Said::Cant { why, .. } => Ok(Outcome::Cant { why }),
+        Said::Needs { question, .. } => Ok(Outcome::Needs { question }),
+        Said::HandsBack { why, .. } => Ok(Outcome::HandedBack { why }),
         Said::Silent => Ok(Outcome::HandedBack {
             why: String::from("the session ended without a word"),
         }),
@@ -408,18 +456,18 @@ pub fn gate_within_greeting() -> Vec<Check> {
 
 pub fn fix_and_gate(
     cx: &mut lane::Cx<'_>,
-    task: &Task,
+    unit: &Unit,
 ) -> Result<Result<(Workspace, Checked), Outcome>, Stop> {
-    fix_and_gate_with(cx, task, &greeting_checks())
+    fix_and_gate_with(cx, unit, &greeting_checks())
 }
 
 pub fn fix_and_gate_with(
     cx: &mut lane::Cx<'_>,
-    task: &Task,
+    unit: &Unit,
     gate: &[Check],
 ) -> Result<Result<(Workspace, Checked), Outcome>, Stop> {
     let workspace = cx.workspace()?;
-    let said = cx.session(&workspace, &ask(&task.body))?;
+    let said = cx.session(&workspace, &ask(&unit.body))?;
     let candidate = match outcome_of(said) {
         Ok(outcome) => return Ok(Err(outcome)),
         Err(Said::Done { candidate, .. }) => candidate,
@@ -443,15 +491,15 @@ pub fn outcome_of_land(landed: Result<Landed, Refusal>) -> Outcome {
     }
 }
 
-pub fn fix_and_check(cx: &mut lane::Cx<'_>, task: &Task) -> Result<Outcome, Stop> {
-    match fix_and_gate(cx, task)? {
+pub fn fix_and_check(cx: &mut lane::Cx<'_>, unit: &Unit) -> Result<Outcome, Stop> {
+    match fix_and_gate(cx, unit)? {
         Ok((workspace, checked)) => Ok(outcome_of_land(cx.land(&workspace, checked, &[])?)),
         Err(outcome) => Ok(outcome),
     }
 }
 
-pub fn fix_and_land(cx: &mut lane::Cx<'_>, task: &Task) -> Result<Outcome, Stop> {
-    match fix_and_gate(cx, task)? {
+pub fn fix_and_land(cx: &mut lane::Cx<'_>, unit: &Unit) -> Result<Outcome, Stop> {
+    match fix_and_gate(cx, unit)? {
         Ok((workspace, checked)) => {
             let mut landing = greeting_checks();
             landing.push(check("suite", "suite"));
@@ -461,8 +509,8 @@ pub fn fix_and_land(cx: &mut lane::Cx<'_>, task: &Task) -> Result<Outcome, Stop>
     }
 }
 
-pub fn fix_and_hand_back(cx: &mut lane::Cx<'_>, task: &Task) -> Result<Outcome, Stop> {
-    match fix_and_gate(cx, task)? {
+pub fn fix_and_hand_back(cx: &mut lane::Cx<'_>, unit: &Unit) -> Result<Outcome, Stop> {
+    match fix_and_gate(cx, unit)? {
         Ok((_, checked)) => Ok(Outcome::HandedBack {
             why: format!("checked {}, landing comes later", checked.commit()),
         }),
@@ -512,6 +560,10 @@ impl Clock for PanicAt {
             std::panic::panic_any(CRASH);
         }
         self.inner.now()
+    }
+
+    fn awake(&self) -> SignedDuration {
+        self.inner.awake()
     }
 
     fn sleep(&self, duration: SignedDuration) {
@@ -629,8 +681,8 @@ pub fn landing_checks() -> Vec<Check> {
     checks
 }
 
-pub fn fix_within_greeting_and_check(cx: &mut lane::Cx<'_>, task: &Task) -> Result<Outcome, Stop> {
-    match fix_and_gate_with(cx, task, &gate_within_greeting())? {
+pub fn fix_within_greeting_and_check(cx: &mut lane::Cx<'_>, unit: &Unit) -> Result<Outcome, Stop> {
+    match fix_and_gate_with(cx, unit, &gate_within_greeting())? {
         Ok((workspace, checked)) => Ok(outcome_of_land(cx.land(&workspace, checked, &[])?)),
         Err(outcome) => Ok(outcome),
     }
@@ -638,9 +690,9 @@ pub fn fix_within_greeting_and_check(cx: &mut lane::Cx<'_>, task: &Task) -> Resu
 
 pub fn fix_within_greeting_and_hand_off(
     cx: &mut lane::Cx<'_>,
-    task: &Task,
+    unit: &Unit,
 ) -> Result<Outcome, Stop> {
-    match fix_and_gate_with(cx, task, &gate_within_greeting())? {
+    match fix_and_gate_with(cx, unit, &gate_within_greeting())? {
         Ok((workspace, checked)) => Ok(Outcome::HandedOff(cx.hand_off(
             &workspace,
             checked,
@@ -650,8 +702,8 @@ pub fn fix_within_greeting_and_hand_off(
     }
 }
 
-pub fn fix_and_hand_off(cx: &mut lane::Cx<'_>, task: &Task) -> Result<Outcome, Stop> {
-    match fix_and_gate(cx, task)? {
+pub fn fix_and_hand_off(cx: &mut lane::Cx<'_>, unit: &Unit) -> Result<Outcome, Stop> {
+    match fix_and_gate(cx, unit)? {
         Ok((workspace, checked)) => Ok(Outcome::HandedOff(cx.hand_off(
             &workspace,
             checked,

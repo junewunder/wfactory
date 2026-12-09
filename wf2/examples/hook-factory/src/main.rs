@@ -2,18 +2,18 @@ use std::io::Write;
 use std::process::ExitCode;
 
 use wf::clap::{Arg, ArgMatches, Command};
-use wf::{Cx, Factory, Hand, Outcome, SignedDuration, Stop, Task, json};
+use wf::{Cx, Factory, Hand, Outcome, SignedDuration, Stop, Unit, json};
 
-pub const NOTHING_TO_WORK: &str = "this factory exists to test a factory's own commands and scheduled functions, and works no task";
+pub const NOTHING_TO_WORK: &str = "this factory exists to test a factory's own commands and scheduled functions, and works no unit";
 pub const MISSING: &str = "the planner's data is missing";
 
 fn main() -> ExitCode {
     let factory = Factory::new("hook-factory")
-        .program("task", works_nothing)
+        .program("unit", works_nothing)
         .command(
             Command::new("count")
-                .about("Count the tasks of one kind")
-                .arg(Arg::new("kind").long("kind").default_value("task")),
+                .about("Count the units of one kind")
+                .arg(Arg::new("kind").long("kind").default_value("unit")),
             count,
         )
         .every("fails", SignedDuration::from_hours(1), fails)
@@ -27,7 +27,7 @@ fn main() -> ExitCode {
     }
 }
 
-fn works_nothing(_: &mut Cx<'_>, _: &Task) -> Result<Outcome, Stop> {
+fn works_nothing(_: &mut Cx<'_>, _: &Unit) -> Result<Outcome, Stop> {
     Ok(Outcome::Cant {
         why: String::from(NOTHING_TO_WORK),
     })
@@ -36,15 +36,15 @@ fn works_nothing(_: &mut Cx<'_>, _: &Task) -> Result<Outcome, Stop> {
 fn count(matches: &ArgMatches, hand: &mut Hand<'_>) -> wf::anyhow::Result<()> {
     let kind = matches
         .get_one::<String>("kind")
-        .map_or("task", String::as_str);
+        .map_or("unit", String::as_str);
     let counted = hand
         .tracker()
         .list(None)?
         .iter()
-        .filter(|task| task.kind == kind)
+        .filter(|unit| unit.kind == kind)
         .count();
     hand.show(
-        &format!("{counted} tasks of kind {kind}"),
+        &format!("{counted} units of kind {kind}"),
         &json!({ "kind": kind, "count": counted }),
     )
 }

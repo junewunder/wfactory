@@ -7,11 +7,11 @@ use std::time::Duration;
 
 use jiff::{SignedDuration, Timestamp};
 use lane::{Clock, Mode, Programs, VirtualClock};
-use machines::task::State;
+use machines::unit::State;
 use support::{Harness, exited, fix_and_hand_off, fixes_and_writes, starts_of};
 use tracker::Tracker;
 
-const TASKS: usize = 6;
+const UNITS: usize = 6;
 
 struct PausesForReal {
     inner: Arc<VirtualClock>,
@@ -22,21 +22,25 @@ impl Clock for PausesForReal {
         self.inner.now()
     }
 
+    fn awake(&self) -> SignedDuration {
+        self.inner.awake()
+    }
+
     fn sleep(&self, _duration: SignedDuration) {
         std::thread::sleep(Duration::from_millis(2));
     }
 }
 
 #[test]
-fn two_lanes_and_one_lander_land_every_task_once_with_one_landing_check_run_each() {
+fn two_lanes_and_one_lander_land_every_unit_once_with_one_landing_check_run_each() {
     let harness = Harness::new();
     harness.check_ends("suite", vec![exited(0)]);
-    for n in 0..TASKS {
+    for n in 0..UNITS {
         Tracker::new(&mut harness.store())
             .add(
-                &format!("task {n}"),
+                &format!("unit {n}"),
                 "Make the greeting say hello, world.",
-                "task",
+                "unit",
                 harness.clock.now(),
             )
             .unwrap();
@@ -56,7 +60,7 @@ fn two_lanes_and_one_lander_land_every_task_once_with_one_landing_check_run_each
                     setup.settings.holder = String::from(holder);
                     lane::work(
                         &mut setup,
-                        &Programs::new().with("task", fix_and_hand_off),
+                        &Programs::new().with("unit", fix_and_hand_off),
                         Mode::UntilEmpty,
                     )
                     .unwrap()
@@ -74,7 +78,7 @@ fn two_lanes_and_one_lander_land_every_task_once_with_one_landing_check_run_each
         (lanes, lander.join().unwrap())
     });
     let worked: usize = lanes.iter().map(Vec::len).sum();
-    assert_eq!(worked, TASKS, "{lanes:?}");
+    assert_eq!(worked, UNITS, "{lanes:?}");
     assert!(
         lanes
             .iter()
@@ -82,24 +86,24 @@ fn two_lanes_and_one_lander_land_every_task_once_with_one_landing_check_run_each
             .all(|settled| settled.outcome_name() == "handed_off"),
         "{lanes:?}"
     );
-    assert_eq!(landed.len(), TASKS, "{landed:?}");
+    assert_eq!(landed.len(), UNITS, "{landed:?}");
     assert!(
         landed.iter().all(|one| one.outcome_name() == "landed"),
         "{landed:?}"
     );
-    let tasks = Tracker::new(&mut harness.store()).list(None).unwrap();
-    for task in &tasks {
-        assert_eq!((task.state, task.attempt), (State::Done, 1), "{task:?}");
+    let units = Tracker::new(&mut harness.store()).list(None).unwrap();
+    for unit in &units {
+        assert_eq!((unit.state, unit.attempt), (State::Done, 1), "{unit:?}");
     }
     let lands: i64 = harness
         .sql()
         .query_row(
-            "SELECT count(*) FROM transition WHERE machine = 'task' AND event = 'land'",
+            "SELECT count(*) FROM transition WHERE machine = 'unit' AND event = 'land'",
             [],
             |row| row.get(0),
         )
         .unwrap();
-    assert_eq!(lands, i64::try_from(TASKS).unwrap());
+    assert_eq!(lands, i64::try_from(UNITS).unwrap());
     let rebases: i64 = harness
         .sql()
         .query_row(
@@ -108,11 +112,11 @@ fn two_lanes_and_one_lander_land_every_task_once_with_one_landing_check_run_each
             |row| row.get(0),
         )
         .unwrap();
-    assert_eq!(rebases, i64::try_from(TASKS).unwrap());
-    assert_eq!(starts_of(&harness, "suite").len(), TASKS);
+    assert_eq!(rebases, i64::try_from(UNITS).unwrap());
+    assert_eq!(starts_of(&harness, "suite").len(), UNITS);
     let subjects = support::git(&harness.origin, &["log", "--format=%s", "main"]);
-    assert_eq!(subjects.lines().count(), TASKS + 1, "{subjects}");
-    for n in 0..TASKS {
+    assert_eq!(subjects.lines().count(), UNITS + 1, "{subjects}");
+    for n in 0..UNITS {
         assert_eq!(
             support::remote_file(&harness, &format!("file-{n}.txt")),
             format!("file-{n}.txt")

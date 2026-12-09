@@ -87,7 +87,7 @@ fn the_guard_flushes_every_row_before_the_process_exits() {
     );
     assert_eq!(commands, vec!["tracker add:1:1"]);
     let names = strings(&conn, "SELECT name FROM event ORDER BY id");
-    assert_eq!(names, vec!["task.added", "cmd.end"]);
+    assert_eq!(names, vec!["unit.added", "cmd.end"]);
 }
 
 #[test]
@@ -135,7 +135,7 @@ fn two_processes_at_once_both_land_all_their_rows() {
                 for n in 0..10 {
                     let output = wf(
                         state_dir,
-                        &["tracker", "add", &format!("lane {lane} task {n}")],
+                        &["tracker", "add", &format!("lane {lane} unit {n}")],
                     );
                     assert!(output.status.success(), "{output:?}");
                     let stderr = String::from_utf8(output.stderr).unwrap();
@@ -155,7 +155,7 @@ fn two_processes_at_once_both_land_all_their_rows() {
     assert_eq!(finished, 20);
     let added: i64 = conn
         .query_row(
-            "SELECT count(DISTINCT invocation) FROM event WHERE name = 'task.added'",
+            "SELECT count(DISTINCT invocation) FROM event WHERE name = 'unit.added'",
             [],
             |row| row.get(0),
         )
@@ -177,7 +177,7 @@ fn a_log_that_cannot_be_written_warns_once_and_the_command_still_runs() {
     );
     assert_eq!(
         String::from_utf8(output.stdout).unwrap(),
-        "added task 1: unlogged\n"
+        "added unit 1: unlogged\n"
     );
 }
 

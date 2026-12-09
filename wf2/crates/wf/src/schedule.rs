@@ -205,7 +205,7 @@ pub const LANE_GONE: &str = "the lane that took it is gone";
 
 pub fn past_its_interval(interval: SignedDuration) -> String {
     format!(
-        "it ran past its interval of {interval:#} and was stopped: a scheduled function is for seconds of work, and files a task for anything longer"
+        "it ran past its interval of {interval:#} and was stopped: a scheduled function is for seconds of work, and files a unit for anything longer"
     )
 }
 

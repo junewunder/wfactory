@@ -1,3 +1,4 @@
+use std::fs::File;
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
@@ -5,11 +6,16 @@ use serde::{Deserialize, Serialize};
 use crate::git::Git;
 use crate::land::Refusal;
 use crate::work::work_tree_of;
-use crate::{Cx, Error, PrepareTree, Stop, kept_dir, landing_tree, task_branch, work_tree};
+use crate::{
+    Cx, Error, PrepareTree, Stop, TREES_LOCK, base_tree, kept_dir, landing_tree, unit_branch,
+    work_tree,
+};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Workspace {
+    #[serde(deserialize_with = "crate::old_spelling::path_in_the_new_spelling")]
     pub path: PathBuf,
+    #[serde(deserialize_with = "crate::old_spelling::branch_in_the_new_spelling")]
     pub branch: String,
     pub base: String,
     pub head: String,
@@ -49,7 +55,7 @@ impl Cx<'_> {
     pub fn workspace(&mut self) -> Result<Workspace, Stop> {
         let repo = self.repo;
         let from_candidate =
-            tracker::previous_candidate(self.store.sql(), self.task.id, self.attempt)
+            tracker::previous_candidate(self.store.sql(), self.unit.id, self.attempt)
                 .map_err(Error::from)?
                 .map(|candidate| FromCandidate {
                     id: candidate.id.0,
@@ -59,7 +65,7 @@ impl Cx<'_> {
         let start = from_candidate
             .as_ref()
             .map(|candidate| candidate.commit.clone());
-        let starts_from = self.task.starts_from.clone();
+        let starts_from = self.unit.starts_from.clone();
         let input = WorkspaceInput {
             remote: &repo.remote,
             branch: &repo.branch,
@@ -76,7 +82,7 @@ impl Cx<'_> {
 
     pub fn previous_refusal(&self) -> Result<Option<PreviousRefusal>, Stop> {
         let Some(candidate) =
-            tracker::previous_candidate(self.store.sql(), self.task.id, self.attempt)
+            tracker::previous_candidate(self.store.sql(), self.unit.id, self.attempt)
                 .map_err(Error::from)?
         else {
             return Ok(None);
@@ -92,14 +98,25 @@ impl Cx<'_> {
             })?;
         Ok(Some(PreviousRefusal {
             refusal,
-            refusals: self.task.refusals,
+            refusals: self.unit.refusals,
         }))
     }
 
     pub(crate) fn landing_workspace(&mut self, commit: &str) -> Result<Workspace, Stop> {
         let input = LandingWorkspaceInput { commit };
         self.step("landing_workspace", &input, |cx, _| {
-            let workspace = cx.make_landing_workspace(commit)?;
+            let path = landing_tree(cx.state_dir, cx.unit.id, cx.attempt);
+            let workspace = cx.make_detached_workspace(path, commit)?;
+            cx.prepare(&workspace)?;
+            Ok(workspace)
+        })
+    }
+
+    pub(crate) fn base_workspace(&mut self, commit: &str) -> Result<Workspace, Stop> {
+        let input = LandingWorkspaceInput { commit };
+        self.step("base_workspace", &input, |cx, _| {
+            let path = base_tree(cx.state_dir, cx.unit.id, cx.attempt);
+            let workspace = cx.make_detached_workspace(path, commit)?;
             cx.prepare(&workspace)?;
             Ok(workspace)
         })
@@ -125,11 +142,11 @@ impl Cx<'_> {
         .map_err(failed)
     }
 
-    fn make_landing_workspace(&self, commit: &str) -> Result<Workspace, Error> {
+    fn make_detached_workspace(&self, path: PathBuf, commit: &str) -> Result<Workspace, Error> {
         let git = self.git();
         let root = &self.repo.root;
-        let path = landing_tree(self.state_dir, self.task.id, self.attempt);
-        remove_work_tree(&git, root, &path)?;
+        let trees = hold_trees(self.state_dir)?;
+        remove_work_tree(&trees, &git, root, &path)?;
         git.run(root, &["worktree", "prune"])?;
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent).map_err(|source| Error::Io {
@@ -140,6 +157,7 @@ impl Cx<'_> {
         }
         let shown = path.to_string_lossy().into_owned();
         git.run(root, &["worktree", "add", "-q", "--detach", &shown, commit])?;
+        drop(trees);
         let upstream = format!("{}/{}", self.repo.remote, self.repo.branch);
         Ok(Workspace {
             base: git.run(root, &["rev-parse", &upstream])?,
@@ -149,7 +167,7 @@ impl Cx<'_> {
         })
     }
 
-    fn keep_work_left_in(&self, git: &Git, tree: &Path) -> Result<(), Error> {
+    fn keep_work_left_in(&self, _trees: &TreesHeld, git: &Git, tree: &Path) -> Result<(), Error> {
         if !is_work_tree_root(git, tree) || git.is_clean(tree)? {
             return Ok(());
         }
@@ -178,8 +196,8 @@ impl Cx<'_> {
     ) -> Result<Workspace, Error> {
         let git = self.git();
         let root = &self.repo.root;
-        let branch = task_branch(self.task.id);
-        let path = work_tree(self.state_dir, self.task.id, self.attempt);
+        let branch = unit_branch(self.unit.id);
+        let path = work_tree(self.state_dir, self.unit.id, self.attempt);
         let upstream = format!("{}/{}", self.repo.remote, self.repo.branch);
         if resuming && on_branch(&git, &path, &branch) {
             return Ok(Workspace {
@@ -192,12 +210,13 @@ impl Cx<'_> {
         git.run(root, &["fetch", "-q", &self.repo.remote])?;
         let base = git.run(root, &["rev-parse", &upstream])?;
         let local = format!("refs/heads/{branch}");
+        let trees = hold_trees(self.state_dir)?;
         git.run(root, &["worktree", "prune"])?;
         for holder in holders(
             &git.run(root, &["worktree", "list", "--porcelain"])?,
             &local,
         ) {
-            self.keep_work_left_in(&git, Path::new(&holder))?;
+            self.keep_work_left_in(&trees, &git, Path::new(&holder))?;
             git.run(root, &["worktree", "remove", "--force", &holder])?;
         }
         match start {
@@ -218,7 +237,7 @@ impl Cx<'_> {
                             == Some(0);
                         if !present {
                             return Err(Error::StartMissing {
-                                task: self.task.id,
+                                unit: self.unit.id,
                                 commit: commit.to_owned(),
                             });
                         }
@@ -246,6 +265,7 @@ impl Cx<'_> {
         }
         let shown = path.to_string_lossy().into_owned();
         git.run(root, &["worktree", "add", "-q", &shown, &branch])?;
+        drop(trees);
         Ok(Workspace {
             head: git.head(&path)?,
             path,
@@ -287,7 +307,42 @@ pub(crate) fn holders(porcelain: &str, local: &str) -> Vec<String> {
     found
 }
 
-pub fn remove_work_tree(git: &Git, root: &Path, path: &Path) -> Result<(), Error> {
+#[derive(Debug)]
+pub(crate) struct TreesHeld {
+    _file: File,
+}
+
+pub(crate) fn hold_trees(state_dir: &Path) -> Result<TreesHeld, Error> {
+    std::fs::create_dir_all(state_dir).map_err(|source| Error::Io {
+        what: "create",
+        path: state_dir.to_path_buf(),
+        source,
+    })?;
+    let path = state_dir.join(TREES_LOCK);
+    let file = File::options()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(&path)
+        .map_err(|source| Error::Io {
+            what: "open",
+            path: path.clone(),
+            source,
+        })?;
+    file.lock().map_err(|source| Error::Io {
+        what: "lock",
+        path,
+        source,
+    })?;
+    Ok(TreesHeld { _file: file })
+}
+
+pub(crate) fn remove_work_tree(
+    _trees: &TreesHeld,
+    git: &Git,
+    root: &Path,
+    path: &Path,
+) -> Result<(), Error> {
     if !path.exists() {
         return Ok(());
     }
@@ -313,7 +368,7 @@ mod tests {
 
     #[test]
     fn only_work_trees_on_the_branch_hold_it() {
-        let porcelain = "worktree /repo\nHEAD 1\nbranch refs/heads/main\n\nworktree /w/a1\nHEAD 2\nbranch refs/heads/wf/task-1\n\nworktree /w/other\nHEAD 3\nbranch refs/heads/wf/task-12\n\nworktree /w/detached\nHEAD 4\ndetached\n";
-        assert_eq!(holders(porcelain, "refs/heads/wf/task-1"), vec!["/w/a1"]);
+        let porcelain = "worktree /repo\nHEAD 1\nbranch refs/heads/main\n\nworktree /w/a1\nHEAD 2\nbranch refs/heads/wf/unit-1\n\nworktree /w/other\nHEAD 3\nbranch refs/heads/wf/unit-12\n\nworktree /w/detached\nHEAD 4\ndetached\n";
+        assert_eq!(holders(porcelain, "refs/heads/wf/unit-1"), vec!["/w/a1"]);
     }
 }

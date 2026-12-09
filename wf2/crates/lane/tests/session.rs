@@ -3,7 +3,7 @@
 mod support;
 
 use jiff::SignedDuration;
-use lane::{Cx, Said, Submitted};
+use lane::{Cx, Said, SessionRef, Submitted};
 use os::{How, Observed};
 use support::{Harness, SessionPlan, ask, ended, exited, starts_of};
 
@@ -25,6 +25,14 @@ fn said(plan: SessionPlan) -> (Said, Harness) {
     (said, harness)
 }
 
+fn session_of_the_first_step() -> SessionRef {
+    let effect: i64 = 2;
+    serde_json::from_value(serde_json::json!({
+        "id": lane::fresh_session_id(uuid::Uuid::from_u128(support::STORE_ID), effect)
+    }))
+    .unwrap()
+}
+
 #[test]
 fn each_submitted_outcome_is_said_with_its_report() {
     let cases = [
@@ -33,6 +41,7 @@ fn each_submitted_outcome_is_said_with_its_report() {
             "no such API",
             Said::Cant {
                 why: String::from("no such API"),
+                session: session_of_the_first_step(),
             },
         ),
         (
@@ -40,6 +49,7 @@ fn each_submitted_outcome_is_said_with_its_report() {
             "which locale?",
             Said::Needs {
                 question: String::from("which locale?"),
+                session: session_of_the_first_step(),
             },
         ),
         (
@@ -47,6 +57,7 @@ fn each_submitted_outcome_is_said_with_its_report() {
             "the network is down",
             Said::HandsBack {
                 why: String::from("the network is down"),
+                session: session_of_the_first_step(),
             },
         ),
     ];
@@ -56,7 +67,7 @@ fn each_submitted_outcome_is_said_with_its_report() {
         assert_eq!(
             support::git(
                 &harness.root,
-                &["rev-list", "--count", "origin/main..wf/task-1"]
+                &["rev-list", "--count", "origin/main..wf/unit-1"]
             ),
             "0"
         );
@@ -77,7 +88,8 @@ fn a_second_submit_replaces_the_first() {
     assert_eq!(
         said,
         Said::HandsBack {
-            why: String::from("second thought")
+            why: String::from("second thought"),
+            session: session_of_the_first_step(),
         }
     );
 }
@@ -135,7 +147,10 @@ fn a_session_past_its_time_limit_is_stopped_once_and_lost() {
 #[test]
 fn a_done_session_with_nothing_to_commit_offers_the_branch_as_it_was() {
     let (said, harness) = said(SessionPlan::says(Submitted::Done, "nothing to change"));
-    let Said::Done { candidate, report } = said else {
+    let Said::Done {
+        candidate, report, ..
+    } = said
+    else {
         panic!("not done");
     };
     assert_eq!(report, "nothing to change");
@@ -216,7 +231,10 @@ fn submits_then(then: Vec<Observed>) -> (Said, Harness) {
 fn a_session_that_submitted_and_keeps_running_is_stopped_after_the_grace_and_says_what_it_submitted()
  {
     let (said, harness) = submits_then(vec![Observed::Running { pid: 4 }]);
-    let Said::Done { candidate, report } = said else {
+    let Said::Done {
+        candidate, report, ..
+    } = said
+    else {
         panic!("not done: {said:?}");
     };
     assert_eq!(report, "wrote it");
@@ -256,7 +274,7 @@ fn a_session_that_exits_by_itself_within_the_grace_after_submitting_is_never_ask
 }
 
 #[test]
-fn the_candidate_commit_is_titled_by_the_task_and_carries_the_report_as_its_body() {
+fn the_candidate_commit_is_titled_by_the_unit_and_carries_the_report_as_its_body() {
     let report =
         "Changed the greeting.\n\n# Evidence\n- check-greeting passes\n- no other file touched";
     let (said, harness) = said(SessionPlan {
@@ -272,11 +290,11 @@ fn the_candidate_commit_is_titled_by_the_task_and_carries_the_report_as_its_body
         &harness.root,
         &["log", "-1", "--format=%B", candidate.commit()],
     );
-    assert_eq!(message, format!("task 1: fix the greeting\n\n{report}"));
+    assert_eq!(message, format!("unit 1: fix the greeting\n\n{report}"));
 }
 
 #[test]
-fn work_a_session_leaves_without_saying_done_is_committed_to_the_task_branch_with_how_it_ended() {
+fn work_a_session_leaves_without_saying_done_is_committed_to_the_unit_branch_with_how_it_ended() {
     let cases = [
         (
             SessionPlan {
@@ -303,13 +321,13 @@ fn work_a_session_leaves_without_saying_done_is_committed_to_the_task_branch_wit
     for (plan, ended) in cases {
         let (_, harness) = said(plan);
         assert_eq!(
-            support::git(&harness.root, &["log", "-1", "--format=%B", "wf/task-1"]),
+            support::git(&harness.root, &["log", "-1", "--format=%B", "wf/unit-1"]),
             format!(
-                "task 1: fix the greeting\n\nWork left by attempt 1, whose session ended {ended}."
+                "unit 1: fix the greeting\n\nWork left by attempt 1, whose session ended {ended}."
             )
         );
         assert_eq!(
-            support::git(&harness.root, &["show", "wf/task-1:half.txt"]),
+            support::git(&harness.root, &["show", "wf/unit-1:half.txt"]),
             "half"
         );
     }

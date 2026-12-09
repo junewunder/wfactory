@@ -46,7 +46,7 @@ use State as S;
 
 impl Machine for State {
     type Event = Event;
-    const NAME: &'static str = "task";
+    const NAME: &'static str = "unit";
     const INITIAL: Self = S::Queued;
     const TABLE: &'static [(Self, Event, Self)] = &[
         (S::Queued, E::Claim, S::Claimed),

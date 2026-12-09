@@ -3,13 +3,13 @@ use std::process::ExitCode;
 
 use anyhow::Context;
 use jiff::{SignedDuration, Timestamp};
-use machines::task::State;
+use machines::unit::State;
 use serde::{Serialize, Serializer};
 use serde_json::{Map, Value};
 use store::Store;
 use tracker::{
-    Candidate, Claim, Ensured, Need, Needed, NewQuestion, NewTask, Question, Settled, Task, TaskId,
-    Tracker, Transition, Wait,
+    Candidate, Claim, Ensured, Need, Needed, NewQuestion, NewUnit, Question, Settled, Tracker,
+    Transition, Unit, UnitId, Wait,
 };
 
 use crate::cli::{Command, QuestionCommand, ReportCommand, TrackerCommand};
@@ -23,12 +23,24 @@ pub fn execute(
     state_dir: &Path,
     clock: &dyn Fn() -> Timestamp,
     memory_reserve: u64,
+    factory_branch: Option<&str>,
     out: Output,
 ) -> anyhow::Result<ExitCode> {
     let now = clock();
     let shown = match command {
         Command::Job(job) => {
             return crate::job::execute(job, state_dir, clock, memory_reserve, out);
+        }
+        Command::Checks { at } => {
+            let root = crate::logging::git_toplevel().context(
+                "checks reads commits from the factory's checkout, and this directory is not in a git checkout: run it from the checkout the lanes work",
+            )?;
+            let rev = match at {
+                Some(rev) => rev.clone(),
+                None => crate::checks::default_at(&root, factory_branch)?,
+            };
+            let mut store = open_store(state_dir, now)?;
+            out.show(&crate::checks::checks_at(&mut store, &root, &rev)?)
         }
         Command::Machines => out.show(&Diagrams(
             machines::diagrams()
@@ -38,7 +50,7 @@ pub fn execute(
         )),
         Command::Log {
             name,
-            task,
+            unit,
             job,
             since,
             level,
@@ -55,7 +67,7 @@ pub fn execute(
                     let since_micros = since_micros(now, *since)?;
                     let filter = logdb::Filter {
                         name: name.clone(),
-                        task: *task,
+                        unit: *unit,
                         job: *job,
                         since_micros,
                         level: *level,
@@ -92,19 +104,19 @@ pub fn execute(
         Command::Submit {
             outcome,
             report,
-            task,
+            unit,
             attempt,
             effect,
         } => {
-            let (Some(task), Some(attempt), Some(effect)) = (task, attempt, effect) else {
+            let (Some(unit), Some(attempt), Some(effect)) = (unit, attempt, effect) else {
                 anyhow::bail!(
-                    "submit is run by a session the harness started: WF_TASK, WF_ATTEMPT and WF_EFFECT are not all set"
+                    "submit is run by a session the harness started: WF_UNIT, WF_ATTEMPT and WF_EFFECT are not all set"
                 );
             };
             let mut store = open_store(state_dir, now)?;
             lane::submit(
                 &mut store,
-                TaskId(*task),
+                UnitId(*unit),
                 *attempt,
                 *effect,
                 outcome.submitted(),
@@ -112,7 +124,7 @@ pub fn execute(
                 now,
             )?;
             out.show(&Submitted {
-                task: TaskId(*task),
+                unit: UnitId(*unit),
                 attempt: *attempt,
                 outcome: outcome.submitted().stored(),
             })
@@ -150,7 +162,7 @@ fn execute_tracker(
             priority,
         } => {
             let start = from.as_deref().map(resolve_start).transpose()?;
-            let new = NewTask {
+            let new = NewUnit {
                 title,
                 body,
                 kind,
@@ -163,15 +175,15 @@ fn execute_tracker(
             let (ensured, needs) = tracker(state_dir, now, |tracker| {
                 let ensured = match key {
                     Some(key) => tracker.ensure(key, &new, now)?,
-                    None => Ensured::Added(tracker.add_task(&new, now)?),
+                    None => Ensured::Added(tracker.add_unit(&new, now)?),
                 };
                 let needs = tracker.needs(ensured.id())?;
                 Ok((ensured, needs))
             })?;
             match ensured {
-                Ensured::Exists(task) => out.show(&AlreadyOpen {
+                Ensured::Exists(unit) => out.show(&AlreadyOpen {
                     added: false,
-                    task: *task,
+                    unit: *unit,
                 }),
                 Ensured::Added(id) => {
                     if let Some(start) = &start {
@@ -193,52 +205,52 @@ fn execute_tracker(
         }
         TrackerCommand::Label { id, changes } => {
             out.show(&Relabelled(tracker(state_dir, now, |tracker| {
-                tracker.label(TaskId(*id), changes)
+                tracker.label(UnitId(*id), changes)
             })?))
         }
         TrackerCommand::Prioritize { id, priority } => {
             out.show(&Reprioritized(tracker(state_dir, now, |tracker| {
-                tracker.prioritize(TaskId(*id), *priority)
+                tracker.prioritize(UnitId(*id), *priority)
             })?))
         }
         TrackerCommand::List { state, labels } => {
-            let (tasks, needs) = tracker(state_dir, now, |tracker| {
+            let (units, needs) = tracker(state_dir, now, |tracker| {
                 Ok((tracker.list_labelled(*state, labels)?, tracker.all_needs()?))
             })?;
-            out.show(&TaskTable(
-                tasks
+            out.show(&UnitTable(
+                units
                     .into_iter()
-                    .map(|task| Listed {
-                        waits_on: waits_on(&task, &needs),
-                        task,
+                    .map(|unit| Listed {
+                        waits_on: waits_on(&unit, &needs),
+                        unit,
                     })
                     .collect(),
             ))
         }
         TrackerCommand::Show { id } => {
-            let (task, transitions, candidates, needs) = tracker(state_dir, now, |tracker| {
-                let (task, transitions) = tracker.show(TaskId(*id))?;
+            let (unit, transitions, candidates, needs) = tracker(state_dir, now, |tracker| {
+                let (unit, transitions) = tracker.show(UnitId(*id))?;
                 Ok((
-                    task,
+                    unit,
                     transitions,
-                    tracker.candidates(TaskId(*id))?,
-                    tracker.needs(TaskId(*id))?,
+                    tracker.candidates(UnitId(*id))?,
+                    tracker.needs(UnitId(*id))?,
                 ))
             })?;
             out.show(&Shown {
-                task,
+                unit,
                 needs,
                 transitions,
                 candidates,
             })
         }
         TrackerCommand::Need { id, on } => out.show(&NeedsOf {
-            task: TaskId(*id),
-            needs: tracker(state_dir, now, |tracker| tracker.need(TaskId(*id), on))?,
+            unit: UnitId(*id),
+            needs: tracker(state_dir, now, |tracker| tracker.need(UnitId(*id), on))?,
         }),
         TrackerCommand::Unneed { id, on } => out.show(&NeedsOf {
-            task: TaskId(*id),
-            needs: tracker(state_dir, now, |tracker| tracker.unneed(TaskId(*id), on))?,
+            unit: UnitId(*id),
+            needs: tracker(state_dir, now, |tracker| tracker.unneed(UnitId(*id), on))?,
         }),
         TrackerCommand::Question(QuestionCommand::Add {
             title,
@@ -248,7 +260,7 @@ fn execute_tracker(
             default,
             blocks,
         }) => {
-            let blocks: Vec<TaskId> = blocks.iter().copied().map(TaskId).collect();
+            let blocks: Vec<UnitId> = blocks.iter().copied().map(UnitId).collect();
             let new = NewQuestion {
                 title,
                 detail,
@@ -269,8 +281,8 @@ fn execute_tracker(
             })?))
         }
         TrackerCommand::Question(QuestionCommand::Show { question }) => {
-            let (question, tasks) = tracker(state_dir, now, |tracker| tracker.question(question))?;
-            out.show(&QuestionShown { question, tasks })
+            let (question, units) = tracker(state_dir, now, |tracker| tracker.question(question))?;
+            out.show(&QuestionShown { question, units })
         }
         TrackerCommand::Answer {
             question,
@@ -299,12 +311,12 @@ fn execute_tracker(
         }
         TrackerCommand::Renew { id, attempt, ttl } => {
             out.show(&Moved(tracker(state_dir, now, |tracker| {
-                tracker.renew(TaskId(*id), *attempt, *ttl, now)
+                tracker.renew(UnitId(*id), *attempt, *ttl, now)
             })?))
         }
         TrackerCommand::Finish { id, attempt, note } => {
             out.show(&Moved(tracker(state_dir, now, |tracker| {
-                tracker.finish(TaskId(*id), *attempt, note, now)
+                tracker.finish(UnitId(*id), *attempt, note, now)
             })?))
         }
         TrackerCommand::Release {
@@ -312,38 +324,38 @@ fn execute_tracker(
             attempt,
             reason,
         } => out.show(&Moved(tracker(state_dir, now, |tracker| {
-            tracker.release(TaskId(*id), *attempt, reason, now)
+            tracker.release(UnitId(*id), *attempt, reason, now)
         })?)),
         TrackerCommand::Escalate {
             id,
             attempt,
             reason,
         } => out.show(&Moved(tracker(state_dir, now, |tracker| {
-            tracker.escalate(TaskId(*id), *attempt, reason, now)
+            tracker.escalate(UnitId(*id), *attempt, reason, now)
         })?)),
         TrackerCommand::Requeue { id, note } => {
             out.show(&Moved(tracker(state_dir, now, |tracker| {
-                tracker.requeue(TaskId(*id), note, now)
+                tracker.requeue(UnitId(*id), note, now)
             })?))
         }
         TrackerCommand::Recall { id, note } => {
             out.show(&Moved(tracker(state_dir, now, |tracker| {
-                tracker.recall(TaskId(*id), note, now)
+                tracker.recall(UnitId(*id), note, now)
             })?))
         }
         TrackerCommand::Park { id, note } => {
             out.show(&Moved(tracker(state_dir, now, |tracker| {
-                tracker.park(TaskId(*id), note, now)
+                tracker.park(UnitId(*id), note, now)
             })?))
         }
         TrackerCommand::Unpark { id, note } => {
             out.show(&Moved(tracker(state_dir, now, |tracker| {
-                tracker.unpark(TaskId(*id), note, now)
+                tracker.unpark(UnitId(*id), note, now)
             })?))
         }
         TrackerCommand::Drop { id, note } => {
             out.show(&Moved(tracker(state_dir, now, |tracker| {
-                tracker.drop_task(TaskId(*id), note, now)
+                tracker.drop_unit(UnitId(*id), note, now)
             })?))
         }
     }
@@ -374,7 +386,7 @@ fn resolve_start(rev: &str) -> anyhow::Result<Start> {
     Ok(Start { checkout, commit })
 }
 
-fn pin_start(start: &Start, id: TaskId) -> anyhow::Result<()> {
+fn pin_start(start: &Start, id: UnitId) -> anyhow::Result<()> {
     let name = lane::start_ref(id);
     let pinned = std::process::Command::new("git")
         .args(["update-ref", &name, &start.commit])
@@ -383,7 +395,7 @@ fn pin_start(start: &Start, id: TaskId) -> anyhow::Result<()> {
         .with_context(|| format!("cannot run git in {}", start.checkout.display()))?;
     if !pinned.status.success() {
         anyhow::bail!(
-            "task {id} was added to start from {}, but writing {name} to keep that commit failed: {}",
+            "unit {id} was added to start from {}, but writing {name} to keep that commit failed: {}",
             start.commit,
             String::from_utf8_lossy(&pinned.stderr).trim()
         );
@@ -408,7 +420,7 @@ fn tracker<T>(
 
 #[derive(Debug, Serialize)]
 pub(crate) struct Submitted {
-    pub(crate) task: TaskId,
+    pub(crate) unit: UnitId,
     pub(crate) attempt: u32,
     pub(crate) outcome: &'static str,
 }
@@ -416,8 +428,8 @@ pub(crate) struct Submitted {
 impl Render for Submitted {
     fn human(&self) -> String {
         format!(
-            "recorded {} for task {} at attempt {}: the session is over, so stop now",
-            self.outcome, self.task, self.attempt
+            "recorded {} for unit {} at attempt {}: the session is over, so stop now",
+            self.outcome, self.unit, self.attempt
         )
     }
 }
@@ -456,7 +468,7 @@ impl Render for Diagrams {
 #[derive(Debug, Serialize)]
 struct Added {
     added: bool,
-    id: TaskId,
+    id: UnitId,
     title: String,
     kind: String,
     needs: Vec<Need>,
@@ -468,7 +480,7 @@ struct Added {
 
 impl Render for Added {
     fn human(&self) -> String {
-        let mut lines = vec![format!("added task {}: {}", self.id, self.title)];
+        let mut lines = vec![format!("added unit {}: {}", self.id, self.title)];
         lines.extend(self.key.iter().map(|key| format!("key: {key}")));
         if !self.labels.is_empty() {
             lines.push(format!("labels: {}", self.labels.join(" ")));
@@ -489,46 +501,46 @@ impl Render for Added {
 #[derive(Debug, Serialize)]
 struct AlreadyOpen {
     added: bool,
-    task: Task,
+    unit: Unit,
 }
 
 impl Render for AlreadyOpen {
     fn human(&self) -> String {
         format!(
-            "not added: task {} {:?} has key {} and is still open\n{}",
-            self.task.id,
-            self.task.title,
-            self.task.key.as_deref().unwrap_or_default(),
-            describe(&self.task)
+            "not added: unit {} {:?} has key {} and is still open\n{}",
+            self.unit.id,
+            self.unit.title,
+            self.unit.key.as_deref().unwrap_or_default(),
+            describe(&self.unit)
         )
     }
 }
 
 #[derive(Debug, Serialize)]
 #[serde(transparent)]
-struct Relabelled(Task);
+struct Relabelled(Unit);
 
 impl Render for Relabelled {
     fn human(&self) -> String {
-        format!("task {} labels: {}", self.0.id, labels_cell(&self.0))
+        format!("unit {} labels: {}", self.0.id, labels_cell(&self.0))
     }
 }
 
 #[derive(Debug, Serialize)]
 #[serde(transparent)]
-struct Reprioritized(Task);
+struct Reprioritized(Unit);
 
 impl Render for Reprioritized {
     fn human(&self) -> String {
-        format!("task {} priority: {}", self.0.id, self.0.priority)
+        format!("unit {} priority: {}", self.0.id, self.0.priority)
     }
 }
 
-fn labels_cell(task: &Task) -> String {
-    if task.labels.is_empty() {
+fn labels_cell(unit: &Unit) -> String {
+    if unit.labels.is_empty() {
         String::from("-")
     } else {
-        task.labels.join(" ")
+        unit.labels.join(" ")
     }
 }
 
@@ -540,31 +552,31 @@ fn need_line(need: &Need) -> String {
     }
 }
 
-fn waits_on(task: &Task, needs: &[Need]) -> Vec<Needed> {
-    if task.state != State::Queued {
+fn waits_on(unit: &Unit, needs: &[Need]) -> Vec<Needed> {
+    if unit.state != State::Queued {
         return Vec::new();
     }
     needs
         .iter()
-        .filter(|need| need.task == task.id && !need.met)
+        .filter(|need| need.unit == unit.id && !need.met)
         .map(|need| need.on.clone())
         .collect()
 }
 
 #[derive(Debug, Serialize)]
 struct NeedsOf {
-    task: TaskId,
+    unit: UnitId,
     needs: Vec<Need>,
 }
 
 impl Render for NeedsOf {
     fn human(&self) -> String {
         if self.needs.is_empty() {
-            return format!("task {} needs nothing", self.task);
+            return format!("unit {} needs nothing", self.unit);
         }
         self.needs
             .iter()
-            .map(|need| format!("task {}: {}", self.task, need_line(need)))
+            .map(|need| format!("unit {}: {}", self.unit, need_line(need)))
             .collect::<Vec<_>>()
             .join("\n")
     }
@@ -574,21 +586,21 @@ impl Render for NeedsOf {
 struct QuestionAdded {
     #[serde(flatten)]
     question: Question,
-    blocks: Vec<TaskId>,
+    blocks: Vec<UnitId>,
 }
 
 impl Render for QuestionAdded {
     fn human(&self) -> String {
         let reference = self.question.reference();
         let mut lines = vec![format!(
-            "added question {reference}: {}; tasks name it as {reference} in --needs",
+            "added question {reference}: {}; units name it as {reference} in --needs",
             self.question.title
         )];
         lines.extend(option_lines(&self.question));
         lines.extend(
             self.blocks
                 .iter()
-                .map(|task| format!("task {task} waits on it")),
+                .map(|unit| format!("unit {unit} waits on it")),
         );
         lines.join("\n")
     }
@@ -648,7 +660,7 @@ impl Render for QuestionTable {
 #[derive(Debug, Serialize)]
 struct QuestionShown {
     question: Question,
-    tasks: Vec<Task>,
+    units: Vec<Unit>,
 }
 
 impl Render for QuestionShown {
@@ -664,8 +676,8 @@ impl Render for QuestionShown {
         }
         if let Some(asked) = question.asked_by {
             lines.push(format!(
-                "asked by task {} at attempt {}",
-                asked.task, asked.attempt
+                "asked by unit {} at attempt {}",
+                asked.unit, asked.attempt
             ));
         }
         lines.extend(option_lines(question));
@@ -674,10 +686,10 @@ impl Render for QuestionShown {
                 .resolution_text()
                 .unwrap_or_else(|| String::from("open")),
         );
-        lines.extend(self.tasks.iter().map(|task| {
+        lines.extend(self.units.iter().map(|unit| {
             format!(
-                "needed by task {} {:?} ({})",
-                task.id, task.title, task.state
+                "needed by unit {} {:?} ({})",
+                unit.id, unit.title, unit.state
             )
         }));
         lines.join("\n")
@@ -698,13 +710,13 @@ impl Render for Resolved {
             question.resolution_text().unwrap_or_default()
         )];
         if self.0.released.is_empty() {
-            lines.push(String::from("released no task"));
+            lines.push(String::from("released no unit"));
         }
         lines.extend(
             self.0
                 .released
                 .iter()
-                .map(|task| format!("released task {} {:?}", task.id, task.title)),
+                .map(|unit| format!("released unit {} {:?}", unit.id, unit.title)),
         );
         lines.join("\n")
     }
@@ -713,16 +725,16 @@ impl Render for Resolved {
 #[derive(Debug, Serialize)]
 struct Listed {
     #[serde(flatten)]
-    task: Task,
+    unit: Unit,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     waits_on: Vec<Needed>,
 }
 
 #[derive(Debug, Serialize)]
 #[serde(transparent)]
-struct TaskTable(Vec<Listed>);
+struct UnitTable(Vec<Listed>);
 
-impl Render for TaskTable {
+impl Render for UnitTable {
     fn human(&self) -> String {
         let mut rows = vec![[
             String::from("ID"),
@@ -736,19 +748,19 @@ impl Render for TaskTable {
             String::from("CANDIDATE"),
             String::from("TITLE"),
         ]];
-        for Listed { task, .. } in &self.0 {
+        for Listed { unit, .. } in &self.0 {
             rows.push([
-                task.id.to_string(),
-                task.state.to_string(),
-                task.kind.clone(),
-                task.priority.to_string(),
-                labels_cell(task),
-                task.attempt.to_string(),
-                task.refusals.to_string(),
-                task.holder.clone().unwrap_or_else(|| String::from("-")),
-                task.candidate
+                unit.id.to_string(),
+                unit.state.to_string(),
+                unit.kind.clone(),
+                unit.priority.to_string(),
+                labels_cell(unit),
+                unit.attempt.to_string(),
+                unit.refusals.to_string(),
+                unit.holder.clone().unwrap_or_else(|| String::from("-")),
+                unit.candidate
                     .map_or_else(|| String::from("-"), |candidate| candidate.to_string()),
-                task.title.clone(),
+                unit.title.clone(),
             ]);
         }
         let rendered = table(&rows);
@@ -797,26 +809,26 @@ pub fn table<R: AsRef<[String]>>(rows: &[R]) -> String {
         .join("\n")
 }
 
-fn describe(task: &Task) -> String {
+fn describe(unit: &Unit) -> String {
     let mut line = format!(
-        "task {}: {} (attempt {})",
-        task.id, task.state, task.attempt
+        "unit {}: {} (attempt {})",
+        unit.id, unit.state, unit.attempt
     );
-    if let (Some(holder), Some(until)) = (&task.holder, task.lease_until) {
+    if let (Some(holder), Some(until)) = (&unit.holder, unit.lease_until) {
         line.push_str(&format!(", held by {holder} until {until}"));
     }
-    if let Some(candidate) = task.candidate {
+    if let Some(candidate) = unit.candidate {
         line.push_str(&format!(", candidate {candidate}"));
     }
-    if task.refusals > 0 {
-        line.push_str(&format!(", refused {} times", task.refusals));
+    if unit.refusals > 0 {
+        line.push_str(&format!(", refused {} times", unit.refusals));
     }
     line
 }
 
 #[derive(Debug, Serialize)]
 struct Shown {
-    task: Task,
+    unit: Unit,
     needs: Vec<Need>,
     transitions: Vec<Transition>,
     candidates: Vec<Candidate>,
@@ -844,26 +856,26 @@ fn candidate_line(candidate: &Candidate) -> String {
 impl Render for Shown {
     fn human(&self) -> String {
         let mut lines = vec![
-            describe(&self.task),
-            format!("title: {}", self.task.title),
-            format!("kind: {}", self.task.kind),
-            format!("created: {}", self.task.created_at),
-            format!("priority: {}", self.task.priority),
-            format!("labels: {}", labels_cell(&self.task)),
+            describe(&self.unit),
+            format!("title: {}", self.unit.title),
+            format!("kind: {}", self.unit.kind),
+            format!("created: {}", self.unit.created_at),
+            format!("priority: {}", self.unit.priority),
+            format!("labels: {}", labels_cell(&self.unit)),
         ];
-        if let Some(key) = &self.task.key {
+        if let Some(key) = &self.unit.key {
             lines.push(format!("key: {key}"));
         }
-        if !self.task.payload.is_null() {
-            lines.push(format!("payload: {}", self.task.payload));
+        if !self.unit.payload.is_null() {
+            lines.push(format!("payload: {}", self.unit.payload));
         }
-        if let Some(commit) = &self.task.starts_from {
+        if let Some(commit) = &self.unit.starts_from {
             lines.push(format!("starts from: {commit}"));
         }
         lines.extend(self.needs.iter().map(need_line));
-        if !self.task.body.is_empty() {
+        if !self.unit.body.is_empty() {
             lines.push(String::new());
-            lines.push(self.task.body.clone());
+            lines.push(self.unit.body.clone());
         }
         if !self.candidates.is_empty() {
             lines.push(String::new());
@@ -901,11 +913,11 @@ struct Claimed(Claim);
 impl Render for Claimed {
     fn human(&self) -> String {
         format!(
-            "claimed task {} at attempt {}: {}\n{}",
-            self.0.task.id,
+            "claimed unit {} at attempt {}: {}\n{}",
+            self.0.unit.id,
             self.0.attempt,
-            self.0.task.title,
-            describe(&self.0.task)
+            self.0.unit.title,
+            describe(&self.0.unit)
         )
     }
 }
@@ -923,7 +935,7 @@ impl Render for Waiting {
 
 #[derive(Debug, Serialize)]
 #[serde(transparent)]
-struct Moved(Task);
+struct Moved(Unit);
 
 impl Render for Moved {
     fn human(&self) -> String {

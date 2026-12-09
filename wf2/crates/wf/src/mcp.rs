@@ -6,13 +6,13 @@ use std::time::Duration;
 use jiff::SignedDuration;
 use lane::{
     CheckRunner, Clock, DEFAULT_CHECK_WAIT, MAX_CHECK_WAIT, READ_INPUTS_TOOL, RUN_CHECK_TOOL,
-    RunAsk, SUBMIT_TOOL, SessionScope, Submitted, TOOLS_SERVER, Unanswered,
+    RunAsk, SUBMIT_TOOL, SessionScope, Submitted, Submitter, TOOLS_SERVER, Unanswered,
 };
 use os::Os;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use store::Store;
-use tracker::Task;
+use tracker::Unit;
 
 use crate::output::Render;
 
@@ -22,7 +22,6 @@ pub const INVALID_REQUEST: i64 = -32600;
 pub const METHOD_NOT_FOUND: i64 = -32601;
 pub const INVALID_PARAMS: i64 = -32602;
 pub const MAX_TOOL_NAME: usize = 64 - "mcp____".len() - TOOLS_SERVER.len();
-pub const SUBMIT_SHAPE: &str = "submit takes outcome, one of done, cant, needs or hands_back, and report, the text for that outcome";
 
 pub type ToolFn = fn(&ToolScope<'_>, &Value) -> Result<String, String>;
 
@@ -36,7 +35,7 @@ pub struct SessionTool {
 
 #[derive(Debug, Clone, Copy)]
 pub struct ToolScope<'a> {
-    pub task: &'a Task,
+    pub unit: &'a Unit,
     pub attempt: u32,
     pub workspace: &'a Path,
 }
@@ -81,6 +80,7 @@ pub struct Server<'a> {
     pub tools: &'a [SessionTool],
     pub passed_env: BTreeMap<String, String>,
     pub memory_reserve: u64,
+    pub machine_file: Option<PathBuf>,
     pub stop_timeout: Duration,
     pub poll: SignedDuration,
     pub room_poll: SignedDuration,
@@ -198,33 +198,17 @@ impl Server<'_> {
             "capabilities": { "tools": { "listChanged": false } },
             "serverInfo": { "name": self.factory, "version": env!("CARGO_PKG_VERSION") },
             "instructions": format!(
-                "The harness's tools for task {} ({}) at attempt {}. End the session with submit.",
-                self.scope.task.id, self.scope.task.title, self.scope.attempt
+                "The harness's tools for unit {} ({}) at attempt {}. End the {} with submit.",
+                self.scope.unit.id,
+                self.scope.unit.title,
+                self.scope.attempt,
+                self.scope.submitter.kind()
             ),
         })
     }
 
     fn tool_list(&self) -> Vec<Value> {
-        let mut tools = vec![json!({
-            "name": SUBMIT_TOOL,
-            "description": "End this session: record how it ended, then stop. Call it once, as your last action: once it is called the session is over, and a session that keeps running after it is stopped. The harness commits the work tree after a done, so do not commit.",
-            "inputSchema": {
-                "type": "object",
-                "properties": {
-                    "outcome": {
-                        "type": "string",
-                        "enum": Submitted::ALL.map(Submitted::stored),
-                        "description": "done: the work is done. cant: it cannot be done. needs: the owner must decide something first. hands_back: try it again later."
-                    },
-                    "report": {
-                        "type": "string",
-                        "description": "What was done, why it cannot be done, the question for the owner, or why to try later"
-                    }
-                },
-                "required": ["outcome", "report"],
-                "additionalProperties": false
-            }
-        })];
+        let mut tools = vec![self.submit_tool()];
         let checks = &self.scope.ask.may_run;
         if !checks.is_empty() {
             let listed: Vec<String> = checks
@@ -281,7 +265,7 @@ impl Server<'_> {
             tools.push(json!({
                 "name": READ_INPUTS_TOOL,
                 "description": format!(
-                    "Return every input the harness gathered for this task before the session started, in one call: {}.",
+                    "Return every input the harness gathered for this unit before the session started, in one call: {}.",
                     names.join(", ")
                 ),
                 "inputSchema": { "type": "object", "properties": {}, "additionalProperties": false }
@@ -295,6 +279,58 @@ impl Server<'_> {
             })
         }));
         tools
+    }
+
+    fn submit_tool(&self) -> Value {
+        let outcomes: Vec<&str> = self
+            .scope
+            .submitter
+            .outcomes()
+            .iter()
+            .map(|outcome| outcome.stored())
+            .collect();
+        match self.scope.submitter {
+            Submitter::Session => json!({
+                "name": SUBMIT_TOOL,
+                "description": "End this session: record how it ended, then stop. Call it once, as your last action: once it is called the session is over, and a session that keeps running after it is stopped. The harness commits the work tree after a done, so do not commit.",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "outcome": {
+                            "type": "string",
+                            "enum": outcomes,
+                            "description": "done: the work is done. cant: it cannot be done. needs: the owner must decide something first. hands_back: try it again later."
+                        },
+                        "report": {
+                            "type": "string",
+                            "description": "What was done, why it cannot be done, the question for the owner, or why to try later"
+                        }
+                    },
+                    "required": ["outcome", "report"],
+                    "additionalProperties": false
+                }
+            }),
+            Submitter::Review => json!({
+                "name": SUBMIT_TOOL,
+                "description": "End this review: record its verdict, then stop. Call it once, as your last action: once it is called the review is over. A review only reads: a change to the work tree is undone and the review counts for nothing.",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "outcome": {
+                            "type": "string",
+                            "enum": outcomes,
+                            "description": "pass: the work is right as it is. fix: it needs changes before it lands."
+                        },
+                        "report": {
+                            "type": "string",
+                            "description": "For pass, what you checked; for fix, each finding: where, what is wrong, and why"
+                        }
+                    },
+                    "required": ["outcome", "report"],
+                    "additionalProperties": false
+                }
+            }),
+        }
     }
 
     fn offers(&self, name: &str) -> bool {
@@ -333,7 +369,7 @@ impl Server<'_> {
         let scope = &self.scope;
         let span = tracing::info_span!(
             "tool",
-            task = scope.task.id.0,
+            unit = scope.unit.id.0,
             attempt = scope.attempt,
             effect = scope.effect,
             tool = name
@@ -347,7 +383,7 @@ impl Server<'_> {
         };
         tracing::info!(
             name: "tool.called",
-            task = self.scope.task.id.0,
+            unit = self.scope.unit.id.0,
             attempt = self.scope.attempt,
             effect = self.scope.effect,
             tool = name,
@@ -361,20 +397,24 @@ impl Server<'_> {
     }
 
     fn submit(&mut self, arguments: Value) -> Answer {
+        let submitter = self.scope.submitter;
+        let shape = format!(
+            "submit takes outcome, one of {}, and report, the text for that outcome",
+            submitter.offered()
+        );
         let args: SubmitArgs = match serde_json::from_value(arguments) {
             Ok(args) => args,
-            Err(error) => return Answer::refused(format!("{SUBMIT_SHAPE}: {error}")),
+            Err(error) => return Answer::refused(format!("{shape}: {error}")),
         };
-        let Some(outcome) = Submitted::from_stored(&args.outcome) else {
-            return Answer::refused(format!(
-                "{SUBMIT_SHAPE}: {:?} is not an outcome",
-                args.outcome
-            ));
+        let Some(outcome) = Submitted::from_stored(&args.outcome)
+            .filter(|outcome| submitter.outcomes().contains(outcome))
+        else {
+            return Answer::refused(format!("{shape}: {:?} is not an outcome", args.outcome));
         };
         let scope = &self.scope;
         match lane::submit(
             &mut self.store,
-            scope.task.id,
+            scope.unit.id,
             scope.attempt,
             scope.effect,
             outcome,
@@ -383,7 +423,7 @@ impl Server<'_> {
         ) {
             Ok(()) => Answer::ok(
                 crate::commands::Submitted {
-                    task: scope.task.id,
+                    unit: scope.unit.id,
                     attempt: scope.attempt,
                     outcome: outcome.stored(),
                 }
@@ -423,6 +463,7 @@ impl Server<'_> {
             state_dir: &self.state_dir,
             passed_env: &self.passed_env,
             memory_reserve: self.memory_reserve,
+            machine_file: self.machine_file.as_deref(),
             stop_timeout: self.stop_timeout,
             poll: self.poll,
             room_poll: self.room_poll,
@@ -463,7 +504,7 @@ impl Server<'_> {
             return Answer::refused(format!("no tool named {name:?}"));
         };
         let scope = ToolScope {
-            task: &self.scope.task,
+            unit: &self.scope.unit,
             attempt: self.scope.attempt,
             workspace: &self.scope.workspace,
         };

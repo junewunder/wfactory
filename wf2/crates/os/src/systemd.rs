@@ -3,9 +3,16 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use crate::memory::{MEMINFO, read_meminfo};
+use crate::promised::{
+    ADMISSION_LOCK, ADMISSION_WAIT, JOB_PREFIX, MEMORY_NEEDED_ENV, PROMISED_PROPERTIES, SLOTS_ENV,
+    parse_promised, runtime_dir,
+};
 use crate::run::{Ran, run};
 use crate::show::{HELD_PROPERTY, SHOWN_PROPERTIES, parse_held, parse_show};
-use crate::{JobName, JobSpec, Memory, Observed, Os, StartError, Unreachable};
+use crate::{
+    Admission, InstallError, Installed, JobName, JobSpec, Lingering, Memory, Observed, Os,
+    Promised, Service, StartError, Unreachable, systemd_unit_text,
+};
 
 pub const DEFAULT_LIMIT: Duration = Duration::from_secs(5);
 
@@ -18,8 +25,14 @@ pub struct Systemd {
     systemctl: PathBuf,
     systemd_run: PathBuf,
     meminfo: PathBuf,
+    admission_lock: PathBuf,
+    promised_prefix: String,
     limit: Duration,
+    unit_dir: Option<PathBuf>,
+    linger_dir: PathBuf,
 }
+
+pub const LINGER_DIR: &str = "/var/lib/systemd/linger";
 
 impl Default for Systemd {
     fn default() -> Systemd {
@@ -27,7 +40,11 @@ impl Default for Systemd {
             systemctl: PathBuf::from("systemctl"),
             systemd_run: PathBuf::from("systemd-run"),
             meminfo: PathBuf::from(MEMINFO),
+            admission_lock: runtime_dir().join(ADMISSION_LOCK),
+            promised_prefix: JOB_PREFIX.to_owned(),
             limit: DEFAULT_LIMIT,
+            unit_dir: None,
+            linger_dir: PathBuf::from(LINGER_DIR),
         }
     }
 }
@@ -52,6 +69,41 @@ impl Systemd {
         self
     }
 
+    pub fn with_runtime_systemd_unit_dir(mut self, dir: impl Into<PathBuf>) -> Systemd {
+        self.unit_dir = Some(dir.into());
+        self
+    }
+
+    pub fn with_linger_dir(mut self, dir: impl Into<PathBuf>) -> Systemd {
+        self.linger_dir = dir.into();
+        self
+    }
+
+    fn unit_dir(&self) -> Result<PathBuf, InstallError> {
+        if let Some(dir) = &self.unit_dir {
+            return Ok(dir.clone());
+        }
+        let config = std::env::var_os("XDG_CONFIG_HOME")
+            .map(PathBuf::from)
+            .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".config")))
+            .ok_or_else(|| InstallError::File {
+                what: "find the user unit folder for",
+                path: PathBuf::from("~/.config/systemd/user"),
+                why: String::from("neither XDG_CONFIG_HOME nor HOME is set"),
+            })?;
+        Ok(config.join("systemd").join("user"))
+    }
+
+    pub fn with_admission_lock(mut self, path: impl Into<PathBuf>) -> Systemd {
+        self.admission_lock = path.into();
+        self
+    }
+
+    pub fn with_promised_prefix(mut self, prefix: impl Into<String>) -> Systemd {
+        self.promised_prefix = prefix.into();
+        self
+    }
+
     pub fn with_limit(mut self, limit: Duration) -> Systemd {
         self.limit = limit;
         self
@@ -65,7 +117,7 @@ impl Systemd {
     }
 
     fn unit_call(&self, args: &[&str], name: &JobName) -> Result<(), Unreachable> {
-        let unit = name.unit();
+        let unit = name.systemd_unit();
         let ran = self.systemctl(args, &unit)?;
         if ran.succeeded() || ran.stderr.contains(NOT_LOADED) {
             Ok(())
@@ -91,7 +143,12 @@ pub fn start_args(spec: &JobSpec) -> Vec<OsString> {
         .map(OsString::from)
         .collect();
     args.push(prefixed("--working-directory=", &spec.dir));
-    for (key, value) in &spec.env {
+    let promise_env = spec.promise_env();
+    let own = spec
+        .env
+        .iter()
+        .filter(|(key, _)| ![MEMORY_NEEDED_ENV, SLOTS_ENV].contains(&key.as_str()));
+    for (key, value) in own.chain(promise_env.iter().map(|(key, value)| (key, value))) {
         args.push(OsString::from("-E"));
         args.push(OsString::from(format!("{key}={value}")));
     }
@@ -143,14 +200,14 @@ impl Os for Systemd {
     fn observe(&self, name: &JobName) -> Observed {
         let ran = match self.systemctl(
             &["show", "--timestamp=us+utc", "-p", SHOWN_PROPERTIES],
-            &name.unit(),
+            &name.systemd_unit(),
         ) {
             Ok(ran) => ran,
             Err(Unreachable { why }) => return Observed::Unknown { why },
         };
         if !ran.succeeded() {
             return Observed::Unknown {
-                why: refusal(&format!("systemctl show {}", name.unit()), &ran),
+                why: refusal(&format!("systemctl show {}", name.systemd_unit()), &ran),
             };
         }
         parse_show(&ran.stdout)
@@ -191,13 +248,108 @@ impl Os for Systemd {
     }
 
     fn memory_held(&self, name: &JobName) -> Memory {
-        let unit = name.unit();
+        let unit = name.systemd_unit();
         match self.systemctl(&["show", "-p", HELD_PROPERTY], &unit) {
             Err(Unreachable { why }) => Memory::Unknown { why },
             Ok(ran) if !ran.succeeded() => Memory::Unknown {
                 why: refusal(&format!("systemctl show {unit}"), &ran),
             },
             Ok(ran) => parse_held(&ran.stdout),
+        }
+    }
+
+    fn promised(&self) -> Result<Vec<Promised>, Unreachable> {
+        let pattern = format!("{}*.service", self.promised_prefix);
+        let ran = self.systemctl(&["show", "-p", PROMISED_PROPERTIES], &pattern)?;
+        if !ran.succeeded() {
+            return Err(Unreachable {
+                why: refusal(&format!("systemctl show {pattern}"), &ran),
+            });
+        }
+        Ok(parse_promised(&ran.stdout))
+    }
+
+    fn admission(&self) -> Result<Admission, Unreachable> {
+        Admission::take(&self.admission_lock, ADMISSION_WAIT)
+    }
+
+    fn install_service(&self, service: &Service) -> Result<Installed, InstallError> {
+        if service.command.is_empty() {
+            return Err(InstallError::EmptyCommand(service.name.clone()));
+        }
+        let dir = self.unit_dir()?;
+        let path = dir.join(service.name.systemd_unit());
+        let text = systemd_unit_text(service);
+        let file_error = |what: &'static str, path: &Path| {
+            let path = path.to_path_buf();
+            move |error: std::io::Error| InstallError::File {
+                what,
+                path,
+                why: error.to_string(),
+            }
+        };
+        let (installed, before) = match std::fs::read_to_string(&path) {
+            Ok(found) if found == text => (Installed::Unchanged, None),
+            Ok(found) => (Installed::Changed, Some(found)),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => (Installed::New, None),
+            Err(error) => return Err(file_error("read", &path)(error)),
+        };
+        if installed != Installed::Unchanged {
+            std::fs::create_dir_all(&dir).map_err(file_error("create", &dir))?;
+            let partial = dir.join(format!(".{}.partial", service.name.systemd_unit()));
+            std::fs::write(&partial, &text).map_err(file_error("write", &partial))?;
+            std::fs::rename(&partial, &path).map_err(file_error("write", &path))?;
+        }
+        if installed == Installed::Changed {
+            let reloaded = self.systemctl(&[], "daemon-reload").and_then(|ran| {
+                if ran.succeeded() {
+                    Ok(())
+                } else {
+                    Err(Unreachable {
+                        why: refusal("systemctl daemon-reload", &ran),
+                    })
+                }
+            });
+            if let Err(error) = reloaded {
+                if let Some(before) = before {
+                    std::fs::write(&path, before).map_err(file_error("restore", &path))?;
+                }
+                return Err(error.into());
+            }
+        }
+        let mut enable = vec!["enable", "--no-reload", "--quiet"];
+        if self.unit_dir.is_some() {
+            enable.push("--runtime");
+        }
+        self.unit_call(&enable, &service.name)?;
+        Ok(installed)
+    }
+
+    fn start_service(&self, name: &JobName, restart: bool) -> Result<(), Unreachable> {
+        let verb = if restart { "restart" } else { "start" };
+        let unit = name.systemd_unit();
+        let ran = self.systemctl(&[verb, "--no-block"], &unit)?;
+        if ran.succeeded() {
+            Ok(())
+        } else {
+            Err(Unreachable {
+                why: refusal(&format!("systemctl {verb} {unit}"), &ran),
+            })
+        }
+    }
+
+    fn lingering(&self) -> Lingering {
+        let Some(user) = std::env::var_os("USER").or_else(|| std::env::var_os("LOGNAME")) else {
+            return Lingering::Unknown {
+                why: String::from("neither USER nor LOGNAME is set"),
+            };
+        };
+        match std::fs::exists(self.linger_dir.join(user)) {
+            Ok(true) => Lingering::On,
+            Ok(false) => Lingering::Off,
+            Err(error) => Lingering::Unknown {
+                why: error.to_string(),
+            },
         }
     }
 }
@@ -212,7 +364,7 @@ mod tests {
     use crate::{JobName, JobSpec};
 
     #[test]
-    fn start_keeps_the_result_caps_memory_and_passes_dollars_through() {
+    fn start_keeps_the_result_caps_memory_carries_its_promise_and_passes_dollars_through() {
         let spec = JobSpec {
             name: JobName::new("wf-1").unwrap(),
             command: vec![
@@ -221,9 +373,14 @@ mod tests {
                 String::from("echo $$"),
             ],
             dir: PathBuf::from("/work"),
-            env: BTreeMap::from([(String::from("K"), String::from("v w"))]),
+            env: BTreeMap::from([
+                (String::from("K"), String::from("v w")),
+                (String::from("WF_SLOTS"), String::from("inherited")),
+            ]),
             output: PathBuf::from("/out/1.out"),
             memory_max: Some(512),
+            memory_needed: Some(1024),
+            slots: vec![String::from("heavy"), String::from("gpu")],
             stop_timeout: Duration::from_millis(1500),
         };
         let args: Vec<String> = start_args(&spec)
@@ -240,6 +397,10 @@ mod tests {
                 "--working-directory=/work",
                 "-E",
                 "K=v w",
+                "-E",
+                "WF_MEMORY_NEEDED=1024",
+                "-E",
+                "WF_SLOTS=heavy,gpu",
                 "-p",
                 "StandardOutput=append:/out/1.out",
                 "-p",

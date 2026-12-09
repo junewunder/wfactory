@@ -1,6 +1,6 @@
 use machines::Illegal;
 
-use crate::{JobId, NoRoom};
+use crate::{JobId, NoRoom, SLOT_NAME_RULE};
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
@@ -10,6 +10,10 @@ pub enum Error {
     TagTaken { tag: String, job: JobId },
     #[error("{0}")]
     NoRoom(Box<NoRoom>),
+    #[error("{0:?} {SLOT_NAME_RULE}")]
+    BadSlot(String),
+    #[error(transparent)]
+    BadMachineFile(#[from] crate::BadMachineFile),
     #[error(transparent)]
     Illegal(#[from] Illegal),
     #[error("job {id}: column {column} holds {value:?}, which is not a valid value")]

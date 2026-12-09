@@ -1,9 +1,9 @@
-use tracker::{Claim, Task, TaskId, Tracker};
+use tracker::{Claim, Tracker, Unit, UnitId};
 
 use crate::git::Git;
 use crate::session::left_work_message;
-use crate::workspace::{is_work_tree_root, remove_work_tree};
-use crate::{Cx, Error, Outcome, Program, Setup, Stop, task_branch, work_tree};
+use crate::workspace::{hold_trees, is_work_tree_root, remove_work_tree};
+use crate::{Cx, Error, Outcome, Program, Setup, Stop, unit_branch, work_tree};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Settle {
@@ -57,7 +57,7 @@ pub fn settle_of(ended: &Result<Outcome, Stop>) -> Settle {
         Err(stop @ Stop::Broken(Error::StartMissing { .. })) => Settle::Escalate {
             reason: stop.to_string(),
         },
-        Err(stop @ Stop::Broken(_)) => Settle::Release {
+        Err(stop @ (Stop::Broken(_) | Stop::CalledOff { .. })) => Settle::Release {
             reason: stop.to_string(),
         },
     }
@@ -65,11 +65,11 @@ pub fn settle_of(ended: &Result<Outcome, Stop>) -> Settle {
 
 #[derive(Debug)]
 pub struct Settled {
-    pub task: TaskId,
+    pub unit: UnitId,
     pub attempt: u32,
     pub ended: Result<Outcome, Stop>,
     pub settle: Settle,
-    pub wrote: Result<Option<Task>, Error>,
+    pub wrote: Result<Option<Unit>, Error>,
 }
 
 impl Settled {
@@ -97,24 +97,25 @@ impl Settled {
             Err(Stop::PrepareFailed { .. }) => "prepare_failed",
             Err(Stop::PayloadMisfit(_)) => "payload_misfit",
             Err(Stop::Broken(_)) => "broken",
+            Err(Stop::CalledOff { .. }) => "called_off",
         }
     }
 }
 
 pub fn run(setup: &mut Setup<'_>, program: Program, claim: &Claim) -> Settled {
-    let task = &claim.task;
+    let unit = &claim.unit;
     let span = tracing::info_span!(
         "run",
-        task = task.id.0,
+        unit = unit.id.0,
         attempt = claim.attempt,
-        kind = task.kind,
+        kind = unit.kind,
         holder = setup.settings.holder
     );
     let _entered = span.enter();
     let started = setup.clock.now();
     let ended = {
         let mut cx = Cx::new(setup, claim);
-        program(&mut cx, task)
+        program(&mut cx, unit)
     };
     let kept = keep_left_work(setup, claim, &ended);
     let settle = match &kept {
@@ -123,21 +124,32 @@ pub fn run(setup: &mut Setup<'_>, program: Program, claim: &Claim) -> Settled {
             reason: format!("{LEFT_WORK_NOT_COMMITTED}: {error}"),
         },
     };
+    let settle = match settle {
+        Settle::Escalate { reason } => {
+            match tracker::not_counted(setup.store.sql(), unit.id, claim.attempt) {
+                Ok(Some(why)) => Settle::Release {
+                    reason: format!("{}; it would have said {reason}", Stop::CalledOff { why }),
+                },
+                _ => Settle::Escalate { reason },
+            }
+        }
+        settle => settle,
+    };
     let now = setup.clock.now();
     let mut tracker = Tracker::new(setup.store).with_max_attempts(setup.settings.max_attempts);
     let wrote = match &settle {
-        Settle::Finish { note } => tracker.finish(task.id, claim.attempt, note, now).map(Some),
+        Settle::Finish { note } => tracker.finish(unit.id, claim.attempt, note, now).map(Some),
         Settle::Release { reason } => tracker
-            .release(task.id, claim.attempt, reason, now)
+            .release(unit.id, claim.attempt, reason, now)
             .map(Some),
         Settle::Escalate { reason } => tracker
-            .escalate(task.id, claim.attempt, reason, now)
+            .escalate(unit.id, claim.attempt, reason, now)
             .map(Some),
         Settle::HandedOff { .. } | Settle::Nothing => Ok(None),
     }
     .map_err(Error::from);
     let settled = Settled {
-        task: task.id,
+        unit: unit.id,
         attempt: claim.attempt,
         ended,
         settle,
@@ -147,12 +159,13 @@ pub fn run(setup: &mut Setup<'_>, program: Program, claim: &Claim) -> Settled {
         let git = Git {
             limit: setup.settings.git_limit,
         };
-        let path = work_tree(&setup.state_dir, task.id, claim.attempt);
-        let removed = remove_work_tree(&git, &setup.repo.root, &path);
+        let path = work_tree(&setup.state_dir, unit.id, claim.attempt);
+        let removed = hold_trees(&setup.state_dir)
+            .and_then(|trees| remove_work_tree(&trees, &git, &setup.repo.root, &path));
         if let Err(error) = &removed {
             tracing::warn!(
                 name: "run.work_tree_kept",
-                task = task.id.0,
+                unit = unit.id.0,
                 attempt = claim.attempt,
                 path = %path.display(),
                 why = %error,
@@ -161,11 +174,11 @@ pub fn run(setup: &mut Setup<'_>, program: Program, claim: &Claim) -> Settled {
         }
         let landed = matches!(settled.ended, Ok(Outcome::Landed(_))) && settled.wrote.is_ok();
         if landed && removed.is_ok() {
-            let branch = task_branch(task.id);
+            let branch = unit_branch(unit.id);
             if let Err(error) = git.run(&setup.repo.root, &["branch", "-q", "-D", &branch]) {
                 tracing::warn!(
                     name: "run.branch_kept",
-                    task = task.id.0,
+                    unit = unit.id.0,
                     attempt = claim.attempt,
                     branch,
                     why = %error,
@@ -181,7 +194,7 @@ pub fn run(setup: &mut Setup<'_>, program: Program, claim: &Claim) -> Settled {
     };
     tracing::info!(
         name: "run.ended",
-        task = task.id.0,
+        unit = unit.id.0,
         attempt = claim.attempt,
         outcome = settled.outcome_name(),
         error,
@@ -204,21 +217,22 @@ fn keep_left_work(
     let git = Git {
         limit: setup.settings.git_limit,
     };
-    let task = &claim.task;
-    let path = work_tree(&setup.state_dir, task.id, claim.attempt);
+    let unit = &claim.unit;
+    let path = work_tree(&setup.state_dir, unit.id, claim.attempt);
+    let _trees = hold_trees(&setup.state_dir)?;
     if !is_work_tree_root(&git, &path) {
         return Ok(());
     }
     let message = left_work_message(
-        task.id,
-        &task.title,
+        unit.id,
+        &unit.title,
         claim.attempt,
         &format!("whose program ended ({how})"),
     );
     if git.commit_all(&path, &message)? {
         tracing::info!(
             name: "run.kept_left_work",
-            task = task.id.0,
+            unit = unit.id.0,
             attempt = claim.attempt,
             commit = git.head(&path)?,
             "run.kept_left_work"
@@ -278,12 +292,12 @@ mod tests {
             (Err(Stop::ClaimLost), Settle::Nothing),
             (
                 Err(Stop::Broken(crate::Error::StartMissing {
-                    task: tracker::TaskId(3),
+                    unit: tracker::UnitId(3),
                     commit: text("0123"),
                 })),
                 Settle::Escalate {
                     reason: text(
-                        "task 3 starts from commit 0123, which is not in the checkout: fetch it, or drop the task and add it again with a --from that resolves here",
+                        "unit 3 starts from commit 0123, which is not in the checkout: fetch it, or drop the unit and add it again with a --from that resolves here",
                     ),
                 },
             ),
@@ -319,7 +333,7 @@ mod tests {
             (
                 Err(Stop::Broken(Error::MovedOn)),
                 Settle::Release {
-                    reason: text("this session's task has moved on: nothing was recorded"),
+                    reason: text("this session's unit has moved on: nothing was recorded"),
                 },
             ),
         ];

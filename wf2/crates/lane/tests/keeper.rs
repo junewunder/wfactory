@@ -1,0 +1,362 @@
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
+mod support;
+
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use jiff::SignedDuration;
+use jobs::Request;
+use lane::{Clock, Cx, Keeper, Kept, Member, Mode, Outcome, Programs, Stop};
+use machines::unit::State;
+use os::{How, Observed};
+use support::{Harness, SessionPlan, ask, ended, exited, outcome_of};
+use tracker::{Run, RunId, Runs, Tracker, Unit, Up};
+
+const LANE: &str = "lane-1";
+
+fn writes_and_lands(cx: &mut Cx<'_>, unit: &Unit) -> Result<Outcome, Stop> {
+    let workspace = cx.workspace()?;
+    let long = lane::Ask {
+        time_limit: SignedDuration::from_hours(5),
+        silent_after: Some(SignedDuration::from_hours(5)),
+        ..ask(&unit.body)
+    };
+    match outcome_of(cx.session(&workspace, &long)?) {
+        Ok(outcome) => Ok(outcome),
+        Err(said) => Ok(Outcome::Finished {
+            note: format!("{said:?}"),
+        }),
+    }
+}
+
+fn open_run(harness: &Harness, up: Up) -> Run {
+    Runs::new(&mut harness.store())
+        .up(&up, harness.clock.now())
+        .unwrap()
+        .run
+}
+
+fn add(harness: &Harness, kind: &str) -> tracker::UnitId {
+    Tracker::new(&mut harness.store())
+        .add("write a draft", "Write a draft.", kind, harness.clock.now())
+        .unwrap()
+}
+
+fn lane_setup<'a>(
+    harness: &'a Harness,
+    store: &'a mut store::Store,
+    run: RunId,
+) -> lane::Setup<'a> {
+    let mut setup = harness.setup(store, &harness.worker);
+    setup.settings.holder = String::from(LANE);
+    setup.settings.run = Some(run);
+    setup.settings.max_attempts = 1;
+    setup
+}
+
+fn launch_for(harness: &Harness) -> impl Fn(Member, &Run) -> Request + use<> {
+    let (dir, output_dir) = (harness.root.clone(), harness.state_dir.join(lane::JOBS_DIR));
+    move |member, _run| Request {
+        command: vec![String::from("member"), member.to_string()],
+        dir: dir.clone(),
+        env: Default::default(),
+        output_dir: output_dir.clone(),
+        memory_max: None,
+        memory_needed: None,
+        slots: Vec::new(),
+        stop_timeout: Duration::from_secs(1),
+        tag: None,
+    }
+}
+
+fn members_run(harness: &Harness) {
+    for member in [
+        "member lane-1",
+        "member lane-2",
+        "member lane-3",
+        "member lander",
+    ] {
+        harness.check_ends(member, vec![Observed::Running { pid: 7 }]);
+    }
+}
+
+fn keep_once(harness: &Harness, on_down: &mut dyn FnMut() -> Result<(), String>) -> Kept {
+    let mut store = harness.store();
+    let launch = launch_for(harness);
+    Keeper::new(&mut store, &*harness.os, &*harness.clock, &launch)
+        .keep(on_down)
+        .unwrap()
+}
+
+fn member_jobs(harness: &Harness, member: &str) -> Vec<jobs::Job> {
+    let mut store = harness.store();
+    jobs::Jobs::new(&mut store, &*harness.os)
+        .list(None)
+        .unwrap()
+        .into_iter()
+        .filter(|job| job.spec.command.join(" ") == format!("member {member}"))
+        .collect()
+}
+
+#[test]
+fn a_lane_is_not_given_a_unit_it_is_not_expected_to_finish_before_the_stop_time() {
+    let harness = Harness::new();
+    let unit = add(&harness, "unit");
+    let run = open_run(
+        &harness,
+        Up {
+            lanes: Some(1),
+            until: Some(harness.clock.now() + SignedDuration::from_mins(30)),
+            ..Up::default()
+        },
+    );
+    let programs = Programs::new().with("unit", writes_and_lands);
+    let mut store = harness.store();
+    let settled = lane::work(
+        &mut lane_setup(&harness, &mut store, run.id),
+        &programs,
+        Mode::UntilEmpty,
+    )
+    .unwrap();
+    assert!(settled.is_empty(), "{settled:?}");
+    let (found, _) = Tracker::new(&mut harness.store()).show(unit).unwrap();
+    assert_eq!(
+        (found.state, found.attempt),
+        (State::Queued, 0),
+        "45 minutes, the length of a kind with no finished attempts, does not fit in 30"
+    );
+    harness.plan(SessionPlan::says(lane::Submitted::Done, "drafted"));
+    let mut store = harness.store();
+    let mut setup = lane_setup(&harness, &mut store, run.id);
+    setup
+        .settings
+        .expects
+        .insert(String::from("unit"), SignedDuration::from_mins(20));
+    let settled = lane::work(&mut setup, &programs, Mode::UntilEmpty).unwrap();
+    assert_eq!(
+        settled.len(),
+        1,
+        "a kind the factory expects to take 20 minutes fits"
+    );
+    assert_eq!(settled[0].unit, unit);
+}
+
+fn gives_up_once_its_session_ends(cx: &mut Cx<'_>, unit: &Unit) -> Result<Outcome, Stop> {
+    let workspace = cx.workspace()?;
+    let long = lane::Ask {
+        time_limit: SignedDuration::from_hours(5),
+        silent_after: Some(SignedDuration::from_hours(5)),
+        ..ask(&unit.body)
+    };
+    let said = cx.session(&workspace, &long)?;
+    Ok(Outcome::Cant {
+        why: format!("the session ended with {said:?}"),
+    })
+}
+
+#[test]
+fn at_the_stop_time_plus_grace_the_keeper_stops_the_session_keeps_its_work_and_the_attempt_does_not_count()
+ {
+    stopped_at_grace_end(writes_and_lands);
+}
+
+#[test]
+fn a_program_that_gives_up_after_its_session_was_stopped_at_the_stop_time_hands_the_unit_back() {
+    stopped_at_grace_end(gives_up_once_its_session_ends);
+}
+
+fn stopped_at_grace_end(program: lane::Program) {
+    let harness = Harness::new();
+    harness.os.on_stop(|_| Some(Observed::Absent));
+    members_run(&harness);
+    let unit = add(&harness, "unit");
+    let start = harness.clock.now();
+    let until = start + SignedDuration::from_hours(1);
+    let grace = SignedDuration::from_mins(20);
+    let run = open_run(
+        &harness,
+        Up {
+            lanes: Some(1),
+            until: Some(until),
+            grace: Some(grace),
+            ..Up::default()
+        },
+    );
+    harness.plan(SessionPlan {
+        writes: vec![(String::from("draft.txt"), String::from("half a draft"))],
+        ..SessionPlan::ends(vec![Observed::Running { pid: 9 }])
+    });
+    let kept = Arc::new(Mutex::new(Vec::new()));
+    let (seen, db, clock, os) = (
+        kept.clone(),
+        harness.db.clone(),
+        harness.clock.clone(),
+        harness.os.clone(),
+    );
+    let launch = launch_for(&harness);
+    harness.clock.on_sleep(move |now| {
+        let mut store = store::Store::open(&db, uuid::Uuid::from_u128(support::STORE_ID)).unwrap();
+        let mut keeper = Keeper::new(&mut store, &*os, &*clock, &launch);
+        let result = keeper.keep(&mut || Ok(())).unwrap();
+        seen.lock().unwrap().push((now, result));
+        if now < until + grace {
+            clock.advance(SignedDuration::from_mins(5));
+        }
+    });
+    let mut store = harness.store();
+    let settled = lane::work(
+        &mut lane_setup(&harness, &mut store, run.id),
+        &Programs::new().with("unit", program),
+        Mode::UntilEmpty,
+    )
+    .unwrap();
+    harness.clock.clear_on_sleep();
+    assert_eq!(settled.len(), 1, "{settled:?}");
+    let settled_at = harness.clock.now();
+    assert!(
+        settled_at >= until + grace && settled_at < until + grace + SignedDuration::from_mins(6),
+        "stopped at {settled_at}, the grace ran out at {}",
+        until + grace
+    );
+    let (found, _) = Tracker::new(&mut harness.store()).show(unit).unwrap();
+    assert_eq!(
+        (found.state, found.attempt),
+        (State::Queued, 1),
+        "on its last attempt, a counted one would be stuck"
+    );
+    let store = harness.store();
+    assert_eq!(
+        tracker::not_counted(store.sql(), unit, 1)
+            .unwrap()
+            .as_deref(),
+        Some(lane::STOPPED_AT_STOP_TIME)
+    );
+    assert_eq!(tracker::counted_attempts(store.sql(), unit, 1).unwrap(), 0);
+    assert_eq!(
+        support::git(&harness.root, &["show", "wf/unit-1:draft.txt"]),
+        "half a draft",
+        "the stopped session's work is on the unit's branch"
+    );
+    assert!(
+        kept.lock()
+            .unwrap()
+            .iter()
+            .all(|(_, kept)| *kept == Kept::Keeping(run.id)),
+        "the lane still held its claim, so the run stayed open"
+    );
+}
+
+#[test]
+fn a_killed_lane_is_started_again_and_one_killed_twice_quickly_is_left_down_until_up() {
+    let harness = Harness::new();
+    members_run(&harness);
+    let run = open_run(
+        &harness,
+        Up {
+            lanes: Some(1),
+            ..Up::default()
+        },
+    );
+    let mut nothing = || Ok(());
+    assert_eq!(keep_once(&harness, &mut nothing), Kept::Keeping(run.id));
+    assert_eq!(member_jobs(&harness, "lane-1").len(), 1);
+    assert_eq!(member_jobs(&harness, "lander").len(), 1);
+    for kill in 1..=2 {
+        let lane = member_jobs(&harness, "lane-1").pop().unwrap();
+        harness
+            .os
+            .set(&lane.name, ended(How::Signaled { signal: 9 }));
+        harness.clock.advance(SignedDuration::from_mins(3));
+        keep_once(&harness, &mut nothing);
+        let started = member_jobs(&harness, "lane-1").len();
+        if kill == 1 {
+            assert_eq!(started, 2, "started again after one death");
+        } else {
+            assert_eq!(started, 2, "left down after a second quick death");
+        }
+    }
+    let run = Runs::new(&mut harness.store()).get(run.id).unwrap();
+    let why = &run.left_down[&1].why;
+    assert!(why.contains("lane-1 died 2 times within"), "{why}");
+    assert!(why.contains("signal 9"), "{why}");
+    keep_once(&harness, &mut nothing);
+    assert_eq!(member_jobs(&harness, "lane-1").len(), 2);
+    assert_eq!(
+        member_jobs(&harness, "lander").len(),
+        1,
+        "the lander kept running"
+    );
+    open_run(&harness, Up::default());
+    keep_once(&harness, &mut nothing);
+    assert_eq!(
+        member_jobs(&harness, "lane-1").len(),
+        3,
+        "up again brings it back"
+    );
+}
+
+#[test]
+fn more_lanes_start_more_and_past_the_stop_time_the_keeper_stops_the_lander_runs_on_down_and_closes()
+ {
+    let harness = Harness::new();
+    harness.os.on_stop(|_| Some(Observed::Absent));
+    members_run(&harness);
+    let run = open_run(
+        &harness,
+        Up {
+            lanes: Some(1),
+            until: Some(harness.clock.now() + SignedDuration::from_hours(1)),
+            ..Up::default()
+        },
+    );
+    let downs = Arc::new(Mutex::new(0));
+    let counted = downs.clone();
+    let mut on_down = move || {
+        *counted.lock().unwrap() += 1;
+        Ok(())
+    };
+    keep_once(&harness, &mut on_down);
+    open_run(
+        &harness,
+        Up {
+            lanes: Some(3),
+            ..Up::default()
+        },
+    );
+    keep_once(&harness, &mut on_down);
+    for lane in ["lane-1", "lane-2", "lane-3"] {
+        assert_eq!(member_jobs(&harness, lane).len(), 1, "{lane}");
+    }
+    open_run(
+        &harness,
+        Up {
+            lanes: Some(1),
+            ..Up::default()
+        },
+    );
+    let lane_3 = member_jobs(&harness, "lane-3").pop().unwrap();
+    harness.os.set(&lane_3.name, exited(0));
+    keep_once(&harness, &mut on_down);
+    assert_eq!(
+        member_jobs(&harness, "lane-3").len(),
+        1,
+        "a lane past the run's lanes that stopped is not started again"
+    );
+    harness.clock.advance(SignedDuration::from_hours(2));
+    for lane in ["lane-1", "lane-2"] {
+        let job = member_jobs(&harness, lane).pop().unwrap();
+        harness.os.set(&job.name, exited(0));
+    }
+    assert_eq!(keep_once(&harness, &mut on_down), Kept::Keeping(run.id));
+    assert_eq!(*downs.lock().unwrap(), 0);
+    let lander = member_jobs(&harness, "lander").pop().unwrap();
+    assert_eq!(lander.state, machines::job::State::Stopping);
+    assert_eq!(keep_once(&harness, &mut on_down), Kept::Closed(run.id));
+    assert_eq!(*downs.lock().unwrap(), 1);
+    assert_eq!(Runs::new(&mut harness.store()).open_run().unwrap(), None);
+    assert_eq!(keep_once(&harness, &mut on_down), Kept::NoRun);
+    for lane in ["lane-1", "lane-2", "lane-3"] {
+        assert_eq!(member_jobs(&harness, lane).len(), 1, "{lane}");
+    }
+}

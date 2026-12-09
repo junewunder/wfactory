@@ -3,7 +3,7 @@ use serde::Serialize;
 use serde::de::DeserializeOwned;
 use serde_json::Value;
 
-use machines::task::State;
+use machines::unit::State;
 
 use crate::{Cx, Error, Stop};
 
@@ -37,7 +37,7 @@ impl Cx<'_> {
         let input = serde_json::to_value(input).map_err(Error::from)?;
         let span = tracing::info_span!(
             "step",
-            task = self.task.id.0,
+            unit = self.unit.id.0,
             attempt = self.attempt,
             seq,
             kind
@@ -67,7 +67,7 @@ impl Cx<'_> {
                     })?;
                     tracing::debug!(
                         name: "step.replayed",
-                        task = self.task.id.0,
+                        unit = self.unit.id.0,
                         attempt = self.attempt,
                         seq,
                         kind,
@@ -90,7 +90,7 @@ impl Cx<'_> {
         let started = self.clock.now();
         tracing::info!(
             name: "step.started",
-            task = self.task.id.0,
+            unit = self.unit.id.0,
             attempt = self.attempt,
             seq,
             kind,
@@ -103,7 +103,7 @@ impl Cx<'_> {
         self.end(in_flight.effect, &result, ended)?;
         tracing::info!(
             name: "step.finished",
-            task = self.task.id.0,
+            unit = self.unit.id.0,
             attempt = self.attempt,
             seq,
             kind,
@@ -119,8 +119,8 @@ impl Cx<'_> {
             .store
             .sql()
             .query_row(
-                "SELECT id, kind, input, result FROM effect WHERE task = ?1 AND attempt = ?2 AND seq = ?3",
-                params![self.task.id.0, self.attempt, seq],
+                "SELECT id, kind, input, result FROM effect WHERE unit = ?1 AND attempt = ?2 AND seq = ?3",
+                params![self.unit.id.0, self.attempt, seq],
                 |row| {
                     Ok(Row {
                         id: row.get(0)?,
@@ -135,17 +135,23 @@ impl Cx<'_> {
 
     fn begin(&mut self, seq: u32, kind: &str, input: &Value) -> Result<i64, Stop> {
         let now = self.clock.now();
-        let (fence, task, attempt) = (self.fence, self.task.id, self.attempt);
+        let (fence, unit, attempt) = (self.fence, self.unit.id, self.attempt);
         let change = self.store.change().map_err(Error::from)?;
-        if crate::fenced(fence, change.sql(), task, attempt)?.state == State::Recalling {
+        if crate::fenced(fence, change.sql(), unit, attempt)?.state == State::Recalling {
             return Err(Stop::Recalled);
+        }
+        if fence == crate::Fence::Claim
+            && let Some(why) =
+                tracker::not_counted(change.sql(), unit, attempt).map_err(Error::from)?
+        {
+            return Err(Stop::CalledOff { why });
         }
         change
             .sql()
             .execute(
-                "INSERT INTO effect (task, attempt, seq, kind, input, started_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                "INSERT INTO effect (unit, attempt, seq, kind, input, started_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
                 params![
-                    self.task.id.0,
+                    self.unit.id.0,
                     self.attempt,
                     seq,
                     kind,
@@ -166,9 +172,9 @@ impl Cx<'_> {
         now: jiff::Timestamp,
     ) -> Result<(), Stop> {
         let result = serde_json::to_string(result).map_err(Error::from)?;
-        let (fence, task, attempt) = (self.fence, self.task.id, self.attempt);
+        let (fence, unit, attempt) = (self.fence, self.unit.id, self.attempt);
         let change = self.store.change().map_err(Error::from)?;
-        crate::fenced(fence, change.sql(), task, attempt)?;
+        crate::fenced(fence, change.sql(), unit, attempt)?;
         change
             .sql()
             .execute(

@@ -8,11 +8,11 @@ Chosen by the owner. wfactory 1 stores about twelve facts in about eighty places
 
 ## One SQLite file holds the state
 
-Over JSON files on a git branch, lock files and marker files. A transaction writes a task's state and its history together or not at all, so the crash windows between two writes are gone, and no lock file or merge driver is needed. The cost: the state is on one machine. A second machine will reach it through the process that owns the file, never by copying it.
+Over JSON files on a git branch, lock files and marker files. A transaction writes a unit's state and its history together or not at all, so the crash windows between two writes are gone, and no lock file or merge driver is needed. The cost: the state is on one machine. A second machine will reach it through the process that owns the file, never by copying it.
 
 ## A claim is fenced by its attempt number
 
-Each claim of a task raises its attempt number, and every later write about that claim names the attempt. A holder whose claim was expired is refused, because the task has moved to a higher attempt. Without this a slow holder overwrites the next one's work.
+Each claim of a unit raises its attempt number, and every later write about that claim names the attempt. A holder whose claim was expired is refused, because the unit has moved to a higher attempt. Without this a slow holder overwrites the next one's work.
 
 ## Each component's states are a table, and its diagram is generated
 
@@ -24,7 +24,7 @@ Over a state machine library, and over states implied by which files exist. A `M
 
 ## Logging is `tracing`, stored in SQLite
 
-`tracing` over `log`, `slog` and `fastrace`: spans nest (lane, run, effect, tool call), so every line carries the ids of the work it belongs to without each call site passing them. The sink is our own layer writing to `log.db`. The one published SQLite sink is abandoned, and SQL can answer "what happened to task 12" and join the log to the state. The log is a separate file from the state, so a log write never waits on a state transaction and the log can be deleted. The log is for reading. Nothing reads state back from it.
+`tracing` over `log`, `slog` and `fastrace`: spans nest (lane, run, effect, tool call), so every line carries the ids of the work it belongs to without each call site passing them. The sink is our own layer writing to `log.db`. The one published SQLite sink is abandoned, and SQL can answer "what happened to unit 12" and join the log to the state. The log is a separate file from the state, so a log write never waits on a state transaction and the log can be deleted. The log is for reading. Nothing reads state back from it.
 
 ## No comments in Rust code
 
@@ -50,9 +50,9 @@ Carried over from wfactory 1, where it made the macOS port a second implementati
 
 A crash between the two leaves a row with no process, which times out as lost. The other order leaves a process nobody knows about. The job's name carries the store's id and the row's id, so a later run or a second factory on the machine never finds it by mistake, and a job the OS has that no row accounts for can be stopped.
 
-## A run is the task's claim
+## A run is the unit's claim
 
-Working a task has no record of its own with its own state. "Who is working task 12" is one fact: the task is `claimed` at attempt N. Every step row and every job a step starts names that task and attempt, and counts only while that claim is live. wfactory 1 held this fact in about twelve places, and most of its crash bugs were two of them disagreeing.
+Working a unit has no record of its own with its own state. "Who is working unit 12" is one fact: the unit is `claimed` at attempt N. Every step row and every job a step starts names that unit and attempt, and counts only while that claim is live. wfactory 1 held this fact in about twelve places, and most of its crash bugs were two of them disagreeing.
 
 ## A program is ordinary Rust, replayed from its journal
 
@@ -60,19 +60,19 @@ Chosen by the owner over a program built as a data tree. Each step writes a row 
 
 ## A step is a row, not a machine
 
-Chosen by the owner. A step has one transition, in flight to finished, written once when its result is: a machine would add a state column holding a second copy of "is it finished" beside the result column, free to disagree with it after a crash. Who may write the step is already fenced by the task's claim, and what a replay does with each kind of row is the journal's rule. The schema holds the rest: a step row starts with no result, ends with its result and end time together, and a finished step's result never changes.
+Chosen by the owner. A step has one transition, in flight to finished, written once when its result is: a machine would add a state column holding a second copy of "is it finished" beside the result column, free to disagree with it after a crash. Who may write the step is already fenced by the unit's claim, and what a replay does with each kind of row is the journal's rule. The schema holds the rest: a step row starts with no result, ends with its result and end time together, and a finished step's result never changes.
 
 ## A job started by a step is found by its tag
 
-The tag is the task, attempt and step number, written with the job's row and unique. A crash between writing the step and starting its job leaves a step with no job, and the replay starts one. A crash after leaves a job the replay finds by tag. Neither path can start two.
+The tag is the unit, attempt and step number, written with the job's row and unique. A crash between writing the step and starting its job leaves a step with no job, and the replay starts one. A crash after leaves a job the replay finds by tag. Neither path can start two.
 
 ## A session reports by running a command
 
 The session ends by running `submit` with one of four outcomes (done, can't, needs a decision, hands back), and the harness, not the session, commits the work tree as the candidate. A command needs nothing but a shell, so any agent can be the worker. The same function sits behind the `submit` tool of a session's MCP server. A session still running a minute after it submitted is stopped, its outcome still the one it submitted: in GBAA's first batch one submitted `done`, was woken three times by its own background jobs, and ran on for ten minutes.
 
-## Each session gets its own MCP server, scoped to its task
+## Each session gets its own MCP server, scoped to its unit
 
-The session's Claude Code starts `<factory> mcp`, which reads the same variables as `submit`: it can only submit, run the checks and read the inputs of that one session. A shared server would take the task as an argument the session could get wrong. Arguments are typed, the four outcomes an enum and the checks offered by name, because toy sessions ran the tests with arguments of their own. `run_check` writes no step, so the gate stays the only judge. No tool asks the owner and waits: a paused session is a new state, whose machine the owner sees first. Plain JSON-RPC over stdio, not `rmcp`: four methods need no async runtime.
+The session's Claude Code starts `<factory> mcp`, which reads the same variables as `submit`: it can only submit, run the checks and read the inputs of that one session. A shared server would take the unit as an argument the session could get wrong. Arguments are typed, the four outcomes an enum and the checks offered by name, because toy sessions ran the tests with arguments of their own. `run_check` writes no step, so the gate stays the only judge. No tool asks the owner and waits: a paused session is a new state, whose machine the owner sees first. Plain JSON-RPC over stdio, not `rmcp`: four methods need no async runtime.
 
 ## Landing is a push that must fast-forward
 
@@ -84,43 +84,47 @@ There is no graceful shutdown to get wrong. Sessions and checks are jobs of thei
 
 ## A factory is a crate
 
-Chosen by the owner. A factory is a small Rust program that names its kinds of task and the function that works each, and builds its own command-line tool with every `wf` command in it. The compiler checks a factory's program, and the types carry the rule that only checked work can land. The cost: a Rust toolchain wherever a factory is built.
+Chosen by the owner. A factory is a small Rust program that names its kinds of unit and the function that works each, and builds its own command-line tool with every `wf` command in it. The compiler checks a factory's program, and the types carry the rule that only checked work can land. The cost: a Rust toolchain wherever a factory is built.
 
-## A handed-off candidate is a row, and its task says whether it is live
+## A handed-off candidate is a row, and its unit says whether it is live
 
-A lane that passed its gate hands the candidate to a lander instead of landing it. The candidate gets a row of its own (commit, base, landing checks, why it was refused, what landed) but no state: the task is in `ready_to_land`, `landing` or `recalling` exactly when it points at one, which a CHECK holds. A second state on the candidate would be a second copy of one fact. Refusals are counted apart from attempts, because a refused landing is the lander's verdict on good work, not a failed try. Lanes stop claiming while ten tasks wait to land, so work does not pile up behind a slow lander.
+A lane that passed its gate hands the candidate to a lander instead of landing it. The candidate gets a row of its own (commit, base, landing checks, why it was refused, what landed) but no state: the unit is in `ready_to_land`, `landing` or `recalling` exactly when it points at one, which a CHECK holds. A second state on the candidate would be a second copy of one fact. Refusals are counted apart from attempts, because a refused landing is the lander's verdict on good work, not a failed try. Lanes stop claiming while ten units wait to land, so work does not pile up behind a slow lander.
 
 ## A hand-off is the lane's settle, and a ref pins the candidate
 
-The lane writes `refs/wf/candidate/t<task>.a<attempt>` at the checked commit, then one transaction moves the task to `ready_to_land`, records the candidate with its landing checks and lets go of the claim. A crash before the transaction replays the program and writes the same ref again; a crash after it leaves nothing for the lane to resume. The ref keeps the commit alive in the checkout's object store after the lane removes its work tree, for the lander and for the next attempt. A factory that still calls `land` itself is unchanged.
+The lane writes `refs/wf/candidate/t<unit>.a<attempt>` at the checked commit, then one transaction moves the unit to `ready_to_land`, records the candidate with its landing checks and lets go of the claim. A crash before the transaction replays the program and writes the same ref again; a crash after it leaves nothing for the lane to resume. The ref keeps the commit alive in the checkout's object store after the lane removes its work tree, for the lander and for the next attempt. A factory that still calls `land` itself is unchanged.
 
 ## One lander lands what the lanes hand off, one at a time
 
-Over each lane landing its own work, where two lanes racing for the branch run the expensive landing check twice. The lander takes the oldest candidate in one transaction and lands it with the lane's journaled rebase, check and push steps, under the candidate's task and attempt, numbered after the lane's steps, fenced by "the task is landing with this candidate". A conflict or a failed landing check is a verdict on the work: refused, back to the queue. No verdict or a branch that kept moving says nothing about the work: put back and retried a few times, then stuck, never counted as a refusal.
+Over each lane landing its own work, where two lanes racing for the branch run the expensive landing check twice. The lander takes the oldest candidate in one transaction and lands it with the lane's journaled rebase, check and push steps, under the candidate's unit and attempt, numbered after the lane's steps, fenced by "the unit is landing with this candidate". A conflict or a failed landing check is a verdict on the work: refused, back to the queue, unless the check fails at the branch's tip too. No verdict or a branch that kept moving says nothing about the work: put back and retried a few times, then stuck, never counted as a refusal.
 
-## Tidy keeps what is newer than the tasks it read
+## Tidy keeps what is newer than the units it read
 
-Lanes and the lander tidy the same state directory side by side. A tidy that read the tasks before another lane claimed one would see that lane's new work tree and jobs as leftovers and remove them. So a tree or job whose attempt is newer than the one tidy read is kept, and a landing tree is kept while its task holds a candidate at that attempt. Git commands that find a lock another git holds are retried for a moment instead of failing the step.
+Lanes and the lander tidy the same state directory side by side. A tidy that read the units before another lane claimed one would see that lane's new work tree and jobs as leftovers and remove them. So a tree or job whose attempt is newer than the one tidy read is kept, and a landing tree is kept while its unit holds a candidate at that attempt. Git commands that find a lock another git holds are retried for a moment instead of failing the step.
+
+## Work trees are changed under one lock
+
+A tree tidy reads as a leftover can still be in use: a hand-off ends the claim while the lane still commits what its program left and removes its tree. And a lane's `unit-1-a1` and the lander's share one name in `.git/worktrees/`. So whatever adds, removes or commits in a work tree another process may touch holds `trees.lock` in the state directory, and removing a tree takes the held lock as an argument. Without it two lanes and a lander failed one run in two, and a tidy reading a half-removed tree as changed would commit the deletions to the unit's branch.
 
 ## A recall stops a landing only between steps
 
-The owner recalls a task the lander is landing; the lander checks before each new step and stops it there, parked with its candidate kept, so unparking starts the next attempt from that work. A step already running finishes, because killing a rebase or a check halfway leaves nothing cleaner. The push is the one step that cannot be taken back: once it landed, the recall ends the task done. A push found in flight after a crash is finished only if it already reached the remote.
+The owner recalls a unit the lander is landing; the lander checks before each new step and stops it there, parked with its candidate kept, so unparking starts the next attempt from that work. A step already running finishes, because killing a rebase or a check halfway leaves nothing cleaner. The push is the one step that cannot be taken back: once it landed, the recall ends the unit done. A push found in flight after a crash is finished only if it already reached the remote.
 
 ## The next attempt starts from the last candidate
 
-Chosen by the owner. A refused or recalled candidate was checked work, so the next attempt's branch starts at its commit, found in the candidate table and written into the workspace step's input, rather than whatever `wf/task-N` holds. The refusal and the refusal count are given to the program, so a factory can tell the session why and look harder each time. With no earlier candidate the branch is kept as before.
+Chosen by the owner. A refused or recalled candidate was checked work, so the next attempt's branch starts at its commit, found in the candidate table and written into the workspace step's input, rather than whatever `wf/unit-N` holds. The refusal and the refusal count are given to the program, so a factory can tell the session why and look harder each time. With no earlier candidate the branch is kept as before.
 
 ## The harness never deletes work it has not committed
 
-In GBAA's first batch two sessions handed back with the code written, and the next attempts started from nothing, because the harness removed their work trees. A session that ends any way but done has its tree committed to the task's branch, as does a tree that tidy or a new attempt removes after its claim ended, once no job of that attempt runs in it. The next attempt starts from that branch when there is no earlier candidate, and `cx.previous_attempt` tells the program how the last one ended. The cost: the landed history keeps those commits.
+In GBAA's first batch two sessions handed back with the code written, and the next attempts started from nothing, because the harness removed their work trees. A session that ends any way but done has its tree committed to the unit's branch, as does a tree that tidy or a new attempt removes after its claim ended, once no job of that attempt runs in it. The next attempt starts from that branch when there is no earlier candidate, and `cx.previous_attempt` tells the program how the last one ended. The cost: the landed history keeps those commits.
 
 ## A lander is its own process, one per branch
 
 `<factory> lander` runs beside the lanes and holds a file lock named after the branch it lands on, as a lane holds one named after itself. A second lander on the same branch would race the first for the push and run each landing check twice, which is what the lander exists to stop. Being its own process, it is killed and restarted like a lane and resumes the landing it was in.
 
-## What a task may change is checked at the gate, from where it meets the remote
+## What a unit may change is checked at the gate, from where it meets the remote
 
-A program can put `Check::may_change` in its gate: patterns of the files its task may change. It runs with the other gate checks, not at landing, so the session hears what it touched outside in the same attempt, and a candidate that passed the gate passed it. A rebase at landing changes where the work sits, not which files the task touched. The diff starts where the candidate meets the checkout's remote-tracking tip (the workspace's base when there is none), so other lanes' landings, a rebase or merge onto them, and an older starting candidate never count against a task. The tip moves, so the step records the start it used.
+A program can put `Check::may_change` in its gate: patterns of the files its unit may change. It runs with the other gate checks, not at landing, so the session hears what it touched outside in the same attempt, and a candidate that passed the gate passed it. A rebase at landing changes where the work sits, not which files the unit touched. The diff starts where the candidate meets the checkout's remote-tracking tip (the workspace's base when there is none), so other lanes' landings, a rebase or merge onto them, and an older starting candidate never count against a unit. The tip moves, so the step records the start it used.
 
 ## The log keeps what each session called, and a report ranks what recurs
 
@@ -140,59 +144,67 @@ The toy's sessions run only the edit tools, submit and their listed checks. A re
 
 ## Lanes and landers keep the machine awake
 
-Leases are timed by the wall clock, which runs on through a suspend: in GBAA's first batch the laptop slept 54 minutes during a session, and on waking the lander's tidy found the lease lapsed and stopped the session and removed its work tree, though no other lane had taken the task. A lane and a lander hold a logind inhibitor on sleep, idle and the lid switch while they run, as wfactory 1's lanes do, released when they exit or are killed. Where logind refuses one, they run without it and log `awake.not_held`. Since a live lane's claim is no longer expired (below), staying awake keeps the work moving, not the claim.
+Leases are timed by the wall clock, which runs on through a suspend: in GBAA's first batch the laptop slept 54 minutes during a session, and on waking the lander's tidy found the lease lapsed and stopped the session and removed its work tree, though no other lane had taken the unit. A lane and a lander hold a logind inhibitor on sleep, idle and the lid switch while they run, as wfactory 1's lanes do, released when they exit or are killed. Where logind refuses one, they run without it and log `awake.not_held`. Since a live lane's claim is no longer expired (below), staying awake keeps the work moving, not the claim.
 
 ## A claim ends only by a transition, and never while its lane is alive
 
-After the sleep above: tidy, the fences and `held_by` judged a claim by its lease, apart from the task's state, though a lease cannot tell whether its holder lives. Now a claim is live exactly while its task is `claimed` at that attempt, and only Expire ends it. Lanes and the lander send it once the lease lapsed and the holder's name lock is free or missing, as the kernel leaves it however a lane died; a suspended or stalled lane still holds it. The lease bounds how long a dead lane's claim waits for a restart. The cost: a hung lane keeps its tasks until the owner kills it, better than taking work from a lane that only slept.
+After the sleep above: tidy, the fences and `held_by` judged a claim by its lease, apart from the unit's state, though a lease cannot tell whether its holder lives. Now a claim is live exactly while its unit is `claimed` at that attempt, and only Expire ends it. Lanes and the lander send it once the lease lapsed and the holder's name lock is free or missing, as the kernel leaves it however a lane died; a suspended or stalled lane still holds it. The lease bounds how long a dead lane's claim waits for a restart. The cost: a hung lane keeps its units until the owner kills it, better than taking work from a lane that only slept.
 
-## Needs are rows, and claiming skips a task with an unmet need
+## Needs are rows, and claiming skips a unit with an unmet need
 
-A task can need another task done or a question resolved before it is claimed. Each need is a row, and the claim takes the oldest queued task with none unmet: a guard on data, not a state. A `blocked` state would be a second copy of what the need rows say, free to disagree with them the moment a need is met. A lane run until empty waits while work in flight may meet a need, and stops when only the owner can.
+A unit can need another unit done or a question resolved before it is claimed. Each need is a row, and the claim takes the oldest queued unit with none unmet: a guard on data, not a state. A `blocked` state would be a second copy of what the need rows say, free to disagree with them the moment a need is met. A lane run until empty waits while work in flight may meet a need, and stops when only the owner can.
 
 ## A question is a row, and a gate is a question with no options
 
 What the owner is asked lives in one `question` table. A gate was the same fact, "the owner says something once and work waits on it", with nothing to choose, so it moved into this table rather than staying beside it; a third table would have followed for work the owner did by hand. A gate whose name reads as an id or a flag moved in under its id alone, since `q:42` names question 42. Like a step, a question has one transition, written once and never undone, so it is a row with triggers, not a machine. A need on a question is met by either ending, since a withdrawn question has nothing left to wait for.
 
-## An answer stays on its question and reaches only the tasks that need it
+## An answer stays on its question and reaches only the units that need it
 
-wfactory 1 copied each answer into a store of decisions, with scopes, expiry and a pruning routine one factory ran 960 times. Here a program reads `cx.answers()`: the resolved questions its task needs, read from the rows themselves, which never change once resolved, so a replay reads the same and no journal entry is needed. The cost: the need rows are not frozen for an attempt, so an owner who adds or removes a need of a task in flight between a crash and its replay changes what the replay hears. An answer that should bind all later work is put into the repo, as a check or a rule, by a task.
+wfactory 1 copied each answer into a store of decisions, with scopes, expiry and a pruning routine one factory ran 960 times. Here a program reads `cx.answers()`: the resolved questions its unit needs, read from the rows themselves, which never change once resolved, so a replay reads the same and no journal entry is needed. The cost: the need rows are not frozen for an attempt, so an owner who adds or removes a need of a unit in flight between a crash and its replay changes what the replay hears. An answer that should bind all later work is put into the repo, as a check or a rule, by a unit.
 
-## A task that starts from a commit stores the commit, not a branch made at add
+## A unit that starts from a commit stores the commit, not a branch made at add
 
-`tracker add --from` resolves the commit and stores its id on the task, and the first workspace step makes the task's branch there. Making the branch at add time would split one fact across two writes: a crash between inserting the task and creating the branch leaves a task that silently starts from the remote tip. A ref under `refs/wf/start/` keeps the commit from being collected until the task is done or dropped. A commit missing when the workspace is made escalates by name rather than falling back to the tip, because every later attempt would miss it the same way.
+`tracker add --from` resolves the commit and stores its id on the unit, and the first workspace step makes the unit's branch there. Making the branch at add time would split one fact across two writes: a crash between inserting the unit and creating the branch leaves a unit that silently starts from the remote tip. A ref under `refs/wf/start/` keeps the commit from being collected until the unit is done or dropped. A commit missing when the workspace is made escalates by name rather than falling back to the tip, because every later attempt would miss it the same way.
 
 ## A job that names the memory it needs waits for room before it starts
 
-In GBAA's first batch two sessions sat out their time limits in an outside runner waiting for 10 GB the laptop never had free, unseen by the harness. A need is a reservation checked at launch against available memory, less a reserve for the machine and what admitted jobs have yet to grow into, so two jobs are never promised the same memory. Waiting is not a job state: a waiter writes no row, so a crash leaves nothing to clean up, and its step in flight already says it. The cost: waiters are not queued in order, `job list` omits them (the log and `job room` show them), and two factories on one machine miss each other's promises.
+In GBAA's first batch two sessions sat out their time limits in an outside runner waiting for 10 GB the laptop never had free, unseen by the harness. A need is a reservation checked at launch against available memory, less a reserve for the machine and what admitted jobs have yet to grow into, so two jobs are never promised the same memory. Waiting is not a job state: a waiter writes no row, so a crash leaves nothing to clean up, and its step in flight already says it. The cost: waiters are not queued in order, and `job list` omits them (the log and `job room` show them).
+
+## A promise is read from the running job, on every factory's jobs alike
+
+Two factories on one machine must not both be promised the last 10 GB. A job's need and slots travel on its systemd unit, and admission reads them from every wf service on the machine, whichever store started it. A shared ledger would be a second copy of "this job runs and needs this much", stale the moment a job dies; the running service ends its promise when it ends. A lock file in the user's runtime directory is held from reading the room to the start, so two admissions never overlap. A machine whose jobs cannot be listed admits nothing that promises. The cost: a job started before services carried promises holds none.
+
+## A slot caps heavy jobs, set per machine
+
+Memory admission keeps a machine out of swap, not out of a thermal shutdown: in wfactory 1 two full checks side by side took a laptop to 99.9 °C. A job may name slots such as `heavy`, and starts only while each has room, counted over every wf job on the machine. Capacities and the memory reserve are in `~/.config/wf/machine.toml`, because a machine's capacity is a fact about the machine, not about any factory on it; the factory's reserve is the fallback. A slot with no capacity admits everything. Waiting for a slot, like waiting for memory, writes no row. The cost: a session and a check it runs that take one slot of capacity 1 wait on each other.
 
 ## A check a session runs is a job, and a call waits for it only so long
 
 A check run as a child of the session's MCP server could not outlive one tool call, was missing from `job list` and shared the session's memory cap, so sessions kept Bash background jobs alive with sleep loops. Each run is now a job of its own, tagged with its session and check. A call waits up to a budget (540 s, at most 1200), then says the check is still running; the next call attaches to that run. Claude Code aborts a stdio tool call silent for 30 minutes, and a session should get its turn back well before. Nobody may come back, so the lane stops runs past their limit and those of a session that ended.
 
-## A task carries its project's data as a payload, found again by a key
+## A unit carries its project's data as a payload, found again by a key
 
-The harness owns the queue; each project owns its model of the work. wfactory 1's tracker grew groups, templates, host pins and rounds that every factory carried whether it used them or not, and GBAA's first factory parsed its own fields out of the task's body. A payload is JSON the harness never reads, fixed at add like a task's starting commit, and a program reads it typed. One that does not fit escalates, naming the field, since every attempt would fail the same way. A key lets a factory's planner find its task again: `ensure` adds only when no task under the key is still open. The key is not unique, because the same work comes round again.
+The harness owns the queue; each project owns its model of the work. wfactory 1's tracker grew groups, templates, host pins and rounds that every factory carried whether it used them or not, and GBAA's first factory parsed its own fields out of the unit's body. A payload is JSON the harness never reads, fixed at add like a unit's starting commit, and a program reads it typed. One that does not fit escalates, naming the field, since every attempt would fail the same way. A key lets a factory's planner find its unit again: `ensure` adds only when no unit under the key is still open. The key is not unique, because the same work comes round again.
 
 ## A label is the one way to narrow what a lane takes
 
-wfactory 1 had groups for selection, host pins, capabilities and `--only`/`--units`, four mechanisms for one question: which tasks may this lane take. A lane's `--only` and `--not` answer it from a task's labels, for claiming and resuming alike. A lane that finds only other labels queued says so, rather than reporting an empty queue, so its owner sees work waiting for a lane that does not run. A lane restarted with labels that no longer take a claim it holds hands it back before tidying: kept, it would stay claimed while the lane lives, since a live lane's claim never expires. A changed lane is not a failed attempt, so the task is queued even on its last one.
+wfactory 1 had groups for selection, host pins, capabilities and `--only`/`--units`, four mechanisms for one question: which units may this lane take. A lane's `--only` and `--not` answer it from a unit's labels, for claiming and resuming alike. A lane that finds only other labels queued says so, rather than reporting an empty queue, so its owner sees work waiting for a lane that does not run. A lane restarted with labels that no longer take a claim it holds hands it back before tidying: kept, it would stay claimed while the lane lives, since a live lane's claim never expires. A changed lane is not a failed attempt, so the unit is queued even on its last one.
 
 ## Claiming takes the highest priority first, then the oldest
 
 wfactory 1's lesson "priority isn't file order": a pure first-in queue cannot put a fix ahead of the work it unblocks. A priority is an integer, 0 unless set, which the owner can change at any time; it is not a state, so it goes through no machine.
 
-## Work with no session is a task whose program runs commands
+## Work with no session is a unit whose program runs commands
 
-wfactory 1 put builds, publishing and nightly scores in a CI subsystem with eight states of its own, under the rule "publishing is CI, not a unit", because publish units starved behind other units. Priority now answers the starving, so such work is an ordinary task whose program runs commands as steps and finishes without landing. A command run this way gets the journal, memory admission and the log that a check already has, instead of a second set of states. Its result never becomes a `Checked`, so nothing a command did can land.
+wfactory 1 put builds, publishing and nightly scores in a CI subsystem with eight states of its own, under the rule "publishing is CI, not a unit", because publish units starved behind other units. Priority now answers the starving, so such work is an ordinary unit whose program runs commands as steps and finishes without landing. A command run this way gets the journal, memory admission and the log that a check already has, instead of a second set of states. Its result never becomes a `Checked`, so nothing a command did can land.
 
-## Work a program leaves is committed before its task settles
+## Work a program leaves is committed before its unit settles
 
-A step that runs a command may leave files in the tree, and the lane removes the tree once the task settles. So whatever way the program ends, a changed tree is committed to the task's branch first; a crash between the two cannot leave a done task whose tree tidy would remove uncommitted. A tree whose commit fails is not removed, and its task is released, so tidy commits it later. Tidy deletes a done task's branch only once the task landed or the remote branch holds every commit on it, so a finished task's work stays on its branch until the owner takes it.
+A step that runs a command may leave files in the tree, and the lane removes the tree once the unit settles. So whatever way the program ends, a changed tree is committed to the unit's branch first; a crash between the two cannot leave a done unit whose tree tidy would remove uncommitted. A tree whose commit fails is not removed, and its unit is released, so tidy commits it later. Tidy deletes a done unit's branch only once the unit landed or the remote branch holds every commit on it, so a finished unit's work stays on its branch until the owner takes it.
 
 ## A factory's planner is plain code on two hooks, with no planner trait
 
-The owner's rule from before the rewrite: abstract the tracker once two real ones exist, not before. One factory's model of its work is a table of characters and moves, another's a list of functions with scores. `Factory::command` adds the factory's own subcommands beside the built-in ones, and `Factory::every` runs its code on a schedule, which reads the project's state and files tasks by key. A `Planner` trait waits until two planners show what they share.
+The owner's rule from before the rewrite: abstract the tracker once two real ones exist, not before. One factory's model of its work is a table of characters and moves, another's a list of functions with scores. `Factory::command` adds the factory's own subcommands beside the built-in ones, and `Factory::every` runs its code on a schedule, which reads the project's state and files units by key. A `Planner` trait waits until two planners show what they share.
 
 ## A scheduled function is a row, not a machine
 
@@ -200,4 +212,72 @@ A schedule has one fact, when it last ran, as a step has one. Its row holds the 
 
 ## A lane runs a scheduled function in its own process, for at most its interval
 
-A lane takes one due function in a transaction, between tasks and while idle, so two lanes never take the same one. It runs it as a child process, so a panic or hang in the factory's code never stops the lane. The child stops itself, recording why, when its lane is gone and a moment before its interval has passed since it was taken, by wall clock, which runs on through a suspend; the lane stops it at the interval as a backstop. A function is due once its interval has passed since it last started and since it last ended, so one that overruns is not run back to back.
+A lane takes one due function in a transaction, between units and while idle, so two lanes never take the same one. It runs it as a child process, so a panic or hang in the factory's code never stops the lane. The child stops itself, recording why, when its lane is gone and a moment before its interval has passed since it was taken, by wall clock, which runs on through a suspend; the lane stops it at the interval as a backstop. A function is due once its interval has passed since it last started and since it last ended, so one that overruns is not run back to back.
+
+## A session silent for half an hour is stopped, and its silence is its verdict
+
+A session that stopped calling tools and writing sat out its whole time limit, 150 minutes in one real factory; wfactory 1 ended one after 30 minutes of silence. The lane already reads the session's stream, so it notes when the last line came and which tool calls are open. With no line for the `Ask`'s `silent_after` (30 minutes by default) and no call open, it stops the session, which ends `silent` with its work kept, and the attempt counts. An open call is not silence: a long build writes nothing until it returns, so a worker that cannot say which calls are open is never stopped. The cost: a restarted lane counts silence from its restart.
+
+## Time limits run on a clock that stops with the machine
+
+A limit is a budget of work, and a sleeping machine does none. `Clock::awake` does not advance through a suspend (the monotonic clock), and a `Stopwatch` on it measures time limits, the submit grace, silence and `run_check`'s wait. What is stored or compared across processes stays on the wall clock: leases, rows' times, when a scheduled function is due, a job's launch timeout. A stopwatch for a job that began before its process saw it counts that earlier time on the wall clock, so a suspend nobody watched still counts. A check run is past its limit when its stop says so, not by comparing stored times, which a suspend stretches.
+
+## One run row says what should run, and one keeper per factory makes it so
+
+wfactory 1 stored "should lane N be running, and until when" in about fourteen places. A run row holds it once: lanes, labels, stop time, grace, and when it ended. `up` starts the keeper, one persistent user service per factory, which compares the row with the jobs running and starts or leaves down what differs. A service per lane was the other way: enabled services would be a second copy of the row, and the two would disagree after a crash between writing one and the other. The keeper's systemd unit is reloaded only when its text changed, since bursts of reloads jammed the user manager in wfactory 1's suites.
+
+## The run needs no machine of its own
+
+A run is opened once and closed once, and its lanes and lander are jobs, which have their machine. What else the keeper needs is a guard on data: a lane left down is a row with its reason, a lane past the run's lanes or stop time is not wanted, and a lane that died twice within ten minutes of starting since the last `up` is left down rather than restarted in a loop. `up` again clears what was left down, since the owner asking again is the fix being tried.
+
+## A lane reads its run before each claim and stops itself
+
+The stop time, the number of lanes and the labels are read live, so `up` and `down` change a running fleet by writing one row. A lane past the stop time, or numbered above the run's lanes, stops claiming and exits once it holds nothing; the keeper never kills a lane to shrink the fleet, so no claim is left to wait out its lease. A lane does not claim a unit it is not expected to finish by the stop time: the factory's `expects` for that kind, else the median of its finished attempts, else 45 minutes.
+
+## An attempt called off by the harness does not count
+
+At the stop time plus the grace period the keeper marks each attempt a lane still holds as not counted, then stops its jobs; the lane hands the unit back with its work committed, and the attempt starts no new step. A row per attempt, not a counter on the unit, keeps the reason and is written once. Attempts counted against the limit are the unit's attempt less these rows. Pausing for usage, or anything else stopping work through no fault of the unit, uses the same mark. The grace runs on a stopwatch from the stop time, so a suspend does not use it up; the stop time is a time of day, on the wall clock.
+
+## A review is a step, and the program decides what a fix means
+
+`cx.review` runs a second session on a candidate and returns pass, fix with findings, or no verdict. It is not a check and yields no `Checked`, so nothing a reviewer says can land work on its own; the gate still judges that. wfactory 1's review loop sent branches back from the top, and a second fix request made the unit stuck, as rules fixed in the harness. How many rounds a review gets, and who fixes, differs by kind of work, so the program says it: usually another session round with the findings.
+
+## A reviewer only reads, with none of the owner's connectors
+
+A reviewer gets the read tools and the session tools and nothing that writes, and Claude Code is started with `--strict-mcp-config`, so it loads the factory's session server and no other. In wfactory 1 (lesson 48) every review loaded all the owner's account connectors, hundreds of tools none of which it could call, and paid for them in every request. A worker that submits by command still needs a shell for the submit, so the harness checks the tree afterwards: a review that changed it gives no verdict and the change is undone, since what a reviewer wrote is not the unit's work, and the next session continues from the candidate it read.
+
+## The harness names each session, and continuing one reuses its name
+
+A session's id is made from the store's id and its step's row, so a lane that crashed after the launch knows the id without having written it anywhere first, and `Said` carries it. `Ask.continues` resumes that session (Claude Code's `--resume`), keeping its context warm for a fix instead of a new session reading everything again. Claude Code files a transcript under the directory it ran in, so a continue finds it only in the same work tree; when the transcript is gone the session starts fresh and logs `session.fresh_instead`, since a fresh session with the findings still does the work.
+
+## Attempts that judged nothing do not count
+
+A unit is stuck after its maximum of attempts that ended with a verdict on the work. Refusals were already counted apart from attempts because a refusal is not a failed try; the same holds the other way, and a try that never judged the work is not a failure of it. Such tries get the mark the stop time uses: a session the usage limit ended, and a claim whose lane was gone when its lease lapsed. There is no memory wait that times out to mark: a launch waits for room with its lease kept. A lane that keeps crashing is left down by the keeper.
+
+## A session the usage limit ended ends the attempt, whatever its program does next
+
+The limit is read from Claude Code's own lines only (an error result, an API error message, a 429 retry, a refused rate-limit event), never the session's text, since a unit about rate limits must not stop lanes. The session is recorded as lost and its work committed to the unit's branch, and the step returns "called off" instead of handing the program a lost session, so no program gives up on a unit because the plan ran out. The limit ended real sessions within a second, so three on one unit would otherwise use up its attempts unseen.
+
+## Lanes pause on the 5-hour window only, from one reading per machine
+
+The plan belongs to the account, so every factory on a machine shares one file, where each window keeps its newest reading (an event can name one window only). A lane pauses before a claim until the reset when too little of the 5-hour window is left, reading again each minute so a fresher reading can end it early. The week does not pause lanes: wfactory 1 took out a weekly floor and then a pacing line (lessons 39 and 40) because the owner wanted the week spent. A window the plan refused pauses lanes until it resets, week included (every session would end at once); a limit no reading explains pauses them 30 minutes.
+
+## A unit's state is the latest verdict of its checks on the branch, read when wanted
+
+Nothing stays done. wfactory 1 kept CI's states (stale, due, broken, known failing), computed units and a nightly score, and each was a copy of the latest verdict of a named check at a commit, kept by hand until it drifted. Here every check step records its check, commit, tree and verdict, a measuring unit runs checks on the branch itself, and a factory files work from what the query reads. A measurement returns verdicts and never a `Checked`, so measuring cannot land anything. A check that gave no verdict says nothing about the code, so the query passes over it to an older run.
+
+## Check runs are a view over the step rows
+
+A results table beside the step rows would be a second copy of each verdict. The check's name and tree are added to a check step's result, not its input: replay compares a step's input with the journal, so a changed input would stop every unit whose journal was written before.
+
+## A failed landing check is asked of the branch before the work is refused
+
+A refusal is the lander's verdict on good work and must never be spent on a fault in the branch (wfactory 1, lesson 45). So the lander reads that check, by name and command, at the tip the candidate was rebased onto, running it there when no verdict exists. Passing there, the work is refused. Failing there, the candidate is put back marked with that tip, counted nowhere, not even toward the queue cap, so the fix is still claimed; it waits until the tip moves. The mark is a column, not a state: whether the tip moved is read from the remote. Both answers are journaled, so a crash replays to the same decision.
+
+## A unit of work has jobs; systemd's unit is a service
+
+Two layers, because one unit has many jobs, at once and one after another. "Unit", because "task" read as a second word for job, and it is wfactory 1's word for the same thing. Not "process" for the lower layer: that is the operating system's, and would meet real pids wherever a job is started or logged. Outside `crates/os`, systemd's unit is a service, so a bare "unit" always means work.
+
+## A store and a checkout from before the rename are read, not lost
+
+Version 12 renames the table, columns, indexes, triggers, views, the default `task` kind (and so a factory's own program by that name) and the `task` machine in history. Stored step results never change; none has a key spelling the word, so only a replayed workspace step reads old tree and branch names as new ones. The log is never migrated: `log --unit` and `report` read a `task` field or machine as the unit's. Git cannot be migrated from SQL, so a lane and a lander refuse to start while the checkout holds `wf/task-N` branches or `task-N-aM` trees, and print the commands that rename them. Tags and refs keep their `t` prefix, which spells no word.

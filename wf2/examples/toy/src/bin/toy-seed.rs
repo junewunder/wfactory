@@ -16,7 +16,7 @@ fn main() -> ExitCode {
     match toy::seed(&dir, &names) {
         Ok(seeded) => {
             println!(
-                "seeded {} functions in {}; run toy lane --name <name> and toy lander there, and the lane's scheduled function files a task for each",
+                "seeded {} functions in {}; run toy lane --name <name> and toy lander there, and the lane's scheduled function files a unit for each",
                 names.len(),
                 seeded.repo.display()
             );

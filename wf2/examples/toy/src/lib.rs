@@ -71,7 +71,7 @@ pub const FUNCTIONS: [Function; 5] = [
     },
     Function {
         name: "roman",
-        description: "Write a whole number from 1 to 3999 in Roman numerals, using subtractive pairs such as IV and CM.",
+        description: "Write a whole number from 1 to 3999 in Roman numerals, using subtractive pairs such as IV and CM; a number outside that range raises ValueError.",
         signature: "number",
         tests: r#"    def test_small_numbers(self):
         self.assertEqual(roman(4), "IV")
@@ -124,6 +124,8 @@ if __name__ == "__main__":
     }
 }
 
+pub const REVIEWED: &str = "reviewed";
+
 pub const NOT_WRITTEN: &str = "raise NotImplementedError";
 
 pub struct FunctionFile {
@@ -161,15 +163,13 @@ pub fn test_module(name: &str) -> String {
     format!("tests.test_{name}")
 }
 
-pub fn landing_test_modules(name: &str, tree: &Path) -> Result<Vec<String>, Error> {
+pub fn landing_test_modules(tree: &Path) -> Result<Vec<String>, Error> {
     let mut names: Vec<String> = function_files(tree)?
         .into_iter()
         .filter(FunctionFile::is_written)
         .map(|file| file.name)
         .collect();
-    names.push(name.to_owned());
     names.sort();
-    names.dedup();
     Ok(names.iter().map(|name| test_module(name)).collect())
 }
 
@@ -317,17 +317,20 @@ pub fn file_unwritten(hand: &mut wf::Hand<'_>) -> Result<(), String> {
         .to_path_buf();
     let unwritten = unwritten_on_remote(&root).map_err(|error| error.to_string())?;
     let now = hand.now();
-    let tasks = hand
+    let units = hand
         .tracker()
         .list(None)
         .map_err(|error| error.to_string())?;
+    if unwritten.is_empty() {
+        file_measuring(hand, now)?;
+    }
     for name in unwritten {
         let key = format!("toy/{name}");
-        let dropped_last = tasks
+        let dropped_last = units
             .iter()
-            .filter(|task| task.key.as_deref() == Some(key.as_str()))
-            .max_by_key(|task| task.id)
-            .is_some_and(|task| task.state == wf::TaskState::Dropped);
+            .filter(|unit| unit.key.as_deref() == Some(key.as_str()))
+            .max_by_key(|unit| unit.id)
+            .is_some_and(|unit| unit.state == wf::UnitState::Dropped);
         if dropped_last {
             continue;
         }
@@ -343,16 +346,48 @@ pub fn file_unwritten(hand: &mut wf::Hand<'_>) -> Result<(), String> {
         hand.tracker()
             .ensure(
                 &key,
-                &wf::NewTask {
+                &wf::NewUnit {
                     title: &format!("Write {name}"),
                     body,
-                    kind: "task",
+                    kind: "unit",
                     payload: Some(&payload),
-                    ..wf::NewTask::default()
+                    ..wf::NewUnit::default()
                 },
                 now,
             )
             .map_err(|error| format!("filing toy/{name}: {error}"))?;
     }
+    Ok(())
+}
+
+pub const MEASURING: &str = "measure";
+pub const MEASURING_KEY: &str = "toy/measure";
+pub const SUITE_CHECK: &str = "suite";
+
+pub fn suite_command() -> Vec<String> {
+    ["python3", "-m", "unittest", "discover", "-q", "-s", "tests"]
+        .map(String::from)
+        .to_vec()
+}
+
+fn file_measuring(hand: &mut wf::Hand<'_>, now: wf::Timestamp) -> Result<(), String> {
+    let at = hand
+        .checks_at(REMOTE_BRANCH)
+        .map_err(|error| format!("{error:#}"))?;
+    if at.at_this_commit(SUITE_CHECK).is_some() {
+        return Ok(());
+    }
+    hand.tracker()
+        .ensure(
+            MEASURING_KEY,
+            &wf::NewUnit {
+                title: "Measure the whole suite on main",
+                body: "Every function is written: run the whole suite on the tip of main, which has no verdict of it yet.",
+                kind: MEASURING,
+                ..wf::NewUnit::default()
+            },
+            now,
+        )
+        .map_err(|error| format!("filing {MEASURING_KEY}: {error}"))?;
     Ok(())
 }

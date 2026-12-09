@@ -3,10 +3,10 @@
 use std::path::PathBuf;
 
 use jiff::{SignedDuration, Timestamp};
-use machines::task::{Event, State};
+use machines::unit::{Event, State};
 use serde_json::json;
 use store::Store;
-use tracker::{CandidateId, Claim, Error, HandOff, Task, TaskId, Tracker, Wait};
+use tracker::{CandidateId, Claim, Error, HandOff, Tracker, Unit, UnitId, Wait};
 use uuid::Uuid;
 
 const TTL: SignedDuration = SignedDuration::from_secs(60);
@@ -48,11 +48,11 @@ fn claim(tracker: &mut Tracker<'_>, second: i64) -> Claim {
     }
 }
 
-fn handed(tracker: &mut Tracker<'_>, title: &str, second: i64) -> (TaskId, CandidateId) {
-    let id = tracker.add(title, "", "task", at(second)).unwrap();
+fn handed(tracker: &mut Tracker<'_>, title: &str, second: i64) -> (UnitId, CandidateId) {
+    let id = tracker.add(title, "", "unit", at(second)).unwrap();
     let claim = claim(tracker, second);
-    assert_eq!(claim.task.id, id);
-    let (task, candidate) = tracker
+    assert_eq!(claim.unit.id, id);
+    let (unit, candidate) = tracker
         .hand_off(
             id,
             claim.attempt,
@@ -60,15 +60,15 @@ fn handed(tracker: &mut Tracker<'_>, title: &str, second: i64) -> (TaskId, Candi
             at(second),
         )
         .unwrap();
-    assert_eq!(task.state, State::ReadyToLand);
+    assert_eq!(unit.state, State::ReadyToLand);
     (id, candidate)
 }
 
-fn task(tracker: &Tracker<'_>, id: TaskId) -> Task {
+fn unit(tracker: &Tracker<'_>, id: UnitId) -> Unit {
     tracker.show(id).unwrap().0
 }
 
-fn events(tracker: &Tracker<'_>, id: TaskId) -> Vec<Event> {
+fn events(tracker: &Tracker<'_>, id: UnitId) -> Vec<Event> {
     tracker
         .show(id)
         .unwrap()
@@ -84,7 +84,7 @@ fn a_hand_off_records_the_candidate_and_lets_go_of_the_claim() {
     let mut store = db.store();
     let mut tracker = Tracker::new(&mut store);
     let (id, candidate) = handed(&mut tracker, "a", 0);
-    let shown = task(&tracker, id);
+    let shown = unit(&tracker, id);
     assert_eq!(
         (shown.holder, shown.lease_until, shown.candidate),
         (None, None, Some(candidate))
@@ -114,7 +114,7 @@ fn a_hand_off_is_fenced_by_the_attempt_like_any_claim_write() {
     let db = Db::new();
     let mut store = db.store();
     let mut tracker = Tracker::new(&mut store);
-    let id = tracker.add("a", "", "task", at(0)).unwrap();
+    let id = tracker.add("a", "", "unit", at(0)).unwrap();
     let first = claim(&mut tracker, 0);
     tracker.expire(at(61), &|_| true).unwrap();
     let second = claim(&mut tracker, 61);
@@ -138,38 +138,38 @@ fn take_gives_the_oldest_hand_off_first_and_numbers_its_steps_after_the_lanes() 
         store
             .sql()
             .execute(
-                "INSERT INTO effect (task, attempt, seq, kind, input, started_at) VALUES (?1, 1, ?2, 'x', '{}', 0)",
+                "INSERT INTO effect (unit, attempt, seq, kind, input, started_at) VALUES (?1, 1, ?2, 'x', '{}', 0)",
                 rusqlite::params![first.0, seq],
             )
             .unwrap();
     }
     let mut tracker = Tracker::new(&mut store);
-    let taken = tracker.take(at(2)).unwrap().unwrap();
-    assert_eq!(taken.task.id, first);
-    assert_eq!(taken.task.state, State::Landing);
+    let taken = tracker.take(at(2), None).unwrap().unwrap();
+    assert_eq!(taken.unit.id, first);
+    assert_eq!(taken.unit.state, State::Landing);
     assert_eq!(taken.candidate.steps_from, Some(3));
-    let taken = tracker.take(at(3)).unwrap().unwrap();
+    let taken = tracker.take(at(3), None).unwrap().unwrap();
     assert_eq!(
-        (taken.task.id, taken.candidate.steps_from),
+        (taken.unit.id, taken.candidate.steps_from),
         (second, Some(0))
     );
-    assert!(tracker.take(at(4)).unwrap().is_none());
-    let landing: Vec<TaskId> = tracker
+    assert!(tracker.take(at(4), None).unwrap().is_none());
+    let landing: Vec<UnitId> = tracker
         .landing()
         .unwrap()
         .iter()
-        .map(|taken| taken.task.id)
+        .map(|taken| taken.unit.id)
         .collect();
     assert_eq!(landing, [first, second]);
 }
 
 #[test]
-fn land_marks_the_task_done_and_the_candidate_landed() {
+fn land_marks_the_unit_done_and_the_candidate_landed() {
     let db = Db::new();
     let mut store = db.store();
     let mut tracker = Tracker::new(&mut store);
     let (id, candidate) = handed(&mut tracker, "a", 0);
-    tracker.take(at(1)).unwrap().unwrap();
+    tracker.take(at(1), None).unwrap().unwrap();
     let done = tracker.land(id, candidate, "rebased", at(2)).unwrap();
     assert_eq!((done.state, done.candidate), (State::Done, None));
     let recorded = &tracker.candidates(id).unwrap()[0];
@@ -192,7 +192,7 @@ fn land_marks_the_task_done_and_the_candidate_landed() {
 }
 
 #[test]
-fn only_a_task_being_landed_with_that_candidate_passes_the_candidate_fence() {
+fn only_a_unit_being_landed_with_that_candidate_passes_the_candidate_fence() {
     let db = Db::new();
     let mut store = db.store();
     let mut tracker = Tracker::new(&mut store);
@@ -208,10 +208,10 @@ fn only_a_task_being_landed_with_that_candidate_passes_the_candidate_fence() {
         ),
         "{waiting:?}"
     );
-    tracker.take(at(1)).unwrap().unwrap();
+    tracker.take(at(1), None).unwrap().unwrap();
     let other = tracker.land(id, CandidateId(candidate.0 + 1), "c", at(2));
     assert!(matches!(other, Err(Error::NotLanding { .. })), "{other:?}");
-    assert_eq!(task(&tracker, id).state, State::Landing);
+    assert_eq!(unit(&tracker, id).state, State::Landing);
 }
 
 #[test]
@@ -222,7 +222,7 @@ fn refusals_are_counted_apart_from_attempts_and_escalate_at_their_own_limit() {
         .with_max_attempts(10)
         .with_max_refusals(2);
     let (id, candidate) = handed(&mut tracker, "a", 0);
-    tracker.take(at(1)).unwrap().unwrap();
+    tracker.take(at(1), None).unwrap().unwrap();
     let refusal = json!({ "refusal": "conflict", "onto": "abc" });
     let queued = tracker
         .refuse(id, candidate, &refusal, "the work conflicts", at(2))
@@ -240,7 +240,7 @@ fn refusals_are_counted_apart_from_attempts_and_escalate_at_their_own_limit() {
     let second = claim(&mut tracker, 3);
     assert_eq!(second.attempt, 2);
     let (_, candidate) = tracker.hand_off(id, 2, &hand_off_of("a-2"), at(3)).unwrap();
-    tracker.take(at(4)).unwrap().unwrap();
+    tracker.take(at(4), None).unwrap().unwrap();
     let stuck = tracker
         .refuse(
             id,
@@ -265,7 +265,7 @@ fn put_backs_retry_without_counting_a_refusal_then_escalate_with_the_reason() {
     let (id, candidate) = handed(&mut tracker, "a", 0);
     let why = json!({ "refusal": "no_verdict", "check": "suite", "why": "out of memory" });
     for round in 1..=2 {
-        tracker.take(at(round)).unwrap().unwrap();
+        tracker.take(at(round), None).unwrap().unwrap();
         let back = tracker
             .put_back(id, candidate, &why, "no verdict", at(round))
             .unwrap();
@@ -279,7 +279,7 @@ fn put_backs_retry_without_counting_a_refusal_then_escalate_with_the_reason() {
             (round as u32, &None)
         );
     }
-    tracker.take(at(3)).unwrap().unwrap();
+    tracker.take(at(3), None).unwrap().unwrap();
     let stuck = tracker
         .put_back(id, candidate, &why, "no verdict", at(3))
         .unwrap();
@@ -301,7 +301,7 @@ fn put_backs_retry_without_counting_a_refusal_then_escalate_with_the_reason() {
 }
 
 #[test]
-fn claim_waits_once_ten_tasks_wait_to_land_and_resumes_when_one_lands() {
+fn claim_waits_once_ten_units_wait_to_land_and_resumes_when_one_lands() {
     let db = Db::new();
     let mut store = db.store();
     let mut tracker = Tracker::new(&mut store);
@@ -309,13 +309,13 @@ fn claim_waits_once_ten_tasks_wait_to_land_and_resumes_when_one_lands() {
     for n in 0..10 {
         handed_off.push(handed(&mut tracker, &format!("t{n}"), n));
     }
-    tracker.add("next", "", "task", at(20)).unwrap();
+    tracker.add("next", "", "unit", at(20)).unwrap();
     assert_eq!(
         tracker.claim("lane", TTL, at(21)).unwrap(),
         Err(Wait::QueueFull)
     );
     let (id, candidate) = handed_off[0];
-    tracker.take(at(22)).unwrap().unwrap();
+    tracker.take(at(22), None).unwrap().unwrap();
     assert_eq!(
         tracker.claim("lane", TTL, at(22)).unwrap(),
         Err(Wait::QueueFull)
@@ -331,7 +331,7 @@ fn the_queue_cap_is_configurable_and_an_empty_queue_still_says_empty() {
     let mut tracker = Tracker::new(&mut store).with_queue_cap(1);
     handed(&mut tracker, "a", 0);
     assert_eq!(tracker.claim("lane", TTL, at(1)).unwrap(), Err(Wait::Empty));
-    tracker.add("b", "", "task", at(2)).unwrap();
+    tracker.add("b", "", "unit", at(2)).unwrap();
     assert_eq!(
         tracker.claim("lane", TTL, at(3)).unwrap(),
         Err(Wait::QueueFull)
@@ -345,13 +345,13 @@ fn parking_or_dropping_a_waiting_candidate_lets_go_of_it_and_keeps_its_row() {
     let mut tracker = Tracker::new(&mut store);
     let (parked, _) = handed(&mut tracker, "a", 0);
     let (dropped, _) = handed(&mut tracker, "b", 1);
-    let task = tracker.park(parked, "later", at(2)).unwrap();
-    assert_eq!((task.state, task.candidate), (State::Parked, None));
-    let task = tracker.drop_task(dropped, "no", at(2)).unwrap();
-    assert_eq!((task.state, task.candidate), (State::Dropped, None));
+    let unit = tracker.park(parked, "later", at(2)).unwrap();
+    assert_eq!((unit.state, unit.candidate), (State::Parked, None));
+    let unit = tracker.drop_unit(dropped, "no", at(2)).unwrap();
+    assert_eq!((unit.state, unit.candidate), (State::Dropped, None));
     assert_eq!(tracker.candidates(parked).unwrap().len(), 1);
     assert_eq!(tracker.candidates(dropped).unwrap().len(), 1);
-    assert!(tracker.take(at(3)).unwrap().is_none());
+    assert!(tracker.take(at(3), None).unwrap().is_none());
     let unparked = tracker.unpark(parked, "", at(4)).unwrap();
     assert_eq!(unparked.state, State::Queued);
 }
@@ -362,7 +362,7 @@ fn the_previous_candidate_is_the_newest_one_from_a_lower_attempt() {
     let mut store = db.store();
     let mut tracker = Tracker::new(&mut store).with_max_refusals(5);
     let (id, candidate) = handed(&mut tracker, "a", 0);
-    tracker.take(at(1)).unwrap().unwrap();
+    tracker.take(at(1), None).unwrap().unwrap();
     tracker
         .refuse(id, candidate, &json!({ "refusal": "conflict" }), "", at(2))
         .unwrap();
@@ -379,20 +379,20 @@ fn the_previous_candidate_is_the_newest_one_from_a_lower_attempt() {
 }
 
 #[test]
-fn only_a_task_being_landed_can_be_recalled_and_it_keeps_its_candidate() {
+fn only_a_unit_being_landed_can_be_recalled_and_it_keeps_its_candidate() {
     let db = Db::new();
     let mut store = db.store();
     let mut tracker = Tracker::new(&mut store);
     let (id, candidate) = handed(&mut tracker, "a", 0);
     let waiting = tracker.recall(id, "", at(1));
     assert!(matches!(waiting, Err(Error::Illegal(_))), "{waiting:?}");
-    tracker.take(at(1)).unwrap().unwrap();
+    tracker.take(at(1), None).unwrap().unwrap();
     let recalling = tracker.recall(id, "wrong approach", at(2)).unwrap();
     assert_eq!(
         (recalling.state, recalling.candidate),
         (State::Recalling, Some(candidate))
     );
-    assert_eq!(tracker.landing().unwrap()[0].task.id, id);
+    assert_eq!(tracker.landing().unwrap()[0].unit.id, id);
     let parked = tracker.stop(id, candidate, "recalled", at(3)).unwrap();
     assert_eq!(
         (parked.state, parked.candidate, parked.refusals),
@@ -402,17 +402,79 @@ fn only_a_task_being_landed_can_be_recalled_and_it_keeps_its_candidate() {
 }
 
 #[test]
-fn a_recalled_task_whose_push_already_landed_is_done() {
+fn a_recalled_unit_whose_push_already_landed_is_done() {
     let db = Db::new();
     let mut store = db.store();
     let mut tracker = Tracker::new(&mut store);
     let (id, candidate) = handed(&mut tracker, "a", 0);
-    tracker.take(at(1)).unwrap().unwrap();
+    tracker.take(at(1), None).unwrap().unwrap();
     tracker.recall(id, "", at(2)).unwrap();
     let done = tracker.land(id, candidate, "pushed", at(3)).unwrap();
     assert_eq!(done.state, State::Done);
     assert_eq!(
         events(&tracker, id)[2..],
         [Event::Take, Event::Recall, Event::Land]
+    );
+}
+
+#[test]
+fn a_put_back_on_a_broken_base_counts_nothing_and_waits_until_the_tip_moves() {
+    let db = Db::new();
+    let mut store = db.store();
+    let mut tracker = Tracker::new(&mut store).with_max_put_backs(1);
+    let (id, candidate) = handed(&mut tracker, "a", 0);
+    for round in 1..=3 {
+        tracker.take(at(round), Some("t0")).unwrap().unwrap();
+        let back = tracker
+            .put_back_on_broken_base(id, candidate, "t1", "the branch is broken", at(round))
+            .unwrap();
+        assert_eq!(
+            (back.state, back.refusals, back.candidate),
+            (State::ReadyToLand, 0, Some(candidate))
+        );
+        let recorded = &tracker.candidates(id).unwrap()[0];
+        assert_eq!(
+            (
+                recorded.put_backs,
+                &recorded.refusal,
+                recorded.broken_base.as_deref()
+            ),
+            (0, &None, Some("t1"))
+        );
+    }
+    assert_eq!(tracker.broken_bases_waiting().unwrap(), ["t1"]);
+    assert!(tracker.take(at(4), Some("t1")).unwrap().is_none());
+    assert!(
+        tracker.take(at(4), None).unwrap().is_none(),
+        "with the tip unknown a candidate tried on a broken base waits"
+    );
+    let (other, _) = handed(&mut tracker, "b", 5);
+    let taken = tracker.take(at(6), Some("t1")).unwrap().unwrap();
+    assert_eq!(
+        taken.unit.id, other,
+        "a candidate not tried on the tip is taken"
+    );
+    let again = tracker.take(at(7), Some("t2")).unwrap().unwrap();
+    assert_eq!(again.unit.id, id, "once the tip moves it is tried again");
+}
+
+#[test]
+fn candidates_waiting_on_a_broken_base_leave_room_to_claim_the_fix_and_are_not_on_their_way() {
+    let db = Db::new();
+    let mut store = db.store();
+    let mut tracker = Tracker::new(&mut store);
+    for n in 0..10 {
+        let (id, candidate) = handed(&mut tracker, &format!("t{n}"), n);
+        tracker.take(at(n), None).unwrap().unwrap();
+        tracker
+            .put_back_on_broken_base(id, candidate, "tip", "the branch is broken", at(n))
+            .unwrap();
+    }
+    assert_eq!(tracker.on_its_way().unwrap(), 0);
+    tracker.add("the fix", "", "unit", at(20)).unwrap();
+    assert_eq!(tracker.on_its_way().unwrap(), 1);
+    assert!(
+        tracker.claim("lane", TTL, at(21)).unwrap().is_ok(),
+        "ten candidates waiting on a broken branch must not keep the fix from being claimed"
     );
 }

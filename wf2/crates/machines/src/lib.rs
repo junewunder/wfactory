@@ -1,7 +1,7 @@
 #![deny(clippy::print_stdout, clippy::print_stderr)]
 
 pub mod job;
-pub mod task;
+pub mod unit;
 
 use std::fmt::{Debug, Display};
 
@@ -72,7 +72,7 @@ pub fn mermaid<M: Machine>() -> String {
 
 pub fn diagrams() -> Vec<(&'static str, String)> {
     vec![
-        (task::State::NAME, mermaid::<task::State>()),
+        (unit::State::NAME, mermaid::<unit::State>()),
         (job::State::NAME, mermaid::<job::State>()),
     ]
 }
@@ -82,7 +82,7 @@ mod tests {
     use std::collections::BTreeSet;
     use std::str::FromStr;
 
-    use super::{Illegal, Machine, diagrams, job, mermaid, step, task};
+    use super::{Illegal, Machine, diagrams, job, mermaid, step, unit};
 
     fn assert_the_table_is_sound<M: Machine + FromStr>() {
         let mut pairs = BTreeSet::new();
@@ -121,38 +121,38 @@ mod tests {
 
     #[test]
     fn every_machine_has_one_row_per_pair_and_reaches_every_state() {
-        assert_the_table_is_sound::<task::State>();
+        assert_the_table_is_sound::<unit::State>();
         assert_the_table_is_sound::<job::State>();
     }
 
     #[test]
     fn a_pair_with_no_row_is_illegal() {
-        assert_eq!(task::State::Done.on(task::Event::Claim), None);
+        assert_eq!(unit::State::Done.on(unit::Event::Claim), None);
         assert_eq!(
-            task::State::Queued.on(task::Event::Claim),
-            Some(task::State::Claimed)
+            unit::State::Queued.on(unit::Event::Claim),
+            Some(unit::State::Claimed)
         );
     }
 
     #[test]
     fn illegal_names_the_machine_the_event_and_the_state() {
         let illegal = Illegal {
-            machine: "task",
+            machine: "unit",
             state: String::from("done"),
             event: String::from("claim"),
         };
-        assert_eq!(illegal.to_string(), "task: cannot claim while done");
+        assert_eq!(illegal.to_string(), "unit: cannot claim while done");
     }
 
     #[test]
     fn step_refuses_an_illegal_pair_with_snake_case_names() {
-        let refused = step(task::State::Done, task::Event::Claim).unwrap_err();
-        assert_eq!(refused.to_string(), "task: cannot claim while done");
+        let refused = step(unit::State::Done, unit::Event::Claim).unwrap_err();
+        assert_eq!(refused.to_string(), "unit: cannot claim while done");
     }
 
     #[test]
-    fn the_task_diagram_starts_at_queued_and_ends_at_the_terminal_states() {
-        let diagram = mermaid::<task::State>();
+    fn the_unit_diagram_starts_at_queued_and_ends_at_the_terminal_states() {
+        let diagram = mermaid::<unit::State>();
         let lines: Vec<&str> = diagram.lines().collect();
         assert_eq!(lines[0], "stateDiagram-v2");
         assert_eq!(lines[1], "    [*] --> queued");
@@ -167,13 +167,13 @@ mod tests {
         assert!(job::State::Exited.is_final());
         assert!(job::State::Lost.is_final());
         assert!(!job::State::Stopping.is_final());
-        assert!(task::State::Done.is_final());
-        assert!(!task::State::Stuck.is_final());
+        assert!(unit::State::Done.is_final());
+        assert!(!unit::State::Stuck.is_final());
     }
 
     #[test]
     fn diagrams_lists_every_machine_by_name() {
         let names: Vec<&str> = diagrams().into_iter().map(|(name, _)| name).collect();
-        assert_eq!(names, vec![task::State::NAME, job::State::NAME]);
+        assert_eq!(names, vec![unit::State::NAME, job::State::NAME]);
     }
 }

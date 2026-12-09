@@ -4,7 +4,7 @@ use std::str::FromStr;
 use clap::{Args, Parser, Subcommand};
 use jiff::SignedDuration;
 use machines::job;
-use machines::task::State;
+use machines::unit::State;
 use strum::IntoEnumIterator;
 use tracker::{LabelChange, On, QuestionOption, QuestionRef};
 
@@ -13,7 +13,7 @@ use crate::logging::Verbosity;
 #[derive(Debug, Parser)]
 #[command(
     name = "wf",
-    about = "wfactory 2: a queue of tasks that agents claim, work and hand back"
+    about = "wfactory 2: a queue of units that agents claim, work and hand back"
 )]
 pub struct Cli {
     #[command(flatten)]
@@ -33,8 +33,8 @@ pub struct FactoryCli {
 #[derive(Debug, Subcommand)]
 pub enum FactoryCommand {
     #[command(
-        about = "Work the queue: resume this lane's own claims, then claim tasks and run each kind's program",
-        after_help = "Run it inside the factory's git checkout. It stops only when killed, or with --once or --until-empty; a lane started again under the same name picks up where the last one was. Prints one line per task it settles."
+        about = "Work the queue: resume this lane's own claims, then claim units and run each kind's program",
+        after_help = "Run it inside the factory's git checkout. It stops only when killed, or with --once or --until-empty; a lane started again under the same name picks up where the last one was. Prints one line per unit it settles."
     )]
     Lane(LaneArgs),
     #[command(
@@ -44,7 +44,7 @@ pub enum FactoryCommand {
     Lander(LanderArgs),
     #[command(
         about = "Serve a session's tools over MCP on stdin and stdout: submit, run_check, read_inputs and the factory's own",
-        after_help = "Claude Code starts this from the session's --mcp-config; it is not run by hand. Like submit it reads WF_TASK, WF_ATTEMPT, WF_EFFECT and WF_STATE_DIR, which the harness sets, and serves only that session's task: its checks, its gathered inputs and its submit."
+        after_help = "Claude Code starts this from the session's --mcp-config; it is not run by hand. Like submit it reads WF_UNIT, WF_ATTEMPT, WF_EFFECT and WF_STATE_DIR, which the harness sets, and serves only that session's unit: its checks, its gathered inputs and its submit."
     )]
     Mcp(McpArgs),
     #[command(
@@ -52,6 +52,27 @@ pub enum FactoryCommand {
         about = "The factory's scheduled functions: list them with when each last ran, or run one now"
     )]
     Schedule(ScheduleCommand),
+    #[command(
+        about = "Start a run: lanes and a lander kept running by a service of their own until a stop time",
+        after_help = "Opens the run and starts the factory's keeper, a user service that starts lane-1 to lane-N and the lander, starts again any that die, and comes back after a reboot. A lane that dies twice within ten minutes of starting is left down, and status says why. Lanes stop claiming at the stop time, and claim no unit they are not expected to finish by it. Sessions still running then get the grace period, after which the keeper stops them: their work is kept on the unit's branch and the attempt does not count. On a run already open, up changes its lanes, stop time, labels or grace in place, and brings back lanes left down. Run it inside the factory's git checkout."
+    )]
+    Up(UpArgs),
+    #[command(
+        about = "Stop the run: lanes stop claiming now, and sessions still running get the grace period",
+        after_help = "Sets the run's stop time to now. With --now, sessions still running are stopped at once, their work kept on the unit's branch and their attempt not counted. The keeper closes the run once nothing of it is left."
+    )]
+    Down(DownArgs),
+    #[command(
+        about = "Show the open run: each lane with the unit and step it is on and since when, the lander, and how many units are in each state"
+    )]
+    Status,
+    #[command(
+        about = "Show the plan's usage as this machine last read it, and whether lanes are paused for it",
+        after_help = "Sessions report the share of the plan's 5-hour window and week they have used, and when each resets. Every factory on the machine keeps the newest reading of each window in one file, ~/.local/state/wf/usage.json (WF_USAGE_FILE sets another). A lane claims nothing while less of the 5-hour window is left than the factory's pause_below (8% unless set), and picks up at the reset; it reads the file again each minute, so a fresher reading from another factory's session can end the pause early. The week is shown, never acted on, unless the plan refuses sessions for it. A session the usage limit ended does not count as an attempt: its work is kept on the unit's branch and the unit goes back to the queue. When no reading says when the limit resets, lanes wait 30 minutes."
+    )]
+    Usage,
+    #[command(hide = true)]
+    Keep,
     #[command(flatten)]
     Wf(Command),
 }
@@ -60,7 +81,7 @@ pub enum FactoryCommand {
 pub enum ScheduleCommand {
     #[command(
         about = "List the factory's scheduled functions: each one's interval, when it last started and ended, and its last error",
-        after_help = "A lane runs one due function between tasks and while idle. A function never run is due at once; after that, once its interval has passed since it last started and since it last ended. A run still going when its interval passes is stopped."
+        after_help = "A lane runs one due function between units and while idle. A function never run is due at once; after that, once its interval has passed since it last started and since it last ended. A run still going when its interval passes is stopped."
     )]
     List,
     #[command(
@@ -78,9 +99,38 @@ pub enum ScheduleCommand {
 }
 
 #[derive(Debug, Args)]
+pub struct UpArgs {
+    #[arg(
+        long,
+        help = "How many lanes to run; needed to start a run, and changes an open one"
+    )]
+    pub lanes: Option<u32>,
+    #[arg(long, value_parser = crate::up::parse_until, help = "When lanes stop claiming: a time of day such as 07:30, a date and time such as 2026-12-10T07:30, or a length such as 8h; with none the run lasts until down")]
+    pub until: Option<crate::up::Until>,
+    #[arg(
+        long,
+        value_name = "LABEL",
+        value_parser = parse_label,
+        help = "Lanes take only units carrying this label; repeat to take units carrying any of them"
+    )]
+    pub only: Vec<String>,
+    #[arg(long, value_parser = crate::up::parse_grace, help = "How long sessions still running at the stop time get to finish before they are stopped, such as 20m or 0s; 20m unless set")]
+    pub grace: Option<SignedDuration>,
+}
+
+#[derive(Debug, Args)]
+pub struct DownArgs {
+    #[arg(
+        long,
+        help = "Skip the grace period: stop sessions still running at once"
+    )]
+    pub now: bool,
+}
+
+#[derive(Debug, Args)]
 pub struct McpArgs {
-    #[arg(long, env = "WF_TASK", hide = true)]
-    pub task: Option<i64>,
+    #[arg(long, env = "WF_UNIT", hide = true)]
+    pub unit: Option<i64>,
     #[arg(long, env = "WF_ATTEMPT", hide = true)]
     pub attempt: Option<u32>,
     #[arg(long, env = "WF_EFFECT", hide = true)]
@@ -97,7 +147,7 @@ pub struct LaneArgs {
     #[arg(
         long,
         conflicts_with = "until_empty",
-        help = "Work one task, then stop"
+        help = "Work one unit, then stop"
     )]
     pub once: bool,
     #[arg(long, help = "Work until nothing is queued, then stop")]
@@ -108,16 +158,18 @@ pub struct LaneArgs {
         long,
         value_name = "LABEL",
         value_parser = parse_label,
-        help = "Claim and resume only tasks carrying this label; repeat to take tasks carrying any of them"
+        help = "Claim and resume only units carrying this label; repeat to take units carrying any of them"
     )]
     pub only: Vec<String>,
     #[arg(
         long,
         value_name = "LABEL",
         value_parser = parse_label,
-        help = "Never claim or resume a task carrying this label; repeat for more"
+        help = "Never claim or resume a unit carrying this label; repeat for more"
     )]
     pub not: Vec<String>,
+    #[arg(long, hide = true)]
+    pub run: Option<i64>,
 }
 
 impl LaneArgs {
@@ -139,7 +191,7 @@ pub struct LanderArgs {
     pub once: bool,
     #[arg(
         long,
-        help = "Work until no task is queued, being worked or waiting to land, then stop"
+        help = "Work until no unit is queued, being worked or waiting to land, then stop"
     )]
     pub until_empty: bool,
     #[arg(long, default_value = "5s", value_parser = parse_duration, help = "How long to wait before looking again when nothing waits to land, such as 5s or 1m")]
@@ -186,11 +238,11 @@ impl Global {
 
 #[derive(Debug, Subcommand)]
 pub enum Command {
-    #[command(about = "Add, claim, hand back and look at tasks", subcommand)]
+    #[command(about = "Add, claim, hand back and look at units", subcommand)]
     Tracker(TrackerCommand),
     #[command(
         about = "Show logged events, oldest first, or run one read-only SQL query on the log",
-        after_help = "The log is log.db in the state directory, with tables span and event and views transition and command; --sql also sees the state as state.task, state.job, state.transition and state.meta."
+        after_help = "The log is log.db in the state directory, with tables span and event and views transition and command; --sql also sees the state as state.unit, state.job, state.transition and state.meta."
     )]
     Log {
         #[arg(
@@ -200,9 +252,9 @@ pub enum Command {
         name: Option<String>,
         #[arg(
             long,
-            help = "Only events about this task id: its transitions, and events carrying it or logged inside a span that carries it"
+            help = "Only events about this unit id: its transitions, and events carrying it or logged inside a span that carries it"
         )]
-        task: Option<i64>,
+        unit: Option<i64>,
         #[arg(long, help = "Only events about this job id")]
         job: Option<i64>,
         #[arg(long, value_parser = parse_duration, help = "Only events this recent, such as 90s, 30m or 2h")]
@@ -218,7 +270,7 @@ pub enum Command {
             help = "Show at most this many of the newest matching events"
         )]
         limit: u32,
-        #[arg(long, conflicts_with_all = ["name", "task", "job", "since", "level"], help = "Run this one query instead, read-only, and print its rows")]
+        #[arg(long, conflicts_with_all = ["name", "unit", "job", "since", "level"], help = "Run this one query instead, read-only, and print its rows")]
         sql: Option<String>,
     },
     #[command(
@@ -227,19 +279,19 @@ pub enum Command {
     )]
     Job(JobCommand),
     #[command(
-        about = "End a session the harness started: record how it ended, then stop",
-        after_help = "A session runs this once, as its last command. It reads WF_TASK, WF_ATTEMPT, WF_EFFECT and WF_STATE_DIR, which the harness sets; a second run replaces the first. The harness commits the work tree after a done."
+        about = "End a session or a review the harness started: record how it ended, then stop",
+        after_help = "A session runs this once, as its last command, with done, cant, needs or hands-back; a review with pass or fix. It reads WF_UNIT, WF_ATTEMPT, WF_EFFECT and WF_STATE_DIR, which the harness sets; a second run replaces the first. The harness commits the work tree after a done."
     )]
     Submit {
-        #[arg(long, value_enum, help = "How the session ended")]
+        #[arg(long, value_enum, help = "How the session or review ended")]
         outcome: SubmitOutcome,
         #[arg(
             long,
-            help = "What was done, why it cannot be done, the question for the owner, or why to try later"
+            help = "What was done, why it cannot be done, the question for the owner, why to try later, what the review checked, or its findings"
         )]
         report: String,
-        #[arg(long, env = "WF_TASK", hide = true)]
-        task: Option<i64>,
+        #[arg(long, env = "WF_UNIT", hide = true)]
+        unit: Option<i64>,
         #[arg(long, env = "WF_ATTEMPT", hide = true)]
         attempt: Option<u32>,
         #[arg(long, env = "WF_EFFECT", hide = true)]
@@ -250,6 +302,17 @@ pub enum Command {
         subcommand
     )]
     Report(ReportCommand),
+    #[command(
+        about = "List the latest verdict of each check at a commit",
+        after_help = "Reads the check_run view of state.db: every check a gate, a landing or a measurement ran. For each check it shows the newest pass or fail at the commit, or else at its newest ancestor that has one, and says which commit that was. A check that gave no verdict is skipped. Run it inside the factory's git checkout."
+    )]
+    Checks {
+        #[arg(
+            long,
+            help = "The commit to look at: a branch, tag or commit id; defaults to the branch a factory lands on, such as origin/main, as last fetched (lanes fetch it); plain wf defaults to the upstream of the checked-out branch, else HEAD"
+        )]
+        at: Option<String>,
+    },
     #[command(about = "Print every state machine as a mermaid stateDiagram-v2")]
     Machines,
     #[command(about = "Print the state directory this invocation resolves to")]
@@ -264,6 +327,7 @@ impl Command {
             Command::Job(job) => job.name(),
             Command::Report(report) => report.name(),
             Command::Submit { .. } => "submit",
+            Command::Checks { .. } => "checks",
             Command::Machines => "machines",
             Command::StateDir => "state-dir",
         }
@@ -280,6 +344,10 @@ pub enum SubmitOutcome {
     Needs,
     #[value(help = "Try it again later")]
     HandsBack,
+    #[value(help = "A review: the work is right as it is")]
+    Pass,
+    #[value(help = "A review: the work needs the findings fixed before it lands")]
+    Fix,
 }
 
 impl SubmitOutcome {
@@ -289,46 +357,48 @@ impl SubmitOutcome {
             SubmitOutcome::Cant => lane::Submitted::Cant,
             SubmitOutcome::Needs => lane::Submitted::Needs,
             SubmitOutcome::HandsBack => lane::Submitted::HandsBack,
+            SubmitOutcome::Pass => lane::Submitted::Pass,
+            SubmitOutcome::Fix => lane::Submitted::Fix,
         }
     }
 }
 
 #[derive(Debug, Subcommand)]
 pub enum TrackerCommand {
-    #[command(about = "Queue a new task at the back of the line")]
+    #[command(about = "Queue a new unit at the back of the line")]
     Add {
-        #[arg(help = "A short title for the task")]
+        #[arg(help = "A short title for the unit")]
         title: String,
-        #[arg(long, default_value = "", help = "What the task asks for, in full")]
+        #[arg(long, default_value = "", help = "What the unit asks for, in full")]
         body: String,
         #[arg(
             long,
-            default_value = "task",
-            help = "Which program works the task, such as task or review"
+            default_value = "unit",
+            help = "Which program works the unit, such as unit or review"
         )]
         kind: String,
         #[arg(
             long = "needs",
-            value_name = "TASK|q:QUESTION",
-            help = "A task id that must be done, or a question (q:<name> or q:<id>) that must be answered or withdrawn, before this task can be claimed; repeat for more"
+            value_name = "UNIT|q:QUESTION",
+            help = "A unit id that must be done, or a question (q:<name> or q:<id>) that must be answered or withdrawn, before this unit can be claimed; repeat for more"
         )]
         needs: Vec<On>,
         #[arg(
             long,
             value_name = "REV",
-            help = "Start the task's first work tree at this commit of the factory's checkout, such as a branch an older harness left, instead of the remote branch's tip"
+            help = "Start the unit's first work tree at this commit of the factory's checkout, such as a branch an older harness left, instead of the remote branch's tip"
         )]
         from: Option<String>,
         #[arg(
             long,
             value_name = "JSON",
             value_parser = parse_json,
-            help = "Data the task's program reads, as one JSON value such as '{\"function\":\"clamp\"}'; fixed once added"
+            help = "Data the unit's program reads, as one JSON value such as '{\"function\":\"clamp\"}'; fixed once added"
         )]
         payload: Option<serde_json::Value>,
         #[arg(
             long,
-            help = "What the task is about in the project's words, such as mage/fireball: added only when no task with this key is still open, otherwise that task is shown"
+            help = "What the unit is about in the project's words, such as mage/fireball: added only when no unit with this key is still open, otherwise that unit is shown"
         )]
         key: Option<String>,
         #[arg(
@@ -342,16 +412,16 @@ pub enum TrackerCommand {
             long,
             default_value_t = 0,
             allow_negative_numbers = true,
-            help = "Claimed before every task of lower priority, oldest first among equals"
+            help = "Claimed before every unit of lower priority, oldest first among equals"
         )]
         priority: i64,
     },
     #[command(
-        about = "Add labels to a task and remove them, such as +gpu -small",
-        after_help = "Lanes started with --only or --not choose tasks by their labels. Removing a label the task does not carry does nothing. To remove a label that reads as one of this command's own flags, such as -v or -h, put -- before the changes: tracker label 3 -- -v"
+        about = "Add labels to a unit and remove them, such as +gpu -small",
+        after_help = "Lanes started with --only or --not choose units by their labels. Removing a label the unit does not carry does nothing. To remove a label that reads as one of this command's own flags, such as -v or -h, put -- before the changes: tracker label 3 -- -v"
     )]
     Label {
-        #[arg(help = "The task's id")]
+        #[arg(help = "The unit's id")]
         id: i64,
         #[arg(
             required = true,
@@ -362,46 +432,46 @@ pub enum TrackerCommand {
         changes: Vec<LabelChange>,
     },
     #[command(
-        about = "Set a task's priority: claiming takes the highest first, then the oldest",
-        after_help = "Every task starts at 0. A negative priority waits behind the rest."
+        about = "Set a unit's priority: claiming takes the highest first, then the oldest",
+        after_help = "Every unit starts at 0. A negative priority waits behind the rest."
     )]
     Prioritize {
-        #[arg(help = "The task's id")]
+        #[arg(help = "The unit's id")]
         id: i64,
         #[arg(allow_negative_numbers = true, help = "The new priority")]
         priority: i64,
     },
     #[command(
-        about = "Hold a task back until another task is done or a question is resolved",
-        after_help = "A queued task is claimed only once every task it needs is done and every question it needs is answered or withdrawn. A need that would close a loop is refused. A need on a dropped task is never met: remove it with unneed."
+        about = "Hold a unit back until another unit is done or a question is resolved",
+        after_help = "A queued unit is claimed only once every unit it needs is done and every question it needs is answered or withdrawn. A need that would close a loop is refused. A need on a dropped unit is never met: remove it with unneed."
     )]
     Need {
-        #[arg(help = "The task's id")]
+        #[arg(help = "The unit's id")]
         id: i64,
         #[arg(
-            value_name = "TASK|q:QUESTION",
-            help = "The task id it needs done, or q:<name> or q:<id> it needs resolved"
+            value_name = "UNIT|q:QUESTION",
+            help = "The unit id it needs done, or q:<name> or q:<id> it needs resolved"
         )]
         on: On,
     },
     #[command(about = "Take back a need added with --needs or need")]
     Unneed {
-        #[arg(help = "The task's id")]
+        #[arg(help = "The unit's id")]
         id: i64,
         #[arg(
-            value_name = "TASK|q:QUESTION",
-            help = "The task id or q:<name> or q:<id> it no longer needs"
+            value_name = "UNIT|q:QUESTION",
+            help = "The unit id or q:<name> or q:<id> it no longer needs"
         )]
         on: On,
     },
     #[command(
-        about = "Owner: add, list and show questions, which hold back the tasks that need them until answered or withdrawn",
+        about = "Owner: add, list and show questions, which hold back the units that need them until answered or withdrawn",
         subcommand
     )]
     Question(QuestionCommand),
     #[command(
-        about = "Owner: answer a question, once and for good; prints the tasks this makes claimable",
-        after_help = "A question with options is answered with one of their keys; one without options with none. The answer reaches every task that needs the question, in cx.answers()."
+        about = "Owner: answer a question, once and for good; prints the units this makes claimable",
+        after_help = "A question with options is answered with one of their keys; one without options with none. The answer reaches every unit that needs the question, in cx.answers()."
     )]
     Answer {
         #[arg(
@@ -415,7 +485,7 @@ pub enum TrackerCommand {
         note: String,
     },
     #[command(
-        about = "Owner: withdraw a question that no longer needs an answer; the tasks that need it go ahead, told it was withdrawn"
+        about = "Owner: withdraw a question that no longer needs an answer; the units that need it go ahead, told it was withdrawn"
     )]
     Withdraw {
         #[arg(
@@ -426,25 +496,25 @@ pub enum TrackerCommand {
         #[arg(long, help = "Why it is withdrawn")]
         note: String,
     },
-    #[command(about = "List tasks in queue order: highest priority first, then oldest")]
+    #[command(about = "List units in queue order: highest priority first, then oldest")]
     List {
-        #[arg(long, value_parser = parse_state, help = "Only tasks in this state, such as queued or stuck")]
+        #[arg(long, value_parser = parse_state, help = "Only units in this state, such as queued or stuck")]
         state: Option<State>,
         #[arg(
             long = "label",
             value_name = "LABEL",
             value_parser = parse_label,
-            help = "Only tasks carrying this label; repeat to list tasks carrying any of them"
+            help = "Only units carrying this label; repeat to list units carrying any of them"
         )]
         labels: Vec<String>,
     },
-    #[command(about = "Show one task and every transition it went through")]
+    #[command(about = "Show one unit and every transition it went through")]
     Show {
-        #[arg(help = "The task's id")]
+        #[arg(help = "The unit's id")]
         id: i64,
     },
     #[command(
-        about = "Claim the oldest queued task, after returning any claim whose lease ran out and whose lane is gone"
+        about = "Claim the oldest queued unit, after returning any claim whose lease ran out and whose lane is gone"
     )]
     Claim {
         #[arg(
@@ -455,18 +525,18 @@ pub enum TrackerCommand {
         #[arg(long, default_value = "30m", value_parser = parse_duration, help = "How long the claim holds without a renew, such as 90s, 30m or 2h")]
         ttl: SignedDuration,
     },
-    #[command(about = "Extend the lease of a task you hold")]
+    #[command(about = "Extend the lease of a unit you hold")]
     Renew {
-        #[arg(help = "The task's id")]
+        #[arg(help = "The unit's id")]
         id: i64,
         #[arg(long, help = "The attempt number your claim returned")]
         attempt: u32,
         #[arg(long, default_value = "30m", value_parser = parse_duration, help = "The new lease, counted from now, such as 90s, 30m or 2h")]
         ttl: SignedDuration,
     },
-    #[command(about = "Mark a task you hold as done")]
+    #[command(about = "Mark a unit you hold as done")]
     Finish {
-        #[arg(help = "The task's id")]
+        #[arg(help = "The unit's id")]
         id: i64,
         #[arg(long, help = "The attempt number your claim returned")]
         attempt: u32,
@@ -474,61 +544,61 @@ pub enum TrackerCommand {
         note: String,
     },
     #[command(
-        about = "Hand a task you hold back to the queue; on its last attempt it goes to stuck instead"
+        about = "Hand a unit you hold back to the queue; on its last attempt it goes to stuck instead"
     )]
     Release {
-        #[arg(help = "The task's id")]
+        #[arg(help = "The unit's id")]
         id: i64,
         #[arg(long, help = "The attempt number your claim returned")]
         attempt: u32,
-        #[arg(long, help = "Why the task goes back")]
+        #[arg(long, help = "Why the unit goes back")]
         reason: String,
     },
-    #[command(about = "Hand a task you hold to the owner as stuck")]
+    #[command(about = "Hand a unit you hold to the owner as stuck")]
     Escalate {
-        #[arg(help = "The task's id")]
+        #[arg(help = "The unit's id")]
         id: i64,
         #[arg(long, help = "The attempt number your claim returned")]
         attempt: u32,
         #[arg(long, help = "What the owner needs to decide")]
         reason: String,
     },
-    #[command(about = "Owner: put a stuck task back in the queue")]
+    #[command(about = "Owner: put a stuck unit back in the queue")]
     Requeue {
-        #[arg(help = "The task's id")]
+        #[arg(help = "The unit's id")]
         id: i64,
         #[arg(long, default_value = "", help = "Why it goes back")]
         note: String,
     },
     #[command(
-        about = "Owner: set a queued, stuck or waiting-to-land task aside until it is unparked; its candidate is kept for the next attempt"
+        about = "Owner: set a queued, stuck or waiting-to-land unit aside until it is unparked; its candidate is kept for the next attempt"
     )]
     Park {
-        #[arg(help = "The task's id")]
+        #[arg(help = "The unit's id")]
         id: i64,
         #[arg(long, default_value = "", help = "Why it waits")]
         note: String,
     },
     #[command(
-        about = "Owner: stop the landing of a task the lander is landing; it ends parked with its candidate kept, or done if the push already landed",
-        after_help = "A task still waiting to land is parked or dropped instead."
+        about = "Owner: stop the landing of a unit the lander is landing; it ends parked with its candidate kept, or done if the push already landed",
+        after_help = "A unit still waiting to land is parked or dropped instead."
     )]
     Recall {
-        #[arg(help = "The task's id")]
+        #[arg(help = "The unit's id")]
         id: i64,
         #[arg(long, default_value = "", help = "Why it is recalled")]
         note: String,
     },
-    #[command(about = "Owner: put a parked task back in the queue")]
+    #[command(about = "Owner: put a parked unit back in the queue")]
     Unpark {
-        #[arg(help = "The task's id")]
+        #[arg(help = "The unit's id")]
         id: i64,
         #[arg(long, default_value = "", help = "Why it goes back")]
         note: String,
     },
-    #[command(about = "Owner: drop a queued, stuck, parked or waiting-to-land task for good")]
+    #[command(about = "Owner: drop a queued, stuck, parked or waiting-to-land unit for good")]
     Drop {
-        #[arg(help = "The task's id")]
+        #[arg(help = "The unit's id")]
         id: i64,
         #[arg(long, default_value = "", help = "Why it is dropped")]
         note: String,
@@ -565,7 +635,7 @@ impl TrackerCommand {
 #[derive(Debug, Subcommand)]
 pub enum QuestionCommand {
     #[command(
-        about = "Add a question, open until answered or withdrawn; tasks name it as q:<name> or q:<id> in --needs",
+        about = "Add a question, open until answered or withdrawn; units name it as q:<name> or q:<id> in --needs",
         after_help = "A question with no options is answered with a note alone, as a sign-off. With options, the answer picks one of their keys, and each option says what choosing it changes."
     )]
     Add {
@@ -573,7 +643,7 @@ pub enum QuestionCommand {
         title: String,
         #[arg(
             long,
-            help = "A name tasks can use instead of its id: lowercase letters, digits and dashes with a letter, such as api-review"
+            help = "A name units can use instead of its id: lowercase letters, digits and dashes with a letter, such as api-review"
         )]
         name: Option<String>,
         #[arg(
@@ -596,16 +666,16 @@ pub enum QuestionCommand {
         default: Option<String>,
         #[arg(
             long = "blocks",
-            value_name = "TASK",
-            help = "A task that needs this question resolved before it is claimed; repeat for more"
+            value_name = "UNIT",
+            help = "A unit that needs this question resolved before it is claimed; repeat for more"
         )]
         blocks: Vec<i64>,
     },
     #[command(
-        about = "List questions, open ones first, each with how many unfinished tasks wait on it"
+        about = "List questions, open ones first, each with how many unfinished units wait on it"
     )]
     List,
-    #[command(about = "Show one question: its options, its answer and the tasks that need it")]
+    #[command(about = "Show one question: its options, its answer and the units that need it")]
     Show {
         #[arg(
             value_name = "QUESTION",
@@ -628,11 +698,11 @@ impl QuestionCommand {
 #[derive(Debug, Subcommand)]
 pub enum ReportCommand {
     #[command(
-        about = "Per kind of task: tool calls per session, calls by tool, calls before the first edit, and the commands, inline scripts and files that recur",
-        after_help = "Reads the session.tool events in log.db and each task's kind from state.db. A session counts once it logged a tool call. The session's own submit, the command its prompt told it to end with or a call to the submit tool (mcp__wf__submit), counts in the totals by tool but not as a recurring command or a call before the first edit. An edit is a call to Edit, Write, MultiEdit or NotebookEdit, or a Bash call that writes a file in the work tree: a redirect with > or >> to a path other than /dev/null, tee, sed -i, perl -i, cp, mv or rm into it, git apply, patch, or an inline script that opens a file for writing (best effort). A command's shape is its program, its first plain word and its flags, with paths, numbers, quoted strings and other arguments as placeholders; commands joined by && or ; are counted apart, a pipeline as one. An inline script is code given to python, node, ruby, perl or php with -c or -e, or on stdin from a heredoc; it is grouped by its code with whitespace, comments and literals left out. Reads are the Read tool and cat, head, tail and sed -n on a file, relative to the session's work tree. A list shows only what was called more than once, most sessions first, then most calls: one session looping can call a thing many times, many sessions calling it is what a tool would save."
+        about = "Per kind of unit: tool calls per session, calls by tool, calls before the first edit, and the commands, inline scripts and files that recur",
+        after_help = "Reads the session.tool events in log.db and each unit's kind from state.db. A session counts once it logged a tool call. The session's own submit, the command its prompt told it to end with or a call to the submit tool (mcp__wf__submit), counts in the totals by tool but not as a recurring command or a call before the first edit. An edit is a call to Edit, Write, MultiEdit or NotebookEdit, or a Bash call that writes a file in the work tree: a redirect with > or >> to a path other than /dev/null, tee, sed -i, perl -i, cp, mv or rm into it, git apply, patch, or an inline script that opens a file for writing (best effort). A command's shape is its program, its first plain word and its flags, with paths, numbers, quoted strings and other arguments as placeholders; commands joined by && or ; are counted apart, a pipeline as one. An inline script is code given to python, node, ruby, perl or php with -c or -e, or on stdin from a heredoc; it is grouped by its code with whitespace, comments and literals left out. Reads are the Read tool and cat, head, tail and sed -n on a file, relative to the session's work tree. A list shows only what was called more than once, most sessions first, then most calls: one session looping can call a thing many times, many sessions calling it is what a tool would save."
     )]
     Tools {
-        #[arg(long, help = "Only tasks of this kind, such as task or review")]
+        #[arg(long, help = "Only units of this kind, such as unit or review")]
         kind: Option<String>,
         #[arg(long, value_parser = parse_duration, help = "Only tool calls logged this recently, such as 2h or 7d")]
         since: Option<SignedDuration>,
@@ -671,6 +741,8 @@ pub enum JobCommand {
         memory_max: Option<u64>,
         #[arg(long, value_parser = parse_size, help = "Start the job only if this much memory is free, such as 10G, after the reserve and what running jobs that named a need have yet to grow into; refused otherwise, with the numbers")]
         memory_needed: Option<u64>,
+        #[arg(long = "slot", value_name = "SLOT", value_parser = parse_slot, help = "Start the job only while this slot has room on this machine, counted over every factory's jobs, such as heavy; repeat for more")]
+        slots: Vec<String>,
         #[arg(long, default_value = "10s", value_parser = parse_duration, help = "How long a stopped job has to exit before it is killed")]
         stop_timeout: SignedDuration,
         #[arg(
@@ -722,7 +794,8 @@ pub enum JobCommand {
     )]
     Sweep,
     #[command(
-        about = "Show why a job that names the memory it needs waits: what is available, the reserve, what each running job holds and has yet to grow into, and what is left to admit into"
+        about = "Show why a job that names the memory it needs or slots it takes waits: what is available, the reserve, what each running job on this machine holds and has yet to grow into, whichever factory started it, what is left to admit into, and who holds each slot",
+        after_help = "The reserve and the slots' capacities come from ~/.config/wf/machine.toml when it sets them, such as memory_reserve = \"4G\" and a [slots] table with heavy = 2; a slot with no capacity admits every job."
     )]
     Room,
 }
@@ -759,28 +832,16 @@ fn parse_env(text: &str) -> Result<(String, String), String> {
     }
 }
 
-pub fn parse_size(text: &str) -> Result<u64, String> {
-    let refused = || format!("{text:?} is not a size such as 512M, 2G or 1048576");
-    let (digits, shift) = match text.strip_suffix(['K', 'M', 'G', 'T']) {
-        Some(digits) => {
-            let shift = match text.chars().last() {
-                Some('K') => 10,
-                Some('M') => 20,
-                Some('G') => 30,
-                _ => 40,
-            };
-            (digits, shift)
-        }
-        None => (text, 0),
-    };
-    let number: u64 = digits.parse().map_err(|_| refused())?;
-    if number == 0 {
-        return Err(format!("{text:?} is not a positive size"));
+fn parse_slot(text: &str) -> Result<String, String> {
+    if jobs::is_slot_name(text) {
+        Ok(text.to_owned())
+    } else {
+        Err(format!("{text:?} {}", jobs::SLOT_NAME_RULE))
     }
-    number
-        .checked_shl(shift)
-        .filter(|bytes| bytes >> shift == number)
-        .ok_or_else(refused)
+}
+
+pub fn parse_size(text: &str) -> Result<u64, String> {
+    jobs::parse_size(text)
 }
 
 fn parse_label(text: &str) -> Result<String, String> {
@@ -804,7 +865,7 @@ fn parse_state(text: &str) -> Result<State, String> {
     State::from_str(text).map_err(|_| {
         let states: Vec<String> = State::iter().map(|state| state.to_string()).collect();
         format!(
-            "{text:?} is not a task state: use one of {}",
+            "{text:?} is not a unit state: use one of {}",
             states.join(", ")
         )
     })
@@ -854,6 +915,24 @@ mod tests {
         );
         assert!(super::parse_env("=v").is_err());
         assert!(super::parse_env("novalue").is_err());
+    }
+
+    #[test]
+    fn job_start_takes_slots_by_name_and_refuses_a_bad_one() {
+        use clap::Parser;
+
+        use super::{Cli, Command, JobCommand};
+        let started = Cli::try_parse_from([
+            "wf", "job", "start", "--slot", "heavy", "--slot", "gpu", "--", "make",
+        ])
+        .unwrap();
+        let Command::Job(JobCommand::Start { slots, .. }) = started.command else {
+            panic!("{started:?}");
+        };
+        assert_eq!(slots, ["heavy", "gpu"]);
+        assert!(
+            Cli::try_parse_from(["wf", "job", "start", "--slot", "a,b", "--", "make"]).is_err()
+        );
     }
 
     #[test]

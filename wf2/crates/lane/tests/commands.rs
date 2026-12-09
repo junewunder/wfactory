@@ -4,10 +4,10 @@ mod support;
 
 use jiff::SignedDuration;
 use lane::{Cx, HowItRan, Mode, Outcome, Programs, Ran, Run, Settle, Stop};
-use machines::task::State;
+use machines::unit::State;
 use os::Observed;
 use support::{GREETING, Harness, effects, exited, starts_of};
-use tracker::{Task, TaskId, Tracker};
+use tracker::{Tracker, Unit, UnitId};
 
 const BUILT: &str = "built.txt";
 
@@ -18,10 +18,11 @@ fn run_of(command: &str) -> Run {
         time_limit: SignedDuration::from_mins(5),
         memory_max: None,
         memory_needed: None,
+        slots: Vec::new(),
     }
 }
 
-fn build_and_finish(cx: &mut Cx<'_>, _task: &Task) -> Result<Outcome, Stop> {
+fn build_and_finish(cx: &mut Cx<'_>, _unit: &Unit) -> Result<Outcome, Stop> {
     let workspace = cx.workspace()?;
     let ran = cx.run(&workspace, run_of("build"))?;
     Ok(Outcome::Finished {
@@ -29,7 +30,7 @@ fn build_and_finish(cx: &mut Cx<'_>, _task: &Task) -> Result<Outcome, Stop> {
     })
 }
 
-fn publish_and_finish(cx: &mut Cx<'_>, _task: &Task) -> Result<Outcome, Stop> {
+fn publish_and_finish(cx: &mut Cx<'_>, _unit: &Unit) -> Result<Outcome, Stop> {
     let workspace = cx.workspace()?;
     let ran = cx.run(&workspace, run_of("publish"))?;
     if !ran.succeeded() {
@@ -44,7 +45,7 @@ fn publish_and_finish(cx: &mut Cx<'_>, _task: &Task) -> Result<Outcome, Stop> {
 
 fn add(harness: &Harness, title: &str) {
     Tracker::new(&mut harness.store())
-        .add(title, "", "task", lane::Clock::now(&*harness.clock))
+        .add(title, "", "unit", lane::Clock::now(&*harness.clock))
         .unwrap();
 }
 
@@ -52,15 +53,15 @@ fn work(harness: &Harness, program: lane::Program) -> Vec<lane::Settled> {
     let mut store = harness.store();
     lane::work(
         &mut harness.setup(&mut store, &harness.worker),
-        &Programs::new().with("task", program),
+        &Programs::new().with("unit", program),
         Mode::UntilEmpty,
     )
     .unwrap()
 }
 
-fn task(harness: &Harness) -> Task {
+fn unit(harness: &Harness) -> Unit {
     Tracker::new(&mut harness.store())
-        .show(TaskId(1))
+        .show(UnitId(1))
         .unwrap()
         .0
 }
@@ -91,7 +92,7 @@ fn a_program_that_runs_a_command_and_finishes_is_done_with_nothing_landed() {
         }
     );
     assert_eq!(settled[0].outcome_name(), "finished");
-    assert_eq!(task(&harness).state, State::Done);
+    assert_eq!(unit(&harness).state, State::Done);
     assert_eq!(support::remote_head(&harness), remote_before);
     assert_eq!(
         effects(&harness),
@@ -102,7 +103,7 @@ fn a_program_that_runs_a_command_and_finishes_is_done_with_nothing_landed() {
     );
     let started = starts_of(&harness, "publish");
     assert_eq!(started.len(), 1);
-    assert_eq!(started[0].env["WF_TASK"], "1");
+    assert_eq!(started[0].env["WF_UNIT"], "1");
     assert_eq!(started[0].env["WF_ATTEMPT"], "1");
     let left = support::git(
         &harness.root,
@@ -115,7 +116,7 @@ fn a_program_that_runs_a_command_and_finishes_is_done_with_nothing_landed() {
     );
     assert!(
         left.is_empty(),
-        "a finished task that left nothing keeps no refs: {left}"
+        "a finished unit that left nothing keeps no refs: {left}"
     );
 }
 
@@ -132,7 +133,7 @@ fn a_program_that_finishes_with_a_changed_tree_keeps_the_change_on_its_branch_an
             note: String::from("finished: build exit 0")
         }
     );
-    assert_eq!(task(&harness).state, State::Done);
+    assert_eq!(unit(&harness).state, State::Done);
     assert_eq!(support::remote_head(&harness), remote_before);
     assert_eq!(
         support::git(&harness.origin, &["branch", "--list", "wf/*"]),
@@ -140,22 +141,22 @@ fn a_program_that_finishes_with_a_changed_tree_keeps_the_change_on_its_branch_an
         "nothing is pushed to the remote"
     );
     assert_eq!(
-        support::git(&harness.root, &["show", &format!("wf/task-1:{BUILT}")]),
+        support::git(&harness.root, &["show", &format!("wf/unit-1:{BUILT}")]),
         "built"
     );
     assert_eq!(
         support::git(
             &harness.root,
-            &["log", "-1", "--format=%s%n%n%b", "wf/task-1"]
+            &["log", "-1", "--format=%s%n%n%b", "wf/unit-1"]
         ),
-        "task 1: build the site\n\nWork left by attempt 1, whose program ended (finished: build exit 0)."
+        "unit 1: build the site\n\nWork left by attempt 1, whose program ended (finished: build exit 0)."
     );
     let mut store = harness.store();
     lane::tidy(&mut harness.setup(&mut store, &harness.worker)).unwrap();
     assert_eq!(
-        support::git(&harness.root, &["show", &format!("wf/task-1:{BUILT}")]),
+        support::git(&harness.root, &["show", &format!("wf/unit-1:{BUILT}")]),
         "built",
-        "tidy keeps a done task's branch that holds work the remote lacks"
+        "tidy keeps a done unit's branch that holds work the remote lacks"
     );
 }
 
@@ -226,7 +227,7 @@ fn a_replayed_run_returns_its_recorded_result_without_running_again() {
     );
 }
 
-fn build_then_cant(cx: &mut Cx<'_>, _task: &Task) -> Result<Outcome, Stop> {
+fn build_then_cant(cx: &mut Cx<'_>, _unit: &Unit) -> Result<Outcome, Stop> {
     let workspace = cx.workspace()?;
     cx.run(&workspace, run_of("build"))?;
     Ok(Outcome::Cant {
@@ -241,19 +242,19 @@ fn work_a_run_left_is_kept_on_the_branch_whatever_way_the_program_ends() {
     writes_built(&harness);
     let settled = work(&harness, build_then_cant);
     assert_eq!(settled[0].outcome_name(), "cant");
-    assert_eq!(task(&harness).state, State::Stuck);
+    assert_eq!(unit(&harness).state, State::Stuck);
     assert_eq!(
-        support::git(&harness.root, &["show", &format!("wf/task-1:{BUILT}")]),
+        support::git(&harness.root, &["show", &format!("wf/unit-1:{BUILT}")]),
         "built"
     );
     assert_eq!(
-        support::git(&harness.root, &["log", "-1", "--format=%b", "wf/task-1"]),
+        support::git(&harness.root, &["log", "-1", "--format=%b", "wf/unit-1"]),
         "Work left by attempt 1, whose program ended (can't: the upload server is down)."
     );
 }
 
 #[test]
-fn a_tree_whose_left_work_cannot_be_committed_is_kept_for_tidy_and_the_task_released() {
+fn a_tree_whose_left_work_cannot_be_committed_is_kept_for_tidy_and_the_unit_released() {
     let harness = Harness::new();
     add(&harness, "build the site");
     writes_built(&harness);
@@ -274,8 +275,8 @@ fn a_tree_whose_left_work_cannot_be_committed_is_kept_for_tidy_and_the_task_rele
         reason.starts_with(lane::LEFT_WORK_NOT_COMMITTED),
         "{reason}"
     );
-    assert_eq!(task(&harness).state, State::Queued);
-    let tree = lane::work_tree(&harness.state_dir, TaskId(1), 1);
+    assert_eq!(unit(&harness).state, State::Queued);
+    let tree = lane::work_tree(&harness.state_dir, UnitId(1), 1);
     assert_eq!(
         std::fs::read_to_string(tree.join(BUILT)).unwrap(),
         "built\n"
@@ -284,7 +285,37 @@ fn a_tree_whose_left_work_cannot_be_committed_is_kept_for_tidy_and_the_task_rele
     lane::tidy(&mut harness.setup(&mut store, &harness.worker)).unwrap();
     assert!(!tree.exists());
     assert_eq!(
-        support::git(&harness.root, &["show", &format!("wf/task-1:{BUILT}")]),
+        support::git(&harness.root, &["show", &format!("wf/unit-1:{BUILT}")]),
         "built"
     );
+}
+
+fn heavy_build_and_finish(cx: &mut Cx<'_>, _unit: &Unit) -> Result<Outcome, Stop> {
+    let workspace = cx.workspace()?;
+    let ran = cx.run(
+        &workspace,
+        Run {
+            slots: vec![String::from("heavy")],
+            ..run_of("build")
+        },
+    )?;
+    Ok(Outcome::Finished {
+        note: format!("build {}", ran.how),
+    })
+}
+
+#[test]
+fn a_command_that_takes_a_slot_starts_a_job_that_carries_it() {
+    let harness = Harness::new();
+    add(&harness, "build it");
+    writes_built(&harness);
+    work(&harness, heavy_build_and_finish);
+    let builds: Vec<_> = harness
+        .os
+        .starts()
+        .into_iter()
+        .filter(|spec| spec.command == ["build"])
+        .collect();
+    assert_eq!(builds.len(), 1);
+    assert_eq!(builds[0].slots, ["heavy"]);
 }

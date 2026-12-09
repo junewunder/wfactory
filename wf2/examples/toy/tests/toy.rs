@@ -53,6 +53,15 @@ impl Toy {
             format!(
                 r#"#!/bin/bash
 set -eu
+if grep -q 'You are reviewing this work' "$WF_PROMPT_FILE"; then
+  if [ -e "{reviewed}" ]; then
+    eval "$WF_SUBMIT --outcome pass --report 'it follows the specification'"
+  else
+    touch "{reviewed}"
+    eval "$WF_SUBMIT --outcome fix --report 'clamp returns 0 for clamp(0, 1, 9); it must return 1'"
+  fi
+  exit 0
+fi
 name=$(grep -o 'Implement the function `[a-z_]*`' "$WF_PROMPT_FILE" | head -1 | cut -d'`' -f2)
 inputs=$(grep -o '`\.wf-gathered/[a-z_.]*`' "$WF_PROMPT_FILE" | head -1 | tr -d '`')
 if ! grep -q "class Test" "$inputs"; then
@@ -60,7 +69,8 @@ if ! grep -q "class Test" "$inputs"; then
   exit 0
 fi
 round=first
-if grep -q 'did not pass' "$WF_PROMPT_FILE"; then round=right; fi
+if grep -q 'did not pass\|asks for these fixes' "$WF_PROMPT_FILE"; then round=right; fi
+if [ -z "$name" ]; then name=$(grep -o 'Keep working on the function `[a-z_]*`' "$WF_PROMPT_FILE" | head -1 | cut -d'`' -f2); fi
 cp "{impls}/$round/$name.py" "src/toy/$name.py"
 if [ "$round" = first ] && [ -e "{stray}" ]; then echo 'a note to self' > notes.txt; fi
 if [ "$round" = right ]; then rm -f notes.txt; fi
@@ -68,6 +78,7 @@ eval "$WF_SUBMIT --outcome done --report 'wrote $name from $round'"
 "#,
                 impls = root.join("impls").display(),
                 stray = root.join("stray").display(),
+                reviewed = root.join("reviewed").display(),
             ),
         )
         .unwrap();
@@ -86,6 +97,7 @@ eval "$WF_SUBMIT --outcome done --report 'wrote $name from $round'"
             .args(args)
             .current_dir(&self.repo)
             .env_remove("WF_STATE_DIR")
+            .env("WF_USAGE_FILE", self.root.join("usage.json"))
             .env("TOY_WORKER", self.root.join("worker.sh"));
         command
     }
@@ -112,6 +124,7 @@ eval "$WF_SUBMIT --outcome done --report 'wrote $name from $round'"
             .args(args)
             .current_dir(&self.repo)
             .env_remove("WF_STATE_DIR")
+            .env("WF_USAGE_FILE", self.root.join("usage.json"))
             .env("TOY_WORKER", self.root.join("worker.sh"))
             .output()
             .unwrap();
@@ -129,7 +142,7 @@ eval "$WF_SUBMIT --outcome done --report 'wrote $name from $round'"
             .clone()
     }
 
-    fn tasks(&self) -> Vec<Value> {
+    fn units(&self) -> Vec<Value> {
         self.json(&["tracker", "list"]).as_array().unwrap().clone()
     }
 }
@@ -144,19 +157,19 @@ fn git(dir: &Path, args: &[&str]) -> String {
     String::from_utf8(output.stdout).unwrap().trim().to_owned()
 }
 
-fn units_left(toy: &Toy) -> Vec<String> {
+fn services_left(toy: &Toy) -> Vec<String> {
     toy.json(&["job", "list"])
         .as_array()
         .unwrap()
         .iter()
         .filter_map(|job| {
-            let unit = format!("{}.service", job["name"].as_str().unwrap());
+            let service = format!("{}.service", job["name"].as_str().unwrap());
             let listed = Command::new("systemctl")
-                .args(["--user", "list-units", "--all", "--no-legend", &unit])
+                .args(["--user", "list-units", "--all", "--no-legend", &service])
                 .output()
                 .unwrap();
             let listed = String::from_utf8(listed.stdout).unwrap();
-            (!listed.trim().is_empty()).then_some(unit)
+            (!listed.trim().is_empty()).then_some(service)
         })
         .collect()
 }
@@ -164,7 +177,7 @@ fn units_left(toy: &Toy) -> Vec<String> {
 #[test]
 fn a_lanes_scheduled_function_files_both_functions_and_the_lane_lands_them_on_the_remote() {
     let toy = Toy::unfiled(&RIGHT);
-    assert!(toy.tasks().is_empty());
+    assert!(toy.units().is_empty());
     let lane = toy.lane();
     let printed = String::from_utf8(lane.stdout).unwrap();
     assert_eq!(printed.lines().count(), 3, "{printed}");
@@ -173,20 +186,20 @@ fn a_lanes_scheduled_function_files_both_functions_and_the_lane_lands_them_on_th
         "{printed}"
     );
     assert!(
-        printed.contains("task 1 at attempt 1: handed_off: handed off candidate 1"),
+        printed.contains("unit 1 at attempt 1: handed_off: handed off candidate 1"),
         "{printed}"
     );
     let lander = toy.lander();
     let printed = String::from_utf8(lander.stdout).unwrap();
     assert_eq!(printed.lines().count(), 2, "{printed}");
     assert!(
-        printed.contains("task 1 at attempt 1, candidate 1: landed: landed "),
+        printed.contains("unit 1 at attempt 1, candidate 1: landed: landed "),
         "{printed}"
     );
-    let tasks = toy.tasks();
-    for task in &tasks {
-        assert_eq!(task["state"], "done", "{task}");
-        assert_eq!(task["attempt"], 1, "{task}");
+    let units = toy.units();
+    for unit in &units {
+        assert_eq!(unit["state"], "done", "{unit}");
+        assert_eq!(unit["attempt"], 1, "{unit}");
     }
     let fresh = toy.root.join("fresh");
     git(
@@ -209,22 +222,31 @@ fn a_lanes_scheduled_function_files_both_functions_and_the_lane_lands_them_on_th
     assert!(ran.contains("Ran 5 tests"), "{ran}");
     assert!(!ran.contains("skipped"), "{ran}");
     for event in ["run.ended", "session.ended", "check.ended", "land.ended"] {
-        let tasks: Vec<i64> = toy
+        let units: Vec<i64> = toy
             .logged(event)
             .iter()
-            .map(|logged| logged["fields"]["task"].as_i64().unwrap())
+            .map(|logged| logged["fields"]["unit"].as_i64().unwrap())
             .collect();
         assert!(
-            tasks.contains(&1) && tasks.contains(&2),
-            "{event}: {tasks:?}"
+            units.contains(&1) && units.contains(&2),
+            "{event}: {units:?}"
         );
     }
-    assert!(units_left(&toy).is_empty(), "{:?}", units_left(&toy));
+    assert!(services_left(&toy).is_empty(), "{:?}", services_left(&toy));
     toy.json(&["schedule", "run", toy::FILE_UNWRITTEN]);
+    let kinds: Vec<(Value, Value)> = toy
+        .units()
+        .iter()
+        .map(|unit| (unit["key"].clone(), unit["kind"].clone()))
+        .collect();
     assert_eq!(
-        toy.tasks().len(),
-        2,
-        "a written function is not filed again"
+        kinds,
+        vec![
+            (Value::from("toy/slugify"), Value::from("unit")),
+            (Value::from("toy/clamp"), Value::from("unit")),
+            (Value::from(toy::MEASURING_KEY), Value::from(toy::MEASURING)),
+        ],
+        "a written function is not filed again, and the tip with every function written is measured"
     );
     let listed = toy.json(&["schedule", "list"]);
     assert_eq!(listed[0]["last"]["run"], 2, "{listed}");
@@ -245,14 +267,101 @@ fn a_lanes_scheduled_function_files_both_functions_and_the_lane_lands_them_on_th
 }
 
 #[test]
+fn the_tip_with_every_function_written_is_measured_once_and_checks_falls_back_to_that_commit() {
+    let toy = Toy::unfiled(&RIGHT);
+    toy.lane();
+    toy.lander();
+    toy.json(&["schedule", "run", toy::FILE_UNWRITTEN]);
+    let printed = String::from_utf8(toy.lane().stdout).unwrap();
+    assert!(
+        printed.contains("unit 3 at attempt 1: finished"),
+        "{printed}"
+    );
+    let tip = git(&toy.origin, &["rev-parse", "main"]);
+    let at = toy.json(&["checks"]);
+    assert_eq!(
+        (&at["asked"], &at["commit"]),
+        (&Value::from(toy::REMOTE_BRANCH), &Value::from(tip.as_str())),
+        "with no --at it reads the branch the factory lands on: {at}"
+    );
+    let suite = at["checks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|latest| latest["check"] == toy::SUITE_CHECK)
+        .unwrap_or_else(|| panic!("{at}"));
+    assert_eq!(
+        (
+            &suite["verdict"],
+            &suite["commit"],
+            &suite["commits_back"],
+            &suite["unit"]
+        ),
+        (
+            &Value::from("pass"),
+            &Value::from(tip.as_str()),
+            &Value::from(0),
+            &Value::from(3)
+        ),
+        "{at}"
+    );
+    toy.json(&["schedule", "run", toy::FILE_UNWRITTEN]);
+    assert_eq!(toy.units().len(), 3, "a measured tip is not measured again");
+    let elsewhere = toy.root.join("elsewhere");
+    git(
+        &toy.root,
+        &["clone", "-q", toy.origin.to_str().unwrap(), "elsewhere"],
+    );
+    std::fs::write(elsewhere.join("NOTES"), "later\n").unwrap();
+    git(&elsewhere, &["add", "-A"]);
+    git(
+        &elsewhere,
+        &[
+            "-c",
+            "user.name=elsewhere",
+            "-c",
+            "user.email=elsewhere@localhost",
+            "commit",
+            "-q",
+            "-m",
+            "a later commit",
+        ],
+    );
+    git(&elsewhere, &["push", "-q", "origin", "main"]);
+    git(&toy.repo, &["fetch", "-q", "origin"]);
+    let human = toy
+        .toy(&["checks", "--at", toy::REMOTE_BRANCH])
+        .output()
+        .unwrap();
+    assert!(human.status.success(), "{human:?}");
+    let human = String::from_utf8(human.stdout).unwrap();
+    assert!(
+        human.contains(&format!(
+            "suite: pass on {}, 1 commit before, none since (unit 3, attempt 1)",
+            &tip[..12]
+        )),
+        "{human}"
+    );
+    toy.json(&["schedule", "run", toy::FILE_UNWRITTEN]);
+    let units = toy.units();
+    assert_eq!(
+        units.len(),
+        4,
+        "the new tip has no verdict, so it is measured"
+    );
+    assert_eq!(units[3]["kind"], toy::MEASURING);
+    assert_eq!(units[3]["state"], "queued");
+}
+
+#[test]
 fn a_wrong_first_try_gets_the_findings_and_lands_on_the_second_session() {
     let toy = Toy::new(&WRONG);
     toy.json(&["tracker", "drop", "2"]);
     toy.lane();
     toy.lander();
-    let task = &toy.tasks()[0];
+    let unit = &toy.units()[0];
     assert_eq!(
-        (&task["state"], &task["attempt"]),
+        (&unit["state"], &unit["attempt"]),
         (&"done".into(), &1.into())
     );
     let sessions = toy.logged("session.ended");
@@ -269,7 +378,7 @@ fn a_wrong_first_try_gets_the_findings_and_lands_on_the_second_session() {
         prompt.contains("The last try did not pass: the check tests failed"),
         "{prompt}"
     );
-    assert!(units_left(&toy).is_empty());
+    assert!(services_left(&toy).is_empty());
 }
 
 #[test]
@@ -310,7 +419,7 @@ fn a_landing_refused_for_a_conflict_puts_the_reason_in_the_next_attempts_prompt(
     );
     let shown = toy.json(&["tracker", "show", "1"]);
     assert_eq!(
-        (&shown["task"]["state"], &shown["task"]["refusals"]),
+        (&shown["unit"]["state"], &shown["unit"]["refusals"]),
         (&"queued".into(), &1.into())
     );
     assert!(
@@ -331,7 +440,7 @@ fn a_landing_refused_for_a_conflict_puts_the_reason_in_the_next_attempts_prompt(
         "{prompt}"
     );
     assert!(prompt.contains("git rebase origin/main"), "{prompt}");
-    assert!(units_left(&toy).is_empty());
+    assert!(services_left(&toy).is_empty());
 }
 
 #[test]
@@ -362,18 +471,18 @@ fn a_session_that_changes_a_file_outside_its_function_hears_which_and_lands_with
         std::fs::read_to_string(toy.repo.join(".wf").join("prompts").join("t1.a1.s4.txt")).unwrap();
     assert!(
         second.contains(
-            "The last try did not pass: the check may change failed (changed files outside what this task may change: notes.txt. Undo those changes"
+            "The last try did not pass: the check may change failed (changed files outside what this unit may change: notes.txt. Undo those changes"
         ),
         "{second}"
     );
     assert!(
-        second.contains("This task may change only:\n  src/toy/slugify.py\n"),
+        second.contains("This unit may change only:\n  src/toy/slugify.py\n"),
         "{second}"
     );
     toy.lander();
-    let task = &toy.tasks()[0];
+    let unit = &toy.units()[0];
     assert_eq!(
-        (&task["state"], &task["attempt"]),
+        (&unit["state"], &unit["attempt"]),
         (&"done".into(), &1.into())
     );
     let fresh = toy.root.join("fresh");
@@ -382,7 +491,7 @@ fn a_session_that_changes_a_file_outside_its_function_hears_which_and_lands_with
         &["clone", "-q", toy.origin.to_str().unwrap(), "fresh"],
     );
     assert!(!fresh.join("notes.txt").exists());
-    assert!(units_left(&toy).is_empty());
+    assert!(services_left(&toy).is_empty());
 }
 
 #[test]
@@ -393,7 +502,7 @@ fn the_prompt_names_the_gathered_inputs_instead_of_where_the_tests_are() {
     let prompt =
         std::fs::read_to_string(toy.repo.join(".wf").join("prompts").join("t1.a1.s2.txt")).unwrap();
     assert!(
-        prompt.contains("Read these first: the harness gathered them for this task before the session started.\n- `.wf-gathered/inputs.md` ("),
+        prompt.contains("Read these first: the harness gathered them for this unit before the session started.\n- `.wf-gathered/inputs.md` ("),
         "{prompt}"
     );
     assert!(!prompt.contains("Its tests are in"), "{prompt}");
@@ -437,19 +546,18 @@ fn the_landing_tests_are_those_of_the_functions_written_in_the_tree_and_none_ski
         assert!(!function.test_file().contains("skip"), "{}", function.name);
     }
     assert_eq!(
-        toy::landing_test_modules("slugify", &seeded.repo).unwrap(),
-        ["tests.test_slugify"],
-        "the task's own tests run even while its function is a stub in the tree"
+        toy::landing_test_modules(&seeded.repo).unwrap(),
+        Vec::<String>::new(),
+        "a stub's tests wait until it is written, so the check says the same of a tree whichever unit runs it"
     );
     for (name, code) in RIGHT {
         std::fs::write(seeded.repo.join("src/toy").join(format!("{name}.py")), code).unwrap();
     }
     assert_eq!(
-        toy::landing_test_modules("slugify", &seeded.repo).unwrap(),
+        toy::landing_test_modules(&seeded.repo).unwrap(),
         ["tests.test_clamp", "tests.test_slugify"]
     );
     let landing = Command::new(env!("CARGO_BIN_EXE_toy-landing-tests"))
-        .arg("slugify")
         .current_dir(&seeded.repo)
         .output()
         .unwrap();
@@ -487,8 +595,8 @@ fn a_landing_while_another_function_is_still_a_stub_passes() {
     toy.json(&["tracker", "drop", "2"]);
     toy.lane();
     toy.lander();
-    let task = &toy.tasks()[0];
-    assert_eq!(task["state"], "done", "{task}");
+    let unit = &toy.units()[0];
+    assert_eq!(unit["state"], "done", "{unit}");
     assert_eq!(
         landing_checks(&toy),
         [(String::from("written tests"), String::from("pass"))]
@@ -503,20 +611,18 @@ fn a_landing_while_another_function_is_still_a_stub_passes() {
             .unwrap()
             .contains(toy::NOT_WRITTEN)
     );
-    assert!(units_left(&toy).is_empty());
+    assert!(services_left(&toy).is_empty());
 }
 
-#[test]
-fn a_landing_whose_rebased_tree_breaks_a_written_functions_tests_is_refused() {
-    let toy = Toy::new(&RIGHT);
-    toy.json(&["tracker", "drop", "2"]);
-    toy.lane();
+fn push_from_elsewhere(toy: &Toy, file: &str, edit: impl FnOnce(String) -> String, message: &str) {
     let elsewhere = toy.root.join("elsewhere");
     git(
         &toy.root,
         &["clone", "-q", toy.origin.to_str().unwrap(), "elsewhere"],
     );
-    std::fs::write(elsewhere.join("src/toy/clamp.py"), WRONG[1].1).unwrap();
+    let path = elsewhere.join(file);
+    let edited = edit(std::fs::read_to_string(&path).unwrap_or_default());
+    std::fs::write(&path, edited).unwrap();
     git(&elsewhere, &["add", "-A"]);
     git(
         &elsewhere,
@@ -528,30 +634,76 @@ fn a_landing_whose_rebased_tree_breaks_a_written_functions_tests_is_refused() {
             "commit",
             "-q",
             "-m",
-            "clamp, written wrong elsewhere",
+            message,
         ],
     );
     git(&elsewhere, &["push", "-q", "origin", "main"]);
+}
+
+#[test]
+fn a_landing_whose_rebased_tree_breaks_a_written_functions_tests_is_refused() {
+    let toy = Toy::new(&RIGHT);
+    toy.json(&["tracker", "drop", "2"]);
+    toy.lane();
+    push_from_elsewhere(
+        &toy,
+        "tests/test_slugify.py",
+        |tests| {
+            tests.replace(
+                "    def test_nothing_left_is_empty(self):",
+                "    def test_underscores_stay(self):\n        self.assertEqual(slugify(\"a_b\"), \"a_b\")\n\n    def test_nothing_left_is_empty(self):",
+            )
+        },
+        "slugify, a test added elsewhere",
+    );
     let lander = toy.toy(&["lander", "--once"]).output().unwrap();
     let printed = String::from_utf8(lander.stdout).unwrap();
     assert!(
         printed.contains(": refused: the landing check written tests failed"),
-        "the lane saw clamp as a stub, the rebased tree has it written, so its tests run: {printed}"
+        "the lane never saw the new test, the rebased tree has it, and at the branch's tip slugify is a stub so its tests wait: {printed}"
     );
     let shown = toy.json(&["tracker", "show", "1"]);
-    assert_eq!(shown["task"]["state"], "queued", "{shown}");
+    assert_eq!(shown["unit"]["state"], "queued", "{shown}");
     let refusal = shown["candidates"][0]["refusal"].to_string();
-    assert!(refusal.contains("test_clamp"), "{refusal}");
-    assert!(units_left(&toy).is_empty());
+    assert!(refusal.contains("test_underscores_stay"), "{refusal}");
+    assert!(services_left(&toy).is_empty());
 }
 
 #[test]
-fn a_filed_task_names_its_function_in_the_payload_not_the_title() {
+fn a_landing_onto_a_branch_whose_written_function_fails_its_tests_is_put_back_not_refused() {
+    let toy = Toy::new(&RIGHT);
+    toy.json(&["tracker", "drop", "2"]);
+    toy.lane();
+    push_from_elsewhere(
+        &toy,
+        "src/toy/clamp.py",
+        |_| WRONG[1].1.to_owned(),
+        "clamp, written wrong elsewhere",
+    );
+    let lander = toy.toy(&["lander", "--once"]).output().unwrap();
+    let printed = String::from_utf8(lander.stdout).unwrap();
+    assert!(
+        printed
+            .contains(": branch_broken: the landing check written tests fails at the branch's tip"),
+        "clamp fails its tests on the branch itself: {printed}"
+    );
+    let shown = toy.json(&["tracker", "show", "1"]);
+    assert_eq!(
+        (&shown["unit"]["state"], &shown["unit"]["refusals"]),
+        (&Value::from("ready_to_land"), &Value::from(0)),
+        "{shown}"
+    );
+    assert_eq!(shown["candidates"][0]["put_backs"], 0, "{shown}");
+    assert!(services_left(&toy).is_empty());
+}
+
+#[test]
+fn a_filed_unit_names_its_function_in_the_payload_not_the_title() {
     let toy = Toy::new(&[]);
-    let tasks = toy.tasks();
-    let named: Vec<(&Value, &Value, &Value)> = tasks
+    let units = toy.units();
+    let named: Vec<(&Value, &Value, &Value)> = units
         .iter()
-        .map(|task| (&task["payload"]["function"], &task["key"], &task["title"]))
+        .map(|unit| (&unit["payload"]["function"], &unit["key"], &unit["title"]))
         .collect();
     assert_eq!(
         named,
@@ -571,14 +723,14 @@ fn a_filed_task_names_its_function_in_the_payload_not_the_title() {
     toy.json(&["tracker", "drop", "2"]);
     toy.json(&["schedule", "run", toy::FILE_UNWRITTEN]);
     assert_eq!(
-        toy.tasks().len(),
+        toy.units().len(),
         2,
         "a function the owner dropped is not filed again"
     );
 }
 
 #[test]
-fn a_lane_started_with_only_works_just_the_tasks_carrying_its_label() {
+fn a_lane_started_with_only_works_just_the_units_carrying_its_label() {
     let toy = Toy::new(&[("slugify", RIGHT[0].1), ("clamp", RIGHT[1].1)]);
     let added = toy
         .toy(&["tracker", "label", "2", "+small"])
@@ -586,10 +738,10 @@ fn a_lane_started_with_only_works_just_the_tasks_carrying_its_label() {
         .unwrap();
     assert!(added.status.success(), "{added:?}");
     toy.run_until_empty(&["lane", "--name", "t", "--until-empty", "--only", "small"]);
-    let tasks = toy.tasks();
-    let states: Vec<(&Value, &Value)> = tasks
+    let units = toy.units();
+    let states: Vec<(&Value, &Value)> = units
         .iter()
-        .map(|task| (&task["payload"]["function"], &task["state"]))
+        .map(|unit| (&unit["payload"]["function"], &unit["state"]))
         .collect();
     assert_eq!(
         states,
@@ -603,7 +755,7 @@ fn a_lane_started_with_only_works_just_the_tasks_carrying_its_label() {
 }
 
 #[test]
-fn a_suite_task_runs_the_whole_suite_with_no_session_and_lands_nothing() {
+fn a_suite_unit_runs_the_whole_suite_with_no_session_and_lands_nothing() {
     let toy = Toy::new(&RIGHT);
     toy.json(&["tracker", "drop", "1"]);
     toy.json(&["tracker", "drop", "2"]);
@@ -612,16 +764,98 @@ fn a_suite_task_runs_the_whole_suite_with_no_session_and_lands_nothing() {
     let lane = toy.lane();
     let printed = String::from_utf8(lane.stdout).unwrap();
     assert!(
-        printed.contains("task 3 at attempt 1: finished"),
+        printed.contains("unit 3 at attempt 1: finished"),
         "{printed}"
     );
-    let task = &toy.tasks()[2];
-    assert_eq!(task["state"], "done", "{task}");
+    let unit = &toy.units()[2];
+    assert_eq!(unit["state"], "done", "{unit}");
     assert_eq!(git(&toy.origin, &["rev-parse", "main"]), remote_before);
     assert!(toy.logged("session.ended").is_empty());
     let ran = toy.logged("run.step_ended");
     assert_eq!(ran.len(), 1, "{ran:?}");
     assert_eq!(ran[0]["fields"]["run"], "suite");
     assert_eq!(ran[0]["fields"]["ended"], "exited");
-    assert!(units_left(&toy).is_empty(), "{:?}", units_left(&toy));
+    assert!(services_left(&toy).is_empty(), "{:?}", services_left(&toy));
+}
+
+#[test]
+fn a_reviewed_unit_is_reviewed_once_it_passes_the_gate_hears_the_findings_and_lands() {
+    let toy = Toy::unfiled(&WRONG);
+    toy.json(&[
+        "tracker",
+        "add",
+        "Write clamp",
+        "--kind",
+        toy::REVIEWED,
+        "--key",
+        "toy/clamp",
+        "--payload",
+        r#"{"function":"clamp"}"#,
+        "--body",
+        "Return value limited to the range from low to high; clamp(0, 1, 9) is 0.",
+    ]);
+    toy.lane();
+    toy.lander();
+    let unit = &toy.units()[0];
+    assert_eq!(
+        (&unit["state"], &unit["attempt"]),
+        (&"done".into(), &1.into())
+    );
+    let reviews: Vec<String> = toy
+        .logged("review.ended")
+        .iter()
+        .map(|logged| logged["fields"]["reviewed"].as_str().unwrap().to_owned())
+        .collect();
+    assert_eq!(reviews, ["fix", "pass"]);
+    let sessions: Vec<Value> = toy
+        .logged("session.ended")
+        .into_iter()
+        .filter(|logged| logged["fields"]["unit"] == 1)
+        .collect();
+    assert_eq!(sessions.len(), 3, "{sessions:#?}");
+    let prompts = toy.repo.join(".wf").join("prompts");
+    let mut asked: Vec<String> = std::fs::read_dir(&prompts)
+        .unwrap()
+        .map(|entry| std::fs::read_to_string(entry.unwrap().path()).unwrap())
+        .collect();
+    asked.retain(|prompt| prompt.starts_with("Keep working on the function `clamp`"));
+    assert_eq!(asked.len(), 2);
+    let findings = "clamp returns 0 for clamp(0, 1, 9); it must return 1";
+    assert_eq!(
+        asked
+            .iter()
+            .filter(|prompt| prompt.contains(findings))
+            .count(),
+        1,
+        "{asked:?}"
+    );
+    assert_eq!(
+        git(&toy.origin, &["show", "main:src/toy/clamp.py"]),
+        RIGHT[1].1.trim_end()
+    );
+}
+
+#[test]
+fn usage_shows_the_machines_reading_and_that_lanes_are_paused_for_it() {
+    let toy = Toy::new(&[]);
+    let shown = toy.json(&["usage"]);
+    assert_eq!(shown["windows"], serde_json::json!([]));
+    assert_eq!(shown["paused"], Value::Null);
+    let reset = "2100-01-01T05:00:00Z";
+    std::fs::write(
+        toy.root.join("usage.json"),
+        serde_json::json!({
+            "five_hour": {"used_percent": 95, "resets_at": reset, "read_at": "2026-01-01T00:00:00Z"},
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let shown = toy.json(&["usage"]);
+    assert_eq!(shown["windows"][0]["window"], "five_hour");
+    assert_eq!(shown["windows"][0]["used_percent"], 95);
+    assert_eq!(shown["paused"]["until"], reset);
+    let human = toy.toy(&["usage"]).output().unwrap();
+    let human = String::from_utf8(human.stdout).unwrap();
+    assert!(human.contains("5-hour window: 95% used"), "{human}");
+    assert!(human.contains("lanes are paused until"), "{human}");
 }

@@ -1,0 +1,459 @@
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
+mod support;
+
+use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::sync::atomic::{AtomicU32, Ordering};
+
+use jiff::SignedDuration;
+use lane::{
+    Ask, Clock, Cx, Error, Mode, NOT_AT_THE_CANDIDATE, Outcome, Programs, ReviewAsk, Reviewed,
+    Said, SessionRef, Stop, Submitted, Verdict, WorkerChoice,
+};
+use machines::unit::State;
+use os::JobSpec;
+use support::{
+    CLAUDE_PROJECTS, GREETING, Harness, PanicAt, SessionPlan, arg_after, ask, captured,
+    greeting_checks, outcome_of, outcome_of_land, prompt_of, starts_of,
+};
+use tracker::{Tracker, Unit};
+
+const FINDINGS: &str = "greeting.txt says hello there; the unit asks for hello, world";
+
+fn review_ask() -> ReviewAsk {
+    ReviewAsk {
+        prompt: String::from("Review the greeting change against its unit."),
+        read_first: Vec::new(),
+        time_limit: SignedDuration::from_mins(10),
+        worker: Some(WorkerChoice::model("opus")),
+    }
+}
+
+fn fix_after_review(findings: &str, session: SessionRef) -> Ask {
+    Ask {
+        continues: Some(session),
+        ..ask(&format!("The review asks for fixes:\n{findings}"))
+    }
+}
+
+fn work_review_and_land(cx: &mut Cx<'_>, unit: &Unit) -> Result<Outcome, Stop> {
+    let workspace = cx.workspace()?;
+    let mut said = cx.session(&workspace, &ask(&unit.body))?;
+    for _ in 0..3 {
+        let (candidate, session) = match outcome_of(said) {
+            Ok(outcome) => return Ok(outcome),
+            Err(Said::Done {
+                candidate, session, ..
+            }) => (candidate, session),
+            Err(other) => unreachable!("{other:?}"),
+        };
+        match cx.review(&workspace, &candidate, &review_ask())? {
+            Reviewed::Pass { .. } => {
+                return match cx.check(&workspace, &candidate, &greeting_checks())? {
+                    Verdict::Pass(checked) => {
+                        Ok(outcome_of_land(cx.land(&workspace, checked, &[])?))
+                    }
+                    other => Ok(Outcome::HandedBack {
+                        why: format!("{other:?}"),
+                    }),
+                };
+            }
+            Reviewed::Fix { findings } => {
+                said = cx.session(&workspace, &fix_after_review(&findings, session))?;
+            }
+            Reviewed::NoVerdict { why } => return Ok(Outcome::HandedBack { why }),
+        }
+    }
+    Ok(Outcome::Needs {
+        question: String::from("three reviews asked for fixes"),
+    })
+}
+
+fn add(harness: &Harness) {
+    Tracker::new(&mut harness.store())
+        .add(
+            "fix the greeting",
+            "Make the greeting say hello, world.",
+            "unit",
+            harness.clock.now(),
+        )
+        .unwrap();
+}
+
+fn work(harness: &Harness) -> Vec<lane::Settled> {
+    let mut store = harness.store();
+    lane::work(
+        &mut harness.setup(&mut store, &harness.worker),
+        &Programs::new().with("unit", work_review_and_land),
+        Mode::UntilEmpty,
+    )
+    .unwrap()
+}
+
+fn claude_starts(harness: &Harness) -> Vec<JobSpec> {
+    starts_of(harness, "claude")
+}
+
+#[test]
+fn a_reviews_findings_reach_the_same_session_continued_and_the_unit_lands() {
+    let harness = Harness::new();
+    add(&harness);
+    harness.plan(SessionPlan::done("hello there"));
+    harness.plan(SessionPlan::says(Submitted::Fix, FINDINGS));
+    harness.plan(SessionPlan::done("hello, world"));
+    harness.plan(SessionPlan::says(Submitted::Pass, "the greeting is right"));
+    let settled = work(&harness);
+    assert!(
+        matches!(settled[0].ended, Ok(Outcome::Landed(_))),
+        "{settled:?}"
+    );
+    assert_eq!(support::remote_file(&harness, GREETING), "hello, world");
+    let starts = claude_starts(&harness);
+    assert_eq!(starts.len(), 4);
+    let first = arg_after(&starts[0], "--session-id").unwrap();
+    assert_eq!(arg_after(&starts[2], "--resume"), Some(first));
+    assert_eq!(arg_after(&starts[2], "--session-id"), None);
+    let fixing = prompt_of(&starts[2]);
+    assert!(fixing.contains(FINDINGS), "{fixing}");
+    let reviewing = prompt_of(&starts[1]);
+    assert!(reviewing.contains("\n+hello there"), "{reviewing}");
+    assert!(reviewing.contains("\n-hello\n"), "{reviewing}");
+    assert!(reviewing.contains("--outcome pass"), "{reviewing}");
+    assert!(!reviewing.contains("--outcome done"), "{reviewing}");
+    let second_review = prompt_of(&starts[3]);
+    assert!(second_review.contains("+hello, world"), "{second_review}");
+}
+
+#[test]
+fn a_reviewer_runs_read_only_on_its_own_model_with_no_mcp_server_but_the_harness() {
+    let harness = Harness::new();
+    add(&harness);
+    harness.plan(SessionPlan::done("hello, world"));
+    harness.plan(SessionPlan::says(Submitted::Pass, "right"));
+    work(&harness);
+    let starts = claude_starts(&harness);
+    let reviewer = &starts[1].command;
+    assert_eq!(arg_after(&starts[1], "--model"), Some("opus"));
+    assert_eq!(arg_after(&starts[1], "--permission-mode"), Some("dontAsk"));
+    assert_eq!(
+        arg_after(&starts[1], "--tools"),
+        Some("Read,Glob,Grep,Bash")
+    );
+    assert!(
+        reviewer.contains(&String::from("--strict-mcp-config")),
+        "{reviewer:?}"
+    );
+    for writer in ["Edit", "Write", "Bash(cargo test)"] {
+        assert!(
+            !reviewer.contains(&String::from(writer)),
+            "{writer}: {reviewer:?}"
+        );
+    }
+    assert!(
+        reviewer.contains(&String::from("Bash(/opt/wf/bin/wf submit:*)")),
+        "{reviewer:?}"
+    );
+    assert_eq!(arg_after(&starts[0], "--model"), Some("haiku"));
+    assert_eq!(
+        arg_after(&starts[0], "--permission-mode"),
+        Some("acceptEdits")
+    );
+}
+
+#[test]
+fn a_reviewers_write_is_refused_undone_and_gives_no_verdict() {
+    let harness = Harness::new();
+    let claim = harness.claim("fix the greeting");
+    harness.plan(SessionPlan::done("hello, world"));
+    harness.plan(SessionPlan {
+        writes: vec![(String::from("notes.txt"), String::from("I fixed it myself"))],
+        greeting: Some(String::from("hello, reviewer")),
+        ..SessionPlan::says(Submitted::Pass, "fixed it for you")
+    });
+    let mut store = harness.store();
+    let mut setup = harness.setup(&mut store, &harness.worker);
+    let mut cx = Cx::new(&mut setup, &claim);
+    let workspace = cx.workspace().unwrap();
+    let Said::Done { candidate, .. } = cx.session(&workspace, &ask("fix it")).unwrap() else {
+        panic!("not done");
+    };
+    let reviewed = cx.review(&workspace, &candidate, &review_ask()).unwrap();
+    let Reviewed::NoVerdict { why } = reviewed else {
+        panic!("{reviewed:?}");
+    };
+    assert!(why.contains("changed the work tree"), "{why}");
+    assert!(why.contains("notes.txt"), "{why}");
+    assert_eq!(
+        support::git(&workspace.path, &["status", "--porcelain"]),
+        ""
+    );
+    assert_eq!(
+        support::git(&workspace.path, &["rev-parse", "HEAD"]),
+        candidate.commit()
+    );
+    assert_eq!(
+        std::fs::read_to_string(workspace.path.join(GREETING)).unwrap(),
+        "hello, world"
+    );
+}
+
+#[test]
+fn a_review_of_a_tree_that_moved_off_its_candidate_starts_no_reviewer() {
+    let harness = Harness::new();
+    let claim = harness.claim("fix the greeting");
+    harness.plan(SessionPlan::done("hello, world"));
+    let mut store = harness.store();
+    let mut setup = harness.setup(&mut store, &harness.worker);
+    let mut cx = Cx::new(&mut setup, &claim);
+    let workspace = cx.workspace().unwrap();
+    let Said::Done { candidate, .. } = cx.session(&workspace, &ask("fix it")).unwrap() else {
+        panic!("not done");
+    };
+    std::fs::write(workspace.path.join(GREETING), "edited after").unwrap();
+    let reviewed = cx.review(&workspace, &candidate, &review_ask()).unwrap();
+    assert_eq!(
+        reviewed,
+        Reviewed::NoVerdict {
+            why: String::from(NOT_AT_THE_CANDIDATE)
+        }
+    );
+    assert_eq!(claude_starts(&harness).len(), 1);
+}
+
+#[test]
+fn a_session_whose_transcript_is_gone_starts_fresh_and_the_log_says_so() {
+    let harness = Harness::new();
+    let claim = harness.claim("fix the greeting");
+    harness.plan(SessionPlan::done("hello"));
+    harness.plan(SessionPlan::done("hello, world"));
+    let mut store = harness.store();
+    let mut setup = harness.setup(&mut store, &harness.worker);
+    let mut cx = Cx::new(&mut setup, &claim);
+    let workspace = cx.workspace().unwrap();
+    let said = cx.session(&workspace, &ask("fix it")).unwrap();
+    let earlier = said.session().unwrap().clone();
+    std::fs::remove_dir_all(harness.dir.path().join(CLAUDE_PROJECTS)).unwrap();
+    let (said, logged) = captured(|| {
+        cx.session(&workspace, &fix_after_review(FINDINGS, earlier.clone()))
+            .unwrap()
+    });
+    let starts = claude_starts(&harness);
+    assert_eq!(arg_after(&starts[1], "--resume"), None);
+    let fresh = arg_after(&starts[1], "--session-id").unwrap();
+    assert_ne!(fresh, earlier.id());
+    assert_eq!(said.session().unwrap().id(), fresh);
+    let fresh_instead = logged.named("session.fresh_instead");
+    assert_eq!(fresh_instead.len(), 1, "{fresh_instead:?}");
+    assert_eq!(fresh_instead[0]["continues"], earlier.id());
+    assert!(
+        fresh_instead[0]["why"].contains("is gone"),
+        "{fresh_instead:?}"
+    );
+}
+
+#[test]
+fn a_continued_sessions_said_names_the_session_it_continued() {
+    let harness = Harness::new();
+    let claim = harness.claim("fix the greeting");
+    harness.plan(SessionPlan::done("hello"));
+    harness.plan(SessionPlan::says(Submitted::HandsBack, "later"));
+    let mut store = harness.store();
+    let mut setup = harness.setup(&mut store, &harness.worker);
+    let mut cx = Cx::new(&mut setup, &claim);
+    let workspace = cx.workspace().unwrap();
+    let said = cx.session(&workspace, &ask("fix it")).unwrap();
+    let earlier = said.session().unwrap().clone();
+    let again = cx
+        .session(&workspace, &fix_after_review(FINDINGS, earlier.clone()))
+        .unwrap();
+    assert_eq!(again.session(), Some(&earlier));
+}
+
+#[test]
+fn a_review_takes_only_pass_or_fix_and_a_session_never_takes_them() {
+    let harness = Harness::new();
+    let claim = harness.claim("fix the greeting");
+    let conn = harness.sql();
+    for (seq, kind) in [(1, "review"), (2, "session")] {
+        conn.execute(
+            "INSERT INTO effect (unit, attempt, seq, kind, input, started_at) VALUES (?1, ?2, ?3, ?4, '{}', 0)",
+            rusqlite::params![claim.unit.id.0, claim.attempt, seq, kind],
+        )
+        .unwrap();
+    }
+    let submit = |effect: i64, outcome: Submitted| {
+        lane::submit(
+            &mut harness.store(),
+            claim.unit.id,
+            claim.attempt,
+            effect,
+            outcome,
+            "report",
+            harness.clock.now(),
+        )
+    };
+    let refused = submit(1, Submitted::Done).unwrap_err();
+    assert!(
+        matches!(refused, Error::NotThisStepsOutcome { .. }),
+        "{refused:?}"
+    );
+    assert_eq!(
+        refused.to_string(),
+        "done is not how a review ends: submit one of pass or fix"
+    );
+    assert_eq!(
+        submit(2, Submitted::Fix).unwrap_err().to_string(),
+        "fix is not how a session ends: submit one of done, cant, needs or hands_back"
+    );
+    submit(1, Submitted::Fix).unwrap();
+    submit(2, Submitted::Done).unwrap();
+    let unit = Tracker::new(&mut harness.store())
+        .show(claim.unit.id)
+        .unwrap()
+        .0;
+    assert_eq!(unit.state, State::Claimed);
+}
+
+fn crash_sweep(
+    plans: fn(&Harness),
+    steps: fn(&Harness, &mut Cx<'_>) -> Result<(), Stop>,
+    after: fn(&Harness, &mut Cx<'_>) -> Result<(), String>,
+) {
+    support::quiet_crashes();
+    let counted = {
+        let harness = Harness::new();
+        let claim = harness.claim("fix the greeting");
+        plans(&harness);
+        let counting = PanicAt {
+            inner: harness.clock.clone(),
+            calls: AtomicU32::new(0),
+            at: None,
+        };
+        let mut store = harness.store();
+        let mut setup = harness.setup_on(&mut store, &harness.worker, &counting);
+        let mut cx = Cx::new(&mut setup, &claim);
+        steps(&harness, &mut cx).unwrap();
+        counting.calls.load(Ordering::SeqCst)
+    };
+    let mut failures = Vec::new();
+    for k in 0..counted {
+        let harness = Harness::new();
+        let claim = harness.claim("fix the greeting");
+        plans(&harness);
+        let crashing = PanicAt {
+            inner: harness.clock.clone(),
+            calls: AtomicU32::new(0),
+            at: Some(k),
+        };
+        let crashed = catch_unwind(AssertUnwindSafe(|| {
+            let mut store = harness.store();
+            let mut setup = harness.setup_on(&mut store, &harness.worker, &crashing);
+            let mut cx = Cx::new(&mut setup, &claim);
+            steps(&harness, &mut cx)
+        }));
+        assert!(
+            crashed.is_err(),
+            "clock read {k} of {counted} did not crash"
+        );
+        let mut store = harness.store();
+        let mut setup = harness.setup(&mut store, &harness.worker);
+        let mut cx = Cx::new(&mut setup, &claim);
+        if let Err(why) = after(&harness, &mut cx) {
+            failures.push(format!("crash at clock read {k} of {counted}: {why}"));
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+fn reviewer_writes(harness: &Harness) {
+    harness.plan(SessionPlan::done("hello, world"));
+    harness.plan(SessionPlan {
+        writes: vec![(String::from("notes.txt"), String::from("I fixed it myself"))],
+        ..SessionPlan::says(Submitted::Pass, "fixed it for you")
+    });
+}
+
+fn work_then_review(_: &Harness, cx: &mut Cx<'_>) -> Result<Reviewed, Stop> {
+    let workspace = cx.workspace()?;
+    let Said::Done { candidate, .. } = cx.session(&workspace, &ask("fix it"))? else {
+        panic!("not done");
+    };
+    cx.review(&workspace, &candidate, &review_ask())
+}
+
+#[test]
+fn a_crash_anywhere_in_a_review_whose_reviewer_wrote_still_gives_no_verdict() {
+    crash_sweep(
+        reviewer_writes,
+        |harness, cx| work_then_review(harness, cx).map(drop),
+        |harness, cx| {
+            let reviewed = work_then_review(harness, cx).map_err(|stop| stop.to_string())?;
+            match reviewed {
+                Reviewed::NoVerdict { why } if why.contains("notes.txt") => Ok(()),
+                other => Err(format!("the review replayed as {other:?}")),
+            }
+        },
+    );
+}
+
+fn first_then_continued(harness: &Harness) {
+    harness.plan(SessionPlan::done("hello there"));
+    harness.plan(SessionPlan::done("hello, world"));
+}
+
+fn continue_the_first(harness: &Harness, cx: &mut Cx<'_>) -> Result<(SessionRef, Said), Stop> {
+    let workspace = cx.workspace()?;
+    let first = cx.session(&workspace, &ask("fix it"))?;
+    let earlier = first.session().unwrap().clone();
+    if harness.dir.path().join("forget-transcripts").exists() {
+        let _ = std::fs::remove_dir_all(harness.dir.path().join(CLAUDE_PROJECTS));
+    }
+    let again = cx.session(&workspace, &fix_after_review(FINDINGS, earlier.clone()))?;
+    Ok((earlier, again))
+}
+
+#[test]
+fn a_continued_session_replayed_after_its_transcript_went_says_the_session_it_resumed() {
+    crash_sweep(
+        first_then_continued,
+        |harness, cx| continue_the_first(harness, cx).map(drop),
+        |harness, cx| {
+            std::fs::write(harness.dir.path().join("forget-transcripts"), "").unwrap();
+            let (earlier, again) =
+                continue_the_first(harness, cx).map_err(|stop| stop.to_string())?;
+            let starts = claude_starts(harness);
+            let resumed = starts.get(1).and_then(|spec| arg_after(spec, "--resume"));
+            let said = again.session().map(SessionRef::id);
+            match resumed {
+                Some(id) if said == Some(id) && id == earlier.id() => Ok(()),
+                Some(id) => Err(format!("it resumed {id} and says {said:?}")),
+                None if said != Some(earlier.id()) => Ok(()),
+                None => Err(format!("it started fresh and says {said:?}")),
+            }
+        },
+    );
+}
+
+#[test]
+fn a_diff_too_long_for_the_prompt_is_handed_to_the_reviewer_as_a_file() {
+    let harness = Harness::new();
+    let claim = harness.claim("fix the greeting");
+    let long = "a line of the long file\n".repeat(4000);
+    harness.plan(SessionPlan::writes("long.txt", &long));
+    harness.plan(SessionPlan::says(Submitted::Pass, "read it"));
+    let mut store = harness.store();
+    let mut setup = harness.setup(&mut store, &harness.worker);
+    let mut cx = Cx::new(&mut setup, &claim);
+    let workspace = cx.workspace().unwrap();
+    let Said::Done { candidate, .. } = cx.session(&workspace, &ask("fix it")).unwrap() else {
+        panic!("not done");
+    };
+    let reviewed = cx.review(&workspace, &candidate, &review_ask()).unwrap();
+    assert!(matches!(reviewed, Reviewed::Pass { .. }), "{reviewed:?}");
+    let prompt = prompt_of(&claude_starts(&harness)[1]);
+    assert!(prompt.len() < lane::DIFF_IN_PROMPT_MAX, "{}", prompt.len());
+    assert!(prompt.contains("too long to show here"), "{prompt}");
+    assert!(prompt.contains("long.txt"), "{prompt}");
+    let handed = std::fs::read_to_string(workspace.path.join(".wf-gathered/review.diff")).unwrap();
+    assert!(handed.contains("+a line of the long file"));
+}

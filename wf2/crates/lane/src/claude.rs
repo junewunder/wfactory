@@ -1,19 +1,35 @@
-use std::path::Path;
+use std::collections::BTreeSet;
+use std::path::{Path, PathBuf};
 
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::session::{SessionEnv, ToolCall, Transcript, Worker, shell_join};
+use crate::session::{SessionEnv, SessionStart, ToolCall, Transcript, Worker, shell_join};
 use crate::tools::{TOOLS_SERVER, all_served_tools};
+use crate::usage::{RateLimits, Window, WindowName, used_percent};
 
 pub const TOOL_INPUT_CHARS: usize = 300;
 pub const BASH_COMMAND_CHARS: usize = 2000;
 pub const ALLOWED_TOOLS: [&str; 5] = ["Read", "Edit", "Write", "Glob", "Grep"];
+pub const READ_TOOLS: [&str; 3] = ["Read", "Glob", "Grep"];
+pub const PROJECTS_DIR: &str = "projects";
+pub const CONFIG_DIR_VAR: &str = "CLAUDE_CONFIG_DIR";
+pub const LIMIT_WORDS_CHARS: usize = 300;
+pub const LIMIT_PHRASES: [&str; 5] = [
+    "usage limit",
+    "session limit",
+    "rate limit",
+    "rate_limit",
+    "hit your limit",
+];
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum PermissionMode {
     #[default]
     AcceptEdits,
     Auto,
+    ReadOnly,
 }
 
 impl PermissionMode {
@@ -21,8 +37,25 @@ impl PermissionMode {
         match self {
             PermissionMode::AcceptEdits => "acceptEdits",
             PermissionMode::Auto => "auto",
+            PermissionMode::ReadOnly => "dontAsk",
         }
     }
+}
+
+pub fn project_dir_name(workspace: &Path) -> String {
+    workspace
+        .to_string_lossy()
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
+        .collect()
+}
+
+pub fn default_projects_dir() -> Option<PathBuf> {
+    match std::env::var_os(CONFIG_DIR_VAR) {
+        Some(dir) => Some(PathBuf::from(dir)),
+        None => std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".claude")),
+    }
+    .map(|dir| dir.join(PROJECTS_DIR))
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -31,6 +64,7 @@ pub struct ClaudeCode {
     pub permission_mode: PermissionMode,
     pub settings: Option<String>,
     pub extra_args: Vec<String>,
+    pub projects_dir: Option<PathBuf>,
 }
 
 impl ClaudeCode {
@@ -40,6 +74,7 @@ impl ClaudeCode {
             permission_mode: PermissionMode::default(),
             settings: None,
             extra_args: Vec::new(),
+            projects_dir: default_projects_dir(),
         }
     }
 
@@ -52,48 +87,92 @@ impl ClaudeCode {
         self.settings = Some(path_in_work_tree.to_owned());
         self
     }
+
+    pub fn transcript(&self, id: &str, workspace: &Path) -> Option<PathBuf> {
+        self.projects_dir.as_ref().map(|dir| {
+            dir.join(project_dir_name(workspace))
+                .join(format!("{id}.jsonl"))
+        })
+    }
 }
 
 impl Worker for ClaudeCode {
     fn command(&self, prompt: &str, env: &SessionEnv) -> Vec<String> {
+        let model = env.choice.model.as_deref().unwrap_or(&self.model);
+        let mode = env.choice.permission_mode.unwrap_or(self.permission_mode);
+        let read_only = mode == PermissionMode::ReadOnly;
         let mut argv: Vec<String> = [
             "claude",
             "-p",
             "--model",
-            &self.model,
+            model,
             "--output-format",
             "stream-json",
             "--verbose",
             "--permission-mode",
-            self.permission_mode.flag(),
+            mode.flag(),
         ]
         .into_iter()
         .map(String::from)
         .collect();
-        if let Some(settings) = &self.settings {
+        match &env.session {
+            SessionStart::Fresh { id } => argv.extend([String::from("--session-id"), id.clone()]),
+            SessionStart::Continues { id } => argv.extend([String::from("--resume"), id.clone()]),
+        }
+        if let Some(settings) = self.settings.as_ref().filter(|_| !read_only) {
             argv.push(String::from("--settings"));
             argv.push(settings.clone());
         }
         argv.extend(self.extra_args.iter().cloned());
+        if read_only {
+            let mut tools = READ_TOOLS.join(",");
+            if env.tools_command.is_none() {
+                tools.push_str(",Bash");
+            }
+            argv.push(String::from("--tools"));
+            argv.push(tools);
+        }
         if let Some(tools_command) = &env.tools_command {
             argv.push(String::from("--strict-mcp-config"));
             argv.push(String::from("--mcp-config"));
             argv.push(mcp_config(tools_command).to_string());
+        } else if read_only {
+            argv.push(String::from("--strict-mcp-config"));
         }
         argv.push(String::from("--allowedTools"));
-        argv.extend(ALLOWED_TOOLS.into_iter().map(String::from));
+        if read_only {
+            argv.extend(READ_TOOLS.into_iter().map(String::from));
+        } else {
+            argv.extend(ALLOWED_TOOLS.into_iter().map(String::from));
+        }
         if env.tools_command.is_some() {
             argv.push(all_served_tools());
+        } else {
+            argv.push(format!("Bash({}:*)", shell_join(&env.submit_command)));
         }
-        argv.push(format!("Bash({}:*)", shell_join(&env.submit_command)));
-        argv.extend(
-            env.may_run
-                .iter()
-                .map(|check| format!("Bash({})", shell_join(&check.command))),
-        );
+        if !read_only {
+            if env.tools_command.is_some() {
+                argv.push(format!("Bash({}:*)", shell_join(&env.submit_command)));
+            }
+            argv.extend(
+                env.may_run
+                    .iter()
+                    .map(|check| format!("Bash({})", shell_join(&check.command))),
+            );
+        }
         argv.push(String::from("--"));
         argv.push(prompt.to_owned());
         argv
+    }
+
+    fn can_continue(&self, id: &str, workspace: &Path) -> Result<(), String> {
+        let transcript = self.transcript(id, workspace).ok_or_else(|| {
+            String::from("no Claude Code config folder to find its transcript in")
+        })?;
+        match transcript.is_file() {
+            true => Ok(()),
+            false => Err(format!("its transcript {} is gone", transcript.display())),
+        }
     }
 
     fn read(&self, output: &Path) -> Transcript {
@@ -102,8 +181,126 @@ impl Worker for ClaudeCode {
             .unwrap_or_default()
     }
 
+    fn hear(&self, line: &str, open_calls: &mut BTreeSet<String>) {
+        follow_tool_calls(line, open_calls);
+    }
+
+    fn rate_limits(&self, line: &str) -> RateLimits {
+        serde_json::from_str::<Value>(line)
+            .map(|value| rate_limits_of(&value))
+            .unwrap_or_default()
+    }
+
+    fn follows_tool_calls(&self) -> bool {
+        true
+    }
+
     fn speaks_mcp(&self) -> bool {
         true
+    }
+}
+
+pub fn follow_tool_calls(line: &str, open_calls: &mut BTreeSet<String>) {
+    let Ok(value) = serde_json::from_str::<Value>(line) else {
+        return;
+    };
+    let blocks = value["message"]["content"].as_array().into_iter().flatten();
+    for block in blocks {
+        match (value["type"].as_str(), block["type"].as_str()) {
+            (Some("assistant"), Some("tool_use")) => {
+                if let Some(id) = block["id"].as_str() {
+                    open_calls.insert(id.to_owned());
+                }
+            }
+            (Some("user"), Some("tool_result")) => {
+                if let Some(id) = block["tool_use_id"].as_str() {
+                    open_calls.remove(id);
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+fn window_of(value: &Value) -> Option<Window> {
+    Some(Window {
+        used_percent: used_percent(value["utilization"].as_f64()?)?,
+        resets_at: jiff::Timestamp::from_second(value["resetsAt"].as_i64()?).ok()?,
+        refused: value["status"] == "rejected",
+    })
+}
+
+pub fn rate_limits_of(value: &Value) -> RateLimits {
+    let mut limits = RateLimits::default();
+    if value["type"] != "rate_limit_event" {
+        return limits;
+    }
+    let info = &value["rate_limit_info"];
+    for (name, window) in info["unifiedWindows"].as_object().into_iter().flatten() {
+        if let (Some(name), Some(window)) = (WindowName::of(name), window_of(window)) {
+            limits.set(name, window);
+        }
+    }
+    if info["status"] == "rejected"
+        && let Some(name) = info["rateLimitType"].as_str().and_then(WindowName::of)
+        && let Some(resets_at) = info["resetsAt"]
+            .as_i64()
+            .and_then(|at| jiff::Timestamp::from_second(at).ok())
+    {
+        let known = match name {
+            WindowName::FiveHour => limits.five_hour,
+            WindowName::SevenDay => limits.seven_day,
+        };
+        limits.set(
+            name,
+            Window {
+                used_percent: known.map_or(100, |window| window.used_percent.max(100)),
+                resets_at,
+                refused: true,
+            },
+        );
+    }
+    limits
+}
+
+fn names_a_limit(text: &str) -> bool {
+    let lower = text.to_lowercase();
+    LIMIT_PHRASES.iter().any(|phrase| lower.contains(phrase))
+}
+
+fn limit_words(text: &str) -> String {
+    text.trim().chars().take(LIMIT_WORDS_CHARS).collect()
+}
+
+pub fn limit_ended_by(value: &Value) -> Option<String> {
+    match value["type"].as_str()? {
+        "result" if value["is_error"] == true => value["result"]
+            .as_str()
+            .filter(|text| names_a_limit(text))
+            .map(limit_words),
+        "assistant" => {
+            if let Some(error) = value["error"].as_str().filter(|error| {
+                let lower = error.to_lowercase();
+                lower.contains("rate_limit") || lower.contains("usage")
+            }) {
+                return Some(limit_words(error));
+            }
+            if value["isApiErrorMessage"] != true {
+                return None;
+            }
+            let text: Vec<&str> = value["message"]["content"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|block| block["text"].as_str())
+                .collect();
+            let text = text.join(" ");
+            names_a_limit(&text).then(|| limit_words(&text))
+        }
+        "rate_limit_event" => rate_limits_of(value)
+            .refused()
+            .map(|name| format!("the plan refused it for the {name}")),
+        _ => None,
     }
 }
 
@@ -127,6 +324,12 @@ pub fn parse_stream_json(text: &str) -> Transcript {
         let Ok(value) = serde_json::from_str::<Value>(line) else {
             continue;
         };
+        transcript.rate_limits.update(rate_limits_of(&value));
+        if let Some(words) = limit_ended_by(&value) {
+            transcript.limit_ended = Some(words);
+        } else if value["type"] == "assistant" {
+            transcript.limit_ended = None;
+        }
         match value["type"].as_str() {
             Some("assistant") => {
                 let blocks = value["message"]["content"].as_array().into_iter().flatten();
@@ -167,9 +370,14 @@ mod tests {
 
     use jiff::SignedDuration;
 
-    use super::{ClaudeCode, PermissionMode, parse_stream_json};
+    use std::collections::BTreeSet;
+
+    use super::{
+        ClaudeCode, PermissionMode, follow_tool_calls, limit_ended_by, parse_stream_json,
+        rate_limits_of,
+    };
     use crate::check::RunCheck;
-    use crate::session::{SessionEnv, ToolCall, Worker};
+    use crate::session::{SessionEnv, SessionStart, ToolCall, Worker, WorkerChoice};
 
     fn allowed_check(name: &str, command: &[&str]) -> RunCheck {
         RunCheck {
@@ -178,6 +386,7 @@ mod tests {
             time_limit: SignedDuration::from_mins(5),
             memory_max: None,
             memory_needed: None,
+            slots: Vec::new(),
         }
     }
 
@@ -201,6 +410,20 @@ mod tests {
                 input: String::from("echo hi"),
             }]
         );
+    }
+
+    #[test]
+    fn a_tool_call_is_open_from_its_use_until_its_result() {
+        let mut open = BTreeSet::new();
+        let lines: Vec<&str> = ECHO_HI.lines().collect();
+        follow_tool_calls(lines[0], &mut open);
+        assert!(open.is_empty());
+        follow_tool_calls(lines[1], &mut open);
+        assert_eq!(open, BTreeSet::from([String::from("toolu_0")]));
+        follow_tool_calls(lines[2], &mut open);
+        assert!(open.is_empty(), "{open:?}");
+        follow_tool_calls("not json", &mut open);
+        assert!(open.is_empty());
     }
 
     #[test]
@@ -257,6 +480,10 @@ mod tests {
             ],
             workspace: PathBuf::from("/work"),
             tools_command: None,
+            choice: WorkerChoice::default(),
+            session: SessionStart::Fresh {
+                id: String::from("s1"),
+            },
         };
         assert_eq!(
             worker.command("Fix the bug.", &env),
@@ -270,6 +497,8 @@ mod tests {
                 "--verbose",
                 "--permission-mode",
                 "acceptEdits",
+                "--session-id",
+                "s1",
                 "--max-turns",
                 "40",
                 "--allowedTools",
@@ -294,6 +523,10 @@ mod tests {
             may_run: vec![allowed_check("tests", &["cargo", "test"])],
             workspace: PathBuf::from("/work"),
             tools_command: Some(vec![String::from("/bin/toy"), String::from("mcp")]),
+            choice: WorkerChoice::default(),
+            session: SessionStart::Fresh {
+                id: String::from("s1"),
+            },
         };
         let worker = ClaudeCode::new("haiku");
         assert!(worker.speaks_mcp());
@@ -325,12 +558,69 @@ mod tests {
     }
 
     #[test]
+    fn a_read_only_choice_gets_the_read_tools_and_the_factorys_server_and_nothing_that_writes() {
+        let env = SessionEnv {
+            submit_command: vec![String::from("/bin/toy"), String::from("submit")],
+            may_run: vec![allowed_check("tests", &["cargo", "test"])],
+            workspace: PathBuf::from("/work"),
+            tools_command: Some(vec![String::from("/bin/toy"), String::from("mcp")]),
+            choice: WorkerChoice::model("opus").read_only(),
+            session: SessionStart::Fresh {
+                id: String::from("s1"),
+            },
+        };
+        let worker = ClaudeCode::new("haiku")
+            .permission_mode(PermissionMode::Auto)
+            .settings("factory/auto-mode.json");
+        let argv = worker.command("Review it.", &env);
+        let after = |flag: &str| {
+            let at = argv.iter().position(|arg| arg == flag).unwrap();
+            argv[at + 1].clone()
+        };
+        assert_eq!(after("--model"), "opus");
+        assert_eq!(after("--permission-mode"), "dontAsk");
+        assert_eq!(after("--tools"), "Read,Glob,Grep");
+        assert!(!argv.iter().any(|arg| arg == "--settings"), "{argv:?}");
+        assert!(
+            argv.iter().any(|arg| arg == "--strict-mcp-config"),
+            "{argv:?}"
+        );
+        let allowed_at = argv.iter().position(|arg| arg == "--allowedTools").unwrap();
+        assert_eq!(
+            argv[allowed_at + 1..],
+            ["Read", "Glob", "Grep", "mcp__wf", "--", "Review it."]
+        );
+    }
+
+    #[test]
+    fn a_continued_session_is_resumed_by_its_id() {
+        let env = SessionEnv {
+            submit_command: vec![String::from("wf"), String::from("submit")],
+            may_run: Vec::new(),
+            workspace: PathBuf::from("/work"),
+            tools_command: None,
+            choice: WorkerChoice::default(),
+            session: SessionStart::Continues {
+                id: String::from("earlier"),
+            },
+        };
+        let argv = ClaudeCode::new("haiku").command("Fix it.", &env);
+        let at = argv.iter().position(|arg| arg == "--resume").unwrap();
+        assert_eq!(argv[at + 1], "earlier");
+        assert!(!argv.iter().any(|arg| arg == "--session-id"), "{argv:?}");
+    }
+
+    #[test]
     fn without_session_tools_no_mcp_server_is_loaded() {
         let env = SessionEnv {
             submit_command: vec![String::from("wf"), String::from("submit")],
             may_run: Vec::new(),
             workspace: PathBuf::from("/work"),
             tools_command: None,
+            choice: WorkerChoice::default(),
+            session: SessionStart::Fresh {
+                id: String::from("s1"),
+            },
         };
         let argv = ClaudeCode::new("haiku").command("Fix it.", &env);
         assert!(!argv.iter().any(|arg| arg.contains("mcp")), "{argv:?}");
@@ -343,6 +633,10 @@ mod tests {
             may_run: Vec::new(),
             workspace: PathBuf::from("/work"),
             tools_command: None,
+            choice: WorkerChoice::default(),
+            session: SessionStart::Fresh {
+                id: String::from("s1"),
+            },
         };
         let worker = ClaudeCode::new("haiku")
             .permission_mode(PermissionMode::Auto)
@@ -365,8 +659,75 @@ mod tests {
             may_run: Vec::new(),
             workspace: PathBuf::from("/work"),
             tools_command: None,
+            choice: WorkerChoice::default(),
+            session: SessionStart::Fresh {
+                id: String::from("s1"),
+            },
         };
         let argv = ClaudeCode::new("haiku").command("--help is not a flag here", &env);
         assert_eq!(argv[argv.len() - 2..], ["--", "--help is not a flag here"]);
+    }
+
+    const WARNING: &str = r#"{"type":"rate_limit_event","rate_limit_info":{"status":"allowed_warning","resetsAt":1791670800,"rateLimitType":"five_hour","utilization":0.91,"overageStatus":"rejected","overageDisabledReason":"org_level_disabled","isUsingOverage":false,"surpassedThreshold":0.9,"unifiedWindows":{"five_hour":{"utilization":0.925,"resetsAt":1791670800},"seven_day":{"utilization":0.65,"resetsAt":1791961200}},"overageEnabled":false},"uuid":"u","session_id":"s"}"#;
+    const WEEK_ONLY: &str = r#"{"type":"rate_limit_event","rate_limit_info":{"status":"allowed","resetsAt":1796799600,"rateLimitType":"seven_day","overageStatus":"rejected","isUsingOverage":false,"unifiedWindows":{"seven_day":{"utilization":0.72,"resetsAt":1796799600,"status":"allowed"}}},"uuid":"u","session_id":"s"}"#;
+
+    #[test]
+    fn a_rate_limit_event_reads_as_each_windows_share_used_and_reset() {
+        let value: serde_json::Value = serde_json::from_str(WARNING).unwrap();
+        let limits = rate_limits_of(&value);
+        let five = limits.five_hour.unwrap();
+        assert_eq!(five.used_percent, 93);
+        assert_eq!(five.resets_at.as_second(), 1_791_670_800);
+        assert!(!five.refused);
+        assert_eq!(limits.seven_day.unwrap().used_percent, 65);
+        assert_eq!(limit_ended_by(&value), None);
+    }
+
+    #[test]
+    fn a_transcript_keeps_each_windows_newest_reading_even_from_an_event_naming_one_window() {
+        let transcript = parse_stream_json(&format!("{WARNING}\n{WEEK_ONLY}\n"));
+        assert_eq!(transcript.rate_limits.five_hour.unwrap().used_percent, 93);
+        assert_eq!(transcript.rate_limits.seven_day.unwrap().used_percent, 72);
+        assert_eq!(transcript.limit_ended, None);
+    }
+
+    #[test]
+    fn a_session_ended_by_the_limit_says_so_in_the_cli_s_own_lines_and_not_in_its_text() {
+        let ended = parse_stream_json(
+            r#"{"type":"result","subtype":"success","is_error":true,"duration_ms":412,"num_turns":1,"result":"You've hit your limit · resets 3pm"}
+"#,
+        );
+        assert_eq!(
+            ended.limit_ended.as_deref(),
+            Some("You've hit your limit · resets 3pm")
+        );
+        let retried_and_went_on = parse_stream_json(
+            r#"{"type":"system","subtype":"api_retry","error_status":429}
+{"type":"assistant","isApiErrorMessage":true,"message":{"content":[{"type":"text","text":"API Error: Rate limit reached"}]}}
+{"type":"assistant","message":{"content":[{"type":"text","text":"Carrying on."}]}}
+{"type":"result","subtype":"error_during_execution","is_error":true,"result":"request req_4291 failed"}
+"#,
+        );
+        assert_eq!(
+            retried_and_went_on.limit_ended, None,
+            "a limit the session got past, and a 429 inside an id, did not end it"
+        );
+        let refused = parse_stream_json(
+            r#"{"type":"rate_limit_event","rate_limit_info":{"status":"rejected","resetsAt":1791670800,"rateLimitType":"five_hour"}}
+"#,
+        );
+        assert_eq!(
+            refused.limit_ended.as_deref(),
+            Some("the plan refused it for the 5-hour window")
+        );
+        let window = refused.rate_limits.five_hour.unwrap();
+        assert!(window.refused);
+        assert_eq!(window.used_percent, 100);
+        let about_limits = parse_stream_json(
+            r#"{"type":"assistant","message":{"content":[{"type":"text","text":"The API's rate limit answers 429 here."}]}}
+{"type":"result","subtype":"success","is_error":false,"result":"Handled the usage limit and 429s."}
+"#,
+        );
+        assert_eq!(about_limits.limit_ended, None);
     }
 }

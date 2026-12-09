@@ -7,12 +7,12 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use jiff::SignedDuration;
 use lane::{Clock, Cx, Outcome, Said, Settle, Stop, Verdict};
-use machines::task::State;
+use machines::unit::State;
 use support::{
     GREETING, Harness, SessionPlan, ask, captured, effects, exited, fix_and_check, greeting_checks,
     starts_of,
 };
-use tracker::{Task, Tracker};
+use tracker::{Tracker, Unit};
 
 #[test]
 fn a_session_then_a_passing_check_lands_the_sessions_edit_as_wf() {
@@ -37,13 +37,13 @@ fn a_session_then_a_passing_check_lands_the_sessions_edit_as_wf() {
             note: format!("landed {commit}")
         }
     );
-    assert_eq!(harness.task(&claim).state, State::Done);
+    assert_eq!(harness.unit(&claim).state, State::Done);
     assert_eq!(
         support::git(
             &harness.root,
             &["log", "-1", "--format=%an <%ae>%n%s", commit]
         ),
-        "wf <wf@localhost>\ntask 1: fix the greeting"
+        "wf <wf@localhost>\nunit 1: fix the greeting"
     );
     assert_eq!(
         support::git(&harness.root, &["show", &format!("{commit}:{GREETING}")]),
@@ -51,8 +51,8 @@ fn a_session_then_a_passing_check_lands_the_sessions_edit_as_wf() {
     );
     assert_eq!(support::remote_head(&harness), *commit);
     assert!(
-        support::git(&harness.root, &["branch", "--list", "wf/task-1"]).is_empty(),
-        "the landed task's branch is deleted"
+        support::git(&harness.root, &["branch", "--list", "wf/unit-1"]).is_empty(),
+        "the landed unit's branch is deleted"
     );
     assert_eq!(
         effects(&harness),
@@ -67,9 +67,9 @@ fn a_session_then_a_passing_check_lands_the_sessions_edit_as_wf() {
     let sessions = starts_of(&harness, "claude");
     assert_eq!(sessions.len(), 1);
     let session = &sessions[0];
-    let work_tree = harness.state_dir.join("work").join("task-1-a1");
+    let work_tree = harness.state_dir.join("work").join("unit-1-a1");
     assert_eq!(session.dir, work_tree);
-    assert_eq!(session.env["WF_TASK"], "1");
+    assert_eq!(session.env["WF_UNIT"], "1");
     assert_eq!(session.env["WF_ATTEMPT"], "1");
     assert_eq!(session.env["WF_EFFECT"], "2");
     assert_eq!(session.env["PATH"], "/usr/bin");
@@ -153,9 +153,9 @@ fn a_session_then_a_passing_check_lands_the_sessions_edit_as_wf() {
     assert_eq!(run_ended[0]["outcome"], "landed");
 }
 
-fn fix_until_green(cx: &mut Cx<'_>, task: &Task) -> Result<Outcome, Stop> {
+fn fix_until_green(cx: &mut Cx<'_>, unit: &Unit) -> Result<Outcome, Stop> {
     let workspace = cx.workspace()?;
-    let mut prompt = task.body.clone();
+    let mut prompt = unit.body.clone();
     for _ in 0..2 {
         let Said::Done { candidate, .. } = cx.session(&workspace, &ask(&prompt))? else {
             return Ok(Outcome::HandedBack {
@@ -173,7 +173,7 @@ fn fix_until_green(cx: &mut Cx<'_>, task: &Task) -> Result<Outcome, Stop> {
             Verdict::Fail(findings) => {
                 prompt = format!(
                     "{}\n\nThe check {} failed:\n{}",
-                    task.body, findings.check, findings.output_tail
+                    unit.body, findings.check, findings.output_tail
                 );
             }
             Verdict::NoVerdict { why, .. } => return Ok(Outcome::Cant { why }),
@@ -244,13 +244,13 @@ fn a_finished_run_replays_from_its_journal_without_starting_or_committing_anythi
     let mut setup = harness.setup(&mut store, &harness.worker);
     let (again, capture) = captured(|| {
         let mut cx = Cx::new(&mut setup, &claim);
-        fix_and_check(&mut cx, &claim.task)
+        fix_and_check(&mut cx, &claim.unit)
     });
     assert_eq!(again.unwrap(), first.ended.unwrap());
     assert_eq!(harness.os.starts().len(), starts);
     assert_eq!(support::remote_head(&harness), remote);
     assert!(capture.named("git.run").is_empty());
-    assert!(!harness.state_dir.join("work").join("task-1-a1").exists());
+    assert!(!harness.state_dir.join("work").join("unit-1-a1").exists());
     let replayed: Vec<String> = capture
         .named("step.replayed")
         .into_iter()
@@ -263,15 +263,15 @@ fn a_finished_run_replays_from_its_journal_without_starting_or_committing_anythi
     assert!(capture.named("step.started").is_empty());
 }
 
-fn session_only(cx: &mut Cx<'_>, task: &Task) -> Result<Outcome, Stop> {
+fn session_only(cx: &mut Cx<'_>, unit: &Unit) -> Result<Outcome, Stop> {
     let workspace = cx.workspace()?;
-    cx.session(&workspace, &ask(&task.body))?;
+    cx.session(&workspace, &ask(&unit.body))?;
     Ok(Outcome::HandedBack {
         why: String::from("stopped early"),
     })
 }
 
-fn session_with_another_prompt(cx: &mut Cx<'_>, _task: &Task) -> Result<Outcome, Stop> {
+fn session_with_another_prompt(cx: &mut Cx<'_>, _unit: &Unit) -> Result<Outcome, Stop> {
     let workspace = cx.workspace()?;
     cx.session(&workspace, &ask("Something else entirely."))?;
     Ok(Outcome::HandedBack {
@@ -288,7 +288,7 @@ fn a_program_whose_second_step_differs_from_the_journal_diverges_and_is_escalate
     {
         let mut setup = harness.setup(&mut store, &harness.worker);
         let mut cx = Cx::new(&mut setup, &claim);
-        session_only(&mut cx, &claim.task).unwrap();
+        session_only(&mut cx, &claim.unit).unwrap();
     }
     let settled = lane::run(
         &mut harness.setup(&mut store, &harness.worker),
@@ -322,10 +322,10 @@ fn a_program_whose_second_step_differs_from_the_journal_diverges_and_is_escalate
             reason: reason.clone()
         }
     );
-    let (task, transitions) = Tracker::new(&mut harness.store())
-        .show(claim.task.id)
+    let (unit, transitions) = Tracker::new(&mut harness.store())
+        .show(claim.unit.id)
         .unwrap();
-    assert_eq!(task.state, State::Stuck);
+    assert_eq!(unit.state, State::Stuck);
     assert_eq!(transitions.last().unwrap().note, reason);
     assert_eq!(starts_of(&harness, "claude").len(), 1);
 }
@@ -373,10 +373,10 @@ fn a_claim_taken_while_its_session_runs_stops_the_job_and_writes_nothing() {
     assert!(settled.claim_lost());
     let session = &starts_of(&harness, "claude")[0];
     assert_eq!(harness.os.stops(), vec![session.name.clone()]);
-    let (task, transitions) = Tracker::new(&mut harness.store())
-        .show(claim.task.id)
+    let (unit, transitions) = Tracker::new(&mut harness.store())
+        .show(claim.unit.id)
         .unwrap();
-    assert_eq!((task.attempt, task.holder.as_deref()), (2, Some("thief")));
+    assert_eq!((unit.attempt, unit.holder.as_deref()), (2, Some("thief")));
     let last = transitions.last().unwrap();
     assert_eq!((last.actor.as_str(), last.attempt), ("thief", 2));
     assert!(
@@ -388,7 +388,7 @@ fn a_claim_taken_while_its_session_runs_stops_the_job_and_writes_nothing() {
         transitions.iter().filter(|row| row.actor == "lane").count(),
         1
     );
-    assert!(harness.state_dir.join("work").join("task-1-a1").is_dir());
+    assert!(harness.state_dir.join("work").join("unit-1-a1").is_dir());
     assert_eq!(
         effects(&harness),
         vec![
@@ -436,13 +436,13 @@ fn a_session_longer_than_half_the_lease_renews_it_and_keeps_the_claim() {
         matches!(settled.ended, Ok(Outcome::HandedBack { .. })),
         "{settled:?}"
     );
-    let (task, transitions) = Tracker::new(&mut harness.store())
-        .show(claim.task.id)
+    let (unit, transitions) = Tracker::new(&mut harness.store())
+        .show(claim.unit.id)
         .unwrap();
-    assert_eq!(task.state, State::Queued);
+    assert_eq!(unit.state, State::Queued);
     let renewals: Vec<_> = transitions
         .iter()
-        .filter(|row| row.event == machines::task::Event::Renew)
+        .filter(|row| row.event == machines::unit::Event::Renew)
         .collect();
     assert!(!renewals.is_empty());
     assert!(
@@ -453,9 +453,9 @@ fn a_session_longer_than_half_the_lease_renews_it_and_keeps_the_claim() {
     assert_eq!(transitions.last().unwrap().attempt, 1);
 }
 
-fn long_session(cx: &mut Cx<'_>, task: &Task) -> Result<Outcome, Stop> {
+fn long_session(cx: &mut Cx<'_>, unit: &Unit) -> Result<Outcome, Stop> {
     let workspace = cx.workspace()?;
-    let mut long = ask(&task.body);
+    let mut long = ask(&unit.body);
     long.time_limit = SignedDuration::from_hours(1);
     let said = cx.session(&workspace, &long)?;
     Ok(Outcome::HandedBack {

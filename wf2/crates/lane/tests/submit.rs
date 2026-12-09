@@ -5,12 +5,12 @@ mod support;
 use jiff::SignedDuration;
 use lane::{Clock, Error, Submitted};
 use support::{Harness, captured};
-use tracker::TaskId;
+use tracker::UnitId;
 
 fn open_step(harness: &Harness, attempt: u32, seq: i64, kind: &str) -> i64 {
     let conn = harness.sql();
     conn.execute(
-        "INSERT INTO effect (task, attempt, seq, kind, input, started_at) VALUES (1, ?1, ?2, ?3, '{}', 0)",
+        "INSERT INTO effect (unit, attempt, seq, kind, input, started_at) VALUES (1, ?1, ?2, ?3, '{}', 0)",
         rusqlite::params![attempt, seq, kind],
     )
     .unwrap();
@@ -38,7 +38,7 @@ fn a_submit_is_recorded_while_its_step_is_open_and_a_second_replaces_it() {
     let ((), capture) = captured(|| {
         lane::submit(
             &mut store,
-            TaskId(1),
+            UnitId(1),
             1,
             effect,
             Submitted::Needs,
@@ -53,7 +53,7 @@ fn a_submit_is_recorded_while_its_step_is_open_and_a_second_replaces_it() {
     );
     lane::submit(
         &mut store,
-        TaskId(1),
+        UnitId(1),
         1,
         effect,
         Submitted::HandsBack,
@@ -88,7 +88,7 @@ fn a_submit_after_its_step_finished_or_its_claim_moved_on_records_nothing() {
     let mut store = harness.store();
     let now = harness.clock.now();
     for effect in [finished, not_a_session, 99] {
-        let refused = lane::submit(&mut store, TaskId(1), 1, effect, Submitted::Done, "x", now);
+        let refused = lane::submit(&mut store, UnitId(1), 1, effect, Submitted::Done, "x", now);
         assert!(
             matches!(refused, Err(Error::MovedOn)),
             "{effect}: {refused:?}"
@@ -98,7 +98,7 @@ fn a_submit_after_its_step_finished_or_its_claim_moved_on_records_nothing() {
     harness.claim_next("thief");
     let refused = lane::submit(
         &mut store,
-        TaskId(1),
+        UnitId(1),
         1,
         open,
         Submitted::Done,
@@ -108,7 +108,7 @@ fn a_submit_after_its_step_finished_or_its_claim_moved_on_records_nothing() {
     .unwrap_err();
     assert_eq!(
         refused.to_string(),
-        "this session's task has moved on: nothing was recorded"
+        "this session's unit has moved on: nothing was recorded"
     );
     for effect in [finished, not_a_session, open] {
         assert_eq!(submission(&harness, effect), None);

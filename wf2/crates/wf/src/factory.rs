@@ -9,17 +9,19 @@ use lane::{
     ClaudeCode, Clock, DEFAULT_LEASE_TTL, Lander, LanderSettled, Mode, Prepare, Program, Programs,
     Repo, Settings, Settled, Setup, Worker,
 };
-use os::Systemd;
+use os::{Os, Systemd};
 use serde::Serialize;
 
 use crate::cli::{
-    FactoryCli, FactoryCommand, Global, LanderArgs, LaneArgs, McpArgs, ScheduleCommand,
+    DownArgs, FactoryCli, FactoryCommand, Global, LanderArgs, LaneArgs, McpArgs, ScheduleCommand,
+    UpArgs,
 };
 use crate::commands::open_store;
 use crate::hand::Hand;
 use crate::mcp::{Server, SessionTool, check_tool_names};
 use crate::output::{self, Output, Render};
 use crate::schedule::{CommandFn, EveryFn, LaneRun, OwnCommand, RunLine, Scheduled};
+use tracker::Tracker;
 
 pub const DEFAULT_MODEL: &str = "opus";
 
@@ -41,6 +43,9 @@ pub struct Factory {
     memory_reserve: u64,
     commands: Vec<OwnCommand>,
     scheduled: Vec<Scheduled>,
+    expects: BTreeMap<String, SignedDuration>,
+    on_down: Option<EveryFn>,
+    pause_below: u32,
 }
 
 impl Factory {
@@ -63,7 +68,25 @@ impl Factory {
             memory_reserve: jobs::DEFAULT_MEMORY_RESERVE,
             commands: Vec::new(),
             scheduled: Vec::new(),
+            expects: BTreeMap::new(),
+            on_down: None,
+            pause_below: lane::DEFAULT_PAUSE_BELOW,
         }
+    }
+
+    pub fn pause_below(mut self, percent_left: u32) -> Factory {
+        self.pause_below = percent_left;
+        self
+    }
+
+    pub fn expects(mut self, kind: &str, duration: SignedDuration) -> Factory {
+        self.expects.insert(kind.to_owned(), duration);
+        self
+    }
+
+    pub fn on_down(mut self, run: EveryFn) -> Factory {
+        self.on_down = Some(run);
+        self
     }
 
     pub fn command(mut self, command: clap::Command, run: CommandFn) -> Factory {
@@ -149,7 +172,7 @@ impl Factory {
     pub fn main(self) -> ExitCode {
         let kinds: Vec<&str> = self.programs.kinds().collect();
         let about = format!(
-            "{}: a factory on wfactory 2, working tasks of kind {}",
+            "{}: a factory on wfactory 2, working units of kind {}",
             self.name,
             kinds.join(", ")
         );
@@ -185,7 +208,15 @@ impl Factory {
         let ran = match &cli.command {
             FactoryCommand::Wf(command) => {
                 crate::run(&cli.global, command.name(), |state_dir, clock, out| {
-                    crate::commands::execute(command, state_dir, clock, self.memory_reserve, out)
+                    let tracked = format!("{}/{}", self.remote, self.branch);
+                    crate::commands::execute(
+                        command,
+                        state_dir,
+                        clock,
+                        self.memory_reserve,
+                        Some(&tracked),
+                        out,
+                    )
                 })
             }
             FactoryCommand::Lane(args) => crate::run(&cli.global, "lane", |state_dir, _, out| {
@@ -204,6 +235,31 @@ impl Factory {
                     self.land(args, state_dir, out)
                 })
             }
+            FactoryCommand::Up(args) => crate::run(&cli.global, "up", |state_dir, clock, out| {
+                self.up(args, state_dir, clock, out)
+            }),
+            FactoryCommand::Down(args) => {
+                crate::run(&cli.global, "down", |state_dir, clock, out| {
+                    self.down(args, state_dir, clock, out)
+                })
+            }
+            FactoryCommand::Status => crate::run(&cli.global, "status", |state_dir, clock, out| {
+                std::fs::create_dir_all(state_dir)?;
+                let mut store = open_store(state_dir, clock())?;
+                let os = crate::up::systemd();
+                out.show(&crate::up::status(&mut store, &os, clock())?)?;
+                Ok(ExitCode::SUCCESS)
+            }),
+            FactoryCommand::Usage => crate::run(&cli.global, "usage", |_, clock, out| {
+                let file = lane::usage_file().context(
+                    "the usage file is under HOME, which is not set: set HOME or WF_USAGE_FILE",
+                )?;
+                out.show(&crate::usage::shown(&file, self.pause_below, clock()))?;
+                Ok(ExitCode::SUCCESS)
+            }),
+            FactoryCommand::Keep => crate::run(&cli.global, "keep", |state_dir, _, out| {
+                self.keep(state_dir, out)
+            }),
         };
         crate::exit_code(ran)
     }
@@ -245,7 +301,21 @@ impl Factory {
             root: &setup.repo.root.clone(),
             holder: &args.name,
         };
+        let run = args.run.map(tracker::RunId);
+        setup.settings.run = run;
         loop {
+            if let Some(run) = run {
+                let found = tracker::Runs::new(setup.store).get(run)?;
+                setup.settings.labels = tracker::LabelFilter {
+                    only: found.only.clone(),
+                    not: args.not.clone(),
+                };
+                if lane::stops_claiming(&args.name, &found, clock.now()).is_some()
+                    && Tracker::new(setup.store).held_by(&args.name)?.is_empty()
+                {
+                    return Ok(ExitCode::SUCCESS);
+                }
+            }
             let ran_scheduled = crate::schedule::run_one_due(
                 setup.store,
                 &self.scheduled,
@@ -371,17 +441,17 @@ impl Factory {
 impl Factory {
     fn mcp(&self, args: &McpArgs, state_dir: &Path) -> anyhow::Result<ExitCode> {
         check_tool_names(&self.tools).map_err(anyhow::Error::msg)?;
-        let (Some(task), Some(attempt), Some(effect)) = (args.task, args.attempt, args.effect)
+        let (Some(unit), Some(attempt), Some(effect)) = (args.unit, args.attempt, args.effect)
         else {
             anyhow::bail!(
-                "mcp is started for a session the harness started: WF_TASK, WF_ATTEMPT and WF_EFFECT are not all set"
+                "mcp is started for a session the harness started: WF_UNIT, WF_ATTEMPT and WF_EFFECT are not all set"
             );
         };
         let clock = SystemClock;
         let store = open_store(state_dir, clock.now())?;
-        let scope = lane::session_scope(&store, state_dir, tracker::TaskId(task), attempt, effect)?;
+        let scope = lane::session_scope(&store, state_dir, tracker::UnitId(unit), attempt, effect)?;
         let os = Systemd::new();
-        let settings = self.settings(&format!("mcp of task {task}"), Vec::new());
+        let settings = self.settings(&format!("mcp of unit {unit}"), Vec::new());
         let mut server = Server {
             factory: &self.name,
             scope,
@@ -392,6 +462,7 @@ impl Factory {
             tools: &self.tools,
             passed_env: self.passed_env(),
             memory_reserve: settings.memory_reserve,
+            machine_file: settings.machine_file.clone(),
             stop_timeout: settings.stop_timeout,
             poll: settings.poll,
             room_poll: settings.room_poll,
@@ -415,11 +486,15 @@ impl Factory {
 
     fn settings(&self, holder: &str, submit: Vec<String>) -> Settings {
         Settings {
+            expects: self.expects.clone(),
             lease_ttl: self.lease,
             max_attempts: self.max_attempts,
             max_refusals: self.max_refusals,
             queue_cap: self.queue_cap,
             memory_reserve: self.memory_reserve,
+            machine_file: Some(jobs::machine_file()),
+            usage_file: lane::usage_file(),
+            pause_below: self.pause_below,
             ..Settings::new(holder, submit)
         }
     }
@@ -462,6 +537,142 @@ impl Factory {
     }
 }
 
+impl Factory {
+    fn exe() -> anyhow::Result<String> {
+        let exe = std::env::current_exe().context("cannot find this executable's path")?;
+        Ok(exe.to_string_lossy().into_owned())
+    }
+
+    fn up(
+        &self,
+        args: &UpArgs,
+        state_dir: &Path,
+        clock: &dyn Fn() -> Timestamp,
+        out: Output,
+    ) -> anyhow::Result<ExitCode> {
+        let root = crate::logging::git_toplevel().context(
+            "up keeps lanes working the git checkout it runs in, and this directory is not in one",
+        )?;
+        std::fs::create_dir_all(state_dir)?;
+        let state_dir = std::path::absolute(state_dir)?;
+        let now = clock();
+        let mut store = open_store(&state_dir, now)?;
+        let until = args
+            .until
+            .map(|until| until.resolve(now, &jiff::tz::TimeZone::system()))
+            .transpose()
+            .map_err(anyhow::Error::msg)?;
+        let opened = tracker::Runs::new(&mut store).up(
+            &tracker::Up {
+                lanes: args.lanes,
+                until,
+                only: (!args.only.is_empty()).then(|| args.only.clone()),
+                grace: args.grace,
+            },
+            now,
+        )?;
+        let os = crate::up::systemd();
+        let name = crate::up::keeper_name(&store)?;
+        let exe = Factory::exe()?;
+        let keeper = crate::up::KeeperService {
+            factory: &self.name,
+            exe: &exe,
+            state_dir: &state_dir,
+            root: &root,
+            env: self.passed_env(),
+        };
+        let installed = os.install_service(&keeper.service(name.clone()))?;
+        os.start_service(&name, installed == os::Installed::Changed)?;
+        let lingering = crate::up::lingering(&os);
+        out.show(&crate::up::UpLine {
+            run: opened.run,
+            new: opened.new,
+            keeper: name.to_string(),
+            installed: crate::up::installed_name(installed),
+            lingering,
+        })?;
+        Ok(ExitCode::SUCCESS)
+    }
+
+    fn down(
+        &self,
+        args: &DownArgs,
+        state_dir: &Path,
+        clock: &dyn Fn() -> Timestamp,
+        out: Output,
+    ) -> anyhow::Result<ExitCode> {
+        std::fs::create_dir_all(state_dir)?;
+        let mut store = open_store(state_dir, clock())?;
+        let run = tracker::Runs::new(&mut store).down(args.now, clock())?;
+        let os = crate::up::systemd();
+        let name = crate::up::keeper_name(&store)?;
+        if let Err(error) = os.start_service(&name, false) {
+            tracing::warn!(name: "down.keeper_not_started", why = %error, "down.keeper_not_started");
+        }
+        out.show(&crate::up::DownLine { run, now: args.now })?;
+        Ok(ExitCode::SUCCESS)
+    }
+
+    fn keep(&self, state_dir: &Path, out: Output) -> anyhow::Result<ExitCode> {
+        let _held = lane::hold_keeper(state_dir)?;
+        let root = crate::logging::git_toplevel().context(
+            "the keeper runs in the factory's git checkout, and this directory is not in one",
+        )?;
+        let exe = Factory::exe()?;
+        let os = crate::up::systemd();
+        let clock = SystemClock;
+        let mut store = open_store(state_dir, clock.now())?;
+        let passed_env = self.passed_env();
+        let state = state_dir.to_string_lossy().into_owned();
+        let launch = |member: lane::Member, run: &tracker::Run| {
+            let mut command = vec![exe.clone(), String::from("--state-dir"), state.clone()];
+            match member {
+                lane::Member::Lane(lane) => command.extend([
+                    String::from("lane"),
+                    String::from("--name"),
+                    tracker::lane_holder(lane),
+                    String::from("--run"),
+                    run.id.to_string(),
+                ]),
+                lane::Member::Lander => command.push(String::from("lander")),
+            }
+            jobs::Request {
+                command,
+                dir: root.clone(),
+                env: passed_env.clone(),
+                output_dir: state_dir.join(lane::JOBS_DIR),
+                memory_max: None,
+                memory_needed: None,
+                slots: Vec::new(),
+                stop_timeout: lane::DEFAULT_STOP_TIMEOUT,
+                tag: None,
+            }
+        };
+        let on_down = self.on_down;
+        let mut down_store = open_store(state_dir, clock.now())?;
+        let mut run_on_down = || -> Result<(), String> {
+            let Some(hook) = on_down else {
+                return Ok(());
+            };
+            let mut hand = crate::hand::Hand {
+                store: &mut down_store,
+                state_dir,
+                clock: &crate::now,
+                root: Some(root.clone()),
+                out,
+            };
+            hook(&mut hand)
+        };
+        let mut keeper = lane::Keeper::new(&mut store, &os, &clock, &launch);
+        let kept = crate::up::keep(&mut keeper, &mut run_on_down)?;
+        tracing::info!(name: "keeper.ended", kept = ?kept, "keeper.ended");
+        Ok(match kept {
+            lane::Kept::Closed(_) => ExitCode::from(os::LOOK_AGAIN_EXIT),
+            _ => ExitCode::SUCCESS,
+        })
+    }
+}
+
 fn awake(why: &str) -> os::Awake {
     let awake = os::stay_awake(why);
     if !awake.holds() {
@@ -476,7 +687,7 @@ fn awake(why: &str) -> os::Awake {
 
 #[derive(Debug, Serialize)]
 struct LandingLine {
-    task: i64,
+    unit: i64,
     attempt: u32,
     candidate: i64,
     outcome: &'static str,
@@ -487,11 +698,11 @@ impl From<&LanderSettled> for LandingLine {
     fn from(settled: &LanderSettled) -> LandingLine {
         let note = match &settled.wrote {
             Err(error) => format!("not recorded: {error}"),
-            Ok(Some(task)) => format!("{}: task now {}", settled.note(), task.state),
+            Ok(Some(unit)) => format!("{}: unit now {}", settled.note(), unit.state),
             Ok(None) => settled.note(),
         };
         LandingLine {
-            task: settled.task.0,
+            unit: settled.unit.0,
             attempt: settled.attempt,
             candidate: settled.candidate.0,
             outcome: settled.outcome_name(),
@@ -503,8 +714,8 @@ impl From<&LanderSettled> for LandingLine {
 impl Render for LandingLine {
     fn human(&self) -> String {
         format!(
-            "task {} at attempt {}, candidate {}: {}: {}",
-            self.task, self.attempt, self.candidate, self.outcome, self.note
+            "unit {} at attempt {}, candidate {}: {}: {}",
+            self.unit, self.attempt, self.candidate, self.outcome, self.note
         )
     }
 }
@@ -516,6 +727,12 @@ impl Clock for SystemClock {
         crate::now()
     }
 
+    fn awake(&self) -> SignedDuration {
+        static ORIGIN: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+        let elapsed = ORIGIN.get_or_init(crate::monotonic).elapsed();
+        SignedDuration::try_from(elapsed).unwrap_or(SignedDuration::MAX)
+    }
+
     fn sleep(&self, duration: SignedDuration) {
         std::thread::sleep(duration.unsigned_abs());
     }
@@ -523,7 +740,7 @@ impl Clock for SystemClock {
 
 #[derive(Debug, Serialize)]
 struct SettledLine {
-    task: i64,
+    unit: i64,
     attempt: u32,
     outcome: &'static str,
     note: String,
@@ -540,7 +757,7 @@ impl From<&Settled> for SettledLine {
             (lane::Settle::Nothing, _) => String::from("the claim was lost"),
         };
         SettledLine {
-            task: settled.task.0,
+            unit: settled.unit.0,
             attempt: settled.attempt,
             outcome: settled.outcome_name(),
             note,
@@ -551,8 +768,8 @@ impl From<&Settled> for SettledLine {
 impl Render for SettledLine {
     fn human(&self) -> String {
         format!(
-            "task {} at attempt {}: {}: {}",
-            self.task, self.attempt, self.outcome, self.note
+            "unit {} at attempt {}: {}: {}",
+            self.unit, self.attempt, self.outcome, self.note
         )
     }
 }
@@ -592,6 +809,10 @@ mod tests {
             may_run: Vec::new(),
             workspace: std::path::PathBuf::from("/work"),
             tools_command: None,
+            choice: lane::WorkerChoice::default(),
+            session: lane::SessionStart::Fresh {
+                id: String::from("s1"),
+            },
         };
         let command = Factory::new("f").worker.command("Fix it.", &env);
         let model = command

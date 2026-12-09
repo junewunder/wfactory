@@ -1,5 +1,6 @@
 #![deny(clippy::print_stdout, clippy::print_stderr)]
 
+mod checks;
 mod cli;
 mod commands;
 mod factory;
@@ -10,6 +11,8 @@ mod mcp;
 mod output;
 mod report;
 mod schedule;
+mod up;
+mod usage;
 
 use std::path::Path;
 use std::process::ExitCode;
@@ -19,6 +22,7 @@ use clap::Parser;
 use crate::cli::{Cli, Global};
 use crate::output::Output;
 
+pub use crate::checks::ChecksAt;
 pub use crate::factory::{DEFAULT_MODEL, Factory, SystemClock};
 pub use crate::hand::Hand;
 pub use crate::mcp::{SessionTool, ToolFn, ToolScope};
@@ -28,13 +32,15 @@ pub use clap;
 pub use jiff::{SignedDuration, Timestamp};
 pub use lane::{
     Ask, Candidate, Check, Checked, ClaudeCode, Cx, Findings, Gathered, HandedOff, HowItRan,
-    KEPT_DIR, Landed, Lander, MayChange, Outcome, PermissionMode, Prepare, PrepareTree,
-    PreviousAttempt, PreviousRefusal, Program, Ran, Refusal, Run, RunCheck, Said, Script, Stop,
-    Verdict, Worker, Workspace,
+    Judged, KEPT_DIR, Landed, Lander, MayChange, Measured, Outcome, PermissionMode, Prepare,
+    PrepareTree, PreviousAttempt, PreviousRefusal, Program, Ran, Refusal, ReviewAsk, Reviewed, Run,
+    RunCheck, Said, Script, SessionRef, Stop, Verdict, Worker, WorkerChoice, Workspace,
 };
-pub use machines::task::State as TaskState;
+pub use machines::unit::State as UnitState;
 pub use serde_json::{Value, json};
-pub use tracker::{Ensured, LabelFilter, NewTask, PayloadMisfit, Task, Tracker};
+pub use tracker::{
+    CheckVerdict, Ensured, LabelFilter, LatestCheck, NewUnit, PayloadMisfit, Tracker, Unit,
+};
 
 pub fn plain_main() -> ExitCode {
     let cli = Cli::parse();
@@ -47,13 +53,14 @@ pub fn plain_main() -> ExitCode {
                 state_dir,
                 clock,
                 jobs::DEFAULT_MEMORY_RESERVE,
+                None,
                 out,
             )
         },
     ))
 }
 
-pub fn add_task(state_dir: &Path, title: &str, body: &str, kind: &str) -> anyhow::Result<i64> {
+pub fn add_unit(state_dir: &Path, title: &str, body: &str, kind: &str) -> anyhow::Result<i64> {
     std::fs::create_dir_all(state_dir)?;
     let now = now();
     let mut store = commands::open_store(state_dir, now)?;
@@ -62,7 +69,7 @@ pub fn add_task(state_dir: &Path, title: &str, body: &str, kind: &str) -> anyhow
         .0)
 }
 
-pub fn ensure_task(state_dir: &Path, key: &str, new: &NewTask<'_>) -> anyhow::Result<Ensured> {
+pub fn ensure_unit(state_dir: &Path, key: &str, new: &NewUnit<'_>) -> anyhow::Result<Ensured> {
     std::fs::create_dir_all(state_dir)?;
     let now = now();
     let mut store = commands::open_store(state_dir, now)?;
@@ -112,6 +119,14 @@ fn run(
 )]
 fn now() -> jiff::Timestamp {
     jiff::Timestamp::now()
+}
+
+#[expect(
+    clippy::disallowed_methods,
+    reason = "the binary is the edge: time limits are measured on the monotonic clock, which stops through a suspend"
+)]
+fn monotonic() -> std::time::Instant {
+    std::time::Instant::now()
 }
 
 fn clock_after(first: jiff::Timestamp) -> impl Fn() -> jiff::Timestamp {

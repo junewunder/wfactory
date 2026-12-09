@@ -3,26 +3,26 @@
 mod support;
 
 use lane::{Check, Clock, Cx, Error, Outcome, Stop};
-use machines::task::State;
+use machines::unit::State;
 use serde_json::Value;
 use support::{
     GREETING, Harness, SessionPlan, fix_and_gate_with, git, greeting_checks, push_elsewhere,
     ref_of, remote_head,
 };
-use tracker::{NewTask, Task, TaskId, Tracker};
+use tracker::{NewUnit, Tracker, Unit, UnitId};
 
 const NOTES: &str = "notes.txt";
 
-fn add_from(harness: &Harness, starts_from: &str) -> TaskId {
+fn add_from(harness: &Harness, starts_from: &str) -> UnitId {
     Tracker::new(&mut harness.store())
-        .add_task(
-            &NewTask {
+        .add_unit(
+            &NewUnit {
                 title: "fix the greeting",
                 body: "Make the greeting say hello, world.",
-                kind: "task",
+                kind: "unit",
                 needs: &[],
                 starts_from: Some(starts_from),
-                ..NewTask::default()
+                ..NewUnit::default()
             },
             harness.clock.now(),
         )
@@ -46,10 +46,10 @@ fn older_branch(harness: &Harness) -> String {
     git(&harness.root, &["rev-parse", "origin/older"])
 }
 
-fn gate_and_hand_back(cx: &mut Cx<'_>, task: &Task) -> Result<Outcome, Stop> {
+fn gate_and_hand_back(cx: &mut Cx<'_>, unit: &Unit) -> Result<Outcome, Stop> {
     let mut gate = vec![Check::may_change([GREETING, NOTES]).unwrap()];
     gate.extend(greeting_checks());
-    match fix_and_gate_with(cx, task, &gate)? {
+    match fix_and_gate_with(cx, unit, &gate)? {
         Ok((_, checked)) => Ok(Outcome::HandedBack {
             why: format!("checked {}", checked.commit()),
         }),
@@ -82,7 +82,7 @@ fn run_next(harness: &Harness, program: lane::Program) -> lane::Settled {
 }
 
 #[test]
-fn a_task_from_an_older_branch_starts_there_and_its_gate_diffs_from_where_it_meets_the_remote_tip()
+fn a_unit_from_an_older_branch_starts_there_and_its_gate_diffs_from_where_it_meets_the_remote_tip()
 {
     let harness = Harness::new();
     let seed = remote_head(&harness);
@@ -104,12 +104,12 @@ fn a_task_from_an_older_branch_starts_there_and_its_gate_diffs_from_where_it_mee
     let checked = step(&harness, 1, "check", "result");
     assert_eq!(checked["verdict"], "pass", "{checked}");
     assert_eq!(checked["diffed_from"], seed.as_str());
-    let first = git(&harness.root, &["rev-list", "--max-parents=0", "wf/task-1"]);
+    let first = git(&harness.root, &["rev-list", "--max-parents=0", "wf/unit-1"]);
     assert_eq!(first, seed);
     assert_eq!(
-        git(&harness.root, &["rev-parse", "wf/task-1~1"]),
+        git(&harness.root, &["rev-parse", "wf/unit-1~1"]),
         older,
-        "the session's work sits on the commit the task started from"
+        "the session's work sits on the commit the unit started from"
     );
 }
 
@@ -120,7 +120,7 @@ fn the_attempt_after_a_hand_back_keeps_the_branch_rather_than_starting_over() {
     add_from(&harness, &older);
     harness.plan(SessionPlan::done("hello, world"));
     run_next(&harness, gate_and_hand_back);
-    let handed_back = git(&harness.root, &["rev-parse", "wf/task-1"]);
+    let handed_back = git(&harness.root, &["rev-parse", "wf/unit-1"]);
     assert_ne!(handed_back, older);
     harness.plan(SessionPlan::says(lane::Submitted::Done, "already right"));
     let settled = run_next(&harness, gate_and_hand_back);
@@ -140,16 +140,16 @@ fn a_start_commit_missing_from_the_checkout_fails_the_workspace_step_by_name_and
     };
     let said = error.to_string();
     assert!(
-        said.starts_with(&format!("task {id} starts from commit {missing}")),
+        said.starts_with(&format!("unit {id} starts from commit {missing}")),
         "{said}"
     );
-    let task = Tracker::new(&mut harness.store()).show(id).unwrap().0;
-    assert_eq!(task.state, State::Stuck);
-    assert!(ref_of(&harness, "refs/heads/wf/task-1").is_none());
+    let unit = Tracker::new(&mut harness.store()).show(id).unwrap().0;
+    assert_eq!(unit.state, State::Stuck);
+    assert!(ref_of(&harness, "refs/heads/wf/unit-1").is_none());
 }
 
 #[test]
-fn a_workspace_step_journaled_before_tasks_could_start_from_a_commit_replays_unchanged() {
+fn a_workspace_step_journaled_before_units_could_start_from_a_commit_replays_unchanged() {
     let harness = Harness::new();
     let claim = harness.claim("fix the greeting");
     let mut store = harness.store();
@@ -169,7 +169,7 @@ fn a_workspace_step_journaled_before_tasks_could_start_from_a_commit_replays_unc
 }
 
 #[test]
-fn tidy_deletes_a_start_ref_once_its_task_is_dropped() {
+fn tidy_deletes_a_start_ref_once_its_unit_is_dropped() {
     let harness = Harness::new();
     let seed = remote_head(&harness);
     let id = add_from(&harness, &seed);
@@ -180,7 +180,7 @@ fn tidy_deletes_a_start_ref_once_its_task_is_dropped() {
     assert!(tidied.deleted_refs.is_empty(), "{tidied:?}");
     assert_eq!(ref_of(&harness, &pinned), Some(seed));
     Tracker::new(&mut harness.store())
-        .drop_task(id, "not needed", harness.clock.now())
+        .drop_unit(id, "not needed", harness.clock.now())
         .unwrap();
     let tidied = lane::tidy(&mut harness.setup(&mut store, &harness.worker)).unwrap();
     assert_eq!(tidied.deleted_refs, std::slice::from_ref(&pinned));

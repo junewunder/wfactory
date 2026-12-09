@@ -886,7 +886,7 @@ mod tests {
     #[test]
     fn code_differing_only_in_literals_whitespace_and_comments_normalizes_alike() {
         let one = normalize_code(
-            "import json\n# look at task 12\nd = json.load(open('a.json'))\nprint(d['x'][12])",
+            "import json\n# look at unit 12\nd = json.load(open('a.json'))\nprint(d['x'][12])",
             "python",
         );
         let two = normalize_code(

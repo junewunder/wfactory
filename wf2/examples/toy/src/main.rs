@@ -1,21 +1,23 @@
 use std::process::ExitCode;
 
 use wf::{
-    Ask, Check, ClaudeCode, Cx, Factory, Findings, Outcome, PreviousRefusal, Refusal, Run,
-    RunCheck, Said, Script, SignedDuration, Stop, Task, Verdict,
+    Ask, Check, ClaudeCode, Cx, Factory, Findings, Judged, Outcome, PreviousRefusal, Refusal,
+    ReviewAsk, Reviewed, Run, RunCheck, Said, Script, SignedDuration, Stop, Unit, Verdict,
 };
 
 fn main() -> ExitCode {
     let factory = Factory::new("toy")
-        .program("task", solve)
+        .program("unit", solve)
+        .program(toy::REVIEWED, solve_reviewed)
         .program("suite", run_the_suite)
+        .program(toy::MEASURING, measure_the_tip)
         .every(
             toy::FILE_UNWRITTEN,
             SignedDuration::from_secs(30),
             toy::file_unwritten,
         );
     match std::env::var("TOY_WORKER") {
-        Ok(command) => factory.worker(Script {
+        Ok(command) => factory.env("TOY_WORKER", &command).worker(Script {
             command: vec![command],
         }),
         Err(_) => factory.worker(ClaudeCode::new("haiku")),
@@ -30,6 +32,7 @@ fn check(name: &str, command: &str) -> RunCheck {
         time_limit: SignedDuration::from_mins(5),
         memory_max: None,
         memory_needed: None,
+        slots: Vec::new(),
     }
 }
 
@@ -40,8 +43,22 @@ fn landing_tests_bin() -> String {
         .unwrap_or_else(|_| String::from(toy::LANDING_TESTS_BIN))
 }
 
-fn solve(cx: &mut Cx<'_>, task: &Task) -> Result<Outcome, Stop> {
-    let toy::Payload { function: name } = task.payload()?;
+fn solve(cx: &mut Cx<'_>, unit: &Unit) -> Result<Outcome, Stop> {
+    solve_with(cx, unit, Review::No)
+}
+
+fn solve_reviewed(cx: &mut Cx<'_>, unit: &Unit) -> Result<Outcome, Stop> {
+    solve_with(cx, unit, Review::AfterTheGate)
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Review {
+    No,
+    AfterTheGate,
+}
+
+fn solve_with(cx: &mut Cx<'_>, unit: &Unit, review: Review) -> Result<Outcome, Stop> {
+    let toy::Payload { function: name } = unit.payload()?;
     let name = &name;
     let tests = check(
         "tests",
@@ -53,7 +70,7 @@ fn solve(cx: &mut Cx<'_>, task: &Task) -> Result<Outcome, Stop> {
         Check::Run(tests),
     ];
     let suite = [Check::Run(RunCheck {
-        command: vec![landing_tests_bin(), name.clone()],
+        command: vec![landing_tests_bin()],
         ..check("written tests", "")
     })];
     let workspace = cx.workspace()?;
@@ -64,23 +81,43 @@ fn solve(cx: &mut Cx<'_>, task: &Task) -> Result<Outcome, Stop> {
         Some(previous) => refused(&previous),
         None => String::new(),
     };
-    for _ in 0..3 {
-        let ask = Ask {
-            prompt: format!(
+    let rounds = match review {
+        Review::No => 3,
+        Review::AfterTheGate => 5,
+    };
+    let mut continues = None;
+    for _ in 0..rounds {
+        let prompt = match &continues {
+            None => format!(
                 "Implement the function `{name}` in src/toy/{name}.py.\n\n{}{feedback}",
-                task.body
+                unit.body
             ),
+            Some(_) => {
+                format!(
+                    "Keep working on the function `{name}` in src/toy/{name}.py.\n\n{}{feedback}",
+                    unit.body
+                )
+            }
+        };
+        let ask = Ask {
+            prompt,
             time_limit: SignedDuration::from_mins(15),
             memory_max: None,
             memory_needed: None,
+            slots: Vec::new(),
             may_run: may_run.clone(),
             read_first: vec![inputs.clone()],
+            worker: None,
+            continues: continues.take(),
+            silent_after: None,
         };
-        let candidate = match cx.session(&workspace, &ask)? {
-            Said::Done { candidate, .. } => candidate,
-            Said::Cant { why } => return Ok(Outcome::Cant { why }),
-            Said::Needs { question } => return Ok(Outcome::Needs { question }),
-            Said::HandsBack { why } => return Ok(Outcome::HandedBack { why }),
+        let (candidate, session) = match cx.session(&workspace, &ask)? {
+            Said::Done {
+                candidate, session, ..
+            } => (candidate, session),
+            Said::Cant { why, .. } => return Ok(Outcome::Cant { why }),
+            Said::Needs { question, .. } => return Ok(Outcome::Needs { question }),
+            Said::HandsBack { why, .. } => return Ok(Outcome::HandedBack { why }),
             Said::Silent => {
                 return Ok(Outcome::HandedBack {
                     why: String::from("the session ended without submitting"),
@@ -88,8 +125,27 @@ fn solve(cx: &mut Cx<'_>, task: &Task) -> Result<Outcome, Stop> {
             }
             Said::Lost { how } => return Ok(Outcome::HandedBack { why: how }),
         };
+        if review == Review::AfterTheGate {
+            continues = Some(session);
+        }
         match cx.check(&workspace, &candidate, &gate)? {
             Verdict::Pass(checked) => {
+                if review == Review::AfterTheGate {
+                    match cx.review(&workspace, &candidate, &review_ask(name, unit))? {
+                        Reviewed::Pass { .. } => {}
+                        Reviewed::Fix { findings } => {
+                            feedback = format!(
+                                "\n\nA reviewer read your work and asks for these fixes. Where they differ from the unit's description, the reviewer is right:\n{findings}"
+                            );
+                            continue;
+                        }
+                        Reviewed::NoVerdict { why } => {
+                            return Ok(Outcome::HandedBack {
+                                why: format!("the review gave no verdict: {why}"),
+                            });
+                        }
+                    }
+                }
                 return Ok(Outcome::HandedOff(
                     cx.hand_off(&workspace, checked, &suite)?,
                 ));
@@ -103,11 +159,29 @@ fn solve(cx: &mut Cx<'_>, task: &Task) -> Result<Outcome, Stop> {
         }
     }
     Ok(Outcome::Needs {
-        question: String::from("three rounds did not pass the checks"),
+        question: format!("{rounds} rounds did not pass the checks and the review"),
     })
 }
 
-fn run_the_suite(cx: &mut Cx<'_>, _task: &Task) -> Result<Outcome, Stop> {
+fn review_ask(name: &str, unit: &Unit) -> ReviewAsk {
+    let specification = toy::FUNCTIONS
+        .iter()
+        .find(|function| function.name == name)
+        .map_or("Its tests are its specification.", |function| {
+            function.description
+        });
+    ReviewAsk {
+        prompt: format!(
+            "Review the implementation of `{name}` in src/toy/{name}.py, written for the unit below.\n\nThe function's specification, which is right wherever the unit's description says otherwise: {specification}\nIts tests are in tests/test_{name}.py.\n\nThe unit's description, which may hold a mistake:\n{}\n\nThe specification overrides the description, even where the description gives an explicit example. Ask for a fix if the code departs from the specification anywhere, including in a case the tests do not cover. The unit may change only src/toy/{name}.py, so ask for nothing outside it, such as a new test. Pass it if it follows the specification.",
+            unit.body
+        ),
+        read_first: Vec::new(),
+        time_limit: SignedDuration::from_mins(10),
+        worker: None,
+    }
+}
+
+fn run_the_suite(cx: &mut Cx<'_>, _unit: &Unit) -> Result<Outcome, Stop> {
     let workspace = cx.workspace()?;
     let ran = cx.run(
         &workspace,
@@ -119,10 +193,34 @@ fn run_the_suite(cx: &mut Cx<'_>, _task: &Task) -> Result<Outcome, Stop> {
             time_limit: SignedDuration::from_mins(5),
             memory_max: None,
             memory_needed: None,
+            slots: Vec::new(),
         },
     )?;
     Ok(Outcome::Finished {
         note: format!("the whole suite ran: {}", ran.how),
+    })
+}
+
+fn measure_the_tip(cx: &mut Cx<'_>, _unit: &Unit) -> Result<Outcome, Stop> {
+    let workspace = cx.workspace()?;
+    let suite = RunCheck {
+        command: toy::suite_command(),
+        ..check(toy::SUITE_CHECK, "")
+    };
+    let measured = cx.measure(&workspace, &[suite])?;
+    let verdicts: Vec<String> = measured
+        .iter()
+        .map(|one| {
+            let verdict = match &one.judged {
+                Judged::Pass => String::from("pass"),
+                Judged::Fail { why, .. } => format!("fail ({why})"),
+                Judged::NoVerdict { why } => format!("no verdict ({why})"),
+            };
+            format!("{} {verdict} at {}", one.check, one.commit)
+        })
+        .collect();
+    Ok(Outcome::Finished {
+        note: format!("measured {}", verdicts.join(", ")),
     })
 }
 

@@ -2,7 +2,10 @@ use std::collections::{BTreeMap, VecDeque};
 use std::fmt::Debug;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
-use crate::{JobName, JobSpec, Memory, Observed, Os, StartError, Unreachable};
+use crate::{
+    ADMISSION_WAIT, Admission, Gate, InstallError, Installed, JobName, JobSpec, Lingering, Memory,
+    Observed, Os, Promised, Service, StartError, Unreachable, systemd_unit_text,
+};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Call {
@@ -13,6 +16,11 @@ pub enum Call {
     Names(String),
     MemoryAvailable,
     MemoryHeld(JobName),
+    InstallService(Service),
+    StartService { name: JobName, restart: bool },
+    Lingering,
+    Promised,
+    Admission,
 }
 
 pub const NOT_SCRIPTED: &str = "the scripted OS was not told";
@@ -44,7 +52,10 @@ struct Script {
     unreachable: Option<String>,
     available: Option<Memory>,
     held: BTreeMap<JobName, Memory>,
+    started: BTreeMap<JobName, JobSpec>,
     hooks: Hooks,
+    installed: BTreeMap<JobName, String>,
+    lingering: Option<Lingering>,
 }
 
 impl Default for Script {
@@ -57,6 +68,9 @@ impl Default for Script {
             unreachable: None,
             available: None,
             held: BTreeMap::new(),
+            installed: BTreeMap::new(),
+            lingering: None,
+            started: BTreeMap::new(),
             hooks: Hooks {
                 on_start: None,
                 on_stop: None,
@@ -68,6 +82,7 @@ impl Default for Script {
 #[derive(Debug, Default)]
 pub struct Scripted {
     script: Mutex<Script>,
+    gate: Arc<Gate>,
 }
 
 impl Scripted {
@@ -99,6 +114,10 @@ impl Scripted {
 
     pub fn set_held(&self, name: &JobName, memory: Memory) {
         self.script().held.insert(name.clone(), memory);
+    }
+
+    pub fn set_lingering(&self, lingering: Lingering) {
+        self.script().lingering = Some(lingering);
     }
 
     pub fn fail_start(&self, error: StartError) {
@@ -170,6 +189,7 @@ impl Os for Scripted {
             .seen
             .entry(spec.name.clone())
             .or_insert(Observed::Starting);
+        script.started.insert(spec.name.clone(), spec.clone());
         let on_start = script.hooks.on_start.clone();
         drop(script);
         if let Some(behave) = on_start {
@@ -229,6 +249,41 @@ impl Os for Scripted {
         }
     }
 
+    fn install_service(&self, service: &Service) -> Result<Installed, InstallError> {
+        let mut script = self.record(Call::InstallService(service.clone()))?;
+        if service.command.is_empty() {
+            return Err(InstallError::EmptyCommand(service.name.clone()));
+        }
+        let text = systemd_unit_text(service);
+        Ok(
+            match script.installed.insert(service.name.clone(), text.clone()) {
+                None => Installed::New,
+                Some(found) if found == text => Installed::Unchanged,
+                Some(_) => Installed::Changed,
+            },
+        )
+    }
+
+    fn start_service(&self, name: &JobName, restart: bool) -> Result<(), Unreachable> {
+        drop(self.record(Call::StartService {
+            name: name.clone(),
+            restart,
+        })?);
+        Ok(())
+    }
+
+    fn lingering(&self) -> Lingering {
+        match self.record(Call::Lingering) {
+            Err(Unreachable { why }) => Lingering::Unknown { why },
+            Ok(script) => script
+                .lingering
+                .clone()
+                .unwrap_or_else(|| Lingering::Unknown {
+                    why: format!("{NOT_SCRIPTED} whether the user lingers"),
+                }),
+        }
+    }
+
     fn memory_held(&self, name: &JobName) -> Memory {
         match self.record(Call::MemoryHeld(name.clone())) {
             Err(Unreachable { why }) => Memory::Unknown { why },
@@ -240,6 +295,38 @@ impl Os for Scripted {
                     why: format!("{NOT_SCRIPTED} what {name} holds"),
                 }),
         }
+    }
+
+    fn promised(&self) -> Result<Vec<Promised>, Unreachable> {
+        let script = self.record(Call::Promised)?;
+        Ok(script
+            .started
+            .values()
+            .filter(|spec| spec.promises())
+            .filter(|spec| {
+                matches!(
+                    script.seen.get(&spec.name),
+                    Some(Observed::Starting | Observed::Running { .. } | Observed::Unknown { .. })
+                )
+            })
+            .map(|spec| Promised {
+                name: spec.name.clone(),
+                memory_needed: spec.memory_needed,
+                slots: spec.slots.clone(),
+                held: script
+                    .held
+                    .get(&spec.name)
+                    .cloned()
+                    .unwrap_or_else(|| Memory::Unknown {
+                        why: format!("{NOT_SCRIPTED} what {} holds", spec.name),
+                    }),
+            })
+            .collect())
+    }
+
+    fn admission(&self) -> Result<Admission, Unreachable> {
+        drop(self.record(Call::Admission)?);
+        Admission::through(&self.gate, ADMISSION_WAIT)
     }
 }
 
@@ -260,6 +347,8 @@ mod tests {
             env: BTreeMap::new(),
             output: PathBuf::from("/dev/null"),
             memory_max: None,
+            memory_needed: None,
+            slots: Vec::new(),
             stop_timeout: Duration::from_secs(1),
         }
     }

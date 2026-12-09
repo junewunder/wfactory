@@ -7,7 +7,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
 use lane::{Outcome, Worker};
-use machines::task::State;
+use machines::unit::State;
 use os::Observed;
 use support::{Harness, PanicsOnce, SessionPlan, effects, exited, fix_and_check, starts_of};
 use tracker::Claim;
@@ -62,7 +62,7 @@ fn a_crash_after_the_step_was_written_and_before_its_job_started_launches_exactl
         "{settled:?}"
     );
     assert_eq!(starts_of(&harness, "claude").len(), 1);
-    assert_eq!(harness.task(&claim).state, State::Done);
+    assert_eq!(harness.unit(&claim).state, State::Done);
 }
 
 #[test]

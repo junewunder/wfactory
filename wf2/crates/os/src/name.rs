@@ -30,7 +30,7 @@ impl JobName {
         &self.0
     }
 
-    pub fn unit(&self) -> String {
+    pub fn systemd_unit(&self) -> String {
         format!("{}.service", self.0)
     }
 }
@@ -70,6 +70,6 @@ mod tests {
 
     #[test]
     fn a_job_is_its_service_unit() {
-        assert_eq!(JobName::new("wf-1").unwrap().unit(), "wf-1.service");
+        assert_eq!(JobName::new("wf-1").unwrap().systemd_unit(), "wf-1.service");
     }
 }

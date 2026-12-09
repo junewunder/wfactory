@@ -8,7 +8,7 @@ use crate::{BUSY_TIMEOUT, Error};
 
 const OPEN_RETRY: Duration = Duration::from_millis(20);
 
-pub const VERSION: i64 = 8;
+pub const VERSION: i64 = 12;
 
 pub const STORE_ID_KEY: &str = "store_id";
 
@@ -293,6 +293,137 @@ END;
 PRAGMA user_version = 8;
 ";
 
+const VERSION_9: &str = "
+CREATE TABLE run (
+  id INTEGER PRIMARY KEY,
+  started_at INTEGER NOT NULL,
+  upped_at INTEGER NOT NULL,
+  lanes INTEGER NOT NULL CHECK (lanes >= 0),
+  only_labels TEXT NOT NULL DEFAULT '[]' CHECK (json_valid(only_labels) AND json_type(only_labels) = 'array'),
+  until INTEGER,
+  grace_ms INTEGER NOT NULL CHECK (grace_ms >= 0),
+  ended_at INTEGER,
+  CHECK (ended_at IS NULL OR ended_at >= started_at),
+  CHECK (upped_at >= started_at)
+) STRICT;
+CREATE UNIQUE INDEX run_one_open ON run((ended_at IS NULL)) WHERE ended_at IS NULL;
+CREATE TRIGGER run_closes_once BEFORE UPDATE ON run
+WHEN OLD.ended_at IS NOT NULL
+BEGIN
+  SELECT RAISE(ABORT, 'a closed run is never changed: start another with up');
+END;
+CREATE TABLE lane_left_down (
+  run INTEGER NOT NULL REFERENCES run(id),
+  lane INTEGER NOT NULL CHECK (lane >= 0),
+  why TEXT NOT NULL CHECK (length(why) > 0),
+  at INTEGER NOT NULL,
+  PRIMARY KEY (run, lane)
+) STRICT, WITHOUT ROWID;
+CREATE TABLE attempt_not_counted (
+  task INTEGER NOT NULL REFERENCES task(id),
+  attempt INTEGER NOT NULL CHECK (attempt > 0),
+  why TEXT NOT NULL CHECK (length(why) > 0),
+  at INTEGER NOT NULL,
+  PRIMARY KEY (task, attempt)
+) STRICT, WITHOUT ROWID;
+PRAGMA user_version = 9;
+";
+
+const VERSION_10: &str = "
+CREATE VIEW check_run AS
+  SELECT
+    COALESCE(json_extract(result, '$.check'), json_extract(input, '$.name')) AS check_name,
+    json_extract(input, '$.commit') AS commit_id,
+    json_extract(result, '$.tree') AS tree_id,
+    json_extract(result, '$.verdict') AS verdict,
+    task,
+    attempt,
+    ended_at,
+    id AS effect
+  FROM effect
+  WHERE kind = 'check' AND result IS NOT NULL;
+PRAGMA user_version = 10;
+";
+
+const VERSION_11: &str = "
+ALTER TABLE candidate ADD COLUMN broken_base TEXT CHECK (broken_base IS NULL OR length(broken_base) > 0);
+PRAGMA user_version = 11;
+";
+
+const VERSION_12: &str = "
+DROP VIEW unmet_need;
+DROP VIEW check_run;
+DROP INDEX need_on_task;
+DROP INDEX task_key;
+DROP TRIGGER task_keeps_where_it_starts;
+DROP TRIGGER task_keeps_its_payload;
+DROP TRIGGER task_keeps_its_key;
+DROP TRIGGER question_keeps_what_it_asks;
+ALTER TABLE task RENAME TO unit;
+ALTER TABLE effect RENAME COLUMN task TO unit;
+ALTER TABLE candidate RENAME COLUMN task TO unit;
+ALTER TABLE need RENAME COLUMN task TO unit;
+ALTER TABLE need RENAME COLUMN on_task TO on_unit;
+ALTER TABLE label RENAME COLUMN task TO unit;
+ALTER TABLE question RENAME COLUMN asked_by_task TO asked_by_unit;
+ALTER TABLE attempt_not_counted RENAME COLUMN task TO unit;
+UPDATE unit SET kind = 'unit' WHERE kind = 'task';
+UPDATE transition SET machine = 'unit' WHERE machine = 'task';
+CREATE INDEX need_on_unit ON need(on_unit);
+CREATE INDEX unit_key ON unit(key) WHERE key IS NOT NULL;
+CREATE TRIGGER unit_keeps_where_it_starts BEFORE UPDATE OF starts_from ON unit
+BEGIN
+  SELECT RAISE(ABORT, 'a unit keeps the commit it starts from: add a new unit to start from another');
+END;
+CREATE TRIGGER unit_keeps_its_payload BEFORE UPDATE OF payload ON unit
+BEGIN
+  SELECT RAISE(ABORT, 'a unit keeps the payload it was added with: add a new unit to carry another');
+END;
+CREATE TRIGGER unit_keeps_its_key BEFORE UPDATE OF key ON unit
+BEGIN
+  SELECT RAISE(ABORT, 'a unit keeps the key it was added with: ensure a new unit under another key');
+END;
+CREATE TRIGGER question_keeps_what_it_asks BEFORE UPDATE OF id, name, title, detail, options, default_option, asked_by_unit, asked_by_attempt, created_at ON question
+BEGIN
+  SELECT RAISE(ABORT, 'a question keeps what it asks: units name it in their needs and its answer is read against it; add a new question to ask another');
+END;
+CREATE VIEW unmet_need AS
+  SELECT need.id, need.unit, need.on_unit, need.on_question FROM need
+  LEFT JOIN unit AS needed ON needed.id = need.on_unit
+  LEFT JOIN question ON question.id = need.on_question
+  WHERE (need.on_unit IS NOT NULL AND needed.state != 'done')
+     OR (need.on_question IS NOT NULL AND question.resolved_at IS NULL);
+CREATE VIEW check_run AS
+  SELECT
+    COALESCE(json_extract(result, '$.check'), json_extract(input, '$.name')) AS check_name,
+    json_extract(input, '$.commit') AS commit_id,
+    json_extract(result, '$.tree') AS tree_id,
+    json_extract(result, '$.verdict') AS verdict,
+    unit,
+    attempt,
+    ended_at,
+    id AS effect
+  FROM effect
+  WHERE kind = 'check' AND result IS NOT NULL;
+PRAGMA user_version = 12;
+";
+
+#[cfg(feature = "stores-before-the-unit-rename")]
+pub fn create_before_the_unit_rename(path: &Path, id: Uuid) -> Result<(), Error> {
+    let mut conn = Connection::open(path)?;
+    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    tx.execute_batch(VERSION_1)?;
+    tx.execute(
+        "INSERT INTO meta (key, value) VALUES (?1, ?2)",
+        params![STORE_ID_KEY, id.to_string()],
+    )?;
+    for sql in &AFTER_VERSION_1[..10] {
+        tx.execute_batch(sql)?;
+    }
+    tx.commit()?;
+    Ok(())
+}
+
 pub fn open(path: &Path, id_if_new: Uuid) -> Result<(Connection, Uuid), Error> {
     let tries = BUSY_TIMEOUT.as_millis() / OPEN_RETRY.as_millis();
     let mut tried = 0;
@@ -318,16 +449,32 @@ fn open_once(path: &Path, id_if_new: Uuid) -> Result<(Connection, Uuid), Error> 
     Ok((conn, id))
 }
 
-const AFTER_VERSION_1: [&str; 7] = [
-    VERSION_2, VERSION_3, VERSION_4, VERSION_5, VERSION_6, VERSION_7, VERSION_8,
+const AFTER_VERSION_1: [&str; 11] = [
+    VERSION_2, VERSION_3, VERSION_4, VERSION_5, VERSION_6, VERSION_7, VERSION_8, VERSION_9,
+    VERSION_10, VERSION_11, VERSION_12,
 ];
 
 fn apply_from(tx: &rusqlite::Transaction<'_>, first: i64) -> Result<(), Error> {
     for (version, sql) in (2..).zip(AFTER_VERSION_1) {
         if version >= first {
             tx.execute_batch(sql)?;
+            if version == 12 {
+                give_the_unit_kind_its_new_default(tx)?;
+            }
         }
     }
+    Ok(())
+}
+
+fn give_the_unit_kind_its_new_default(tx: &rusqlite::Transaction<'_>) -> Result<(), Error> {
+    let schema_version: i64 = tx.pragma_query_value(None, "schema_version", |row| row.get(0))?;
+    tx.pragma_update(None, "writable_schema", true)?;
+    tx.execute(
+        "UPDATE sqlite_schema SET sql = replace(sql, 'kind TEXT NOT NULL DEFAULT ''task''', 'kind TEXT NOT NULL DEFAULT ''unit''') WHERE type = 'table' AND name = 'unit'",
+        [],
+    )?;
+    tx.pragma_update(None, "schema_version", schema_version + 1)?;
+    tx.pragma_update(None, "writable_schema", false)?;
     Ok(())
 }
 
@@ -380,11 +527,11 @@ mod tests {
 
     use super::{
         STORE_ID_KEY, VERSION, VERSION_1, VERSION_2, VERSION_3, VERSION_4, VERSION_5, VERSION_6,
-        VERSION_7, open,
+        VERSION_7, VERSION_8, VERSION_9, VERSION_10, VERSION_11, open,
     };
 
     #[test]
-    fn a_file_at_version_1_gains_the_candidate_table_and_keeps_its_tasks() {
+    fn a_file_at_version_1_gains_the_candidate_table_and_keeps_its_units() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("state.db");
         let old = Connection::open(&path).unwrap();
@@ -408,7 +555,7 @@ mod tests {
         assert_eq!(version, VERSION);
         let kept: (String, i64, i64, Option<i64>) = conn
             .query_row(
-                "SELECT state, attempt, refusals, candidate FROM task WHERE id = 1",
+                "SELECT state, attempt, refusals, candidate FROM unit WHERE id = 1",
                 [],
                 |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
             )
@@ -458,7 +605,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let (conn, _) = open(&dir.path().join("state.db"), Uuid::from_u128(8)).unwrap();
         conn.execute(
-            "INSERT INTO task (title, state, created_at) VALUES ('a', 'queued', 0), ('b', 'queued', 0)",
+            "INSERT INTO unit (title, state, created_at) VALUES ('a', 'queued', 0), ('b', 'queued', 0)",
             [],
         )
         .unwrap();
@@ -581,32 +728,32 @@ mod tests {
     }
 
     #[test]
-    fn a_need_names_exactly_one_existing_task_or_question_once_and_never_its_own_task() {
+    fn a_need_names_exactly_one_existing_unit_or_question_once_and_never_its_own_unit() {
         let (_dir, conn) = fresh();
-        conn.execute("INSERT INTO need (task, on_task) VALUES (2, 1)", [])
+        conn.execute("INSERT INTO need (unit, on_unit) VALUES (2, 1)", [])
             .unwrap();
-        conn.execute("INSERT INTO need (task, on_question) VALUES (2, 1)", [])
+        conn.execute("INSERT INTO need (unit, on_question) VALUES (2, 1)", [])
             .unwrap();
         for sql in [
-            "INSERT INTO need (task, on_task) VALUES (2, 1)",
-            "INSERT INTO need (task, on_question) VALUES (2, 1)",
-            "INSERT INTO need (task) VALUES (2)",
-            "INSERT INTO need (task, on_task, on_question) VALUES (1, 2, 1)",
-            "INSERT INTO need (task, on_task) VALUES (1, 1)",
-            "INSERT INTO need (task, on_task) VALUES (1, 9)",
-            "INSERT INTO need (task, on_question) VALUES (1, 9)",
+            "INSERT INTO need (unit, on_unit) VALUES (2, 1)",
+            "INSERT INTO need (unit, on_question) VALUES (2, 1)",
+            "INSERT INTO need (unit) VALUES (2)",
+            "INSERT INTO need (unit, on_unit, on_question) VALUES (1, 2, 1)",
+            "INSERT INTO need (unit, on_unit) VALUES (1, 1)",
+            "INSERT INTO need (unit, on_unit) VALUES (1, 9)",
+            "INSERT INTO need (unit, on_question) VALUES (1, 9)",
         ] {
             refused(&conn, sql);
         }
         let unmet: i64 = conn
             .query_row(
-                "SELECT count(*) FROM unmet_need WHERE task = 2",
+                "SELECT count(*) FROM unmet_need WHERE unit = 2",
                 [],
                 |row| row.get(0),
             )
             .unwrap();
         assert_eq!(unmet, 2);
-        conn.execute("UPDATE task SET state = 'done' WHERE id = 1", [])
+        conn.execute("UPDATE unit SET state = 'done' WHERE id = 1", [])
             .unwrap();
         conn.execute(
             "UPDATE question SET resolved_at = 1, resolution = 'withdrawn', note = 'ok'",
@@ -620,7 +767,7 @@ mod tests {
     }
 
     #[test]
-    fn a_file_at_version_3_gains_needs_and_questions_and_keeps_its_tasks() {
+    fn a_file_at_version_3_gains_needs_and_questions_and_keeps_its_units() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("state.db");
         let old = Connection::open(&path).unwrap();
@@ -644,7 +791,7 @@ mod tests {
             .unwrap();
         assert_eq!(version, VERSION);
         let kept: String = conn
-            .query_row("SELECT title FROM task", [], |row| row.get(0))
+            .query_row("SELECT title FROM unit", [], |row| row.get(0))
             .unwrap();
         assert_eq!(kept, "kept");
         let (needs, questions): (i64, i64) = conn
@@ -658,7 +805,7 @@ mod tests {
     }
 
     #[test]
-    fn a_file_at_version_4_gains_where_a_task_starts_and_its_tasks_start_from_nothing_given() {
+    fn a_file_at_version_4_gains_where_a_unit_starts_and_its_units_start_from_nothing_given() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("state.db");
         let old = Connection::open(&path).unwrap();
@@ -682,13 +829,13 @@ mod tests {
             .unwrap();
         assert_eq!(version, VERSION);
         let starts_from: Option<String> = conn
-            .query_row("SELECT starts_from FROM task", [], |row| row.get(0))
+            .query_row("SELECT starts_from FROM unit", [], |row| row.get(0))
             .unwrap();
         assert_eq!(starts_from, None);
     }
 
     #[test]
-    fn a_task_starts_from_a_full_commit_id_written_once() {
+    fn a_unit_starts_from_a_full_commit_id_written_once() {
         let (_dir, conn) = fresh();
         let sha = "0123456789abcdef0123456789abcdef01234567";
         for refused_sha in ["main", "0123456", &sha.to_uppercase()] {
@@ -696,7 +843,7 @@ mod tests {
                 refused(
                     &conn,
                     &format!(
-                        "INSERT INTO task (title, state, created_at, starts_from) VALUES ('c', 'queued', 0, '{refused_sha}')"
+                        "INSERT INTO unit (title, state, created_at, starts_from) VALUES ('c', 'queued', 0, '{refused_sha}')"
                     )
                 )
                 .contains("CHECK"),
@@ -704,14 +851,14 @@ mod tests {
             );
         }
         conn.execute(
-            "INSERT INTO task (title, state, created_at, starts_from) VALUES ('c', 'queued', 0, ?1)",
+            "INSERT INTO unit (title, state, created_at, starts_from) VALUES ('c', 'queued', 0, ?1)",
             params![sha],
         )
         .unwrap();
         assert!(
             refused(
                 &conn,
-                "UPDATE task SET starts_from = NULL WHERE title = 'c'"
+                "UPDATE unit SET starts_from = NULL WHERE title = 'c'"
             )
             .contains("keeps the commit it starts from")
         );
@@ -743,7 +890,7 @@ mod tests {
         assert_eq!(version, VERSION);
         let kept: (String, Option<String>, i64, i64) = conn
             .query_row(
-                "SELECT payload, key, priority, (SELECT count(*) FROM label) FROM task",
+                "SELECT payload, key, priority, (SELECT count(*) FROM label) FROM unit",
                 [],
                 |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
             )
@@ -752,45 +899,45 @@ mod tests {
     }
 
     #[test]
-    fn a_task_keeps_its_payload_and_key_and_its_labels_are_names() {
+    fn a_unit_keeps_its_payload_and_key_and_its_labels_are_names() {
         let (_dir, conn) = fresh();
         conn.execute(
-            "INSERT INTO task (title, state, created_at, payload, key) VALUES ('p', 'queued', 0, '{\"function\":\"clamp\"}', 'toy/clamp')",
+            "INSERT INTO unit (title, state, created_at, payload, key) VALUES ('p', 'queued', 0, '{\"function\":\"clamp\"}', 'toy/clamp')",
             [],
         )
         .unwrap();
         assert!(
             refused(
                 &conn,
-                "INSERT INTO task (title, state, created_at, payload) VALUES ('q', 'queued', 0, '{not json')"
+                "INSERT INTO unit (title, state, created_at, payload) VALUES ('q', 'queued', 0, '{not json')"
             )
             .contains("CHECK")
         );
         assert!(
             refused(
                 &conn,
-                "INSERT INTO task (title, state, created_at, key) VALUES ('q', 'queued', 0, '')"
+                "INSERT INTO unit (title, state, created_at, key) VALUES ('q', 'queued', 0, '')"
             )
             .contains("CHECK")
         );
         assert!(
-            refused(&conn, "UPDATE task SET payload = '1' WHERE title = 'p'")
+            refused(&conn, "UPDATE unit SET payload = '1' WHERE title = 'p'")
                 .contains("keeps the payload")
         );
         assert!(
-            refused(&conn, "UPDATE task SET key = 'toy/roman' WHERE title = 'p'")
+            refused(&conn, "UPDATE unit SET key = 'toy/roman' WHERE title = 'p'")
                 .contains("keeps the key")
         );
-        conn.execute("UPDATE task SET priority = 5 WHERE title = 'p'", [])
+        conn.execute("UPDATE unit SET priority = 5 WHERE title = 'p'", [])
             .unwrap();
-        conn.execute("INSERT INTO label (task, name) VALUES (1, 'gpu-2')", [])
+        conn.execute("INSERT INTO label (unit, name) VALUES (1, 'gpu-2')", [])
             .unwrap();
         for sql in [
-            "INSERT INTO label (task, name) VALUES (1, 'gpu-2')",
-            "INSERT INTO label (task, name) VALUES (1, 'GPU')",
-            "INSERT INTO label (task, name) VALUES (1, '')",
-            "INSERT INTO label (task, name) VALUES (1, '-gpu')",
-            "INSERT INTO label (task, name) VALUES (9, 'gpu')",
+            "INSERT INTO label (unit, name) VALUES (1, 'gpu-2')",
+            "INSERT INTO label (unit, name) VALUES (1, 'GPU')",
+            "INSERT INTO label (unit, name) VALUES (1, '')",
+            "INSERT INTO label (unit, name) VALUES (1, '-gpu')",
+            "INSERT INTO label (unit, name) VALUES (9, 'gpu')",
         ] {
             refused(&conn, sql);
         }
@@ -879,7 +1026,7 @@ mod tests {
             "a gate whose name reads as an id or a flag is kept under its id"
         );
         let needs: Vec<(i64, i64, Option<i64>, Option<i64>)> = conn
-            .prepare("SELECT id, task, on_task, on_question FROM need ORDER BY id")
+            .prepare("SELECT id, unit, on_unit, on_question FROM need ORDER BY id")
             .unwrap()
             .query_map([], |row| {
                 Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
@@ -896,7 +1043,7 @@ mod tests {
             ]
         );
         let unmet: Vec<(i64, Option<i64>, Option<i64>)> = conn
-            .prepare("SELECT task, on_task, on_question FROM unmet_need ORDER BY id")
+            .prepare("SELECT unit, on_unit, on_question FROM unmet_need ORDER BY id")
             .unwrap()
             .query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))
             .unwrap()
@@ -919,7 +1066,7 @@ mod tests {
     }
 
     #[test]
-    fn a_file_at_version_7_gains_the_schedule_table_and_keeps_its_tasks() {
+    fn a_file_at_version_7_gains_the_schedule_table_and_keeps_its_units() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("state.db");
         let old = Connection::open(&path).unwrap();
@@ -942,7 +1089,7 @@ mod tests {
         let (conn, _) = open(&path, Uuid::from_u128(8)).unwrap();
         let found: (i64, i64, i64) = conn
             .query_row(
-                "SELECT (SELECT count(*) FROM task), (SELECT count(*) FROM schedule), user_version FROM pragma_user_version",
+                "SELECT (SELECT count(*) FROM unit), (SELECT count(*) FROM schedule), user_version FROM pragma_user_version",
                 [],
                 |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
             )
@@ -979,5 +1126,313 @@ mod tests {
         );
         conn.execute("UPDATE schedule SET run = 2, started_at = 9", [])
             .unwrap();
+    }
+
+    #[test]
+    fn a_file_at_version_8_gains_the_run_tables_and_keeps_its_units() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("state.db");
+        let old = Connection::open(&path).unwrap();
+        for version in [
+            VERSION_1, VERSION_2, VERSION_3, VERSION_4, VERSION_5, VERSION_6, VERSION_7, VERSION_8,
+        ] {
+            old.execute_batch(version).unwrap();
+        }
+        old.execute(
+            "INSERT INTO meta (key, value) VALUES (?1, ?2)",
+            params![STORE_ID_KEY, Uuid::from_u128(7).to_string()],
+        )
+        .unwrap();
+        old.execute(
+            "INSERT INTO task (title, state, created_at) VALUES ('kept', 'queued', 0)",
+            [],
+        )
+        .unwrap();
+        drop(old);
+        let (conn, _) = open(&path, Uuid::from_u128(8)).unwrap();
+        let found: (i64, i64, i64, i64) = conn
+            .query_row(
+                "SELECT (SELECT count(*) FROM unit), (SELECT count(*) FROM run), (SELECT count(*) FROM attempt_not_counted), user_version FROM pragma_user_version",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+            )
+            .unwrap();
+        assert_eq!(found, (1, 0, 0, VERSION));
+    }
+
+    #[test]
+    fn one_run_is_open_at_a_time_and_a_closed_run_never_changes() {
+        let (_dir, conn) = fresh();
+        conn.execute(
+            "INSERT INTO run (started_at, upped_at, lanes, grace_ms) VALUES (0, 0, 2, 0)",
+            [],
+        )
+        .unwrap();
+        assert!(
+            refused(
+                &conn,
+                "INSERT INTO run (started_at, upped_at, lanes, grace_ms) VALUES (1, 1, 1, 0)"
+            )
+            .contains("UNIQUE"),
+            "a second open run"
+        );
+        for sql in [
+            "INSERT INTO run (started_at, upped_at, lanes, grace_ms, ended_at) VALUES (5, 5, 1, 0, 4)",
+            "INSERT INTO run (started_at, upped_at, lanes, grace_ms, only_labels, ended_at) VALUES (0, 0, 1, 0, '{}', 1)",
+            "INSERT INTO run (started_at, upped_at, lanes, grace_ms, ended_at) VALUES (0, 0, -1, 0, 1)",
+            "INSERT INTO run (started_at, upped_at, lanes, grace_ms, ended_at) VALUES (5, 4, 1, 0, 6)",
+            "INSERT INTO lane_left_down (run, lane, why, at) VALUES (1, -1, 'x', 0)",
+            "INSERT INTO attempt_not_counted (unit, attempt, why, at) VALUES (1, 1, '', 0)",
+        ] {
+            assert!(refused(&conn, sql).contains("CHECK"), "{sql}");
+        }
+        conn.execute("UPDATE run SET lanes = 3, until = 9 WHERE id = 1", [])
+            .unwrap();
+        conn.execute("UPDATE run SET ended_at = 10 WHERE id = 1", [])
+            .unwrap();
+        assert!(
+            refused(&conn, "UPDATE run SET lanes = 1 WHERE id = 1").contains("start another"),
+            "a closed run"
+        );
+        conn.execute(
+            "INSERT INTO run (started_at, upped_at, lanes, grace_ms) VALUES (11, 11, 1, 0)",
+            [],
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn a_file_at_version_9_gains_the_check_run_view_over_its_check_steps() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("state.db");
+        let old = Connection::open(&path).unwrap();
+        for version in [
+            VERSION_1, VERSION_2, VERSION_3, VERSION_4, VERSION_5, VERSION_6, VERSION_7, VERSION_8,
+            VERSION_9,
+        ] {
+            old.execute_batch(version).unwrap();
+        }
+        old.execute(
+            "INSERT INTO meta (key, value) VALUES (?1, ?2)",
+            params![STORE_ID_KEY, Uuid::from_u128(7).to_string()],
+        )
+        .unwrap();
+        old.execute(
+            "INSERT INTO task (title, state, created_at) VALUES ('kept', 'queued', 0)",
+            [],
+        )
+        .unwrap();
+        for (seq, kind, input, result) in [
+            (
+                0,
+                "check",
+                r#"{"name":"tests","command":["true"],"commit":"c1"}"#,
+                Some(r#"{"verdict":"pass","job":4}"#),
+            ),
+            (
+                1,
+                "check",
+                r#"{"may_change":["a"],"base":"b","commit":"c1"}"#,
+                Some(r#"{"verdict":"pass","check":"may change","tree":"t1"}"#),
+            ),
+            (
+                2,
+                "check",
+                r#"{"name":"tests","command":["true"],"commit":"c2"}"#,
+                None,
+            ),
+            (3, "run", r#"{"name":"tests","commit":"c1"}"#, Some("{}")),
+        ] {
+            old.execute(
+                "INSERT INTO effect (task, attempt, seq, kind, input, started_at) VALUES (1, 1, ?1, ?2, ?3, 0)",
+                params![seq, kind, input],
+            )
+            .unwrap();
+            if let Some(result) = result {
+                old.execute(
+                    "UPDATE effect SET result = ?1, ended_at = 5 WHERE seq = ?2",
+                    params![result, seq],
+                )
+                .unwrap();
+            }
+        }
+        drop(old);
+        let (conn, _) = open(&path, Uuid::from_u128(8)).unwrap();
+        type CheckRunRow = (String, String, Option<String>, String, i64, i64, i64);
+        let rows: Vec<CheckRunRow> = conn
+            .prepare(
+                "SELECT check_name, commit_id, tree_id, verdict, unit, attempt, ended_at FROM check_run ORDER BY effect",
+            )
+            .unwrap()
+            .query_map([], |row| {
+                Ok((
+                    row.get(0)?,
+                    row.get(1)?,
+                    row.get(2)?,
+                    row.get(3)?,
+                    row.get(4)?,
+                    row.get(5)?,
+                    row.get(6)?,
+                ))
+            })
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap();
+        let text = String::from;
+        assert_eq!(
+            rows,
+            vec![
+                (text("tests"), text("c1"), None, text("pass"), 1, 1, 5),
+                (
+                    text("may change"),
+                    text("c1"),
+                    Some(text("t1")),
+                    text("pass"),
+                    1,
+                    1,
+                    5
+                ),
+            ],
+            "a step in flight and a step of another kind are not check runs"
+        );
+    }
+
+    #[test]
+    fn a_file_at_version_10_gains_an_empty_broken_base_on_each_candidate() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("state.db");
+        let old = Connection::open(&path).unwrap();
+        for version in [
+            VERSION_1, VERSION_2, VERSION_3, VERSION_4, VERSION_5, VERSION_6, VERSION_7, VERSION_8,
+            VERSION_9, VERSION_10,
+        ] {
+            old.execute_batch(version).unwrap();
+        }
+        old.execute(
+            "INSERT INTO meta (key, value) VALUES (?1, ?2)",
+            params![STORE_ID_KEY, Uuid::from_u128(7).to_string()],
+        )
+        .unwrap();
+        old.execute(
+            "INSERT INTO task (title, state, created_at) VALUES ('kept', 'queued', 0)",
+            [],
+        )
+        .unwrap();
+        old.execute(
+            "INSERT INTO candidate (task, attempt, commit_sha, base, handed_at, checked, checks)
+             VALUES (1, 1, 'c1', 'b1', 0, '{}', '[]')",
+            [],
+        )
+        .unwrap();
+        drop(old);
+        let (conn, _) = open(&path, Uuid::from_u128(8)).unwrap();
+        let broken_base: Option<String> = conn
+            .query_row(
+                "SELECT broken_base FROM candidate WHERE id = 1",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(broken_base, None);
+        let empty = conn.execute("UPDATE candidate SET broken_base = '' WHERE id = 1", []);
+        assert!(empty.is_err(), "a broken base names a commit");
+    }
+
+    #[test]
+    fn a_file_at_version_11_calls_its_tasks_units_and_keeps_every_row_and_rule() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("state.db");
+        let old = Connection::open(&path).unwrap();
+        for version in [
+            VERSION_1, VERSION_2, VERSION_3, VERSION_4, VERSION_5, VERSION_6, VERSION_7, VERSION_8,
+            VERSION_9, VERSION_10, VERSION_11,
+        ] {
+            old.execute_batch(version).unwrap();
+        }
+        old.execute(
+            "INSERT INTO meta (key, value) VALUES (?1, ?2)",
+            params![STORE_ID_KEY, Uuid::from_u128(7).to_string()],
+        )
+        .unwrap();
+        old.execute_batch(
+            "INSERT INTO task (title, kind, state, created_at, key) VALUES ('first', 'task', 'queued', 0, 'k1'), ('second', 'review', 'queued', 0, NULL);
+             INSERT INTO question (title, asked_by_task, asked_by_attempt, created_at) VALUES ('which?', 1, 1, 0);
+             INSERT INTO need (task, on_task) VALUES (2, 1);
+             INSERT INTO need (task, on_question) VALUES (2, 1);
+             INSERT INTO label (task, name) VALUES (1, 'gpu');
+             INSERT INTO attempt_not_counted (task, attempt, why, at) VALUES (1, 1, 'limit', 0);
+             INSERT INTO effect (task, attempt, seq, kind, input, started_at) VALUES (1, 1, 0, 'check', '{\"name\":\"tests\",\"commit\":\"c1\",\"task\":1}', 0);
+             UPDATE effect SET result = '{\"verdict\":\"pass\",\"task\":1}', ended_at = 5;
+             INSERT INTO candidate (task, attempt, commit_sha, base, handed_at, checked, checks) VALUES (1, 1, 'c1', 'b1', 0, '{}', '[]');
+             INSERT INTO transition (machine, subject, at, from_state, event, to_state, actor) VALUES ('task', 1, 0, 'queued', 'claim', 'claimed', 'lane'), ('job', 1, 0, 'starting', 'start', 'running', 'lane');",
+        )
+        .unwrap();
+        drop(old);
+        let (conn, _) = open(&path, Uuid::from_u128(8)).unwrap();
+        let count = |sql: &str| -> i64 { conn.query_row(sql, [], |row| row.get(0)).unwrap() };
+        let still_old: Vec<String> = conn
+            .prepare("SELECT name FROM sqlite_schema WHERE name LIKE '%task%' OR sql LIKE '%task%'")
+            .unwrap()
+            .query_map([], |row| row.get(0))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap();
+        assert_eq!(
+            still_old,
+            Vec::<String>::new(),
+            "nothing in the schema still spells the old word"
+        );
+        assert_eq!(
+            count("SELECT count(*) FROM pragma_integrity_check WHERE integrity_check != 'ok'"),
+            0
+        );
+        assert_eq!(
+            count(
+                "INSERT INTO unit (title, state, created_at) VALUES ('later', 'queued', 0) RETURNING kind = 'unit'"
+            ),
+            1,
+            "a unit added after the migration takes the new default kind"
+        );
+        assert_eq!(
+            count("SELECT count(*) FROM unit WHERE kind = 'unit' AND key = 'k1'"),
+            1
+        );
+        assert_eq!(count("SELECT count(*) FROM unit WHERE kind = 'review'"), 1);
+        assert_eq!(count("SELECT asked_by_unit FROM question"), 1);
+        assert_eq!(count("SELECT count(*) FROM need WHERE unit = 2"), 2);
+        assert_eq!(count("SELECT unit FROM unmet_need WHERE on_unit = 1"), 2);
+        assert_eq!(count("SELECT unit FROM label WHERE name = 'gpu'"), 1);
+        assert_eq!(count("SELECT unit FROM attempt_not_counted"), 1);
+        assert_eq!(count("SELECT unit FROM candidate"), 1);
+        assert_eq!(
+            count("SELECT unit FROM check_run WHERE verdict = 'pass'"),
+            1
+        );
+        assert_eq!(
+            count("SELECT json_extract(result, '$.task') FROM effect"),
+            1,
+            "a finished step keeps the result it was written with"
+        );
+        assert_eq!(
+            count("SELECT count(*) FROM transition WHERE machine = 'unit'"),
+            1
+        );
+        assert_eq!(
+            count("SELECT count(*) FROM transition WHERE machine = 'job'"),
+            1
+        );
+        assert!(
+            refused(&conn, "UPDATE unit SET key = 'k2' WHERE id = 1")
+                .contains("a unit keeps the key")
+        );
+        assert!(
+            refused(&conn, "UPDATE question SET asked_by_unit = 2")
+                .contains("a question keeps what it asks")
+        );
+        assert!(refused(&conn, "INSERT INTO need (unit, on_unit) VALUES (1, 1)").contains("CHECK"));
+        assert!(
+            refused(&conn, "INSERT INTO need (unit, on_unit) VALUES (1, 9)")
+                .contains("FOREIGN KEY")
+        );
     }
 }

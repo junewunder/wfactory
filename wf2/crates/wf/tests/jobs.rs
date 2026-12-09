@@ -72,7 +72,7 @@ fn prefix_of(name: &str) -> String {
     format!("{prefix}-")
 }
 
-fn units_left(prefix: &str) -> String {
+fn services_left(prefix: &str) -> String {
     let listed = Command::new("systemctl")
         .args(["--user", "list-units", "--all", "--plain", "--no-legend"])
         .arg(format!("{prefix}*"))
@@ -136,11 +136,11 @@ fn a_failing_job_runs_to_its_exit_code_with_output_transitions_and_log() {
         .collect();
     assert_eq!(names.first(), Some(&"job.launched"));
     assert_eq!(names.last(), Some(&"job.ended"));
-    assert!(units_left(&prefix_of(&name)).is_empty());
+    assert!(services_left(&prefix_of(&name)).is_empty());
 }
 
 #[test]
-fn a_stopped_job_ends_stopped_and_leaves_no_unit() {
+fn a_stopped_job_ends_stopped_and_leaves_no_service() {
     let mut factory = Factory::new();
     let (id, name) = factory.start(&["sleep", "30"]);
     let stopped = factory.run(&["--json", "job", "stop", &id, "--note", "not needed"]);
@@ -152,7 +152,7 @@ fn a_stopped_job_ends_stopped_and_leaves_no_unit() {
     assert_eq!(waited["job"]["ending"]["how"], "stopped");
     let swept = factory.run(&["--json", "job", "sweep"]);
     assert_eq!(json(&swept), Value::Array(Vec::new()));
-    assert_eq!(units_left(&prefix_of(&name)), "");
+    assert_eq!(services_left(&prefix_of(&name)), "");
 }
 
 #[test]
