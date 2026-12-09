@@ -290,6 +290,37 @@ test("the daemon's service: a new one starts without a daemon-reload; a changed 
   }
 });
 
+// systemd 259 says NeedDaemonReload=yes for every unit once any unit folder changed since the last
+// reload, a unit it just loaded for the first time too. A made-up manager that answers so (it has
+// loaded a unit if its file is there): only a copy it held before the write is reloaded.
+test("the daemon's service: a manager that says every unit needs a reload reloads only for a changed one", { skip: mac && "systemd's" }, () => {
+  const n = name("svc259"), d = path.join(tmp, "spy259"), units = path.join(tmp, "units259"), log = path.join(d, "calls");
+  fs.mkdirSync(d, { recursive: true });
+  fs.writeFileSync(path.join(d, "systemctl"), `#!/bin/sh
+[ "$1" = --user ] && shift
+case "$1" in
+  daemon-reload) echo reload >> "${log}" ;;
+  show) for u; do :; done
+    if [ -f "${units}/$u" ]; then printf 'LoadState=loaded\\nFragmentPath=%s\\nNeedDaemonReload=yes\\n' "${units}/$u"
+    else printf 'LoadState=not-found\\nFragmentPath=\\nNeedDaemonReload=no\\n'; fi ;;
+esac
+exit 0
+`, { mode: 0o755 });
+  const was = { PATH: process.env.PATH, FACTORY_DAEMON_UNIT_DIR: process.env.FACTORY_DAEMON_UNIT_DIR };
+  Object.assign(process.env, { PATH: `${d}:${PATH}`, FACTORY_DAEMON_UNIT_DIR: units });
+  const reloads = () => fs.existsSync(log) ? fs.readFileSync(log, "utf8").split("\n").filter(Boolean).length : 0;
+  try {
+    platform.installService(n, "a test service", ["sleep", "300"], { PATH });
+    assert.equal(reloads(), 0, "a new service needs no reload");
+    platform.installService(n, "a test service", ["sleep", "300"], { PATH });
+    assert.equal(reloads(), 0, "nor one written as it was");
+    platform.installService(n, "a test service", ["sleep", "301"], { PATH });
+    assert.equal(reloads(), 1, "a changed one is reloaded");
+  } finally {
+    for (const [k, v] of Object.entries(was)) { if (v === undefined) delete process.env[k]; else process.env[k] = v; }
+  }
+});
+
 test("staying awake: held while this process runs", { skip: !platform.canStayAwake() && "no way to stay awake here" }, async () => {
   const pid = platform.stayAwake("os-jobs test");
   assert.ok(pid > 0);
