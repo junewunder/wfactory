@@ -72,6 +72,8 @@ pub enum ScheduleCommand {
         name: String,
         #[arg(long, hide = true)]
         taken: Option<u32>,
+        #[arg(long, hide = true, requires = "taken")]
+        lane: Option<u32>,
     },
 }
 

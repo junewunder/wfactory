@@ -120,11 +120,6 @@ pub fn find<'a>(scheduled: &'a [Scheduled], name: &str) -> anyhow::Result<&'a Sc
         })
 }
 
-pub fn run_in_hand(every: &Scheduled, hand: &mut Hand<'_>, taken: &TakenRun) -> Option<String> {
-    let span = tracing::info_span!("schedule", function = every.name, run = taken.run);
-    span.in_scope(|| (every.run)(hand).err())
-}
-
 #[derive(Debug, Serialize)]
 pub struct RunLine {
     pub function: String,
@@ -167,63 +162,66 @@ impl Render for RunLine {
     }
 }
 
+pub struct ByHand {
+    pub taken: TakenRun,
+    pub stop_at: Timestamp,
+}
+
 pub fn take_by_hand(
     store: &mut Store,
     every: &Scheduled,
     taken: Option<u32>,
     now: Timestamp,
-) -> anyhow::Result<TakenRun> {
-    let Some(run) = taken else {
-        return Ok(Schedule::new(store).take_now(every.every(), OWNER_ACTOR, now)?);
-    };
-    let row = Schedule::new(store).row(&every.name)?;
-    match row {
-        Some(row) if row.run == run && row.running() => {
-            let stop_at = row
-                .started_at
-                .checked_add(every.interval)
-                .unwrap_or(row.started_at);
-            stop_with_the_lane(&every.name, run, stop_at);
-            Ok(TakenRun {
-                name: every.name.clone(),
-                run,
-            })
-        }
-        _ => anyhow::bail!(
-            "run {run} of the scheduled function {} is no longer in flight: it ended or was taken again",
-            every.name
+) -> anyhow::Result<ByHand> {
+    let (taken, started_at) = match taken {
+        None => (
+            Schedule::new(store).take_now(every.every(), OWNER_ACTOR, now)?,
+            now,
         ),
-    }
+        Some(run) => match Schedule::new(store).row(&every.name)? {
+            Some(row) if row.run == run && row.running() => (
+                TakenRun {
+                    name: every.name.clone(),
+                    run,
+                },
+                row.started_at,
+            ),
+            _ => anyhow::bail!(
+                "run {run} of the scheduled function {} is no longer in flight: it ended or was taken again",
+                every.name
+            ),
+        },
+    };
+    let margin = (every.interval / 4).min(SignedDuration::try_from(WATCH_EVERY * 2)?);
+    let stop_at = started_at
+        .checked_add(every.interval - margin)
+        .unwrap_or(started_at);
+    Ok(ByHand { taken, stop_at })
 }
 
 pub const WATCH_EVERY: std::time::Duration = std::time::Duration::from_millis(200);
-pub const ABANDONED_EXIT: i32 = 3;
+pub const ABANDONED_EXIT: u8 = 3;
+pub const LANE_GONE: &str = "the lane that took it is gone";
 
-fn stop_with_the_lane(name: &str, run: u32, stop_at: Timestamp) {
-    let lane = std::os::unix::process::parent_id();
-    let name = name.to_owned();
-    std::thread::spawn(move || {
-        loop {
-            let why = if std::os::unix::process::parent_id() != lane {
-                Some("the lane that took it is gone")
-            } else if crate::now() >= stop_at {
-                Some("its interval has passed")
-            } else {
-                None
-            };
-            if let Some(why) = why {
-                tracing::warn!(
-                    name: "schedule.abandoned",
-                    function = name,
-                    run,
-                    why,
-                    "schedule.abandoned: the run stops unrecorded, and is taken again once it is due"
-                );
-                std::process::exit(ABANDONED_EXIT);
-            }
-            std::thread::sleep(WATCH_EVERY);
-        }
-    });
+pub fn past_its_interval(interval: SignedDuration) -> String {
+    format!(
+        "it ran past its interval of {interval:#} and was stopped: a scheduled function is for seconds of work, and files a task for anything longer"
+    )
+}
+
+pub fn why_abandoned(
+    every: &Scheduled,
+    lane: Option<u32>,
+    stop_at: Timestamp,
+    now: Timestamp,
+) -> Option<String> {
+    if lane.is_some_and(|lane| std::os::unix::process::parent_id() != lane) {
+        Some(String::from(LANE_GONE))
+    } else if now >= stop_at {
+        Some(past_its_interval(every.interval))
+    } else {
+        None
+    }
 }
 
 #[derive(Debug, Serialize)]
@@ -356,6 +354,8 @@ fn run_child(
             &taken.name,
             "--taken",
             &taken.run.to_string(),
+            "--lane",
+            &std::process::id().to_string(),
         ])
         .current_dir(lane.root)
         .stdin(Stdio::null())
@@ -374,7 +374,7 @@ fn run_child(
     };
     match waited {
         Ok(Some(status)) if status.success() => None,
-        Ok(Some(status)) if status.code() != Some(ABANDONED_EXIT) => {
+        Ok(Some(status)) if status.code() != Some(i32::from(ABANDONED_EXIT)) => {
             Some(format!("its process ended with {status}: {}", tail()))
         }
         Ok(found) => {
@@ -382,9 +382,7 @@ fn run_child(
                 let _ = child.kill();
                 let _ = child.wait();
             }
-            Some(format!(
-                "it ran past its interval of {interval:#} and was stopped: a scheduled function is for seconds of work, and files a task for anything longer"
-            ))
+            Some(past_its_interval(interval))
         }
         Err(error) => Some(format!("cannot wait for its process: {error}")),
     }

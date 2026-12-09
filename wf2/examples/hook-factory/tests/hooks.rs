@@ -220,6 +220,15 @@ fn a_function_whose_lane_died_mid_run_is_taken_again_after_its_interval() {
         "{:?}",
         checkout.trace()
     );
+    let stopped = checkout.listed("traced");
+    assert_eq!(
+        (&stopped["last"]["ended_run"], &stopped["last"]["error"]),
+        (
+            &Value::from(1),
+            &Value::from("the lane that took it is gone")
+        ),
+        "{stopped}"
+    );
     let early = checkout.run(&["lane", "--name", "b", "--until-empty"]);
     assert!(early.status.success(), "{early:?}");
     assert_eq!(checkout.listed("traced")["last"]["run"], 1, "not due yet");

@@ -303,19 +303,64 @@ impl Factory {
                 out.show(&crate::schedule::list(&mut store, &self.scheduled)?)?;
                 Ok(ExitCode::SUCCESS)
             }
-            ScheduleCommand::Run { name, taken } => {
+            ScheduleCommand::Run { name, taken, lane } => {
                 let every = crate::schedule::find(&self.scheduled, name)?;
-                let run = crate::schedule::take_by_hand(&mut store, every, *taken, clock())?;
-                let mut hand = Hand {
-                    store: &mut store,
-                    state_dir,
-                    clock,
-                    root: crate::logging::git_toplevel(),
-                    out,
+                let by_hand = crate::schedule::take_by_hand(&mut store, every, *taken, clock())?;
+                let (sent, finished) = std::sync::mpsc::channel();
+                let (function, state, root) = (
+                    every.run,
+                    state_dir.to_path_buf(),
+                    crate::logging::git_toplevel(),
+                );
+                let run = by_hand.taken.clone();
+                let span = tracing::info_span!("schedule", function = run.name, run = run.run);
+                std::thread::spawn(move || {
+                    let _entered = span.enter();
+                    let outcome = open_store(&state, crate::now()).map(|mut store| {
+                        let mut hand = Hand {
+                            store: &mut store,
+                            state_dir: &state,
+                            clock: &crate::now,
+                            root,
+                            out,
+                        };
+                        function(&mut hand).err()
+                    });
+                    let _ = sent.send(outcome);
+                });
+                let error = loop {
+                    match finished.recv_timeout(crate::schedule::WATCH_EVERY) {
+                        Ok(outcome) => break outcome?,
+                        Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
+                            break Some(String::from("it panicked"));
+                        }
+                        Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
+                    }
+                    if let Some(why) =
+                        crate::schedule::why_abandoned(every, *lane, by_hand.stop_at, clock())
+                    {
+                        tracing::warn!(
+                            name: "schedule.abandoned",
+                            function = by_hand.taken.name,
+                            run = by_hand.taken.run,
+                            why,
+                            "schedule.abandoned"
+                        );
+                        tracker::Schedule::new(&mut store).end(
+                            &by_hand.taken,
+                            Some(&why),
+                            clock(),
+                        )?;
+                        out.show(&RunLine::new(&by_hand.taken, Some(why)))?;
+                        return Ok(ExitCode::from(crate::schedule::ABANDONED_EXIT));
+                    }
                 };
-                let error = crate::schedule::run_in_hand(every, &mut hand, &run);
-                tracker::Schedule::new(&mut store).end(&run, error.as_deref(), clock())?;
-                let line = RunLine::new(&run, error);
+                tracker::Schedule::new(&mut store).end(
+                    &by_hand.taken,
+                    error.as_deref(),
+                    clock(),
+                )?;
+                let line = RunLine::new(&by_hand.taken, error);
                 out.show(&line)?;
                 Ok(line.exit_code())
             }
