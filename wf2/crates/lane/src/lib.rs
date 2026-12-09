@@ -38,7 +38,7 @@ pub use crate::claude::{
     BASH_COMMAND_CHARS, CONFIG_DIR_VAR, ClaudeCode, PROJECTS_DIR, PermissionMode, READ_TOOLS,
     TOOL_INPUT_CHARS, default_projects_dir, mcp_config, parse_stream_json, project_dir_name,
 };
-pub use crate::clock::{Clock, OnSleep, VirtualClock};
+pub use crate::clock::{Clock, OnSleep, Stopwatch, VirtualClock};
 pub use crate::command::{HowItRan, Ran, Run};
 pub use crate::error::Error;
 pub use crate::gather::{

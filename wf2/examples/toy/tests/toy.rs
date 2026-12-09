@@ -638,7 +638,7 @@ fn a_suite_task_runs_the_whole_suite_with_no_session_and_lands_nothing() {
 }
 
 #[test]
-fn a_reviewed_task_hears_the_reviewers_findings_and_lands_after_a_second_review() {
+fn a_reviewed_task_is_reviewed_once_it_passes_the_gate_hears_the_findings_and_lands() {
     let toy = Toy::unfiled(&WRONG);
     toy.json(&[
         "tracker",
@@ -671,18 +671,22 @@ fn a_reviewed_task_hears_the_reviewers_findings_and_lands_after_a_second_review(
         .into_iter()
         .filter(|logged| logged["fields"]["task"] == 1)
         .collect();
-    assert_eq!(sessions.len(), 2, "{sessions:#?}");
+    assert_eq!(sessions.len(), 3, "{sessions:#?}");
     let prompts = toy.repo.join(".wf").join("prompts");
     let mut asked: Vec<String> = std::fs::read_dir(&prompts)
         .unwrap()
         .map(|entry| std::fs::read_to_string(entry.unwrap().path()).unwrap())
         .collect();
     asked.retain(|prompt| prompt.starts_with("Keep working on the function `clamp`"));
-    assert_eq!(asked.len(), 1);
-    assert!(
-        asked[0].contains("clamp returns 0 for clamp(0, 1, 9); it must return 1"),
-        "{}",
-        asked[0]
+    assert_eq!(asked.len(), 2);
+    let findings = "clamp returns 0 for clamp(0, 1, 9); it must return 1";
+    assert_eq!(
+        asked
+            .iter()
+            .filter(|prompt| prompt.contains(findings))
+            .count(),
+        1,
+        "{asked:?}"
     );
     assert_eq!(
         git(&toy.origin, &["show", "main:src/toy/clamp.py"]),

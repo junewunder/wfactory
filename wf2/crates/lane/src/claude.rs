@@ -1,3 +1,4 @@
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
@@ -171,8 +172,38 @@ impl Worker for ClaudeCode {
             .unwrap_or_default()
     }
 
+    fn hear(&self, line: &str, open_calls: &mut BTreeSet<String>) {
+        follow_tool_calls(line, open_calls);
+    }
+
+    fn follows_tool_calls(&self) -> bool {
+        true
+    }
+
     fn speaks_mcp(&self) -> bool {
         true
+    }
+}
+
+pub fn follow_tool_calls(line: &str, open_calls: &mut BTreeSet<String>) {
+    let Ok(value) = serde_json::from_str::<Value>(line) else {
+        return;
+    };
+    let blocks = value["message"]["content"].as_array().into_iter().flatten();
+    for block in blocks {
+        match (value["type"].as_str(), block["type"].as_str()) {
+            (Some("assistant"), Some("tool_use")) => {
+                if let Some(id) = block["id"].as_str() {
+                    open_calls.insert(id.to_owned());
+                }
+            }
+            (Some("user"), Some("tool_result")) => {
+                if let Some(id) = block["tool_use_id"].as_str() {
+                    open_calls.remove(id);
+                }
+            }
+            _ => {}
+        }
     }
 }
 
@@ -236,7 +267,9 @@ mod tests {
 
     use jiff::SignedDuration;
 
-    use super::{ClaudeCode, PermissionMode, parse_stream_json};
+    use std::collections::BTreeSet;
+
+    use super::{ClaudeCode, PermissionMode, follow_tool_calls, parse_stream_json};
     use crate::check::RunCheck;
     use crate::session::{SessionEnv, SessionStart, ToolCall, Worker, WorkerChoice};
 
@@ -270,6 +303,20 @@ mod tests {
                 input: String::from("echo hi"),
             }]
         );
+    }
+
+    #[test]
+    fn a_tool_call_is_open_from_its_use_until_its_result() {
+        let mut open = BTreeSet::new();
+        let lines: Vec<&str> = ECHO_HI.lines().collect();
+        follow_tool_calls(lines[0], &mut open);
+        assert!(open.is_empty());
+        follow_tool_calls(lines[1], &mut open);
+        assert_eq!(open, BTreeSet::from([String::from("toolu_0")]));
+        follow_tool_calls(lines[2], &mut open);
+        assert!(open.is_empty(), "{open:?}");
+        follow_tool_calls("not json", &mut open);
+        assert!(open.is_empty());
     }
 
     #[test]

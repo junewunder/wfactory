@@ -12,7 +12,7 @@ use store::Store;
 use tracker::{Task, TaskId};
 
 use crate::check::{Judged, RunCheck, output_tail, verdict_of};
-use crate::clock::Clock;
+use crate::clock::{Clock, Stopwatch};
 use crate::review::ReviewStep;
 use crate::session::{Ask, WF_ATTEMPT, WF_STATE_DIR, WF_TASK};
 use crate::submit::Submitter;
@@ -117,7 +117,31 @@ impl CheckRunner<'_> {
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct Unanswered(BTreeSet<JobId>);
+pub struct Unanswered {
+    open: BTreeSet<JobId>,
+    ran: BTreeMap<JobId, Stopwatch>,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct Budget {
+    spent: Stopwatch,
+    of: SignedDuration,
+}
+
+impl Budget {
+    fn start(clock: &dyn Clock, of: SignedDuration) -> Budget {
+        Budget {
+            spent: Stopwatch::start(clock),
+            of,
+        }
+    }
+
+    fn left(&self, clock: &dyn Clock) -> SignedDuration {
+        self.of
+            .saturating_sub(self.spent.elapsed(clock))
+            .max(SignedDuration::ZERO)
+    }
+}
 
 impl Unanswered {
     pub fn new() -> Unanswered {
@@ -244,11 +268,7 @@ impl SessionScope {
             check = check.name
         );
         let _entered = span.enter();
-        let deadline = runner
-            .clock
-            .now()
-            .checked_add(ask.wait)
-            .unwrap_or(Timestamp::MAX);
+        let budget = Budget::start(runner.clock, ask.wait);
         let prefix = CheckRunTag::of_check(self.task.id, self.attempt, self.effect, index);
         let mut last_run = 0;
         let mut latest: Option<Job> = None;
@@ -270,9 +290,9 @@ impl SessionScope {
         if !ask.restart
             && in_flight.is_none()
             && let Some(job) = latest
-            && unanswered.0.contains(&job.id)
+            && unanswered.open.contains(&job.id)
         {
-            let answer = follow(runner, check, job.id, deadline)?;
+            let answer = follow(runner, check, job.id, budget, unanswered)?;
             return Ok(self.answered(answer, unanswered));
         }
         let job = match in_flight {
@@ -292,7 +312,8 @@ impl SessionScope {
                 if let Some(job) = found {
                     let now = runner.clock.now();
                     runner.jobs().stop(job.id, SESSION_ACTOR, RESTARTED, now)?;
-                    unanswered.0.remove(&job.id);
+                    unanswered.open.remove(&job.id);
+                    unanswered.ran.remove(&job.id);
                 }
                 let tag = CheckRunTag {
                     task: self.task.id,
@@ -301,7 +322,7 @@ impl SessionScope {
                     check: index,
                     run: last_run + 1,
                 };
-                match self.start_run(runner, check, tag, deadline)? {
+                match self.start_run(runner, check, tag, budget)? {
                     Ok(job) => job,
                     Err(no_room) => {
                         return Ok(self.answered(
@@ -315,17 +336,18 @@ impl SessionScope {
                 }
             }
         };
-        let answer = follow(runner, check, job.id, deadline)?;
+        let answer = follow(runner, check, job.id, budget, unanswered)?;
         Ok(self.answered(answer, unanswered))
     }
 
     fn answered(&self, answer: CheckRun, unanswered: &mut Unanswered) -> CheckRun {
         match &answer {
             CheckRun::Running { job, .. } => {
-                unanswered.0.insert(*job);
+                unanswered.open.insert(*job);
             }
             CheckRun::Ended { job, .. } => {
-                unanswered.0.remove(job);
+                unanswered.open.remove(job);
+                unanswered.ran.remove(job);
             }
             CheckRun::WaitingForRoom { .. } => {}
         }
@@ -373,7 +395,7 @@ impl SessionScope {
         runner: &mut CheckRunner<'_>,
         check: &RunCheck,
         tag: CheckRunTag,
-        deadline: Timestamp,
+        budget: Budget,
     ) -> Result<Result<Job, Box<NoRoom>>, Error> {
         let output_dir = runner.state_dir.join(JOBS_DIR);
         std::fs::create_dir_all(&output_dir).map_err(|source| Error::Io {
@@ -405,11 +427,13 @@ impl SessionScope {
             let now = runner.clock.now();
             match runner.jobs().launch(&request, SESSION_ACTOR, now) {
                 Ok(job) => return Ok(Ok(job)),
-                Err(jobs::Error::NoRoom(no_room)) if now >= deadline => return Ok(Err(no_room)),
+                Err(jobs::Error::NoRoom(no_room)) if budget.left(runner.clock).is_zero() => {
+                    return Ok(Err(no_room));
+                }
                 Err(jobs::Error::NoRoom(_)) => {
                     runner
                         .clock
-                        .sleep(runner.room_poll.min(deadline.duration_since(now)));
+                        .sleep(runner.room_poll.min(budget.left(runner.clock)));
                 }
                 Err(other) => return Err(other.into()),
             }
@@ -421,7 +445,8 @@ fn follow(
     runner: &mut CheckRunner<'_>,
     check: &RunCheck,
     id: JobId,
-    deadline: Timestamp,
+    budget: Budget,
+    unanswered: &mut Unanswered,
 ) -> Result<CheckRun, Error> {
     loop {
         let now = runner.clock.now();
@@ -429,13 +454,19 @@ fn follow(
         if job.state.is_final() {
             return ended(runner, check, &job);
         }
-        let ran = now.duration_since(job.launched_at);
+        let clock = runner.clock;
+        let ran = unanswered
+            .ran
+            .entry(id)
+            .or_insert_with(|| Stopwatch::since(clock, job.launched_at))
+            .elapsed(clock);
         if job.state != State::Stopping && ran > check.time_limit {
             runner
                 .jobs()
                 .stop(id, SESSION_ACTOR, &past_its_limit(check.time_limit), now)?;
         }
-        if now >= deadline {
+        let left = budget.left(clock);
+        if left.is_zero() {
             return Ok(CheckRun::Running {
                 check: check.name.clone(),
                 job: job.id,
@@ -445,9 +476,7 @@ fn follow(
                 output_tail: output_tail(&job.spec.output)?,
             });
         }
-        runner
-            .clock
-            .sleep(runner.poll.min(deadline.duration_since(now)));
+        runner.clock.sleep(runner.poll.min(left));
     }
 }
 
@@ -455,7 +484,7 @@ fn ended(runner: &mut CheckRunner<'_>, check: &RunCheck, job: &Job) -> Result<Ch
     let (_, transitions) = runner.jobs().show(job.id)?;
     let stop = Event::Stop.to_string();
     let stopped_past_limit = transitions.iter().any(|transition| {
-        transition.event == stop && transition.at.duration_since(job.launched_at) > check.time_limit
+        transition.event == stop && transition.note == past_its_limit(check.time_limit)
     });
     let ending = job.ending.as_ref().map_or_else(
         || Ended::Lost {
@@ -499,7 +528,21 @@ pub(crate) fn live_check_runs(
 
 #[cfg(test)]
 mod tests {
-    use super::{TOOLS_SERVER, all_served_tools, served_name};
+    use jiff::{SignedDuration, Timestamp};
+
+    use super::{Budget, TOOLS_SERVER, all_served_tools, served_name};
+    use crate::clock::VirtualClock;
+
+    #[test]
+    fn a_spent_budget_has_nothing_left_never_less() {
+        let clock = VirtualClock::new(Timestamp::UNIX_EPOCH);
+        let budget = Budget::start(&clock, SignedDuration::ZERO);
+        clock.advance(SignedDuration::from_millis(3));
+        assert!(budget.left(&clock).is_zero());
+        let budget = Budget::start(&clock, SignedDuration::from_secs(10));
+        clock.advance(SignedDuration::from_secs(4));
+        assert_eq!(budget.left(&clock), SignedDuration::from_secs(6));
+    }
 
     #[test]
     fn a_served_tool_is_named_as_claude_code_names_an_mcp_servers_tool() {

@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 use jiff::SignedDuration;
@@ -28,6 +28,8 @@ pub struct Ask {
     pub worker: Option<WorkerChoice>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub continues: Option<SessionRef>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub silent_after: Option<SignedDuration>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -72,6 +74,14 @@ impl SessionRef {
         SessionRef { id }
     }
 }
+
+impl Ask {
+    pub fn silence_limit(&self) -> SignedDuration {
+        self.silent_after.unwrap_or(DEFAULT_SILENT_AFTER)
+    }
+}
+
+pub const DEFAULT_SILENT_AFTER: SignedDuration = SignedDuration::from_mins(30);
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Candidate {
@@ -201,6 +211,7 @@ pub(crate) struct WorkerAsk<'a> {
     pub memory_max: Option<u64>,
     pub memory_needed: Option<u64>,
     pub may_run: &'a [RunCheck],
+    pub silent_after: SignedDuration,
     pub choice: WorkerChoice,
     pub continues: Option<&'a SessionRef>,
 }
@@ -356,6 +367,10 @@ pub fn log_session_ended(ended: &SessionEnded<'_>) {
 pub trait Worker {
     fn command(&self, prompt: &str, env: &SessionEnv) -> Vec<String>;
     fn read(&self, output: &Path) -> Transcript;
+    fn hear(&self, _line: &str, _open_calls: &mut BTreeSet<String>) {}
+    fn follows_tool_calls(&self) -> bool {
+        false
+    }
     fn speaks_mcp(&self) -> bool {
         false
     }
@@ -503,6 +518,7 @@ impl Cx<'_> {
                 memory_max: ask.memory_max,
                 memory_needed: ask.memory_needed,
                 may_run: &ask.may_run,
+                silent_after: ask.silence_limit(),
                 choice: ask.worker.clone().unwrap_or_default(),
                 continues: ask.continues.as_ref(),
             },
@@ -529,7 +545,7 @@ impl Cx<'_> {
                     other.stored()
                 ),
             },
-            None if worked.ended_well() => SaidRecord::Silent,
+            None if worked.waited.silent || worked.ended_well() => SaidRecord::Silent,
             None => SaidRecord::Lost {
                 how: ended_in_words(waited, ask.time_limit),
             },
@@ -609,6 +625,7 @@ impl Cx<'_> {
             Some(Watch {
                 effect: in_flight.effect,
                 checks: ask.may_run,
+                silent_after: ask.silent_after,
             }),
         )?;
         let submitted = self.submission(in_flight.effect)?;
@@ -747,6 +764,7 @@ mod tests {
             read_first: Vec::new(),
             worker: None,
             continues: None,
+            silent_after: None,
         };
         let prompt = prompt_with_tools_footer("Fix it.", &ask);
         assert!(prompt.starts_with("Fix it.\n\n---\n"), "{prompt}");

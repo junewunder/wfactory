@@ -2,7 +2,9 @@ use jiff::SignedDuration;
 use serde::{Deserialize, Serialize};
 
 use crate::gather::{Gathered, read_first_section};
-use crate::session::{Ask, Candidate, Worked, WorkerAsk, WorkerChoice, shell_join};
+use crate::session::{
+    Ask, Candidate, DEFAULT_SILENT_AFTER, Worked, WorkerAsk, WorkerChoice, shell_join,
+};
 use crate::submit::Submitted;
 use crate::tools::{SUBMIT_TOOL, served_name};
 use crate::wait::ended_in_words;
@@ -37,6 +39,7 @@ impl ReviewStep {
             read_first: self.ask.read_first.clone(),
             worker: Some(self.choice()),
             continues: None,
+            silent_after: None,
         }
     }
 
@@ -167,6 +170,7 @@ impl Cx<'_> {
                 memory_max: None,
                 memory_needed: None,
                 may_run: &[],
+                silent_after: DEFAULT_SILENT_AFTER,
                 choice: step.choice(),
                 continues: None,
             },
@@ -193,6 +197,9 @@ impl Cx<'_> {
                 },
                 Some((other, _)) => Reviewed::NoVerdict {
                     why: format!("the reviewer submitted {}, not pass or fix", other.stored()),
+                },
+                None if worked.waited.silent => Reviewed::NoVerdict {
+                    why: String::from("the reviewer fell silent without submitting pass or fix"),
                 },
                 None if worked.ended_well() => Reviewed::NoVerdict {
                     why: String::from("the reviewer ended without submitting pass or fix"),

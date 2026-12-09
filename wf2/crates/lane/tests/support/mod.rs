@@ -391,6 +391,7 @@ pub fn ask(prompt: &str) -> Ask {
         read_first: Vec::new(),
         worker: None,
         continues: None,
+        silent_after: None,
     }
 }
 
@@ -541,6 +542,10 @@ impl Clock for PanicAt {
             std::panic::panic_any(CRASH);
         }
         self.inner.now()
+    }
+
+    fn awake(&self) -> SignedDuration {
+        self.inner.awake()
     }
 
     fn sleep(&self, duration: SignedDuration) {

@@ -46,13 +46,13 @@ fn solve(cx: &mut Cx<'_>, task: &Task) -> Result<Outcome, Stop> {
 }
 
 fn solve_reviewed(cx: &mut Cx<'_>, task: &Task) -> Result<Outcome, Stop> {
-    solve_with(cx, task, Review::BeforeTheGate)
+    solve_with(cx, task, Review::AfterTheGate)
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Review {
     No,
-    BeforeTheGate,
+    AfterTheGate,
 }
 
 fn solve_with(cx: &mut Cx<'_>, task: &Task, review: Review) -> Result<Outcome, Stop> {
@@ -79,8 +79,12 @@ fn solve_with(cx: &mut Cx<'_>, task: &Task, review: Review) -> Result<Outcome, S
         Some(previous) => refused(&previous),
         None => String::new(),
     };
+    let rounds = match review {
+        Review::No => 3,
+        Review::AfterTheGate => 5,
+    };
     let mut continues = None;
-    for _ in 0..3 {
+    for _ in 0..rounds {
         let prompt = match &continues {
             None => format!(
                 "Implement the function `{name}` in src/toy/{name}.py.\n\n{}{feedback}",
@@ -99,28 +103,12 @@ fn solve_with(cx: &mut Cx<'_>, task: &Task, review: Review) -> Result<Outcome, S
             read_first: vec![inputs.clone()],
             worker: None,
             continues: continues.take(),
+            silent_after: None,
         };
-        let candidate = match cx.session(&workspace, &ask)? {
+        let (candidate, session) = match cx.session(&workspace, &ask)? {
             Said::Done {
                 candidate, session, ..
-            } if review == Review::BeforeTheGate => {
-                match cx.review(&workspace, &candidate, &review_ask(name, task))? {
-                    Reviewed::Pass { .. } => candidate,
-                    Reviewed::Fix { findings } => {
-                        feedback = format!(
-                            "\n\nA reviewer read your work and asks for these fixes. Where they differ from the task's description, the reviewer is right:\n{findings}"
-                        );
-                        continues = Some(session);
-                        continue;
-                    }
-                    Reviewed::NoVerdict { why } => {
-                        return Ok(Outcome::HandedBack {
-                            why: format!("the review gave no verdict: {why}"),
-                        });
-                    }
-                }
-            }
-            Said::Done { candidate, .. } => candidate,
+            } => (candidate, session),
             Said::Cant { why, .. } => return Ok(Outcome::Cant { why }),
             Said::Needs { question, .. } => return Ok(Outcome::Needs { question }),
             Said::HandsBack { why, .. } => return Ok(Outcome::HandedBack { why }),
@@ -131,8 +119,27 @@ fn solve_with(cx: &mut Cx<'_>, task: &Task, review: Review) -> Result<Outcome, S
             }
             Said::Lost { how } => return Ok(Outcome::HandedBack { why: how }),
         };
+        if review == Review::AfterTheGate {
+            continues = Some(session);
+        }
         match cx.check(&workspace, &candidate, &gate)? {
             Verdict::Pass(checked) => {
+                if review == Review::AfterTheGate {
+                    match cx.review(&workspace, &candidate, &review_ask(name, task))? {
+                        Reviewed::Pass { .. } => {}
+                        Reviewed::Fix { findings } => {
+                            feedback = format!(
+                                "\n\nA reviewer read your work and asks for these fixes. Where they differ from the task's description, the reviewer is right:\n{findings}"
+                            );
+                            continue;
+                        }
+                        Reviewed::NoVerdict { why } => {
+                            return Ok(Outcome::HandedBack {
+                                why: format!("the review gave no verdict: {why}"),
+                            });
+                        }
+                    }
+                }
                 return Ok(Outcome::HandedOff(
                     cx.hand_off(&workspace, checked, &suite)?,
                 ));
@@ -146,7 +153,7 @@ fn solve_with(cx: &mut Cx<'_>, task: &Task, review: Review) -> Result<Outcome, S
         }
     }
     Ok(Outcome::Needs {
-        question: String::from("three rounds did not pass the checks"),
+        question: format!("{rounds} rounds did not pass the checks and the review"),
     })
 }
 
