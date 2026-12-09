@@ -297,6 +297,17 @@ pub enum Command {
         subcommand
     )]
     Report(ReportCommand),
+    #[command(
+        about = "List the latest verdict of each check at a commit",
+        after_help = "Reads the check_run view of state.db: every check a gate, a landing or a measurement ran. For each check it shows the newest pass or fail at the commit, or else at its newest ancestor that has one, and says which commit that was. A check that gave no verdict is skipped. Run it inside the factory's git checkout."
+    )]
+    Checks {
+        #[arg(
+            long,
+            help = "The commit to look at: a branch, tag or commit id; defaults to the branch a factory lands on, such as origin/main, as last fetched (lanes fetch it); plain wf defaults to the upstream of the checked-out branch, else HEAD"
+        )]
+        at: Option<String>,
+    },
     #[command(about = "Print every state machine as a mermaid stateDiagram-v2")]
     Machines,
     #[command(about = "Print the state directory this invocation resolves to")]
@@ -311,6 +322,7 @@ impl Command {
             Command::Job(job) => job.name(),
             Command::Report(report) => report.name(),
             Command::Submit { .. } => "submit",
+            Command::Checks { .. } => "checks",
             Command::Machines => "machines",
             Command::StateDir => "state-dir",
         }

@@ -1,5 +1,6 @@
 #![deny(clippy::print_stdout, clippy::print_stderr)]
 
+mod checks;
 mod cli;
 mod commands;
 mod factory;
@@ -20,6 +21,7 @@ use clap::Parser;
 use crate::cli::{Cli, Global};
 use crate::output::Output;
 
+pub use crate::checks::ChecksAt;
 pub use crate::factory::{DEFAULT_MODEL, Factory, SystemClock};
 pub use crate::hand::Hand;
 pub use crate::mcp::{SessionTool, ToolFn, ToolScope};
@@ -29,13 +31,15 @@ pub use clap;
 pub use jiff::{SignedDuration, Timestamp};
 pub use lane::{
     Ask, Candidate, Check, Checked, ClaudeCode, Cx, Findings, Gathered, HandedOff, HowItRan,
-    KEPT_DIR, Landed, Lander, MayChange, Outcome, PermissionMode, Prepare, PrepareTree,
-    PreviousAttempt, PreviousRefusal, Program, Ran, Refusal, ReviewAsk, Reviewed, Run, RunCheck,
-    Said, Script, SessionRef, Stop, Verdict, Worker, WorkerChoice, Workspace,
+    Judged, KEPT_DIR, Landed, Lander, MayChange, Measured, Outcome, PermissionMode, Prepare,
+    PrepareTree, PreviousAttempt, PreviousRefusal, Program, Ran, Refusal, ReviewAsk, Reviewed, Run,
+    RunCheck, Said, Script, SessionRef, Stop, Verdict, Worker, WorkerChoice, Workspace,
 };
 pub use machines::task::State as TaskState;
 pub use serde_json::{Value, json};
-pub use tracker::{Ensured, LabelFilter, NewTask, PayloadMisfit, Task, Tracker};
+pub use tracker::{
+    CheckVerdict, Ensured, LabelFilter, LatestCheck, NewTask, PayloadMisfit, Task, Tracker,
+};
 
 pub fn plain_main() -> ExitCode {
     let cli = Cli::parse();
@@ -48,6 +52,7 @@ pub fn plain_main() -> ExitCode {
                 state_dir,
                 clock,
                 jobs::DEFAULT_MEMORY_RESERVE,
+                None,
                 out,
             )
         },

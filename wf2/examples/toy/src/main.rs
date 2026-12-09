@@ -1,8 +1,8 @@
 use std::process::ExitCode;
 
 use wf::{
-    Ask, Check, ClaudeCode, Cx, Factory, Findings, Outcome, PreviousRefusal, Refusal, ReviewAsk,
-    Reviewed, Run, RunCheck, Said, Script, SignedDuration, Stop, Task, Verdict,
+    Ask, Check, ClaudeCode, Cx, Factory, Findings, Judged, Outcome, PreviousRefusal, Refusal,
+    ReviewAsk, Reviewed, Run, RunCheck, Said, Script, SignedDuration, Stop, Task, Verdict,
 };
 
 fn main() -> ExitCode {
@@ -10,6 +10,7 @@ fn main() -> ExitCode {
         .program("task", solve)
         .program(toy::REVIEWED, solve_reviewed)
         .program("suite", run_the_suite)
+        .program(toy::MEASURING, measure_the_tip)
         .every(
             toy::FILE_UNWRITTEN,
             SignedDuration::from_secs(30),
@@ -197,6 +198,29 @@ fn run_the_suite(cx: &mut Cx<'_>, _task: &Task) -> Result<Outcome, Stop> {
     )?;
     Ok(Outcome::Finished {
         note: format!("the whole suite ran: {}", ran.how),
+    })
+}
+
+fn measure_the_tip(cx: &mut Cx<'_>, _task: &Task) -> Result<Outcome, Stop> {
+    let workspace = cx.workspace()?;
+    let suite = RunCheck {
+        command: toy::suite_command(),
+        ..check(toy::SUITE_CHECK, "")
+    };
+    let measured = cx.measure(&workspace, &[suite])?;
+    let verdicts: Vec<String> = measured
+        .iter()
+        .map(|one| {
+            let verdict = match &one.judged {
+                Judged::Pass => String::from("pass"),
+                Judged::Fail { why, .. } => format!("fail ({why})"),
+                Judged::NoVerdict { why } => format!("no verdict ({why})"),
+            };
+            format!("{} {verdict} at {}", one.check, one.commit)
+        })
+        .collect();
+    Ok(Outcome::Finished {
+        note: format!("measured {}", verdicts.join(", ")),
     })
 }
 
