@@ -80,6 +80,7 @@ pub use crate::workspace::{PreviousRefusal, Workspace};
 
 pub const LANE_ACTOR: &str = "lane";
 pub const WORK_DIR: &str = "work";
+pub const TREES_LOCK: &str = "trees.lock";
 pub const JOBS_DIR: &str = "jobs";
 pub const DEFAULT_LEASE_TTL: SignedDuration = SignedDuration::from_mins(30);
 pub const DEFAULT_POLL: SignedDuration = SignedDuration::from_secs(1);

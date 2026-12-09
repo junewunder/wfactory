@@ -222,6 +222,56 @@ fn tidy_stops_and_removes_what_a_lapsed_attempt_left_and_keeps_the_live_one() {
 }
 
 #[test]
+fn tidy_waits_for_whoever_holds_the_trees_lock_before_it_touches_a_tree() {
+    let harness = Harness::new();
+    add(&harness, "a", "task");
+    let mut store = harness.store();
+    let claim = harness.claim_next("lane");
+    let tree = {
+        let mut setup = harness.setup(&mut store, &harness.worker);
+        Cx::new(&mut setup, &claim).workspace().unwrap().path
+    };
+    std::fs::write(tree.join("left.txt"), "left by the lane").unwrap();
+    Tracker::new(&mut store)
+        .release(
+            claim.task.id,
+            claim.attempt,
+            "handed back",
+            harness.clock.now(),
+        )
+        .unwrap();
+    let lock = std::fs::File::options()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(harness.state_dir.join(lane::TREES_LOCK))
+        .unwrap();
+    lock.lock().unwrap();
+    let tidied = std::thread::scope(|scope| {
+        let tidying = scope.spawn(|| {
+            let mut store = harness.store();
+            let mut setup = harness.setup(&mut store, &harness.worker);
+            lane::tidy(&mut setup).unwrap()
+        });
+        std::thread::sleep(Duration::from_millis(500));
+        assert!(
+            tree.join("left.txt").is_file(),
+            "tidy touched a work tree while another process held the trees lock"
+        );
+        assert!(!tidying.is_finished());
+        drop(lock);
+        tidying.join().unwrap()
+    });
+    assert_eq!(tidied.removed, vec![tree.clone()]);
+    assert!(!tree.exists());
+    let kept = support::git(
+        &harness.root,
+        &["show", "--name-only", "--format=", "wf/task-1"],
+    );
+    assert!(kept.contains("left.txt"), "{kept}");
+}
+
+#[test]
 fn tidy_leaves_a_job_it_already_asked_to_stop_alone_until_it_is_gone() {
     let harness = Harness::new();
     harness.check_ends("sleeper", vec![Observed::Running { pid: 9 }]);
