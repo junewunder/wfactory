@@ -140,7 +140,7 @@ impl Usage {
         }
     }
 
-    pub fn take(&mut self, limits: &RateLimits, read_at: Timestamp) -> bool {
+    pub fn take(&mut self, limits: &RateLimits, read_at: Timestamp, now: Timestamp) -> bool {
         let mut changed = false;
         for (name, window) in [
             (WindowName::FiveHour, limits.five_hour),
@@ -150,7 +150,7 @@ impl Usage {
                 continue;
             };
             let slot = self.slot(name);
-            if slot.is_none_or(|kept| kept.read_at <= read_at || ahead_of(kept.read_at, read_at)) {
+            if slot.is_none_or(|kept| kept.read_at <= read_at || ahead_of(kept.read_at, now)) {
                 *slot = Some(Reading { window, read_at });
                 changed = true;
             }
@@ -294,12 +294,17 @@ fn change_usage(path: &Path, change: impl FnOnce(&mut Usage) -> bool) -> Result<
     Ok(())
 }
 
-pub fn take_reading(path: &Path, limits: &RateLimits, read_at: Timestamp) -> Result<(), Error> {
+pub fn take_reading(
+    path: &Path,
+    limits: &RateLimits,
+    read_at: Timestamp,
+    now: Timestamp,
+) -> Result<(), Error> {
     if limits.is_empty() {
         return Ok(());
     }
     change_usage(path, |usage| {
-        let changed = usage.take(limits, read_at);
+        let changed = usage.take(limits, read_at, now);
         if changed {
             tracing::debug!(
                 name: "usage.read",
@@ -312,12 +317,12 @@ pub fn take_reading(path: &Path, limits: &RateLimits, read_at: Timestamp) -> Res
     })
 }
 
-pub fn take_limit_hit(path: &Path, why: &str, at: Timestamp) -> Result<(), Error> {
+pub fn take_limit_hit(path: &Path, why: &str, at: Timestamp, now: Timestamp) -> Result<(), Error> {
     change_usage(path, |usage| {
         if usage
             .limit_hit
             .as_ref()
-            .is_some_and(|hit| hit.at >= at && !ahead_of(hit.at, at))
+            .is_some_and(|hit| hit.at >= at && !ahead_of(hit.at, now))
         {
             return false;
         }
@@ -362,7 +367,7 @@ mod tests {
             five_hour: Some(window(93, at(60))),
             seven_day: Some(window(99, at(600))),
         };
-        usage.take(&limits, at(0));
+        usage.take(&limits, at(0), at(0));
         let pause = usage.pause(at(1), 8).unwrap();
         assert_eq!(pause.until, at(60));
         assert!(pause.why.contains("7% of the 5-hour window"), "{pause}");
@@ -380,12 +385,14 @@ mod tests {
                 seven_day: Some(window(10, at(600))),
             },
             at(5),
+            at(5),
         );
         usage.take(
             &RateLimits {
                 five_hour: None,
                 seven_day: Some(window(11, at(600))),
             },
+            at(6),
             at(6),
         );
         assert!(!usage.take(
@@ -394,6 +401,7 @@ mod tests {
                 seven_day: None,
             },
             at(4),
+            at(6),
         ));
         assert_eq!(usage.five_hour.unwrap().window.used_percent, 50);
         assert_eq!(usage.seven_day.unwrap().window.used_percent, 11);
@@ -431,6 +439,7 @@ mod tests {
                 seven_day: None,
             },
             at(12),
+            at(12),
         );
         assert_eq!(
             usage.pause(at(13), 8),
@@ -448,6 +457,7 @@ mod tests {
                 seven_day: None,
             },
             at(0) + SignedDuration::from_hours(2),
+            at(0) + SignedDuration::from_hours(2),
         );
         assert_eq!(usage.pause(at(0), 8), None);
         assert!(
@@ -457,10 +467,40 @@ mod tests {
                     seven_day: None,
                 },
                 at(1),
+                at(1),
             ),
             "a reading dated well ahead does not block a real one"
         );
         assert_eq!(usage.pause(at(2), 8).unwrap().until, at(600));
+    }
+
+    #[test]
+    fn a_reading_written_late_does_not_replace_a_newer_one() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("wf").join("usage.json");
+        let seven_day = |used| RateLimits {
+            five_hour: None,
+            seven_day: Some(window(used, at(6000))),
+        };
+        super::take_reading(&path, &seven_day(17), at(7), at(8)).unwrap();
+        super::take_reading(&path, &seven_day(11), at(1), at(8)).unwrap();
+        assert_eq!(
+            super::read_usage(&path)
+                .seven_day
+                .unwrap()
+                .window
+                .used_percent,
+            17
+        );
+    }
+
+    #[test]
+    fn a_limit_hit_written_late_does_not_replace_a_newer_one() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("wf").join("usage.json");
+        super::take_limit_hit(&path, "newer", at(7), at(8)).unwrap();
+        super::take_limit_hit(&path, "older", at(1), at(8)).unwrap();
+        assert_eq!(super::read_usage(&path).limit_hit.unwrap().why, "newer");
     }
 
     #[test]
@@ -481,7 +521,7 @@ mod tests {
                             seven_day: Some(window(10 + n, at(6000))),
                         },
                     };
-                    super::take_reading(path, &limits, at(i64::from(n))).unwrap();
+                    super::take_reading(path, &limits, at(i64::from(n)), at(8)).unwrap();
                 });
             }
         });
