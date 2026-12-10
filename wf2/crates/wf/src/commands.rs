@@ -114,7 +114,7 @@ pub fn execute(
                 );
             };
             let mut store = open_store(state_dir, now)?;
-            lane::submit(
+            let waits_on = lane::submit(
                 &mut store,
                 UnitId(*unit),
                 *attempt,
@@ -127,6 +127,7 @@ pub fn execute(
                 unit: UnitId(*unit),
                 attempt: *attempt,
                 outcome: outcome.submitted().stored(),
+                waits_on: waits_on.iter().map(SubmittedQuestion::of).collect(),
             })
         }
     };
@@ -428,14 +429,41 @@ pub(crate) struct Submitted {
     pub(crate) unit: UnitId,
     pub(crate) attempt: u32,
     pub(crate) outcome: &'static str,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub(crate) waits_on: Vec<SubmittedQuestion>,
+}
+
+#[derive(Debug, Serialize)]
+pub(crate) struct SubmittedQuestion {
+    pub(crate) question: String,
+    pub(crate) title: String,
+}
+
+impl SubmittedQuestion {
+    pub(crate) fn of(question: &tracker::Question) -> SubmittedQuestion {
+        SubmittedQuestion {
+            question: question.reference().to_string(),
+            title: question.title.clone(),
+        }
+    }
 }
 
 impl Render for Submitted {
     fn human(&self) -> String {
-        format!(
-            "recorded {} for unit {} at attempt {}: the session is over, so stop now",
+        let mut text = format!(
+            "recorded {} for unit {} at attempt {}",
             self.outcome, self.unit, self.attempt
-        )
+        );
+        if !self.waits_on.is_empty() {
+            let asked: Vec<String> = self
+                .waits_on
+                .iter()
+                .map(|asked| format!("{} {:?}", asked.question, asked.title))
+                .collect();
+            text.push_str(&format!(", asking the owner {}", asked.join(", ")));
+        }
+        text.push_str(": the session is over, so stop now");
+        text
     }
 }
 
@@ -743,7 +771,7 @@ impl Render for Resolved {
             question.title,
             question.resolution_text().unwrap_or_default()
         )];
-        if self.0.released.is_empty() {
+        if self.0.released.is_empty() && self.0.stuck_askers.is_empty() {
             lines.push(String::from("released no unit"));
         }
         lines.extend(
@@ -752,6 +780,12 @@ impl Render for Resolved {
                 .iter()
                 .map(|unit| format!("released unit {} {:?}", unit.id, unit.title)),
         );
+        lines.extend(self.0.stuck_askers.iter().map(|unit| {
+            format!(
+                "unit {} {:?} asked this and is stuck: `tracker requeue {}` runs it again with the answer",
+                unit.id, unit.title, unit.id
+            )
+        }));
         lines.join("\n")
     }
 }

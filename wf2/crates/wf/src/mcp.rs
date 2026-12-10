@@ -5,14 +5,15 @@ use std::time::Duration;
 
 use jiff::SignedDuration;
 use lane::{
-    CheckRunner, Clock, DEFAULT_CHECK_WAIT, MAX_CHECK_WAIT, READ_INPUTS_TOOL, RUN_CHECK_TOOL,
-    RunAsk, SUBMIT_TOOL, SessionScope, Submitted, Submitter, TOOLS_SERVER, Unanswered,
+    ASK_OWNER_TOOL, CheckRunner, Clock, DEFAULT_CHECK_WAIT, MAX_CHECK_WAIT, OwnerQuestion,
+    PAST_ANSWERS_TOOL, READ_INPUTS_TOOL, RUN_CHECK_TOOL, RunAsk, SUBMIT_TOOL, SessionScope,
+    Submitted, Submitter, TOOLS_SERVER, Unanswered,
 };
 use os::Os;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use store::Store;
-use tracker::Unit;
+use tracker::{QuestionOption, Unit};
 
 use crate::output::Render;
 
@@ -108,6 +109,26 @@ struct RunCheckArgs {
     #[serde(default)]
     restart: bool,
 }
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct AskOwnerArgs {
+    question: String,
+    #[serde(default)]
+    detail: String,
+    #[serde(default)]
+    options: Vec<QuestionOption>,
+    #[serde(default)]
+    default: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PastAnswersArgs {
+    words: String,
+}
+
+pub const PAST_ANSWERS_SHOWN: usize = 10;
 
 struct Answer {
     text: String,
@@ -271,6 +292,60 @@ impl Server<'_> {
                 "inputSchema": { "type": "object", "properties": {}, "additionalProperties": false }
             }));
         }
+        if self.scope.submitter == Submitter::Session {
+            tools.push(json!({
+                "name": PAST_ANSWERS_TOOL,
+                "description": "Search the questions the owner has already answered or withdrawn, by words in their title, detail and the owner's note. Look here before asking the owner: the answer may already be given.",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "words": {
+                            "type": "string",
+                            "description": "Words to look for; a question matching more of them comes first"
+                        }
+                    },
+                    "required": ["words"],
+                    "additionalProperties": false
+                }
+            }));
+            tools.push(json!({
+                "name": ASK_OWNER_TOOL,
+                "description": "Ask the owner a question this work cannot go on without. Returns the question's id at once; the owner answers later. Then finish what does not depend on the answer and submit needs: the harness keeps the work tree, waits for the answer and starts a new session with it. A question whose title matches one already open is not asked twice: you get the open one's id.",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "question": {
+                            "type": "string",
+                            "description": "The question, in one line the owner can answer without reading the code"
+                        },
+                        "detail": {
+                            "type": "string",
+                            "description": "What the owner needs to know to answer: what you found, and what each answer would mean for the work"
+                        },
+                        "options": {
+                            "type": "array",
+                            "description": "The choices, none or at least two; with none, the owner answers in words",
+                            "items": {
+                                "type": "object",
+                                "properties": {
+                                    "key": { "type": "string", "description": "A short key in lowercase letters, digits and dashes" },
+                                    "label": { "type": "string", "description": "The choice in a few words" },
+                                    "changes": { "type": "string", "description": "What choosing it changes in the work" }
+                                },
+                                "required": ["key", "label", "changes"],
+                                "additionalProperties": false
+                            }
+                        },
+                        "default": {
+                            "type": "string",
+                            "description": "The key of the option you would pick"
+                        }
+                    },
+                    "required": ["question"],
+                    "additionalProperties": false
+                }
+            }));
+        }
         tools.extend(self.tools.iter().map(|tool| {
             json!({
                 "name": tool.name,
@@ -338,6 +413,7 @@ impl Server<'_> {
             SUBMIT_TOOL => true,
             RUN_CHECK_TOOL => !self.scope.ask.may_run.is_empty(),
             READ_INPUTS_TOOL => !self.scope.ask.read_first.is_empty(),
+            ASK_OWNER_TOOL | PAST_ANSWERS_TOOL => self.scope.submitter == Submitter::Session,
             other => self.tools.iter().any(|tool| tool.name == other),
         }
     }
@@ -379,6 +455,8 @@ impl Server<'_> {
             SUBMIT_TOOL => self.submit(arguments),
             RUN_CHECK_TOOL => self.run_check(arguments),
             READ_INPUTS_TOOL => self.read_inputs(),
+            ASK_OWNER_TOOL => self.ask_owner(arguments),
+            PAST_ANSWERS_TOOL => self.past_answers(arguments),
             _ => self.factory_tool(&name, &arguments),
         };
         tracing::info!(
@@ -421,11 +499,15 @@ impl Server<'_> {
             &args.report,
             self.clock.now(),
         ) {
-            Ok(()) => Answer::ok(
+            Ok(waits_on) => Answer::ok(
                 crate::commands::Submitted {
                     unit: scope.unit.id,
                     attempt: scope.attempt,
                     outcome: outcome.stored(),
+                    waits_on: waits_on
+                        .iter()
+                        .map(crate::commands::SubmittedQuestion::of)
+                        .collect(),
                 }
                 .human(),
             ),
@@ -482,6 +564,89 @@ impl Server<'_> {
         }
     }
 
+    fn ask_owner(&mut self, arguments: Value) -> Answer {
+        let shape = "ask_owner takes question, the question in one line; detail, what the owner needs to know; options, none or at least two of {key, label, changes}; and default, the key you would pick";
+        let args: AskOwnerArgs = match serde_json::from_value(arguments) {
+            Ok(args) => args,
+            Err(error) => return Answer::refused(format!("{shape}: {error}")),
+        };
+        let asked = OwnerQuestion {
+            question: args.question.trim().to_owned(),
+            detail: args.detail,
+            options: args.options,
+            default: args.default,
+        };
+        let scope = &self.scope;
+        match lane::ask_owner(
+            &mut self.store,
+            scope.unit.id,
+            scope.attempt,
+            scope.effect,
+            &asked,
+            self.clock.now(),
+        ) {
+            Ok(tracker::Asked::New(question)) => Answer::ok(format!(
+                "asked the owner {} {:?}. Finish what does not depend on the answer, then submit needs: the harness waits for the answer and starts a new session with it.",
+                question.reference(),
+                question.title
+            )),
+            Ok(tracker::Asked::AlreadyOpen(question)) => Answer::ok(format!(
+                "not asked again: {} {:?} already asks this and is still open, so this session waits on it too. Finish what does not depend on the answer, then submit needs.",
+                question.reference(),
+                question.title
+            )),
+            Err(error) => Answer::refused(format!("{shape}: {error}")),
+        }
+    }
+
+    fn past_answers(&self, arguments: Value) -> Answer {
+        let args: PastAnswersArgs = match serde_json::from_value(arguments) {
+            Ok(args) => args,
+            Err(error) => {
+                return Answer::refused(format!(
+                    "past_answers takes words, the words to look for: {error}"
+                ));
+            }
+        };
+        let found = match lane::past_answers(&self.store, &args.words) {
+            Ok(found) => found,
+            Err(error) => return Answer::refused(error.to_string()),
+        };
+        if found.is_empty() {
+            return Answer::ok(format!(
+                "no answered or withdrawn question matches {:?}",
+                args.words
+            ));
+        }
+        let shown: Vec<String> = found
+            .iter()
+            .take(PAST_ANSWERS_SHOWN)
+            .map(|question| {
+                let mut text = format!(
+                    "{} {:?}: {}",
+                    question.reference(),
+                    question.title,
+                    question.resolution_text().unwrap_or_default()
+                );
+                if let Some(chosen) = chosen_option(question) {
+                    text.push_str(&format!(" ({}: {})", chosen.label, chosen.changes));
+                }
+                if !question.detail.is_empty() {
+                    text.push_str(&format!("\n  asked with: {}", question.detail));
+                }
+                text
+            })
+            .collect();
+        let more = found.len().saturating_sub(PAST_ANSWERS_SHOWN);
+        let mut text = shown.join("\n");
+        if more > 0 {
+            text.push_str(&format!(
+                "\n{more} more match: narrow the words to see them"
+            ));
+        }
+        Answer::ok(text)
+    }
+
     fn read_inputs(&self) -> Answer {
         let mut text = String::new();
         for gathered in &self.scope.ask.read_first {
@@ -512,6 +677,15 @@ impl Server<'_> {
             Ok(text) => Answer::ok(text),
             Err(text) => Answer::refused(text),
         }
+    }
+}
+
+fn chosen_option(question: &tracker::Question) -> Option<&QuestionOption> {
+    match question.resolution.as_ref()? {
+        tracker::Resolution::Answered {
+            chosen: Some(key), ..
+        } => question.option(key),
+        _ => None,
     }
 }
 

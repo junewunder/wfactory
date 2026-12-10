@@ -155,6 +155,14 @@ pub struct Waits {
     pub question: String,
 }
 
+pub const STARTS: &str = "starts";
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Starts {
+    pub seconds: u32,
+}
+
 pub const NOT_WRITTEN: &str = "raise NotImplementedError";
 
 pub struct FunctionFile {

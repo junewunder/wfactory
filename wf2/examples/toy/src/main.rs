@@ -11,6 +11,7 @@ fn main() -> ExitCode {
         .program("unit", solve)
         .program(toy::REVIEWED, solve_reviewed)
         .program(toy::WAITS, wait_for_the_owner)
+        .program(toy::STARTS, start_a_job_and_wait)
         .program("suite", run_the_suite)
         .program(toy::MEASURING, measure_the_tip)
         .program(toy::WHOLE, write_every_function)
@@ -58,6 +59,28 @@ fn wait_for_the_owner(cx: &mut Cx<'_>, unit: &Unit) -> Result<Outcome, Stop> {
             .collect::<Vec<_>>()
             .join("; "),
     })
+}
+
+fn start_a_job_and_wait(cx: &mut Cx<'_>, unit: &Unit) -> Result<Outcome, Stop> {
+    let toy::Starts { seconds } = unit.payload()?;
+    let workspace = cx.workspace()?;
+    let started = cx.start(
+        &workspace,
+        Run {
+            name: String::from("sleep"),
+            command: vec![String::from("sleep"), seconds.to_string()],
+            time_limit: SignedDuration::from_secs(i64::from(seconds) + 300),
+            memory_max: None,
+            memory_needed: None,
+            slots: Vec::new(),
+        },
+    )?;
+    let woke = cx.wait_on(Wait::on([started.on()]))?;
+    let note = match started.ran(&woke) {
+        Some(ran) => format!("the job ran: {} after {} ms", ran.how, ran.ms),
+        None => String::from("the wait woke with the job still going"),
+    };
+    Ok(Outcome::Finished { note })
 }
 
 fn solve(cx: &mut Cx<'_>, unit: &Unit) -> Result<Outcome, Stop> {
@@ -128,7 +151,7 @@ fn solve_with(cx: &mut Cx<'_>, unit: &Unit, review: Review) -> Result<Outcome, S
             continues: continues.take(),
             silent_after: None,
         };
-        let (candidate, session) = match cx.session(&workspace, &ask)? {
+        let (candidate, session) = match cx.session_until_answered(&workspace, &ask, 2)? {
             Said::Done {
                 candidate, session, ..
             } => (candidate, session),

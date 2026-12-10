@@ -387,7 +387,7 @@ pub fn past_answers(conn: &Connection, words: &str) -> Result<Vec<Question>, Err
             found.push((matched, question));
         }
     }
-    found.sort_by(|one, other| other.0.cmp(&one.0));
+    found.sort_by_key(|(matched, _)| std::cmp::Reverse(*matched));
     Ok(found.into_iter().map(|(_, question)| question).collect())
 }
 

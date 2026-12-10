@@ -5,7 +5,7 @@ use std::time::Duration;
 use jiff::{SignedDuration, Timestamp};
 use jobs::{Ended, Job, JobId, Jobs, NoRoom, Policy, Request};
 use machines::Machine;
-use machines::job::{Event, State};
+use machines::job::State;
 use os::Os;
 use rusqlite::{OptionalExtension, params};
 use store::Store;
@@ -23,7 +23,15 @@ pub const TOOLS_SERVER: &str = "wf";
 pub const SUBMIT_TOOL: &str = "submit";
 pub const RUN_CHECK_TOOL: &str = "run_check";
 pub const READ_INPUTS_TOOL: &str = "read_inputs";
-pub const HARNESS_TOOLS: [&str; 3] = [SUBMIT_TOOL, RUN_CHECK_TOOL, READ_INPUTS_TOOL];
+pub const ASK_OWNER_TOOL: &str = "ask_owner";
+pub const PAST_ANSWERS_TOOL: &str = "past_answers";
+pub const HARNESS_TOOLS: [&str; 5] = [
+    SUBMIT_TOOL,
+    RUN_CHECK_TOOL,
+    READ_INPUTS_TOOL,
+    ASK_OWNER_TOOL,
+    PAST_ANSWERS_TOOL,
+];
 pub const SESSION_ACTOR: &str = "session";
 pub const DEFAULT_CHECK_WAIT: SignedDuration = SignedDuration::from_secs(540);
 pub const MAX_CHECK_WAIT: SignedDuration = SignedDuration::from_secs(1200);
@@ -469,9 +477,13 @@ fn follow(
             .or_insert_with(|| Stopwatch::since(clock, job.launched_at))
             .elapsed(clock);
         if job.state != State::Stopping && ran > check.time_limit {
-            runner
-                .jobs()
-                .stop(id, SESSION_ACTOR, &past_its_limit(check.time_limit), now)?;
+            runner.jobs().stop_past_limit(
+                id,
+                SESSION_ACTOR,
+                &past_its_limit(check.time_limit),
+                check.time_limit,
+                now,
+            )?;
         }
         let left = budget.left(clock);
         if left.is_zero() {
@@ -489,11 +501,7 @@ fn follow(
 }
 
 fn ended(runner: &mut CheckRunner<'_>, check: &RunCheck, job: &Job) -> Result<CheckRun, Error> {
-    let (_, transitions) = runner.jobs().show(job.id)?;
-    let stop = Event::Stop.to_string();
-    let stopped_past_limit = transitions.iter().any(|transition| {
-        transition.event == stop && transition.note == past_its_limit(check.time_limit)
-    });
+    let stopped_past_limit = jobs::stopped_past_limit(runner.store.sql(), job.id)?.is_some();
     let ending = job.ending.as_ref().map_or_else(
         || Ended::Lost {
             why: String::from("no ending recorded"),

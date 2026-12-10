@@ -293,6 +293,7 @@ impl Factory {
             },
             passed_env: self.passed_env(),
             prepare: self.prepare,
+            watched: lane::Watched::default(),
         };
         let clock_now = || clock.now();
         let lane_run = LaneRun {
@@ -518,6 +519,7 @@ impl Factory {
             settings: self.settings(lane::LANDER_HOLDER, Vec::new()),
             passed_env: self.passed_env(),
             prepare: self.prepare,
+            watched: lane::Watched::default(),
         };
         loop {
             let settled = lane::land_queue(&mut setup, self.lander, Mode::Once)?;

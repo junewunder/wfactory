@@ -188,6 +188,9 @@ mod tests {
         assert_eq!(asked.question, "Which API?");
         assert_eq!(asked.detail, "The docs name two.");
         assert!(asked.options.is_empty());
-        assert_eq!(OwnerQuestion::of_report(" \n").question, NEEDS_WITHOUT_WORDS);
+        assert_eq!(
+            OwnerQuestion::of_report(" \n").question,
+            NEEDS_WITHOUT_WORDS
+        );
     }
 }

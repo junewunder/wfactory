@@ -1053,3 +1053,71 @@ fn the_scheduled_function_does_not_file_a_function_an_open_child_already_writes(
         "a stuck child left open after its parent finished is not filed again beside it"
     );
 }
+
+#[test]
+fn a_unit_that_starts_a_job_lets_its_lane_work_others_while_it_runs_and_finishes_once_it_ends() {
+    let toy = Toy::new(&RIGHT);
+    toy.json(&[
+        "tracker",
+        "add",
+        "sleep a while",
+        "--kind",
+        toy::STARTS,
+        "--payload",
+        r#"{"seconds":20}"#,
+        "--priority",
+        "1",
+    ]);
+    toy.lane();
+    let mut transitions: Vec<(i64, i64, String, String)> = Vec::new();
+    for unit in toy.units() {
+        let id = unit["id"].as_i64().unwrap();
+        let shown = toy.json(&["tracker", "show", &id.to_string()]);
+        for transition in shown["transitions"].as_array().unwrap() {
+            transitions.push((
+                transition["id"].as_i64().unwrap(),
+                id,
+                transition["event"].as_str().unwrap().to_owned(),
+                transition["note"].as_str().unwrap().to_owned(),
+            ));
+        }
+    }
+    transitions.sort();
+    let events: Vec<(i64, &str)> = transitions
+        .iter()
+        .map(|(_, unit, event, _)| (*unit, event.as_str()))
+        .collect();
+    assert_eq!(
+        &events[..3],
+        [(3, "claim"), (3, "suspend"), (1, "claim")],
+        "{transitions:?}"
+    );
+    let handed_off = events
+        .iter()
+        .position(|event| *event == (1, "hand_off"))
+        .unwrap();
+    let resumed = events
+        .iter()
+        .position(|event| *event == (3, "resume"))
+        .unwrap();
+    assert!(
+        handed_off < resumed,
+        "the lane handed off another unit while the job ran: {transitions:?}"
+    );
+    let (.., last_event, note) = transitions
+        .iter()
+        .rfind(|(_, unit, ..)| *unit == 3)
+        .unwrap();
+    assert_eq!(last_event, "finish");
+    assert!(
+        note.starts_with("finished: the job ran: exit 0 after "),
+        "{note}"
+    );
+    toy.lander();
+    let states: Vec<Value> = toy
+        .units()
+        .iter()
+        .map(|unit| unit["state"].clone())
+        .collect();
+    assert_eq!(states, ["done", "done", "done"]);
+}

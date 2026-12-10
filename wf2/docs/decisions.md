@@ -72,7 +72,7 @@ The session ends by running `submit` with one of four outcomes (done, can't, nee
 
 ## Each session gets its own MCP server, scoped to its unit
 
-The session's Claude Code starts `<factory> mcp`, which reads the same variables as `submit`: it can only submit, run the checks and read the inputs of that one session. A shared server would take the unit as an argument the session could get wrong. Arguments are typed, the four outcomes an enum and the checks offered by name, because toy sessions ran the tests with arguments of their own. `run_check` writes no step, so the gate stays the only judge. No tool asks the owner and waits: a paused session is a new state, whose machine the owner sees first. Plain JSON-RPC over stdio, not `rmcp`: four methods need no async runtime.
+The session's Claude Code starts `<factory> mcp`, which reads the same variables as `submit`: it can only submit, run the checks and read the inputs of that one session. A shared server would take the unit as an argument the session could get wrong. Arguments are typed, the four outcomes an enum and the checks offered by name, because toy sessions ran the tests with arguments of their own. `run_check` writes no step, so the gate stays the only judge. A session asks the owner with `ask_owner` and does not wait: the session ends and its unit waits, below. Plain JSON-RPC over stdio, not `rmcp`: four methods need no async runtime.
 
 ## Landing is a push that must fast-forward
 
@@ -220,7 +220,7 @@ A session that stopped calling tools and writing sat out its whole time limit, 1
 
 ## Time limits run on a clock that stops with the machine
 
-A limit is a budget of work, and a sleeping machine does none. `Clock::awake` does not advance through a suspend (the monotonic clock), and a `Stopwatch` on it measures time limits, the submit grace, silence and `run_check`'s wait. What is stored or compared across processes stays on the wall clock: leases, rows' times, when a scheduled function is due, a job's launch timeout. A stopwatch for a job that began before its process saw it counts that earlier time on the wall clock, so a suspend nobody watched still counts. A check run is past its limit when its stop says so, not by comparing stored times, which a suspend stretches.
+A limit is a budget of work, and a sleeping machine does none. `Clock::awake` does not advance through a suspend (the monotonic clock), and a `Stopwatch` on it measures time limits, the submit grace, silence and `run_check`'s wait. What is stored or compared across processes stays on the wall clock: leases, rows' times, when a scheduled function is due, a job's launch timeout. A stopwatch for a job that began before its process saw it counts that earlier time on the wall clock, so a suspend nobody watched still counts. A job is past its limit when its stop says so, not by comparing stored times, which a suspend stretches.
 
 ## One run row says what should run, and one keeper per factory makes it so
 
@@ -341,3 +341,31 @@ Dropping work is the owner's call, unit by unit: a parent dropped by mistake mus
 ## A program that measures the tip asks for a tree at the tip
 
 A unit's work tree starts from its branch, which a later attempt finds again, so a measurement made in it reads the commit the first attempt started from. `cx.workspace_at_tip` makes a detached tree at the branch's tip as the step runs, keeping whatever an earlier tree left first, so a parent that measures after its children landed, and a measuring unit's second attempt, read the tip as it is then.
+
+## A program starts a job and comes back for it, and the job belongs to the unit
+
+`cx.start` launches a job as a journaled step and returns once it is launched; the program waits on it with `cx.wait_on` like anything else it waits on. wfactory 1's builds, test sweeps and nightly scores were polled by a session that held its lane the whole time (lesson 14 again): a lane never holds a wait and a session never sleeps on one, so a job that outlives the step that started it belongs to the unit, tagged by its attempt and step and found again by that tag on a replay. A job still running when its program ends is stopped before the unit settles, since nobody may come back for it.
+
+## A job a unit waits on still keeps its time limit
+
+Nobody may come back for a job past its limit, so its own limit ends it and the wait is over by that ending. Each lane's and the lander's tidy stops a started job past its limit, timed as check runs are: on the wall clock until a lane first sees it, then on a clock that stops with the machine. The stop records the limit on the job's stop transition, so whoever reads the ending, after a crash too, reads it as timed out and never as lost.
+
+## The stop time leaves a waited-on job running
+
+Stopping it would throw away hours of a score or a build to save nothing: a waiting unit holds no lane and runs no session, and its job has a limit of its own. `down` and the grace running out reach only the attempts lanes hold; the owner who wants a waited-on job gone stops it or parks its unit, and tidy then stops the jobs of an attempt no longer live. The cost: only lanes and landers tidy, so once the run has closed a waited-on job past its limit runs on until one starts again.
+
+## A started job builds in the folder kept for its lane, with no folder of its own
+
+A folder per started job would start each long build cold, which is what the kept folder exists to stop. So a started job runs in its unit's tree while its lane works on other units, and may build beside that lane's next unit; two builds in one folder wait on each other's lock, and a factory whose started jobs must not run beside its sessions or checks gives them a slot.
+
+## A session that asks the owner ends, and its unit waits for the answer
+
+A session held open for a day would hold a lane all that time and lose its place when the machine restarted. So `ask_owner` files the question and answers at once; the session finishes what does not depend on the answer and submits `needs`, and the program waits on the question as on anything else. The next session starts from the same tree with the answer in its prompt. Its context starts cold; a later change that continues an earlier session can warm it. A program that returns `needs` without waiting leaves its unit stuck, as before, and answering the question names that unit to requeue.
+
+## A session looks before it asks, and a question is asked once
+
+wfactory 1 had one question asked many times over, waking the overseer once for each lane that asked. So a session can search what the owner has already answered or withdrawn, by words in the title, detail and note, and a question whose title matches an open one, ignoring case, spacing and the closing mark, is not asked again: the session waits on the open one.
+
+## Which questions a session asked is a row per question, written as it asks
+
+The ids must reach the lane from the session's own server, a separate process that may restart, and a session that is told a question is already open asked nothing new, so the question's asker cannot say it. One `asked` row joins the session's step to each question, written in the transaction that files or finds it; the session's `needs` waits on exactly those rows. Every `needs` is a question: one submitted with nothing asked, as the command line's submit has no way to ask, files its report as a question with no options, so one path reads them all.

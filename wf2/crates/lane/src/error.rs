@@ -65,6 +65,8 @@ pub enum Error {
         "the program returned Stop::Suspended ({on}) though no wait suspended its unit: only cx.wait_on suspends, so pass its error up with ?"
     )]
     SuspendedWithoutWaiting { on: String },
+    #[error("a landing starts no job: start it before handing the candidate off")]
+    LandingStartsNoJob,
     #[error("this session's unit has moved on: nothing was recorded")]
     MovedOn,
     #[error("a review does not ask the owner: its verdict is pass or fix")]

@@ -1,6 +1,7 @@
 use tracker::{CandidateId, HandOff, Tracker};
 
 use crate::check::{Check, Checked};
+use crate::start::StopAndWait;
 use crate::workspace::Workspace;
 use crate::{Cx, Error, Stop, candidate_ref};
 
@@ -39,6 +40,14 @@ impl Cx<'_> {
             }
             .into());
         }
+        StopAndWait {
+            store: self.store,
+            os: self.os,
+            clock: self.clock,
+            poll: self.settings.poll,
+            stop_timeout: self.settings.stop_timeout,
+        }
+        .started_jobs_of(self.unit.id, self.attempt)?;
         let pinned = candidate_ref(self.unit.id, self.attempt);
         git.run(&self.repo.root, &["update-ref", &pinned, checked.commit()])
             .map_err(Error::from)?;

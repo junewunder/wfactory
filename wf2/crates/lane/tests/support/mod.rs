@@ -72,6 +72,7 @@ pub struct SessionPlan {
     pub copies: Vec<(String, String)>,
     pub renames: Vec<(String, String)>,
     pub removes: Vec<String>,
+    pub asks: Vec<lane::OwnerQuestion>,
     pub submits: Vec<(Submitted, String)>,
     pub then: Vec<Observed>,
     pub output: Option<String>,
@@ -196,6 +197,7 @@ impl Harness {
             ),
             passed_env: BTreeMap::from([(String::from("PATH"), String::from("/usr/bin"))]),
             prepare: None,
+            watched: lane::Watched::default(),
         }
     }
 
@@ -351,6 +353,18 @@ fn act(plan: &SessionPlan, spec: &JobSpec, db: &Path, now: Timestamp) {
     )
     .unwrap();
     let var = |name: &str| spec.env[name].clone();
+    for asked in &plan.asks {
+        let mut store = Store::open(db, Uuid::from_u128(STORE_ID)).unwrap();
+        lane::ask_owner(
+            &mut store,
+            tracker::UnitId(var("WF_UNIT").parse().unwrap()),
+            var("WF_ATTEMPT").parse().unwrap(),
+            var("WF_EFFECT").parse().unwrap(),
+            asked,
+            now,
+        )
+        .unwrap();
+    }
     for (outcome, report) in &plan.submits {
         let mut store = Store::open(db, Uuid::from_u128(STORE_ID)).unwrap();
         lane::submit(

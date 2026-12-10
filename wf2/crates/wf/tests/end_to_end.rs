@@ -754,3 +754,48 @@ fn show_lists_a_units_children_and_names_a_childs_parent_and_drop_names_the_chil
     let parked = text(wf(state_dir, &["tracker", "park", "3", "--note", "later"]));
     assert_eq!(parked, "unit 3: parked (attempt 0)\n");
 }
+
+#[test]
+fn answering_what_a_stuck_unit_asked_names_the_unit_to_requeue() {
+    let temp = tempfile::tempdir().unwrap();
+    let state_dir = temp.path();
+    wf(state_dir, &["tracker", "add", "Paint the shed"]);
+    wf(state_dir, &["tracker", "claim", "--holder", "lane"]);
+    rusqlite::Connection::open(state_dir.join("state.db"))
+        .unwrap()
+        .execute(
+            "INSERT INTO effect (unit, attempt, seq, kind, input, started_at) VALUES (1, 1, 1, 'session', '{}', 0)",
+            [],
+        )
+        .unwrap();
+    let submitted = Command::new(env!("CARGO_BIN_EXE_wf"))
+        .args(["submit", "--outcome", "needs", "--report", "Which colour?"])
+        .env("WF_STATE_DIR", state_dir)
+        .env("WF_UNIT", "1")
+        .env("WF_ATTEMPT", "1")
+        .env("WF_EFFECT", "1")
+        .output()
+        .unwrap();
+    assert!(submitted.status.success(), "{submitted:?}");
+    wf(
+        state_dir,
+        &[
+            "tracker",
+            "escalate",
+            "1",
+            "--attempt",
+            "1",
+            "--reason",
+            "needs: Which colour?",
+        ],
+    );
+    let answered =
+        String::from_utf8(wf(state_dir, &["tracker", "answer", "q:1", "--note", "green"]).stdout)
+            .unwrap();
+    assert!(
+        answered.ends_with(
+            ": green\nunit 1 \"Paint the shed\" asked this and is stuck: `tracker requeue 1` runs it again with the answer\n"
+        ),
+        "{answered}"
+    );
+}

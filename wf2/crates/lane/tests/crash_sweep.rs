@@ -846,3 +846,165 @@ fn a_crash_at_every_clock_read_of_a_program_that_files_two_children_and_waits_en
     }
     println!("family crash sweep: {n} clock reads: {crashed_in:?}");
 }
+
+fn start_wait_and_finish(cx: &mut Cx<'_>, _unit: &Unit) -> Result<Outcome, Stop> {
+    let workspace = cx.workspace()?;
+    let started = cx.start(
+        &workspace,
+        lane::Run {
+            name: String::from("score"),
+            command: vec![String::from("score")],
+            time_limit: jiff::SignedDuration::from_mins(30),
+            memory_max: None,
+            memory_needed: None,
+            slots: Vec::new(),
+        },
+    )?;
+    let woke = cx.wait_on(lane::Wait::on([started.on()]))?;
+    Ok(Outcome::Finished {
+        note: format!("score {}", started.ran(&woke).unwrap().how),
+    })
+}
+
+fn starting_world() -> Harness {
+    let harness = Harness::new();
+    Tracker::new(&mut harness.store())
+        .add(
+            "score the build",
+            "",
+            "starts",
+            lane::Clock::now(&*harness.clock),
+        )
+        .unwrap();
+    harness.check_ends(
+        "score",
+        vec![
+            os::Observed::Running { pid: 7 },
+            os::Observed::Running { pid: 7 },
+            os::Observed::Running { pid: 7 },
+            exited(0),
+        ],
+    );
+    harness
+}
+
+fn work_starting(harness: &Harness, clock: &dyn lane::Clock) -> Result<usize, lane::Error> {
+    let mut store = harness.store();
+    Ok(lane::work(
+        &mut harness.setup_on(&mut store, &harness.worker, clock),
+        &Programs::new().with("starts", start_wait_and_finish),
+        Mode::UntilEmpty,
+    )?
+    .len())
+}
+
+fn starting_laws(harness: &Harness, expected: &str) -> Result<(), String> {
+    let starts = support::starts_of(harness, "score").len();
+    if starts != 1 {
+        return Err(format!("the score was started {starts} times"));
+    }
+    let jobs: Vec<String> = harness
+        .sql()
+        .prepare("SELECT state FROM job")
+        .unwrap()
+        .query_map([], |row| row.get(0))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap();
+    if jobs != ["exited"] {
+        return Err(format!("the job rows are {jobs:?}"));
+    }
+    let unit = Tracker::new(&mut harness.store())
+        .show(UnitId(1))
+        .unwrap()
+        .0;
+    if (unit.state, unit.attempt) != (State::Done, 1) {
+        return Err(format!(
+            "the unit is {} at attempt {}",
+            unit.state, unit.attempt
+        ));
+    }
+    let note: String = harness
+        .sql()
+        .query_row(
+            "SELECT note FROM transition WHERE machine = 'unit' AND event = 'finish'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    if note != expected {
+        return Err(format!("the unit finished with {note:?}, not {expected:?}"));
+    }
+    let effects = support::effects(harness);
+    if effects
+        .iter()
+        .any(|(attempt, .., finished)| *attempt != 1 || !finished)
+    {
+        return Err(format!("the journal is {effects:?}"));
+    }
+    Ok(())
+}
+
+fn start_window(harness: &Harness) -> &'static str {
+    let start: Option<bool> = harness
+        .sql()
+        .query_row(
+            "SELECT result IS NOT NULL FROM effect WHERE kind = 'start'",
+            [],
+            |row| row.get(0),
+        )
+        .ok();
+    let launched = !support::starts_of(harness, "score").is_empty();
+    let suspended = unit_events(harness)
+        .iter()
+        .any(|(_, event)| event == "suspend");
+    match (start, launched, suspended) {
+        (None, ..) => "before the start",
+        (Some(false), false, _) => "after the start's row, before its job is launched",
+        (Some(false), true, _) => "after the launch, before the start's result is written",
+        (Some(true), _, false) => "after the start, before the suspend",
+        (Some(true), _, true) => "after the suspend",
+    }
+}
+
+#[test]
+fn a_crash_at_every_clock_read_of_a_program_that_starts_a_job_and_waits_starts_it_once() {
+    quiet_crashes();
+    let baseline = starting_world();
+    let counting = panic_at(&baseline, None);
+    work_starting(&baseline, &counting).unwrap();
+    let events: Vec<String> = unit_events(&baseline)
+        .into_iter()
+        .map(|(_, event)| event)
+        .collect();
+    assert_eq!(events, ["claim", "suspend", "resume", "finish"]);
+    let expected = "finished: score exit 0";
+    starting_laws(&baseline, expected).unwrap();
+    let n = counting.calls.load(Ordering::SeqCst);
+    let mut crashed_in = BTreeSet::new();
+    let mut failures = Vec::new();
+    for k in 0..n {
+        let harness = starting_world();
+        let crashing = panic_at(&harness, Some(k));
+        let crashed = catch_unwind(AssertUnwindSafe(|| work_starting(&harness, &crashing)));
+        assert!(crashed.is_err(), "clock read {k} of {n} did not crash");
+        let at = start_window(&harness);
+        crashed_in.insert(at);
+        let checked = match work_starting(&harness, &*harness.clock) {
+            Ok(_) => starting_laws(&harness, expected),
+            Err(error) => Err(format!("the resumed run failed: {error}")),
+        };
+        if let Err(why) = checked {
+            failures.push(format!("crash at clock read {k} of {n}, {at}: {why}"));
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+    for at in [
+        "after the start's row, before its job is launched",
+        "after the launch, before the start's result is written",
+        "after the start, before the suspend",
+    ] {
+        assert!(crashed_in.contains(at), "no crash {at}: {crashed_in:?}");
+    }
+    println!("starting crash sweep: {n} clock reads: {crashed_in:?}");
+}

@@ -61,6 +61,10 @@ pub enum Stands {
     JobEnded {
         ending: jobs::Ending,
         output: PathBuf,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        past_its_limit: Option<SignedDuration>,
+        #[serde(default)]
+        ms: i64,
     },
     Stalled {
         state: StalledIn,
@@ -109,7 +113,17 @@ impl Display for Stands {
             ),
             Stands::Answered { option: None, note } => write!(f, "answered{}", said(note)),
             Stands::Withdrawn { note } => write!(f, "withdrawn{}", said(note)),
-            Stands::JobEnded { ending, output } => {
+            Stands::JobEnded {
+                past_its_limit: Some(limit),
+                output,
+                ending,
+                ..
+            } if !matches!(ending.ended, jobs::Ended::Exited { .. }) => write!(
+                f,
+                "ran past its limit of {limit:#}, output in {}",
+                output.display()
+            ),
+            Stands::JobEnded { ending, output, .. } => {
                 write!(f, "ended, {}, output in {}", ending.ended, output.display())
             }
             Stands::Stalled { state, note } => write!(f, "{state}{}", said(note)),
@@ -351,6 +365,11 @@ fn standing(conn: &Connection, on: &On) -> Result<Standing, Error> {
                         cpu_ns: None,
                     }),
                     output: job.spec.output.clone(),
+                    past_its_limit: jobs::stopped_past_limit(conn, *id)?,
+                    ms: job.ended_at.map_or(0, |ended| {
+                        i64::try_from(ended.duration_since(job.launched_at).as_millis())
+                            .unwrap_or(i64::MAX)
+                    }),
                 }
             } else {
                 Stands::Going {

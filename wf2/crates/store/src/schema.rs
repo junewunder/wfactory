@@ -656,6 +656,26 @@ mod tests {
     }
 
     #[test]
+    fn what_a_session_asked_is_kept_as_asked() {
+        let (_dir, conn) = fresh();
+        conn.execute_batch(
+            "INSERT INTO effect (unit, attempt, seq, kind, input, started_at) VALUES (1, 1, 0, 'session', '{}', 0);
+             INSERT INTO asked (effect, question) VALUES (1, 1);",
+        )
+        .unwrap();
+        let kept = "a session that asked a question stays its asker";
+        assert!(refused(&conn, "UPDATE asked SET question = 2").contains(kept));
+        assert!(refused(&conn, "DELETE FROM asked").contains(kept));
+        assert!(
+            refused(&conn, "INSERT INTO asked (effect, question) VALUES (1, 1)").contains("UNIQUE")
+        );
+        assert!(
+            refused(&conn, "INSERT INTO asked (effect, question) VALUES (1, 9)")
+                .contains("FOREIGN KEY")
+        );
+    }
+
+    #[test]
     fn a_question_is_resolved_once_with_its_note_and_never_changed_again() {
         let (_dir, conn) = fresh();
         assert!(
