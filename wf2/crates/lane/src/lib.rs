@@ -1,6 +1,7 @@
 #![deny(clippy::print_stdout, clippy::print_stderr)]
 
 mod add_unit;
+mod ask_owner;
 mod blame;
 mod check;
 mod claude;
@@ -39,6 +40,10 @@ use store::Store;
 use tracker::{CandidateId, Claim, Unit, UnitId};
 
 pub use crate::add_unit::LANDING_FILES_NO_UNITS;
+pub use crate::ask_owner::{
+    ANSWERS_HEARD, NEEDS_WITHOUT_WORDS, OwnerQuestion, answer_in_words, ask_owner, past_answers,
+    with_answers,
+};
 pub use crate::check::{
     Check, Checked, Findings, Judged, MAY_CHANGE_CHECK, MayChange, NO_CHECKS, NOT_AT_CANDIDATE,
     RunCheck, Verdict, outside_what_it_may_change, verdict_of,
@@ -84,10 +89,10 @@ pub use crate::start::{
 };
 pub use crate::submit::{Submitted, Submitter, submit};
 pub use crate::tools::{
-    CheckRun, CheckRunner, DEFAULT_CHECK_WAIT, HARNESS_TOOLS, MAX_CHECK_WAIT, READ_INPUTS_TOOL,
-    RESTARTED, RUN_CHECK_TOOL, RunAsk, SESSION_ACTOR, SESSION_ENDED, SESSION_SUBMITTED,
-    SUBMIT_TOOL, SessionScope, TOOLS_SERVER, Unanswered, all_served_tools, past_its_limit,
-    served_name, session_scope,
+    ASK_OWNER_TOOL, CheckRun, CheckRunner, DEFAULT_CHECK_WAIT, HARNESS_TOOLS, MAX_CHECK_WAIT,
+    PAST_ANSWERS_TOOL, READ_INPUTS_TOOL, RESTARTED, RUN_CHECK_TOOL, RunAsk, SESSION_ACTOR,
+    SESSION_ENDED, SESSION_SUBMITTED, SUBMIT_TOOL, SessionScope, TOOLS_SERVER, Unanswered,
+    all_served_tools, past_its_limit, served_name, session_scope,
 };
 pub use crate::usage::{
     DEFAULT_PAUSE_BELOW, LIMIT_WAIT, LimitHit, Pause, RateLimits, Reading, USAGE_FILE,

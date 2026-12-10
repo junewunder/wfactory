@@ -49,6 +49,7 @@ fn each_submitted_outcome_is_said_with_its_report() {
             "which locale?",
             Said::Needs {
                 question: String::from("which locale?"),
+                asked: vec![tracker::QuestionId(1)],
                 session: session_of_the_first_step(),
             },
         ),

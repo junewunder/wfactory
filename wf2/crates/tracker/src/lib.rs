@@ -32,7 +32,10 @@ pub use crate::children::{
 };
 pub use crate::error::Error;
 pub use crate::probes::{Probe, ProbeFn, ProbeRan, Probes, STILL_BEING_ASKED, refuse_unregistered};
-pub use crate::questions::answers;
+pub use crate::questions::{
+    Asked, answers, ask_in_session, asked_in, insert_question, load_question, log_question_added,
+    past_answers, same_question,
+};
 pub use crate::runs::{
     DEFAULT_GRACE, LANE_HOLDER_PREFIX, LeftDown, Opened, Run, RunId, Runs, StopsClaiming, Up,
     counted_attempts, lane_holder, lane_of_holder, median_finished_attempt, not_counted,

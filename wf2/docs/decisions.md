@@ -72,7 +72,7 @@ The session ends by running `submit` with one of four outcomes (done, can't, nee
 
 ## Each session gets its own MCP server, scoped to its unit
 
-The session's Claude Code starts `<factory> mcp`, which reads the same variables as `submit`: it can only submit, run the checks and read the inputs of that one session. A shared server would take the unit as an argument the session could get wrong. Arguments are typed, the four outcomes an enum and the checks offered by name, because toy sessions ran the tests with arguments of their own. `run_check` writes no step, so the gate stays the only judge. No tool asks the owner and waits: a paused session is a new state, whose machine the owner sees first. Plain JSON-RPC over stdio, not `rmcp`: four methods need no async runtime.
+The session's Claude Code starts `<factory> mcp`, which reads the same variables as `submit`: it can only submit, run the checks, read the inputs, and ask the owner or search past answers, for that one session. A shared server would take the unit as an argument the session could get wrong. Arguments are typed, the four outcomes an enum and the checks offered by name, because toy sessions ran the tests with arguments of their own. `run_check` writes no step, so the gate stays the only judge. A session asks the owner with `ask_owner` and does not wait: the session ends and its unit waits, below. Plain JSON-RPC over stdio, not `rmcp`: a handful of methods needs no async runtime.
 
 ## Landing is a push that must fast-forward
 
@@ -369,3 +369,15 @@ A wait still keeps no row of its own: what a unit waits on is its step's input. 
 ## Probes run in a built-in scheduled function, and a polling lane runs those
 
 So a probe gets what a scheduled function has: one lane at a time, its own process, stopped past its interval, so a probe that hangs holds no lane. It runs at the shortest probe's interval and asks each probe no more often than its own, least recently asked first. A probe is marked as being asked before it is, so one stopped mid-answer shows that in `tracker show` and waits its interval instead of starving the probes after it. A lane polling a queue that only a probe or a time can move would never reach the loop that runs scheduled functions, so a lane runs whatever is due between polls.
+
+## A session that asks the owner ends, and its unit waits for the answer
+
+A session held open for a day would hold a lane all that time and lose its place when the machine restarted. So `ask_owner` files the question and answers at once; the session finishes what does not depend on the answer and submits `needs`, and the program waits on the question as on anything else. The next session starts from the same tree with the answer in its prompt. Its context starts cold; a later change that continues an earlier session can warm it. A program that returns `needs` without waiting leaves its unit stuck, as before, and answering the question names that unit to requeue.
+
+## A session looks before it asks, and a question is asked once
+
+wfactory 1 had one question asked many times over, waking the overseer once for each lane that asked. So a session can search what the owner has already answered or withdrawn, by words in the title, detail and note, and a question whose title matches an open one, ignoring case, spacing and the closing mark, is not asked again: the session waits on the open one.
+
+## Which questions a session asked is a row per question, written as it asks
+
+The ids must reach the lane from the session's own server, a separate process that may restart, and a session that is told a question is already open asked nothing new, so the question's asker cannot say it. One `asked` row joins the session's step to each question, written in the transaction that files or finds it; the session's `needs` waits on exactly those rows. Every `needs` is a question: one submitted with nothing asked, as the command line's submit has no way to ask, files its report as a question with no options, so one path reads them all.

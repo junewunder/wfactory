@@ -151,7 +151,7 @@ fn solve_with(cx: &mut Cx<'_>, unit: &Unit, review: Review) -> Result<Outcome, S
             continues: continues.take(),
             silent_after: None,
         };
-        let (candidate, session) = match cx.session(&workspace, &ask)? {
+        let (candidate, session) = match cx.session_until_answered(&workspace, &ask, 2)? {
             Said::Done {
                 candidate, session, ..
             } => (candidate, session),

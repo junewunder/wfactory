@@ -23,7 +23,15 @@ pub const TOOLS_SERVER: &str = "wf";
 pub const SUBMIT_TOOL: &str = "submit";
 pub const RUN_CHECK_TOOL: &str = "run_check";
 pub const READ_INPUTS_TOOL: &str = "read_inputs";
-pub const HARNESS_TOOLS: [&str; 3] = [SUBMIT_TOOL, RUN_CHECK_TOOL, READ_INPUTS_TOOL];
+pub const ASK_OWNER_TOOL: &str = "ask_owner";
+pub const PAST_ANSWERS_TOOL: &str = "past_answers";
+pub const HARNESS_TOOLS: [&str; 5] = [
+    SUBMIT_TOOL,
+    RUN_CHECK_TOOL,
+    READ_INPUTS_TOOL,
+    ASK_OWNER_TOOL,
+    PAST_ANSWERS_TOOL,
+];
 pub const SESSION_ACTOR: &str = "session";
 pub const DEFAULT_CHECK_WAIT: SignedDuration = SignedDuration::from_secs(540);
 pub const MAX_CHECK_WAIT: SignedDuration = SignedDuration::from_secs(1200);

@@ -9,11 +9,14 @@ use crate::check::RunCheck;
 use crate::claude::PermissionMode;
 use crate::gather::{Gathered, read_first_section};
 use crate::submit::Submitted;
-use crate::tools::{READ_INPUTS_TOOL, RUN_CHECK_TOOL, SUBMIT_TOOL, served_name};
+use crate::tools::{
+    ASK_OWNER_TOOL, PAST_ANSWERS_TOOL, READ_INPUTS_TOOL, RUN_CHECK_TOOL, SUBMIT_TOOL, served_name,
+};
 use crate::usage::{RateLimits, USAGE_LIMIT_ENDED, take_limit_hit};
 use crate::wait::{Launch, Waited, Watch, ended_in_words};
 use crate::workspace::Workspace;
 use crate::{Cx, Error, Stop};
+use tracker::QuestionId;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Ask {
@@ -110,6 +113,7 @@ pub enum Said {
     },
     Needs {
         question: String,
+        asked: Vec<QuestionId>,
         session: SessionRef,
     },
     HandsBack {
@@ -148,12 +152,25 @@ impl Said {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "said", rename_all = "snake_case")]
 enum SaidRecord {
-    Done { commit: String, report: String },
-    Cant { why: String },
-    Needs { question: String },
-    HandsBack { why: String },
+    Done {
+        commit: String,
+        report: String,
+    },
+    Cant {
+        why: String,
+    },
+    Needs {
+        question: String,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        asked: Vec<QuestionId>,
+    },
+    HandsBack {
+        why: String,
+    },
     Silent,
-    Lost { how: String },
+    Lost {
+        how: String,
+    },
 }
 
 impl SaidRecord {
@@ -165,7 +182,11 @@ impl SaidRecord {
                 session,
             },
             SaidRecord::Cant { why } => Said::Cant { why, session },
-            SaidRecord::Needs { question } => Said::Needs { question, session },
+            SaidRecord::Needs { question, asked } => Said::Needs {
+                question,
+                asked,
+                session,
+            },
             SaidRecord::HandsBack { why } => Said::HandsBack { why, session },
             SaidRecord::Silent => Said::Silent,
             SaidRecord::Lost { how } => Said::Lost { how },
@@ -189,7 +210,7 @@ impl SaidRecord {
         match self {
             SaidRecord::Done { report: text, .. }
             | SaidRecord::Cant { why: text }
-            | SaidRecord::Needs { question: text }
+            | SaidRecord::Needs { question: text, .. }
             | SaidRecord::HandsBack { why: text }
             | SaidRecord::Lost { how: text } => text,
             SaidRecord::Silent => "",
@@ -405,7 +426,7 @@ When you are finished, end the session by calling the `submit` tool ({submit_too
 - `needs` if the owner must decide something first; `report` is the question.
 - `hands_back` if it should be tried again later; `report` says why.
 Submitting ends the session: once you have submitted, do nothing more and stop. A session still running after it submitted is stopped.
-{checks}{inputs}Do not commit: the harness commits the work tree.";
+{ask}{checks}{inputs}Do not commit: the harness commits the work tree.";
 
 pub fn shell_join(words: &[String]) -> String {
     words
@@ -424,6 +445,14 @@ pub fn shell_join(words: &[String]) -> String {
         })
         .collect::<Vec<_>>()
         .join(" ")
+}
+
+fn ask_line() -> String {
+    format!(
+        "If the owner must decide something, look first with `past_answers` ({}) for an answer already given, then ask with `ask_owner` ({}), finish what does not depend on the answer, and submit `needs`: the work tree is kept for when the answer comes.\n",
+        served_name(PAST_ANSWERS_TOOL),
+        served_name(ASK_OWNER_TOOL)
+    )
 }
 
 pub fn prompt_with_tools_footer(prompt: &str, ask: &Ask) -> String {
@@ -453,6 +482,7 @@ pub fn prompt_with_tools_footer(prompt: &str, ask: &Ask) -> String {
         "{prompt}{}",
         TOOLS_FOOTER
             .replace("{submit_tool}", &served_name(SUBMIT_TOOL))
+            .replace("{ask}", &ask_line())
             .replace("{checks}", &checks)
             .replace("{inputs}", &inputs)
     )
@@ -545,7 +575,11 @@ impl Cx<'_> {
                 }
             }
             Some((Submitted::Cant, why)) => SaidRecord::Cant { why },
-            Some((Submitted::Needs, question)) => SaidRecord::Needs { question },
+            Some((Submitted::Needs, question)) => SaidRecord::Needs {
+                question,
+                asked: tracker::asked_in(self.store.sql(), in_flight.effect)
+                    .map_err(Error::from)?,
+            },
             Some((Submitted::HandsBack, why)) => SaidRecord::HandsBack { why },
             Some((other @ (Submitted::Pass | Submitted::Fix), report)) => SaidRecord::Lost {
                 how: format!(
@@ -859,6 +893,11 @@ mod tests {
         );
         assert!(prompt.contains("poll it with sleep"), "{prompt}");
         assert!(prompt.contains("Submitting ends the session"), "{prompt}");
+        assert!(
+            prompt.contains("look first with `past_answers` (mcp__wf__past_answers)")
+                && prompt.contains("ask with `ask_owner` (mcp__wf__ask_owner)"),
+            "{prompt}"
+        );
         assert!(!prompt.contains("--outcome"));
         assert!(!prompt.contains('{'), "{prompt}");
         ask.may_run.clear();
@@ -880,6 +919,10 @@ mod tests {
         );
         assert!(prompt.contains("--outcome hands-back"));
         assert!(prompt.contains("Submitting ends the session"), "{prompt}");
+        assert!(
+            !prompt.contains("ask_owner"),
+            "no tool to ask with: {prompt}"
+        );
         assert!(prompt.contains("Do not commit: the harness commits the work tree."));
         assert!(!prompt.contains("{submit}"));
     }

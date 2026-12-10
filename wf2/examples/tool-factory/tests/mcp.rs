@@ -225,7 +225,17 @@ fn the_tools_listed_are_submit_the_sessions_checks_its_inputs_and_the_factorys_o
         .iter()
         .map(|tool| tool["name"].as_str().unwrap())
         .collect();
-    assert_eq!(names, ["submit", "run_check", "read_inputs", "count_lines"]);
+    assert_eq!(
+        names,
+        [
+            "submit",
+            "run_check",
+            "read_inputs",
+            "past_answers",
+            "ask_owner",
+            "count_lines"
+        ]
+    );
     assert_eq!(
         tools[0]["inputSchema"]["properties"]["outcome"]["enum"],
         json!(["done", "cant", "needs", "hands_back"])
@@ -459,10 +469,9 @@ fn an_unknown_tool_or_method_and_a_line_that_is_not_json_are_protocol_errors() {
     let unknown = mcp.request("tools/call", json!({"name": "rm_rf", "arguments": {}}));
     assert_eq!(unknown["error"]["code"], -32602);
     assert!(
-        unknown["error"]["message"]
-            .as_str()
-            .unwrap()
-            .contains(r#"["submit","run_check","read_inputs","count_lines"]"#),
+        unknown["error"]["message"].as_str().unwrap().contains(
+            r#"["submit","run_check","read_inputs","past_answers","ask_owner","count_lines"]"#
+        ),
         "{unknown}"
     );
     let method = mcp.request("resources/list", json!({}));
@@ -538,6 +547,128 @@ fn a_long_check_answers_still_running_is_attached_to_by_the_next_call_and_restar
 }
 
 #[test]
+fn a_session_finds_a_past_answer_by_a_word_in_its_note_and_asks_an_open_question_only_once() {
+    let session = Session::new();
+    let owner = |args: &[&str]| {
+        let done = factory(&session.state_dir, args);
+        assert!(done.status.success(), "{done:?}");
+    };
+    owner(&[
+        "tracker",
+        "question",
+        "add",
+        "Count hyphenated words as one?",
+    ]);
+    owner(&[
+        "tracker",
+        "answer",
+        "q:1",
+        "--note",
+        "yes: dictionaries list them as one entry",
+    ]);
+    owner(&["tracker", "question", "add", "Which locale for dates?"]);
+    let mut mcp = session.mcp(1);
+    let (refused, text) = mcp.call("past_answers", json!({"words": "dictionaries"}));
+    assert!(!refused, "{text}");
+    assert!(
+        text.starts_with("q:1 \"Count hyphenated words as one?\": answered at ")
+            && text.ends_with(": yes: dictionaries list them as one entry"),
+        "{text}"
+    );
+    let (_, none) = mcp.call("past_answers", json!({"words": "locale"}));
+    assert_eq!(
+        none, "no answered or withdrawn question matches \"locale\"",
+        "an open question is not a past answer"
+    );
+
+    let (refused, text) = mcp.call(
+        "ask_owner",
+        json!({
+            "question": "Count numbers as words?",
+            "detail": "The notes have dates like 2024-01-02.",
+            "options": [
+                {"key": "yes", "label": "Count them", "changes": "dates count as one word"},
+                {"key": "no", "label": "Skip them", "changes": "only letters count"}
+            ],
+            "default": "no"
+        }),
+    );
+    assert!(!refused, "{text}");
+    assert!(text.starts_with("asked the owner q:3 \"Count numbers as words?\". Finish what does not depend on the answer, then submit needs"), "{text}");
+    let (refused, text) = mcp.call("ask_owner", json!({"question": "which locale for dates"}));
+    assert!(!refused, "{text}");
+    assert!(
+        text.starts_with("not asked again: q:2 \"Which locale for dates?\" already asks this"),
+        "{text}"
+    );
+    let (refused, text) = mcp.call(
+        "ask_owner",
+        json!({"question": "Pick one", "options": [{"key": "only", "label": "Only", "changes": "x"}]}),
+    );
+    assert!(refused, "{text}");
+    assert!(
+        text.contains("the one option only leaves nothing to choose"),
+        "{text}"
+    );
+    let questions: i64 = session
+        .sql()
+        .query_row("SELECT count(*) FROM question", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(questions, 3, "the open question was not asked again");
+
+    let (refused, text) = mcp.call(
+        "submit",
+        json!({"outcome": "needs", "report": "numbers and the locale"}),
+    );
+    assert!(!refused, "{text}");
+    assert_eq!(
+        text,
+        "recorded needs for unit 1 at attempt 1, asking the owner q:3 \"Count numbers as words?\", q:2 \"Which locale for dates?\": the session is over, so stop now"
+    );
+}
+
+#[test]
+fn a_needs_submitted_from_the_command_line_files_its_report_as_a_question() {
+    let session = Session::new();
+    let cli = Command::new(FACTORY)
+        .args([
+            "submit",
+            "--outcome",
+            "needs",
+            "--report",
+            "Which locale for dates?\nThe notes mix two.",
+        ])
+        .env("WF_STATE_DIR", &session.state_dir)
+        .env("WF_UNIT", "1")
+        .env("WF_ATTEMPT", "1")
+        .env("WF_EFFECT", "2")
+        .output()
+        .unwrap();
+    assert!(cli.status.success(), "{cli:?}");
+    assert_eq!(
+        String::from_utf8(cli.stdout).unwrap(),
+        "recorded needs for unit 1 at attempt 1, asking the owner q:1 \"Which locale for dates?\": the session is over, so stop now\n"
+    );
+    let asked: (String, String, i64, i64) = session
+        .sql()
+        .query_row(
+            "SELECT title, detail, asked_by_unit, (SELECT effect FROM asked WHERE question = question.id) FROM question",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+        )
+        .unwrap();
+    assert_eq!(
+        asked,
+        (
+            String::from("Which locale for dates?"),
+            String::from("The notes mix two."),
+            1,
+            2
+        )
+    );
+}
+
+#[test]
 fn a_reviews_server_offers_a_submit_of_pass_or_fix_only() {
     let session = Session::new();
     let review = ReviewAsk {
@@ -568,6 +699,12 @@ fn a_reviews_server_offers_a_submit_of_pass_or_fix_only() {
         tools[0]["inputSchema"]["properties"]["outcome"]["enum"],
         json!(["pass", "fix"])
     );
+    let asked = mcp.request(
+        "tools/call",
+        json!({"name": "ask_owner", "arguments": {"question": "Is this right?"}}),
+    );
+    let refusal = asked["error"]["message"].as_str().unwrap();
+    assert!(refusal.contains("no tool named \"ask_owner\""), "{refusal}");
     let (refused, text) = mcp.call("submit", json!({"outcome": "done", "report": "x"}));
     assert!(refused, "{text}");
     assert!(

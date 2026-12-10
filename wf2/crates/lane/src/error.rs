@@ -69,6 +69,8 @@ pub enum Error {
     LandingStartsNoJob,
     #[error("this session's unit has moved on: nothing was recorded")]
     MovedOn,
+    #[error("a review does not ask the owner: its verdict is pass or fix")]
+    ReviewDoesNotAsk,
     #[error("{name:?} is not a check this session may run: run_check's check is one of: {names}")]
     NotMayRun { name: String, names: String },
     #[error("{outcome} is not how a {step} ends: submit one of {offered}")]
