@@ -365,7 +365,12 @@ pub fn file_unwritten(hand: &mut wf::Hand<'_>) -> Result<(), String> {
             .filter(|unit| unit.key.as_deref() == Some(key.as_str()))
             .max_by_key(|unit| unit.id)
             .is_some_and(|unit| unit.state == wf::UnitState::Dropped);
-        if dropped_last {
+        let open_under_another_key = units.iter().any(|unit| {
+            unit.key.as_deref() != Some(key.as_str())
+                && !matches!(unit.state, wf::UnitState::Done | wf::UnitState::Dropped)
+                && unit.payload.get("function").and_then(wf::Value::as_str) == Some(name.as_str())
+        });
+        if dropped_last || open_under_another_key {
             continue;
         }
         let body = FUNCTIONS

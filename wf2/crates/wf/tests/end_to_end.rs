@@ -721,6 +721,11 @@ fn show_lists_a_units_children_and_names_a_childs_parent_and_drop_names_the_chil
             "can't",
         ],
     );
+    let parked = text(wf(state_dir, &["tracker", "park", "1", "--note", "wait"]));
+    assert_eq!(
+        parked,
+        "unit 1: parked (attempt 1)\n2 children are still open, left as they are:\n  unit 3 \"part b\" (queued), key b\n  unit 4 \"part c\" (queued), key c\n"
+    );
     let dropped = text(wf(
         state_dir,
         &["tracker", "drop", "1", "--note", "not after all"],

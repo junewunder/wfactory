@@ -293,3 +293,34 @@ fn a_measuring_units_second_attempt_measures_the_tip_as_it_is_then() {
         );
     }
 }
+
+#[test]
+fn an_attempt_that_asks_for_both_kinds_of_tree_is_stopped_naming_both() {
+    let harness = Harness::new();
+    for (first, then) in [
+        ("workspace", "workspace_at_tip"),
+        ("workspace_at_tip", "workspace"),
+    ] {
+        let claim = harness.claim("measure, then work");
+        let mut store = harness.store();
+        let mut setup = harness.setup(&mut store, &harness.worker);
+        let mut cx = Cx::new(&mut setup, &claim);
+        let tree = |cx: &mut Cx<'_>, kind: &str| match kind {
+            "workspace" => cx.workspace(),
+            _ => cx.workspace_at_tip(),
+        };
+        tree(&mut cx, first).unwrap();
+        let refused = tree(&mut cx, then).unwrap_err();
+        assert_eq!(
+            refused.to_string(),
+            format!(
+                "unit {} attempt 1 asked for {then} after {first}: both make the attempt's one work tree, so an attempt calls one of cx.workspace and cx.workspace_at_tip, never both",
+                claim.unit.id
+            )
+        );
+        assert!(matches!(
+            lane::settle_of(&Err(refused)),
+            lane::Settle::Escalate { .. }
+        ));
+    }
+}

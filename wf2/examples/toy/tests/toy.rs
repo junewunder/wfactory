@@ -1022,3 +1022,34 @@ fn a_whole_unit_files_a_child_per_unwritten_function_waits_for_them_and_measures
     let shown = toy.json(&["tracker", "show", "3"]);
     assert_eq!(shown["parent"]["unit"]["id"], 1);
 }
+
+#[test]
+fn the_scheduled_function_does_not_file_a_function_an_open_child_already_writes() {
+    let toy = Toy::unfiled(&RIGHT);
+    toy.json(&[
+        "tracker",
+        "add",
+        "Write slugify",
+        "--payload",
+        r#"{"function":"slugify"}"#,
+    ]);
+    toy.json(&["schedule", "run", toy::FILE_UNWRITTEN]);
+    let filed: Vec<(Value, Value)> = toy
+        .units()
+        .iter()
+        .map(|unit| {
+            (
+                unit.get("key").cloned().unwrap_or(Value::Null),
+                unit["payload"]["function"].clone(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        filed,
+        [
+            (Value::Null, "slugify".into()),
+            ("toy/clamp".into(), "clamp".into())
+        ],
+        "a stuck child left open after its parent finished is not filed again beside it"
+    );
+}

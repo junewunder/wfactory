@@ -23,6 +23,10 @@ pub struct Workspace {
 
 pub const DETACHED: &str = "HEAD";
 
+const WORKSPACE_STEP: &str = "workspace";
+
+const TIP_STEP: &str = "workspace_at_tip";
+
 #[derive(Serialize)]
 struct LandingWorkspaceInput<'a> {
     commit: &'a str,
@@ -59,6 +63,7 @@ pub struct PreviousRefusal {
 
 impl Cx<'_> {
     pub fn workspace(&mut self) -> Result<Workspace, Stop> {
+        self.refuse_mixed_trees(WORKSPACE_STEP, TIP_STEP)?;
         let repo = self.repo;
         let from_candidate =
             tracker::previous_candidate(self.store.sql(), self.unit.id, self.attempt)
@@ -78,7 +83,7 @@ impl Cx<'_> {
             from_candidate,
             starts_from: starts_from.as_deref(),
         };
-        self.step("workspace", &input, |cx, in_flight| {
+        self.step(WORKSPACE_STEP, &input, |cx, in_flight| {
             let workspace =
                 cx.make_workspace(in_flight.resuming, start.as_deref(), starts_from.as_deref())?;
             cx.prepare(&workspace)?;
@@ -87,12 +92,13 @@ impl Cx<'_> {
     }
 
     pub fn workspace_at_tip(&mut self) -> Result<Workspace, Stop> {
+        self.refuse_mixed_trees(TIP_STEP, WORKSPACE_STEP)?;
         let repo = self.repo;
         let input = TipInput {
             remote: &repo.remote,
             branch: &repo.branch,
         };
-        self.step("workspace_at_tip", &input, |cx, _| {
+        self.step(TIP_STEP, &input, |cx, _| {
             let git = cx.git();
             let root = &cx.repo.root;
             git.run(root, &["fetch", "-q", &cx.repo.remote])
@@ -109,6 +115,27 @@ impl Cx<'_> {
             cx.prepare(&workspace)?;
             Ok(workspace)
         })
+    }
+
+    fn refuse_mixed_trees(&self, asked: &'static str, made: &'static str) -> Result<(), Stop> {
+        let found: bool = self
+            .store
+            .sql()
+            .query_row(
+                "SELECT EXISTS (SELECT 1 FROM effect WHERE unit = ?1 AND attempt = ?2 AND kind = ?3)",
+                rusqlite::params![self.unit.id.0, self.attempt, made],
+                |row| row.get(0),
+            )
+            .map_err(Error::from)?;
+        if found {
+            return Err(Stop::Broken(Error::TreesMixed {
+                unit: self.unit.id,
+                attempt: self.attempt,
+                asked,
+                made,
+            }));
+        }
+        Ok(())
     }
 
     pub fn previous_refusal(&self) -> Result<Option<PreviousRefusal>, Stop> {

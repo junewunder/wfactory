@@ -21,6 +21,8 @@ struct Family {
     hand_back_after_the_first: bool,
     #[serde(default)]
     payload_by_attempt: bool,
+    #[serde(default)]
+    kind_by_attempt: bool,
 }
 
 #[derive(Debug, Default, Serialize, Deserialize)]
@@ -57,11 +59,16 @@ fn parent(cx: &mut Cx<'_>, unit: &tracker::Unit) -> Result<Outcome, Stop> {
         } else {
             json!({ "part": kid.key })
         };
+        let kind = if family.kind_by_attempt && cx.attempt() > 1 {
+            "sticker"
+        } else {
+            kid.kind.as_str()
+        };
         let id = cx.add_unit(
             &kid.key,
             &NewUnit {
                 title: &format!("part {}", kid.key),
-                kind: &kid.kind,
+                kind,
                 needs: &needs,
                 payload: Some(&payload),
                 priority: kid.priority,
@@ -354,6 +361,27 @@ fn the_same_key_with_another_payload_stops_the_parent_and_names_the_key() {
 }
 
 #[test]
+fn the_same_key_with_another_kind_stops_the_parent_and_names_the_key() {
+    let harness = Harness::new();
+    let whole = add_parent(
+        &harness,
+        &Family {
+            children: vec![kid("a", "finisher")],
+            hand_back_after_the_first: true,
+            kind_by_attempt: true,
+            ..Family::default()
+        },
+    );
+    work(&harness, Mode::UntilEmpty);
+    assert_eq!(state(&harness, whole).0, State::Stuck);
+    assert_eq!(units(&harness), 2);
+    assert_eq!(
+        last_note(&harness, whole),
+        "the child under key \"a\" was refused: unit 1 filed unit 2 \"part a\" under key \"a\" as kind finisher with payload {\"part\":\"a\"}, and now asks for kind sticker with payload {\"part\":\"a\"}: different work wants a new key"
+    );
+}
+
+#[test]
 fn a_child_that_needs_a_sibling_is_claimed_only_after_it() {
     let harness = Harness::new();
     add_parent(
@@ -512,8 +540,16 @@ fn a_parent_that_asks_to_hear_of_a_stuck_child_is_told_which_and_why_then_carrie
             )
         })
         .collect();
-    assert!(
-        woke.contains(&("stalled", "can't: no api")),
+    let stalled: Vec<(Value, &str)> = note["woke"]["things"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|thing| thing["stands"] == "stalled")
+        .map(|thing| (thing["on"].clone(), thing["note"].as_str().unwrap()))
+        .collect();
+    assert_eq!(
+        stalled,
+        [(json!({ "unit": 2 }), "can't: no api")],
         "the first wake says which child stalled and why: {woke:?}"
     );
     let all: Vec<(Value, &str)> = note["all"]
