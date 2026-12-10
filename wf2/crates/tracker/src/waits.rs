@@ -11,7 +11,7 @@ use serde::{Deserialize, Serialize};
 use crate::needs::{CLAIMABLE, IN_FLIGHT, WAITING_ON_BROKEN_BASE};
 use crate::questions::load_question;
 use crate::{
-    Claim, Error, Hold, Keeps, On, QUEUE_ORDER, QuestionOption, QuestionRef, Resolution, TAKEN,
+    Claim, Error, Hold, Keeps, On, Probed, QUEUE_ORDER, QuestionOption, QuestionRef, Resolution, TAKEN,
     Tracker, UnitId, apply, fenced, label_params, lease_until, load,
 };
 
@@ -66,6 +66,10 @@ pub enum Stands {
         #[serde(default)]
         ms: i64,
     },
+    ProbeMet {
+        detail: String,
+    },
+    TimeCame,
     Stalled {
         state: StalledIn,
         note: String,
@@ -126,6 +130,8 @@ impl Display for Stands {
             Stands::JobEnded { ending, output, .. } => {
                 write!(f, "ended, {}, output in {}", ending.ended, output.display())
             }
+            Stands::ProbeMet { detail } => write!(f, "met{}", said(detail)),
+            Stands::TimeCame => write!(f, "its time came"),
             Stands::Stalled { state, note } => write!(f, "{state}{}", said(note)),
             Stands::Going { now } => write!(f, "still going ({now})"),
         }
@@ -249,7 +255,7 @@ pub fn wait_of(conn: &Connection, id: UnitId, now: Timestamp) -> Result<Option<W
     let things = input
         .on
         .iter()
-        .map(|on| standing(conn, on))
+        .map(|on| standing(conn, on, now))
         .collect::<Result<Vec<_>, _>>()?;
     let give_up_at = input
         .give_up_after
@@ -300,7 +306,7 @@ fn landed_commit(conn: &Connection, id: UnitId) -> Result<Option<String>, Error>
         .flatten())
 }
 
-fn standing(conn: &Connection, on: &On) -> Result<Standing, Error> {
+fn standing(conn: &Connection, on: &On, now: Timestamp) -> Result<Standing, Error> {
     match on {
         On::Unit(id) => {
             let unit = load(conn, *id)?;
@@ -382,6 +388,30 @@ fn standing(conn: &Connection, on: &On) -> Result<Standing, Error> {
                 stands,
             })
         }
+        On::Probe { name, arg } => {
+            let stands = match crate::probes::probed(conn, name, arg)? {
+                Probed::Met { detail, .. } => Stands::ProbeMet { detail },
+                going => Stands::Going {
+                    now: going.to_string(),
+                },
+            };
+            Ok(Standing {
+                on: on.clone(),
+                title: name.clone(),
+                stands,
+            })
+        }
+        On::Time(at) => Ok(Standing {
+            on: on.clone(),
+            title: String::from("the clock"),
+            stands: if now >= *at {
+                Stands::TimeCame
+            } else {
+                Stands::Going {
+                    now: format!("until {at}"),
+                }
+            },
+        }),
     }
 }
 
@@ -400,6 +430,7 @@ pub fn resolve_wait(conn: &Connection, on: &[On]) -> Result<Vec<On>, Error> {
                 jobs::load_job(conn, *id)?;
                 On::Job(*id)
             }
+            On::Probe { .. } | On::Time(_) => thing.clone(),
         };
         resolved.insert(thing);
     }
@@ -428,7 +459,7 @@ fn waits_of_units(conn: &Connection) -> Result<BTreeMap<UnitId, Vec<UnitId>>, Er
             .or_default()
             .extend(input.on.iter().filter_map(|on| match on {
                 On::Unit(on) => Some(*on),
-                On::Question(_) | On::Job(_) => None,
+                On::Question(_) | On::Job(_) | On::Probe { .. } | On::Time(_) => None,
             }));
     }
     Ok(waits)
@@ -513,19 +544,31 @@ pub(crate) fn moving_without_the_owner(
     conn: &Connection,
     now: Timestamp,
 ) -> Result<BTreeSet<UnitId>, Error> {
-    let ids = |sql: &str| -> Result<Vec<UnitId>, Error> {
-        Ok(conn
-            .prepare(sql)?
-            .query_map([], |row| row.get(0).map(UnitId))?
-            .collect::<Result<_, _>>()?)
+    let ids = |sql: &str, at: Option<i64>| -> Result<Vec<UnitId>, Error> {
+        let mut statement = conn.prepare(sql)?;
+        let read = |row: &rusqlite::Row<'_>| row.get(0).map(UnitId);
+        Ok(match at {
+            Some(at) => statement
+                .query_map(named_params! {":now": at}, read)?
+                .collect::<Result<_, _>>()?,
+            None => statement
+                .query_map([], read)?
+                .collect::<Result<_, _>>()?,
+        })
     };
-    let mut moving: BTreeSet<UnitId> = ids(&format!(
-        "SELECT id FROM unit WHERE (({CLAIMABLE}) OR {IN_FLIGHT}) AND NOT {WAITING_ON_BROKEN_BASE}"
-    ))?
+    let at = now.as_millisecond();
+    let mut moving: BTreeSet<UnitId> = ids(
+        &format!(
+            "SELECT id FROM unit WHERE (({CLAIMABLE}) OR {IN_FLIGHT}) AND NOT {WAITING_ON_BROKEN_BASE}
+             UNION SELECT id FROM unit WHERE state = 'queued' AND id IN (SELECT unit FROM need WHERE after > :now OR on_probe IN (SELECT id FROM probe WHERE met_at IS NULL))
+               AND id NOT IN (SELECT unit FROM unmet_need WHERE on_probe IS NULL)"
+        ),
+        Some(at),
+    )?
     .into_iter()
     .collect();
     let mut waits = Vec::new();
-    for id in ids("SELECT id FROM unit WHERE state = 'waiting' ORDER BY id")? {
+    for id in ids("SELECT id FROM unit WHERE state = 'waiting' ORDER BY id", None)? {
         match wait_of(conn, id, now)? {
             Some(waiting) => waits.push(waiting),
             None => {
@@ -545,7 +588,7 @@ pub(crate) fn moving_without_the_owner(
                     .things
                     .iter()
                     .any(|thing| match (&thing.on, &thing.stands) {
-                        (On::Job(_), Stands::Going { .. }) => true,
+                        (On::Job(_) | On::Probe { .. } | On::Time(_), Stands::Going { .. }) => true,
                         (On::Unit(id), Stands::Going { .. }) => moving.contains(id),
                         _ => false,
                     });

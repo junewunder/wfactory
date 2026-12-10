@@ -20,7 +20,7 @@ use crate::commands::open_store;
 use crate::hand::Hand;
 use crate::mcp::{Server, SessionTool, check_tool_names};
 use crate::output::{self, Output, Render};
-use crate::schedule::{CommandFn, EveryFn, LaneRun, OwnCommand, RunLine, Scheduled};
+use crate::schedule::{CommandFn, EveryFn, LaneRun, OwnCommand, RunLine, Runs, Scheduled};
 use tracker::Tracker;
 
 pub const DEFAULT_MODEL: &str = "opus";
@@ -43,6 +43,7 @@ pub struct Factory {
     memory_reserve: u64,
     commands: Vec<OwnCommand>,
     scheduled: Vec<Scheduled>,
+    probes: Vec<tracker::Probe>,
     expects: BTreeMap<String, SignedDuration>,
     on_down: Option<EveryFn>,
     pause_below: u32,
@@ -68,6 +69,7 @@ impl Factory {
             memory_reserve: jobs::DEFAULT_MEMORY_RESERVE,
             commands: Vec::new(),
             scheduled: Vec::new(),
+            probes: Vec::new(),
             expects: BTreeMap::new(),
             on_down: None,
             pause_below: lane::DEFAULT_PAUSE_BELOW,
@@ -98,9 +100,22 @@ impl Factory {
         self.scheduled.push(Scheduled {
             name: name.to_owned(),
             interval,
-            run,
+            run: Runs::Own(run),
         });
         self
+    }
+
+    pub fn probe(mut self, name: &str, every: SignedDuration, check: tracker::ProbeFn) -> Factory {
+        self.probes.push(tracker::Probe {
+            name: name.to_owned(),
+            every,
+            check,
+        });
+        self
+    }
+
+    fn probe_names(&self) -> Vec<String> {
+        self.probes.iter().map(|probe| probe.name.clone()).collect()
     }
 
     pub fn memory_reserve(mut self, bytes: u64) -> Factory {
@@ -169,7 +184,7 @@ impl Factory {
         self
     }
 
-    pub fn main(self) -> ExitCode {
+    pub fn main(mut self) -> ExitCode {
         let kinds: Vec<&str> = self.programs.kinds().collect();
         let about = format!(
             "{}: a factory on wfactory 2, working units of kind {}",
@@ -183,6 +198,12 @@ impl Factory {
             output::error(&anyhow::anyhow!(clash));
             return ExitCode::FAILURE;
         }
+        if let Err(clash) = crate::schedule::check_probes(&self.probes, &self.scheduled) {
+            output::error(&anyhow::anyhow!(clash));
+            return ExitCode::FAILURE;
+        }
+        self.scheduled
+            .extend(crate::schedule::probes_function(&self.probes));
         for own in &self.commands {
             command = command.subcommand(own.command.clone());
         }
@@ -215,6 +236,7 @@ impl Factory {
                         clock,
                         self.memory_reserve,
                         Some(&tracked),
+                        Some(&self.probe_names()),
                         out,
                     )
                 })
@@ -277,12 +299,32 @@ impl Factory {
         let os = Systemd::new();
         let clock = SystemClock;
         let mut store = open_store(state_dir, clock.now())?;
+        let repo = self.repo(root);
+        let lane_root = repo.root.clone();
+        let clock_now = || clock.now();
+        let lane_run = LaneRun {
+            exe: &exe,
+            state_dir,
+            root: &lane_root,
+            holder: &args.name,
+        };
+        let run_due_between_polls = |store: &mut store::Store| {
+            if let Err(error) =
+                crate::schedule::run_one_due(store, &self.scheduled, &lane_run, &clock_now, out)
+            {
+                tracing::warn!(
+                    name: "schedule.between_polls_failed",
+                    error = %error,
+                    "schedule.between_polls_failed"
+                );
+            }
+        };
         let mut setup = Setup {
             store: &mut store,
             os: &os,
             clock: &clock,
             worker: &*self.worker,
-            repo: self.repo(root),
+            repo,
             state_dir: state_dir.to_path_buf(),
             settings: Settings {
                 tools_command: self
@@ -294,13 +336,7 @@ impl Factory {
             passed_env: self.passed_env(),
             prepare: self.prepare,
             watched: lane::Watched::default(),
-        };
-        let clock_now = || clock.now();
-        let lane_run = LaneRun {
-            exe: &exe,
-            state_dir,
-            root: &setup.repo.root.clone(),
-            holder: &args.name,
+            between_polls: Some(&run_due_between_polls),
         };
         let run = args.run.map(tracker::RunId);
         setup.settings.run = run;
@@ -379,7 +415,7 @@ impl Factory {
                 let by_hand = crate::schedule::take_by_hand(&mut store, every, *taken, clock())?;
                 let (sent, finished) = std::sync::mpsc::channel();
                 let (function, state, root) = (
-                    every.run,
+                    every.run.clone(),
                     state_dir.to_path_buf(),
                     crate::logging::git_toplevel(),
                 );
@@ -395,7 +431,12 @@ impl Factory {
                             root,
                             out,
                         };
-                        function(&mut hand).err()
+                        match &function {
+                            Runs::Own(function) => function(&mut hand).err(),
+                            Runs::Probes(probes) => {
+                                crate::schedule::run_probes(&mut hand, probes).err()
+                            }
+                        }
                     });
                     let _ = sent.send(outcome);
                 });
@@ -496,6 +537,7 @@ impl Factory {
             machine_file: Some(jobs::machine_file()),
             usage_file: lane::usage_file(),
             pause_below: self.pause_below,
+            probes: self.probe_names(),
             ..Settings::new(holder, submit)
         }
     }
@@ -520,6 +562,7 @@ impl Factory {
             passed_env: self.passed_env(),
             prepare: self.prepare,
             watched: lane::Watched::default(),
+            between_polls: None,
         };
         loop {
             let settled = lane::land_queue(&mut setup, self.lander, Mode::Once)?;

@@ -144,6 +144,16 @@ pub enum Error {
         "unit {id} {title:?} cannot need {on}: a job is waited on mid-run by the unit that started it, with cx.wait_on"
     )]
     NeedOnJob { id: UnitId, title: String, on: On },
+    #[error(
+        "no probe is registered under the name {name}: {registered}; a factory registers one with Factory::probe"
+    )]
+    NoSuchProbe { name: String, registered: String },
+    #[error("probe {probe}: column {column} holds {value:?}, which is not a valid value")]
+    CorruptProbe {
+        probe: String,
+        column: &'static str,
+        value: String,
+    },
     #[error("unit {id} {title:?} cannot wait on itself")]
     WaitsOnItself { id: UnitId, title: String },
     #[error(

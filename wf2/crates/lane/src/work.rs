@@ -417,6 +417,13 @@ fn no_program(_cx: &mut Cx<'_>, unit: &Unit) -> Result<Outcome, Stop> {
     })
 }
 
+fn poll_after(setup: &mut Setup<'_>, wait: SignedDuration) {
+    if let Some(between) = setup.between_polls {
+        between(setup.store);
+    }
+    setup.clock.sleep(wait);
+}
+
 fn work_one(setup: &mut Setup<'_>, programs: &Programs, claim: &Claim) -> Settled {
     let program = programs.get(&claim.unit.kind).unwrap_or(no_program);
     run(setup, program, claim)
@@ -526,7 +533,7 @@ pub fn work(setup: &mut Setup<'_>, programs: &Programs, mode: Mode) -> Result<Ve
             }
             (Err(wait @ Wait::Blocked { .. }), Mode::Forever { idle }) => {
                 tracing::info!(name: "lane.blocked", holder = setup.settings.holder, waits = %wait, "lane.blocked");
-                setup.clock.sleep(idle);
+                poll_after(setup, idle);
             }
             (Err(wait @ Wait::Blocked { in_flight: 0, .. }), Mode::Once | Mode::UntilEmpty) => {
                 tracing::info!(
@@ -539,7 +546,7 @@ pub fn work(setup: &mut Setup<'_>, programs: &Programs, mode: Mode) -> Result<Ve
             }
             (Err(Wait::Blocked { in_flight, .. }), Mode::Once | Mode::UntilEmpty) => {
                 tracing::info!(name: "lane.blocked", holder = setup.settings.holder, in_flight, "lane.blocked");
-                setup.clock.sleep(setup.settings.poll);
+                poll_after(setup, setup.settings.poll);
             }
             (Err(Wait::OnlyOtherLabels { queued }), Mode::Forever { idle }) => {
                 tracing::info!(
@@ -562,11 +569,11 @@ pub fn work(setup: &mut Setup<'_>, programs: &Programs, mode: Mode) -> Result<Ve
             }
             (Err(wait @ Wait::Waiting { .. }), Mode::Once | Mode::UntilEmpty) => {
                 tracing::info!(name: "lane.waiting", holder = setup.settings.holder, waits = %wait, "lane.waiting");
-                setup.clock.sleep(setup.settings.poll);
+                poll_after(setup, setup.settings.poll);
             }
             (Err(wait @ Wait::Waiting { .. }), Mode::Forever { idle }) => {
                 tracing::info!(name: "lane.waiting", holder = setup.settings.holder, waits = %wait, "lane.waiting");
-                setup.clock.sleep(idle);
+                poll_after(setup, idle);
             }
             (Err(wait @ Wait::NothingFits { .. }), Mode::Forever { idle }) => {
                 tracing::info!(name: "lane.nothing_fits", holder = setup.settings.holder, waits = %wait, "lane.nothing_fits");

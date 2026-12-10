@@ -56,6 +56,7 @@ pub fn plain_main() -> ExitCode {
                 clock,
                 jobs::DEFAULT_MEMORY_RESERVE,
                 None,
+                None,
                 out,
             )
         },

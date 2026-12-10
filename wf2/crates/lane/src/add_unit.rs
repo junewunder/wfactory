@@ -23,6 +23,8 @@ impl Cx<'_> {
                 why: String::from(LANDING_FILES_NO_UNITS),
             });
         }
+        tracker::refuse_unregistered(new.needs, &self.settings.probes)
+            .map_err(|error| refused(key, error))?;
         let input = AddUnitInput::of(key, new);
         let parent = self.unit.id;
         let filed: Filed = self.step_in_store(ADD_UNIT_STEP, &input, |conn, now| {

@@ -6,6 +6,7 @@ mod children;
 mod error;
 mod labels;
 mod needs;
+mod probes;
 mod questions;
 mod runs;
 mod schedule;
@@ -30,6 +31,7 @@ pub use crate::children::{
     ADD_UNIT_STEP, AddUnitInput, Child, Filed, Parent, children, file_child, parent_of,
 };
 pub use crate::error::Error;
+pub use crate::probes::{Probe, ProbeFn, ProbeRan, Probes, refuse_unregistered};
 pub use crate::questions::answers;
 pub use crate::runs::{
     DEFAULT_GRACE, LANE_HOLDER_PREFIX, LeftDown, Opened, Run, RunId, Runs, StopsClaiming, Up,
@@ -42,9 +44,9 @@ pub use crate::schedule::{
 pub use crate::types::{
     Answer, AskedBy, Asking, Candidate, CandidateId, Claim, Ensured, HandOff, JOB_PREFIX,
     LABEL_NAME_RULE, LabelChange, LabelFilter, Need, Needed, NewQuestion, NewUnit, OPTION_KEY_RULE,
-    On, PayloadMisfit, QUESTION_NAME_RULE, QUESTION_PREFIX, Question, QuestionId, QuestionOption,
-    QuestionRef, Reply, Resolution, Resolved, Settled, Taken, Transition, Unit, UnitId, Wait,
-    is_commit_id, is_label_name, is_option_key, is_question_name,
+    On, PROBE_NAME_RULE, PROBE_PREFIX, PayloadMisfit, Probed, QUESTION_NAME_RULE, QUESTION_PREFIX, Question, QuestionId, QuestionOption,
+    QuestionRef, Reply, Resolution, Resolved, Settled, TIME_PREFIX, Taken, Transition, Unit, UnitId,
+    Wait, is_commit_id, is_label_name, is_option_key, is_probe_name, is_question_name,
 };
 pub use crate::waits::{
     Resume, StalledIn, Standing, Stands, WAIT_STEP, WaitInput, Waiting, Woke, refuse_wait_cycle,
@@ -227,14 +229,14 @@ impl<'store> Tracker<'store> {
                 &format!(
                     "SELECT id FROM unit WHERE {CLAIMABLE} AND {TAKEN} AND {FITS} ORDER BY {QUEUE_ORDER} LIMIT 1"
                 ),
-                named_params! {":only": only, ":not": not, ":too_long": too_long},
+                named_params! {":only": only, ":not": not, ":too_long": too_long, ":now": now.as_millisecond()},
                 |row| row.get(0),
             )
             .optional()?;
         let wont_fit: i64 = if next.is_none() && fit_rule_applies {
             change.sql().query_row(
                 &format!("SELECT count(*) FROM unit WHERE {CLAIMABLE} AND {TAKEN}"),
-                named_params! {":only": only, ":not": not},
+                named_params! {":only": only, ":not": not, ":now": now.as_millisecond()},
                 |row| row.get(0),
             )?
         } else {
@@ -813,7 +815,7 @@ fn blocked_or_empty(
     }
     let claimable: i64 = conn.query_row(
         &format!("SELECT count(*) FROM unit WHERE {CLAIMABLE}"),
-        [],
+        named_params! {":now": now.as_millisecond()},
         |row| row.get(0),
     )?;
     let in_flight = moving

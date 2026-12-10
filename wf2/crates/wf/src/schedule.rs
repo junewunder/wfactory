@@ -18,10 +18,65 @@ pub struct OwnCommand {
     pub run: CommandFn,
 }
 
+#[derive(Clone)]
+pub enum Runs {
+    Own(EveryFn),
+    Probes(Vec<tracker::Probe>),
+}
+
 pub struct Scheduled {
     pub name: String,
     pub interval: SignedDuration,
-    pub run: EveryFn,
+    pub run: Runs,
+}
+
+pub const PROBES_FUNCTION: &str = "probes";
+
+pub fn probes_function(probes: &[tracker::Probe]) -> Option<Scheduled> {
+    let interval = probes.iter().map(|probe| probe.every).min()?;
+    Some(Scheduled {
+        name: String::from(PROBES_FUNCTION),
+        interval,
+        run: Runs::Probes(probes.to_vec()),
+    })
+}
+
+pub fn check_probes(probes: &[tracker::Probe], scheduled: &[Scheduled]) -> Result<(), String> {
+    for (n, probe) in probes.iter().enumerate() {
+        if !tracker::is_probe_name(&probe.name) {
+            return Err(format!(
+                "{:?} is not a probe's name: {}",
+                probe.name,
+                tracker::PROBE_NAME_RULE
+            ));
+        }
+        if probe.every <= SignedDuration::ZERO {
+            return Err(format!(
+                "the probe {} needs a positive interval, not {:#}",
+                probe.name, probe.every
+            ));
+        }
+        if probes[..n].iter().any(|earlier| earlier.name == probe.name) {
+            return Err(format!("two probes are named {:?}: rename one", probe.name));
+        }
+    }
+    if scheduled.iter().any(|every| every.name == PROBES_FUNCTION) {
+        return Err(format!(
+            "the scheduled function name {PROBES_FUNCTION} is the built-in one that runs the factory's probes: rename the factory's own"
+        ));
+    }
+    Ok(())
+}
+
+pub fn run_probes(hand: &mut Hand<'_>, probes: &[tracker::Probe]) -> Result<(), String> {
+    let ran = tracker::Probes::new(hand.store)
+        .run_due(probes, hand.clock)
+        .map_err(|error| error.to_string())?;
+    for one in ran {
+        hand.say(&format!("{}{}:{}: {}", tracker::PROBE_PREFIX, one.name, one.arg, one.probed))
+            .map_err(|error| error.to_string())?;
+    }
+    Ok(())
 }
 
 impl Scheduled {
@@ -414,7 +469,7 @@ mod tests {
         Scheduled {
             name: name.to_owned(),
             interval,
-            run: fine,
+            run: super::Runs::Own(fine),
         }
     }
 

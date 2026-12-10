@@ -448,6 +448,7 @@ fn another_lane_and_the_lander_pass(
         passed_env: BTreeMap::new(),
         prepare: None,
         watched: lane::Watched::default(),
+        between_polls: None,
     };
     assert!(
         lane::work(&mut setup, &Programs::new(), Mode::Once)
