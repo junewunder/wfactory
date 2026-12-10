@@ -136,7 +136,7 @@ A median 38% of a wfactory 1 session's calls came before its first edit, finding
 
 ## A factory prepares each work tree, with a folder kept per lane
 
-Every attempt gets a fresh work tree, so what git does not carry is missing from it: a private folder the factory links in, a build cache. `Factory::prepare` runs once a lane or landing tree is made, and a tree it cannot prepare escalates, as a failed gather does, because the next attempt would fail the same way. It is handed `kept/<lane>/`, a folder that outlives the lane's attempts, where a factory links its build output: a 14 GB Rust build started cold in each attempt costs more than the session, and a variable such as `CARGO_TARGET_DIR` breaks recipes that name `target/`. One folder per lane and one for the lander, so two builds never wait on each other's lock.
+Every attempt gets a fresh work tree, missing what git does not carry: a private folder the factory links in, a build cache. `Factory::prepare` runs once a lane or landing tree is made, and a tree it cannot prepare escalates, as a failed gather does, because the next attempt would fail the same way. It is handed `kept/<lane>/`, a folder that outlives the lane's attempts, where a factory links its build output: a 14 GB Rust build started cold each attempt costs more than the session, and a variable such as `CARGO_TARGET_DIR` breaks recipes that name `target/`. One folder per lane and one for the lander, so two builds never share a lock, but for a unit that waited (below).
 
 ## A factory may run its sessions in auto mode with its own settings
 
@@ -160,7 +160,7 @@ What the owner is asked lives in one `question` table. A gate was the same fact,
 
 ## An answer stays on its question and reaches only the units that need it
 
-wfactory 1 copied each answer into a store of decisions, with scopes, expiry and a pruning routine one factory ran 960 times. Here a program reads `cx.answers()`: the resolved questions its unit needs, read from the rows themselves, which never change once resolved, so a replay reads the same and no journal entry is needed. The cost: the need rows are not frozen for an attempt, so an owner who adds or removes a need of a unit in flight between a crash and its replay changes what the replay hears. An answer that should bind all later work is put into the repo, as a check or a rule, by a unit.
+wfactory 1 copied each answer into a store of decisions, with scopes, expiry and a pruning routine one factory ran 960 times. Here a program reads `cx.answers()`: the resolved questions its unit needs, read from the rows themselves, which never change once resolved, so a replay reads the same and no journal entry is needed. The cost: need rows are not frozen for an attempt, so a need changed between a crash and its replay changes what the replay hears; not so an answer `cx.wait_on` hands back, which is in its step's result. An answer that should bind all later work is put into the repo, as a check or a rule, by a unit.
 
 ## A unit that starts from a commit stores the commit, not a branch made at add
 
@@ -281,3 +281,35 @@ Two layers, because one unit has many jobs, at once and one after another. "Unit
 ## A store and a checkout from before the rename are read, not lost
 
 Version 12 renames the table, columns, indexes, triggers, views, the default `task` kind (and so a factory's own program by that name) and the `task` machine in history. Stored step results never change; none has a key spelling the word, so only a replayed workspace step reads old tree and branch names as new ones. The log is never migrated: `log --unit` and `report` read a `task` field or machine as the unit's. Git cannot be migrated from SQL, so a lane and a lander refuse to start while the checkout holds `wf/task-N` branches or `task-N-aM` trees, and print the commands that rename them. Tags and refs keep their `t` prefix, which spells no word.
+
+## A unit waits mid-run in a state of its own, and lets go of its lane
+
+A claimed unit whose program waits is suspended: `waiting`, with no holder or lease, at the same attempt. A queued unit with an unmet need has no state, because its need rows already say nobody may claim it yet. A waiting unit has a journal and a work tree at a fixed attempt and must be resumed at that attempt, never claimed afresh, which no other row says. wfactory 1 designed this state and dropped it (lesson 14: a session held a lane for 580 minutes) because who works a unit lived in about twelve places; here it is the unit's state and attempt, so letting go of the lane is one transition.
+
+## A suspend commits nothing and removes nothing
+
+Once the suspend is written, another lane may already be running the unit, so the lane that suspended it writes nothing more about it and leaves its tree alone. Tidy treats a waiting unit's attempt as live, keeping its tree and jobs until the owner parks or drops it. A resumed claim whose lane dies is expired like any other, and its next attempt starts afresh without the wait. Writes are fenced by unit and attempt, not by holder: a lane suspends only from inside its own step, with its program unwinding, and a session's tools write only while its session step runs, which has ended before a wait starts.
+
+## A resumed unit keeps the folder its tree was prepared with
+
+`prepare` is not run again on a resume, so a unit resumed by another lane builds in the folder kept for the lane that made its tree, and may wait on that lane's lock while the lane builds its next unit. Accepted: preparing again would rebuild from cold, and a factory that ties to a lane something two units cannot share gives it a slot.
+
+## A wait wakes on the first thing to end
+
+A program whose child failed or whose build broke should hear of it then, and may want to stop the rest. Waiting for all is a loop over waking on the first (`cx.wait_for_all`, each round its own step on what is still going); the other way round cannot be built.
+
+## A stalled unit wakes a wait only when the program asks
+
+A stuck or parked unit has not ended. By default a parent keeps waiting while the owner fixes a stuck child and carries on where it was once the child is done; a parent that gave up would start a new attempt and run its earlier steps again. Waiting again on a unit still stalled with the flag set wakes at once, so a program passes it only while it means to act. The owner will usually not be looking, so `tracker list` names on one line what only the owner can move for a waiting unit: an open question or a stalled unit and why.
+
+## What a unit waits on is read from its wait step's row
+
+Need rows written for a wait would be a second copy of the step's input, free to disagree with it after the owner removed a need or an attempt ended; check runs are read from their step rows for the same reason. One function reads the unfinished wait step of a unit's current attempt, naming questions by id, and says where each thing stands; the step, the resume, a lane deciding whether anything can still end without the owner, and `tracker show` all call it. A wait or a need that would close a circle is refused by one walk over need rows and what waiting units wait on.
+
+## Any lane may resume a waiting unit
+
+Chosen by the owner. The lanes share one machine, and holding a ready unit for the lane that suspended it would leave it behind that lane's current unit while another lane is idle. A lane resumes before it claims, highest priority then oldest, in one transaction, so of two lanes racing one wins. The stop time and a usage pause hold a resume as they hold a claim; the queue cap and the fit before the stop time do not, since the unit was let in when first claimed. The time a unit waited is left out of its attempt's length, which the fit reads.
+
+## Everything a program waits on is an `On`
+
+A unit, a question and a job are one thing to a waiting program: something started that ends once and hands back a result. Each is started by its own step and waited on by this one, so a new kind of thing adds a variant and how to tell it has ended, and the machine, the journal, the lane and the owner's view of what waits on what do not change. A need before a claim keeps its narrower rule and refuses a job, which only the unit that started it waits on.

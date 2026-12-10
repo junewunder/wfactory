@@ -316,7 +316,7 @@ pub(crate) fn question_id(
     Ok(found.map(QuestionId))
 }
 
-fn load_question(conn: &Connection, reference: &QuestionRef) -> Result<Question, Error> {
+pub(crate) fn load_question(conn: &Connection, reference: &QuestionRef) -> Result<Question, Error> {
     let id =
         question_id(conn, reference)?.ok_or_else(|| Error::NoSuchQuestion(reference.clone()))?;
     conn.query_row(

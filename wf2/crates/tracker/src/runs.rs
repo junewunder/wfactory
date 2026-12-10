@@ -342,7 +342,17 @@ pub fn median_finished_attempt(
 ) -> Result<Option<SignedDuration>, Error> {
     let mut lengths: Vec<i64> = conn
         .prepare(
-            "SELECT ended.at - claimed.at FROM transition AS claimed
+            "SELECT ended.at - claimed.at - (
+               SELECT coalesce(sum(resumed.at - suspended.at), 0) FROM transition AS suspended
+               JOIN transition AS resumed ON resumed.id = (
+                 SELECT min(id) FROM transition AS later
+                 WHERE later.machine = 'unit' AND later.subject = suspended.subject
+                   AND later.event = 'resume' AND later.id > suspended.id
+               )
+               WHERE suspended.machine = 'unit' AND suspended.subject = claimed.subject
+                 AND suspended.event = 'suspend'
+                 AND json_extract(suspended.detail, '$.attempt') = json_extract(claimed.detail, '$.attempt')
+             ) FROM transition AS claimed
              JOIN unit ON unit.id = claimed.subject
              JOIN transition AS ended ON ended.machine = 'unit' AND ended.subject = claimed.subject
                AND ended.from_state = 'claimed' AND ended.event IN ('finish', 'hand_off')

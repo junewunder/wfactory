@@ -132,7 +132,7 @@ pub enum Error {
     #[error("unit {id} {title:?} cannot need itself")]
     NeedsItself { id: UnitId, title: String },
     #[error(
-        "unit {id} {title:?} cannot need unit {on} {on_title:?}: unit {on} already needs unit {id}, directly or through other units, so neither could ever start"
+        "unit {id} {title:?} cannot need unit {on} {on_title:?}: unit {on} already needs or waits on unit {id}, directly or through other units, so neither could ever start"
     )]
     NeedCycle {
         id: UnitId,
@@ -140,6 +140,23 @@ pub enum Error {
         on: UnitId,
         on_title: String,
     },
+    #[error(
+        "unit {id} {title:?} cannot need {on}: a job is waited on mid-run by the unit that started it, with cx.wait_on"
+    )]
+    NeedOnJob { id: UnitId, title: String, on: On },
+    #[error("unit {id} {title:?} cannot wait on itself")]
+    WaitsOnItself { id: UnitId, title: String },
+    #[error(
+        "unit {id} {title:?} cannot wait on unit {on}: that would close a circle, {circle}, so none of them could ever end"
+    )]
+    WaitCycle {
+        id: UnitId,
+        title: String,
+        on: UnitId,
+        circle: String,
+    },
+    #[error(transparent)]
+    Jobs(#[from] jobs::Error),
     #[error("unit {id} already needs {on}")]
     AlreadyNeeds { id: UnitId, on: On },
     #[error("unit {id} does not need {on}")]

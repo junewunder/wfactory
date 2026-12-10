@@ -1,0 +1,661 @@
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::fmt::Display;
+use std::path::PathBuf;
+
+use jiff::{SignedDuration, Timestamp};
+use machines::Machine;
+use machines::unit::{Event, State};
+use rusqlite::{Connection, OptionalExtension, named_params, params};
+use serde::{Deserialize, Serialize};
+
+use crate::needs::{CLAIMABLE, IN_FLIGHT, WAITING_ON_BROKEN_BASE};
+use crate::questions::load_question;
+use crate::{
+    Claim, Error, Hold, Keeps, On, QUEUE_ORDER, QuestionOption, QuestionRef, Resolution, TAKEN,
+    Tracker, UnitId, apply, fenced, label_params, lease_until, load,
+};
+
+pub const WAIT_STEP: &str = "wait";
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WaitInput {
+    pub on: Vec<On>,
+    pub wake_on_stalled: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub give_up_after: Option<SignedDuration>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum StalledIn {
+    Stuck,
+    Parked,
+}
+
+impl Display for StalledIn {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            StalledIn::Stuck => write!(f, "stuck"),
+            StalledIn::Parked => write!(f, "parked"),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "stands", rename_all = "snake_case")]
+pub enum Stands {
+    Done {
+        note: String,
+        landed: Option<String>,
+    },
+    Dropped {
+        note: String,
+    },
+    Answered {
+        option: Option<QuestionOption>,
+        note: String,
+    },
+    Withdrawn {
+        note: String,
+    },
+    JobEnded {
+        ending: jobs::Ending,
+        output: PathBuf,
+    },
+    Stalled {
+        state: StalledIn,
+        note: String,
+    },
+    Going {
+        now: String,
+    },
+}
+
+impl Stands {
+    pub fn ended(&self) -> bool {
+        !matches!(self, Stands::Stalled { .. } | Stands::Going { .. })
+    }
+
+    pub fn stalled(&self) -> bool {
+        matches!(self, Stands::Stalled { .. })
+    }
+}
+
+impl Display for Stands {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let said = |note: &str| {
+            if note.is_empty() {
+                String::new()
+            } else {
+                format!(": {note}")
+            }
+        };
+        match self {
+            Stands::Done {
+                note,
+                landed: Some(commit),
+            } => write!(f, "done, landed {commit}{}", said(note)),
+            Stands::Done { note, landed: None } => write!(f, "done{}", said(note)),
+            Stands::Dropped { note } => write!(f, "dropped{}", said(note)),
+            Stands::Answered {
+                option: Some(option),
+                note,
+            } => write!(
+                f,
+                "answered {} ({:?}){}",
+                option.key,
+                option.label,
+                said(note)
+            ),
+            Stands::Answered { option: None, note } => write!(f, "answered{}", said(note)),
+            Stands::Withdrawn { note } => write!(f, "withdrawn{}", said(note)),
+            Stands::JobEnded { ending, output } => {
+                write!(f, "ended, {}, output in {}", ending.ended, output.display())
+            }
+            Stands::Stalled { state, note } => write!(f, "{state}{}", said(note)),
+            Stands::Going { now } => write!(f, "still going ({now})"),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Standing {
+    pub on: On,
+    pub title: String,
+    #[serde(flatten)]
+    pub stands: Stands,
+}
+
+impl Standing {
+    pub fn for_the_owner(&self) -> String {
+        match &self.stands {
+            Stands::Stalled { state, note } if note.is_empty() => {
+                format!("{} {:?} is {state}", self.on, self.title)
+            }
+            Stands::Stalled { state, note } => {
+                format!("{} {:?} is {state}: {note}", self.on, self.title)
+            }
+            Stands::Going { .. } if matches!(self.on, On::Question(_)) => format!(
+                "{} {:?} is open: answer or withdraw it",
+                self.on, self.title
+            ),
+            _ => self.to_string(),
+        }
+    }
+}
+
+impl Display for Standing {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{} {:?}: {}", self.on, self.title, self.stands)
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Woke {
+    pub things: Vec<Standing>,
+    pub gave_up: bool,
+}
+
+impl Woke {
+    pub fn of(&self, on: &On) -> Option<&Stands> {
+        self.things
+            .iter()
+            .find(|thing| &thing.on == on)
+            .map(|thing| &thing.stands)
+    }
+
+    pub fn ended(&self) -> impl Iterator<Item = &Standing> {
+        self.things.iter().filter(|thing| thing.stands.ended())
+    }
+
+    pub fn going(&self) -> impl Iterator<Item = &Standing> {
+        self.things.iter().filter(|thing| !thing.stands.ended())
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Waiting {
+    pub unit: UnitId,
+    pub attempt: u32,
+    pub effect: i64,
+    pub since: Timestamp,
+    pub wake_on_stalled: bool,
+    pub give_up_at: Option<Timestamp>,
+    pub things: Vec<Standing>,
+    pub over: bool,
+    pub gave_up: bool,
+}
+
+impl Waiting {
+    pub fn woke(&self) -> Woke {
+        Woke {
+            things: self.things.clone(),
+            gave_up: self.gave_up,
+        }
+    }
+
+    pub fn only_the_owner_moves(&self) -> Option<Vec<&Standing>> {
+        if self.over || self.give_up_at.is_some() {
+            return None;
+        }
+        let left: Vec<&Standing> = self
+            .things
+            .iter()
+            .filter(|thing| !thing.stands.ended())
+            .collect();
+        left.iter()
+            .all(|thing| {
+                thing.stands.stalled()
+                    || (matches!(thing.on, On::Question(_))
+                        && matches!(thing.stands, Stands::Going { .. }))
+            })
+            .then_some(left)
+    }
+}
+
+pub fn wait_of(conn: &Connection, id: UnitId, now: Timestamp) -> Result<Option<Waiting>, Error> {
+    let unit = load(conn, id)?;
+    let row: Option<(i64, String, i64)> = conn
+        .query_row(
+            "SELECT id, input, started_at FROM effect
+             WHERE unit = ?1 AND attempt = ?2 AND kind = ?3 AND result IS NULL
+             ORDER BY seq DESC LIMIT 1",
+            params![id.0, unit.attempt, WAIT_STEP],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        )
+        .optional()?;
+    let Some((effect, input, started_at)) = row else {
+        return Ok(None);
+    };
+    let corrupt = |column: &'static str, value: String| Error::Corrupt { id, column, value };
+    let input: WaitInput =
+        serde_json::from_str(&input).map_err(|_| corrupt("effect.input", input.clone()))?;
+    let since = Timestamp::from_millisecond(started_at)
+        .map_err(|_| corrupt("effect.started_at", started_at.to_string()))?;
+    let things = input
+        .on
+        .iter()
+        .map(|on| standing(conn, on))
+        .collect::<Result<Vec<_>, _>>()?;
+    let give_up_at = input
+        .give_up_after
+        .map(|after| {
+            since
+                .checked_add(after)
+                .map_err(|_| corrupt("effect.input", format!("give_up_after {after}")))
+        })
+        .transpose()?;
+    let woken = things
+        .iter()
+        .any(|thing| thing.stands.ended() || (input.wake_on_stalled && thing.stands.stalled()));
+    let timed_out = give_up_at.is_some_and(|at| now >= at);
+    Ok(Some(Waiting {
+        unit: id,
+        attempt: unit.attempt,
+        effect,
+        since,
+        wake_on_stalled: input.wake_on_stalled,
+        give_up_at,
+        things,
+        over: woken || timed_out,
+        gave_up: timed_out && !woken,
+    }))
+}
+
+fn last_note(conn: &Connection, id: UnitId) -> Result<String, Error> {
+    Ok(conn
+        .query_row(
+            "SELECT note FROM transition WHERE machine = ?1 AND subject = ?2 ORDER BY id DESC LIMIT 1",
+            params![State::NAME, id.0],
+            |row| row.get(0),
+        )
+        .optional()?
+        .unwrap_or_default())
+}
+
+fn landed_commit(conn: &Connection, id: UnitId) -> Result<Option<String>, Error> {
+    Ok(conn
+        .query_row(
+            "SELECT json_extract(input, '$.commit') FROM effect
+             WHERE unit = ?1 AND kind = 'push' AND json_extract(result, '$.push') = 'landed'
+             ORDER BY id DESC LIMIT 1",
+            params![id.0],
+            |row| row.get(0),
+        )
+        .optional()?
+        .flatten())
+}
+
+fn standing(conn: &Connection, on: &On) -> Result<Standing, Error> {
+    match on {
+        On::Unit(id) => {
+            let unit = load(conn, *id)?;
+            let stands = match unit.state {
+                State::Done => Stands::Done {
+                    note: last_note(conn, *id)?,
+                    landed: landed_commit(conn, *id)?,
+                },
+                State::Dropped => Stands::Dropped {
+                    note: last_note(conn, *id)?,
+                },
+                State::Stuck => Stands::Stalled {
+                    state: StalledIn::Stuck,
+                    note: last_note(conn, *id)?,
+                },
+                State::Parked => Stands::Stalled {
+                    state: StalledIn::Parked,
+                    note: last_note(conn, *id)?,
+                },
+                state => Stands::Going {
+                    now: state.to_string(),
+                },
+            };
+            Ok(Standing {
+                on: on.clone(),
+                title: unit.title,
+                stands,
+            })
+        }
+        On::Question(reference) => {
+            let question = load_question(conn, reference)?;
+            let stands = match &question.resolution {
+                Some(Resolution::Answered { chosen, note, .. }) => Stands::Answered {
+                    option: chosen
+                        .as_deref()
+                        .and_then(|key| question.option(key))
+                        .cloned(),
+                    note: note.clone(),
+                },
+                Some(Resolution::Withdrawn { note, .. }) => {
+                    Stands::Withdrawn { note: note.clone() }
+                }
+                None => Stands::Going {
+                    now: String::from("open"),
+                },
+            };
+            Ok(Standing {
+                on: On::Question(QuestionRef::Id(question.id)),
+                title: question.title,
+                stands,
+            })
+        }
+        On::Job(id) => {
+            let job = jobs::load_job(conn, *id)?;
+            let stands = if job.state.is_final() {
+                Stands::JobEnded {
+                    ending: job.ending.clone().unwrap_or(jobs::Ending {
+                        ended: jobs::Ended::Lost {
+                            why: String::from("its row holds no ending"),
+                        },
+                        memory_peak: None,
+                        cpu_ns: None,
+                    }),
+                    output: job.spec.output.clone(),
+                }
+            } else {
+                Stands::Going {
+                    now: job.state.to_string(),
+                }
+            };
+            Ok(Standing {
+                on: on.clone(),
+                title: job.tag.clone().unwrap_or_else(|| job.name.to_string()),
+                stands,
+            })
+        }
+    }
+}
+
+pub fn resolve_wait(conn: &Connection, on: &[On]) -> Result<Vec<On>, Error> {
+    let mut resolved = BTreeSet::new();
+    for thing in on {
+        let thing = match thing {
+            On::Unit(id) => {
+                load(conn, *id)?;
+                On::Unit(*id)
+            }
+            On::Question(reference) => {
+                On::Question(QuestionRef::Id(load_question(conn, reference)?.id))
+            }
+            On::Job(id) => {
+                jobs::load_job(conn, *id)?;
+                On::Job(*id)
+            }
+        };
+        resolved.insert(thing);
+    }
+    Ok(resolved.into_iter().collect())
+}
+
+fn waits_of_units(conn: &Connection) -> Result<BTreeMap<UnitId, Vec<UnitId>>, Error> {
+    let rows: Vec<(i64, String)> = conn
+        .prepare(
+            "SELECT effect.unit, effect.input FROM effect JOIN unit ON unit.id = effect.unit
+             WHERE effect.kind = ?1 AND effect.result IS NULL AND effect.attempt = unit.attempt
+               AND unit.state IN ('claimed', 'waiting')",
+        )?
+        .query_map(params![WAIT_STEP], |row| Ok((row.get(0)?, row.get(1)?)))?
+        .collect::<Result<_, _>>()?;
+    let mut waits: BTreeMap<UnitId, Vec<UnitId>> = BTreeMap::new();
+    for (unit, input) in rows {
+        let id = UnitId(unit);
+        let input: WaitInput = serde_json::from_str(&input).map_err(|_| Error::Corrupt {
+            id,
+            column: "effect.input",
+            value: input.clone(),
+        })?;
+        waits
+            .entry(id)
+            .or_default()
+            .extend(input.on.iter().filter_map(|on| match on {
+                On::Unit(on) => Some(*on),
+                On::Question(_) | On::Job(_) => None,
+            }));
+    }
+    Ok(waits)
+}
+
+pub(crate) fn path_between(
+    conn: &Connection,
+    from: UnitId,
+    to: UnitId,
+) -> Result<Option<Vec<UnitId>>, Error> {
+    let needs: Vec<(i64, i64)> = conn
+        .prepare("SELECT unit, on_unit FROM need WHERE on_unit IS NOT NULL")?
+        .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
+        .collect::<Result<_, _>>()?;
+    let mut edges: BTreeMap<UnitId, Vec<UnitId>> = waits_of_units(conn)?;
+    for (unit, on) in needs {
+        edges.entry(UnitId(unit)).or_default().push(UnitId(on));
+    }
+    let mut came_from: BTreeMap<UnitId, UnitId> = BTreeMap::new();
+    let mut seen = BTreeSet::from([from]);
+    let mut queue = VecDeque::from([from]);
+    while let Some(at) = queue.pop_front() {
+        if at == to {
+            let mut path = vec![to];
+            let mut step = to;
+            while let Some(previous) = came_from.get(&step) {
+                path.push(*previous);
+                step = *previous;
+            }
+            path.reverse();
+            return Ok(Some(path));
+        }
+        for next in edges.get(&at).into_iter().flatten() {
+            if seen.insert(*next) {
+                came_from.insert(*next, at);
+                queue.push_back(*next);
+            }
+        }
+    }
+    Ok(None)
+}
+
+pub fn refuse_wait_cycle(conn: &Connection, id: UnitId, on: &[On]) -> Result<(), Error> {
+    for thing in on {
+        let On::Unit(waited) = thing else {
+            continue;
+        };
+        if *waited == id {
+            return Err(Error::WaitsOnItself {
+                id,
+                title: load(conn, id)?.title,
+            });
+        }
+        if let Some(path) = path_between(conn, *waited, id)? {
+            return Err(Error::WaitCycle {
+                id,
+                title: load(conn, id)?.title,
+                on: *waited,
+                circle: named_path(conn, &path)?,
+            });
+        }
+    }
+    Ok(())
+}
+
+pub(crate) fn named_path(conn: &Connection, path: &[UnitId]) -> Result<String, Error> {
+    Ok(path
+        .iter()
+        .map(|id| Ok(format!("unit {id} {:?}", load(conn, *id)?.title)))
+        .collect::<Result<Vec<_>, Error>>()?
+        .join(" -> "))
+}
+
+pub(crate) fn moving_without_the_owner(
+    conn: &Connection,
+    now: Timestamp,
+) -> Result<BTreeSet<UnitId>, Error> {
+    let ids = |sql: &str| -> Result<Vec<UnitId>, Error> {
+        Ok(conn
+            .prepare(sql)?
+            .query_map([], |row| row.get(0).map(UnitId))?
+            .collect::<Result<_, _>>()?)
+    };
+    let mut moving: BTreeSet<UnitId> = ids(&format!(
+        "SELECT id FROM unit WHERE (({CLAIMABLE}) OR {IN_FLIGHT}) AND NOT {WAITING_ON_BROKEN_BASE}"
+    ))?
+    .into_iter()
+    .collect();
+    let mut waits = Vec::new();
+    for id in ids("SELECT id FROM unit WHERE state = 'waiting' ORDER BY id")? {
+        match wait_of(conn, id, now)? {
+            Some(waiting) => waits.push(waiting),
+            None => {
+                moving.insert(id);
+            }
+        }
+    }
+    loop {
+        let mut grew = false;
+        for waiting in &waits {
+            if moving.contains(&waiting.unit) {
+                continue;
+            }
+            let moves = waiting.over
+                || waiting.give_up_at.is_some()
+                || waiting
+                    .things
+                    .iter()
+                    .any(|thing| match (&thing.on, &thing.stands) {
+                        (On::Job(_), Stands::Going { .. }) => true,
+                        (On::Unit(id), Stands::Going { .. }) => moving.contains(id),
+                        _ => false,
+                    });
+            if moves {
+                moving.insert(waiting.unit);
+                grew = true;
+            }
+        }
+        if !grew {
+            return Ok(moving);
+        }
+    }
+}
+
+pub(crate) fn waiting_taken(
+    conn: &Connection,
+    only: &str,
+    not: &str,
+    now: Timestamp,
+) -> Result<Vec<Waiting>, Error> {
+    let ids: Vec<i64> = conn
+        .prepare(&format!(
+            "SELECT id FROM unit WHERE state = 'waiting' AND {TAKEN} ORDER BY {QUEUE_ORDER}"
+        ))?
+        .query_map(named_params! {":only": only, ":not": not}, |row| row.get(0))?
+        .collect::<Result<_, _>>()?;
+    let mut found = Vec::new();
+    for id in ids {
+        if let Some(waiting) = wait_of(conn, UnitId(id), now)? {
+            found.push(waiting);
+        }
+    }
+    Ok(found)
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(tag = "resume", rename_all = "snake_case")]
+pub enum Resume {
+    Resumed(Box<Claim>),
+    ReadyUnderOtherLabels { ready: u32 },
+    NoneReady,
+}
+
+impl Tracker<'_> {
+    pub fn suspend(
+        &mut self,
+        id: UnitId,
+        attempt: u32,
+        note: &str,
+        now: Timestamp,
+    ) -> Result<crate::Unit, Error> {
+        let mut change = self.begin()?;
+        let (unit, holder) = fenced(change.sql(), id, attempt)?;
+        let unit = apply(
+            &mut change,
+            unit.id,
+            Event::Suspend,
+            &holder,
+            note,
+            now,
+            Keeps::Nothing,
+        )?;
+        change.commit()?;
+        Ok(unit)
+    }
+
+    pub fn resume(
+        &mut self,
+        holder: &str,
+        ttl: SignedDuration,
+        now: Timestamp,
+    ) -> Result<Resume, Error> {
+        let until = lease_until(now, ttl)?;
+        let (only, not) = label_params(&self.labels);
+        let mut change = self.begin()?;
+        let ready = waiting_taken(change.sql(), &only, &not, now)?
+            .into_iter()
+            .find(|waiting| waiting.over);
+        let outcome = match ready {
+            Some(waiting) => {
+                let hold = Hold {
+                    holder: holder.to_owned(),
+                    until,
+                };
+                let note = waiting
+                    .things
+                    .iter()
+                    .filter(|thing| {
+                        thing.stands.ended() || (waiting.wake_on_stalled && thing.stands.stalled())
+                    })
+                    .map(ToString::to_string)
+                    .collect::<Vec<_>>()
+                    .join("; ");
+                let note = if waiting.gave_up {
+                    String::from("gave up waiting")
+                } else {
+                    note
+                };
+                let unit = apply(
+                    &mut change,
+                    waiting.unit,
+                    Event::Resume,
+                    holder,
+                    &note,
+                    now,
+                    Keeps::Lease(hold),
+                )?;
+                Resume::Resumed(Box::new(Claim {
+                    attempt: unit.attempt,
+                    unit,
+                }))
+            }
+            None => {
+                let ready_elsewhere = waiting_taken(change.sql(), "[]", "[]", now)?
+                    .into_iter()
+                    .filter(|waiting| waiting.over)
+                    .count();
+                match u32::try_from(ready_elsewhere).unwrap_or(u32::MAX) {
+                    0 => Resume::NoneReady,
+                    ready => Resume::ReadyUnderOtherLabels { ready },
+                }
+            }
+        };
+        change.commit()?;
+        Ok(outcome)
+    }
+
+    pub fn wait_of(&self, id: UnitId, now: Timestamp) -> Result<Option<Waiting>, Error> {
+        let unit = load(self.store.sql(), id)?;
+        if unit.state != State::Waiting {
+            return Ok(None);
+        }
+        wait_of(self.store.sql(), id, now)
+    }
+
+    pub fn waits(&self, now: Timestamp) -> Result<Vec<Waiting>, Error> {
+        waiting_taken(self.store.sql(), "[]", "[]", now)
+    }
+}

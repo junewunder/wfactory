@@ -9,6 +9,7 @@ mod questions;
 mod runs;
 mod schedule;
 mod types;
+mod waits;
 
 use std::str::FromStr;
 
@@ -20,7 +21,8 @@ use serde_json::{Value, json};
 use store::{Change, Store};
 
 use crate::labels::set_labels;
-use crate::needs::{CLAIMABLE, IN_FLIGHT, WAITING_ON_BROKEN_BASE};
+use crate::needs::{CLAIMABLE, WAITING_ON_BROKEN_BASE};
+use crate::waits::{moving_without_the_owner, waiting_taken};
 
 pub use crate::checks::{CheckVerdict, LatestCheck};
 pub use crate::error::Error;
@@ -34,11 +36,15 @@ pub use crate::schedule::{
     Every, SCHEDULE_NAME_RULE, Schedule, ScheduleRow, TakenRun, is_schedule_name,
 };
 pub use crate::types::{
-    Answer, AskedBy, Asking, Candidate, CandidateId, Claim, Ensured, HandOff, LABEL_NAME_RULE,
-    LabelChange, LabelFilter, Need, Needed, NewQuestion, NewUnit, OPTION_KEY_RULE, On,
-    PayloadMisfit, QUESTION_NAME_RULE, QUESTION_PREFIX, Question, QuestionId, QuestionOption,
+    Answer, AskedBy, Asking, Candidate, CandidateId, Claim, Ensured, HandOff, JOB_PREFIX,
+    LABEL_NAME_RULE, LabelChange, LabelFilter, Need, Needed, NewQuestion, NewUnit, OPTION_KEY_RULE,
+    On, PayloadMisfit, QUESTION_NAME_RULE, QUESTION_PREFIX, Question, QuestionId, QuestionOption,
     QuestionRef, Reply, Resolution, Resolved, Settled, Taken, Transition, Unit, UnitId, Wait,
     is_commit_id, is_label_name, is_option_key, is_question_name,
+};
+pub use crate::waits::{
+    Resume, StalledIn, Standing, Stands, WAIT_STEP, WaitInput, Waiting, Woke, refuse_wait_cycle,
+    resolve_wait, wait_of,
 };
 
 pub const DEFAULT_MAX_ATTEMPTS: u32 = 3;
@@ -241,7 +247,7 @@ impl<'store> Tracker<'store> {
             None if wont_fit > 0 => Err(Wait::NothingFits {
                 queued: u32::try_from(wont_fit).unwrap_or(u32::MAX),
             }),
-            None => Err(blocked_or_empty(change.sql(), &only, &not)?),
+            None => Err(blocked_or_empty(change.sql(), &only, &not, now)?),
             Some(_) if waiting >= i64::from(queue_cap) => Err(Wait::QueueFull),
             Some(id) => {
                 let hold = Hold {
@@ -760,22 +766,55 @@ const FITS: &str = "kind NOT IN (SELECT value FROM json_each(:too_long))";
 
 const QUEUE_ORDER: &str = "priority DESC, id";
 
-fn blocked_or_empty(conn: &Connection, only: &str, not: &str) -> Result<Wait, Error> {
-    let (queued, taken, in_flight): (i64, i64, i64) = conn.query_row(
+fn blocked_or_empty(
+    conn: &Connection,
+    only: &str,
+    not: &str,
+    now: Timestamp,
+) -> Result<Wait, Error> {
+    let (queued, taken): (i64, i64) = conn.query_row(
         &format!(
-            "SELECT (SELECT count(*) FROM unit WHERE state = 'queued'), (SELECT count(*) FROM unit WHERE state = 'queued' AND {TAKEN}), (SELECT count(*) FROM unit WHERE {IN_FLIGHT})"
+            "SELECT (SELECT count(*) FROM unit WHERE state = 'queued'), (SELECT count(*) FROM unit WHERE state = 'queued' AND {TAKEN})"
         ),
         named_params! {":only": only, ":not": not},
-        |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        |row| Ok((row.get(0)?, row.get(1)?)),
     )?;
-    if queued == 0 {
-        return Ok(Wait::Empty);
-    }
+    let moving = moving_without_the_owner(conn, now)?;
     if taken == 0 {
+        let waiting = waiting_taken(conn, only, not, now)?;
+        if !waiting.is_empty() {
+            let (moves, on_owner): (Vec<_>, Vec<_>) = waiting
+                .into_iter()
+                .partition(|waiting| moving.contains(&waiting.unit));
+            return Ok(Wait::Waiting {
+                moving: u32::try_from(moves.len()).unwrap_or(u32::MAX),
+                on_the_owner: on_owner
+                    .iter()
+                    .flat_map(|waiting| {
+                        waiting
+                            .things
+                            .iter()
+                            .filter(|thing| !thing.stands.ended())
+                            .map(Standing::for_the_owner)
+                    })
+                    .collect(),
+            });
+        }
+        if queued == 0 {
+            return Ok(Wait::Empty);
+        }
         return Ok(Wait::OnlyOtherLabels {
             queued: u32::try_from(queued).unwrap_or(u32::MAX),
         });
     }
+    let claimable: i64 = conn.query_row(
+        &format!("SELECT count(*) FROM unit WHERE {CLAIMABLE}"),
+        [],
+        |row| row.get(0),
+    )?;
+    let in_flight = moving
+        .len()
+        .saturating_sub(usize::try_from(claimable).unwrap_or(0));
     Ok(Wait::Blocked {
         in_flight: u32::try_from(in_flight).unwrap_or(u32::MAX),
         open_questions: crate::questions::open_questions_waited_on(conn, only, not)?,

@@ -61,7 +61,7 @@ fn work(
     let mut settled = Vec::new();
     for _ in 0..1000 {
         settled.extend(lane::work(&mut setup, &programs, Mode::UntilEmpty).unwrap());
-        if lane::nothing_on_its_way(setup.store).unwrap() {
+        if lane::nothing_on_its_way(setup.store, setup.clock.now()).unwrap() {
             return settled;
         }
     }

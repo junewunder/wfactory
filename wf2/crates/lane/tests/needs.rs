@@ -199,7 +199,9 @@ fn a_lander_run_until_empty_stops_when_only_the_owner_can_unblock_the_queue() {
     harness.clock.clear_on_sleep();
     assert_eq!(landed.len(), 1);
     assert_eq!(landed[0].unit, first);
-    assert!(lane::nothing_on_its_way(&mut harness.store()).unwrap());
+    assert!(
+        lane::nothing_on_its_way(&mut harness.store(), lane::Clock::now(&*harness.clock)).unwrap()
+    );
 }
 
 fn hears_answers_then_fixes(cx: &mut lane::Cx<'_>, unit: &Unit) -> Result<Outcome, Stop> {

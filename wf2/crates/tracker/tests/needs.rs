@@ -219,11 +219,11 @@ fn a_need_on_nothing_on_itself_twice_or_closing_a_loop_is_refused_by_name() {
     );
     assert_eq!(
         refused(tracker.need(a, &On::Unit(c))),
-        "unit 1 \"first\" cannot need unit 3 \"third\": unit 3 already needs unit 1, directly or through other units, so neither could ever start"
+        "unit 1 \"first\" cannot need unit 3 \"third\": unit 3 already needs or waits on unit 1, directly or through other units, so neither could ever start"
     );
     assert_eq!(
         refused(tracker.need(b, &On::Unit(c))),
-        "unit 2 \"second\" cannot need unit 3 \"third\": unit 3 already needs unit 2, directly or through other units, so neither could ever start"
+        "unit 2 \"second\" cannot need unit 3 \"third\": unit 3 already needs or waits on unit 2, directly or through other units, so neither could ever start"
     );
     let before = tracker.list(None).unwrap().len();
     assert!(
@@ -296,4 +296,38 @@ fn a_unit_needed_by_a_queued_one_is_listed_by_state() {
             ..
         }
     ));
+}
+
+#[test]
+fn a_need_on_a_job_is_refused_because_only_the_unit_that_started_it_waits_on_it() {
+    assert_eq!("job:4".parse::<On>(), Ok(On::Job(jobs::JobId(4))));
+    assert!("job:x".parse::<On>().unwrap_err().contains("job:N"));
+    let db = Db::new();
+    let mut store = db.store();
+    let mut tracker = Tracker::new(&mut store);
+    let a = add(&mut tracker, "first", &[]);
+    let said = "unit 1 \"first\" cannot need job:4: a job is waited on mid-run by the unit that started it, with cx.wait_on";
+    assert_eq!(
+        tracker
+            .need(a, &On::Job(jobs::JobId(4)))
+            .unwrap_err()
+            .to_string(),
+        said
+    );
+    let refused = tracker.add_unit(
+        &NewUnit {
+            title: "second",
+            kind: "unit",
+            needs: &[On::Job(jobs::JobId(4))],
+            ..NewUnit::default()
+        },
+        at(1),
+    );
+    assert!(
+        refused
+            .unwrap_err()
+            .to_string()
+            .contains("a job is waited on mid-run by the unit that started it"),
+    );
+    assert_eq!(tracker.list(None).unwrap().len(), 1);
 }

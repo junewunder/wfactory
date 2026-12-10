@@ -221,7 +221,7 @@ impl<'a> Jobs<'a> {
             "UPDATE job SET name = ?1, spec = ?2 WHERE id = ?3",
             params![name.as_str(), serde_json::to_string(&stored)?, id.0],
         )?;
-        let job = load(change.sql(), id)?;
+        let job = load_job(change.sql(), id)?;
         change.commit()?;
         tracing::info!(
             name: "job.launched",
@@ -250,7 +250,7 @@ impl<'a> Jobs<'a> {
     }
 
     pub fn observe(&mut self, id: JobId, now: Timestamp) -> Result<Job, Error> {
-        let job = load(self.store.sql(), id)?;
+        let job = load_job(self.store.sql(), id)?;
         if job.state.is_final() {
             return Ok(job);
         }
@@ -295,7 +295,7 @@ impl<'a> Jobs<'a> {
         note: &str,
         now: Timestamp,
     ) -> Result<Job, Error> {
-        let job = load(self.store.sql(), id)?;
+        let job = load_job(self.store.sql(), id)?;
         let stopping = self.apply(&job, Event::Stop, actor, note, None, now)?;
         self.ask_to_stop(&stopping);
         Ok(stopping)
@@ -375,7 +375,7 @@ impl<'a> Jobs<'a> {
     }
 
     pub fn show(&self, id: JobId) -> Result<(Job, Vec<Transition>), Error> {
-        let job = load(self.store.sql(), id)?;
+        let job = load_job(self.store.sql(), id)?;
         let transitions = self.store.transitions(State::NAME, id.0)?;
         Ok((job, transitions))
     }
@@ -436,7 +436,7 @@ impl<'a> Jobs<'a> {
                 job.id.0
             ],
         )?;
-        let after = load(change.sql(), job.id)?;
+        let after = load_job(change.sql(), job.id)?;
         change.commit()?;
         if let Some(outcome) = &outcome {
             log_ended(&after, outcome);
@@ -539,7 +539,7 @@ fn by_tag(conn: &Connection, tag: &str) -> Result<Option<Job>, Error> {
     .transpose()
 }
 
-fn load(conn: &Connection, id: JobId) -> Result<Job, Error> {
+pub fn load_job(conn: &Connection, id: JobId) -> Result<Job, Error> {
     conn.query_row(
         &format!("SELECT {JOB_COLUMNS} FROM job WHERE id = ?1"),
         params![id.0],

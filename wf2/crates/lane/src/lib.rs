@@ -23,6 +23,7 @@ mod submit;
 mod tools;
 mod usage;
 mod wait;
+mod wait_on;
 mod work;
 mod workspace;
 
@@ -87,6 +88,7 @@ pub use crate::usage::{
     USAGE_FILE_ENV, USAGE_LIMIT_ENDED, USAGE_RECHECK, Usage, Window, WindowName, read_usage,
     take_limit_hit, take_reading, usage_file, used_percent,
 };
+pub use crate::wait_on::{LANDING_DOES_NOT_WAIT, WAIT_ON_NOTHING, Wait};
 pub use crate::work::{
     CLAIM_NOT_LIVE, CheckRunTag, HOLD_RETRY_AFTER, HOLD_TRIES, KEEPERS_DIR, LANDERS_DIR, LANES_DIR,
     Mode, NameGuard, Programs, StepTag, Tidied, expected_length, expire_claims_of_gone_holders,
@@ -94,6 +96,7 @@ pub use crate::work::{
     usage_pause, work, work_tree_of,
 };
 pub use crate::workspace::{PreviousRefusal, Workspace};
+pub use tracker::{Standing, Stands, Woke};
 
 pub const LANE_ACTOR: &str = "lane";
 pub const WORK_DIR: &str = "work";
@@ -238,6 +241,10 @@ pub enum Stop {
     PayloadMisfit(#[from] tracker::PayloadMisfit),
     #[error("this attempt was called off and does not count: {why}")]
     CalledOff { why: String },
+    #[error("the unit {on}: its lane let it go, and a lane resumes it when the wait is over")]
+    Suspended { on: String },
+    #[error("the wait was refused: {why}")]
+    WaitRefused { why: String },
     #[error(transparent)]
     Broken(Error),
 }

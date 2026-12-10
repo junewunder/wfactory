@@ -126,6 +126,14 @@ if __name__ == "__main__":
 
 pub const REVIEWED: &str = "reviewed";
 
+pub const WAITS: &str = "waits";
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Waits {
+    pub question: String,
+}
+
 pub const NOT_WRITTEN: &str = "raise NotImplementedError";
 
 pub struct FunctionFile {

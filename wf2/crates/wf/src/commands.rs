@@ -8,8 +8,8 @@ use serde::{Serialize, Serializer};
 use serde_json::{Map, Value};
 use store::Store;
 use tracker::{
-    Candidate, Claim, Ensured, Need, Needed, NewQuestion, NewUnit, Question, Settled, Tracker,
-    Transition, Unit, UnitId, Wait,
+    Candidate, Claim, Ensured, Need, Needed, NewQuestion, NewUnit, Question, Settled, Standing,
+    Tracker, Transition, Unit, UnitId, Wait, Waiting as UnitWait,
 };
 
 use crate::cli::{Command, QuestionCommand, ReportCommand, TrackerCommand};
@@ -214,32 +214,43 @@ fn execute_tracker(
             })?))
         }
         TrackerCommand::List { state, labels } => {
-            let (units, needs) = tracker(state_dir, now, |tracker| {
-                Ok((tracker.list_labelled(*state, labels)?, tracker.all_needs()?))
+            let (units, needs, waits) = tracker(state_dir, now, |tracker| {
+                Ok((
+                    tracker.list_labelled(*state, labels)?,
+                    tracker.all_needs()?,
+                    tracker.waits(now)?,
+                ))
             })?;
             out.show(&UnitTable(
                 units
                     .into_iter()
                     .map(|unit| Listed {
                         waits_on: waits_on(&unit, &needs),
+                        waiting: waits
+                            .iter()
+                            .find(|waiting| waiting.unit == unit.id)
+                            .map(ListedWait::of),
                         unit,
                     })
                     .collect(),
             ))
         }
         TrackerCommand::Show { id } => {
-            let (unit, transitions, candidates, needs) = tracker(state_dir, now, |tracker| {
-                let (unit, transitions) = tracker.show(UnitId(*id))?;
-                Ok((
-                    unit,
-                    transitions,
-                    tracker.candidates(UnitId(*id))?,
-                    tracker.needs(UnitId(*id))?,
-                ))
-            })?;
+            let (unit, transitions, candidates, needs, waiting) =
+                tracker(state_dir, now, |tracker| {
+                    let (unit, transitions) = tracker.show(UnitId(*id))?;
+                    Ok((
+                        unit,
+                        transitions,
+                        tracker.candidates(UnitId(*id))?,
+                        tracker.needs(UnitId(*id))?,
+                        tracker.wait_of(UnitId(*id), now)?,
+                    ))
+                })?;
             out.show(&Shown {
                 unit,
                 needs,
+                waiting,
                 transitions,
                 candidates,
             })
@@ -552,6 +563,35 @@ fn need_line(need: &Need) -> String {
     }
 }
 
+fn wait_lines(waiting: &UnitWait) -> Vec<String> {
+    let mut lines = vec![format!(
+        "waits since {} (attempt {}, step {}) on:",
+        waiting.since, waiting.attempt, waiting.effect
+    )];
+    lines.extend(waiting.things.iter().map(|thing| format!("  {thing}")));
+    if waiting.wake_on_stalled {
+        lines.push(String::from(
+            "  wakes as soon as a unit it waits on is stuck or parked",
+        ));
+    }
+    if let Some(at) = waiting.give_up_at {
+        lines.push(format!("  gives up waiting at {at}"));
+    }
+    if waiting.over {
+        lines.push(String::from("the wait is over: a lane resumes it next"));
+    } else if let Some(owner) = waiting.only_the_owner_moves() {
+        lines.push(format!(
+            "only the owner can move it: {}",
+            owner
+                .iter()
+                .map(|thing| thing.for_the_owner())
+                .collect::<Vec<_>>()
+                .join("; ")
+        ));
+    }
+    lines
+}
+
 fn waits_on(unit: &Unit, needs: &[Need]) -> Vec<Needed> {
     if unit.state != State::Queued {
         return Vec::new();
@@ -728,6 +768,49 @@ struct Listed {
     unit: Unit,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     waits_on: Vec<Needed>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    waiting: Option<ListedWait>,
+}
+
+#[derive(Debug, Serialize)]
+struct ListedWait {
+    since: Timestamp,
+    ready: bool,
+    only_the_owner_moves: bool,
+    left: Vec<Standing>,
+}
+
+impl ListedWait {
+    fn of(waiting: &UnitWait) -> ListedWait {
+        let owner = waiting.only_the_owner_moves();
+        ListedWait {
+            since: waiting.since,
+            ready: waiting.over,
+            only_the_owner_moves: owner.is_some(),
+            left: waiting
+                .things
+                .iter()
+                .filter(|thing| !thing.stands.ended())
+                .cloned()
+                .collect(),
+        }
+    }
+
+    fn line(&self) -> String {
+        let left =
+            |say: fn(&Standing) -> String| self.left.iter().map(say).collect::<Vec<_>>().join("; ");
+        if self.ready {
+            String::from("    wait over: a lane resumes it next")
+        } else if self.only_the_owner_moves {
+            format!(
+                "    only the owner can move it: {}",
+                left(Standing::for_the_owner)
+            )
+        } else {
+            let left = left(ToString::to_string);
+            format!("    waits since {} on {left}", self.since)
+        }
+    }
 }
 
 #[derive(Debug, Serialize)]
@@ -774,6 +857,7 @@ impl Render for UnitTable {
                     .iter()
                     .map(|needed| format!("    waits on {needed}")),
             );
+            shown.extend(listed.waiting.as_ref().map(ListedWait::line));
         }
         shown.join("\n")
     }
@@ -830,6 +914,8 @@ fn describe(unit: &Unit) -> String {
 struct Shown {
     unit: Unit,
     needs: Vec<Need>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    waiting: Option<UnitWait>,
     transitions: Vec<Transition>,
     candidates: Vec<Candidate>,
 }
@@ -873,6 +959,9 @@ impl Render for Shown {
             lines.push(format!("starts from: {commit}"));
         }
         lines.extend(self.needs.iter().map(need_line));
+        if let Some(waiting) = &self.waiting {
+            lines.extend(wait_lines(waiting));
+        }
         if !self.unit.body.is_empty() {
             lines.push(String::new());
             lines.push(self.unit.body.clone());

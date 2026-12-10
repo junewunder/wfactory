@@ -528,7 +528,7 @@ impl Factory {
                 return Ok(ExitCode::SUCCESS);
             }
             if settled.is_empty() {
-                if args.until_empty && lane::nothing_on_its_way(setup.store)? {
+                if args.until_empty && lane::nothing_on_its_way(setup.store, clock.now())? {
                     return Ok(ExitCode::SUCCESS);
                 }
                 clock.sleep(args.idle);
@@ -754,6 +754,7 @@ impl From<&Settled> for SettledLine {
             (lane::Settle::Release { reason } | lane::Settle::Escalate { reason }, _) => {
                 reason.clone()
             }
+            (lane::Settle::Suspended { on }, _) => on.clone(),
             (lane::Settle::Nothing, _) => String::from("the claim was lost"),
         };
         SettledLine {
