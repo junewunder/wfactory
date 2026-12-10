@@ -186,6 +186,7 @@ impl CheckState {
         }
         match word(&self.conclusion).as_str() {
             "SUCCESS" | "NEUTRAL" | "SKIPPED" => Standing::Passed,
+            "CANCELLED" | "STALE" => Standing::Pending,
             _ => Standing::Failed,
         }
     }
@@ -250,27 +251,31 @@ fn by(author: Option<&Author>) -> String {
     author.map_or_else(|| String::from("someone"), |author| author.login.clone())
 }
 
-pub fn pr_said(viewed: &Viewed, head: &str, merges: Merges) -> Option<PrSaid> {
-    match viewed.state.to_uppercase().as_str() {
-        "MERGED" => {
-            return Some(PrSaid::Merged {
-                commit: viewed
-                    .merge_commit
-                    .as_ref()
-                    .map(|merged| merged.oid.clone())
-                    .unwrap_or_default(),
-            });
-        }
-        "CLOSED" => {
-            return Some(PrSaid::Closed {
-                comment: viewed
-                    .comments
-                    .last()
-                    .map(|comment| format!("{}: {}", by(comment.author.as_ref()), comment.body))
-                    .unwrap_or_default(),
-            });
-        }
-        _ => {}
+pub const MERGED_WITHOUT_COMMIT: &str =
+    "GitHub reports the pull request merged but names no merge commit yet";
+
+pub fn pr_said(viewed: &Viewed, head: &str, merges: Merges) -> Result<Option<PrSaid>, String> {
+    if !viewed.state.eq_ignore_ascii_case("MERGED") {
+        return Ok(said_of_open(viewed, head, merges));
+    }
+    let commit = viewed
+        .merge_commit
+        .as_ref()
+        .map(|merged| merged.oid.clone())
+        .filter(|oid| !oid.is_empty())
+        .ok_or_else(|| String::from(MERGED_WITHOUT_COMMIT))?;
+    Ok(Some(PrSaid::Merged { commit }))
+}
+
+fn said_of_open(viewed: &Viewed, head: &str, merges: Merges) -> Option<PrSaid> {
+    if viewed.state.eq_ignore_ascii_case("CLOSED") {
+        return Some(PrSaid::Closed {
+            comment: viewed
+                .comments
+                .last()
+                .map(|comment| format!("{}: {}", by(comment.author.as_ref()), comment.body))
+                .unwrap_or_default(),
+        });
     }
     if !viewed.head_ref_oid.is_empty() && viewed.head_ref_oid != head {
         return Some(PrSaid::Moved {
@@ -315,9 +320,10 @@ pub fn pr_said(viewed: &Viewed, head: &str, merges: Merges) -> Option<PrSaid> {
             reviews: asked_for_changes,
         });
     }
-    let all_passed = standings
-        .iter()
-        .all(|standing| *standing == Standing::Passed);
+    let all_passed = !standings.is_empty()
+        && standings
+            .iter()
+            .all(|standing| *standing == Standing::Passed);
     let mergeable = viewed.mergeable.eq_ignore_ascii_case("MERGEABLE");
     (merges == Merges::Factory && all_passed && mergeable).then_some(PrSaid::ChecksPassed)
 }
@@ -350,7 +356,7 @@ pub fn ask_github(
 ) -> Result<Option<String>, String> {
     let (number, head) = parse_pr_arg(arg)?;
     let viewed = gh.view(dir, number).map_err(|error| error.to_string())?;
-    pr_said(&viewed, head, merges)
+    pr_said(&viewed, head, merges)?
         .map(|said| serde_json::to_string(&said).map_err(|error| error.to_string()))
         .transpose()
 }
@@ -411,6 +417,7 @@ struct MergeInput<'a> {
 enum MergeEnded {
     Merged { commit: String },
     Moved { head: String },
+    Queued,
     Refused { why: String },
 }
 
@@ -472,6 +479,7 @@ impl Cx<'_> {
             "pull_request.opened"
         );
         let mut head = opened.head.clone();
+        let mut merges = pull_request.merges;
         let mut fixes = 0;
         let mut findings: Option<String> = opened
             .redo
@@ -480,7 +488,7 @@ impl Cx<'_> {
         loop {
             let said = match findings.take() {
                 Some(found) => Fix::Findings(found),
-                None => match self.wait_on_pull_request(&opened, &head, pull_request.merges)? {
+                None => match self.wait_on_pull_request(&opened, &head, merges)? {
                     PrSaid::Merged { commit } => return self.landed(&opened, &commit),
                     PrSaid::Closed { comment } => {
                         return Ok(Outcome::SetAside {
@@ -498,6 +506,10 @@ impl Cx<'_> {
                             }
                             MergeEnded::Moved { head: moved } => {
                                 head = moved;
+                                continue;
+                            }
+                            MergeEnded::Queued => {
+                                merges = Merges::Owner;
                                 continue;
                             }
                             MergeEnded::Refused { why } => {
@@ -588,6 +600,14 @@ impl Cx<'_> {
                     });
                 }
             };
+            if checked.commit() == synced.head {
+                return Ok(Outcome::Cant {
+                    why: format!(
+                        "the fix session for pull request {} changed nothing, so GitHub would say the same again",
+                        opened.url
+                    ),
+                });
+            }
             head = self.push_fix(workspace, &opened, checked.commit(), &mut findings)?;
         }
     }
@@ -650,7 +670,7 @@ impl Cx<'_> {
             head: commit,
         };
         let pushed: Pushed = self.step("pull_request_push", &input, |cx, in_flight| {
-            Ok(cx.push_branch(workspace, in_flight.resuming)?)
+            Ok(cx.push_branch(workspace, in_flight.resuming, true)?)
         })?;
         match pushed {
             Pushed::To { head } => Ok(head),
@@ -667,7 +687,9 @@ impl Cx<'_> {
         pull_request: &PullRequest,
         resuming: bool,
     ) -> Result<Opened, Stop> {
-        let (head, redo) = match self.push_branch(workspace, resuming)? {
+        let branch = unit_branch(self.unit.id);
+        let already = open_for(&self.settings.gh, &workspace.path, &branch)?;
+        let (head, redo) = match self.push_branch(workspace, resuming, already.is_some())? {
             Pushed::To { head } => (head, None),
             Pushed::Conflicts { ours } => (
                 self.git().head(&workspace.path).map_err(Error::from)?,
@@ -676,8 +698,7 @@ impl Cx<'_> {
         };
         let gh = &self.settings.gh;
         let dir = &workspace.path;
-        let branch = unit_branch(self.unit.id);
-        let open = match open_for(gh, dir, &branch)? {
+        let open = match already {
             Some(open) => open,
             None => {
                 gh.run(
@@ -711,7 +732,12 @@ impl Cx<'_> {
         })
     }
 
-    fn push_branch(&self, workspace: &Workspace, resuming: bool) -> Result<Pushed, Error> {
+    fn push_branch(
+        &self,
+        workspace: &Workspace,
+        resuming: bool,
+        shared: bool,
+    ) -> Result<Pushed, Error> {
         let git = self.git();
         let path = &workspace.path;
         let remote = self.repo.remote.as_str();
@@ -723,7 +749,8 @@ impl Cx<'_> {
         for _ in 0..PUSH_ROUNDS {
             let ours = git.head(path)?;
             let theirs = fetch_branch(&git, path, remote, &branch, &mirror)?;
-            if let Some(theirs) = &theirs
+            if shared
+                && let Some(theirs) = &theirs
                 && !is_ancestor(&git, path, theirs, &ours)?
             {
                 let mut args: Vec<&str> = AUTHOR.to_vec();
@@ -739,14 +766,25 @@ impl Cx<'_> {
             }
             let head = git.head(path)?;
             let refspec = format!("{head}:refs/heads/{branch}");
-            let ran = git.ran(path, &["push", "-q", remote, &refspec])?;
+            let lease = format!(
+                "--force-with-lease=refs/heads/{branch}:{}",
+                theirs.as_deref().unwrap_or_default()
+            );
+            let mut push = vec!["push", "-q"];
+            if !shared {
+                push.push(&lease);
+            }
+            push.extend([remote, refspec.as_str()]);
+            let ran = git.ran(path, &push)?;
             if ran.code == Some(0) {
                 return Ok(Pushed::To { head });
             }
             let refused = ran.stderr.contains("[rejected]")
-                && (ran.stderr.contains("non-fast-forward") || ran.stderr.contains("fetch first"));
+                && (ran.stderr.contains("non-fast-forward")
+                    || ran.stderr.contains("fetch first")
+                    || ran.stderr.contains("stale info"));
             if !refused {
-                return Err(crate::git::failed(path, &["push", remote, &refspec], &ran).into());
+                return Err(crate::git::failed(path, &push, &ran).into());
             }
         }
         Err(Error::PullRequestBranchKeptMoving {
@@ -826,13 +864,16 @@ impl Cx<'_> {
                 )
                 .map_err(Error::from)?;
             let viewed = gh.view(&root, opened.number)?;
-            if viewed.state.eq_ignore_ascii_case("MERGED") {
-                return Ok(MergeEnded::Merged {
-                    commit: viewed
-                        .merge_commit
-                        .map(|merged| merged.oid)
-                        .unwrap_or_default(),
-                });
+            let merged = viewed.state.eq_ignore_ascii_case("MERGED");
+            if let Some(commit) = viewed
+                .merge_commit
+                .map(|merged| merged.oid)
+                .filter(|oid| merged && !oid.is_empty())
+            {
+                return Ok(MergeEnded::Merged { commit });
+            }
+            if merged || ran.code == Some(0) {
+                return Ok(MergeEnded::Queued);
             }
             if !viewed.head_ref_oid.is_empty() && viewed.head_ref_oid != head {
                 return Ok(MergeEnded::Moved {
@@ -1013,7 +1054,8 @@ fn tail(text: &str, chars: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::{
-        Author, CheckState, Merges, Oid, PrSaid, Review, Viewed, job_of_link, parse_pr_arg, pr_said,
+        Author, CheckState, MERGED_WITHOUT_COMMIT, Merges, Oid, PrSaid, Review, Viewed,
+        job_of_link, parse_pr_arg, pr_said,
     };
 
     fn open(head: &str) -> Viewed {
@@ -1041,39 +1083,56 @@ mod tests {
         }
     }
 
+    fn status(state: &str) -> CheckState {
+        CheckState {
+            context: Some(String::from("ci/legacy")),
+            state: Some(state.to_owned()),
+            ..CheckState::default()
+        }
+    }
+
+    fn said(viewed: &Viewed, merges: Merges) -> Option<PrSaid> {
+        pr_said(viewed, "abc", merges).unwrap_or_else(|why| unreachable!("{why}"))
+    }
+
     #[test]
     fn checks_that_passed_are_met_only_when_the_factory_merges() {
         let viewed = Viewed {
-            status_check_rollup: vec![run(Some("SUCCESS"))],
+            status_check_rollup: vec![run(Some("SUCCESS")), status("SUCCESS")],
             ..open("abc")
         };
-        assert_eq!(
-            pr_said(&viewed, "abc", Merges::Factory),
-            Some(PrSaid::ChecksPassed)
-        );
-        assert_eq!(pr_said(&viewed, "abc", Merges::Owner), None);
+        assert_eq!(said(&viewed, Merges::Factory), Some(PrSaid::ChecksPassed));
+        assert_eq!(said(&viewed, Merges::Owner), None);
     }
 
     #[test]
-    fn a_check_still_running_says_nothing_yet() {
-        let viewed = Viewed {
-            status_check_rollup: vec![run(Some("FAILURE")), run(None)],
-            ..open("abc")
-        };
-        assert_eq!(pr_said(&viewed, "abc", Merges::Factory), None);
+    fn a_pull_request_no_check_has_reported_on_yet_is_not_merged() {
+        assert_eq!(said(&open("abc"), Merges::Factory), None);
     }
 
     #[test]
-    fn a_failed_check_is_named_with_its_link() {
+    fn a_check_still_running_or_cancelled_says_nothing_yet() {
+        for waiting in [run(None), run(Some("CANCELLED")), status("PENDING")] {
+            let viewed = Viewed {
+                status_check_rollup: vec![run(Some("FAILURE")), waiting],
+                ..open("abc")
+            };
+            assert_eq!(said(&viewed, Merges::Factory), None, "{viewed:?}");
+        }
+    }
+
+    #[test]
+    fn a_failed_check_is_named_with_its_link_and_an_old_style_status_counts_too() {
         let viewed = Viewed {
-            status_check_rollup: vec![run(Some("FAILURE"))],
+            status_check_rollup: vec![run(Some("FAILURE")), status("ERROR")],
             ..open("abc")
         };
-        let Some(PrSaid::ChecksFailed { checks }) = pr_said(&viewed, "abc", Merges::Owner) else {
+        let Some(PrSaid::ChecksFailed { checks }) = said(&viewed, Merges::Owner) else {
             unreachable!("{viewed:?}");
         };
         assert_eq!(checks[0].name, "test");
         assert_eq!(checks[0].link.as_deref().and_then(job_of_link), Some("99"));
+        assert_eq!(checks[1].name, "ci/legacy");
     }
 
     #[test]
@@ -1092,13 +1151,13 @@ mod tests {
             reviews: vec![review("old")],
             ..open("abc")
         };
-        assert_eq!(pr_said(&viewed, "abc", Merges::Owner), None);
+        assert_eq!(said(&viewed, Merges::Owner), None);
         let viewed = Viewed {
             reviews: vec![review("abc")],
             ..open("abc")
         };
         assert_eq!(
-            pr_said(&viewed, "abc", Merges::Owner),
+            said(&viewed, Merges::Owner),
             Some(PrSaid::ChangesRequested {
                 reviews: vec![String::from("owner: rename it")]
             })
@@ -1116,7 +1175,7 @@ mod tests {
             ..open("abc")
         };
         assert_eq!(
-            pr_said(&viewed, "abc", Merges::Owner),
+            said(&viewed, Merges::Owner),
             Some(PrSaid::Merged {
                 commit: String::from("m1")
             })
@@ -1126,7 +1185,7 @@ mod tests {
             ..open("abc")
         };
         assert_eq!(
-            pr_said(&viewed, "abc", Merges::Owner),
+            said(&viewed, Merges::Owner),
             Some(PrSaid::Closed {
                 comment: String::new()
             })
@@ -1134,9 +1193,21 @@ mod tests {
     }
 
     #[test]
+    fn a_merge_with_no_merge_commit_yet_is_not_taken_for_landed() {
+        let viewed = Viewed {
+            state: String::from("MERGED"),
+            ..open("abc")
+        };
+        assert_eq!(
+            pr_said(&viewed, "abc", Merges::Owner),
+            Err(String::from(MERGED_WITHOUT_COMMIT))
+        );
+    }
+
+    #[test]
     fn a_head_someone_else_pushed_and_a_conflict_are_told_apart() {
         assert_eq!(
-            pr_said(&open("theirs"), "abc", Merges::Owner),
+            said(&open("theirs"), Merges::Owner),
             Some(PrSaid::Moved {
                 head: String::from("theirs")
             })
@@ -1145,10 +1216,7 @@ mod tests {
             mergeable: String::from("CONFLICTING"),
             ..open("abc")
         };
-        assert_eq!(
-            pr_said(&viewed, "abc", Merges::Owner),
-            Some(PrSaid::Conflicts)
-        );
+        assert_eq!(said(&viewed, Merges::Owner), Some(PrSaid::Conflicts));
     }
 
     #[test]

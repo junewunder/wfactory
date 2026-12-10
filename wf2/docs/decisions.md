@@ -414,6 +414,14 @@ The probe is `pr` when the factory merges and `owner-pr` when the owner does. A 
 
 The branch is shared with the owner, who may push to it. A rebase needs a force push that can drop their commit; merging the branch it lands on keeps every push a fast-forward, as a landing's is, and a squash merge flattens the history anyway. A merge that conflicts is left in the tree with its markers for a session to resolve.
 
+## Only a branch an open pull request uses is shared
+
+Every attempt pushes `wf/unit-N`. While a pull request is open on it, the owner may have pushed there, so each push merges what is there first and must fast-forward. With none open, what is there is a closed pull request's or an earlier attempt's work, which the owner turned down or nobody is reviewing, so the push replaces it, leased on what was fetched.
+
+## A factory merges only once a check has passed, and a merge GitHub queues is waited for as the owner's
+
+An empty list of checks is what GitHub shows before CI starts, not a pass, so a factory-merged pull request with no check never merges. A merge accepted but not yet made is GitHub's to finish, like the owner's merge. A refused one leaves the unit stuck with GitHub's reason; a fix that changes nothing too, since GitHub would say the same again.
+
 ## A program sets its unit aside by letting go of its claim and parking it, in one transaction
 
 A closed pull request is the owner putting the work aside, and the unit should wait for them, not be retried or reported stuck. The machine has no edge from claimed to parked, and adding one would be a second way to say what release then park already say: `Outcome::SetAside` writes both transitions together, so no crash leaves the unit queued between them.

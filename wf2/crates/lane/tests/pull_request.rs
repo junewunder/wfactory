@@ -670,6 +670,7 @@ fn killed_between_any_two_steps_the_lane_replays_to_one_pull_request_and_one_mer
         let lane = Lane::new(&harness, &gh);
         let id = add(&harness, "factory");
         harness.plan(SessionPlan::done("hello, world"));
+        std::fs::write(gh.state.join("checks"), PASSED_TEST).unwrap();
         let clock = PanicAt {
             inner: harness.clock.clone(),
             calls: AtomicU32::new(0),
@@ -712,4 +713,84 @@ fn the_pull_request_probes_are_registered_under_their_names() {
     assert_eq!(names, vec![PR_PROBE, OWNER_PR_PROBE]);
     assert!(tracker::waits_on_the_owner(OWNER_PR_PROBE));
     assert!(!tracker::waits_on_the_owner(PR_PROBE));
+}
+
+#[test]
+fn a_new_attempt_after_a_closed_pull_request_starts_from_its_own_work_not_the_closed_branch() {
+    let harness = Harness::new();
+    let gh = FakeGh::new(&harness);
+    let lane = Lane::new(&harness, &gh);
+    let id = add(&harness, "owner");
+    harness.plan(SessionPlan::done("hello, world"));
+    lane.work(Mode::UntilEmpty);
+    let owners = harness.dir.path().join("owners");
+    support::git(
+        harness.dir.path(),
+        &[
+            "clone",
+            "-q",
+            "-b",
+            BRANCH,
+            harness.origin.to_str().unwrap(),
+            "owners",
+        ],
+    );
+    std::fs::write(owners.join("rejected.txt"), "not this").unwrap();
+    support::git(&owners, &["add", "-A"]);
+    support::git(&owners, &["commit", "-q", "-m", "a rejected idea"]);
+    support::git(&owners, &["push", "-q", "origin", BRANCH]);
+    gh.run(&["pr", "close", "1"]);
+    harness.clock.advance(EVERY);
+    lane.work(Mode::UntilEmpty);
+    assert_eq!(unit(&harness, id).state, State::Parked);
+    Tracker::new(&mut harness.store())
+        .unpark(id, "try again", harness.clock.now())
+        .unwrap();
+    harness.plan(SessionPlan::done("hello, world"));
+    lane.work(Mode::UntilEmpty);
+    assert_eq!(unit(&harness, id).attempt, 2);
+    assert_eq!(gh.pull_requests(), 2);
+    let listed = support::git(&harness.origin, &["ls-tree", "--name-only", BRANCH]);
+    assert!(!listed.contains("rejected.txt"), "{listed}");
+    assert_eq!(
+        waits_on(&harness, id),
+        vec![format!("probe:{OWNER_PR_PROBE}:2@{}", gh.head())]
+    );
+}
+
+#[test]
+fn a_fix_session_that_changes_nothing_ends_the_unit_instead_of_asking_github_again() {
+    let harness = Harness::new();
+    let gh = FakeGh::new(&harness);
+    let lane = Lane::new(&harness, &gh);
+    let id = add(&harness, "owner");
+    harness.plan(SessionPlan::done("hello, world"));
+    lane.work(Mode::UntilEmpty);
+    gh.checks_on_head(1, FAILED_TEST);
+    harness.plan(SessionPlan::says(lane::Submitted::Done, "looks fine to me"));
+    harness.clock.advance(EVERY);
+    let settled = lane.work(Mode::UntilEmpty);
+    let Ok(Outcome::Cant { why }) = &settled[0].ended else {
+        panic!("{settled:?}");
+    };
+    assert!(why.contains("changed nothing"), "{why}");
+    assert_eq!(unit(&harness, id).state, State::Stuck);
+    assert_eq!(starts_of(&harness, "claude").len(), 2);
+}
+
+#[test]
+fn a_merge_github_refuses_leaves_the_unit_stuck_with_githubs_reason() {
+    let harness = Harness::new();
+    let gh = FakeGh::new(&harness);
+    let lane = Lane::new(&harness, &gh);
+    let id = add(&harness, "factory");
+    std::fs::write(gh.state.join("checks"), PASSED_TEST).unwrap();
+    std::fs::write(gh.state.join("refuse_merge"), "a review is required").unwrap();
+    harness.plan(SessionPlan::done("hello, world"));
+    let settled = lane.work(Mode::UntilEmpty);
+    let Ok(Outcome::Cant { why }) = &settled.last().unwrap().ended else {
+        panic!("{settled:?}");
+    };
+    assert!(why.contains("a review is required"), "{why}");
+    assert_eq!(unit(&harness, id).state, State::Stuck);
 }

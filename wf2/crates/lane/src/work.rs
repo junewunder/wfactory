@@ -191,6 +191,8 @@ pub fn unit_of_ref(name: &str) -> Option<UnitId> {
         rest.strip_prefix('t')?.split_once(".a")?.0
     } else if let Some(rest) = name.strip_prefix(START_REFS) {
         rest.strip_prefix('t')?
+    } else if let Some(rest) = name.strip_prefix(crate::PR_REFS) {
+        rest.strip_prefix('t')?
     } else {
         name.strip_prefix("refs/heads/wf/unit-")?
     };
@@ -371,6 +373,7 @@ pub fn tidy(setup: &mut Setup<'_>) -> Result<Tidied, Error> {
             "--format=%(refname)",
             CANDIDATE_REFS,
             START_REFS,
+            crate::PR_REFS,
             "refs/heads/wf/",
         ],
     )?;

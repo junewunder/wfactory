@@ -17,6 +17,7 @@ mergeable_of() {
     fi
 }
 or_empty() { if [ -f "$1" ]; then cat "$1"; else echo '[]'; fi; }
+checks_of() { if [ -f "$S/pr/$1/checks.$2" ]; then cat "$S/pr/$1/checks.$2"; else or_empty "$S/checks"; fi; }
 head_flag() {
     while [ $# -gt 0 ]; do
         case "$1" in
@@ -58,7 +59,7 @@ case "$command" in
     if [ -n "$merged" ]; then merge_json="{\"oid\":\"$merged\"}"; else merge_json=null; fi
     printf '{"number":%s,"url":"%s","state":"%s","mergeCommit":%s,"headRefOid":"%s","mergeable":"%s","statusCheckRollup":%s,"reviews":%s,"comments":%s}\n' \
         "$n" "$(url "$n")" "$(cat "$d/state")" "$merge_json" "$head" "$(mergeable_of "$n")" \
-        "$(or_empty "$d/checks.$head")" "$(or_empty "$d/reviews")" "$(or_empty "$d/comments")"
+        "$(checks_of "$n" "$head")" "$(or_empty "$d/reviews")" "$(or_empty "$d/comments")"
     ;;
 "pr merge")
     n="$1"
