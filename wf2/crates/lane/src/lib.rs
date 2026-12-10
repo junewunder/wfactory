@@ -161,6 +161,7 @@ pub struct Settings {
     pub expects: BTreeMap<String, SignedDuration>,
     pub usage_file: Option<PathBuf>,
     pub pause_below: u32,
+    pub probes: Vec<String>,
 }
 
 impl Settings {
@@ -186,6 +187,7 @@ impl Settings {
             expects: BTreeMap::new(),
             usage_file: None,
             pause_below: DEFAULT_PAUSE_BELOW,
+            probes: Vec::new(),
         }
     }
 }
@@ -201,6 +203,7 @@ pub struct Setup<'a> {
     pub passed_env: BTreeMap<String, String>,
     pub prepare: Option<Prepare>,
     pub watched: Watched,
+    pub between_polls: Option<&'a dyn Fn(&mut Store)>,
 }
 
 pub struct PrepareTree<'a> {

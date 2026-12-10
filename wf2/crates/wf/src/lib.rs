@@ -23,10 +23,11 @@ use crate::cli::{Cli, Global};
 use crate::output::Output;
 
 pub use crate::checks::ChecksAt;
+pub use crate::commands::PLAIN_WF_RUNS_NO_PROBES;
 pub use crate::factory::{DEFAULT_MODEL, Factory, SystemClock};
 pub use crate::hand::Hand;
 pub use crate::mcp::{SessionTool, ToolFn, ToolScope};
-pub use crate::schedule::{CommandFn, EveryFn};
+pub use crate::schedule::{CommandFn, EveryFn, PROBES_FUNCTION};
 pub use anyhow;
 pub use clap;
 pub use jiff::{SignedDuration, Timestamp};
@@ -39,6 +40,7 @@ pub use lane::{
 };
 pub use machines::unit::State as UnitState;
 pub use serde_json::{Value, json};
+pub use tracker::ProbeFn;
 pub use tracker::{
     CheckVerdict, Child, Ensured, LabelFilter, LatestCheck, NewUnit, On, Parent, PayloadMisfit,
     QuestionRef, Tracker, Unit, UnitId,
@@ -55,6 +57,7 @@ pub fn plain_main() -> ExitCode {
                 state_dir,
                 clock,
                 jobs::DEFAULT_MEMORY_RESERVE,
+                None,
                 None,
                 out,
             )

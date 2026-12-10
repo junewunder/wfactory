@@ -368,9 +368,39 @@ pub enum On {
     Unit(UnitId),
     Question(QuestionRef),
     Job(JobId),
+    Probe { name: String, arg: String },
+    Time(Timestamp),
 }
 
 pub const JOB_PREFIX: &str = "job:";
+pub const PROBE_PREFIX: &str = "probe:";
+pub const TIME_PREFIX: &str = "after:";
+pub const PROBE_NAME_RULE: &str = "a probe's name is lowercase letters, digits and dashes, starting with a letter or digit, such as crate-published";
+const PROBE_SHAPE: &str =
+    "a probe is written probe:<name>:<argument>, such as probe:crate-published:foo@2.0";
+const TIME_SHAPE: &str = "a time is written after:<time with its offset>, such as after:2026-12-10T02:00:00Z or after:2026-12-10T02:00:00+01:00";
+
+pub fn is_probe_name(name: &str) -> bool {
+    is_label_name(name)
+}
+
+fn probe_from(text: &str) -> Result<On, String> {
+    let (name, arg) = text
+        .split_once(':')
+        .ok_or_else(|| format!("{PROBE_PREFIX}{text} names no argument: {PROBE_SHAPE}"))?;
+    if !is_probe_name(name) {
+        return Err(format!("{name:?} is not a probe's name: {PROBE_NAME_RULE}"));
+    }
+    if arg.is_empty() {
+        return Err(format!(
+            "{PROBE_PREFIX}{text} gives the probe an empty argument: {PROBE_SHAPE}"
+        ));
+    }
+    Ok(On::Probe {
+        name: name.to_owned(),
+        arg: arg.to_owned(),
+    })
+}
 
 impl Display for On {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -378,6 +408,8 @@ impl Display for On {
             On::Unit(id) => write!(f, "unit {id}"),
             On::Question(question) => write!(f, "{question}"),
             On::Job(id) => write!(f, "{JOB_PREFIX}{id}"),
+            On::Probe { name, arg } => write!(f, "{PROBE_PREFIX}{name}:{arg}"),
+            On::Time(at) => write!(f, "{TIME_PREFIX}{at}"),
         }
     }
 }
@@ -394,6 +426,15 @@ impl std::str::FromStr for On {
                 format!("{id:?} is not a job's id: write {JOB_PREFIX}N, such as {JOB_PREFIX}4")
             });
         }
+        if let Some(probe) = text.strip_prefix(PROBE_PREFIX) {
+            return probe_from(probe);
+        }
+        if let Some(at) = text.strip_prefix(TIME_PREFIX) {
+            return at
+                .parse::<Timestamp>()
+                .map(On::Time)
+                .map_err(|error| format!("{at:?} is not a time: {error}; {TIME_SHAPE}"));
+        }
         if let Some(name) = text.strip_prefix("gate:") {
             return Err(format!(
                 "gates are questions now: write {QUESTION_PREFIX}{name} for the gate {name}"
@@ -401,7 +442,7 @@ impl std::str::FromStr for On {
         }
         text.parse().map(|id| On::Unit(UnitId(id))).map_err(|_| {
             format!(
-                "{text:?} is neither a unit id such as 4 nor a question such as {QUESTION_PREFIX}api-review or {QUESTION_PREFIX}7"
+                "{text:?} is neither a unit id such as 4, a question such as {QUESTION_PREFIX}api-review or {QUESTION_PREFIX}7, a probe such as {PROBE_PREFIX}crate-published:foo@2.0 nor a time such as {TIME_PREFIX}2026-12-10T02:00:00Z"
             )
         })
     }
@@ -438,6 +479,16 @@ pub enum Needed {
         title: String,
         resolved: Option<Resolved>,
     },
+    Probe {
+        name: String,
+        arg: String,
+        #[serde(flatten)]
+        probed: Probed,
+    },
+    Time {
+        at: Timestamp,
+        passed: bool,
+    },
 }
 
 impl Needed {
@@ -445,6 +496,8 @@ impl Needed {
         match self {
             Needed::Unit { state, .. } => *state == State::Done,
             Needed::Question { resolved, .. } => resolved.is_some(),
+            Needed::Probe { probed, .. } => probed.met(),
+            Needed::Time { passed, .. } => *passed,
         }
     }
 
@@ -452,6 +505,48 @@ impl Needed {
         match self {
             Needed::Unit { id, .. } => On::Unit(*id),
             Needed::Question { id, name, .. } => On::Question(question_ref(*id, name.as_deref())),
+            Needed::Probe { name, arg, .. } => On::Probe {
+                name: name.clone(),
+                arg: arg.clone(),
+            },
+            Needed::Time { at, .. } => On::Time(*at),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "probed", rename_all = "snake_case")]
+pub enum Probed {
+    NotYetChecked,
+    NotYet {
+        checked_at: Timestamp,
+    },
+    CouldNotTell {
+        checked_at: Timestamp,
+        error: String,
+    },
+    Met {
+        met_at: Timestamp,
+        detail: String,
+    },
+}
+
+impl Probed {
+    pub fn met(&self) -> bool {
+        matches!(self, Probed::Met { .. })
+    }
+}
+
+impl Display for Probed {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Probed::NotYetChecked => write!(f, "not checked yet"),
+            Probed::NotYet { checked_at } => write!(f, "not met when checked at {checked_at}"),
+            Probed::CouldNotTell { checked_at, error } => {
+                write!(f, "could not tell when checked at {checked_at}: {error}")
+            }
+            Probed::Met { met_at, detail } if detail.is_empty() => write!(f, "met at {met_at}"),
+            Probed::Met { met_at, detail } => write!(f, "met at {met_at}: {detail}"),
         }
     }
 }
@@ -479,6 +574,11 @@ impl Display for Needed {
                     question_ref(*id, name.as_deref())
                 )
             }
+            Needed::Probe { name, arg, probed } => {
+                write!(f, "{PROBE_PREFIX}{name}:{arg} ({probed})")
+            }
+            Needed::Time { at, passed: true } => write!(f, "{TIME_PREFIX}{at} (passed)"),
+            Needed::Time { at, passed: false } => write!(f, "{TIME_PREFIX}{at} (not yet)"),
         }
     }
 }

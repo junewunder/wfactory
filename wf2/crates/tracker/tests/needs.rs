@@ -155,14 +155,14 @@ fn a_need_on_a_dropped_unit_is_kept_and_shown_but_never_met() {
     let waiting = add(&mut tracker, "Use the folded copies", &[On::Unit(needed)]);
     tracker.drop_unit(needed, "not worth it", at(1)).unwrap();
     assert_eq!(claim(&mut tracker), Err(blocked(0)));
-    let needs = tracker.needs(waiting).unwrap();
+    let needs = tracker.needs(waiting, at(1)).unwrap();
     assert_eq!(needs.len(), 1);
     assert!(!needs[0].met);
     assert_eq!(
         needs[0].on.to_string(),
         "\"Fold parameter copies\" (unit 1, dropped)"
     );
-    tracker.unneed(waiting, &On::Unit(needed)).unwrap();
+    tracker.unneed(waiting, &On::Unit(needed), at(1)).unwrap();
     assert_eq!(claim(&mut tracker), Ok(waiting));
 }
 
@@ -174,16 +174,16 @@ fn needs_added_later_and_taken_away_change_what_can_be_claimed() {
     ask(&mut tracker, "go", "Go ahead");
     let a = add(&mut tracker, "a", &[]);
     let b = add(&mut tracker, "b", &[]);
-    let needs = tracker.need(a, &question("go")).unwrap();
+    let needs = tracker.need(a, &question("go"), at(1)).unwrap();
     assert_eq!(needs[0].on.to_string(), "\"Go ahead\" (q:go, open)");
-    tracker.need(a, &On::Unit(b)).unwrap();
-    assert_eq!(tracker.needs(a).unwrap().len(), 2);
-    assert_eq!(tracker.all_needs().unwrap().len(), 2);
+    tracker.need(a, &On::Unit(b), at(1)).unwrap();
+    assert_eq!(tracker.needs(a, at(1)).unwrap().len(), 2);
+    assert_eq!(tracker.all_needs(at(1)).unwrap().len(), 2);
     assert_eq!(claim(&mut tracker), Ok(b));
-    tracker.unneed(a, &question("go")).unwrap();
+    tracker.unneed(a, &question("go"), at(1)).unwrap();
     assert_eq!(claim(&mut tracker), Err(blocked(1)));
     assert!(matches!(
-        tracker.unneed(a, &question("go")),
+        tracker.unneed(a, &question("go"), at(1)),
         Err(Error::NoSuchNeed { .. })
     ));
 }
@@ -198,31 +198,31 @@ fn a_need_on_nothing_on_itself_twice_or_closing_a_loop_is_refused_by_name() {
     let c = add(&mut tracker, "third", &[On::Unit(b)]);
     let refused = |result: Result<_, Error>| result.unwrap_err().to_string();
     assert_eq!(
-        refused(tracker.need(a, &On::Unit(UnitId(99)))),
+        refused(tracker.need(a, &On::Unit(UnitId(99)), at(1))),
         "unit 99: no such unit"
     );
     assert_eq!(
-        refused(tracker.need(UnitId(99), &On::Unit(a))),
+        refused(tracker.need(UnitId(99), &On::Unit(a), at(1))),
         "unit 99: no such unit"
     );
     assert_eq!(
-        refused(tracker.need(a, &question("nowhere"))),
+        refused(tracker.need(a, &question("nowhere"), at(1))),
         "no question q:nowhere: `tracker question list` shows the questions and `tracker question add` adds one"
     );
     assert_eq!(
-        refused(tracker.need(a, &On::Unit(a))),
+        refused(tracker.need(a, &On::Unit(a), at(1))),
         "unit 1 \"first\" cannot need itself"
     );
     assert_eq!(
-        refused(tracker.need(c, &On::Unit(b))),
+        refused(tracker.need(c, &On::Unit(b), at(1))),
         "unit 3 already needs unit 2"
     );
     assert_eq!(
-        refused(tracker.need(a, &On::Unit(c))),
+        refused(tracker.need(a, &On::Unit(c), at(1))),
         "unit 1 \"first\" cannot need unit 3 \"third\": unit 3 already needs, waits on or filed unit 1, directly or through other units, so neither could ever start"
     );
     assert_eq!(
-        refused(tracker.need(b, &On::Unit(c))),
+        refused(tracker.need(b, &On::Unit(c), at(1))),
         "unit 2 \"second\" cannot need unit 3 \"third\": unit 3 already needs, waits on or filed unit 2, directly or through other units, so neither could ever start"
     );
     let before = tracker.list(None).unwrap().len();
@@ -288,7 +288,7 @@ fn a_unit_needed_by_a_queued_one_is_listed_by_state() {
     let a = add(&mut tracker, "a", &[]);
     add(&mut tracker, "b", &[On::Unit(a)]);
     assert_eq!(claim(&mut tracker), Ok(a));
-    let needs = tracker.all_needs().unwrap();
+    let needs = tracker.all_needs(at(1)).unwrap();
     assert!(matches!(
         &needs[0].on,
         tracker::Needed::Unit {
@@ -309,7 +309,7 @@ fn a_need_on_a_job_is_refused_because_only_the_unit_that_started_it_waits_on_it(
     let said = "unit 1 \"first\" cannot need job:4: a job is waited on mid-run by the unit that started it, with cx.wait_on";
     assert_eq!(
         tracker
-            .need(a, &On::Job(jobs::JobId(4)))
+            .need(a, &On::Job(jobs::JobId(4)), at(1))
             .unwrap_err()
             .to_string(),
         said

@@ -358,6 +358,18 @@ Stopping it would throw away hours of a score or a build to save nothing: a wait
 
 A folder per started job would start each long build cold, which is what the kept folder exists to stop. So a started job runs in its unit's tree while its lane works on other units, and may build beside that lane's next unit; two builds in one folder wait on each other's lock, and a factory whose started jobs must not run beside its sessions or checks gives them a slot.
 
+## A unit can need or wait on a probe or a time
+
+The last two kinds of wait. With them, "blocked" in a factory always names something the harness can check or the owner can answer, never a line of prose. A probe is a named function of one argument the factory registers, and a time is compared with now, so neither needs anyone to act; a unit that needs either is not waiting on the owner, and a lane run until empty keeps polling for it. The cost: a probe that never says met keeps that lane polling, so a wait on one usually gives up after a while.
+
+## What a probe said is a row of the probe's own, kept once met
+
+A wait still keeps no row of its own: what a unit waits on is its step's input. What a probe said belongs to the probe, as an answer belongs to its question, so every need and wait naming one name and argument reads one row. A met probe stays met, by trigger: a wait resolves once and the probe is never asked again. A time needs no row. An error is never met, and its text stays on the row for `tracker show`.
+
+## Probes run in a built-in scheduled function, and a polling lane runs those
+
+So a probe gets what a scheduled function has: one lane at a time, its own process, stopped past its interval, so a probe that hangs holds no lane. It runs at the shortest probe's interval and asks each probe no more often than its own, least recently asked first. A probe is marked as being asked before it is, so one stopped mid-answer shows that in `tracker show` and waits its interval instead of starving the probes after it. A lane polling a queue that only a probe or a time can move would never reach the loop that runs scheduled functions, so a lane runs whatever is due between polls.
+
 ## A session that asks the owner ends, and its unit waits for the answer
 
 A session held open for a day would hold a lane all that time and lose its place when the machine restarted. So `ask_owner` files the question and answers at once; the session finishes what does not depend on the answer and submits `needs`, and the program waits on the question as on anything else. The next session starts from the same tree with the answer in its prompt. Its context starts cold; a later change that continues an earlier session can warm it. A program that returns `needs` without waiting leaves its unit stuck, as before, and answering the question names that unit to requeue.
