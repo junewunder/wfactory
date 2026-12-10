@@ -392,7 +392,7 @@ The lane decides which of a session's jobs to keep the moment the session ends, 
 
 ## One helper runs a session through its waits
 
-`needs` and `waits` both mean: wait, then run the session again. With a loop for each, a program offering both would pick one that gives up on the other's outcome, so `session_until_answered` became `session_until_settled`, and each wait counts toward the rounds the program names. After an answer the next session starts cold, as before; after a job it continues the session that waited.
+`needs` and `waits` both mean: wait, then run the session again. With a loop for each, a program offering both would pick one that gives up on the other's outcome, so `session_until_answered` became `session_until_settled`, and each wait counts toward the rounds the program names. After an answer the next session starts cold, as before, and is still told how each earlier job ended; after a job it continues the session that waited.
 
 ## A job still running is not started again under its name
 

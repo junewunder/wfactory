@@ -87,7 +87,7 @@ pub use crate::session::{
     prompt_with_footer, prompt_with_tools_footer, shell_join,
 };
 pub use crate::session_jobs::{JobNow, JobStart, ran_in_words};
-pub use crate::settle::{JOB_ENDED, with_job_ended};
+pub use crate::settle::{JOB_ENDED, with_jobs_ended};
 pub use crate::start::{
     A_STARTED_JOB_RUNS_BESIDE_ITS_LANE, PROGRAM_ENDED, START_STEP, Started, Watched,
 };

@@ -380,7 +380,7 @@ impl Server<'_> {
             tools.push(json!({
                 "name": START_JOB_TOOL,
                 "description": format!(
-                    "Start one of the jobs this session may start, in the work tree, as a job of its own under its time limit, and answer at once with its id. A job of that name still running is not started again: you get its id. The job is stopped when this session ends, unless the session submits waits on it: then it keeps running, the session ends, and the next session continues it with how the job ended. Jobs: {}.",
+                    "Start one of the jobs this session may start, in the work tree, as a job of its own under its time limit, and answer with its id once it has started, or that it still waits for memory. A job of that name still running is not started again: you get its id. The job is stopped when this session ends, unless the session submits waits on it: then it keeps running, the session ends, and the next session continues it with how the job ended. Jobs: {}.",
                     listed.join("; ")
                 ),
                 "inputSchema": {

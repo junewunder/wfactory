@@ -522,7 +522,7 @@ pub fn prompt_with_tools_footer(prompt: &str, ask: &Ask) -> String {
                 "- `waits` with `job`, the id of a job you started, when there is nothing left to do until it ends; `report` says what you will do with its result. The work tree is kept, and the session is continued with how the job ended and where its output is.\n",
             ),
             format!(
-                "A long job, such as a build or a sweep, is started with the `start_job` tool ({}), which answers at once with its id; it runs under its own time limit and keeps running when this session ends only if you submit `waits` on it. The `job` tool ({}) waits a while for one and says how it ended or that it is still running. Never wait on a job by polling it with sleep in Bash: submit `waits` instead. Jobs: {}.\n",
+                "A long job, such as a build or a sweep, is started with the `start_job` tool ({}), which answers with its id once the job has started; it runs under its own time limit and keeps running when this session ends only if you submit `waits` on it. The `job` tool ({}) waits a while for one and says how it ended or that it is still running. Never wait on a job by polling it with sleep in Bash: submit `waits` instead. Jobs: {}.\n",
                 served_name(START_JOB_TOOL),
                 served_name(JOB_TOOL),
                 names.join(", ")
@@ -627,7 +627,7 @@ impl Cx<'_> {
         let waited = &worked.waited;
         let said = match worked.submitted.clone().map(Submission::parts) {
             Some((Submitted::Waits, report, Some(job))) => SaidRecord::Waits {
-                started: self.started_by_session(job, &ask.may_start)?,
+                started: self.started_by_session(in_flight.effect, job, &ask.may_start)?,
                 report,
             },
             Some((Submitted::Waits, report, None)) => SaidRecord::Lost {
@@ -904,10 +904,15 @@ impl Cx<'_> {
         .transpose()
     }
 
-    fn started_by_session(&self, job: JobId, may_start: &[Run]) -> Result<Started, Error> {
+    fn started_by_session(
+        &self,
+        effect: i64,
+        job: JobId,
+        may_start: &[Run],
+    ) -> Result<Started, Error> {
         let found = jobs::load_job(self.store.sql(), job)?;
         let corrupt = || Error::Corrupt {
-            effect: 0,
+            effect,
             column: "job.tag",
             value: found.tag.clone().unwrap_or_default(),
         };

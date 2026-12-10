@@ -38,6 +38,16 @@ fn builder(cx: &mut Cx<'_>, _: &tracker::Unit) -> Result<Outcome, Stop> {
     }
 }
 
+fn slow_builder(cx: &mut Cx<'_>, _: &tracker::Unit) -> Result<Outcome, Stop> {
+    let workspace = cx.workspace()?;
+    let ask = Ask {
+        may_start: vec![run_of("build", 1)],
+        ..support::ask("Build it.")
+    };
+    let said = cx.session(&workspace, &ask)?;
+    Ok(support::outcome_of(said).unwrap())
+}
+
 fn does_not_wait(cx: &mut Cx<'_>, _: &tracker::Unit) -> Result<Outcome, Stop> {
     let workspace = cx.workspace()?;
     let said = cx.session(&workspace, &jobs_ask())?;
@@ -54,6 +64,7 @@ fn programs() -> Programs {
     Programs::new()
         .with("builder", builder)
         .with("does-not-wait", does_not_wait)
+        .with("slow-builder", slow_builder)
         .with("finisher", finisher)
 }
 
@@ -394,4 +405,79 @@ fn a_job_a_session_waits_on_is_stopped_when_its_program_ends_without_waiting() {
     assert_eq!(state(&harness, unit), State::Queued);
     let build = job_named(&harness, "build");
     assert_eq!(stop_notes(&harness, build.id), [lane::PROGRAM_ENDED]);
+}
+
+#[test]
+fn a_session_after_an_answer_starts_cold_and_still_hears_how_the_earlier_job_ended() {
+    let harness = Harness::new();
+    harness.os.on_stop(|_| Some(Observed::Absent));
+    harness.check_ends("build", vec![Observed::Running { pid: 11 }]);
+    harness.check_ends("lint", vec![Observed::Running { pid: 12 }]);
+    let built = add(&harness, "build the thing", "builder");
+    harness.plan(starts_and_waits());
+    harness.plan(SessionPlan {
+        asks: vec![lane::OwnerQuestion {
+            question: String::from("Ship the warnings?"),
+            ..lane::OwnerQuestion::default()
+        }],
+        submits: vec![(Submitted::Needs, String::from("Ship the warnings?"))],
+        then: vec![exited(0)],
+        ..SessionPlan::default()
+    });
+    harness.plan(SessionPlan::says(Submitted::Done, "shipped"));
+    work_once(&harness);
+    let build = job_named(&harness, "build");
+    harness.os.set(&build.name, exited(0));
+    work_once(&harness);
+    assert_eq!(state(&harness, built), State::Waiting);
+    Tracker::new(&mut harness.store())
+        .answer(
+            &tracker::QuestionRef::Id(tracker::QuestionId(1)),
+            None,
+            "yes",
+            harness.clock.now(),
+        )
+        .unwrap();
+    work_once(&harness);
+    assert_eq!(state(&harness, built), State::Done);
+    let sessions = starts_of(&harness, "claude");
+    assert_eq!(sessions.len(), 3);
+    assert_eq!(
+        arg_after(&sessions[1], "--resume"),
+        arg_after(&sessions[0], "--session-id")
+    );
+    assert_eq!(
+        arg_after(&sessions[2], "--resume"),
+        None,
+        "a session after an answer starts cold"
+    );
+    let third = prompt_of(&sessions[2]);
+    assert!(third.contains(lane::ANSWERS_HEARD), "{third}");
+    assert!(
+        third.contains(&format!(
+            "- the job build (job {}) succeeded (exit 0), after ",
+            build.id
+        )),
+        "{third}"
+    );
+}
+
+#[test]
+fn a_job_past_its_limit_while_its_session_still_runs_is_stopped_by_the_lane() {
+    let harness = Harness::new();
+    harness.os.on_stop(|_| Some(Observed::Absent));
+    harness.check_ends("build", vec![Observed::Running { pid: 11 }]);
+    let unit = add(&harness, "build the thing", "slow-builder");
+    harness.plan(SessionPlan {
+        starts: vec![String::from("build")],
+        then: vec![Observed::Running { pid: 4 }],
+        ..SessionPlan::default()
+    });
+    work_once(&harness);
+    assert_eq!(state(&harness, unit), State::Queued);
+    let build = job_named(&harness, "build");
+    assert_eq!(
+        stop_notes(&harness, build.id),
+        [lane::past_its_limit(SignedDuration::from_mins(1))]
+    );
 }
