@@ -14,6 +14,7 @@ use crate::git::Git;
 use crate::lander::delete_ref;
 use crate::run::{Settled, run};
 use crate::session::left_work_message;
+use crate::session_jobs::kept_by_waits_anywhere;
 use crate::start::{stop_started_jobs_past_their_limit, stopped_unless_moved_on};
 use crate::tools::SESSION_ENDED;
 use crate::usage::{Pause, USAGE_RECHECK, read_usage};
@@ -137,6 +138,54 @@ impl std::fmt::Display for CheckRunTag {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub struct SessionJobTag {
+    pub unit: UnitId,
+    pub attempt: u32,
+    pub effect: i64,
+    pub offered: usize,
+    pub run: u32,
+}
+
+impl SessionJobTag {
+    pub fn parse(tag: &str) -> Option<SessionJobTag> {
+        let rest = tag.strip_prefix('t')?;
+        let (unit, rest) = rest.split_once(".a")?;
+        let (attempt, rest) = rest.split_once(".e")?;
+        let (effect, rest) = rest.split_once(".j")?;
+        let (offered, run) = rest.split_once(".r")?;
+        Some(SessionJobTag {
+            unit: UnitId(unit.parse().ok()?),
+            attempt: attempt.parse().ok()?,
+            effect: effect.parse().ok()?,
+            offered: offered.parse().ok()?,
+            run: run.parse().ok()?,
+        })
+    }
+
+    pub fn of_session(unit: UnitId, attempt: u32, effect: i64) -> String {
+        format!("t{unit}.a{attempt}.e{effect}.j")
+    }
+
+    pub fn of_offered(unit: UnitId, attempt: u32, effect: i64, offered: usize) -> String {
+        format!(
+            "{}{offered}.r",
+            SessionJobTag::of_session(unit, attempt, effect)
+        )
+    }
+}
+
+impl std::fmt::Display for SessionJobTag {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "{}{}",
+            SessionJobTag::of_offered(self.unit, self.attempt, self.effect, self.offered),
+            self.run
+        )
+    }
+}
+
 pub fn unit_of_ref(name: &str) -> Option<UnitId> {
     let digits = if let Some(rest) = name.strip_prefix(CANDIDATE_REFS) {
         rest.strip_prefix('t')?.split_once(".a")?.0
@@ -183,6 +232,7 @@ pub fn tidy(setup: &mut Setup<'_>) -> Result<Tidied, Error> {
     let mut tidied = Tidied::default();
     let listed = Jobs::new(setup.store, setup.os).list(None)?;
     let open_sessions = open_sessions(setup.store)?;
+    let kept = kept_by_waits_anywhere(setup.store.sql())?;
     let mut jobs = Jobs::new(setup.store, setup.os);
     for job in listed {
         if job.state.is_final() || job.state == machines::job::State::Stopping {
@@ -201,6 +251,14 @@ pub fn tidy(setup: &mut Setup<'_>) -> Result<Tidied, Error> {
                 (run.unit, run.attempt, CLAIM_NOT_LIVE)
             } else if !open_sessions.contains(&run.effect) {
                 (run.unit, run.attempt, SESSION_ENDED)
+            } else {
+                continue;
+            }
+        } else if let Some(started) = tag.and_then(SessionJobTag::parse) {
+            if !live(&units, started.unit, started.attempt) {
+                (started.unit, started.attempt, CLAIM_NOT_LIVE)
+            } else if !open_sessions.contains(&started.effect) && !kept.contains(&job.id) {
+                (started.unit, started.attempt, SESSION_ENDED)
             } else {
                 continue;
             }
@@ -240,6 +298,7 @@ pub fn tidy(setup: &mut Setup<'_>) -> Result<Tidied, Error> {
             StepTag::parse(tag)
                 .map(|step| (step.unit, step.attempt))
                 .or_else(|| CheckRunTag::parse(tag).map(|run| (run.unit, run.attempt)))
+                .or_else(|| SessionJobTag::parse(tag).map(|job| (job.unit, job.attempt)))
         })
         .collect();
     let git = Git {

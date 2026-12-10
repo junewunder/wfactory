@@ -1,10 +1,12 @@
 use jiff::Timestamp;
+use jobs::JobId;
 use rusqlite::params;
 use store::Store;
 use tracker::{Question, QuestionRef, UnitId};
 
 use crate::Error;
 use crate::ask_owner::{OwnerQuestion, ask_in, log_asked, open_step};
+use crate::session_jobs::{job_list, started_by_session};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Submitted {
@@ -12,6 +14,7 @@ pub enum Submitted {
     Cant,
     Needs,
     HandsBack,
+    Waits,
     Pass,
     Fix,
 }
@@ -60,19 +63,21 @@ impl Submitter {
 }
 
 impl Submitted {
-    pub const ALL: [Submitted; 6] = [
+    pub const ALL: [Submitted; 7] = [
         Submitted::Done,
         Submitted::Cant,
         Submitted::Needs,
         Submitted::HandsBack,
+        Submitted::Waits,
         Submitted::Pass,
         Submitted::Fix,
     ];
-    pub const OF_A_SESSION: [Submitted; 4] = [
+    pub const OF_A_SESSION: [Submitted; 5] = [
         Submitted::Done,
         Submitted::Cant,
         Submitted::Needs,
         Submitted::HandsBack,
+        Submitted::Waits,
     ];
     pub const OF_A_REVIEW: [Submitted; 2] = [Submitted::Pass, Submitted::Fix];
 
@@ -82,6 +87,7 @@ impl Submitted {
             Submitted::Cant => "cant",
             Submitted::Needs => "needs",
             Submitted::HandsBack => "hands_back",
+            Submitted::Waits => "waits",
             Submitted::Pass => "pass",
             Submitted::Fix => "fix",
         }
@@ -103,6 +109,60 @@ pub fn submit(
     report: &str,
     now: Timestamp,
 ) -> Result<Vec<Question>, Error> {
+    if outcome == Submitted::Waits {
+        return Err(Error::WaitsWithoutAJob);
+    }
+    record(
+        store,
+        (unit, attempt, effect),
+        Submission {
+            outcome,
+            job: None,
+            report,
+        },
+        now,
+    )
+}
+
+pub fn submit_waits(
+    store: &mut Store,
+    unit: UnitId,
+    attempt: u32,
+    effect: i64,
+    job: JobId,
+    report: &str,
+    now: Timestamp,
+) -> Result<(), Error> {
+    record(
+        store,
+        (unit, attempt, effect),
+        Submission {
+            outcome: Submitted::Waits,
+            job: Some(job),
+            report,
+        },
+        now,
+    )?;
+    Ok(())
+}
+
+struct Submission<'r> {
+    outcome: Submitted,
+    job: Option<JobId>,
+    report: &'r str,
+}
+
+fn record(
+    store: &mut Store,
+    (unit, attempt, effect): (UnitId, u32, i64),
+    submission: Submission<'_>,
+    now: Timestamp,
+) -> Result<Vec<Question>, Error> {
+    let Submission {
+        outcome,
+        job,
+        report,
+    } = submission;
     let change = store.change()?;
     let submitter = open_step(&change, unit, attempt, effect)?;
     if !submitter.outcomes().contains(&outcome) {
@@ -111,6 +171,15 @@ pub fn submit(
             step: submitter.kind(),
             offered: submitter.offered(),
         });
+    }
+    if let Some(job) = job {
+        let started = started_by_session(change.sql(), unit, attempt, effect)?;
+        if !started.contains(&job) {
+            return Err(Error::NotStartedBySession {
+                job: job.0,
+                started: job_list(&started),
+            });
+        }
     }
     let mut filed = None;
     if outcome == Submitted::Needs && tracker::asked_in(change.sql(), effect)?.is_empty() {
@@ -131,9 +200,9 @@ pub fn submit(
         _ => Vec::new(),
     };
     change.sql().execute(
-        "INSERT INTO submission (effect, outcome, report, at) VALUES (?1, ?2, ?3, ?4)
-         ON CONFLICT (effect) DO UPDATE SET outcome = excluded.outcome, report = excluded.report, at = excluded.at",
-        params![effect, outcome.stored(), report, now.as_millisecond()],
+        "INSERT INTO submission (effect, outcome, report, at, job) VALUES (?1, ?2, ?3, ?4, ?5)
+         ON CONFLICT (effect) DO UPDATE SET outcome = excluded.outcome, report = excluded.report, at = excluded.at, job = excluded.job",
+        params![effect, outcome.stored(), report, now.as_millisecond(), job.map(|job| job.0)],
     )?;
     change.commit()?;
     if let Some(asked) = &filed {
@@ -145,6 +214,7 @@ pub fn submit(
         attempt,
         effect,
         outcome = outcome.stored(),
+        job = job.map(|job| job.0),
         "session.submitted"
     );
     Ok(waits_on)

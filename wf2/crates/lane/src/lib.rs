@@ -21,6 +21,8 @@ mod review;
 mod run;
 mod script;
 mod session;
+mod session_jobs;
+mod settle;
 mod start;
 mod submit;
 mod tools;
@@ -84,15 +86,17 @@ pub use crate::session::{
     WF_STATE_DIR, WF_SUBMIT, WF_UNIT, Worker, WorkerChoice, fresh_session_id, log_session_ended,
     prompt_with_footer, prompt_with_tools_footer, shell_join,
 };
+pub use crate::session_jobs::{JobNow, JobStart, ran_in_words};
+pub use crate::settle::{JOB_ENDED, with_jobs_ended};
 pub use crate::start::{
     A_STARTED_JOB_RUNS_BESIDE_ITS_LANE, PROGRAM_ENDED, START_STEP, Started, Watched,
 };
-pub use crate::submit::{Submitted, Submitter, submit};
+pub use crate::submit::{Submitted, Submitter, submit, submit_waits};
 pub use crate::tools::{
-    ASK_OWNER_TOOL, CheckRun, CheckRunner, DEFAULT_CHECK_WAIT, HARNESS_TOOLS, MAX_CHECK_WAIT,
-    PAST_ANSWERS_TOOL, READ_INPUTS_TOOL, RESTARTED, RUN_CHECK_TOOL, RunAsk, SESSION_ACTOR,
-    SESSION_ENDED, SESSION_SUBMITTED, SUBMIT_TOOL, SessionScope, TOOLS_SERVER, Unanswered,
-    all_served_tools, past_its_limit, served_name, session_scope,
+    ASK_OWNER_TOOL, CheckRun, CheckRunner, DEFAULT_CHECK_WAIT, HARNESS_TOOLS, JOB_TOOL,
+    MAX_CHECK_WAIT, PAST_ANSWERS_TOOL, READ_INPUTS_TOOL, RESTARTED, RUN_CHECK_TOOL, RunAsk,
+    SESSION_ACTOR, SESSION_ENDED, SESSION_SUBMITTED, START_JOB_TOOL, SUBMIT_TOOL, SessionScope,
+    TOOLS_SERVER, Unanswered, all_served_tools, past_its_limit, served_name, session_scope,
 };
 pub use crate::usage::{
     DEFAULT_PAUSE_BELOW, LIMIT_WAIT, LimitHit, Pause, RateLimits, Reading, USAGE_FILE,
@@ -102,9 +106,9 @@ pub use crate::usage::{
 pub use crate::wait_on::{LANDING_DOES_NOT_WAIT, WAIT_ON_NOTHING, Wait};
 pub use crate::work::{
     CLAIM_NOT_LIVE, CheckRunTag, HOLD_RETRY_AFTER, HOLD_TRIES, KEEPERS_DIR, LANDERS_DIR, LANES_DIR,
-    Mode, NameGuard, Programs, StepTag, Tidied, expected_length, expire_claims_of_gone_holders,
-    expire_lapsed, hold_keeper, hold_lander, hold_name, holder_gone, stops_claiming, tidy,
-    usage_pause, work, work_tree_of,
+    Mode, NameGuard, Programs, SessionJobTag, StepTag, Tidied, expected_length,
+    expire_claims_of_gone_holders, expire_lapsed, hold_keeper, hold_lander, hold_name, holder_gone,
+    stops_claiming, tidy, usage_pause, work, work_tree_of,
 };
 pub use crate::workspace::{PreviousRefusal, Workspace};
 pub use tracker::{Standing, Stands, Woke};

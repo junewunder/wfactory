@@ -303,7 +303,7 @@ fn a_review_takes_only_pass_or_fix_and_a_session_never_takes_them() {
     );
     assert_eq!(
         submit(2, Submitted::Fix).unwrap_err().to_string(),
-        "fix is not how a session ends: submit one of done, cant, needs or hands_back"
+        "fix is not how a session ends: submit one of done, cant, needs, hands_back or waits"
     );
     submit(1, Submitted::Fix).unwrap();
     submit(2, Submitted::Done).unwrap();

@@ -11,9 +11,10 @@ use tracker::{On, Stands, UnitId, Woke};
 
 use crate::clock::{Clock, Stopwatch};
 use crate::command::{HowItRan, Ran, Run};
+use crate::session_jobs::may_start_of;
 use crate::tools::past_its_limit;
 use crate::wait::Launch;
-use crate::work::StepTag;
+use crate::work::{SessionJobTag, StepTag};
 use crate::workspace::Workspace;
 use crate::{Cx, Error, Fence, LANE_ACTOR, Stop};
 
@@ -115,6 +116,24 @@ fn started_jobs(store: &store::Store, of: Option<(UnitId, u32)>) -> Result<Vec<S
         .collect::<Result<_, _>>()?;
     let mut found = Vec::new();
     for (id, tag) in live {
+        if let Some(of_session) = SessionJobTag::parse(&tag) {
+            if of.is_some_and(|of| of != (of_session.unit, of_session.attempt)) {
+                continue;
+            }
+            let Some(run) = may_start_of(store.sql(), of_session.effect)?
+                .into_iter()
+                .nth(of_session.offered)
+            else {
+                continue;
+            };
+            found.push(StartedJob {
+                unit: of_session.unit,
+                attempt: of_session.attempt,
+                job: JobId(id),
+                time_limit: run.time_limit,
+            });
+            continue;
+        }
         let Some(step) = StepTag::parse(&tag) else {
             continue;
         };

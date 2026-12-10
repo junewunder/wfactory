@@ -13,7 +13,9 @@ use tracker::Tracker;
 
 use crate::check::RunCheck;
 use crate::clock::{Clock, Stopwatch};
+use crate::command::Run;
 use crate::session::Worker;
+use crate::session_jobs::{live_session_jobs, stop_session_jobs};
 use crate::tools::{SESSION_ENDED, SESSION_SUBMITTED, live_check_runs, past_its_limit};
 use crate::usage::{RateLimits, take_reading};
 use crate::{Cx, Error, JOBS_DIR, LANE_ACTOR, ROOM_LOG_EVERY, Stop};
@@ -31,6 +33,7 @@ pub struct Launch<'r> {
 pub(crate) struct Watch<'w> {
     pub effect: i64,
     pub checks: &'w [RunCheck],
+    pub starts: &'w [Run],
     pub silent_after: SignedDuration,
     pub resumed: bool,
 }
@@ -295,7 +298,14 @@ impl Cx<'_> {
         for (_, run) in live_check_runs(&mut jobs, self.unit.id, self.attempt, watch.effect, now)? {
             jobs.stop(run.id, LANE_ACTOR, note, now)?;
         }
-        Ok(())
+        drop(jobs);
+        stop_session_jobs(
+            self.store,
+            self.os,
+            (self.unit.id, self.attempt, watch.effect),
+            note,
+            now,
+        )
     }
 
     fn stop_check_runs_past_their_limit(
@@ -320,6 +330,25 @@ impl Cx<'_> {
                     LANE_ACTOR,
                     &past_its_limit(check.time_limit),
                     check.time_limit,
+                    now,
+                )?;
+            }
+        }
+        for (tag, job) in
+            live_session_jobs(&mut jobs, self.unit.id, self.attempt, watch.effect, now)?
+        {
+            let Some(started) = watch.starts.get(tag.offered) else {
+                continue;
+            };
+            let ran = runs_ran
+                .entry(job.id)
+                .or_insert_with(|| Stopwatch::since(clock, job.launched_at));
+            if ran.elapsed(clock) > started.time_limit {
+                jobs.stop_past_limit(
+                    job.id,
+                    LANE_ACTOR,
+                    &past_its_limit(started.time_limit),
+                    started.time_limit,
                     now,
                 )?;
             }

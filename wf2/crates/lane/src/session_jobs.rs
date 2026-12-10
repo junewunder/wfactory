@@ -1,0 +1,424 @@
+use std::collections::BTreeSet;
+
+use jiff::{SignedDuration, Timestamp};
+use jobs::{Job, JobId, Jobs, NoRoom};
+use machines::Machine;
+use machines::job::State;
+use rusqlite::{Connection, OptionalExtension, params};
+use store::Store;
+use tracker::UnitId;
+
+use crate::check::output_tail;
+use crate::clock::Stopwatch;
+use crate::command::{HowItRan, Ran, Run};
+use crate::tools::{
+    Budget, CheckRunner, SESSION_ACTOR, SessionScope, Unanswered, ended_job, past_its_limit,
+};
+use crate::wait::run_ms;
+use crate::work::SessionJobTag;
+use crate::{Error, LANE_ACTOR};
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum JobStart {
+    Started {
+        name: String,
+        job: JobId,
+        already_running: bool,
+    },
+    WaitingForRoom {
+        name: String,
+        no_room: Box<NoRoom>,
+    },
+}
+
+impl JobStart {
+    pub fn in_words(&self) -> String {
+        match self {
+            JobStart::Started {
+                name,
+                job,
+                already_running: false,
+            } => format!(
+                "started the job {name} as job {job}. It runs on its own, under its time limit. Call `job` with id {job} to see how it is going, or, when there is nothing else to do until it ends, submit waits with job {job}: the session ends and the next one continues it with how the job ended."
+            ),
+            JobStart::Started {
+                name,
+                job,
+                already_running: true,
+            } => format!(
+                "not started again: the job {name} is still running as job {job}. Call `job` with id {job} to see how it is going, or submit waits with job {job}."
+            ),
+            JobStart::WaitingForRoom { name, no_room } => format!(
+                "the job {name} has not started: it waits for memory, {no_room}. Call start_job with the same name to try again."
+            ),
+        }
+    }
+
+    pub fn job(&self) -> Option<JobId> {
+        match self {
+            JobStart::Started { job, .. } => Some(*job),
+            JobStart::WaitingForRoom { .. } => None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum JobNow {
+    Ended {
+        ran: Ran,
+        output_tail: String,
+    },
+    Running {
+        name: String,
+        job: JobId,
+        since: Timestamp,
+        ran: SignedDuration,
+        time_limit: SignedDuration,
+        output: std::path::PathBuf,
+        output_tail: String,
+    },
+}
+
+fn whole_seconds(duration: SignedDuration) -> SignedDuration {
+    SignedDuration::from_secs(duration.as_secs())
+}
+
+impl JobNow {
+    pub fn in_words(&self) -> String {
+        match self {
+            JobNow::Ended { ran, output_tail } => {
+                format!("{} Its output ends:\n{output_tail}", ran_in_words(ran))
+            }
+            JobNow::Running {
+                name,
+                job,
+                since,
+                ran,
+                time_limit,
+                output,
+                output_tail,
+            } => format!(
+                "the job {name} (job {job}) is still running: it started at {since}, {:#} ago, and is stopped at its limit of {time_limit:#}. Its output is in {}. Call `job` again to keep waiting, or submit waits with job {job} to end this session and continue when it ends; do not poll it with sleep in Bash. Its output so far ends:\n{output_tail}",
+                whole_seconds(*ran),
+                output.display()
+            ),
+        }
+    }
+
+    pub fn state(&self) -> &'static str {
+        match self {
+            JobNow::Ended { .. } => "ended",
+            JobNow::Running { .. } => "running",
+        }
+    }
+}
+
+pub fn ran_in_words(ran: &Ran) -> String {
+    let how = match &ran.how {
+        HowItRan::Exited { code: 0 } => String::from("succeeded (exit 0)"),
+        HowItRan::Exited { code } => format!("failed (exit {code})"),
+        other => other.to_string(),
+    };
+    format!(
+        "the job {} (job {}) {how}, after {:#}. Its whole output is in {}.",
+        ran.name,
+        ran.job,
+        whole_seconds(SignedDuration::from_millis(ran.ms)),
+        ran.output.display()
+    )
+}
+
+pub(crate) fn job_list(jobs: &[JobId]) -> String {
+    match jobs {
+        [] => String::from("none"),
+        jobs => jobs
+            .iter()
+            .map(ToString::to_string)
+            .collect::<Vec<_>>()
+            .join(", "),
+    }
+}
+
+pub(crate) fn started_by_session(
+    sql: &Connection,
+    unit: UnitId,
+    attempt: u32,
+    effect: i64,
+) -> Result<Vec<JobId>, Error> {
+    let prefix = SessionJobTag::of_session(unit, attempt, effect);
+    let tagged: Vec<(i64, String)> = sql
+        .prepare("SELECT id, tag FROM job WHERE substr(tag, 1, length(?1)) = ?1 ORDER BY id")?
+        .query_map(params![prefix], |row| Ok((row.get(0)?, row.get(1)?)))?
+        .collect::<Result<_, _>>()?;
+    Ok(tagged
+        .into_iter()
+        .filter(|(_, tag)| SessionJobTag::parse(tag).is_some())
+        .map(|(id, _)| JobId(id))
+        .collect())
+}
+
+pub(crate) fn kept_by_waits(sql: &Connection, effect: i64) -> Result<Option<JobId>, Error> {
+    let job: Option<Option<i64>> = sql
+        .query_row(
+            "SELECT job FROM submission WHERE effect = ?1 AND outcome = 'waits'",
+            params![effect],
+            |row| row.get(0),
+        )
+        .optional()?;
+    Ok(job.flatten().map(JobId))
+}
+
+pub(crate) fn kept_by_waits_anywhere(sql: &Connection) -> Result<BTreeSet<JobId>, Error> {
+    Ok(sql
+        .prepare("SELECT job FROM submission WHERE outcome = 'waits' AND job IS NOT NULL")?
+        .query_map([], |row| row.get(0).map(JobId))?
+        .collect::<Result<_, _>>()?)
+}
+
+pub(crate) fn may_start_of(sql: &Connection, effect: i64) -> Result<Vec<Run>, Error> {
+    let input: Option<String> = sql
+        .query_row(
+            "SELECT input FROM effect WHERE id = ?1 AND kind = 'session'",
+            params![effect],
+            |row| row.get(0),
+        )
+        .optional()?;
+    let Some(input) = input else {
+        return Ok(Vec::new());
+    };
+    let ask: crate::session::Ask = serde_json::from_str(&input).map_err(|_| Error::Corrupt {
+        effect,
+        column: "input",
+        value: input.clone(),
+    })?;
+    Ok(ask.may_start)
+}
+
+pub(crate) fn live_session_jobs(
+    jobs: &mut Jobs<'_>,
+    unit: UnitId,
+    attempt: u32,
+    effect: i64,
+    now: Timestamp,
+) -> Result<Vec<(SessionJobTag, Job)>, Error> {
+    let mut live = Vec::new();
+    for job in jobs.tagged_from(&SessionJobTag::of_session(unit, attempt, effect))? {
+        let Some(tag) = job.tag.as_deref().and_then(SessionJobTag::parse) else {
+            continue;
+        };
+        if job.state.is_final() {
+            continue;
+        }
+        let job = jobs.observe(job.id, now)?;
+        if !job.state.is_final() && job.state != State::Stopping {
+            live.push((tag, job));
+        }
+    }
+    Ok(live)
+}
+
+pub(crate) fn stop_session_jobs(
+    store: &mut Store,
+    os: &dyn os::Os,
+    (unit, attempt, effect): (UnitId, u32, i64),
+    note: &str,
+    now: Timestamp,
+) -> Result<(), Error> {
+    let kept = kept_by_waits(store.sql(), effect)?;
+    let mut jobs = Jobs::new(store, os);
+    for (_, job) in live_session_jobs(&mut jobs, unit, attempt, effect, now)? {
+        if Some(job.id) == kept {
+            tracing::info!(
+                name: "job.kept_for_its_unit",
+                unit = unit.0,
+                attempt,
+                effect,
+                job = job.id.0,
+                "job.kept_for_its_unit"
+            );
+            continue;
+        }
+        jobs.stop(job.id, LANE_ACTOR, note, now)?;
+    }
+    Ok(())
+}
+
+impl SessionScope {
+    pub fn job_names(&self) -> Vec<&str> {
+        self.ask
+            .may_start
+            .iter()
+            .map(|run| run.name.as_str())
+            .collect()
+    }
+
+    pub fn start_job(
+        &self,
+        runner: &mut CheckRunner<'_>,
+        name: &str,
+        wait_for_room: SignedDuration,
+    ) -> Result<JobStart, Error> {
+        let Some((offered, run)) = self
+            .ask
+            .may_start
+            .iter()
+            .enumerate()
+            .find(|(_, run)| run.name == name)
+        else {
+            return Err(Error::NotMayStart {
+                name: name.to_owned(),
+                names: self.job_names().join(", "),
+            });
+        };
+        let span = tracing::info_span!(
+            "start_job",
+            unit = self.unit.id.0,
+            attempt = self.attempt,
+            effect = self.effect,
+            job_name = run.name
+        );
+        let _entered = span.enter();
+        self.still_open(runner.store)?;
+        let prefix = SessionJobTag::of_offered(self.unit.id, self.attempt, self.effect, offered);
+        let mut last_run = 0;
+        let tagged = Jobs::new(runner.store, runner.os).tagged_from(&prefix)?;
+        for job in tagged {
+            let Some(tag) = job.tag.as_deref().and_then(SessionJobTag::parse) else {
+                continue;
+            };
+            last_run = last_run.max(tag.run);
+            let now = runner.clock.now();
+            let job = Jobs::new(runner.store, runner.os).observe(job.id, now)?;
+            if !job.state.is_final() && job.state != State::Stopping {
+                return Ok(JobStart::Started {
+                    name: run.name.clone(),
+                    job: job.id,
+                    already_running: true,
+                });
+            }
+        }
+        let tag = SessionJobTag {
+            unit: self.unit.id,
+            attempt: self.attempt,
+            effect: self.effect,
+            offered,
+            run: last_run + 1,
+        };
+        let budget = Budget::start(runner.clock, wait_for_room);
+        Ok(
+            match self.start_run(runner, run, tag.to_string(), budget)? {
+                Ok(job) => {
+                    tracing::info!(
+                        name: "job.started_by_session",
+                        unit = self.unit.id.0,
+                        attempt = self.attempt,
+                        effect = self.effect,
+                        run = run.name,
+                        job = job.id.0,
+                        "job.started_by_session"
+                    );
+                    JobStart::Started {
+                        name: run.name.clone(),
+                        job: job.id,
+                        already_running: false,
+                    }
+                }
+                Err(no_room) => JobStart::WaitingForRoom {
+                    name: run.name.clone(),
+                    no_room,
+                },
+            },
+        )
+    }
+
+    pub fn job(
+        &self,
+        runner: &mut CheckRunner<'_>,
+        id: JobId,
+        wait: SignedDuration,
+        unanswered: &mut Unanswered,
+    ) -> Result<JobNow, Error> {
+        let started =
+            started_by_session(runner.store.sql(), self.unit.id, self.attempt, self.effect)?;
+        if !started.contains(&id) {
+            return Err(Error::NotStartedBySession {
+                job: id.0,
+                started: job_list(&started),
+            });
+        }
+        let found = jobs::load_job(runner.store.sql(), id)?;
+        let Some(tag) = found.tag.as_deref().and_then(SessionJobTag::parse) else {
+            return Err(Error::NotStartedBySession {
+                job: id.0,
+                started: job_list(&started),
+            });
+        };
+        let Some(run) = self.ask.may_start.get(tag.offered) else {
+            return Err(Error::NotStartedBySession {
+                job: id.0,
+                started: job_list(&started),
+            });
+        };
+        let budget = Budget::start(runner.clock, wait);
+        let answer = loop {
+            let now = runner.clock.now();
+            let job = Jobs::new(runner.store, runner.os).observe(id, now)?;
+            if job.state.is_final() {
+                break ended(runner.store, run, &job)?;
+            }
+            let clock = runner.clock;
+            let ran = unanswered
+                .ran
+                .entry(id)
+                .or_insert_with(|| Stopwatch::since(clock, job.launched_at))
+                .elapsed(clock);
+            if job.state != State::Stopping && ran > run.time_limit {
+                Jobs::new(runner.store, runner.os).stop_past_limit(
+                    id,
+                    SESSION_ACTOR,
+                    &past_its_limit(run.time_limit),
+                    run.time_limit,
+                    now,
+                )?;
+            }
+            let left = budget.left(clock);
+            if left.is_zero() {
+                break JobNow::Running {
+                    name: run.name.clone(),
+                    job: id,
+                    since: job.launched_at,
+                    ran,
+                    time_limit: run.time_limit,
+                    output: job.spec.output.clone(),
+                    output_tail: output_tail(&job.spec.output)?,
+                };
+            }
+            runner.clock.sleep(runner.poll.min(left));
+        };
+        tracing::info!(
+            name: "job.looked_in_on",
+            unit = self.unit.id.0,
+            attempt = self.attempt,
+            effect = self.effect,
+            job = id.0,
+            state = answer.state(),
+            "job.looked_in_on"
+        );
+        Ok(answer)
+    }
+}
+
+fn ended(store: &Store, run: &Run, job: &Job) -> Result<JobNow, Error> {
+    let (ending, stopped_past_limit) = ended_job(job, store)?;
+    let ran = Ran {
+        name: run.name.clone(),
+        how: HowItRan::of(&ending, stopped_past_limit, run.time_limit),
+        output: job.spec.output.clone(),
+        ms: run_ms(job),
+        job: job.id.0,
+    };
+    Ok(JobNow::Ended {
+        output_tail: output_tail(&ran.output)?,
+        ran,
+    })
+}

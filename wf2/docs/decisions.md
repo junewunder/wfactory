@@ -72,7 +72,7 @@ The session ends by running `submit` with one of four outcomes (done, can't, nee
 
 ## Each session gets its own MCP server, scoped to its unit
 
-The session's Claude Code starts `<factory> mcp`, which reads the same variables as `submit`: it can only submit, run the checks, read the inputs, and ask the owner or search past answers, for that one session. A shared server would take the unit as an argument the session could get wrong. Arguments are typed, the four outcomes an enum and the checks offered by name, because toy sessions ran the tests with arguments of their own. `run_check` writes no step, so the gate stays the only judge. A session asks the owner with `ask_owner` and does not wait: the session ends and its unit waits, below. Plain JSON-RPC over stdio, not `rmcp`: a handful of methods needs no async runtime.
+The session's Claude Code starts `<factory> mcp`, which reads the same variables as `submit`: it can only submit, run the checks, start its jobs, read the inputs, and ask the owner or search past answers, for that one session. A shared server would take the unit as an argument the session could get wrong. Arguments are typed, the outcomes an enum and the checks and jobs offered by name, because toy sessions ran the tests with arguments of their own. `run_check` writes no step, so the gate stays the only judge. A session asking the owner does not wait: its unit does, below. Plain JSON-RPC over stdio, not `rmcp`: a handful of methods needs no async runtime.
 
 ## Landing is a push that must fast-forward
 
@@ -381,3 +381,19 @@ wfactory 1 had one question asked many times over, waking the overseer once for 
 ## Which questions a session asked is a row per question, written as it asks
 
 The ids must reach the lane from the session's own server, a separate process that may restart, and a session that is told a question is already open asked nothing new, so the question's asker cannot say it. One `asked` row joins the session's step to each question, written in the transaction that files or finds it; the session's `needs` waits on exactly those rows. Every `needs` is a question: one submitted with nothing asked, as the command line's submit has no way to ask, files its report as a question with no options, so one path reads them all.
+
+## A session that waits on a job ends, and its unit waits instead
+
+wfactory 1's sessions started builds of 20 to 30 minutes and sweeps of up to 45 and polled them, holding a lane the whole time and paying for every turn they woke to look. Here a session starts a job with `start_job` and, when nothing is left to do until it ends, submits `waits` naming it. The session ends, the job passes to the unit and follows a started job's rules, and the unit waits holding nothing. The next session continues the one that waited, so it comes back with its context and is told how the job ended and where its output is.
+
+## The job a session waits on is named on its submission row
+
+The lane decides which of a session's jobs to keep the moment the session ends, before its step has a result, and tidy decides it again after a crash. Both already read how a session ended from its submission row, so the job is a column there (version 16) that only `waits` fills, and no table is added. A session's jobs are tagged with its step, as its check runs are, so every other one is stopped with it as before.
+
+## One helper runs a session through its waits
+
+`needs` and `waits` both mean: wait, then run the session again. With a loop for each, a program offering both would pick one that gives up on the other's outcome, so `session_until_answered` became `session_until_settled`, and each wait counts toward the rounds the program names. After an answer the next session starts cold, as before, and is still told how each earlier job ended; after a job it continues the session that waited.
+
+## A job still running is not started again under its name
+
+A job takes no arguments, so a second run beside the first would be the same command twice in one tree, each writing over the other. A session that lost track of its job gets the running one's id back instead.
