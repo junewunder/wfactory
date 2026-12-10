@@ -1,9 +1,10 @@
 use jiff::Timestamp;
-use rusqlite::{OptionalExtension, params};
+use rusqlite::params;
 use store::Store;
-use tracker::UnitId;
+use tracker::{Question, QuestionRef, UnitId};
 
 use crate::Error;
+use crate::ask_owner::{OwnerQuestion, ask_in, log_asked, open_step};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Submitted {
@@ -101,25 +102,9 @@ pub fn submit(
     outcome: Submitted,
     report: &str,
     now: Timestamp,
-) -> Result<(), Error> {
+) -> Result<Vec<Question>, Error> {
     let change = store.change()?;
-    let moved_on = |error: tracker::Error| match error {
-        tracker::Error::Stale { .. } | tracker::Error::NoSuchUnit(_) => Error::MovedOn,
-        other => Error::Tracker(other),
-    };
-    tracker::fence(change.sql(), unit, attempt).map_err(moved_on)?;
-    let open: Option<String> = change
-        .sql()
-        .query_row(
-            "SELECT kind FROM effect WHERE id = ?1 AND unit = ?2 AND attempt = ?3 AND kind IN ('session', 'review') AND result IS NULL",
-            params![effect, unit.0, attempt],
-            |row| row.get(0),
-        )
-        .optional()?;
-    let submitter = open
-        .as_deref()
-        .and_then(Submitter::of_kind)
-        .ok_or(Error::MovedOn)?;
+    let submitter = open_step(&change, unit, attempt, effect)?;
     if !submitter.outcomes().contains(&outcome) {
         return Err(Error::NotThisStepsOutcome {
             outcome: outcome.stored(),
@@ -127,12 +112,33 @@ pub fn submit(
             offered: submitter.offered(),
         });
     }
+    let mut filed = None;
+    if outcome == Submitted::Needs && tracker::asked_in(change.sql(), effect)?.is_empty() {
+        filed = Some(ask_in(
+            &change,
+            unit,
+            attempt,
+            effect,
+            &OwnerQuestion::of_report(report),
+            now,
+        )?);
+    }
+    let waits_on = match outcome {
+        Submitted::Needs => tracker::asked_in(change.sql(), effect)?
+            .into_iter()
+            .map(|id| tracker::load_question(change.sql(), &QuestionRef::Id(id)))
+            .collect::<Result<Vec<_>, _>>()?,
+        _ => Vec::new(),
+    };
     change.sql().execute(
         "INSERT INTO submission (effect, outcome, report, at) VALUES (?1, ?2, ?3, ?4)
          ON CONFLICT (effect) DO UPDATE SET outcome = excluded.outcome, report = excluded.report, at = excluded.at",
         params![effect, outcome.stored(), report, now.as_millisecond()],
     )?;
     change.commit()?;
+    if let Some(asked) = &filed {
+        log_asked(unit, attempt, effect, asked);
+    }
     tracing::info!(
         name: "session.submitted",
         unit = unit.0,
@@ -141,5 +147,5 @@ pub fn submit(
         outcome = outcome.stored(),
         "session.submitted"
     );
-    Ok(())
+    Ok(waits_on)
 }

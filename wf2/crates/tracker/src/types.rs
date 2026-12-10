@@ -625,6 +625,7 @@ pub struct NewQuestion<'a> {
 pub struct Settled {
     pub question: Question,
     pub released: Vec<Unit>,
+    pub stuck_askers: Vec<Unit>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]

@@ -1,6 +1,7 @@
 #![deny(clippy::print_stdout, clippy::print_stderr)]
 
 mod add_unit;
+mod ask_owner;
 mod blame;
 mod check;
 mod claude;
@@ -77,6 +78,10 @@ pub use crate::session::{
     SessionRef, SessionStart, TOOLS_FOOTER, ToolCall, Transcript, WF_ATTEMPT, WF_PROMPT_FILE,
     WF_STATE_DIR, WF_SUBMIT, WF_UNIT, Worker, WorkerChoice, fresh_session_id, log_session_ended,
     prompt_with_footer, prompt_with_tools_footer, shell_join,
+};
+pub use crate::ask_owner::{
+    ANSWERS_HEARD, NEEDS_WITHOUT_WORDS, OwnerQuestion, answer_in_words, ask_owner, past_answers,
+    with_answers,
 };
 pub use crate::submit::{Submitted, Submitter, submit};
 pub use crate::tools::{

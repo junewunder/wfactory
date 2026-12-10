@@ -13,6 +13,7 @@ use crate::tools::{READ_INPUTS_TOOL, RUN_CHECK_TOOL, SUBMIT_TOOL, served_name};
 use crate::usage::{RateLimits, USAGE_LIMIT_ENDED, take_limit_hit};
 use crate::wait::{Launch, Waited, Watch, ended_in_words};
 use crate::workspace::Workspace;
+use tracker::QuestionId;
 use crate::{Cx, Error, Stop};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -110,6 +111,7 @@ pub enum Said {
     },
     Needs {
         question: String,
+        asked: Vec<QuestionId>,
         session: SessionRef,
     },
     HandsBack {
@@ -150,7 +152,11 @@ impl Said {
 enum SaidRecord {
     Done { commit: String, report: String },
     Cant { why: String },
-    Needs { question: String },
+    Needs {
+        question: String,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        asked: Vec<QuestionId>,
+    },
     HandsBack { why: String },
     Silent,
     Lost { how: String },
@@ -165,7 +171,11 @@ impl SaidRecord {
                 session,
             },
             SaidRecord::Cant { why } => Said::Cant { why, session },
-            SaidRecord::Needs { question } => Said::Needs { question, session },
+            SaidRecord::Needs { question, asked } => Said::Needs {
+                question,
+                asked,
+                session,
+            },
             SaidRecord::HandsBack { why } => Said::HandsBack { why, session },
             SaidRecord::Silent => Said::Silent,
             SaidRecord::Lost { how } => Said::Lost { how },
@@ -189,7 +199,7 @@ impl SaidRecord {
         match self {
             SaidRecord::Done { report: text, .. }
             | SaidRecord::Cant { why: text }
-            | SaidRecord::Needs { question: text }
+            | SaidRecord::Needs { question: text, .. }
             | SaidRecord::HandsBack { why: text }
             | SaidRecord::Lost { how: text } => text,
             SaidRecord::Silent => "",
@@ -545,7 +555,10 @@ impl Cx<'_> {
                 }
             }
             Some((Submitted::Cant, why)) => SaidRecord::Cant { why },
-            Some((Submitted::Needs, question)) => SaidRecord::Needs { question },
+            Some((Submitted::Needs, question)) => SaidRecord::Needs {
+                question,
+                asked: tracker::asked_in(self.store.sql(), in_flight.effect).map_err(Error::from)?,
+            },
             Some((Submitted::HandsBack, why)) => SaidRecord::HandsBack { why },
             Some((other @ (Submitted::Pass | Submitted::Fix), report)) => SaidRecord::Lost {
                 how: format!(

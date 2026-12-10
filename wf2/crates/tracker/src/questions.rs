@@ -2,6 +2,7 @@ use std::collections::BTreeSet;
 
 use jiff::Timestamp;
 use rusqlite::{Connection, OptionalExtension, Row, named_params, params};
+use serde::Serialize;
 
 use crate::needs::{CLAIMABLE, insert_need, resolved};
 use crate::types::question_ref;
@@ -23,48 +24,10 @@ impl Tracker<'_> {
         new: &NewQuestion<'_>,
         now: Timestamp,
     ) -> Result<Question, Error> {
-        check_new(new)?;
         let change = self.begin()?;
-        if let Some(name) = new.name
-            && question_id(change.sql(), &QuestionRef::Name(name.to_owned()))?.is_some()
-        {
-            return Err(Error::QuestionExists(name.to_owned()));
-        }
-        let options = serde_json::json!(new.options).to_string();
-        change.sql().execute(
-            "INSERT INTO question (name, title, detail, options, default_option, asked_by_unit, asked_by_attempt, created_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
-            params![
-                new.name,
-                new.title,
-                new.detail,
-                options,
-                new.default,
-                new.asked_by.map(|asked| asked.unit.0),
-                new.asked_by.map(|asked| asked.attempt),
-                now.as_millisecond()
-            ],
-        )?;
-        let id = QuestionId(change.sql().last_insert_rowid());
-        let reference = question_ref(id, new.name);
-        for unit in new.blocks {
-            insert_need(change.sql(), *unit, &On::Question(reference.clone()))?;
-        }
-        let question = load_question(change.sql(), &QuestionRef::Id(id))?;
+        let question = insert_question(change.sql(), new, now)?;
         change.commit()?;
-        tracing::info!(
-            name: "question.added",
-            question = id.0,
-            reference = %reference,
-            title = new.title,
-            options = question.keys(),
-            asked_by_unit = new.asked_by.map(|asked| asked.unit.0),
-            asked_by_attempt = new.asked_by.map(|asked| asked.attempt),
-            "question.added"
-        );
-        for unit in new.blocks {
-            tracing::info!(name: "need.added", unit = unit.0, on = %reference, "need.added");
-        }
+        log_question_added(&question, new.blocks);
         Ok(question)
     }
 
@@ -117,6 +80,7 @@ impl Tracker<'_> {
         )?;
         let question = load_question(change.sql(), &QuestionRef::Id(before.id))?;
         let released = released_by(change.sql(), before.id)?;
+        let stuck_askers = stuck_askers(change.sql(), before.id)?;
         change.commit()?;
         tracing::info!(
             name: "question.resolved",
@@ -128,7 +92,11 @@ impl Tracker<'_> {
             released = released.iter().map(|unit| unit.id.to_string()).collect::<Vec<_>>().join(" "),
             "question.resolved"
         );
-        Ok(Settled { question, released })
+        Ok(Settled {
+            question,
+            released,
+            stuck_askers,
+        })
     }
 
     pub fn questions(&self) -> Result<Vec<Question>, Error> {
@@ -159,6 +127,57 @@ impl Tracker<'_> {
 
     pub fn answers(&self, unit: UnitId) -> Result<Vec<Answer>, Error> {
         answers(self.store.sql(), unit)
+    }
+}
+
+pub fn insert_question(
+    conn: &Connection,
+    new: &NewQuestion<'_>,
+    now: Timestamp,
+) -> Result<Question, Error> {
+    check_new(new)?;
+    if let Some(name) = new.name
+        && question_id(conn, &QuestionRef::Name(name.to_owned()))?.is_some()
+    {
+        return Err(Error::QuestionExists(name.to_owned()));
+    }
+    let options = serde_json::json!(new.options).to_string();
+    conn.execute(
+        "INSERT INTO question (name, title, detail, options, default_option, asked_by_unit, asked_by_attempt, created_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+        params![
+            new.name,
+            new.title,
+            new.detail,
+            options,
+            new.default,
+            new.asked_by.map(|asked| asked.unit.0),
+            new.asked_by.map(|asked| asked.attempt),
+            now.as_millisecond()
+        ],
+    )?;
+    let id = QuestionId(conn.last_insert_rowid());
+    let reference = question_ref(id, new.name);
+    for unit in new.blocks {
+        insert_need(conn, *unit, &On::Question(reference.clone()))?;
+    }
+    load_question(conn, &QuestionRef::Id(id))
+}
+
+pub fn log_question_added(question: &Question, blocks: &[UnitId]) {
+    let reference = question.reference();
+    tracing::info!(
+        name: "question.added",
+        question = question.id.0,
+        reference = %reference,
+        title = question.title,
+        options = question.keys(),
+        asked_by_unit = question.asked_by.map(|asked| asked.unit.0),
+        asked_by_attempt = question.asked_by.map(|asked| asked.attempt),
+        "question.added"
+    );
+    for unit in blocks {
+        tracing::info!(name: "need.added", unit = unit.0, on = %reference, "need.added");
     }
 }
 
@@ -255,6 +274,123 @@ fn check_key(question: &Question, key: Option<&str>) -> Result<(), Error> {
     }
 }
 
+fn stuck_askers(conn: &Connection, question: QuestionId) -> Result<Vec<Unit>, Error> {
+    let ids: Vec<i64> = conn
+        .prepare(
+            "SELECT id FROM unit WHERE state = 'stuck' AND id IN (
+               SELECT effect.unit FROM asked JOIN effect ON effect.id = asked.effect WHERE asked.question = ?1
+               UNION SELECT asked_by_unit FROM question WHERE id = ?1
+             ) ORDER BY id",
+        )?
+        .query_map(params![question.0], |row| row.get(0))?
+        .collect::<Result<_, _>>()?;
+    ids.into_iter().map(|id| load(conn, UnitId(id))).collect()
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(tag = "asked", rename_all = "snake_case")]
+pub enum Asked {
+    New(Question),
+    AlreadyOpen(Question),
+}
+
+impl Asked {
+    pub fn question(&self) -> &Question {
+        match self {
+            Asked::New(question) | Asked::AlreadyOpen(question) => question,
+        }
+    }
+}
+
+pub fn same_question(one: &str, other: &str) -> bool {
+    fn plain(title: &str) -> String {
+        title
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ")
+            .trim_end_matches(['?', '.', '!', ':'])
+            .to_lowercase()
+    }
+    plain(one) == plain(other)
+}
+
+pub fn ask_in_session(
+    conn: &Connection,
+    effect: i64,
+    new: &NewQuestion<'_>,
+    now: Timestamp,
+) -> Result<Asked, Error> {
+    let open: Vec<QuestionRow> = conn
+        .prepare(&format!(
+            "SELECT {QUESTION_COLUMNS} FROM question WHERE resolved_at IS NULL ORDER BY id"
+        ))?
+        .query_map([], QuestionRow::read)?
+        .collect::<Result<_, _>>()?;
+    let mut matching = None;
+    for row in open {
+        let question = row.into_question()?;
+        if same_question(&question.title, new.title) {
+            matching = Some(question);
+            break;
+        }
+    }
+    let asked = match matching {
+        Some(question) => Asked::AlreadyOpen(question),
+        None => Asked::New(insert_question(conn, new, now)?),
+    };
+    conn.execute(
+        "INSERT OR IGNORE INTO asked (effect, question) VALUES (?1, ?2)",
+        params![effect, asked.question().id.0],
+    )?;
+    Ok(asked)
+}
+
+pub fn asked_in(conn: &Connection, effect: i64) -> Result<Vec<QuestionId>, Error> {
+    let ids: Vec<i64> = conn
+        .prepare("SELECT question FROM asked WHERE effect = ?1 ORDER BY rowid")?
+        .query_map(params![effect], |row| row.get(0))?
+        .collect::<Result<_, _>>()?;
+    Ok(ids.into_iter().map(QuestionId).collect())
+}
+
+pub fn past_answers(conn: &Connection, words: &str) -> Result<Vec<Question>, Error> {
+    let words: Vec<String> = words
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|word| !word.is_empty())
+        .map(str::to_lowercase)
+        .collect();
+    let rows: Vec<QuestionRow> = conn
+        .prepare(&format!(
+            "SELECT {QUESTION_COLUMNS} FROM question WHERE resolved_at IS NOT NULL ORDER BY resolved_at DESC, id DESC"
+        ))?
+        .query_map([], QuestionRow::read)?
+        .collect::<Result<_, _>>()?;
+    let mut found = Vec::new();
+    for row in rows {
+        let question = row.into_question()?;
+        let note = match &question.resolution {
+            Some(Resolution::Answered { note, .. } | Resolution::Withdrawn { note, .. }) => {
+                note.as_str()
+            }
+            None => "",
+        };
+        let text = format!("{} {} {note}", question.title, question.detail).to_lowercase();
+        let said: BTreeSet<&str> = text
+            .split(|c: char| !c.is_alphanumeric())
+            .filter(|word| !word.is_empty())
+            .collect();
+        let matched = words
+            .iter()
+            .filter(|word| said.contains(word.as_str()))
+            .count();
+        if matched > 0 {
+            found.push((matched, question));
+        }
+    }
+    found.sort_by(|one, other| other.0.cmp(&one.0));
+    Ok(found.into_iter().map(|(_, question)| question).collect())
+}
+
 fn released_by(conn: &Connection, question: QuestionId) -> Result<Vec<Unit>, Error> {
     let ids: Vec<i64> = conn
         .prepare(&format!(
@@ -316,7 +452,7 @@ pub(crate) fn question_id(
     Ok(found.map(QuestionId))
 }
 
-pub(crate) fn load_question(conn: &Connection, reference: &QuestionRef) -> Result<Question, Error> {
+pub fn load_question(conn: &Connection, reference: &QuestionRef) -> Result<Question, Error> {
     let id =
         question_id(conn, reference)?.ok_or_else(|| Error::NoSuchQuestion(reference.clone()))?;
     conn.query_row(

@@ -8,7 +8,7 @@ use crate::{BUSY_TIMEOUT, Error};
 
 const OPEN_RETRY: Duration = Duration::from_millis(20);
 
-pub const VERSION: i64 = 13;
+pub const VERSION: i64 = 14;
 
 pub const STORE_ID_KEY: &str = "store_id";
 
@@ -422,6 +422,23 @@ CREATE VIEW child AS
 PRAGMA user_version = 13;
 ";
 
+const VERSION_14: &str = "
+CREATE TABLE asked (
+  effect INTEGER NOT NULL REFERENCES effect(id),
+  question INTEGER NOT NULL REFERENCES question(id),
+  PRIMARY KEY (effect, question)
+) STRICT;
+CREATE TRIGGER asked_stays_asked BEFORE UPDATE ON asked
+BEGIN
+  SELECT RAISE(ABORT, 'a session that asked a question stays its asker: the session''s needs are read from these rows');
+END;
+CREATE TRIGGER asked_is_kept BEFORE DELETE ON asked
+BEGIN
+  SELECT RAISE(ABORT, 'a session that asked a question stays its asker: the session''s needs are read from these rows');
+END;
+PRAGMA user_version = 14;
+";
+
 #[cfg(feature = "stores-before-the-unit-rename")]
 pub fn create_before_the_unit_rename(path: &Path, id: Uuid) -> Result<(), Error> {
     let mut conn = Connection::open(path)?;
@@ -463,9 +480,9 @@ fn open_once(path: &Path, id_if_new: Uuid) -> Result<(Connection, Uuid), Error> 
     Ok((conn, id))
 }
 
-const AFTER_VERSION_1: [&str; 12] = [
+const AFTER_VERSION_1: [&str; 13] = [
     VERSION_2, VERSION_3, VERSION_4, VERSION_5, VERSION_6, VERSION_7, VERSION_8, VERSION_9,
-    VERSION_10, VERSION_11, VERSION_12, VERSION_13,
+    VERSION_10, VERSION_11, VERSION_12, VERSION_13, VERSION_14,
 ];
 
 fn apply_from(tx: &rusqlite::Transaction<'_>, first: i64) -> Result<(), Error> {
