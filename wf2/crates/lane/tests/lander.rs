@@ -315,6 +315,7 @@ fn a_lanes_tidy_leaves_the_landers_running_check_and_work_tree_alone() {
                 settings: Settings::new("other-lane", Vec::new()),
                 passed_env: Default::default(),
                 prepare: None,
+                watched: lane::Watched::default(),
             };
             tidied.lock().unwrap().push(lane::tidy(&mut setup).unwrap());
             busy.store(false, Ordering::SeqCst);
@@ -370,6 +371,7 @@ fn a_lane_facing_a_full_queue_waits_until_the_lander_makes_room() {
                 settings: Settings::new(lane::LANDER_HOLDER, Vec::new()),
                 passed_env: Default::default(),
                 prepare: None,
+                watched: lane::Watched::default(),
             };
             for one in lane::land_queue(&mut setup, lane::serial, Mode::Once).unwrap() {
                 landed.lock().unwrap().push(one.unit);

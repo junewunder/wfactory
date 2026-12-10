@@ -220,7 +220,7 @@ A session that stopped calling tools and writing sat out its whole time limit, 1
 
 ## Time limits run on a clock that stops with the machine
 
-A limit is a budget of work, and a sleeping machine does none. `Clock::awake` does not advance through a suspend (the monotonic clock), and a `Stopwatch` on it measures time limits, the submit grace, silence and `run_check`'s wait. What is stored or compared across processes stays on the wall clock: leases, rows' times, when a scheduled function is due, a job's launch timeout. A stopwatch for a job that began before its process saw it counts that earlier time on the wall clock, so a suspend nobody watched still counts. A check run is past its limit when its stop says so, not by comparing stored times, which a suspend stretches.
+A limit is a budget of work, and a sleeping machine does none. `Clock::awake` does not advance through a suspend (the monotonic clock), and a `Stopwatch` on it measures time limits, the submit grace, silence and `run_check`'s wait. What is stored or compared across processes stays on the wall clock: leases, rows' times, when a scheduled function is due, a job's launch timeout. A stopwatch for a job that began before its process saw it counts that earlier time on the wall clock, so a suspend nobody watched still counts. A job is past its limit when its stop says so, not by comparing stored times, which a suspend stretches: a stop for the time limit records the limit on the job's stop transition, so a lane that crashed after the stop and before its step ended still reads the job as timed out, never as lost.
 
 ## One run row says what should run, and one keeper per factory makes it so
 
@@ -313,3 +313,19 @@ Chosen by the owner. The lanes share one machine, and holding a ready unit for t
 ## Everything a program waits on is an `On`
 
 A unit, a question and a job are one thing to a waiting program: something started that ends once and hands back a result. Each is started by its own step and waited on by this one, so a new kind of thing adds a variant and how to tell it has ended, and the machine, the journal, the lane and the owner's view of what waits on what do not change. A need before a claim keeps its narrower rule and refuses a job, which only the unit that started it waits on.
+
+## A program starts a job and comes back for it, and the job belongs to the unit
+
+`cx.start` launches a job as a journaled step and returns once it is launched; the program waits on it with `cx.wait_on` like anything else it waits on. wfactory 1's builds, test sweeps and nightly scores were polled by a session that held its lane the whole time (lesson 14 again): a lane never holds a wait and a session never sleeps on one, so a job that outlives the step that started it belongs to the unit, tagged by its attempt and step and found again by that tag on a replay. A job still running when its program ends is stopped before the unit settles, since nobody may come back for it.
+
+## A job a unit waits on still keeps its time limit
+
+Nobody may come back for a job past its limit, so its own limit ends it and the wait is over by that ending. Each lane's and the lander's tidy stops a started job past its limit, timed as check runs are: on the wall clock until a lane first sees it, then on a clock that stops with the machine.
+
+## The stop time leaves a waited-on job running
+
+Stopping it would throw away hours of a score or a build to save nothing: a waiting unit holds no lane and runs no session, and its job has a limit of its own. `down` and the grace running out reach only the attempts lanes hold; the owner who wants a waited-on job gone stops it or parks its unit, and tidy then stops the jobs of an attempt no longer live.
+
+## A started job builds in the folder kept for its lane, with no folder of its own
+
+A folder per started job would start each long build cold, which is what the kept folder exists to stop. So a started job runs in its unit's tree while its lane works on other units, and may build beside that lane's next unit; two builds in one folder wait on each other's lock, and a factory whose started jobs must not run beside its sessions or checks gives them a slot.

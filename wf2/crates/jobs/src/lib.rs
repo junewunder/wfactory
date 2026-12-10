@@ -295,8 +295,37 @@ impl<'a> Jobs<'a> {
         note: &str,
         now: Timestamp,
     ) -> Result<Job, Error> {
+        self.stop_noting(id, actor, note, json!({}), now)
+    }
+
+    pub fn stop_past_limit(
+        &mut self,
+        id: JobId,
+        actor: &str,
+        note: &str,
+        time_limit: SignedDuration,
+        now: Timestamp,
+    ) -> Result<Job, Error> {
+        self.stop_noting(id, actor, note, json!({ PAST_ITS_LIMIT: time_limit }), now)
+    }
+
+    fn stop_noting(
+        &mut self,
+        id: JobId,
+        actor: &str,
+        note: &str,
+        detail: Value,
+        now: Timestamp,
+    ) -> Result<Job, Error> {
         let job = load_job(self.store.sql(), id)?;
-        let stopping = self.apply(&job, Event::Stop, actor, note, None, now)?;
+        let mut change = self.store.change()?;
+        let to = change.transition(job.id.0, job.state, Event::Stop, actor, note, detail, now)?;
+        change.sql().execute(
+            "UPDATE job SET state = ?1 WHERE id = ?2",
+            params![to.to_string(), job.id.0],
+        )?;
+        let stopping = load_job(change.sql(), job.id)?;
+        change.commit()?;
         self.ask_to_stop(&stopping);
         Ok(stopping)
     }
@@ -537,6 +566,30 @@ fn by_tag(conn: &Connection, tag: &str) -> Result<Option<Job>, Error> {
     .optional()?
     .map(JobRow::into_job)
     .transpose()
+}
+
+pub const PAST_ITS_LIMIT: &str = "past_its_limit";
+
+pub fn stopped_past_limit(conn: &Connection, id: JobId) -> Result<Option<SignedDuration>, Error> {
+    let limit: Option<String> = conn
+        .query_row(
+            "SELECT json_extract(detail, '$.' || ?3) FROM transition
+             WHERE machine = ?1 AND subject = ?2 AND event = ?4
+               AND json_extract(detail, '$.' || ?3) IS NOT NULL
+             ORDER BY id LIMIT 1",
+            params![State::NAME, id.0, PAST_ITS_LIMIT, Event::Stop.to_string()],
+            |row| row.get(0),
+        )
+        .optional()?;
+    limit
+        .map(|text| {
+            text.parse().map_err(|_| Error::Corrupt {
+                id,
+                column: "transition.detail",
+                value: text,
+            })
+        })
+        .transpose()
 }
 
 pub fn load_job(conn: &Connection, id: JobId) -> Result<Job, Error> {

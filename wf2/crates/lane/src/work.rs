@@ -14,6 +14,7 @@ use crate::git::Git;
 use crate::lander::delete_ref;
 use crate::run::{Settled, run};
 use crate::session::left_work_message;
+use crate::start::stop_started_jobs_past_their_limit;
 use crate::tools::SESSION_ENDED;
 use crate::usage::{Pause, USAGE_RECHECK, read_usage};
 use crate::workspace::{hold_trees, holders, is_work_tree_root, remove_work_tree};
@@ -217,6 +218,15 @@ pub fn tidy(setup: &mut Setup<'_>) -> Result<Tidied, Error> {
         );
         tidied.stopped.push(job.id);
     }
+    drop(jobs);
+    tidied.stopped.extend(stop_started_jobs_past_their_limit(
+        setup.store,
+        setup.os,
+        setup.clock,
+        &mut setup.watched,
+        now,
+    )?);
+    let mut jobs = Jobs::new(setup.store, setup.os);
     jobs.observe_all(now)?;
     jobs.sweep()?;
     let unfinished: BTreeSet<(UnitId, u32)> = jobs
