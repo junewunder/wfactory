@@ -20,8 +20,7 @@ impl Wait {
     }
 }
 
-pub const WAIT_ON_NOTHING: &str =
-    "a wait names at least one unit, question, job, probe or time: a wait on nothing would never end";
+pub const WAIT_ON_NOTHING: &str = "a wait names at least one unit, question, job, probe or time: a wait on nothing would never end";
 pub const LANDING_DOES_NOT_WAIT: &str =
     "a landing does not wait: wait before handing the candidate off";
 

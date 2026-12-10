@@ -459,7 +459,9 @@ fn a_unit_that_needs_the_unit_that_filed_it_is_refused_as_a_circle() {
     let mut tracker = Tracker::new(&mut store);
     let grandchild = tracker.add("a later part", "", "finisher", now).unwrap();
     tracker.need(UnitId(2), &On::Unit(grandchild), now).unwrap();
-    let refused = tracker.need(grandchild, &On::Unit(UnitId(1)), now).unwrap_err();
+    let refused = tracker
+        .need(grandchild, &On::Unit(UnitId(1)), now)
+        .unwrap_err();
     assert!(
         refused.to_string().contains("so neither could ever start"),
         "{refused}"

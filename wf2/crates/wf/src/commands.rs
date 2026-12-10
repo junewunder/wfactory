@@ -275,7 +275,9 @@ fn execute_tracker(
         }
         TrackerCommand::Unneed { id, on } => out.show(&NeedsOf {
             unit: UnitId(*id),
-            needs: tracker(state_dir, now, |tracker| tracker.unneed(UnitId(*id), on, now))?,
+            needs: tracker(state_dir, now, |tracker| {
+                tracker.unneed(UnitId(*id), on, now)
+            })?,
         }),
         TrackerCommand::Question(QuestionCommand::Add {
             title,

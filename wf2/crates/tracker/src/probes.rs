@@ -227,7 +227,8 @@ impl<'store> Probes<'store> {
                 }
                 Some(_) => continue,
                 None => {
-                    let known: Vec<String> = probes.iter().map(|probe| probe.name.clone()).collect();
+                    let known: Vec<String> =
+                        probes.iter().map(|probe| probe.name.clone()).collect();
                     let refused = refuse_unregistered(
                         &[On::Probe {
                             name: name.clone(),

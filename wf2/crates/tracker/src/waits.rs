@@ -11,8 +11,8 @@ use serde::{Deserialize, Serialize};
 use crate::needs::{CLAIMABLE, IN_FLIGHT, WAITING_ON_BROKEN_BASE};
 use crate::questions::load_question;
 use crate::{
-    Claim, Error, Hold, Keeps, On, Probed, QUEUE_ORDER, QuestionOption, QuestionRef, Resolution, TAKEN,
-    Tracker, UnitId, apply, fenced, label_params, lease_until, load,
+    Claim, Error, Hold, Keeps, On, Probed, QUEUE_ORDER, QuestionOption, QuestionRef, Resolution,
+    TAKEN, Tracker, UnitId, apply, fenced, label_params, lease_until, load,
 };
 
 pub const WAIT_STEP: &str = "wait";
@@ -551,9 +551,7 @@ pub(crate) fn moving_without_the_owner(
             Some(at) => statement
                 .query_map(named_params! {":now": at}, read)?
                 .collect::<Result<_, _>>()?,
-            None => statement
-                .query_map([], read)?
-                .collect::<Result<_, _>>()?,
+            None => statement.query_map([], read)?.collect::<Result<_, _>>()?,
         })
     };
     let at = now.as_millisecond();
@@ -568,7 +566,10 @@ pub(crate) fn moving_without_the_owner(
     .into_iter()
     .collect();
     let mut waits = Vec::new();
-    for id in ids("SELECT id FROM unit WHERE state = 'waiting' ORDER BY id", None)? {
+    for id in ids(
+        "SELECT id FROM unit WHERE state = 'waiting' ORDER BY id",
+        None,
+    )? {
         match wait_of(conn, id, now)? {
             Some(waiting) => waits.push(waiting),
             None => {

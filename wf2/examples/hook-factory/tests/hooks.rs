@@ -300,3 +300,53 @@ fn running_an_unknown_function_names_the_ones_the_factory_has() {
     let (_, stderr) = text(&refused);
     assert!(stderr.contains("fails, traced"), "{stderr}");
 }
+
+#[test]
+fn a_need_on_a_probe_is_refused_unless_registered_and_its_error_or_detail_shows_in_tracker_show() {
+    let checkout = Checkout::new();
+    let refused = checkout.run(&[
+        "tracker",
+        "add",
+        "typo",
+        "--needs",
+        "probe:registry-had:foo@2.0",
+    ]);
+    assert!(!refused.status.success(), "{refused:?}");
+    let (_, stderr) = text(&refused);
+    assert!(
+        stderr.contains("no probe is registered under the name registry-had: this factory registers registry-has"),
+        "{stderr}"
+    );
+    for (title, need) in [
+        ("needs the registry", "probe:registry-has:unreachable"),
+        ("uses foo 2", "probe:registry-has:foo@2.0"),
+        ("after the millennium", "after:2000-01-01T00:00:00Z"),
+    ] {
+        let added = checkout.run(&["tracker", "add", title, "--needs", need]);
+        assert!(added.status.success(), "{added:?}");
+    }
+    assert!(checkout.listed("probes")["last"].is_null());
+    let ran = checkout.run(&["schedule", "run", "probes"]);
+    let (stdout, stderr) = text(&ran);
+    assert!(ran.status.success(), "{stdout}{stderr}");
+    let (unreachable, _) = text(&checkout.run(&["tracker", "show", "1"]));
+    assert!(
+        unreachable
+            .contains("waits on probe:registry-has:unreachable (could not tell when checked at")
+            && unreachable.contains("the registry is unreachable"),
+        "{unreachable}"
+    );
+    let (published, _) = text(&checkout.run(&["tracker", "show", "2"]));
+    assert!(
+        published.contains("needed probe:registry-has:foo@2.0 (met at")
+            && published.contains("foo 2.0.1 is published"),
+        "{published}"
+    );
+    let (passed, _) = text(&checkout.run(&["tracker", "show", "3"]));
+    assert!(
+        passed.contains("needed after:2000-01-01T00:00:00Z (passed), met"),
+        "{passed}"
+    );
+    let claimed = checkout.json(&["tracker", "claim", "--holder", "a"]);
+    assert_eq!(claimed["unit"]["id"], 2, "{claimed}");
+}

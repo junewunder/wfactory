@@ -90,14 +90,21 @@ fn a_unit_needing_a_probe_is_skipped_until_the_probe_says_met_then_claimed_and_t
     let probes = registered("crate-published", published_on_the_second_look);
     let blocked = add(&db, "use foo 2", &[probe("crate-published", "foo@2.0")]);
     let free = add(&db, "tidy the readme", &[]);
-    assert_eq!(claim(&db, at(1)), Ok(free), "the unit needing the probe is skipped");
+    assert_eq!(
+        claim(&db, at(1)),
+        Ok(free),
+        "the unit needing the probe is skipped"
+    );
     assert!(
         matches!(claim(&db, at(1)), Err(Wait::Blocked { in_flight, .. }) if in_flight >= 1),
         "a unit waiting on a probe can still move without the owner, so lanes keep polling"
     );
     let first = run_at(&db, &probes, at(2));
     assert_eq!(first.len(), 1);
-    assert!(matches!(first[0].probed, Probed::NotYet { .. }), "{first:?}");
+    assert!(
+        matches!(first[0].probed, Probed::NotYet { .. }),
+        "{first:?}"
+    );
     assert!(claim(&db, at(3)).is_err());
     assert!(
         run_at(&db, &probes, at(3)).is_empty(),
@@ -120,7 +127,11 @@ fn a_unit_needing_a_probe_is_skipped_until_the_probe_says_met_then_claimed_and_t
             at(2) + EVERY
         )
     );
-    let later = add(&db, "use foo 2 again", &[probe("crate-published", "foo@2.0")]);
+    let later = add(
+        &db,
+        "use foo 2 again",
+        &[probe("crate-published", "foo@2.0")],
+    );
     assert!(
         run_at(&db, &probes, at(2) + EVERY * 10).is_empty(),
         "a met probe stays met and is never run again"

@@ -134,10 +134,17 @@ fn one_lane_polls_a_unit_needing_a_probe_runs_the_probe_between_polls_and_claims
         &Plan::default(),
         &[probe("released", "foo@2.0")],
     );
-    let settled = work(&harness, &registered("released", released_on_the_third_look));
+    let settled = work(
+        &harness,
+        &registered("released", released_on_the_third_look),
+    );
     assert_eq!(settled.len(), 1, "{settled:?}");
     assert_eq!(unit(&harness, blocked).state, State::Done);
-    assert_eq!(RELEASED_ASKED.load(Ordering::SeqCst), 3, "a met probe is not run again");
+    assert_eq!(
+        RELEASED_ASKED.load(Ordering::SeqCst),
+        3,
+        "a met probe is not run again"
+    );
     assert_eq!(
         event_at(&harness, blocked, "claim").duration_since(started),
         EVERY * 2 + POLL,
@@ -168,11 +175,18 @@ fn a_unit_waiting_mid_run_on_a_probe_lets_go_of_its_lane_and_resumes_once_the_pr
         &[],
     );
     let settled = work(&harness, &registered("upstream-fixed", fixed_upstream));
-    assert_eq!(settled.len(), 2, "suspended once, then resumed: {settled:?}");
+    assert_eq!(
+        settled.len(),
+        2,
+        "suspended once, then resumed: {settled:?}"
+    );
     let done = unit(&harness, waiting);
     assert_eq!((done.state, done.attempt), (State::Done, 1));
     let note = finished_note(&harness, waiting);
-    assert_eq!(note["woke"]["things"][0]["on"], json!({"probe": {"name": "upstream-fixed", "arg": "bug-12"}}));
+    assert_eq!(
+        note["woke"]["things"][0]["on"],
+        json!({"probe": {"name": "upstream-fixed", "arg": "bug-12"}})
+    );
     assert_eq!(note["woke"]["things"][0]["stands"], "probe_met");
     assert_eq!(note["woke"]["things"][0]["detail"], "fixed in 3.1");
     assert_eq!(FIXED_ASKED.load(Ordering::SeqCst), 2);
@@ -195,7 +209,10 @@ fn a_unit_waiting_mid_run_on_a_time_resumes_at_that_time() {
     assert_eq!(settled.len(), 2, "{settled:?}");
     assert_eq!(unit(&harness, waiting).state, State::Done);
     assert_eq!(event_at(&harness, waiting, "resume"), tonight);
-    assert_eq!(finished_note(&harness, waiting)["woke"]["things"][0]["stands"], "time_came");
+    assert_eq!(
+        finished_note(&harness, waiting)["woke"]["things"][0]["stands"],
+        "time_came"
+    );
 }
 
 #[test]

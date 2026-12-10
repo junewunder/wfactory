@@ -1574,7 +1574,10 @@ mod tests {
         drop(old);
         let (conn, _) = open(&path, Uuid::from_u128(8)).unwrap();
         let count = |sql: &str| -> i64 { conn.query_row(sql, [], |row| row.get(0)).unwrap() };
-        assert_eq!(count("SELECT user_version FROM pragma_user_version"), VERSION);
+        assert_eq!(
+            count("SELECT user_version FROM pragma_user_version"),
+            VERSION
+        );
         assert_eq!(count("SELECT count(*) FROM unmet_need WHERE unit = 2"), 2);
         conn.execute_batch(
             "INSERT INTO probe (name, arg) VALUES ('crate-published', 'foo@2.0');
@@ -1588,13 +1591,18 @@ mod tests {
             "a probe not yet met leaves its need unmet; a time is compared with now by the claim"
         );
         assert!(
-            refused(&conn, "INSERT INTO need (unit, on_probe, after) VALUES (2, 1, 5)")
-                .contains("CHECK")
+            refused(
+                &conn,
+                "INSERT INTO need (unit, on_probe, after) VALUES (2, 1, 5)"
+            )
+            .contains("CHECK")
         );
-        assert!(refused(&conn, "INSERT INTO need (unit, on_probe) VALUES (2, 9)").contains("FOREIGN KEY"));
         assert!(
-            refused(&conn, "UPDATE probe SET met_at = 7, checked_at = 7")
-                .contains("CHECK"),
+            refused(&conn, "INSERT INTO need (unit, on_probe) VALUES (2, 9)")
+                .contains("FOREIGN KEY")
+        );
+        assert!(
+            refused(&conn, "UPDATE probe SET met_at = 7, checked_at = 7").contains("CHECK"),
             "a met probe records its detail"
         );
         conn.execute(

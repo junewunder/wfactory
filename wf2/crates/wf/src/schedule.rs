@@ -73,8 +73,14 @@ pub fn run_probes(hand: &mut Hand<'_>, probes: &[tracker::Probe]) -> Result<(), 
         .run_due(probes, hand.clock)
         .map_err(|error| error.to_string())?;
     for one in ran {
-        hand.say(&format!("{}{}:{}: {}", tracker::PROBE_PREFIX, one.name, one.arg, one.probed))
-            .map_err(|error| error.to_string())?;
+        hand.say(&format!(
+            "{}{}:{}: {}",
+            tracker::PROBE_PREFIX,
+            one.name,
+            one.arg,
+            one.probed
+        ))
+        .map_err(|error| error.to_string())?;
     }
     Ok(())
 }

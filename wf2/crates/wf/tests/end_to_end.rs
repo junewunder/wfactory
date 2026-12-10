@@ -754,3 +754,47 @@ fn show_lists_a_units_children_and_names_a_childs_parent_and_drop_names_the_chil
     let parked = text(wf(state_dir, &["tracker", "park", "3", "--note", "later"]));
     assert_eq!(parked, "unit 3: parked (attempt 0)\n");
 }
+
+#[test]
+fn plain_wf_refuses_a_need_on_a_probe_and_reads_a_need_on_a_time() {
+    let temp = tempfile::tempdir().unwrap();
+    let state_dir = temp.path();
+    let refused = failing(
+        state_dir,
+        &[
+            "tracker",
+            "add",
+            "use foo 2",
+            "--needs",
+            "probe:crate-published:foo@2.0",
+        ],
+    );
+    assert!(
+        String::from_utf8_lossy(&refused.stderr).contains(wf::PLAIN_WF_RUNS_NO_PROBES),
+        "{refused:?}"
+    );
+    wf(
+        state_dir,
+        &[
+            "tracker",
+            "add",
+            "score tonight",
+            "--needs",
+            "after:2999-01-01T00:00:00Z",
+        ],
+    );
+    let shown = wf(state_dir, &["tracker", "show", "1"]);
+    assert!(
+        String::from_utf8_lossy(&shown.stdout)
+            .contains("waits on after:2999-01-01T00:00:00Z (not yet)"),
+        "{shown:?}"
+    );
+    let claim = wf_json(state_dir, &["tracker", "claim", "--holder", "lane-1"]);
+    assert!(claim.get("unit").is_none(), "{claim}");
+    wf(
+        state_dir,
+        &["tracker", "unneed", "1", "after:2999-01-01T00:00:00Z"],
+    );
+    let claim = wf_json(state_dir, &["tracker", "claim", "--holder", "lane-1"]);
+    assert_eq!(claim["unit"]["id"], 1, "{claim}");
+}

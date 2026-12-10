@@ -376,7 +376,8 @@ pub const JOB_PREFIX: &str = "job:";
 pub const PROBE_PREFIX: &str = "probe:";
 pub const TIME_PREFIX: &str = "after:";
 pub const PROBE_NAME_RULE: &str = "a probe's name is lowercase letters, digits and dashes, starting with a letter or digit, such as crate-published";
-const PROBE_SHAPE: &str = "a probe is written probe:<name>:<argument>, such as probe:crate-published:foo@2.0";
+const PROBE_SHAPE: &str =
+    "a probe is written probe:<name>:<argument>, such as probe:crate-published:foo@2.0";
 const TIME_SHAPE: &str = "a time is written after:<time with its offset>, such as after:2026-12-10T02:00:00Z or after:2026-12-10T02:00:00+01:00";
 
 pub fn is_probe_name(name: &str) -> bool {
@@ -517,9 +518,17 @@ impl Needed {
 #[serde(tag = "probed", rename_all = "snake_case")]
 pub enum Probed {
     NotYetChecked,
-    NotYet { checked_at: Timestamp },
-    CouldNotTell { checked_at: Timestamp, error: String },
-    Met { met_at: Timestamp, detail: String },
+    NotYet {
+        checked_at: Timestamp,
+    },
+    CouldNotTell {
+        checked_at: Timestamp,
+        error: String,
+    },
+    Met {
+        met_at: Timestamp,
+        detail: String,
+    },
 }
 
 impl Probed {
