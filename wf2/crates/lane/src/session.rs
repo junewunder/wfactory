@@ -650,10 +650,10 @@ impl Cx<'_> {
         let transcript = self.worker.read(&waited.job.spec.output);
         let now = self.clock.now();
         let ended_at = waited.job.ended_at.unwrap_or(now).min(now);
-        self.take_reading(&transcript.rate_limits, ended_at);
+        self.take_reading(&transcript.rate_limits, ended_at, now);
         let limit_ended = transcript.limit_ended.filter(|_| submitted.is_none());
         if let Some(words) = &limit_ended {
-            self.limit_ended(words, ended_at)?;
+            self.limit_ended(words, ended_at, now)?;
         }
         Ok(Worked {
             waited,
@@ -663,9 +663,14 @@ impl Cx<'_> {
         })
     }
 
-    fn limit_ended(&mut self, words: &str, now: jiff::Timestamp) -> Result<(), Stop> {
+    fn limit_ended(
+        &mut self,
+        words: &str,
+        at: jiff::Timestamp,
+        now: jiff::Timestamp,
+    ) -> Result<(), Stop> {
         if let Some(path) = &self.settings.usage_file
-            && let Err(error) = take_limit_hit(path, words, now)
+            && let Err(error) = take_limit_hit(path, words, at, now)
         {
             tracing::warn!(name: "usage.not_kept", path = %path.display(), why = %error, "usage.not_kept");
         }
@@ -677,7 +682,7 @@ impl Cx<'_> {
                 self.unit.id,
                 self.attempt,
                 &format!("{USAGE_LIMIT_ENDED}: {words}"),
-                now,
+                at,
             )
             .map_err(Error::from)?;
         Ok(())

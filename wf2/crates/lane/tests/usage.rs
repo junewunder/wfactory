@@ -119,7 +119,13 @@ fn a_reading_under_the_share_left_pauses_the_claim_until_the_reset() {
     let harness = Harness::new();
     let usage = usage_path(&harness);
     let reset = reset_of(&harness);
-    lane::take_reading(&usage, &five_hour(93, reset), harness.clock.now()).unwrap();
+    lane::take_reading(
+        &usage,
+        &five_hour(93, reset),
+        harness.clock.now(),
+        harness.clock.now(),
+    )
+    .unwrap();
     let unit = add(&harness, "greet");
     harness.plan(SessionPlan::done("hello, world"));
     let (settled, logs) = captured(|| work(&harness, Some(&usage), 3, session_only));
@@ -147,13 +153,13 @@ fn a_fresher_reading_from_another_process_ends_the_pause_early() {
     let usage = usage_path(&harness);
     let started = harness.clock.now();
     let reset = reset_of(&harness);
-    lane::take_reading(&usage, &five_hour(95, reset), started).unwrap();
+    lane::take_reading(&usage, &five_hour(95, reset), started, started).unwrap();
     let unit = add(&harness, "greet");
     harness.plan(SessionPlan::done("hello, world"));
     let (path, clock) = (usage.clone(), harness.clock.clone());
     harness.clock.on_sleep(move |now| {
         if now >= started + SignedDuration::from_mins(3) {
-            lane::take_reading(&path, &five_hour(30, reset), clock.now()).unwrap();
+            lane::take_reading(&path, &five_hour(30, reset), clock.now(), clock.now()).unwrap();
         }
     });
     work(&harness, Some(&usage), 3, session_only);
@@ -302,7 +308,7 @@ fn a_paused_lane_with_nothing_queued_comes_back_at_once_so_its_caller_runs_the_r
     let harness = Harness::new();
     let usage = usage_path(&harness);
     let started = harness.clock.now();
-    lane::take_reading(&usage, &five_hour(99, reset_of(&harness)), started).unwrap();
+    lane::take_reading(&usage, &five_hour(99, reset_of(&harness)), started, started).unwrap();
     let mut store = harness.store();
     let mut setup = harness.setup(&mut store, &harness.worker);
     setup.settings.usage_file = Some(usage);
