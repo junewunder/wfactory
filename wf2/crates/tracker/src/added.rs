@@ -54,7 +54,7 @@ impl Tracker<'_> {
     }
 }
 
-fn refuse_unfit(new: &NewUnit<'_>, key: Option<&str>) -> Result<(), Error> {
+pub(crate) fn refuse_unfit(new: &NewUnit<'_>, key: Option<&str>) -> Result<(), Error> {
     if new.title.is_empty() {
         return Err(Error::EmptyTitle);
     }
@@ -73,7 +73,7 @@ fn refuse_unfit(new: &NewUnit<'_>, key: Option<&str>) -> Result<(), Error> {
     Ok(())
 }
 
-fn insert_unit(
+pub(crate) fn insert_unit(
     conn: &Connection,
     new: &NewUnit<'_>,
     key: Option<&str>,
@@ -105,7 +105,7 @@ fn insert_unit(
     Ok(id)
 }
 
-fn log_added(id: UnitId, new: &NewUnit<'_>, key: Option<&str>) {
+pub(crate) fn log_added(id: UnitId, new: &NewUnit<'_>, key: Option<&str>) {
     tracing::info!(
         name: "unit.added",
         machine = State::NAME,

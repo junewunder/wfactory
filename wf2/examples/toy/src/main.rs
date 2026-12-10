@@ -1,9 +1,9 @@
 use std::process::ExitCode;
 
 use wf::{
-    Ask, Check, ClaudeCode, Cx, Factory, Findings, Judged, On, Outcome, PreviousRefusal,
-    QuestionRef, Refusal, ReviewAsk, Reviewed, Run, RunCheck, Said, Script, SignedDuration, Stop,
-    Unit, Verdict, Wait,
+    Ask, Check, ClaudeCode, Cx, Factory, Findings, Judged, NewUnit, On, Outcome, PreviousRefusal,
+    QuestionRef, Refusal, ReviewAsk, Reviewed, Run, RunCheck, Said, Script, SignedDuration,
+    Standing, Stop, Unit, Verdict, Wait,
 };
 
 fn main() -> ExitCode {
@@ -13,6 +13,7 @@ fn main() -> ExitCode {
         .program(toy::WAITS, wait_for_the_owner)
         .program("suite", run_the_suite)
         .program(toy::MEASURING, measure_the_tip)
+        .program(toy::WHOLE, write_every_function)
         .every(
             toy::FILE_UNWRITTEN,
             SignedDuration::from_secs(30),
@@ -218,7 +219,13 @@ fn run_the_suite(cx: &mut Cx<'_>, _unit: &Unit) -> Result<Outcome, Stop> {
 }
 
 fn measure_the_tip(cx: &mut Cx<'_>, _unit: &Unit) -> Result<Outcome, Stop> {
-    let workspace = cx.workspace()?;
+    Ok(Outcome::Finished {
+        note: measured_at_the_tip(cx)?,
+    })
+}
+
+fn measured_at_the_tip(cx: &mut Cx<'_>) -> Result<String, Stop> {
+    let workspace = cx.workspace_at_tip()?;
     let suite = RunCheck {
         command: toy::suite_command(),
         ..check(toy::SUITE_CHECK, "")
@@ -235,8 +242,78 @@ fn measure_the_tip(cx: &mut Cx<'_>, _unit: &Unit) -> Result<Outcome, Stop> {
             format!("{} {verdict} at {}", one.check, one.commit)
         })
         .collect();
+    Ok(format!("measured {}", verdicts.join(", ")))
+}
+
+fn write_every_function(cx: &mut Cx<'_>, unit: &Unit) -> Result<Outcome, Stop> {
+    let toy::Whole { functions } = unit.payload()?;
+    let start = cx.workspace_at_tip()?;
+    let unwritten = cx.gather(&start, "unwritten.txt", |workspace| {
+        toy::unwritten_among(&workspace.path, &functions)
+    })?;
+    let listed = start.path.join(unwritten.relative_path());
+    let listed = std::fs::read_to_string(&listed).map_err(|error| Stop::GatherFailed {
+        name: unwritten.name().to_owned(),
+        why: format!("{}: {error}", listed.display()),
+    })?;
+    let mut children = Vec::new();
+    for name in listed.lines() {
+        let description = toy::FUNCTIONS
+            .iter()
+            .find(|function| function.name == name)
+            .map_or("Implement it so that its tests pass.", |function| {
+                function.description
+            });
+        let payload = wf::json!(toy::Payload {
+            function: name.to_owned(),
+        });
+        let id = cx.add_unit(
+            name,
+            &NewUnit {
+                title: &format!("Write {name}"),
+                body: description,
+                kind: "unit",
+                payload: Some(&payload),
+                ..NewUnit::default()
+            },
+        )?;
+        children.push(On::Unit(id));
+    }
+    let mut left = children;
+    let mut landed: Vec<Standing> = Vec::new();
+    let mut stalled: Vec<Standing> = Vec::new();
+    while !left.is_empty() {
+        let woke = cx.wait_on(Wait {
+            on: left,
+            wake_on_stalled: true,
+            give_up_after: None,
+        })?;
+        left = Vec::new();
+        for thing in woke.things {
+            if thing.stands.ended() {
+                landed.push(thing);
+            } else if thing.stands.stalled() {
+                stalled.push(thing);
+            } else {
+                left.push(thing.on);
+            }
+        }
+    }
+    let said = |things: &[Standing]| match things {
+        [] => String::from("none"),
+        things => things
+            .iter()
+            .map(ToString::to_string)
+            .collect::<Vec<_>>()
+            .join("; "),
+    };
     Ok(Outcome::Finished {
-        note: format!("measured {}", verdicts.join(", ")),
+        note: format!(
+            "ended: {}; stalled: {}; {}",
+            said(&landed),
+            said(&stalled),
+            measured_at_the_tip(cx)?
+        ),
     })
 }
 

@@ -29,6 +29,12 @@ struct LandingWorkspaceInput<'a> {
 }
 
 #[derive(Serialize)]
+struct TipInput<'a> {
+    remote: &'a str,
+    branch: &'a str,
+}
+
+#[derive(Serialize)]
 struct WorkspaceInput<'a> {
     remote: &'a str,
     branch: &'a str,
@@ -75,6 +81,31 @@ impl Cx<'_> {
         self.step("workspace", &input, |cx, in_flight| {
             let workspace =
                 cx.make_workspace(in_flight.resuming, start.as_deref(), starts_from.as_deref())?;
+            cx.prepare(&workspace)?;
+            Ok(workspace)
+        })
+    }
+
+    pub fn workspace_at_tip(&mut self) -> Result<Workspace, Stop> {
+        let repo = self.repo;
+        let input = TipInput {
+            remote: &repo.remote,
+            branch: &repo.branch,
+        };
+        self.step("workspace_at_tip", &input, |cx, _| {
+            let git = cx.git();
+            let root = &cx.repo.root;
+            git.run(root, &["fetch", "-q", &cx.repo.remote])
+                .map_err(Error::from)?;
+            let upstream = format!("{}/{}", cx.repo.remote, cx.repo.branch);
+            let tip = git
+                .run(root, &["rev-parse", &upstream])
+                .map_err(Error::from)?;
+            let path = work_tree(cx.state_dir, cx.unit.id, cx.attempt);
+            let trees = hold_trees(cx.state_dir)?;
+            cx.keep_work_left_in(&trees, &git, &path)?;
+            drop(trees);
+            let workspace = cx.make_detached_workspace(path, &tip)?;
             cx.prepare(&workspace)?;
             Ok(workspace)
         })

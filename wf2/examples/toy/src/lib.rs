@@ -126,6 +126,27 @@ if __name__ == "__main__":
 
 pub const REVIEWED: &str = "reviewed";
 
+pub const WHOLE: &str = "whole";
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Whole {
+    pub functions: Vec<String>,
+}
+
+pub fn unwritten_among(tree: &Path, functions: &[String]) -> Result<String, Error> {
+    let files = function_files(tree)?;
+    let mut unwritten = Vec::new();
+    for name in functions {
+        match files.iter().find(|file| &file.name == name) {
+            Some(file) if file.is_written() => {}
+            Some(_) => unwritten.push(name.clone()),
+            None => return Err(format!("src/toy/{name}.py is not in the tree").into()),
+        }
+    }
+    Ok(unwritten.join("\n"))
+}
+
 pub const WAITS: &str = "waits";
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -329,6 +350,11 @@ pub fn file_unwritten(hand: &mut wf::Hand<'_>) -> Result<(), String> {
         .tracker()
         .list(None)
         .map_err(|error| error.to_string())?;
+    if units.iter().any(|unit| {
+        unit.kind == WHOLE && !matches!(unit.state, wf::UnitState::Done | wf::UnitState::Dropped)
+    }) {
+        return Ok(());
+    }
     if unwritten.is_empty() {
         file_measuring(hand, now)?;
     }

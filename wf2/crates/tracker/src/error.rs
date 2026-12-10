@@ -132,7 +132,7 @@ pub enum Error {
     #[error("unit {id} {title:?} cannot need itself")]
     NeedsItself { id: UnitId, title: String },
     #[error(
-        "unit {id} {title:?} cannot need unit {on} {on_title:?}: unit {on} already needs or waits on unit {id}, directly or through other units, so neither could ever start"
+        "unit {id} {title:?} cannot need unit {on} {on_title:?}: unit {on} already needs, waits on or filed unit {id}, directly or through other units, so neither could ever start"
     )]
     NeedCycle {
         id: UnitId,
@@ -152,6 +152,17 @@ pub enum Error {
     WaitCycle {
         id: UnitId,
         title: String,
+        on: UnitId,
+        circle: String,
+    },
+    #[error(transparent)]
+    ChildUnderKeyDiffers(Box<KeyMisfit>),
+    #[error(
+        "the child unit {parent} files under key {key:?} cannot need unit {on}: that reaches its parent ({circle}), and a parent waits on its children, so neither could ever end"
+    )]
+    ChildNeedsItsParent {
+        parent: UnitId,
+        key: String,
         on: UnitId,
         circle: String,
     },
@@ -201,4 +212,19 @@ impl From<store::Error> for Error {
             other => Error::Store(other),
         }
     }
+}
+
+#[derive(Debug, thiserror::Error)]
+#[error(
+    "unit {parent} filed unit {child} {title:?} under key {key:?} as kind {kind} with payload {payload}, and now asks for kind {asked_kind} with payload {asked_payload}: different work wants a new key"
+)]
+pub struct KeyMisfit {
+    pub parent: UnitId,
+    pub key: String,
+    pub child: UnitId,
+    pub title: String,
+    pub kind: String,
+    pub payload: String,
+    pub asked_kind: String,
+    pub asked_payload: String,
 }

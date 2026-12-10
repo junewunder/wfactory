@@ -8,8 +8,8 @@ use serde::{Serialize, Serializer};
 use serde_json::{Map, Value};
 use store::Store;
 use tracker::{
-    Candidate, Claim, Ensured, Need, Needed, NewQuestion, NewUnit, Question, Settled, Standing,
-    Tracker, Transition, Unit, UnitId, Wait, Waiting as UnitWait,
+    Candidate, Child, Claim, Ensured, Need, Needed, NewQuestion, NewUnit, Parent, Question,
+    Settled, Standing, Tracker, Transition, Unit, UnitId, Wait, Waiting as UnitWait,
 };
 
 use crate::cli::{Command, QuestionCommand, ReportCommand, TrackerCommand};
@@ -236,24 +236,20 @@ fn execute_tracker(
             ))
         }
         TrackerCommand::Show { id } => {
-            let (unit, transitions, candidates, needs, waiting) =
-                tracker(state_dir, now, |tracker| {
-                    let (unit, transitions) = tracker.show(UnitId(*id))?;
-                    Ok((
-                        unit,
-                        transitions,
-                        tracker.candidates(UnitId(*id))?,
-                        tracker.needs(UnitId(*id))?,
-                        tracker.wait_of(UnitId(*id), now)?,
-                    ))
-                })?;
-            out.show(&Shown {
-                unit,
-                needs,
-                waiting,
-                transitions,
-                candidates,
-            })
+            let shown = tracker(state_dir, now, |tracker| {
+                let id = UnitId(*id);
+                let (unit, transitions) = tracker.show(id)?;
+                Ok(Shown {
+                    unit,
+                    needs: tracker.needs(id)?,
+                    waiting: tracker.wait_of(id, now)?,
+                    parent: tracker.parent_of(id)?,
+                    children: tracker.children(id)?,
+                    transitions,
+                    candidates: tracker.candidates(id)?,
+                })
+            })?;
+            out.show(&shown)
         }
         TrackerCommand::Need { id, on } => out.show(&NeedsOf {
             unit: UnitId(*id),
@@ -354,21 +350,19 @@ fn execute_tracker(
                 tracker.recall(UnitId(*id), note, now)
             })?))
         }
-        TrackerCommand::Park { id, note } => {
-            out.show(&Moved(tracker(state_dir, now, |tracker| {
-                tracker.park(UnitId(*id), note, now)
-            })?))
-        }
+        TrackerCommand::Park { id, note } => out.show(&tracker(state_dir, now, |tracker| {
+            let unit = tracker.park(UnitId(*id), note, now)?;
+            LeftOpen::of(tracker, unit)
+        })?),
         TrackerCommand::Unpark { id, note } => {
             out.show(&Moved(tracker(state_dir, now, |tracker| {
                 tracker.unpark(UnitId(*id), note, now)
             })?))
         }
-        TrackerCommand::Drop { id, note } => {
-            out.show(&Moved(tracker(state_dir, now, |tracker| {
-                tracker.drop_unit(UnitId(*id), note, now)
-            })?))
-        }
+        TrackerCommand::Drop { id, note } => out.show(&tracker(state_dir, now, |tracker| {
+            let unit = tracker.drop_unit(UnitId(*id), note, now)?;
+            LeftOpen::of(tracker, unit)
+        })?),
     }
 }
 
@@ -911,11 +905,56 @@ fn describe(unit: &Unit) -> String {
 }
 
 #[derive(Debug, Serialize)]
+struct LeftOpen {
+    #[serde(flatten)]
+    unit: Unit,
+    open_children: Vec<Child>,
+}
+
+impl LeftOpen {
+    fn of(tracker: &Tracker<'_>, unit: Unit) -> Result<LeftOpen, tracker::Error> {
+        let open_children = tracker
+            .children(unit.id)?
+            .into_iter()
+            .filter(Child::is_open)
+            .collect();
+        Ok(LeftOpen {
+            unit,
+            open_children,
+        })
+    }
+}
+
+impl Render for LeftOpen {
+    fn human(&self) -> String {
+        let mut lines = vec![describe(&self.unit)];
+        lines.push(match self.open_children.len() {
+            0 => return lines.join("\n"),
+            1 => String::from("1 child is still open, left as it is:"),
+            n => format!("{n} children are still open, left as they are:"),
+        });
+        lines.extend(self.open_children.iter().map(child_line));
+        lines.join("\n")
+    }
+}
+
+fn child_line(child: &Child) -> String {
+    format!(
+        "  unit {} {:?} ({}), key {}",
+        child.unit.id, child.unit.title, child.unit.state, child.key
+    )
+}
+
+#[derive(Debug, Serialize)]
 struct Shown {
     unit: Unit,
     needs: Vec<Need>,
     #[serde(skip_serializing_if = "Option::is_none")]
     waiting: Option<UnitWait>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    parent: Option<Parent>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    children: Vec<Child>,
     transitions: Vec<Transition>,
     candidates: Vec<Candidate>,
 }
@@ -952,6 +991,12 @@ impl Render for Shown {
         if let Some(key) = &self.unit.key {
             lines.push(format!("key: {key}"));
         }
+        if let Some(parent) = &self.parent {
+            lines.push(format!(
+                "filed by unit {} {:?} ({}) under key {}",
+                parent.unit.id, parent.unit.title, parent.unit.state, parent.key
+            ));
+        }
         if !self.unit.payload.is_null() {
             lines.push(format!("payload: {}", self.unit.payload));
         }
@@ -961,6 +1006,10 @@ impl Render for Shown {
         lines.extend(self.needs.iter().map(need_line));
         if let Some(waiting) = &self.waiting {
             lines.extend(wait_lines(waiting));
+        }
+        if !self.children.is_empty() {
+            lines.push(format!("children ({}):", self.children.len()));
+            lines.extend(self.children.iter().map(child_line));
         }
         if !self.unit.body.is_empty() {
             lines.push(String::new());

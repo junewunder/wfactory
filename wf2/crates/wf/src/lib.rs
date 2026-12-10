@@ -40,8 +40,8 @@ pub use lane::{
 pub use machines::unit::State as UnitState;
 pub use serde_json::{Value, json};
 pub use tracker::{
-    CheckVerdict, Ensured, LabelFilter, LatestCheck, NewUnit, On, PayloadMisfit, QuestionRef,
-    Tracker, Unit,
+    CheckVerdict, Child, Ensured, LabelFilter, LatestCheck, NewUnit, On, Parent, PayloadMisfit,
+    QuestionRef, Tracker, Unit, UnitId,
 };
 
 pub fn plain_main() -> ExitCode {
