@@ -40,6 +40,7 @@ impl ReviewStep {
             memory_needed: None,
             slots: Vec::new(),
             may_run: Vec::new(),
+            may_start: Vec::new(),
             read_first: self.ask.read_first.clone(),
             worker: Some(self.choice()),
             continues: None,
@@ -197,6 +198,7 @@ impl Cx<'_> {
                 memory_needed: None,
                 slots: &[],
                 may_run: &[],
+                may_start: &[],
                 silent_after: DEFAULT_SILENT_AFTER,
                 choice: step.choice(),
                 continues: None,
@@ -212,7 +214,11 @@ impl Cx<'_> {
                 ),
             }
         } else {
-            match &worked.submitted {
+            match worked
+                .submitted
+                .as_ref()
+                .map(|submitted| (submitted.outcome, &submitted.report))
+            {
                 Some((Submitted::Pass, report)) => Reviewed::Pass {
                     report: report.clone(),
                 },

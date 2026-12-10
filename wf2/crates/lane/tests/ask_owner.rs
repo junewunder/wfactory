@@ -14,7 +14,7 @@ use tracker::{
 
 fn asker(cx: &mut Cx<'_>, _: &tracker::Unit) -> Result<Outcome, Stop> {
     let workspace = cx.workspace()?;
-    match cx.session_until_answered(&workspace, &support::ask("Paint the shed."), 2)? {
+    match cx.session_until_settled(&workspace, &support::ask("Paint the shed."), 2)? {
         Said::Done { report, .. } => Ok(Outcome::Finished { note: report }),
         other => Ok(support::outcome_of(other).unwrap()),
     }

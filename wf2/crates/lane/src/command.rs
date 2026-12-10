@@ -4,7 +4,7 @@ use jiff::SignedDuration;
 use jobs::Ended;
 use serde::{Deserialize, Serialize};
 
-use crate::check::output_tail;
+use crate::check::{RunCheck, output_tail};
 use crate::tools::past_its_limit;
 use crate::wait::{Launch, Waited, run_ms};
 use crate::workspace::Workspace;
@@ -20,6 +20,19 @@ pub struct Run {
     pub memory_needed: Option<u64>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub slots: Vec<String>,
+}
+
+impl From<&RunCheck> for Run {
+    fn from(check: &RunCheck) -> Run {
+        Run {
+            name: check.name.clone(),
+            command: check.command.clone(),
+            time_limit: check.time_limit,
+            memory_max: check.memory_max,
+            memory_needed: check.memory_needed,
+            slots: check.slots.clone(),
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

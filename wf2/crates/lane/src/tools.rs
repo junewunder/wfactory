@@ -13,6 +13,7 @@ use tracker::{Unit, UnitId};
 
 use crate::check::{Judged, RunCheck, output_tail, verdict_of};
 use crate::clock::{Clock, Stopwatch};
+use crate::command::Run;
 use crate::review::ReviewStep;
 use crate::session::{Ask, WF_ATTEMPT, WF_STATE_DIR, WF_UNIT};
 use crate::submit::Submitter;
@@ -25,12 +26,16 @@ pub const RUN_CHECK_TOOL: &str = "run_check";
 pub const READ_INPUTS_TOOL: &str = "read_inputs";
 pub const ASK_OWNER_TOOL: &str = "ask_owner";
 pub const PAST_ANSWERS_TOOL: &str = "past_answers";
-pub const HARNESS_TOOLS: [&str; 5] = [
+pub const START_JOB_TOOL: &str = "start_job";
+pub const JOB_TOOL: &str = "job";
+pub const HARNESS_TOOLS: [&str; 7] = [
     SUBMIT_TOOL,
     RUN_CHECK_TOOL,
     READ_INPUTS_TOOL,
     ASK_OWNER_TOOL,
     PAST_ANSWERS_TOOL,
+    START_JOB_TOOL,
+    JOB_TOOL,
 ];
 pub const SESSION_ACTOR: &str = "session";
 pub const DEFAULT_CHECK_WAIT: SignedDuration = SignedDuration::from_secs(540);
@@ -134,24 +139,24 @@ impl CheckRunner<'_> {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Unanswered {
     open: BTreeSet<JobId>,
-    ran: BTreeMap<JobId, Stopwatch>,
+    pub(crate) ran: BTreeMap<JobId, Stopwatch>,
 }
 
 #[derive(Debug, Clone, Copy)]
-struct Budget {
+pub(crate) struct Budget {
     spent: Stopwatch,
     of: SignedDuration,
 }
 
 impl Budget {
-    fn start(clock: &dyn Clock, of: SignedDuration) -> Budget {
+    pub(crate) fn start(clock: &dyn Clock, of: SignedDuration) -> Budget {
         Budget {
             spent: Stopwatch::start(clock),
             of,
         }
     }
 
-    fn left(&self, clock: &dyn Clock) -> SignedDuration {
+    pub(crate) fn left(&self, clock: &dyn Clock) -> SignedDuration {
         self.of
             .saturating_sub(self.spent.elapsed(clock))
             .max(SignedDuration::ZERO)
@@ -337,7 +342,7 @@ impl SessionScope {
                     check: index,
                     run: last_run + 1,
                 };
-                match self.start_run(runner, check, tag, budget)? {
+                match self.start_run(runner, &Run::from(check), tag.to_string(), budget)? {
                     Ok(job) => job,
                     Err(no_room) => {
                         return Ok(self.answered(
@@ -388,7 +393,7 @@ impl SessionScope {
         answer
     }
 
-    fn still_open(&self, store: &Store) -> Result<(), Error> {
+    pub(crate) fn still_open(&self, store: &Store) -> Result<(), Error> {
         let open: Option<i64> = store
             .sql()
             .query_row(
@@ -405,11 +410,11 @@ impl SessionScope {
         Ok(())
     }
 
-    fn start_run(
+    pub(crate) fn start_run(
         &self,
         runner: &mut CheckRunner<'_>,
-        check: &RunCheck,
-        tag: CheckRunTag,
+        run: &Run,
+        tag: String,
         budget: Budget,
     ) -> Result<Result<Job, Box<NoRoom>>, Error> {
         let output_dir = runner.state_dir.join(JOBS_DIR);
@@ -428,15 +433,15 @@ impl SessionScope {
             (String::from(WF_ATTEMPT), self.attempt.to_string()),
         ]);
         let request = Request {
-            command: check.command.clone(),
+            command: run.command.clone(),
             dir: self.workspace.clone(),
             env,
             output_dir,
-            memory_max: check.memory_max,
-            memory_needed: check.memory_needed,
-            slots: check.slots.clone(),
+            memory_max: run.memory_max,
+            memory_needed: run.memory_needed,
+            slots: run.slots.clone(),
             stop_timeout: runner.stop_timeout,
-            tag: Some(tag.to_string()),
+            tag: Some(tag),
         };
         loop {
             self.still_open(runner.store)?;
@@ -501,13 +506,7 @@ fn follow(
 }
 
 fn ended(runner: &mut CheckRunner<'_>, check: &RunCheck, job: &Job) -> Result<CheckRun, Error> {
-    let stopped_past_limit = jobs::stopped_past_limit(runner.store.sql(), job.id)?.is_some();
-    let ending = job.ending.as_ref().map_or_else(
-        || Ended::Lost {
-            why: String::from("no ending recorded"),
-        },
-        |ending| ending.ended.clone(),
-    );
+    let (ending, stopped_past_limit) = ended_job(job, runner.store)?;
     Ok(CheckRun::Ended {
         check: check.name.clone(),
         job: job.id,
@@ -517,6 +516,17 @@ fn ended(runner: &mut CheckRunner<'_>, check: &RunCheck, job: &Job) -> Result<Ch
         }),
         output_tail: output_tail(&job.spec.output)?,
     })
+}
+
+pub(crate) fn ended_job(job: &Job, store: &Store) -> Result<(Ended, bool), Error> {
+    let stopped_past_limit = jobs::stopped_past_limit(store.sql(), job.id)?.is_some();
+    let ending = job.ending.as_ref().map_or_else(
+        || Ended::Lost {
+            why: String::from("no ending recorded"),
+        },
+        |ending| ending.ended.clone(),
+    );
+    Ok((ending, stopped_past_limit))
 }
 
 pub(crate) fn live_check_runs(

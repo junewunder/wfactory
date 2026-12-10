@@ -7,15 +7,20 @@ use serde::{Deserialize, Serialize};
 
 use crate::check::RunCheck;
 use crate::claude::PermissionMode;
+use crate::command::Run;
 use crate::gather::{Gathered, read_first_section};
+use crate::start::Started;
 use crate::submit::Submitted;
 use crate::tools::{
-    ASK_OWNER_TOOL, PAST_ANSWERS_TOOL, READ_INPUTS_TOOL, RUN_CHECK_TOOL, SUBMIT_TOOL, served_name,
+    ASK_OWNER_TOOL, JOB_TOOL, PAST_ANSWERS_TOOL, READ_INPUTS_TOOL, RUN_CHECK_TOOL, START_JOB_TOOL,
+    SUBMIT_TOOL, served_name,
 };
 use crate::usage::{RateLimits, USAGE_LIMIT_ENDED, take_limit_hit};
 use crate::wait::{Launch, Waited, Watch, ended_in_words};
+use crate::work::SessionJobTag;
 use crate::workspace::Workspace;
 use crate::{Cx, Error, Stop};
+use jobs::JobId;
 use tracker::QuestionId;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -28,6 +33,8 @@ pub struct Ask {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub slots: Vec<String>,
     pub may_run: Vec<RunCheck>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub may_start: Vec<Run>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub read_first: Vec<Gathered>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -120,6 +127,11 @@ pub enum Said {
         why: String,
         session: SessionRef,
     },
+    Waits {
+        job: Started,
+        report: String,
+        session: SessionRef,
+    },
     Silent,
     Lost {
         how: String,
@@ -133,6 +145,7 @@ impl Said {
             Said::Cant { .. } => "cant",
             Said::Needs { .. } => "needs",
             Said::HandsBack { .. } => "hands_back",
+            Said::Waits { .. } => "waits",
             Said::Silent => "silent",
             Said::Lost { .. } => "lost",
         }
@@ -143,7 +156,8 @@ impl Said {
             Said::Done { session, .. }
             | Said::Cant { session, .. }
             | Said::Needs { session, .. }
-            | Said::HandsBack { session, .. } => Some(session),
+            | Said::HandsBack { session, .. }
+            | Said::Waits { session, .. } => Some(session),
             Said::Silent | Said::Lost { .. } => None,
         }
     }
@@ -167,6 +181,10 @@ enum SaidRecord {
     HandsBack {
         why: String,
     },
+    Waits {
+        report: String,
+        started: Started,
+    },
     Silent,
     Lost {
         how: String,
@@ -188,6 +206,11 @@ impl SaidRecord {
                 session,
             },
             SaidRecord::HandsBack { why } => Said::HandsBack { why, session },
+            SaidRecord::Waits { report, started } => Said::Waits {
+                job: started,
+                report,
+                session,
+            },
             SaidRecord::Silent => Said::Silent,
             SaidRecord::Lost { how } => Said::Lost { how },
         }
@@ -201,6 +224,7 @@ impl SaidRecord {
             SaidRecord::Cant { .. } => "cant",
             SaidRecord::Needs { .. } => "needs",
             SaidRecord::HandsBack { .. } => "hands_back",
+            SaidRecord::Waits { .. } => "waits",
             SaidRecord::Silent => "silent",
             SaidRecord::Lost { .. } => "lost",
         }
@@ -212,6 +236,7 @@ impl SaidRecord {
             | SaidRecord::Cant { why: text }
             | SaidRecord::Needs { question: text, .. }
             | SaidRecord::HandsBack { why: text }
+            | SaidRecord::Waits { report: text, .. }
             | SaidRecord::Lost { how: text } => text,
             SaidRecord::Silent => "",
         }
@@ -232,6 +257,7 @@ pub(crate) struct WorkerAsk<'a> {
     pub memory_needed: Option<u64>,
     pub slots: &'a [String],
     pub may_run: &'a [RunCheck],
+    pub may_start: &'a [Run],
     pub silent_after: SignedDuration,
     pub choice: WorkerChoice,
     pub continues: Option<&'a SessionRef>,
@@ -239,7 +265,7 @@ pub(crate) struct WorkerAsk<'a> {
 
 pub(crate) struct Worked {
     pub waited: Waited,
-    pub submitted: Option<(Submitted, String)>,
+    pub submitted: Option<Submission>,
     pub session: SessionStart,
     pub limit_ended: Option<String>,
 }
@@ -253,6 +279,19 @@ impl Worked {
                 .ending
                 .as_ref()
                 .is_some_and(jobs::Ending::succeeded)
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Submission {
+    pub outcome: Submitted,
+    pub report: String,
+    pub job: Option<JobId>,
+}
+
+impl Submission {
+    fn parts(self) -> (Submitted, String, Option<JobId>) {
+        (self.outcome, self.report, self.job)
     }
 }
 
@@ -425,8 +464,8 @@ When you are finished, end the session by calling the `submit` tool ({submit_too
 - `cant` if it cannot be done; `report` says why.
 - `needs` if the owner must decide something first; `report` is the question.
 - `hands_back` if it should be tried again later; `report` says why.
-Submitting ends the session: once you have submitted, do nothing more and stop. A session still running after it submitted is stopped.
-{ask}{checks}{inputs}Do not commit: the harness commits the work tree.";
+{waits}Submitting ends the session: once you have submitted, do nothing more and stop. A session still running after it submitted is stopped.
+{ask}{checks}{jobs}{inputs}Do not commit: the harness commits the work tree.";
 
 pub fn shell_join(words: &[String]) -> String {
     words
@@ -470,6 +509,26 @@ pub fn prompt_with_tools_footer(prompt: &str, ask: &Ask) -> String {
             names.join(", ")
         )
     };
+    let (waits, jobs) = if ask.may_start.is_empty() {
+        (String::new(), String::new())
+    } else {
+        let names: Vec<String> = ask
+            .may_start
+            .iter()
+            .map(|run| format!("`{}` (limit {:#})", run.name, run.time_limit))
+            .collect();
+        (
+            String::from(
+                "- `waits` with `job`, the id of a job you started, when there is nothing left to do until it ends; `report` says what you will do with its result. The work tree is kept, and the session is continued with how the job ended and where its output is.\n",
+            ),
+            format!(
+                "A long job, such as a build or a sweep, is started with the `start_job` tool ({}), which answers at once with its id; it runs under its own time limit and keeps running when this session ends only if you submit `waits` on it. The `job` tool ({}) waits a while for one and says how it ended or that it is still running. Never wait on a job by polling it with sleep in Bash: submit `waits` instead. Jobs: {}.\n",
+                served_name(START_JOB_TOOL),
+                served_name(JOB_TOOL),
+                names.join(", ")
+            ),
+        )
+    };
     let inputs = if ask.read_first.is_empty() {
         String::new()
     } else {
@@ -484,6 +543,8 @@ pub fn prompt_with_tools_footer(prompt: &str, ask: &Ask) -> String {
             .replace("{submit_tool}", &served_name(SUBMIT_TOOL))
             .replace("{ask}", &ask_line())
             .replace("{checks}", &checks)
+            .replace("{waits}", &waits)
+            .replace("{jobs}", &jobs)
             .replace("{inputs}", &inputs)
     )
 }
@@ -556,6 +617,7 @@ impl Cx<'_> {
                 memory_needed: ask.memory_needed,
                 slots: &ask.slots,
                 may_run: &ask.may_run,
+                may_start: &ask.may_start,
                 silent_after: ask.silence_limit(),
                 choice: ask.worker.clone().unwrap_or_default(),
                 continues: ask.continues.as_ref(),
@@ -563,8 +625,15 @@ impl Cx<'_> {
             in_flight,
         )?;
         let waited = &worked.waited;
-        let said = match worked.submitted {
-            Some((Submitted::Done, report)) => {
+        let said = match worked.submitted.clone().map(Submission::parts) {
+            Some((Submitted::Waits, report, Some(job))) => SaidRecord::Waits {
+                started: self.started_by_session(job, &ask.may_start)?,
+                report,
+            },
+            Some((Submitted::Waits, report, None)) => SaidRecord::Lost {
+                how: format!("submitted waits naming no job: {report}"),
+            },
+            Some((Submitted::Done, report, _)) => {
                 let git = self.git();
                 let message = format!("{}\n\n{report}", self.commit_subject());
                 git.commit_all(&workspace.path, &message)
@@ -574,14 +643,14 @@ impl Cx<'_> {
                     report,
                 }
             }
-            Some((Submitted::Cant, why)) => SaidRecord::Cant { why },
-            Some((Submitted::Needs, question)) => SaidRecord::Needs {
+            Some((Submitted::Cant, why, _)) => SaidRecord::Cant { why },
+            Some((Submitted::Needs, question, _)) => SaidRecord::Needs {
                 question,
                 asked: tracker::asked_in(self.store.sql(), in_flight.effect)
                     .map_err(Error::from)?,
             },
-            Some((Submitted::HandsBack, why)) => SaidRecord::HandsBack { why },
-            Some((other @ (Submitted::Pass | Submitted::Fix), report)) => SaidRecord::Lost {
+            Some((Submitted::HandsBack, why, _)) => SaidRecord::HandsBack { why },
+            Some((other @ (Submitted::Pass | Submitted::Fix), report, _)) => SaidRecord::Lost {
                 how: format!(
                     "submitted {}, an outcome of a review, not of a session: {report}",
                     other.stored()
@@ -676,6 +745,7 @@ impl Cx<'_> {
             Some(Watch {
                 effect: in_flight.effect,
                 checks: ask.may_run,
+                starts: ask.may_start,
                 silent_after: ask.silent_after,
                 resumed,
             }),
@@ -808,19 +878,23 @@ impl Cx<'_> {
         Ok(path)
     }
 
-    fn submission(&self, effect: i64) -> Result<Option<(Submitted, String)>, Error> {
-        let row: Option<(String, String)> = self
+    pub(crate) fn submission(&self, effect: i64) -> Result<Option<Submission>, Error> {
+        let row: Option<(String, String, Option<i64>)> = self
             .store
             .sql()
             .query_row(
-                "SELECT outcome, report FROM submission WHERE effect = ?1",
+                "SELECT outcome, report, job FROM submission WHERE effect = ?1",
                 params![effect],
-                |row| Ok((row.get(0)?, row.get(1)?)),
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
             )
             .optional()?;
-        row.map(|(outcome, report)| {
+        row.map(|(outcome, report, job)| {
             Submitted::from_stored(&outcome)
-                .map(|outcome| (outcome, report))
+                .map(|outcome| Submission {
+                    outcome,
+                    report,
+                    job: job.map(JobId),
+                })
                 .ok_or(Error::Corrupt {
                     effect,
                     column: "submission.outcome",
@@ -828,6 +902,27 @@ impl Cx<'_> {
                 })
         })
         .transpose()
+    }
+
+    fn started_by_session(&self, job: JobId, may_start: &[Run]) -> Result<Started, Error> {
+        let found = jobs::load_job(self.store.sql(), job)?;
+        let corrupt = || Error::Corrupt {
+            effect: 0,
+            column: "job.tag",
+            value: found.tag.clone().unwrap_or_default(),
+        };
+        let tag = found
+            .tag
+            .as_deref()
+            .and_then(SessionJobTag::parse)
+            .ok_or_else(corrupt)?;
+        let run = may_start.get(tag.offered).ok_or_else(corrupt)?;
+        Ok(Started {
+            name: run.name.clone(),
+            job,
+            time_limit: run.time_limit,
+            output: found.spec.output.clone(),
+        })
     }
 
     fn log_session(&self, record: &SessionRecord, job: &jobs::Job) {
@@ -853,6 +948,7 @@ mod tests {
 
     use super::{Ask, prompt_with_footer, prompt_with_tools_footer, shell_join};
     use crate::check::RunCheck;
+    use crate::command::Run;
 
     #[test]
     fn the_tools_footer_names_the_submit_tool_each_outcome_and_the_checks_by_name() {
@@ -870,12 +966,15 @@ mod tests {
                 memory_needed: None,
                 slots: Vec::new(),
             }],
+            may_start: Vec::new(),
             read_first: Vec::new(),
             worker: None,
             continues: None,
             silent_after: None,
         };
         let prompt = prompt_with_tools_footer("Fix it.", &ask);
+        assert!(!prompt.contains("start_job"), "{prompt}");
+        assert!(!prompt.contains("`waits`"), "{prompt}");
         assert!(prompt.starts_with("Fix it.\n\n---\n"), "{prompt}");
         assert!(prompt.contains("calling the `submit` tool (mcp__wf__submit) once"));
         for outcome in ["`done`", "`cant`", "`needs`", "`hands_back`"] {
@@ -900,6 +999,24 @@ mod tests {
         );
         assert!(!prompt.contains("--outcome"));
         assert!(!prompt.contains('{'), "{prompt}");
+        ask.may_start.push(Run {
+            name: String::from("sweep"),
+            command: vec![String::from("./sweep.sh")],
+            time_limit: SignedDuration::from_mins(45),
+            memory_max: None,
+            memory_needed: None,
+            slots: Vec::new(),
+        });
+        let with_jobs = prompt_with_tools_footer("Fix it.", &ask);
+        assert!(
+            with_jobs.contains("`start_job` tool (mcp__wf__start_job)")
+                && with_jobs.contains("`job` tool (mcp__wf__job)")
+                && with_jobs.contains("Jobs: `sweep` (limit 45m).")
+                && with_jobs.contains("- `waits` with `job`"),
+            "{with_jobs}"
+        );
+        assert!(!with_jobs.contains('{'), "{with_jobs}");
+        ask.may_start.clear();
         ask.may_run.clear();
         let bare = prompt_with_tools_footer("Fix it.", &ask);
         assert!(!bare.contains("run_check"), "{bare}");

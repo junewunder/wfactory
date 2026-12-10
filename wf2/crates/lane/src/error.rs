@@ -73,6 +73,14 @@ pub enum Error {
     ReviewDoesNotAsk,
     #[error("{name:?} is not a check this session may run: run_check's check is one of: {names}")]
     NotMayRun { name: String, names: String },
+    #[error("{name:?} is not a job this session may start: start_job's name is one of: {names}")]
+    NotMayStart { name: String, names: String },
+    #[error("job {job} was not started by this session: the jobs it started are {started}")]
+    NotStartedBySession { job: i64, started: String },
+    #[error(
+        "waits names the job to wait on: submit it with that job's id, one of the jobs this session started"
+    )]
+    WaitsWithoutAJob,
     #[error("{outcome} is not how a {step} ends: submit one of {offered}")]
     NotThisStepsOutcome {
         outcome: &'static str,

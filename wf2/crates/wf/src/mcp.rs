@@ -5,9 +5,9 @@ use std::time::Duration;
 
 use jiff::SignedDuration;
 use lane::{
-    ASK_OWNER_TOOL, CheckRunner, Clock, DEFAULT_CHECK_WAIT, MAX_CHECK_WAIT, OwnerQuestion,
-    PAST_ANSWERS_TOOL, READ_INPUTS_TOOL, RUN_CHECK_TOOL, RunAsk, SUBMIT_TOOL, SessionScope,
-    Submitted, Submitter, TOOLS_SERVER, Unanswered,
+    ASK_OWNER_TOOL, CheckRunner, Clock, DEFAULT_CHECK_WAIT, JOB_TOOL, MAX_CHECK_WAIT,
+    OwnerQuestion, PAST_ANSWERS_TOOL, READ_INPUTS_TOOL, RUN_CHECK_TOOL, RunAsk, START_JOB_TOOL,
+    SUBMIT_TOOL, SessionScope, Submitted, Submitter, TOOLS_SERVER, Unanswered,
 };
 use os::Os;
 use serde::Deserialize;
@@ -98,6 +98,22 @@ struct RpcError {
 struct SubmitArgs {
     outcome: String,
     report: String,
+    #[serde(default)]
+    job: Option<i64>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct StartJobArgs {
+    name: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct JobArgs {
+    id: i64,
+    #[serde(default)]
+    wait_seconds: Option<u64>,
 }
 
 #[derive(Deserialize)]
@@ -346,6 +362,63 @@ impl Server<'_> {
                 }
             }));
         }
+        if self.offers_jobs() {
+            let listed: Vec<String> = self
+                .scope
+                .ask
+                .may_start
+                .iter()
+                .map(|run| {
+                    format!(
+                        "{}: `{}`, limit {:#}",
+                        run.name,
+                        lane::shell_join(&run.command),
+                        run.time_limit
+                    )
+                })
+                .collect();
+            tools.push(json!({
+                "name": START_JOB_TOOL,
+                "description": format!(
+                    "Start one of the jobs this session may start, in the work tree, as a job of its own under its time limit, and answer at once with its id. A job of that name still running is not started again: you get its id. The job is stopped when this session ends, unless the session submits waits on it: then it keeps running, the session ends, and the next session continues it with how the job ended. Jobs: {}.",
+                    listed.join("; ")
+                ),
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "name": {
+                            "type": "string",
+                            "enum": self.scope.job_names(),
+                            "description": "Which job to start"
+                        }
+                    },
+                    "required": ["name"],
+                    "additionalProperties": false
+                }
+            }));
+            tools.push(json!({
+                "name": JOB_TOOL,
+                "description": "See how a job this session started is going. Waits for it up to wait_seconds, then answers: how it ended, with where its whole output is and how that output ends, or that it is still running. Never poll a job with sleep in Bash: when there is nothing left to do until it ends, submit waits with its id.",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "id": {
+                            "type": "integer",
+                            "description": "The job's id, as start_job answered"
+                        },
+                        "wait_seconds": {
+                            "type": "integer",
+                            "minimum": 0,
+                            "maximum": MAX_CHECK_WAIT.as_secs(),
+                            "default": DEFAULT_CHECK_WAIT.as_secs(),
+                            "description": "How long to wait for the job to end before answering; 0 answers at once"
+                        }
+                    },
+                    "required": ["id"],
+                    "additionalProperties": false
+                }
+            }));
+        }
         tools.extend(self.tools.iter().map(|tool| {
             json!({
                 "name": tool.name,
@@ -356,15 +429,47 @@ impl Server<'_> {
         tools
     }
 
-    fn submit_tool(&self) -> Value {
-        let outcomes: Vec<&str> = self
-            .scope
+    fn offers_jobs(&self) -> bool {
+        self.scope.submitter == Submitter::Session && !self.scope.ask.may_start.is_empty()
+    }
+
+    fn outcomes(&self) -> Vec<Submitted> {
+        self.scope
             .submitter
             .outcomes()
             .iter()
-            .map(|outcome| outcome.stored())
-            .collect();
+            .copied()
+            .filter(|outcome| *outcome != Submitted::Waits || self.offers_jobs())
+            .collect()
+    }
+
+    fn submit_tool(&self) -> Value {
+        let outcomes: Vec<&str> = self.outcomes().into_iter().map(Submitted::stored).collect();
         match self.scope.submitter {
+            Submitter::Session if self.offers_jobs() => json!({
+                "name": SUBMIT_TOOL,
+                "description": "End this session: record how it ended, then stop. Call it once, as your last action: once it is called the session is over, and a session that keeps running after it is stopped. The harness commits the work tree after a done, so do not commit.",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "outcome": {
+                            "type": "string",
+                            "enum": outcomes,
+                            "description": "done: the work is done. cant: it cannot be done. needs: the owner must decide something first. hands_back: try it again later. waits: nothing is left to do until the job named by job ends; the session is continued then."
+                        },
+                        "report": {
+                            "type": "string",
+                            "description": "What was done, why it cannot be done, the question for the owner, why to try later, or what you will do with the job's result"
+                        },
+                        "job": {
+                            "type": "integer",
+                            "description": "For waits only: the id of the job this session started to wait on"
+                        }
+                    },
+                    "required": ["outcome", "report"],
+                    "additionalProperties": false
+                }
+            }),
             Submitter::Session => json!({
                 "name": SUBMIT_TOOL,
                 "description": "End this session: record how it ended, then stop. Call it once, as your last action: once it is called the session is over, and a session that keeps running after it is stopped. The harness commits the work tree after a done, so do not commit.",
@@ -414,6 +519,7 @@ impl Server<'_> {
             RUN_CHECK_TOOL => !self.scope.ask.may_run.is_empty(),
             READ_INPUTS_TOOL => !self.scope.ask.read_first.is_empty(),
             ASK_OWNER_TOOL | PAST_ANSWERS_TOOL => self.scope.submitter == Submitter::Session,
+            START_JOB_TOOL | JOB_TOOL => self.offers_jobs(),
             other => self.tools.iter().any(|tool| tool.name == other),
         }
     }
@@ -457,6 +563,8 @@ impl Server<'_> {
             READ_INPUTS_TOOL => self.read_inputs(),
             ASK_OWNER_TOOL => self.ask_owner(arguments),
             PAST_ANSWERS_TOOL => self.past_answers(arguments),
+            START_JOB_TOOL => self.start_job(arguments),
+            JOB_TOOL => self.job(arguments),
             _ => self.factory_tool(&name, &arguments),
         };
         tracing::info!(
@@ -475,21 +583,60 @@ impl Server<'_> {
     }
 
     fn submit(&mut self, arguments: Value) -> Answer {
-        let submitter = self.scope.submitter;
-        let shape = format!(
-            "submit takes outcome, one of {}, and report, the text for that outcome",
-            submitter.offered()
-        );
+        let outcomes = self.outcomes();
+        let names: Vec<&str> = outcomes.iter().map(|outcome| outcome.stored()).collect();
+        let offered = match names.split_last() {
+            Some((last, [])) => (*last).to_owned(),
+            Some((last, rest)) => format!("{} or {last}", rest.join(", ")),
+            None => String::new(),
+        };
+        let shape = match self.offers_jobs() {
+            true => format!(
+                "submit takes outcome, one of {offered}; report, the text for that outcome; and, for waits only, job, the id of a job this session started"
+            ),
+            false => format!(
+                "submit takes outcome, one of {offered}, and report, the text for that outcome"
+            ),
+        };
         let args: SubmitArgs = match serde_json::from_value(arguments) {
             Ok(args) => args,
             Err(error) => return Answer::refused(format!("{shape}: {error}")),
         };
-        let Some(outcome) = Submitted::from_stored(&args.outcome)
-            .filter(|outcome| submitter.outcomes().contains(outcome))
+        let Some(outcome) =
+            Submitted::from_stored(&args.outcome).filter(|outcome| outcomes.contains(outcome))
         else {
             return Answer::refused(format!("{shape}: {:?} is not an outcome", args.outcome));
         };
         let scope = &self.scope;
+        match (outcome, args.job) {
+            (Submitted::Waits, None) => {
+                return Answer::refused(format!("{shape}: waits names the job to wait on"));
+            }
+            (Submitted::Waits, Some(job)) => {
+                return match lane::submit_waits(
+                    &mut self.store,
+                    scope.unit.id,
+                    scope.attempt,
+                    scope.effect,
+                    jobs::JobId(job),
+                    &args.report,
+                    self.clock.now(),
+                ) {
+                    Ok(()) => Answer::ok(format!(
+                        "recorded waits on job {job} for unit {} at attempt {}: the session is over, so stop now. The job keeps running, and this session is continued once it ends.",
+                        scope.unit.id, scope.attempt
+                    )),
+                    Err(error) => Answer::refused(error.to_string()),
+                };
+            }
+            (_, Some(_)) => {
+                return Answer::refused(format!(
+                    "{shape}: job goes with waits only, not with {}",
+                    outcome.stored()
+                ));
+            }
+            (_, None) => {}
+        }
         match lane::submit(
             &mut self.store,
             scope.unit.id,
@@ -560,6 +707,74 @@ impl Server<'_> {
             .run_check(&mut runner, &ask, &mut self.unanswered)
         {
             Ok(run) => Answer::ok(run.in_words()),
+            Err(error) => Answer::refused(error.to_string()),
+        }
+    }
+
+    fn runner(&mut self) -> CheckRunner<'_> {
+        CheckRunner {
+            store: &mut self.store,
+            os: self.os,
+            clock: self.clock,
+            state_dir: &self.state_dir,
+            passed_env: &self.passed_env,
+            memory_reserve: self.memory_reserve,
+            machine_file: self.machine_file.as_deref(),
+            stop_timeout: self.stop_timeout,
+            poll: self.poll,
+            room_poll: self.room_poll,
+        }
+    }
+
+    fn start_job(&mut self, arguments: Value) -> Answer {
+        let shape = format!(
+            "start_job takes name, one of: {}",
+            self.scope.job_names().join(", ")
+        );
+        let args: StartJobArgs = match serde_json::from_value(arguments) {
+            Ok(args) => args,
+            Err(error) => return Answer::refused(format!("{shape}: {error}")),
+        };
+        let scope = self.scope.clone();
+        match scope.start_job(&mut self.runner(), &args.name, DEFAULT_CHECK_WAIT) {
+            Ok(started) => Answer::ok(started.in_words()),
+            Err(error) => Answer::refused(error.to_string()),
+        }
+    }
+
+    fn job(&mut self, arguments: Value) -> Answer {
+        let shape = format!(
+            "job takes id, the id start_job answered, and wait_seconds, from 0 to {}",
+            MAX_CHECK_WAIT.as_secs()
+        );
+        let args: JobArgs = match serde_json::from_value(arguments) {
+            Ok(args) => args,
+            Err(error) => return Answer::refused(format!("{shape}: {error}")),
+        };
+        let wait = match args.wait_seconds {
+            None => DEFAULT_CHECK_WAIT,
+            Some(seconds) => match i64::try_from(seconds) {
+                Ok(seconds) if seconds <= MAX_CHECK_WAIT.as_secs() => {
+                    SignedDuration::from_secs(seconds)
+                }
+                _ => {
+                    return Answer::refused(format!(
+                        "{shape}: wait_seconds {seconds} is past the most a call waits"
+                    ));
+                }
+            },
+        };
+        let scope = self.scope.clone();
+        let mut unanswered = std::mem::take(&mut self.unanswered);
+        let answer = scope.job(
+            &mut self.runner(),
+            jobs::JobId(args.id),
+            wait,
+            &mut unanswered,
+        );
+        self.unanswered = unanswered;
+        match answer {
+            Ok(now) => Answer::ok(now.in_words()),
             Err(error) => Answer::refused(error.to_string()),
         }
     }

@@ -12,6 +12,7 @@ fn main() -> ExitCode {
         .program(toy::REVIEWED, solve_reviewed)
         .program(toy::WAITS, wait_for_the_owner)
         .program(toy::STARTS, start_a_job_and_wait)
+        .program(toy::SESSION_STARTS, a_session_starts_a_job)
         .program("suite", run_the_suite)
         .program(toy::MEASURING, measure_the_tip)
         .program(toy::WHOLE, write_every_function)
@@ -83,6 +84,47 @@ fn start_a_job_and_wait(cx: &mut Cx<'_>, unit: &Unit) -> Result<Outcome, Stop> {
     Ok(Outcome::Finished { note })
 }
 
+fn a_session_starts_a_job(cx: &mut Cx<'_>, unit: &Unit) -> Result<Outcome, Stop> {
+    let toy::SessionStarts { seconds } = unit.payload()?;
+    let workspace = cx.workspace()?;
+    let ask = Ask {
+        prompt: format!(
+            "This unit only tries out a long job. Start the job `sleep` with the start_job tool; it runs for about {seconds} seconds. Do not wait for it in this session: submit waits with its id straight away, and change no file. When this session is continued with how the job ended, submit done with a report that says how it ended and how long it ran."
+        ),
+        time_limit: SignedDuration::from_mins(10),
+        memory_max: None,
+        memory_needed: None,
+        slots: Vec::new(),
+        may_run: Vec::new(),
+        may_start: vec![Run {
+            name: String::from("sleep"),
+            command: vec![String::from("sleep"), seconds.to_string()],
+            time_limit: SignedDuration::from_secs(i64::from(seconds) + 300),
+            memory_max: None,
+            memory_needed: None,
+            slots: Vec::new(),
+        }],
+        read_first: Vec::new(),
+        worker: None,
+        continues: None,
+        silent_after: None,
+    };
+    Ok(match cx.session_until_settled(&workspace, &ask, 1)? {
+        Said::Done { report, .. } => Outcome::Finished {
+            note: format!("the session said: {report}"),
+        },
+        Said::Cant { why, .. } => Outcome::Cant { why },
+        Said::Needs { question, .. } => Outcome::Needs { question },
+        Said::HandsBack { why, .. } | Said::Waits { report: why, .. } => {
+            Outcome::HandedBack { why }
+        }
+        Said::Silent => Outcome::HandedBack {
+            why: String::from("the session ended without submitting"),
+        },
+        Said::Lost { how } => Outcome::HandedBack { why: how },
+    })
+}
+
 fn solve(cx: &mut Cx<'_>, unit: &Unit) -> Result<Outcome, Stop> {
     solve_with(cx, unit, Review::No)
 }
@@ -146,18 +188,21 @@ fn solve_with(cx: &mut Cx<'_>, unit: &Unit, review: Review) -> Result<Outcome, S
             memory_needed: None,
             slots: Vec::new(),
             may_run: may_run.clone(),
+            may_start: Vec::new(),
             read_first: vec![inputs.clone()],
             worker: None,
             continues: continues.take(),
             silent_after: None,
         };
-        let (candidate, session) = match cx.session_until_answered(&workspace, &ask, 2)? {
+        let (candidate, session) = match cx.session_until_settled(&workspace, &ask, 2)? {
             Said::Done {
                 candidate, session, ..
             } => (candidate, session),
             Said::Cant { why, .. } => return Ok(Outcome::Cant { why }),
             Said::Needs { question, .. } => return Ok(Outcome::Needs { question }),
-            Said::HandsBack { why, .. } => return Ok(Outcome::HandedBack { why }),
+            Said::HandsBack { why, .. } | Said::Waits { report: why, .. } => {
+                return Ok(Outcome::HandedBack { why });
+            }
             Said::Silent => {
                 return Ok(Outcome::HandedBack {
                     why: String::from("the session ended without submitting"),

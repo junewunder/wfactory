@@ -8,7 +8,7 @@ use crate::{BUSY_TIMEOUT, Error};
 
 const OPEN_RETRY: Duration = Duration::from_millis(20);
 
-pub const VERSION: i64 = 15;
+pub const VERSION: i64 = 16;
 
 pub const STORE_ID_KEY: &str = "store_id";
 
@@ -494,6 +494,12 @@ END;
 PRAGMA user_version = 15;
 ";
 
+const VERSION_16: &str = "
+ALTER TABLE submission ADD COLUMN job INTEGER REFERENCES job(id)
+  CHECK ((outcome = 'waits') = (job IS NOT NULL));
+PRAGMA user_version = 16;
+";
+
 #[cfg(feature = "stores-before-the-unit-rename")]
 pub fn create_before_the_unit_rename(path: &Path, id: Uuid) -> Result<(), Error> {
     let mut conn = Connection::open(path)?;
@@ -535,9 +541,9 @@ fn open_once(path: &Path, id_if_new: Uuid) -> Result<(Connection, Uuid), Error> 
     Ok((conn, id))
 }
 
-const AFTER_VERSION_1: [&str; 14] = [
+const AFTER_VERSION_1: [&str; 15] = [
     VERSION_2, VERSION_3, VERSION_4, VERSION_5, VERSION_6, VERSION_7, VERSION_8, VERSION_9,
-    VERSION_10, VERSION_11, VERSION_12, VERSION_13, VERSION_14, VERSION_15,
+    VERSION_10, VERSION_11, VERSION_12, VERSION_13, VERSION_14, VERSION_15, VERSION_16,
 ];
 
 fn apply_from(tx: &rusqlite::Transaction<'_>, first: i64) -> Result<(), Error> {

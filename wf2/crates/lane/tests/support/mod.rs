@@ -73,6 +73,8 @@ pub struct SessionPlan {
     pub renames: Vec<(String, String)>,
     pub removes: Vec<String>,
     pub asks: Vec<lane::OwnerQuestion>,
+    pub starts: Vec<String>,
+    pub waits: Option<String>,
     pub submits: Vec<(Submitted, String)>,
     pub then: Vec<Observed>,
     pub output: Option<String>,
@@ -291,6 +293,8 @@ impl Harness {
         let clock = self.clock.clone();
         let db = self.db.clone();
         let projects = self.dir.path().join(CLAUDE_PROJECTS);
+        let os = std::sync::Arc::downgrade(&self.os);
+        let state_dir = self.state_dir.clone();
         self.os.on_start(move |spec| {
             if spec.command.first().map(String::as_str) == Some("claude") {
                 keep_transcript(&projects, spec);
@@ -299,7 +303,17 @@ impl Harness {
                     .unwrap()
                     .pop_front()
                     .unwrap_or_else(|| panic!("no session planned for {:?}", spec.name));
-                act(&plan, spec, &db, clock.now());
+                let os = os.upgrade().unwrap();
+                act(
+                    &plan,
+                    spec,
+                    &Acting {
+                        db: &db,
+                        os: &os,
+                        clock: &clock,
+                        state_dir: &state_dir,
+                    },
+                );
                 plan.then
             } else {
                 check_acts(spec, &checks)
@@ -328,7 +342,50 @@ pub fn prompt_of(spec: &JobSpec) -> String {
     std::fs::read_to_string(&spec.env["WF_PROMPT_FILE"]).unwrap()
 }
 
-fn act(plan: &SessionPlan, spec: &JobSpec, db: &Path, now: Timestamp) {
+struct Acting<'a> {
+    db: &'a Path,
+    os: &'a Scripted,
+    clock: &'a VirtualClock,
+    state_dir: &'a Path,
+}
+
+pub fn started_jobs(
+    store: &mut Store,
+    os: &Scripted,
+    clock: &VirtualClock,
+    state_dir: &Path,
+    (unit, attempt, effect): (tracker::UnitId, u32, i64),
+    names: &[String],
+) -> Vec<jobs::JobId> {
+    let scope = lane::session_scope(store, state_dir, unit, attempt, effect).unwrap();
+    let env = BTreeMap::from([(String::from("PATH"), String::from("/usr/bin"))]);
+    let mut runner = lane::CheckRunner {
+        store,
+        os,
+        clock,
+        state_dir,
+        passed_env: &env,
+        memory_reserve: 0,
+        machine_file: None,
+        stop_timeout: std::time::Duration::from_secs(10),
+        poll: SignedDuration::from_secs(1),
+        room_poll: SignedDuration::from_secs(1),
+    };
+    names
+        .iter()
+        .map(|name| {
+            scope
+                .start_job(&mut runner, name, SignedDuration::ZERO)
+                .unwrap()
+                .job()
+                .unwrap()
+        })
+        .collect()
+}
+
+fn act(plan: &SessionPlan, spec: &JobSpec, acting: &Acting<'_>) {
+    let db = acting.db;
+    let now = acting.clock.now();
     for args in &plan.git_first {
         let args: Vec<&str> = args.iter().map(String::as_str).collect();
         git(&spec.dir, &args);
@@ -363,6 +420,26 @@ fn act(plan: &SessionPlan, spec: &JobSpec, db: &Path, now: Timestamp) {
             var("WF_EFFECT").parse().unwrap(),
             asked,
             now,
+        )
+        .unwrap();
+    }
+    let session = (
+        tracker::UnitId(var("WF_UNIT").parse().unwrap()),
+        var("WF_ATTEMPT").parse().unwrap(),
+        var("WF_EFFECT").parse().unwrap(),
+    );
+    let started = started_jobs(
+        &mut Store::open(db, Uuid::from_u128(STORE_ID)).unwrap(),
+        acting.os,
+        acting.clock,
+        acting.state_dir,
+        session,
+        &plan.starts,
+    );
+    if let Some(report) = &plan.waits {
+        let mut store = Store::open(db, Uuid::from_u128(STORE_ID)).unwrap();
+        lane::submit_waits(
+            &mut store, session.0, session.1, session.2, started[0], report, now,
         )
         .unwrap();
     }
@@ -420,6 +497,7 @@ pub fn ask(prompt: &str) -> Ask {
         memory_needed: None,
         slots: Vec::new(),
         may_run: vec![run_check("tests", "cargo test")],
+        may_start: Vec::new(),
         read_first: Vec::new(),
         worker: None,
         continues: None,
@@ -455,6 +533,12 @@ pub fn outcome_of(said: Said) -> Result<Outcome, Said> {
             why: String::from("the session ended without a word"),
         }),
         Said::Lost { how } => Ok(Outcome::HandedBack { why: how }),
+        Said::Waits { job, report, .. } => Ok(Outcome::HandedBack {
+            why: format!(
+                "waits on job {}, which this program does not wait for: {report}",
+                job.job
+            ),
+        }),
         done @ Said::Done { .. } => Err(done),
     }
 }

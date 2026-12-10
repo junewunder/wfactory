@@ -1,14 +1,11 @@
 use jiff::Timestamp;
 use rusqlite::{OptionalExtension, params};
 use store::{Change, Store};
-use tracker::{
-    AskedBy, NewQuestion, On, Question, QuestionOption, QuestionRef, Standing, Stands, UnitId,
-};
+use tracker::{AskedBy, NewQuestion, Question, QuestionOption, Standing, Stands, UnitId};
 
-use crate::session::{Ask, Said};
+use crate::Error;
+use crate::session::Ask;
 use crate::submit::Submitter;
-use crate::workspace::Workspace;
-use crate::{Cx, Error, Stop};
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct OwnerQuestion {
@@ -154,33 +151,6 @@ pub fn with_answers(ask: &Ask, heard: &[Standing]) -> Ask {
     }
 }
 
-impl Cx<'_> {
-    pub fn session_until_answered(
-        &mut self,
-        workspace: &Workspace,
-        ask: &Ask,
-        rounds: u32,
-    ) -> Result<Said, Stop> {
-        let mut heard: Vec<Standing> = Vec::new();
-        let mut waited = 0;
-        loop {
-            let said = self.session(workspace, &with_answers(ask, &heard))?;
-            let Said::Needs { asked, .. } = &said else {
-                return Ok(said);
-            };
-            if waited == rounds || asked.is_empty() {
-                return Ok(said);
-            }
-            let questions = asked
-                .iter()
-                .map(|id| On::Question(QuestionRef::Id(*id)))
-                .collect::<Vec<_>>();
-            heard.extend(self.wait_for_all(questions)?);
-            waited += 1;
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use tracker::{On, QuestionRef, Standing, Stands};
@@ -219,6 +189,7 @@ mod tests {
             memory_needed: None,
             slots: Vec::new(),
             may_run: Vec::new(),
+            may_start: Vec::new(),
             read_first: Vec::new(),
             worker: None,
             continues: Some(crate::session::SessionRef::of(String::from("earlier"))),

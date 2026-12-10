@@ -8,7 +8,7 @@ use os::Os;
 use store::Store;
 use tracker::{Run, RunId, Runs, Tracker};
 
-use crate::work::{CheckRunTag, StepTag};
+use crate::work::{CheckRunTag, SessionJobTag, StepTag};
 use crate::{Clock, Error, Stopwatch};
 
 pub const KEEPER_ACTOR: &str = "keeper";
@@ -288,6 +288,10 @@ impl<'a> Keeper<'a> {
                     .or_else(|| {
                         tag.and_then(CheckRunTag::parse)
                             .map(|run| (run.unit, run.attempt))
+                    })
+                    .or_else(|| {
+                        tag.and_then(SessionJobTag::parse)
+                            .map(|job| (job.unit, job.attempt))
                     });
                 if of_attempt == Some((unit, attempt)) {
                     jobs.stop(job.id, KEEPER_ACTOR, STOPPED_AT_STOP_TIME, now)?;

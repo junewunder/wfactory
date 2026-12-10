@@ -163,6 +163,14 @@ pub struct Starts {
     pub seconds: u32,
 }
 
+pub const SESSION_STARTS: &str = "session-starts";
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SessionStarts {
+    pub seconds: u32,
+}
+
 pub const NOT_WRITTEN: &str = "raise NotImplementedError";
 
 pub struct FunctionFile {

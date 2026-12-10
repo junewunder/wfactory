@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, ChildStdout, Command, Output, Stdio};
 
 use serde_json::{Value, json};
-use wf::{Ask, ReviewAsk, RunCheck, SignedDuration};
+use wf::{Ask, ReviewAsk, Run, RunCheck, SignedDuration};
 
 const FACTORY: &str = env!("CARGO_BIN_EXE_tool-factory");
 
@@ -22,6 +22,17 @@ fn factory(state_dir: &Path, args: &[&str]) -> Output {
 
 fn shell_check(name: &str, script: &str, limit: SignedDuration) -> RunCheck {
     RunCheck {
+        name: name.to_owned(),
+        command: vec![String::from("sh"), String::from("-c"), script.to_owned()],
+        time_limit: limit,
+        memory_max: None,
+        memory_needed: None,
+        slots: Vec::new(),
+    }
+}
+
+fn shell_job(name: &str, script: &str, limit: SignedDuration) -> Run {
+    Run {
         name: name.to_owned(),
         command: vec![String::from("sh"), String::from("-c"), script.to_owned()],
         time_limit: limit,
@@ -68,6 +79,10 @@ impl Session {
     }
 
     fn open_step(&self, seq: i64) {
+        self.open_step_starting(seq, Vec::new());
+    }
+
+    fn open_step_starting(&self, seq: i64, may_start: Vec<Run>) {
         let ask = Ask {
             prompt: String::from("Count the words."),
             time_limit: SignedDuration::from_mins(10),
@@ -88,6 +103,7 @@ impl Session {
                     SignedDuration::from_mins(1),
                 ),
             ],
+            may_start,
             read_first: Vec::new(),
             worker: None,
             continues: None,
@@ -723,5 +739,143 @@ fn a_reviews_server_offers_a_submit_of_pass_or_fix_only() {
             String::from("fix"),
             String::from("count_lines miscounts a last line with no newline")
         ))
+    );
+}
+
+#[test]
+fn a_session_starts_a_job_looks_in_on_it_and_submits_waits_on_it_only_if_it_started_it() {
+    let session = Session::new();
+    session.open_step_starting(
+        3,
+        vec![
+            shell_job(
+                "build",
+                "echo compiling; sleep 2; echo built",
+                SignedDuration::from_mins(1),
+            ),
+            shell_job("sweep", "sleep 30", SignedDuration::from_mins(1)),
+        ],
+    );
+    let mut without = session.mcp(1);
+    let tools = without.request("tools/list", json!({}))["result"]["tools"].clone();
+    assert!(
+        !tools.to_string().contains("start_job"),
+        "a session offered no jobs is not offered the tools: {tools}"
+    );
+    let unoffered = without.request(
+        "tools/call",
+        json!({"name": "start_job", "arguments": {"name": "build"}}),
+    );
+    assert!(
+        unoffered["error"]["message"]
+            .as_str()
+            .unwrap()
+            .starts_with("no tool named \"start_job\""),
+        "{unoffered}"
+    );
+    drop(without);
+    let mut mcp = session.mcp(3);
+    let tools = mcp.request("tools/list", json!({}))["result"]["tools"].clone();
+    let names: Vec<&str> = tools
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|tool| tool["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        names,
+        [
+            "submit",
+            "run_check",
+            "read_inputs",
+            "past_answers",
+            "ask_owner",
+            "start_job",
+            "job",
+            "count_lines"
+        ]
+    );
+    assert_eq!(
+        tools[0]["inputSchema"]["properties"]["outcome"]["enum"],
+        json!(["done", "cant", "needs", "hands_back", "waits"])
+    );
+    assert_eq!(
+        tools[5]["inputSchema"]["properties"]["name"]["enum"],
+        json!(["build", "sweep"])
+    );
+    let (refused, text) = mcp.call("start_job", json!({"name": "deploy"}));
+    assert!(refused);
+    assert_eq!(
+        text,
+        "\"deploy\" is not a job this session may start: start_job's name is one of: build, sweep"
+    );
+    let (refused, started) = mcp.call("start_job", json!({"name": "build"}));
+    assert!(!refused, "{started}");
+    assert!(
+        started.starts_with("started the job build as job "),
+        "{started}"
+    );
+    let (refused, sweep) = mcp.call("start_job", json!({"name": "sweep"}));
+    assert!(!refused, "{sweep}");
+    let ran = jobs(&session.state_dir);
+    let tags: Vec<&str> = ran.iter().map(|job| job["tag"].as_str().unwrap()).collect();
+    assert_eq!(tags, ["t1.a1.e3.j0.r1", "t1.a1.e3.j1.r1"]);
+    let build = ran[0]["id"].as_i64().unwrap();
+    let sweep = ran[1]["id"].as_i64().unwrap();
+    let (refused, running) = mcp.call("job", json!({"id": sweep, "wait_seconds": 0}));
+    assert!(!refused, "{running}");
+    assert!(
+        running.starts_with(&format!("the job sweep (job {sweep}) is still running")),
+        "{running}"
+    );
+    let (refused, ended) = mcp.call("job", json!({"id": build, "wait_seconds": 60}));
+    assert!(!refused, "{ended}");
+    assert!(
+        ended.starts_with(&format!(
+            "the job build (job {build}) succeeded (exit 0), after "
+        )),
+        "{ended}"
+    );
+    assert!(ended.ends_with("compiling\nbuilt\n"), "{ended}");
+    let (refused, text) = mcp.call("job", json!({"id": 999}));
+    assert!(refused);
+    assert_eq!(
+        text,
+        format!(
+            "job 999 was not started by this session: the jobs it started are {build}, {sweep}"
+        )
+    );
+    let (refused, text) = mcp.call("submit", json!({"outcome": "waits", "report": "later"}));
+    assert!(refused);
+    assert!(text.ends_with("waits names the job to wait on"), "{text}");
+    let (refused, text) = mcp.call(
+        "submit",
+        json!({"outcome": "done", "report": "x", "job": sweep}),
+    );
+    assert!(refused);
+    assert!(
+        text.ends_with("job goes with waits only, not with done"),
+        "{text}"
+    );
+    let (refused, text) = mcp.call(
+        "submit",
+        json!({"outcome": "waits", "report": "later", "job": 999}),
+    );
+    assert!(refused, "{text}");
+    assert_eq!(session.submission(3), None);
+    let (refused, text) = mcp.call(
+        "submit",
+        json!({"outcome": "waits", "report": "I will read the sweep", "job": sweep}),
+    );
+    assert!(!refused, "{text}");
+    assert_eq!(
+        text,
+        format!(
+            "recorded waits on job {sweep} for unit 1 at attempt 1: the session is over, so stop now. The job keeps running, and this session is continued once it ends."
+        )
+    );
+    assert_eq!(
+        session.submission(3),
+        Some((String::from("waits"), String::from("I will read the sweep")))
     );
 }
