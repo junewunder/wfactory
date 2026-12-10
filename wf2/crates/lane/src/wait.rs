@@ -203,6 +203,10 @@ impl Cx<'_> {
                 .observe(id, now)
                 .map_err(Error::from)?;
             if job.state.is_final() {
+                timed_out = timed_out
+                    || jobs::stopped_past_limit(self.store.sql(), id)
+                        .map_err(Error::from)?
+                        .is_some();
                 if let Some(watch) = session {
                     self.stop_check_runs(watch, SESSION_ENDED, now)?;
                 }
@@ -223,7 +227,7 @@ impl Cx<'_> {
             if past_limit && !asked && job.state != State::Stopping {
                 let note = past_its_limit(time_limit);
                 Jobs::new(self.store, self.os)
-                    .stop(id, LANE_ACTOR, &note, now)
+                    .stop_past_limit(id, LANE_ACTOR, &note, time_limit, now)
                     .map_err(Error::from)?;
                 asked = true;
                 timed_out = true;
@@ -311,7 +315,13 @@ impl Cx<'_> {
                 .entry(run.id)
                 .or_insert_with(|| Stopwatch::since(clock, run.launched_at));
             if ran.elapsed(clock) > check.time_limit {
-                jobs.stop(run.id, LANE_ACTOR, &past_its_limit(check.time_limit), now)?;
+                jobs.stop_past_limit(
+                    run.id,
+                    LANE_ACTOR,
+                    &past_its_limit(check.time_limit),
+                    check.time_limit,
+                    now,
+                )?;
             }
         }
         Ok(())

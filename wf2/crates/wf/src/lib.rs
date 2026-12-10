@@ -34,8 +34,8 @@ pub use lane::{
     Ask, Candidate, Check, Checked, ClaudeCode, Cx, Findings, Gathered, HandedOff, HowItRan,
     Judged, KEPT_DIR, Landed, Lander, MayChange, Measured, Outcome, PermissionMode, Prepare,
     PrepareTree, PreviousAttempt, PreviousRefusal, Program, Ran, Refusal, ReviewAsk, Reviewed, Run,
-    RunCheck, Said, Script, SessionRef, Standing, Stands, Stop, Verdict, Wait, Woke, Worker,
-    WorkerChoice, Workspace,
+    RunCheck, Said, Script, SessionRef, Standing, Stands, Started, Stop, Verdict, Wait, Woke,
+    Worker, WorkerChoice, Workspace,
 };
 pub use machines::unit::State as UnitState;
 pub use serde_json::{Value, json};

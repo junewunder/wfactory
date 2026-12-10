@@ -101,3 +101,53 @@ fn a_hand_off_after_the_claim_was_lost_writes_nothing() {
             .is_empty()
     );
 }
+
+fn starts_a_job_while_landing(
+    desk: &mut lane::Desk<'_, '_>,
+    entries: &[lane::Entry],
+) -> Vec<lane::Landing> {
+    entries
+        .iter()
+        .map(|entry| {
+            desk.land(entry, |cx| {
+                let workspace = cx.workspace()?;
+                cx.start(
+                    &workspace,
+                    lane::Run {
+                        name: String::from("score"),
+                        command: vec![String::from("score")],
+                        time_limit: jiff::SignedDuration::from_mins(5),
+                        memory_max: None,
+                        memory_needed: None,
+                        slots: Vec::new(),
+                    },
+                )?;
+                Err(Stop::Recalled)
+            })
+        })
+        .collect()
+}
+
+#[test]
+fn a_landing_that_starts_a_job_is_refused_and_starts_nothing() {
+    let harness = Harness::new();
+    let claim = harness.claim("fix the greeting");
+    harness.plan(SessionPlan::done("hello, world"));
+    harness.check_ends("suite", vec![support::exited(0)]);
+    let mut store = harness.store();
+    lane::run(
+        &mut harness.setup(&mut store, &harness.worker),
+        fix_and_hand_off,
+        &claim,
+    );
+    let mut setup = harness.setup(&mut store, &harness.worker);
+    setup.settings.holder = String::from(lane::LANDER_HOLDER);
+    let landed =
+        lane::land_queue(&mut setup, starts_a_job_while_landing, lane::Mode::Once).unwrap();
+    let error = format!("{:?}", landed[0]);
+    assert!(
+        error.contains("LandingStartsNoJob"),
+        "the landing was refused: {error}"
+    );
+    assert!(support::starts_of(&harness, "score").is_empty());
+}

@@ -196,6 +196,7 @@ impl Harness {
             ),
             passed_env: BTreeMap::from([(String::from("PATH"), String::from("/usr/bin"))]),
             prepare: None,
+            watched: lane::Watched::default(),
         }
     }
 

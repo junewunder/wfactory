@@ -20,6 +20,7 @@ mod review;
 mod run;
 mod script;
 mod session;
+mod start;
 mod submit;
 mod tools;
 mod usage;
@@ -77,6 +78,9 @@ pub use crate::session::{
     SessionRef, SessionStart, TOOLS_FOOTER, ToolCall, Transcript, WF_ATTEMPT, WF_PROMPT_FILE,
     WF_STATE_DIR, WF_SUBMIT, WF_UNIT, Worker, WorkerChoice, fresh_session_id, log_session_ended,
     prompt_with_footer, prompt_with_tools_footer, shell_join,
+};
+pub use crate::start::{
+    A_STARTED_JOB_RUNS_BESIDE_ITS_LANE, PROGRAM_ENDED, START_STEP, Started, Watched,
 };
 pub use crate::submit::{Submitted, Submitter, submit};
 pub use crate::tools::{
@@ -191,6 +195,7 @@ pub struct Setup<'a> {
     pub settings: Settings,
     pub passed_env: BTreeMap<String, String>,
     pub prepare: Option<Prepare>,
+    pub watched: Watched,
 }
 
 pub struct PrepareTree<'a> {
