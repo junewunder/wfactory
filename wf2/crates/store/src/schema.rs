@@ -8,7 +8,7 @@ use crate::{BUSY_TIMEOUT, Error};
 
 const OPEN_RETRY: Duration = Duration::from_millis(20);
 
-pub const VERSION: i64 = 12;
+pub const VERSION: i64 = 13;
 
 pub const STORE_ID_KEY: &str = "store_id";
 
@@ -408,6 +408,20 @@ CREATE VIEW check_run AS
 PRAGMA user_version = 12;
 ";
 
+const VERSION_13: &str = "
+CREATE VIEW child AS
+  SELECT
+    unit AS parent,
+    json_extract(result, '$.unit') AS unit,
+    json_extract(input, '$.key') AS key,
+    attempt,
+    ended_at AS filed_at,
+    id AS effect
+  FROM effect
+  WHERE kind = 'add_unit' AND result IS NOT NULL AND json_extract(result, '$.filed') = 1;
+PRAGMA user_version = 13;
+";
+
 #[cfg(feature = "stores-before-the-unit-rename")]
 pub fn create_before_the_unit_rename(path: &Path, id: Uuid) -> Result<(), Error> {
     let mut conn = Connection::open(path)?;
@@ -449,9 +463,9 @@ fn open_once(path: &Path, id_if_new: Uuid) -> Result<(Connection, Uuid), Error> 
     Ok((conn, id))
 }
 
-const AFTER_VERSION_1: [&str; 11] = [
+const AFTER_VERSION_1: [&str; 12] = [
     VERSION_2, VERSION_3, VERSION_4, VERSION_5, VERSION_6, VERSION_7, VERSION_8, VERSION_9,
-    VERSION_10, VERSION_11, VERSION_12,
+    VERSION_10, VERSION_11, VERSION_12, VERSION_13,
 ];
 
 fn apply_from(tx: &rusqlite::Transaction<'_>, first: i64) -> Result<(), Error> {
@@ -527,7 +541,7 @@ mod tests {
 
     use super::{
         STORE_ID_KEY, VERSION, VERSION_1, VERSION_2, VERSION_3, VERSION_4, VERSION_5, VERSION_6,
-        VERSION_7, VERSION_8, VERSION_9, VERSION_10, VERSION_11, open,
+        VERSION_7, VERSION_8, VERSION_9, VERSION_10, VERSION_11, VERSION_12, open,
     };
 
     #[test]
@@ -1433,6 +1447,49 @@ mod tests {
         assert!(
             refused(&conn, "INSERT INTO need (unit, on_unit) VALUES (1, 9)")
                 .contains("FOREIGN KEY")
+        );
+    }
+    #[test]
+    fn a_file_at_version_12_reads_which_unit_filed_which_from_its_step_rows() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("state.db");
+        let old = Connection::open(&path).unwrap();
+        for version in [
+            VERSION_1, VERSION_2, VERSION_3, VERSION_4, VERSION_5, VERSION_6, VERSION_7, VERSION_8,
+            VERSION_9, VERSION_10, VERSION_11, VERSION_12,
+        ] {
+            old.execute_batch(version).unwrap();
+        }
+        old.execute(
+            "INSERT INTO meta (key, value) VALUES (?1, ?2)",
+            params![STORE_ID_KEY, Uuid::from_u128(7).to_string()],
+        )
+        .unwrap();
+        old.execute_batch(
+            "INSERT INTO unit (title, state, created_at) VALUES ('whole', 'queued', 0), ('part', 'queued', 0);
+             INSERT INTO effect (unit, attempt, seq, kind, input, started_at) VALUES
+               (1, 1, 0, 'add_unit', '{\"key\":\"p\"}', 0),
+               (1, 2, 0, 'add_unit', '{\"key\":\"p\"}', 4),
+               (1, 2, 1, 'add_unit', '{\"key\":\"q\"}', 6);
+             UPDATE effect SET result = '{\"unit\":2,\"filed\":true}', ended_at = 3 WHERE id = 1;
+             UPDATE effect SET result = '{\"unit\":2,\"filed\":false}', ended_at = 5 WHERE id = 2;",
+        )
+        .unwrap();
+        drop(old);
+        let (conn, _) = open(&path, Uuid::from_u128(8)).unwrap();
+        let rows: Vec<(i64, i64, String, i64)> = conn
+            .prepare("SELECT parent, unit, key, attempt FROM child")
+            .unwrap()
+            .query_map([], |row| {
+                Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
+            })
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap();
+        assert_eq!(
+            rows,
+            vec![(1, 2, String::from("p"), 1)],
+            "one row per child, from the step that filed it, not from a later attempt that found it again"
         );
     }
 }

@@ -651,7 +651,7 @@ fn a_wait_two_units_round_is_refused_and_a_need_that_would_close_a_wait_is_refus
         .to_string();
     assert_eq!(
         refused,
-        "unit 2 \"fold the copies\" cannot need unit 1 \"use the folded copies\": unit 1 already needs or waits on unit 2, directly or through other units, so neither could ever start"
+        "unit 2 \"fold the copies\" cannot need unit 1 \"use the folded copies\": unit 1 already needs, waits on or filed unit 2, directly or through other units, so neither could ever start"
     );
 }
 

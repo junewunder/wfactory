@@ -1,5 +1,6 @@
 #![deny(clippy::print_stdout, clippy::print_stderr)]
 
+mod add_unit;
 mod blame;
 mod check;
 mod claude;
@@ -37,6 +38,7 @@ use os::Os;
 use store::Store;
 use tracker::{CandidateId, Claim, Unit, UnitId};
 
+pub use crate::add_unit::LANDING_FILES_NO_UNITS;
 pub use crate::check::{
     Check, Checked, Findings, Judged, MAY_CHANGE_CHECK, MayChange, NO_CHECKS, NOT_AT_CANDIDATE,
     RunCheck, Verdict, outside_what_it_may_change, verdict_of,
@@ -250,6 +252,8 @@ pub enum Stop {
     Suspended { on: String },
     #[error("the wait was refused: {why}")]
     WaitRefused { why: String },
+    #[error("the child under key {key:?} was refused: {why}")]
+    ChildRefused { key: String, why: String },
     #[error(transparent)]
     Broken(Error),
 }

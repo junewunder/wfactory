@@ -44,6 +44,15 @@ pub enum Error {
         commit: String,
     },
     #[error(
+        "unit {unit} attempt {attempt} asked for {asked} after {made}: both make the attempt's one work tree, so an attempt calls one of cx.workspace and cx.workspace_at_tip, never both"
+    )]
+    TreesMixed {
+        unit: tracker::UnitId,
+        attempt: u32,
+        asked: &'static str,
+        made: &'static str,
+    },
+    #[error(
         "this checkout holds work named in the old spelling \"task\", which no unit would find again: run these in {} before starting a lane or a lander\n{commands}",
         checkout.display()
     )]

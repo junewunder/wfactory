@@ -314,6 +314,34 @@ Chosen by the owner. The lanes share one machine, and holding a ready unit for t
 
 A unit, a question and a job are one thing to a waiting program: something started that ends once and hands back a result. Each is started by its own step and waited on by this one, so a new kind of thing adds a variant and how to tell it has ended, and the machine, the journal, the lane and the owner's view of what waits on what do not change. A need before a claim keeps its narrower rule and refuses a job, which only the unit that started it waits on.
 
+## Work nests by child unit, never by helpers inside a session
+
+Chosen by the owner. A helper a session starts shares the session's tree and claim, and the harness sees neither it nor what it touched; in wfactory 1 such helpers, each rebuilding the same installed copy of what they were all changing, undid one another's work. A child is a unit like any other: its own tree, attempts, gate and landing, shown in the tracker and retried alone. A program files one with `cx.add_unit` and waits on it as on anything else.
+
+## Filing a child is one transaction with its step
+
+The step's row, the child's row and the step's result commit together, so no crash leaves a child its parent does not know, and a replay hands back the recorded id. Other steps write their row and their result in two transactions with the work between them, since their work is outside the store; a step whose whole work is rows needs no window.
+
+## Which unit filed which is a view over the step rows
+
+The step that filed a child already records both ids. A parent column would be a second copy, as a results table beside the step rows would have been for check runs. The walk that refuses circles follows it as it follows needs and waits: a parent waits on what it filed, so a child, or anything else, that needs the unit that filed it could never start.
+
+## A child is found again by its key under its parent, across the parent's attempts
+
+A parent's new attempt runs its program from the top with an empty journal; without this, every retry would file its children again beside the ones already landed. Only the kind and the payload are compared: the same key with other work stops the parent and names the key, since different work wants a new key. The key lives in the parent's step row only, so a planner's `ensure` never takes a child for its own unit.
+
+## Children land on their own
+
+Chosen by the owner. Each child passed its own gate and the lander's checks, so it needs nothing from its siblings to land. A branch per parent, where children gather before one landing, waits for a case whose children cannot land alone. Their labels and priority are what the program gives them; nothing is inherited.
+
+## Nothing cascades from a parent to its children
+
+Dropping work is the owner's call, unit by unit: a parent dropped by mistake must not take children an hour from landing with it. `tracker park` and `tracker drop` name the children left open instead.
+
+## A program that measures the tip asks for a tree at the tip
+
+A unit's work tree starts from its branch, which a later attempt finds again, so a measurement made in it reads the commit the first attempt started from. `cx.workspace_at_tip` makes a detached tree at the branch's tip as the step runs, keeping whatever an earlier tree left first, so a parent that measures after its children landed, and a measuring unit's second attempt, read the tip as it is then.
+
 ## A program starts a job and comes back for it, and the job belongs to the unit
 
 `cx.start` launches a job as a journaled step and returns once it is launched; the program waits on it with `cx.wait_on` like anything else it waits on. wfactory 1's builds, test sweeps and nightly scores were polled by a session that held its lane the whole time (lesson 14 again): a lane never holds a wait and a session never sleeps on one, so a job that outlives the step that started it belongs to the unit, tagged by its attempt and step and found again by that tag on a replay. A job still running when its program ends is stopped before the unit settles, since nobody may come back for it.

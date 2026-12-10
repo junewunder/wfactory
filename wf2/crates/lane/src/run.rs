@@ -54,13 +54,16 @@ pub fn settle_of(ended: &Result<Outcome, Stop>) -> Settle {
             | Stop::GatherFailed { .. }
             | Stop::PrepareFailed { .. }
             | Stop::WaitRefused { .. }
+            | Stop::ChildRefused { .. }
             | Stop::PayloadMisfit(_)),
         ) => Settle::Escalate {
             reason: stop.to_string(),
         },
-        Err(stop @ Stop::Broken(Error::StartMissing { .. })) => Settle::Escalate {
-            reason: stop.to_string(),
-        },
+        Err(stop @ Stop::Broken(Error::StartMissing { .. } | Error::TreesMixed { .. })) => {
+            Settle::Escalate {
+                reason: stop.to_string(),
+            }
+        }
         Err(stop @ (Stop::Broken(_) | Stop::CalledOff { .. })) => Settle::Release {
             reason: stop.to_string(),
         },
@@ -104,6 +107,7 @@ impl Settled {
             Err(Stop::CalledOff { .. }) => "called_off",
             Err(Stop::Suspended { .. }) => "suspended",
             Err(Stop::WaitRefused { .. }) => "wait_refused",
+            Err(Stop::ChildRefused { .. }) => "child_refused",
         }
     }
 }

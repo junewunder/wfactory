@@ -447,6 +447,13 @@ pub(crate) fn path_between(
     for (unit, on) in needs {
         edges.entry(UnitId(unit)).or_default().push(UnitId(on));
     }
+    let filed: Vec<(i64, i64)> = conn
+        .prepare("SELECT parent, unit FROM child")?
+        .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
+        .collect::<Result<_, _>>()?;
+    for (parent, child) in filed {
+        edges.entry(UnitId(parent)).or_default().push(UnitId(child));
+    }
     let mut came_from: BTreeMap<UnitId, UnitId> = BTreeMap::new();
     let mut seen = BTreeSet::from([from]);
     let mut queue = VecDeque::from([from]);
