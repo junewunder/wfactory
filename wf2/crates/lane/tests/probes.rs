@@ -29,6 +29,21 @@ fn waiter(cx: &mut Cx<'_>, unit: &tracker::Unit) -> Result<Outcome, Stop> {
     })
 }
 
+fn files_a_child_needing_a_typo(cx: &mut Cx<'_>, _: &tracker::Unit) -> Result<Outcome, Stop> {
+    cx.add_unit(
+        "later",
+        &NewUnit {
+            title: "use the fix",
+            kind: "finisher",
+            needs: &[probe("upstream-fixd", "bug-12")],
+            ..NewUnit::default()
+        },
+    )?;
+    Ok(Outcome::Finished {
+        note: String::from("filed"),
+    })
+}
+
 fn finisher(_: &mut Cx<'_>, _: &tracker::Unit) -> Result<Outcome, Stop> {
     Ok(Outcome::Finished {
         note: String::from("nothing to do"),
@@ -72,7 +87,8 @@ fn work(harness: &Harness, probes: &[Probe]) -> Vec<lane::Settled> {
         &mut setup,
         &Programs::new()
             .with("waiter", waiter)
-            .with("finisher", finisher),
+            .with("finisher", finisher)
+            .with("files", files_a_child_needing_a_typo),
         Mode::UntilEmpty,
     )
     .unwrap()
@@ -264,4 +280,23 @@ fn a_wait_on_a_probe_no_probe_is_registered_under_is_refused_naming_the_register
         ),
         "{note}"
     );
+}
+
+#[test]
+fn a_child_filed_needing_a_probe_no_probe_is_registered_under_is_refused() {
+    let harness = Harness::new();
+    let parent = add(
+        &harness,
+        "file the follow-up",
+        "files",
+        &Plan::default(),
+        &[],
+    );
+    work(&harness, &registered("upstream-fixed", never));
+    assert_eq!(unit(&harness, parent).state, State::Stuck);
+    let filed: i64 = harness
+        .sql()
+        .query_row("SELECT count(*) FROM unit", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(filed, 1, "no child was filed");
 }

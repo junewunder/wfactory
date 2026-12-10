@@ -349,4 +349,12 @@ fn a_need_on_a_probe_is_refused_unless_registered_and_its_error_or_detail_shows_
     );
     let claimed = checkout.json(&["tracker", "claim", "--holder", "a"]);
     assert_eq!(claimed["unit"]["id"], 2, "{claimed}");
+    let refused = checkout.run(&["tracker", "need", "3", "probe:registry-had:foo@2.0"]);
+    assert!(!refused.status.success(), "{refused:?}");
+    assert!(
+        text(&refused)
+            .1
+            .contains("this factory registers registry-has"),
+        "{refused:?}"
+    );
 }

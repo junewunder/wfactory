@@ -129,6 +129,28 @@ fn due(probed: &Probed, every: SignedDuration, now: Timestamp) -> bool {
     }
 }
 
+pub const STILL_BEING_ASKED: &str = "it was still being asked when the run that asked it was stopped: a probe answers in seconds, and one that takes longer is asked again only after its interval";
+
+fn last_asked(probed: &Probed) -> Option<Timestamp> {
+    match probed {
+        Probed::NotYet { checked_at } | Probed::CouldNotTell { checked_at, .. } => {
+            Some(*checked_at)
+        }
+        Probed::Met { met_at, .. } => Some(*met_at),
+        Probed::NotYetChecked => None,
+    }
+}
+
+fn mark_asking(conn: &Connection, name: &str, arg: &str, now: Timestamp) -> Result<(), Error> {
+    conn.execute(
+        "INSERT INTO probe (name, arg, checked_at, error) VALUES (?1, ?2, ?3, ?4)
+         ON CONFLICT (name, arg) DO UPDATE SET checked_at = excluded.checked_at, error = excluded.error
+         WHERE probe.met_at IS NULL",
+        params![name, arg, now.as_millisecond(), STILL_BEING_ASKED],
+    )?;
+    Ok(())
+}
+
 fn record(
     conn: &Connection,
     name: &str,
@@ -214,11 +236,19 @@ impl<'store> Probes<'store> {
         clock: &dyn Fn() -> Timestamp,
     ) -> Result<Vec<ProbeRan>, Error> {
         let mut ran = Vec::new();
+        let mut wanted = Vec::new();
         for (name, arg) in self.wanted()? {
             let before = probed(self.store.sql(), &name, &arg)?;
+            wanted.push((last_asked(&before), name, arg, before));
+        }
+        wanted.sort_by(|one, other| (one.0, &one.1, &one.2).cmp(&(other.0, &other.1, &other.2)));
+        for (_, name, arg, before) in wanted {
             let registered = probes.iter().find(|probe| probe.name == name);
             let said = match registered {
                 Some(probe) if due(&before, probe.every, clock()) => {
+                    let change = self.store.change()?;
+                    mark_asking(change.sql(), &name, &arg, clock())?;
+                    change.commit()?;
                     let span = tracing::info_span!("probe", probe = name, arg);
                     span.in_scope(|| {
                         catch_unwind(AssertUnwindSafe(|| (probe.check)(&arg)))

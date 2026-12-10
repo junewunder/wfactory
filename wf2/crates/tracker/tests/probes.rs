@@ -96,8 +96,8 @@ fn a_unit_needing_a_probe_is_skipped_until_the_probe_says_met_then_claimed_and_t
         "the unit needing the probe is skipped"
     );
     assert!(
-        matches!(claim(&db, at(1)), Err(Wait::Blocked { in_flight, .. }) if in_flight >= 1),
-        "a unit waiting on a probe can still move without the owner, so lanes keep polling"
+        matches!(claim(&db, at(1)), Err(Wait::Blocked { in_flight: 2, .. })),
+        "the claimed unit and the unit waiting on a probe can both still move without the owner, so lanes keep polling"
     );
     let first = run_at(&db, &probes, at(2));
     assert_eq!(first.len(), 1);
@@ -197,7 +197,7 @@ fn after_releases_a_unit_at_its_time_and_not_before() {
     let tonight = at(3600);
     let later = add(&db, "run the nightly score", &[On::Time(tonight)]);
     assert!(
-        matches!(claim(&db, at(10)), Err(Wait::Blocked { in_flight, .. }) if in_flight >= 1),
+        matches!(claim(&db, at(10)), Err(Wait::Blocked { in_flight: 1, .. })),
         "a unit waiting on the clock is not waiting on the owner"
     );
     let needs = Tracker::new(&mut db.store()).needs(later, at(10)).unwrap();
@@ -260,4 +260,56 @@ fn a_probe_name_no_probe_is_registered_under_is_refused_naming_the_registered_on
         "{refused}"
     );
     assert!(tracker::refuse_unregistered(&[On::Unit(UnitId(1))], &[]).is_ok());
+}
+
+static ASKED_DB: std::sync::Mutex<Option<std::path::PathBuf>> = std::sync::Mutex::new(None);
+static ASKED_ORDER: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+
+fn notes_what_it_finds_while_asked(arg: &str) -> Result<Option<String>, String> {
+    let path = ASKED_DB.lock().unwrap().clone().unwrap();
+    let found: (Option<String>, Option<i64>) = rusqlite::Connection::open(path)
+        .unwrap()
+        .query_row(
+            "SELECT error, checked_at FROM probe WHERE name = 'slow' AND arg = ?1",
+            [arg],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .unwrap();
+    assert_eq!(
+        found.0.as_deref(),
+        Some(tracker::STILL_BEING_ASKED),
+        "a probe stopped while it is asked leaves this behind, and is not due again before its interval"
+    );
+    assert!(found.1.is_some());
+    ASKED_ORDER.lock().unwrap().push(arg.to_owned());
+    Ok(None)
+}
+
+#[test]
+fn a_probe_being_asked_says_so_and_the_least_recently_asked_goes_first() {
+    let db = Db::new();
+    *ASKED_DB.lock().unwrap() = Some(db.path.clone());
+    let probes = registered("slow", notes_what_it_finds_while_asked);
+    add(&db, "first", &[probe("slow", "a")]);
+    run_at(&db, &probes, at(1));
+    add(&db, "second", &[probe("slow", "b")]);
+    run_at(&db, &probes, at(1) + EVERY);
+    assert_eq!(
+        *ASKED_ORDER.lock().unwrap(),
+        vec!["a", "b", "a"],
+        "b was never asked, so it goes before a; a probe that hangs past the run's end cannot starve the ones after it"
+    );
+    let needs = Tracker::new(&mut db.store())
+        .needs(UnitId(1), at(1) + EVERY)
+        .unwrap();
+    assert!(
+        matches!(
+            &needs[0].on,
+            tracker::Needed::Probe {
+                probed: Probed::NotYet { .. },
+                ..
+            }
+        ),
+        "the answer replaces the note that it was being asked: {needs:?}"
+    );
 }

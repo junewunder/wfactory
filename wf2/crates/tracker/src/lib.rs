@@ -31,7 +31,7 @@ pub use crate::children::{
     ADD_UNIT_STEP, AddUnitInput, Child, Filed, Parent, children, file_child, parent_of,
 };
 pub use crate::error::Error;
-pub use crate::probes::{Probe, ProbeFn, ProbeRan, Probes, refuse_unregistered};
+pub use crate::probes::{Probe, ProbeFn, ProbeRan, Probes, STILL_BEING_ASKED, refuse_unregistered};
 pub use crate::questions::answers;
 pub use crate::runs::{
     DEFAULT_GRACE, LANE_HOLDER_PREFIX, LeftDown, Opened, Run, RunId, Runs, StopsClaiming, Up,

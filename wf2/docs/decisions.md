@@ -368,4 +368,4 @@ A wait still keeps no row of its own: what a unit waits on is its step's input. 
 
 ## Probes run in a built-in scheduled function, and a polling lane runs those
 
-So a probe gets what a scheduled function has: one lane at a time, its own process, stopped past its interval, so a probe that hangs holds no lane. It runs at the shortest probe's interval and asks each probe no more often than its own. A lane polling a queue that only a probe or a time can move would never reach the loop that runs scheduled functions, so a lane runs whatever is due between polls.
+So a probe gets what a scheduled function has: one lane at a time, its own process, stopped past its interval, so a probe that hangs holds no lane. It runs at the shortest probe's interval and asks each probe no more often than its own, least recently asked first. A probe is marked as being asked before it is, so one stopped mid-answer shows that in `tracker show` and waits its interval instead of starving the probes after it. A lane polling a queue that only a probe or a time can move would never reach the loop that runs scheduled functions, so a lane runs whatever is due between polls.
