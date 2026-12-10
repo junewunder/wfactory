@@ -7,21 +7,24 @@ use std::time::Duration;
 use wait_timeout::ChildExt;
 
 #[derive(Debug, thiserror::Error)]
-pub enum GitError {
-    #[error("cannot run git {args} in {}: {source}", dir.display())]
+pub enum ToolError {
+    #[error("cannot run {program} {args} in {}: {source}", dir.display())]
     Spawn {
+        program: String,
         args: String,
         dir: PathBuf,
         source: std::io::Error,
     },
-    #[error("git {args} in {} gave no answer within {limit:?}", dir.display())]
+    #[error("{program} {args} in {} gave no answer within {limit:?}", dir.display())]
     TimedOut {
+        program: String,
         args: String,
         dir: PathBuf,
         limit: Duration,
     },
-    #[error("git {args} in {} failed with {code}: {stderr}", dir.display())]
+    #[error("{program} {args} in {} failed with {code}: {stderr}", dir.display())]
     Failed {
+        program: String,
         args: String,
         dir: PathBuf,
         code: String,
@@ -50,7 +53,7 @@ pub const AUTHOR: [&str; 6] = [
 ];
 
 impl Git {
-    pub fn ran(&self, dir: &Path, args: &[&str]) -> Result<Ran, GitError> {
+    pub fn ran(&self, dir: &Path, args: &[&str]) -> Result<Ran, ToolError> {
         let mut tries = 1;
         loop {
             let ran = self.ran_once(dir, args)?;
@@ -63,47 +66,19 @@ impl Git {
         }
     }
 
-    fn ran_once(&self, dir: &Path, args: &[&str]) -> Result<Ran, GitError> {
-        let shown = args.join(" ");
-        let mut child = Command::new("git")
-            .args(args)
-            .current_dir(dir)
-            .env("GIT_TERMINAL_PROMPT", "0")
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .map_err(|source| GitError::Spawn {
-                args: shown.clone(),
-                dir: dir.to_path_buf(),
-                source,
-            })?;
-        let stdout = drain(child.stdout.take());
-        let stderr = drain(child.stderr.take());
-        let timed_out = || GitError::TimedOut {
-            args: shown.clone(),
-            dir: dir.to_path_buf(),
-            limit: self.limit,
-        };
-        let status = match child.wait_timeout(self.limit) {
-            Ok(Some(status)) => status,
-            Ok(None) | Err(_) => {
-                let _ = child.kill();
-                let _ = child.wait();
-                return Err(timed_out());
-            }
-        };
-        let collect = |receiver: mpsc::Receiver<String>| receiver.recv_timeout(self.limit);
-        let ran = Ran {
-            code: status.code(),
-            stdout: collect(stdout).map_err(|_| timed_out())?,
-            stderr: collect(stderr).map_err(|_| timed_out())?,
-        };
-        tracing::debug!(name: "git.run", args = shown, dir = %dir.display(), code = ran.code, "git.run");
+    fn ran_once(&self, dir: &Path, args: &[&str]) -> Result<Ran, ToolError> {
+        let ran = ran_with_limit(
+            Path::new("git"),
+            dir,
+            args,
+            self.limit,
+            &[("GIT_TERMINAL_PROMPT", "0")],
+        )?;
+        tracing::debug!(name: "git.run", args = args.join(" "), dir = %dir.display(), code = ran.code, "git.run");
         Ok(ran)
     }
 
-    pub fn run(&self, dir: &Path, args: &[&str]) -> Result<String, GitError> {
+    pub fn run(&self, dir: &Path, args: &[&str]) -> Result<String, ToolError> {
         let ran = self.ran(dir, args)?;
         if ran.code == Some(0) {
             Ok(ran.stdout.trim_end().to_owned())
@@ -112,7 +87,7 @@ impl Git {
         }
     }
 
-    pub fn rebasing(&self, dir: &Path) -> Result<bool, GitError> {
+    pub fn rebasing(&self, dir: &Path) -> Result<bool, ToolError> {
         for state in ["rebase-merge", "rebase-apply"] {
             let path = PathBuf::from(self.run(dir, &["rev-parse", "--git-path", state])?);
             if dir.join(path).exists() {
@@ -122,21 +97,21 @@ impl Git {
         Ok(false)
     }
 
-    pub fn head(&self, dir: &Path) -> Result<String, GitError> {
+    pub fn head(&self, dir: &Path) -> Result<String, ToolError> {
         self.run(dir, &["rev-parse", "HEAD"])
     }
 
-    pub fn is_clean(&self, dir: &Path) -> Result<bool, GitError> {
+    pub fn is_clean(&self, dir: &Path) -> Result<bool, ToolError> {
         Ok(self.run(dir, &["status", "--porcelain"])?.is_empty())
     }
 
-    pub fn restore(&self, dir: &Path, commit: &str) -> Result<(), GitError> {
+    pub fn restore(&self, dir: &Path, commit: &str) -> Result<(), ToolError> {
         self.run(dir, &["reset", "-q", "--hard", commit])?;
         self.run(dir, &["clean", "-q", "-f", "-d"])?;
         Ok(())
     }
 
-    pub fn commit_all(&self, dir: &Path, message: &str) -> Result<bool, GitError> {
+    pub fn commit_all(&self, dir: &Path, message: &str) -> Result<bool, ToolError> {
         if self.is_clean(dir)? {
             return Ok(false);
         }
@@ -155,8 +130,13 @@ pub fn held_by_another_git(stderr: &str) -> bool {
     stderr.contains(".lock': File exists") || stderr.contains("cannot lock ref")
 }
 
-pub fn failed(dir: &Path, args: &[&str], ran: &Ran) -> GitError {
-    GitError::Failed {
+pub fn failed(dir: &Path, args: &[&str], ran: &Ran) -> ToolError {
+    failed_running("git", dir, args, ran)
+}
+
+pub fn failed_running(program: &str, dir: &Path, args: &[&str], ran: &Ran) -> ToolError {
+    ToolError::Failed {
+        program: program.to_owned(),
         args: args.join(" "),
         dir: dir.to_path_buf(),
         code: ran.code.map_or_else(
@@ -165,6 +145,53 @@ pub fn failed(dir: &Path, args: &[&str], ran: &Ran) -> GitError {
         ),
         stderr: ran.stderr.trim().to_owned(),
     }
+}
+
+pub fn ran_with_limit(
+    program: &Path,
+    dir: &Path,
+    args: &[&str],
+    limit: Duration,
+    env: &[(&str, &str)],
+) -> Result<Ran, ToolError> {
+    let shown = args.join(" ");
+    let name = program.display().to_string();
+    let mut child = Command::new(program)
+        .args(args)
+        .current_dir(dir)
+        .envs(env.iter().copied())
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|source| ToolError::Spawn {
+            program: name.clone(),
+            args: shown.clone(),
+            dir: dir.to_path_buf(),
+            source,
+        })?;
+    let stdout = drain(child.stdout.take());
+    let stderr = drain(child.stderr.take());
+    let timed_out = || ToolError::TimedOut {
+        program: name.clone(),
+        args: shown.clone(),
+        dir: dir.to_path_buf(),
+        limit,
+    };
+    let status = match child.wait_timeout(limit) {
+        Ok(Some(status)) => status,
+        Ok(None) | Err(_) => {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(timed_out());
+        }
+    };
+    let collect = |receiver: mpsc::Receiver<String>| receiver.recv_timeout(limit);
+    Ok(Ran {
+        code: status.code(),
+        stdout: collect(stdout).map_err(|_| timed_out())?,
+        stderr: collect(stderr).map_err(|_| timed_out())?,
+    })
 }
 
 fn drain(pipe: Option<impl Read + Send + 'static>) -> mpsc::Receiver<String> {

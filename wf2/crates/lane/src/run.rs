@@ -12,6 +12,7 @@ pub enum Settle {
     HandedOff { note: String },
     Release { reason: String },
     Escalate { reason: String },
+    SetAside { note: String },
     Suspended { on: String },
     Nothing,
 }
@@ -43,6 +44,9 @@ pub fn settle_of(ended: &Result<Outcome, Stop>) -> Settle {
         },
         Ok(Outcome::Finished { note }) => Settle::Finish {
             note: format!("finished: {note}"),
+        },
+        Ok(Outcome::SetAside { note }) => Settle::SetAside {
+            note: format!("set aside: {note}"),
         },
         Err(Stop::ClaimLost | Stop::Recalled) => Settle::Nothing,
         Err(Stop::Suspended { on }) => Settle::Suspended { on: on.clone() },
@@ -96,6 +100,7 @@ impl Settled {
             Ok(Outcome::Cant { .. }) => "cant",
             Ok(Outcome::Needs { .. }) => "needs",
             Ok(Outcome::Finished { .. }) => "finished",
+            Ok(Outcome::SetAside { .. }) => "set_aside",
             Err(Stop::ClaimLost) => "claim_lost",
             Err(Stop::Recalled) => "recalled",
             Err(Stop::Diverged { .. }) => "diverged",
@@ -181,6 +186,9 @@ pub fn run(setup: &mut Setup<'_>, program: Program, claim: &Claim) -> Settled {
         Settle::Escalate { reason } => tracker
             .escalate(unit.id, claim.attempt, reason, now)
             .map(Some),
+        Settle::SetAside { note } => tracker
+            .set_aside(unit.id, claim.attempt, note, now)
+            .map(Some),
         Settle::HandedOff { .. } | Settle::Suspended { .. } | Settle::Nothing => Ok(None),
     }
     .map_err(Error::from);
@@ -249,6 +257,7 @@ fn keep_left_work(
     let how = match settle_of(ended) {
         Settle::Finish { note } | Settle::HandedOff { note } => note,
         Settle::Release { reason } | Settle::Escalate { reason } => reason,
+        Settle::SetAside { note } => note,
         Settle::Suspended { .. } | Settle::Nothing => return Ok(()),
     };
     let git = Git {
@@ -327,6 +336,14 @@ mod tests {
                 },
             ),
             (Err(Stop::ClaimLost), Settle::Nothing),
+            (
+                Ok(Outcome::SetAside {
+                    note: text("the owner closed it"),
+                }),
+                Settle::SetAside {
+                    note: text("set aside: the owner closed it"),
+                },
+            ),
             (
                 Err(Stop::Broken(crate::Error::StartMissing {
                     unit: tracker::UnitId(3),

@@ -535,11 +535,7 @@ mod tests {
     }
 
     fn probe(name: &str, every: SignedDuration) -> tracker::Probe {
-        tracker::Probe {
-            name: name.to_owned(),
-            every,
-            check: never,
-        }
+        tracker::Probe::new(name, every, never)
     }
 
     #[test]

@@ -428,12 +428,7 @@ fn keeps_finished_work(
 }
 
 fn landed(store: &Store, unit: UnitId) -> Result<bool, Error> {
-    Ok(store.sql().query_row(
-        "SELECT EXISTS (SELECT 1 FROM effect WHERE unit = ?1 AND kind = 'push'
-           AND json_extract(result, '$.push') = 'landed')",
-        [unit.0],
-        |row| row.get(0),
-    )?)
+    Ok(tracker::landed_commit(store.sql(), unit)?.is_some())
 }
 
 fn open_sessions(store: &Store) -> Result<BTreeSet<i64>, Error> {
@@ -493,7 +488,13 @@ pub fn work(setup: &mut Setup<'_>, programs: &Programs, mode: Mode) -> Result<Ve
     let _entered = span.enter();
     crate::old_spelling::refuse_work_under_the_old_spelling(setup)?;
     let mut settled = Vec::new();
+    let mut asked_before_stopping = false;
+    let mut worked_when_asked = 0;
     loop {
+        if settled.len() != worked_when_asked {
+            asked_before_stopping = false;
+            worked_when_asked = settled.len();
+        }
         expire_lapsed(setup)?;
         hand_back_held_outside_labels(setup)?;
         tidy(setup)?;
@@ -584,11 +585,37 @@ pub fn work(setup: &mut Setup<'_>, programs: &Programs, mode: Mode) -> Result<Ve
             (Err(Wait::Empty), Mode::Forever { idle }) => setup.clock.sleep(idle),
             (Err(Wait::QueueFull), Mode::Forever { idle }) => {
                 tracing::info!(name: "lane.queue_full", holder = setup.settings.holder, "lane.queue_full");
-                setup.clock.sleep(idle);
+                poll_after(setup, idle);
+            }
+            (
+                Err(
+                    Wait::QueueFullOnTheOwner { .. }
+                    | Wait::Blocked { in_flight: 0, .. }
+                    | Wait::Waiting { moving: 0, .. },
+                ),
+                Mode::Once | Mode::UntilEmpty,
+            ) if !asked_before_stopping => {
+                asked_before_stopping = true;
+                if let Some(between) = setup.between_polls {
+                    between(setup.store);
+                }
+            }
+            (Err(wait @ Wait::QueueFullOnTheOwner { .. }), Mode::Forever { idle }) => {
+                tracing::info!(name: "lane.queue_full", holder = setup.settings.holder, waits = %wait, "lane.queue_full");
+                poll_after(setup, idle);
+            }
+            (Err(wait @ Wait::QueueFullOnTheOwner { .. }), Mode::Once | Mode::UntilEmpty) => {
+                tracing::info!(
+                    name: "lane.blocked_on_owner",
+                    holder = setup.settings.holder,
+                    waits = %wait,
+                    "lane.blocked_on_owner"
+                );
+                return Ok(settled);
             }
             (Err(Wait::QueueFull), Mode::Once | Mode::UntilEmpty) => {
                 tracing::info!(name: "lane.queue_full", holder = setup.settings.holder, "lane.queue_full");
-                setup.clock.sleep(setup.settings.poll);
+                poll_after(setup, setup.settings.poll);
             }
             (Err(wait @ Wait::Blocked { .. }), Mode::Forever { idle }) => {
                 tracing::info!(name: "lane.blocked", holder = setup.settings.holder, waits = %wait, "lane.blocked");

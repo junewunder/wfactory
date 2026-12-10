@@ -208,6 +208,9 @@ pub struct Claim {
 pub enum Wait {
     Empty,
     QueueFull,
+    QueueFullOnTheOwner {
+        on_the_owner: Vec<String>,
+    },
     Blocked {
         in_flight: u32,
         open_questions: Vec<Asking>,
@@ -231,6 +234,11 @@ impl Display for Wait {
             Wait::QueueFull => write!(
                 f,
                 "the landing queue is full: units wait until the lander takes some"
+            ),
+            Wait::QueueFullOnTheOwner { on_the_owner } => write!(
+                f,
+                "the landing queue is full, and only the owner can empty it: {}",
+                on_the_owner.join("; ")
             ),
             Wait::Blocked {
                 in_flight: 0,
@@ -370,6 +378,16 @@ pub enum On {
     Job(JobId),
     Probe { name: String, arg: String },
     Time(Timestamp),
+}
+
+impl On {
+    pub fn waits_on_the_owner(&self) -> bool {
+        match self {
+            On::Question(_) => true,
+            On::Probe { name, .. } => crate::probes::waits_on_the_owner(name),
+            On::Unit(_) | On::Job(_) | On::Time(_) => false,
+        }
+    }
 }
 
 pub const JOB_PREFIX: &str = "job:";

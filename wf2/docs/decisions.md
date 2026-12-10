@@ -397,3 +397,27 @@ The lane decides which of a session's jobs to keep the moment the session ends, 
 ## A job still running is not started again under its name
 
 A job takes no arguments, so a second run beside the first would be the same command twice in one tree, each writing over the other. A session that lost track of its job gets the running one's id back instead.
+
+## A unit can land through a GitHub pull request, and waits inside its claim for the merge
+
+Designed with the owner. GitHub's CI is the landing check and its merge the push, so these units need no lander and neither the unit's machine nor the lander changed. A failed check or a requested change is fixed by another session, and sessions run only inside a claim, so the unit waits, not a landing. It waits on a probe whose argument is the number and the head commit: a met probe stays met, so every push waits on a new row. It lands with the commit GitHub reports, never by `merge-base`: a squash is not the commit pushed. A fix starts from the branch as pushed, keeping an owner's commits. GitHub only, until a second forge.
+
+## `gh` runs as git does, and a probe's check is a closure
+
+A subprocess with a time limit, faked in tests by a script holding the pull request's state, so no test calls GitHub. The harness's probe must carry which `gh` to run and in which checkout, which a plain function pointer could not.
+
+## Who merges is the probe's name, and an `owner-` probe waits on the owner
+
+The probe is `pr` when the factory merges and `owner-pr` when the owner does. A probe only the owner can move is like an open question: a lane run until empty stops when only such waits are left, and `tracker list` shows them. The rule stays generic and needs no column, since what a unit waits on is still its wait step's input alone. A lane run until empty asks what is due once before it stops on the owner, so a merge made while no lane ran is read on the next run. The unit ends only on "merged": the factory's merge step counts one someone merged first as landed.
+
+## A pull request's conflict is merged, not rebased
+
+The branch is shared with the owner, who may push to it. A rebase needs a force push that can drop their commit; merging the branch it lands on keeps every push a fast-forward, as a landing's is, and a squash merge flattens the history anyway. A merge that conflicts is left in the tree with its markers for a session to resolve.
+
+## A program sets its unit aside by letting go of its claim and parking it, in one transaction
+
+A closed pull request is the owner putting the work aside, and the unit should wait for them, not be retried or reported stuck. The machine has no edge from claimed to parked, and adding one would be a second way to say what release then park already say: `Outcome::SetAside` writes both transitions together, so no crash leaves the unit queued between them.
+
+## Units waiting on an open pull request count toward the cap of ten waiting to land
+
+They are work waiting to land, as a handed-off candidate is, and the cap exists so that work does not pile up behind a slow landing: an owner slow to merge is one. A lane run until empty whose queue is full only of pull requests the owner is to merge stops, as it does on an open question; a lane whose queue is full runs what is due between polls, so the probes that will empty it are asked.

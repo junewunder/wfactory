@@ -60,11 +60,7 @@ fn probe(name: &str, arg: &str) -> On {
 }
 
 fn registered(name: &str, check: ProbeFn) -> Vec<Probe> {
-    vec![Probe {
-        name: name.to_owned(),
-        every: EVERY,
-        check,
-    }]
+    vec![Probe::new(name, EVERY, check)]
 }
 
 fn run_at(db: &Db, probes: &[Probe], now: Timestamp) -> Vec<tracker::ProbeRan> {

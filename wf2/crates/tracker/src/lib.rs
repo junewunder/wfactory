@@ -31,7 +31,10 @@ pub use crate::children::{
     ADD_UNIT_STEP, AddUnitInput, Child, Filed, Parent, children, file_child, parent_of,
 };
 pub use crate::error::Error;
-pub use crate::probes::{Probe, ProbeFn, ProbeRan, Probes, STILL_BEING_ASKED, refuse_unregistered};
+pub use crate::probes::{
+    OWNER_PROBE_PREFIX, Probe, ProbeCheck, ProbeFn, ProbeRan, Probes, STILL_BEING_ASKED,
+    refuse_unregistered, waits_on_the_owner,
+};
 pub use crate::questions::{
     Asked, answers, ask_in_session, asked_in, insert_question, load_question, log_question_added,
     past_answers, same_question,
@@ -53,8 +56,8 @@ pub use crate::types::{
     is_probe_name, is_question_name,
 };
 pub use crate::waits::{
-    Resume, StalledIn, Standing, Stands, WAIT_STEP, WaitInput, Waiting, Woke, refuse_wait_cycle,
-    resolve_wait, wait_of,
+    Resume, StalledIn, Standing, Stands, WAIT_STEP, WaitInput, Waiting, Woke, landed_commit,
+    refuse_wait_cycle, resolve_wait, wait_of,
 };
 
 pub const DEFAULT_MAX_ATTEMPTS: u32 = 3;
@@ -246,19 +249,15 @@ impl<'store> Tracker<'store> {
         } else {
             0
         };
-        let waiting: i64 = change.sql().query_row(
-            &format!(
-                "SELECT count(*) FROM unit WHERE state IN ('ready_to_land', 'landing', 'recalling') AND NOT {WAITING_ON_BROKEN_BASE}"
-            ),
-            [],
-            |row| row.get(0),
-        )?;
+        let waiting = waiting_to_land(change.sql())?;
         let outcome = match next {
             None if wont_fit > 0 => Err(Wait::NothingFits {
                 queued: u32::try_from(wont_fit).unwrap_or(u32::MAX),
             }),
             None => Err(blocked_or_empty(change.sql(), &only, &not, now)?),
-            Some(_) if waiting >= i64::from(queue_cap) => Err(Wait::QueueFull),
+            Some(_) if waiting.len() >= usize::try_from(queue_cap).unwrap_or(usize::MAX) => {
+                Err(queue_full(change.sql(), &waiting, now)?)
+            }
             Some(id) => {
                 let hold = Hold {
                     holder: holder.to_owned(),
@@ -360,6 +359,37 @@ impl<'store> Tracker<'store> {
         now: Timestamp,
     ) -> Result<Unit, Error> {
         self.hand_back(id, attempt, |_, _| Ok(Event::Escalate), reason, now)
+    }
+
+    pub fn set_aside(
+        &mut self,
+        id: UnitId,
+        attempt: u32,
+        note: &str,
+        now: Timestamp,
+    ) -> Result<Unit, Error> {
+        let mut change = self.begin()?;
+        let (unit, holder) = fenced(change.sql(), id, attempt)?;
+        apply(
+            &mut change,
+            unit.id,
+            Event::Release,
+            &holder,
+            note,
+            now,
+            Keeps::Nothing,
+        )?;
+        let unit = apply(
+            &mut change,
+            unit.id,
+            Event::Park,
+            &holder,
+            note,
+            now,
+            Keeps::Nothing,
+        )?;
+        change.commit()?;
+        Ok(unit)
     }
 
     fn hand_back(
@@ -775,6 +805,41 @@ pub(crate) const TAKEN: &str = "(json_array_length(:only) = 0 OR id IN (SELECT u
 const FITS: &str = "kind NOT IN (SELECT value FROM json_each(:too_long))";
 
 const QUEUE_ORDER: &str = "priority DESC, id";
+
+pub const PULL_REQUEST_STEP: &str = "pull_request";
+pub const PULL_REQUEST_LANDED_STEP: &str = "pull_request_landed";
+
+fn waiting_to_land(conn: &Connection) -> Result<Vec<UnitId>, Error> {
+    Ok(conn
+        .prepare(&format!(
+            "SELECT id FROM unit WHERE (state IN ('ready_to_land', 'landing', 'recalling') AND NOT {WAITING_ON_BROKEN_BASE})
+               OR (state IN ('claimed', 'waiting') AND EXISTS (SELECT 1 FROM effect WHERE effect.unit = unit.id
+                   AND effect.attempt = unit.attempt AND effect.kind = ?1 AND effect.result IS NOT NULL))
+             ORDER BY id"
+        ))?
+        .query_map(params![PULL_REQUEST_STEP], |row| row.get(0).map(UnitId))?
+        .collect::<Result<_, _>>()?)
+}
+
+fn queue_full(conn: &Connection, waiting: &[UnitId], now: Timestamp) -> Result<Wait, Error> {
+    let moving = moving_without_the_owner(conn, now)?;
+    if waiting.iter().any(|unit| moving.contains(unit)) {
+        return Ok(Wait::QueueFull);
+    }
+    let mut on_the_owner = Vec::new();
+    for unit in waiting {
+        if let Some(waits) = waits::wait_of(conn, *unit, now)? {
+            on_the_owner.extend(
+                waits
+                    .things
+                    .iter()
+                    .filter(|thing| !thing.stands.ended())
+                    .map(|thing| format!("unit {unit}: {}", thing.for_the_owner())),
+            );
+        }
+    }
+    Ok(Wait::QueueFullOnTheOwner { on_the_owner })
+}
 
 fn blocked_or_empty(
     conn: &Connection,

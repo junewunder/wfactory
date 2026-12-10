@@ -95,11 +95,7 @@ fn work(harness: &Harness, probes: &[Probe]) -> Vec<lane::Settled> {
 }
 
 fn registered(name: &str, check: ProbeFn) -> Vec<Probe> {
-    vec![Probe {
-        name: name.to_owned(),
-        every: EVERY,
-        check,
-    }]
+    vec![Probe::new(name, EVERY, check)]
 }
 
 fn unit(harness: &Harness, id: UnitId) -> tracker::Unit {
