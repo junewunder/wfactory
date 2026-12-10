@@ -135,6 +135,32 @@ fn tidy(harness: &Harness, watched: &mut lane::Watched) -> lane::Tidied {
     tidied
 }
 
+fn stopped_before_it_settled(harness: &Harness, job: JobId, unit: UnitId) {
+    let score = job;
+    let order: Vec<(String, String)> = harness
+        .sql()
+        .prepare(
+            "SELECT machine, event FROM transition
+             WHERE (machine = 'job' AND subject = ?1 AND event IN ('stop', 'gone'))
+                OR (machine = 'unit' AND subject = ?2 AND event = 'finish')
+             ORDER BY id",
+        )
+        .unwrap()
+        .query_map([score.0, unit.0], |row| Ok((row.get(0)?, row.get(1)?)))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap();
+    assert_eq!(
+        order,
+        [
+            (String::from("job"), String::from("stop")),
+            (String::from("job"), String::from("gone")),
+            (String::from("unit"), String::from("finish"))
+        ],
+        "the job was stopped and had ended before the unit settled"
+    );
+}
+
 fn running() -> Observed {
     Observed::Running { pid: 7 }
 }
@@ -260,27 +286,7 @@ fn two_started_jobs_run_at_once_and_a_wait_on_both_wakes_when_the_first_ends_and
             String::from(lane::PROGRAM_ENDED)
         )]
     );
-    let order: Vec<(String, String)> = harness
-        .sql()
-        .prepare(
-            "SELECT machine, event FROM transition
-             WHERE (machine = 'job' AND subject = ?1 AND event = 'stop')
-                OR (machine = 'unit' AND subject = ?2 AND event = 'finish')
-             ORDER BY id",
-        )
-        .unwrap()
-        .query_map([score.id.0, unit.0], |row| Ok((row.get(0)?, row.get(1)?)))
-        .unwrap()
-        .collect::<Result<_, _>>()
-        .unwrap();
-    assert_eq!(
-        order,
-        [
-            (String::from("job"), String::from("stop")),
-            (String::from("unit"), String::from("finish"))
-        ],
-        "the job was stopped before the unit settled"
-    );
+    stopped_before_it_settled(&harness, score.id, unit);
 }
 
 #[test]
@@ -307,6 +313,7 @@ fn a_job_still_running_when_its_program_ends_without_waiting_is_stopped() {
             String::from(lane::PROGRAM_ENDED)
         )]
     );
+    stopped_before_it_settled(&harness, score.id, unit);
 }
 
 #[test]

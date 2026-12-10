@@ -2,7 +2,7 @@ use tracker::{Claim, Tracker, Unit, UnitId};
 
 use crate::git::Git;
 use crate::session::left_work_message;
-use crate::start::stop_started_jobs_of;
+use crate::start::StopAndWait;
 use crate::workspace::{hold_trees, is_work_tree_root, remove_work_tree};
 use crate::{Cx, Error, Outcome, Program, Setup, Stop, unit_branch, work_tree};
 
@@ -131,9 +131,15 @@ pub fn run(setup: &mut Setup<'_>, program: Program, claim: &Claim) -> Settled {
         }
     };
     if !matches!(ended, Err(Stop::Suspended { .. })) {
-        let now = setup.clock.now();
-        if let Err(error) = stop_started_jobs_of(setup.store, setup.os, unit.id, claim.attempt, now)
-        {
+        let stopped = StopAndWait {
+            store: setup.store,
+            os: setup.os,
+            clock: setup.clock,
+            poll: setup.settings.poll,
+            stop_timeout: setup.settings.stop_timeout,
+        }
+        .started_jobs_of(unit.id, claim.attempt);
+        if let Err(error) = stopped {
             tracing::warn!(
                 name: "run.started_jobs_not_stopped",
                 unit = unit.id.0,

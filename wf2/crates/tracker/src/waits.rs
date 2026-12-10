@@ -116,18 +116,16 @@ impl Display for Stands {
             Stands::JobEnded {
                 past_its_limit: Some(limit),
                 output,
+                ending,
                 ..
-            } => write!(
+            } if !matches!(ending.ended, jobs::Ended::Exited { .. }) => write!(
                 f,
                 "ran past its limit of {limit:#}, output in {}",
                 output.display()
             ),
-            Stands::JobEnded {
-                ending,
-                output,
-                past_its_limit: None,
-                ..
-            } => write!(f, "ended, {}, output in {}", ending.ended, output.display()),
+            Stands::JobEnded { ending, output, .. } => {
+                write!(f, "ended, {}, output in {}", ending.ended, output.display())
+            }
             Stands::Stalled { state, note } => write!(f, "{state}{}", said(note)),
             Stands::Going { now } => write!(f, "still going ({now})"),
         }

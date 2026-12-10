@@ -220,7 +220,7 @@ A session that stopped calling tools and writing sat out its whole time limit, 1
 
 ## Time limits run on a clock that stops with the machine
 
-A limit is a budget of work, and a sleeping machine does none. `Clock::awake` does not advance through a suspend (the monotonic clock), and a `Stopwatch` on it measures time limits, the submit grace, silence and `run_check`'s wait. What is stored or compared across processes stays on the wall clock: leases, rows' times, when a scheduled function is due, a job's launch timeout. A stopwatch for a job that began before its process saw it counts that earlier time on the wall clock, so a suspend nobody watched still counts. A job is past its limit when its stop says so, not by comparing stored times, which a suspend stretches: a stop for the time limit records the limit on the job's stop transition, so a lane that crashed after the stop and before its step ended still reads the job as timed out, never as lost.
+A limit is a budget of work, and a sleeping machine does none. `Clock::awake` does not advance through a suspend (the monotonic clock), and a `Stopwatch` on it measures time limits, the submit grace, silence and `run_check`'s wait. What is stored or compared across processes stays on the wall clock: leases, rows' times, when a scheduled function is due, a job's launch timeout. A stopwatch for a job that began before its process saw it counts that earlier time on the wall clock, so a suspend nobody watched still counts. A job is past its limit when its stop says so, not by comparing stored times, which a suspend stretches.
 
 ## One run row says what should run, and one keeper per factory makes it so
 
@@ -320,11 +320,11 @@ A unit, a question and a job are one thing to a waiting program: something start
 
 ## A job a unit waits on still keeps its time limit
 
-Nobody may come back for a job past its limit, so its own limit ends it and the wait is over by that ending. Each lane's and the lander's tidy stops a started job past its limit, timed as check runs are: on the wall clock until a lane first sees it, then on a clock that stops with the machine.
+Nobody may come back for a job past its limit, so its own limit ends it and the wait is over by that ending. Each lane's and the lander's tidy stops a started job past its limit, timed as check runs are: on the wall clock until a lane first sees it, then on a clock that stops with the machine. The stop records the limit on the job's stop transition, so whoever reads the ending, after a crash too, reads it as timed out and never as lost.
 
 ## The stop time leaves a waited-on job running
 
-Stopping it would throw away hours of a score or a build to save nothing: a waiting unit holds no lane and runs no session, and its job has a limit of its own. `down` and the grace running out reach only the attempts lanes hold; the owner who wants a waited-on job gone stops it or parks its unit, and tidy then stops the jobs of an attempt no longer live.
+Stopping it would throw away hours of a score or a build to save nothing: a waiting unit holds no lane and runs no session, and its job has a limit of its own. `down` and the grace running out reach only the attempts lanes hold; the owner who wants a waited-on job gone stops it or parks its unit, and tidy then stops the jobs of an attempt no longer live. The cost: only lanes and landers tidy, so once the run has closed a waited-on job past its limit runs on until one starts again.
 
 ## A started job builds in the folder kept for its lane, with no folder of its own
 

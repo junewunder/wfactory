@@ -317,8 +317,8 @@ impl<'a> Jobs<'a> {
         detail: Value,
         now: Timestamp,
     ) -> Result<Job, Error> {
-        let job = load_job(self.store.sql(), id)?;
         let mut change = self.store.change()?;
+        let job = load_job(change.sql(), id)?;
         let to = change.transition(job.id.0, job.state, Event::Stop, actor, note, detail, now)?;
         change.sql().execute(
             "UPDATE job SET state = ?1 WHERE id = ?2",

@@ -1,12 +1,11 @@
 use std::collections::BTreeMap;
 use std::path::PathBuf;
-use std::str::FromStr;
 
 use jiff::{SignedDuration, Timestamp};
-use jobs::{JobId, Jobs};
+use jobs::{Job, JobId, Jobs};
 use machines::Machine;
 use machines::job::State;
-use rusqlite::params;
+use rusqlite::{OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 use tracker::{On, Stands, UnitId, Woke};
 
@@ -16,7 +15,7 @@ use crate::tools::past_its_limit;
 use crate::wait::Launch;
 use crate::work::StepTag;
 use crate::workspace::Workspace;
-use crate::{Cx, Error, LANE_ACTOR, Stop};
+use crate::{Cx, Error, Fence, LANE_ACTOR, Stop};
 
 pub const START_STEP: &str = "start";
 pub const A_STARTED_JOB_RUNS_BESIDE_ITS_LANE: &str = "a started job runs in its unit's tree while its lane works on other units, so it may build in the folder kept for that lane beside the lane's next unit: give started jobs a slot where they must not run beside sessions or checks";
@@ -65,6 +64,9 @@ pub struct Watched {
 
 impl Cx<'_> {
     pub fn start(&mut self, workspace: &Workspace, run: Run) -> Result<Started, Stop> {
+        if self.fence != Fence::Claim {
+            return Err(Error::LandingStartsNoJob.into());
+        }
         self.step(START_STEP, &run, |cx, in_flight| {
             let job = match cx.found_by_tag(in_flight.seq)? {
                 Some(job) => job,
@@ -106,28 +108,30 @@ struct StartedJob {
 }
 
 fn started_jobs(store: &store::Store, of: Option<(UnitId, u32)>) -> Result<Vec<StartedJob>, Error> {
-    let rows: Vec<(i64, i64, String, String, String)> = store
+    let live: Vec<(i64, String)> = store
         .sql()
-        .prepare(
-            "SELECT job.id, effect.id, job.tag, job.state, effect.input FROM job
-             JOIN effect ON job.tag = 't' || effect.unit || '.a' || effect.attempt || '.s' || effect.seq
-             WHERE effect.kind = ?1",
-        )?
-        .query_map(params![START_STEP], |row| {
-            Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?))
-        })?
+        .prepare("SELECT id, tag FROM job WHERE ended_at IS NULL AND tag IS NOT NULL ORDER BY id")?
+        .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
         .collect::<Result<_, _>>()?;
     let mut found = Vec::new();
-    for (id, effect, tag, state, input) in rows {
-        if State::from_str(&state).is_ok_and(|state| state.is_final()) {
-            continue;
-        }
+    for (id, tag) in live {
         let Some(step) = StepTag::parse(&tag) else {
             continue;
         };
         if of.is_some_and(|of| of != (step.unit, step.attempt)) {
             continue;
         }
+        let input: Option<(i64, String)> = store
+            .sql()
+            .query_row(
+                "SELECT id, input FROM effect WHERE unit = ?1 AND attempt = ?2 AND seq = ?3 AND kind = ?4",
+                params![step.unit.0, step.attempt, step.seq, START_STEP],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .optional()?;
+        let Some((effect, input)) = input else {
+            continue;
+        };
         let run: Run = serde_json::from_str(&input).map_err(|_| Error::Corrupt {
             effect,
             column: "input",
@@ -143,32 +147,76 @@ fn started_jobs(store: &store::Store, of: Option<(UnitId, u32)>) -> Result<Vec<S
     Ok(found)
 }
 
-pub(crate) fn stop_started_jobs_of(
-    store: &mut store::Store,
-    os: &dyn os::Os,
-    unit: UnitId,
-    attempt: u32,
-    now: Timestamp,
-) -> Result<Vec<JobId>, Error> {
-    let started = started_jobs(store, Some((unit, attempt)))?;
-    let mut jobs = Jobs::new(store, os);
-    let mut stopped = Vec::new();
-    for job in started {
-        let found = jobs.observe(job.job, now)?;
-        if found.state.is_final() || found.state == State::Stopping {
-            continue;
-        }
-        jobs.stop(job.job, LANE_ACTOR, PROGRAM_ENDED, now)?;
-        tracing::info!(
-            name: "job.stopped_with_its_program",
-            unit = unit.0,
-            attempt,
-            job = job.job.0,
-            "job.stopped_with_its_program"
-        );
-        stopped.push(job.job);
+pub(crate) fn stopped_unless_moved_on(stopped: Result<Job, jobs::Error>) -> Result<bool, Error> {
+    match stopped {
+        Ok(_) => Ok(true),
+        Err(jobs::Error::Illegal(_)) => Ok(false),
+        Err(other) => Err(other.into()),
     }
-    Ok(stopped)
+}
+
+pub(crate) struct StopAndWait<'s> {
+    pub store: &'s mut store::Store,
+    pub os: &'s dyn os::Os,
+    pub clock: &'s dyn Clock,
+    pub poll: SignedDuration,
+    pub stop_timeout: std::time::Duration,
+}
+
+impl StopAndWait<'_> {
+    pub(crate) fn started_jobs_of(&mut self, unit: UnitId, attempt: u32) -> Result<(), Error> {
+        let started = started_jobs(self.store, Some((unit, attempt)))?;
+        let mut jobs = Jobs::new(self.store, self.os);
+        let mut stopping = Vec::new();
+        for job in started {
+            let now = self.clock.now();
+            let found = jobs.observe(job.job, now)?;
+            if found.state.is_final() {
+                continue;
+            }
+            if found.state != State::Stopping
+                && stopped_unless_moved_on(jobs.stop(job.job, LANE_ACTOR, PROGRAM_ENDED, now))?
+            {
+                tracing::info!(
+                    name: "job.stopped_with_its_program",
+                    unit = unit.0,
+                    attempt,
+                    job = job.job.0,
+                    "job.stopped_with_its_program"
+                );
+            }
+            stopping.push(job.job);
+        }
+        let limit = SignedDuration::try_from(self.stop_timeout)
+            .unwrap_or(SignedDuration::MAX)
+            .saturating_mul(2)
+            .saturating_add(self.poll);
+        let waited = Stopwatch::start(self.clock);
+        loop {
+            let now = self.clock.now();
+            let mut left = Vec::new();
+            for id in &stopping {
+                if !jobs.observe(*id, now)?.state.is_final() {
+                    left.push(*id);
+                }
+            }
+            stopping = left;
+            if stopping.is_empty() {
+                return Ok(());
+            }
+            if waited.elapsed(self.clock) > limit {
+                tracing::warn!(
+                    name: "job.still_stopping",
+                    unit = unit.0,
+                    attempt,
+                    jobs = ?stopping,
+                    "job.still_stopping"
+                );
+                return Ok(());
+            }
+            self.clock.sleep(self.poll);
+        }
+    }
 }
 
 pub(crate) fn stop_started_jobs_past_their_limit(
@@ -179,10 +227,10 @@ pub(crate) fn stop_started_jobs_past_their_limit(
     now: Timestamp,
 ) -> Result<Vec<JobId>, Error> {
     let started = started_jobs(store, None)?;
-    let mut jobs = Jobs::new(store, os);
-    let mut stopped = Vec::new();
     let live: Vec<JobId> = started.iter().map(|job| job.job).collect();
     watched.started.retain(|id, _| live.contains(id));
+    let mut jobs = Jobs::new(store, os);
+    let mut stopped = Vec::new();
     for job in started {
         let found = jobs.observe(job.job, now)?;
         if found.state.is_final() || found.state == State::Stopping {
@@ -196,13 +244,15 @@ pub(crate) fn stop_started_jobs_past_their_limit(
         if ran <= job.time_limit {
             continue;
         }
-        jobs.stop_past_limit(
+        if !stopped_unless_moved_on(jobs.stop_past_limit(
             job.job,
             LANE_ACTOR,
             &past_its_limit(job.time_limit),
             job.time_limit,
             now,
-        )?;
+        ))? {
+            continue;
+        }
         tracing::info!(
             name: "job.stopped_past_its_limit",
             unit = job.unit.0,
