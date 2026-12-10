@@ -81,6 +81,7 @@ case "$command" in
         exit 1
     fi
     if [ -f "$S/refuse_merge" ]; then cat "$S/refuse_merge" >&2; exit 1; fi
+    if [ -f "$S/queue_merge" ]; then rm "$S/queue_merge"; echo queued > "$d/queued"; exit 0; fi
     work=$(mktemp -d)
     git clone -q "$O" "$work/clone"
     cd "$work/clone"

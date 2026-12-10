@@ -430,6 +430,16 @@ fn failed_checks_run_a_fix_session_with_the_failing_log_and_the_unit_waits_on_th
         "{:?}",
         gh.calls()
     );
+    assert!(support::ref_of(&harness, "refs/wf/pr/t1").is_some());
+    gh.owner_merges(1, "--squash");
+    harness.clock.advance(EVERY);
+    let settled = lane.work(Mode::UntilEmpty);
+    assert!(
+        matches!(settled[0].ended, Ok(Outcome::Landed(_))),
+        "{settled:?}"
+    );
+    lane.work(Mode::UntilEmpty);
+    assert_eq!(support::ref_of(&harness, "refs/wf/pr/t1"), None);
 }
 
 #[test]
@@ -793,4 +803,33 @@ fn a_merge_github_refuses_leaves_the_unit_stuck_with_githubs_reason() {
     };
     assert!(why.contains("a review is required"), "{why}");
     assert_eq!(unit(&harness, id).state, State::Stuck);
+}
+
+#[test]
+fn a_merge_github_queues_is_waited_for_until_github_makes_it() {
+    let harness = Harness::new();
+    let gh = FakeGh::new(&harness);
+    let lane = Lane::new(&harness, &gh);
+    let id = add(&harness, "factory");
+    std::fs::write(gh.state.join("checks"), PASSED_TEST).unwrap();
+    std::fs::write(gh.state.join("queue_merge"), "").unwrap();
+    harness.plan(SessionPlan::done("hello, world"));
+    let settled = lane.work(Mode::UntilEmpty);
+    assert!(
+        matches!(settled.last().unwrap().ended, Err(Stop::Suspended { .. })),
+        "{settled:?}"
+    );
+    assert!(gh.pr(1).join("queued").exists());
+    assert_eq!(
+        waits_on(&harness, id),
+        vec![format!("probe:{OWNER_PR_PROBE}:1@{}", gh.head())]
+    );
+    gh.owner_merges(1, "--squash");
+    harness.clock.advance(EVERY);
+    let settled = lane.work(Mode::UntilEmpty);
+    let Ok(Outcome::Landed(landed)) = &settled[0].ended else {
+        panic!("{settled:?}");
+    };
+    assert_eq!(landed.commit(), gh.merge_commit(1));
+    assert_eq!(unit(&harness, id).state, State::Done);
 }

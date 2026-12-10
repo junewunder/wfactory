@@ -547,7 +547,16 @@ impl Cx<'_> {
             let found = match said {
                 Fix::Findings(found) => found,
                 Fix::Said(PrSaid::Conflicts) if synced.conflicted.is_empty() => {
+                    if synced.head == head {
+                        return Ok(Outcome::Cant {
+                            why: format!(
+                                "GitHub says pull request {} conflicts, but merging {} into it changes nothing",
+                                opened.url, self.repo.branch
+                            ),
+                        });
+                    }
                     head = self.push_fix(workspace, &opened, &synced.head, &mut findings)?;
+                    merges = pull_request.merges;
                     continue;
                 }
                 Fix::Said(PrSaid::Conflicts) => format!(
@@ -609,6 +618,7 @@ impl Cx<'_> {
                 });
             }
             head = self.push_fix(workspace, &opened, checked.commit(), &mut findings)?;
+            merges = pull_request.merges;
         }
     }
 

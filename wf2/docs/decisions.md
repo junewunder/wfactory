@@ -420,7 +420,7 @@ Every attempt pushes `wf/unit-N`. While a pull request is open on it, the owner 
 
 ## A factory merges only once a check has passed, and a merge GitHub queues is waited for as the owner's
 
-An empty list of checks is what GitHub shows before CI starts, not a pass, so a factory-merged pull request with no check never merges. A merge accepted but not yet made is GitHub's to finish, like the owner's merge. A refused one leaves the unit stuck with GitHub's reason; a fix that changes nothing too, since GitHub would say the same again.
+An empty list of checks is what GitHub shows before CI starts, not a pass, so a factory-merged pull request with no check never merges. A merge accepted but not yet made is GitHub's to finish, waited for like the owner's until the next push. A refused one leaves the unit stuck with GitHub's reason; a fix that changes nothing too, since GitHub would say the same again. A cancelled check is not a failure: a newer run usually replaced it.
 
 ## A program sets its unit aside by letting go of its claim and parking it, in one transaction
 
