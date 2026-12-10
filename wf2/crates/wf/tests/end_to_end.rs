@@ -794,7 +794,7 @@ fn answering_what_a_stuck_unit_asked_names_the_unit_to_requeue() {
             .unwrap();
     assert!(
         answered.ends_with(
-            ": green\nunit 1 \"Paint the shed\" asked this and is stuck: `tracker requeue 1` runs it again with the answer\n"
+            ": green\nunit 1 \"Paint the shed\" asked this and is stuck: requeue it with `tracker requeue 1`\n"
         ),
         "{answered}"
     );

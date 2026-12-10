@@ -72,7 +72,7 @@ The session ends by running `submit` with one of four outcomes (done, can't, nee
 
 ## Each session gets its own MCP server, scoped to its unit
 
-The session's Claude Code starts `<factory> mcp`, which reads the same variables as `submit`: it can only submit, run the checks and read the inputs of that one session. A shared server would take the unit as an argument the session could get wrong. Arguments are typed, the four outcomes an enum and the checks offered by name, because toy sessions ran the tests with arguments of their own. `run_check` writes no step, so the gate stays the only judge. A session asks the owner with `ask_owner` and does not wait: the session ends and its unit waits, below. Plain JSON-RPC over stdio, not `rmcp`: four methods need no async runtime.
+The session's Claude Code starts `<factory> mcp`, which reads the same variables as `submit`: it can only submit, run the checks, read the inputs, and ask the owner or search past answers, for that one session. A shared server would take the unit as an argument the session could get wrong. Arguments are typed, the four outcomes an enum and the checks offered by name, because toy sessions ran the tests with arguments of their own. `run_check` writes no step, so the gate stays the only judge. A session asks the owner with `ask_owner` and does not wait: the session ends and its unit waits, below. Plain JSON-RPC over stdio, not `rmcp`: a handful of methods needs no async runtime.
 
 ## Landing is a push that must fast-forward
 

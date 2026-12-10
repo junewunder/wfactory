@@ -449,7 +449,7 @@ pub fn shell_join(words: &[String]) -> String {
 
 fn ask_line() -> String {
     format!(
-        "If the owner must decide something, look first with `past_answers` ({}) for an answer already given, then ask with `ask_owner` ({}), finish what does not depend on the answer, and submit `needs`: a new session carries on with the answer.\n",
+        "If the owner must decide something, look first with `past_answers` ({}) for an answer already given, then ask with `ask_owner` ({}), finish what does not depend on the answer, and submit `needs`: the work tree is kept for when the answer comes.\n",
         served_name(PAST_ANSWERS_TOOL),
         served_name(ASK_OWNER_TOOL)
     )

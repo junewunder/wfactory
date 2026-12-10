@@ -782,7 +782,7 @@ impl Render for Resolved {
         );
         lines.extend(self.0.stuck_askers.iter().map(|unit| {
             format!(
-                "unit {} {:?} asked this and is stuck: `tracker requeue {}` runs it again with the answer",
+                "unit {} {:?} asked this and is stuck: requeue it with `tracker requeue {}`",
                 unit.id, unit.title, unit.id
             )
         }));

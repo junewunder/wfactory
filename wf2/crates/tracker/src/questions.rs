@@ -308,7 +308,7 @@ pub fn same_question(one: &str, other: &str) -> bool {
             .split_whitespace()
             .collect::<Vec<_>>()
             .join(" ")
-            .trim_end_matches(['?', '.', '!', ':'])
+            .trim_end_matches(|c: char| c.is_whitespace() || matches!(c, '?' | '.' | '!' | ':'))
             .to_lowercase()
     }
     plain(one) == plain(other)

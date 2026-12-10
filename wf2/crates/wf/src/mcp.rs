@@ -310,7 +310,7 @@ impl Server<'_> {
             }));
             tools.push(json!({
                 "name": ASK_OWNER_TOOL,
-                "description": "Ask the owner a question this work cannot go on without. Returns the question's id at once; the owner answers later. Then finish what does not depend on the answer and submit needs: the harness keeps the work tree, waits for the answer and starts a new session with it. A question whose title matches one already open is not asked twice: you get the open one's id.",
+                "description": "Ask the owner a question this work cannot go on without. Returns the question's id at once; the owner answers later. Then finish what does not depend on the answer and submit needs: the harness keeps the work tree for when the answer comes. A question whose title matches one already open is not asked twice: you get the open one's id.",
                 "inputSchema": {
                     "type": "object",
                     "properties": {
@@ -586,7 +586,7 @@ impl Server<'_> {
             self.clock.now(),
         ) {
             Ok(tracker::Asked::New(question)) => Answer::ok(format!(
-                "asked the owner {} {:?}. Finish what does not depend on the answer, then submit needs: the harness waits for the answer and starts a new session with it.",
+                "asked the owner {} {:?}. Finish what does not depend on the answer, then submit needs: the harness keeps the work tree for when the answer comes.",
                 question.reference(),
                 question.title
             )),
@@ -595,7 +595,8 @@ impl Server<'_> {
                 question.reference(),
                 question.title
             )),
-            Err(error) => Answer::refused(format!("{shape}: {error}")),
+            Err(error @ lane::Error::Tracker(_)) => Answer::refused(format!("{shape}: {error}")),
+            Err(error) => Answer::refused(error.to_string()),
         }
     }
 

@@ -147,6 +147,7 @@ pub fn with_answers(ask: &Ask, heard: &[Standing]) -> Ask {
             ask.prompt,
             lines.join("\n")
         ),
+        continues: None,
         ..ask.clone()
     }
 }
@@ -180,7 +181,9 @@ impl Cx<'_> {
 
 #[cfg(test)]
 mod tests {
-    use super::{NEEDS_WITHOUT_WORDS, OwnerQuestion};
+    use tracker::{On, QuestionRef, Standing, Stands};
+
+    use super::{NEEDS_WITHOUT_WORDS, OwnerQuestion, answer_in_words, with_answers};
 
     #[test]
     fn a_report_becomes_a_question_titled_by_its_first_line() {
@@ -192,5 +195,42 @@ mod tests {
             OwnerQuestion::of_report(" \n").question,
             NEEDS_WITHOUT_WORDS
         );
+    }
+
+    #[test]
+    fn a_withdrawn_question_tells_the_session_to_decide_and_an_answered_one_starts_cold() {
+        let heard = Standing {
+            on: On::Question(QuestionRef::Id(tracker::QuestionId(4))),
+            title: String::from("Which locale?"),
+            stands: Stands::Withdrawn {
+                note: String::from("either is fine"),
+            },
+        };
+        assert_eq!(
+            answer_in_words(&heard),
+            "- q:4 \"Which locale?\": the owner withdrew it, so decide for yourself: either is fine"
+        );
+        let ask = crate::session::Ask {
+            prompt: String::from("Fix it."),
+            time_limit: jiff::SignedDuration::from_mins(1),
+            memory_max: None,
+            memory_needed: None,
+            slots: Vec::new(),
+            may_run: Vec::new(),
+            read_first: Vec::new(),
+            worker: None,
+            continues: Some(crate::session::SessionRef::of(String::from("earlier"))),
+            silent_after: None,
+        };
+        assert!(with_answers(&ask, &[]).continues.is_some());
+        let answered = with_answers(&ask, &[heard]);
+        assert_eq!(answered.continues, None);
+        assert!(answered.prompt.starts_with("Fix it.\n\n---\n"));
+    }
+
+    #[test]
+    fn a_title_matches_whatever_its_case_spacing_and_closing_mark() {
+        assert!(tracker::same_question("Which API ?", "which  api"));
+        assert!(!tracker::same_question("Which API?", "Which APIs?"));
     }
 }
