@@ -8,7 +8,7 @@ use jobs::{JobId, Jobs};
 use machines::Machine;
 use machines::unit::{State, holds_a_candidate};
 use store::Store;
-use tracker::{Claim, Tracker, Unit, UnitId, Wait};
+use tracker::{Claim, Resume, Tracker, Unit, UnitId, Wait};
 
 use crate::git::Git;
 use crate::lander::delete_ref;
@@ -163,7 +163,9 @@ fn newer_than_known(units: &[Unit], unit: UnitId, attempt: u32) -> bool {
 fn live(units: &[Unit], unit: UnitId, attempt: u32) -> bool {
     newer_than_known(units, unit, attempt)
         || units.iter().any(|found| {
-            found.id == unit && found.attempt == attempt && found.state == State::Claimed
+            found.id == unit
+                && found.attempt == attempt
+                && matches!(found.state, State::Claimed | State::Waiting)
         })
 }
 
@@ -457,6 +459,33 @@ pub fn work(setup: &mut Setup<'_>, programs: &Programs, mode: Mode) -> Result<Ve
             }
         }
         log_paused(setup, None);
+        let resumed = Tracker::new(setup.store)
+            .with_labels(setup.settings.labels.clone())
+            .resume(&setup.settings.holder, setup.settings.lease_ttl, now)?;
+        match resumed {
+            Resume::Resumed(claim) => {
+                tracing::info!(
+                    name: "lane.resumed",
+                    holder = setup.settings.holder,
+                    unit = claim.unit.id.0,
+                    attempt = claim.attempt,
+                    "lane.resumed"
+                );
+                settled.push(work_one(setup, programs, &claim));
+                if mode == Mode::Once {
+                    return Ok(settled);
+                }
+                continue;
+            }
+            Resume::ReadyUnderOtherLabels { ready } => tracing::info!(
+                name: "lane.ready_under_other_labels",
+                holder = setup.settings.holder,
+                labels = %setup.settings.labels,
+                ready,
+                "lane.ready_under_other_labels"
+            ),
+            Resume::NoneReady => {}
+        }
         let too_long = match &run {
             Some(run) => too_long_kinds(setup, run, now)?,
             None => Vec::new(),
@@ -508,6 +537,23 @@ pub fn work(setup: &mut Setup<'_>, programs: &Programs, mode: Mode) -> Result<Ve
                     queued,
                     "lane.only_other_labels"
                 );
+                setup.clock.sleep(idle);
+            }
+            (Err(wait @ Wait::Waiting { moving: 0, .. }), Mode::Once | Mode::UntilEmpty) => {
+                tracing::info!(
+                    name: "lane.blocked_on_owner",
+                    holder = setup.settings.holder,
+                    waits = %wait,
+                    "lane.blocked_on_owner"
+                );
+                return Ok(settled);
+            }
+            (Err(wait @ Wait::Waiting { .. }), Mode::Once | Mode::UntilEmpty) => {
+                tracing::info!(name: "lane.waiting", holder = setup.settings.holder, waits = %wait, "lane.waiting");
+                setup.clock.sleep(setup.settings.poll);
+            }
+            (Err(wait @ Wait::Waiting { .. }), Mode::Forever { idle }) => {
+                tracing::info!(name: "lane.waiting", holder = setup.settings.holder, waits = %wait, "lane.waiting");
                 setup.clock.sleep(idle);
             }
             (Err(wait @ Wait::NothingFits { .. }), Mode::Forever { idle }) => {

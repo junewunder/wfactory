@@ -484,3 +484,193 @@ fn a_crash_at_every_clock_read_of_a_sessionless_unit_runs_its_command_once_and_k
     }
     println!("sessionless crash sweep: {n} clock reads: {crashed_in:?}");
 }
+
+fn build_wait_and_finish(cx: &mut Cx<'_>, _unit: &Unit) -> Result<Outcome, Stop> {
+    let workspace = cx.workspace()?;
+    let ran = cx.run(
+        &workspace,
+        lane::Run {
+            name: String::from("build"),
+            command: vec![String::from("build")],
+            time_limit: jiff::SignedDuration::from_mins(5),
+            memory_max: None,
+            memory_needed: None,
+            slots: Vec::new(),
+        },
+    )?;
+    let woke = cx.wait_on(lane::Wait::on([tracker::On::Unit(UnitId(2))]))?;
+    Ok(Outcome::Finished {
+        note: format!(
+            "build {}, then unit 2 {}",
+            ran.how,
+            woke.of(&tracker::On::Unit(UnitId(2))).unwrap()
+        ),
+    })
+}
+
+fn waiting_world() -> Harness {
+    let harness = Harness::new();
+    let mut store = harness.store();
+    let mut tracker = Tracker::new(&mut store);
+    let now = lane::Clock::now(&*harness.clock);
+    tracker
+        .add("build and use the copies", "", "waits", now)
+        .unwrap();
+    tracker.add("fold the copies", "", "unit", now).unwrap();
+    harness.check_does("build", |spec| {
+        std::fs::write(spec.dir.join(BUILT), "built\n").unwrap();
+        vec![os::Observed::Running { pid: 7 }, exited(0)]
+    });
+    harness
+}
+
+fn work_waiting(harness: &Harness, clock: &dyn lane::Clock) -> Result<usize, lane::Error> {
+    let mut store = harness.store();
+    Ok(lane::work(
+        &mut harness.setup_on(&mut store, &harness.worker, clock),
+        &Programs::new()
+            .with("waits", build_wait_and_finish)
+            .with("unit", build_and_finish),
+        Mode::UntilEmpty,
+    )?
+    .len())
+}
+
+fn unit_events(harness: &Harness) -> Vec<(i64, String)> {
+    harness
+        .sql()
+        .prepare("SELECT subject, event FROM transition WHERE machine = 'unit' ORDER BY id")
+        .unwrap()
+        .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap()
+}
+
+fn waiting_laws(harness: &Harness, expected: &[(i64, String)]) -> Result<(), String> {
+    let starts = harness.os.starts();
+    let names: BTreeSet<_> = starts.iter().map(|spec| spec.name.clone()).collect();
+    if names.len() != starts.len() {
+        return Err(format!("a job was started twice: {names:?}"));
+    }
+    let builds = support::starts_of(harness, "build").len();
+    if builds != 2 {
+        return Err(format!("the builds ran {builds} times, not once per unit"));
+    }
+    for id in [1, 2] {
+        let unit = Tracker::new(&mut harness.store())
+            .show(UnitId(id))
+            .unwrap()
+            .0;
+        if (unit.state, unit.attempt) != (State::Done, 1) {
+            return Err(format!(
+                "unit {id} is {} at attempt {}",
+                unit.state, unit.attempt
+            ));
+        }
+    }
+    let found = unit_events(harness);
+    if found != expected {
+        return Err(format!("the transitions are {found:?}, not {expected:?}"));
+    }
+    let note: String = harness
+        .sql()
+        .query_row(
+            "SELECT note FROM transition WHERE machine = 'unit' AND subject = 1 AND event = 'finish'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    if note != "finished: build exit 0, then unit 2 done: finished: build exit 0" {
+        return Err(format!("unit 1 finished with {note:?}"));
+    }
+    let effects = support::effects(harness);
+    if effects
+        .iter()
+        .any(|(attempt, .., finished)| *attempt != 1 || !finished)
+    {
+        return Err(format!("the journal is {effects:?}"));
+    }
+    Ok(())
+}
+
+fn window(harness: &Harness, logs: &support::Capture) -> &'static str {
+    let events = unit_events(harness);
+    let has = |id: i64, event: &str| events.iter().any(|(s, e)| *s == id && e == event);
+    let wait_in_flight: bool = harness
+        .sql()
+        .query_row(
+            "SELECT EXISTS (SELECT 1 FROM effect WHERE unit = 1 AND kind = 'wait' AND result IS NULL)",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    let all = logs.0.lock().unwrap();
+    let last = all
+        .last()
+        .map(|(name, fields)| (name.as_str(), fields.get("kind")));
+    if has(1, "resume") {
+        match last {
+            Some(("lane.resumed", _)) => "after the resume, before the program runs",
+            Some(("step.started", Some(kind))) if kind == "wait" && wait_in_flight => {
+                "after the replay, before the wait's result is written"
+            }
+            _ => "after the resume",
+        }
+    } else if has(1, "suspend") {
+        if has(2, "claim") {
+            "while the other unit runs"
+        } else {
+            "after the suspend, before the next claim"
+        }
+    } else if wait_in_flight {
+        "inside the wait, before the suspend"
+    } else {
+        "before the wait"
+    }
+}
+
+#[test]
+fn a_crash_at_every_clock_read_of_a_program_that_waits_ends_as_a_run_with_no_crash() {
+    quiet_crashes();
+    let baseline = waiting_world();
+    let counting = panic_at(&baseline, None);
+    assert_eq!(work_waiting(&baseline, &counting).unwrap(), 3);
+    let expected = unit_events(&baseline);
+    let events: Vec<&str> = expected.iter().map(|(_, e)| e.as_str()).collect();
+    assert_eq!(
+        events,
+        ["claim", "suspend", "claim", "finish", "resume", "finish"]
+    );
+    waiting_laws(&baseline, &expected).unwrap();
+    let n = counting.calls.load(Ordering::SeqCst);
+    let mut crashed_in = BTreeSet::new();
+    let mut failures = Vec::new();
+    for k in 0..n {
+        let harness = waiting_world();
+        let crashing = panic_at(&harness, Some(k));
+        let (crashed, logs) = support::captured(|| {
+            catch_unwind(AssertUnwindSafe(|| work_waiting(&harness, &crashing)))
+        });
+        assert!(crashed.is_err(), "clock read {k} of {n} did not crash");
+        let at = window(&harness, &logs);
+        crashed_in.insert(at);
+        let checked = match work_waiting(&harness, &*harness.clock) {
+            Ok(_) => waiting_laws(&harness, &expected),
+            Err(error) => Err(format!("the resumed run failed: {error}")),
+        };
+        if let Err(why) = checked {
+            failures.push(format!("crash at clock read {k} of {n}, {at}: {why}"));
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+    for at in [
+        "inside the wait, before the suspend",
+        "after the suspend, before the next claim",
+        "after the resume, before the program runs",
+        "after the replay, before the wait's result is written",
+    ] {
+        assert!(crashed_in.contains(at), "no crash {at}: {crashed_in:?}");
+    }
+    println!("waiting crash sweep: {n} clock reads: {crashed_in:?}");
+}

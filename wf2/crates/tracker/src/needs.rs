@@ -1,6 +1,8 @@
+use jiff::Timestamp;
 use rusqlite::{Connection, OptionalExtension, Row, params};
 
 use crate::questions::question_id;
+use crate::waits::{moving_without_the_owner, path_between};
 use crate::{Error, Need, Needed, On, QuestionId, Resolved, Tracker, UnitId, load, parse};
 
 const NEED_COLUMNS: &str = "need.unit, need.on_unit, needed.title, needed.state, need.on_question, question.name, question.title, question.resolution";
@@ -31,6 +33,7 @@ impl Tracker<'_> {
                 )?,
                 None => 0,
             },
+            On::Job(_) => 0,
         };
         if removed == 0 {
             return Err(Error::NoSuchNeed { id, on: on.clone() });
@@ -60,15 +63,9 @@ impl Tracker<'_> {
         )
     }
 
-    pub fn on_its_way(&self) -> Result<u32, Error> {
-        let count: i64 = self.store.sql().query_row(
-            &format!(
-                "SELECT count(*) FROM unit WHERE (({CLAIMABLE}) OR {IN_FLIGHT}) AND NOT {WAITING_ON_BROKEN_BASE}"
-            ),
-            [],
-            |row| row.get(0),
-        )?;
-        Ok(u32::try_from(count).unwrap_or(u32::MAX))
+    pub fn on_its_way(&self, now: Timestamp) -> Result<u32, Error> {
+        let moving = moving_without_the_owner(self.store.sql(), now)?;
+        Ok(u32::try_from(moving.len()).unwrap_or(u32::MAX))
     }
 }
 
@@ -89,7 +86,7 @@ pub(crate) fn insert_need(conn: &Connection, id: UnitId, on: &On) -> Result<(), 
                 });
             }
             let needed_unit = load(conn, *needed)?;
-            if reaches(conn, *needed, id)? {
+            if path_between(conn, *needed, id)?.is_some() {
                 return Err(Error::NeedCycle {
                     id,
                     title: unit.title,
@@ -98,6 +95,13 @@ pub(crate) fn insert_need(conn: &Connection, id: UnitId, on: &On) -> Result<(), 
                 });
             }
             ("on_unit", needed.0)
+        }
+        On::Job(_) => {
+            return Err(Error::NeedOnJob {
+                id,
+                title: unit.title,
+                on: on.clone(),
+            });
         }
         On::Question(question) => {
             let found = question_id(conn, question)?
@@ -121,23 +125,6 @@ pub(crate) fn insert_need(conn: &Connection, id: UnitId, on: &On) -> Result<(), 
         params![id.0, target],
     )?;
     Ok(())
-}
-
-fn reaches(conn: &Connection, from: UnitId, to: UnitId) -> Result<bool, Error> {
-    Ok(conn
-        .query_row(
-            "WITH RECURSIVE reach(id) AS (
-               SELECT ?1
-               UNION
-               SELECT need.on_unit FROM need JOIN reach ON need.unit = reach.id
-               WHERE need.on_unit IS NOT NULL
-             )
-             SELECT 1 FROM reach WHERE id = ?2",
-            params![from.0, to.0],
-            |_| Ok(()),
-        )
-        .optional()?
-        .is_some())
 }
 
 fn read_needs(

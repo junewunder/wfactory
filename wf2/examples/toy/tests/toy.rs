@@ -859,3 +859,98 @@ fn usage_shows_the_machines_reading_and_that_lanes_are_paused_for_it() {
     assert!(human.contains("5-hour window: 95% used"), "{human}");
     assert!(human.contains("lanes are paused until"), "{human}");
 }
+
+#[test]
+fn a_unit_waiting_on_a_question_lets_its_lane_work_others_and_finishes_once_answered() {
+    let toy = Toy::new(&RIGHT);
+    toy.json(&[
+        "tracker",
+        "question",
+        "add",
+        "Go ahead?",
+        "--name",
+        "go-ahead",
+    ]);
+    toy.json(&[
+        "tracker",
+        "add",
+        "wait for the owner",
+        "--kind",
+        toy::WAITS,
+        "--payload",
+        r#"{"question":"go-ahead"}"#,
+        "--priority",
+        "1",
+    ]);
+    toy.lane();
+    let text = |args: &[&str]| {
+        let output = toy.toy(args).output().unwrap();
+        assert!(output.status.success(), "{output:?}");
+        String::from_utf8(output.stdout).unwrap()
+    };
+    let listed = text(&["tracker", "list"]);
+    assert!(
+        listed.contains(
+            "    only the owner can move it: q:1 \"Go ahead?\" is open: answer or withdraw it"
+        ),
+        "{listed}"
+    );
+    let shown = text(&["tracker", "show", "3"]);
+    assert!(shown.starts_with("unit 3: waiting (attempt 1)"), "{shown}");
+    assert!(shown.contains("\nwaits since "), "{shown}");
+    assert!(
+        shown.contains("\n  q:1 \"Go ahead?\": still going (open)\n"),
+        "{shown}"
+    );
+    toy.lander();
+    let landed: Vec<Value> = toy
+        .units()
+        .iter()
+        .map(|unit| unit["state"].clone())
+        .collect();
+    assert_eq!(
+        landed,
+        ["waiting", "done", "done"],
+        "the other units landed while the first waited"
+    );
+    toy.json(&["tracker", "answer", "go-ahead", "--note", "yes, go"]);
+    toy.lane();
+    let mut transitions: Vec<(i64, i64, String, String)> = Vec::new();
+    for unit in toy.units() {
+        assert_eq!(unit["state"], "done", "{unit}");
+        assert_eq!(unit["attempt"], 1, "{unit}");
+        let id = unit["id"].as_i64().unwrap();
+        let shown = toy.json(&["tracker", "show", &id.to_string()]);
+        for transition in shown["transitions"].as_array().unwrap() {
+            transitions.push((
+                transition["id"].as_i64().unwrap(),
+                id,
+                transition["event"].as_str().unwrap().to_owned(),
+                transition["actor"].as_str().unwrap().to_owned(),
+            ));
+        }
+    }
+    transitions.sort();
+    let lane: Vec<(i64, &str)> = transitions
+        .iter()
+        .filter(|(.., actor)| actor == "t")
+        .map(|(_, unit, event, _)| (*unit, event.as_str()))
+        .collect();
+    assert_eq!(
+        &lane[..3],
+        [(3, "claim"), (3, "suspend"), (1, "claim")],
+        "{transitions:?}"
+    );
+    assert_eq!(
+        &lane[lane.len() - 2..],
+        [(3, "resume"), (3, "finish")],
+        "{transitions:?}"
+    );
+    let shown = toy.json(&["tracker", "show", "3"]);
+    let last = shown["transitions"].as_array().unwrap().last().unwrap();
+    assert_eq!(last["event"], "finish");
+    assert_eq!(
+        last["note"],
+        "finished: q:1 \"Go ahead?\": answered: yes, go"
+    );
+}

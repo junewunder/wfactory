@@ -1,12 +1,13 @@
 use std::fmt::Display;
 
 use jiff::Timestamp;
+use jobs::JobId;
 use machines::unit::{Event, State};
 use serde::de::DeserializeOwned;
-use serde::{Serialize, Serializer};
+use serde::{Deserialize, Serialize, Serializer};
 use serde_json::Value;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(transparent)]
 pub struct UnitId(pub i64);
 
@@ -217,6 +218,10 @@ pub enum Wait {
     NothingFits {
         queued: u32,
     },
+    Waiting {
+        moving: u32,
+        on_the_owner: Vec<String>,
+    },
 }
 
 impl Display for Wait {
@@ -261,6 +266,18 @@ impl Display for Wait {
                 f,
                 "{queued} units are queued, none with labels this lane takes: a lane with other --only or --not works them"
             ),
+            Wait::Waiting {
+                moving: 0,
+                on_the_owner,
+            } => write!(
+                f,
+                "nothing this lane takes is queued, and everything left waits on the owner: {} (tracker list marks each waiting unit only the owner can move)",
+                on_the_owner.join("; ")
+            ),
+            Wait::Waiting { moving, .. } => write!(
+                f,
+                "nothing this lane takes is queued: {moving} waiting units wait on work that can still end without the owner"
+            ),
             Wait::NothingFits { queued } => write!(
                 f,
                 "{queued} units are queued, none expected to finish before the run's stop time: a later stop time (up --until) lets them be claimed"
@@ -298,7 +315,7 @@ pub fn is_option_key(key: &str) -> bool {
     is_lowercase_name(key) && !key.starts_with('-')
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(transparent)]
 pub struct QuestionId(pub i64);
 
@@ -308,7 +325,7 @@ impl Display for QuestionId {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum QuestionRef {
     Id(QuestionId),
@@ -345,18 +362,22 @@ impl std::str::FromStr for QuestionRef {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum On {
     Unit(UnitId),
     Question(QuestionRef),
+    Job(JobId),
 }
+
+pub const JOB_PREFIX: &str = "job:";
 
 impl Display for On {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             On::Unit(id) => write!(f, "unit {id}"),
             On::Question(question) => write!(f, "{question}"),
+            On::Job(id) => write!(f, "{JOB_PREFIX}{id}"),
         }
     }
 }
@@ -367,6 +388,11 @@ impl std::str::FromStr for On {
     fn from_str(text: &str) -> Result<On, String> {
         if text.starts_with(QUESTION_PREFIX) {
             return text.parse().map(On::Question);
+        }
+        if let Some(id) = text.strip_prefix(JOB_PREFIX) {
+            return id.parse().map(|id| On::Job(JobId(id))).map_err(|_| {
+                format!("{id:?} is not a job's id: write {JOB_PREFIX}N, such as {JOB_PREFIX}4")
+            });
         }
         if let Some(name) = text.strip_prefix("gate:") {
             return Err(format!(

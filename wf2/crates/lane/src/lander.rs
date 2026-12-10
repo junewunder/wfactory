@@ -228,7 +228,7 @@ fn tip(setup: &Setup<'_>) -> Option<String> {
 }
 
 fn quiet(setup: &mut Setup<'_>) -> Result<bool, Error> {
-    nothing_on_its_way(setup.store)
+    nothing_on_its_way(setup.store, setup.clock.now())
 }
 
 pub fn nothing_to_land(store: &store::Store) -> Result<bool, Error> {
@@ -240,8 +240,8 @@ pub fn nothing_to_land(store: &store::Store) -> Result<bool, Error> {
     Ok(waiting == 0)
 }
 
-pub fn nothing_on_its_way(store: &mut store::Store) -> Result<bool, Error> {
-    Ok(Tracker::new(store).on_its_way()? == 0)
+pub fn nothing_on_its_way(store: &mut store::Store, now: jiff::Timestamp) -> Result<bool, Error> {
+    Ok(Tracker::new(store).on_its_way(now)? == 0)
 }
 
 fn land_batch(

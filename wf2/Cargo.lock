@@ -985,6 +985,7 @@ name = "tracker"
 version = "0.1.0"
 dependencies = [
  "jiff",
+ "jobs",
  "machines",
  "rusqlite",
  "serde",

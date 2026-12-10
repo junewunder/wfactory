@@ -34,12 +34,14 @@ pub use lane::{
     Ask, Candidate, Check, Checked, ClaudeCode, Cx, Findings, Gathered, HandedOff, HowItRan,
     Judged, KEPT_DIR, Landed, Lander, MayChange, Measured, Outcome, PermissionMode, Prepare,
     PrepareTree, PreviousAttempt, PreviousRefusal, Program, Ran, Refusal, ReviewAsk, Reviewed, Run,
-    RunCheck, Said, Script, SessionRef, Stop, Verdict, Worker, WorkerChoice, Workspace,
+    RunCheck, Said, Script, SessionRef, Standing, Stands, Stop, Verdict, Wait, Woke, Worker,
+    WorkerChoice, Workspace,
 };
 pub use machines::unit::State as UnitState;
 pub use serde_json::{Value, json};
 pub use tracker::{
-    CheckVerdict, Ensured, LabelFilter, LatestCheck, NewUnit, PayloadMisfit, Tracker, Unit,
+    CheckVerdict, Ensured, LabelFilter, LatestCheck, NewUnit, On, PayloadMisfit, QuestionRef,
+    Tracker, Unit,
 };
 
 pub fn plain_main() -> ExitCode {

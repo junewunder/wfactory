@@ -11,6 +11,7 @@ pub enum Settle {
     HandedOff { note: String },
     Release { reason: String },
     Escalate { reason: String },
+    Suspended { on: String },
     Nothing,
 }
 
@@ -43,6 +44,7 @@ pub fn settle_of(ended: &Result<Outcome, Stop>) -> Settle {
             note: format!("finished: {note}"),
         },
         Err(Stop::ClaimLost | Stop::Recalled) => Settle::Nothing,
+        Err(Stop::Suspended { on }) => Settle::Suspended { on: on.clone() },
         Err(stop @ Stop::Diverged { .. }) => Settle::Escalate {
             reason: format!("{DIVERGED}: {stop}"),
         },
@@ -50,6 +52,7 @@ pub fn settle_of(ended: &Result<Outcome, Stop>) -> Settle {
             stop @ (Stop::NoProgram { .. }
             | Stop::GatherFailed { .. }
             | Stop::PrepareFailed { .. }
+            | Stop::WaitRefused { .. }
             | Stop::PayloadMisfit(_)),
         ) => Settle::Escalate {
             reason: stop.to_string(),
@@ -98,6 +101,8 @@ impl Settled {
             Err(Stop::PayloadMisfit(_)) => "payload_misfit",
             Err(Stop::Broken(_)) => "broken",
             Err(Stop::CalledOff { .. }) => "called_off",
+            Err(Stop::Suspended { .. }) => "suspended",
+            Err(Stop::WaitRefused { .. }) => "wait_refused",
         }
     }
 }
@@ -115,7 +120,14 @@ pub fn run(setup: &mut Setup<'_>, program: Program, claim: &Claim) -> Settled {
     let started = setup.clock.now();
     let ended = {
         let mut cx = Cx::new(setup, claim);
-        program(&mut cx, unit)
+        let ended = program(&mut cx, unit);
+        match (cx.suspended.take(), ended) {
+            (Some(on), _) => Err(Stop::Suspended { on }),
+            (None, Err(Stop::Suspended { on })) => {
+                Err(Stop::Broken(Error::SuspendedWithoutWaiting { on }))
+            }
+            (None, ended) => ended,
+        }
     };
     let kept = keep_left_work(setup, claim, &ended);
     let settle = match &kept {
@@ -145,7 +157,7 @@ pub fn run(setup: &mut Setup<'_>, program: Program, claim: &Claim) -> Settled {
         Settle::Escalate { reason } => tracker
             .escalate(unit.id, claim.attempt, reason, now)
             .map(Some),
-        Settle::HandedOff { .. } | Settle::Nothing => Ok(None),
+        Settle::HandedOff { .. } | Settle::Suspended { .. } | Settle::Nothing => Ok(None),
     }
     .map_err(Error::from);
     let settled = Settled {
@@ -155,7 +167,8 @@ pub fn run(setup: &mut Setup<'_>, program: Program, claim: &Claim) -> Settled {
         settle,
         wrote,
     };
-    if !settled.claim_lost() && kept.is_ok() {
+    if !settled.claim_lost() && kept.is_ok() && !matches!(settled.settle, Settle::Suspended { .. })
+    {
         let git = Git {
             limit: setup.settings.git_limit,
         };
@@ -212,7 +225,7 @@ fn keep_left_work(
     let how = match settle_of(ended) {
         Settle::Finish { note } | Settle::HandedOff { note } => note,
         Settle::Release { reason } | Settle::Escalate { reason } => reason,
-        Settle::Nothing => return Ok(()),
+        Settle::Suspended { .. } | Settle::Nothing => return Ok(()),
     };
     let git = Git {
         limit: setup.settings.git_limit,

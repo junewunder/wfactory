@@ -9,6 +9,7 @@ workspace = true
 
 [dependencies]
 jiff.workspace = true
+jobs.workspace = true
 machines.workspace = true
 rusqlite.workspace = true
 serde.workspace = true

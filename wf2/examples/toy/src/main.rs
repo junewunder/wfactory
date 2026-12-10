@@ -1,14 +1,16 @@
 use std::process::ExitCode;
 
 use wf::{
-    Ask, Check, ClaudeCode, Cx, Factory, Findings, Judged, Outcome, PreviousRefusal, Refusal,
-    ReviewAsk, Reviewed, Run, RunCheck, Said, Script, SignedDuration, Stop, Unit, Verdict,
+    Ask, Check, ClaudeCode, Cx, Factory, Findings, Judged, On, Outcome, PreviousRefusal,
+    QuestionRef, Refusal, ReviewAsk, Reviewed, Run, RunCheck, Said, Script, SignedDuration, Stop,
+    Unit, Verdict, Wait,
 };
 
 fn main() -> ExitCode {
     let factory = Factory::new("toy")
         .program("unit", solve)
         .program(toy::REVIEWED, solve_reviewed)
+        .program(toy::WAITS, wait_for_the_owner)
         .program("suite", run_the_suite)
         .program(toy::MEASURING, measure_the_tip)
         .every(
@@ -41,6 +43,20 @@ fn landing_tests_bin() -> String {
         .map(|exe| exe.with_file_name(toy::LANDING_TESTS_BIN))
         .map(|bin| bin.to_string_lossy().into_owned())
         .unwrap_or_else(|_| String::from(toy::LANDING_TESTS_BIN))
+}
+
+fn wait_for_the_owner(cx: &mut Cx<'_>, unit: &Unit) -> Result<Outcome, Stop> {
+    let toy::Waits { question } = unit.payload()?;
+    cx.workspace()?;
+    let woke = cx.wait_on(Wait::on([On::Question(QuestionRef::Name(question))]))?;
+    Ok(Outcome::Finished {
+        note: woke
+            .things
+            .iter()
+            .map(ToString::to_string)
+            .collect::<Vec<_>>()
+            .join("; "),
+    })
 }
 
 fn solve(cx: &mut Cx<'_>, unit: &Unit) -> Result<Outcome, Stop> {

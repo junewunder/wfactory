@@ -470,9 +470,9 @@ fn candidates_waiting_on_a_broken_base_leave_room_to_claim_the_fix_and_are_not_o
             .put_back_on_broken_base(id, candidate, "tip", "the branch is broken", at(n))
             .unwrap();
     }
-    assert_eq!(tracker.on_its_way().unwrap(), 0);
+    assert_eq!(tracker.on_its_way(at(20)).unwrap(), 0);
     tracker.add("the fix", "", "unit", at(20)).unwrap();
-    assert_eq!(tracker.on_its_way().unwrap(), 1);
+    assert_eq!(tracker.on_its_way(at(20)).unwrap(), 1);
     assert!(
         tracker.claim("lane", TTL, at(21)).unwrap().is_ok(),
         "ten candidates waiting on a broken branch must not keep the fix from being claimed"
