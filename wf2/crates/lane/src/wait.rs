@@ -234,7 +234,7 @@ impl Cx<'_> {
             }
             if let Some(watch) = session {
                 hearing.listen(self.worker, &job.spec.output, self.clock, watch.resumed);
-                self.take_reading(&std::mem::take(&mut hearing.rate_limits), now);
+                self.take_reading(&std::mem::take(&mut hearing.rate_limits), now, now);
                 if since_submitted.is_none()
                     && let Some(submitted_at) = self.submitted_at(watch.effect)?
                 {
@@ -276,11 +276,11 @@ impl Cx<'_> {
         }
     }
 
-    pub(crate) fn take_reading(&self, limits: &RateLimits, at: Timestamp) {
+    pub(crate) fn take_reading(&self, limits: &RateLimits, at: Timestamp, now: Timestamp) {
         let Some(path) = &self.settings.usage_file else {
             return;
         };
-        if let Err(error) = take_reading(path, limits, at) {
+        if let Err(error) = take_reading(path, limits, at, now) {
             tracing::warn!(name: "usage.not_kept", path = %path.display(), why = %error, "usage.not_kept");
         }
     }
