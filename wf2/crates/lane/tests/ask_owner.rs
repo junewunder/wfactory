@@ -93,7 +93,7 @@ fn colour() -> OwnerQuestion {
             QuestionOption {
                 key: String::from("green"),
                 label: String::from("Green"),
-                changes: String::from("the shed matches the door"),
+                changes: String::from("the shed matches the door."),
             },
             QuestionOption {
                 key: String::from("red"),

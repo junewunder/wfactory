@@ -125,7 +125,9 @@ pub fn answer_in_words(heard: &Standing) -> String {
             note,
         } => format!(
             "the owner chose {} ({}), which changes this: {}. The owner's note: {note}",
-            option.key, option.label, option.changes
+            option.key,
+            option.label,
+            option.changes.trim_end_matches('.')
         ),
         Stands::Answered { option: None, note } => format!("the owner answered: {note}"),
         Stands::Withdrawn { note } => {
