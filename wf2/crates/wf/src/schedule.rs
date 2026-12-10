@@ -18,10 +18,71 @@ pub struct OwnCommand {
     pub run: CommandFn,
 }
 
+#[derive(Clone)]
+pub enum Runs {
+    Own(EveryFn),
+    Probes(Vec<tracker::Probe>),
+}
+
 pub struct Scheduled {
     pub name: String,
     pub interval: SignedDuration,
-    pub run: EveryFn,
+    pub run: Runs,
+}
+
+pub const PROBES_FUNCTION: &str = "probes";
+
+pub fn probes_function(probes: &[tracker::Probe]) -> Option<Scheduled> {
+    let interval = probes.iter().map(|probe| probe.every).min()?;
+    Some(Scheduled {
+        name: String::from(PROBES_FUNCTION),
+        interval,
+        run: Runs::Probes(probes.to_vec()),
+    })
+}
+
+pub fn check_probes(probes: &[tracker::Probe], scheduled: &[Scheduled]) -> Result<(), String> {
+    for (n, probe) in probes.iter().enumerate() {
+        if !tracker::is_probe_name(&probe.name) {
+            return Err(format!(
+                "{:?} is not a probe's name: {}",
+                probe.name,
+                tracker::PROBE_NAME_RULE
+            ));
+        }
+        if probe.every <= SignedDuration::ZERO {
+            return Err(format!(
+                "the probe {} needs a positive interval, not {:#}",
+                probe.name, probe.every
+            ));
+        }
+        if probes[..n].iter().any(|earlier| earlier.name == probe.name) {
+            return Err(format!("two probes are named {:?}: rename one", probe.name));
+        }
+    }
+    if !probes.is_empty() && scheduled.iter().any(|every| every.name == PROBES_FUNCTION) {
+        return Err(format!(
+            "the scheduled function name {PROBES_FUNCTION} is the built-in one that runs the factory's probes: rename the factory's own"
+        ));
+    }
+    Ok(())
+}
+
+pub fn run_probes(hand: &mut Hand<'_>, probes: &[tracker::Probe]) -> Result<(), String> {
+    let ran = tracker::Probes::new(hand.store)
+        .run_due(probes, hand.clock)
+        .map_err(|error| error.to_string())?;
+    for one in ran {
+        hand.say(&format!(
+            "{}{}:{}: {}",
+            tracker::PROBE_PREFIX,
+            one.name,
+            one.arg,
+            one.probed
+        ))
+        .map_err(|error| error.to_string())?;
+    }
+    Ok(())
 }
 
 impl Scheduled {
@@ -393,7 +454,7 @@ mod tests {
     use clap::Command;
     use jiff::SignedDuration;
 
-    use super::{OwnCommand, Scheduled, check_own_names};
+    use super::{OwnCommand, Scheduled, check_own_names, check_probes};
 
     fn nothing(_: &clap::ArgMatches, _: &mut crate::Hand<'_>) -> anyhow::Result<()> {
         Ok(())
@@ -414,7 +475,7 @@ mod tests {
         Scheduled {
             name: name.to_owned(),
             interval,
-            run: fine,
+            run: super::Runs::Own(fine),
         }
     }
 
@@ -467,5 +528,36 @@ mod tests {
         let refused =
             check_own_names(&builtin(), &[], &[every("a", SignedDuration::ZERO)]).unwrap_err();
         assert!(refused.contains("positive interval"), "{refused}");
+    }
+
+    fn never(_: &str) -> Result<Option<String>, String> {
+        Ok(None)
+    }
+
+    fn probe(name: &str, every: SignedDuration) -> tracker::Probe {
+        tracker::Probe {
+            name: name.to_owned(),
+            every,
+            check: never,
+        }
+    }
+
+    #[test]
+    fn a_probe_needs_a_plain_unique_name_and_a_positive_interval_and_the_name_probes_is_kept_for_them()
+     {
+        let minute = SignedDuration::from_mins(1);
+        assert!(check_probes(&[probe("crate-published", minute)], &[]).is_ok());
+        let refused = check_probes(&[probe("Crate", minute)], &[]).unwrap_err();
+        assert!(refused.contains("is not a probe's name"), "{refused}");
+        let refused = check_probes(&[probe("up", SignedDuration::ZERO)], &[]).unwrap_err();
+        assert!(refused.contains("positive interval"), "{refused}");
+        let refused = check_probes(&[probe("up", minute), probe("up", minute)], &[]).unwrap_err();
+        assert!(refused.contains("two probes are named"), "{refused}");
+        let refused = check_probes(&[probe("up", minute)], &[every("probes", minute)]).unwrap_err();
+        assert!(refused.contains("built-in"), "{refused}");
+        assert!(
+            check_probes(&[], &[every("probes", minute)]).is_ok(),
+            "a factory with no probes may name its own function probes"
+        );
     }
 }

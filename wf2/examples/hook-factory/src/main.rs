@@ -17,7 +17,8 @@ fn main() -> ExitCode {
             count,
         )
         .every("fails", SignedDuration::from_hours(1), fails)
-        .every("traced", SignedDuration::from_secs(2), traced);
+        .every("traced", SignedDuration::from_secs(2), traced)
+        .probe("registry-has", SignedDuration::from_mins(1), registry_has);
     if std::env::var_os("HOOK_CLASH").is_some() {
         factory
             .command(Command::new("land").alias("lander"), count)
@@ -47,6 +48,16 @@ fn count(matches: &ArgMatches, hand: &mut Hand<'_>) -> wf::anyhow::Result<()> {
         &format!("{counted} units of kind {kind}"),
         &json!({ "kind": kind, "count": counted }),
     )
+}
+
+pub const UNREACHABLE: &str = "the registry is unreachable";
+
+fn registry_has(release: &str) -> Result<Option<String>, String> {
+    match release {
+        "unreachable" => Err(String::from(UNREACHABLE)),
+        "foo@2.0" => Ok(Some(String::from("foo 2.0.1 is published"))),
+        _ => Ok(None),
+    }
 }
 
 fn fails(_: &mut Hand<'_>) -> Result<(), String> {

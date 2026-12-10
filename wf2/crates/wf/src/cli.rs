@@ -379,8 +379,8 @@ pub enum TrackerCommand {
         kind: String,
         #[arg(
             long = "needs",
-            value_name = "UNIT|q:QUESTION",
-            help = "A unit id that must be done, or a question (q:<name> or q:<id>) that must be answered or withdrawn, before this unit can be claimed; repeat for more"
+            value_name = "UNIT|q:QUESTION|probe:NAME:ARG|after:TIME",
+            help = "A unit id that must be done, a question (q:<name> or q:<id>) that must be answered or withdrawn, a probe the factory registers (probe:<name>:<argument>) that must say met, or a time (after:2026-12-10T02:00:00Z) that must pass, before this unit can be claimed; repeat for more"
         )]
         needs: Vec<On>,
         #[arg(
@@ -442,15 +442,15 @@ pub enum TrackerCommand {
         priority: i64,
     },
     #[command(
-        about = "Hold a unit back until another unit is done or a question is resolved",
-        after_help = "A queued unit is claimed only once every unit it needs is done and every question it needs is answered or withdrawn. A need that would close a loop is refused. A need on a dropped unit is never met: remove it with unneed."
+        about = "Hold a unit back until another unit is done, a question is resolved, a probe says met or a time passes",
+        after_help = "A queued unit is claimed only once every unit it needs is done, every question it needs is answered or withdrawn, every probe it needs has said met and every time it needs has passed. A need that would close a loop is refused, and so is a probe the factory registers under no such name. The factory's built-in scheduled function probes asks each probe an unmet need names, no more often than the probe's interval; a probe that met stays met, and one that could not tell shows its error in tracker show. A need on a dropped unit is never met: remove it with unneed."
     )]
     Need {
         #[arg(help = "The unit's id")]
         id: i64,
         #[arg(
-            value_name = "UNIT|q:QUESTION",
-            help = "The unit id it needs done, or q:<name> or q:<id> it needs resolved"
+            value_name = "UNIT|q:QUESTION|probe:NAME:ARG|after:TIME",
+            help = "The unit id it needs done, q:<name> or q:<id> it needs resolved, probe:<name>:<argument> it needs met, or after:<time> it needs passed"
         )]
         on: On,
     },
@@ -459,8 +459,8 @@ pub enum TrackerCommand {
         #[arg(help = "The unit's id")]
         id: i64,
         #[arg(
-            value_name = "UNIT|q:QUESTION",
-            help = "The unit id or q:<name> or q:<id> it no longer needs"
+            value_name = "UNIT|q:QUESTION|probe:NAME:ARG|after:TIME",
+            help = "The unit id, q:<name> or q:<id>, probe:<name>:<argument> or after:<time> it no longer needs"
         )]
         on: On,
     },

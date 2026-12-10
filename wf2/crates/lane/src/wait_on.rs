@@ -20,8 +20,7 @@ impl Wait {
     }
 }
 
-pub const WAIT_ON_NOTHING: &str =
-    "a wait names at least one unit, question or job: a wait on nothing would never end";
+pub const WAIT_ON_NOTHING: &str = "a wait names at least one unit, question, job, probe or time: a wait on nothing would never end";
 pub const LANDING_DOES_NOT_WAIT: &str =
     "a landing does not wait: wait before handing the candidate off";
 
@@ -46,6 +45,7 @@ impl Cx<'_> {
                 why: String::from(LANDING_DOES_NOT_WAIT),
             });
         }
+        tracker::refuse_unregistered(&wait.on, &self.settings.probes).map_err(refused)?;
         let input = WaitInput {
             on: tracker::resolve_wait(self.store.sql(), &wait.on).map_err(refused)?,
             wake_on_stalled: wait.wake_on_stalled,

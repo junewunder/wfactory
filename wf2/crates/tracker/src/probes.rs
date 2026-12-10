@@ -1,0 +1,285 @@
+use std::collections::BTreeSet;
+use std::panic::{AssertUnwindSafe, catch_unwind};
+
+use jiff::{SignedDuration, Timestamp};
+use rusqlite::{Connection, OptionalExtension, Row, params};
+use serde::Serialize;
+use store::Store;
+
+use crate::{Error, On, Probed, UnitId, WAIT_STEP, WaitInput};
+
+pub type ProbeFn = fn(&str) -> Result<Option<String>, String>;
+
+#[derive(Debug, Clone)]
+pub struct Probe {
+    pub name: String,
+    pub every: SignedDuration,
+    pub check: ProbeFn,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct ProbeRan {
+    pub name: String,
+    pub arg: String,
+    pub probed: Probed,
+}
+
+pub fn refuse_unregistered(on: &[On], registered: &[String]) -> Result<(), Error> {
+    for thing in on {
+        if let On::Probe { name, .. } = thing
+            && !registered.contains(name)
+        {
+            return Err(Error::NoSuchProbe {
+                name: name.clone(),
+                registered: if registered.is_empty() {
+                    String::from("this factory registers none")
+                } else {
+                    format!("this factory registers {}", registered.join(", "))
+                },
+            });
+        }
+    }
+    Ok(())
+}
+
+pub(crate) struct ProbeColumns {
+    name: Option<String>,
+    arg: Option<String>,
+    checked_at: Option<i64>,
+    error: Option<String>,
+    met_at: Option<i64>,
+    detail: Option<String>,
+}
+
+impl ProbeColumns {
+    pub(crate) fn read(row: &Row<'_>, first: usize) -> rusqlite::Result<ProbeColumns> {
+        Ok(ProbeColumns {
+            name: row.get(first)?,
+            arg: row.get(first + 1)?,
+            checked_at: row.get(first + 2)?,
+            error: row.get(first + 3)?,
+            met_at: row.get(first + 4)?,
+            detail: row.get(first + 5)?,
+        })
+    }
+
+    pub(crate) fn into_probed(self) -> Result<(String, String, Probed), Error> {
+        let name = self.name.unwrap_or_default();
+        let arg = self.arg.unwrap_or_default();
+        let time = |column: &'static str, ms: i64| {
+            Timestamp::from_millisecond(ms).map_err(|_| Error::CorruptProbe {
+                probe: format!("{name}:{arg}"),
+                column,
+                value: ms.to_string(),
+            })
+        };
+        let probed = match (self.met_at, self.detail, self.checked_at, self.error) {
+            (Some(met_at), detail, _, _) => Probed::Met {
+                met_at: time("met_at", met_at)?,
+                detail: detail.unwrap_or_default(),
+            },
+            (None, _, Some(checked_at), Some(error)) => Probed::CouldNotTell {
+                checked_at: time("checked_at", checked_at)?,
+                error,
+            },
+            (None, _, Some(checked_at), None) => Probed::NotYet {
+                checked_at: time("checked_at", checked_at)?,
+            },
+            (None, _, None, _) => Probed::NotYetChecked,
+        };
+        Ok((name, arg, probed))
+    }
+}
+
+const PROBE_COLUMNS: &str = "name, arg, checked_at, error, met_at, detail";
+
+pub(crate) fn probe_row(conn: &Connection, name: &str, arg: &str) -> Result<i64, Error> {
+    conn.execute(
+        "INSERT INTO probe (name, arg) VALUES (?1, ?2) ON CONFLICT (name, arg) DO NOTHING",
+        params![name, arg],
+    )?;
+    Ok(conn.query_row(
+        "SELECT id FROM probe WHERE name = ?1 AND arg = ?2",
+        params![name, arg],
+        |row| row.get(0),
+    )?)
+}
+
+pub(crate) fn probed(conn: &Connection, name: &str, arg: &str) -> Result<Probed, Error> {
+    let found = conn
+        .query_row(
+            &format!("SELECT {PROBE_COLUMNS} FROM probe WHERE name = ?1 AND arg = ?2"),
+            params![name, arg],
+            |row| ProbeColumns::read(row, 0),
+        )
+        .optional()?;
+    match found {
+        Some(columns) => Ok(columns.into_probed()?.2),
+        None => Ok(Probed::NotYetChecked),
+    }
+}
+
+fn due(probed: &Probed, every: SignedDuration, now: Timestamp) -> bool {
+    match probed {
+        Probed::Met { .. } => false,
+        Probed::NotYetChecked => true,
+        Probed::NotYet { checked_at } | Probed::CouldNotTell { checked_at, .. } => checked_at
+            .checked_add(every)
+            .is_ok_and(|due_at| due_at <= now),
+    }
+}
+
+pub const STILL_BEING_ASKED: &str = "it was still being asked when the run that asked it was stopped: a probe answers in seconds, and one that takes longer is asked again only after its interval";
+
+fn last_asked(probed: &Probed) -> Option<Timestamp> {
+    match probed {
+        Probed::NotYet { checked_at } | Probed::CouldNotTell { checked_at, .. } => {
+            Some(*checked_at)
+        }
+        Probed::Met { met_at, .. } => Some(*met_at),
+        Probed::NotYetChecked => None,
+    }
+}
+
+fn mark_asking(conn: &Connection, name: &str, arg: &str, now: Timestamp) -> Result<(), Error> {
+    conn.execute(
+        "INSERT INTO probe (name, arg, checked_at, error) VALUES (?1, ?2, ?3, ?4)
+         ON CONFLICT (name, arg) DO UPDATE SET checked_at = excluded.checked_at, error = excluded.error
+         WHERE probe.met_at IS NULL",
+        params![name, arg, now.as_millisecond(), STILL_BEING_ASKED],
+    )?;
+    Ok(())
+}
+
+fn record(
+    conn: &Connection,
+    name: &str,
+    arg: &str,
+    said: Result<Option<String>, String>,
+    now: Timestamp,
+) -> Result<Probed, Error> {
+    let at = now.as_millisecond();
+    let (met_at, detail, error) = match said {
+        Ok(Some(detail)) => (Some(at), Some(detail), None),
+        Ok(None) => (None, None, None),
+        Err(error) if error.is_empty() => (None, None, Some(String::from("it said nothing"))),
+        Err(error) => (None, None, Some(error)),
+    };
+    conn.execute(
+        "INSERT INTO probe (name, arg, checked_at, error, met_at, detail) VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+         ON CONFLICT (name, arg) DO UPDATE SET checked_at = excluded.checked_at, error = excluded.error, met_at = excluded.met_at, detail = excluded.detail
+         WHERE probe.met_at IS NULL",
+        params![name, arg, at, error, met_at, detail],
+    )?;
+    let probed = probed(conn, name, arg)?;
+    match &probed {
+        Probed::Met { detail, .. } => {
+            tracing::info!(name: "probe.met", probe = name, arg, detail, "probe.met");
+        }
+        Probed::NotYet { .. } | Probed::NotYetChecked => {
+            tracing::info!(name: "probe.not_yet", probe = name, arg, "probe.not_yet");
+        }
+        Probed::CouldNotTell { error, .. } => {
+            tracing::warn!(name: "probe.could_not_tell", probe = name, arg, error, "probe.could_not_tell");
+        }
+    }
+    Ok(probed)
+}
+
+pub struct Probes<'store> {
+    store: &'store mut Store,
+}
+
+impl<'store> Probes<'store> {
+    pub fn new(store: &'store mut Store) -> Probes<'store> {
+        Probes { store }
+    }
+
+    pub fn wanted(&self) -> Result<Vec<(String, String)>, Error> {
+        let conn = self.store.sql();
+        let mut wanted: BTreeSet<(String, String)> = conn
+            .prepare(
+                "SELECT DISTINCT probe.name, probe.arg FROM need
+                 JOIN probe ON probe.id = need.on_probe JOIN unit ON unit.id = need.unit
+                 WHERE probe.met_at IS NULL AND unit.state = 'queued'",
+            )?
+            .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
+            .collect::<Result<_, _>>()?;
+        let waits: Vec<(i64, String)> = conn
+            .prepare(
+                "SELECT effect.unit, effect.input FROM effect JOIN unit ON unit.id = effect.unit
+                 WHERE effect.kind = ?1 AND effect.result IS NULL AND effect.attempt = unit.attempt
+                   AND unit.state = 'waiting'",
+            )?
+            .query_map(params![WAIT_STEP], |row| Ok((row.get(0)?, row.get(1)?)))?
+            .collect::<Result<_, _>>()?;
+        for (unit, input) in waits {
+            let input: WaitInput = serde_json::from_str(&input).map_err(|_| Error::Corrupt {
+                id: UnitId(unit),
+                column: "effect.input",
+                value: input.clone(),
+            })?;
+            for thing in input.on {
+                if let On::Probe { name, arg } = thing
+                    && !probed(conn, &name, &arg)?.met()
+                {
+                    wanted.insert((name, arg));
+                }
+            }
+        }
+        Ok(wanted.into_iter().collect())
+    }
+
+    pub fn run_due(
+        &mut self,
+        probes: &[Probe],
+        clock: &dyn Fn() -> Timestamp,
+    ) -> Result<Vec<ProbeRan>, Error> {
+        let mut ran = Vec::new();
+        let mut wanted = Vec::new();
+        for (name, arg) in self.wanted()? {
+            let before = probed(self.store.sql(), &name, &arg)?;
+            wanted.push((last_asked(&before), name, arg, before));
+        }
+        wanted.sort_by(|one, other| (one.0, &one.1, &one.2).cmp(&(other.0, &other.1, &other.2)));
+        for (_, name, arg, before) in wanted {
+            let registered = probes.iter().find(|probe| probe.name == name);
+            let said = match registered {
+                Some(probe) if due(&before, probe.every, clock()) => {
+                    let change = self.store.change()?;
+                    mark_asking(change.sql(), &name, &arg, clock())?;
+                    change.commit()?;
+                    let span = tracing::info_span!("probe", probe = name, arg);
+                    span.in_scope(|| {
+                        catch_unwind(AssertUnwindSafe(|| (probe.check)(&arg)))
+                            .unwrap_or_else(|_| Err(String::from("it panicked")))
+                    })
+                }
+                Some(_) => continue,
+                None => {
+                    let known: Vec<String> =
+                        probes.iter().map(|probe| probe.name.clone()).collect();
+                    let refused = refuse_unregistered(
+                        &[On::Probe {
+                            name: name.clone(),
+                            arg: arg.clone(),
+                        }],
+                        &known,
+                    )
+                    .err()
+                    .map(|error| error.to_string())
+                    .unwrap_or_default();
+                    if matches!(&before, Probed::CouldNotTell { error, .. } if *error == refused) {
+                        continue;
+                    }
+                    Err(refused)
+                }
+            };
+            let change = self.store.change()?;
+            let probed = record(change.sql(), &name, &arg, said, clock())?;
+            change.commit()?;
+            ran.push(ProbeRan { name, arg, probed });
+        }
+        Ok(ran)
+    }
+}

@@ -8,7 +8,7 @@ use crate::{BUSY_TIMEOUT, Error};
 
 const OPEN_RETRY: Duration = Duration::from_millis(20);
 
-pub const VERSION: i64 = 13;
+pub const VERSION: i64 = 14;
 
 pub const STORE_ID_KEY: &str = "store_id";
 
@@ -422,6 +422,61 @@ CREATE VIEW child AS
 PRAGMA user_version = 13;
 ";
 
+const VERSION_14: &str = "
+CREATE TABLE probe (
+  id INTEGER PRIMARY KEY,
+  name TEXT NOT NULL CHECK (length(name) > 0 AND name NOT GLOB '*[^a-z0-9-]*' AND name NOT GLOB '-*'),
+  arg TEXT NOT NULL CHECK (length(arg) > 0),
+  checked_at INTEGER,
+  error TEXT CHECK (error IS NULL OR length(error) > 0),
+  met_at INTEGER,
+  detail TEXT,
+  UNIQUE (name, arg),
+  CHECK ((met_at IS NULL) = (detail IS NULL)),
+  CHECK (error IS NULL OR (checked_at IS NOT NULL AND met_at IS NULL)),
+  CHECK (met_at IS NULL OR checked_at = met_at)
+) STRICT;
+CREATE TRIGGER probe_stays_met BEFORE UPDATE ON probe
+WHEN OLD.met_at IS NOT NULL
+BEGIN
+  SELECT RAISE(ABORT, 'a met probe stays met: a wait on it resolves once, so it is never run or changed again');
+END;
+CREATE TRIGGER probe_keeps_what_it_asks BEFORE UPDATE OF id, name, arg ON probe
+BEGIN
+  SELECT RAISE(ABORT, 'a probe keeps its name and argument: needs and waits name it by them');
+END;
+CREATE TABLE need_on_anything (
+  id INTEGER PRIMARY KEY,
+  unit INTEGER NOT NULL REFERENCES unit(id),
+  on_unit INTEGER REFERENCES unit(id),
+  on_question INTEGER REFERENCES question(id),
+  on_probe INTEGER REFERENCES probe(id),
+  after INTEGER,
+  CHECK ((on_unit IS NOT NULL) + (on_question IS NOT NULL) + (on_probe IS NOT NULL) + (after IS NOT NULL) = 1),
+  CHECK (on_unit IS NULL OR on_unit != unit),
+  UNIQUE (unit, on_unit),
+  UNIQUE (unit, on_question),
+  UNIQUE (unit, on_probe),
+  UNIQUE (unit, after)
+) STRICT;
+INSERT INTO need_on_anything (id, unit, on_unit, on_question) SELECT id, unit, on_unit, on_question FROM need;
+DROP VIEW unmet_need;
+DROP TABLE need;
+ALTER TABLE need_on_anything RENAME TO need;
+CREATE INDEX need_on_unit ON need(on_unit);
+CREATE INDEX need_on_question ON need(on_question);
+CREATE INDEX need_on_probe ON need(on_probe);
+CREATE VIEW unmet_need AS
+  SELECT need.id, need.unit, need.on_unit, need.on_question, need.on_probe FROM need
+  LEFT JOIN unit AS needed ON needed.id = need.on_unit
+  LEFT JOIN question ON question.id = need.on_question
+  LEFT JOIN probe ON probe.id = need.on_probe
+  WHERE (need.on_unit IS NOT NULL AND needed.state != 'done')
+     OR (need.on_question IS NOT NULL AND question.resolved_at IS NULL)
+     OR (need.on_probe IS NOT NULL AND probe.met_at IS NULL);
+PRAGMA user_version = 14;
+";
+
 #[cfg(feature = "stores-before-the-unit-rename")]
 pub fn create_before_the_unit_rename(path: &Path, id: Uuid) -> Result<(), Error> {
     let mut conn = Connection::open(path)?;
@@ -463,9 +518,9 @@ fn open_once(path: &Path, id_if_new: Uuid) -> Result<(Connection, Uuid), Error> 
     Ok((conn, id))
 }
 
-const AFTER_VERSION_1: [&str; 12] = [
+const AFTER_VERSION_1: [&str; 13] = [
     VERSION_2, VERSION_3, VERSION_4, VERSION_5, VERSION_6, VERSION_7, VERSION_8, VERSION_9,
-    VERSION_10, VERSION_11, VERSION_12, VERSION_13,
+    VERSION_10, VERSION_11, VERSION_12, VERSION_13, VERSION_14,
 ];
 
 fn apply_from(tx: &rusqlite::Transaction<'_>, first: i64) -> Result<(), Error> {
@@ -541,7 +596,7 @@ mod tests {
 
     use super::{
         STORE_ID_KEY, VERSION, VERSION_1, VERSION_2, VERSION_3, VERSION_4, VERSION_5, VERSION_6,
-        VERSION_7, VERSION_8, VERSION_9, VERSION_10, VERSION_11, VERSION_12, open,
+        VERSION_7, VERSION_8, VERSION_9, VERSION_10, VERSION_11, VERSION_12, VERSION_13, open,
     };
 
     #[test]
@@ -1490,6 +1545,74 @@ mod tests {
             rows,
             vec![(1, 2, String::from("p"), 1)],
             "one row per child, from the step that filed it, not from a later attempt that found it again"
+        );
+    }
+
+    #[test]
+    fn a_file_at_version_13_keeps_its_needs_and_gains_needs_on_probes_and_times() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("state.db");
+        let old = Connection::open(&path).unwrap();
+        for version in [
+            VERSION_1, VERSION_2, VERSION_3, VERSION_4, VERSION_5, VERSION_6, VERSION_7, VERSION_8,
+            VERSION_9, VERSION_10, VERSION_11, VERSION_12, VERSION_13,
+        ] {
+            old.execute_batch(version).unwrap();
+        }
+        old.execute(
+            "INSERT INTO meta (key, value) VALUES (?1, ?2)",
+            params![STORE_ID_KEY, Uuid::from_u128(7).to_string()],
+        )
+        .unwrap();
+        old.execute_batch(
+            "INSERT INTO unit (title, state, created_at) VALUES ('first', 'queued', 0), ('second', 'queued', 0);
+             INSERT INTO question (title, created_at) VALUES ('which?', 0);
+             INSERT INTO need (unit, on_unit) VALUES (2, 1);
+             INSERT INTO need (unit, on_question) VALUES (2, 1);",
+        )
+        .unwrap();
+        drop(old);
+        let (conn, _) = open(&path, Uuid::from_u128(8)).unwrap();
+        let count = |sql: &str| -> i64 { conn.query_row(sql, [], |row| row.get(0)).unwrap() };
+        assert_eq!(
+            count("SELECT user_version FROM pragma_user_version"),
+            VERSION
+        );
+        assert_eq!(count("SELECT count(*) FROM unmet_need WHERE unit = 2"), 2);
+        conn.execute_batch(
+            "INSERT INTO probe (name, arg) VALUES ('crate-published', 'foo@2.0');
+             INSERT INTO need (unit, on_probe) VALUES (1, 1);
+             INSERT INTO need (unit, after) VALUES (1, 5000);",
+        )
+        .unwrap();
+        assert_eq!(
+            count("SELECT count(*) FROM unmet_need WHERE unit = 1 AND on_probe = 1"),
+            1,
+            "a probe not yet met leaves its need unmet; a time is compared with now by the claim"
+        );
+        assert!(
+            refused(
+                &conn,
+                "INSERT INTO need (unit, on_probe, after) VALUES (2, 1, 5)"
+            )
+            .contains("CHECK")
+        );
+        assert!(
+            refused(&conn, "INSERT INTO need (unit, on_probe) VALUES (2, 9)")
+                .contains("FOREIGN KEY")
+        );
+        assert!(
+            refused(&conn, "UPDATE probe SET met_at = 7, checked_at = 7").contains("CHECK"),
+            "a met probe records its detail"
+        );
+        conn.execute(
+            "UPDATE probe SET checked_at = 7, met_at = 7, detail = 'published 2.0.1'",
+            [],
+        )
+        .unwrap();
+        assert_eq!(count("SELECT count(*) FROM unmet_need WHERE unit = 1"), 0);
+        assert!(
+            refused(&conn, "UPDATE probe SET checked_at = 9").contains("a met probe stays met")
         );
     }
 }

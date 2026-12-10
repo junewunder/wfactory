@@ -611,7 +611,7 @@ fn a_wait_two_units_round_is_refused_and_a_need_that_would_close_a_wait_is_refus
         &[],
     );
     Tracker::new(&mut harness.store())
-        .need(middle, &On::Unit(last))
+        .need(middle, &On::Unit(last), harness.clock.now())
         .unwrap();
     work(&harness, Mode::Once);
     assert_eq!(state(&harness, waiting).0, State::Stuck);
@@ -646,7 +646,7 @@ fn a_wait_two_units_round_is_refused_and_a_need_that_would_close_a_wait_is_refus
     work_as(&harness, "lane", Mode::Once, &["later"]);
     assert_eq!(state(&harness, waiting).0, State::Waiting);
     let refused = Tracker::new(&mut harness.store())
-        .need(waited, &On::Unit(waiting))
+        .need(waited, &On::Unit(waiting), harness.clock.now())
         .unwrap_err()
         .to_string();
     assert_eq!(

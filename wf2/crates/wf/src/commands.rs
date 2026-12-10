@@ -8,7 +8,7 @@ use serde::{Serialize, Serializer};
 use serde_json::{Map, Value};
 use store::Store;
 use tracker::{
-    Candidate, Child, Claim, Ensured, Need, Needed, NewQuestion, NewUnit, Parent, Question,
+    Candidate, Child, Claim, Ensured, Need, Needed, NewQuestion, NewUnit, On, Parent, Question,
     Settled, Standing, Tracker, Transition, Unit, UnitId, Wait, Waiting as UnitWait,
 };
 
@@ -24,6 +24,7 @@ pub fn execute(
     clock: &dyn Fn() -> Timestamp,
     memory_reserve: u64,
     factory_branch: Option<&str>,
+    probes: Option<&[String]>,
     out: Output,
 ) -> anyhow::Result<ExitCode> {
     let now = clock();
@@ -100,7 +101,7 @@ pub fn execute(
         Command::StateDir => out.show(&StateDir {
             state_dir: state_dir.to_path_buf(),
         }),
-        Command::Tracker(command) => execute_tracker(command, state_dir, now, out),
+        Command::Tracker(command) => execute_tracker(command, state_dir, now, probes, out),
         Command::Submit {
             outcome,
             report,
@@ -143,10 +144,23 @@ fn since_micros(now: Timestamp, since: Option<SignedDuration>) -> anyhow::Result
         .transpose()
 }
 
+pub const PLAIN_WF_RUNS_NO_PROBES: &str = "plain wf knows no factory's probes: add a need on a probe with the factory's own command, which refuses a name it does not register";
+
+fn refuse_unregistered_probes(on: &[On], probes: Option<&[String]>) -> anyhow::Result<()> {
+    match probes {
+        Some(registered) => Ok(tracker::refuse_unregistered(on, registered)?),
+        None if on.iter().any(|thing| matches!(thing, On::Probe { .. })) => {
+            anyhow::bail!(PLAIN_WF_RUNS_NO_PROBES)
+        }
+        None => Ok(()),
+    }
+}
+
 fn execute_tracker(
     command: &TrackerCommand,
     state_dir: &Path,
     now: Timestamp,
+    probes: Option<&[String]>,
     out: Output,
 ) -> anyhow::Result<()> {
     match command {
@@ -161,6 +175,7 @@ fn execute_tracker(
             labels,
             priority,
         } => {
+            refuse_unregistered_probes(needs, probes)?;
             let start = from.as_deref().map(resolve_start).transpose()?;
             let new = NewUnit {
                 title,
@@ -177,7 +192,7 @@ fn execute_tracker(
                     Some(key) => tracker.ensure(key, &new, now)?,
                     None => Ensured::Added(tracker.add_unit(&new, now)?),
                 };
-                let needs = tracker.needs(ensured.id())?;
+                let needs = tracker.needs(ensured.id(), now)?;
                 Ok((ensured, needs))
             })?;
             match ensured {
@@ -217,7 +232,7 @@ fn execute_tracker(
             let (units, needs, waits) = tracker(state_dir, now, |tracker| {
                 Ok((
                     tracker.list_labelled(*state, labels)?,
-                    tracker.all_needs()?,
+                    tracker.all_needs(now)?,
                     tracker.waits(now)?,
                 ))
             })?;
@@ -241,7 +256,7 @@ fn execute_tracker(
                 let (unit, transitions) = tracker.show(id)?;
                 Ok(Shown {
                     unit,
-                    needs: tracker.needs(id)?,
+                    needs: tracker.needs(id, now)?,
                     waiting: tracker.wait_of(id, now)?,
                     parent: tracker.parent_of(id)?,
                     children: tracker.children(id)?,
@@ -251,13 +266,18 @@ fn execute_tracker(
             })?;
             out.show(&shown)
         }
-        TrackerCommand::Need { id, on } => out.show(&NeedsOf {
-            unit: UnitId(*id),
-            needs: tracker(state_dir, now, |tracker| tracker.need(UnitId(*id), on))?,
-        }),
+        TrackerCommand::Need { id, on } => {
+            refuse_unregistered_probes(std::slice::from_ref(on), probes)?;
+            out.show(&NeedsOf {
+                unit: UnitId(*id),
+                needs: tracker(state_dir, now, |tracker| tracker.need(UnitId(*id), on, now))?,
+            })
+        }
         TrackerCommand::Unneed { id, on } => out.show(&NeedsOf {
             unit: UnitId(*id),
-            needs: tracker(state_dir, now, |tracker| tracker.unneed(UnitId(*id), on))?,
+            needs: tracker(state_dir, now, |tracker| {
+                tracker.unneed(UnitId(*id), on, now)
+            })?,
         }),
         TrackerCommand::Question(QuestionCommand::Add {
             title,

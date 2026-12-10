@@ -116,7 +116,7 @@ impl Tracker<'_> {
             params![now.as_millisecond(), how.to_string(), key, note, before.id.0],
         )?;
         let question = load_question(change.sql(), &QuestionRef::Id(before.id))?;
-        let released = released_by(change.sql(), before.id)?;
+        let released = released_by(change.sql(), before.id, now)?;
         change.commit()?;
         tracing::info!(
             name: "question.resolved",
@@ -255,13 +255,20 @@ fn check_key(question: &Question, key: Option<&str>) -> Result<(), Error> {
     }
 }
 
-fn released_by(conn: &Connection, question: QuestionId) -> Result<Vec<Unit>, Error> {
+fn released_by(
+    conn: &Connection,
+    question: QuestionId,
+    now: Timestamp,
+) -> Result<Vec<Unit>, Error> {
     let ids: Vec<i64> = conn
         .prepare(&format!(
             "SELECT id FROM unit WHERE {CLAIMABLE}
-             AND id IN (SELECT unit FROM need WHERE on_question = ?1) ORDER BY id"
+             AND id IN (SELECT unit FROM need WHERE on_question = :question) ORDER BY id"
         ))?
-        .query_map(params![question.0], |row| row.get(0))?
+        .query_map(
+            named_params! {":question": question.0, ":now": now.as_millisecond()},
+            |row| row.get(0),
+        )?
         .collect::<Result<_, _>>()?;
     ids.into_iter().map(|id| load(conn, UnitId(id))).collect()
 }
