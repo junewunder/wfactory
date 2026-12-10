@@ -662,3 +662,95 @@ fn a_unit_carries_its_payload_key_labels_and_priority_through_show_and_list() {
     );
     assert_eq!(both.as_array().unwrap().len(), 1);
 }
+
+#[test]
+fn show_lists_a_units_children_and_names_a_childs_parent_and_drop_names_the_children_it_leaves_open()
+ {
+    let temp = tempfile::tempdir().unwrap();
+    let state_dir = temp.path();
+    let text = |output: Output| String::from_utf8(output.stdout).unwrap();
+    for title in ["the whole", "part a", "part b", "part c"] {
+        wf(state_dir, &["tracker", "add", title]);
+    }
+    let claim = wf_json(state_dir, &["tracker", "claim", "--holder", "lane"]);
+    assert_eq!(claim["unit"]["id"], 1);
+    let db = rusqlite::Connection::open(state_dir.join("state.db")).unwrap();
+    for (seq, key, child) in [(0, "a", 2), (1, "b", 3), (2, "c", 4)] {
+        db.execute(
+            "INSERT INTO effect (unit, attempt, seq, kind, input, started_at)
+             VALUES (1, 1, ?1, 'add_unit', json_object('key', ?2), 0)",
+            rusqlite::params![seq, key],
+        )
+        .unwrap();
+        db.execute(
+            "UPDATE effect SET result = json_object('unit', ?1, 'filed', json('true')), ended_at = 0 WHERE seq = ?2",
+            rusqlite::params![child, seq],
+        )
+        .unwrap();
+    }
+    let claim = wf_json(state_dir, &["tracker", "claim", "--holder", "lane"]);
+    assert_eq!(claim["unit"]["id"], 2);
+    wf(
+        state_dir,
+        &["tracker", "finish", "2", "--attempt", "1", "--note", "done"],
+    );
+    let shown = text(wf(state_dir, &["tracker", "show", "1"]));
+    assert!(
+        shown.contains(
+            "children (3):\n  unit 2 \"part a\" (done), key a\n  unit 3 \"part b\" (queued), key b\n  unit 4 \"part c\" (queued), key c\n"
+        ),
+        "{shown}"
+    );
+    let shown = text(wf(state_dir, &["tracker", "show", "3"]));
+    assert!(
+        shown.contains("filed by unit 1 \"the whole\" (claimed) under key b\n"),
+        "{shown}"
+    );
+    let shown = wf_json(state_dir, &["tracker", "show", "3"]);
+    assert_eq!(shown["parent"]["unit"]["id"], 1);
+    assert_eq!(shown["parent"]["key"], "b");
+    wf(
+        state_dir,
+        &[
+            "tracker",
+            "escalate",
+            "1",
+            "--attempt",
+            "1",
+            "--reason",
+            "can't",
+        ],
+    );
+    let parked = text(wf(state_dir, &["tracker", "park", "1", "--note", "wait"]));
+    assert_eq!(
+        parked,
+        "unit 1: parked (attempt 1)\n2 children are still open, left as they are:\n  unit 3 \"part b\" (queued), key b\n  unit 4 \"part c\" (queued), key c\n"
+    );
+    let dropped = text(wf(
+        state_dir,
+        &["tracker", "drop", "1", "--note", "not after all"],
+    ));
+    assert_eq!(
+        dropped,
+        "unit 1: dropped (attempt 1)\n2 children are still open, left as they are:\n  unit 3 \"part b\" (queued), key b\n  unit 4 \"part c\" (queued), key c\n"
+    );
+    let listed = wf_json(state_dir, &["tracker", "list"]);
+    let states: Vec<(&Value, &Value)> = listed
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|unit| (&unit["id"], &unit["state"]))
+        .collect();
+    assert_eq!(
+        states,
+        [
+            (&Value::from(1), &Value::from("dropped")),
+            (&Value::from(2), &Value::from("done")),
+            (&Value::from(3), &Value::from("queued")),
+            (&Value::from(4), &Value::from("queued")),
+        ],
+        "nothing cascades: only the parent was dropped"
+    );
+    let parked = text(wf(state_dir, &["tracker", "park", "3", "--note", "later"]));
+    assert_eq!(parked, "unit 3: parked (attempt 0)\n");
+}

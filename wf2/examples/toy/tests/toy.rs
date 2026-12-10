@@ -954,3 +954,102 @@ fn a_unit_waiting_on_a_question_lets_its_lane_work_others_and_finishes_once_answ
         "finished: q:1 \"Go ahead?\": answered: yes, go"
     );
 }
+
+#[test]
+fn a_whole_unit_files_a_child_per_unwritten_function_waits_for_them_and_measures_the_tip() {
+    let toy = Toy::unfiled(&RIGHT);
+    toy.json(&[
+        "tracker",
+        "add",
+        "write every function",
+        "--kind",
+        toy::WHOLE,
+        "--payload",
+        r#"{"functions":["slugify","clamp"]}"#,
+    ]);
+    std::thread::scope(|both| {
+        both.spawn(|| toy.lane());
+        both.spawn(|| toy.lander());
+    });
+    let units = toy.units();
+    let seen: Vec<(Value, Value, Value, Value)> = units
+        .iter()
+        .map(|unit| {
+            (
+                unit["id"].clone(),
+                unit["kind"].clone(),
+                unit["state"].clone(),
+                unit.get("key").cloned().unwrap_or(Value::Null),
+            )
+        })
+        .collect();
+    assert_eq!(
+        seen,
+        [
+            (1.into(), toy::WHOLE.into(), "done".into(), Value::Null),
+            (2.into(), "unit".into(), "done".into(), Value::Null),
+            (3.into(), "unit".into(), "done".into(), Value::Null),
+        ],
+        "the scheduled function files nothing while a whole unit is open, and a child carries no key of its own"
+    );
+    let tip = git(&toy.origin, &["rev-parse", "main"]);
+    let shown = toy.json(&["tracker", "show", "1"]);
+    let note = shown["transitions"].as_array().unwrap().last().unwrap()["note"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    for name in ["slugify", "clamp"] {
+        assert!(
+            note.contains(&format!("\"Write {name}\": done, landed ")),
+            "{note}"
+        );
+    }
+    assert!(note.contains("stalled: none;"), "{note}");
+    assert!(
+        note.ends_with(&format!("measured suite pass at {tip}")),
+        "the parent measured the tip after its children landed, not its own old tree: {note}"
+    );
+    let children: Vec<(Value, Value)> = shown["children"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|child| (child["key"].clone(), child["unit"]["id"].clone()))
+        .collect();
+    assert_eq!(
+        children,
+        [("slugify".into(), 2.into()), ("clamp".into(), 3.into())]
+    );
+    let shown = toy.json(&["tracker", "show", "3"]);
+    assert_eq!(shown["parent"]["unit"]["id"], 1);
+}
+
+#[test]
+fn the_scheduled_function_does_not_file_a_function_an_open_child_already_writes() {
+    let toy = Toy::unfiled(&RIGHT);
+    toy.json(&[
+        "tracker",
+        "add",
+        "Write slugify",
+        "--payload",
+        r#"{"function":"slugify"}"#,
+    ]);
+    toy.json(&["schedule", "run", toy::FILE_UNWRITTEN]);
+    let filed: Vec<(Value, Value)> = toy
+        .units()
+        .iter()
+        .map(|unit| {
+            (
+                unit.get("key").cloned().unwrap_or(Value::Null),
+                unit["payload"]["function"].clone(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        filed,
+        [
+            (Value::Null, "slugify".into()),
+            ("toy/clamp".into(), "clamp".into())
+        ],
+        "a stuck child left open after its parent finished is not filed again beside it"
+    );
+}

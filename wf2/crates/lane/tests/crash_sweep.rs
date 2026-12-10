@@ -674,3 +674,175 @@ fn a_crash_at_every_clock_read_of_a_program_that_waits_ends_as_a_run_with_no_cra
     }
     println!("waiting crash sweep: {n} clock reads: {crashed_in:?}");
 }
+
+fn file_two_and_wait(cx: &mut Cx<'_>, _unit: &Unit) -> Result<Outcome, Stop> {
+    let mut filed = Vec::new();
+    for part in ["left", "right"] {
+        let id = cx.add_unit(
+            part,
+            &tracker::NewUnit {
+                title: &format!("build the {part} half"),
+                kind: "unit",
+                ..tracker::NewUnit::default()
+            },
+        )?;
+        filed.push(tracker::On::Unit(id));
+    }
+    let ended = cx.wait_for_all(filed)?;
+    Ok(Outcome::Finished {
+        note: ended
+            .iter()
+            .map(ToString::to_string)
+            .collect::<Vec<_>>()
+            .join("; "),
+    })
+}
+
+fn family_world() -> Harness {
+    let harness = Harness::new();
+    Tracker::new(&mut harness.store())
+        .add(
+            "build both halves",
+            "",
+            "files",
+            lane::Clock::now(&*harness.clock),
+        )
+        .unwrap();
+    harness.check_does("build", |spec| {
+        std::fs::write(spec.dir.join(BUILT), "built\n").unwrap();
+        vec![os::Observed::Running { pid: 7 }, exited(0)]
+    });
+    harness
+}
+
+fn work_family(harness: &Harness, clock: &dyn lane::Clock) -> Result<usize, lane::Error> {
+    let mut store = harness.store();
+    Ok(lane::work(
+        &mut harness.setup_on(&mut store, &harness.worker, clock),
+        &Programs::new()
+            .with("files", file_two_and_wait)
+            .with("unit", build_and_finish),
+        Mode::UntilEmpty,
+    )?
+    .len())
+}
+
+fn family_laws(harness: &Harness, expected_note: &str) -> Result<(), String> {
+    let units: Vec<(i64, String, String)> = harness
+        .sql()
+        .prepare("SELECT id, title, state FROM unit ORDER BY id")
+        .unwrap()
+        .query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap();
+    let expected = vec![
+        (1, String::from("build both halves"), String::from("done")),
+        (2, String::from("build the left half"), String::from("done")),
+        (
+            3,
+            String::from("build the right half"),
+            String::from("done"),
+        ),
+    ];
+    if units != expected {
+        return Err(format!("the units are {units:?}, not {expected:?}"));
+    }
+    let children: Vec<(i64, i64, String)> = harness
+        .sql()
+        .prepare("SELECT parent, unit, key FROM child ORDER BY effect")
+        .unwrap()
+        .query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap();
+    if children != [(1, 2, String::from("left")), (1, 3, String::from("right"))] {
+        return Err(format!("which unit filed which reads {children:?}"));
+    }
+    let builds = support::starts_of(harness, "build").len();
+    if builds != 2 {
+        return Err(format!("the builds ran {builds} times, not once per child"));
+    }
+    let note: String = harness
+        .sql()
+        .query_row(
+            "SELECT note FROM transition WHERE machine = 'unit' AND subject = 1 AND event = 'finish'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    if note != expected_note {
+        return Err(format!("unit 1 finished with {note:?}"));
+    }
+    Ok(())
+}
+
+fn family_window(harness: &Harness, logs: &support::Capture) -> &'static str {
+    let filed: i64 = harness
+        .sql()
+        .query_row(
+            "SELECT count(*) FROM effect WHERE unit = 1 AND kind = 'add_unit' AND result IS NOT NULL",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    match window(harness, logs) {
+        "before the wait" => match filed {
+            0 => "before the first add_unit",
+            1 => "after the first add_unit, before the second",
+            _ => "after the second add_unit, before the wait",
+        },
+        other => other,
+    }
+}
+
+#[test]
+fn a_crash_at_every_clock_read_of_a_program_that_files_two_children_and_waits_ends_with_two_children()
+ {
+    quiet_crashes();
+    let baseline = family_world();
+    let counting = panic_at(&baseline, None);
+    assert_eq!(work_family(&baseline, &counting).unwrap(), 5);
+    let note: String = baseline
+        .sql()
+        .query_row(
+            "SELECT note FROM transition WHERE machine = 'unit' AND subject = 1 AND event = 'finish'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    family_laws(&baseline, &note).unwrap();
+    let n = counting.calls.load(Ordering::SeqCst);
+    let mut crashed_in = BTreeSet::new();
+    let mut failures = Vec::new();
+    for k in 0..n {
+        let harness = family_world();
+        let crashing = panic_at(&harness, Some(k));
+        let (crashed, logs) = support::captured(|| {
+            catch_unwind(AssertUnwindSafe(|| work_family(&harness, &crashing)))
+        });
+        assert!(crashed.is_err(), "clock read {k} of {n} did not crash");
+        let at = family_window(&harness, &logs);
+        crashed_in.insert(at);
+        let checked = match work_family(&harness, &*harness.clock) {
+            Ok(_) => family_laws(&harness, &note),
+            Err(error) => Err(format!("the resumed run failed: {error}")),
+        };
+        if let Err(why) = checked {
+            failures.push(format!("crash at clock read {k} of {n}, {at}: {why}"));
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+    for at in [
+        "before the first add_unit",
+        "after the first add_unit, before the second",
+        "after the second add_unit, before the wait",
+        "inside the wait, before the suspend",
+        "after the suspend, before the next claim",
+        "after the resume, before the program runs",
+        "after the replay, before the wait's result is written",
+    ] {
+        assert!(crashed_in.contains(at), "no crash {at}: {crashed_in:?}");
+    }
+    println!("family crash sweep: {n} clock reads: {crashed_in:?}");
+}

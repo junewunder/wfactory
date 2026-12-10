@@ -2,6 +2,7 @@
 
 mod added;
 mod checks;
+mod children;
 mod error;
 mod labels;
 mod needs;
@@ -25,6 +26,9 @@ use crate::needs::{CLAIMABLE, WAITING_ON_BROKEN_BASE};
 use crate::waits::{moving_without_the_owner, waiting_taken};
 
 pub use crate::checks::{CheckVerdict, LatestCheck};
+pub use crate::children::{
+    ADD_UNIT_STEP, AddUnitInput, Child, Filed, Parent, children, file_child, parent_of,
+};
 pub use crate::error::Error;
 pub use crate::questions::answers;
 pub use crate::runs::{

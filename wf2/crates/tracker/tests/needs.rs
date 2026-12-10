@@ -219,11 +219,11 @@ fn a_need_on_nothing_on_itself_twice_or_closing_a_loop_is_refused_by_name() {
     );
     assert_eq!(
         refused(tracker.need(a, &On::Unit(c))),
-        "unit 1 \"first\" cannot need unit 3 \"third\": unit 3 already needs or waits on unit 1, directly or through other units, so neither could ever start"
+        "unit 1 \"first\" cannot need unit 3 \"third\": unit 3 already needs, waits on or filed unit 1, directly or through other units, so neither could ever start"
     );
     assert_eq!(
         refused(tracker.need(b, &On::Unit(c))),
-        "unit 2 \"second\" cannot need unit 3 \"third\": unit 3 already needs or waits on unit 2, directly or through other units, so neither could ever start"
+        "unit 2 \"second\" cannot need unit 3 \"third\": unit 3 already needs, waits on or filed unit 2, directly or through other units, so neither could ever start"
     );
     let before = tracker.list(None).unwrap().len();
     assert!(

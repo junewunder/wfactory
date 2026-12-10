@@ -259,3 +259,68 @@ fn a_measurement_judges_the_commit_the_work_tree_is_at_now() {
     assert_eq!(measured[0].commit, moved);
     assert_eq!(measured[0].judged, Judged::Pass);
 }
+
+#[test]
+fn a_measuring_units_second_attempt_measures_the_tip_as_it_is_then() {
+    let harness = Harness::new();
+    harness.check_ends("suite", vec![exited(0), exited(0)]);
+    Tracker::new(&mut harness.store())
+        .add("measure the tip", "", "measure", harness.clock.now())
+        .unwrap();
+    let mut measured_at = Vec::new();
+    for attempt in 1..=2 {
+        let claim = harness.claim_next("lane");
+        assert_eq!(claim.attempt, attempt);
+        let mut store = harness.store();
+        let mut setup = harness.setup(&mut store, &harness.worker);
+        let mut cx = Cx::new(&mut setup, &claim);
+        let workspace = cx.workspace_at_tip().unwrap();
+        let measured = cx
+            .measure(&workspace, &[run_check("suite", "suite")])
+            .unwrap();
+        measured_at.push((measured[0].commit.clone(), remote_head(&harness)));
+        drop(cx);
+        Tracker::new(&mut store)
+            .release(claim.unit.id, attempt, "measure again", harness.clock.now())
+            .unwrap();
+        push_elsewhere(&harness.origin, "other.txt", &format!("moved {attempt}"));
+    }
+    assert_ne!(measured_at[0].0, measured_at[1].0);
+    for (measured, tip) in &measured_at {
+        assert_eq!(
+            measured, tip,
+            "each attempt measured the tip when it started"
+        );
+    }
+}
+
+#[test]
+fn an_attempt_that_asks_for_both_kinds_of_tree_is_stopped_naming_both() {
+    let harness = Harness::new();
+    for (first, then) in [
+        ("workspace", "workspace_at_tip"),
+        ("workspace_at_tip", "workspace"),
+    ] {
+        let claim = harness.claim("measure, then work");
+        let mut store = harness.store();
+        let mut setup = harness.setup(&mut store, &harness.worker);
+        let mut cx = Cx::new(&mut setup, &claim);
+        let tree = |cx: &mut Cx<'_>, kind: &str| match kind {
+            "workspace" => cx.workspace(),
+            _ => cx.workspace_at_tip(),
+        };
+        tree(&mut cx, first).unwrap();
+        let refused = tree(&mut cx, then).unwrap_err();
+        assert_eq!(
+            refused.to_string(),
+            format!(
+                "unit {} attempt 1 asked for {then} after {first}: both make the attempt's one work tree, so an attempt calls one of cx.workspace and cx.workspace_at_tip, never both",
+                claim.unit.id
+            )
+        );
+        assert!(matches!(
+            lane::settle_of(&Err(refused)),
+            lane::Settle::Escalate { .. }
+        ));
+    }
+}

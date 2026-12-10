@@ -1,3 +1,4 @@
+use jiff::Timestamp;
 use rusqlite::{OptionalExtension, params};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -12,6 +13,12 @@ pub struct InFlight {
     pub effect: i64,
     pub seq: u32,
     pub resuming: bool,
+}
+
+enum Recorded<T> {
+    Replayed(T),
+    InFlight(i64),
+    Nothing,
 }
 
 struct Row {
@@ -46,45 +53,14 @@ impl Cx<'_> {
             kind
         );
         let _entered = span.enter();
-        let found = self.find(seq)?;
-        let in_flight = match found {
-            Some(row) => {
-                let recorded: Value =
-                    serde_json::from_str(&row.input).map_err(|_| Error::Corrupt {
-                        effect: row.id,
-                        column: "input",
-                        value: row.input.clone(),
-                    })?;
-                if row.kind != kind || recorded != input {
-                    return Err(Stop::Diverged {
-                        seq,
-                        journal: format!("{} {}", row.kind, row.input),
-                        program: format!("{kind} {input}"),
-                    });
-                }
-                if let Some(result) = row.result {
-                    let value = serde_json::from_str(&result).map_err(|_| Error::Corrupt {
-                        effect: row.id,
-                        column: "result",
-                        value: result.clone(),
-                    })?;
-                    tracing::debug!(
-                        name: "step.replayed",
-                        unit = self.unit.id.0,
-                        attempt = self.attempt,
-                        seq,
-                        kind,
-                        "step.replayed"
-                    );
-                    return Ok(value);
-                }
-                InFlight {
-                    effect: row.id,
-                    seq,
-                    resuming: true,
-                }
-            }
-            None => InFlight {
+        let in_flight = match self.recorded(seq, kind, &input)? {
+            Recorded::Replayed(value) => return Ok(value),
+            Recorded::InFlight(effect) => InFlight {
+                effect,
+                seq,
+                resuming: true,
+            },
+            Recorded::Nothing => InFlight {
                 effect: self.begin(seq, kind, &input)?,
                 seq,
                 resuming: false,
@@ -117,6 +93,115 @@ impl Cx<'_> {
         Ok(result)
     }
 
+    pub(crate) fn step_in_store<T, F>(
+        &mut self,
+        kind: &'static str,
+        input: &impl Serialize,
+        work: F,
+    ) -> Result<T, Stop>
+    where
+        T: Serialize + DeserializeOwned,
+        F: FnOnce(&rusqlite::Connection, Timestamp) -> Result<T, Stop>,
+    {
+        if let Some(on) = &self.suspended {
+            return Err(Stop::Suspended { on: on.clone() });
+        }
+        let seq = self.next_seq;
+        self.next_seq += 1;
+        let input = serde_json::to_value(input).map_err(Error::from)?;
+        let span = tracing::info_span!(
+            "step",
+            unit = self.unit.id.0,
+            attempt = self.attempt,
+            seq,
+            kind
+        );
+        let _entered = span.enter();
+        let in_flight = match self.recorded(seq, kind, &input)? {
+            Recorded::Replayed(value) => return Ok(value),
+            Recorded::InFlight(effect) => Some(effect),
+            Recorded::Nothing => None,
+        };
+        let now = self.clock.now();
+        let (fence, unit, attempt) = (self.fence, self.unit.id, self.attempt);
+        let change = self.store.change().map_err(Error::from)?;
+        refuse_unless_live(fence, change.sql(), unit, attempt)?;
+        let effect = match in_flight {
+            Some(effect) => effect,
+            None => insert_effect(change.sql(), unit, attempt, seq, kind, &input, now)?,
+        };
+        tracing::info!(
+            name: "step.started",
+            unit = unit.0,
+            attempt,
+            seq,
+            kind,
+            effect,
+            resuming = in_flight.is_some(),
+            "step.started"
+        );
+        let result = work(change.sql(), now)?;
+        let written = serde_json::to_string(&result).map_err(Error::from)?;
+        change
+            .sql()
+            .execute(
+                "UPDATE effect SET result = ?1, ended_at = ?2 WHERE id = ?3",
+                params![written, now.as_millisecond(), effect],
+            )
+            .map_err(Error::from)?;
+        change.commit().map_err(Error::from)?;
+        tracing::info!(
+            name: "step.finished",
+            unit = unit.0,
+            attempt,
+            seq,
+            kind,
+            effect,
+            "step.finished"
+        );
+        Ok(result)
+    }
+
+    fn recorded<T: DeserializeOwned>(
+        &self,
+        seq: u32,
+        kind: &str,
+        input: &Value,
+    ) -> Result<Recorded<T>, Stop> {
+        let Some(row) = self.find(seq)? else {
+            return Ok(Recorded::Nothing);
+        };
+        let recorded: Value = serde_json::from_str(&row.input).map_err(|_| Error::Corrupt {
+            effect: row.id,
+            column: "input",
+            value: row.input.clone(),
+        })?;
+        if row.kind != kind || &recorded != input {
+            return Err(Stop::Diverged {
+                seq,
+                journal: format!("{} {}", row.kind, row.input),
+                program: format!("{kind} {input}"),
+            });
+        }
+        let Some(result) = row.result else {
+            return Ok(Recorded::InFlight(row.id));
+        };
+        let value = serde_json::from_str(&result).map_err(|_| Error::Corrupt {
+            effect: row.id,
+            column: "result",
+            value: result.clone(),
+        })?;
+        tracing::debug!(
+            name: "step.replayed",
+            unit = self.unit.id.0,
+            attempt = self.attempt,
+            seq,
+            kind,
+            "step.replayed"
+        );
+        Ok(Recorded::Replayed(value))
+    }
+
     fn find(&self, seq: u32) -> Result<Option<Row>, Error> {
         Ok(self
             .store
@@ -140,30 +225,8 @@ impl Cx<'_> {
         let now = self.clock.now();
         let (fence, unit, attempt) = (self.fence, self.unit.id, self.attempt);
         let change = self.store.change().map_err(Error::from)?;
-        if crate::fenced(fence, change.sql(), unit, attempt)?.state == State::Recalling {
-            return Err(Stop::Recalled);
-        }
-        if fence == crate::Fence::Claim
-            && let Some(why) =
-                tracker::not_counted(change.sql(), unit, attempt).map_err(Error::from)?
-        {
-            return Err(Stop::CalledOff { why });
-        }
-        change
-            .sql()
-            .execute(
-                "INSERT INTO effect (unit, attempt, seq, kind, input, started_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-                params![
-                    self.unit.id.0,
-                    self.attempt,
-                    seq,
-                    kind,
-                    input.to_string(),
-                    now.as_millisecond()
-                ],
-            )
-            .map_err(Error::from)?;
-        let id = change.sql().last_insert_rowid();
+        refuse_unless_live(fence, change.sql(), unit, attempt)?;
+        let id = insert_effect(change.sql(), unit, attempt, seq, kind, input, now)?;
         change.commit().map_err(Error::from)?;
         Ok(id)
     }
@@ -188,4 +251,44 @@ impl Cx<'_> {
         change.commit().map_err(Error::from)?;
         Ok(())
     }
+}
+
+fn insert_effect(
+    conn: &rusqlite::Connection,
+    unit: tracker::UnitId,
+    attempt: u32,
+    seq: u32,
+    kind: &str,
+    input: &Value,
+    now: Timestamp,
+) -> Result<i64, Error> {
+    conn.execute(
+        "INSERT INTO effect (unit, attempt, seq, kind, input, started_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+        params![
+            unit.0,
+            attempt,
+            seq,
+            kind,
+            input.to_string(),
+            now.as_millisecond()
+        ],
+    )?;
+    Ok(conn.last_insert_rowid())
+}
+
+fn refuse_unless_live(
+    fence: crate::Fence,
+    conn: &rusqlite::Connection,
+    unit: tracker::UnitId,
+    attempt: u32,
+) -> Result<(), Stop> {
+    if crate::fenced(fence, conn, unit, attempt)?.state == State::Recalling {
+        return Err(Stop::Recalled);
+    }
+    if fence == crate::Fence::Claim
+        && let Some(why) = tracker::not_counted(conn, unit, attempt).map_err(Error::from)?
+    {
+        return Err(Stop::CalledOff { why });
+    }
+    Ok(())
 }
