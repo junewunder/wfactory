@@ -1,5 +1,6 @@
 use std::collections::BTreeSet;
 use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::sync::Arc;
 
 use jiff::{SignedDuration, Timestamp};
 use rusqlite::{Connection, OptionalExtension, Row, params};
@@ -10,12 +11,45 @@ use crate::{Error, On, Probed, UnitId, WAIT_STEP, WaitInput};
 
 pub type ProbeFn = fn(&str) -> Result<Option<String>, String>;
 
-#[derive(Debug, Clone)]
+pub type ProbeCheck = Arc<dyn Fn(&str) -> Result<Option<String>, String> + Send + Sync>;
+
+#[derive(Clone)]
 pub struct Probe {
     pub name: String,
     pub every: SignedDuration,
-    pub check: ProbeFn,
+    pub check: ProbeCheck,
 }
+
+impl Probe {
+    pub fn new(
+        name: &str,
+        every: SignedDuration,
+        check: impl Fn(&str) -> Result<Option<String>, String> + Send + Sync + 'static,
+    ) -> Probe {
+        Probe {
+            name: name.to_owned(),
+            every,
+            check: Arc::new(check),
+        }
+    }
+}
+
+impl std::fmt::Debug for Probe {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Probe")
+            .field("name", &self.name)
+            .field("every", &self.every)
+            .finish_non_exhaustive()
+    }
+}
+
+pub const OWNER_PROBE_PREFIX: &str = "owner-";
+
+pub fn waits_on_the_owner(name: &str) -> bool {
+    name.starts_with(OWNER_PROBE_PREFIX)
+}
+
+pub(crate) const OWNER_PROBE: &str = "substr(name, 1, 6) = 'owner-'";
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct ProbeRan {
@@ -281,5 +315,21 @@ impl<'store> Probes<'store> {
             ran.push(ProbeRan { name, arg, probed });
         }
         Ok(ran)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{OWNER_PROBE, OWNER_PROBE_PREFIX};
+
+    #[test]
+    fn the_sql_for_an_owner_probe_matches_its_prefix() {
+        assert_eq!(
+            OWNER_PROBE,
+            format!(
+                "substr(name, 1, {}) = '{OWNER_PROBE_PREFIX}'",
+                OWNER_PROBE_PREFIX.len()
+            )
+        );
     }
 }

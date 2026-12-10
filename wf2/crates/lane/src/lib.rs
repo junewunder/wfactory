@@ -17,6 +17,7 @@ mod land;
 mod lander;
 mod measure;
 mod old_spelling;
+mod pull_request;
 mod review;
 mod run;
 mod script;
@@ -62,7 +63,7 @@ pub use crate::gather::{
     GATHER_NAME_RULE, GATHERED_DIR, Gathered, IGNORES_ITSELF_AND_ALL_IT_HOLDS, gathered_dir,
     read_first_section,
 };
-pub use crate::git::GitError;
+pub use crate::git::ToolError;
 pub use crate::hand_off::HandedOff;
 pub use crate::keeper::{
     DIES_FAST_WITHIN, FAST_DEATHS_TO_LEAVE_DOWN, KEEPER_ACTOR, Keeper, Kept, LANDER_SEAT, Launch,
@@ -74,6 +75,12 @@ pub use crate::lander::{
     nothing_to_land, serial,
 };
 pub use crate::measure::Measured;
+pub use crate::pull_request::{
+    CONFLICT_FINDINGS, DEFAULT_GH_LIMIT, FIX_HEADING, FailedCheck, Gh, MergeMethod, Merges,
+    OWNER_PR_PROBE, Opened, PR_ARG_SHAPE, PR_FIELDS, PR_PROBE, PR_REFS, PUSH_CONFLICT_FINDINGS,
+    PrSaid, PullRequest, Viewed, ask_github, parse_pr_arg, pr_arg, pr_ref, pr_said,
+    pull_request_probes,
+};
 pub use crate::review::{
     DIFF_IN_PROMPT_MAX, NOT_AT_THE_CANDIDATE, REVIEW_DIFF, REVIEW_FOOTER, REVIEW_TOOLS_FOOTER,
     REVIEWS_DIR, ReviewAsk, Reviewed, change_section, review_prompt,
@@ -166,6 +173,7 @@ pub struct Settings {
     pub usage_file: Option<PathBuf>,
     pub pause_below: u32,
     pub probes: Vec<String>,
+    pub gh: Gh,
 }
 
 impl Settings {
@@ -192,6 +200,7 @@ impl Settings {
             usage_file: None,
             pause_below: DEFAULT_PAUSE_BELOW,
             probes: Vec::new(),
+            gh: Gh::default(),
         }
     }
 }
@@ -234,6 +243,7 @@ pub enum Outcome {
     Cant { why: String },
     Needs { question: String },
     Finished { note: String },
+    SetAside { note: String },
 }
 
 #[derive(Debug, thiserror::Error)]

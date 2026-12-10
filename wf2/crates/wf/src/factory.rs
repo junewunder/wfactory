@@ -106,11 +106,16 @@ impl Factory {
     }
 
     pub fn probe(mut self, name: &str, every: SignedDuration, check: tracker::ProbeFn) -> Factory {
-        self.probes.push(tracker::Probe {
-            name: name.to_owned(),
+        self.probes.push(tracker::Probe::new(name, every, check));
+        self
+    }
+
+    pub fn pull_requests(mut self, every: SignedDuration) -> Factory {
+        self.probes.extend(lane::pull_request_probes(
+            &lane::Gh::default(),
+            std::path::Path::new("."),
             every,
-            check,
-        });
+        ));
         self
     }
 
@@ -799,7 +804,9 @@ impl From<&Settled> for SettledLine {
             (lane::Settle::Release { reason } | lane::Settle::Escalate { reason }, _) => {
                 reason.clone()
             }
-            (lane::Settle::Suspended { on }, _) => on.clone(),
+            (lane::Settle::SetAside { note }, _) | (lane::Settle::Suspended { on: note }, _) => {
+                note.clone()
+            }
             (lane::Settle::Nothing, _) => String::from("the claim was lost"),
         };
         SettledLine {

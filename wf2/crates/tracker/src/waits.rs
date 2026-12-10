@@ -9,6 +9,7 @@ use rusqlite::{Connection, OptionalExtension, named_params, params};
 use serde::{Deserialize, Serialize};
 
 use crate::needs::{CLAIMABLE, IN_FLIGHT, WAITING_ON_BROKEN_BASE};
+use crate::probes::OWNER_PROBE;
 use crate::questions::load_question;
 use crate::{
     Claim, Error, Hold, Keeps, On, Probed, QUEUE_ORDER, QuestionOption, QuestionRef, Resolution,
@@ -159,6 +160,9 @@ impl Standing {
                 "{} {:?} is open: answer or withdraw it",
                 self.on, self.title
             ),
+            Stands::Going { now } if self.on.waits_on_the_owner() => {
+                format!("{} waits on the owner ({now})", self.on)
+            }
             _ => self.to_string(),
         }
     }
@@ -226,7 +230,7 @@ impl Waiting {
         left.iter()
             .all(|thing| {
                 thing.stands.stalled()
-                    || (matches!(thing.on, On::Question(_))
+                    || (thing.on.waits_on_the_owner()
                         && matches!(thing.stands, Stands::Going { .. }))
             })
             .then_some(left)
@@ -293,13 +297,14 @@ fn last_note(conn: &Connection, id: UnitId) -> Result<String, Error> {
         .unwrap_or_default())
 }
 
-fn landed_commit(conn: &Connection, id: UnitId) -> Result<Option<String>, Error> {
+pub fn landed_commit(conn: &Connection, id: UnitId) -> Result<Option<String>, Error> {
     Ok(conn
         .query_row(
             "SELECT json_extract(input, '$.commit') FROM effect
-             WHERE unit = ?1 AND kind = 'push' AND json_extract(result, '$.push') = 'landed'
+             WHERE unit = ?1 AND result IS NOT NULL
+               AND ((kind = 'push' AND json_extract(result, '$.push') = 'landed') OR kind = ?2)
              ORDER BY id DESC LIMIT 1",
-            params![id.0],
+            params![id.0, crate::PULL_REQUEST_LANDED_STEP],
             |row| row.get(0),
         )
         .optional()?
@@ -558,7 +563,7 @@ pub(crate) fn moving_without_the_owner(
     let mut moving: BTreeSet<UnitId> = ids(
         &format!(
             "SELECT id FROM unit WHERE (({CLAIMABLE}) OR {IN_FLIGHT}) AND NOT {WAITING_ON_BROKEN_BASE}
-             UNION SELECT id FROM unit WHERE state = 'queued' AND id IN (SELECT unit FROM need WHERE after > :now OR on_probe IN (SELECT id FROM probe WHERE met_at IS NULL))
+             UNION SELECT id FROM unit WHERE state = 'queued' AND id IN (SELECT unit FROM need WHERE after > :now OR on_probe IN (SELECT id FROM probe WHERE met_at IS NULL AND NOT {OWNER_PROBE}))
                AND id NOT IN (SELECT unit FROM unmet_need WHERE on_probe IS NULL)"
         ),
         Some(at),
@@ -589,6 +594,7 @@ pub(crate) fn moving_without_the_owner(
                     .things
                     .iter()
                     .any(|thing| match (&thing.on, &thing.stands) {
+                        (thing_on, Stands::Going { .. }) if thing_on.waits_on_the_owner() => false,
                         (On::Job(_) | On::Probe { .. } | On::Time(_), Stands::Going { .. }) => true,
                         (On::Unit(id), Stands::Going { .. }) => moving.contains(id),
                         _ => false,

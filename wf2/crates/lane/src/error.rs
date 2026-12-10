@@ -1,11 +1,11 @@
 use std::path::PathBuf;
 
-use crate::git::GitError;
+use crate::git::ToolError;
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
     #[error(transparent)]
-    Git(#[from] GitError),
+    Tool(#[from] ToolError),
     #[error(transparent)]
     Jobs(#[from] jobs::Error),
     #[error(transparent)]
@@ -57,6 +57,16 @@ pub enum Error {
         checkout.display()
     )]
     WorkUnderTheOldSpelling { checkout: PathBuf, commands: String },
+    #[error("gh {asked} answered {answer:?}, which is not what was asked for: {why}")]
+    GhAnswer {
+        asked: String,
+        answer: String,
+        why: String,
+    },
+    #[error(
+        "the pull request's branch {branch} moved {rounds} times while it was pushed: whoever else pushes to it, let them finish first"
+    )]
+    PullRequestBranchKeptMoving { branch: String, rounds: u32 },
     #[error("a lander for branch {branch} is already running here")]
     LanderTaken { branch: String },
     #[error("a lane named {holder} is already running here")]
