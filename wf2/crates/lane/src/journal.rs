@@ -32,6 +32,9 @@ impl Cx<'_> {
         T: Serialize + DeserializeOwned,
         F: FnOnce(&mut Self, InFlight) -> Result<T, Stop>,
     {
+        if let Some(on) = &self.suspended {
+            return Err(Stop::Suspended { on: on.clone() });
+        }
         let seq = self.next_seq;
         self.next_seq += 1;
         let input = serde_json::to_value(input).map_err(Error::from)?;

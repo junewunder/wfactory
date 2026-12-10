@@ -271,12 +271,12 @@ impl Display for Wait {
                 on_the_owner,
             } => write!(
                 f,
-                "nothing is queued, and everything left waits on the owner: {} (tracker list marks each waiting unit only the owner can move)",
+                "nothing this lane takes is queued, and everything left waits on the owner: {} (tracker list marks each waiting unit only the owner can move)",
                 on_the_owner.join("; ")
             ),
             Wait::Waiting { moving, .. } => write!(
                 f,
-                "nothing is queued: {moving} waiting units wait on work that can still end without the owner"
+                "nothing this lane takes is queued: {moving} waiting units wait on work that can still end without the owner"
             ),
             Wait::NothingFits { queued } => write!(
                 f,

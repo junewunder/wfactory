@@ -120,7 +120,14 @@ pub fn run(setup: &mut Setup<'_>, program: Program, claim: &Claim) -> Settled {
     let started = setup.clock.now();
     let ended = {
         let mut cx = Cx::new(setup, claim);
-        program(&mut cx, unit)
+        let ended = program(&mut cx, unit);
+        match (cx.suspended.take(), ended) {
+            (Some(on), _) => Err(Stop::Suspended { on }),
+            (None, Err(Stop::Suspended { on })) => {
+                Err(Stop::Broken(Error::SuspendedWithoutWaiting { on }))
+            }
+            (None, ended) => ended,
+        }
     };
     let kept = keep_left_work(setup, claim, &ended);
     let settle = match &kept {

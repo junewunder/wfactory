@@ -86,8 +86,58 @@ fn sticker(_: &mut Cx<'_>, _: &tracker::Unit) -> Result<Outcome, Stop> {
     })
 }
 
+thread_local! {
+    static RACER: std::cell::RefCell<Option<PathBuf>> = const { std::cell::RefCell::new(None) };
+}
+
+fn swallows_and_lets_another_lane_in(
+    cx: &mut Cx<'_>,
+    unit: &tracker::Unit,
+) -> Result<Outcome, Stop> {
+    let plan: Plan = unit.payload()?;
+    let workspace = cx.workspace()?;
+    std::fs::write(workspace.path.join(LEFT), "left before the wait\n").unwrap();
+    match cx.wait_on(Wait::on(plan.on)) {
+        Ok(_) => Ok(Outcome::Finished {
+            note: String::from("heard"),
+        }),
+        Err(stop) => {
+            if let Some(db) = RACER.with(|racer| racer.borrow_mut().take()) {
+                let mut store = Store::open(&db, Uuid::from_u128(STORE_ID)).unwrap();
+                let now = cx_now();
+                Tracker::new(&mut store)
+                    .answer(
+                        &QuestionRef::Name(String::from("colour")),
+                        None,
+                        "green",
+                        now,
+                    )
+                    .unwrap();
+                let resumed = Tracker::new(&mut store).resume("lane-2", TTL, now).unwrap();
+                assert!(matches!(resumed, Resume::Resumed(_)), "{resumed:?}");
+            }
+            assert!(cx.workspace().is_err(), "no step runs after the suspend");
+            Ok(Outcome::Cant {
+                why: format!("swallowed: {stop}"),
+            })
+        }
+    }
+}
+
+fn cx_now() -> jiff::Timestamp {
+    support::start()
+}
+
+fn says_suspended(_: &mut Cx<'_>, _: &tracker::Unit) -> Result<Outcome, Stop> {
+    Err(Stop::Suspended {
+        on: String::from("nothing"),
+    })
+}
+
 fn programs() -> Programs {
     Programs::new()
+        .with("swallows", swallows_and_lets_another_lane_in)
+        .with("says-suspended", says_suspended)
         .with("waiter", waiter)
         .with("finisher", finisher)
         .with("sticker", sticker)
@@ -340,7 +390,7 @@ fn a_wait_on_a_stuck_unit_holds_until_the_owner_moves_it_and_says_what_it_waits_
     assert_eq!(stopped.len(), 1, "{:?}", logs.0.lock().unwrap());
     assert_eq!(
         stopped[0]["waits"],
-        "nothing is queued, and everything left waits on the owner: unit 2 \"fold the copies\" is stuck: can't: no api (tracker list marks each waiting unit only the owner can move)"
+        "nothing this lane takes is queued, and everything left waits on the owner: unit 2 \"fold the copies\" is stuck: can't: no api (tracker list marks each waiting unit only the owner can move)"
     );
     let wait = Tracker::new(&mut harness.store())
         .wait_of(waiting, harness.clock.now())
@@ -789,4 +839,90 @@ fn the_median_attempt_length_leaves_out_the_time_a_unit_waited() {
         .unwrap()
         .unwrap();
     assert!(median < SignedDuration::from_mins(1), "{median}");
+}
+
+#[test]
+fn a_program_that_swallows_its_suspend_cannot_touch_the_unit_another_lane_resumed() {
+    let harness = Harness::new();
+    let question = ask(&harness, "colour");
+    let waiting = add(
+        &harness,
+        "paint the shed",
+        "swallows",
+        Some(&waits_on(vec![question])),
+    );
+    RACER.with(|racer| *racer.borrow_mut() = Some(harness.db.clone()));
+    let settled = work_as(&harness, "lane-1", Mode::Once, &[]);
+    assert_eq!(settled[0].outcome_name(), "suspended");
+    let unit = Tracker::new(&mut harness.store()).show(waiting).unwrap().0;
+    assert_eq!((unit.state, unit.attempt), (State::Claimed, 1));
+    assert_eq!(unit.holder.as_deref(), Some("lane-2"));
+    assert_eq!(events_of(&harness, waiting), ["claim", "suspend", "resume"]);
+    let path = tree(&harness, waiting, 1);
+    assert_eq!(
+        support::git(&path, &["status", "--porcelain"]),
+        format!("?? {LEFT}"),
+        "nothing was committed or removed under the resumed unit"
+    );
+    assert_eq!(
+        support::git(&harness.root, &["rev-parse", "wf/unit-1"]),
+        support::git(&harness.root, &["rev-parse", "origin/main"]),
+        "nothing was committed to the unit's branch"
+    );
+    work_as(&harness, "lane-2", Mode::Once, &[]);
+    assert_eq!(state(&harness, waiting), (State::Done, 1));
+}
+
+#[test]
+fn a_program_that_says_suspended_without_waiting_is_handed_back_not_left_claimed() {
+    let harness = Harness::new();
+    let unit = add(&harness, "pretend", "says-suspended", None);
+    let settled = work(&harness, Mode::Once);
+    assert_eq!(settled[0].outcome_name(), "broken");
+    assert_eq!(state(&harness, unit), (State::Queued, 1));
+    let note = Tracker::new(&mut harness.store())
+        .show(unit)
+        .unwrap()
+        .1
+        .last()
+        .unwrap()
+        .note
+        .clone();
+    assert!(note.contains("though no wait suspended its unit"), "{note}");
+}
+
+#[test]
+fn dropping_a_waiting_unit_stops_nothing_itself_and_tidy_then_stops_its_jobs() {
+    let harness = Harness::new();
+    harness.os.on_stop(|_| Some(Observed::Absent));
+    let job = launch(
+        &harness,
+        Some("t1.a1.s9"),
+        vec![Observed::Running { pid: 7 }],
+    );
+    let waiting = add(
+        &harness,
+        "score the build",
+        "waiter",
+        Some(&waits_on(vec![On::Job(job)])),
+    );
+    work(&harness, Mode::Once);
+    Tracker::new(&mut harness.store())
+        .drop_unit(waiting, "not wanted", harness.clock.now())
+        .unwrap();
+    assert!(
+        harness.os.stops().is_empty(),
+        "the drop itself stops no job"
+    );
+    let mut stopped = Vec::new();
+    for _ in 0..5 {
+        let mut store = harness.store();
+        let tidied = lane::tidy(&mut harness.setup(&mut store, &harness.worker)).unwrap();
+        stopped.extend(tidied.stopped);
+        if !tidied.removed.is_empty() {
+            break;
+        }
+    }
+    assert_eq!(stopped, [job]);
+    assert!(!tree(&harness, waiting, 1).exists());
 }

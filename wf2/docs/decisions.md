@@ -288,7 +288,7 @@ A claimed unit whose program waits is suspended: `waiting`, with no holder or le
 
 ## A suspend commits nothing and removes nothing
 
-Once the suspend is written, another lane may already be running the unit, so the lane that suspended it writes nothing more about it and leaves its tree alone. Tidy treats a waiting unit's attempt as live, keeping its tree and jobs until the owner parks or drops it. A resumed claim whose lane dies is expired like any other, and its next attempt starts afresh without the wait. Writes are fenced by unit and attempt, not by holder: a lane suspends only from inside its own step, with its program unwinding, and a session's tools write only while its session step runs, which has ended before a wait starts.
+Once the suspend is written, another lane may already be running the unit, so the lane that suspended it writes nothing more about it and leaves its tree alone. Tidy treats a waiting unit's attempt as live, keeping its tree and jobs until the owner parks or drops it. A resumed claim whose lane dies is expired like any other, and its next attempt starts afresh without the wait. Writes are fenced by unit and attempt, not by holder: the run records its own suspend, so no later step or settle of it writes whatever the program returns, and a session's tools write only while its session step runs.
 
 ## A resumed unit keeps the folder its tree was prepared with
 

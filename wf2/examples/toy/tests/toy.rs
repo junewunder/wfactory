@@ -902,9 +902,19 @@ fn a_unit_waiting_on_a_question_lets_its_lane_work_others_and_finishes_once_answ
         shown.contains("\n  q:1 \"Go ahead?\": still going (open)\n"),
         "{shown}"
     );
+    toy.lander();
+    let landed: Vec<Value> = toy
+        .units()
+        .iter()
+        .map(|unit| unit["state"].clone())
+        .collect();
+    assert_eq!(
+        landed,
+        ["waiting", "done", "done"],
+        "the other units landed while the first waited"
+    );
     toy.json(&["tracker", "answer", "go-ahead", "--note", "yes, go"]);
     toy.lane();
-    toy.lander();
     let mut transitions: Vec<(i64, i64, String, String)> = Vec::new();
     for unit in toy.units() {
         assert_eq!(unit["state"], "done", "{unit}");

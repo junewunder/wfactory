@@ -284,6 +284,7 @@ pub struct Cx<'a> {
     attempt: u32,
     next_seq: u32,
     fence: Fence,
+    suspended: Option<String>,
 }
 
 impl<'a> Cx<'a> {
@@ -302,6 +303,7 @@ impl<'a> Cx<'a> {
             attempt: claim.attempt,
             next_seq: 0,
             fence: Fence::Claim,
+            suspended: None,
         }
     }
 
@@ -320,6 +322,7 @@ impl<'a> Cx<'a> {
             attempt: entry.attempt,
             next_seq: entry.steps_from,
             fence: Fence::Candidate(entry.candidate),
+            suspended: None,
         }
     }
 

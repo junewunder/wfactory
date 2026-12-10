@@ -80,6 +80,7 @@ impl Cx<'_> {
             Tracker::new(cx.store)
                 .suspend(cx.unit.id, cx.attempt, &note, now)
                 .map_err(Stop::from_fence)?;
+            cx.suspended = Some(note.clone());
             tracing::info!(
                 name: "wait.suspended",
                 unit = cx.unit.id.0,

@@ -52,6 +52,10 @@ pub enum Error {
     LanderTaken { branch: String },
     #[error("a lane named {holder} is already running here")]
     NameTaken { holder: String },
+    #[error(
+        "the program returned Stop::Suspended ({on}) though no wait suspended its unit: only cx.wait_on suspends, so pass its error up with ?"
+    )]
+    SuspendedWithoutWaiting { on: String },
     #[error("this session's unit has moved on: nothing was recorded")]
     MovedOn,
     #[error("{name:?} is not a check this session may run: run_check's check is one of: {names}")]
