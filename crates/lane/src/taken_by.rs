@@ -213,7 +213,7 @@ impl Cx<'_> {
             attempt: self.attempt,
         });
         let now = self.clock.now();
-        let tool_calls = self.copy_threads_calls(taken, in_flight.effect, now)?;
+        let tool_calls = self.copy_threads_calls(taken, in_flight.effect)?;
         self.stop_runs_of_session(in_flight.effect, crate::tools::SESSION_SUBMITTED, now)?;
         let report = submission.report;
         let said = match submission.outcome {
@@ -252,27 +252,37 @@ impl Cx<'_> {
         })
     }
 
-    fn copy_threads_calls(
-        &self,
-        taken: &TakenBy,
-        effect: i64,
-        now: jiff::Timestamp,
-    ) -> Result<Option<usize>, Error> {
+    fn copy_threads_calls(&self, taken: &TakenBy, effect: i64) -> Result<Option<usize>, Error> {
         let Some(thread) = &taken.ids.thread else {
             return Ok(None);
         };
-        let started: i64 = self.store.sql().query_row(
-            "SELECT started_at FROM effect WHERE id = ?1",
+        let (started, submitted): (i64, i64) = self.store.sql().query_row(
+            "SELECT effect.started_at, submission.at FROM effect JOIN submission ON submission.effect = effect.id WHERE effect.id = ?1",
             [effect],
-            |row| row.get(0),
+            |row| Ok((row.get(0)?, row.get(1)?)),
         )?;
-        let from = jiff::Timestamp::from_millisecond(started).map_err(|_| Error::Corrupt {
-            effect,
-            column: "effect.started_at",
-            value: started.to_string(),
-        })?;
-        match crate::t3::thread_calls(taken.ids.t3_home.as_deref(), thread, from, now) {
-            Ok(calls) => {
+        let at = |millis: i64, column: &'static str| {
+            jiff::Timestamp::from_millisecond(millis).map_err(|_| Error::Corrupt {
+                effect,
+                column,
+                value: millis.to_string(),
+            })
+        };
+        let from = at(started, "effect.started_at")?;
+        let to = at(submitted, "submission.at")?;
+        match crate::t3::thread_calls(taken.ids.t3_home.as_deref(), thread, from, to) {
+            Ok(copied) => {
+                if !copied.not_understood.is_empty() {
+                    tracing::warn!(
+                        name: "session.calls_not_understood",
+                        unit = self.unit.id.0,
+                        attempt = self.attempt,
+                        thread,
+                        items = copied.not_understood.join(", "),
+                        "session.calls_not_understood"
+                    );
+                }
+                let calls = copied.calls;
                 for (n, tool) in calls.iter().enumerate() {
                     tracing::debug!(
                         name: "session.tool",

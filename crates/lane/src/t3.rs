@@ -12,6 +12,34 @@ pub const T3_HOME_VAR: &str = "T3CODE_HOME";
 pub const T3_DEFAULT_HOME: &str = ".t3";
 pub const T3_STORE: &str = "userdata/statev2.sqlite";
 pub const T3_ITEMS_TABLE: &str = "orchestration_v2_projection_turn_items";
+pub const T3_ITEMS_NOT_CALLS: [&str; 14] = [
+    "user_message",
+    "assistant_message",
+    "reasoning",
+    "checkpoint",
+    "compaction",
+    "notification",
+    "error",
+    "system_notice",
+    "approval_request",
+    "user_input_request",
+    "secret_request",
+    "link_request",
+    "run_interrupt_request",
+    "run_interrupt_result",
+];
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Copied {
+    pub calls: Vec<ToolCall>,
+    pub not_understood: Vec<String>,
+}
+
+enum Item {
+    Call(ToolCall),
+    NotACall,
+    NotUnderstood(String),
+}
 
 pub fn t3_home(vars: impl Fn(&str) -> Option<String>) -> Option<PathBuf> {
     let set = |name: &str| vars(name).filter(|value| !value.trim().is_empty());
@@ -59,7 +87,7 @@ pub fn thread_calls(
     thread: &str,
     from: Timestamp,
     to: Timestamp,
-) -> Result<Vec<ToolCall>, NotCopied> {
+) -> Result<Copied, NotCopied> {
     let store = home.ok_or(NotCopied::NoHome)?.join(T3_STORE);
     if !store.is_file() {
         return Err(NotCopied::NoStore(store));
@@ -68,35 +96,57 @@ pub fn thread_calls(
         store: store.clone(),
         why,
     };
-    let items = read_items(&store, thread).map_err(|error| unreadable(error.to_string()))?;
-    let calls: Vec<ToolCall> = items
-        .iter()
-        .filter_map(|payload| serde_json::from_str::<Value>(payload).ok())
-        .filter(|item| {
-            item["startedAt"]
-                .as_str()
-                .and_then(|started| started.parse::<Timestamp>().ok())
-                .is_some_and(|started| from <= started && started <= to)
-        })
-        .filter_map(|item| call_of(&item))
-        .collect();
-    if calls.is_empty() {
+    let items = read_items(&store, thread, from).map_err(|error| unreadable(error.to_string()))?;
+    let mut copied = Copied::default();
+    for payload in &items {
+        let Ok(item) = serde_json::from_str::<Value>(payload) else {
+            copied
+                .not_understood
+                .push(String::from("an item that is not JSON"));
+            continue;
+        };
+        let started = item["startedAt"]
+            .as_str()
+            .and_then(|started| started.parse::<Timestamp>().ok());
+        match (started, item_of(&item)) {
+            (_, Item::NotACall) => {}
+            (Some(started), Item::Call(call)) if from <= started && started <= to => {
+                copied.calls.push(call);
+            }
+            (Some(_), Item::Call(_)) => {}
+            (None, _) => copied
+                .not_understood
+                .push(format!("{} with no startedAt", item["type"])),
+            (Some(started), Item::NotUnderstood(what)) if from <= started && started <= to => {
+                copied.not_understood.push(what);
+            }
+            (Some(_), Item::NotUnderstood(_)) => {}
+        }
+    }
+    if copied.calls.is_empty() {
         return Err(NotCopied::NoCalls { store });
     }
-    Ok(calls)
+    Ok(copied)
 }
 
-fn read_items(store: &Path, thread: &str) -> rusqlite::Result<Vec<String>> {
+const MARGIN_FOR_ITS_TIME_FORMAT: jiff::SignedDuration = jiff::SignedDuration::from_secs(60);
+
+fn read_items(store: &Path, thread: &str, from: Timestamp) -> rusqlite::Result<Vec<String>> {
     let conn = Connection::open_with_flags(
         store,
         OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
     )?;
     conn.busy_timeout(std::time::Duration::from_secs(5))?;
+    let updated_since = (from - MARGIN_FOR_ITS_TIME_FORMAT)
+        .strftime("%Y-%m-%dT%H:%M:%S%.3fZ")
+        .to_string();
     let mut statement = conn.prepare(&format!(
-        "SELECT payload_json FROM {T3_ITEMS_TABLE} WHERE thread_id = ?1 ORDER BY ordinal"
+        "SELECT payload_json FROM {T3_ITEMS_TABLE} WHERE thread_id = ?1 AND updated_at >= ?2 ORDER BY ordinal"
     ))?;
     statement
-        .query_map(params![thread], |row| row.get::<_, String>(0))?
+        .query_map(params![thread, updated_since], |row| {
+            row.get::<_, String>(0)
+        })?
         .collect()
 }
 
@@ -108,11 +158,21 @@ fn as_input(value: &Value) -> String {
     cut(&value.to_string(), TOOL_INPUT_CHARS)
 }
 
-fn call_of(item: &Value) -> Option<ToolCall> {
-    if item["nativeItemRef"].is_null() {
-        return None;
+fn item_of(item: &Value) -> Item {
+    let Some(kind) = item["type"].as_str() else {
+        return Item::NotUnderstood(String::from("an item with no type"));
+    };
+    if item["nativeItemRef"].is_null() || T3_ITEMS_NOT_CALLS.contains(&kind) {
+        return Item::NotACall;
     }
-    let (name, input) = match item["type"].as_str()? {
+    match call_of(kind, item) {
+        Some(call) => Item::Call(call),
+        None => Item::NotUnderstood(format!("a {kind} item")),
+    }
+}
+
+fn call_of(kind: &str, item: &Value) -> Option<ToolCall> {
+    let (name, input) = match kind {
         "command_execution" => (
             String::from("Bash"),
             match &item["input"] {
@@ -161,18 +221,19 @@ mod tests {
         std::fs::create_dir_all(store.parent().unwrap()).unwrap();
         let conn = Connection::open(store).unwrap();
         conn.execute_batch(
-            "CREATE TABLE orchestration_v2_projection_turn_items (turn_item_id TEXT PRIMARY KEY, thread_id TEXT NOT NULL, ordinal INTEGER NOT NULL, type TEXT NOT NULL, payload_json TEXT NOT NULL)",
+            "CREATE TABLE orchestration_v2_projection_turn_items (turn_item_id TEXT PRIMARY KEY, thread_id TEXT NOT NULL, ordinal INTEGER NOT NULL, type TEXT NOT NULL, updated_at TEXT NOT NULL, payload_json TEXT NOT NULL)",
         )
         .unwrap();
         for payload in payloads {
             let item: serde_json::Value = serde_json::from_str(payload).unwrap();
             conn.execute(
-                "INSERT INTO orchestration_v2_projection_turn_items VALUES (?1, ?2, ?3, ?4, ?5)",
+                "INSERT INTO orchestration_v2_projection_turn_items VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
                 rusqlite::params![
                     item["id"].as_str().unwrap(),
                     item["threadId"].as_str().unwrap(),
                     item["ordinal"].as_i64().unwrap(),
                     item["type"].as_str().unwrap(),
+                    item["updatedAt"].as_str().unwrap(),
                     payload
                 ],
             )
@@ -195,15 +256,16 @@ mod tests {
     fn a_recorded_threads_calls_read_as_a_lanes_between_the_two_times() {
         let home = tempfile::tempdir().unwrap();
         store_with(home.path(), &ITEM_KINDS.lines().collect::<Vec<_>>());
-        let calls = thread_calls(
+        let copied = thread_calls(
             Some(home.path()),
             THREAD,
             at("2026-12-11T04:00:10Z"),
             at("2026-12-11T04:05:00Z"),
         )
         .unwrap();
+        assert!(copied.not_understood.is_empty(), "{copied:?}");
         assert_eq!(
-            calls,
+            copied.calls,
             [
                 call("Read", r#"{"file_path":"/work/notes.txt"}"#),
                 call("Bash", "grep -n done notes.txt"),
@@ -226,13 +288,15 @@ mod tests {
     fn a_recorded_thread_gives_the_calls_after_take_up_to_submit_and_never_t3s_own_items() {
         let home = tempfile::tempdir().unwrap();
         store_with(home.path(), &RECORDED.lines().collect::<Vec<_>>());
-        let calls = thread_calls(
+        let copied = thread_calls(
             Some(home.path()),
             RECORDED_THREAD,
             at("2026-12-11T04:57:55.200Z"),
             at("2026-12-11T04:58:02Z"),
         )
         .unwrap();
+        assert!(copied.not_understood.is_empty(), "{copied:?}");
+        let calls = copied.calls;
         let names: Vec<&str> = calls.iter().map(|call| call.name.as_str()).collect();
         assert_eq!(
             names,
@@ -248,7 +312,8 @@ mod tests {
             at("2026-12-11T04:57:00Z"),
             at("2026-12-11T04:59:00Z"),
         )
-        .unwrap();
+        .unwrap()
+        .calls;
         let names: Vec<&str> = whole.iter().map(|call| call.name.as_str()).collect();
         assert_eq!(
             names,
@@ -260,6 +325,64 @@ mod tests {
                 "mcp__wf__run_check",
                 "mcp__wf__submit"
             ]
+        );
+    }
+
+    #[test]
+    fn an_item_whose_shape_changed_is_named_beside_the_calls_still_read() {
+        let home = tempfile::tempdir().unwrap();
+        let mut payloads: Vec<String> = RECORDED.lines().map(String::from).collect();
+        let run_check = payloads
+            .iter()
+            .position(|payload| payload.contains(r#""toolName":"mcp__wf__run_check""#))
+            .unwrap();
+        payloads[run_check] = payloads[run_check].replace(r#""toolName""#, r#""tool""#);
+        let submit = payloads
+            .iter()
+            .position(|payload| payload.contains(r#""toolName":"mcp__wf__submit""#))
+            .unwrap();
+        payloads[submit] =
+            payloads[submit].replace(r#""type":"dynamic_tool""#, r#""type":"tool_call""#);
+        store_with(
+            home.path(),
+            &payloads.iter().map(String::as_str).collect::<Vec<_>>(),
+        );
+        let copied = thread_calls(
+            Some(home.path()),
+            RECORDED_THREAD,
+            at("2026-12-11T04:57:55.200Z"),
+            at("2026-12-11T04:58:02Z"),
+        )
+        .unwrap();
+        assert_eq!(copied.calls.len(), 2, "{copied:?}");
+        assert_eq!(
+            copied.not_understood,
+            ["a dynamic_tool item", "a tool_call item"]
+        );
+    }
+
+    #[test]
+    fn a_long_command_is_cut_as_a_lanes_is() {
+        let home = tempfile::tempdir().unwrap();
+        let long = "x".repeat(crate::claude::BASH_COMMAND_CHARS + 10);
+        let payloads: Vec<String> = RECORDED
+            .lines()
+            .map(|payload| payload.replace("pwd; git status --short", &long))
+            .collect();
+        store_with(
+            home.path(),
+            &payloads.iter().map(String::as_str).collect::<Vec<_>>(),
+        );
+        let copied = thread_calls(
+            Some(home.path()),
+            RECORDED_THREAD,
+            at("2026-12-11T04:57:55.200Z"),
+            at("2026-12-11T04:58:02Z"),
+        )
+        .unwrap();
+        assert_eq!(
+            copied.calls[0].input.chars().count(),
+            crate::claude::BASH_COMMAND_CHARS
         );
     }
 

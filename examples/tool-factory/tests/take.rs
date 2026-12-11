@@ -555,7 +555,7 @@ fn t3_store_recording(home: &Path, before_take: jiff::Timestamp, after_take: jif
     std::fs::create_dir_all(store.parent().unwrap()).unwrap();
     let conn = rusqlite::Connection::open(store).unwrap();
     conn.execute_batch(
-        "CREATE TABLE IF NOT EXISTS orchestration_v2_projection_turn_items (turn_item_id TEXT PRIMARY KEY, thread_id TEXT NOT NULL, ordinal INTEGER NOT NULL, type TEXT NOT NULL, payload_json TEXT NOT NULL)",
+        "CREATE TABLE IF NOT EXISTS orchestration_v2_projection_turn_items (turn_item_id TEXT PRIMARY KEY, thread_id TEXT NOT NULL, ordinal INTEGER NOT NULL, type TEXT NOT NULL, updated_at TEXT NOT NULL, payload_json TEXT NOT NULL)",
     )
     .unwrap();
     let mut taken = false;
@@ -571,14 +571,16 @@ fn t3_store_recording(home: &Path, before_take: jiff::Timestamp, after_take: jif
         };
         taken |= item["toolName"] == "mcp__wf__take";
         submitted |= item["toolName"] == "mcp__wf__submit";
-        item["startedAt"] = json!(started.to_string());
+        item["startedAt"] = json!(started.strftime("%Y-%m-%dT%H:%M:%S%.3fZ").to_string());
+        item["updatedAt"] = item["startedAt"].clone();
         conn.execute(
-            "INSERT INTO orchestration_v2_projection_turn_items VALUES (?1, ?2, ?3, ?4, ?5)",
+            "INSERT INTO orchestration_v2_projection_turn_items VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
             rusqlite::params![
                 item["id"].as_str().unwrap(),
                 item["threadId"].as_str().unwrap(),
                 item["ordinal"].as_i64().unwrap(),
                 item["type"].as_str().unwrap(),
+                item["updatedAt"].as_str().unwrap(),
                 item.to_string()
             ],
         )
@@ -620,6 +622,14 @@ fn a_t3_threads_calls_while_it_held_the_unit_count_in_the_report_under_the_units
         .find(|kind| kind["kind"] == "notes")
         .unwrap_or_else(|| panic!("{report}"));
     assert_eq!(notes["sessions"], 1, "{notes}");
+    let ended = factory.factory(&[
+        "log",
+        "--json",
+        "--sql",
+        "SELECT json_extract(fields, '$.tool_calls') AS calls, json_extract(fields, '$.thread') AS thread FROM event WHERE name = 'session.ended'",
+    ]);
+    let ended: Value = serde_json::from_slice(&ended.stdout).unwrap();
+    assert_eq!(ended, json!([{"calls": 4, "thread": THREAD}]));
     assert_eq!(notes["calls"], 4, "{notes}");
     let tools: Vec<(&str, i64)> = notes["by_tool"]
         .as_array()
