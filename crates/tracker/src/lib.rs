@@ -11,6 +11,7 @@ mod probes;
 mod questions;
 mod runs;
 mod schedule;
+mod take_unit;
 mod types;
 mod waits;
 
@@ -49,6 +50,7 @@ pub use crate::runs::{
 pub use crate::schedule::{
     Every, SCHEDULE_NAME_RULE, Schedule, ScheduleRow, TakenRun, is_schedule_name,
 };
+pub use crate::take_unit::NotTaken;
 pub use crate::types::{
     Answer, AskedBy, Asking, Candidate, CandidateId, Claim, Ensured, HandOff, JOB_PREFIX,
     LABEL_NAME_RULE, LabelChange, LabelFilter, Need, Needed, NewQuestion, NewUnit, OPTION_KEY_RULE,

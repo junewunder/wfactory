@@ -165,7 +165,7 @@ impl Said {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "said", rename_all = "snake_case")]
-enum SaidRecord {
+pub(crate) enum SaidRecord {
     Done {
         commit: String,
         report: String,
@@ -218,7 +218,7 @@ impl SaidRecord {
 }
 
 impl SaidRecord {
-    fn name(&self) -> &'static str {
+    pub(crate) fn name(&self) -> &'static str {
         match self {
             SaidRecord::Done { .. } => "done",
             SaidRecord::Cant { .. } => "cant",
@@ -312,14 +312,17 @@ pub fn left_work_message(
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-struct SessionRecord {
+pub(crate) struct SessionRecord {
     #[serde(flatten)]
-    said: SaidRecord,
-    job: i64,
+    pub(crate) said: SaidRecord,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    kept: Option<String>,
+    pub(crate) job: Option<i64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    session: Option<String>,
+    pub(crate) kept: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) session: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) thread: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -604,6 +607,9 @@ impl Cx<'_> {
         ask: &Ask,
         in_flight: crate::journal::InFlight,
     ) -> Result<SessionRecord, Stop> {
+        if let Some(taken) = self.taken_by {
+            return self.hand_session(taken, workspace, ask, in_flight);
+        }
         let asked = format!("{}{}", ask.prompt, read_first_section(&ask.read_first));
         let worked = self.run_worker(
             &workspace.path,
@@ -673,9 +679,10 @@ impl Cx<'_> {
         };
         let record = SessionRecord {
             said,
-            job: waited.job.id.0,
+            job: Some(waited.job.id.0),
             kept,
             session: Some(worked.session.id().to_owned()),
+            thread: None,
         };
         self.log_session(&record, &waited.job);
         Ok(record)

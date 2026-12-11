@@ -29,6 +29,7 @@ mod settle;
 mod start;
 mod submit;
 mod take;
+mod taken_by;
 mod tools;
 mod usage;
 mod wait;
@@ -107,7 +108,12 @@ pub use crate::start::{
     A_STARTED_JOB_RUNS_BESIDE_ITS_LANE, PROGRAM_ENDED, START_STEP, Started, Watched,
 };
 pub use crate::submit::{Submitted, Submitter, submit, submit_waits};
-pub use crate::take::{LaneKind, QUEUE_KIND, Take, TakeFailed, TakeFn, Took};
+pub use crate::take::{ByKey, LaneKind, QUEUE_KIND, Take, TakeFailed, TakeFn, Took, take_by_key};
+pub use crate::taken_by::{
+    CLAUDE_HOLDER_PREFIX, CLAUDE_SESSION_VAR, DEFAULT_OWNER_LEASE, Handing, Handover,
+    OWNERS_FOOTER, Prompted, SessionIds, T3_HOLDER_PREFIX, T3_THREAD_VAR, TAKE_TOOL, TakenBy,
+    held_by_a_session, prompt_for_owners_session, step_in_flight, unit_with_key,
+};
 pub use crate::tools::{
     ASK_OWNER_TOOL, CheckRun, CheckRunner, DEFAULT_CHECK_WAIT, HARNESS_TOOLS, JOB_TOOL,
     MAX_CHECK_WAIT, PAST_ANSWERS_TOOL, READ_INPUTS_TOOL, RESTARTED, RUN_CHECK_TOOL, RunAsk,
@@ -122,9 +128,9 @@ pub use crate::usage::{
 pub use crate::wait_on::{LANDING_DOES_NOT_WAIT, WAIT_ON_NOTHING, Wait};
 pub use crate::work::{
     CLAIM_NOT_LIVE, CheckRunTag, HOLD_RETRY_AFTER, HOLD_TRIES, KEEPERS_DIR, LANDERS_DIR, LANES_DIR,
-    Mode, NameGuard, Programs, SessionJobTag, StepTag, Tidied, expected_length,
-    expire_claims_of_gone_holders, expire_lapsed, hold_keeper, hold_lander, hold_name, holder_gone,
-    stops_claiming, tidy, usage_pause, work, work_tree_of,
+    Mode, NameGuard, Programs, SESSIONS_DIR, SessionJobTag, StepTag, Tidied, expected_length,
+    expire_claims_of_gone_holders, expire_lapsed, hold_keeper, hold_lander, hold_name,
+    hold_session, holder_gone, stops_claiming, tidy, usage_pause, work, work_one, work_tree_of,
 };
 pub use crate::workspace::{PreviousRefusal, Workspace};
 pub use tracker::{Standing, Stands, Woke};
@@ -227,6 +233,7 @@ pub struct Setup<'a> {
     pub watched: Watched,
     pub between_polls: Option<&'a dyn Fn(&mut Store)>,
     pub kind: Option<LaneKind>,
+    pub taken_by: Option<TakenBy>,
 }
 
 pub struct PrepareTree<'a> {
@@ -321,6 +328,7 @@ pub struct Cx<'a> {
     settings: &'a Settings,
     passed_env: &'a BTreeMap<String, String>,
     prepare: Option<Prepare>,
+    taken_by: Option<&'a TakenBy>,
     unit: Unit,
     attempt: u32,
     next_seq: u32,
@@ -340,6 +348,7 @@ impl<'a> Cx<'a> {
             settings: &setup.settings,
             passed_env: &setup.passed_env,
             prepare: setup.prepare,
+            taken_by: setup.taken_by.as_ref(),
             unit: claim.unit.clone(),
             attempt: claim.attempt,
             next_seq: 0,
@@ -359,6 +368,7 @@ impl<'a> Cx<'a> {
             settings: &setup.settings,
             passed_env: &setup.passed_env,
             prepare: setup.prepare,
+            taken_by: None,
             unit: entry.unit.clone(),
             attempt: entry.attempt,
             next_seq: entry.steps_from,

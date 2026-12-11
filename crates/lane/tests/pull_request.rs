@@ -833,3 +833,116 @@ fn a_merge_github_queues_is_waited_for_until_github_makes_it() {
     assert_eq!(landed.commit(), gh.merge_commit(1));
     assert_eq!(unit(&harness, id).state, State::Done);
 }
+
+#[test]
+fn an_owners_session_opens_the_pull_request_from_its_branch_and_a_lane_lands_it_once_that_tree_is_gone()
+ {
+    let harness = Harness::new();
+    let gh = FakeGh::new(&harness);
+    let lane = Lane::new(&harness, &gh);
+    let id = add(&harness, "owner");
+    let claim = harness.take(id);
+    let taken = harness.owners_session();
+    harness.session_answers(
+        &taken,
+        vec![
+            support::Answer::Writes("hello, world"),
+            support::Answer::Says(lane::Submitted::Done),
+        ],
+    );
+    let mut store = harness.store();
+    let mut setup = harness.setup(&mut store, &harness.worker);
+    setup.settings.gh = gh.gh();
+    setup.settings.probes = lane.probes.iter().map(|probe| probe.name.clone()).collect();
+    setup.taken_by = Some(taken.clone());
+    let settled = lane::run(&mut setup, owner_merges, &claim);
+    drop(setup);
+    drop(store);
+    assert!(
+        matches!(settled.ended, Err(Stop::Suspended { .. })),
+        "{settled:?}"
+    );
+    assert_eq!(unit(&harness, id).state, State::Waiting);
+    let session_head = support::git(&taken.checkout, &["rev-parse", "HEAD"]);
+    let creates: Vec<String> = gh
+        .calls()
+        .into_iter()
+        .filter(|call| call.starts_with("pr create"))
+        .collect();
+    assert_eq!(creates.len(), 1, "{creates:?}");
+    assert!(
+        creates[0].contains(&format!("--head {}", support::SESSION_BRANCH)),
+        "{creates:?}"
+    );
+    assert_eq!(
+        support::git(
+            &harness.origin,
+            &[
+                "rev-parse",
+                &format!("refs/heads/{}", support::SESSION_BRANCH)
+            ]
+        ),
+        session_head
+    );
+    assert!(
+        std::process::Command::new("git")
+            .args(["rev-parse", "--verify", "--quiet", "refs/heads/wf/unit-1"])
+            .current_dir(&harness.origin)
+            .output()
+            .unwrap()
+            .stdout
+            .is_empty(),
+        "no wf/unit-1 branch was pushed"
+    );
+    support::git(
+        &harness.root,
+        &[
+            "worktree",
+            "remove",
+            "--force",
+            taken.checkout.to_str().unwrap(),
+        ],
+    );
+    harness.clock.clear_on_sleep();
+    std::fs::write(gh.pr(1).join(format!("checks.{session_head}")), FAILED_TEST).unwrap();
+    harness.plan(SessionPlan::writes("notes.txt", "fixed"));
+    harness.clock.advance(EVERY);
+    let settled = lane.work(Mode::UntilEmpty);
+    assert!(
+        matches!(settled.last().unwrap().ended, Err(Stop::Suspended { .. })),
+        "{settled:?}"
+    );
+    let fix = starts_of(&harness, "claude");
+    assert_eq!(fix.len(), 1, "only the lane's fix session was launched");
+    assert_eq!(fix[0].dir, lane::work_tree(&harness.state_dir, id, 1));
+    assert_eq!(
+        support::git(
+            &harness.origin,
+            &["show", &format!("{}:notes.txt", support::SESSION_BRANCH)]
+        ),
+        "fixed"
+    );
+    assert_eq!(
+        support::git(
+            &harness.origin,
+            &[
+                "merge-base",
+                "--is-ancestor",
+                &session_head,
+                support::SESSION_BRANCH
+            ]
+        ),
+        ""
+    );
+    gh.owner_merges(1, "--squash");
+    harness.clock.advance(EVERY);
+    let settled = lane.work(Mode::UntilEmpty);
+    assert_eq!(settled.len(), 1, "{settled:?}");
+    let Ok(Outcome::Landed(landed)) = &settled[0].ended else {
+        panic!("{settled:?}");
+    };
+    assert_eq!(landed.commit(), gh.merge_commit(1));
+    assert_eq!(support::remote_file(&harness, GREETING), "hello, world");
+    assert_eq!(unit(&harness, id).state, State::Done);
+    assert!(!taken.checkout.exists());
+}

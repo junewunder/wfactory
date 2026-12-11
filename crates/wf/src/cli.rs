@@ -43,7 +43,7 @@ pub enum FactoryCommand {
     )]
     Lander(LanderArgs),
     #[command(
-        about = "Serve a session's tools over MCP on stdin and stdout: a lane's session gets its unit's, a session the owner started gets the factory's ground rules and the tools that need no unit",
+        about = "Serve a session's tools over MCP on stdin and stdout: a lane's session gets its unit's, a session the owner started gets the factory's ground rules, the tools that need no unit, and take, which claims a unit for the session and runs its program there",
         after_help = "Not run by hand. A lane's session starts it from its --mcp-config with WF_UNIT, WF_ATTEMPT, WF_EFFECT and WF_STATE_DIR set, and gets that one unit's submit, checks, inputs and jobs. Started with none of the first three set, it serves a session the owner started in the repo: wf's ground rules and the factory's in its instructions, past_answers, the factory's jobs and its tools that need no unit. Started with only some, it refuses.\n\nTo give your own sessions in the repo these, add the server to the repo's .mcp.json under the name wf, so its tools are named mcp__wf__<tool> as in a lane's session:\n\n  { \"mcpServers\": { \"wf\": { \"command\": \"<this factory's command>\", \"args\": [\"mcp\"] } } }\n\nThe command is your own: the factory's binary on the PATH, or a recipe that builds it and then runs it with mcp. wf does not write the file, which may hold other servers. Claude Code and T3 Code start the server when a session starts, in the repo; a session started before the file changed does not see the change."
     )]
     Mcp(McpArgs),

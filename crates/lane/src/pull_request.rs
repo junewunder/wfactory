@@ -9,7 +9,7 @@ use crate::check::{Check, Checked, Verdict};
 use crate::git::{AUTHOR, Ran, ToolError, failed_running, ran_with_limit};
 use crate::session::{Ask, Said};
 use crate::wait_on::Wait;
-use crate::workspace::Workspace;
+use crate::workspace::{DETACHED, Workspace};
 use crate::{Cx, Error, Landed, Outcome, Stop, unit_branch};
 
 pub const PR_PROBE: &str = "pr";
@@ -459,7 +459,7 @@ impl Cx<'_> {
         checked: Checked,
         pull_request: &PullRequest,
     ) -> Result<Outcome, Stop> {
-        let branch = unit_branch(self.unit.id);
+        let branch = pull_request_branch(workspace, self.unit.id);
         let input = OpenInput {
             commit: checked.commit(),
             branch: &branch,
@@ -697,7 +697,7 @@ impl Cx<'_> {
         pull_request: &PullRequest,
         resuming: bool,
     ) -> Result<Opened, Stop> {
-        let branch = unit_branch(self.unit.id);
+        let branch = pull_request_branch(workspace, self.unit.id);
         let already = open_for(&self.settings.gh, &workspace.path, &branch)?;
         let (head, redo) = match self.push_branch(workspace, resuming, already.is_some())? {
             Pushed::To { head } => (head, None),
@@ -751,7 +751,7 @@ impl Cx<'_> {
         let git = self.git();
         let path = &workspace.path;
         let remote = self.repo.remote.as_str();
-        let branch = unit_branch(self.unit.id);
+        let branch = pull_request_branch(workspace, self.unit.id);
         if resuming && merging(&git, path)? {
             git.run(path, &["merge", "--abort"])?;
         }
@@ -807,7 +807,7 @@ impl Cx<'_> {
         let git = self.git();
         let path = &workspace.path;
         let remote = self.repo.remote.as_str();
-        let branch = unit_branch(self.unit.id);
+        let branch = pull_request_branch(workspace, self.unit.id);
         if merging(&git, path)? {
             git.run(path, &["merge", "--abort"])?;
         }
@@ -991,6 +991,14 @@ fn open_for(gh: &Gh, dir: &Path, branch: &str) -> Result<Option<Listed>, Error> 
 }
 
 pub const PR_REFS: &str = "refs/wf/pr/";
+
+pub fn pull_request_branch(workspace: &Workspace, unit: tracker::UnitId) -> String {
+    if workspace.branch == DETACHED {
+        unit_branch(unit)
+    } else {
+        workspace.branch.clone()
+    }
+}
 
 pub fn pr_ref(unit: tracker::UnitId) -> String {
     format!("{PR_REFS}t{unit}")

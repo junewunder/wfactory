@@ -482,7 +482,7 @@ fn poll_after(setup: &mut Setup<'_>, wait: SignedDuration) {
     setup.clock.sleep(wait);
 }
 
-fn work_one(setup: &mut Setup<'_>, programs: &Programs, claim: &Claim) -> Settled {
+pub fn work_one(setup: &mut Setup<'_>, programs: &Programs, claim: &Claim) -> Settled {
     let program = programs.get(&claim.unit.kind).unwrap_or(no_program);
     run(setup, program, claim)
 }
@@ -699,6 +699,7 @@ fn take_next(
         too_long,
         checkout: &setup.repo.root,
         gh: &setup.settings.gh,
+        only_key: None,
     };
     let span = tracing::info_span!("take", kind = kind.name(), holder = setup.settings.holder);
     let _entered = span.enter();
@@ -899,6 +900,12 @@ pub const HOLD_RETRY_AFTER: std::time::Duration = std::time::Duration::from_mill
 
 pub fn hold_name(state_dir: &Path, holder: &str) -> Result<NameGuard, Error> {
     hold(state_dir, LANES_DIR, holder)
+}
+
+pub const SESSIONS_DIR: &str = "sessions";
+
+pub fn hold_session(state_dir: &Path, holder: &str) -> Result<NameGuard, Error> {
+    hold(state_dir, SESSIONS_DIR, holder)
 }
 
 pub const KEEPERS_DIR: &str = "keepers";

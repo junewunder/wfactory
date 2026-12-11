@@ -24,17 +24,20 @@ use crate::schedule::{CommandFn, EveryFn, LaneRun, OwnCommand, RunLine, Runs, Sc
 use tracker::Tracker;
 
 pub const DEFAULT_MODEL: &str = "opus";
+pub const SESSION_LOCK_TRIES: u32 = 15;
+pub const SESSION_LOCK_RETRY_AFTER: std::time::Duration = std::time::Duration::from_millis(200);
 
 pub struct Factory {
     name: String,
     programs: Programs,
-    worker: Box<dyn Worker>,
+    worker: std::sync::Arc<dyn Worker + Send + Sync>,
     remote: String,
     branch: String,
     max_attempts: u32,
     max_refusals: u32,
     queue_cap: u32,
     lease: SignedDuration,
+    owner_lease: SignedDuration,
     lander: Lander,
     session_tools: bool,
     tools: Vec<SessionTool>,
@@ -57,13 +60,14 @@ impl Factory {
         Factory {
             name: name.to_owned(),
             programs: Programs::new(),
-            worker: Box::new(ClaudeCode::new(DEFAULT_MODEL)),
+            worker: std::sync::Arc::new(ClaudeCode::new(DEFAULT_MODEL)),
             remote: String::from("origin"),
             branch: String::from("main"),
             max_attempts: tracker::DEFAULT_MAX_ATTEMPTS,
             max_refusals: tracker::DEFAULT_MAX_REFUSALS,
             queue_cap: tracker::DEFAULT_QUEUE_CAP,
             lease: DEFAULT_LEASE_TTL,
+            owner_lease: lane::DEFAULT_OWNER_LEASE,
             lander: lane::serial,
             session_tools: true,
             tools: Vec::new(),
@@ -178,8 +182,8 @@ impl Factory {
         self
     }
 
-    pub fn worker(mut self, worker: impl Worker + 'static) -> Factory {
-        self.worker = Box::new(worker);
+    pub fn worker(mut self, worker: impl Worker + Send + Sync + 'static) -> Factory {
+        self.worker = std::sync::Arc::new(worker);
         self
     }
 
@@ -206,6 +210,11 @@ impl Factory {
 
     pub fn lander(mut self, lander: Lander) -> Factory {
         self.lander = lander;
+        self
+    }
+
+    pub fn owner_lease(mut self, ttl: SignedDuration) -> Factory {
+        self.owner_lease = ttl;
         self
     }
 
@@ -401,6 +410,7 @@ impl Factory {
             watched: lane::Watched::default(),
             between_polls: Some(&run_due_between_polls),
             kind: None,
+            taken_by: None,
         };
         let run = args.run.map(tracker::RunId);
         setup.settings.run = run;
@@ -557,7 +567,7 @@ impl Factory {
             (Some(unit), Some(attempt), Some(effect)) => Served::Lane(Box::new(
                 lane::session_scope(&store, state_dir, tracker::UnitId(unit), attempt, effect)?,
             )),
-            (None, None, None) => Served::Owner(self.owner_session(state_dir)?),
+            (None, None, None) => Served::Owner(Box::new(self.owner_session(state_dir)?)),
             (unit, attempt, effect) => anyhow::bail!(crate::mcp::some_variables_missing(
                 unit.is_some(),
                 attempt.is_some(),
@@ -593,6 +603,37 @@ impl Factory {
         let owner_session = owner.scope.server.clone();
         let span = tracing::info_span!("owner_session", owner_session);
         let _entered = span.enter();
+        if let Some(taking) = &owner.taking
+            && let Some(holder) = taking.holder.clone()
+        {
+            let program = self.owners_program(state_dir, &holder, &taking.handover, span.clone());
+            let started = program.is_ok();
+            if let Served::Owner(owner) = &mut server.session
+                && let Some(taking) = &mut owner.taking
+            {
+                match program {
+                    Ok(program) => taking.program = Some(program),
+                    Err(why) => {
+                        tracing::warn!(name: "mcp.program_not_started", why, "mcp.program_not_started");
+                        owner.instructions.push('\n');
+                        owner
+                            .instructions
+                            .push_str(&format!("This session's server cannot take a unit: {why}."));
+                        taking.no_program = Some(why);
+                    }
+                }
+            }
+            if started
+                && let Some(held) = server.pick_up_held().map_err(anyhow::Error::msg)?
+                && let Served::Owner(owner) = &mut server.session
+            {
+                owner.instructions.push('\n');
+                owner.instructions.push_str(&crate::mcp::holds_line(&held));
+            }
+        }
+        let Served::Owner(owner) = &server.session else {
+            return Ok(ExitCode::SUCCESS);
+        };
         tracing::info!(
             name: "mcp.owner_session_started",
             owner_session = owner.scope.server,
@@ -629,6 +670,112 @@ impl Factory {
         })
     }
 
+    fn owners_program(
+        &self,
+        state_dir: &Path,
+        holder: &str,
+        handover: &std::sync::Arc<lane::Handover>,
+        span: tracing::Span,
+    ) -> Result<std::sync::mpsc::Sender<tracker::Claim>, String> {
+        let root = crate::logging::main_checkout().ok_or_else(|| {
+            String::from(
+                "it runs outside a git checkout of the factory's repo, and a unit's work needs one",
+            )
+        })?;
+        let checkout = crate::logging::git_toplevel().unwrap_or_else(|| root.clone());
+        let mut tries = 0;
+        let session_lock = loop {
+            match lane::hold_session(state_dir, holder) {
+                Err(lane::Error::NameTaken { .. }) if tries < SESSION_LOCK_TRIES => {
+                    tries += 1;
+                    std::thread::sleep(SESSION_LOCK_RETRY_AFTER);
+                }
+                held => break held,
+            }
+        };
+        let session_lock = match session_lock {
+            Ok(guard) => guard,
+            Err(lane::Error::NameTaken { .. }) => {
+                return Err(format!(
+                    "another server for {holder} is running, such as one started by a claude -p inside this thread, and runs its units' programs: take units through that one"
+                ));
+            }
+            Err(error) => return Err(error.to_string()),
+        };
+        let exe = std::env::current_exe()
+            .map_err(|error| format!("cannot find this executable's path: {error}"))?
+            .to_string_lossy()
+            .into_owned();
+        let taken_by = lane::TakenBy {
+            holder: holder.to_owned(),
+            checkout,
+            ids: lane::SessionIds::of(|name| std::env::var(name).ok()),
+            handover: handover.clone(),
+        };
+        let programs = self.programs.clone();
+        let worker = self.worker.clone();
+        let repo = self.repo(root);
+        let state_dir = state_dir.to_path_buf();
+        let settings = Settings {
+            lease_ttl: self.owner_lease,
+            tools_command: self
+                .session_tools
+                .then(|| vec![exe.clone(), String::from("mcp")]),
+            ..self.settings(holder, vec![exe.clone(), String::from("submit")])
+        };
+        let passed_env = self.passed_env();
+        let prepare = self.prepare;
+        let (send, claims) = std::sync::mpsc::channel::<tracker::Claim>();
+        std::thread::Builder::new()
+            .name(String::from("owners-program"))
+            .spawn(move || {
+                let _entered = span.enter();
+                let _session_lock = session_lock;
+                let clock = SystemClock;
+                let os = Systemd::new();
+                let mut store = match open_store(&state_dir, clock.now()) {
+                    Ok(store) => store,
+                    Err(error) => {
+                        tracing::error!(
+                            name: "mcp.program_not_started",
+                            error = %error,
+                            "mcp.program_not_started"
+                        );
+                        return;
+                    }
+                };
+                let handover = taken_by.handover.clone();
+                for claim in claims {
+                    let mut setup = Setup {
+                        store: &mut store,
+                        os: &os,
+                        clock: &clock,
+                        worker: &*worker,
+                        repo: repo.clone(),
+                        state_dir: state_dir.clone(),
+                        settings: settings.clone(),
+                        passed_env: passed_env.clone(),
+                        prepare,
+                        watched: lane::Watched::default(),
+                        between_polls: None,
+                        kind: None,
+                        taken_by: Some(taken_by.clone()),
+                    };
+                    let settled = lane::work_one(&mut setup, &programs, &claim);
+                    handover.set(lane::Handing::Ended {
+                        unit: settled.unit,
+                        attempt: settled.attempt,
+                        how: format!(
+                            "{}. This session holds no unit now: call take with a unit to work another.",
+                            SettledLine::from(&settled).human()
+                        ),
+                    });
+                }
+            })
+            .map_err(|error| format!("cannot start the thread that runs a taken unit's program: {error}"))?;
+        Ok(send)
+    }
+
     fn owner_session(&self, state_dir: &Path) -> anyhow::Result<OwnerSession> {
         let checkout = match crate::logging::git_toplevel() {
             Some(top) => top,
@@ -639,16 +786,36 @@ impl Factory {
             |argv0| argv0.to_string_lossy().into_owned(),
         );
         let scope = lane::OwnerScope::new(checkout, self.owner_jobs.clone());
+        let holder = lane::SessionIds::of(|name| std::env::var(name).ok()).holder();
+        let has_programs = self.programs.kinds().next().is_some();
         let instructions = crate::mcp::owner_instructions(&crate::mcp::OwnerRules {
             factory: &self.name,
             state_dir,
             command: &command,
             jobs: &self.owner_jobs,
             ground_rules: &self.ground_rules,
+            takes: match (has_programs, &holder) {
+                (false, _) => crate::mcp::Takes::NoPrograms,
+                (true, None) => crate::mcp::Takes::NoSessionId,
+                (true, Some(_)) => crate::mcp::Takes::Units,
+            },
+        });
+        let taking = has_programs.then(|| crate::owner_take::Taking {
+            holder,
+            lease: self.owner_lease,
+            max_attempts: self.max_attempts,
+            handover: std::sync::Arc::new(lane::Handover::new()),
+            program: None,
+            no_program: None,
+            kinds: self.lane_kinds(),
+            factory_checkout: crate::logging::main_checkout()
+                .unwrap_or_else(|| scope.checkout.clone()),
+            gh: lane::Gh::default(),
         });
         Ok(OwnerSession {
             scope,
             instructions,
+            taking,
         })
     }
 
@@ -702,6 +869,7 @@ impl Factory {
             watched: lane::Watched::default(),
             between_polls: None,
             kind: None,
+            taken_by: None,
         };
         loop {
             let settled = lane::land_queue(&mut setup, self.lander, Mode::Once)?;

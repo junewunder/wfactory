@@ -7,7 +7,8 @@ use jiff::SignedDuration;
 use lane::{
     ASK_OWNER_TOOL, CheckRunner, Clock, DEFAULT_CHECK_WAIT, JOB_TOOL, MAX_CHECK_WAIT,
     OwnerQuestion, OwnerScope, PAST_ANSWERS_TOOL, READ_INPUTS_TOOL, RUN_CHECK_TOOL, RunAsk,
-    START_JOB_TOOL, SUBMIT_TOOL, SessionScope, Submitted, Submitter, TOOLS_SERVER, Unanswered,
+    START_JOB_TOOL, SUBMIT_TOOL, SessionScope, Submitted, Submitter, TAKE_TOOL, TOOLS_SERVER,
+    Unanswered,
 };
 use os::Os;
 use serde::Deserialize;
@@ -16,6 +17,7 @@ use store::Store;
 use tracker::{QuestionOption, Unit};
 
 use crate::output::Render;
+use crate::owner_take::{Taking, owners_submit_tool, take_tool};
 
 pub const PROTOCOL_VERSIONS: [&str; 4] = ["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"];
 pub const PARSE_ERROR: i64 = -32700;
@@ -51,12 +53,13 @@ pub struct Checkout<'a> {
 
 pub enum Served {
     Lane(Box<SessionScope>),
-    Owner(OwnerSession),
+    Owner(Box<OwnerSession>),
 }
 
 pub struct OwnerSession {
     pub scope: OwnerScope,
     pub instructions: String,
+    pub taking: Option<Taking>,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -171,20 +174,20 @@ struct PastAnswersArgs {
 
 pub const PAST_ANSWERS_SHOWN: usize = 10;
 
-struct Answer {
+pub(crate) struct Answer {
     text: String,
     refused: bool,
 }
 
 impl Answer {
-    fn ok(text: String) -> Answer {
+    pub(crate) fn ok(text: String) -> Answer {
         Answer {
             text,
             refused: false,
         }
     }
 
-    fn refused(text: String) -> Answer {
+    pub(crate) fn refused(text: String) -> Answer {
         Answer {
             text,
             refused: true,
@@ -308,6 +311,9 @@ impl Server<'_> {
     }
 
     fn owner_tools(&self, owner: &OwnerSession) -> Vec<Value> {
+        if owner.taking.is_some() {
+            return self.taking_tools(owner);
+        }
         let mut tools = vec![past_answers_tool()];
         if !owner.scope.may_start.is_empty() {
             tools.push(start_job_tool(
@@ -327,6 +333,72 @@ impl Server<'_> {
                 .filter(|tool| !tool.call.needs_a_unit())
                 .map(factory_tool_json),
         );
+        tools
+    }
+
+    fn taking_tools(&self, owner: &OwnerSession) -> Vec<Value> {
+        let own_jobs = match owner.scope.may_start.as_slice() {
+            [] => String::new(),
+            runs => format!(" This session's own jobs: {}.", listed_runs(runs)),
+        };
+        let mut tools = vec![
+            take_tool(),
+            owners_submit_tool(),
+            json!({
+                "name": RUN_CHECK_TOOL,
+                "description": "Run one of the checks the program of the unit this session took will check the work with, exactly as it runs them: in the work tree, as a job of its own, under its time limit. The prompt names the checks. Waits for it up to wait_seconds, then answers: passed or failed with the end of its output, still running, or waiting for memory to start. When it is still running, call run_check again with the same check: that waits for the same run rather than starting another. Never run a check in the background in Bash or poll it with sleep.",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "check": {
+                            "type": "string",
+                            "description": "Which check to run, by the name the prompt gives it"
+                        },
+                        "wait_seconds": {
+                            "type": "integer",
+                            "minimum": 0,
+                            "maximum": MAX_CHECK_WAIT.as_secs(),
+                            "default": DEFAULT_CHECK_WAIT.as_secs(),
+                            "description": "How long to wait for the check before answering; 0 starts it and answers at once"
+                        },
+                        "restart": {
+                            "type": "boolean",
+                            "default": false,
+                            "description": "Stop the run of this check in flight, if any, and start a fresh one"
+                        }
+                    },
+                    "required": ["check"],
+                    "additionalProperties": false
+                }
+            }),
+            json!({
+                "name": READ_INPUTS_TOOL,
+                "description": "Return every input the program gathered for the unit this session took, in one call, when its prompt names inputs to read.",
+                "inputSchema": { "type": "object", "properties": {}, "additionalProperties": false }
+            }),
+            past_answers_tool(),
+            json!({
+                "name": START_JOB_TOOL,
+                "description": format!(
+                    "Start a job by name, as a job of its own under its time limit, so it waits its turn for the machine's memory and slots: one the prompt of the unit this session took names, in the work tree, or one of this session's own, in this checkout. Answers with its id once it has started, or that it still waits for memory. A job of that name still running is not started again: you get its id. A unit's job is stopped when submit is called, and this session's own when the session ends.{own_jobs}"
+                ),
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "name": {
+                            "type": "string",
+                            "description": "Which job to start"
+                        }
+                    },
+                    "required": ["name"],
+                    "additionalProperties": false
+                }
+            }),
+            job_tool(
+                "See how a job this session started is going. Waits for it up to wait_seconds, then answers: how it ended, with where its whole output is and how that output ends, or that it is still running. Never poll a job with sleep in Bash.",
+            ),
+        ];
+        tools.extend(self.tools.iter().map(factory_tool_json));
         tools
     }
 
@@ -534,6 +606,12 @@ impl Server<'_> {
                 START_JOB_TOOL | JOB_TOOL => offers_jobs(scope),
                 _ => factory_tool(false),
             },
+            Served::Owner(owner) if owner.taking.is_some() => match name {
+                TAKE_TOOL | SUBMIT_TOOL | RUN_CHECK_TOOL | READ_INPUTS_TOOL | PAST_ANSWERS_TOOL
+                | START_JOB_TOOL | JOB_TOOL => true,
+                _ if lane::HARNESS_TOOLS.contains(&name) => false,
+                _ => factory_tool(false),
+            },
             Served::Owner(owner) => match name {
                 PAST_ANSWERS_TOOL => true,
                 START_JOB_TOOL | JOB_TOOL => !owner.scope.may_start.is_empty(),
@@ -580,7 +658,10 @@ impl Server<'_> {
             }
         };
         let _entered = span.enter();
+        let owners = matches!(self.session, Served::Owner(_));
         let answer = match name.as_str() {
+            TAKE_TOOL => self.take(arguments),
+            SUBMIT_TOOL if owners => self.owners_submit(arguments),
             SUBMIT_TOOL => self.submit(arguments),
             RUN_CHECK_TOOL => self.run_check(arguments),
             READ_INPUTS_TOOL => self.read_inputs(),
@@ -696,9 +777,18 @@ impl Server<'_> {
         }
     }
 
+    fn unit_scope(&mut self) -> Result<SessionScope, String> {
+        match &self.session {
+            Served::Lane(scope) => Ok((**scope).clone()),
+            Served::Owner(owner) if owner.taking.is_some() => self.owners_unit_scope(),
+            Served::Owner(_) => Err(String::from(NEEDS_A_UNIT)),
+        }
+    }
+
     fn run_check(&mut self, arguments: Value) -> Answer {
-        let Served::Lane(scope) = &self.session else {
-            return Answer::refused(String::from(NEEDS_A_UNIT));
+        let scope = match self.unit_scope() {
+            Ok(scope) => scope,
+            Err(text) => return Answer::refused(format!("run_check {text}")),
         };
         let shape = format!(
             "run_check takes check, one of: {}; wait_seconds, from 0 to {}; and restart, true or false",
@@ -709,37 +799,19 @@ impl Server<'_> {
             Ok(args) => args,
             Err(error) => return Answer::refused(format!("{shape}: {error}")),
         };
-        let wait = match args.wait_seconds {
-            None => DEFAULT_CHECK_WAIT,
-            Some(seconds) => match i64::try_from(seconds) {
-                Ok(seconds) if seconds <= MAX_CHECK_WAIT.as_secs() => {
-                    SignedDuration::from_secs(seconds)
-                }
-                _ => {
-                    return Answer::refused(format!(
-                        "{shape}: wait_seconds {seconds} is past the most a call waits"
-                    ));
-                }
-            },
-        };
-        let mut runner = CheckRunner {
-            store: &mut self.store,
-            os: self.os,
-            clock: self.clock,
-            state_dir: &self.state_dir,
-            passed_env: &self.passed_env,
-            memory_reserve: self.memory_reserve,
-            machine_file: self.machine_file.as_deref(),
-            stop_timeout: self.stop_timeout,
-            poll: self.poll,
-            room_poll: self.room_poll,
+        let wait = match crate::owner_take::waited(args.wait_seconds, &shape) {
+            Ok(wait) => wait,
+            Err(text) => return Answer::refused(text),
         };
         let ask = RunAsk {
             check: args.check,
             wait,
             restart: args.restart,
         };
-        match scope.run_check(&mut runner, &ask, &mut self.unanswered) {
+        let mut unanswered = std::mem::take(&mut self.unanswered);
+        let ran = scope.run_check(&mut self.runner(), &ask, &mut unanswered);
+        self.unanswered = unanswered;
+        match ran {
             Ok(run) => Answer::ok(run.in_words()),
             Err(error) => Answer::refused(error.to_string()),
         }
@@ -760,16 +832,37 @@ impl Server<'_> {
         }
     }
 
+    fn held_scope(&mut self) -> Option<SessionScope> {
+        match &self.session {
+            Served::Owner(owner) if owner.taking.is_some() => self.owners_unit_scope().ok(),
+            _ => None,
+        }
+    }
+
     fn start_job(&mut self, arguments: Value) -> Answer {
-        let names = match &self.session {
+        let held = self.held_scope();
+        let mut names = match &self.session {
             Served::Lane(scope) => scope.job_names().join(", "),
             Served::Owner(owner) => owner.scope.job_names().join(", "),
         };
+        if let Some(held) = &held {
+            names = [held.job_names().join(", "), names]
+                .into_iter()
+                .filter(|listed| !listed.is_empty())
+                .collect::<Vec<_>>()
+                .join(", ");
+        }
         let shape = format!("start_job takes name, one of: {names}");
         let args: StartJobArgs = match serde_json::from_value(arguments) {
             Ok(args) => args,
             Err(error) => return Answer::refused(format!("{shape}: {error}")),
         };
+        if let Some(held) = held.filter(|held| held.job_names().contains(&args.name.as_str())) {
+            return match held.start_job(&mut self.runner(), &args.name, DEFAULT_CHECK_WAIT) {
+                Ok(started) => Answer::ok(started.in_words()),
+                Err(error) => Answer::refused(error.to_string()),
+            };
+        }
         let answer = match &self.session {
             Served::Lane(scope) => {
                 let scope = scope.clone();
@@ -799,21 +892,25 @@ impl Server<'_> {
             Ok(args) => args,
             Err(error) => return Answer::refused(format!("{shape}: {error}")),
         };
-        let wait = match args.wait_seconds {
-            None => DEFAULT_CHECK_WAIT,
-            Some(seconds) => match i64::try_from(seconds) {
-                Ok(seconds) if seconds <= MAX_CHECK_WAIT.as_secs() => {
-                    SignedDuration::from_secs(seconds)
-                }
-                _ => {
-                    return Answer::refused(format!(
-                        "{shape}: wait_seconds {seconds} is past the most a call waits"
-                    ));
-                }
-            },
+        let wait = match crate::owner_take::waited(args.wait_seconds, &shape) {
+            Ok(wait) => wait,
+            Err(text) => return Answer::refused(text),
         };
-        let mut unanswered = std::mem::take(&mut self.unanswered);
         let id = jobs::JobId(args.id);
+        let held = self.held_scope();
+        let mut unanswered = std::mem::take(&mut self.unanswered);
+        if let Some(held) = held {
+            match held.job(&mut self.runner(), id, wait, &mut unanswered) {
+                Err(lane::Error::NotStartedBySession { .. }) => {}
+                answered => {
+                    self.unanswered = unanswered;
+                    return match answered {
+                        Ok(now) => Answer::ok(now.in_words()),
+                        Err(error) => Answer::refused(error.to_string()),
+                    };
+                }
+            }
+        }
         let answer = match &self.session {
             Served::Lane(scope) => {
                 let scope = scope.clone();
@@ -921,9 +1018,10 @@ impl Server<'_> {
         Answer::ok(text)
     }
 
-    fn read_inputs(&self) -> Answer {
-        let Served::Lane(scope) = &self.session else {
-            return Answer::refused(String::from(NEEDS_A_UNIT));
+    fn read_inputs(&mut self) -> Answer {
+        let scope = match self.unit_scope() {
+            Ok(scope) => scope,
+            Err(text) => return Answer::refused(format!("read_inputs {text}")),
         };
         let mut text = String::new();
         for gathered in &scope.ask.read_first {
@@ -941,10 +1039,27 @@ impl Server<'_> {
         Answer::ok(text)
     }
 
-    fn factory_tool(&self, name: &str, arguments: &Value) -> Answer {
+    fn factory_tool(&mut self, name: &str, arguments: &Value) -> Answer {
         let Some(tool) = self.tools.iter().find(|tool| tool.name == name) else {
             return Answer::refused(format!("no tool named {name:?}"));
         };
+        if let (ToolFn::OnUnit(call), Served::Owner(_)) = (tool.call, &self.session) {
+            let scope = match self.unit_scope() {
+                Ok(scope) => scope,
+                Err(text) => return Answer::refused(format!("{name} {text}")),
+            };
+            return match call(
+                &ToolScope {
+                    unit: &scope.unit,
+                    attempt: scope.attempt,
+                    workspace: &scope.workspace,
+                },
+                arguments,
+            ) {
+                Ok(text) => Answer::ok(text),
+                Err(text) => Answer::refused(text),
+            };
+        }
         let answered = match (tool.call, &self.session) {
             (ToolFn::OnUnit(call), Served::Lane(scope)) => call(
                 &ToolScope {
@@ -966,9 +1081,7 @@ impl Server<'_> {
                 },
                 arguments,
             ),
-            (ToolFn::OnUnit(_), Served::Owner(_)) => {
-                return Answer::refused(format!("{name} {NEEDS_A_UNIT}"));
-            }
+            (ToolFn::OnUnit(_), Served::Owner(_)) => Err(format!("{name} {NEEDS_A_UNIT}")),
         };
         match answered {
             Ok(text) => Answer::ok(text),
@@ -1013,6 +1126,21 @@ pub struct OwnerRules<'a> {
     pub command: &'a str,
     pub jobs: &'a [lane::Run],
     pub ground_rules: &'a [String],
+    pub takes: Takes,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Takes {
+    NoPrograms,
+    NoSessionId,
+    Units,
+}
+
+pub fn holds_line(claim: &tracker::Claim) -> String {
+    format!(
+        "This session holds unit {} ({}) at attempt {}: call take with no unit to see what its program asks.",
+        claim.unit.id, claim.unit.title, claim.attempt
+    )
 }
 
 pub fn owner_instructions(rules: &OwnerRules<'_>) -> String {
@@ -1043,6 +1171,15 @@ pub fn owner_instructions(rules: &OwnerRules<'_>) -> String {
             rules.command
         ),
     ];
+    match rules.takes {
+        Takes::NoPrograms => {}
+        Takes::NoSessionId => lines.push(String::from(
+            "This session cannot take one of the factory's units: neither T3CODE_THREAD_ID nor CLAUDE_CODE_SESSION_ID is set where its server runs.",
+        )),
+        Takes::Units => lines.push(String::from(
+            "To work one of the factory's units in this session, call take with its id or key: the factory claims it for this session and runs its program here, and the program asks for the work through take and submit, then checks and lands it as it would a lane's.",
+        )),
+    }
     if !rules.ground_rules.is_empty() {
         lines.push(String::new());
         lines.extend(rules.ground_rules.iter().cloned());
@@ -1233,6 +1370,7 @@ mod tests {
             command: "plain",
             jobs: &[],
             ground_rules: &[],
+            takes: super::Takes::NoPrograms,
         });
         assert_eq!(
             said.lines().collect::<Vec<_>>(),

@@ -202,6 +202,7 @@ impl Harness {
             watched: lane::Watched::default(),
             between_polls: None,
             kind: None,
+            taken_by: None,
         }
     }
 
@@ -829,5 +830,90 @@ pub fn fixes_and_writes(file: &str) -> SessionPlan {
     SessionPlan {
         greeting: Some(String::from("hello, world")),
         ..SessionPlan::writes(file, file)
+    }
+}
+
+pub const SESSION_HOLDER: &str = "t3-thread-test";
+pub const SESSION_BRANCH: &str = "t3/session";
+pub const WEEK: SignedDuration = SignedDuration::from_hours(24 * 7);
+
+pub enum Answer {
+    Writes(&'static str),
+    Says(Submitted),
+}
+
+impl Harness {
+    pub fn owners_session(&self) -> lane::TakenBy {
+        let checkout = self.dir.path().join("session");
+        git(
+            &self.root,
+            &[
+                "worktree",
+                "add",
+                "-q",
+                "-b",
+                SESSION_BRANCH,
+                checkout.to_str().unwrap(),
+                "origin/main",
+            ],
+        );
+        lane::TakenBy {
+            holder: String::from(SESSION_HOLDER),
+            checkout,
+            ids: lane::SessionIds {
+                session: Some(String::from("claude-test")),
+                thread: Some(String::from("test")),
+            },
+            handover: Arc::new(lane::Handover::new()),
+        }
+    }
+
+    pub fn take(&self, id: tracker::UnitId) -> Claim {
+        Tracker::new(&mut self.store())
+            .take_unit(id, SESSION_HOLDER, WEEK, self.clock.now())
+            .unwrap()
+            .unwrap()
+    }
+
+    pub fn session_answers(&self, taken: &lane::TakenBy, answers: Vec<Answer>) {
+        let handover = taken.handover.clone();
+        let db = self.db.clone();
+        let answers = Mutex::new(VecDeque::from(answers));
+        let answered = Mutex::new(std::collections::BTreeSet::new());
+        self.clock.on_sleep(move |now| {
+            let lane::Handing::Prompt(prompted) = handover.now() else {
+                return;
+            };
+            if !answered.lock().unwrap().insert(prompted.effect) {
+                return;
+            }
+            let mut answers = answers.lock().unwrap();
+            loop {
+                match answers.pop_front() {
+                    Some(Answer::Writes(greeting)) => {
+                        std::fs::write(prompted.workspace.join(GREETING), greeting).unwrap();
+                        git(
+                            &prompted.workspace,
+                            &["commit", "-q", "-a", "-m", "the session's work"],
+                        );
+                    }
+                    Some(Answer::Says(outcome)) => {
+                        let mut store = Store::open(&db, Uuid::from_u128(STORE_ID)).unwrap();
+                        lane::submit(
+                            &mut store,
+                            prompted.unit.id,
+                            prompted.attempt,
+                            prompted.effect,
+                            outcome,
+                            "the owner's session says so",
+                            now,
+                        )
+                        .unwrap();
+                        return;
+                    }
+                    None => panic!("no answer planned for {:?}", prompted.prompt),
+                }
+            }
+        });
     }
 }

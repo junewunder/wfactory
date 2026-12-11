@@ -1,0 +1,534 @@
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
+use std::io::{BufRead, BufReader, Write};
+use std::path::{Path, PathBuf};
+use std::process::{Child, ChildStdin, ChildStdout, Command, Output, Stdio};
+
+use serde_json::{Value, json};
+
+const FACTORY: &str = env!("CARGO_BIN_EXE_tool-factory");
+const SESSION: &str = "a-session";
+
+struct Factory {
+    _dir: tempfile::TempDir,
+    origin: PathBuf,
+    root: PathBuf,
+}
+
+fn git(dir: &Path, args: &[&str]) -> String {
+    let output = Command::new("git")
+        .args(["-c", "user.name=test", "-c", "user.email=test@localhost"])
+        .args(args)
+        .current_dir(dir)
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "git {args:?}: {output:?}");
+    String::from_utf8(output.stdout).unwrap().trim().to_owned()
+}
+
+impl Factory {
+    fn new() -> Factory {
+        let dir = tempfile::tempdir().unwrap();
+        let origin = dir.path().join("origin.git");
+        let root = dir.path().join("repo");
+        std::fs::create_dir_all(&origin).unwrap();
+        git(&origin, &["init", "-q", "--bare", "-b", "main"]);
+        std::fs::create_dir_all(&root).unwrap();
+        git(&root, &["init", "-q", "-b", "main"]);
+        git(&root, &["config", "user.name", "test"]);
+        git(&root, &["config", "user.email", "test@localhost"]);
+        std::fs::write(root.join(".gitignore"), ".wf/\n").unwrap();
+        std::fs::write(root.join("notes.txt"), "not yet\n").unwrap();
+        git(&root, &["add", "."]);
+        git(&root, &["commit", "-q", "-m", "notes"]);
+        git(
+            &root,
+            &["remote", "add", "origin", origin.to_str().unwrap()],
+        );
+        git(&root, &["push", "-q", "-u", "origin", "main"]);
+        Factory {
+            _dir: dir,
+            origin,
+            root,
+        }
+    }
+
+    fn session_checkout(&self, name: &str) -> PathBuf {
+        let tree = self.root.parent().unwrap().join(name);
+        git(
+            &self.root,
+            &[
+                "worktree",
+                "add",
+                "-q",
+                "-b",
+                &format!("t3/{name}"),
+                tree.to_str().unwrap(),
+                "origin/main",
+            ],
+        );
+        tree
+    }
+
+    fn factory(&self, args: &[&str]) -> Output {
+        Command::new(FACTORY)
+            .args(args)
+            .current_dir(&self.root)
+            .env_remove("WF_STATE_DIR")
+            .env_remove("WF_UNIT")
+            .env_remove("WF_ATTEMPT")
+            .env_remove("WF_EFFECT")
+            .env_remove("T3CODE_THREAD_ID")
+            .env_remove("CLAUDE_CODE_SESSION_ID")
+            .output()
+            .unwrap()
+    }
+
+    fn add_notes(&self) -> i64 {
+        self.add_notes_titled("Write done")
+    }
+
+    fn add_notes_titled(&self, title: &str) -> i64 {
+        let added = self.factory(&[
+            "--json",
+            "tracker",
+            "add",
+            "--kind",
+            "notes",
+            "--body",
+            "Say it is done.",
+            title,
+        ]);
+        assert!(added.status.success(), "{added:?}");
+        let unit: Value = serde_json::from_slice(&added.stdout).unwrap();
+        unit["id"].as_i64().unwrap_or_else(|| panic!("{unit}"))
+    }
+
+    fn unit(&self, id: i64) -> Value {
+        let shown = self.factory(&["--json", "tracker", "show", &id.to_string()]);
+        assert!(shown.status.success(), "{shown:?}");
+        serde_json::from_slice::<Value>(&shown.stdout).unwrap()["unit"].clone()
+    }
+
+    fn origin_notes(&self) -> String {
+        git(&self.origin, &["show", "main:notes.txt"])
+    }
+
+    fn not_counted(&self, id: i64) -> Vec<(i64, String)> {
+        let db = rusqlite::Connection::open(self.root.join(".wf").join("state.db")).unwrap();
+        db.prepare("SELECT attempt, why FROM attempt_not_counted WHERE unit = ?1 ORDER BY attempt")
+            .unwrap()
+            .query_map([id], |row| Ok((row.get(0)?, row.get(1)?)))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap()
+    }
+
+    fn lapse_lease(&self, id: i64) {
+        let db = rusqlite::Connection::open(self.root.join(".wf").join("state.db")).unwrap();
+        let changed = db
+            .execute(
+                "UPDATE unit SET lease_until = 1 WHERE id = ?1 AND state = 'claimed'",
+                [id],
+            )
+            .unwrap();
+        assert_eq!(changed, 1);
+    }
+}
+
+struct Mcp {
+    child: Child,
+    stdin: Option<ChildStdin>,
+    stdout: BufReader<ChildStdout>,
+    next_id: i64,
+    instructions: String,
+}
+
+fn mcp_in(dir: &Path, session: Option<&str>) -> Mcp {
+    let mut command = Command::new(FACTORY);
+    command
+        .arg("mcp")
+        .current_dir(dir)
+        .env_remove("WF_STATE_DIR")
+        .env_remove("WF_UNIT")
+        .env_remove("WF_ATTEMPT")
+        .env_remove("WF_EFFECT")
+        .env_remove("T3CODE_THREAD_ID")
+        .env_remove("CLAUDE_CODE_SESSION_ID")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null());
+    if let Some(session) = session {
+        command.env("CLAUDE_CODE_SESSION_ID", session);
+    }
+    let mut child = command.spawn().unwrap();
+    let stdin = child.stdin.take().unwrap();
+    let stdout = BufReader::new(child.stdout.take().unwrap());
+    let mut mcp = Mcp {
+        child,
+        stdin: Some(stdin),
+        stdout,
+        next_id: 0,
+        instructions: String::new(),
+    };
+    let initialized = mcp.request(
+        "initialize",
+        json!({"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "test", "version": "0"}}),
+    );
+    mcp.instructions = initialized["result"]["instructions"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    mcp.send(&json!({"jsonrpc": "2.0", "method": "notifications/initialized"}));
+    mcp
+}
+
+impl Mcp {
+    fn send(&mut self, message: &Value) {
+        let stdin = self.stdin.as_mut().unwrap();
+        writeln!(stdin, "{message}").unwrap();
+        stdin.flush().unwrap();
+    }
+
+    fn request(&mut self, method: &str, params: Value) -> Value {
+        self.next_id += 1;
+        let id = self.next_id;
+        self.send(&json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params}));
+        let mut line = String::new();
+        self.stdout.read_line(&mut line).unwrap();
+        let reply: Value = serde_json::from_str(&line).unwrap_or_else(|_| panic!("{line:?}"));
+        assert_eq!(reply["id"], id, "{reply}");
+        reply
+    }
+
+    fn call(&mut self, tool: &str, arguments: Value) -> (bool, String) {
+        let reply = self.request("tools/call", json!({"name": tool, "arguments": arguments}));
+        let result = &reply["result"];
+        (
+            result["isError"]
+                .as_bool()
+                .unwrap_or_else(|| panic!("{reply}")),
+            result["content"][0]["text"].as_str().unwrap().to_owned(),
+        )
+    }
+
+    fn answered(&mut self, tool: &str, arguments: Value) -> String {
+        let (refused, text) = self.call(tool, arguments);
+        assert!(!refused, "{tool}: {text}");
+        text
+    }
+
+    fn names(&mut self) -> Vec<String> {
+        self.request("tools/list", json!({}))["result"]["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|tool| tool["name"].as_str().unwrap().to_owned())
+            .collect()
+    }
+
+    fn kill(mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+        drop(self.stdin.take());
+    }
+}
+
+impl Drop for Mcp {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+fn commit_notes(tree: &Path, text: &str) {
+    std::fs::write(tree.join("notes.txt"), text).unwrap();
+    git(tree, &["commit", "-q", "-am", "notes"]);
+}
+
+#[test]
+fn an_owners_session_takes_a_unit_its_program_checks_the_work_and_lands_it() {
+    let factory = Factory::new();
+    let id = factory.add_notes();
+    let tree = factory.session_checkout("session");
+    let mut mcp = mcp_in(&tree, Some(SESSION));
+    assert!(
+        mcp.instructions
+            .contains("To work one of the factory's units in this session, call take"),
+        "{}",
+        mcp.instructions
+    );
+    assert_eq!(
+        mcp.names(),
+        [
+            "take",
+            "submit",
+            "run_check",
+            "read_inputs",
+            "past_answers",
+            "start_job",
+            "job",
+            "count_lines",
+            "count_words"
+        ]
+    );
+    let (refused, text) = mcp.call("submit", json!({"outcome": "done", "report": "early"}));
+    assert!(refused, "{text}");
+    assert!(
+        text.contains("call take with a unit's id or key first"),
+        "{text}"
+    );
+
+    let asked = mcp.answered("take", json!({"unit": id.to_string(), "wait_seconds": 60}));
+    assert!(
+        asked.contains("Write the word done into notes.txt."),
+        "{asked}"
+    );
+    assert!(asked.contains("Say it is done."), "{asked}");
+    assert!(!asked.contains("Work in "), "{asked}");
+    let unit = factory.unit(id);
+    assert_eq!(unit["state"], "claimed");
+    assert_eq!(unit["holder"], format!("claude-session-{SESSION}"));
+
+    let status = factory.factory(&["status"]);
+    let status = String::from_utf8(status.stdout).unwrap();
+    assert!(
+        status.contains(&format!(
+            "  the owner's session claude-session-{SESSION}: unit {id} (Write done) at attempt 1, session since "
+        )),
+        "{status}"
+    );
+    let counted = mcp.answered("count_lines", json!({"path": "notes.txt"}));
+    assert!(
+        counted.starts_with(&format!(
+            "notes.txt has 1 lines, in the work tree of unit {id}"
+        )),
+        "{counted}"
+    );
+    let started = mcp.answered("start_job", json!({"name": "count_note_lines"}));
+    let job = started
+        .split("as job ")
+        .nth(1)
+        .and_then(|rest| rest.split('.').next())
+        .unwrap_or_else(|| panic!("{started}"))
+        .to_owned();
+    let ran = mcp.answered(
+        "job",
+        json!({"id": job.parse::<i64>().unwrap(), "wait_seconds": 60}),
+    );
+    assert!(ran.contains("succeeded"), "{ran}");
+    assert!(ran.trim_end().ends_with('1'), "{ran}");
+    let checked = mcp.answered(
+        "run_check",
+        json!({"check": "says_done", "wait_seconds": 60}),
+    );
+    assert!(checked.contains("failed"), "{checked}");
+
+    std::fs::write(tree.join("notes.txt"), "done\n").unwrap();
+    let (refused, text) = mcp.call("submit", json!({"outcome": "done", "report": "wrote it"}));
+    assert!(refused, "{text}");
+    assert!(text.starts_with("commit first"), "{text}");
+    assert!(text.contains("notes.txt"), "{text}");
+
+    commit_notes(&tree, "almost\n");
+    let again = mcp.answered(
+        "submit",
+        json!({"outcome": "done", "report": "wrote it", "wait_seconds": 120}),
+    );
+    assert!(
+        again.contains("The last try did not pass: the check says_done failed"),
+        "{again}"
+    );
+
+    mcp.kill();
+    let mut mcp = mcp_in(&tree, Some(SESSION));
+    assert!(
+        mcp.instructions.contains(&format!(
+            "This session holds unit {id} (Write done) at attempt 1"
+        )),
+        "{}",
+        mcp.instructions
+    );
+    let picked_up = mcp.answered("take", json!({"wait_seconds": 60}));
+    assert!(
+        picked_up.contains("The last try did not pass: the check says_done failed"),
+        "{picked_up}"
+    );
+
+    commit_notes(&tree, "done\n");
+    let head = git(&tree, &["rev-parse", "HEAD"]);
+    let ended = mcp.answered(
+        "submit",
+        json!({"outcome": "done", "report": "wrote done", "wait_seconds": 120}),
+    );
+    assert!(ended.contains("landed"), "{ended}");
+    assert!(ended.contains("This session holds no unit now"), "{ended}");
+    assert_eq!(factory.origin_notes(), "done");
+    assert_eq!(factory.unit(id)["state"], "done");
+    assert_eq!(
+        git(
+            &factory.origin,
+            &["merge-base", "--is-ancestor", &head, "main"]
+        ),
+        ""
+    );
+
+    let (refused, text) = mcp.call("take", json!({}));
+    assert!(refused, "{text}");
+    assert!(
+        text.contains(&format!(
+            "This session no longer holds unit {id} (Write done): it moved on and is done"
+        )),
+        "{text}"
+    );
+}
+
+#[test]
+fn a_unit_one_session_holds_is_refused_to_another_and_handing_it_back_does_not_count() {
+    let factory = Factory::new();
+    let id = factory.add_notes();
+    let first_tree = factory.session_checkout("first");
+    let second_tree = factory.session_checkout("second");
+    let mut first = mcp_in(&first_tree, Some("first"));
+    let mut second = mcp_in(&second_tree, Some("second"));
+    first.answered("take", json!({"unit": id, "wait_seconds": 60}));
+
+    let (refused, text) = second.call("take", json!({"unit": id}));
+    assert!(refused, "{text}");
+    assert!(
+        text.starts_with(&format!("unit {id} (Write done) is not taken")),
+        "{text}"
+    );
+    assert!(text.contains("claude-session-first"), "{text}");
+
+    let (refused, text) = first.call("take", json!({"unit": "elsewhere"}));
+    assert!(refused, "{text}");
+    assert!(
+        text.contains(&format!(
+            "this session holds unit {id} (Write done) already"
+        )),
+        "{text}"
+    );
+
+    let ended = first.answered(
+        "submit",
+        json!({"outcome": "hands_back", "report": "not today", "wait_seconds": 60}),
+    );
+    assert!(ended.contains("This session holds no unit now"), "{ended}");
+    let unit = factory.unit(id);
+    assert_eq!(unit["state"], "queued");
+
+    assert_eq!(
+        factory.not_counted(id),
+        [(
+            1,
+            String::from("the owner's session handed it back, which says nothing about the work")
+        )]
+    );
+
+    let asked = second.answered("take", json!({"unit": id, "wait_seconds": 60}));
+    assert!(asked.contains("Write the word done"), "{asked}");
+    assert_eq!(factory.unit(id)["attempt"], 2);
+}
+
+#[test]
+fn a_session_with_no_id_cannot_take_and_a_lapsed_lease_moves_the_unit_on() {
+    let factory = Factory::new();
+    let id = factory.add_notes();
+    let tree = factory.session_checkout("session");
+    let mut nameless = mcp_in(&tree, None);
+    assert!(
+        nameless
+            .instructions
+            .contains("This session cannot take one of the factory's units"),
+        "{}",
+        nameless.instructions
+    );
+    let (refused, text) = nameless.call("take", json!({"unit": id}));
+    assert!(refused, "{text}");
+    assert!(text.contains("CLAUDE_CODE_SESSION_ID"), "{text}");
+    drop(nameless);
+
+    let mut mcp = mcp_in(&tree, Some(SESSION));
+    mcp.answered("take", json!({"unit": id, "wait_seconds": 60}));
+    factory.lapse_lease(id);
+    let (refused, text) = mcp.call("run_check", json!({"check": "says_done"}));
+    assert!(refused, "{text}");
+    assert!(
+        text.contains(&format!(
+            "This session no longer holds unit {id} (Write done): it moved on and is queued"
+        )),
+        "{text}"
+    );
+    assert_eq!(factory.unit(id)["state"], "queued");
+}
+
+#[test]
+fn a_second_server_for_the_same_session_leaves_the_units_program_to_the_first() {
+    let factory = Factory::new();
+    let id = factory.add_notes();
+    let tree = factory.session_checkout("session");
+    let mut first = mcp_in(&tree, Some(SESSION));
+    let mut second = mcp_in(&tree, Some(SESSION));
+    assert!(
+        second
+            .instructions
+            .contains("This session's server cannot take a unit: another server for claude-session-a-session is running"),
+        "{}",
+        second.instructions
+    );
+    let (refused, text) = second.call("take", json!({"unit": id}));
+    assert!(refused, "{text}");
+    assert!(text.contains("take units through that one"), "{text}");
+    let asked = first.answered("take", json!({"unit": id, "wait_seconds": 60}));
+    assert!(asked.contains("Write the word done"), "{asked}");
+}
+
+#[test]
+fn a_session_in_the_main_checkout_lands_from_main_without_a_branch_of_its_own() {
+    let factory = Factory::new();
+    let id = factory.add_notes();
+    let mut mcp = mcp_in(&factory.root, Some(SESSION));
+    mcp.answered("take", json!({"unit": id, "wait_seconds": 60}));
+    commit_notes(&factory.root, "done\n");
+    let ended = mcp.answered(
+        "submit",
+        json!({"outcome": "done", "report": "wrote done", "wait_seconds": 120}),
+    );
+    assert!(ended.contains("landed"), "{ended}");
+    assert_eq!(factory.origin_notes(), "done");
+    assert_eq!(git(&factory.root, &["branch", "--show-current"]), "main");
+
+    let next = factory.add_notes_titled("Write done again");
+    commit_notes(&factory.root, "done, and more\n");
+    let ended = mcp.answered("take", json!({"unit": next, "wait_seconds": 60}));
+    assert!(
+        ended.contains(&format!(
+            "unit {next} cannot start from main in {}: it is 1 commits ahead of origin/main",
+            factory.root.display()
+        )),
+        "{ended}"
+    );
+}
+
+#[test]
+fn a_branch_another_open_unit_worked_on_is_refused_to_the_next() {
+    let factory = Factory::new();
+    let first = factory.add_notes();
+    let second = factory.add_notes_titled("Write done again");
+    let tree = factory.session_checkout("session");
+    let mut mcp = mcp_in(&tree, Some(SESSION));
+    mcp.answered("take", json!({"unit": first, "wait_seconds": 60}));
+    mcp.answered(
+        "submit",
+        json!({"outcome": "hands_back", "report": "later", "wait_seconds": 60}),
+    );
+    let ended = mcp.answered("take", json!({"unit": second, "wait_seconds": 60}));
+    assert!(
+        ended.contains(&format!(
+            "unit {second} cannot be worked on the branch t3/session of {}: unit {first} worked there and is not done",
+            tree.display()
+        )),
+        "{ended}"
+    );
+}

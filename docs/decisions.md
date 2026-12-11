@@ -477,3 +477,23 @@ The guidance comes in `instructions`, so it matches the installed version and no
 ## An owner's jobs are named by the factory and end with the session
 
 A lane's session gets its heavy commands from its unit's program; an owner's has no unit, so the factory names them with `owner_job`, the same `Run`, served through `start_job` and `job`, and the machine's memory and slots hold for everyone. The tag `o<server>.j<offered>.r<run>` is never read as a unit's. No lane watches these jobs, so the server stops its own when its stdin closes or a signal ends it, as Claude Code ends its servers. A server killed outright leaves them, and the next owner's server stops any past the limit written in its tag. The limit is all it has to go on, since it cannot tell a dead session from a quiet one.
+
+## An owner's session takes a unit, and the unit's program runs in its server
+
+The owner works some units by hand, and the factory's checks, landing and log should hold for them as for a lane's. So `take` claims a unit for the session, and the server runs the unit's own program on a thread of its own, with its own store. Only the session step differs: it hands its prompt to `take` and `submit` and waits for the submission row, checking its claim as it waits. The tools stay on the main thread, so the log is flushed when the server ends. A killed server leaves the journal, and the session's next server replays to the same step. There are no `waits`: a session's jobs end with its part.
+
+## A session is named by its T3 Code thread, else its Claude Code session
+
+The holder must outlive a restart of the server. `T3CODE_THREAD_ID` names a T3 Code thread across restarts and resumes, so it wins; `CLAUDE_CODE_SESSION_ID` survives `claude --resume` outside T3 Code. Both reach an MCP server. The thread's id also reaches a `claude -p` started inside it, which then holds as its thread does. With neither, `take` refuses. A session holder has no lock file, so a lapsed claim counts as gone. Every call renews the claim for a week (`Factory::owner_lease`), since a thread can sit open for days; a lapsed one is expired by the next call, and the tools say the unit moved on.
+
+## An owner's session gets one fixed list of tools
+
+The list a client reads at the start must hold whatever the unit taken later needs, and not every client rereads a changed list. So a factory with programs serves every tool to the owner's session, with free-string names, and a tool that needs a unit refuses until one is taken. `submit` there offers done, cant and hands_back. A done is refused while the tree has changes not committed, since the head is what is judged. A hands_back is marked not counted, since it says nothing about the work. `needs` and `ask_owner` are left out because the owner is in the session.
+
+## A session's part is done in the session's own checkout, and a lane takes it over after
+
+The owner's checkout is where the session works. It must share the factory's git objects, so a worktree of the main checkout works, and its branch is the unit's branch: a pull request opens from it, and a landing rebases it. `prepare` runs on it, so it must be safe to run on a tree that has run it before. The workspace records which session held it. A later step that runs elsewhere, such as a lane's fix session after the claim moved, makes a tree of its own at the last commit a session handed in, on the same branch, rather than touching the owner's checkout.
+
+## One server per session runs programs, and one open unit per session branch
+
+A `claude -p` started inside a T3 Code thread inherits the thread's id, and its own server would replay the same claim beside the thread's. So the server that runs a session's programs holds a lock under `sessions/` in the state directory, and a second server for that session refuses `take` and names the first. A checkout on the factory's own branch has no branch of its own, so its pull request opens from `wf/<unit>`, never force-pushing the factory's branch, and it must not be ahead of the remote's. A branch another unit worked on and is not done with is refused, so one pull request never carries two units.

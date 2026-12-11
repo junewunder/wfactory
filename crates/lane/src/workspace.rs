@@ -19,6 +19,8 @@ pub struct Workspace {
     pub branch: String,
     pub base: String,
     pub head: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub held_by: Option<String>,
 }
 
 pub const DETACHED: &str = "HEAD";
@@ -83,12 +85,17 @@ impl Cx<'_> {
             from_candidate,
             starts_from: starts_from.as_deref(),
         };
-        self.step(WORKSPACE_STEP, &input, |cx, in_flight| {
-            let workspace =
-                cx.make_workspace(in_flight.resuming, start.as_deref(), starts_from.as_deref())?;
+        let recorded = self.step(WORKSPACE_STEP, &input, |cx, in_flight| {
+            let workspace = match cx.taken_by {
+                Some(taken) => cx.sessions_workspace(taken)?,
+                None => {
+                    cx.make_workspace(in_flight.resuming, start.as_deref(), starts_from.as_deref())?
+                }
+            };
             cx.prepare(&workspace)?;
             Ok(workspace)
-        })
+        })?;
+        self.own_tree(recorded)
     }
 
     pub fn workspace_at_tip(&mut self) -> Result<Workspace, Stop> {
@@ -180,7 +187,7 @@ impl Cx<'_> {
         })
     }
 
-    fn prepare(&self, workspace: &Workspace) -> Result<(), Stop> {
+    pub(crate) fn prepare(&self, workspace: &Workspace) -> Result<(), Stop> {
         let Some(prepare) = self.prepare else {
             return Ok(());
         };
@@ -200,7 +207,11 @@ impl Cx<'_> {
         .map_err(failed)
     }
 
-    fn make_detached_workspace(&self, path: PathBuf, commit: &str) -> Result<Workspace, Error> {
+    pub(crate) fn make_detached_workspace(
+        &self,
+        path: PathBuf,
+        commit: &str,
+    ) -> Result<Workspace, Error> {
         let git = self.git();
         let root = &self.repo.root;
         let trees = hold_trees(self.state_dir)?;
@@ -222,6 +233,7 @@ impl Cx<'_> {
             head: git.head(&path)?,
             path,
             branch: String::from(DETACHED),
+            held_by: None,
         })
     }
 
@@ -263,6 +275,7 @@ impl Cx<'_> {
                 head: git.head(&path)?,
                 path,
                 branch,
+                held_by: None,
             });
         }
         git.run(root, &["fetch", "-q", &self.repo.remote])?;
@@ -329,6 +342,7 @@ impl Cx<'_> {
             path,
             branch,
             base,
+            held_by: None,
         })
     }
 }
