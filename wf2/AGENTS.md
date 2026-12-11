@@ -2,6 +2,7 @@
 
 From scratch, in Rust. `cargo xtask check` is the gate: it passes at every commit.
 
+- **Restrict only where wf makes a promise.** The harness fixes what one of its promises needs, such as that work runs only inside a claim its store grants. Everything it promises nothing about is the factory's own Rust.
 - **Machine first.** A component with states starts as a `Machine` in `crates/machines` with its generated diagram in `machines/`, in a commit of their own. The implementation comes in a later commit and changes state only through that machine.
 - **A correction becomes a check.** When a mistake is corrected, add the lint, type or test that refuses it, with an error message that names the fix. A line in this file is for what no check can hold.
 - **Say it in code.** Names, types, tests and error messages carry the meaning. `.rs` files hold no comments, and help text lives in `clap` attributes.
