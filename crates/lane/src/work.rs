@@ -699,6 +699,7 @@ fn take_next(
         too_long,
         checkout: &setup.repo.root,
         gh: &setup.settings.gh,
+        only_key: None,
     };
     let span = tracing::info_span!("take", kind = kind.name(), holder = setup.settings.holder);
     let _entered = span.enter();

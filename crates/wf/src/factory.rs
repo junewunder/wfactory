@@ -401,6 +401,7 @@ impl Factory {
             watched: lane::Watched::default(),
             between_polls: Some(&run_due_between_polls),
             kind: None,
+            taken_by: None,
         };
         let run = args.run.map(tracker::RunId);
         setup.settings.run = run;
@@ -702,6 +703,7 @@ impl Factory {
             watched: lane::Watched::default(),
             between_polls: None,
             kind: None,
+            taken_by: None,
         };
         loop {
             let settled = lane::land_queue(&mut setup, self.lander, Mode::Once)?;

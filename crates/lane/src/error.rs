@@ -53,6 +53,27 @@ pub enum Error {
         made: &'static str,
     },
     #[error(
+        "the session's checkout {} keeps its git objects in {checkout_objects}, not in the factory's {factory_objects}, so the harness could not judge or land its commits: take the unit from a worktree of the factory's checkout {}",
+        checkout.display(), factory.display()
+    )]
+    NotTheFactorysObjects {
+        checkout: PathBuf,
+        checkout_objects: String,
+        factory: PathBuf,
+        factory_objects: String,
+    },
+    #[error(
+        "unit {unit} attempt {attempt} works in {}, the checkout of the session {holder}, and this server for that session runs in {}: start the session's server in the checkout it took the unit in",
+        recorded.display(), checkout.display()
+    )]
+    SessionMovedCheckout {
+        unit: tracker::UnitId,
+        attempt: u32,
+        holder: String,
+        recorded: PathBuf,
+        checkout: PathBuf,
+    },
+    #[error(
         "this checkout holds work named in the old spelling \"task\", which no unit would find again: run these in {} before starting a lane or a lander\n{commands}",
         checkout.display()
     )]
