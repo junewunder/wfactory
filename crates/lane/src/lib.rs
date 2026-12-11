@@ -11,6 +11,7 @@ mod error;
 mod gather;
 mod git;
 mod hand_off;
+mod issues;
 mod journal;
 mod keeper;
 mod land;
@@ -26,6 +27,7 @@ mod session_jobs;
 mod settle;
 mod start;
 mod submit;
+mod take;
 mod tools;
 mod usage;
 mod wait;
@@ -65,6 +67,10 @@ pub use crate::gather::{
 };
 pub use crate::git::ToolError;
 pub use crate::hand_off::HandedOff;
+pub use crate::issues::{
+    Assignee, GITHUB_KEY_PREFIX, ISSUE_COMMAND_LIMIT, ISSUE_FIELDS, ISSUE_LIST_LIMIT, Issue,
+    IssueLabel, IssueRef, Issues, issue_in_output, issue_key, parse_issue,
+};
 pub use crate::keeper::{
     DIES_FAST_WITHIN, FAST_DEATHS_TO_LEAVE_DOWN, KEEPER_ACTOR, Keeper, Kept, LANDER_SEAT, Launch,
     Member, MemberTag, STOPPED_AT_STOP_TIME,
@@ -99,6 +105,7 @@ pub use crate::start::{
     A_STARTED_JOB_RUNS_BESIDE_ITS_LANE, PROGRAM_ENDED, START_STEP, Started, Watched,
 };
 pub use crate::submit::{Submitted, Submitter, submit, submit_waits};
+pub use crate::take::{LaneKind, QUEUE_KIND, Take, TakeFailed, TakeFn, Took};
 pub use crate::tools::{
     ASK_OWNER_TOOL, CheckRun, CheckRunner, DEFAULT_CHECK_WAIT, HARNESS_TOOLS, JOB_TOOL,
     MAX_CHECK_WAIT, PAST_ANSWERS_TOOL, READ_INPUTS_TOOL, RESTARTED, RUN_CHECK_TOOL, RunAsk,
@@ -217,6 +224,7 @@ pub struct Setup<'a> {
     pub prepare: Option<Prepare>,
     pub watched: Watched,
     pub between_polls: Option<&'a dyn Fn(&mut Store)>,
+    pub kind: Option<LaneKind>,
 }
 
 pub struct PrepareTree<'a> {

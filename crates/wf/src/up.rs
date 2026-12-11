@@ -168,6 +168,10 @@ fn describe(run: &Run) -> String {
         1 => String::from("1 lane"),
         n => format!("{n} lanes"),
     };
+    let lanes = match kinds_in_words(run) {
+        Some(kinds) => format!("{lanes} ({kinds})"),
+        None => lanes,
+    };
     let until = match run.until {
         Some(until) => format!(
             "until {}",
@@ -183,6 +187,27 @@ fn describe(run: &Run) -> String {
         format!(", only {}", run.only.join(", "))
     };
     format!("{lanes} and a lander {until} (grace {:#}){only}", run.grace)
+}
+
+fn kinds_in_words(run: &Run) -> Option<String> {
+    if run.kinds.is_empty() {
+        return None;
+    }
+    let mut counted: Vec<(&str, u32)> = Vec::new();
+    for seat in 1..=run.lanes {
+        let kind = run.kind_of(seat).unwrap_or("the first kind");
+        match counted.last_mut() {
+            Some((last, count)) if *last == kind => *count += 1,
+            _ => counted.push((kind, 1)),
+        }
+    }
+    Some(
+        counted
+            .iter()
+            .map(|(kind, count)| format!("{count} {kind}"))
+            .collect::<Vec<_>>()
+            .join(", "),
+    )
 }
 
 pub fn installed_name(installed: Installed) -> &'static str {

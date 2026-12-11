@@ -429,3 +429,31 @@ A closed pull request is the owner putting the work aside, and the unit should w
 ## Units waiting on an open pull request count toward the cap of ten waiting to land
 
 They are work waiting to land, as a handed-off candidate is, and the cap exists so that work does not pile up behind a slow landing: an owner slow to merge is one. A lane run until empty whose queue is full only of pull requests the owner is to merge stops, as it does on an open question; a lane whose queue is full runs what is due between polls, so the probes that will empty it are asked.
+
+## A factory names its kinds of lane, and each says in code what it takes next
+
+Designed with the owner. Which tracker a lane works from is the factory's habit, not wf's. wf promises only that no two lanes work one item and nothing runs outside a claim, so a kind of lane is a name and a take function the factory writes, which starts work only through `Take`'s two fenced claims: `queued` for the store's queue, `claim_first` for items listed from anywhere else. Resume, tidy, the stop time and the usage pause are unchanged, and any lane still resumes any waiting unit. A factory that names no kind has one, `queue`, which is today's lane. The function is a closure, so it can capture what the factory set up.
+
+## A claim on an outside item is a unit added and claimed in one transaction, under the item's key
+
+So attempts, waits and landing work on it unchanged, and no crash leaves a row unclaimed. An item gets a row only once claimed; nothing reads an outside tracker between runs. A queued unit under the key (an attempt handed it back) is claimed again as that unit. Any other unit holds the key until dropped, done included: a take function that still lists an item after its unit finished, because telling the tracker failed, would otherwise start a session on it at every take. The cost: a reopened item needs a key that changes on reopening. A new unit the lane's own labels refuse stops the lane naming the fix, since the lane would hand it straight back.
+
+## A kind of lane narrows the store's queue by labels, added to the lane's own
+
+"A label is the one way to narrow what a lane takes" still holds; a kind just adds its own labels in code. Two lists of labels to take narrow to the labels both name, and when they share none the lane takes nothing from the store and says it found only other labels, rather than taking everything.
+
+## A run names each lane's kind, read before each claim
+
+`up --kind grind=2 --kind issues=1` writes one kind name per seat in the run row (version 17), and a lane reads its kind there before each claim as it already reads its labels and stop time, so `up` changes a running fleet by writing one row. `--lanes` alone keeps the kinds, and a seat the row names no kind for takes the factory's first kind, so a run from before kinds is unchanged.
+
+## A tracker that cannot be read takes nothing this round; a store that cannot is an error
+
+A take function's own error (GitHub unreachable) is logged as `lane.take_failed` and counts as nothing to take: a polling lane tries again after its idle, a lane run until empty stops. Stopping the lane would let one tracker's outage stop lanes that could still resume or tidy. An error from the store's claim still stops the lane, as it did before kinds, so a broken store never reads as an empty queue.
+
+## The stop-time fit counts every kind the factory has a program for
+
+It read only the kinds queued in the store, and an outside item has no row until it is claimed, so a long kind from outside would always have fit.
+
+## GitHub issues ship as a library, and a program tells an issue in its own journaled steps
+
+With no tracker trait (see the planner entry above), `Issues` speaks GitHub's terms through `gh`: list by GitHub's own search, view, comment, close. Each call that tells GitHub something has a step form for `cx.run`, so a replay never comments twice. wf reads an item only at the take; a program reads it again where it chooses, and a closed issue sets the unit aside, as a closed pull request does. So the example's issue kind takes its own handed-back units first, which reads each again before working it. Its comment on taking an issue is advisory: the store's claim is the fence. A pull request whose body says `Closes OWNER/REPO#N` gets the close for free.

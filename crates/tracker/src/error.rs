@@ -22,6 +22,14 @@ pub enum Error {
     EmptyKey,
     #[error("{0:?} is not a label name: {LABEL_NAME_RULE}")]
     BadLabelName(String),
+    #[error(
+        "the outside item {key} would be a unit labelled [{labels}], which this lane's labels ({filter}) refuse, so the lane would hand it back at once: give its Outside a label the lane takes, or run the lane with other labels"
+    )]
+    OutsideLabels {
+        key: String,
+        labels: String,
+        filter: String,
+    },
     #[error(transparent)]
     Illegal(#[from] Illegal),
     #[error("unit {id}: attempt {attempt} no longer holds it (now at attempt {current}, {state})")]

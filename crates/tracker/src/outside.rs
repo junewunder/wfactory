@@ -1,0 +1,228 @@
+use jiff::{SignedDuration, Timestamp};
+use machines::Machine;
+use machines::unit::{Event, State};
+use rusqlite::{Connection, OptionalExtension, named_params};
+use serde_json::Value;
+
+use crate::added::{insert_unit, log_added, refuse_unfit};
+use crate::needs::CLAIMABLE;
+use crate::{
+    Claim, Error, Hold, Keeps, LabelFilter, NewUnit, Tracker, UnitId, Wait, apply, lease_until,
+    queue_full, waiting_to_land,
+};
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Outside {
+    pub key: String,
+    pub title: String,
+    pub body: String,
+    pub kind: String,
+    pub labels: Vec<String>,
+    pub payload: Option<Value>,
+    pub priority: i64,
+}
+
+impl Outside {
+    pub fn new(key: &str, title: &str, kind: &str) -> Outside {
+        Outside {
+            key: key.to_owned(),
+            title: title.to_owned(),
+            body: String::new(),
+            kind: kind.to_owned(),
+            labels: Vec::new(),
+            payload: None,
+            priority: 0,
+        }
+    }
+
+    fn as_new_unit(&self) -> NewUnit<'_> {
+        NewUnit {
+            title: &self.title,
+            body: &self.body,
+            kind: &self.kind,
+            payload: self.payload.as_ref(),
+            labels: &self.labels,
+            priority: self.priority,
+            ..NewUnit::default()
+        }
+    }
+}
+
+enum Found {
+    New,
+    Again { id: UnitId, kind: String },
+    Taken,
+}
+
+impl Tracker<'_> {
+    pub fn claim_outside(
+        &mut self,
+        holder: &str,
+        ttl: SignedDuration,
+        now: Timestamp,
+        candidates: &[Outside],
+    ) -> Result<Result<Claim, Wait>, Error> {
+        let until = lease_until(now, ttl)?;
+        for candidate in candidates {
+            refuse_unfit(&candidate.as_new_unit(), Some(&candidate.key))?;
+            if !self.labels.takes(&candidate.labels) {
+                return Err(Error::OutsideLabels {
+                    key: candidate.key.clone(),
+                    labels: candidate.labels.join(" "),
+                    filter: self.labels.to_string(),
+                });
+            }
+        }
+        let queue_cap = self.queue_cap;
+        let too_long = self.too_long.clone();
+        let mut change = self.begin()?;
+        let mut wont_fit = 0u32;
+        let mut chosen = None;
+        for candidate in candidates {
+            let found = found_under(change.sql(), &candidate.key, now)?;
+            if matches!(found, Found::Taken) {
+                continue;
+            }
+            let kind = match &found {
+                Found::Again { kind, .. } => kind,
+                Found::New | Found::Taken => &candidate.kind,
+            };
+            if too_long.contains(kind) {
+                wont_fit = wont_fit.saturating_add(1);
+                continue;
+            }
+            chosen = Some((
+                candidate,
+                match found {
+                    Found::Again { id, .. } => Some(id),
+                    Found::New | Found::Taken => None,
+                },
+            ));
+            break;
+        }
+        let Some((candidate, found)) = chosen else {
+            change.commit()?;
+            return Ok(Err(if wont_fit > 0 {
+                Wait::NothingFits { queued: wont_fit }
+            } else {
+                Wait::Empty
+            }));
+        };
+        let waiting = waiting_to_land(change.sql())?;
+        if waiting.len() >= usize::try_from(queue_cap).unwrap_or(usize::MAX) {
+            let full = queue_full(change.sql(), &waiting, now)?;
+            change.commit()?;
+            return Ok(Err(full));
+        }
+        let (id, added) = match found {
+            Some(id) => (id, false),
+            None => (
+                insert_unit(
+                    change.sql(),
+                    &candidate.as_new_unit(),
+                    Some(&candidate.key),
+                    now,
+                )?,
+                true,
+            ),
+        };
+        let unit = apply(
+            &mut change,
+            id,
+            Event::Claim,
+            holder,
+            "",
+            now,
+            Keeps::Lease(Hold {
+                holder: holder.to_owned(),
+                until,
+            }),
+        )?;
+        change.commit()?;
+        if added {
+            log_added(id, &candidate.as_new_unit(), Some(&candidate.key));
+        }
+        tracing::info!(
+            name: "unit.claimed_outside",
+            machine = State::NAME,
+            id = id.0,
+            key = candidate.key,
+            attempt = unit.attempt,
+            holder,
+            added,
+            "unit.claimed_outside"
+        );
+        Ok(Ok(Claim {
+            attempt: unit.attempt,
+            unit,
+        }))
+    }
+}
+
+fn found_under(conn: &Connection, key: &str, now: Timestamp) -> Result<Found, Error> {
+    let open: Option<(i64, String, bool)> = conn
+        .query_row(
+            &format!(
+                "SELECT id, kind, ({CLAIMABLE}) FROM unit WHERE key = :key AND state != 'dropped' ORDER BY id DESC LIMIT 1"
+            ),
+            named_params! {":key": key, ":now": now.as_millisecond()},
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        )
+        .optional()?;
+    Ok(match open {
+        None => Found::New,
+        Some((id, kind, true)) => Found::Again {
+            id: UnitId(id),
+            kind,
+        },
+        Some((_, _, false)) => Found::Taken,
+    })
+}
+
+impl LabelFilter {
+    pub fn only<S: Into<String>>(labels: impl IntoIterator<Item = S>) -> LabelFilter {
+        LabelFilter {
+            only: labels.into_iter().map(Into::into).collect(),
+            not: Vec::new(),
+        }
+    }
+
+    pub fn not<S: Into<String>>(labels: impl IntoIterator<Item = S>) -> LabelFilter {
+        LabelFilter {
+            only: Vec::new(),
+            not: labels.into_iter().map(Into::into).collect(),
+        }
+    }
+
+    pub fn takes(&self, labels: &[String]) -> bool {
+        (self.only.is_empty() || labels.iter().any(|label| self.only.contains(label)))
+            && !labels.iter().any(|label| self.not.contains(label))
+    }
+
+    pub fn narrowed_by(&self, kind: &LabelFilter) -> Option<LabelFilter> {
+        let only = match (self.only.is_empty(), kind.only.is_empty()) {
+            (true, _) => kind.only.clone(),
+            (false, true) => self.only.clone(),
+            (false, false) => {
+                let both: Vec<String> = self
+                    .only
+                    .iter()
+                    .filter(|label| kind.only.contains(label))
+                    .cloned()
+                    .collect();
+                if both.is_empty() {
+                    return None;
+                }
+                both
+            }
+        };
+        let mut not = self.not.clone();
+        not.extend(
+            kind.not
+                .iter()
+                .filter(|label| !self.not.contains(label))
+                .cloned(),
+        );
+        Some(LabelFilter { only, not })
+    }
+}

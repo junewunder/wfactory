@@ -449,6 +449,7 @@ fn another_lane_and_the_lander_pass(
         prepare: None,
         watched: lane::Watched::default(),
         between_polls: None,
+        kind: None,
     };
     assert!(
         lane::work(&mut setup, &Programs::new(), Mode::Once)

@@ -47,6 +47,7 @@ pub struct Factory {
     expects: BTreeMap<String, SignedDuration>,
     on_down: Option<EveryFn>,
     pause_below: u32,
+    kinds: Vec<lane::LaneKind>,
 }
 
 impl Factory {
@@ -73,7 +74,17 @@ impl Factory {
             expects: BTreeMap::new(),
             on_down: None,
             pause_below: lane::DEFAULT_PAUSE_BELOW,
+            kinds: Vec::new(),
         }
+    }
+
+    pub fn lane(
+        mut self,
+        name: &str,
+        take: impl Fn(&mut lane::Take<'_>) -> Result<lane::Took, lane::TakeFailed> + 'static,
+    ) -> Factory {
+        self.kinds.push(lane::LaneKind::new(name, take));
+        self
     }
 
     pub fn pause_below(mut self, percent_left: u32) -> Factory {
@@ -247,7 +258,7 @@ impl Factory {
                 })
             }
             FactoryCommand::Lane(args) => crate::run(&cli.global, "lane", |state_dir, _, out| {
-                self.lane(args, state_dir, out)
+                self.work_lane(args, state_dir, out)
             }),
             FactoryCommand::Mcp(args) => crate::run(&cli.global, "mcp", |state_dir, _, _| {
                 self.mcp(args, state_dir)
@@ -291,7 +302,40 @@ impl Factory {
         crate::exit_code(ran)
     }
 
-    fn lane(&self, args: &LaneArgs, state_dir: &Path, out: Output) -> anyhow::Result<ExitCode> {
+    fn lane_kinds(&self) -> Vec<lane::LaneKind> {
+        if self.kinds.is_empty() {
+            vec![lane::LaneKind::queue()]
+        } else {
+            self.kinds.clone()
+        }
+    }
+
+    fn kind_named(&self, name: Option<&str>) -> anyhow::Result<lane::LaneKind> {
+        let kinds = self.lane_kinds();
+        let found = match name {
+            None => kinds.first(),
+            Some(name) => kinds.iter().find(|kind| kind.name() == name),
+        };
+        found.cloned().ok_or_else(|| {
+            anyhow::anyhow!(
+                "{} names no kind of lane {:?}: its kinds are {}",
+                self.name,
+                name.unwrap_or_default(),
+                kinds
+                    .iter()
+                    .map(lane::LaneKind::name)
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            )
+        })
+    }
+
+    fn work_lane(
+        &self,
+        args: &LaneArgs,
+        state_dir: &Path,
+        out: Output,
+    ) -> anyhow::Result<ExitCode> {
         let _name = lane::hold_name(state_dir, &args.name)?;
         let _awake = awake(&format!("lane {} is working", args.name));
         let root = crate::logging::git_toplevel().context(
@@ -342,9 +386,11 @@ impl Factory {
             prepare: self.prepare,
             watched: lane::Watched::default(),
             between_polls: Some(&run_due_between_polls),
+            kind: None,
         };
         let run = args.run.map(tracker::RunId);
         setup.settings.run = run;
+        let mut kind = self.kind_named(args.kind.as_deref())?;
         loop {
             if let Some(run) = run {
                 let found = tracker::Runs::new(setup.store).get(run)?;
@@ -352,6 +398,8 @@ impl Factory {
                     only: found.only.clone(),
                     not: args.not.clone(),
                 };
+                let seat = tracker::lane_of_holder(&args.name).unwrap_or(u32::MAX);
+                kind = self.kind_named(found.kind_of(seat).or(args.kind.as_deref()))?;
                 if lane::stops_claiming(&args.name, &found, clock.now()).is_some()
                     && Tracker::new(setup.store).held_by(&args.name)?.is_empty()
                 {
@@ -365,6 +413,7 @@ impl Factory {
                 &clock_now,
                 out,
             )?;
+            setup.kind = Some(kind.clone());
             let settled = lane::work(&mut setup, &self.programs, Mode::Once)?;
             for one in &settled {
                 out.show(&SettledLine::from(one))?;
@@ -568,6 +617,7 @@ impl Factory {
             prepare: self.prepare,
             watched: lane::Watched::default(),
             between_polls: None,
+            kind: None,
         };
         loop {
             let settled = lane::land_queue(&mut setup, self.lander, Mode::Once)?;
@@ -612,9 +662,20 @@ impl Factory {
             .map(|until| until.resolve(now, &jiff::tz::TimeZone::system()))
             .transpose()
             .map_err(anyhow::Error::msg)?;
+        let mut kinds = Vec::new();
+        for (name, lanes) in &args.kind {
+            let kind = self.kind_named(Some(name))?;
+            kinds.extend((0..*lanes).map(|_| kind.name().to_owned()));
+        }
+        let by_kind = !args.kind.is_empty();
         let opened = tracker::Runs::new(&mut store).up(
             &tracker::Up {
-                lanes: args.lanes,
+                lanes: if by_kind {
+                    Some(u32::try_from(kinds.len())?)
+                } else {
+                    args.lanes
+                },
+                kinds: by_kind.then_some(kinds),
                 until,
                 only: (!args.only.is_empty()).then(|| args.only.clone()),
                 grace: args.grace,

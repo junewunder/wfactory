@@ -102,9 +102,17 @@ pub enum ScheduleCommand {
 pub struct UpArgs {
     #[arg(
         long,
-        help = "How many lanes to run; needed to start a run, and changes an open one"
+        conflicts_with = "kind",
+        help = "How many lanes to run; needed to start a run unless --kind is given, and changes an open one; a lane --kind never named takes the factory's first kind of lane"
     )]
     pub lanes: Option<u32>,
+    #[arg(
+        long,
+        value_name = "KIND=N",
+        value_parser = parse_kind_count,
+        help = "Run N lanes of this kind of lane, such as issues=1; repeat for more kinds; together they say how many lanes run and which kind each is"
+    )]
+    pub kind: Vec<(String, u32)>,
     #[arg(long, value_parser = crate::up::parse_until, help = "When lanes stop claiming: a time of day such as 07:30, a date and time such as 2026-12-10T07:30, or a length such as 8h; with none the run lasts until down")]
     pub until: Option<crate::up::Until>,
     #[arg(
@@ -168,6 +176,11 @@ pub struct LaneArgs {
         help = "Never claim or resume a unit carrying this label; repeat for more"
     )]
     pub not: Vec<String>,
+    #[arg(
+        long,
+        help = "Which of the factory's kinds of lane this is, which says what it takes next; the factory's first unless set, and a run's own kind for each lane comes first"
+    )]
+    pub kind: Option<String>,
     #[arg(long, hide = true)]
     pub run: Option<i64>,
 }
@@ -842,6 +855,19 @@ fn parse_slot(text: &str) -> Result<String, String> {
 
 pub fn parse_size(text: &str) -> Result<u64, String> {
     jobs::parse_size(text)
+}
+
+fn parse_kind_count(text: &str) -> Result<(String, u32), String> {
+    let (name, lanes) = text
+        .split_once('=')
+        .ok_or_else(|| format!("{text:?} is not KIND=N, such as issues=2"))?;
+    let lanes = lanes
+        .parse()
+        .map_err(|_| format!("{text:?}: {lanes:?} is not a number of lanes"))?;
+    if name.is_empty() {
+        return Err(format!("{text:?} names no kind of lane, such as issues=2"));
+    }
+    Ok((name.to_owned(), lanes))
 }
 
 fn parse_label(text: &str) -> Result<String, String> {

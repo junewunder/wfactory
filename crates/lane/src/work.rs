@@ -16,6 +16,7 @@ use crate::run::{Settled, run};
 use crate::session::left_work_message;
 use crate::session_jobs::kept_by_waits_anywhere;
 use crate::start::{stop_started_jobs_past_their_limit, stopped_unless_moved_on};
+use crate::take::{LaneKind, Take, TakeFailed, Took};
 use crate::tools::SESSION_ENDED;
 use crate::usage::{Pause, USAGE_RECHECK, read_usage};
 use crate::workspace::{hold_trees, holders, is_work_tree_root, remove_work_tree};
@@ -569,15 +570,10 @@ pub fn work(setup: &mut Setup<'_>, programs: &Programs, mode: Mode) -> Result<Ve
             Resume::NoneReady => {}
         }
         let too_long = match &run {
-            Some(run) => too_long_kinds(setup, run, now)?,
+            Some(run) => too_long_kinds(setup, programs, run, now)?,
             None => Vec::new(),
         };
-        let claimed = Tracker::new(setup.store)
-            .with_max_attempts(setup.settings.max_attempts)
-            .with_queue_cap(setup.settings.queue_cap)
-            .with_labels(setup.settings.labels.clone())
-            .with_too_long(too_long)
-            .claim(&setup.settings.holder, setup.settings.lease_ttl, now)?;
+        let claimed = take_next(setup, too_long, now)?;
         match (claimed, mode) {
             (Ok(claim), Mode::Once) => {
                 settled.push(work_one(setup, programs, &claim));
@@ -686,6 +682,43 @@ pub fn work(setup: &mut Setup<'_>, programs: &Programs, mode: Mode) -> Result<Ve
     }
 }
 
+fn take_next(
+    setup: &mut Setup<'_>,
+    too_long: Vec<String>,
+    now: Timestamp,
+) -> Result<Result<Claim, Wait>, Error> {
+    let kind = setup.kind.clone().unwrap_or_else(LaneKind::queue);
+    let mut take = Take {
+        store: setup.store,
+        holder: &setup.settings.holder,
+        ttl: setup.settings.lease_ttl,
+        now,
+        labels: &setup.settings.labels,
+        max_attempts: setup.settings.max_attempts,
+        queue_cap: setup.settings.queue_cap,
+        too_long,
+        checkout: &setup.repo.root,
+        gh: &setup.settings.gh,
+    };
+    let span = tracing::info_span!("take", kind = kind.name(), holder = setup.settings.holder);
+    let _entered = span.enter();
+    match kind.take(&mut take) {
+        Ok(Took::Claimed(claim)) => Ok(Ok(*claim)),
+        Ok(Took::Nothing(wait)) => Ok(Err(wait)),
+        Err(TakeFailed::Store(error)) => Err(Error::Tracker(error)),
+        Err(TakeFailed::Tracker(error)) => {
+            tracing::warn!(
+                name: "lane.take_failed",
+                holder = setup.settings.holder,
+                kind = kind.name(),
+                error,
+                "lane.take_failed"
+            );
+            Ok(Err(Wait::Empty))
+        }
+    }
+}
+
 static PAUSES_LOGGED: Mutex<BTreeMap<String, Timestamp>> = Mutex::new(BTreeMap::new());
 
 fn log_paused(setup: &Setup<'_>, pause: Option<&Pause>) {
@@ -736,11 +769,16 @@ pub fn expected_length(setup: &Setup<'_>, kind: &str) -> Result<SignedDuration, 
 
 fn too_long_kinds(
     setup: &Setup<'_>,
+    programs: &Programs,
     run: &tracker::Run,
     now: Timestamp,
 ) -> Result<Vec<String>, Error> {
+    let mut kinds: BTreeSet<String> = tracker::queued_kinds(setup.store.sql())?
+        .into_iter()
+        .collect();
+    kinds.extend(programs.kinds().map(str::to_owned));
     let mut too_long = Vec::new();
-    for kind in tracker::queued_kinds(setup.store.sql())? {
+    for kind in kinds {
         let expected = expected_length(setup, &kind)?;
         if !run.fits(expected, now) {
             tracing::debug!(
