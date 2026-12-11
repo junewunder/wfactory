@@ -112,7 +112,7 @@ pub use crate::take::{ByKey, LaneKind, QUEUE_KIND, Take, TakeFailed, TakeFn, Too
 pub use crate::taken_by::{
     CLAUDE_HOLDER_PREFIX, CLAUDE_SESSION_VAR, DEFAULT_OWNER_LEASE, Handing, Handover,
     OWNERS_FOOTER, Prompted, SessionIds, T3_HOLDER_PREFIX, T3_THREAD_VAR, TAKE_TOOL, TakenBy,
-    held_by_a_session, prompt_for_owners_session,
+    held_by_a_session, prompt_for_owners_session, step_in_flight, unit_with_key,
 };
 pub use crate::tools::{
     ASK_OWNER_TOOL, CheckRun, CheckRunner, DEFAULT_CHECK_WAIT, HARNESS_TOOLS, JOB_TOOL,
@@ -130,7 +130,7 @@ pub use crate::work::{
     CLAIM_NOT_LIVE, CheckRunTag, HOLD_RETRY_AFTER, HOLD_TRIES, KEEPERS_DIR, LANDERS_DIR, LANES_DIR,
     Mode, NameGuard, Programs, SessionJobTag, StepTag, Tidied, expected_length,
     expire_claims_of_gone_holders, expire_lapsed, hold_keeper, hold_lander, hold_name, holder_gone,
-    stops_claiming, tidy, usage_pause, work, work_tree_of,
+    stops_claiming, tidy, usage_pause, work, work_one, work_tree_of,
 };
 pub use crate::workspace::{PreviousRefusal, Workspace};
 pub use tracker::{Standing, Stands, Woke};

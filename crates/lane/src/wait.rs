@@ -294,15 +294,24 @@ impl Cx<'_> {
         note: &str,
         now: Timestamp,
     ) -> Result<(), Error> {
+        self.stop_runs_of_session(watch.effect, note, now)
+    }
+
+    pub(crate) fn stop_runs_of_session(
+        &mut self,
+        effect: i64,
+        note: &str,
+        now: Timestamp,
+    ) -> Result<(), Error> {
         let mut jobs = Jobs::new(self.store, self.os);
-        for (_, run) in live_check_runs(&mut jobs, self.unit.id, self.attempt, watch.effect, now)? {
+        for (_, run) in live_check_runs(&mut jobs, self.unit.id, self.attempt, effect, now)? {
             jobs.stop(run.id, LANE_ACTOR, note, now)?;
         }
         drop(jobs);
         stop_session_jobs(
             self.store,
             self.os,
-            (self.unit.id, self.attempt, watch.effect),
+            (self.unit.id, self.attempt, effect),
             note,
             now,
         )

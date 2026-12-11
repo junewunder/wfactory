@@ -28,7 +28,8 @@ pub const ASK_OWNER_TOOL: &str = "ask_owner";
 pub const PAST_ANSWERS_TOOL: &str = "past_answers";
 pub const START_JOB_TOOL: &str = "start_job";
 pub const JOB_TOOL: &str = "job";
-pub const HARNESS_TOOLS: [&str; 7] = [
+pub const HARNESS_TOOLS: [&str; 8] = [
+    crate::taken_by::TAKE_TOOL,
     SUBMIT_TOOL,
     RUN_CHECK_TOOL,
     READ_INPUTS_TOOL,

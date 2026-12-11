@@ -3,6 +3,8 @@ use std::sync::{Arc, Condvar, Mutex, PoisonError};
 use std::time::Duration;
 
 use jiff::SignedDuration;
+use rusqlite::OptionalExtension;
+use store::Store;
 use tracker::{Unit, UnitId};
 
 use crate::gather::read_first_section;
@@ -208,6 +210,8 @@ impl Cx<'_> {
             unit: self.unit.id,
             attempt: self.attempt,
         });
+        let now = self.clock.now();
+        self.stop_runs_of_session(in_flight.effect, crate::tools::SESSION_SUBMITTED, now)?;
         let report = submission.report;
         let said = match submission.outcome {
             Submitted::Done => SaidRecord::Done {
@@ -349,4 +353,26 @@ impl Cx<'_> {
             }
         }))
     }
+}
+
+pub fn unit_with_key(store: &Store, key: &str) -> Result<Option<UnitId>, Error> {
+    Ok(store
+        .sql()
+        .query_row(
+            "SELECT id FROM unit WHERE key = ?1 AND state != 'dropped' ORDER BY id DESC LIMIT 1",
+            [key],
+            |row| row.get(0).map(UnitId),
+        )
+        .optional()?)
+}
+
+pub fn step_in_flight(store: &Store, unit: UnitId, attempt: u32) -> Result<Option<String>, Error> {
+    Ok(store
+        .sql()
+        .query_row(
+            "SELECT kind FROM effect WHERE unit = ?1 AND attempt = ?2 AND result IS NULL ORDER BY seq DESC LIMIT 1",
+            rusqlite::params![unit.0, attempt],
+            |row| row.get(0),
+        )
+        .optional()?)
 }

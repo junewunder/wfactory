@@ -1,17 +1,21 @@
 use std::process::ExitCode;
 
 use wf::{
-    Checkout, Cx, Factory, Outcome, Run, SessionTool, SignedDuration, Stop, ToolFn, ToolScope,
-    Unit, Value, json,
+    Ask, Check, Checkout, Cx, Factory, Outcome, Run, RunCheck, Said, SessionTool, SignedDuration,
+    Stop, ToolFn, ToolScope, Unit, Value, Verdict, json,
 };
 
 pub const SERVES_TOOLS_ONLY: &str =
     "this factory exists to serve session tools to its tests, and works no unit";
 pub const GROUND_RULES: &str = "Count with the factory's tools rather than by hand.";
+pub const NOTES: &str = "notes";
+pub const SAYS_DONE: &str = "says_done";
+pub const NOTES_ROUNDS: usize = 3;
 
 fn main() -> ExitCode {
     Factory::new("tool-factory")
         .program("unit", works_nothing)
+        .program(NOTES, write_notes)
         .ground_rules(GROUND_RULES)
         .tool(SessionTool {
             name: String::from("count_lines"),
@@ -57,6 +61,94 @@ fn shell_run(name: &str, script: &str, time_limit: SignedDuration) -> Run {
 fn works_nothing(_: &mut Cx<'_>, _: &Unit) -> Result<Outcome, Stop> {
     Ok(Outcome::Cant {
         why: String::from(SERVES_TOOLS_ONLY),
+    })
+}
+
+fn says_done() -> RunCheck {
+    RunCheck {
+        name: String::from(SAYS_DONE),
+        command: vec![
+            String::from("sh"),
+            String::from("-c"),
+            String::from("grep -q done notes.txt"),
+        ],
+        time_limit: SignedDuration::from_mins(1),
+        memory_max: None,
+        memory_needed: None,
+        slots: Vec::new(),
+    }
+}
+
+fn write_notes(cx: &mut Cx<'_>, unit: &Unit) -> Result<Outcome, Stop> {
+    let gate = [Check::Run(says_done())];
+    let workspace = cx.workspace()?;
+    let mut feedback = String::new();
+    for _ in 0..NOTES_ROUNDS {
+        let ask = Ask {
+            prompt: format!(
+                "Write the word done into notes.txt.\n\n{}{feedback}",
+                unit.body
+            ),
+            time_limit: SignedDuration::from_mins(15),
+            memory_max: None,
+            memory_needed: None,
+            slots: Vec::new(),
+            may_run: vec![says_done()],
+            may_start: vec![Run {
+                name: String::from("count_note_lines"),
+                command: vec![
+                    String::from("sh"),
+                    String::from("-c"),
+                    String::from("wc -l < notes.txt"),
+                ],
+                time_limit: SignedDuration::from_mins(1),
+                memory_max: None,
+                memory_needed: None,
+                slots: Vec::new(),
+            }],
+            read_first: Vec::new(),
+            worker: None,
+            continues: None,
+            silent_after: None,
+        };
+        let candidate = match cx.session_until_settled(&workspace, &ask, 2)? {
+            Said::Done { candidate, .. } => candidate,
+            Said::Cant { why, .. } => return Ok(Outcome::Cant { why }),
+            Said::Needs { question, .. } => return Ok(Outcome::Needs { question }),
+            Said::HandsBack { why, .. } | Said::Waits { report: why, .. } => {
+                return Ok(Outcome::HandedBack { why });
+            }
+            Said::Silent => {
+                return Ok(Outcome::HandedBack {
+                    why: String::from("the session ended without submitting"),
+                });
+            }
+            Said::Lost { how } => return Ok(Outcome::HandedBack { why: how }),
+        };
+        match cx.check(&workspace, &candidate, &gate)? {
+            Verdict::Pass(checked) => {
+                return Ok(match cx.land(&workspace, checked, &[])? {
+                    Ok(landed) => Outcome::Landed(landed),
+                    Err(refusal) => Outcome::HandedBack {
+                        why: format!("the landing refused it: {refusal:?}"),
+                    },
+                });
+            }
+            Verdict::Fail(findings) => {
+                feedback = format!(
+                    "\n\nThe last try did not pass: the check {} failed ({}).",
+                    findings.check, findings.why
+                );
+            }
+            Verdict::NoVerdict { check, why } => {
+                return Ok(Outcome::HandedBack {
+                    why: format!("{check} gave no verdict: {why}"),
+                });
+            }
+        }
+    }
+    Ok(Outcome::Cant {
+        why: format!("{NOTES_ROUNDS} rounds did not write done into notes.txt"),
     })
 }
 

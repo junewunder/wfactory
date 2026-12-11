@@ -264,11 +264,29 @@ pub struct LaneLine {
 }
 
 #[derive(Debug, Serialize)]
+pub struct OwnersLine {
+    pub session: String,
+    pub unit: i64,
+    pub title: String,
+    pub attempt: u32,
+    pub step: Option<String>,
+    pub since: Option<Timestamp>,
+    pub held_until: Option<Timestamp>,
+}
+
+#[derive(Debug, Serialize)]
 pub struct Status {
     pub run: Option<Run>,
     pub lanes: Vec<LaneLine>,
     pub lander: Option<LaneLine>,
+    pub owners: Vec<OwnersLine>,
     pub counts: BTreeMap<String, u32>,
+}
+
+fn clock_time(at: Timestamp) -> String {
+    at.to_zoned_datetime(TimeZone::system())
+        .strftime("%H:%M:%S")
+        .to_string()
 }
 
 impl Render for Status {
@@ -287,15 +305,31 @@ impl Render for Status {
                 text.push_str(&format!(", {step}"));
             }
             if let Some(since) = line.since {
-                text.push_str(&format!(
-                    " since {}",
-                    since
-                        .to_zoned_datetime(TimeZone::system())
-                        .strftime("%H:%M:%S")
-                ));
+                text.push_str(&format!(" since {}", clock_time(since)));
             }
             if let Some(why) = &line.left_down {
                 text.push_str(&format!(", left down: {why}"));
+            }
+            text.push('\n');
+        }
+        for line in &self.owners {
+            text.push_str(&format!(
+                "  the owner's session {}: unit {} ({}) at attempt {}",
+                line.session, line.unit, line.title, line.attempt
+            ));
+            if let Some(step) = &line.step {
+                text.push_str(&format!(", {step}"));
+            }
+            if let Some(since) = line.since {
+                text.push_str(&format!(" since {}", clock_time(since)));
+            }
+            if let Some(until) = line.held_until {
+                text.push_str(&format!(
+                    ", held until {}",
+                    until
+                        .to_zoned_datetime(TimeZone::system())
+                        .strftime("%Y-%m-%d %H:%M")
+                ));
             }
             text.push('\n');
         }
@@ -324,11 +358,32 @@ pub fn status(store: &mut Store, os: &dyn Os, now: Timestamp) -> anyhow::Result<
     for unit in Tracker::new(store).list(None)? {
         *counts.entry(unit.state.to_string()).or_default() += 1;
     }
+    let mut owners = Vec::new();
+    for unit in Tracker::new(store).list(Some(State::Claimed))? {
+        let Some(holder) = unit
+            .holder
+            .clone()
+            .filter(|holder| lane::held_by_a_session(holder))
+        else {
+            continue;
+        };
+        let step = current_step(store, unit.id.0, unit.attempt)?;
+        owners.push(OwnersLine {
+            session: holder,
+            unit: unit.id.0,
+            title: unit.title.clone(),
+            attempt: unit.attempt,
+            since: step.as_ref().map(|(_, since)| *since),
+            step: step.map(|(kind, _)| kind),
+            held_until: unit.lease_until,
+        });
+    }
     let Some(run) = run else {
         return Ok(Status {
             run: None,
             lanes: Vec::new(),
             lander: None,
+            owners,
             counts,
         });
     };
@@ -393,6 +448,7 @@ pub fn status(store: &mut Store, os: &dyn Os, now: Timestamp) -> anyhow::Result<
         run: Some(run),
         lanes,
         lander,
+        owners,
         counts,
     })
 }

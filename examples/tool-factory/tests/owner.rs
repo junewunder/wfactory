@@ -42,6 +42,8 @@ impl Checkout {
             .env_remove("WF_UNIT")
             .env_remove("WF_ATTEMPT")
             .env_remove("WF_EFFECT")
+            .env_remove("T3CODE_THREAD_ID")
+            .env_remove("CLAUDE_CODE_SESSION_ID")
             .output()
             .unwrap()
     }
@@ -78,6 +80,8 @@ fn mcp_in(dir: &Path) -> Mcp {
         .env_remove("WF_UNIT")
         .env_remove("WF_ATTEMPT")
         .env_remove("WF_EFFECT")
+        .env_remove("T3CODE_THREAD_ID")
+        .env_remove("CLAUDE_CODE_SESSION_ID")
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
@@ -218,6 +222,7 @@ fn an_owners_session_is_told_wfs_ground_rules_then_the_factorys() {
             ),
             "Start a heavy command with start_job rather than in Bash, so the machine's memory and slots hold for everyone: count_notes, count_slowly, count_too_long.",
             &format!("The factory's own commands: run `{FACTORY} --help`."),
+            "This session cannot take one of the factory's units: neither T3CODE_THREAD_ID nor CLAUDE_CODE_SESSION_ID is set where its server runs.",
             "",
             GROUND_RULES,
         ]
@@ -225,13 +230,21 @@ fn an_owners_session_is_told_wfs_ground_rules_then_the_factorys() {
 }
 
 #[test]
-fn an_owners_session_is_served_past_answers_its_jobs_and_the_tools_that_need_no_unit() {
+fn an_owners_session_is_served_take_and_every_tool_and_those_on_a_unit_wait_for_one() {
     let checkout = Checkout::new();
     let mut mcp = checkout.mcp();
-    assert_eq!(
-        names(&mut mcp),
-        ["past_answers", "start_job", "job", "count_words"]
-    );
+    let offered = [
+        "take",
+        "submit",
+        "run_check",
+        "read_inputs",
+        "past_answers",
+        "start_job",
+        "job",
+        "count_lines",
+        "count_words",
+    ];
+    assert_eq!(names(&mut mcp), offered);
     let (refused, text) = mcp.call("count_words", json!({"path": "notes.txt"}));
     assert!(!refused, "{text}");
     assert_eq!(
@@ -244,25 +257,33 @@ fn an_owners_session_is_served_past_answers_its_jobs_and_the_tools_that_need_no_
         text,
         r#"no answered or withdrawn question matches "colour""#
     );
-    for needs_a_unit in [
-        "count_lines",
-        "submit",
-        "run_check",
-        "read_inputs",
-        "ask_owner",
-    ] {
-        let reply = mcp.request(
-            "tools/call",
-            json!({"name": needs_a_unit, "arguments": {"path": "notes.txt"}}),
-        );
-        assert_eq!(reply["error"]["code"], -32602, "{reply}");
-        assert!(
-            reply["error"]["message"].as_str().unwrap().contains(
-                r#"this session's tools are ["past_answers","start_job","job","count_words"]"#
-            ),
-            "{reply}"
+    for needs_a_unit in ["count_lines", "run_check", "read_inputs"] {
+        let arguments = match needs_a_unit {
+            "run_check" => json!({"check": "says_done"}),
+            "read_inputs" => json!({}),
+            _ => json!({"path": "notes.txt"}),
+        };
+        let (refused, text) = mcp.call(needs_a_unit, arguments);
+        assert!(refused, "{needs_a_unit}: {text}");
+        assert_eq!(
+            text,
+            format!(
+                "{needs_a_unit} is for a session that holds a unit: call take with a unit's id or key first"
+            )
         );
     }
+    let reply = mcp.request(
+        "tools/call",
+        json!({"name": "ask_owner", "arguments": {"question": "?"}}),
+    );
+    assert_eq!(reply["error"]["code"], -32602, "{reply}");
+    assert!(
+        reply["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains(&format!("this session's tools are {}", json!(offered))),
+        "{reply}"
+    );
 }
 
 #[test]
@@ -344,6 +365,8 @@ fn a_state_dir_given_to_an_owners_session_is_the_one_it_names() {
         .env_remove("WF_UNIT")
         .env_remove("WF_ATTEMPT")
         .env_remove("WF_EFFECT")
+        .env_remove("T3CODE_THREAD_ID")
+        .env_remove("CLAUDE_CODE_SESSION_ID")
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())

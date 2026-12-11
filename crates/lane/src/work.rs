@@ -482,7 +482,7 @@ fn poll_after(setup: &mut Setup<'_>, wait: SignedDuration) {
     setup.clock.sleep(wait);
 }
 
-fn work_one(setup: &mut Setup<'_>, programs: &Programs, claim: &Claim) -> Settled {
+pub fn work_one(setup: &mut Setup<'_>, programs: &Programs, claim: &Claim) -> Settled {
     let program = programs.get(&claim.unit.kind).unwrap_or(no_program);
     run(setup, program, claim)
 }

@@ -1,0 +1,529 @@
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::mpsc::Sender;
+
+use jiff::{SignedDuration, Timestamp};
+use lane::{
+    ByKey, DEFAULT_CHECK_WAIT, Gh, Handing, Handover, LaneKind, MAX_CHECK_WAIT, Prompted,
+    SessionScope, Submitted, Submitter, TAKE_TOOL,
+};
+use serde::Deserialize;
+use serde_json::{Value, json};
+use tracker::{Claim, Tracker, UnitId};
+
+use crate::mcp::{Answer, Served, Server};
+
+pub const NO_SESSION_ID: &str = "take needs to know which session this is, to hold the unit for it and find it again after a restart, and neither T3CODE_THREAD_ID nor CLAUDE_CODE_SESSION_ID is set in this server's environment: start the server from T3 Code or Claude Code";
+pub const TAKE_A_UNIT_FIRST: &str =
+    "is for a session that holds a unit: call take with a unit's id or key first";
+pub const HANDED_BACK_BY_THE_OWNERS_SESSION: &str =
+    "the owner's session handed it back, which says nothing about the work";
+pub const NOT_OFFERED_TO_THE_OWNER: &str = "is not offered to an owner's session: ask the owner in the thread, and to walk away from the unit, submit hands_back";
+
+pub struct Taking {
+    pub holder: Option<String>,
+    pub lease: SignedDuration,
+    pub max_attempts: u32,
+    pub handover: Arc<Handover>,
+    pub program: Option<Sender<Claim>>,
+    pub kinds: Vec<LaneKind>,
+    pub factory_checkout: PathBuf,
+    pub gh: Gh,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct TakeArgs {
+    #[serde(default)]
+    unit: Option<Value>,
+    #[serde(default)]
+    wait_seconds: Option<u64>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct OwnersSubmitArgs {
+    outcome: String,
+    report: String,
+    #[serde(default)]
+    wait_seconds: Option<u64>,
+}
+
+enum Named {
+    Id(UnitId),
+    Key(String),
+}
+
+impl Named {
+    fn of(value: &Value) -> Option<Named> {
+        match value {
+            Value::Number(number) => number.as_i64().map(|id| Named::Id(UnitId(id))),
+            Value::String(text) => {
+                let text = text.trim();
+                match text.parse::<i64>() {
+                    Ok(id) => Some(Named::Id(UnitId(id))),
+                    Err(_) if !text.is_empty() => Some(Named::Key(text.to_owned())),
+                    Err(_) => None,
+                }
+            }
+            _ => None,
+        }
+    }
+
+    fn names(&self, claim: &Claim) -> bool {
+        match self {
+            Named::Id(id) => *id == claim.unit.id,
+            Named::Key(key) => claim.unit.key.as_deref() == Some(key.as_str()),
+        }
+    }
+}
+
+pub fn waited(seconds: Option<u64>, shape: &str) -> Result<SignedDuration, String> {
+    match seconds {
+        None => Ok(DEFAULT_CHECK_WAIT),
+        Some(seconds) => match i64::try_from(seconds) {
+            Ok(seconds) if seconds <= MAX_CHECK_WAIT.as_secs() => {
+                Ok(SignedDuration::from_secs(seconds))
+            }
+            _ => Err(format!(
+                "{shape}: wait_seconds {seconds} is past the most a call waits"
+            )),
+        },
+    }
+}
+
+fn std_duration(wait: SignedDuration) -> std::time::Duration {
+    std::time::Duration::from_millis(u64::try_from(wait.as_millis()).unwrap_or(0))
+}
+
+pub fn take_tool() -> Value {
+    json!({
+        "name": TAKE_TOOL,
+        "description": "Take one of the factory's units for this session, by its id or its key: the factory claims it for this session, runs its program here, and answers with what the program asks of you. The program then checks and lands the work as it would a lane's. With no unit, it answers where the unit this session holds stands, waiting up to wait_seconds for its program to ask something or end; that is also how to pick a unit up again after the server restarted.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "unit": {
+                    "type": "string",
+                    "description": "The unit's id, such as 12, or its key, such as an outside item's; leave it out to see where this session's unit stands"
+                },
+                "wait_seconds": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": MAX_CHECK_WAIT.as_secs(),
+                    "default": DEFAULT_CHECK_WAIT.as_secs(),
+                    "description": "How long to wait for the program to ask something or end before answering"
+                }
+            },
+            "additionalProperties": false
+        }
+    })
+}
+
+pub fn owners_submit_tool() -> Value {
+    json!({
+        "name": lane::SUBMIT_TOOL,
+        "description": "Answer what the program of the unit this session took asks: done once the work is committed, cant, or hands_back. It waits up to wait_seconds while the program checks the work, then answers with what the program says next: another prompt, how the unit ended, or that the program is still running. Do not change the tree until it answers.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "outcome": {
+                    "type": "string",
+                    "enum": ["done", "cant", "hands_back"],
+                    "description": "done: the work is done and committed; the head of the tree is judged. cant: it cannot be done, and the unit goes to the owner as stuck. hands_back: give the unit back to the lanes, not counted as an attempt."
+                },
+                "report": {
+                    "type": "string",
+                    "description": "What you did, why it cannot be done, or why you hand it back"
+                },
+                "wait_seconds": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": MAX_CHECK_WAIT.as_secs(),
+                    "default": DEFAULT_CHECK_WAIT.as_secs(),
+                    "description": "How long to wait for the program's next word before answering"
+                }
+            },
+            "required": ["outcome", "report"],
+            "additionalProperties": false
+        }
+    })
+}
+
+pub fn tree_changes(tree: &Path) -> Result<String, String> {
+    let output = std::process::Command::new("git")
+        .args(["status", "--porcelain"])
+        .current_dir(tree)
+        .output()
+        .map_err(|error| format!("cannot run git status in {}: {error}", tree.display()))?;
+    if !output.status.success() {
+        return Err(format!(
+            "git status in {}: {}",
+            tree.display(),
+            String::from_utf8_lossy(&output.stderr).trim()
+        ));
+    }
+    Ok(String::from_utf8_lossy(&output.stdout)
+        .trim_end()
+        .to_owned())
+}
+
+impl Server<'_> {
+    fn taking(&self) -> Option<&Taking> {
+        match &self.session {
+            Served::Owner(owner) => owner.taking.as_ref(),
+            Served::Lane(_) => None,
+        }
+    }
+
+    pub(crate) fn hold(&mut self) -> Result<Option<Claim>, String> {
+        let Some(taking) = self.taking() else {
+            return Ok(None);
+        };
+        let Some(holder) = taking.holder.clone() else {
+            return Ok(None);
+        };
+        let (lease, max_attempts) = (taking.lease, taking.max_attempts);
+        let now = self.clock.now();
+        lane::expire_claims_of_gone_holders(&mut self.store, &self.state_dir, max_attempts, now)
+            .map_err(|error| error.to_string())?;
+        let held = Tracker::new(&mut self.store)
+            .held_by(&holder)
+            .map_err(|error| error.to_string())?;
+        let Some(claim) = held.into_iter().next() else {
+            return Ok(None);
+        };
+        match Tracker::new(&mut self.store).renew(claim.unit.id, claim.attempt, lease, now) {
+            Ok(unit) => Ok(Some(Claim {
+                attempt: claim.attempt,
+                unit,
+            })),
+            Err(tracker::Error::Stale { .. }) => Ok(None),
+            Err(error) => Err(error.to_string()),
+        }
+    }
+
+    pub(crate) fn pick_up_held(&mut self) -> Result<Option<Claim>, String> {
+        let Some(claim) = self.hold()? else {
+            return Ok(None);
+        };
+        let Some(taking) = self.taking() else {
+            return Ok(None);
+        };
+        tracing::info!(
+            name: "mcp.owner_picked_up",
+            unit = claim.unit.id.0,
+            attempt = claim.attempt,
+            "mcp.owner_picked_up"
+        );
+        taking.handover.set(Handing::Running {
+            unit: claim.unit.id,
+            attempt: claim.attempt,
+        });
+        if let Some(program) = &taking.program {
+            program
+                .send(claim.clone())
+                .map_err(|_| String::from("the thread that runs the unit's program has ended"))?;
+        }
+        Ok(Some(claim))
+    }
+
+    pub(crate) fn no_unit_words(&mut self) -> String {
+        let Some(taking) = self.taking() else {
+            return String::from(TAKE_A_UNIT_FIRST);
+        };
+        let last = match taking.handover.now() {
+            Handing::Prompt(prompted) => Some(prompted.unit.id),
+            Handing::Running { unit, .. } | Handing::Ended { unit, .. } => Some(unit),
+            Handing::Nothing => None,
+        };
+        let shown = last.and_then(|id| Tracker::new(&mut self.store).show(id).ok());
+        match shown {
+            Some((unit, transitions)) => {
+                let note = transitions
+                    .last()
+                    .map(|transition| match transition.note.as_str() {
+                        "" => String::new(),
+                        note => format!(" ({note})"),
+                    })
+                    .unwrap_or_default();
+                format!(
+                    "{TAKE_A_UNIT_FIRST}. This session no longer holds unit {} ({}): it moved on and is {}{note}. To work it again, call take with unit {}.",
+                    unit.id, unit.title, unit.state, unit.id
+                )
+            }
+            None => String::from(TAKE_A_UNIT_FIRST),
+        }
+    }
+
+    pub(crate) fn owners_unit_scope(&mut self) -> Result<SessionScope, String> {
+        let Some(claim) = self.hold()? else {
+            return Err(self.no_unit_words());
+        };
+        let Some(taking) = self.taking() else {
+            return Err(self.no_unit_words());
+        };
+        match taking.handover.now() {
+            Handing::Prompt(prompted)
+                if prompted.unit.id == claim.unit.id && prompted.attempt == claim.attempt =>
+            {
+                Ok(scope_of(*prompted))
+            }
+            _ => Err(format!(
+                "unit {} has no prompt waiting for this session: its program is running. Call take with no unit to see where it stands.",
+                claim.unit.id
+            )),
+        }
+    }
+
+    pub(crate) fn take(&mut self, arguments: Value) -> Answer {
+        let shape = format!(
+            "take takes unit, a unit's id or key, left out to see where this session's unit stands, and wait_seconds, from 0 to {}",
+            MAX_CHECK_WAIT.as_secs()
+        );
+        let args: TakeArgs = match serde_json::from_value(arguments) {
+            Ok(args) => args,
+            Err(error) => return Answer::refused(format!("{shape}: {error}")),
+        };
+        let wait = match waited(args.wait_seconds, &shape) {
+            Ok(wait) => wait,
+            Err(text) => return Answer::refused(text),
+        };
+        let named = match &args.unit {
+            None => None,
+            Some(value) => match Named::of(value) {
+                Some(named) => Some(named),
+                None => return Answer::refused(format!("{shape}: {value} names no unit")),
+            },
+        };
+        let Some(taking) = self.taking() else {
+            return Answer::refused(format!("take {TAKE_A_UNIT_FIRST}"));
+        };
+        if taking.holder.is_none() {
+            return Answer::refused(String::from(NO_SESSION_ID));
+        }
+        let held = match self.hold() {
+            Ok(held) => held,
+            Err(text) => return Answer::refused(text),
+        };
+        match (held, named) {
+            (Some(claim), Some(named)) if !named.names(&claim) => Answer::refused(format!(
+                "this session holds unit {} ({}) already: submit it or hand it back before taking another",
+                claim.unit.id, claim.unit.title
+            )),
+            (Some(claim), _) => Answer::ok(self.progress(&claim, wait, None)),
+            (None, None) => Answer::refused(self.no_unit_words()),
+            (None, Some(named)) => match self.take_named(&named) {
+                Ok(claim) => {
+                    tracing::info!(
+                        name: "mcp.owner_took",
+                        unit = claim.unit.id.0,
+                        attempt = claim.attempt,
+                        "mcp.owner_took"
+                    );
+                    if let Some(taking) = self.taking() {
+                        taking.handover.set(Handing::Running {
+                            unit: claim.unit.id,
+                            attempt: claim.attempt,
+                        });
+                        if let Some(program) = &taking.program
+                            && program.send(claim.clone()).is_err()
+                        {
+                            return Answer::refused(String::from(
+                                "the thread that runs the unit's program has ended: restart the session's server",
+                            ));
+                        }
+                    }
+                    Answer::ok(self.progress(&claim, wait, None))
+                }
+                Err(text) => Answer::refused(text),
+            },
+        }
+    }
+
+    fn take_named(&mut self, named: &Named) -> Result<Claim, String> {
+        let Some(taking) = self.taking() else {
+            return Err(String::from(TAKE_A_UNIT_FIRST));
+        };
+        let holder = taking.holder.clone().unwrap_or_default();
+        let lease = taking.lease;
+        let now = self.clock.now();
+        let id = match named {
+            Named::Id(id) => *id,
+            Named::Key(key) => {
+                match lane::unit_with_key(&self.store, key).map_err(|error| error.to_string())? {
+                    Some(id) => id,
+                    None => return self.take_outside(key, &holder, now),
+                }
+            }
+        };
+        match Tracker::new(&mut self.store).take_unit(id, &holder, lease, now) {
+            Ok(Ok(claim)) => Ok(claim),
+            Ok(Err(not)) => {
+                let title = Tracker::new(&mut self.store)
+                    .show(id)
+                    .map(|(unit, _)| unit.title)
+                    .unwrap_or_default();
+                Err(format!("unit {id} ({title}) is not taken: {not}"))
+            }
+            Err(error) => Err(error.to_string()),
+        }
+    }
+
+    fn take_outside(&mut self, key: &str, holder: &str, now: Timestamp) -> Result<Claim, String> {
+        let Some(taking) = self.taking() else {
+            return Err(String::from(TAKE_A_UNIT_FIRST));
+        };
+        let kinds = taking.kinds.clone();
+        let checkout = taking.factory_checkout.clone();
+        let gh = taking.gh.clone();
+        let by_key = ByKey {
+            key,
+            holder,
+            ttl: taking.lease,
+            now,
+            max_attempts: taking.max_attempts,
+            checkout: &checkout,
+            gh: &gh,
+        };
+        match lane::take_by_key(&mut self.store, &kinds, &by_key) {
+            Ok(Some(claim)) => Ok(claim),
+            Ok(None) => Err(format!(
+                "no unit has the key {key:?}, and none of the factory's kinds of lane ({}) offers an item with that key",
+                kinds
+                    .iter()
+                    .map(LaneKind::name)
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            )),
+            Err(error) => Err(error.to_string()),
+        }
+    }
+
+    pub(crate) fn progress(
+        &mut self,
+        claim: &Claim,
+        wait: SignedDuration,
+        after: Option<i64>,
+    ) -> String {
+        let Some(taking) = self.taking() else {
+            return String::from(TAKE_A_UNIT_FIRST);
+        };
+        let target = (claim.unit.id, claim.attempt);
+        let now = taking.handover.wait_while(
+            |handing| match handing {
+                Handing::Prompt(prompted) => {
+                    (prompted.unit.id, prompted.attempt) != target || Some(prompted.effect) == after
+                }
+                Handing::Ended { unit, attempt, .. } => (*unit, *attempt) != target,
+                Handing::Running { .. } | Handing::Nothing => true,
+            },
+            std_duration(wait),
+        );
+        match now {
+            Handing::Prompt(prompted)
+                if (prompted.unit.id, prompted.attempt) == target
+                    && Some(prompted.effect) != after =>
+            {
+                let lease = claim
+                    .unit
+                    .lease_until
+                    .map_or_else(String::new, |until| format!(" until {until}"));
+                format!(
+                    "Unit {} ({}) is this session's, at attempt {}. Its claim holds{lease}, and every call to this server renews it. Its program asks:\n\n{}",
+                    claim.unit.id, claim.unit.title, claim.attempt, prompted.prompt
+                )
+            }
+            Handing::Ended { unit, attempt, how } if (unit, attempt) == target => how,
+            _ => {
+                let step = lane::step_in_flight(&self.store, claim.unit.id, claim.attempt)
+                    .ok()
+                    .flatten()
+                    .map_or_else(String::new, |step| format!(", at its step {step}"));
+                format!(
+                    "the program of unit {} is still running{step}. Call take with no unit to keep waiting, and do not change the tree until it answers.",
+                    claim.unit.id
+                )
+            }
+        }
+    }
+
+    pub(crate) fn owners_submit(&mut self, arguments: Value) -> Answer {
+        let shape = format!(
+            "submit takes outcome, one of done, cant or hands_back; report, the text for that outcome; and wait_seconds, from 0 to {}",
+            MAX_CHECK_WAIT.as_secs()
+        );
+        let args: OwnersSubmitArgs = match serde_json::from_value(arguments) {
+            Ok(args) => args,
+            Err(error) => return Answer::refused(format!("{shape}: {error}")),
+        };
+        let wait = match waited(args.wait_seconds, &shape) {
+            Ok(wait) => wait,
+            Err(text) => return Answer::refused(text),
+        };
+        let outcome = match Submitted::from_stored(&args.outcome) {
+            Some(outcome @ (Submitted::Done | Submitted::Cant | Submitted::HandsBack)) => outcome,
+            Some(Submitted::Needs | Submitted::Waits) => {
+                return Answer::refused(format!("{} {NOT_OFFERED_TO_THE_OWNER}", args.outcome));
+            }
+            _ => {
+                return Answer::refused(format!("{shape}: {:?} is not an outcome", args.outcome));
+            }
+        };
+        let claim = match self.hold() {
+            Ok(Some(claim)) => claim,
+            Ok(None) => return Answer::refused(format!("submit {}", self.no_unit_words())),
+            Err(text) => return Answer::refused(text),
+        };
+        let scope = match self.owners_unit_scope() {
+            Ok(scope) => scope,
+            Err(text) => return Answer::refused(text),
+        };
+        if outcome == Submitted::Done {
+            match tree_changes(&scope.workspace) {
+                Ok(changes) if changes.is_empty() => {}
+                Ok(changes) => {
+                    return Answer::refused(format!(
+                        "commit first: done judges the head of the tree in {}, and these changes are not committed:\n{changes}",
+                        scope.workspace.display()
+                    ));
+                }
+                Err(text) => return Answer::refused(text),
+            }
+        }
+        let now = self.clock.now();
+        if outcome == Submitted::HandsBack
+            && let Err(error) = tracker::Runs::new(&mut self.store).do_not_count(
+                scope.unit.id,
+                scope.attempt,
+                HANDED_BACK_BY_THE_OWNERS_SESSION,
+                now,
+            )
+        {
+            return Answer::refused(error.to_string());
+        }
+        if let Err(error) = lane::submit(
+            &mut self.store,
+            scope.unit.id,
+            scope.attempt,
+            scope.effect,
+            outcome,
+            &args.report,
+            now,
+        ) {
+            return Answer::refused(error.to_string());
+        }
+        Answer::ok(self.progress(&claim, wait, Some(scope.effect)))
+    }
+}
+
+fn scope_of(prompted: Prompted) -> SessionScope {
+    SessionScope {
+        submitter: Submitter::Session,
+        unit: prompted.unit,
+        attempt: prompted.attempt,
+        effect: prompted.effect,
+        ask: prompted.ask,
+        workspace: prompted.workspace,
+    }
+}
