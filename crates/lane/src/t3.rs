@@ -109,6 +109,9 @@ fn as_input(value: &Value) -> String {
 }
 
 fn call_of(item: &Value) -> Option<ToolCall> {
+    if item["nativeItemRef"].is_null() {
+        return None;
+    }
     let (name, input) = match item["type"].as_str()? {
         "command_execution" => (
             String::from("Bash"),
@@ -148,7 +151,9 @@ mod tests {
     use super::{NotCopied, T3_STORE, thread_calls};
     use crate::session::ToolCall;
 
-    const SAMPLE: &str = include_str!("t3_sample.jsonl");
+    const ITEM_KINDS: &str = include_str!("t3_item_kinds.jsonl");
+    const RECORDED: &str = include_str!("t3_recorded.jsonl");
+    const RECORDED_THREAD: &str = "mcp:7a11f063-fd52-4237-8bf0-630c7ee0f8a9";
     const THREAD: &str = "mcp:00000000-0000-4000-8000-000000000001";
 
     fn store_with(home: &Path, payloads: &[&str]) {
@@ -189,7 +194,7 @@ mod tests {
     #[test]
     fn a_recorded_threads_calls_read_as_a_lanes_between_the_two_times() {
         let home = tempfile::tempdir().unwrap();
-        store_with(home.path(), &SAMPLE.lines().collect::<Vec<_>>());
+        store_with(home.path(), &ITEM_KINDS.lines().collect::<Vec<_>>());
         let calls = thread_calls(
             Some(home.path()),
             THREAD,
@@ -213,6 +218,47 @@ mod tests {
                     "mcp__wf__submit",
                     r#"{"outcome":"done","report":"wrote done"}"#
                 ),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_recorded_thread_gives_the_calls_after_take_up_to_submit_and_never_t3s_own_items() {
+        let home = tempfile::tempdir().unwrap();
+        store_with(home.path(), &RECORDED.lines().collect::<Vec<_>>());
+        let calls = thread_calls(
+            Some(home.path()),
+            RECORDED_THREAD,
+            at("2026-12-11T04:57:55.200Z"),
+            at("2026-12-11T04:58:02Z"),
+        )
+        .unwrap();
+        let names: Vec<&str> = calls.iter().map(|call| call.name.as_str()).collect();
+        assert_eq!(
+            names,
+            ["Bash", "Bash", "mcp__wf__run_check", "mcp__wf__submit"]
+        );
+        assert_eq!(
+            calls[0].input,
+            "pwd; git status --short; git branch --show-current; cat notes.txt"
+        );
+        let whole = thread_calls(
+            Some(home.path()),
+            RECORDED_THREAD,
+            at("2026-12-11T04:57:00Z"),
+            at("2026-12-11T04:59:00Z"),
+        )
+        .unwrap();
+        let names: Vec<&str> = whole.iter().map(|call| call.name.as_str()).collect();
+        assert_eq!(
+            names,
+            [
+                "ToolSearch",
+                "mcp__wf__take",
+                "Bash",
+                "Bash",
+                "mcp__wf__run_check",
+                "mcp__wf__submit"
             ]
         );
     }
@@ -243,7 +289,7 @@ mod tests {
         );
 
         let other = tempfile::tempdir().unwrap();
-        store_with(other.path(), &SAMPLE.lines().collect::<Vec<_>>());
+        store_with(other.path(), &ITEM_KINDS.lines().collect::<Vec<_>>());
         assert!(matches!(
             thread_calls(Some(other.path()), "mcp:another", from, to),
             Err(NotCopied::NoCalls { .. })

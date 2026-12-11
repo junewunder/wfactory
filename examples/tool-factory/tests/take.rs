@@ -539,7 +539,7 @@ fn a_branch_another_open_unit_worked_on_is_refused_to_the_next() {
     );
 }
 
-const THREAD: &str = "mcp:00000000-0000-4000-8000-000000000001";
+const THREAD: &str = "mcp:7a11f063-fd52-4237-8bf0-630c7ee0f8a9";
 #[expect(
     clippy::disallowed_methods,
     reason = "T3 Code stamps the calls it records with the wall clock, so the test stamps its recording on it too"
@@ -548,7 +548,7 @@ fn wall_clock() -> jiff::Timestamp {
     jiff::Timestamp::now()
 }
 
-const T3_SAMPLE: &str = include_str!("../../../crates/lane/src/t3_sample.jsonl");
+const T3_SAMPLE: &str = include_str!("../../../crates/lane/src/t3_recorded.jsonl");
 
 fn t3_store_recording(home: &Path, before_take: jiff::Timestamp, after_take: jiff::Timestamp) {
     let store = home.join("userdata").join("statev2.sqlite");
@@ -558,16 +558,19 @@ fn t3_store_recording(home: &Path, before_take: jiff::Timestamp, after_take: jif
         "CREATE TABLE IF NOT EXISTS orchestration_v2_projection_turn_items (turn_item_id TEXT PRIMARY KEY, thread_id TEXT NOT NULL, ordinal INTEGER NOT NULL, type TEXT NOT NULL, payload_json TEXT NOT NULL)",
     )
     .unwrap();
-    let lines: Vec<&str> = T3_SAMPLE.lines().collect();
-    for (n, line) in lines.iter().enumerate() {
+    let mut taken = false;
+    let mut submitted = false;
+    for line in T3_SAMPLE.lines() {
         let mut item: Value = serde_json::from_str(line).unwrap();
-        let started = if item["toolName"] == "mcp__wf__take" || item["type"] == "user_message" {
+        let started = if !taken {
             before_take
-        } else if n + 1 == lines.len() {
+        } else if submitted {
             after_take + jiff::SignedDuration::from_hours(1)
         } else {
             after_take
         };
+        taken |= item["toolName"] == "mcp__wf__take";
+        submitted |= item["toolName"] == "mcp__wf__submit";
         item["startedAt"] = json!(started.to_string());
         conn.execute(
             "INSERT INTO orchestration_v2_projection_turn_items VALUES (?1, ?2, ?3, ?4, ?5)",
@@ -617,7 +620,7 @@ fn a_t3_threads_calls_while_it_held_the_unit_count_in_the_report_under_the_units
         .find(|kind| kind["kind"] == "notes")
         .unwrap_or_else(|| panic!("{report}"));
     assert_eq!(notes["sessions"], 1, "{notes}");
-    assert_eq!(notes["calls"], 7, "{notes}");
+    assert_eq!(notes["calls"], 4, "{notes}");
     let tools: Vec<(&str, i64)> = notes["by_tool"]
         .as_array()
         .unwrap()
@@ -633,15 +636,12 @@ fn a_t3_threads_calls_while_it_held_the_unit_count_in_the_report_under_the_units
         tools,
         [
             ("Bash", 2),
-            ("Agent", 1),
-            ("Edit", 1),
-            ("Read", 1),
-            ("WebSearch", 1),
+            ("mcp__wf__run_check", 1),
             ("mcp__wf__submit", 1)
         ]
     );
     assert_eq!(
-        notes["before_first_edit"]["calls"]["median"], 2.0,
+        notes["before_first_edit"]["calls"]["median"], 1.0,
         "{notes}"
     );
 }
