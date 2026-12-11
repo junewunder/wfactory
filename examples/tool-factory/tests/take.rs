@@ -498,6 +498,17 @@ fn a_session_in_the_main_checkout_lands_from_main_without_a_branch_of_its_own() 
     assert!(ended.contains("landed"), "{ended}");
     assert_eq!(factory.origin_notes(), "done");
     assert_eq!(git(&factory.root, &["branch", "--show-current"]), "main");
+
+    let next = factory.add_notes_titled("Write done again");
+    commit_notes(&factory.root, "done, and more\n");
+    let ended = mcp.answered("take", json!({"unit": next, "wait_seconds": 60}));
+    assert!(
+        ended.contains(&format!(
+            "unit {next} cannot start from main in {}: it is 1 commits ahead of origin/main",
+            factory.root.display()
+        )),
+        "{ended}"
+    );
 }
 
 #[test]

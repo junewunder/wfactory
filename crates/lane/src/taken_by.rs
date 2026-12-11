@@ -271,6 +271,22 @@ impl Cx<'_> {
         git.run(root, &["fetch", "-q", &self.repo.remote])?;
         let upstream = format!("{}/{}", self.repo.remote, self.repo.branch);
         let branch = git.run(&taken.checkout, &["rev-parse", "--abbrev-ref", "HEAD"])?;
+        let base = git.run(root, &["rev-parse", &upstream])?;
+        if branch == self.repo.branch {
+            let ahead = git.run(
+                &taken.checkout,
+                &["rev-list", "--count", &format!("{base}..HEAD")],
+            )?;
+            if ahead != "0" {
+                return Err(Error::SessionAheadOfFactory {
+                    unit: self.unit.id,
+                    branch,
+                    upstream,
+                    ahead,
+                    checkout: taken.checkout.clone(),
+                });
+            }
+        }
         let branch = if branch == DETACHED || branch == self.repo.branch {
             String::from(DETACHED)
         } else {
@@ -287,7 +303,7 @@ impl Cx<'_> {
             });
         }
         Ok(Workspace {
-            base: git.run(root, &["rev-parse", &upstream])?,
+            base,
             head: git.head(&taken.checkout)?,
             path: taken.checkout.clone(),
             branch,
@@ -394,6 +410,7 @@ fn open_unit_on_branch(store: &Store, unit: UnitId, branch: &str) -> Result<Opti
         .query_row(
             "SELECT effect.unit FROM effect JOIN unit ON unit.id = effect.unit
              WHERE effect.kind = 'workspace' AND effect.unit != ?1
+               AND effect.attempt = unit.attempt
                AND json_extract(effect.result, '$.branch') = ?2
                AND unit.state NOT IN ('done', 'dropped')
              ORDER BY effect.unit LIMIT 1",

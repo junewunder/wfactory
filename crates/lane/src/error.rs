@@ -79,6 +79,17 @@ pub enum Error {
     )]
     WorkUnderTheOldSpelling { checkout: PathBuf, commands: String },
     #[error(
+        "unit {unit} cannot start from {branch} in {}: it is {ahead} commits ahead of {upstream}, and those would ride into the unit's work. Push or move them first, or work the unit on a branch of its own",
+        checkout.display()
+    )]
+    SessionAheadOfFactory {
+        unit: tracker::UnitId,
+        branch: String,
+        upstream: String,
+        ahead: String,
+        checkout: PathBuf,
+    },
+    #[error(
         "unit {unit} cannot be worked on the branch {branch} of {}: unit {other} worked there and is not done, and a unit's pull request opens from its branch. Switch this checkout to a new branch, or work unit {unit} in a new thread",
         checkout.display()
     )]

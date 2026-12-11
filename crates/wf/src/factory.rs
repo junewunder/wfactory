@@ -24,6 +24,8 @@ use crate::schedule::{CommandFn, EveryFn, LaneRun, OwnCommand, RunLine, Runs, Sc
 use tracker::Tracker;
 
 pub const DEFAULT_MODEL: &str = "opus";
+pub const SESSION_LOCK_TRIES: u32 = 15;
+pub const SESSION_LOCK_RETRY_AFTER: std::time::Duration = std::time::Duration::from_millis(200);
 
 pub struct Factory {
     name: String,
@@ -681,7 +683,17 @@ impl Factory {
             )
         })?;
         let checkout = crate::logging::git_toplevel().unwrap_or_else(|| root.clone());
-        let session_lock = match lane::hold_session(state_dir, holder) {
+        let mut tries = 0;
+        let session_lock = loop {
+            match lane::hold_session(state_dir, holder) {
+                Err(lane::Error::NameTaken { .. }) if tries < SESSION_LOCK_TRIES => {
+                    tries += 1;
+                    std::thread::sleep(SESSION_LOCK_RETRY_AFTER);
+                }
+                held => break held,
+            }
+        };
+        let session_lock = match session_lock {
             Ok(guard) => guard,
             Err(lane::Error::NameTaken { .. }) => {
                 return Err(format!(
