@@ -145,6 +145,13 @@ struct Mcp {
 }
 
 fn mcp_in(dir: &Path, session: Option<&str>) -> Mcp {
+    match session {
+        Some(session) => mcp_with(dir, &[("CLAUDE_CODE_SESSION_ID", session)]),
+        None => mcp_with(dir, &[]),
+    }
+}
+
+fn mcp_with(dir: &Path, vars: &[(&str, &str)]) -> Mcp {
     let mut command = Command::new(FACTORY);
     command
         .arg("mcp")
@@ -155,12 +162,11 @@ fn mcp_in(dir: &Path, session: Option<&str>) -> Mcp {
         .env_remove("WF_EFFECT")
         .env_remove("T3CODE_THREAD_ID")
         .env_remove("CLAUDE_CODE_SESSION_ID")
+        .env_remove("T3CODE_HOME")
+        .envs(vars.iter().copied())
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::null());
-    if let Some(session) = session {
-        command.env("CLAUDE_CODE_SESSION_ID", session);
-    }
     let mut child = command.spawn().unwrap();
     let stdin = child.stdin.take().unwrap();
     let stdout = BufReader::new(child.stdout.take().unwrap());
@@ -531,4 +537,167 @@ fn a_branch_another_open_unit_worked_on_is_refused_to_the_next() {
         )),
         "{ended}"
     );
+}
+
+const THREAD: &str = "mcp:7a11f063-fd52-4237-8bf0-630c7ee0f8a9";
+#[expect(
+    clippy::disallowed_methods,
+    reason = "T3 Code stamps the calls it records with the wall clock, so the test stamps its recording on it too"
+)]
+fn wall_clock() -> jiff::Timestamp {
+    jiff::Timestamp::now()
+}
+
+const T3_SAMPLE: &str = include_str!("../../../crates/lane/src/t3_recorded.jsonl");
+
+fn t3_store_recording(home: &Path, before_take: jiff::Timestamp, after_take: jiff::Timestamp) {
+    let store = home.join("userdata").join("statev2.sqlite");
+    std::fs::create_dir_all(store.parent().unwrap()).unwrap();
+    let conn = rusqlite::Connection::open(store).unwrap();
+    conn.execute_batch(
+        "CREATE TABLE IF NOT EXISTS orchestration_v2_projection_turn_items (turn_item_id TEXT PRIMARY KEY, thread_id TEXT NOT NULL, ordinal INTEGER NOT NULL, type TEXT NOT NULL, updated_at TEXT NOT NULL, payload_json TEXT NOT NULL)",
+    )
+    .unwrap();
+    let mut taken = false;
+    let mut submitted = false;
+    for line in T3_SAMPLE.lines() {
+        let mut item: Value = serde_json::from_str(line).unwrap();
+        let started = if !taken {
+            before_take
+        } else if submitted {
+            after_take + jiff::SignedDuration::from_hours(1)
+        } else {
+            after_take
+        };
+        taken |= item["toolName"] == "mcp__wf__take";
+        submitted |= item["toolName"] == "mcp__wf__submit";
+        item["startedAt"] = json!(started.strftime("%Y-%m-%dT%H:%M:%S%.3fZ").to_string());
+        item["updatedAt"] = item["startedAt"].clone();
+        conn.execute(
+            "INSERT INTO orchestration_v2_projection_turn_items VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            rusqlite::params![
+                item["id"].as_str().unwrap(),
+                item["threadId"].as_str().unwrap(),
+                item["ordinal"].as_i64().unwrap(),
+                item["type"].as_str().unwrap(),
+                item["updatedAt"].as_str().unwrap(),
+                item.to_string()
+            ],
+        )
+        .unwrap();
+    }
+}
+
+#[test]
+fn a_t3_threads_calls_while_it_held_the_unit_count_in_the_report_under_the_units_kind() {
+    let factory = Factory::new();
+    let id = factory.add_notes();
+    let tree = factory.session_checkout("thread");
+    let t3_home = factory.root.parent().unwrap().join("t3");
+    let mut mcp = mcp_with(
+        &tree,
+        &[
+            ("T3CODE_THREAD_ID", THREAD),
+            ("T3CODE_HOME", t3_home.to_str().unwrap()),
+        ],
+    );
+    let before_take = wall_clock();
+    mcp.answered("take", json!({"unit": id, "wait_seconds": 60}));
+    t3_store_recording(&t3_home, before_take, wall_clock());
+    commit_notes(&tree, "done\n");
+    let ended = mcp.answered(
+        "submit",
+        json!({"outcome": "done", "report": "wrote done", "wait_seconds": 120}),
+    );
+    assert!(ended.contains("landed"), "{ended}");
+    drop(mcp);
+
+    let report = factory.factory(&["--json", "report", "tools"]);
+    assert!(report.status.success(), "{report:?}");
+    let report: Value = serde_json::from_slice(&report.stdout).unwrap();
+    let notes = report["kinds"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|kind| kind["kind"] == "notes")
+        .unwrap_or_else(|| panic!("{report}"));
+    assert_eq!(notes["sessions"], 1, "{notes}");
+    let ended = factory.factory(&[
+        "log",
+        "--json",
+        "--sql",
+        "SELECT json_extract(fields, '$.tool_calls') AS calls, json_extract(fields, '$.thread') AS thread FROM event WHERE name = 'session.ended'",
+    ]);
+    let ended: Value = serde_json::from_slice(&ended.stdout).unwrap();
+    assert_eq!(ended, json!([{"calls": 4, "thread": THREAD}]));
+    assert_eq!(notes["calls"], 4, "{notes}");
+    let tools: Vec<(&str, i64)> = notes["by_tool"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|tool| {
+            (
+                tool["tool"].as_str().unwrap(),
+                tool["calls"].as_i64().unwrap(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        tools,
+        [
+            ("Bash", 2),
+            ("mcp__wf__run_check", 1),
+            ("mcp__wf__submit", 1)
+        ]
+    );
+    assert_eq!(
+        notes["before_first_edit"]["calls"]["median"], 1.0,
+        "{notes}"
+    );
+}
+
+#[test]
+fn a_t3_thread_with_no_store_to_read_leaves_a_warning_and_its_unit_lands() {
+    let factory = Factory::new();
+    let id = factory.add_notes();
+    let tree = factory.session_checkout("thread");
+    let t3_home = factory.root.parent().unwrap().join("no-t3");
+    let mut mcp = mcp_with(
+        &tree,
+        &[
+            ("T3CODE_THREAD_ID", THREAD),
+            ("T3CODE_HOME", t3_home.to_str().unwrap()),
+        ],
+    );
+    mcp.answered("take", json!({"unit": id, "wait_seconds": 60}));
+    commit_notes(&tree, "done\n");
+    let ended = mcp.answered(
+        "submit",
+        json!({"outcome": "done", "report": "wrote done", "wait_seconds": 120}),
+    );
+    assert!(ended.contains("landed"), "{ended}");
+    drop(mcp);
+    assert_eq!(factory.unit(id)["state"], "done");
+
+    let logged = factory.factory(&[
+        "log",
+        "--json",
+        "--sql",
+        "SELECT level, json_extract(fields, '$.unit') AS unit, json_extract(fields, '$.why') AS why FROM event WHERE name = 'session.calls_not_copied'",
+    ]);
+    assert!(logged.status.success(), "{logged:?}");
+    let rows: Value = serde_json::from_slice(&logged.stdout).unwrap();
+    let rows = rows.as_array().unwrap();
+    assert_eq!(rows.len(), 1, "{rows:?}");
+    assert_eq!(rows[0]["unit"], id);
+    assert!(
+        rows[0]["why"]
+            .as_str()
+            .unwrap()
+            .contains("is not there: T3 Code may keep it elsewhere now"),
+        "{rows:?}"
+    );
+    let tools = factory.factory(&["--json", "report", "tools"]);
+    let tools: Value = serde_json::from_slice(&tools.stdout).unwrap();
+    assert_eq!(tools["kinds"], json!([]), "{tools}");
 }

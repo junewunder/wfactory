@@ -863,6 +863,7 @@ impl Harness {
             ids: lane::SessionIds {
                 session: Some(String::from("claude-test")),
                 thread: Some(String::from("test")),
+                t3_home: None,
             },
             handover: Arc::new(lane::Handover::new()),
         }

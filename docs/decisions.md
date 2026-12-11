@@ -497,3 +497,7 @@ The owner's checkout is where the session works. It must share the factory's git
 ## One server per session runs programs, and one open unit per session branch
 
 A `claude -p` started inside a T3 Code thread inherits the thread's id, and its own server would replay the same claim beside the thread's. So the server that runs a session's programs holds a lock under `sessions/` in the state directory, and a second server for that session refuses `take` and names the first. A checkout on the factory's own branch has no branch of its own, so its pull request opens from `wf/<unit>`, never force-pushing the factory's branch, and it must not be ahead of the remote's. A branch another unit worked on and is not done with is refused, so one pull request never carries two units.
+
+## A T3 Code thread's calls are read from T3 Code's store when it submits
+
+An owner's session is not wf's job, so wf reads its calls afterwards from the app that ran it, with no hook in the repo. T3 Code's CLI gives messages but not calls, and its MCP tools are for agents, so wf reads its store read-only. The calls taken are those started between the step's start and the submission, which leaves out `take` waiting and survives a restarted server; items T3 Code made itself are not calls. They are copied at submit as a lane's `session.tool` events, under Claude Code's names, so the report needs no second path. The format can change with any release, so a missing or unreadable store logs `session.calls_not_copied` and the unit goes on.
