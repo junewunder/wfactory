@@ -33,7 +33,6 @@ It needs Linux with a systemd user session, a recent stable Rust (edition
 2024), and Claude Code on the `PATH` for real sessions.
 
 ```bash
-cd wf2
 cargo build
 cargo xtask check   # the gate: fmt, clippy, the tests, and the repo's own lints
 ```
@@ -47,19 +46,19 @@ tests. Its sessions use Claude Code with Haiku, and its checks need
 `python3`.
 
 ```bash
-cargo install --path wf2/examples/toy   # puts toy and toy-seed on the PATH
-toy-seed /tmp/toy                       # a bare origin, and a clone to work in
+cargo install --path examples/toy   # puts toy and toy-seed on the PATH
+toy-seed /tmp/toy                   # a bare origin, and a clone to work in
 cd /tmp/toy/repo
-toy lane --name a                       # in one terminal
-toy lander                              # in another, also in /tmp/toy/repo
-toy status                              # units claimed, queued, done
+toy lane --name a                   # in one terminal
+toy lander                          # in another, also in /tmp/toy/repo
+toy status                          # units claimed, queued, done
 ```
 
 The lane's scheduled function files a unit for each unwritten function,
 and in a few minutes all five have landed on the origin's `main`. Lane and
 lander run until stopped (Ctrl-C); `toy up --lanes 1` runs them as a
-service instead. Every command has `--help`. Why each part is built the way it is lives in
-[`wf2/docs/decisions.md`](wf2/docs/decisions.md).
+service instead. Every command has `--help`. Why each part is built the
+way it is lives in [`docs/decisions.md`](docs/decisions.md).
 
 ## License
 
