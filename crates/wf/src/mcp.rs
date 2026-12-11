@@ -6,8 +6,8 @@ use std::time::Duration;
 use jiff::SignedDuration;
 use lane::{
     ASK_OWNER_TOOL, CheckRunner, Clock, DEFAULT_CHECK_WAIT, JOB_TOOL, MAX_CHECK_WAIT,
-    OwnerQuestion, PAST_ANSWERS_TOOL, READ_INPUTS_TOOL, RUN_CHECK_TOOL, RunAsk, START_JOB_TOOL,
-    SUBMIT_TOOL, SessionScope, Submitted, Submitter, TOOLS_SERVER, Unanswered,
+    OwnerQuestion, OwnerScope, PAST_ANSWERS_TOOL, READ_INPUTS_TOOL, RUN_CHECK_TOOL, RunAsk,
+    START_JOB_TOOL, SUBMIT_TOOL, SessionScope, Submitted, Submitter, TOOLS_SERVER, Unanswered,
 };
 use os::Os;
 use serde::Deserialize;
@@ -24,7 +24,17 @@ pub const METHOD_NOT_FOUND: i64 = -32601;
 pub const INVALID_PARAMS: i64 = -32602;
 pub const MAX_TOOL_NAME: usize = 64 - "mcp____".len() - TOOLS_SERVER.len();
 
-pub type ToolFn = fn(&ToolScope<'_>, &Value) -> Result<String, String>;
+#[derive(Debug, Clone, Copy)]
+pub enum ToolFn {
+    OnUnit(fn(&ToolScope<'_>, &Value) -> Result<String, String>),
+    Anywhere(fn(&Checkout<'_>, &Value) -> Result<String, String>),
+}
+
+impl ToolFn {
+    pub fn needs_a_unit(self) -> bool {
+        matches!(self, ToolFn::OnUnit(_))
+    }
+}
 
 #[derive(Debug, Clone)]
 pub struct SessionTool {
@@ -32,6 +42,21 @@ pub struct SessionTool {
     pub description: String,
     pub input_schema: Value,
     pub call: ToolFn,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct Checkout<'a> {
+    pub root: &'a Path,
+}
+
+pub enum Served {
+    Lane(Box<SessionScope>),
+    Owner(OwnerSession),
+}
+
+pub struct OwnerSession {
+    pub scope: OwnerScope,
+    pub instructions: String,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -73,7 +98,7 @@ pub fn check_tool_names(tools: &[SessionTool]) -> Result<(), String> {
 
 pub struct Server<'a> {
     pub factory: &'a str,
-    pub scope: SessionScope,
+    pub session: Served,
     pub state_dir: PathBuf,
     pub store: Store,
     pub os: &'a dyn Os,
@@ -168,8 +193,12 @@ impl Answer {
 }
 
 impl Server<'_> {
-    pub fn serve(&mut self, input: impl BufRead, mut output: impl Write) -> anyhow::Result<()> {
-        for line in input.lines() {
+    pub fn serve(
+        &mut self,
+        input: impl Iterator<Item = std::io::Result<String>>,
+        mut output: impl Write,
+    ) -> anyhow::Result<()> {
+        for line in input {
             let line = line?;
             if line.trim().is_empty() {
                 continue;
@@ -188,6 +217,26 @@ impl Server<'_> {
                 writeln!(output, "{reply}")?;
                 output.flush()?;
             }
+        }
+        Ok(())
+    }
+
+    pub fn stop_jobs_left_by_owner_sessions(&mut self) {
+        if let Served::Owner(_) = &self.session
+            && let Err(error) = OwnerScope::stop_overrun(&mut self.runner())
+        {
+            tracing::warn!(
+                name: "mcp.left_jobs_not_stopped",
+                error = %error,
+                "mcp.left_jobs_not_stopped"
+            );
+        }
+    }
+
+    pub fn stop_owner_jobs(&mut self) -> anyhow::Result<()> {
+        if let Served::Owner(owner) = &self.session {
+            let scope = owner.scope.clone();
+            scope.stop_started(&mut self.runner())?;
         }
         Ok(())
     }
@@ -234,19 +283,56 @@ impl Server<'_> {
             "protocolVersion": version,
             "capabilities": { "tools": { "listChanged": false } },
             "serverInfo": { "name": self.factory, "version": env!("CARGO_PKG_VERSION") },
-            "instructions": format!(
-                "The harness's tools for unit {} ({}) at attempt {}. End the {} with submit.",
-                self.scope.unit.id,
-                self.scope.unit.title,
-                self.scope.attempt,
-                self.scope.submitter.kind()
-            ),
+            "instructions": self.instructions(),
         })
     }
 
+    fn instructions(&self) -> String {
+        match &self.session {
+            Served::Lane(scope) => format!(
+                "The harness's tools for unit {} ({}) at attempt {}. End the {} with submit.",
+                scope.unit.id,
+                scope.unit.title,
+                scope.attempt,
+                scope.submitter.kind()
+            ),
+            Served::Owner(owner) => owner.instructions.clone(),
+        }
+    }
+
     fn tool_list(&self) -> Vec<Value> {
-        let mut tools = vec![self.submit_tool()];
-        let checks = &self.scope.ask.may_run;
+        match &self.session {
+            Served::Lane(scope) => self.lane_tools(scope),
+            Served::Owner(owner) => self.owner_tools(owner),
+        }
+    }
+
+    fn owner_tools(&self, owner: &OwnerSession) -> Vec<Value> {
+        let mut tools = vec![past_answers_tool()];
+        if !owner.scope.may_start.is_empty() {
+            tools.push(start_job_tool(
+                format!(
+                    "Start one of the jobs this session may start, in this checkout, as a job of its own under its time limit, so it waits its turn for the machine's memory and slots. Answers with its id once it has started, or that it still waits for memory. A job of that name still running is not started again: you get its id. The job is stopped when this session ends. Jobs: {}.",
+                    listed_runs(&owner.scope.may_start)
+                ),
+                owner.scope.job_names(),
+            ));
+            tools.push(job_tool(
+                "See how a job this session started is going. Waits for it up to wait_seconds, then answers: how it ended, with where its whole output is and how that output ends, or that it is still running. Never poll a job with sleep in Bash.",
+            ));
+        }
+        tools.extend(
+            self.tools
+                .iter()
+                .filter(|tool| !tool.call.needs_a_unit())
+                .map(factory_tool_json),
+        );
+        tools
+    }
+
+    fn lane_tools(&self, scope: &SessionScope) -> Vec<Value> {
+        let mut tools = vec![self.submit_tool(scope)];
+        let checks = &scope.ask.may_run;
         if !checks.is_empty() {
             let listed: Vec<String> = checks
                 .iter()
@@ -270,7 +356,7 @@ impl Server<'_> {
                     "properties": {
                         "check": {
                             "type": "string",
-                            "enum": self.scope.check_names(),
+                            "enum": scope.check_names(),
                             "description": "Which check to run"
                         },
                         "wait_seconds": {
@@ -291,9 +377,8 @@ impl Server<'_> {
                 }
             }));
         }
-        if !self.scope.ask.read_first.is_empty() {
-            let names: Vec<String> = self
-                .scope
+        if !scope.ask.read_first.is_empty() {
+            let names: Vec<String> = scope
                 .ask
                 .read_first
                 .iter()
@@ -308,22 +393,8 @@ impl Server<'_> {
                 "inputSchema": { "type": "object", "properties": {}, "additionalProperties": false }
             }));
         }
-        if self.scope.submitter == Submitter::Session {
-            tools.push(json!({
-                "name": PAST_ANSWERS_TOOL,
-                "description": "Search the questions the owner has already answered or withdrawn, by words in their title, detail and the owner's note. Look here before asking the owner: the answer may already be given.",
-                "inputSchema": {
-                    "type": "object",
-                    "properties": {
-                        "words": {
-                            "type": "string",
-                            "description": "Words to look for; a question matching more of them comes first"
-                        }
-                    },
-                    "required": ["words"],
-                    "additionalProperties": false
-                }
-            }));
+        if scope.submitter == Submitter::Session {
+            tools.push(past_answers_tool());
             tools.push(json!({
                 "name": ASK_OWNER_TOOL,
                 "description": "Ask the owner a question this work cannot go on without. Returns the question's id at once; the owner answers later. Then finish what does not depend on the answer and submit needs: the harness keeps the work tree for when the answer comes. A question whose title matches one already open is not asked twice: you get the open one's id.",
@@ -362,91 +433,26 @@ impl Server<'_> {
                 }
             }));
         }
-        if self.offers_jobs() {
-            let listed: Vec<String> = self
-                .scope
-                .ask
-                .may_start
-                .iter()
-                .map(|run| {
-                    format!(
-                        "{}: `{}`, limit {:#}",
-                        run.name,
-                        lane::shell_join(&run.command),
-                        run.time_limit
-                    )
-                })
-                .collect();
-            tools.push(json!({
-                "name": START_JOB_TOOL,
-                "description": format!(
+        if offers_jobs(scope) {
+            tools.push(start_job_tool(
+                format!(
                     "Start one of the jobs this session may start, in the work tree, as a job of its own under its time limit, and answer with its id once it has started, or that it still waits for memory. A job of that name still running is not started again: you get its id. The job is stopped when this session ends, unless the session submits waits on it: then it keeps running, the session ends, and the next session continues it with how the job ended. Jobs: {}.",
-                    listed.join("; ")
+                    listed_runs(&scope.ask.may_start)
                 ),
-                "inputSchema": {
-                    "type": "object",
-                    "properties": {
-                        "name": {
-                            "type": "string",
-                            "enum": self.scope.job_names(),
-                            "description": "Which job to start"
-                        }
-                    },
-                    "required": ["name"],
-                    "additionalProperties": false
-                }
-            }));
-            tools.push(json!({
-                "name": JOB_TOOL,
-                "description": "See how a job this session started is going. Waits for it up to wait_seconds, then answers: how it ended, with where its whole output is and how that output ends, or that it is still running. Never poll a job with sleep in Bash: when there is nothing left to do until it ends, submit waits with its id.",
-                "inputSchema": {
-                    "type": "object",
-                    "properties": {
-                        "id": {
-                            "type": "integer",
-                            "description": "The job's id, as start_job answered"
-                        },
-                        "wait_seconds": {
-                            "type": "integer",
-                            "minimum": 0,
-                            "maximum": MAX_CHECK_WAIT.as_secs(),
-                            "default": DEFAULT_CHECK_WAIT.as_secs(),
-                            "description": "How long to wait for the job to end before answering; 0 answers at once"
-                        }
-                    },
-                    "required": ["id"],
-                    "additionalProperties": false
-                }
-            }));
+                scope.job_names(),
+            ));
+            tools.push(job_tool(
+                "See how a job this session started is going. Waits for it up to wait_seconds, then answers: how it ended, with where its whole output is and how that output ends, or that it is still running. Never poll a job with sleep in Bash: when there is nothing left to do until it ends, submit waits with its id.",
+            ));
         }
-        tools.extend(self.tools.iter().map(|tool| {
-            json!({
-                "name": tool.name,
-                "description": tool.description,
-                "inputSchema": tool.input_schema,
-            })
-        }));
+        tools.extend(self.tools.iter().map(factory_tool_json));
         tools
     }
 
-    fn offers_jobs(&self) -> bool {
-        self.scope.submitter == Submitter::Session && !self.scope.ask.may_start.is_empty()
-    }
-
-    fn outcomes(&self) -> Vec<Submitted> {
-        self.scope
-            .submitter
-            .outcomes()
-            .iter()
-            .copied()
-            .filter(|outcome| *outcome != Submitted::Waits || self.offers_jobs())
-            .collect()
-    }
-
-    fn submit_tool(&self) -> Value {
-        let outcomes: Vec<&str> = self.outcomes().into_iter().map(Submitted::stored).collect();
-        match self.scope.submitter {
-            Submitter::Session if self.offers_jobs() => json!({
+    fn submit_tool(&self, scope: &SessionScope) -> Value {
+        let outcomes: Vec<&str> = outcomes(scope).into_iter().map(Submitted::stored).collect();
+        match scope.submitter {
+            Submitter::Session if offers_jobs(scope) => json!({
                 "name": SUBMIT_TOOL,
                 "description": "End this session: record how it ended, then stop. Call it once, as your last action: once it is called the session is over, and a session that keeps running after it is stopped. The harness commits the work tree after a done, so do not commit.",
                 "inputSchema": {
@@ -514,13 +520,26 @@ impl Server<'_> {
     }
 
     fn offers(&self, name: &str) -> bool {
-        match name {
-            SUBMIT_TOOL => true,
-            RUN_CHECK_TOOL => !self.scope.ask.may_run.is_empty(),
-            READ_INPUTS_TOOL => !self.scope.ask.read_first.is_empty(),
-            ASK_OWNER_TOOL | PAST_ANSWERS_TOOL => self.scope.submitter == Submitter::Session,
-            START_JOB_TOOL | JOB_TOOL => self.offers_jobs(),
-            other => self.tools.iter().any(|tool| tool.name == other),
+        let factory_tool = |anywhere_only: bool| {
+            self.tools
+                .iter()
+                .any(|tool| tool.name == name && !(anywhere_only && tool.call.needs_a_unit()))
+        };
+        match &self.session {
+            Served::Lane(scope) => match name {
+                SUBMIT_TOOL => true,
+                RUN_CHECK_TOOL => !scope.ask.may_run.is_empty(),
+                READ_INPUTS_TOOL => !scope.ask.read_first.is_empty(),
+                ASK_OWNER_TOOL | PAST_ANSWERS_TOOL => scope.submitter == Submitter::Session,
+                START_JOB_TOOL | JOB_TOOL => offers_jobs(scope),
+                _ => factory_tool(false),
+            },
+            Served::Owner(owner) => match name {
+                PAST_ANSWERS_TOOL => true,
+                START_JOB_TOOL | JOB_TOOL => !owner.scope.may_start.is_empty(),
+                _ if lane::HARNESS_TOOLS.contains(&name) => false,
+                _ => factory_tool(true),
+            },
         }
     }
 
@@ -548,14 +567,18 @@ impl Server<'_> {
             .get("arguments")
             .cloned()
             .unwrap_or_else(|| json!({}));
-        let scope = &self.scope;
-        let span = tracing::info_span!(
-            "tool",
-            unit = scope.unit.id.0,
-            attempt = scope.attempt,
-            effect = scope.effect,
-            tool = name
-        );
+        let span = match &self.session {
+            Served::Lane(scope) => tracing::info_span!(
+                "tool",
+                unit = scope.unit.id.0,
+                attempt = scope.attempt,
+                effect = scope.effect,
+                tool = name
+            ),
+            Served::Owner(owner) => {
+                tracing::info_span!("tool", owner_session = owner.scope.server, tool = name)
+            }
+        };
         let _entered = span.enter();
         let answer = match name.as_str() {
             SUBMIT_TOOL => self.submit(arguments),
@@ -567,15 +590,24 @@ impl Server<'_> {
             JOB_TOOL => self.job(arguments),
             _ => self.factory_tool(&name, &arguments),
         };
-        tracing::info!(
-            name: "tool.called",
-            unit = self.scope.unit.id.0,
-            attempt = self.scope.attempt,
-            effect = self.scope.effect,
-            tool = name,
-            refused = answer.refused,
-            "tool.called"
-        );
+        match &self.session {
+            Served::Lane(scope) => tracing::info!(
+                name: "tool.called",
+                unit = scope.unit.id.0,
+                attempt = scope.attempt,
+                effect = scope.effect,
+                tool = name,
+                refused = answer.refused,
+                "tool.called"
+            ),
+            Served::Owner(owner) => tracing::info!(
+                name: "tool.called",
+                owner_session = owner.scope.server,
+                tool = name,
+                refused = answer.refused,
+                "tool.called"
+            ),
+        }
         Ok(json!({
             "content": [{ "type": "text", "text": answer.text }],
             "isError": answer.refused,
@@ -583,14 +615,17 @@ impl Server<'_> {
     }
 
     fn submit(&mut self, arguments: Value) -> Answer {
-        let outcomes = self.outcomes();
+        let Served::Lane(scope) = &self.session else {
+            return Answer::refused(String::from(NEEDS_A_UNIT));
+        };
+        let outcomes = outcomes(scope);
         let names: Vec<&str> = outcomes.iter().map(|outcome| outcome.stored()).collect();
         let offered = match names.split_last() {
             Some((last, [])) => (*last).to_owned(),
             Some((last, rest)) => format!("{} or {last}", rest.join(", ")),
             None => String::new(),
         };
-        let shape = match self.offers_jobs() {
+        let shape = match offers_jobs(scope) {
             true => format!(
                 "submit takes outcome, one of {offered}; report, the text for that outcome; and, for waits only, job, the id of a job this session started"
             ),
@@ -607,7 +642,6 @@ impl Server<'_> {
         else {
             return Answer::refused(format!("{shape}: {:?} is not an outcome", args.outcome));
         };
-        let scope = &self.scope;
         match (outcome, args.job) {
             (Submitted::Waits, None) => {
                 return Answer::refused(format!("{shape}: waits names the job to wait on"));
@@ -663,9 +697,12 @@ impl Server<'_> {
     }
 
     fn run_check(&mut self, arguments: Value) -> Answer {
+        let Served::Lane(scope) = &self.session else {
+            return Answer::refused(String::from(NEEDS_A_UNIT));
+        };
         let shape = format!(
             "run_check takes check, one of: {}; wait_seconds, from 0 to {}; and restart, true or false",
-            self.scope.check_names().join(", "),
+            scope.check_names().join(", "),
             MAX_CHECK_WAIT.as_secs()
         );
         let args: RunCheckArgs = match serde_json::from_value(arguments) {
@@ -702,10 +739,7 @@ impl Server<'_> {
             wait,
             restart: args.restart,
         };
-        match self
-            .scope
-            .run_check(&mut runner, &ask, &mut self.unanswered)
-        {
+        match scope.run_check(&mut runner, &ask, &mut self.unanswered) {
             Ok(run) => Answer::ok(run.in_words()),
             Err(error) => Answer::refused(error.to_string()),
         }
@@ -727,17 +761,31 @@ impl Server<'_> {
     }
 
     fn start_job(&mut self, arguments: Value) -> Answer {
-        let shape = format!(
-            "start_job takes name, one of: {}",
-            self.scope.job_names().join(", ")
-        );
+        let names = match &self.session {
+            Served::Lane(scope) => scope.job_names().join(", "),
+            Served::Owner(owner) => owner.scope.job_names().join(", "),
+        };
+        let shape = format!("start_job takes name, one of: {names}");
         let args: StartJobArgs = match serde_json::from_value(arguments) {
             Ok(args) => args,
             Err(error) => return Answer::refused(format!("{shape}: {error}")),
         };
-        let scope = self.scope.clone();
-        match scope.start_job(&mut self.runner(), &args.name, DEFAULT_CHECK_WAIT) {
-            Ok(started) => Answer::ok(started.in_words()),
+        let answer = match &self.session {
+            Served::Lane(scope) => {
+                let scope = scope.clone();
+                scope
+                    .start_job(&mut self.runner(), &args.name, DEFAULT_CHECK_WAIT)
+                    .map(|started| started.in_words())
+            }
+            Served::Owner(owner) => {
+                let scope = owner.scope.clone();
+                scope
+                    .start_job(&mut self.runner(), &args.name, DEFAULT_CHECK_WAIT)
+                    .map(|started| started.in_owner_words())
+            }
+        };
+        match answer {
+            Ok(text) => Answer::ok(text),
             Err(error) => Answer::refused(error.to_string()),
         }
     }
@@ -764,17 +812,25 @@ impl Server<'_> {
                 }
             },
         };
-        let scope = self.scope.clone();
         let mut unanswered = std::mem::take(&mut self.unanswered);
-        let answer = scope.job(
-            &mut self.runner(),
-            jobs::JobId(args.id),
-            wait,
-            &mut unanswered,
-        );
+        let id = jobs::JobId(args.id);
+        let answer = match &self.session {
+            Served::Lane(scope) => {
+                let scope = scope.clone();
+                scope
+                    .job(&mut self.runner(), id, wait, &mut unanswered)
+                    .map(|now| now.in_words())
+            }
+            Served::Owner(owner) => {
+                let scope = owner.scope.clone();
+                scope
+                    .job(&mut self.runner(), id, wait, &mut unanswered)
+                    .map(|now| now.in_owner_words())
+            }
+        };
         self.unanswered = unanswered;
         match answer {
-            Ok(now) => Answer::ok(now.in_words()),
+            Ok(text) => Answer::ok(text),
             Err(error) => Answer::refused(error.to_string()),
         }
     }
@@ -785,13 +841,15 @@ impl Server<'_> {
             Ok(args) => args,
             Err(error) => return Answer::refused(format!("{shape}: {error}")),
         };
+        let Served::Lane(scope) = &self.session else {
+            return Answer::refused(String::from(NEEDS_A_UNIT));
+        };
         let asked = OwnerQuestion {
             question: args.question.trim().to_owned(),
             detail: args.detail,
             options: args.options,
             default: args.default,
         };
-        let scope = &self.scope;
         match lane::ask_owner(
             &mut self.store,
             scope.unit.id,
@@ -864,10 +922,13 @@ impl Server<'_> {
     }
 
     fn read_inputs(&self) -> Answer {
+        let Served::Lane(scope) = &self.session else {
+            return Answer::refused(String::from(NEEDS_A_UNIT));
+        };
         let mut text = String::new();
-        for gathered in &self.scope.ask.read_first {
+        for gathered in &scope.ask.read_first {
             let relative = gathered.relative_path();
-            let path = self.scope.workspace.join(&relative);
+            let path = scope.workspace.join(&relative);
             match std::fs::read_to_string(&path) {
                 Ok(content) => {
                     text.push_str(&format!("# {}\n\n{content}\n", relative.display()));
@@ -884,16 +945,231 @@ impl Server<'_> {
         let Some(tool) = self.tools.iter().find(|tool| tool.name == name) else {
             return Answer::refused(format!("no tool named {name:?}"));
         };
-        let scope = ToolScope {
-            unit: &self.scope.unit,
-            attempt: self.scope.attempt,
-            workspace: &self.scope.workspace,
+        let answered = match (tool.call, &self.session) {
+            (ToolFn::OnUnit(call), Served::Lane(scope)) => call(
+                &ToolScope {
+                    unit: &scope.unit,
+                    attempt: scope.attempt,
+                    workspace: &scope.workspace,
+                },
+                arguments,
+            ),
+            (ToolFn::Anywhere(call), Served::Lane(scope)) => call(
+                &Checkout {
+                    root: &scope.workspace,
+                },
+                arguments,
+            ),
+            (ToolFn::Anywhere(call), Served::Owner(owner)) => call(
+                &Checkout {
+                    root: &owner.scope.checkout,
+                },
+                arguments,
+            ),
+            (ToolFn::OnUnit(_), Served::Owner(_)) => {
+                return Answer::refused(format!("{name} {NEEDS_A_UNIT}"));
+            }
         };
-        match (tool.call)(&scope, arguments) {
+        match answered {
             Ok(text) => Answer::ok(text),
             Err(text) => Answer::refused(text),
         }
     }
+}
+
+pub enum Incoming {
+    Line(std::io::Result<String>),
+    Ended,
+    Signal(i32),
+}
+
+pub fn stdin_or_signal() -> anyhow::Result<std::sync::mpsc::Receiver<Incoming>> {
+    use signal_hook::consts::{SIGHUP, SIGINT, SIGTERM};
+    let mut signals =
+        signal_hook::iterator::Signals::new([SIGTERM, SIGINT, SIGHUP]).map_err(|error| {
+            anyhow::anyhow!("cannot watch for the signals that end an owner's session: {error}")
+        })?;
+    let (sent, incoming) = std::sync::mpsc::channel();
+    let by_signal = sent.clone();
+    std::thread::spawn(move || {
+        if let Some(signal) = signals.forever().next() {
+            let _ = by_signal.send(Incoming::Signal(signal));
+        }
+    });
+    std::thread::spawn(move || {
+        for line in std::io::stdin().lock().lines() {
+            if sent.send(Incoming::Line(line)).is_err() {
+                return;
+            }
+        }
+        let _ = sent.send(Incoming::Ended);
+    });
+    Ok(incoming)
+}
+
+pub struct OwnerRules<'a> {
+    pub factory: &'a str,
+    pub state_dir: &'a Path,
+    pub command: &'a str,
+    pub jobs: &'a [lane::Run],
+    pub ground_rules: &'a [String],
+}
+
+pub fn owner_instructions(rules: &OwnerRules<'_>) -> String {
+    let heavy = match rules.jobs {
+        [] => String::from(
+            "A heavy command run here takes memory and slots the lanes count on, and this factory names none to start as a job: ask the owner before one.",
+        ),
+        jobs => format!(
+            "Start a heavy command with start_job rather than in Bash, so the machine's memory and slots hold for everyone: {}.",
+            jobs.iter()
+                .map(|run| run.name.as_str())
+                .collect::<Vec<_>>()
+                .join(", ")
+        ),
+    };
+    let mut lines = vec![
+        format!(
+            "This is the repo of the wfactory factory {}, in a session its owner started.",
+            rules.factory
+        ),
+        format!(
+            "Lanes may be working right now, each in a work tree of its own: leave those, the state directory {} and the git refs under refs/wf/ alone.",
+            rules.state_dir.display()
+        ),
+        heavy,
+        format!(
+            "The factory's own commands: run `{} --help`.",
+            rules.command
+        ),
+    ];
+    if !rules.ground_rules.is_empty() {
+        lines.push(String::new());
+        lines.extend(rules.ground_rules.iter().cloned());
+    }
+    lines.join("\n")
+}
+
+pub fn some_variables_missing(unit: bool, attempt: bool, effect: bool) -> String {
+    let named = [
+        (lane::WF_UNIT, unit),
+        (lane::WF_ATTEMPT, attempt),
+        (lane::WF_EFFECT, effect),
+    ];
+    let list = |set: bool| {
+        named
+            .iter()
+            .filter(|(_, is_set)| *is_set == set)
+            .map(|(name, _)| *name)
+            .collect::<Vec<_>>()
+            .join(" and ")
+    };
+    format!(
+        "mcp has {} set but not {}: a lane's session sets all three and an owner's session none, so this one lost some",
+        list(true),
+        list(false)
+    )
+}
+
+pub const NEEDS_A_UNIT: &str =
+    "is for a session a lane started on a unit, and this session has none";
+
+fn offers_jobs(scope: &SessionScope) -> bool {
+    scope.submitter == Submitter::Session && !scope.ask.may_start.is_empty()
+}
+
+fn outcomes(scope: &SessionScope) -> Vec<Submitted> {
+    scope
+        .submitter
+        .outcomes()
+        .iter()
+        .copied()
+        .filter(|outcome| *outcome != Submitted::Waits || offers_jobs(scope))
+        .collect()
+}
+
+fn listed_runs(runs: &[lane::Run]) -> String {
+    runs.iter()
+        .map(|run| {
+            format!(
+                "{}: `{}`, limit {:#}",
+                run.name,
+                lane::shell_join(&run.command),
+                run.time_limit
+            )
+        })
+        .collect::<Vec<_>>()
+        .join("; ")
+}
+
+fn factory_tool_json(tool: &SessionTool) -> Value {
+    json!({
+        "name": tool.name,
+        "description": tool.description,
+        "inputSchema": tool.input_schema,
+    })
+}
+
+fn past_answers_tool() -> Value {
+    json!({
+        "name": PAST_ANSWERS_TOOL,
+        "description": "Search the questions the owner has already answered or withdrawn, by words in their title, detail and the owner's note. Look here before asking the owner: the answer may already be given.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "words": {
+                    "type": "string",
+                    "description": "Words to look for; a question matching more of them comes first"
+                }
+            },
+            "required": ["words"],
+            "additionalProperties": false
+        }
+    })
+}
+
+fn start_job_tool(description: String, names: Vec<&str>) -> Value {
+    json!({
+        "name": START_JOB_TOOL,
+        "description": description,
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "name": {
+                    "type": "string",
+                    "enum": names,
+                    "description": "Which job to start"
+                }
+            },
+            "required": ["name"],
+            "additionalProperties": false
+        }
+    })
+}
+
+fn job_tool(description: &str) -> Value {
+    json!({
+        "name": JOB_TOOL,
+        "description": description,
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "id": {
+                    "type": "integer",
+                    "description": "The job's id, as start_job answered"
+                },
+                "wait_seconds": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": MAX_CHECK_WAIT.as_secs(),
+                    "default": DEFAULT_CHECK_WAIT.as_secs(),
+                    "description": "How long to wait for the job to end before answering; 0 answers at once"
+                }
+            },
+            "required": ["id"],
+            "additionalProperties": false
+        }
+    })
 }
 
 fn chosen_option(question: &tracker::Question) -> Option<&QuestionOption> {
@@ -917,7 +1193,12 @@ fn error_reply(id: Value, error: RpcError) -> Value {
 mod tests {
     use serde_json::{Value, json};
 
-    use super::{MAX_TOOL_NAME, SessionTool, ToolScope, check_tool_names};
+    use std::path::Path;
+
+    use super::{
+        MAX_TOOL_NAME, OwnerRules, SessionTool, ToolFn, ToolScope, check_tool_names,
+        owner_instructions, some_variables_missing,
+    };
 
     fn nothing(_: &ToolScope<'_>, _: &Value) -> Result<String, String> {
         Ok(String::new())
@@ -928,7 +1209,7 @@ mod tests {
             name: name.to_owned(),
             description: String::new(),
             input_schema: json!({"type": "object"}),
-            call: nothing,
+            call: ToolFn::OnUnit(nothing),
         }
     }
 
@@ -942,5 +1223,37 @@ mod tests {
         for bad in ["", "has space", "dash-ed", &"x".repeat(56)] {
             assert!(refused(&[named(bad)]).contains("ASCII letters"), "{bad}");
         }
+    }
+
+    #[test]
+    fn a_factory_with_no_jobs_and_no_text_of_its_own_gets_wfs_lines_alone() {
+        let said = owner_instructions(&OwnerRules {
+            factory: "plain",
+            state_dir: Path::new("/repo/.wf"),
+            command: "plain",
+            jobs: &[],
+            ground_rules: &[],
+        });
+        assert_eq!(
+            said.lines().collect::<Vec<_>>(),
+            [
+                "This is the repo of the wfactory factory plain, in a session its owner started.",
+                "Lanes may be working right now, each in a work tree of its own: leave those, the state directory /repo/.wf and the git refs under refs/wf/ alone.",
+                "A heavy command run here takes memory and slots the lanes count on, and this factory names none to start as a job: ask the owner before one.",
+                "The factory's own commands: run `plain --help`.",
+            ]
+        );
+    }
+
+    #[test]
+    fn a_start_with_some_variables_names_the_ones_missing() {
+        assert_eq!(
+            some_variables_missing(true, true, false),
+            "mcp has WF_UNIT and WF_ATTEMPT set but not WF_EFFECT: a lane's session sets all three and an owner's session none, so this one lost some"
+        );
+        assert!(
+            some_variables_missing(false, false, true)
+                .starts_with("mcp has WF_EFFECT set but not WF_UNIT and WF_ATTEMPT")
+        );
     }
 }

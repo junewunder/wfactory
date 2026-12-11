@@ -843,3 +843,41 @@ fn answering_what_a_stuck_unit_asked_names_the_unit_to_requeue() {
         "{answered}"
     );
 }
+
+fn wf_from(dir: &Path, args: &[&str]) -> Output {
+    let output = Command::new(env!("CARGO_BIN_EXE_wf"))
+        .args(args)
+        .current_dir(dir)
+        .env_remove("WF_STATE_DIR")
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "wf {args:?}: {output:?}");
+    output
+}
+
+#[test]
+fn a_worktree_of_the_checkout_finds_the_main_checkouts_state() {
+    let temp = tempfile::tempdir().unwrap();
+    let main = temp.path().join("main");
+    std::fs::create_dir_all(&main).unwrap();
+    git_in(&main, &["init", "-q", "-b", "main"]);
+    git_in(&main, &["commit", "-q", "--allow-empty", "-m", "first"]);
+    let elsewhere = temp.path().join("elsewhere");
+    git_in(
+        &main,
+        &[
+            "worktree",
+            "add",
+            "-q",
+            "-b",
+            "side",
+            elsewhere.to_str().unwrap(),
+        ],
+    );
+    wf_from(&main, &["tracker", "add", "added in the main checkout"]);
+    let listed: Value =
+        serde_json::from_slice(&wf_from(&elsewhere, &["--json", "tracker", "list"]).stdout)
+            .unwrap();
+    assert_eq!(listed[0]["title"], "added in the main checkout", "{listed}");
+    assert!(!elsewhere.join(".wf").exists());
+}

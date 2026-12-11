@@ -126,7 +126,7 @@ impl CheckRunner<'_> {
         Jobs::new(self.store, self.os)
     }
 
-    fn admitting(&mut self) -> Jobs<'_> {
+    pub(crate) fn admitting(&mut self) -> Jobs<'_> {
         let policy = Policy {
             memory_reserve: self.memory_reserve,
             machine_file: self.machine_file.map(Path::to_path_buf),

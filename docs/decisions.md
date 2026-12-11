@@ -457,3 +457,23 @@ It read only the kinds queued in the store, and an outside item has no row until
 ## GitHub issues ship as a library, and a program tells an issue in its own journaled steps
 
 With no tracker trait (see the planner entry above), `Issues` speaks GitHub's terms through `gh`: list by GitHub's own search, view, comment, close. Each call that tells GitHub something has a step form for `cx.run`, so a replay never comments twice. wf reads an item only at the take; a program reads it again where it chooses, and a closed issue sets the unit aside, as a closed pull request does. So the example's issue kind takes its own handed-back units first, which reads each again before working it. Its comment on taking an issue is advisory: the store's claim is the fence. A pull request whose body says `Closes OWNER/REPO#N` gets the close for free.
+
+## The default state directory is beside the main checkout, from any of its worktrees
+
+The owner often works in a git worktree outside the main checkout, as T3 Code makes one per thread. A state directory at that worktree's top would be a new, empty store, so a command run there would see no units and no answers. `git rev-parse --git-common-dir` names the main checkout's `.git` from any of its worktrees, so the default is `.wf` beside it. The lanes, the lander and the keeper work that main checkout too, since they work its store: started from a worktree, one working the worktree would have put another branch in the factory's queue.
+
+## A session the owner started gets the server, through the repo's `.mcp.json`
+
+What a lane's session gets, an owner's session in the repo gets too, where it makes sense. Headless Claude Code and a new T3 Code thread start a project `.mcp.json` server with no prompt, its `instructions` reach the session, and its tools arrive deferred, so a long list costs nothing until searched. With none of `WF_UNIT`, `WF_ATTEMPT` and `WF_EFFECT` set, the server serves the owner. With only some it refuses and names the missing, so a lane's session that lost one fails loudly. wf does not write the file: the command is the factory's own layout and the file may hold other servers. It is named `wf`, so the tools have a lane's names and the name limit holds.
+
+## An owner's session is told only what wf promises, from the binary
+
+The guidance comes in `instructions`, so it matches the installed version and nothing is generated into `AGENTS.md`, which people edit by hand. wf's lines say only what it promises: leave the lanes' work trees, the state directory and `refs/wf/` alone, start a heavy command as a job, and find the factory's commands under `--help`. The factory's `ground_rules` follow. Every session in the repo pays for them, so they stay few. No status and no open questions are pushed: an agent told of every open question brings each one up.
+
+## A tool's function says whether it needs a unit
+
+`ToolFn::OnUnit` is handed the unit and attempt, `ToolFn::Anywhere` only a `Checkout`, so a tool that needs a unit cannot be served to a session with none. `ask_owner` is not offered to the owner, who is in the session, and the owner's tracker actions stay on the command line.
+
+## An owner's jobs are named by the factory and end with the session
+
+A lane's session gets its heavy commands from its unit's program; an owner's has no unit, so the factory names them with `owner_job`, the same `Run`, served through `start_job` and `job`, and the machine's memory and slots hold for everyone. The tag `o<server>.j<offered>.r<run>` is never read as a unit's. No lane watches these jobs, so the server stops its own when its stdin closes or a signal ends it, as Claude Code ends its servers. A server killed outright leaves them, and the next owner's server stops any past the limit written in its tag. The limit is all it has to go on, since it cannot tell a dead session from a quiet one.

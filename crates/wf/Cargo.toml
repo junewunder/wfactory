@@ -18,6 +18,7 @@ logdb.workspace = true
 os.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+signal-hook.workspace = true
 store.workspace = true
 strum.workspace = true
 tracing.workspace = true

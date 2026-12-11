@@ -54,6 +54,27 @@ impl JobStart {
         }
     }
 
+    pub fn in_owner_words(&self) -> String {
+        match self {
+            JobStart::Started {
+                name,
+                job,
+                already_running,
+            } => {
+                let started = match already_running {
+                    false => format!("started the job {name} as job {job}"),
+                    true => {
+                        format!("not started again: the job {name} is still running as job {job}")
+                    }
+                };
+                format!(
+                    "{started}. It runs on its own, under its time limit, and is stopped when this session ends. Call `job` with id {job} to see how it is going; do not poll it with sleep in Bash."
+                )
+            }
+            JobStart::WaitingForRoom { .. } => self.in_words(),
+        }
+    }
+
     pub fn job(&self) -> Option<JobId> {
         match self {
             JobStart::Started { job, .. } => Some(*job),
@@ -99,6 +120,25 @@ impl JobNow {
                 output_tail,
             } => format!(
                 "the job {name} (job {job}) is still running: it started at {since}, {:#} ago, and is stopped at its limit of {time_limit:#}. Its output is in {}. Call `job` again to keep waiting, or submit waits with job {job} to end this session and continue when it ends; do not poll it with sleep in Bash. Its output so far ends:\n{output_tail}",
+                whole_seconds(*ran),
+                output.display()
+            ),
+        }
+    }
+
+    pub fn in_owner_words(&self) -> String {
+        match self {
+            JobNow::Ended { .. } => self.in_words(),
+            JobNow::Running {
+                name,
+                job,
+                since,
+                ran,
+                time_limit,
+                output,
+                output_tail,
+            } => format!(
+                "the job {name} (job {job}) is still running: it started at {since}, {:#} ago, and is stopped at its limit of {time_limit:#}, or when this session ends. Its output is in {}. Call `job` again to keep waiting; do not poll it with sleep in Bash. Its output so far ends:\n{output_tail}",
                 whole_seconds(*ran),
                 output.display()
             ),
@@ -359,42 +399,13 @@ impl SessionScope {
                 started: job_list(&started),
             });
         };
-        let budget = Budget::start(runner.clock, wait);
-        let answer = loop {
-            let now = runner.clock.now();
-            let job = Jobs::new(runner.store, runner.os).observe(id, now)?;
-            if job.state.is_final() {
-                break ended(runner.store, run, &job)?;
-            }
-            let clock = runner.clock;
-            let ran = unanswered
-                .ran
-                .entry(id)
-                .or_insert_with(|| Stopwatch::since(clock, job.launched_at))
-                .elapsed(clock);
-            if job.state != State::Stopping && ran > run.time_limit {
-                Jobs::new(runner.store, runner.os).stop_past_limit(
-                    id,
-                    SESSION_ACTOR,
-                    &past_its_limit(run.time_limit),
-                    run.time_limit,
-                    now,
-                )?;
-            }
-            let left = budget.left(clock);
-            if left.is_zero() {
-                break JobNow::Running {
-                    name: run.name.clone(),
-                    job: id,
-                    since: job.launched_at,
-                    ran,
-                    time_limit: run.time_limit,
-                    output: job.spec.output.clone(),
-                    output_tail: output_tail(&job.spec.output)?,
-                };
-            }
-            runner.clock.sleep(runner.poll.min(left));
-        };
+        let answer = follow_job(
+            runner,
+            run,
+            id,
+            Budget::start(runner.clock, wait),
+            unanswered,
+        )?;
         tracing::info!(
             name: "job.looked_in_on",
             unit = self.unit.id.0,
@@ -405,6 +416,50 @@ impl SessionScope {
             "job.looked_in_on"
         );
         Ok(answer)
+    }
+}
+
+pub(crate) fn follow_job(
+    runner: &mut CheckRunner<'_>,
+    run: &Run,
+    id: JobId,
+    budget: Budget,
+    unanswered: &mut Unanswered,
+) -> Result<JobNow, Error> {
+    loop {
+        let now = runner.clock.now();
+        let job = Jobs::new(runner.store, runner.os).observe(id, now)?;
+        if job.state.is_final() {
+            return ended(runner.store, run, &job);
+        }
+        let clock = runner.clock;
+        let ran = unanswered
+            .ran
+            .entry(id)
+            .or_insert_with(|| Stopwatch::since(clock, job.launched_at))
+            .elapsed(clock);
+        if job.state != State::Stopping && ran > run.time_limit {
+            Jobs::new(runner.store, runner.os).stop_past_limit(
+                id,
+                SESSION_ACTOR,
+                &past_its_limit(run.time_limit),
+                run.time_limit,
+                now,
+            )?;
+        }
+        let left = budget.left(clock);
+        if left.is_zero() {
+            return Ok(JobNow::Running {
+                name: run.name.clone(),
+                job: id,
+                since: job.launched_at,
+                ran,
+                time_limit: run.time_limit,
+                output: job.spec.output.clone(),
+                output_tail: output_tail(&job.spec.output)?,
+            });
+        }
+        runner.clock.sleep(runner.poll.min(left));
     }
 }
 
