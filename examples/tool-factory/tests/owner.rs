@@ -370,19 +370,19 @@ fn a_state_dir_given_to_an_owners_session_is_the_one_it_names() {
 
 #[test]
 fn an_owners_session_ended_by_a_signal_stops_its_jobs() {
-    let checkout = Checkout::new();
-    let mut mcp = checkout.mcp();
-    let slow = mcp.started_job("count_slowly");
-    let terminated = Command::new("kill")
-        .args(["-TERM", &mcp.child.id().to_string()])
-        .status()
-        .unwrap();
-    assert!(terminated.success());
-    let status = mcp.child.wait().unwrap();
-    assert_eq!(status.code(), Some(128 + 15), "{status:?}");
-    wait_for("the slow job stopping", || {
-        checkout.job_state(slow) == "stopping"
-    });
+    for (name, number) in [("TERM", 15), ("INT", 2), ("HUP", 1)] {
+        let checkout = Checkout::new();
+        let mut mcp = checkout.mcp();
+        let slow = mcp.started_job("count_slowly");
+        let sent = Command::new("kill")
+            .args([&format!("-{name}"), &mcp.child.id().to_string()])
+            .status()
+            .unwrap();
+        assert!(sent.success());
+        let status = mcp.child.wait().unwrap();
+        assert_eq!(status.code(), Some(128 + number), "{name}: {status:?}");
+        assert_eq!(checkout.job_state(slow), "stopping", "{name}");
+    }
 }
 
 #[test]

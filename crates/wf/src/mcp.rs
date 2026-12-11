@@ -193,8 +193,12 @@ impl Answer {
 }
 
 impl Server<'_> {
-    pub fn serve(&mut self, input: impl BufRead, mut output: impl Write) -> anyhow::Result<()> {
-        for line in input.lines() {
+    pub fn serve(
+        &mut self,
+        input: impl Iterator<Item = std::io::Result<String>>,
+        mut output: impl Write,
+    ) -> anyhow::Result<()> {
+        for line in input {
             let line = line?;
             if line.trim().is_empty() {
                 continue;
@@ -971,6 +975,36 @@ impl Server<'_> {
             Err(text) => Answer::refused(text),
         }
     }
+}
+
+pub enum Incoming {
+    Line(std::io::Result<String>),
+    Ended,
+    Signal(i32),
+}
+
+pub fn stdin_or_signal() -> anyhow::Result<std::sync::mpsc::Receiver<Incoming>> {
+    use signal_hook::consts::{SIGHUP, SIGINT, SIGTERM};
+    let mut signals =
+        signal_hook::iterator::Signals::new([SIGTERM, SIGINT, SIGHUP]).map_err(|error| {
+            anyhow::anyhow!("cannot watch for the signals that end an owner's session: {error}")
+        })?;
+    let (sent, incoming) = std::sync::mpsc::channel();
+    let by_signal = sent.clone();
+    std::thread::spawn(move || {
+        if let Some(signal) = signals.forever().next() {
+            let _ = by_signal.send(Incoming::Signal(signal));
+        }
+    });
+    std::thread::spawn(move || {
+        for line in std::io::stdin().lock().lines() {
+            if sent.send(Incoming::Line(line)).is_err() {
+                return;
+            }
+        }
+        let _ = sent.send(Incoming::Ended);
+    });
+    Ok(incoming)
 }
 
 pub struct OwnerRules<'a> {

@@ -586,85 +586,47 @@ impl Factory {
             room_poll: settings.room_poll,
             unanswered: lane::Unanswered::new(),
         };
-        let span = match &server.session {
-            Served::Lane(_) => tracing::Span::none(),
-            Served::Owner(owner) => {
-                let span = tracing::info_span!("owner_session", owner_session = owner.scope.server);
-                span.in_scope(|| {
-                    tracing::info!(
-                        name: "mcp.owner_session_started",
-                        owner_session = owner.scope.server,
-                        checkout = %owner.scope.checkout.display(),
-                        state_dir = %state_dir.display(),
-                        "mcp.owner_session_started"
-                    );
-                });
-                self.stop_jobs_on_signal(state_dir, &owner.scope)?;
-                span
-            }
+        let Served::Owner(owner) = &server.session else {
+            server.serve(std::io::stdin().lines(), std::io::stdout().lock())?;
+            return Ok(ExitCode::SUCCESS);
         };
+        let owner_session = owner.scope.server.clone();
+        let span = tracing::info_span!("owner_session", owner_session);
         let _entered = span.enter();
+        tracing::info!(
+            name: "mcp.owner_session_started",
+            owner_session = owner.scope.server,
+            checkout = %owner.scope.checkout.display(),
+            state_dir = %state_dir.display(),
+            "mcp.owner_session_started"
+        );
+        let incoming = crate::mcp::stdin_or_signal()?;
         server.stop_jobs_left_by_owner_sessions();
-        let served = server.serve(std::io::stdin().lock(), std::io::stdout().lock());
+        let signalled = std::cell::Cell::new(None);
+        let lines = incoming.iter().map_while(|incoming| match incoming {
+            crate::mcp::Incoming::Line(line) => Some(line),
+            crate::mcp::Incoming::Ended => None,
+            crate::mcp::Incoming::Signal(signal) => {
+                signalled.set(Some(signal));
+                None
+            }
+        });
+        let served = server.serve(lines, std::io::stdout().lock());
         let stopped = server.stop_owner_jobs();
         served?;
         stopped?;
-        Ok(ExitCode::SUCCESS)
-    }
-
-    fn stop_jobs_on_signal(
-        &self,
-        state_dir: &Path,
-        scope: &lane::OwnerScope,
-    ) -> anyhow::Result<()> {
-        use signal_hook::consts::{SIGHUP, SIGINT, SIGTERM};
-        let mut signals = signal_hook::iterator::Signals::new([SIGTERM, SIGINT, SIGHUP])
-            .context("cannot watch for the signals that end an owner's session")?;
-        let state_dir = state_dir.to_path_buf();
-        let scope = scope.clone();
-        let passed_env = self.passed_env();
-        let settings = self.settings("mcp of an owner's session", Vec::new());
-        std::thread::spawn(move || {
-            let Some(signal) = signals.forever().next() else {
-                return;
-            };
-            let stopped = (|| -> anyhow::Result<Vec<jobs::JobId>> {
-                let clock = SystemClock;
-                let mut store = open_store(&state_dir, clock.now())?;
-                let os = Systemd::new();
-                let mut runner = lane::CheckRunner {
-                    store: &mut store,
-                    os: &os,
-                    clock: &clock,
-                    state_dir: &state_dir,
-                    passed_env: &passed_env,
-                    memory_reserve: settings.memory_reserve,
-                    machine_file: settings.machine_file.as_deref(),
-                    stop_timeout: settings.stop_timeout,
-                    poll: settings.poll,
-                    room_poll: settings.room_poll,
-                };
-                Ok(scope.stop_started(&mut runner)?)
-            })();
-            match stopped {
-                Ok(jobs) => tracing::info!(
+        Ok(match signalled.get() {
+            None => ExitCode::SUCCESS,
+            Some(signal) => {
+                tracing::info!(
                     name: "mcp.owner_session_signalled",
-                    owner_session = scope.server,
+                    owner_session = owner_session,
                     signal,
-                    stopped = jobs.len(),
                     "mcp.owner_session_signalled"
-                ),
-                Err(error) => tracing::warn!(
-                    name: "mcp.owner_session_signalled",
-                    owner_session = scope.server,
-                    signal,
-                    error = %error,
-                    "mcp.owner_session_signalled"
-                ),
+                );
+                ExitCode::from(u8::try_from(128 + signal).unwrap_or(u8::MAX))
             }
-            std::process::exit(128 + signal);
-        });
-        Ok(())
+        })
     }
 
     fn owner_session(&self, state_dir: &Path) -> anyhow::Result<OwnerSession> {
