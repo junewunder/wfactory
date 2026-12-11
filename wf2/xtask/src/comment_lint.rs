@@ -2,7 +2,7 @@ use std::path::{Path, PathBuf};
 
 use ra_ap_rustc_lexer::{FrontmatterAllowed, TokenKind, strip_shebang, tokenize};
 
-pub const MESSAGE: &str = "comments are not allowed in wf2. Say it with a name, a type, a test or an error message. A reason that only prose can hold goes in docs/decisions.md.";
+pub const MESSAGE: &str = "comments are not allowed in this repo. Say it with a name, a type, a test or an error message. A reason that only prose can hold goes in docs/decisions.md.";
 
 #[derive(Debug, PartialEq, Eq)]
 pub struct CommentAt {
