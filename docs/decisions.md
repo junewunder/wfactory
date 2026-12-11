@@ -461,3 +461,19 @@ With no tracker trait (see the planner entry above), `Issues` speaks GitHub's te
 ## The default state directory is beside the main checkout, from any of its worktrees
 
 The owner often works in a git worktree outside the main checkout, as T3 Code makes one per thread. A state directory at that worktree's top would be a new, empty store, so a command run there would see no units and no answers. `git rev-parse --git-common-dir` names the main checkout's `.git` from any of its worktrees, so the default is `.wf` beside it. A bare repository or a submodule has no such `.git`, and keeps the old default.
+
+## A session the owner started gets the server, through the repo's `.mcp.json`
+
+What a lane's session gets, an owner's session in the repo gets too, where it makes sense. Headless Claude Code and a new T3 Code thread start a project `.mcp.json` server with no prompt, its `instructions` reach the session, and its tools arrive deferred, so a long list costs nothing until searched. With none of `WF_UNIT`, `WF_ATTEMPT` and `WF_EFFECT` set, the server serves the owner. With only some it refuses and names the missing, so a lane's session that lost one fails loudly. wf does not write the file: the command is the factory's own layout and the file may hold other servers. It is named `wf`, so the tools have a lane's names and the name limit holds.
+
+## An owner's session is told only what wf promises, from the binary
+
+The guidance comes in `instructions`, so it matches the installed version and nothing is generated into `AGENTS.md`, which people edit by hand. wf's lines say only what it promises: leave the lanes' work trees, the state directory and `refs/wf/` alone, start a heavy command as a job, and find the factory's commands under `--help`. The factory's `ground_rules` follow. Every session in the repo pays for them, so they stay few. No status and no open questions are pushed: an agent told of every open question brings each one up.
+
+## A tool's function says whether it needs a unit
+
+`ToolFn::OnUnit` is handed the unit and attempt, `ToolFn::Anywhere` only a `Checkout`, so a tool that needs a unit cannot be served to a session with none. `ask_owner` is not offered to the owner, who is in the session, and the owner's tracker actions stay on the command line.
+
+## An owner's jobs are named by the factory and end with the session
+
+A lane's session gets its heavy commands from its unit's program; an owner's has no unit, so the factory names them with `owner_job`, the same `Run`, served through `start_job` and `job`, and the machine's memory and slots hold for everyone. The tag `o<server>.j<offered>.r<run>` is never read as a unit's. No lane watches these jobs, so the server stops its own when stdin closes, and the next owner's server stops any left past their time limit by a server killed outright: the limit is all it has, since it cannot tell a dead session from a quiet one.

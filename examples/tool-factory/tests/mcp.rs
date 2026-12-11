@@ -249,7 +249,8 @@ fn the_tools_listed_are_submit_the_sessions_checks_its_inputs_and_the_factorys_o
             "read_inputs",
             "past_answers",
             "ask_owner",
-            "count_lines"
+            "count_lines",
+            "count_words"
         ]
     );
     assert_eq!(
@@ -486,7 +487,7 @@ fn an_unknown_tool_or_method_and_a_line_that_is_not_json_are_protocol_errors() {
     assert_eq!(unknown["error"]["code"], -32602);
     assert!(
         unknown["error"]["message"].as_str().unwrap().contains(
-            r#"["submit","run_check","read_inputs","past_answers","ask_owner","count_lines"]"#
+            r#"["submit","run_check","read_inputs","past_answers","ask_owner","count_lines","count_words"]"#
         ),
         "{unknown}"
     );
@@ -502,14 +503,22 @@ fn an_unknown_tool_or_method_and_a_line_that_is_not_json_are_protocol_errors() {
 }
 
 #[test]
-fn mcp_without_its_session_or_for_a_step_that_is_not_an_open_session_says_why() {
+fn mcp_with_only_some_of_its_variables_or_for_a_step_that_is_not_an_open_session_says_why() {
     let session = Session::new();
-    let bare = factory(&session.state_dir, &["mcp"]);
-    assert_eq!(bare.status.code(), Some(1));
+    let partial = Command::new(FACTORY)
+        .arg("mcp")
+        .env("WF_STATE_DIR", &session.state_dir)
+        .env("WF_UNIT", "1")
+        .env_remove("WF_ATTEMPT")
+        .env_remove("WF_EFFECT")
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+    assert_eq!(partial.status.code(), Some(1));
+    let said = String::from_utf8(partial.stderr).unwrap();
     assert!(
-        String::from_utf8(bare.stderr)
-            .unwrap()
-            .contains("WF_UNIT, WF_ATTEMPT and WF_EFFECT are not all set")
+        said.contains("mcp has WF_UNIT set but not WF_ATTEMPT and WF_EFFECT"),
+        "{said}"
     );
     let stale = Command::new(FACTORY)
         .arg("mcp")
@@ -710,7 +719,7 @@ fn a_reviews_server_offers_a_submit_of_pass_or_fix_only() {
         .iter()
         .map(|tool| tool["name"].as_str().unwrap())
         .collect();
-    assert_eq!(names, ["submit", "count_lines"]);
+    assert_eq!(names, ["submit", "count_lines", "count_words"]);
     assert_eq!(
         tools[0]["inputSchema"]["properties"]["outcome"]["enum"],
         json!(["pass", "fix"])
@@ -792,7 +801,8 @@ fn a_session_starts_a_job_looks_in_on_it_and_submits_waits_on_it_only_if_it_star
             "ask_owner",
             "start_job",
             "job",
-            "count_lines"
+            "count_lines",
+            "count_words"
         ]
     );
     assert_eq!(

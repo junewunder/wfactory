@@ -1,0 +1,360 @@
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
+use std::io::{BufRead, BufReader, Write};
+use std::path::{Path, PathBuf};
+use std::process::{Child, ChildStdin, ChildStdout, Command, Output, Stdio};
+use std::time::Duration;
+
+use serde_json::{Value, json};
+
+const FACTORY: &str = env!("CARGO_BIN_EXE_tool-factory");
+const GROUND_RULES: &str = "Count with the factory's tools rather than by hand.";
+
+struct Checkout {
+    _dir: tempfile::TempDir,
+    root: PathBuf,
+}
+
+impl Checkout {
+    fn new() -> Checkout {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("repo");
+        std::fs::create_dir_all(&root).unwrap();
+        let init = Command::new("git")
+            .args(["init", "-q", "-b", "main"])
+            .current_dir(&root)
+            .output()
+            .unwrap();
+        assert!(init.status.success(), "{init:?}");
+        std::fs::write(root.join("notes.txt"), "one two\nthree\nfour five six\n").unwrap();
+        Checkout { _dir: dir, root }
+    }
+
+    fn state_dir(&self) -> PathBuf {
+        self.root.join(".wf")
+    }
+
+    fn factory(&self, args: &[&str]) -> Output {
+        Command::new(FACTORY)
+            .args(args)
+            .current_dir(&self.root)
+            .env_remove("WF_STATE_DIR")
+            .env_remove("WF_UNIT")
+            .env_remove("WF_ATTEMPT")
+            .env_remove("WF_EFFECT")
+            .output()
+            .unwrap()
+    }
+
+    fn jobs(&self) -> Vec<Value> {
+        let listed = self.factory(&["--json", "job", "list"]);
+        assert!(listed.status.success(), "{listed:?}");
+        serde_json::from_slice::<Value>(&listed.stdout)
+            .unwrap()
+            .as_array()
+            .unwrap()
+            .clone()
+    }
+
+    fn job_state(&self, id: u64) -> String {
+        let job = self
+            .jobs()
+            .into_iter()
+            .find(|job| job["id"] == id)
+            .unwrap_or_else(|| panic!("no job {id}"));
+        job["state"].as_str().unwrap().to_owned()
+    }
+
+    fn mcp(&self) -> Mcp {
+        let mut child = Command::new(FACTORY)
+            .arg("mcp")
+            .current_dir(&self.root)
+            .env_remove("WF_STATE_DIR")
+            .env_remove("WF_UNIT")
+            .env_remove("WF_ATTEMPT")
+            .env_remove("WF_EFFECT")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        let stdin = child.stdin.take().unwrap();
+        let stdout = BufReader::new(child.stdout.take().unwrap());
+        let mut mcp = Mcp {
+            child,
+            stdin: Some(stdin),
+            stdout,
+            next_id: 0,
+            instructions: String::new(),
+        };
+        let initialized = mcp.request(
+            "initialize",
+            json!({"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "test", "version": "0"}}),
+        );
+        assert_eq!(initialized["result"]["serverInfo"]["name"], "tool-factory");
+        mcp.instructions = initialized["result"]["instructions"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        mcp.send(&json!({"jsonrpc": "2.0", "method": "notifications/initialized"}));
+        mcp
+    }
+}
+
+impl Drop for Checkout {
+    fn drop(&mut self) {
+        for job in self.jobs() {
+            let id = job["id"].to_string();
+            self.factory(&["job", "stop", &id]);
+            self.factory(&["job", "wait", &id, "--timeout", "15s"]);
+        }
+        self.factory(&["job", "sweep"]);
+    }
+}
+
+struct Mcp {
+    child: Child,
+    stdin: Option<ChildStdin>,
+    stdout: BufReader<ChildStdout>,
+    next_id: i64,
+    instructions: String,
+}
+
+impl Mcp {
+    fn send(&mut self, message: &Value) {
+        let stdin = self.stdin.as_mut().unwrap();
+        writeln!(stdin, "{message}").unwrap();
+        stdin.flush().unwrap();
+    }
+
+    fn request(&mut self, method: &str, params: Value) -> Value {
+        self.next_id += 1;
+        let id = self.next_id;
+        self.send(&json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params}));
+        let mut line = String::new();
+        self.stdout.read_line(&mut line).unwrap();
+        let reply: Value = serde_json::from_str(&line).unwrap_or_else(|_| panic!("{line:?}"));
+        assert_eq!(reply["id"], id, "{reply}");
+        reply
+    }
+
+    fn call(&mut self, tool: &str, arguments: Value) -> (bool, String) {
+        let reply = self.request("tools/call", json!({"name": tool, "arguments": arguments}));
+        let result = &reply["result"];
+        (
+            result["isError"]
+                .as_bool()
+                .unwrap_or_else(|| panic!("{reply}")),
+            result["content"][0]["text"].as_str().unwrap().to_owned(),
+        )
+    }
+
+    fn started_job(&mut self, name: &str) -> u64 {
+        let (refused, text) = self.call("start_job", json!({"name": name}));
+        assert!(!refused, "{text}");
+        let id = text
+            .split("as job ")
+            .nth(1)
+            .and_then(|rest| rest.split('.').next())
+            .unwrap_or_else(|| panic!("{text}"));
+        id.parse().unwrap()
+    }
+
+    fn end_session(mut self) {
+        drop(self.stdin.take());
+        for _ in 0..300 {
+            if self.child.try_wait().unwrap().is_some() {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        panic!("the server did not exit after its stdin closed");
+    }
+}
+
+impl Drop for Mcp {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+fn names(mcp: &mut Mcp) -> Vec<String> {
+    mcp.request("tools/list", json!({}))["result"]["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|tool| tool["name"].as_str().unwrap().to_owned())
+        .collect()
+}
+
+fn wait_for(what: &str, mut done: impl FnMut() -> bool) {
+    for _ in 0..300 {
+        if done() {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    panic!("{what} did not happen within 30s");
+}
+
+#[test]
+fn an_owners_session_is_told_wfs_ground_rules_then_the_factorys() {
+    let checkout = Checkout::new();
+    let mcp = checkout.mcp();
+    let state_dir = checkout.state_dir();
+    let lines: Vec<&str> = mcp.instructions.lines().collect();
+    assert_eq!(
+        lines,
+        [
+            "This is the repo of the wfactory factory tool-factory, in a session its owner started.",
+            &format!(
+                "Lanes may be working right now, each in a work tree of its own: leave those, the state directory {} and the git refs under refs/wf/ alone.",
+                state_dir.display()
+            ),
+            "Start a heavy command with start_job rather than in Bash, so the machine's memory and slots hold for everyone: count_notes, count_slowly, count_too_long.",
+            &format!("The factory's own commands: run `{FACTORY} --help`."),
+            "",
+            GROUND_RULES,
+        ]
+    );
+}
+
+#[test]
+fn an_owners_session_is_served_past_answers_its_jobs_and_the_tools_that_need_no_unit() {
+    let checkout = Checkout::new();
+    let mut mcp = checkout.mcp();
+    assert_eq!(
+        names(&mut mcp),
+        ["past_answers", "start_job", "job", "count_words"]
+    );
+    let (refused, text) = mcp.call("count_words", json!({"path": "notes.txt"}));
+    assert!(!refused, "{text}");
+    assert_eq!(
+        text,
+        format!("notes.txt has 6 words, in {}", checkout.root.display())
+    );
+    let (refused, text) = mcp.call("past_answers", json!({"words": "colour"}));
+    assert!(!refused, "{text}");
+    assert_eq!(
+        text,
+        r#"no answered or withdrawn question matches "colour""#
+    );
+    for needs_a_unit in [
+        "count_lines",
+        "submit",
+        "run_check",
+        "read_inputs",
+        "ask_owner",
+    ] {
+        let reply = mcp.request(
+            "tools/call",
+            json!({"name": needs_a_unit, "arguments": {"path": "notes.txt"}}),
+        );
+        assert_eq!(reply["error"]["code"], -32602, "{reply}");
+        assert!(
+            reply["error"]["message"].as_str().unwrap().contains(
+                r#"this session's tools are ["past_answers","start_job","job","count_words"]"#
+            ),
+            "{reply}"
+        );
+    }
+}
+
+#[test]
+fn an_owners_session_starts_a_job_in_its_checkout_and_the_job_ends_with_the_session() {
+    let checkout = Checkout::new();
+    let mut mcp = checkout.mcp();
+    let counted = mcp.started_job("count_notes");
+    let (refused, text) = mcp.call("job", json!({"id": counted, "wait_seconds": 20}));
+    assert!(!refused, "{text}");
+    assert!(
+        text.starts_with(&format!(
+            "the job count_notes (job {counted}) succeeded (exit 0)"
+        )),
+        "{text}"
+    );
+    assert!(text.trim_end().ends_with('3'), "{text}");
+    let slow = mcp.started_job("count_slowly");
+    let (refused, text) = mcp.call("start_job", json!({"name": "count_slowly"}));
+    assert!(!refused, "{text}");
+    assert!(
+        text.starts_with(&format!(
+            "not started again: the job count_slowly is still running as job {slow}"
+        )),
+        "{text}"
+    );
+    let (refused, text) = mcp.call("job", json!({"id": slow, "wait_seconds": 0}));
+    assert!(!refused, "{text}");
+    assert!(text.contains("or when this session ends"), "{text}");
+    let (refused, text) = mcp.call("job", json!({"id": 999, "wait_seconds": 0}));
+    assert!(refused, "{text}");
+    assert!(
+        text.starts_with("job 999 was not started by this session"),
+        "{text}"
+    );
+    let tags: Vec<String> = checkout
+        .jobs()
+        .iter()
+        .map(|job| job["tag"].as_str().unwrap().to_owned())
+        .collect();
+    assert!(
+        tags.iter()
+            .all(|tag| tag.starts_with('o') && tag.ends_with(".r1")),
+        "{tags:?}"
+    );
+    mcp.end_session();
+    wait_for("the slow job stopping", || {
+        checkout.job_state(slow) == "stopping"
+    });
+    assert_eq!(checkout.job_state(counted), "exited");
+}
+
+#[test]
+fn a_job_an_owners_session_left_running_past_its_limit_is_stopped_by_the_next_one() {
+    let checkout = Checkout::new();
+    let mut first = checkout.mcp();
+    let left = first.started_job("count_too_long");
+    drop(first);
+    std::thread::sleep(Duration::from_secs(2));
+    assert_ne!(checkout.job_state(left), "stopping");
+    let _second = checkout.mcp();
+    wait_for("the job left running stopping", || {
+        checkout.job_state(left) == "stopping"
+    });
+}
+
+#[test]
+fn a_state_dir_given_to_an_owners_session_is_the_one_it_names() {
+    let checkout = Checkout::new();
+    let elsewhere = checkout.root.join("elsewhere");
+    let output = Command::new(FACTORY)
+        .arg("mcp")
+        .current_dir(&checkout.root)
+        .env("WF_STATE_DIR", &elsewhere)
+        .env_remove("WF_UNIT")
+        .env_remove("WF_ATTEMPT")
+        .env_remove("WF_EFFECT")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .and_then(|mut child| {
+            let mut stdin = child.stdin.take().unwrap();
+            writeln!(
+                stdin,
+                "{}",
+                json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}})
+            )?;
+            drop(stdin);
+            child.wait_with_output()
+        })
+        .unwrap();
+    let reply: Value = serde_json::from_slice(&output.stdout).unwrap();
+    let instructions = reply["result"]["instructions"].as_str().unwrap();
+    assert!(
+        instructions.contains(&format!("the state directory {} and", elsewhere.display())),
+        "{instructions}"
+    );
+    assert!(Path::new(&elsewhere).join("state.db").exists());
+}
