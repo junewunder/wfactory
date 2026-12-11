@@ -271,15 +271,26 @@ impl Cx<'_> {
         git.run(root, &["fetch", "-q", &self.repo.remote])?;
         let upstream = format!("{}/{}", self.repo.remote, self.repo.branch);
         let branch = git.run(&taken.checkout, &["rev-parse", "--abbrev-ref", "HEAD"])?;
+        let branch = if branch == DETACHED || branch == self.repo.branch {
+            String::from(DETACHED)
+        } else {
+            branch
+        };
+        if branch != DETACHED
+            && let Some(other) = open_unit_on_branch(self.store, self.unit.id, &branch)?
+        {
+            return Err(Error::SessionBranchInUse {
+                unit: self.unit.id,
+                other,
+                branch,
+                checkout: taken.checkout.clone(),
+            });
+        }
         Ok(Workspace {
             base: git.run(root, &["rev-parse", &upstream])?,
             head: git.head(&taken.checkout)?,
             path: taken.checkout.clone(),
-            branch: if branch == DETACHED {
-                String::from(DETACHED)
-            } else {
-                branch
-            },
+            branch,
             held_by: Some(taken.holder.clone()),
         })
     }
@@ -373,6 +384,21 @@ pub fn step_in_flight(store: &Store, unit: UnitId, attempt: u32) -> Result<Optio
             "SELECT kind FROM effect WHERE unit = ?1 AND attempt = ?2 AND result IS NULL ORDER BY seq DESC LIMIT 1",
             rusqlite::params![unit.0, attempt],
             |row| row.get(0),
+        )
+        .optional()?)
+}
+
+fn open_unit_on_branch(store: &Store, unit: UnitId, branch: &str) -> Result<Option<UnitId>, Error> {
+    Ok(store
+        .sql()
+        .query_row(
+            "SELECT effect.unit FROM effect JOIN unit ON unit.id = effect.unit
+             WHERE effect.kind = 'workspace' AND effect.unit != ?1
+               AND json_extract(effect.result, '$.branch') = ?2
+               AND unit.state NOT IN ('done', 'dropped')
+             ORDER BY effect.unit LIMIT 1",
+            rusqlite::params![unit.0, branch],
+            |row| row.get(0).map(UnitId),
         )
         .optional()?)
 }

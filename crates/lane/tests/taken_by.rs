@@ -2,11 +2,9 @@
 
 mod support;
 
-use lane::{Clock, Handing, Outcome, Settle, Stop, Submitted};
+use lane::{Clock, Handing, Outcome, Settle, Submitted};
 use machines::unit::State;
-use support::{
-    Answer, GREETING, Harness, SESSION_BRANCH, fix_and_hand_off, git, ref_of, remote_head,
-};
+use support::{Answer, Harness, SESSION_BRANCH, fix_and_hand_off, git, ref_of};
 use tracker::Tracker;
 
 fn add(harness: &Harness) -> tracker::UnitId {
@@ -80,11 +78,10 @@ fn the_owners_session_works_in_its_own_checkout_and_the_gate_judges_its_commit()
     assert_eq!(recorded["session"], "claude-test");
     assert_eq!(recorded["thread"], "test");
     assert!(recorded.get("job").is_none(), "{recorded}");
-    let _ = remote_head(&harness);
 }
 
 #[test]
-fn a_session_that_hands_back_or_loses_its_claim_leaves_its_tree_alone() {
+fn a_session_that_cannot_do_the_unit_leaves_its_tree_alone() {
     let harness = Harness::new();
     let id = add(&harness);
     let claim = harness.take(id);
@@ -108,6 +105,4 @@ fn a_session_that_hands_back_or_loses_its_claim_leaves_its_tree_alone() {
         git(&taken.checkout, &["status", "--porcelain"]),
         "?? scratch.txt"
     );
-    let _ = GREETING;
-    let _ = Stop::ClaimLost;
 }

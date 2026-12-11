@@ -26,6 +26,7 @@ pub struct Taking {
     pub max_attempts: u32,
     pub handover: Arc<Handover>,
     pub program: Option<Sender<Claim>>,
+    pub no_program: Option<String>,
     pub kinds: Vec<LaneKind>,
     pub factory_checkout: PathBuf,
     pub gh: Gh,
@@ -301,6 +302,9 @@ impl Server<'_> {
         };
         if taking.holder.is_none() {
             return Answer::refused(String::from(NO_SESSION_ID));
+        }
+        if let Some(why) = &taking.no_program {
+            return Answer::refused(format!("this session's server cannot take a unit: {why}"));
         }
         let held = match self.hold() {
             Ok(held) => held,

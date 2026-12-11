@@ -78,6 +78,16 @@ pub enum Error {
         checkout.display()
     )]
     WorkUnderTheOldSpelling { checkout: PathBuf, commands: String },
+    #[error(
+        "unit {unit} cannot be worked on the branch {branch} of {}: unit {other} worked there and is not done, and a unit's pull request opens from its branch. Switch this checkout to a new branch, or work unit {unit} in a new thread",
+        checkout.display()
+    )]
+    SessionBranchInUse {
+        unit: tracker::UnitId,
+        other: tracker::UnitId,
+        branch: String,
+        checkout: PathBuf,
+    },
     #[error("gh {asked} answered {answer:?}, which is not what was asked for: {why}")]
     GhAnswer {
         asked: String,

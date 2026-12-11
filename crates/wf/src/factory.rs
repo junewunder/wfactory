@@ -604,14 +604,25 @@ impl Factory {
         if let Some(taking) = &owner.taking
             && let Some(holder) = taking.holder.clone()
         {
-            let program =
-                self.owners_program(state_dir, &holder, &taking.handover, span.clone())?;
+            let program = self.owners_program(state_dir, &holder, &taking.handover, span.clone());
+            let started = program.is_ok();
             if let Served::Owner(owner) = &mut server.session
                 && let Some(taking) = &mut owner.taking
             {
-                taking.program = Some(program);
+                match program {
+                    Ok(program) => taking.program = Some(program),
+                    Err(why) => {
+                        tracing::warn!(name: "mcp.program_not_started", why, "mcp.program_not_started");
+                        owner.instructions.push('\n');
+                        owner
+                            .instructions
+                            .push_str(&format!("This session's server cannot take a unit: {why}."));
+                        taking.no_program = Some(why);
+                    }
+                }
             }
-            if let Some(held) = server.pick_up_held().map_err(anyhow::Error::msg)?
+            if started
+                && let Some(held) = server.pick_up_held().map_err(anyhow::Error::msg)?
                 && let Served::Owner(owner) = &mut server.session
             {
                 owner.instructions.push('\n');
@@ -663,14 +674,26 @@ impl Factory {
         holder: &str,
         handover: &std::sync::Arc<lane::Handover>,
         span: tracing::Span,
-    ) -> anyhow::Result<std::sync::mpsc::Sender<tracker::Claim>> {
-        let root = crate::logging::main_checkout().context(
-            "an owner's session takes a unit from a checkout of the factory's repo, and this directory is not in one",
-        )?;
-        let checkout = match crate::logging::git_toplevel() {
-            Some(top) => top,
-            None => std::env::current_dir().context("cannot read the current directory")?,
+    ) -> Result<std::sync::mpsc::Sender<tracker::Claim>, String> {
+        let root = crate::logging::main_checkout().ok_or_else(|| {
+            String::from(
+                "it runs outside a git checkout of the factory's repo, and a unit's work needs one",
+            )
+        })?;
+        let checkout = crate::logging::git_toplevel().unwrap_or_else(|| root.clone());
+        let session_lock = match lane::hold_session(state_dir, holder) {
+            Ok(guard) => guard,
+            Err(lane::Error::NameTaken { .. }) => {
+                return Err(format!(
+                    "another server for {holder} is running, such as one started by a claude -p inside this thread, and runs its units' programs: take units through that one"
+                ));
+            }
+            Err(error) => return Err(error.to_string()),
         };
+        let exe = std::env::current_exe()
+            .map_err(|error| format!("cannot find this executable's path: {error}"))?
+            .to_string_lossy()
+            .into_owned();
         let taken_by = lane::TakenBy {
             holder: holder.to_owned(),
             checkout,
@@ -683,7 +706,10 @@ impl Factory {
         let state_dir = state_dir.to_path_buf();
         let settings = Settings {
             lease_ttl: self.owner_lease,
-            ..self.settings(holder, Vec::new())
+            tools_command: self
+                .session_tools
+                .then(|| vec![exe.clone(), String::from("mcp")]),
+            ..self.settings(holder, vec![exe.clone(), String::from("submit")])
         };
         let passed_env = self.passed_env();
         let prepare = self.prepare;
@@ -692,6 +718,7 @@ impl Factory {
             .name(String::from("owners-program"))
             .spawn(move || {
                 let _entered = span.enter();
+                let _session_lock = session_lock;
                 let clock = SystemClock;
                 let os = Systemd::new();
                 let mut store = match open_store(&state_dir, clock.now()) {
@@ -733,7 +760,7 @@ impl Factory {
                     });
                 }
             })
-            .context("cannot start the thread that runs a taken unit's program")?;
+            .map_err(|error| format!("cannot start the thread that runs a taken unit's program: {error}"))?;
         Ok(send)
     }
 
@@ -767,6 +794,7 @@ impl Factory {
             max_attempts: self.max_attempts,
             handover: std::sync::Arc::new(lane::Handover::new()),
             program: None,
+            no_program: None,
             kinds: self.lane_kinds(),
             factory_checkout: crate::logging::main_checkout()
                 .unwrap_or_else(|| scope.checkout.clone()),

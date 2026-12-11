@@ -493,3 +493,7 @@ The list a client reads at the start must hold whatever the unit taken later nee
 ## A session's part is done in the session's own checkout, and a lane takes it over after
 
 The owner's checkout is where the session works. It must share the factory's git objects, so a worktree of the main checkout works, and its branch is the unit's branch: a pull request opens from it, and a landing rebases it. `prepare` runs on it, so it must be safe to run on a tree that has run it before. The workspace records which session held it. A later step that runs elsewhere, such as a lane's fix session after the claim moved, makes a tree of its own at the last commit a session handed in, on the same branch, rather than touching the owner's checkout.
+
+## One server per session runs programs, and one open unit per session branch
+
+A `claude -p` started inside a T3 Code thread inherits the thread's id, and its own server would replay the same claim beside the thread's. So the server that runs a session's programs holds a lock under `sessions/` in the state directory, and a second server for that session refuses `take` and names the first. A checkout on the factory's own branch has no branch of its own, so its pull request opens from `wf/<unit>`, never force-pushing the factory's branch. A branch another unit worked on and is not done with is refused, so one pull request never carries two units.

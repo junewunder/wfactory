@@ -902,6 +902,12 @@ pub fn hold_name(state_dir: &Path, holder: &str) -> Result<NameGuard, Error> {
     hold(state_dir, LANES_DIR, holder)
 }
 
+pub const SESSIONS_DIR: &str = "sessions";
+
+pub fn hold_session(state_dir: &Path, holder: &str) -> Result<NameGuard, Error> {
+    hold(state_dir, SESSIONS_DIR, holder)
+}
+
 pub const KEEPERS_DIR: &str = "keepers";
 
 pub fn hold_keeper(state_dir: &Path) -> Result<NameGuard, Error> {

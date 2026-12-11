@@ -85,6 +85,10 @@ impl Factory {
     }
 
     fn add_notes(&self) -> i64 {
+        self.add_notes_titled("Write done")
+    }
+
+    fn add_notes_titled(&self, title: &str) -> i64 {
         let added = self.factory(&[
             "--json",
             "tracker",
@@ -93,7 +97,7 @@ impl Factory {
             "notes",
             "--body",
             "Say it is done.",
-            "Write done",
+            title,
         ]);
         assert!(added.status.success(), "{added:?}");
         let unit: Value = serde_json::from_slice(&added.stdout).unwrap();
@@ -457,4 +461,63 @@ fn a_session_with_no_id_cannot_take_and_a_lapsed_lease_moves_the_unit_on() {
         "{text}"
     );
     assert_eq!(factory.unit(id)["state"], "queued");
+}
+
+#[test]
+fn a_second_server_for_the_same_session_leaves_the_units_program_to_the_first() {
+    let factory = Factory::new();
+    let id = factory.add_notes();
+    let tree = factory.session_checkout("session");
+    let mut first = mcp_in(&tree, Some(SESSION));
+    let mut second = mcp_in(&tree, Some(SESSION));
+    assert!(
+        second
+            .instructions
+            .contains("This session's server cannot take a unit: another server for claude-session-a-session is running"),
+        "{}",
+        second.instructions
+    );
+    let (refused, text) = second.call("take", json!({"unit": id}));
+    assert!(refused, "{text}");
+    assert!(text.contains("take units through that one"), "{text}");
+    let asked = first.answered("take", json!({"unit": id, "wait_seconds": 60}));
+    assert!(asked.contains("Write the word done"), "{asked}");
+}
+
+#[test]
+fn a_session_in_the_main_checkout_lands_from_main_without_a_branch_of_its_own() {
+    let factory = Factory::new();
+    let id = factory.add_notes();
+    let mut mcp = mcp_in(&factory.root, Some(SESSION));
+    mcp.answered("take", json!({"unit": id, "wait_seconds": 60}));
+    commit_notes(&factory.root, "done\n");
+    let ended = mcp.answered(
+        "submit",
+        json!({"outcome": "done", "report": "wrote done", "wait_seconds": 120}),
+    );
+    assert!(ended.contains("landed"), "{ended}");
+    assert_eq!(factory.origin_notes(), "done");
+    assert_eq!(git(&factory.root, &["branch", "--show-current"]), "main");
+}
+
+#[test]
+fn a_branch_another_open_unit_worked_on_is_refused_to_the_next() {
+    let factory = Factory::new();
+    let first = factory.add_notes();
+    let second = factory.add_notes_titled("Write done again");
+    let tree = factory.session_checkout("session");
+    let mut mcp = mcp_in(&tree, Some(SESSION));
+    mcp.answered("take", json!({"unit": first, "wait_seconds": 60}));
+    mcp.answered(
+        "submit",
+        json!({"outcome": "hands_back", "report": "later", "wait_seconds": 60}),
+    );
+    let ended = mcp.answered("take", json!({"unit": second, "wait_seconds": 60}));
+    assert!(
+        ended.contains(&format!(
+            "unit {second} cannot be worked on the branch t3/session of {}: unit {first} worked there and is not done",
+            tree.display()
+        )),
+        "{ended}"
+    );
 }
