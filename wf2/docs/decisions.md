@@ -4,7 +4,7 @@ Each entry is a choice and its reason, which nothing else in the repo records. A
 
 ## From scratch, in Rust, beside wfactory 1
 
-Chosen by the owner. wfactory 1 stores about twelve facts in about eighty places, and most of its incidents are two copies of one fact disagreeing after a crash. Removing copies from that code is harder than writing the few machines again with one owner each. It lives in `wf2/` on its own branch so the first version stays readable while this one is built.
+Chosen by the owner. wfactory 1 stores about twelve facts in about eighty places, and most of its incidents are two copies of one fact disagreeing after a crash. Removing copies from that code is harder than writing the few machines again with one owner each. wfactory 1 is kept at the tag `wfactory-1`, with the lessons this file cites by number in its `docs/lessons.md`.
 
 ## One SQLite file holds the state
 

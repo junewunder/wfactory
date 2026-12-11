@@ -1,8 +1,0 @@
-{
-  "autoMode": {
-    "allow": [
-      "$defaults",
-      "Running `just store seed <group> --from <path>` (factory/store.sh seed) in this factory: it moves one group's data on the store (tracker/project.json store.remote) from a folder outside groups/ (a shared pool, an import) into groups/<group>/, writes stamps/<group>.json by rsync, and copies that data down into this machine's copy when this machine leases the group. It is the sanctioned way to seed a group's data on the store, and it refuses when the group already has data or a stamp with data. This does NOT cover any other write on the store, or running the move by hand over ssh."
-    ]
-  }
-}
