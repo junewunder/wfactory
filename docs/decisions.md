@@ -2,9 +2,9 @@
 
 Each entry is a choice and its reason, which nothing else in the repo records. An entry is added in the commit that first builds on it, and replaced when the choice changes.
 
-## From scratch, in Rust, beside wfactory 1
+## From scratch, in Rust, in place of wfactory 1
 
-Chosen by the owner. wfactory 1 stores about twelve facts in about eighty places, and most of its incidents are two copies of one fact disagreeing after a crash. Removing copies from that code is harder than writing the few machines again with one owner each. wfactory 1 is kept at the tag `wfactory-1`, with the lessons this file cites by number in its `docs/lessons.md`.
+Chosen by the owner. wfactory 1 stores about twelve facts in about eighty places, and most of its incidents are two copies of one fact disagreeing after a crash. Removing copies from that code is harder than writing the few machines again with one owner each. It was built beside wfactory 1, in `wf2/`, until the owner retired wfactory 1; then the workspace moved to the repo's root. wfactory 1 is kept at the tag `wfactory-1`, with the lessons this file cites by number in its `docs/lessons.md`.
 
 ## One SQLite file holds the state
 
@@ -32,7 +32,7 @@ After Lauren Tan's talk "All Code Is Slop (Except Mine)". A comment goes stale, 
 
 ## Docs hold only what has no other source
 
-A doc that repeats the code is a second copy of a fact and drifts. This file holds reasons, because a reason has no other home. `AGENTS.md` holds the working rules that no check enforces yet.
+A doc that repeats the code is a second copy of a fact and drifts. This file holds reasons, because a reason has no other home. `AGENTS.md` holds the working rules that no check enforces yet. The README is the repo's front page: what wfactory is, how to build it and how far along it is, for someone who has not read the code.
 
 ## A session and a check are both jobs
 

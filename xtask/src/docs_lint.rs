@@ -1,6 +1,6 @@
 use std::path::{Path, PathBuf};
 
-pub const ALLOWED: [&str; 3] = ["AGENTS.md", "CLAUDE.md", "docs/decisions.md"];
+pub const ALLOWED: [&str; 4] = ["AGENTS.md", "CLAUDE.md", "README.md", "docs/decisions.md"];
 pub const AGENTS_MAX_WORDS: usize = 250;
 pub const DECISION_MAX_WORDS: usize = 120;
 
@@ -99,7 +99,7 @@ mod tests {
     }
 
     #[test]
-    fn only_the_three_docs_pass() {
+    fn only_the_four_docs_pass() {
         let root = Path::new("/w");
         let files: Vec<PathBuf> = [
             "/w/AGENTS.md",
@@ -113,10 +113,7 @@ mod tests {
         .collect();
         assert_eq!(
             disallowed(root, &files),
-            vec![
-                PathBuf::from("README.md"),
-                PathBuf::from("crates/wf/AGENTS.md")
-            ]
+            vec![PathBuf::from("crates/wf/AGENTS.md")]
         );
     }
 }

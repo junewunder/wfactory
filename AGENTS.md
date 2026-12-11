@@ -1,9 +1,13 @@
-# Contributing to wfactory
+# wfactory
 
-Visibility: public (github.com/junewunder/wfactory). The maintainer's own agents have a standing OK to push here as needed; anyone else's follow their own rules.
+Visibility: public (github.com/junewunder/wfactory). The maintainer's agents have a standing OK to push here as needed; anyone else's follow their own rules.
 
-The code is wfactory 2, in `wf2/`: its rules are `wf2/AGENTS.md`, its reasons `wf2/docs/decisions.md`, and its gate `cargo xtask check`, run from `wf2/`, which must pass at every commit. There is no pre-push hook: the gate takes two to three minutes, so run it before you push.
+`cargo xtask check` is the gate: it passes at every commit.
 
-wfactory 1 is retired and lives only at the tag `wfactory-1`. Nothing new goes into it.
-
-`private/` and `rehearsals/` are gitignored folders that exist only in the main checkout and name projects; `.ignore` keeps them searchable. Leave them on disk. Nothing pushed names a person, a hostname or a path of a particular setup.
+- **Restrict only where wf makes a promise.** The harness fixes what a promise needs, such as work running only inside a granted claim. Everything it promises nothing about is the factory's own Rust.
+- **Machine first.** A component with states starts as a `Machine` in `crates/machines` with its generated diagram in `machines/`, in a commit of their own. The implementation comes in a later commit and changes state only through that machine.
+- **A correction becomes a check.** When a mistake is corrected, add the lint, type or test that refuses it, with an error message that names the fix. A line in this file is for what no check can hold.
+- **Say it in code.** Names, types, tests and error messages carry the meaning. `.rs` files hold no comments, and help text lives in `clap` attributes.
+- **Docs hold only what has no other source.** `docs/decisions.md` holds the reason behind each choice; the README is the other doc. What the code, `--help`, a diagram or the log can tell stays there.
+- **Log by construction.** A state change goes through the one function that logs it. A new kind of work gets a span that carries its ids.
+- **Nothing personal.** No names, hostnames or setup paths; keep the gitignored `private/` and `rehearsals/`.

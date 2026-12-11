@@ -1,12 +1,12 @@
 mod comment_lint;
 mod docs_lint;
+mod files;
 mod machine_diagrams;
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use anyhow::{Context, bail};
-use walkdir::WalkDir;
 
 const USAGE: &str = "usage: cargo xtask check | cargo xtask machines";
 
@@ -68,25 +68,9 @@ fn run_cargo(root: &Path, args: &[&str], failure: &str) -> anyhow::Result<()> {
     Ok(())
 }
 
-fn files_with_extension(root: &Path, extension: &str) -> anyhow::Result<Vec<PathBuf>> {
-    let mut files = Vec::new();
-    let walker = WalkDir::new(root)
-        .sort_by_file_name()
-        .into_iter()
-        .filter_entry(|entry| entry.file_name() != "target");
-    for entry in walker {
-        let entry = entry.context("cannot walk the workspace")?;
-        let path = entry.path();
-        if entry.file_type().is_file() && path.extension().is_some_and(|found| found == extension) {
-            files.push(path.to_path_buf());
-        }
-    }
-    Ok(files)
-}
-
 fn check_comments(root: &Path) -> anyhow::Result<()> {
     println!("xtask check: comment lint");
-    let files = files_with_extension(root, "rs")?;
+    let files = files::with_extension(root, "rs")?;
     let found = comment_lint::scan(root, &files)?;
     if found.is_empty() {
         return Ok(());
@@ -99,14 +83,14 @@ fn check_comments(root: &Path) -> anyhow::Result<()> {
 
 fn check_docs(root: &Path) -> anyhow::Result<()> {
     println!("xtask check: docs lint");
-    let files = files_with_extension(root, "md")?;
+    let files = files::with_extension(root, "md")?;
     let disallowed = docs_lint::disallowed(root, &files);
     for path in &disallowed {
         eprintln!("{}", docs_lint::message(path));
     }
     if !disallowed.is_empty() {
         bail!(
-            "{} markdown file(s) are not allowed in wf2",
+            "{} markdown file(s) are not allowed in this repo",
             disallowed.len()
         )
     }
