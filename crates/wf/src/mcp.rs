@@ -217,12 +217,16 @@ impl Server<'_> {
         Ok(())
     }
 
-    pub fn stop_jobs_left_by_owner_sessions(&mut self) -> anyhow::Result<()> {
-        if let Served::Owner(owner) = &self.session {
-            let scope = owner.scope.clone();
-            scope.stop_overrun(&mut self.runner())?;
+    pub fn stop_jobs_left_by_owner_sessions(&mut self) {
+        if let Served::Owner(_) = &self.session
+            && let Err(error) = OwnerScope::stop_overrun(&mut self.runner())
+        {
+            tracing::warn!(
+                name: "mcp.left_jobs_not_stopped",
+                error = %error,
+                "mcp.left_jobs_not_stopped"
+            );
         }
-        Ok(())
     }
 
     pub fn stop_owner_jobs(&mut self) -> anyhow::Result<()> {
@@ -1155,7 +1159,12 @@ fn error_reply(id: Value, error: RpcError) -> Value {
 mod tests {
     use serde_json::{Value, json};
 
-    use super::{MAX_TOOL_NAME, SessionTool, ToolFn, ToolScope, check_tool_names};
+    use std::path::Path;
+
+    use super::{
+        MAX_TOOL_NAME, OwnerRules, SessionTool, ToolFn, ToolScope, check_tool_names,
+        owner_instructions, some_variables_missing,
+    };
 
     fn nothing(_: &ToolScope<'_>, _: &Value) -> Result<String, String> {
         Ok(String::new())
@@ -1180,5 +1189,37 @@ mod tests {
         for bad in ["", "has space", "dash-ed", &"x".repeat(56)] {
             assert!(refused(&[named(bad)]).contains("ASCII letters"), "{bad}");
         }
+    }
+
+    #[test]
+    fn a_factory_with_no_jobs_and_no_text_of_its_own_gets_wfs_lines_alone() {
+        let said = owner_instructions(&OwnerRules {
+            factory: "plain",
+            state_dir: Path::new("/repo/.wf"),
+            command: "plain",
+            jobs: &[],
+            ground_rules: &[],
+        });
+        assert_eq!(
+            said.lines().collect::<Vec<_>>(),
+            [
+                "This is the repo of the wfactory factory plain, in a session its owner started.",
+                "Lanes may be working right now, each in a work tree of its own: leave those, the state directory /repo/.wf and the git refs under refs/wf/ alone.",
+                "A heavy command run here takes memory and slots the lanes count on, and this factory names none to start as a job: ask the owner before one.",
+                "The factory's own commands: run `plain --help`.",
+            ]
+        );
+    }
+
+    #[test]
+    fn a_start_with_some_variables_names_the_ones_missing() {
+        assert_eq!(
+            some_variables_missing(true, true, false),
+            "mcp has WF_UNIT and WF_ATTEMPT set but not WF_EFFECT: a lane's session sets all three and an owner's session none, so this one lost some"
+        );
+        assert!(
+            some_variables_missing(false, false, true)
+                .starts_with("mcp has WF_EFFECT set but not WF_UNIT and WF_ATTEMPT")
+        );
     }
 }

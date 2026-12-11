@@ -460,7 +460,7 @@ With no tracker trait (see the planner entry above), `Issues` speaks GitHub's te
 
 ## The default state directory is beside the main checkout, from any of its worktrees
 
-The owner often works in a git worktree outside the main checkout, as T3 Code makes one per thread. A state directory at that worktree's top would be a new, empty store, so a command run there would see no units and no answers. `git rev-parse --git-common-dir` names the main checkout's `.git` from any of its worktrees, so the default is `.wf` beside it. A bare repository or a submodule has no such `.git`, and keeps the old default.
+The owner often works in a git worktree outside the main checkout, as T3 Code makes one per thread. A state directory at that worktree's top would be a new, empty store, so a command run there would see no units and no answers. `git rev-parse --git-common-dir` names the main checkout's `.git` from any of its worktrees, so the default is `.wf` beside it. The lanes, the lander and the keeper work that main checkout too, since they work its store: started from a worktree, one working the worktree would have put another branch in the factory's queue.
 
 ## A session the owner started gets the server, through the repo's `.mcp.json`
 
@@ -476,4 +476,4 @@ The guidance comes in `instructions`, so it matches the installed version and no
 
 ## An owner's jobs are named by the factory and end with the session
 
-A lane's session gets its heavy commands from its unit's program; an owner's has no unit, so the factory names them with `owner_job`, the same `Run`, served through `start_job` and `job`, and the machine's memory and slots hold for everyone. The tag `o<server>.j<offered>.r<run>` is never read as a unit's. No lane watches these jobs, so the server stops its own when stdin closes, and the next owner's server stops any left past their time limit by a server killed outright: the limit is all it has, since it cannot tell a dead session from a quiet one.
+A lane's session gets its heavy commands from its unit's program; an owner's has no unit, so the factory names them with `owner_job`, the same `Run`, served through `start_job` and `job`, and the machine's memory and slots hold for everyone. The tag `o<server>.j<offered>.r<run>` is never read as a unit's. No lane watches these jobs, so the server stops its own when its stdin closes or a signal ends it, as Claude Code ends its servers. A server killed outright leaves them, and the next owner's server stops any past the limit written in its tag. The limit is all it has to go on, since it cannot tell a dead session from a quiet one.

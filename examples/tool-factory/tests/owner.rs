@@ -66,39 +66,43 @@ impl Checkout {
     }
 
     fn mcp(&self) -> Mcp {
-        let mut child = Command::new(FACTORY)
-            .arg("mcp")
-            .current_dir(&self.root)
-            .env_remove("WF_STATE_DIR")
-            .env_remove("WF_UNIT")
-            .env_remove("WF_ATTEMPT")
-            .env_remove("WF_EFFECT")
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null())
-            .spawn()
-            .unwrap();
-        let stdin = child.stdin.take().unwrap();
-        let stdout = BufReader::new(child.stdout.take().unwrap());
-        let mut mcp = Mcp {
-            child,
-            stdin: Some(stdin),
-            stdout,
-            next_id: 0,
-            instructions: String::new(),
-        };
-        let initialized = mcp.request(
-            "initialize",
-            json!({"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "test", "version": "0"}}),
-        );
-        assert_eq!(initialized["result"]["serverInfo"]["name"], "tool-factory");
-        mcp.instructions = initialized["result"]["instructions"]
-            .as_str()
-            .unwrap()
-            .to_owned();
-        mcp.send(&json!({"jsonrpc": "2.0", "method": "notifications/initialized"}));
-        mcp
+        mcp_in(&self.root)
     }
+}
+
+fn mcp_in(dir: &Path) -> Mcp {
+    let mut child = Command::new(FACTORY)
+        .arg("mcp")
+        .current_dir(dir)
+        .env_remove("WF_STATE_DIR")
+        .env_remove("WF_UNIT")
+        .env_remove("WF_ATTEMPT")
+        .env_remove("WF_EFFECT")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let stdin = child.stdin.take().unwrap();
+    let stdout = BufReader::new(child.stdout.take().unwrap());
+    let mut mcp = Mcp {
+        child,
+        stdin: Some(stdin),
+        stdout,
+        next_id: 0,
+        instructions: String::new(),
+    };
+    let initialized = mcp.request(
+        "initialize",
+        json!({"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "test", "version": "0"}}),
+    );
+    assert_eq!(initialized["result"]["serverInfo"]["name"], "tool-factory");
+    mcp.instructions = initialized["result"]["instructions"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    mcp.send(&json!({"jsonrpc": "2.0", "method": "notifications/initialized"}));
+    mcp
 }
 
 impl Drop for Checkout {
@@ -300,7 +304,7 @@ fn an_owners_session_starts_a_job_in_its_checkout_and_the_job_ends_with_the_sess
         .collect();
     assert!(
         tags.iter()
-            .all(|tag| tag.starts_with('o') && tag.ends_with(".r1")),
+            .all(|tag| tag.starts_with('o') && tag.ends_with(".r1.l60000")),
         "{tags:?}"
     );
     mcp.end_session();
@@ -311,17 +315,22 @@ fn an_owners_session_starts_a_job_in_its_checkout_and_the_job_ends_with_the_sess
 }
 
 #[test]
-fn a_job_an_owners_session_left_running_past_its_limit_is_stopped_by_the_next_one() {
+fn a_job_a_killed_owners_server_left_running_past_its_limit_is_stopped_by_the_next_one() {
     let checkout = Checkout::new();
     let mut first = checkout.mcp();
     let left = first.started_job("count_too_long");
-    drop(first);
+    let within = first.started_job("count_slowly");
+    first.child.kill().unwrap();
+    first.child.wait().unwrap();
     std::thread::sleep(Duration::from_secs(2));
     assert_ne!(checkout.job_state(left), "stopping");
     let _second = checkout.mcp();
     wait_for("the job left running stopping", || {
         checkout.job_state(left) == "stopping"
     });
+    let state = checkout.job_state(within);
+    assert_ne!(state, "stopping");
+    assert_ne!(state, "stopped");
 }
 
 #[test]
@@ -357,4 +366,63 @@ fn a_state_dir_given_to_an_owners_session_is_the_one_it_names() {
         "{instructions}"
     );
     assert!(Path::new(&elsewhere).join("state.db").exists());
+}
+
+#[test]
+fn an_owners_session_ended_by_a_signal_stops_its_jobs() {
+    let checkout = Checkout::new();
+    let mut mcp = checkout.mcp();
+    let slow = mcp.started_job("count_slowly");
+    let terminated = Command::new("kill")
+        .args(["-TERM", &mcp.child.id().to_string()])
+        .status()
+        .unwrap();
+    assert!(terminated.success());
+    let status = mcp.child.wait().unwrap();
+    assert_eq!(status.code(), Some(128 + 15), "{status:?}");
+    wait_for("the slow job stopping", || {
+        checkout.job_state(slow) == "stopping"
+    });
+}
+
+#[test]
+fn an_owners_session_in_a_worktree_works_its_own_checkout_with_the_main_checkouts_state() {
+    let checkout = Checkout::new();
+    let git = |args: &[&str]| {
+        let output = Command::new("git")
+            .args(["-c", "user.name=test", "-c", "user.email=test@localhost"])
+            .args(args)
+            .current_dir(&checkout.root)
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{output:?}");
+    };
+    git(&["add", "notes.txt"]);
+    git(&["commit", "-q", "-m", "notes"]);
+    let worktree = checkout.root.parent().unwrap().join("side");
+    git(&[
+        "worktree",
+        "add",
+        "-q",
+        "-b",
+        "side",
+        worktree.to_str().unwrap(),
+    ]);
+    std::fs::write(worktree.join("notes.txt"), "only two\n").unwrap();
+    let mut mcp = mcp_in(&worktree);
+    assert!(
+        mcp.instructions.contains(&format!(
+            "the state directory {} and",
+            checkout.state_dir().display()
+        )),
+        "{}",
+        mcp.instructions
+    );
+    let (refused, text) = mcp.call("count_words", json!({"path": "notes.txt"}));
+    assert!(!refused, "{text}");
+    assert_eq!(
+        text,
+        format!("notes.txt has 2 words, in {}", worktree.display())
+    );
+    assert!(!worktree.join(".wf").exists());
 }

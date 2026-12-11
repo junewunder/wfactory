@@ -18,6 +18,7 @@ pub struct OwnerJobTag {
     pub server: String,
     pub offered: usize,
     pub run: u32,
+    pub limit_ms: i64,
 }
 
 impl OwnerJobTag {
@@ -26,13 +27,15 @@ impl OwnerJobTag {
     pub fn parse(tag: &str) -> Option<OwnerJobTag> {
         let rest = tag.strip_prefix(OwnerJobTag::PREFIX)?;
         let (server, rest) = rest.split_once(".j")?;
-        let (offered, run) = rest.split_once(".r")?;
+        let (offered, rest) = rest.split_once(".r")?;
+        let (run, limit_ms) = rest.split_once(".l")?;
         let plain = !server.is_empty() && server.chars().all(|c| c.is_ascii_alphanumeric());
         plain.then_some(())?;
         Some(OwnerJobTag {
             server: server.to_owned(),
             offered: offered.parse().ok()?,
             run: run.parse().ok()?,
+            limit_ms: limit_ms.parse().ok()?,
         })
     }
 
@@ -45,13 +48,20 @@ impl OwnerJobTag {
     }
 }
 
+impl OwnerJobTag {
+    pub fn time_limit(&self) -> SignedDuration {
+        SignedDuration::from_millis(self.limit_ms)
+    }
+}
+
 impl std::fmt::Display for OwnerJobTag {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(
             f,
-            "{}{}",
+            "{}{}.l{}",
             OwnerJobTag::of_offered(&self.server, self.offered),
-            self.run
+            self.run,
+            self.limit_ms
         )
     }
 }
@@ -127,6 +137,7 @@ impl OwnerScope {
             server: self.server.clone(),
             offered,
             run: last_run + 1,
+            limit_ms: i64::try_from(run.time_limit.as_millis()).unwrap_or(i64::MAX),
         };
         let budget = Budget::start(runner.clock, wait_for_room);
         Ok(match self.launch(runner, run, tag.to_string(), budget)? {
@@ -269,7 +280,7 @@ impl OwnerScope {
         Ok(stopped)
     }
 
-    pub fn stop_overrun(&self, runner: &mut CheckRunner<'_>) -> Result<Vec<JobId>, Error> {
+    pub fn stop_overrun(runner: &mut CheckRunner<'_>) -> Result<Vec<JobId>, Error> {
         let mut stopped = Vec::new();
         let every = Jobs::new(runner.store, runner.os).tagged_from(OwnerJobTag::PREFIX)?;
         for job in every {
@@ -281,16 +292,13 @@ impl OwnerScope {
             }
             let now = runner.clock.now();
             let job = Jobs::new(runner.store, runner.os).observe(job.id, now)?;
-            let Some(run) = self.may_start.get(tag.offered) else {
-                continue;
-            };
-            let ran = now.duration_since(job.launched_at);
-            if OwnerScope::live(&job) && ran > run.time_limit {
+            let limit = tag.time_limit();
+            if OwnerScope::live(&job) && now.duration_since(job.launched_at) > limit {
                 Jobs::new(runner.store, runner.os).stop_past_limit(
                     job.id,
                     SESSION_ACTOR,
-                    &past_its_limit(run.time_limit),
-                    run.time_limit,
+                    &past_its_limit(limit),
+                    limit,
                     now,
                 )?;
                 tracing::info!(
@@ -317,9 +325,10 @@ mod tests {
             server: String::from("0193abcdef"),
             offered: 2,
             run: 3,
+            limit_ms: 60_000,
         };
         let shown = tag.to_string();
-        assert_eq!(shown, "o0193abcdef.j2.r3");
+        assert_eq!(shown, "o0193abcdef.j2.r3.l60000");
         assert_eq!(OwnerJobTag::parse(&shown), Some(tag));
         assert!(StepTag::parse(&shown).is_none());
         assert!(CheckRunTag::parse(&shown).is_none());

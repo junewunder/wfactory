@@ -352,8 +352,8 @@ impl Factory {
     ) -> anyhow::Result<ExitCode> {
         let _name = lane::hold_name(state_dir, &args.name)?;
         let _awake = awake(&format!("lane {} is working", args.name));
-        let root = crate::logging::git_toplevel().context(
-            "a lane works the git checkout it runs in, and this directory is not in one",
+        let root = crate::logging::main_checkout().context(
+            "a lane works the main git checkout of the directory it runs in, even from one of its worktrees, and this directory is not in one",
         )?;
         check_tool_names(&self.tools).map_err(anyhow::Error::msg)?;
         let exe = std::env::current_exe().context("cannot find this executable's path")?;
@@ -586,11 +586,85 @@ impl Factory {
             room_poll: settings.room_poll,
             unanswered: lane::Unanswered::new(),
         };
-        server.stop_jobs_left_by_owner_sessions()?;
+        let span = match &server.session {
+            Served::Lane(_) => tracing::Span::none(),
+            Served::Owner(owner) => {
+                let span = tracing::info_span!("owner_session", owner_session = owner.scope.server);
+                span.in_scope(|| {
+                    tracing::info!(
+                        name: "mcp.owner_session_started",
+                        owner_session = owner.scope.server,
+                        checkout = %owner.scope.checkout.display(),
+                        state_dir = %state_dir.display(),
+                        "mcp.owner_session_started"
+                    );
+                });
+                self.stop_jobs_on_signal(state_dir, &owner.scope)?;
+                span
+            }
+        };
+        let _entered = span.enter();
+        server.stop_jobs_left_by_owner_sessions();
         let served = server.serve(std::io::stdin().lock(), std::io::stdout().lock());
-        server.stop_owner_jobs()?;
+        let stopped = server.stop_owner_jobs();
         served?;
+        stopped?;
         Ok(ExitCode::SUCCESS)
+    }
+
+    fn stop_jobs_on_signal(
+        &self,
+        state_dir: &Path,
+        scope: &lane::OwnerScope,
+    ) -> anyhow::Result<()> {
+        use signal_hook::consts::{SIGHUP, SIGINT, SIGTERM};
+        let mut signals = signal_hook::iterator::Signals::new([SIGTERM, SIGINT, SIGHUP])
+            .context("cannot watch for the signals that end an owner's session")?;
+        let state_dir = state_dir.to_path_buf();
+        let scope = scope.clone();
+        let passed_env = self.passed_env();
+        let settings = self.settings("mcp of an owner's session", Vec::new());
+        std::thread::spawn(move || {
+            let Some(signal) = signals.forever().next() else {
+                return;
+            };
+            let stopped = (|| -> anyhow::Result<Vec<jobs::JobId>> {
+                let clock = SystemClock;
+                let mut store = open_store(&state_dir, clock.now())?;
+                let os = Systemd::new();
+                let mut runner = lane::CheckRunner {
+                    store: &mut store,
+                    os: &os,
+                    clock: &clock,
+                    state_dir: &state_dir,
+                    passed_env: &passed_env,
+                    memory_reserve: settings.memory_reserve,
+                    machine_file: settings.machine_file.as_deref(),
+                    stop_timeout: settings.stop_timeout,
+                    poll: settings.poll,
+                    room_poll: settings.room_poll,
+                };
+                Ok(scope.stop_started(&mut runner)?)
+            })();
+            match stopped {
+                Ok(jobs) => tracing::info!(
+                    name: "mcp.owner_session_signalled",
+                    owner_session = scope.server,
+                    signal,
+                    stopped = jobs.len(),
+                    "mcp.owner_session_signalled"
+                ),
+                Err(error) => tracing::warn!(
+                    name: "mcp.owner_session_signalled",
+                    owner_session = scope.server,
+                    signal,
+                    error = %error,
+                    "mcp.owner_session_signalled"
+                ),
+            }
+            std::process::exit(128 + signal);
+        });
+        Ok(())
     }
 
     fn owner_session(&self, state_dir: &Path) -> anyhow::Result<OwnerSession> {
@@ -647,8 +721,8 @@ impl Factory {
     fn land(&self, args: &LanderArgs, state_dir: &Path, out: Output) -> anyhow::Result<ExitCode> {
         let _lander = lane::hold_lander(state_dir, &self.branch)?;
         let _awake = awake(&format!("the lander of {} is landing", self.branch));
-        let root = crate::logging::git_toplevel().context(
-            "a lander works the git checkout it runs in, and this directory is not in one",
+        let root = crate::logging::main_checkout().context(
+            "a lander works the main git checkout of the directory it runs in, even from one of its worktrees, and this directory is not in one",
         )?;
         let os = Systemd::new();
         let clock = SystemClock;
@@ -698,8 +772,8 @@ impl Factory {
         clock: &dyn Fn() -> Timestamp,
         out: Output,
     ) -> anyhow::Result<ExitCode> {
-        let root = crate::logging::git_toplevel().context(
-            "up keeps lanes working the git checkout it runs in, and this directory is not in one",
+        let root = crate::logging::main_checkout().context(
+            "up keeps lanes working the main git checkout of the directory it runs in, even from one of its worktrees, and this directory is not in one",
         )?;
         std::fs::create_dir_all(state_dir)?;
         let state_dir = std::path::absolute(state_dir)?;
@@ -774,8 +848,8 @@ impl Factory {
 
     fn keep(&self, state_dir: &Path, out: Output) -> anyhow::Result<ExitCode> {
         let _held = lane::hold_keeper(state_dir)?;
-        let root = crate::logging::git_toplevel().context(
-            "the keeper runs in the factory's git checkout, and this directory is not in one",
+        let root = crate::logging::main_checkout().context(
+            "the keeper runs in the factory's main git checkout, and this directory is not in one",
         )?;
         let exe = Factory::exe()?;
         let os = crate::up::systemd();

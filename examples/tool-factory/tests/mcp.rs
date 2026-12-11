@@ -480,6 +480,18 @@ fn a_factory_tool_is_called_with_the_unit_and_its_work_tree() {
 }
 
 #[test]
+fn a_factory_tool_that_needs_no_unit_is_called_in_a_lanes_session_with_the_work_tree() {
+    let session = Session::new();
+    let mut mcp = session.mcp(1);
+    let (refused, text) = mcp.call("count_words", json!({"path": "notes.txt"}));
+    assert!(!refused, "{text}");
+    assert_eq!(
+        text,
+        format!("notes.txt has 3 words, in {}", session.work_tree.display())
+    );
+}
+
+#[test]
 fn an_unknown_tool_or_method_and_a_line_that_is_not_json_are_protocol_errors() {
     let session = Session::new();
     let mut mcp = session.mcp(1);

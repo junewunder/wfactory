@@ -47,13 +47,15 @@ pub fn main_checkout() -> Option<PathBuf> {
     let output = Command::new("git")
         .args(["rev-parse", "--path-format=absolute", "--git-common-dir"])
         .output()
-        .ok()?;
-    if !output.status.success() {
-        return None;
-    }
-    let common = PathBuf::from(String::from_utf8(output.stdout).ok()?.trim());
-    match common.file_name() {
-        Some(name) if name == ".git" => common.parent().map(Path::to_path_buf),
+        .ok()
+        .filter(|output| output.status.success());
+    let common = output
+        .and_then(|output| String::from_utf8(output.stdout).ok())
+        .map(|common| PathBuf::from(common.trim()));
+    match common {
+        Some(common) if common.file_name().is_some_and(|name| name == ".git") => {
+            common.parent().map(Path::to_path_buf)
+        }
         _ => git_toplevel(),
     }
 }
