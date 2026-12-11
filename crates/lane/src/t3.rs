@@ -52,8 +52,14 @@ pub fn t3_home(vars: impl Fn(&str) -> Option<String>) -> Option<PathBuf> {
 pub enum NotCopied {
     NoHome,
     NoStore(PathBuf),
-    Unreadable { store: PathBuf, why: String },
-    NoCalls { store: PathBuf },
+    Unreadable {
+        store: PathBuf,
+        why: String,
+    },
+    NoCalls {
+        store: PathBuf,
+        not_understood: Vec<String>,
+    },
 }
 
 impl fmt::Display for NotCopied {
@@ -73,10 +79,22 @@ impl fmt::Display for NotCopied {
                 "T3 Code's store {} could not be read as {T3_ITEMS_TABLE}, so its format may have changed: {why}",
                 store.display()
             ),
-            NotCopied::NoCalls { store } => write!(
+            NotCopied::NoCalls {
+                store,
+                not_understood,
+            } if not_understood.is_empty() => write!(
                 f,
                 "T3 Code's store {} has no calls for the thread while the session ran, though it made at least its submit: the format may have changed",
                 store.display()
+            ),
+            NotCopied::NoCalls {
+                store,
+                not_understood,
+            } => write!(
+                f,
+                "T3 Code's store {} has no call wf can read for the thread while the session ran, so its format may have changed: {}",
+                store.display(),
+                not_understood.join(", ")
             ),
         }
     }
@@ -114,9 +132,10 @@ pub fn thread_calls(
                 copied.calls.push(call);
             }
             (Some(_), Item::Call(_)) => {}
-            (None, _) => copied
-                .not_understood
-                .push(format!("{} with no startedAt", item["type"])),
+            (None, _) => copied.not_understood.push(format!(
+                "a {} item with no startedAt",
+                item["type"].as_str().unwrap_or("typeless")
+            )),
             (Some(started), Item::NotUnderstood(what)) if from <= started && started <= to => {
                 copied.not_understood.push(what);
             }
@@ -124,7 +143,10 @@ pub fn thread_calls(
         }
     }
     if copied.calls.is_empty() {
-        return Err(NotCopied::NoCalls { store });
+        return Err(NotCopied::NoCalls {
+            store,
+            not_understood: copied.not_understood,
+        });
     }
     Ok(copied)
 }
@@ -358,6 +380,32 @@ mod tests {
         assert_eq!(
             copied.not_understood,
             ["a dynamic_tool item", "a tool_call item"]
+        );
+
+        let every_call_changed: Vec<String> = payloads
+            .iter()
+            .map(|payload| payload.replace(r#""type":"command_execution""#, r#""type":"shell""#))
+            .collect();
+        let all = tempfile::tempdir().unwrap();
+        store_with(
+            all.path(),
+            &every_call_changed
+                .iter()
+                .map(String::as_str)
+                .collect::<Vec<_>>(),
+        );
+        let not_copied = thread_calls(
+            Some(all.path()),
+            RECORDED_THREAD,
+            at("2026-12-11T04:57:55.200Z"),
+            at("2026-12-11T04:58:02Z"),
+        )
+        .unwrap_err();
+        assert!(
+            not_copied
+                .to_string()
+                .ends_with("a shell item, a shell item, a dynamic_tool item, a tool_call item"),
+            "{not_copied}"
         );
     }
 
