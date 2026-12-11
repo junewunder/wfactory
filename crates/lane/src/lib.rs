@@ -28,6 +28,7 @@ mod session_jobs;
 mod settle;
 mod start;
 mod submit;
+mod t3;
 mod take;
 mod taken_by;
 mod tools;
@@ -108,6 +109,7 @@ pub use crate::start::{
     A_STARTED_JOB_RUNS_BESIDE_ITS_LANE, PROGRAM_ENDED, START_STEP, Started, Watched,
 };
 pub use crate::submit::{Submitted, Submitter, submit, submit_waits};
+pub use crate::t3::{NotCopied, T3_HOME_VAR, T3_STORE, thread_calls};
 pub use crate::take::{ByKey, LaneKind, QUEUE_KIND, Take, TakeFailed, TakeFn, Took, take_by_key};
 pub use crate::taken_by::{
     CLAUDE_HOLDER_PREFIX, CLAUDE_SESSION_VAR, DEFAULT_OWNER_LEASE, Handing, Handover,

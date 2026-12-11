@@ -25,6 +25,7 @@ pub const CLAUDE_HOLDER_PREFIX: &str = "claude-session-";
 pub struct SessionIds {
     pub session: Option<String>,
     pub thread: Option<String>,
+    pub t3_home: Option<PathBuf>,
 }
 
 impl SessionIds {
@@ -33,6 +34,7 @@ impl SessionIds {
         SessionIds {
             session: set(CLAUDE_SESSION_VAR),
             thread: set(T3_THREAD_VAR),
+            t3_home: crate::t3::t3_home(&vars),
         }
     }
 
@@ -211,6 +213,7 @@ impl Cx<'_> {
             attempt: self.attempt,
         });
         let now = self.clock.now();
+        let tool_calls = self.copy_threads_calls(taken, in_flight.effect, now)?;
         self.stop_runs_of_session(in_flight.effect, crate::tools::SESSION_SUBMITTED, now)?;
         let report = submission.report;
         let said = match submission.outcome {
@@ -237,6 +240,7 @@ impl Cx<'_> {
             thread = taken.ids.thread,
             holder = taken.holder,
             workspace = %workspace.path.display(),
+            tool_calls,
             "session.ended"
         );
         Ok(SessionRecord {
@@ -246,6 +250,55 @@ impl Cx<'_> {
             session: taken.ids.session.clone(),
             thread: taken.ids.thread.clone(),
         })
+    }
+
+    fn copy_threads_calls(
+        &self,
+        taken: &TakenBy,
+        effect: i64,
+        now: jiff::Timestamp,
+    ) -> Result<Option<usize>, Error> {
+        let Some(thread) = &taken.ids.thread else {
+            return Ok(None);
+        };
+        let started: i64 = self.store.sql().query_row(
+            "SELECT started_at FROM effect WHERE id = ?1",
+            [effect],
+            |row| row.get(0),
+        )?;
+        let from = jiff::Timestamp::from_millisecond(started).map_err(|_| Error::Corrupt {
+            effect,
+            column: "effect.started_at",
+            value: started.to_string(),
+        })?;
+        match crate::t3::thread_calls(taken.ids.t3_home.as_deref(), thread, from, now) {
+            Ok(calls) => {
+                for (n, tool) in calls.iter().enumerate() {
+                    tracing::debug!(
+                        name: "session.tool",
+                        unit = self.unit.id.0,
+                        attempt = self.attempt,
+                        thread,
+                        n,
+                        tool = tool.name,
+                        input = tool.input,
+                        "session.tool"
+                    );
+                }
+                Ok(Some(calls.len()))
+            }
+            Err(not_copied) => {
+                tracing::warn!(
+                    name: "session.calls_not_copied",
+                    unit = self.unit.id.0,
+                    attempt = self.attempt,
+                    thread,
+                    why = %not_copied,
+                    "session.calls_not_copied"
+                );
+                Ok(None)
+            }
+        }
     }
 
     pub(crate) fn sessions_workspace(&self, taken: &TakenBy) -> Result<Workspace, Error> {
