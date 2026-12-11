@@ -144,7 +144,7 @@ The toy's sessions run only the edit tools, submit and their listed checks. A re
 
 ## Lanes and landers keep the machine awake
 
-Leases are timed by the wall clock, which runs on through a suspend: in GBAA's first batch the laptop slept 54 minutes during a session, and on waking the lander's tidy found the lease lapsed and stopped the session and removed its work tree, though no other lane had taken the unit. A lane and a lander hold a logind inhibitor on sleep, idle and the lid switch while they run, as wfactory 1's lanes do, released when they exit or are killed. Where logind refuses one, they run without it and log `awake.not_held`. Since a live lane's claim is no longer expired (below), staying awake keeps the work moving, not the claim.
+Leases are timed by the wall clock, which runs on through a suspend: in GBAA's first batch the laptop slept 54 minutes during a session, and on waking the lander's tidy found the lease lapsed and stopped the session and removed its work tree, though no other lane had taken the unit. A lane and a lander hold a logind inhibitor on sleep, idle and the lid switch while they run, as wfactory 1's lanes did, released when they exit or are killed. Where logind refuses one, they run without it and log `awake.not_held`. Since a live lane's claim is no longer expired (below), staying awake keeps the work moving, not the claim.
 
 ## A claim ends only by a transition, and never while its lane is alive
 

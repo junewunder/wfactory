@@ -10,9 +10,9 @@ what kinds of units it has and, for each kind, a program: what a session is
 asked, which checks judge the result, and what the unit waits on. The
 harness holds the queue in SQLite and runs lanes (each works one unit at a
 time, in its own work tree) and a lander, which rebases each finished unit,
-runs its landing checks again and pushes it. Every state a unit or a job
-can be in goes through one state machine, so a crash at any point resumes
-where it stopped.
+runs its landing checks again and pushes it or lands it through a pull
+request. A unit and a job each change state only through their own state
+machine, so a crash at any point resumes where it stopped.
 
 This is wfactory 2, written from scratch. wfactory 1, a Claude Code skill
 in TypeScript, is retired and kept at the tag
@@ -20,12 +20,12 @@ in TypeScript, is retired and kept at the tag
 
 ## Status
 
-Early, and in use on one machine. Lanes, the lander, checks, review
-sessions, questions to the owner, jobs a unit waits on, child units,
-usage pauses, and `up`/`down` with a stop time all work. Still to come:
-a status that says what needs the owner, lanes on a second machine,
-scopes with a lander each, and macOS. The open issues labelled `wf2` are
-the list.
+Early. Lanes, the lander, checks, review sessions, questions to the
+owner, jobs a unit waits on, child units, usage pauses, and `up`/`down`
+with a stop time all work. Still to come:
+a status that says what needs the owner, lanes on a second machine, and
+scopes with a lander each; macOS is not planned yet. The open issues
+whose titles start "wf2:" are the list.
 
 ## Build and check
 
@@ -43,23 +43,22 @@ The gate passes at every commit. It takes two to three minutes.
 ## Try the toy factory
 
 `examples/toy` is a small factory that writes five functions to pass their
-tests. Its sessions use Claude Code with Haiku.
+tests. Its sessions use Claude Code with Haiku, and its checks need
+`python3`.
 
 ```bash
-cd wf2
-cargo build -p toy
-toy=$PWD/target/debug/toy
-target/debug/toy-seed /tmp/toy   # a bare origin, and a clone to work in
+cargo install --path wf2/examples/toy   # puts toy and toy-seed on the PATH
+toy-seed /tmp/toy                       # a bare origin, and a clone to work in
 cd /tmp/toy/repo
-$toy lane --name a               # in one terminal
-$toy lander                      # in another
-$toy status                      # in a third: units claimed, queued, done
+toy lane --name a                       # in one terminal
+toy lander                              # in another, also in /tmp/toy/repo
+toy status                              # units claimed, queued, done
 ```
 
 The lane's scheduled function files a unit for each unwritten function,
 and in a few minutes all five have landed on the origin's `main`. Lane and
-lander run until stopped (Ctrl-C); `toy up` runs them as a service instead.
-Every command has `--help`. Why each part is built the way it is lives in
+lander run until stopped (Ctrl-C); `toy up --lanes 1` runs them as a
+service instead. Every command has `--help`. Why each part is built the way it is lives in
 [`wf2/docs/decisions.md`](wf2/docs/decisions.md).
 
 ## License
