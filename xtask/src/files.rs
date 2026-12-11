@@ -1,3 +1,5 @@
+use std::ffi::OsStr;
+use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -17,16 +19,16 @@ pub fn with_extension(root: &Path, extension: &str) -> anyhow::Result<Vec<PathBu
         .context("cannot run git ls-files: the lints read the files git tracks or would track")?;
     if !output.status.success() {
         bail!(
-            "git ls-files failed in {}: {}",
+            "git ls-files failed in {}, and the lints read the files it lists, so run them in a git checkout: {}",
             root.display(),
             String::from_utf8_lossy(&output.stderr).trim()
         );
     }
-    let listed = String::from_utf8(output.stdout).context("git ls-files gave a non-UTF-8 path")?;
-    let mut files: Vec<PathBuf> = listed
-        .split('\0')
+    let mut files: Vec<PathBuf> = output
+        .stdout
+        .split(|byte| *byte == 0)
         .filter(|relative| !relative.is_empty())
-        .map(|relative| root.join(relative))
+        .map(|relative| root.join(OsStr::from_bytes(relative)))
         .filter(|path| path.extension().is_some_and(|found| found == extension))
         .filter(|path| path.is_file())
         .collect();
@@ -44,7 +46,13 @@ mod tests {
     use super::with_extension;
 
     fn git(root: &Path, args: &[&str]) -> anyhow::Result<()> {
-        let status = Command::new("git").args(args).current_dir(root).status()?;
+        let status = Command::new("git")
+            .args(args)
+            .current_dir(root)
+            .env_remove("GIT_DIR")
+            .env_remove("GIT_WORK_TREE")
+            .env_remove("GIT_INDEX_FILE")
+            .status()?;
         anyhow::ensure!(status.success(), "git {args:?} failed");
         Ok(())
     }
