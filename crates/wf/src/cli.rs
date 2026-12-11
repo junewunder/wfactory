@@ -217,7 +217,7 @@ pub struct Global {
         long,
         global = true,
         env = "WF_STATE_DIR",
-        help = "Directory holding the state and the log; defaults to .wf at the top of the git checkout, else ./.wf"
+        help = "Directory holding the state and the log; defaults to .wf at the top of the main git checkout, the same from any of its worktrees, else ./.wf"
     )]
     pub state_dir: Option<PathBuf>,
     #[arg(long, global = true, help = "Print one JSON value instead of text")]

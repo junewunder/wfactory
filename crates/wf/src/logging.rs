@@ -31,7 +31,7 @@ impl Verbosity {
 pub fn resolve_state_dir(flag_or_env: Option<&Path>) -> anyhow::Result<PathBuf> {
     let dir = match flag_or_env {
         Some(dir) => dir.to_path_buf(),
-        None => match git_toplevel() {
+        None => match main_checkout() {
             Some(top) => top.join(STATE_DIR_NAME),
             None => std::env::current_dir()
                 .context("cannot read the current directory")?
@@ -41,6 +41,21 @@ pub fn resolve_state_dir(flag_or_env: Option<&Path>) -> anyhow::Result<PathBuf> 
     std::fs::create_dir_all(&dir)
         .with_context(|| format!("cannot create the state directory {}", dir.display()))?;
     Ok(dir)
+}
+
+pub fn main_checkout() -> Option<PathBuf> {
+    let output = Command::new("git")
+        .args(["rev-parse", "--path-format=absolute", "--git-common-dir"])
+        .output()
+        .ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    let common = PathBuf::from(String::from_utf8(output.stdout).ok()?.trim());
+    match common.file_name() {
+        Some(name) if name == ".git" => common.parent().map(Path::to_path_buf),
+        _ => git_toplevel(),
+    }
 }
 
 pub fn git_toplevel() -> Option<PathBuf> {

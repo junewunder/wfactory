@@ -457,3 +457,7 @@ It read only the kinds queued in the store, and an outside item has no row until
 ## GitHub issues ship as a library, and a program tells an issue in its own journaled steps
 
 With no tracker trait (see the planner entry above), `Issues` speaks GitHub's terms through `gh`: list by GitHub's own search, view, comment, close. Each call that tells GitHub something has a step form for `cx.run`, so a replay never comments twice. wf reads an item only at the take; a program reads it again where it chooses, and a closed issue sets the unit aside, as a closed pull request does. So the example's issue kind takes its own handed-back units first, which reads each again before working it. Its comment on taking an issue is advisory: the store's claim is the fence. A pull request whose body says `Closes OWNER/REPO#N` gets the close for free.
+
+## The default state directory is beside the main checkout, from any of its worktrees
+
+The owner often works in a git worktree outside the main checkout, as T3 Code makes one per thread. A state directory at that worktree's top would be a new, empty store, so a command run there would see no units and no answers. `git rev-parse --git-common-dir` names the main checkout's `.git` from any of its worktrees, so the default is `.wf` beside it. A bare repository or a submodule has no such `.git`, and keeps the old default.
