@@ -6,6 +6,7 @@ mod children;
 mod error;
 mod labels;
 mod needs;
+mod outside;
 mod probes;
 mod questions;
 mod runs;
@@ -31,6 +32,7 @@ pub use crate::children::{
     ADD_UNIT_STEP, AddUnitInput, Child, Filed, Parent, children, file_child, parent_of,
 };
 pub use crate::error::Error;
+pub use crate::outside::Outside;
 pub use crate::probes::{
     OWNER_PROBE_PREFIX, Probe, ProbeCheck, ProbeFn, ProbeRan, Probes, STILL_BEING_ASKED,
     refuse_unregistered, waits_on_the_owner,

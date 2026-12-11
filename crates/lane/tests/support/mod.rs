@@ -201,6 +201,7 @@ impl Harness {
             prepare: None,
             watched: lane::Watched::default(),
             between_polls: None,
+            kind: None,
         }
     }
 

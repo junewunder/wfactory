@@ -33,6 +33,7 @@ pub struct Run {
     pub upped_at: Timestamp,
     pub lanes: u32,
     pub only: Vec<String>,
+    pub kinds: Vec<String>,
     pub until: Option<Timestamp>,
     #[serde(with = "grace_ms")]
     pub grace: SignedDuration,
@@ -97,6 +98,13 @@ impl Run {
     }
 }
 
+impl Run {
+    pub fn kind_of(&self, lane: u32) -> Option<&str> {
+        let seat = usize::try_from(lane.checked_sub(1)?).ok()?;
+        self.kinds.get(seat).map(String::as_str)
+    }
+}
+
 pub fn lane_holder(lane: u32) -> String {
     format!("{LANE_HOLDER_PREFIX}{lane}")
 }
@@ -114,6 +122,7 @@ pub struct Up {
     pub lanes: Option<u32>,
     pub until: Option<Timestamp>,
     pub only: Option<Vec<String>>,
+    pub kinds: Option<Vec<String>>,
     pub grace: Option<SignedDuration>,
 }
 
@@ -154,17 +163,22 @@ impl<'store> Runs<'store> {
             .map(|only| serde_json::json!(only).to_string());
         let until = up.until.map(Timestamp::as_millisecond);
         let grace = up.grace.map(grace_millis);
+        let kinds = up
+            .kinds
+            .as_ref()
+            .map(|kinds| serde_json::json!(kinds).to_string());
         let (id, new) = match found {
             None => {
                 let lanes = up.lanes.ok_or(Error::FirstUpNeedsLanes)?;
                 change.sql().execute(
-                    "INSERT INTO run (started_at, upped_at, lanes, only_labels, until, grace_ms) VALUES (?1, ?1, ?2, ?3, ?4, ?5)",
+                    "INSERT INTO run (started_at, upped_at, lanes, only_labels, until, grace_ms, lane_kinds) VALUES (?1, ?1, ?2, ?3, ?4, ?5, ?6)",
                     params![
                         now.as_millisecond(),
                         lanes,
                         only.unwrap_or_else(|| String::from("[]")),
                         until,
                         grace.unwrap_or_else(|| grace_millis(DEFAULT_GRACE)),
+                        kinds.unwrap_or_else(|| String::from("[]")),
                     ],
                 )?;
                 (RunId(change.sql().last_insert_rowid()), true)
@@ -173,8 +187,8 @@ impl<'store> Runs<'store> {
                 change.sql().execute(
                     "UPDATE run SET lanes = coalesce(?2, lanes), only_labels = coalesce(?3, only_labels),
                        until = coalesce(?4, until), grace_ms = coalesce(?5, grace_ms),
-                       upped_at = max(?6, started_at) WHERE id = ?1",
-                    params![run.id.0, up.lanes, only, until, grace, now.as_millisecond()],
+                       upped_at = max(?6, started_at), lane_kinds = coalesce(?7, lane_kinds) WHERE id = ?1",
+                    params![run.id.0, up.lanes, only, until, grace, now.as_millisecond(), kinds],
                 )?;
                 change.sql().execute(
                     "DELETE FROM lane_left_down WHERE run = ?1",
@@ -194,6 +208,7 @@ impl<'store> Runs<'store> {
                 until,
                 grace_ms = grace_millis(run.grace),
                 only = ?run.only,
+                kinds = ?run.kinds,
                 "run.opened"
             );
         } else {
@@ -204,6 +219,7 @@ impl<'store> Runs<'store> {
                 until,
                 grace_ms = grace_millis(run.grace),
                 only = ?run.only,
+                kinds = ?run.kinds,
                 "run.changed"
             );
         }
@@ -381,7 +397,8 @@ pub fn queued_kinds(conn: &Connection) -> Result<Vec<String>, Error> {
         .collect::<Result<_, _>>()?)
 }
 
-const RUN_COLUMNS: &str = "id, started_at, lanes, only_labels, until, grace_ms, ended_at, upped_at";
+const RUN_COLUMNS: &str =
+    "id, started_at, lanes, only_labels, until, grace_ms, ended_at, upped_at, lane_kinds";
 
 fn open_run(conn: &Connection) -> Result<Option<Run>, Error> {
     let id: Option<i64> = conn
@@ -434,6 +451,7 @@ fn read(row: &Row<'_>) -> rusqlite::Result<Result<Run, Error>> {
     let grace: i64 = row.get(5)?;
     let ended_at: Option<i64> = row.get(6)?;
     let upped_at: i64 = row.get(7)?;
+    let kinds: String = row.get(8)?;
     Ok((|| {
         Ok(Run {
             id,
@@ -444,6 +462,11 @@ fn read(row: &Row<'_>) -> rusqlite::Result<Result<Run, Error>> {
                 id,
                 column: "only_labels",
                 value: only.clone(),
+            })?,
+            kinds: serde_json::from_str(&kinds).map_err(|_| Error::CorruptRun {
+                id,
+                column: "lane_kinds",
+                value: kinds.clone(),
             })?,
             until: until
                 .map(|until| corrupt_time(id, "until", until))
