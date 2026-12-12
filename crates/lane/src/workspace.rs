@@ -259,6 +259,85 @@ impl Cx<'_> {
         Ok(())
     }
 
+    fn present(&self, git: &Git, commit: &str) -> Result<(), Error> {
+        let present = git
+            .ran(
+                &self.repo.root,
+                &["cat-file", "-e", &format!("{commit}^{{commit}}")],
+            )?
+            .code
+            == Some(0);
+        if present {
+            return Ok(());
+        }
+        Err(Error::StartMissing {
+            unit: self.unit.id,
+            commit: commit.to_owned(),
+        })
+    }
+
+    fn keep_on(&self, git: &Git, branch: &str, start: &str, kept: &str) -> Result<String, Error> {
+        let root = &self.repo.root;
+        let merged = git.ran(root, &["merge-tree", "--write-tree", start, kept])?;
+        let (tree, merged) = match merged.code {
+            Some(0) => (
+                merged
+                    .stdout
+                    .lines()
+                    .next()
+                    .unwrap_or_default()
+                    .trim()
+                    .to_owned(),
+                true,
+            ),
+            Some(1) => (
+                git.run(root, &["rev-parse", &format!("{start}^{{tree}}")])?,
+                false,
+            ),
+            _ => {
+                return Err(crate::git::failed(
+                    root,
+                    &["merge-tree", "--write-tree", start, kept],
+                    &merged,
+                )
+                .into());
+            }
+        };
+        let how = if merged {
+            "merged in"
+        } else {
+            "kept in history only, since it conflicts with the claim's branch"
+        };
+        let message = format!(
+            "{}\n\nWork left on {branch} at {kept}, kept when attempt {} took the branch: {how}.",
+            self.commit_subject(),
+            self.attempt
+        );
+        let mut args: Vec<&str> = crate::git::AUTHOR.to_vec();
+        args.extend([
+            "commit-tree",
+            &tree,
+            "-p",
+            start,
+            "-p",
+            kept,
+            "-m",
+            &message,
+        ]);
+        let commit = git.run(root, &args)?;
+        tracing::info!(
+            name: "workspace.work_kept",
+            unit = self.unit.id.0,
+            attempt = self.attempt,
+            branch,
+            kept,
+            merged,
+            commit,
+            "workspace.work_kept"
+        );
+        Ok(commit)
+    }
+
     fn make_workspace(
         &self,
         resuming: bool,
@@ -312,21 +391,25 @@ impl Cx<'_> {
                 let fenced = tracker::fence_of(self.store.sql(), self.unit.id)?;
                 match starts_from {
                     _ if let Some(fence) = fenced => {
-                        let start = crate::fence::start_of(&git, root, &self.repo.remote, &fence)?;
+                        let mut start =
+                            crate::fence::start_of(&git, root, &self.repo.remote, &fence)?;
+                        let mut keep = Vec::new();
+                        if exists {
+                            keep.push(git.run(root, &["rev-parse", &local])?);
+                        } else if let Some(commit) = starts_from {
+                            self.present(&git, commit)?;
+                            keep.push(commit.to_owned());
+                        }
+                        for kept in keep {
+                            if !crate::pull_request::is_ancestor(&git, root, &kept, &start)? {
+                                start = self.keep_on(&git, &branch, &start, &kept)?;
+                            }
+                        }
                         git.run(root, &["branch", "-f", &branch, &start])?;
                     }
                     _ if exists => {}
                     Some(commit) => {
-                        let present = git
-                            .ran(root, &["cat-file", "-e", &format!("{commit}^{{commit}}")])?
-                            .code
-                            == Some(0);
-                        if !present {
-                            return Err(Error::StartMissing {
-                                unit: self.unit.id,
-                                commit: commit.to_owned(),
-                            });
-                        }
+                        self.present(&git, commit)?;
                         git.run(root, &["branch", &branch, commit])?;
                     }
                     None => {

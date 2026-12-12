@@ -123,6 +123,19 @@ pub enum Error {
         "the issue's branch {branch} moved {rounds} times while its claim was pushed, or the push kept failing (see fence.push_refused in the log): if the remote refuses pushes, fix that; otherwise the next take tries again"
     )]
     FenceKeptMoving { branch: String, rounds: u32 },
+    #[error(
+        "the work tree {} holds {commit}, another unit's claim on {other}, since {upstream}, and a claim on top of it would carry that unit's work into this one's pull request: put the tree on the factory branch's tip first (git -C {} switch --detach {upstream}), then take the unit again",
+        tree.display(),
+        tree.display()
+    )]
+    TreeHoldsAnotherClaim {
+        tree: PathBuf,
+        commit: String,
+        other: String,
+        upstream: String,
+    },
+    #[error("{why}")]
+    FenceLost { why: String },
     #[error("gh {asked} answered {answer:?}, which is not what was asked for: {why}")]
     GhAnswer {
         asked: String,

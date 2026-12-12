@@ -322,6 +322,7 @@ pub(crate) fn close_fence_pull_request(setup: &Setup<'_>, unit: UnitId, attempt:
         .and_then(|fence| match fence {
             Some(fence) => fence_site(&setup.settings, &setup.repo, None, setup.clock.now())
                 .close_pull_request(
+                    &crate::fence::fence_key(&fence),
                     &fence,
                     &format!("wf unit {unit} ended without this pull request: {how}"),
                 )

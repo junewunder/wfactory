@@ -314,7 +314,10 @@ enum Fence {
 
 impl From<Error> for Stop {
     fn from(error: Error) -> Stop {
-        Stop::Broken(error)
+        match error {
+            Error::FenceLost { why } => Stop::FenceLost { why },
+            error => Stop::Broken(error),
+        }
     }
 }
 

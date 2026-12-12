@@ -760,9 +760,13 @@ impl Cx<'_> {
             git.run(path, &["merge", "--abort"])?;
         }
         let mirror = pr_ref(self.unit.id);
+        let fence = tracker::fence_of(self.store.sql(), self.unit.id)?;
         for _ in 0..PUSH_ROUNDS {
             let ours = git.head(path)?;
             let theirs = fetch_branch(&git, path, remote, &branch, &mirror)?;
+            if let Some(fence) = &fence {
+                still_held(&git, path, fence, theirs.as_deref())?;
+            }
             if shared
                 && let Some(theirs) = &theirs
                 && !is_ancestor(&git, path, theirs, &ours)?
@@ -785,7 +789,7 @@ impl Cx<'_> {
                 theirs.as_deref().unwrap_or_default()
             );
             let mut push = vec!["push", "-q"];
-            if !shared {
+            if !shared || fence.is_some() {
                 push.push(&lease);
             }
             push.extend([remote, refspec.as_str()]);
@@ -816,7 +820,11 @@ impl Cx<'_> {
             git.run(path, &["merge", "--abort"])?;
         }
         let mirror = pr_ref(self.unit.id);
-        if let Some(theirs) = fetch_branch(&git, path, remote, &branch, &mirror)? {
+        let theirs = fetch_branch(&git, path, remote, &branch, &mirror)?;
+        if let Some(fence) = tracker::fence_of(self.store.sql(), self.unit.id)? {
+            still_held(&git, path, &fence, theirs.as_deref())?;
+        }
+        if let Some(theirs) = theirs {
             git.run(path, &["reset", "-q", "--hard", &theirs])?;
         }
         git.run(path, &["clean", "-q", "-f", "-d"])?;
@@ -1087,7 +1095,34 @@ pub(crate) fn is_ancestor(
     }
 }
 
-fn fetch_branch(
+pub(crate) fn still_held(
+    git: &crate::git::Git,
+    path: &Path,
+    fence: &tracker::Fence,
+    tip: Option<&str>,
+) -> Result<(), Error> {
+    let key = crate::fence::fence_key(fence);
+    let held = match tip {
+        Some(tip) => crate::fence::holds_at(git, path, &key, &fence.claim, tip)?,
+        None => false,
+    };
+    if held {
+        return Ok(());
+    }
+    tracing::info!(
+        name: "fence.lost_before_push",
+        unit = fence.unit.0,
+        branch = fence.branch,
+        tip,
+        claim = fence.claim,
+        "fence.lost_before_push"
+    );
+    Err(Error::FenceLost {
+        why: crate::fence::not_held(&key, &fence.branch, tip),
+    })
+}
+
+pub(crate) fn fetch_branch(
     git: &crate::git::Git,
     path: &Path,
     remote: &str,

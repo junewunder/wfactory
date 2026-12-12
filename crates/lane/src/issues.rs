@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 use tracker::{NewFence, Outside, Tracker, Wait};
 
 use crate::command::Run;
-use crate::fence::{Held, held_elsewhere};
+use crate::fence::{Held, Ours, held_elsewhere};
 use crate::take::{Take, TakeFailed, Took};
 use crate::{Error, Gh};
 
@@ -180,15 +180,23 @@ impl Issues {
                 )
             })?;
         let key = candidate.key.as_str();
-        let ours = match crate::unit_with_key(take.store, key)? {
+        let existing = match crate::unit_with_key(take.store, key)? {
             Some(id) => {
                 let (unit, _) = Tracker::new(take.store).show(id)?;
                 if unit.state != State::Queued {
                     return Ok(None);
                 }
-                tracker::fence_of(take.store.sql(), id)?.map(|fence| fence.branch)
+                Some(unit)
             }
             None => None,
+        };
+        let existing_fence = match &existing {
+            Some(unit) => tracker::fence_of(take.store.sql(), unit.id)?,
+            None => None,
+        };
+        let branch = match &existing {
+            Some(unit) => crate::unit_branch(take.store, unit.id)?,
+            None => tracker::branch_from_key(key),
         };
         let site = crate::fence::Site {
             gh: &self.gh,
@@ -207,10 +215,17 @@ impl Issues {
                 Ok(None)
             };
         }
+        let own_closing = existing.as_ref().and_then(|_| {
+            looked
+                .closing
+                .iter()
+                .find(|closing| closing.head == branch)
+                .map(|closing| closing.number)
+        });
         let elsewhere = looked
             .closing
             .into_iter()
-            .find(|closing| Some(&closing.head) != ours.as_ref());
+            .find(|closing| existing.is_none() || closing.head != branch);
         if let Some(closing) = elsewhere {
             let why = held_elsewhere(key, &closing, take.now);
             tracing::info!(
@@ -228,7 +243,38 @@ impl Issues {
                 Ok(None)
             };
         }
-        let base = site.base()?;
+        let ours = Ours {
+            fence: existing_fence.as_ref(),
+            closing: own_closing,
+        };
+        if let Some(why) = site.branch_held_elsewhere(key, &branch, &ours)? {
+            tracing::info!(
+                name: "issue.branch_held_elsewhere",
+                key,
+                branch,
+                why,
+                holder = take.holder,
+                "issue.branch_held_elsewhere"
+            );
+            return if take.by_key() {
+                Err(why.into())
+            } else {
+                Ok(None)
+            };
+        }
+        let base = match (&existing, &existing_fence) {
+            (Some(unit), None) => match site.remote_tip_fetched(&branch)? {
+                Some(tip) => {
+                    site.tree_under(&branch, &tip)?;
+                    tip
+                }
+                None => match (&unit.starts_from, take.tree()) {
+                    (Some(from), None) => from.clone(),
+                    _ => site.base(key)?,
+                },
+            },
+            _ => site.base(key)?,
+        };
         let fence = NewFence {
             repo: at.repo.clone(),
             issue: at.number,

@@ -248,13 +248,44 @@ impl Cx<'_> {
             _ => return Err(failed(path, &contains, &ran).into()),
         }
         let refspec = format!("{commit}:refs/heads/{}", self.repo.branch);
-        let push = ["push", "-q", remote, &refspec];
+        let mut push = vec!["push", "-q"];
+        let fence = tracker::fence_of(self.store.sql(), self.unit.id)?;
+        let (lease, kept) = match &fence {
+            Some(fence) => {
+                let mirror = crate::pull_request::pr_ref(self.unit.id);
+                let tip =
+                    crate::pull_request::fetch_branch(&git, path, remote, &fence.branch, &mirror)?;
+                crate::pull_request::still_held(&git, path, fence, tip.as_deref())?;
+                let tip = tip.unwrap_or_default();
+                (
+                    format!("--force-with-lease=refs/heads/{}:{tip}", fence.branch),
+                    format!("{tip}:refs/heads/{}", fence.branch),
+                )
+            }
+            None => (String::new(), String::new()),
+        };
+        if fence.is_some() {
+            push.extend(["--atomic", lease.as_str()]);
+        }
+        push.extend([remote, refspec.as_str()]);
+        if fence.is_some() {
+            push.push(kept.as_str());
+        }
         let ran = git.ran(path, &push)?;
         if ran.code == Some(0) {
             return Ok(Some(Pushed::Landed { already: false }));
         }
+        if let Some(fence) = &fence {
+            let mirror = crate::pull_request::pr_ref(self.unit.id);
+            let tip =
+                crate::pull_request::fetch_branch(&git, path, remote, &fence.branch, &mirror)?;
+            crate::pull_request::still_held(&git, path, fence, tip.as_deref())?;
+        }
         let refused = ran.stderr.contains("[rejected]")
-            && (ran.stderr.contains("non-fast-forward") || ran.stderr.contains("fetch first"));
+            && (ran.stderr.contains("non-fast-forward")
+                || ran.stderr.contains("fetch first")
+                || ran.stderr.contains("stale info")
+                || ran.stderr.contains("atomic push failed"));
         if refused {
             Ok(Some(Pushed::Moved))
         } else {

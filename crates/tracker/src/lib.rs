@@ -381,7 +381,7 @@ impl<'store> Tracker<'store> {
     ) -> Result<Unit, Error> {
         let mut change = self.begin()?;
         let (unit, holder) = fenced(change.sql(), id, attempt)?;
-        crate::fences::forget_fence_pull_request(change.sql(), unit.id)?;
+        let forgotten = crate::fences::forget_fence_pull_request(change.sql(), unit.id)?;
         apply(
             &mut change,
             unit.id,
@@ -401,6 +401,7 @@ impl<'store> Tracker<'store> {
             Keeps::Nothing,
         )?;
         change.commit()?;
+        crate::fences::log_forgotten(unit.id, attempt, forgotten.as_ref());
         Ok(unit)
     }
 

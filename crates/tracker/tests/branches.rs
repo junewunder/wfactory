@@ -67,7 +67,7 @@ fn only_a_key_claim_outside_holds_names_a_branch() {
     );
     assert_eq!(
         branch_of(store.sql(), claim.unit.id).unwrap(),
-        "wf/github-OWNER-REPO-12"
+        "wf/github-owner-repo-12"
     );
     let child = file_child(
         store.sql(),
@@ -208,4 +208,16 @@ fn every_key_names_a_branch_git_accepts() {
         assert!(!rest.ends_with(".lock"), "{key:?} named {name:?}");
         assert!(!rest.starts_with("unit-"), "{key:?} named {name:?}");
     }
+}
+
+#[test]
+fn keys_spelled_in_another_case_name_one_branch() {
+    assert_eq!(
+        branch_from_key("github:Owner/Repo#3"),
+        branch_from_key("github:owner/repo#3")
+    );
+    assert_eq!(
+        branch_from_key("github:Owner/Repo#3"),
+        "wf/github-owner-repo-3"
+    );
 }

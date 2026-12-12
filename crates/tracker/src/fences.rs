@@ -14,6 +14,7 @@ pub struct NewFence {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Fence {
     pub unit: UnitId,
+    pub key: Option<String>,
     pub repo: String,
     pub issue: u64,
     pub branch: String,
@@ -29,6 +30,7 @@ pub struct FencePullRequest {
 
 struct FenceRow {
     repo: String,
+    key: Option<String>,
     issue: i64,
     claim: String,
     number: Option<i64>,
@@ -38,7 +40,7 @@ struct FenceRow {
 pub fn fence_of(conn: &Connection, unit: UnitId) -> Result<Option<Fence>, Error> {
     let row = conn
         .query_row(
-            "SELECT repo, issue, claim, pull_request, url FROM fence WHERE unit = ?1",
+            "SELECT fence.repo, fence.issue, fence.claim, fence.pull_request, fence.url, unit.key FROM fence JOIN unit ON unit.id = fence.unit WHERE fence.unit = ?1",
             [unit.0],
             |row| {
                 Ok(FenceRow {
@@ -47,6 +49,7 @@ pub fn fence_of(conn: &Connection, unit: UnitId) -> Result<Option<Fence>, Error>
                     claim: row.get(2)?,
                     number: row.get(3)?,
                     url: row.get(4)?,
+                    key: row.get(5)?,
                 })
             },
         )
@@ -70,6 +73,7 @@ pub fn fence_of(conn: &Connection, unit: UnitId) -> Result<Option<Fence>, Error>
     };
     Ok(Some(Fence {
         unit,
+        key: row.key,
         repo: row.repo,
         issue: count("fence.issue", row.issue)?,
         branch: crate::branch_of(conn, unit)?,
@@ -97,12 +101,31 @@ pub(crate) fn record_fence(
     Ok(())
 }
 
-pub(crate) fn forget_fence_pull_request(conn: &Connection, unit: UnitId) -> Result<(), Error> {
-    conn.execute(
-        "UPDATE fence SET pull_request = NULL, url = NULL WHERE unit = ?1",
-        [unit.0],
-    )?;
-    Ok(())
+pub(crate) fn forget_fence_pull_request(
+    conn: &Connection,
+    unit: UnitId,
+) -> Result<Option<FencePullRequest>, Error> {
+    let forgotten = fence_of(conn, unit)?.and_then(|fence| fence.pull_request);
+    if forgotten.is_some() {
+        conn.execute(
+            "UPDATE fence SET pull_request = NULL, url = NULL WHERE unit = ?1",
+            [unit.0],
+        )?;
+    }
+    Ok(forgotten)
+}
+
+pub(crate) fn log_forgotten(unit: UnitId, attempt: u32, forgotten: Option<&FencePullRequest>) {
+    if let Some(forgotten) = forgotten {
+        tracing::info!(
+            name: "fence.pull_request_forgotten",
+            unit = unit.0,
+            attempt,
+            number = forgotten.number,
+            url = forgotten.url,
+            "fence.pull_request_forgotten"
+        );
+    }
 }
 
 impl Tracker<'_> {

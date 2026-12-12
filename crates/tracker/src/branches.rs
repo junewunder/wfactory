@@ -23,7 +23,7 @@ pub fn branch_from_key(key: &str) -> String {
     let mut in_a_run = false;
     for c in key.chars() {
         if c.is_ascii_alphanumeric() || SAFE_PUNCTUATION.contains(c) {
-            name.push(c);
+            name.push(c.to_ascii_lowercase());
             in_a_run = false;
         } else if !in_a_run {
             name.push('-');
@@ -111,7 +111,7 @@ mod tests {
     fn a_key_names_a_branch_git_accepts() {
         assert_eq!(
             branch_from_key("github:OWNER/REPO#12"),
-            "wf/github-OWNER-REPO-12"
+            "wf/github-owner-repo-12"
         );
         assert_eq!(branch_from_key("a  b//c"), "wf/a-b-c");
         assert_eq!(branch_from_key("-.x..y.lock."), "wf/x.y");

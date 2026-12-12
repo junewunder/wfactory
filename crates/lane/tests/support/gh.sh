@@ -2,6 +2,10 @@
 set -euo pipefail
 S="$FAKE_GH_STATE"
 O="$FAKE_GH_ORIGIN"
+before="$S/before-${1:-}-${2:-}"
+if [ -x "$before" ] && mv "$before" "$before.ran" 2>/dev/null; then
+    "$before.ran" >&2
+fi
 exec 9>>"$S/lock"
 flock 9
 echo "$*" >> "$S/calls"
