@@ -4,6 +4,7 @@ mod added;
 mod checks;
 mod children;
 mod error;
+mod fences;
 mod labels;
 mod needs;
 mod outside;
@@ -33,6 +34,7 @@ pub use crate::children::{
     ADD_UNIT_STEP, AddUnitInput, Child, Filed, Parent, children, file_child, parent_of,
 };
 pub use crate::error::Error;
+pub use crate::fences::{Fence, FencePullRequest, NewFence, fence_of};
 pub use crate::outside::Outside;
 pub use crate::probes::{
     OWNER_PROBE_PREFIX, Probe, ProbeCheck, ProbeFn, ProbeRan, Probes, STILL_BEING_ASKED,
@@ -374,6 +376,7 @@ impl<'store> Tracker<'store> {
     ) -> Result<Unit, Error> {
         let mut change = self.begin()?;
         let (unit, holder) = fenced(change.sql(), id, attempt)?;
+        crate::fences::forget_fence_pull_request(change.sql(), unit.id)?;
         apply(
             &mut change,
             unit.id,

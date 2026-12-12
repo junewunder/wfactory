@@ -30,6 +30,10 @@ pub enum Error {
         labels: String,
         filter: String,
     },
+    #[error(
+        "unit {id} holds no GitHub issue's fence, so it has no pull request to record: only a unit taken through Issues::take_first has one"
+    )]
+    NoFence { id: UnitId },
     #[error(transparent)]
     Illegal(#[from] Illegal),
     #[error("unit {id}: attempt {attempt} no longer holds it (now at attempt {current}, {state})")]

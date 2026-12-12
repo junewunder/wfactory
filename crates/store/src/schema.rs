@@ -8,7 +8,7 @@ use crate::{BUSY_TIMEOUT, Error};
 
 const OPEN_RETRY: Duration = Duration::from_millis(20);
 
-pub const VERSION: i64 = 17;
+pub const VERSION: i64 = 18;
 
 pub const STORE_ID_KEY: &str = "store_id";
 
@@ -506,6 +506,25 @@ ALTER TABLE run ADD COLUMN lane_kinds TEXT NOT NULL DEFAULT '[]'
 PRAGMA user_version = 17;
 ";
 
+const VERSION_18: &str = "
+CREATE TABLE fence (
+  unit INTEGER PRIMARY KEY REFERENCES unit(id),
+  repo TEXT NOT NULL CHECK (length(repo) > 0),
+  issue INTEGER NOT NULL CHECK (issue > 0),
+  branch TEXT NOT NULL CHECK (length(branch) > 0),
+  claim TEXT NOT NULL CHECK (length(claim) = 40 OR length(claim) = 64),
+  pull_request INTEGER CHECK (pull_request > 0),
+  url TEXT,
+  at INTEGER NOT NULL,
+  CHECK ((pull_request IS NULL) = (url IS NULL))
+) STRICT;
+CREATE TRIGGER fence_keeps_its_claim BEFORE UPDATE OF claim, branch, repo, issue ON fence
+BEGIN
+  SELECT RAISE(ABORT, 'a fence keeps the claim commit it was pushed with: the branch is held by the history that commit is in');
+END;
+PRAGMA user_version = 18;
+";
+
 #[cfg(feature = "stores-before-the-unit-rename")]
 pub fn create_before_the_unit_rename(path: &Path, id: Uuid) -> Result<(), Error> {
     let mut conn = Connection::open(path)?;
@@ -547,9 +566,10 @@ fn open_once(path: &Path, id_if_new: Uuid) -> Result<(Connection, Uuid), Error> 
     Ok((conn, id))
 }
 
-const AFTER_VERSION_1: [&str; 16] = [
+const AFTER_VERSION_1: [&str; 17] = [
     VERSION_2, VERSION_3, VERSION_4, VERSION_5, VERSION_6, VERSION_7, VERSION_8, VERSION_9,
     VERSION_10, VERSION_11, VERSION_12, VERSION_13, VERSION_14, VERSION_15, VERSION_16, VERSION_17,
+    VERSION_18,
 ];
 
 fn apply_from(tx: &rusqlite::Transaction<'_>, first: i64) -> Result<(), Error> {

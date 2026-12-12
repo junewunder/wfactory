@@ -5,6 +5,7 @@ use rusqlite::{Connection, OptionalExtension, named_params};
 use serde_json::Value;
 
 use crate::added::{insert_unit, log_added, refuse_unfit};
+use crate::fences::{NewFence, record_fence};
 use crate::needs::CLAIMABLE;
 use crate::{
     Claim, Error, Hold, Keeps, LabelFilter, NewUnit, Tracker, UnitId, Wait, apply, lease_until,
@@ -61,6 +62,17 @@ impl Tracker<'_> {
         ttl: SignedDuration,
         now: Timestamp,
         candidates: &[Outside],
+    ) -> Result<Result<Claim, Wait>, Error> {
+        self.claim_outside_with(holder, ttl, now, candidates, None)
+    }
+
+    pub(crate) fn claim_outside_with(
+        &mut self,
+        holder: &str,
+        ttl: SignedDuration,
+        now: Timestamp,
+        candidates: &[Outside],
+        fence: Option<&NewFence>,
     ) -> Result<Result<Claim, Wait>, Error> {
         let until = lease_until(now, ttl)?;
         for candidate in candidates {
@@ -138,6 +150,9 @@ impl Tracker<'_> {
                 until,
             }),
         )?;
+        if let Some(fence) = fence {
+            record_fence(change.sql(), id, fence, now)?;
+        }
         change.commit()?;
         if added {
             log_added(id, &candidate.as_new_unit(), Some(&candidate.key));
@@ -150,6 +165,7 @@ impl Tracker<'_> {
             attempt = unit.attempt,
             holder,
             added,
+            fenced = fence.is_some(),
             "unit.claimed_outside"
         );
         Ok(Ok(Claim {
