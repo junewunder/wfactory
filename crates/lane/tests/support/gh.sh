@@ -97,7 +97,9 @@ case "$command" in
             out="$out{\"number\":$n,\"url\":\"$(url "$n")\"}"
         fi
     done
-    echo "{\"closedByPullRequestsReferences\":[$out]}"
+    state=OPEN
+    if [ -f "$S/closed_issues" ] && grep -qx "$issue" "$S/closed_issues"; then state=CLOSED; fi
+    echo "{\"state\":\"$state\",\"closedByPullRequestsReferences\":[$out]}"
     ;;
 "pr view")
     n=$(number_of "$1")

@@ -66,8 +66,9 @@ impl World {
         std::fs::write(
             &wrapper,
             format!(
-                "#!/bin/sh\nFAKE_GH_STATE='{}' exec '{}' \"$@\"\n",
+                "#!/bin/sh\nFAKE_GH_STATE='{}' FAKE_GH_ORIGIN='{}' exec '{}' \"$@\"\n",
                 gh.display(),
+                root.join("origin.git").display(),
                 Path::new(env!("CARGO_MANIFEST_DIR"))
                     .join("tests/fake_gh.py")
                     .display()
@@ -84,11 +85,56 @@ impl World {
     }
 
     fn factory(&self, args: &[&str]) -> Command {
+        self.factory_in(&self.repo, args)
+    }
+
+    fn another_machine(&self, name: &str) -> PathBuf {
+        git(&self.root, &["clone", "-q", "origin.git", name]);
+        self.root.join(name)
+    }
+
+    fn pull_requests(&self) -> Vec<Value> {
+        let path = self.root.join("gh").join("prs.json");
+        let text = std::fs::read_to_string(path).unwrap_or_else(|_| String::from("[]"));
+        serde_json::from_str::<Value>(&text)
+            .unwrap()
+            .as_array()
+            .unwrap()
+            .clone()
+    }
+
+    fn work_logs_its_claim(&self) {
+        let script = self.root.join("work.sh");
+        std::fs::write(
+            &script,
+            format!(
+                "#!/bin/sh\ngit log -1 --format=%s >> '{}'\n",
+                self.root.join("worked.log").display()
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+
+    fn units_in(&self, checkout: &Path) -> Vec<Value> {
+        let output = self
+            .factory_in(checkout, &["--json", "tracker", "list"])
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{output:?}");
+        serde_json::from_slice::<Value>(&output.stdout)
+            .unwrap()
+            .as_array()
+            .unwrap()
+            .clone()
+    }
+
+    fn factory_in(&self, checkout: &Path, args: &[&str]) -> Command {
         let mut command = Command::new("timeout");
         command
             .args(["--kill-after=10", "240", env!("CARGO_BIN_EXE_two-trackers")])
             .args(args)
-            .current_dir(&self.repo)
+            .current_dir(checkout)
             .env_remove("WF_STATE_DIR")
             .env("WF_SERVICE_DIR", runtime_service_dir())
             .env("WF_USAGE_FILE", self.root.join("usage.json"))
@@ -247,9 +293,17 @@ fn each_kind_of_lane_takes_only_from_its_own_tracker() {
             .iter()
             .map(|comment| comment.as_str().unwrap())
             .collect();
-        assert_eq!(comments.len(), 2, "{comments:?}");
-        assert!(comments[0].contains("took this issue, at attempt 1"));
-        assert!(comments[1].contains("finished this issue"));
+        assert_eq!(comments.len(), 1, "{comments:?}");
+        assert!(comments[0].contains("finished this issue"));
+    }
+    let drafts = world.pull_requests();
+    assert_eq!(drafts.len(), 2, "one draft per issue taken: {drafts:?}");
+    for draft in &drafts {
+        assert_eq!(
+            draft["state"], "CLOSED",
+            "a finished unit closes its draft: {draft}"
+        );
+        assert!(draft["draft"].as_bool().unwrap());
     }
     assert_eq!(world.issue(3)["state"], "OPEN");
     assert!(world.issue(3)["comments"].as_array().unwrap().is_empty());
@@ -297,7 +351,7 @@ fn an_issue_closed_while_its_unit_works_it_is_set_aside() {
     let units = world.units();
     assert_eq!(state_of(&units, &key(4)), "parked");
     let comments = world.issue(4)["comments"].as_array().unwrap().clone();
-    assert_eq!(comments.len(), 1, "only the mark: {comments:?}");
+    assert!(comments.is_empty(), "{comments:?}");
 }
 
 #[test]
@@ -359,7 +413,69 @@ fn two_lanes_of_the_issues_kind_never_take_one_issue() {
     for number in 1..=6 {
         let told = world.issue(number);
         assert_eq!(told["state"], "CLOSED");
-        assert_eq!(told["comments"].as_array().unwrap().len(), 2, "{told}");
+        assert_eq!(told["comments"].as_array().unwrap().len(), 1, "{told}");
+    }
+}
+
+#[test]
+fn two_machines_never_work_one_issue() {
+    let issues: Vec<Value> = (1..=6).map(|number| issue(number, &["lane"])).collect();
+    let world = World::new(&issues);
+    world.work_logs_its_claim();
+    let second = world.another_machine("second");
+    let checkouts = [world.repo.clone(), second.clone()];
+    let lanes: Vec<_> = checkouts
+        .iter()
+        .flat_map(|checkout| {
+            ["i1", "i2"].map(|name| {
+                world
+                    .factory_in(
+                        checkout,
+                        &[
+                            "lane",
+                            "--name",
+                            name,
+                            "--kind",
+                            two_trackers::ISSUES_LANE,
+                            "--until-empty",
+                        ],
+                    )
+                    .spawn()
+                    .unwrap()
+            })
+        })
+        .collect();
+    for mut lane in lanes {
+        assert!(lane.wait().unwrap().success());
+    }
+    let worked = std::fs::read_to_string(world.root.join("worked.log")).unwrap();
+    let mut worked: Vec<&str> = worked.lines().collect();
+    worked.sort_unstable();
+    let mut expected: Vec<String> = (1..=6)
+        .map(|number| format!("Take {REPO}#{number}"))
+        .collect();
+    expected.sort();
+    assert_eq!(worked, expected, "each issue worked once, on one machine");
+    let units: Vec<Value> = checkouts
+        .iter()
+        .flat_map(|checkout| world.units_in(checkout))
+        .collect();
+    for number in 1..=6 {
+        let told = world.issue(number);
+        assert_eq!(told["state"], "CLOSED");
+        assert_eq!(told["comments"].as_array().unwrap().len(), 1, "{told}");
+        let done = units
+            .iter()
+            .filter(|unit| unit["key"] == key(number) && unit["state"] == "done")
+            .count();
+        assert_eq!(done, 1, "{units:?}");
+        assert!(
+            units
+                .iter()
+                .filter(|unit| unit["key"] == key(number))
+                .all(|unit| unit["state"] == "done" || unit["state"] == "dropped"),
+            "{units:?}"
+        );
     }
 }
 

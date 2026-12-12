@@ -846,3 +846,20 @@ fn an_issue_unit_landed_by_a_push_closes_the_draft_its_take_opened() {
     assert_eq!(fake.pr_file(1, "state"), "CLOSED");
     assert_eq!(fake.called("pr ready"), 0);
 }
+
+#[test]
+fn an_issue_closed_since_it_was_listed_is_not_taken() {
+    let harness = Harness::new();
+    let fake = FakeGh::new(&harness);
+    std::fs::write(fake.state.join("closed_issues"), "14\n").unwrap();
+    let machine = Machine::first(&harness);
+    let refused = machine
+        .take(&fake.gh(), 14, harness.clock.now(), None)
+        .unwrap_err()
+        .to_string();
+    assert!(refused.contains("is closed"), "{refused}");
+    let settled = machine.work(&harness, &fake.gh(), &[14], &just_works(), Mode::UntilEmpty);
+    assert!(settled.is_empty(), "{settled:?}");
+    assert!(machine.units().is_empty());
+    assert_eq!(remote_tip(&harness, "wf/issue-14"), None);
+}

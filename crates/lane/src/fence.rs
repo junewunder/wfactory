@@ -82,7 +82,15 @@ pub(crate) struct Site<'a> {
 #[serde(rename_all = "camelCase")]
 struct ClosingRefs {
     #[serde(default)]
+    state: String,
+    #[serde(default)]
     closed_by_pull_requests_references: Vec<ClosingRef>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Looked {
+    pub closed: bool,
+    pub closing: Vec<Closing>,
 }
 
 #[derive(Deserialize)]
@@ -127,9 +135,9 @@ impl Site<'_> {
         format!("refs/remotes/{}/{branch}", self.remote())
     }
 
-    pub(crate) fn look(&self, repo: &str, number: u64) -> Result<Vec<Closing>, Error> {
+    pub(crate) fn look(&self, repo: &str, number: u64) -> Result<Looked, Error> {
         let shown_number = number.to_string();
-        let asked = format!("issue view {number} --json closedByPullRequestsReferences");
+        let asked = format!("issue view {number} --json state,closedByPullRequestsReferences");
         let shown = self.gh.run(
             &self.repo.root,
             &[
@@ -139,7 +147,7 @@ impl Site<'_> {
                 "--repo",
                 repo,
                 "--json",
-                "closedByPullRequestsReferences",
+                "state,closedByPullRequestsReferences",
             ],
         )?;
         let refs: ClosingRefs =
@@ -173,7 +181,10 @@ impl Site<'_> {
                 opened,
             });
         }
-        Ok(open)
+        Ok(Looked {
+            closed: refs.state.eq_ignore_ascii_case("CLOSED"),
+            closing: open,
+        })
     }
 
     pub(crate) fn same_objects_as_the_factory(&self) -> Result<(), Error> {
@@ -496,6 +507,7 @@ impl Site<'_> {
         }
         let elsewhere: Vec<Closing> = self
             .look(&fence.repo, fence.issue)?
+            .closing
             .into_iter()
             .filter(|closing| closing.head != fence.branch)
             .collect();

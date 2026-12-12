@@ -195,8 +195,20 @@ impl Issues {
             ..take.site()
         };
         site.same_objects_as_the_factory()?;
-        let elsewhere = site
-            .look(&at.repo, at.number)?
+        let looked = site.look(&at.repo, at.number)?;
+        if looked.closed {
+            tracing::info!(name: "issue.closed_before_take", key, holder = take.holder, "issue.closed_before_take");
+            return if take.by_key() {
+                Err(format!(
+                    "{key} is closed, so there is nothing to take: reopen it on GitHub first"
+                )
+                .into())
+            } else {
+                Ok(None)
+            };
+        }
+        let elsewhere = looked
+            .closing
             .into_iter()
             .find(|closing| Some(&closing.head) != ours.as_ref());
         if let Some(closing) = elsewhere {

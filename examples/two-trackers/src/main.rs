@@ -13,6 +13,7 @@ use wf::{
 fn main() -> ExitCode {
     let repo = std::env::var(REPO_VAR).unwrap_or_else(|_| String::from("owner/repo"));
     let mut factory = Factory::new("two-trackers")
+        .gh(gh())
         .lane(QUEUE_LANE, |take| {
             take.queued(&LabelFilter::not([GITHUB_LABEL]))
         })
@@ -44,10 +45,13 @@ fn take_an_issue(take: &mut Take<'_>, repo: &str) -> Result<Took, TakeFailed> {
         .list(LANE_SEARCH)
         .map_err(|error| error.to_string())?;
     open.sort_by_key(|issue| issue.number);
-    let listed = take.claim_first(open.iter().map(|issue| Outside {
-        labels: vec![String::from(GITHUB_LABEL)],
-        ..issues.outside(issue, ISSUE_KIND)
-    }))?;
+    let listed = issues.take_first(
+        take,
+        open.iter().map(|issue| Outside {
+            labels: vec![String::from(GITHUB_LABEL)],
+            ..issues.outside(issue, ISSUE_KIND)
+        }),
+    )?;
     Ok(match listed {
         Took::Nothing(TakeWait::Empty) => handed_back,
         listed => listed,
@@ -86,15 +90,6 @@ fn work_the_issue(cx: &mut Cx<'_>, unit: &Unit) -> Result<Outcome, Stop> {
     let issues = Issues::new(&gh(), &workspace.path, &at.repo);
     if let Some(closed) = unless_still_open(cx, &workspace, &issues, &at)? {
         return Ok(closed);
-    }
-    let mark = format!(
-        "wf unit {} took this issue, at attempt {}",
-        unit.id,
-        cx.attempt()
-    );
-    let marked = cx.run(&workspace, issues.comment_step(at.number, &mark))?;
-    if !marked.succeeded() {
-        return Ok(told_nothing(&at, &marked));
     }
     let worked = cx.run(&workspace, the_work())?;
     if !worked.succeeded() {
