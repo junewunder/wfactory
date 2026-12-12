@@ -697,7 +697,9 @@ fn take_next(
         max_attempts: setup.settings.max_attempts,
         queue_cap: setup.settings.queue_cap,
         too_long,
-        checkout: &setup.repo.root,
+        repo: &setup.repo,
+        git_limit: setup.settings.git_limit,
+        tree: None,
         gh: &setup.settings.gh,
         only_key: None,
     };

@@ -299,8 +299,13 @@ impl Cx<'_> {
                     .ran(root, &["rev-parse", "--verify", "--quiet", &local])?
                     .code
                     == Some(0);
+                let fenced = tracker::fence_of(self.store.sql(), self.unit.id)?;
                 match starts_from {
                     _ if exists => {}
+                    _ if let Some(fence) = fenced => {
+                        let start = self.fence_start(&git, &fence)?;
+                        git.run(root, &["branch", &branch, &start])?;
+                    }
                     Some(commit) => {
                         let present = git
                             .ran(root, &["cat-file", "-e", &format!("{commit}^{{commit}}")])?
@@ -344,6 +349,22 @@ impl Cx<'_> {
             base,
             held_by: None,
         })
+    }
+}
+
+impl Cx<'_> {
+    fn fence_start(&self, git: &Git, fence: &tracker::Fence) -> Result<String, Error> {
+        let root = &self.repo.root;
+        let tracking = format!("refs/remotes/{}/{}", self.repo.remote, fence.branch);
+        for candidate in [format!("refs/heads/{}", fence.branch), tracking] {
+            let Ok(tip) = git.run(root, &["rev-parse", "--verify", "--quiet", &candidate]) else {
+                continue;
+            };
+            if crate::pull_request::is_ancestor(git, root, &fence.claim, &tip)? {
+                return Ok(tip);
+            }
+        }
+        Ok(fence.claim.clone())
     }
 }
 

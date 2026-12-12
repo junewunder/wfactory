@@ -6,6 +6,7 @@ use serde::{Deserialize, Serialize};
 use tracker::{On, PULL_REQUEST_LANDED_STEP, PULL_REQUEST_STEP, Probe, Stands};
 
 use crate::check::{Check, Checked, Verdict};
+use crate::fence::closes_line;
 use crate::git::{AUTHOR, Ran, ToolError, failed_running, ran_with_limit};
 use crate::session::{Ask, Said};
 use crate::wait_on::Wait;
@@ -459,7 +460,7 @@ impl Cx<'_> {
         checked: Checked,
         pull_request: &PullRequest,
     ) -> Result<Outcome, Stop> {
-        let branch = pull_request_branch(workspace, self.unit.id);
+        let branch = self.pull_request_branch(workspace)?;
         let input = OpenInput {
             commit: checked.commit(),
             branch: &branch,
@@ -697,7 +698,7 @@ impl Cx<'_> {
         pull_request: &PullRequest,
         resuming: bool,
     ) -> Result<Opened, Stop> {
-        let branch = pull_request_branch(workspace, self.unit.id);
+        let branch = self.pull_request_branch(workspace)?;
         let already = open_for(&self.settings.gh, &workspace.path, &branch)?;
         let (head, redo) = match self.push_branch(workspace, resuming, already.is_some())? {
             Pushed::To { head } => (head, None),
@@ -709,7 +710,10 @@ impl Cx<'_> {
         let gh = &self.settings.gh;
         let dir = &workspace.path;
         let open = match already {
-            Some(open) => open,
+            Some(open) => {
+                self.ready_for_review(dir, &open, pull_request)?;
+                open
+            }
             None => {
                 gh.run(
                     dir,
@@ -751,7 +755,7 @@ impl Cx<'_> {
         let git = self.git();
         let path = &workspace.path;
         let remote = self.repo.remote.as_str();
-        let branch = pull_request_branch(workspace, self.unit.id);
+        let branch = self.pull_request_branch(workspace)?;
         if resuming && merging(&git, path)? {
             git.run(path, &["merge", "--abort"])?;
         }
@@ -807,7 +811,7 @@ impl Cx<'_> {
         let git = self.git();
         let path = &workspace.path;
         let remote = self.repo.remote.as_str();
-        let branch = pull_request_branch(workspace, self.unit.id);
+        let branch = self.pull_request_branch(workspace)?;
         if merging(&git, path)? {
             git.run(path, &["merge", "--abort"])?;
         }
@@ -963,12 +967,15 @@ enum Fix {
 }
 
 #[derive(Deserialize)]
-struct Listed {
-    number: u64,
-    url: String,
+#[serde(rename_all = "camelCase")]
+pub(crate) struct Listed {
+    pub(crate) number: u64,
+    pub(crate) url: String,
+    #[serde(default)]
+    pub(crate) is_draft: bool,
 }
 
-fn open_for(gh: &Gh, dir: &Path, branch: &str) -> Result<Option<Listed>, Error> {
+pub(crate) fn open_for(gh: &Gh, dir: &Path, branch: &str) -> Result<Option<Listed>, Error> {
     let listed = gh.run(
         dir,
         &[
@@ -979,7 +986,7 @@ fn open_for(gh: &Gh, dir: &Path, branch: &str) -> Result<Option<Listed>, Error> 
             "--state",
             "open",
             "--json",
-            "number,url",
+            "number,url,isDraft",
         ],
     )?;
     let found: Vec<Listed> = serde_json::from_str(&listed).map_err(|error| Error::GhAnswer {
@@ -992,11 +999,59 @@ fn open_for(gh: &Gh, dir: &Path, branch: &str) -> Result<Option<Listed>, Error> 
 
 pub const PR_REFS: &str = "refs/wf/pr/";
 
-pub fn pull_request_branch(workspace: &Workspace, unit: tracker::UnitId) -> String {
-    if workspace.branch == DETACHED {
-        unit_branch(unit)
-    } else {
-        workspace.branch.clone()
+impl Cx<'_> {
+    fn pull_request_branch(&self, workspace: &Workspace) -> Result<String, Error> {
+        if let Some(fence) = tracker::fence_of(self.store.sql(), self.unit.id)? {
+            return Ok(fence.branch);
+        }
+        Ok(if workspace.branch == DETACHED {
+            unit_branch(self.unit.id)
+        } else {
+            workspace.branch.clone()
+        })
+    }
+
+    fn ready_for_review(
+        &self,
+        dir: &Path,
+        open: &Listed,
+        pull_request: &PullRequest,
+    ) -> Result<(), Error> {
+        let Some(fence) = tracker::fence_of(self.store.sql(), self.unit.id)? else {
+            return Ok(());
+        };
+        let gh = &self.settings.gh;
+        let number = open.number.to_string();
+        let closes = closes_line(&fence.repo, fence.issue);
+        let body = if pull_request.body.contains(&closes) {
+            pull_request.body.clone()
+        } else {
+            format!("{}\n\n{closes}", pull_request.body)
+        };
+        gh.run(
+            dir,
+            &[
+                "pr",
+                "edit",
+                &number,
+                "--title",
+                &pull_request.title,
+                "--body",
+                &body,
+            ],
+        )?;
+        if open.is_draft {
+            gh.run(dir, &["pr", "ready", &number])?;
+        }
+        tracing::info!(
+            name: "fence.ready_for_review",
+            unit = self.unit.id.0,
+            attempt = self.attempt,
+            number = open.number,
+            was_draft = open.is_draft,
+            "fence.ready_for_review"
+        );
+        Ok(())
     }
 }
 
@@ -1020,7 +1075,7 @@ fn merging(git: &crate::git::Git, path: &Path) -> Result<bool, ToolError> {
     Ok(path.join(merge_head).exists())
 }
 
-fn is_ancestor(
+pub(crate) fn is_ancestor(
     git: &crate::git::Git,
     path: &Path,
     ancestor: &str,

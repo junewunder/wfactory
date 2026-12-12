@@ -4,7 +4,7 @@ use std::sync::mpsc::Sender;
 
 use jiff::{SignedDuration, Timestamp};
 use lane::{
-    ByKey, DEFAULT_CHECK_WAIT, Gh, Handing, Handover, LaneKind, MAX_CHECK_WAIT, Prompted,
+    ByKey, DEFAULT_CHECK_WAIT, Gh, Handing, Handover, LaneKind, MAX_CHECK_WAIT, Prompted, Repo,
     SessionScope, Submitted, Submitter, TAKE_TOOL,
 };
 use serde::Deserialize;
@@ -28,7 +28,9 @@ pub struct Taking {
     pub program: Option<Sender<Claim>>,
     pub no_program: Option<String>,
     pub kinds: Vec<LaneKind>,
-    pub factory_checkout: PathBuf,
+    pub repo: Repo,
+    pub tree: PathBuf,
+    pub git_limit: std::time::Duration,
     pub gh: Gh,
 }
 
@@ -379,7 +381,8 @@ impl Server<'_> {
             return Err(String::from(TAKE_A_UNIT_FIRST));
         };
         let kinds = taking.kinds.clone();
-        let checkout = taking.factory_checkout.clone();
+        let repo = taking.repo.clone();
+        let tree = taking.tree.clone();
         let gh = taking.gh.clone();
         let by_key = ByKey {
             key,
@@ -387,7 +390,9 @@ impl Server<'_> {
             ttl: taking.lease,
             now,
             max_attempts: taking.max_attempts,
-            checkout: &checkout,
+            repo: &repo,
+            git_limit: taking.git_limit,
+            tree: Some(&tree),
             gh: &gh,
         };
         match lane::take_by_key(&mut self.store, &kinds, &by_key) {

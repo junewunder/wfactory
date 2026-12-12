@@ -53,6 +53,8 @@ pub struct Factory {
     on_down: Option<EveryFn>,
     pause_below: u32,
     kinds: Vec<lane::LaneKind>,
+    gh: lane::Gh,
+    pull_requests_every: Option<SignedDuration>,
 }
 
 impl Factory {
@@ -83,6 +85,8 @@ impl Factory {
             on_down: None,
             pause_below: lane::DEFAULT_PAUSE_BELOW,
             kinds: Vec::new(),
+            gh: lane::Gh::default(),
+            pull_requests_every: None,
         }
     }
 
@@ -130,16 +134,32 @@ impl Factory {
     }
 
     pub fn pull_requests(mut self, every: SignedDuration) -> Factory {
-        self.probes.extend(lane::pull_request_probes(
-            &lane::Gh::default(),
-            std::path::Path::new("."),
-            every,
-        ));
+        self.pull_requests_every = Some(every);
+        self
+    }
+
+    pub fn gh(mut self, gh: lane::Gh) -> Factory {
+        self.gh = gh;
         self
     }
 
     fn probe_names(&self) -> Vec<String> {
-        self.probes.iter().map(|probe| probe.name.clone()).collect()
+        self.all_probes()
+            .iter()
+            .map(|probe| probe.name.clone())
+            .collect()
+    }
+
+    fn all_probes(&self) -> Vec<tracker::Probe> {
+        let mut probes = self.probes.clone();
+        if let Some(every) = self.pull_requests_every {
+            probes.extend(lane::pull_request_probes(
+                &self.gh,
+                std::path::Path::new("."),
+                every,
+            ));
+        }
+        probes
     }
 
     pub fn memory_reserve(mut self, bytes: u64) -> Factory {
@@ -237,6 +257,8 @@ impl Factory {
             output::error(&anyhow::anyhow!(clash));
             return ExitCode::FAILURE;
         }
+        self.probes = self.all_probes();
+        self.pull_requests_every = None;
         if let Err(clash) = crate::schedule::check_probes(&self.probes, &self.scheduled) {
             output::error(&anyhow::anyhow!(clash));
             return ExitCode::FAILURE;
@@ -808,9 +830,11 @@ impl Factory {
             program: None,
             no_program: None,
             kinds: self.lane_kinds(),
-            factory_checkout: crate::logging::main_checkout()
-                .unwrap_or_else(|| scope.checkout.clone()),
-            gh: lane::Gh::default(),
+            repo: self
+                .repo(crate::logging::main_checkout().unwrap_or_else(|| scope.checkout.clone())),
+            tree: scope.checkout.clone(),
+            git_limit: lane::DEFAULT_GIT_LIMIT,
+            gh: self.gh.clone(),
         });
         Ok(OwnerSession {
             scope,
@@ -843,6 +867,7 @@ impl Factory {
             usage_file: lane::usage_file(),
             pause_below: self.pause_below,
             probes: self.probe_names(),
+            gh: self.gh.clone(),
             ..Settings::new(holder, submit)
         }
     }
@@ -1117,9 +1142,9 @@ impl From<&Settled> for SettledLine {
             (lane::Settle::Release { reason } | lane::Settle::Escalate { reason }, _) => {
                 reason.clone()
             }
-            (lane::Settle::SetAside { note }, _) | (lane::Settle::Suspended { on: note }, _) => {
-                note.clone()
-            }
+            (lane::Settle::SetAside { note }, _)
+            | (lane::Settle::Suspended { on: note }, _)
+            | (lane::Settle::Drop { note }, _) => note.clone(),
             (lane::Settle::Nothing, _) => String::from("the claim was lost"),
         };
         SettledLine {

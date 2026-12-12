@@ -1,5 +1,6 @@
 use tracker::{Claim, Tracker, Unit, UnitId};
 
+use crate::fence::{Held, Site};
 use crate::git::Git;
 use crate::session::left_work_message;
 use crate::start::StopAndWait;
@@ -13,6 +14,7 @@ pub enum Settle {
     Release { reason: String },
     Escalate { reason: String },
     SetAside { note: String },
+    Drop { note: String },
     Suspended { on: String },
     Nothing,
 }
@@ -49,6 +51,9 @@ pub fn settle_of(ended: &Result<Outcome, Stop>) -> Settle {
             note: format!("set aside: {note}"),
         },
         Err(Stop::ClaimLost | Stop::Recalled) => Settle::Nothing,
+        Err(Stop::FenceLost { why }) => Settle::Drop {
+            note: format!("dropped: {why}"),
+        },
         Err(Stop::Suspended { on }) => Settle::Suspended { on: on.clone() },
         Err(stop @ Stop::Diverged { .. }) => Settle::Escalate {
             reason: format!("{DIVERGED}: {stop}"),
@@ -113,6 +118,7 @@ impl Settled {
             Err(Stop::Suspended { .. }) => "suspended",
             Err(Stop::WaitRefused { .. }) => "wait_refused",
             Err(Stop::ChildRefused { .. }) => "child_refused",
+            Err(Stop::FenceLost { .. }) => "fence_lost",
         }
     }
 }
@@ -128,16 +134,21 @@ pub fn run(setup: &mut Setup<'_>, program: Program, claim: &Claim) -> Settled {
     );
     let _entered = span.enter();
     let started = setup.clock.now();
-    let ended = {
-        let mut cx = Cx::new(setup, claim);
-        let ended = program(&mut cx, unit);
-        match (cx.suspended.take(), ended) {
-            (Some(on), _) => Err(Stop::Suspended { on }),
-            (None, Err(Stop::Suspended { on })) => {
-                Err(Stop::Broken(Error::SuspendedWithoutWaiting { on }))
+    let ended = match hold_fence(setup, claim) {
+        Ok(Held::Held) => {
+            let mut cx = Cx::new(setup, claim);
+            let ended = program(&mut cx, unit);
+            match (cx.suspended.take(), ended) {
+                (Some(on), _) => Err(Stop::Suspended { on }),
+                (None, Err(Stop::Suspended { on })) => {
+                    Err(Stop::Broken(Error::SuspendedWithoutWaiting { on }))
+                }
+                (None, ended) => ended,
             }
-            (None, ended) => ended,
         }
+        Ok(Held::Lost { why }) => Err(Stop::FenceLost { why }),
+        Ok(Held::LetGo { why }) => Ok(Outcome::SetAside { note: why }),
+        Err(error) => Err(Stop::Broken(error)),
     };
     if !matches!(ended, Err(Stop::Suspended { .. })) {
         let stopped = StopAndWait {
@@ -189,6 +200,7 @@ pub fn run(setup: &mut Setup<'_>, program: Program, claim: &Claim) -> Settled {
         Settle::SetAside { note } => tracker
             .set_aside(unit.id, claim.attempt, note, now)
             .map(Some),
+        Settle::Drop { note } => tracker.lose(unit.id, claim.attempt, note, now).map(Some),
         Settle::HandedOff { .. } | Settle::Suspended { .. } | Settle::Nothing => Ok(None),
     }
     .map_err(Error::from);
@@ -216,6 +228,11 @@ pub fn run(setup: &mut Setup<'_>, program: Program, claim: &Claim) -> Settled {
                 why = %error,
                 "run.work_tree_kept"
             );
+        }
+        if let Settle::Finish { note } = &settled.settle
+            && settled.wrote.is_ok()
+        {
+            close_fence_pull_request(setup, unit.id, claim.attempt, note);
         }
         let landed = matches!(settled.ended, Ok(Outcome::Landed(_))) && settled.wrote.is_ok();
         if landed && removed.is_ok() {
@@ -249,6 +266,59 @@ pub fn run(setup: &mut Setup<'_>, program: Program, claim: &Claim) -> Settled {
     settled
 }
 
+pub(crate) fn fence_site<'a>(
+    settings: &'a crate::Settings,
+    repo: &'a crate::Repo,
+    taken_by: Option<&'a crate::TakenBy>,
+    now: jiff::Timestamp,
+) -> Site<'a> {
+    Site {
+        git: Git {
+            limit: settings.git_limit,
+        },
+        gh: &settings.gh,
+        repo,
+        tree: taken_by.map(|taken| taken.checkout.as_path()),
+        now,
+    }
+}
+
+fn hold_fence(setup: &mut Setup<'_>, claim: &Claim) -> Result<Held, Error> {
+    let now = setup.clock.now();
+    fence_site(&setup.settings, &setup.repo, setup.taken_by.as_ref(), now).hold(setup.store, claim)
+}
+
+pub(crate) fn close_fence_pull_request(setup: &Setup<'_>, unit: UnitId, attempt: u32, how: &str) {
+    let closed = tracker::fence_of(setup.store.sql(), unit)
+        .map_err(Error::from)
+        .and_then(|fence| match fence {
+            Some(fence) => fence_site(&setup.settings, &setup.repo, None, setup.clock.now())
+                .close_pull_request(
+                    &fence,
+                    &format!("wf unit {unit} ended without this pull request: {how}"),
+                )
+                .map(|closed| closed.then_some(fence)),
+            None => Ok(None),
+        });
+    match closed {
+        Ok(Some(fence)) => tracing::info!(
+            name: "fence.closed",
+            unit = unit.0,
+            attempt,
+            branch = fence.branch,
+            "fence.closed"
+        ),
+        Ok(None) => {}
+        Err(error) => tracing::warn!(
+            name: "fence.not_closed",
+            unit = unit.0,
+            attempt,
+            why = %error,
+            "fence.not_closed"
+        ),
+    }
+}
+
 fn keep_left_work(
     setup: &Setup<'_>,
     claim: &Claim,
@@ -257,7 +327,7 @@ fn keep_left_work(
     let how = match settle_of(ended) {
         Settle::Finish { note } | Settle::HandedOff { note } => note,
         Settle::Release { reason } | Settle::Escalate { reason } => reason,
-        Settle::SetAside { note } => note,
+        Settle::SetAside { note } | Settle::Drop { note } => note,
         Settle::Suspended { .. } | Settle::Nothing => return Ok(()),
     };
     let git = Git {

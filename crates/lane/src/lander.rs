@@ -380,6 +380,16 @@ fn clear_away(setup: &Setup<'_>, settled: &LanderSettled) {
         }
     }
     let landed = matches!(settled.ended, Ok(Ok(_))) && settled.wrote.is_ok();
+    if let Ok(Ok(landed)) = &settled.ended
+        && settled.wrote.is_ok()
+    {
+        crate::run::close_fence_pull_request(
+            setup,
+            settled.unit,
+            settled.attempt,
+            &format!("landed {}", landed.commit()),
+        );
+    }
     if landed && removed.is_ok() {
         let pinned = candidate_ref(settled.unit, settled.attempt);
         let branch = format!("refs/heads/{}", unit_branch(settled.unit));

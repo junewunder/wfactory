@@ -67,13 +67,18 @@ impl Git {
     }
 
     fn ran_once(&self, dir: &Path, args: &[&str]) -> Result<Ran, ToolError> {
-        let ran = ran_with_limit(
-            Path::new("git"),
-            dir,
-            args,
-            self.limit,
-            &[("GIT_TERMINAL_PROMPT", "0")],
-        )?;
+        self.ran_with(dir, args, &[])
+    }
+
+    pub fn ran_with(
+        &self,
+        dir: &Path,
+        args: &[&str],
+        env: &[(&str, &str)],
+    ) -> Result<Ran, ToolError> {
+        let mut env = env.to_vec();
+        env.push(("GIT_TERMINAL_PROMPT", "0"));
+        let ran = ran_with_limit(Path::new("git"), dir, args, self.limit, &env)?;
         tracing::debug!(name: "git.run", args = args.join(" "), dir = %dir.display(), code = ran.code, "git.run");
         Ok(ran)
     }

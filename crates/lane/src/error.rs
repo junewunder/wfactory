@@ -99,6 +99,30 @@ pub enum Error {
         branch: String,
         checkout: PathBuf,
     },
+    #[error(
+        "the claim on a GitHub issue cannot start from {branch} in {}: it is {ahead} commits ahead of {upstream}, and those would ride into the issue's pull request. Push or move them first, or take the issue from a worktree on a branch of its own",
+        tree.display()
+    )]
+    TreeAheadOfFactory {
+        tree: PathBuf,
+        branch: String,
+        upstream: String,
+        ahead: String,
+    },
+    #[error(
+        "the work tree {} cannot be switched onto {branch}: its head {head} is not in the history of the branch's tip {tip}, so switching would leave its commits behind. Push them to {branch} or move them onto it, then take the unit again",
+        tree.display()
+    )]
+    TreeNotUnderFence {
+        tree: PathBuf,
+        branch: String,
+        head: String,
+        tip: String,
+    },
+    #[error(
+        "the issue's branch {branch} moved {rounds} times while its claim was pushed, or the push kept failing (see fence.push_refused in the log): if the remote refuses pushes, fix that; otherwise the next take tries again"
+    )]
+    FenceKeptMoving { branch: String, rounds: u32 },
     #[error("gh {asked} answered {answer:?}, which is not what was asked for: {why}")]
     GhAnswer {
         asked: String,
