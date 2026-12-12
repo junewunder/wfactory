@@ -1,3 +1,4 @@
+mod branch_lint;
 mod comment_lint;
 mod docs_lint;
 mod files;
@@ -47,6 +48,7 @@ fn check(root: &Path) -> anyhow::Result<()> {
     )?;
     run_cargo(root, &["test", "--workspace"], "cargo test failed")?;
     check_comments(root)?;
+    check_branch_names(root)?;
     check_docs(root)?;
     println!("xtask check: machines diagrams");
     machine_diagrams::check(root)?;
@@ -79,6 +81,19 @@ fn check_comments(root: &Path) -> anyhow::Result<()> {
         eprintln!("{}:{}", comment.path.display(), comment.line);
     }
     bail!(comment_lint::MESSAGE)
+}
+
+fn check_branch_names(root: &Path) -> anyhow::Result<()> {
+    println!("xtask check: branch name lint");
+    let files = files::with_extension(root, "rs")?;
+    let found = branch_lint::scan(root, &files)?;
+    if found.is_empty() {
+        return Ok(());
+    }
+    for built in &found {
+        eprintln!("{}:{}: {}", built.path.display(), built.line, built.found);
+    }
+    bail!(branch_lint::MESSAGE)
 }
 
 fn check_docs(root: &Path) -> anyhow::Result<()> {

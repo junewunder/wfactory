@@ -1,0 +1,772 @@
+use std::path::Path;
+
+use jiff::{SignedDuration, Timestamp};
+use serde::Deserialize;
+use store::Store;
+use tracker::{Claim, Fence, FencePullRequest, Tracker};
+
+use crate::git::{AUTHOR, Git};
+use crate::pull_request::{is_ancestor, open_for};
+use crate::{Error, Gh, Repo};
+
+pub const YOUNG_CLAIM: SignedDuration = SignedDuration::from_mins(15);
+pub const FENCE_ROUNDS: u32 = 3;
+pub const CLAIM_TRAILER: &str = "Wf-Claim";
+pub const CLAIM_BY_TRAILER: &str = "Wf-Claimed-By";
+
+pub(crate) fn start_of(
+    git: &Git,
+    dir: &Path,
+    remote: &str,
+    fence: &Fence,
+) -> Result<String, Error> {
+    let local = format!("refs/heads/{}", fence.branch);
+    let tracking = format!("refs/remotes/{remote}/{}", fence.branch);
+    for candidate in [local, tracking] {
+        let Ok(tip) = git.run(dir, &["rev-parse", "--verify", "--quiet", &candidate]) else {
+            continue;
+        };
+        if is_ancestor(git, dir, &fence.claim, &tip)? {
+            return Ok(tip);
+        }
+    }
+    Ok(fence.claim.clone())
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct ClaimSeen {
+    pub(crate) commit: String,
+    pub(crate) at: Timestamp,
+}
+
+pub(crate) fn newest_claim(
+    git: &Git,
+    dir: &Path,
+    key: &str,
+    tip: &str,
+) -> Result<Option<ClaimSeen>, Error> {
+    let trailer = format!("{CLAIM_TRAILER}: {key}");
+    let grep = format!("--grep={trailer}");
+    let shown = git.run(
+        dir,
+        &[
+            "log",
+            "--fixed-strings",
+            &grep,
+            "--format=%H%x00%ct%x00%B%x1e",
+            tip,
+        ],
+    )?;
+    Ok(shown.split('\u{1e}').find_map(|record| {
+        let mut fields = record.trim_start().splitn(3, '\0');
+        let commit = fields.next()?.trim();
+        let seconds: i64 = fields.next()?.trim().parse().ok()?;
+        let body = fields.next()?;
+        body.lines()
+            .any(|line| line.trim() == trailer)
+            .then(|| ClaimSeen {
+                commit: commit.to_owned(),
+                at: Timestamp::from_second(seconds).unwrap_or(Timestamp::UNIX_EPOCH),
+            })
+    }))
+}
+
+pub(crate) fn holds_at(
+    git: &Git,
+    dir: &Path,
+    key: &str,
+    claim: &str,
+    tip: &str,
+) -> Result<bool, Error> {
+    Ok(newest_claim(git, dir, key, tip)?.is_some_and(|seen| seen.commit == claim))
+}
+
+pub(crate) fn fence_key(fence: &Fence) -> String {
+    fence
+        .key
+        .clone()
+        .unwrap_or_else(|| crate::issue_key(&fence.repo, fence.issue))
+}
+
+pub(crate) fn not_held(key: &str, branch: &str, tip: Option<&str>) -> String {
+    match tip {
+        Some(tip) => format!(
+            "{branch} no longer holds this unit's claim on {key} as its newest: another holder took it over at {tip}, so the unit is dropped with nothing pushed"
+        ),
+        None => format!(
+            "{branch} is gone from the remote, so this unit no longer holds {key}: the unit is dropped with nothing pushed"
+        ),
+    }
+}
+
+pub fn closes_line(repo: &str, number: u64) -> String {
+    format!("Closes {repo}#{number}")
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Held {
+    Held,
+    Lost { why: String },
+    LetGo { why: String },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Closing {
+    pub number: u64,
+    pub url: String,
+    pub head: String,
+    pub opened: Timestamp,
+}
+
+impl Closing {
+    pub fn named(&self, now: Timestamp) -> String {
+        format!(
+            "pull request #{} ({}), opened {} ago from {}",
+            self.number,
+            self.url,
+            age_in_words(now.duration_since(self.opened)),
+            self.head
+        )
+    }
+}
+
+pub fn age_in_words(age: SignedDuration) -> String {
+    let minutes = age.as_mins().max(0);
+    match minutes {
+        0 => String::from("less than a minute"),
+        1 => String::from("1 minute"),
+        2..120 => format!("{minutes} minutes"),
+        120..2880 => format!("{} hours", minutes / 60),
+        _ => format!("{} days", minutes / 1440),
+    }
+}
+
+pub fn held_elsewhere(key: &str, closing: &Closing, now: Timestamp) -> String {
+    format!(
+        "{key} already has an open {} that closes it, so someone is working it: take another issue, or close that pull request to let the issue go",
+        closing.named(now)
+    )
+}
+
+#[derive(Debug, Clone, Copy, Default)]
+pub(crate) struct Ours<'a> {
+    pub(crate) fence: Option<&'a Fence>,
+    pub(crate) closing: Option<u64>,
+}
+
+fn young_claim(key: &str, branch: &str, age: SignedDuration) -> String {
+    format!(
+        "{branch} was claimed for {key} {} ago and has no pull request yet, so its holder is likely between its push and its pull request: it is left alone until its claim is {} old",
+        age_in_words(age),
+        age_in_words(YOUNG_CLAIM)
+    )
+}
+
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Site<'a> {
+    pub(crate) git: Git,
+    pub(crate) gh: &'a Gh,
+    pub(crate) repo: &'a Repo,
+    pub(crate) tree: Option<&'a Path>,
+    pub(crate) now: Timestamp,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ClosingRefs {
+    #[serde(default)]
+    state: String,
+    #[serde(default)]
+    closed_by_pull_requests_references: Vec<ClosingRef>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Looked {
+    pub closed: bool,
+    pub closing: Vec<Closing>,
+}
+
+#[derive(Deserialize)]
+struct ClosingRef {
+    url: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ClosedListed {
+    created_at: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ClosingViewed {
+    number: u64,
+    url: String,
+    state: String,
+    head_ref_name: String,
+    created_at: String,
+}
+
+fn gh_answer(asked: &str, answer: &str, why: impl ToString) -> Error {
+    Error::GhAnswer {
+        asked: asked.to_owned(),
+        answer: answer.to_owned(),
+        why: why.to_string(),
+    }
+}
+
+impl Site<'_> {
+    fn dir(&self) -> &Path {
+        self.tree.unwrap_or(&self.repo.root)
+    }
+
+    fn remote(&self) -> &str {
+        &self.repo.remote
+    }
+
+    fn tracking(&self, branch: &str) -> String {
+        format!("refs/remotes/{}/{branch}", self.remote())
+    }
+
+    pub(crate) fn look(&self, repo: &str, number: u64) -> Result<Looked, Error> {
+        let shown_number = number.to_string();
+        let asked = format!("issue view {number} --json state,closedByPullRequestsReferences");
+        let shown = self.gh.run(
+            &self.repo.root,
+            &[
+                "issue",
+                "view",
+                &shown_number,
+                "--repo",
+                repo,
+                "--json",
+                "state,closedByPullRequestsReferences",
+            ],
+        )?;
+        let refs: ClosingRefs =
+            serde_json::from_str(&shown).map_err(|error| gh_answer(&asked, &shown, error))?;
+        let mut open = Vec::new();
+        for closing in refs.closed_by_pull_requests_references {
+            let asked = format!("pr view {}", closing.url);
+            let shown = self.gh.run(
+                &self.repo.root,
+                &[
+                    "pr",
+                    "view",
+                    &closing.url,
+                    "--json",
+                    "number,url,state,headRefName,createdAt",
+                ],
+            )?;
+            let viewed: ClosingViewed =
+                serde_json::from_str(&shown).map_err(|error| gh_answer(&asked, &shown, error))?;
+            if !viewed.state.eq_ignore_ascii_case("OPEN") {
+                continue;
+            }
+            let opened = viewed
+                .created_at
+                .parse::<Timestamp>()
+                .map_err(|error| gh_answer(&asked, &shown, error))?;
+            open.push(Closing {
+                number: viewed.number,
+                url: viewed.url,
+                head: viewed.head_ref_name,
+                opened,
+            });
+        }
+        Ok(Looked {
+            closed: refs.state.eq_ignore_ascii_case("CLOSED"),
+            closing: open,
+        })
+    }
+
+    pub(crate) fn same_objects_as_the_factory(&self) -> Result<(), Error> {
+        let Some(tree) = self.tree else {
+            return Ok(());
+        };
+        let objects = |dir: &Path| -> Result<String, Error> {
+            let common = self.git.run(
+                dir,
+                &["rev-parse", "--path-format=absolute", "--git-common-dir"],
+            )?;
+            Ok(std::fs::canonicalize(&common)
+                .map_or(common, |path| path.to_string_lossy().into_owned()))
+        };
+        let (tree_objects, factory_objects) = (objects(tree)?, objects(&self.repo.root)?);
+        if tree_objects != factory_objects {
+            return Err(Error::NotTheFactorysObjects {
+                checkout: tree.to_path_buf(),
+                checkout_objects: tree_objects,
+                factory: self.repo.root.clone(),
+                factory_objects,
+            });
+        }
+        Ok(())
+    }
+
+    pub(crate) fn base(&self, key: &str) -> Result<String, Error> {
+        let git = self.git;
+        git.run(&self.repo.root, &["fetch", "-q", self.remote()])?;
+        let upstream = format!("{}/{}", self.remote(), self.repo.branch);
+        let Some(tree) = self.tree else {
+            return Ok(git.run(&self.repo.root, &["rev-parse", &upstream])?);
+        };
+        let branch = git.run(tree, &["rev-parse", "--abbrev-ref", "HEAD"])?;
+        if branch == self.repo.branch {
+            let ahead = git.run(tree, &["rev-list", "--count", &format!("{upstream}..HEAD")])?;
+            if ahead != "0" {
+                return Err(Error::TreeAheadOfFactory {
+                    tree: tree.to_path_buf(),
+                    branch,
+                    upstream,
+                    ahead,
+                });
+            }
+        }
+        let since = format!("{upstream}..HEAD");
+        let shown = git.run(tree, &["log", "--format=%H%x00%B%x1e", &since])?;
+        let prefix = format!("{CLAIM_TRAILER}: ");
+        for record in shown.split('\u{1e}') {
+            let Some((commit, body)) = record.trim_start().split_once('\0') else {
+                continue;
+            };
+            let other = body
+                .lines()
+                .filter_map(|line| line.trim().strip_prefix(&prefix))
+                .find(|claimed| *claimed != key);
+            if let Some(other) = other {
+                return Err(Error::TreeHoldsAnotherClaim {
+                    tree: tree.to_path_buf(),
+                    commit: commit.trim().to_owned(),
+                    other: other.to_owned(),
+                    upstream,
+                });
+            }
+        }
+        Ok(git.head(tree)?)
+    }
+
+    pub(crate) fn claim_commit(
+        &self,
+        key: &str,
+        holder: &str,
+        base: &str,
+    ) -> Result<String, Error> {
+        let message = format!(
+            "Take {}\n\nThis empty commit is wf's claim on the issue: the branch whose history holds it holds the issue, and the draft pull request from that branch says so.\n\n{CLAIM_TRAILER}: {key}\n{CLAIM_BY_TRAILER}: {holder} {}",
+            key.trim_start_matches(crate::GITHUB_KEY_PREFIX),
+            uuid::Uuid::now_v7().simple()
+        );
+        let date = format!("@{} +0000", self.now.as_second());
+        let tree = format!("{base}^{{tree}}");
+        let mut args: Vec<&str> = AUTHOR.to_vec();
+        args.extend(["commit-tree", &tree, "-p", base, "-m", &message]);
+        let env = [
+            ("GIT_AUTHOR_DATE", date.as_str()),
+            ("GIT_COMMITTER_DATE", date.as_str()),
+        ];
+        let ran = self.git.ran_with(self.dir(), &args, &env)?;
+        if ran.code != Some(0) {
+            return Err(crate::git::failed(self.dir(), &args, &ran).into());
+        }
+        Ok(ran.stdout.trim().to_owned())
+    }
+
+    fn remote_tip(&self, branch: &str) -> Result<Option<String>, Error> {
+        let listed = self.git.run(
+            self.dir(),
+            &["ls-remote", self.remote(), &format!("refs/heads/{branch}")],
+        )?;
+        Ok(listed.split_whitespace().next().map(str::to_owned))
+    }
+
+    fn fetch_tip(&self, branch: &str) -> Result<String, Error> {
+        let tracking = self.tracking(branch);
+        let refspec = format!("+refs/heads/{branch}:{tracking}");
+        self.git
+            .run(self.dir(), &["fetch", "-q", self.remote(), &refspec])?;
+        Ok(self.git.run(self.dir(), &["rev-parse", &tracking])?)
+    }
+
+    fn claimed_at(&self, key: &str, tip: &str) -> Result<Timestamp, Error> {
+        if let Some(seen) = newest_claim(&self.git, self.dir(), key, tip)? {
+            return Ok(seen.at);
+        }
+        let seconds = self
+            .git
+            .run(self.dir(), &["log", "-1", "--format=%ct", tip])?;
+        Ok(seconds
+            .trim()
+            .parse()
+            .ok()
+            .and_then(|seconds| Timestamp::from_second(seconds).ok())
+            .unwrap_or(Timestamp::UNIX_EPOCH))
+    }
+
+    pub(crate) fn remote_tip_fetched(&self, branch: &str) -> Result<Option<String>, Error> {
+        if self.remote_tip(branch)?.is_none() {
+            return Ok(None);
+        }
+        Ok(Some(self.fetch_tip(branch)?))
+    }
+
+    fn holds(&self, key: &str, fence: &Fence) -> Result<Result<String, String>, Error> {
+        let tip = self.remote_tip_fetched(&fence.branch)?;
+        Ok(match tip {
+            Some(tip) if holds_at(&self.git, self.dir(), key, &fence.claim, &tip)? => Ok(tip),
+            tip => Err(not_held(key, &fence.branch, tip.as_deref())),
+        })
+    }
+
+    pub(crate) fn branch_held_elsewhere(
+        &self,
+        key: &str,
+        branch: &str,
+        ours: &Ours,
+    ) -> Result<Option<String>, Error> {
+        let Some(tip) = self.remote_tip_fetched(branch)? else {
+            return Ok(None);
+        };
+        let newest = newest_claim(&self.git, self.dir(), key, &tip)?;
+        if let (Some(fence), Some(seen)) = (ours.fence, &newest)
+            && fence.claim == seen.commit
+        {
+            return Ok(None);
+        }
+        if let Some(open) = open_for(self.gh, &self.repo.root, branch)? {
+            let recorded = ours
+                .fence
+                .and_then(|fence| fence.pull_request.as_ref())
+                .is_some_and(|recorded| recorded.number == open.number);
+            let closes_here = newest.is_none() && ours.closing == Some(open.number);
+            if recorded || closes_here {
+                return Ok(None);
+            }
+            return Ok(Some(format!(
+                "{branch} has an open pull request #{} ({}) that is not this unit's, so the branch holds someone else's work on {key}: take another issue, or close that pull request to let the issue go",
+                open.number, open.url
+            )));
+        }
+        if let Some(seen) = newest {
+            let age = self.now.duration_since(seen.at);
+            if age < YOUNG_CLAIM && !self.had_its_pull_request(branch, seen.at)? {
+                return Ok(Some(young_claim(key, branch, age)));
+            }
+        }
+        Ok(None)
+    }
+
+    fn had_its_pull_request(&self, branch: &str, claimed_at: Timestamp) -> Result<bool, Error> {
+        let asked = format!("pr list --head {branch} --state closed");
+        let shown = self.gh.run(
+            &self.repo.root,
+            &[
+                "pr",
+                "list",
+                "--head",
+                branch,
+                "--state",
+                "closed",
+                "--json",
+                "number,createdAt",
+            ],
+        )?;
+        let closed: Vec<ClosedListed> =
+            serde_json::from_str(&shown).map_err(|error| gh_answer(&asked, &shown, error))?;
+        for listed in closed {
+            let opened = listed
+                .created_at
+                .parse::<Timestamp>()
+                .map_err(|error| gh_answer(&asked, &shown, error))?;
+            if opened > claimed_at {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
+    fn push(&self, claim: &str, branch: &str, lease_on: Option<&str>) -> Result<bool, Error> {
+        let lease = format!(
+            "--force-with-lease=refs/heads/{branch}:{}",
+            lease_on.unwrap_or_default()
+        );
+        let refspec = format!("{claim}:refs/heads/{branch}");
+        let args = ["push", "-q", &lease, self.remote(), &refspec];
+        let ran = self.git.ran(self.dir(), &args)?;
+        if ran.code != Some(0) {
+            tracing::info!(
+                name: "fence.push_refused",
+                branch,
+                claim,
+                lease = lease_on.unwrap_or_default(),
+                why = ran.stderr.trim(),
+                "fence.push_refused"
+            );
+        }
+        Ok(ran.code == Some(0))
+    }
+
+    pub(crate) fn push_fence(&self, key: &str, fence: &Fence) -> Result<Held, Error> {
+        let branch = &fence.branch;
+        for _ in 0..FENCE_ROUNDS {
+            let Some(tip) = self.remote_tip(branch)? else {
+                if self.push(&fence.claim, branch, None)? {
+                    self.fetch_tip(branch)?;
+                    return Ok(Held::Held);
+                }
+                continue;
+            };
+            let tip = {
+                let fetched = self.fetch_tip(branch)?;
+                if fetched == tip { tip } else { fetched }
+            };
+            if holds_at(&self.git, self.dir(), key, &fence.claim, &tip)? {
+                return Ok(Held::Held);
+            }
+            if is_ancestor(&self.git, self.dir(), &tip, &fence.claim)? {
+                if self.push(&fence.claim, branch, Some(&tip))? {
+                    self.fetch_tip(branch)?;
+                    tracing::info!(
+                        name: "fence.extended",
+                        unit = fence.unit.0,
+                        branch,
+                        from = tip,
+                        claim = fence.claim,
+                        "fence.extended"
+                    );
+                    return Ok(Held::Held);
+                }
+                continue;
+            }
+            if let Some(open) = open_for(self.gh, &self.repo.root, branch)? {
+                return Ok(Held::Lost {
+                    why: format!(
+                        "{branch} is held for {key} by another holder's claim, and its open pull request #{} ({}) says so: the unit is dropped, and the issue is taken again once that pull request is closed",
+                        open.number, open.url
+                    ),
+                });
+            }
+            let claimed_at = self.claimed_at(key, &tip)?;
+            let age = self.now.duration_since(claimed_at);
+            if age < YOUNG_CLAIM && !self.had_its_pull_request(branch, claimed_at)? {
+                return Ok(Held::Lost {
+                    why: young_claim(key, branch, age),
+                });
+            }
+            if self.push(&fence.claim, branch, Some(&tip))? {
+                self.fetch_tip(branch)?;
+                tracing::info!(
+                    name: "fence.taken_over",
+                    unit = fence.unit.0,
+                    branch,
+                    from = tip,
+                    claim = fence.claim,
+                    "fence.taken_over"
+                );
+                return Ok(Held::Held);
+            }
+        }
+        Err(Error::FenceKeptMoving {
+            branch: branch.clone(),
+            rounds: FENCE_ROUNDS,
+        })
+    }
+
+    pub(crate) fn open_draft(
+        &self,
+        key: &str,
+        fence: &Fence,
+        title: &str,
+    ) -> Result<Result<FencePullRequest, String>, Error> {
+        let root = &self.repo.root;
+        if let Some(open) = open_for(self.gh, root, &fence.branch)? {
+            if let Err(why) = self.holds(key, fence)? {
+                return Ok(Err(why));
+            }
+            return Ok(Ok(FencePullRequest {
+                number: open.number,
+                url: open.url,
+            }));
+        }
+        let body = format!(
+            "{}\n\nwf took this issue: while this draft is open, no other machine's lane or session takes it. Closing it lets the issue go.",
+            closes_line(&fence.repo, fence.issue)
+        );
+        self.gh.run(
+            root,
+            &[
+                "pr",
+                "create",
+                "--draft",
+                "--head",
+                &fence.branch,
+                "--base",
+                &self.repo.branch,
+                "--title",
+                title,
+                "--body",
+                &body,
+            ],
+        )?;
+        let open = open_for(self.gh, root, &fence.branch)?.ok_or_else(|| {
+            gh_answer(
+                &format!("pr list --head {}", fence.branch),
+                "[]",
+                "no open pull request right after gh pr create made one",
+            )
+        })?;
+        if let Err(why) = self.holds(key, fence)? {
+            return Ok(Err(why));
+        }
+        Ok(Ok(FencePullRequest {
+            number: open.number,
+            url: open.url,
+        }))
+    }
+
+    pub(crate) fn tree_under(&self, branch: &str, tip: &str) -> Result<(), Error> {
+        let Some(tree) = self.tree else {
+            return Ok(());
+        };
+        let head = self.git.head(tree)?;
+        if head != tip && !is_ancestor(&self.git, tree, &head, tip)? {
+            return Err(Error::TreeNotUnderFence {
+                tree: tree.to_path_buf(),
+                branch: branch.to_owned(),
+                head,
+                tip: tip.to_owned(),
+            });
+        }
+        Ok(())
+    }
+
+    pub(crate) fn switch_tree(&self, fence: &Fence) -> Result<(), Error> {
+        let Some(tree) = self.tree else {
+            return Ok(());
+        };
+        let git = self.git;
+        let branch = &fence.branch;
+        if git.run(tree, &["rev-parse", "--abbrev-ref", "HEAD"])? == *branch {
+            return Ok(());
+        }
+        self.fetch_tip(branch)?;
+        let tip = start_of(&git, tree, self.remote(), fence)?;
+        let head = git.head(tree)?;
+        if head != tip && !is_ancestor(&git, tree, &head, &tip)? {
+            return Err(Error::TreeNotUnderFence {
+                tree: tree.to_path_buf(),
+                branch: branch.clone(),
+                head,
+                tip,
+            });
+        }
+        git.run(tree, &["switch", "-q", "-C", branch, &tip])?;
+        let upstream = format!("{}/{branch}", self.remote());
+        git.run(tree, &["branch", "-q", "--set-upstream-to", &upstream])?;
+        tracing::info!(
+            name: "fence.tree_switched",
+            unit = fence.unit.0,
+            tree = %tree.display(),
+            branch,
+            from = head,
+            "fence.tree_switched"
+        );
+        Ok(())
+    }
+
+    pub(crate) fn hold(&self, store: &mut Store, claim: &Claim) -> Result<Held, Error> {
+        let unit = &claim.unit;
+        let Some(fence) = tracker::fence_of(store.sql(), unit.id)? else {
+            return Ok(Held::Held);
+        };
+        let key = fence_key(&fence);
+        let span = tracing::info_span!(
+            "fence",
+            unit = unit.id.0,
+            attempt = claim.attempt,
+            key,
+            branch = fence.branch
+        );
+        let _entered = span.enter();
+        if let Some(recorded) = &fence.pull_request {
+            let viewed = self.gh.view(&self.repo.root, recorded.number)?;
+            if viewed.state.eq_ignore_ascii_case("MERGED") {
+                return Ok(Held::Held);
+            }
+            if let Err(why) = self.holds(&key, &fence)? {
+                return Ok(Held::Lost { why });
+            }
+            if viewed.state.eq_ignore_ascii_case("CLOSED") {
+                return Ok(Held::LetGo {
+                    why: format!(
+                        "pull request {}, which held {key}, was closed, and closing it lets the issue go",
+                        recorded.url
+                    ),
+                });
+            }
+            self.switch_tree(&fence)?;
+            return Ok(Held::Held);
+        }
+        let elsewhere: Vec<Closing> = self
+            .look(&fence.repo, fence.issue)?
+            .closing
+            .into_iter()
+            .filter(|closing| closing.head != fence.branch)
+            .collect();
+        if let Some(closing) = elsewhere.first() {
+            return Ok(Held::Lost {
+                why: held_elsewhere(&key, closing, self.now),
+            });
+        }
+        match self.push_fence(&key, &fence)? {
+            Held::Held => {}
+            lost => return Ok(lost),
+        }
+        let opened = match self.open_draft(&key, &fence, &unit.title)? {
+            Ok(opened) => opened,
+            Err(why) => return Ok(Held::Lost { why }),
+        };
+        Tracker::new(store).fence_opened(unit.id, claim.attempt, &opened)?;
+        self.switch_tree(&fence)?;
+        Ok(Held::Held)
+    }
+
+    pub(crate) fn close_pull_request(
+        &self,
+        key: &str,
+        fence: &Fence,
+        why: &str,
+    ) -> Result<bool, Error> {
+        let Some(recorded) = &fence.pull_request else {
+            return Ok(false);
+        };
+        if self.holds(key, fence)?.is_err() {
+            return Ok(false);
+        }
+        let viewed = self.gh.view(&self.repo.root, recorded.number)?;
+        if !viewed.state.eq_ignore_ascii_case("OPEN") {
+            return Ok(false);
+        }
+        let number = recorded.number.to_string();
+        self.gh
+            .run(&self.repo.root, &["pr", "close", &number, "--comment", why])?;
+        Ok(true)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use jiff::SignedDuration;
+
+    use super::age_in_words;
+
+    #[test]
+    fn an_age_is_said_in_the_unit_a_person_would_use() {
+        let said = |minutes: i64| age_in_words(SignedDuration::from_mins(minutes));
+        assert_eq!(said(0), "less than a minute");
+        assert_eq!(said(1), "1 minute");
+        assert_eq!(said(42), "42 minutes");
+        assert_eq!(said(185), "3 hours");
+        assert_eq!(said(4 * 1440 + 5), "4 days");
+    }
+}

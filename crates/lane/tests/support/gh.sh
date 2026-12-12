@@ -2,6 +2,12 @@
 set -euo pipefail
 S="$FAKE_GH_STATE"
 O="$FAKE_GH_ORIGIN"
+before="$S/before-${1:-}-${2:-}"
+if [ -x "$before" ] && mv "$before" "$before.ran" 2>/dev/null; then
+    "$before.ran" >&2
+fi
+exec 9>>"$S/lock"
+flock 9
 echo "$*" >> "$S/calls"
 command="$1 $2"
 shift 2
@@ -18,14 +24,18 @@ mergeable_of() {
 }
 or_empty() { if [ -f "$1" ]; then cat "$1"; else echo '[]'; fi; }
 checks_of() { if [ -f "$S/pr/$1/checks.$2" ]; then cat "$S/pr/$1/checks.$2"; else or_empty "$S/checks"; fi; }
-head_flag() {
+flag() {
+    name="$1"
+    shift
     while [ $# -gt 0 ]; do
-        case "$1" in
-            --head) echo "$2"; return ;;
-            *) shift ;;
-        esac
+        if [ "$1" = "$name" ]; then echo "$2"; return; fi
+        shift
     done
 }
+head_flag() { flag --head "$@"; }
+number_of() { echo "${1##*/}"; }
+now_iso() { if [ -f "$S/now" ]; then cat "$S/now"; else date -u +%Y-%m-%dT%H:%M:%SZ; fi; }
+draft_of() { if [ -f "$S/pr/$1/draft" ]; then echo true; else echo false; fi; }
 
 case "$command" in
 "pr list")
@@ -34,32 +44,78 @@ case "$command" in
     for dir in "$S"/pr/*/; do
         [ -d "$dir" ] || continue
         n=$(basename "$dir")
-        if [ "$(cat "$dir/branch")" = "$branch" ] && [ "$(cat "$dir/state")" = OPEN ]; then
-            out="{\"number\":$n,\"url\":\"$(url "$n")\"}"
-        fi
+        if [ "$(cat "$dir/branch")" != "$branch" ]; then continue; fi
+        state=$(cat "$dir/state")
+        wanted=$(flag --state "$@")
+        if [ "${wanted:-open}" = open ] && [ "$state" != OPEN ]; then continue; fi
+        if [ "$wanted" = closed ] && [ "$state" = OPEN ]; then continue; fi
+        [ -n "$out" ] && out="$out,"
+        out="$out{\"number\":$n,\"url\":\"$(url "$n")\",\"isDraft\":$(draft_of "$n"),\"createdAt\":\"$(cat "$dir/created" 2>/dev/null || now_iso)\"}"
     done
     echo "[$out]"
     ;;
 "pr create")
     branch=$(head_flag "$@")
+    git --git-dir="$O" rev-parse --verify --quiet "refs/heads/$branch" >/dev/null || {
+        echo "pull request create failed: head branch $branch does not exist" >&2
+        exit 1
+    }
+    for dir in "$S"/pr/*/; do
+        [ -d "$dir" ] || continue
+        if [ "$(cat "$dir/branch")" = "$branch" ] && [ "$(cat "$dir/state")" = OPEN ]; then
+            echo "a pull request for branch \"$branch\" already exists" >&2
+            exit 1
+        fi
+    done
     mkdir -p "$S/pr"
     n=$(( $(find "$S/pr" -mindepth 1 -maxdepth 1 -type d | wc -l) + 1 ))
     mkdir "$S/pr/$n"
     echo "$branch" > "$S/pr/$n/branch"
     echo OPEN > "$S/pr/$n/state"
     : > "$S/pr/$n/merge_commit"
+    flag --body "$@" > "$S/pr/$n/body"
+    now_iso > "$S/pr/$n/created"
+    for arg in "$@"; do if [ "$arg" = --draft ]; then : > "$S/pr/$n/draft"; fi; done
     url "$n"
     ;;
+"pr edit")
+    n=$(number_of "$1")
+    shift
+    body=$(flag --body "$@")
+    if [ -n "$body" ]; then printf '%s\n' "$body" > "$S/pr/$n/body"; fi
+    ;;
+"pr ready")
+    rm -f "$S/pr/$(number_of "$1")/draft"
+    ;;
+"issue view")
+    issue="$1"
+    shift
+    repo=$(flag --repo "$@")
+    out=""
+    for dir in "$S"/pr/*/; do
+        [ -d "$dir" ] || continue
+        n=$(basename "$dir")
+        [ "$(cat "$dir/state")" = OPEN ] || continue
+        if grep -qx "Closes $repo#$issue" "$dir/body" 2>/dev/null; then
+            [ -n "$out" ] && out="$out,"
+            out="$out{\"number\":$n,\"url\":\"$(url "$n")\"}"
+        fi
+    done
+    state=OPEN
+    if [ -f "$S/closed_issues" ] && grep -qx "$issue" "$S/closed_issues"; then state=CLOSED; fi
+    echo "{\"state\":\"$state\",\"closedByPullRequestsReferences\":[$out]}"
+    ;;
 "pr view")
-    n="$1"
+    n=$(number_of "$1")
     d="$S/pr/$n"
     [ -d "$d" ] || { echo "no pull request $n" >&2; exit 1; }
     head=$(head_of "$n")
     merged=$(cat "$d/merge_commit")
     if [ -n "$merged" ]; then merge_json="{\"oid\":\"$merged\"}"; else merge_json=null; fi
-    printf '{"number":%s,"url":"%s","state":"%s","mergeCommit":%s,"headRefOid":"%s","mergeable":"%s","statusCheckRollup":%s,"reviews":%s,"comments":%s}\n' \
+    printf '{"number":%s,"url":"%s","state":"%s","mergeCommit":%s,"headRefOid":"%s","mergeable":"%s","statusCheckRollup":%s,"reviews":%s,"comments":%s,"headRefName":"%s","createdAt":"%s","isDraft":%s}\n' \
         "$n" "$(url "$n")" "$(cat "$d/state")" "$merge_json" "$head" "$(mergeable_of "$n")" \
-        "$(checks_of "$n" "$head")" "$(or_empty "$d/reviews")" "$(or_empty "$d/comments")"
+        "$(checks_of "$n" "$head")" "$(or_empty "$d/reviews")" "$(or_empty "$d/comments")" \
+        "$(cat "$d/branch")" "$(cat "$d/created" 2>/dev/null || now_iso)" "$(draft_of "$n")"
     ;;
 "pr merge")
     n="$1"
@@ -75,6 +131,7 @@ case "$command" in
         esac
     done
     [ "$(cat "$d/state")" = OPEN ] || { echo "pull request $n is not open" >&2; exit 1; }
+    [ -f "$d/draft" ] && { echo "Pull request #$n is still a draft" >&2; exit 1; }
     head=$(head_of "$n")
     if [ -n "$match" ] && [ "$match" != "$head" ]; then
         echo "the head of pull request $n moved" >&2
@@ -102,7 +159,7 @@ case "$command" in
     rm -rf "$work"
     ;;
 "pr close")
-    echo CLOSED > "$S/pr/$1/state"
+    echo CLOSED > "$S/pr/$(number_of "$1")/state"
     ;;
 "run view")
     if [ -f "$S/log" ]; then cat "$S/log"; fi

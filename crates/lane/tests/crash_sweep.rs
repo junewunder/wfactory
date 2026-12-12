@@ -434,7 +434,10 @@ fn sessionless_laws(harness: &Harness, remote_before: &World) -> Result<(), Stri
     if found.commits != remote_before.commits || found.tree != remote_before.tree {
         return Err(String::from("something landed on the remote"));
     }
-    let built = support::git(&harness.root, &["show", &format!("wf/unit-1:{BUILT}")]);
+    let built = support::git(
+        &harness.root,
+        &["show", &format!("{}:{BUILT}", harness.branch(1))],
+    );
     if built != "built" {
         return Err(format!("the unit's branch holds {built:?}, not the build"));
     }

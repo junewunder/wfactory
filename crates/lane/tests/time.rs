@@ -70,11 +70,17 @@ fn a_session_silent_for_30_minutes_with_no_call_open_is_stopped_as_silent_and_it
     let stopped_at = minutes_since(&harness, start);
     assert!((30..=32).contains(&stopped_at), "stopped at {stopped_at}m");
     assert_eq!(
-        support::git(&harness.root, &["show", "wf/unit-1:half.txt"]),
+        support::git(
+            &harness.root,
+            &["show", &format!("{}:half.txt", harness.branch(1))]
+        ),
         "half"
     );
     assert_eq!(
-        support::git(&harness.root, &["log", "-1", "--format=%B", "wf/unit-1"]),
+        support::git(
+            &harness.root,
+            &["log", "-1", "--format=%B", &harness.branch(1)]
+        ),
         "unit 1: fix the greeting\n\nWork left by attempt 1, whose session ended silent."
     );
 }

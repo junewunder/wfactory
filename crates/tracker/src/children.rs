@@ -151,7 +151,7 @@ pub fn file_child(
             });
         }
     }
-    let id = insert_unit(conn, &new, None, now)?;
+    let id = insert_unit(conn, &new, None, crate::branches::NamedBy::Store, now)?;
     log_added(id, &new, None);
     tracing::info!(
         name: "unit.filed",

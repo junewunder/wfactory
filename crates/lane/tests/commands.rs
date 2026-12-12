@@ -141,20 +141,26 @@ fn a_program_that_finishes_with_a_changed_tree_keeps_the_change_on_its_branch_an
         "nothing is pushed to the remote"
     );
     assert_eq!(
-        support::git(&harness.root, &["show", &format!("wf/unit-1:{BUILT}")]),
+        support::git(
+            &harness.root,
+            &["show", &format!("{}:{BUILT}", harness.branch(1))]
+        ),
         "built"
     );
     assert_eq!(
         support::git(
             &harness.root,
-            &["log", "-1", "--format=%s%n%n%b", "wf/unit-1"]
+            &["log", "-1", "--format=%s%n%n%b", &harness.branch(1)]
         ),
         "unit 1: build the site\n\nWork left by attempt 1, whose program ended (finished: build exit 0)."
     );
     let mut store = harness.store();
     lane::tidy(&mut harness.setup(&mut store, &harness.worker)).unwrap();
     assert_eq!(
-        support::git(&harness.root, &["show", &format!("wf/unit-1:{BUILT}")]),
+        support::git(
+            &harness.root,
+            &["show", &format!("{}:{BUILT}", harness.branch(1))]
+        ),
         "built",
         "tidy keeps a done unit's branch that holds work the remote lacks"
     );
@@ -244,11 +250,17 @@ fn work_a_run_left_is_kept_on_the_branch_whatever_way_the_program_ends() {
     assert_eq!(settled[0].outcome_name(), "cant");
     assert_eq!(unit(&harness).state, State::Stuck);
     assert_eq!(
-        support::git(&harness.root, &["show", &format!("wf/unit-1:{BUILT}")]),
+        support::git(
+            &harness.root,
+            &["show", &format!("{}:{BUILT}", harness.branch(1))]
+        ),
         "built"
     );
     assert_eq!(
-        support::git(&harness.root, &["log", "-1", "--format=%b", "wf/unit-1"]),
+        support::git(
+            &harness.root,
+            &["log", "-1", "--format=%b", &harness.branch(1)]
+        ),
         "Work left by attempt 1, whose program ended (can't: the upload server is down)."
     );
 }
@@ -285,7 +297,10 @@ fn a_tree_whose_left_work_cannot_be_committed_is_kept_for_tidy_and_the_unit_rele
     lane::tidy(&mut harness.setup(&mut store, &harness.worker)).unwrap();
     assert!(!tree.exists());
     assert_eq!(
-        support::git(&harness.root, &["show", &format!("wf/unit-1:{BUILT}")]),
+        support::git(
+            &harness.root,
+            &["show", &format!("{}:{BUILT}", harness.branch(1))]
+        ),
         "built"
     );
 }

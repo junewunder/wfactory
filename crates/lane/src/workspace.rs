@@ -7,9 +7,10 @@ use crate::git::Git;
 use crate::land::Refusal;
 use crate::work::work_tree_of;
 use crate::{
-    Cx, Error, PrepareTree, Stop, TREES_LOCK, base_tree, kept_dir, landing_tree, unit_branch,
-    work_tree,
+    Cx, Error, PrepareTree, Stop, TREES_LOCK, WORK_DIR, base_tree, kept_dir, landing_tree,
+    unit_branch, work_tree,
 };
+use tracker::UnitId;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Workspace {
@@ -258,6 +259,85 @@ impl Cx<'_> {
         Ok(())
     }
 
+    fn present(&self, git: &Git, commit: &str) -> Result<(), Error> {
+        let present = git
+            .ran(
+                &self.repo.root,
+                &["cat-file", "-e", &format!("{commit}^{{commit}}")],
+            )?
+            .code
+            == Some(0);
+        if present {
+            return Ok(());
+        }
+        Err(Error::StartMissing {
+            unit: self.unit.id,
+            commit: commit.to_owned(),
+        })
+    }
+
+    fn keep_on(&self, git: &Git, branch: &str, start: &str, kept: &str) -> Result<String, Error> {
+        let root = &self.repo.root;
+        let merged = git.ran(root, &["merge-tree", "--write-tree", start, kept])?;
+        let (tree, merged) = match merged.code {
+            Some(0) => (
+                merged
+                    .stdout
+                    .lines()
+                    .next()
+                    .unwrap_or_default()
+                    .trim()
+                    .to_owned(),
+                true,
+            ),
+            Some(1) => (
+                git.run(root, &["rev-parse", &format!("{start}^{{tree}}")])?,
+                false,
+            ),
+            _ => {
+                return Err(crate::git::failed(
+                    root,
+                    &["merge-tree", "--write-tree", start, kept],
+                    &merged,
+                )
+                .into());
+            }
+        };
+        let how = if merged {
+            "merged in"
+        } else {
+            "kept in history only, since it conflicts with the claim's branch"
+        };
+        let message = format!(
+            "{}\n\nWork left on {branch} at {kept}, kept when attempt {} took the branch: {how}.",
+            self.commit_subject(),
+            self.attempt
+        );
+        let mut args: Vec<&str> = crate::git::AUTHOR.to_vec();
+        args.extend([
+            "commit-tree",
+            &tree,
+            "-p",
+            start,
+            "-p",
+            kept,
+            "-m",
+            &message,
+        ]);
+        let commit = git.run(root, &args)?;
+        tracing::info!(
+            name: "workspace.work_kept",
+            unit = self.unit.id.0,
+            attempt = self.attempt,
+            branch,
+            kept,
+            merged,
+            commit,
+            "workspace.work_kept"
+        );
+        Ok(commit)
+    }
+
     fn make_workspace(
         &self,
         resuming: bool,
@@ -266,7 +346,7 @@ impl Cx<'_> {
     ) -> Result<Workspace, Error> {
         let git = self.git();
         let root = &self.repo.root;
-        let branch = unit_branch(self.unit.id);
+        let branch = unit_branch(self.store, self.unit.id)?;
         let path = work_tree(self.state_dir, self.unit.id, self.attempt);
         let upstream = format!("{}/{}", self.repo.remote, self.repo.branch);
         if resuming && on_branch(&git, &path, &branch) {
@@ -283,12 +363,21 @@ impl Cx<'_> {
         let local = format!("refs/heads/{branch}");
         let trees = hold_trees(self.state_dir)?;
         git.run(root, &["worktree", "prune"])?;
+        let own_trees = self.state_dir.join(WORK_DIR);
         for holder in holders(
             &git.run(root, &["worktree", "list", "--porcelain"])?,
             &local,
         ) {
-            self.keep_work_left_in(&trees, &git, Path::new(&holder))?;
-            git.run(root, &["worktree", "remove", "--force", &holder])?;
+            let holder = Path::new(&holder);
+            if holder.starts_with(&own_trees) {
+                self.keep_work_left_in(&trees, &git, holder)?;
+                git.run(
+                    root,
+                    &["worktree", "remove", "--force", &holder.to_string_lossy()],
+                )?;
+            } else {
+                let_go_of_the_branch(&git, holder, &branch, self.unit.id)?;
+            }
         }
         match start {
             Some(commit) => {
@@ -299,19 +388,28 @@ impl Cx<'_> {
                     .ran(root, &["rev-parse", "--verify", "--quiet", &local])?
                     .code
                     == Some(0);
+                let fenced = tracker::fence_of(self.store.sql(), self.unit.id)?;
                 match starts_from {
+                    _ if let Some(fence) = fenced => {
+                        let mut start =
+                            crate::fence::start_of(&git, root, &self.repo.remote, &fence)?;
+                        let mut keep = Vec::new();
+                        if exists {
+                            keep.push(git.run(root, &["rev-parse", &local])?);
+                        } else if let Some(commit) = starts_from {
+                            self.present(&git, commit)?;
+                            keep.push(commit.to_owned());
+                        }
+                        for kept in keep {
+                            if !crate::pull_request::is_ancestor(&git, root, &kept, &start)? {
+                                start = self.keep_on(&git, &branch, &start, &kept)?;
+                            }
+                        }
+                        git.run(root, &["branch", "-f", &branch, &start])?;
+                    }
                     _ if exists => {}
                     Some(commit) => {
-                        let present = git
-                            .ran(root, &["cat-file", "-e", &format!("{commit}^{{commit}}")])?
-                            .code
-                            == Some(0);
-                        if !present {
-                            return Err(Error::StartMissing {
-                                unit: self.unit.id,
-                                commit: commit.to_owned(),
-                            });
-                        }
+                        self.present(&git, commit)?;
                         git.run(root, &["branch", &branch, commit])?;
                     }
                     None => {
@@ -355,6 +453,28 @@ pub(crate) fn is_work_tree_root(git: &Git, path: &Path) -> bool {
         return false;
     };
     std::fs::canonicalize(top).is_ok_and(|top| top == path)
+}
+
+pub(crate) fn let_go_of_the_branch(
+    git: &Git,
+    tree: &Path,
+    branch: &str,
+    unit: UnitId,
+) -> Result<bool, Error> {
+    if !on_branch(git, tree, branch) {
+        return Ok(false);
+    }
+    let head = git.head(tree)?;
+    git.run(tree, &["switch", "-q", "--detach"])?;
+    tracing::info!(
+        name: "branch.let_go",
+        unit = unit.0,
+        tree = %tree.display(),
+        branch,
+        head,
+        "branch.let_go"
+    );
+    Ok(true)
 }
 
 fn on_branch(git: &Git, path: &Path, branch: &str) -> bool {
@@ -440,7 +560,7 @@ mod tests {
 
     #[test]
     fn only_work_trees_on_the_branch_hold_it() {
-        let porcelain = "worktree /repo\nHEAD 1\nbranch refs/heads/main\n\nworktree /w/a1\nHEAD 2\nbranch refs/heads/wf/unit-1\n\nworktree /w/other\nHEAD 3\nbranch refs/heads/wf/unit-12\n\nworktree /w/detached\nHEAD 4\ndetached\n";
-        assert_eq!(holders(porcelain, "refs/heads/wf/unit-1"), vec!["/w/a1"]);
+        let porcelain = "worktree /repo\nHEAD 1\nbranch refs/heads/main\n\nworktree /w/a1\nHEAD 2\nbranch refs/heads/topic-1\n\nworktree /w/other\nHEAD 3\nbranch refs/heads/topic-12\n\nworktree /w/detached\nHEAD 4\ndetached\n";
+        assert_eq!(holders(porcelain, "refs/heads/topic-1"), vec!["/w/a1"]);
     }
 }

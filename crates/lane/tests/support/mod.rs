@@ -181,6 +181,15 @@ impl Harness {
         Store::open(&self.db, Uuid::from_u128(STORE_ID)).unwrap()
     }
 
+    pub fn store_branch(&self, unit: i64) -> String {
+        let tag = tracker::branch_tag(self.store().sql()).unwrap();
+        tracker::branch_in_store(&tag, tracker::UnitId(unit))
+    }
+
+    pub fn branch(&self, unit: i64) -> String {
+        lane::unit_branch(&self.store(), tracker::UnitId(unit)).unwrap()
+    }
+
     pub fn sql(&self) -> rusqlite::Connection {
         rusqlite::Connection::open(&self.db).unwrap()
     }

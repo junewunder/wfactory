@@ -164,7 +164,10 @@ fn a_session_starts_a_job_and_submits_waits_and_its_unit_waits_while_the_lane_wo
         "every other job of the session was stopped with it"
     );
     assert_eq!(
-        support::git(&harness.root, &["show", "wf/unit-1:plan.txt"]),
+        support::git(
+            &harness.root,
+            &["show", &format!("{}:plan.txt", harness.branch(1))]
+        ),
         "half done",
         "the work tree was kept for the next session"
     );

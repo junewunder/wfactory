@@ -1,9 +1,11 @@
 #![deny(clippy::print_stdout, clippy::print_stderr)]
 
 mod added;
+mod branches;
 mod checks;
 mod children;
 mod error;
+mod fences;
 mod labels;
 mod needs;
 mod outside;
@@ -28,11 +30,16 @@ use crate::labels::set_labels;
 use crate::needs::{CLAIMABLE, WAITING_ON_BROKEN_BASE};
 use crate::waits::{moving_without_the_owner, waiting_taken};
 
+pub use crate::branches::{
+    BRANCH_PREFIX, KEY_CLASHING_WITH_STORE_UNITS, STORE_UNIT_WORD, branch_from_key,
+    branch_in_store, branch_of, branch_owners, branch_tag,
+};
 pub use crate::checks::{CheckVerdict, LatestCheck};
 pub use crate::children::{
     ADD_UNIT_STEP, AddUnitInput, Child, Filed, Parent, children, file_child, parent_of,
 };
 pub use crate::error::Error;
+pub use crate::fences::{Fence, FencePullRequest, NewFence, fence_of};
 pub use crate::outside::Outside;
 pub use crate::probes::{
     OWNER_PROBE_PREFIX, Probe, ProbeCheck, ProbeFn, ProbeRan, Probes, STILL_BEING_ASKED,
@@ -374,6 +381,7 @@ impl<'store> Tracker<'store> {
     ) -> Result<Unit, Error> {
         let mut change = self.begin()?;
         let (unit, holder) = fenced(change.sql(), id, attempt)?;
+        let forgotten = crate::fences::forget_fence_pull_request(change.sql(), unit.id)?;
         apply(
             &mut change,
             unit.id,
@@ -393,6 +401,7 @@ impl<'store> Tracker<'store> {
             Keeps::Nothing,
         )?;
         change.commit()?;
+        crate::fences::log_forgotten(unit.id, attempt, forgotten.as_ref());
         Ok(unit)
     }
 

@@ -1,11 +1,14 @@
 use std::path::Path;
 use std::sync::Arc;
+use std::time::Duration;
 
 use jiff::{SignedDuration, Timestamp};
 use store::Store;
 use tracker::{Claim, LabelFilter, Outside, Tracker, Wait};
 
-use crate::Gh;
+use crate::fence::Site;
+use crate::git::Git;
+use crate::{Gh, Repo};
 
 pub const QUEUE_KIND: &str = "queue";
 
@@ -93,12 +96,14 @@ pub struct Take<'a> {
     pub(crate) max_attempts: u32,
     pub(crate) queue_cap: u32,
     pub(crate) too_long: Vec<String>,
-    pub(crate) checkout: &'a Path,
+    pub(crate) repo: &'a Repo,
+    pub(crate) git_limit: Duration,
+    pub(crate) tree: Option<&'a Path>,
     pub(crate) gh: &'a Gh,
     pub(crate) only_key: Option<&'a str>,
 }
 
-impl Take<'_> {
+impl<'a> Take<'a> {
     pub fn queued(&mut self, kind: &LabelFilter) -> Result<Took, TakeFailed> {
         if self.only_key.is_some() {
             return Ok(Took::Nothing(Wait::Empty));
@@ -126,14 +131,35 @@ impl Take<'_> {
             .into_iter()
             .filter(|candidate| self.only_key.is_none_or(|key| candidate.key == key))
             .collect();
+        let (holder, ttl, now) = (self.holder, self.ttl, self.now);
+        self.tracker()
+            .claim_outside(holder, ttl, now, &candidates)
+            .map(Took::from)
+            .map_err(TakeFailed::from)
+    }
+
+    pub(crate) fn tracker(&mut self) -> Tracker<'_> {
         Tracker::new(self.store)
             .with_max_attempts(self.max_attempts)
             .with_queue_cap(self.queue_cap)
             .with_labels(self.labels.clone())
             .with_too_long(self.too_long.clone())
-            .claim_outside(self.holder, self.ttl, self.now, &candidates)
-            .map(Took::from)
-            .map_err(TakeFailed::from)
+    }
+
+    pub(crate) fn site(&self) -> Site<'a> {
+        Site {
+            git: Git {
+                limit: self.git_limit,
+            },
+            gh: self.gh,
+            repo: self.repo,
+            tree: self.tree,
+            now: self.now,
+        }
+    }
+
+    pub fn by_key(&self) -> bool {
+        self.only_key.is_some()
     }
 
     pub fn holder(&self) -> &str {
@@ -145,7 +171,11 @@ impl Take<'_> {
     }
 
     pub fn checkout(&self) -> &Path {
-        self.checkout
+        &self.repo.root
+    }
+
+    pub fn tree(&self) -> Option<&Path> {
+        self.tree
     }
 
     pub fn gh(&self) -> &Gh {
@@ -168,7 +198,9 @@ pub struct ByKey<'a> {
     pub ttl: SignedDuration,
     pub now: Timestamp,
     pub max_attempts: u32,
-    pub checkout: &'a Path,
+    pub repo: &'a Repo,
+    pub git_limit: Duration,
+    pub tree: Option<&'a Path>,
     pub gh: &'a Gh,
 }
 
@@ -188,7 +220,9 @@ pub fn take_by_key(
             max_attempts: by_key.max_attempts,
             queue_cap: u32::MAX,
             too_long: Vec::new(),
-            checkout: by_key.checkout,
+            repo: by_key.repo,
+            git_limit: by_key.git_limit,
+            tree: by_key.tree,
             gh: by_key.gh,
             only_key: Some(by_key.key),
         };

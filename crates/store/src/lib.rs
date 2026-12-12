@@ -16,7 +16,9 @@ use uuid::Uuid;
 pub use crate::error::Error;
 #[cfg(feature = "stores-before-the-unit-rename")]
 pub use crate::schema::create_before_the_unit_rename;
-pub use crate::schema::{STORE_ID_KEY, VERSION as SCHEMA_VERSION};
+pub use crate::schema::{
+    BRANCH_TAG_BYTES, BRANCH_TAG_KEY, STORE_ID_KEY, VERSION as SCHEMA_VERSION,
+};
 
 pub const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
 

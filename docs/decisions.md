@@ -112,7 +112,7 @@ The owner recalls a unit the lander is landing; the lander checks before each ne
 
 ## The next attempt starts from the last candidate
 
-Chosen by the owner. A refused or recalled candidate was checked work, so the next attempt's branch starts at its commit, found in the candidate table and written into the workspace step's input, rather than whatever `wf/unit-N` holds. The refusal and the refusal count are given to the program, so a factory can tell the session why and look harder each time. With no earlier candidate the branch is kept as before.
+Chosen by the owner. A refused or recalled candidate was checked work, so the next attempt's branch starts at its commit, found in the candidate table and written into the workspace step's input, rather than whatever the unit's branch holds. The refusal and the refusal count are given to the program, so a factory can tell the session why and look harder each time. With no earlier candidate the branch is kept as before.
 
 ## The harness never deletes work it has not committed
 
@@ -416,7 +416,7 @@ The branch is shared with the owner, who may push to it. A rebase needs a force 
 
 ## Only a branch an open pull request uses is shared
 
-Every attempt pushes `wf/unit-N`. While a pull request is open on it, the owner may have pushed there, so each push merges what is there first and must fast-forward. With none open, what is there is a closed pull request's or an earlier attempt's work, which the owner turned down or nobody is reviewing, so the push replaces it, leased on what was fetched.
+Every attempt pushes its unit's branch, under the one name it has everywhere. While a pull request is open on it, the owner may have pushed there, so each push merges what is there first and must fast-forward. With none open, what is there is a closed pull request's or an earlier attempt's work, which the owner turned down or nobody is reviewing, so the push replaces it, leased on what was fetched.
 
 ## A factory merges only once a check has passed, and a merge GitHub queues is waited for as the owner's
 
@@ -424,7 +424,7 @@ An empty list of checks is what GitHub shows before CI starts, not a pass, so a 
 
 ## A program sets its unit aside by letting go of its claim and parking it, in one transaction
 
-A closed pull request is the owner putting the work aside, and the unit should wait for them, not be retried or reported stuck. The machine has no edge from claimed to parked, and adding one would be a second way to say what release then park already say: `Outcome::SetAside` writes both transitions together, so no crash leaves the unit queued between them.
+A closed pull request is the owner putting the work aside, and the unit should wait for them, not be retried or reported stuck. The machine has no edge from claimed to parked, and adding one would be a second way to say what release then park already say: `Outcome::SetAside` writes both transitions together, so no crash leaves the unit queued between them. Setting aside a unit that holds a GitHub issue also forgets its pull request in that transaction, so an owner who unparks it gets a new draft rather than the closed one setting it aside again.
 
 ## Units waiting on an open pull request count toward the cap of ten waiting to land
 
@@ -456,7 +456,7 @@ It read only the kinds queued in the store, and an outside item has no row until
 
 ## GitHub issues ship as a library, and a program tells an issue in its own journaled steps
 
-With no tracker trait (see the planner entry above), `Issues` speaks GitHub's terms through `gh`: list by GitHub's own search, view, comment, close. Each call that tells GitHub something has a step form for `cx.run`, so a replay never comments twice. wf reads an item only at the take; a program reads it again where it chooses, and a closed issue sets the unit aside, as a closed pull request does. So the example's issue kind takes its own handed-back units first, which reads each again before working it. Its comment on taking an issue is advisory: the store's claim is the fence. A pull request whose body says `Closes OWNER/REPO#N` gets the close for free.
+With no tracker trait (see the planner entry above), `Issues` speaks GitHub's terms through `gh`: list by GitHub's own search, view, comment, close. Each call that tells GitHub something has a step form for `cx.run`, so a replay never comments twice. wf reads an item only at the take; a program reads it again where it chooses, and a closed issue sets the unit aside, as a closed pull request does. So the example's issue kind takes its own handed-back units first, which reads each again before working it. Taking is one call, `take_first`, below, and its draft replaces the example's comment. A pull request whose body says `Closes OWNER/REPO#N` gets the close for free.
 
 ## The default state directory is beside the main checkout, from any of its worktrees
 
@@ -496,8 +496,84 @@ The owner's checkout is where the session works. It must share the factory's git
 
 ## One server per session runs programs, and one open unit per session branch
 
-A `claude -p` started inside a T3 Code thread inherits the thread's id, and its own server would replay the same claim beside the thread's. So the server that runs a session's programs holds a lock under `sessions/` in the state directory, and a second server for that session refuses `take` and names the first. A checkout on the factory's own branch has no branch of its own, so its pull request opens from `wf/<unit>`, never force-pushing the factory's branch, and it must not be ahead of the remote's. A branch another unit worked on and is not done with is refused, so one pull request never carries two units.
+A `claude -p` started inside a T3 Code thread inherits the thread's id, and its own server would replay the same claim beside the thread's. So the server that runs a session's programs holds a lock under `sessions/` in the state directory, and a second server for that session refuses `take` and names the first. A checkout on the factory's own branch has no branch of its own, so its pull request opens from the unit's branch, never force-pushing the factory's branch, and it must not be ahead of the remote's. An issue's unit is switched onto its branch. A branch another unit worked on and is not done with is refused, so one pull request never carries two units.
 
 ## A T3 Code thread's calls are read from T3 Code's store when it submits
 
 An owner's session is not wf's job, so wf reads its calls afterwards from the app that ran it, with no hook in the repo. T3 Code's CLI gives messages but not calls, and its MCP tools are for agents, so wf reads its store read-only. The calls taken are those started between the step's start and the submission, which leaves out `take` waiting and survives a restarted server; items T3 Code made itself are not calls. They are copied at submit as a lane's `session.tool` events, under Claude Code's names, so the report needs no second path. The format can change with any release, so a missing or unreadable store logs `session.calls_not_copied` and the unit goes on.
+
+## A GitHub issue is claimed by creating its branch, and the draft pull request is the sign
+
+Designed with the owner, after two machines worked one issue. The store's claim fences one machine's lanes only; GitHub has no lock, but it refuses the second of two pushes that create one branch. One call, `Issues::take_first`, looks for an open pull request that closes the issue (a lane skips it, an owner's session is refused with the pull request and its age), claims the unit with its fence row in one transaction, pushes the unit's branch create-only, and opens a draft pull request with `Closes OWNER/REPO#N`. A hand-run session reads that draft and opens one too, so each side sees the other. Lanes and sessions both go through the call, since the harness keeps the promise, not each program.
+
+## A take that loses its push drops its unit
+
+Letting go of the claim and dropping the unit go in one transaction, as setting aside writes release and park together, so the `unit` machine gets no new state, and dropping frees the key for a later take. Lowest-numbered pull request wins was left out: it settles only a hand-run session opening its pull request in the same seconds, and that side looks first too.
+
+## The claim commit is recorded with the unit, and every run holds the fence again first
+
+A crash can fall between any two steps. The claim commit is written in the claim's transaction, and a branch is held by the unit whose claim is the newest in its tip's history, so the push is safe to run again. Every run of a fenced unit holds the fence before its program: a resumed claim pushes and opens what is missing, a branch another machine took meanwhile drops the unit before any step, and a draft the owner closed sets it aside, since closing is how the owner lets an issue go. A lease that runs out was left out: it would expire in exactly the slow cases.
+
+## A claim commit names its taker and a nonce, and is dated by the taker's clock
+
+Two machines taking one issue in the same second made the same empty commit, byte for byte, and each read the other's branch as its own. A `Wf-Claimed-By` trailer with the holder and a fresh id makes each claim its own commit. The date is the take's clock, so a test's clock and the young rule below read one time.
+
+## A lease is pushed without `+`
+
+A `+` on the refspec forces the push whatever the lease says, so two takers of a closed branch both landed. The lease alone forces only when the branch is still at the tip that was read.
+
+## A branch with no open pull request is taken over, unless its claim is young and never had one
+
+Closing the draft leaves the branch, so a branch with no open pull request is taken over by a push leased on the tip that was read, which fences two takers the same way. A holder between its push and its draft has no pull request either, so a claim younger than `YOUNG_CLAIM` (15 minutes) that never had one is left alone. The gap is normally seconds; 15 minutes covers a restart after a crash there without holding a dead claim long. Past it a takeover is still safe: the crashed holder finds its claim no longer the newest and drops its unit. "Never had one" compares GitHub's times with the taker's clock, which ordinary drift does not upset.
+
+## An owner's session is switched onto the unit's branch, and comes off it when it lets go
+
+The claim commit goes on top of the session's tree as it is, and the tree is switched onto the unit's branch tracking the remote's, keeping earlier commits under the claim commit; a `t3/` branch never reaches the remote. A tree on the factory's branch with unpushed commits is refused, as before. Git lets one work tree hold a branch, so when the session lets go of the unit, however it ends, its tree is detached at the same commit, changing no file, and a lane's tree can take the branch. A lane finding another tree on the branch, say from a dead server, detaches it the same way: only its own trees are its to remove.
+
+## A unit ends its draft: it lands through it, or closes it
+
+The draft is the pull request the unit lands through: landing marks it ready and gives it the program's title and body, keeping the `Closes` line. A unit that lands by a push or finishes without landing closes its draft, if it still holds the branch, since a draft left open would hold the issue for good. Closing is best effort after the unit is done, logged as `fence.not_closed` when GitHub refuses. A push landing carries the empty claim commit onto the factory's branch; a squash merge does not.
+
+## The look reads whether the issue is still open
+
+An issue listed open may be closed by the time it is taken, by the machine that just worked it. The look's one `gh issue view` reads the state with the closing pull requests, so such an issue is skipped, or refused to an owner's session with the fix, rather than worked again.
+
+## A factory names its `gh` once
+
+The take, the fence a run holds and the pull request probes all ask GitHub, and they must ask the same program, or a test's fake would be bypassed by one of them. `Factory::gh` sets it, and the probes `pull_requests` asks for are built when the factory starts, so the order of the calls does not matter.
+
+## A unit has one branch name, made once, from its outside key or its store
+
+Settled with the owner. A unit claimed from an outside tracker is named from its key, which every machine shares: `wf/` and the key, lowercased, each run of characters outside `A-Za-z0-9._-` made one dash, trimmed so git takes it. Any other unit is `wf/unit-<tag>-N`, the tag made once per store: numbers, and other keys (a child's, an ensured one's), are unique only within one store. The name is written as the unit is added and read wherever a branch is used; a lint refuses names built elsewhere. A key named `unit-…` gets `key-` in front. Keys that differ only in case or punctuation (`a-b/c`, `a/b-c`) share a branch and read as held: the safe way to be wrong.
+
+## A store's branch tag is six hex digits
+
+Short enough to read in a branch list, and two stores collide only by chance: among ten stores of one factory, about three in a million. The tag is random, not cut from the store's id, whose leading digits are a time.
+
+## Units from before branch tags keep `wf/unit-N`
+
+Their branches, work trees and open pull requests already carry that name, and renaming a pushed branch closes its pull request. So the migration writes each existing unit's old name with it, and only units added after it get new names. Two machines may still share such a name, as they did before; it ends as those units do.
+
+## An issue's unit with no fence gets one when it is taken again
+
+A unit from before fences, or added by `ensure`, has no claim yet. When `take_first` takes it again, its own open pull request (from its branch, closing its issue, with no claim on it) counts as its own, and the claim goes on top of the branch's tip, leased on it. A branch with any other open pull request is someone else's work, so the unit is passed over or refused, never dropped. Taken back by `queued` instead, such a unit runs unfenced as before.
+
+## Holding a branch is having the newest claim in its history
+
+A claim in the history is not enough: another claim can be built on it, and a takeover can land between a run's start and its push. So holding is checked at each step that acts on the branch: a run's start, every push of it, a push landing (pushed atomically with a lease on the branch at the tip checked), adopting or opening the draft, and closing it. A unit that no longer holds ends as fence lost, dropped with nothing pushed; one the lander was landing is put back, and its next run drops it. The atomic lease is checked against the refs the remote advertised, so a takeover in the moment between is not refused.
+
+## A unit whose pull request merged holds, whatever its branch says
+
+GitHub or the owner may delete a merged branch, and a missing branch reads as lost. Asked first, the pull request's state keeps a unit that landed from being dropped and its issue taken again.
+
+## The branch is read before a unit is added
+
+A take whose push loses adds and drops a unit, so a lane polling a held issue did so on every poll, for good when the look could not see the holder's draft. Before claiming, the take reads the branch: an open pull request on it that is not this unit's, or a young claim that is not, passes the issue over with no unit added. GitHub lists closing pull requests only for those into the default branch, so on a factory whose branch is not the default the look sees only pull requests on the issue's branch, not a hand-run session's.
+
+## A unit's local work its new start lacks is merged in
+
+A fenced unit's branch starts where its claim is. A local branch holding commits that start lacks, such as a handed-back attempt's unpushed work, is merged into it with a commit that says so, since the harness never deletes work it has not committed; one that conflicts is kept in the history only. A unit's `starts_from` is merged in the same way, and a unit from before fences is claimed on top of it.
+
+## A take in a tree still holding another unit's claim is refused
+
+A tree that took one issue is left at that unit's tip, and a second take would carry the first unit's work into the second's pull request. A take is refused while the tree's history since the factory's branch holds a claim on another key, naming the command that puts the tree at the branch's tip. Work committed before any take is still kept under the claim.

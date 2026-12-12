@@ -1,0 +1,1755 @@
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
+mod support;
+
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Barrier};
+
+use jiff::{SignedDuration, Timestamp};
+use lane::{
+    ByKey, Clock, Cx, DEFAULT_GIT_LIMIT, Gh, Issue, Issues, LaneKind, MergeMethod, Merges, Mode,
+    Outcome, Programs, PullRequest, Repo, Settled, Stop, TakeFailed, Took, YOUNG_CLAIM,
+};
+use machines::unit::State;
+use store::Store;
+use support::{GREETING, Harness, SessionPlan, ask, fix_and_gate, greeting_checks};
+use tracker::{Claim, LabelFilter, NewFence, Outside, Probes, Tracker, Unit, Wait};
+use uuid::Uuid;
+
+const REPO: &str = "o/r";
+const ISSUE_KIND: &str = "issue";
+const TTL: SignedDuration = SignedDuration::from_mins(30);
+const EVERY: SignedDuration = SignedDuration::from_mins(2);
+
+struct FakeGh {
+    state: PathBuf,
+    program: PathBuf,
+}
+
+impl FakeGh {
+    fn new(harness: &Harness) -> FakeGh {
+        let state = harness.dir.path().join("gh");
+        std::fs::create_dir_all(state.join("pr")).unwrap();
+        std::fs::write(state.join("calls"), "").unwrap();
+        let program = harness.dir.path().join("fake-gh");
+        let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/support/gh.sh");
+        std::fs::write(
+            &program,
+            format!(
+                "#!/bin/sh\nFAKE_GH_STATE='{}' FAKE_GH_ORIGIN='{}' exec bash '{}' \"$@\"\n",
+                state.display(),
+                harness.origin.display(),
+                script.display()
+            ),
+        )
+        .unwrap();
+        let mut permissions = std::fs::metadata(&program).unwrap().permissions();
+        std::os::unix::fs::PermissionsExt::set_mode(&mut permissions, 0o755);
+        std::fs::set_permissions(&program, permissions).unwrap();
+        let gh = FakeGh { state, program };
+        gh.now(harness.clock.now());
+        gh
+    }
+
+    fn now(&self, now: Timestamp) {
+        std::fs::write(self.state.join("now"), now.to_string()).unwrap();
+    }
+
+    fn gh(&self) -> Gh {
+        Gh {
+            program: self.program.clone(),
+            ..Gh::default()
+        }
+    }
+
+    fn run(&self, args: &[&str]) -> String {
+        let ran = std::process::Command::new(&self.program)
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(ran.status.success(), "gh {args:?}: {ran:?}");
+        String::from_utf8(ran.stdout).unwrap().trim().to_owned()
+    }
+
+    fn called(&self, start: &str) -> usize {
+        std::fs::read_to_string(self.state.join("calls"))
+            .unwrap()
+            .lines()
+            .filter(|call| call.starts_with(start))
+            .count()
+    }
+
+    fn pull_requests(&self) -> Vec<u64> {
+        let mut found: Vec<u64> = std::fs::read_dir(self.state.join("pr"))
+            .unwrap()
+            .map(|entry| {
+                entry
+                    .unwrap()
+                    .file_name()
+                    .to_string_lossy()
+                    .parse()
+                    .unwrap()
+            })
+            .collect();
+        found.sort_unstable();
+        found
+    }
+
+    fn pr_file(&self, number: u64, file: &str) -> String {
+        std::fs::read_to_string(self.state.join("pr").join(number.to_string()).join(file))
+            .unwrap_or_default()
+            .trim()
+            .to_owned()
+    }
+
+    fn is_draft(&self, number: u64) -> bool {
+        self.state
+            .join("pr")
+            .join(number.to_string())
+            .join("draft")
+            .exists()
+    }
+
+    fn on_branch(&self, branch: &str) -> Vec<u64> {
+        self.pull_requests()
+            .into_iter()
+            .filter(|number| self.pr_file(*number, "branch") == branch)
+            .collect()
+    }
+}
+
+struct Machine {
+    root: PathBuf,
+    state_dir: PathBuf,
+    db: PathBuf,
+}
+
+impl Machine {
+    fn first(harness: &Harness) -> Machine {
+        Machine {
+            root: harness.root.clone(),
+            state_dir: harness.state_dir.clone(),
+            db: harness.db.clone(),
+        }
+    }
+
+    fn another(harness: &Harness, name: &str) -> Machine {
+        support::git(
+            harness.dir.path(),
+            &["clone", "-q", harness.origin.to_str().unwrap(), name],
+        );
+        let state_dir = harness.dir.path().join(format!("{name}-state"));
+        std::fs::create_dir_all(&state_dir).unwrap();
+        Machine {
+            root: harness.dir.path().join(name),
+            db: state_dir.join("state.db"),
+            state_dir,
+        }
+    }
+
+    fn store(&self) -> Store {
+        Store::open(&self.db, Uuid::from_u128(support::STORE_ID)).unwrap()
+    }
+
+    fn repo(&self) -> Repo {
+        Repo::new(&self.root)
+    }
+
+    fn units(&self) -> Vec<Unit> {
+        Tracker::new(&mut self.store()).list(None).unwrap()
+    }
+
+    fn unit_under(&self, number: u64) -> Option<Unit> {
+        self.units()
+            .into_iter()
+            .rev()
+            .find(|unit| unit.key.as_deref() == Some(key(number).as_str()))
+    }
+
+    fn take(
+        &self,
+        gh: &Gh,
+        number: u64,
+        now: Timestamp,
+        tree: Option<&Path>,
+    ) -> Result<Option<Claim>, TakeFailed> {
+        let repo = self.repo();
+        let key = key(number);
+        lane::take_by_key(
+            &mut self.store(),
+            &[issue_kind(gh, &[number])],
+            &ByKey {
+                key: &key,
+                holder: "owner-session",
+                ttl: TTL,
+                now,
+                max_attempts: tracker::DEFAULT_MAX_ATTEMPTS,
+                repo: &repo,
+                git_limit: DEFAULT_GIT_LIMIT,
+                tree,
+                gh,
+            },
+        )
+    }
+
+    fn work(
+        &self,
+        harness: &Harness,
+        gh: &Gh,
+        listed: &[u64],
+        programs: &Programs,
+        mode: Mode,
+    ) -> Vec<Settled> {
+        let mut store = self.store();
+        let mut setup = harness.setup(&mut store, &harness.worker);
+        setup.repo = self.repo();
+        setup.state_dir = self.state_dir.clone();
+        setup.settings.gh = gh.clone();
+        setup.kind = Some(issue_kind(gh, listed));
+        lane::work(&mut setup, programs, mode).unwrap()
+    }
+}
+
+fn issue_branch(number: u64) -> String {
+    tracker::branch_from_key(&key(number))
+}
+
+fn key(number: u64) -> String {
+    lane::issue_key(REPO, number)
+}
+
+fn issue(number: u64) -> Issue {
+    Issue {
+        number,
+        title: format!("issue {number}"),
+        body: format!("what issue {number} asks for"),
+        state: String::from("OPEN"),
+        url: format!("https://github.test/{REPO}/issues/{number}"),
+        labels: Vec::new(),
+        assignees: Vec::new(),
+    }
+}
+
+fn issue_kind(gh: &Gh, numbers: &[u64]) -> LaneKind {
+    let gh = gh.clone();
+    let numbers = numbers.to_vec();
+    LaneKind::new("issues", move |take| {
+        let handed_back = take.queued(&LabelFilter::default())?;
+        if let Took::Claimed(_) = handed_back {
+            return Ok(handed_back);
+        }
+        let issues = Issues::new(&gh, take.checkout(), REPO);
+        let listed: Vec<Issue> = numbers.iter().copied().map(issue).collect();
+        let listed = issues.take_first(
+            take,
+            listed.iter().map(|issue| issues.outside(issue, ISSUE_KIND)),
+        )?;
+        Ok(match listed {
+            Took::Nothing(Wait::Empty) => handed_back,
+            listed => listed,
+        })
+    })
+}
+
+fn works(cx: &mut Cx<'_>, unit: &Unit) -> Result<Outcome, Stop> {
+    let workspace = cx.workspace()?;
+    Ok(Outcome::Finished {
+        note: format!("worked {} in {}", unit.title, workspace.path.display()),
+    })
+}
+
+fn just_works() -> Programs {
+    Programs::new().with(ISSUE_KIND, works)
+}
+
+fn remote_tip(harness: &Harness, branch: &str) -> Option<String> {
+    let listed = support::git(
+        &harness.origin,
+        &[
+            "for-each-ref",
+            "--format=%(objectname)",
+            &format!("refs/heads/{branch}"),
+        ],
+    );
+    (!listed.is_empty()).then_some(listed)
+}
+
+fn in_history(harness: &Harness, commit: &str, tip: &str) -> bool {
+    support::git(&harness.root, &["fetch", "-q", "origin"]);
+    let ran = std::process::Command::new("git")
+        .args(["merge-base", "--is-ancestor", commit, tip])
+        .current_dir(&harness.root)
+        .output()
+        .unwrap();
+    assert!(matches!(ran.status.code(), Some(0 | 1)), "{ran:?}");
+    ran.status.success()
+}
+
+fn claim_commit(dir: &Path, number: u64, on: &str, at: Timestamp) -> String {
+    let date = format!("@{} +0000", at.as_second());
+    let message = format!(
+        "Take {REPO}#{number}\n\n{}: {}",
+        lane::CLAIM_TRAILER,
+        key(number)
+    );
+    let output = std::process::Command::new("git")
+        .args([
+            "-c",
+            "user.name=elsewhere",
+            "-c",
+            "user.email=elsewhere@localhost",
+            "commit-tree",
+            &format!("{on}^{{tree}}"),
+            "-p",
+            on,
+            "-m",
+            &message,
+        ])
+        .env("GIT_AUTHOR_DATE", &date)
+        .env("GIT_COMMITTER_DATE", &date)
+        .current_dir(dir)
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    String::from_utf8(output.stdout).unwrap().trim().to_owned()
+}
+
+fn fenced_claim_without_a_push(harness: &Harness, number: u64) -> (Claim, String) {
+    let claim = claim_commit(&harness.root, number, "origin/main", harness.clock.now());
+    let issues = Issues::new(&Gh::default(), &harness.root, REPO);
+    let outside: Outside = issues.outside(&issue(number), ISSUE_KIND);
+    let claimed = Tracker::new(&mut harness.store())
+        .claim_outside_fenced(
+            "lane",
+            TTL,
+            harness.clock.now(),
+            &outside,
+            &NewFence {
+                repo: String::from(REPO),
+                issue: number,
+                claim: claim.clone(),
+            },
+        )
+        .unwrap()
+        .unwrap();
+    (claimed, claim)
+}
+
+fn hand_run_pull_request(harness: &Harness, gh: &FakeGh, number: u64) {
+    let branch = "t3/by-hand";
+    support::git(&harness.root, &["branch", "-f", branch, "origin/main"]);
+    support::git(&harness.root, &["push", "-q", "origin", branch]);
+    gh.run(&[
+        "pr",
+        "create",
+        "--head",
+        branch,
+        "--base",
+        "main",
+        "--title",
+        "by hand",
+        "--body",
+        &format!("Closes {REPO}#{number}"),
+    ]);
+}
+
+#[test]
+fn two_machines_taking_one_issue_at_once_leave_exactly_one_holder() {
+    let harness = Harness::new();
+    let fake = FakeGh::new(&harness);
+    let gh = fake.gh();
+    let machines = [
+        Machine::first(&harness),
+        Machine::another(&harness, "second"),
+    ];
+    let now = harness.clock.now();
+    for number in 1..=6 {
+        let barrier = Arc::new(Barrier::new(2));
+        let took: Vec<Result<Option<Claim>, String>> = std::thread::scope(|scope| {
+            let handles: Vec<_> = machines
+                .iter()
+                .map(|machine| {
+                    let barrier = barrier.clone();
+                    let gh = gh.clone();
+                    scope.spawn(move || {
+                        barrier.wait();
+                        machine
+                            .take(&gh, number, now, None)
+                            .map_err(|error| error.to_string())
+                    })
+                })
+                .collect();
+            handles
+                .into_iter()
+                .map(|handle| handle.join().unwrap())
+                .collect()
+        });
+        let held: Vec<usize> = took
+            .iter()
+            .enumerate()
+            .filter(|(_, took)| matches!(took, Ok(Some(_))))
+            .map(|(at, _)| at)
+            .collect();
+        assert_eq!(held.len(), 1, "issue {number}: {took:?}");
+        let (winner, loser) = (&machines[held[0]], &machines[1 - held[0]]);
+        let refused = took[1 - held[0]].as_ref().unwrap_err();
+        assert!(
+            refused.contains(&issue_branch(number)) || refused.contains(&key(number)),
+            "{refused}"
+        );
+        let unit = winner.unit_under(number).unwrap();
+        assert_eq!(unit.state, State::Claimed);
+        let fence = tracker::fence_of(winner.store().sql(), unit.id)
+            .unwrap()
+            .unwrap();
+        let tip = remote_tip(&harness, &fence.branch).unwrap();
+        assert_eq!(tip, fence.claim);
+        assert!(
+            loser
+                .unit_under(number)
+                .is_none_or(|unit| unit.state == State::Dropped),
+            "{:?}",
+            loser.units()
+        );
+        let opened = fake.on_branch(&fence.branch);
+        assert_eq!(opened.len(), 1, "issue {number}");
+        assert!(fake.is_draft(opened[0]));
+        assert_eq!(
+            fence.pull_request.unwrap().number,
+            opened[0],
+            "the winner recorded the pull request it opened"
+        );
+        assert!(
+            fake.pr_file(opened[0], "body")
+                .lines()
+                .any(|line| line == format!("Closes {REPO}#{number}")),
+            "{}",
+            fake.pr_file(opened[0], "body")
+        );
+    }
+}
+
+#[test]
+fn a_lane_passes_over_an_issue_with_someone_elses_pull_request_and_works_the_next() {
+    let harness = Harness::new();
+    let fake = FakeGh::new(&harness);
+    hand_run_pull_request(&harness, &fake, 1);
+    let machine = Machine::first(&harness);
+    let settled = machine.work(
+        &harness,
+        &fake.gh(),
+        &[1, 2],
+        &just_works(),
+        Mode::UntilEmpty,
+    );
+    assert_eq!(settled.len(), 1, "{settled:?}");
+    assert!(
+        matches!(settled[0].ended, Ok(Outcome::Finished { .. })),
+        "{settled:?}"
+    );
+    assert!(machine.unit_under(1).is_none(), "{:?}", machine.units());
+    assert_eq!(machine.unit_under(2).unwrap().state, State::Done);
+    let opened = fake.on_branch(&issue_branch(2));
+    assert_eq!(opened, vec![2]);
+    assert_eq!(
+        fake.pr_file(2, "state"),
+        "CLOSED",
+        "a unit that finishes without landing through its draft closes it"
+    );
+    assert_eq!(fake.pr_file(1, "state"), "OPEN");
+}
+
+#[test]
+fn an_owners_take_of_an_issue_with_an_open_pull_request_is_refused_naming_it_and_its_age() {
+    let harness = Harness::new();
+    let fake = FakeGh::new(&harness);
+    hand_run_pull_request(&harness, &fake, 3);
+    harness.clock.advance(SignedDuration::from_hours(2));
+    let machine = Machine::first(&harness);
+    let refused = machine
+        .take(&fake.gh(), 3, harness.clock.now(), None)
+        .unwrap_err()
+        .to_string();
+    assert!(
+        refused.contains(
+            "pull request #1 (https://github.test/o/r/pull/1), opened 2 hours ago from t3/by-hand"
+        ),
+        "{refused}"
+    );
+    assert!(
+        refused.contains("close that pull request to let the issue go"),
+        "{refused}"
+    );
+    assert!(machine.units().is_empty());
+    assert_eq!(remote_tip(&harness, &issue_branch(3)), None);
+}
+
+#[test]
+fn a_run_after_a_crash_between_the_claim_and_the_push_pushes_the_fence_before_any_work() {
+    let harness = Harness::new();
+    let fake = FakeGh::new(&harness);
+    let (claimed, claim) = fenced_claim_without_a_push(&harness, 4);
+    let machine = Machine::first(&harness);
+    let settled = machine.work(&harness, &fake.gh(), &[], &just_works(), Mode::Once);
+    assert!(
+        matches!(settled[0].ended, Ok(Outcome::Finished { .. })),
+        "{settled:?}"
+    );
+    assert_eq!(remote_tip(&harness, &issue_branch(4)), Some(claim));
+    assert_eq!(fake.on_branch(&issue_branch(4)), vec![1]);
+    assert_eq!(fake.called("pr create"), 1);
+    assert_eq!(
+        Tracker::new(&mut harness.store())
+            .show(claimed.unit.id)
+            .unwrap()
+            .0
+            .state,
+        State::Done
+    );
+}
+
+#[test]
+fn a_run_whose_fence_another_machine_took_meanwhile_drops_its_unit_and_does_no_work() {
+    let harness = Harness::new();
+    let fake = FakeGh::new(&harness);
+    let (claimed, claim) = fenced_claim_without_a_push(&harness, 5);
+    let elsewhere = Machine::another(&harness, "second");
+    elsewhere
+        .take(&fake.gh(), 5, harness.clock.now(), None)
+        .unwrap()
+        .unwrap();
+    let machine = Machine::first(&harness);
+    let settled = machine.work(&harness, &fake.gh(), &[], &just_works(), Mode::Once);
+    assert_eq!(settled[0].outcome_name(), "fence_lost", "{settled:?}");
+    let note = format!("{:?}", settled[0].settle);
+    assert!(note.contains("open pull request #1"), "{note}");
+    let unit = Tracker::new(&mut harness.store())
+        .show(claimed.unit.id)
+        .unwrap();
+    assert_eq!(unit.0.state, State::Dropped);
+    let events: Vec<String> = unit.1.iter().map(|row| row.event.to_string()).collect();
+    assert_eq!(
+        events[events.len() - 2..],
+        ["release", "drop"],
+        "{events:?}"
+    );
+    assert!(support::effects(&harness).is_empty(), "no step ran");
+    let tip = remote_tip(&harness, &issue_branch(5)).unwrap();
+    assert!(!in_history(&harness, &claim, &tip));
+}
+
+#[test]
+fn a_run_after_a_crash_between_the_push_and_the_pull_request_opens_it_once() {
+    let harness = Harness::new();
+    let fake = FakeGh::new(&harness);
+    let (_, claim) = fenced_claim_without_a_push(&harness, 6);
+    support::git(
+        &harness.root,
+        &[
+            "push",
+            "-q",
+            "origin",
+            &format!("{claim}:refs/heads/{}", issue_branch(6)),
+        ],
+    );
+    let (_, second) = fenced_claim_without_a_push(&harness, 7);
+    support::git(
+        &harness.root,
+        &[
+            "push",
+            "-q",
+            "origin",
+            &format!("{second}:refs/heads/{}", issue_branch(7)),
+        ],
+    );
+    fake.run(&[
+        "pr",
+        "create",
+        "--draft",
+        "--head",
+        &issue_branch(7),
+        "--base",
+        "main",
+        "--title",
+        "issue 7",
+        "--body",
+        &format!("Closes {REPO}#7"),
+    ]);
+    let machine = Machine::first(&harness);
+    let settled = machine.work(&harness, &fake.gh(), &[], &just_works(), Mode::UntilEmpty);
+    assert_eq!(settled.len(), 2, "{settled:?}");
+    assert!(
+        settled
+            .iter()
+            .all(|settled| matches!(settled.ended, Ok(Outcome::Finished { .. }))),
+        "{settled:?}"
+    );
+    assert_eq!(fake.on_branch(&issue_branch(6)).len(), 1);
+    assert_eq!(
+        fake.on_branch(&issue_branch(7)),
+        vec![1],
+        "the draft opened before the crash is kept"
+    );
+    assert_eq!(fake.called("pr create"), 2);
+    assert_eq!(remote_tip(&harness, &issue_branch(6)), Some(claim));
+}
+
+#[test]
+fn a_branch_whose_pull_request_was_closed_is_taken_over_by_exactly_one_of_two_takers() {
+    let harness = Harness::new();
+    let fake = FakeGh::new(&harness);
+    let gh = fake.gh();
+    let first_holder = Machine::another(&harness, "first-holder");
+    fake.now(harness.clock.now() + SignedDuration::from_secs(20));
+    first_holder
+        .take(&gh, 8, harness.clock.now(), None)
+        .unwrap()
+        .unwrap();
+    let old_tip = remote_tip(&harness, &issue_branch(8)).unwrap();
+    fake.run(&["pr", "close", "1"]);
+    harness.clock.advance(SignedDuration::from_mins(1));
+    fake.now(harness.clock.now() + SignedDuration::from_secs(20));
+    let machines = [
+        Machine::first(&harness),
+        Machine::another(&harness, "second"),
+    ];
+    let now = harness.clock.now();
+    let barrier = Arc::new(Barrier::new(2));
+    let took: Vec<Result<Option<Claim>, String>> = std::thread::scope(|scope| {
+        let handles: Vec<_> = machines
+            .iter()
+            .map(|machine| {
+                let barrier = barrier.clone();
+                let gh = gh.clone();
+                scope.spawn(move || {
+                    barrier.wait();
+                    machine
+                        .take(&gh, 8, now, None)
+                        .map_err(|error| error.to_string())
+                })
+            })
+            .collect();
+        handles
+            .into_iter()
+            .map(|handle| handle.join().unwrap())
+            .collect()
+    });
+    let held: Vec<usize> = took
+        .iter()
+        .enumerate()
+        .filter(|(_, took)| matches!(took, Ok(Some(_))))
+        .map(|(at, _)| at)
+        .collect();
+    assert_eq!(held.len(), 1, "{took:?}");
+    let winner = &machines[held[0]];
+    let unit = winner.unit_under(8).unwrap();
+    let fence = tracker::fence_of(winner.store().sql(), unit.id)
+        .unwrap()
+        .unwrap();
+    let tip = remote_tip(&harness, &issue_branch(8)).unwrap();
+    assert_eq!(tip, fence.claim);
+    assert!(
+        !in_history(&harness, &old_tip, &tip),
+        "the takeover replaced the closed branch"
+    );
+    assert_eq!(fake.on_branch(&issue_branch(8)), vec![1, 2]);
+    assert_eq!(fake.pr_file(2, "state"), "OPEN");
+}
+
+#[test]
+fn a_young_claim_with_no_pull_request_yet_is_left_alone_and_an_old_one_is_taken_over() {
+    let harness = Harness::new();
+    let fake = FakeGh::new(&harness);
+    let elsewhere = Machine::another(&harness, "elsewhere");
+    let young = claim_commit(&elsewhere.root, 9, "origin/main", harness.clock.now());
+    support::git(
+        &elsewhere.root,
+        &[
+            "push",
+            "-q",
+            "origin",
+            &format!("{young}:refs/heads/{}", issue_branch(9)),
+        ],
+    );
+    harness.clock.advance(SignedDuration::from_mins(3));
+    let machine = Machine::first(&harness);
+    let refused = machine
+        .take(&fake.gh(), 9, harness.clock.now(), None)
+        .unwrap_err()
+        .to_string();
+    assert!(refused.contains("has no pull request yet"), "{refused}");
+    assert!(refused.contains("3 minutes ago"), "{refused}");
+    assert!(
+        machine.units().is_empty(),
+        "a branch held elsewhere is passed over before any unit is added"
+    );
+    assert_eq!(remote_tip(&harness, &issue_branch(9)), Some(young.clone()));
+    harness.clock.advance(YOUNG_CLAIM);
+    fake.now(harness.clock.now());
+    let claim = machine
+        .take(&fake.gh(), 9, harness.clock.now(), None)
+        .unwrap()
+        .unwrap();
+    let fence = tracker::fence_of(machine.store().sql(), claim.unit.id)
+        .unwrap()
+        .unwrap();
+    let tip = remote_tip(&harness, &issue_branch(9)).unwrap();
+    assert_eq!(tip, fence.claim);
+    assert!(!in_history(&harness, &young, &tip));
+    assert_eq!(fake.on_branch(&issue_branch(9)), vec![1]);
+}
+
+fn session_tree(harness: &Harness, name: &str, branch: Option<&str>) -> PathBuf {
+    let tree = harness.dir.path().join(name);
+    let path = tree.to_str().unwrap();
+    match branch {
+        Some(branch) => support::git(
+            &harness.root,
+            &["worktree", "add", "-q", "-b", branch, path, "origin/main"],
+        ),
+        None => support::git(
+            &harness.root,
+            &["worktree", "add", "-q", "--detach", path, "origin/main"],
+        ),
+    };
+    std::fs::write(tree.join("notes.txt"), "work begun before the take\n").unwrap();
+    support::git(&tree, &["add", "notes.txt"]);
+    support::git(&tree, &["commit", "-q", "-m", "work begun before the take"]);
+    tree
+}
+
+fn owners_take_keeps_earlier_work_under_the_claim(branch: Option<&str>, number: u64) {
+    let harness = Harness::new();
+    let fake = FakeGh::new(&harness);
+    let tree = session_tree(&harness, "session", branch);
+    let earlier = support::git(&tree, &["rev-parse", "HEAD"]);
+    let machine = Machine::first(&harness);
+    let claim = machine
+        .take(&fake.gh(), number, harness.clock.now(), Some(&tree))
+        .unwrap()
+        .unwrap();
+    let fence = tracker::fence_of(machine.store().sql(), claim.unit.id)
+        .unwrap()
+        .unwrap();
+    let issue_branch = issue_branch(number);
+    assert_eq!(
+        support::git(&tree, &["rev-parse", "--abbrev-ref", "HEAD"]),
+        issue_branch
+    );
+    assert_eq!(support::git(&tree, &["rev-parse", "HEAD"]), fence.claim);
+    assert_eq!(support::git(&tree, &["rev-parse", "HEAD^"]), earlier);
+    assert_eq!(
+        support::git(&tree, &["rev-parse", "--abbrev-ref", "@{upstream}"]),
+        format!("origin/{issue_branch}")
+    );
+    assert_eq!(remote_tip(&harness, &issue_branch), Some(fence.claim));
+    if let Some(branch) = branch {
+        assert_eq!(
+            remote_tip(&harness, branch),
+            None,
+            "the session's own branch never reaches the remote"
+        );
+    }
+}
+
+#[test]
+fn an_owners_session_in_a_detached_tree_is_switched_onto_the_fence_with_its_commit_kept() {
+    owners_take_keeps_earlier_work_under_the_claim(None, 10);
+}
+
+#[test]
+fn an_owners_session_on_a_branch_never_pushed_is_switched_onto_the_fence_with_its_commit_kept() {
+    owners_take_keeps_earlier_work_under_the_claim(Some("t3/thread"), 11);
+}
+
+fn lands_by_pull_request(cx: &mut Cx<'_>, unit: &Unit) -> Result<Outcome, Stop> {
+    match fix_and_gate(cx, unit)? {
+        Ok((workspace, checked)) => cx.land_by_pull_request(
+            &workspace,
+            checked,
+            &PullRequest {
+                title: String::from("fix the greeting"),
+                body: String::from("Make the greeting say hello, world."),
+                merges: Merges::Owner,
+                method: MergeMethod::Squash,
+                fix: ask("Fix what the pull request needs."),
+                gate: greeting_checks(),
+                rounds: 3,
+            },
+        ),
+        Err(outcome) => Ok(outcome),
+    }
+}
+
+fn work_with_probes(harness: &Harness, fake: &FakeGh, programs: &Programs) -> Vec<Settled> {
+    let probes = lane::pull_request_probes(&fake.gh(), &harness.root, EVERY);
+    let clock = harness.clock.clone();
+    let run_probes = |store: &mut Store| {
+        Probes::new(store)
+            .run_due(&probes, &|| clock.now())
+            .unwrap();
+    };
+    let mut store = harness.store();
+    let mut setup = harness.setup(&mut store, &harness.worker);
+    setup.settings.gh = fake.gh();
+    setup.settings.probes = probes.iter().map(|probe| probe.name.clone()).collect();
+    setup.settings.poll = EVERY;
+    setup.between_polls = Some(&run_probes);
+    setup.kind = Some(issue_kind(&fake.gh(), &[12]));
+    lane::work(&mut setup, programs, Mode::UntilEmpty).unwrap()
+}
+
+#[test]
+fn an_issue_unit_lands_through_the_draft_its_take_opened() {
+    let harness = Harness::new();
+    let fake = FakeGh::new(&harness);
+    harness.plan(SessionPlan::done("hello, world"));
+    let programs = Programs::new().with(ISSUE_KIND, lands_by_pull_request);
+    let settled = work_with_probes(&harness, &fake, &programs);
+    assert!(
+        matches!(settled[0].ended, Err(Stop::Suspended { .. })),
+        "{settled:?}"
+    );
+    assert_eq!(
+        fake.pull_requests(),
+        vec![1],
+        "the draft is the pull request it lands through"
+    );
+    assert!(
+        !fake.is_draft(1),
+        "landing marks the draft ready for review"
+    );
+    let body = fake.pr_file(1, "body");
+    assert!(
+        body.starts_with("Make the greeting say hello, world."),
+        "{body}"
+    );
+    assert!(body.lines().any(|line| line == "Closes o/r#12"), "{body}");
+    fake.run(&["pr", "merge", "1", "--squash"]);
+    harness.clock.advance(EVERY);
+    let settled = work_with_probes(&harness, &fake, &programs);
+    let Ok(Outcome::Landed(landed)) = &settled[0].ended else {
+        panic!("{settled:?}");
+    };
+    assert_eq!(landed.commit(), support::remote_head(&harness));
+    assert_eq!(support::remote_file(&harness, GREETING), "hello, world");
+    assert_eq!(fake.called("pr create"), 1);
+}
+
+#[test]
+fn an_issue_unit_whose_pull_request_merged_lands_though_its_branch_was_deleted() {
+    let harness = Harness::new();
+    let fake = FakeGh::new(&harness);
+    harness.plan(SessionPlan::done("hello, world"));
+    let programs = Programs::new().with(ISSUE_KIND, lands_by_pull_request);
+    let settled = work_with_probes(&harness, &fake, &programs);
+    assert!(
+        matches!(settled[0].ended, Err(Stop::Suspended { .. })),
+        "{settled:?}"
+    );
+    let branch = fake.pr_file(1, "branch");
+    fake.run(&["pr", "merge", "1", "--squash"]);
+    support::git(&harness.origin, &["branch", "-D", &branch]);
+    harness.clock.advance(EVERY);
+    let settled = work_with_probes(&harness, &fake, &programs);
+    let Ok(Outcome::Landed(landed)) = &settled[0].ended else {
+        panic!("{settled:?}");
+    };
+    assert_eq!(landed.commit(), support::remote_head(&harness));
+    assert_eq!(fake.pull_requests(), vec![1], "no second pull request");
+}
+
+#[test]
+fn an_issue_unit_landed_by_a_push_closes_the_draft_its_take_opened() {
+    let harness = Harness::new();
+    let fake = FakeGh::new(&harness);
+    harness.plan(SessionPlan::done("hello, world"));
+    let machine = Machine::first(&harness);
+    let programs = Programs::new().with(ISSUE_KIND, support::fix_and_check);
+    let settled = machine.work(&harness, &fake.gh(), &[13], &programs, Mode::Once);
+    assert!(
+        matches!(settled[0].ended, Ok(Outcome::Landed(_))),
+        "{settled:?}"
+    );
+    assert_eq!(support::remote_file(&harness, GREETING), "hello, world");
+    assert_eq!(fake.pr_file(1, "state"), "CLOSED");
+    assert_eq!(fake.called("pr ready"), 0);
+}
+
+#[test]
+fn an_issue_closed_since_it_was_listed_is_not_taken() {
+    let harness = Harness::new();
+    let fake = FakeGh::new(&harness);
+    std::fs::write(fake.state.join("closed_issues"), "14\n").unwrap();
+    let machine = Machine::first(&harness);
+    let refused = machine
+        .take(&fake.gh(), 14, harness.clock.now(), None)
+        .unwrap_err()
+        .to_string();
+    assert!(refused.contains("is closed"), "{refused}");
+    let settled = machine.work(&harness, &fake.gh(), &[14], &just_works(), Mode::UntilEmpty);
+    assert!(settled.is_empty(), "{settled:?}");
+    assert!(machine.units().is_empty());
+    assert_eq!(remote_tip(&harness, &issue_branch(14)), None);
+}
+
+fn looks_then_hands_back(cx: &mut Cx<'_>, _unit: &Unit) -> Result<Outcome, Stop> {
+    cx.workspace()?;
+    Ok(Outcome::HandedBack {
+        why: String::from("the owner went to bed"),
+    })
+}
+
+fn names_its_branch(cx: &mut Cx<'_>, _unit: &Unit) -> Result<Outcome, Stop> {
+    let workspace = cx.workspace()?;
+    Ok(Outcome::Finished {
+        note: format!("worked on {}", workspace.branch),
+    })
+}
+
+#[test]
+fn an_owners_session_lets_go_of_the_branch_and_a_lane_works_on_the_same_name() {
+    let harness = Harness::new();
+    let fake = FakeGh::new(&harness);
+    let tree = session_tree(&harness, "session", Some("t3/thread"));
+    let machine = Machine::first(&harness);
+    let claim = machine
+        .take(&fake.gh(), 15, harness.clock.now(), Some(&tree))
+        .unwrap()
+        .unwrap();
+    let branch = issue_branch(15);
+    assert_eq!(
+        support::git(&tree, &["rev-parse", "--abbrev-ref", "HEAD"]),
+        branch
+    );
+    let head = support::git(&tree, &["rev-parse", "HEAD"]);
+    let taken = lane::TakenBy {
+        holder: String::from("owner-session"),
+        checkout: tree.clone(),
+        ids: lane::SessionIds {
+            session: Some(String::from("claude-test")),
+            thread: Some(String::from("test")),
+            t3_home: None,
+        },
+        handover: Arc::new(lane::Handover::new()),
+    };
+    let mut store = machine.store();
+    let mut setup = harness.setup(&mut store, &harness.worker);
+    setup.settings.gh = fake.gh();
+    setup.taken_by = Some(taken);
+    let settled = lane::run(&mut setup, looks_then_hands_back, &claim);
+    assert!(
+        matches!(settled.ended, Ok(Outcome::HandedBack { .. })),
+        "{settled:?}"
+    );
+    drop(store);
+    assert_eq!(
+        support::git(&tree, &["rev-parse", "--abbrev-ref", "HEAD"]),
+        "HEAD",
+        "the owner's tree came off the branch"
+    );
+    assert_eq!(support::git(&tree, &["rev-parse", "HEAD"]), head);
+    assert_eq!(support::git(&tree, &["status", "--porcelain"]), "");
+    assert_eq!(
+        std::fs::read_to_string(tree.join("notes.txt")).unwrap(),
+        "work begun before the take\n"
+    );
+    let settled = machine.work(
+        &harness,
+        &fake.gh(),
+        &[15],
+        &Programs::new().with(ISSUE_KIND, names_its_branch),
+        Mode::UntilEmpty,
+    );
+    let worked: Vec<_> = settled
+        .iter()
+        .filter(|settled| settled.unit == claim.unit.id)
+        .collect();
+    assert_eq!(worked.len(), 1, "{settled:?}");
+    assert!(
+        matches!(&worked[0].ended, Ok(Outcome::Finished { note }) if *note == format!("worked on {branch}")),
+        "{settled:?}"
+    );
+    assert_eq!(
+        support::git(&tree, &["rev-parse", "--abbrev-ref", "HEAD"]),
+        "HEAD"
+    );
+    assert_eq!(support::git(&tree, &["rev-parse", "HEAD"]), head);
+    assert_eq!(
+        std::fs::read_to_string(tree.join("notes.txt")).unwrap(),
+        "work begun before the take\n"
+    );
+    assert_eq!(fake.on_branch(&branch).len(), 1);
+}
+
+#[test]
+fn a_lane_takes_the_branch_off_a_tree_it_does_not_own_and_leaves_the_tree_be() {
+    let harness = Harness::new();
+    let fake = FakeGh::new(&harness);
+    let tree = session_tree(&harness, "session", None);
+    let machine = Machine::first(&harness);
+    let claim = machine
+        .take(&fake.gh(), 16, harness.clock.now(), Some(&tree))
+        .unwrap()
+        .unwrap();
+    let head = support::git(&tree, &["rev-parse", "HEAD"]);
+    Tracker::new(&mut machine.store())
+        .release(
+            claim.unit.id,
+            claim.attempt,
+            "the session's server died",
+            harness.clock.now(),
+        )
+        .unwrap();
+    let settled = machine.work(
+        &harness,
+        &fake.gh(),
+        &[16],
+        &Programs::new().with(ISSUE_KIND, names_its_branch),
+        Mode::UntilEmpty,
+    );
+    assert!(
+        settled.iter().any(|settled| settled.unit == claim.unit.id
+            && matches!(&settled.ended, Ok(Outcome::Finished { .. }))),
+        "{settled:?}"
+    );
+    assert!(
+        tree.join(".git").exists(),
+        "the owner's tree is still there"
+    );
+    assert_eq!(
+        support::git(&tree, &["rev-parse", "--abbrev-ref", "HEAD"]),
+        "HEAD"
+    );
+    assert_eq!(support::git(&tree, &["rev-parse", "HEAD"]), head);
+    assert_eq!(
+        std::fs::read_to_string(tree.join("notes.txt")).unwrap(),
+        "work begun before the take\n"
+    );
+}
+
+thread_local! {
+    static MIDWAY: std::cell::RefCell<Option<Box<dyn Fn()>>> = const { std::cell::RefCell::new(None) };
+}
+
+fn midway(hook: impl Fn() + 'static) {
+    MIDWAY.with(|slot| *slot.borrow_mut() = Some(Box::new(hook)));
+}
+
+fn run_midway() {
+    MIDWAY.with(|slot| {
+        if let Some(hook) = slot.borrow_mut().take() {
+            hook();
+        }
+    });
+}
+
+fn taken_over_then_lands_by_pull_request(cx: &mut Cx<'_>, unit: &Unit) -> Result<Outcome, Stop> {
+    run_midway();
+    lands_by_pull_request(cx, unit)
+}
+
+fn taken_over_then_lands_by_push(cx: &mut Cx<'_>, unit: &Unit) -> Result<Outcome, Stop> {
+    run_midway();
+    support::fix_and_check(cx, unit)
+}
+
+fn closed_and_taken_over_during_the_run(
+    harness: &Harness,
+    fake: &FakeGh,
+    number: u64,
+    program: lane::Program,
+) -> (Vec<Settled>, Machine) {
+    harness.plan(SessionPlan::done("hello, world"));
+    let machine = Machine::first(harness);
+    let elsewhere = Machine::another(harness, "elsewhere");
+    let gh = fake.gh();
+    let clock = harness.clock.clone();
+    let state = fake.state.clone();
+    let program_of_elsewhere = (
+        elsewhere.root.clone(),
+        elsewhere.state_dir.clone(),
+        elsewhere.db.clone(),
+    );
+    midway(move || {
+        let state_now =
+            |now: Timestamp| std::fs::write(state.join("now"), now.to_string()).unwrap();
+        std::process::Command::new(&gh.program)
+            .args(["pr", "close", "1"])
+            .output()
+            .unwrap();
+        clock.advance(SignedDuration::from_mins(1));
+        state_now(clock.now() + SignedDuration::from_secs(20));
+        let (root, state_dir, db) = program_of_elsewhere.clone();
+        let elsewhere = Machine {
+            root,
+            state_dir,
+            db,
+        };
+        elsewhere
+            .take(&gh, number, clock.now(), None)
+            .unwrap()
+            .unwrap();
+    });
+    fake.now(harness.clock.now() + SignedDuration::from_secs(20));
+    let settled = machine.work(
+        harness,
+        &fake.gh(),
+        &[number],
+        &Programs::new().with(ISSUE_KIND, program),
+        Mode::Once,
+    );
+    (settled, elsewhere)
+}
+
+fn assert_lost_to_elsewhere(
+    harness: &Harness,
+    fake: &FakeGh,
+    number: u64,
+    settled: &[Settled],
+    machine: &Machine,
+    elsewhere: &Machine,
+) {
+    assert!(
+        matches!(&settled[0].ended, Err(Stop::FenceLost { .. })),
+        "{settled:?}"
+    );
+    assert_eq!(machine.unit_under(number).unwrap().state, State::Dropped);
+    let theirs = elsewhere.unit_under(number).unwrap();
+    let fence = tracker::fence_of(elsewhere.store().sql(), theirs.id)
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        remote_tip(harness, &issue_branch(number)),
+        Some(fence.claim)
+    );
+    assert_eq!(fake.pr_file(2, "state"), "OPEN");
+    assert!(
+        fake.is_draft(2),
+        "the other holder's draft is left as it was"
+    );
+    assert!(
+        fake.pr_file(2, "body").contains("wf took this issue"),
+        "{}",
+        fake.pr_file(2, "body")
+    );
+    assert_eq!(fake.called("pr ready"), 0);
+    assert_eq!(fake.called("pr edit"), 0);
+}
+
+#[test]
+fn a_run_whose_draft_was_closed_and_branch_taken_over_pushes_nothing_to_its_pull_request() {
+    let harness = Harness::new();
+    let fake = FakeGh::new(&harness);
+    let (settled, elsewhere) = closed_and_taken_over_during_the_run(
+        &harness,
+        &fake,
+        17,
+        taken_over_then_lands_by_pull_request,
+    );
+    let machine = Machine::first(&harness);
+    assert_lost_to_elsewhere(&harness, &fake, 17, &settled, &machine, &elsewhere);
+}
+
+#[test]
+fn a_run_whose_draft_was_closed_and_branch_taken_over_lands_nothing_by_a_push() {
+    let harness = Harness::new();
+    let fake = FakeGh::new(&harness);
+    let before = support::remote_head(&harness);
+    let (settled, elsewhere) =
+        closed_and_taken_over_during_the_run(&harness, &fake, 18, taken_over_then_lands_by_push);
+    let machine = Machine::first(&harness);
+    assert_lost_to_elsewhere(&harness, &fake, 18, &settled, &machine, &elsewhere);
+    assert_eq!(support::remote_head(&harness), before, "nothing landed");
+}
+
+fn run_as(machine: &Machine, harness: &Harness, fake: &FakeGh, claim: &Claim) -> Settled {
+    let mut store = machine.store();
+    let mut setup = harness.setup(&mut store, &harness.worker);
+    setup.repo = machine.repo();
+    setup.state_dir = machine.state_dir.clone();
+    setup.settings.gh = fake.gh();
+    lane::run(&mut setup, works, claim)
+}
+
+#[test]
+fn a_holder_whose_claim_another_claim_sits_on_has_lost_the_branch() {
+    let harness = Harness::new();
+    let fake = FakeGh::new(&harness);
+    let machine = Machine::first(&harness);
+    let claim = machine
+        .take(&fake.gh(), 19, harness.clock.now(), None)
+        .unwrap()
+        .unwrap();
+    let branch = issue_branch(19);
+    let elsewhere = Machine::another(&harness, "elsewhere");
+    let tip = remote_tip(&harness, &branch).unwrap();
+    support::git(&elsewhere.root, &["fetch", "-q", "origin"]);
+    let above = claim_commit(&elsewhere.root, 19, &tip, harness.clock.now());
+    support::git(
+        &elsewhere.root,
+        &[
+            "push",
+            "-q",
+            "origin",
+            &format!("{above}:refs/heads/{branch}"),
+        ],
+    );
+    let settled = run_as(&machine, &harness, &fake, &claim);
+    assert!(
+        matches!(&settled.ended, Err(Stop::FenceLost { .. })),
+        "{settled:?}"
+    );
+    assert_eq!(machine.unit_under(19).unwrap().state, State::Dropped);
+    assert_eq!(remote_tip(&harness, &branch), Some(above));
+}
+
+#[test]
+fn a_resume_by_ancestry_racing_a_takeover_ends_with_exactly_one_holder() {
+    for number in 40..44 {
+        let harness = Harness::new();
+        let fake = FakeGh::new(&harness);
+        let machine = Machine::first(&harness);
+        let elsewhere = Machine::another(&harness, "elsewhere");
+        let (claim, commit) = fenced_claim_without_a_push(&harness, number);
+        let branch = issue_branch(number);
+        support::git(
+            &harness.root,
+            &[
+                "push",
+                "-q",
+                "origin",
+                &format!("{commit}:refs/heads/{branch}"),
+            ],
+        );
+        harness
+            .clock
+            .advance(YOUNG_CLAIM + SignedDuration::from_mins(1));
+        fake.now(harness.clock.now());
+        Tracker::new(&mut machine.store())
+            .renew(claim.unit.id, claim.attempt, TTL, harness.clock.now())
+            .unwrap();
+        let now = harness.clock.now();
+        let barrier = Barrier::new(2);
+        let (ours, theirs) = std::thread::scope(|scope| {
+            let ours = scope.spawn(|| {
+                barrier.wait();
+                run_as(&machine, &harness, &fake, &claim)
+            });
+            let theirs = scope.spawn(|| {
+                barrier.wait();
+                elsewhere
+                    .take(&fake.gh(), number, now, None)
+                    .map_err(|error| error.to_string())
+            });
+            (ours.join().unwrap(), theirs.join().unwrap())
+        });
+        let tip = remote_tip(&harness, &branch).unwrap();
+        let our_unit = machine.unit_under(number).unwrap();
+        let their_unit = elsewhere.unit_under(number);
+        let their_fence = their_unit
+            .as_ref()
+            .and_then(|unit| tracker::fence_of(elsewhere.store().sql(), unit.id).unwrap());
+        let open: Vec<u64> = fake
+            .on_branch(&branch)
+            .into_iter()
+            .filter(|number| fake.pr_file(*number, "state") == "OPEN")
+            .collect();
+        let shown = format!("{ours:?} / {theirs:?} / {our_unit:?} / {their_unit:?} / {open:?}");
+        match their_unit
+            .as_ref()
+            .filter(|unit| unit.state == State::Claimed)
+        {
+            Some(_) => {
+                let their_fence = their_fence.unwrap();
+                assert!(in_history(&harness, &their_fence.claim, &tip), "{shown}");
+                assert_ne!(our_unit.state, State::Claimed, "{shown}");
+                assert_eq!(open.len(), 1, "{shown}");
+                assert_eq!(their_fence.pull_request.unwrap().number, open[0], "{shown}");
+            }
+            None => {
+                assert_eq!(tip, commit, "{shown}");
+                assert_eq!(our_unit.state, State::Done, "{shown}");
+                assert!(open.is_empty(), "{shown}");
+            }
+        }
+    }
+}
+
+fn first_only_kind(gh: &Gh, numbers: &[u64]) -> LaneKind {
+    let gh = gh.clone();
+    let numbers = numbers.to_vec();
+    LaneKind::new("issues", move |take| {
+        let issues = Issues::new(&gh, take.checkout(), REPO);
+        let listed: Vec<Issue> = numbers.iter().copied().map(issue).collect();
+        issues.take_first(
+            take,
+            listed.iter().map(|issue| issues.outside(issue, ISSUE_KIND)),
+        )
+    })
+}
+
+fn unfenced_unit_handed_back(harness: &Harness, number: u64) -> Claim {
+    let issues = Issues::new(&Gh::default(), &harness.root, REPO);
+    let claim = Tracker::new(&mut harness.store())
+        .claim_outside(
+            "lane",
+            TTL,
+            harness.clock.now(),
+            &[issues.outside(&issue(number), ISSUE_KIND)],
+        )
+        .unwrap()
+        .unwrap();
+    Tracker::new(&mut harness.store())
+        .release(
+            claim.unit.id,
+            claim.attempt,
+            "handed back",
+            harness.clock.now(),
+        )
+        .unwrap();
+    claim
+}
+
+fn commit_on(dir: &Path, on: &str, file: &str, message: &str) -> String {
+    let tree = harness_tree_with(dir, on, file);
+    support::git(dir, &["commit-tree", &tree, "-p", on, "-m", message])
+}
+
+fn harness_tree_with(dir: &Path, on: &str, file: &str) -> String {
+    let index = dir.join(".git").join(format!("index-{file}"));
+    let env = [("GIT_INDEX_FILE", index.to_str().unwrap())];
+    let run = |args: &[&str], input: Option<&str>| {
+        let mut command = std::process::Command::new("git");
+        command.args(args).current_dir(dir).envs(env);
+        if input.is_some() {
+            command.stdin(std::process::Stdio::piped());
+        }
+        command.stdout(std::process::Stdio::piped());
+        let mut child = command.spawn().unwrap();
+        if let Some(input) = input {
+            use std::io::Write;
+            child
+                .stdin
+                .take()
+                .unwrap()
+                .write_all(input.as_bytes())
+                .unwrap();
+        }
+        let output = child.wait_with_output().unwrap();
+        assert!(output.status.success(), "git {args:?}");
+        String::from_utf8(output.stdout).unwrap().trim().to_owned()
+    };
+    run(&["read-tree", on], None);
+    let blob = run(&["hash-object", "-w", "--stdin"], Some(file));
+    run(
+        &[
+            "update-index",
+            "--add",
+            "--cacheinfo",
+            &format!("100644,{blob},{file}"),
+        ],
+        None,
+    );
+    run(&["write-tree"], None)
+}
+
+#[test]
+fn a_unit_from_before_fences_takes_its_own_open_pull_request_again_under_a_new_claim() {
+    let harness = Harness::new();
+    let fake = FakeGh::new(&harness);
+    let handed = unfenced_unit_handed_back(&harness, 20);
+    let branch = harness.branch(handed.unit.id.0);
+    assert_eq!(branch, issue_branch(20));
+    let earlier = commit_on(&harness.root, "origin/main", "earlier.txt", "earlier work");
+    support::git(
+        &harness.root,
+        &[
+            "push",
+            "-q",
+            "origin",
+            &format!("{earlier}:refs/heads/{branch}"),
+        ],
+    );
+    fake.run(&[
+        "pr",
+        "create",
+        "--head",
+        &branch,
+        "--base",
+        "main",
+        "--title",
+        "issue 20",
+        "--body",
+        &format!("Closes {REPO}#20"),
+    ]);
+    let machine = Machine::first(&harness);
+    let claim = machine
+        .take(&fake.gh(), 20, harness.clock.now(), None)
+        .unwrap()
+        .unwrap();
+    assert_eq!(claim.unit.id, handed.unit.id, "no second unit is made");
+    assert_eq!(machine.units().len(), 1);
+    let fence = tracker::fence_of(machine.store().sql(), claim.unit.id)
+        .unwrap()
+        .unwrap();
+    assert_eq!(remote_tip(&harness, &branch), Some(fence.claim.clone()));
+    assert_eq!(
+        support::git(&harness.root, &["rev-parse", &format!("{}^", fence.claim)]),
+        earlier,
+        "the claim goes on top of the branch's own work"
+    );
+    assert_eq!(fake.pull_requests(), vec![1]);
+    assert_eq!(fence.pull_request.unwrap().number, 1);
+}
+
+#[test]
+fn a_unit_from_before_fences_whose_branch_holds_another_pull_request_is_kept_and_passed_over() {
+    let harness = Harness::new();
+    let fake = FakeGh::new(&harness);
+    let handed = unfenced_unit_handed_back(&harness, 21);
+    let branch = harness.branch(handed.unit.id.0);
+    let theirs = commit_on(
+        &harness.root,
+        "origin/main",
+        "theirs.txt",
+        "someone else's work",
+    );
+    support::git(
+        &harness.root,
+        &[
+            "push",
+            "-q",
+            "origin",
+            &format!("{theirs}:refs/heads/{branch}"),
+        ],
+    );
+    fake.run(&[
+        "pr",
+        "create",
+        "--head",
+        &branch,
+        "--base",
+        "main",
+        "--title",
+        "other",
+        "--body",
+        "something else",
+    ]);
+    let machine = Machine::first(&harness);
+    let refused = machine
+        .take(&fake.gh(), 21, harness.clock.now(), None)
+        .unwrap_err()
+        .to_string();
+    assert!(refused.contains("not this unit's"), "{refused}");
+    assert!(refused.contains("close that pull request"), "{refused}");
+    let (settled, capture) = support::captured(|| {
+        let mut store = machine.store();
+        let mut setup = harness.setup(&mut store, &harness.worker);
+        setup.settings.gh = fake.gh();
+        setup.kind = Some(first_only_kind(&fake.gh(), &[21]));
+        lane::work(&mut setup, &just_works(), Mode::UntilEmpty).unwrap()
+    });
+    assert!(settled.is_empty(), "{settled:?}");
+    assert_eq!(capture.named("issue.branch_held_elsewhere").len(), 1);
+    assert_eq!(machine.unit_under(21).unwrap().state, State::Queued);
+    assert_eq!(machine.units().len(), 1);
+    assert_eq!(remote_tip(&harness, &branch), Some(theirs));
+}
+
+#[test]
+fn a_fenced_units_local_work_not_on_its_new_start_is_kept_on_the_branch() {
+    let harness = Harness::new();
+    let fake = FakeGh::new(&harness);
+    let handed = unfenced_unit_handed_back(&harness, 23);
+    let branch = harness.branch(handed.unit.id.0);
+    let local = commit_on(
+        &harness.root,
+        "origin/main",
+        "local.txt",
+        "local work never pushed",
+    );
+    support::git(&harness.root, &["branch", &branch, &local]);
+    let machine = Machine::first(&harness);
+    let claim = machine
+        .take(&fake.gh(), 23, harness.clock.now(), None)
+        .unwrap()
+        .unwrap();
+    let settled = run_as(&machine, &harness, &fake, &claim);
+    assert!(
+        matches!(&settled.ended, Ok(Outcome::Finished { .. })),
+        "{settled:?}"
+    );
+    let tip = support::git(&harness.root, &["rev-parse", &branch]);
+    assert!(
+        in_history(&harness, &local, &tip),
+        "the local work is still on {branch}"
+    );
+    let fence = tracker::fence_of(machine.store().sql(), claim.unit.id)
+        .unwrap()
+        .unwrap();
+    assert!(in_history(&harness, &fence.claim, &tip));
+    assert_eq!(
+        support::git(&harness.root, &["show", &format!("{tip}:local.txt")]),
+        "local.txt"
+    );
+}
+
+#[test]
+fn a_unit_from_before_fences_that_starts_from_a_commit_is_claimed_on_top_of_it() {
+    let harness = Harness::new();
+    let fake = FakeGh::new(&harness);
+    let from = commit_on(&harness.root, "origin/main", "from.txt", "where it starts");
+    let ensured = Tracker::new(&mut harness.store())
+        .ensure(
+            &key(24),
+            &tracker::NewUnit {
+                title: "issue 24",
+                kind: ISSUE_KIND,
+                starts_from: Some(&from),
+                ..tracker::NewUnit::default()
+            },
+            harness.clock.now(),
+        )
+        .unwrap();
+    let tracker::Ensured::Added(id) = ensured else {
+        panic!("{ensured:?}");
+    };
+    let machine = Machine::first(&harness);
+    let claim = machine
+        .take(&fake.gh(), 24, harness.clock.now(), None)
+        .unwrap()
+        .unwrap();
+    assert_eq!(claim.unit.id, id);
+    let settled = run_as(&machine, &harness, &fake, &claim);
+    assert!(
+        matches!(&settled.ended, Ok(Outcome::Finished { .. })),
+        "{settled:?}"
+    );
+    let tip = remote_tip(&harness, &harness.branch(id.0)).unwrap();
+    assert!(
+        in_history(&harness, &from, &tip),
+        "the claim starts from {from}"
+    );
+}
+
+#[test]
+fn a_second_take_in_a_tree_still_holding_another_units_claim_is_refused() {
+    let harness = Harness::new();
+    let fake = FakeGh::new(&harness);
+    let tree = session_tree(&harness, "session", None);
+    let machine = Machine::first(&harness);
+    machine
+        .take(&fake.gh(), 30, harness.clock.now(), Some(&tree))
+        .unwrap()
+        .unwrap();
+    support::git(&tree, &["switch", "-q", "--detach"]);
+    let refused = machine
+        .take(&fake.gh(), 31, harness.clock.now(), Some(&tree))
+        .unwrap_err()
+        .to_string();
+    assert!(refused.contains(&key(30)), "{refused}");
+    assert!(refused.contains("switch --detach origin/main"), "{refused}");
+    assert!(machine.unit_under(31).is_none());
+    support::git(&tree, &["switch", "-q", "--detach", "origin/main"]);
+    machine
+        .take(&fake.gh(), 31, harness.clock.now(), Some(&tree))
+        .unwrap()
+        .unwrap();
+}
+
+#[test]
+fn a_branch_with_a_pull_request_the_look_cannot_see_is_passed_over_without_a_unit() {
+    let harness = Harness::new();
+    let fake = FakeGh::new(&harness);
+    let branch = issue_branch(32);
+    let theirs = commit_on(
+        &harness.root,
+        "origin/main",
+        "theirs.txt",
+        "a hand-run session",
+    );
+    support::git(
+        &harness.root,
+        &[
+            "push",
+            "-q",
+            "origin",
+            &format!("{theirs}:refs/heads/{branch}"),
+        ],
+    );
+    fake.run(&[
+        "pr",
+        "create",
+        "--head",
+        &branch,
+        "--base",
+        "main",
+        "--title",
+        "by hand",
+        "--body",
+        "no closing line",
+    ]);
+    let machine = Machine::first(&harness);
+    let (settled, capture) = support::captured(|| {
+        machine.work(&harness, &fake.gh(), &[32], &just_works(), Mode::UntilEmpty)
+    });
+    assert!(settled.is_empty(), "{settled:?}");
+    assert!(machine.units().is_empty(), "no unit is added and dropped");
+    assert_eq!(capture.named("issue.branch_held_elsewhere").len(), 1);
+}
+
+#[test]
+fn setting_aside_a_unit_whose_draft_was_closed_logs_the_pull_request_it_forgets() {
+    let harness = Harness::new();
+    let fake = FakeGh::new(&harness);
+    let machine = Machine::first(&harness);
+    let claim = machine
+        .take(&fake.gh(), 33, harness.clock.now(), None)
+        .unwrap()
+        .unwrap();
+    fake.run(&["pr", "close", "1"]);
+    let (settled, capture) = support::captured(|| run_as(&machine, &harness, &fake, &claim));
+    assert!(
+        matches!(&settled.ended, Ok(Outcome::SetAside { .. })),
+        "{settled:?}"
+    );
+    let forgotten = capture.named("fence.pull_request_forgotten");
+    assert_eq!(forgotten.len(), 1);
+    assert_eq!(
+        forgotten[0].get("unit").map(String::as_str),
+        Some(claim.unit.id.0.to_string().as_str())
+    );
+    assert_eq!(forgotten[0].get("number").map(String::as_str), Some("1"));
+}
+
+#[test]
+fn an_owners_tree_ahead_of_the_factory_branch_is_refused_with_the_fix() {
+    let harness = Harness::new();
+    let fake = FakeGh::new(&harness);
+    std::fs::write(harness.root.join("ahead.txt"), "not pushed\n").unwrap();
+    support::git(&harness.root, &["add", "ahead.txt"]);
+    support::git(&harness.root, &["commit", "-q", "-m", "not pushed"]);
+    let machine = Machine::first(&harness);
+    let refused = machine
+        .take(&fake.gh(), 34, harness.clock.now(), Some(&harness.root))
+        .unwrap_err()
+        .to_string();
+    assert!(refused.contains("1 commits ahead"), "{refused}");
+    assert!(
+        refused.contains(
+            "Push or move them first, or take the issue from a worktree on a branch of its own"
+        ),
+        "{refused}"
+    );
+}
+
+#[test]
+fn an_owners_tree_not_under_the_units_branch_is_refused_with_the_fix() {
+    let harness = Harness::new();
+    let fake = FakeGh::new(&harness);
+    let machine = Machine::first(&harness);
+    let claim = machine
+        .take(&fake.gh(), 35, harness.clock.now(), None)
+        .unwrap()
+        .unwrap();
+    Tracker::new(&mut machine.store())
+        .release(
+            claim.unit.id,
+            claim.attempt,
+            "handed back",
+            harness.clock.now(),
+        )
+        .unwrap();
+    let tree = session_tree(&harness, "session", None);
+    let refused = machine
+        .take(&fake.gh(), 35, harness.clock.now(), Some(&tree))
+        .unwrap_err()
+        .to_string();
+    assert!(refused.contains("cannot be switched onto"), "{refused}");
+    assert!(
+        refused.contains("move them onto it, then take the unit again"),
+        "{refused}"
+    );
+}
+
+#[test]
+fn a_remote_that_refuses_every_push_of_the_claim_is_named_in_the_error() {
+    let harness = Harness::new();
+    let fake = FakeGh::new(&harness);
+    let hook = harness.origin.join("hooks").join("pre-receive");
+    std::fs::write(
+        &hook,
+        "#!/bin/sh\nwhile read old new ref; do case \"$ref\" in refs/heads/wf/*) echo refused >&2; exit 1;; esac; done\n",
+    )
+    .unwrap();
+    let mut permissions = std::fs::metadata(&hook).unwrap().permissions();
+    std::os::unix::fs::PermissionsExt::set_mode(&mut permissions, 0o755);
+    std::fs::set_permissions(&hook, permissions).unwrap();
+    let machine = Machine::first(&harness);
+    let refused = machine
+        .take(&fake.gh(), 36, harness.clock.now(), None)
+        .unwrap_err()
+        .to_string();
+    assert!(refused.contains("moved 3 times"), "{refused}");
+    assert!(
+        refused.contains("if the remote refuses pushes, fix that"),
+        "{refused}"
+    );
+}
+
+#[test]
+fn a_resume_finding_an_open_pull_request_on_a_branch_taken_over_meanwhile_does_not_adopt_it() {
+    let harness = Harness::new();
+    let fake = FakeGh::new(&harness);
+    let machine = Machine::first(&harness);
+    let elsewhere = Machine::another(&harness, "elsewhere");
+    let (claim, commit) = fenced_claim_without_a_push(&harness, 45);
+    let branch = issue_branch(45);
+    support::git(
+        &harness.root,
+        &[
+            "push",
+            "-q",
+            "origin",
+            &format!("{commit}:refs/heads/{branch}"),
+        ],
+    );
+    let theirs = claim_commit(
+        &elsewhere.root,
+        45,
+        "origin/main",
+        harness.clock.now() + SignedDuration::from_secs(1),
+    );
+    assert_ne!(theirs, commit);
+    let hook = fake.state.join("before-pr-list");
+    std::fs::write(
+        &hook,
+        format!(
+            "#!/bin/sh\nset -e\ngit -C '{}' push -q -f origin {theirs}:refs/heads/{branch}\n'{}' pr create --draft --head {branch} --base main --title 'issue 45' --body 'Closes {REPO}#45'\n",
+            elsewhere.root.display(),
+            fake.program.display()
+        ),
+    )
+    .unwrap();
+    let mut permissions = std::fs::metadata(&hook).unwrap().permissions();
+    std::os::unix::fs::PermissionsExt::set_mode(&mut permissions, 0o755);
+    std::fs::set_permissions(&hook, permissions).unwrap();
+    let settled = run_as(&machine, &harness, &fake, &claim);
+    assert!(fake.state.join("before-pr-list.ran").exists());
+    assert!(
+        matches!(&settled.ended, Err(Stop::FenceLost { .. })),
+        "{settled:?}"
+    );
+    assert_eq!(machine.unit_under(45).unwrap().state, State::Dropped);
+    let fence = tracker::fence_of(machine.store().sql(), claim.unit.id)
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        fence.pull_request, None,
+        "the other holder's pull request is not adopted"
+    );
+    assert_eq!(remote_tip(&harness, &branch), Some(theirs));
+    assert_eq!(fake.pull_requests(), vec![1]);
+    assert_eq!(fake.pr_file(1, "state"), "OPEN");
+}

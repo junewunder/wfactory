@@ -8,6 +8,7 @@ mod claude;
 mod clock;
 mod command;
 mod error;
+mod fence;
 mod gather;
 mod git;
 mod hand_off;
@@ -64,6 +65,10 @@ pub use crate::claude::{
 pub use crate::clock::{Clock, OnSleep, Stopwatch, VirtualClock};
 pub use crate::command::{HowItRan, Ran, Run};
 pub use crate::error::Error;
+pub use crate::fence::{
+    CLAIM_BY_TRAILER, CLAIM_TRAILER, Closing, FENCE_ROUNDS, Held, Looked, YOUNG_CLAIM,
+    age_in_words, closes_line, held_elsewhere,
+};
 pub use crate::gather::{
     GATHER_NAME_RULE, GATHERED_DIR, Gathered, IGNORES_ITSELF_AND_ALL_IT_HOLDS, gathered_dir,
     read_first_section,
@@ -295,6 +300,8 @@ pub enum Stop {
     WaitRefused { why: String },
     #[error("the child under key {key:?} was refused: {why}")]
     ChildRefused { key: String, why: String },
+    #[error("{why}")]
+    FenceLost { why: String },
     #[error(transparent)]
     Broken(Error),
 }
@@ -307,7 +314,10 @@ enum Fence {
 
 impl From<Error> for Stop {
     fn from(error: Error) -> Stop {
-        Stop::Broken(error)
+        match error {
+            Error::FenceLost { why } => Stop::FenceLost { why },
+            error => Stop::Broken(error),
+        }
     }
 }
 
@@ -450,8 +460,8 @@ pub fn base_tree(state_dir: &std::path::Path, unit: UnitId, attempt: u32) -> Pat
         .join(format!("unit-{unit}-a{attempt}"))
 }
 
-pub fn unit_branch(unit: UnitId) -> String {
-    format!("wf/unit-{unit}")
+pub fn unit_branch(store: &Store, unit: UnitId) -> Result<String, Error> {
+    Ok(tracker::branch_of(store.sql(), unit)?)
 }
 
 pub const CANDIDATE_REFS: &str = "refs/wf/candidate/";

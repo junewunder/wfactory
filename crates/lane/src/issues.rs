@@ -1,10 +1,13 @@
 use std::path::{Path, PathBuf};
 
 use jiff::SignedDuration;
+use machines::unit::State;
 use serde::{Deserialize, Serialize};
-use tracker::Outside;
+use tracker::{NewFence, Outside, Tracker, Wait};
 
 use crate::command::Run;
+use crate::fence::{Held, Ours, held_elsewhere};
+use crate::take::{Take, TakeFailed, Took};
 use crate::{Error, Gh};
 
 pub const GITHUB_KEY_PREFIX: &str = "github:";
@@ -141,6 +144,196 @@ impl Issues {
             body: issue.body.clone(),
             payload: Some(serde_json::json!(at)),
             ..Outside::new(&at.key(), &issue.title, kind)
+        }
+    }
+
+    pub fn take_first(
+        &self,
+        take: &mut Take<'_>,
+        candidates: impl IntoIterator<Item = Outside>,
+    ) -> Result<Took, TakeFailed> {
+        let candidates: Vec<Outside> = candidates
+            .into_iter()
+            .filter(|candidate| take.only_key.is_none_or(|key| candidate.key == key))
+            .collect();
+        for candidate in &candidates {
+            if let Some(took) = self.take_one(take, candidate)? {
+                return Ok(took);
+            }
+        }
+        Ok(Took::Nothing(Wait::Empty))
+    }
+
+    fn take_one(
+        &self,
+        take: &mut Take<'_>,
+        candidate: &Outside,
+    ) -> Result<Option<Took>, TakeFailed> {
+        let at: IssueRef = candidate
+            .payload
+            .clone()
+            .and_then(|payload| serde_json::from_value(payload).ok())
+            .ok_or_else(|| {
+                format!(
+                    "the candidate {} carries no issue: Issues::take_first takes the Outside that Issues::outside makes, which names the issue in its payload",
+                    candidate.key
+                )
+            })?;
+        let key = candidate.key.as_str();
+        let existing = match crate::unit_with_key(take.store, key)? {
+            Some(id) => {
+                let (unit, _) = Tracker::new(take.store).show(id)?;
+                if unit.state != State::Queued {
+                    return Ok(None);
+                }
+                Some(unit)
+            }
+            None => None,
+        };
+        let existing_fence = match &existing {
+            Some(unit) => tracker::fence_of(take.store.sql(), unit.id)?,
+            None => None,
+        };
+        let branch = match &existing {
+            Some(unit) => crate::unit_branch(take.store, unit.id)?,
+            None => tracker::branch_from_key(key),
+        };
+        let site = crate::fence::Site {
+            gh: &self.gh,
+            ..take.site()
+        };
+        site.same_objects_as_the_factory()?;
+        let looked = site.look(&at.repo, at.number)?;
+        if looked.closed {
+            tracing::info!(name: "issue.closed_before_take", key, holder = take.holder, "issue.closed_before_take");
+            return if take.by_key() {
+                Err(format!(
+                    "{key} is closed, so there is nothing to take: reopen it on GitHub first"
+                )
+                .into())
+            } else {
+                Ok(None)
+            };
+        }
+        let own_closing = existing.as_ref().and_then(|_| {
+            looked
+                .closing
+                .iter()
+                .find(|closing| closing.head == branch)
+                .map(|closing| closing.number)
+        });
+        let elsewhere = looked
+            .closing
+            .into_iter()
+            .find(|closing| existing.is_none() || closing.head != branch);
+        if let Some(closing) = elsewhere {
+            let why = held_elsewhere(key, &closing, take.now);
+            tracing::info!(
+                name: "issue.held_elsewhere",
+                key,
+                pull_request = closing.number,
+                url = closing.url,
+                head = closing.head,
+                holder = take.holder,
+                "issue.held_elsewhere"
+            );
+            return if take.by_key() {
+                Err(why.into())
+            } else {
+                Ok(None)
+            };
+        }
+        let ours = Ours {
+            fence: existing_fence.as_ref(),
+            closing: own_closing,
+        };
+        if let Some(why) = site.branch_held_elsewhere(key, &branch, &ours)? {
+            tracing::info!(
+                name: "issue.branch_held_elsewhere",
+                key,
+                branch,
+                why,
+                holder = take.holder,
+                "issue.branch_held_elsewhere"
+            );
+            return if take.by_key() {
+                Err(why.into())
+            } else {
+                Ok(None)
+            };
+        }
+        let base = match (&existing, &existing_fence) {
+            (Some(unit), None) => match site.remote_tip_fetched(&branch)? {
+                Some(tip) => {
+                    site.tree_under(&branch, &tip)?;
+                    tip
+                }
+                None => match (&unit.starts_from, take.tree()) {
+                    (Some(from), None) => from.clone(),
+                    _ => site.base(key)?,
+                },
+            },
+            _ => site.base(key)?,
+        };
+        let fence = NewFence {
+            repo: at.repo.clone(),
+            issue: at.number,
+            claim: site.claim_commit(key, take.holder, &base)?,
+        };
+        let (holder, ttl, now) = (take.holder, take.ttl, take.now);
+        let claim = match take
+            .tracker()
+            .claim_outside_fenced(holder, ttl, now, candidate, &fence)?
+        {
+            Ok(claim) => claim,
+            Err(Wait::Empty) => return Ok(None),
+            Err(wait) => return Ok(Some(Took::Nothing(wait))),
+        };
+        let (id, attempt) = (claim.unit.id, claim.attempt);
+        match site.hold(take.store, &claim) {
+            Ok(Held::Held) => {
+                let branch = crate::unit_branch(take.store, id)?;
+                tracing::info!(
+                    name: "issue.taken",
+                    unit = id.0,
+                    attempt,
+                    key,
+                    branch,
+                    holder,
+                    "issue.taken"
+                );
+                Ok(Some(Took::Claimed(Box::new(claim))))
+            }
+            Ok(Held::Lost { why }) => {
+                Tracker::new(take.store).lose(id, attempt, &why, now)?;
+                tracing::info!(
+                    name: "issue.fence_lost",
+                    unit = id.0,
+                    attempt,
+                    key,
+                    why,
+                    "issue.fence_lost"
+                );
+                if take.by_key() {
+                    Err(why.into())
+                } else {
+                    Ok(None)
+                }
+            }
+            Ok(Held::LetGo { why }) => {
+                Tracker::new(take.store).set_aside(id, attempt, &why, now)?;
+                if take.by_key() {
+                    Err(why.into())
+                } else {
+                    Ok(None)
+                }
+            }
+            Err(error) => {
+                let why = format!("taking {key} failed before any work: {error}");
+                tracker::Runs::new(take.store).do_not_count(id, attempt, &why, now)?;
+                Tracker::new(take.store).let_go(id, attempt, &why, now)?;
+                Err(error.into())
+            }
         }
     }
 

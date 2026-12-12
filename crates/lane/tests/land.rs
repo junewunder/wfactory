@@ -131,7 +131,7 @@ fn a_conflict_is_refused_with_the_tree_clean_and_the_branch_at_the_candidate() {
     assert!(support::git(&landing.work_tree, &["status", "--porcelain"]).is_empty());
     assert!(!rebase_in_progress(&landing.work_tree));
     assert_eq!(
-        support::git(&harness.root, &["rev-parse", "wf/unit-1"]),
+        support::git(&harness.root, &["rev-parse", &harness.branch(1)]),
         landing.checked.commit()
     );
     assert_eq!(remote_file(&harness, GREETING), "hi there");
