@@ -689,10 +689,13 @@ impl Site<'_> {
         );
         let _entered = span.enter();
         if let Some(recorded) = &fence.pull_request {
+            let viewed = self.gh.view(&self.repo.root, recorded.number)?;
+            if viewed.state.eq_ignore_ascii_case("MERGED") {
+                return Ok(Held::Held);
+            }
             if let Err(why) = self.holds(&key, &fence)? {
                 return Ok(Held::Lost { why });
             }
-            let viewed = self.gh.view(&self.repo.root, recorded.number)?;
             if viewed.state.eq_ignore_ascii_case("CLOSED") {
                 return Ok(Held::LetGo {
                     why: format!(

@@ -837,6 +837,29 @@ fn an_issue_unit_lands_through_the_draft_its_take_opened() {
 }
 
 #[test]
+fn an_issue_unit_whose_pull_request_merged_lands_though_its_branch_was_deleted() {
+    let harness = Harness::new();
+    let fake = FakeGh::new(&harness);
+    harness.plan(SessionPlan::done("hello, world"));
+    let programs = Programs::new().with(ISSUE_KIND, lands_by_pull_request);
+    let settled = work_with_probes(&harness, &fake, &programs);
+    assert!(
+        matches!(settled[0].ended, Err(Stop::Suspended { .. })),
+        "{settled:?}"
+    );
+    let branch = fake.pr_file(1, "branch");
+    fake.run(&["pr", "merge", "1", "--squash"]);
+    support::git(&harness.origin, &["branch", "-D", &branch]);
+    harness.clock.advance(EVERY);
+    let settled = work_with_probes(&harness, &fake, &programs);
+    let Ok(Outcome::Landed(landed)) = &settled[0].ended else {
+        panic!("{settled:?}");
+    };
+    assert_eq!(landed.commit(), support::remote_head(&harness));
+    assert_eq!(fake.pull_requests(), vec![1], "no second pull request");
+}
+
+#[test]
 fn an_issue_unit_landed_by_a_push_closes_the_draft_its_take_opened() {
     let harness = Harness::new();
     let fake = FakeGh::new(&harness);

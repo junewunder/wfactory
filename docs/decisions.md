@@ -562,6 +562,10 @@ A unit from before fences, or added by `ensure`, has no claim yet. When `take_fi
 
 A claim in the history is not enough: another claim can be built on it, and a takeover can land between a run's start and its push. So holding is checked at each step that acts on the branch: a run's start, every push of it, a push landing (pushed atomically with a lease on the branch at the tip checked), adopting or opening the draft, and closing it. A unit that no longer holds ends as fence lost, dropped with nothing pushed; one the lander was landing is put back, and its next run drops it. The atomic lease is checked against the refs the remote advertised, so a takeover in the moment between is not refused.
 
+## A unit whose pull request merged holds, whatever its branch says
+
+GitHub or the owner may delete a merged branch, and a missing branch reads as lost. Asked first, the pull request's state keeps a unit that landed from being dropped and its issue taken again.
+
 ## The branch is read before a unit is added
 
 A take whose push loses adds and drops a unit, so a lane polling a held issue did so on every poll, for good when the look could not see the holder's draft. Before claiming, the take reads the branch: an open pull request on it that is not this unit's, or a young claim that is not, passes the issue over with no unit added. GitHub lists closing pull requests only for those into the default branch, so on a factory whose branch is not the default the look sees only pull requests on the issue's branch, not a hand-run session's.
