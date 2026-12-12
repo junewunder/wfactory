@@ -8,9 +8,13 @@ use crate::{BUSY_TIMEOUT, Error};
 
 const OPEN_RETRY: Duration = Duration::from_millis(20);
 
-pub const VERSION: i64 = 18;
+pub const VERSION: i64 = 19;
 
 pub const STORE_ID_KEY: &str = "store_id";
+
+pub const BRANCH_TAG_KEY: &str = "branch_tag";
+
+pub const BRANCH_TAG_BYTES: i64 = 3;
 
 const VERSION_1: &str = "
 CREATE TABLE meta (
@@ -511,18 +515,31 @@ CREATE TABLE fence (
   unit INTEGER PRIMARY KEY REFERENCES unit(id),
   repo TEXT NOT NULL CHECK (length(repo) > 0),
   issue INTEGER NOT NULL CHECK (issue > 0),
-  branch TEXT NOT NULL CHECK (length(branch) > 0),
   claim TEXT NOT NULL CHECK (length(claim) = 40 OR length(claim) = 64),
   pull_request INTEGER CHECK (pull_request > 0),
   url TEXT,
   at INTEGER NOT NULL,
   CHECK ((pull_request IS NULL) = (url IS NULL))
 ) STRICT;
-CREATE TRIGGER fence_keeps_its_claim BEFORE UPDATE OF claim, branch, repo, issue ON fence
+CREATE TRIGGER fence_keeps_its_claim BEFORE UPDATE OF claim, repo, issue ON fence
 BEGIN
   SELECT RAISE(ABORT, 'a fence keeps the claim commit it was pushed with: the branch is held by the history that commit is in');
 END;
 PRAGMA user_version = 18;
+";
+
+const VERSION_19: &str = "
+CREATE TABLE branch (
+  unit INTEGER PRIMARY KEY REFERENCES unit(id),
+  name TEXT NOT NULL CHECK (name GLOB 'wf/?*')
+) STRICT;
+CREATE INDEX branch_by_name ON branch(name);
+CREATE TRIGGER branch_keeps_its_name BEFORE UPDATE ON branch
+BEGIN
+  SELECT RAISE(ABORT, 'a unit keeps the branch name it was added with: every work tree and the remote know it by that name');
+END;
+INSERT INTO branch (unit, name) SELECT id, 'wf/unit-' || id FROM unit;
+PRAGMA user_version = 19;
 ";
 
 #[cfg(feature = "stores-before-the-unit-rename")]
@@ -566,10 +583,10 @@ fn open_once(path: &Path, id_if_new: Uuid) -> Result<(Connection, Uuid), Error> 
     Ok((conn, id))
 }
 
-const AFTER_VERSION_1: [&str; 17] = [
+const AFTER_VERSION_1: [&str; 18] = [
     VERSION_2, VERSION_3, VERSION_4, VERSION_5, VERSION_6, VERSION_7, VERSION_8, VERSION_9,
     VERSION_10, VERSION_11, VERSION_12, VERSION_13, VERSION_14, VERSION_15, VERSION_16, VERSION_17,
-    VERSION_18,
+    VERSION_18, VERSION_19,
 ];
 
 fn apply_from(tx: &rusqlite::Transaction<'_>, first: i64) -> Result<(), Error> {
@@ -578,6 +595,12 @@ fn apply_from(tx: &rusqlite::Transaction<'_>, first: i64) -> Result<(), Error> {
             tx.execute_batch(sql)?;
             if version == 12 {
                 give_the_unit_kind_its_new_default(tx)?;
+            }
+            if version == 19 {
+                tx.execute(
+                    "INSERT INTO meta (key, value) VALUES (?1, lower(hex(randomblob(?2))))",
+                    params![BRANCH_TAG_KEY, BRANCH_TAG_BYTES],
+                )?;
             }
         }
     }
@@ -1683,5 +1706,50 @@ mod tests {
         assert!(
             refused(&conn, "UPDATE probe SET checked_at = 9").contains("a met probe stays met")
         );
+    }
+
+    #[test]
+    fn a_file_at_version_18_names_its_units_branches_as_before_and_gains_a_branch_tag() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("state.db");
+        let old = Connection::open(&path).unwrap();
+        old.execute_batch(VERSION_1).unwrap();
+        for version in &super::AFTER_VERSION_1[..17] {
+            old.execute_batch(version).unwrap();
+        }
+        old.execute(
+            "INSERT INTO meta (key, value) VALUES (?1, ?2)",
+            params![STORE_ID_KEY, Uuid::from_u128(7).to_string()],
+        )
+        .unwrap();
+        old.execute_batch(
+            "INSERT INTO unit (title, state, created_at) VALUES ('first', 'queued', 0);
+             INSERT INTO unit (title, state, created_at, key) VALUES ('keyed', 'queued', 0, 'github:o/r#4');",
+        )
+        .unwrap();
+        drop(old);
+        let (conn, _) = open(&path, Uuid::from_u128(8)).unwrap();
+        let names: Vec<(i64, String)> = conn
+            .prepare("SELECT unit, name FROM branch ORDER BY unit")
+            .unwrap()
+            .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap();
+        assert_eq!(
+            names,
+            vec![
+                (1, String::from("wf/unit-1")),
+                (2, String::from("wf/unit-2"))
+            ]
+        );
+        let tag: String = conn
+            .query_row(
+                "SELECT value FROM meta WHERE key = ?1",
+                params![super::BRANCH_TAG_KEY],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(tag.len(), 6);
     }
 }

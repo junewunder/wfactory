@@ -36,7 +36,6 @@ fn fence(number: u64, claim: &str) -> NewFence {
     NewFence {
         repo: String::from("owner/repo"),
         issue: number,
-        branch: format!("wf/issue-{number}"),
         claim: claim.to_owned(),
     }
 }
@@ -64,7 +63,7 @@ fn a_fenced_claim_records_its_claim_commit_with_the_unit_in_the_same_transaction
             .unwrap(),
     );
     let held = fence_of(store.sql(), claim.unit.id).unwrap().unwrap();
-    assert_eq!(held.branch, "wf/issue-5");
+    assert_eq!(held.branch, "wf/github-owner-repo-5");
     assert_eq!(held.claim, CLAIM);
     assert_eq!(held.issue, 5);
     assert_eq!(held.pull_request, None);
@@ -117,7 +116,7 @@ fn a_lost_fence_lets_go_and_drops_in_one_transaction_and_frees_the_key() {
         .lose(
             claim.unit.id,
             claim.attempt,
-            "another machine holds wf/issue-5",
+            "another machine holds wf/github-owner-repo-5",
             at(1),
         )
         .unwrap();

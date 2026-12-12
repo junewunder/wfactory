@@ -206,7 +206,10 @@ fn a_session_the_limit_ended_is_lost_with_its_work_on_the_branch_and_does_not_co
     let why = tracker::not_counted(store.sql(), unit, 1).unwrap().unwrap();
     assert!(why.contains("You've hit your limit"), "{why}");
     assert_eq!(
-        support::git(&harness.root, &["show", "wf/unit-1:draft.txt"]),
+        support::git(
+            &harness.root,
+            &["show", &format!("{}:draft.txt", harness.branch(1))]
+        ),
         "half a draft",
         "the session's work is on the unit's branch"
     );

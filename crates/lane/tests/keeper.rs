@@ -234,7 +234,10 @@ fn stopped_at_grace_end(program: lane::Program) {
     );
     assert_eq!(tracker::counted_attempts(store.sql(), unit, 1).unwrap(), 0);
     assert_eq!(
-        support::git(&harness.root, &["show", "wf/unit-1:draft.txt"]),
+        support::git(
+            &harness.root,
+            &["show", &format!("{}:draft.txt", harness.branch(1))]
+        ),
         "half a draft",
         "the stopped session's work is on the unit's branch"
     );

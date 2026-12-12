@@ -21,9 +21,9 @@ use support::{
 use tracker::{Probe, Probes, Tracker, Unit, UnitId};
 
 const EVERY: SignedDuration = SignedDuration::from_mins(2);
-const BRANCH: &str = "wf/unit-1";
 
 struct FakeGh {
+    branch: String,
     state: PathBuf,
     origin: PathBuf,
     program: PathBuf,
@@ -50,6 +50,7 @@ impl FakeGh {
         std::os::unix::fs::PermissionsExt::set_mode(&mut permissions, 0o755);
         std::fs::set_permissions(&program, permissions).unwrap();
         FakeGh {
+            branch: harness.store_branch(1),
             state,
             origin: harness.origin.clone(),
             program,
@@ -89,7 +90,7 @@ impl FakeGh {
     fn head(&self) -> String {
         support::git(
             &self.origin,
-            &["rev-parse", &format!("refs/heads/{BRANCH}")],
+            &["rev-parse", &format!("refs/heads/{}", self.branch)],
         )
     }
 
@@ -261,7 +262,7 @@ fn waits_on(harness: &Harness, id: UnitId) -> Vec<String> {
 
 fn local_branch(harness: &Harness) -> String {
     let listed = std::process::Command::new("git")
-        .args(["branch", "--list", BRANCH])
+        .args(["branch", "--list", &harness.store_branch(1)])
         .current_dir(&harness.root)
         .output()
         .unwrap();
@@ -397,7 +398,7 @@ fn fix_session_after(
     let fixed = gh.head();
     assert_ne!(fixed, first);
     assert_eq!(
-        support::git(&gh.origin, &["show", &format!("{BRANCH}:notes.txt")]),
+        support::git(&gh.origin, &["show", &format!("{}:notes.txt", gh.branch)]),
         "fixed"
     );
     assert_eq!(
@@ -633,7 +634,7 @@ fn a_commit_the_owner_pushed_to_the_branch_survives_the_next_fix() {
             "clone",
             "-q",
             "-b",
-            BRANCH,
+            &gh.branch,
             harness.origin.to_str().unwrap(),
             "owners",
         ],
@@ -641,7 +642,7 @@ fn a_commit_the_owner_pushed_to_the_branch_survives_the_next_fix() {
     std::fs::write(owners.join("owner.txt"), "the owner's touch").unwrap();
     support::git(&owners, &["add", "-A"]);
     support::git(&owners, &["commit", "-q", "-m", "the owner's commit"]);
-    support::git(&owners, &["push", "-q", "origin", BRANCH]);
+    support::git(&owners, &["push", "-q", "origin", &gh.branch]);
     let owners_head = gh.head();
     gh.checks_on_head(1, FAILED_TEST);
     harness.plan(SessionPlan::writes("notes.txt", "fixed"));
@@ -740,7 +741,7 @@ fn a_new_attempt_after_a_closed_pull_request_starts_from_its_own_work_not_the_cl
             "clone",
             "-q",
             "-b",
-            BRANCH,
+            &gh.branch,
             harness.origin.to_str().unwrap(),
             "owners",
         ],
@@ -748,7 +749,7 @@ fn a_new_attempt_after_a_closed_pull_request_starts_from_its_own_work_not_the_cl
     std::fs::write(owners.join("rejected.txt"), "not this").unwrap();
     support::git(&owners, &["add", "-A"]);
     support::git(&owners, &["commit", "-q", "-m", "a rejected idea"]);
-    support::git(&owners, &["push", "-q", "origin", BRANCH]);
+    support::git(&owners, &["push", "-q", "origin", &gh.branch]);
     gh.run(&["pr", "close", "1"]);
     harness.clock.advance(EVERY);
     lane.work(Mode::UntilEmpty);
@@ -760,7 +761,7 @@ fn a_new_attempt_after_a_closed_pull_request_starts_from_its_own_work_not_the_cl
     lane.work(Mode::UntilEmpty);
     assert_eq!(unit(&harness, id).attempt, 2);
     assert_eq!(gh.pull_requests(), 2);
-    let listed = support::git(&harness.origin, &["ls-tree", "--name-only", BRANCH]);
+    let listed = support::git(&harness.origin, &["ls-tree", "--name-only", &gh.branch]);
     assert!(!listed.contains("rejected.txt"), "{listed}");
     assert_eq!(
         waits_on(&harness, id),
@@ -886,13 +887,18 @@ fn an_owners_session_opens_the_pull_request_from_its_branch_and_a_lane_lands_it_
     );
     assert!(
         std::process::Command::new("git")
-            .args(["rev-parse", "--verify", "--quiet", "refs/heads/wf/unit-1"])
+            .args([
+                "rev-parse",
+                "--verify",
+                "--quiet",
+                &format!("refs/heads/{}", harness.store_branch(1))
+            ])
             .current_dir(&harness.origin)
             .output()
             .unwrap()
             .stdout
             .is_empty(),
-        "no wf/unit-1 branch was pushed"
+        "no branch of unit 1 was pushed"
     );
     support::git(
         &harness.root,

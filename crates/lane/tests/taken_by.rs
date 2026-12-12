@@ -49,7 +49,7 @@ fn the_owners_session_works_in_its_own_checkout_and_the_gate_judges_its_commit()
         git(&taken.checkout, &["rev-parse", "--abbrev-ref", "HEAD"]),
         SESSION_BRANCH
     );
-    assert!(ref_of(&harness, "refs/heads/wf/unit-1").is_none());
+    assert!(ref_of(&harness, &format!("refs/heads/{}", harness.branch(1))).is_none());
     assert!(!lane::work_tree(&harness.state_dir, id, 1).exists());
     assert_eq!(
         harness

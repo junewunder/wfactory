@@ -7,9 +7,10 @@ use crate::git::Git;
 use crate::land::Refusal;
 use crate::work::work_tree_of;
 use crate::{
-    Cx, Error, PrepareTree, Stop, TREES_LOCK, base_tree, kept_dir, landing_tree, unit_branch,
-    work_tree,
+    Cx, Error, PrepareTree, Stop, TREES_LOCK, WORK_DIR, base_tree, kept_dir, landing_tree,
+    unit_branch, work_tree,
 };
+use tracker::UnitId;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Workspace {
@@ -266,7 +267,7 @@ impl Cx<'_> {
     ) -> Result<Workspace, Error> {
         let git = self.git();
         let root = &self.repo.root;
-        let branch = unit_branch(self.unit.id);
+        let branch = unit_branch(self.store, self.unit.id)?;
         let path = work_tree(self.state_dir, self.unit.id, self.attempt);
         let upstream = format!("{}/{}", self.repo.remote, self.repo.branch);
         if resuming && on_branch(&git, &path, &branch) {
@@ -283,12 +284,21 @@ impl Cx<'_> {
         let local = format!("refs/heads/{branch}");
         let trees = hold_trees(self.state_dir)?;
         git.run(root, &["worktree", "prune"])?;
+        let own_trees = self.state_dir.join(WORK_DIR);
         for holder in holders(
             &git.run(root, &["worktree", "list", "--porcelain"])?,
             &local,
         ) {
-            self.keep_work_left_in(&trees, &git, Path::new(&holder))?;
-            git.run(root, &["worktree", "remove", "--force", &holder])?;
+            let holder = Path::new(&holder);
+            if holder.starts_with(&own_trees) {
+                self.keep_work_left_in(&trees, &git, holder)?;
+                git.run(
+                    root,
+                    &["worktree", "remove", "--force", &holder.to_string_lossy()],
+                )?;
+            } else {
+                let_go_of_the_branch(&git, holder, &branch, self.unit.id)?;
+            }
         }
         match start {
             Some(commit) => {
@@ -301,11 +311,11 @@ impl Cx<'_> {
                     == Some(0);
                 let fenced = tracker::fence_of(self.store.sql(), self.unit.id)?;
                 match starts_from {
-                    _ if exists => {}
                     _ if let Some(fence) = fenced => {
-                        let start = self.fence_start(&git, &fence)?;
-                        git.run(root, &["branch", &branch, &start])?;
+                        let start = crate::fence::start_of(&git, root, &self.repo.remote, &fence)?;
+                        git.run(root, &["branch", "-f", &branch, &start])?;
                     }
+                    _ if exists => {}
                     Some(commit) => {
                         let present = git
                             .ran(root, &["cat-file", "-e", &format!("{commit}^{{commit}}")])?
@@ -352,22 +362,6 @@ impl Cx<'_> {
     }
 }
 
-impl Cx<'_> {
-    fn fence_start(&self, git: &Git, fence: &tracker::Fence) -> Result<String, Error> {
-        let root = &self.repo.root;
-        let tracking = format!("refs/remotes/{}/{}", self.repo.remote, fence.branch);
-        for candidate in [format!("refs/heads/{}", fence.branch), tracking] {
-            let Ok(tip) = git.run(root, &["rev-parse", "--verify", "--quiet", &candidate]) else {
-                continue;
-            };
-            if crate::pull_request::is_ancestor(git, root, &fence.claim, &tip)? {
-                return Ok(tip);
-            }
-        }
-        Ok(fence.claim.clone())
-    }
-}
-
 pub(crate) fn is_work_tree_root(git: &Git, path: &Path) -> bool {
     let (Ok(top), Ok(path)) = (
         git.run(path, &["rev-parse", "--show-toplevel"]),
@@ -376,6 +370,28 @@ pub(crate) fn is_work_tree_root(git: &Git, path: &Path) -> bool {
         return false;
     };
     std::fs::canonicalize(top).is_ok_and(|top| top == path)
+}
+
+pub(crate) fn let_go_of_the_branch(
+    git: &Git,
+    tree: &Path,
+    branch: &str,
+    unit: UnitId,
+) -> Result<bool, Error> {
+    if !on_branch(git, tree, branch) {
+        return Ok(false);
+    }
+    let head = git.head(tree)?;
+    git.run(tree, &["switch", "-q", "--detach"])?;
+    tracing::info!(
+        name: "branch.let_go",
+        unit = unit.0,
+        tree = %tree.display(),
+        branch,
+        head,
+        "branch.let_go"
+    );
+    Ok(true)
 }
 
 fn on_branch(git: &Git, path: &Path, branch: &str) -> bool {
@@ -461,7 +477,7 @@ mod tests {
 
     #[test]
     fn only_work_trees_on_the_branch_hold_it() {
-        let porcelain = "worktree /repo\nHEAD 1\nbranch refs/heads/main\n\nworktree /w/a1\nHEAD 2\nbranch refs/heads/wf/unit-1\n\nworktree /w/other\nHEAD 3\nbranch refs/heads/wf/unit-12\n\nworktree /w/detached\nHEAD 4\ndetached\n";
-        assert_eq!(holders(porcelain, "refs/heads/wf/unit-1"), vec!["/w/a1"]);
+        let porcelain = "worktree /repo\nHEAD 1\nbranch refs/heads/main\n\nworktree /w/a1\nHEAD 2\nbranch refs/heads/topic-1\n\nworktree /w/other\nHEAD 3\nbranch refs/heads/topic-12\n\nworktree /w/detached\nHEAD 4\ndetached\n";
+        assert_eq!(holders(porcelain, "refs/heads/topic-1"), vec!["/w/a1"]);
     }
 }

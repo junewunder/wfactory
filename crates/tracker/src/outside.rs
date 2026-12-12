@@ -5,6 +5,7 @@ use rusqlite::{Connection, OptionalExtension, named_params};
 use serde_json::Value;
 
 use crate::added::{insert_unit, log_added, refuse_unfit};
+use crate::branches::NamedBy;
 use crate::fences::{NewFence, record_fence};
 use crate::needs::CLAIMABLE;
 use crate::{
@@ -133,6 +134,7 @@ impl Tracker<'_> {
                     change.sql(),
                     &candidate.as_new_unit(),
                     Some(&candidate.key),
+                    NamedBy::OutsideKey(&candidate.key),
                     now,
                 )?,
                 true,

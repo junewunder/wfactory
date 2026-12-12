@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 use tracker::{NewFence, Outside, Tracker, Wait};
 
 use crate::command::Run;
-use crate::fence::{Held, held_elsewhere, issue_branch};
+use crate::fence::{Held, held_elsewhere};
 use crate::take::{Take, TakeFailed, Took};
 use crate::{Error, Gh};
 
@@ -232,7 +232,6 @@ impl Issues {
         let fence = NewFence {
             repo: at.repo.clone(),
             issue: at.number,
-            branch: issue_branch(at.number),
             claim: site.claim_commit(key, take.holder, &base)?,
         };
         let (holder, ttl, now) = (take.holder, take.ttl, take.now);
@@ -247,12 +246,13 @@ impl Issues {
         let (id, attempt) = (claim.unit.id, claim.attempt);
         match site.hold(take.store, &claim) {
             Ok(Held::Held) => {
+                let branch = crate::unit_branch(take.store, id)?;
                 tracing::info!(
                     name: "issue.taken",
                     unit = id.0,
                     attempt,
                     key,
-                    branch = fence.branch,
+                    branch,
                     holder,
                     "issue.taken"
                 );

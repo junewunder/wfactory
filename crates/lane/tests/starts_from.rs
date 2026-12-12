@@ -104,10 +104,16 @@ fn a_unit_from_an_older_branch_starts_there_and_its_gate_diffs_from_where_it_mee
     let checked = step(&harness, 1, "check", "result");
     assert_eq!(checked["verdict"], "pass", "{checked}");
     assert_eq!(checked["diffed_from"], seed.as_str());
-    let first = git(&harness.root, &["rev-list", "--max-parents=0", "wf/unit-1"]);
+    let first = git(
+        &harness.root,
+        &["rev-list", "--max-parents=0", &harness.branch(1)],
+    );
     assert_eq!(first, seed);
     assert_eq!(
-        git(&harness.root, &["rev-parse", "wf/unit-1~1"]),
+        git(
+            &harness.root,
+            &["rev-parse", &format!("{}~1", harness.branch(1))]
+        ),
         older,
         "the session's work sits on the commit the unit started from"
     );
@@ -120,7 +126,7 @@ fn the_attempt_after_a_hand_back_keeps_the_branch_rather_than_starting_over() {
     add_from(&harness, &older);
     harness.plan(SessionPlan::done("hello, world"));
     run_next(&harness, gate_and_hand_back);
-    let handed_back = git(&harness.root, &["rev-parse", "wf/unit-1"]);
+    let handed_back = git(&harness.root, &["rev-parse", &harness.branch(1)]);
     assert_ne!(handed_back, older);
     harness.plan(SessionPlan::says(lane::Submitted::Done, "already right"));
     let settled = run_next(&harness, gate_and_hand_back);
@@ -145,7 +151,7 @@ fn a_start_commit_missing_from_the_checkout_fails_the_workspace_step_by_name_and
     );
     let unit = Tracker::new(&mut harness.store()).show(id).unwrap().0;
     assert_eq!(unit.state, State::Stuck);
-    assert!(ref_of(&harness, "refs/heads/wf/unit-1").is_none());
+    assert!(ref_of(&harness, &format!("refs/heads/{}", harness.branch(1))).is_none());
 }
 
 #[test]

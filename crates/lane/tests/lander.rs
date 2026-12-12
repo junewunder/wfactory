@@ -129,7 +129,7 @@ fn the_lander_lands_a_handed_off_candidate_and_clears_its_ref_branch_and_work_tr
     assert_eq!(seqs, [0, 1, 2, 3, 4, 5, 6, 7]);
     assert_eq!(starts_of(&harness, "suite").len(), 1);
     assert!(ref_of(&harness, &candidate_ref(id, 1)).is_none());
-    assert!(ref_of(&harness, "refs/heads/wf/unit-1").is_none());
+    assert!(ref_of(&harness, &format!("refs/heads/{}", harness.branch(1))).is_none());
     assert!(!lane::landing_tree(&harness.state_dir, id, 1).exists());
     let spans = capture.named("landing.ended");
     assert_eq!(spans[0]["outcome"], "landed");
@@ -193,7 +193,7 @@ fn a_conflict_is_refused_back_to_the_queue_with_the_reason_and_the_work_kept() {
         Some(recorded.commit.clone())
     );
     assert_eq!(
-        ref_of(&harness, "refs/heads/wf/unit-1"),
+        ref_of(&harness, &format!("refs/heads/{}", harness.branch(1))),
         Some(recorded.commit)
     );
     assert!(!lane::landing_tree(&harness.state_dir, id, 1).exists());
@@ -573,7 +573,10 @@ fn the_attempt_after_a_refusal_starts_from_the_refused_candidate_and_knows_why()
     push_elsewhere(&harness.origin, GREETING, "hi there");
     land(&harness, Mode::Once);
     let refused = candidate(&harness, id);
-    support::git(&harness.root, &["branch", "-f", "wf/unit-1", "origin/main"]);
+    support::git(
+        &harness.root,
+        &["branch", "-f", &harness.branch(1), "origin/main"],
+    );
     let seen = next_attempt_sees(&harness);
     assert_eq!(seen["head"], refused.commit.as_str());
     assert_eq!(seen["previous"]["refusals"], 1);
@@ -627,31 +630,31 @@ fn tidy_deletes_the_refs_and_branches_of_finished_units_and_keeps_a_parked_ones_
     let tip = remote_head(&harness);
     for id in [done, dropped, parked] {
         support::git(&harness.root, &["update-ref", &candidate_ref(id, 1), &tip]);
-        support::git(
-            &harness.root,
-            &["branch", &format!("wf/unit-{}", id.0), &tip],
-        );
+        support::git(&harness.root, &["branch", &harness.branch(id.0), &tip]);
     }
     let mut store = harness.store();
     let tidied = lane::tidy(&mut harness.setup(&mut store, &harness.worker)).unwrap();
     assert_eq!(
         tidied.deleted_refs,
         [
-            "refs/heads/wf/unit-1",
-            "refs/heads/wf/unit-2",
+            &format!("refs/heads/{}", harness.branch(1)),
+            &format!("refs/heads/{}", harness.branch(2)),
             "refs/wf/candidate/t1.a1",
             "refs/wf/candidate/t2.a1"
         ]
     );
     for id in [done, dropped] {
         assert!(ref_of(&harness, &candidate_ref(id, 1)).is_none());
-        assert!(ref_of(&harness, &format!("refs/heads/wf/unit-{}", id.0)).is_none());
+        assert!(ref_of(&harness, &format!("refs/heads/{}", harness.branch(id.0))).is_none());
     }
     assert_eq!(
         ref_of(&harness, &candidate_ref(parked, 1)),
         Some(tip.clone())
     );
-    assert_eq!(ref_of(&harness, "refs/heads/wf/unit-3"), Some(tip));
+    assert_eq!(
+        ref_of(&harness, &format!("refs/heads/{}", harness.branch(3))),
+        Some(tip)
+    );
 }
 
 #[test]

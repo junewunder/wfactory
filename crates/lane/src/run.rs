@@ -236,17 +236,45 @@ pub fn run(setup: &mut Setup<'_>, program: Program, claim: &Claim) -> Settled {
         }
         let landed = matches!(settled.ended, Ok(Outcome::Landed(_))) && settled.wrote.is_ok();
         if landed && removed.is_ok() {
-            let branch = unit_branch(unit.id);
-            if let Err(error) = git.run(&setup.repo.root, &["branch", "-q", "-D", &branch]) {
+            let deleted = unit_branch(setup.store, unit.id).and_then(|branch| {
+                if let Some(taken) = &setup.taken_by {
+                    crate::workspace::let_go_of_the_branch(
+                        &git,
+                        &taken.checkout,
+                        &branch,
+                        unit.id,
+                    )?;
+                }
+                git.run(&setup.repo.root, &["branch", "-q", "-D", &branch])
+                    .map_err(Error::from)
+            });
+            if let Err(error) = deleted {
                 tracing::warn!(
                     name: "run.branch_kept",
                     unit = unit.id.0,
                     attempt = claim.attempt,
-                    branch,
                     why = %error,
                     "run.branch_kept"
                 );
             }
+        }
+    }
+    if let Some(taken) = &setup.taken_by {
+        let git = Git {
+            limit: setup.settings.git_limit,
+        };
+        let let_go = unit_branch(setup.store, unit.id).and_then(|branch| {
+            crate::workspace::let_go_of_the_branch(&git, &taken.checkout, &branch, unit.id)
+        });
+        if let Err(error) = let_go {
+            tracing::warn!(
+                name: "branch.not_let_go",
+                unit = unit.id.0,
+                attempt = claim.attempt,
+                tree = %taken.checkout.display(),
+                why = %error,
+                "branch.not_let_go"
+            );
         }
     }
     let error = match (&settled.ended, &settled.wrote) {

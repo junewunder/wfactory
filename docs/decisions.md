@@ -112,7 +112,7 @@ The owner recalls a unit the lander is landing; the lander checks before each ne
 
 ## The next attempt starts from the last candidate
 
-Chosen by the owner. A refused or recalled candidate was checked work, so the next attempt's branch starts at its commit, found in the candidate table and written into the workspace step's input, rather than whatever `wf/unit-N` holds. The refusal and the refusal count are given to the program, so a factory can tell the session why and look harder each time. With no earlier candidate the branch is kept as before.
+Chosen by the owner. A refused or recalled candidate was checked work, so the next attempt's branch starts at its commit, found in the candidate table and written into the workspace step's input, rather than whatever the unit's branch holds. The refusal and the refusal count are given to the program, so a factory can tell the session why and look harder each time. With no earlier candidate the branch is kept as before.
 
 ## The harness never deletes work it has not committed
 
@@ -416,7 +416,7 @@ The branch is shared with the owner, who may push to it. A rebase needs a force 
 
 ## Only a branch an open pull request uses is shared
 
-Every attempt pushes its unit's branch: `wf/issue-N` for a unit from a GitHub issue, `wf/unit-N` for any other. While a pull request is open on it, the owner may have pushed there, so each push merges what is there first and must fast-forward. With none open, what is there is a closed pull request's or an earlier attempt's work, which the owner turned down or nobody is reviewing, so the push replaces it, leased on what was fetched.
+Every attempt pushes its unit's branch, under the one name it has everywhere. While a pull request is open on it, the owner may have pushed there, so each push merges what is there first and must fast-forward. With none open, what is there is a closed pull request's or an earlier attempt's work, which the owner turned down or nobody is reviewing, so the push replaces it, leased on what was fetched.
 
 ## A factory merges only once a check has passed, and a merge GitHub queues is waited for as the owner's
 
@@ -496,7 +496,7 @@ The owner's checkout is where the session works. It must share the factory's git
 
 ## One server per session runs programs, and one open unit per session branch
 
-A `claude -p` started inside a T3 Code thread inherits the thread's id, and its own server would replay the same claim beside the thread's. So the server that runs a session's programs holds a lock under `sessions/` in the state directory, and a second server for that session refuses `take` and names the first. A checkout on the factory's own branch has no branch of its own, so its pull request opens from `wf/<unit>`, never force-pushing the factory's branch, and it must not be ahead of the remote's. A GitHub issue's unit is switched onto `wf/issue-N`, below. A branch another unit worked on and is not done with is refused, so one pull request never carries two units.
+A `claude -p` started inside a T3 Code thread inherits the thread's id, and its own server would replay the same claim beside the thread's. So the server that runs a session's programs holds a lock under `sessions/` in the state directory, and a second server for that session refuses `take` and names the first. A checkout on the factory's own branch has no branch of its own, so its pull request opens from the unit's branch, never force-pushing the factory's branch, and it must not be ahead of the remote's. An issue's unit is switched onto its branch. A branch another unit worked on and is not done with is refused, so one pull request never carries two units.
 
 ## A T3 Code thread's calls are read from T3 Code's store when it submits
 
@@ -504,11 +504,11 @@ An owner's session is not wf's job, so wf reads its calls afterwards from the ap
 
 ## A GitHub issue is claimed by creating its branch, and the draft pull request is the sign
 
-Designed with the owner, after two machines worked one issue. The store's claim fences one machine's lanes only; GitHub has no lock, but it refuses the second of two pushes that create one branch. So one call, `Issues::take_first`, looks for an open pull request that closes the issue (a lane skips it, an owner's session is refused with the pull request and its age), claims the unit with its fence row in one transaction, pushes `wf/issue-N` create-only, and opens a draft pull request with `Closes OWNER/REPO#N`. A hand-run session reads that draft and opens one too, so each side sees the other. Lanes and sessions both go through the call, since the harness keeps the promise, not each program.
+Designed with the owner, after two machines worked one issue. The store's claim fences one machine's lanes only; GitHub has no lock, but it refuses the second of two pushes that create one branch. One call, `Issues::take_first`, looks for an open pull request that closes the issue (a lane skips it, an owner's session is refused with the pull request and its age), claims the unit with its fence row in one transaction, pushes the unit's branch create-only, and opens a draft pull request with `Closes OWNER/REPO#N`. A hand-run session reads that draft and opens one too, so each side sees the other. Lanes and sessions both go through the call, since the harness keeps the promise, not each program.
 
 ## A take that loses its push drops its unit
 
-Letting go of the claim and dropping the unit go in one transaction, as setting aside writes release and park together, so the `unit` machine gets no new state, and dropping frees the key for a later take. The branch is named from the issue, since `wf/unit-N` is numbered by each machine's own store. Two repos' issues with one number share a branch and read as held: the safe way to be wrong. Lowest-numbered pull request wins was left out: it settles only a hand-run session opening its pull request in the same seconds, and that side looks first too.
+Letting go of the claim and dropping the unit go in one transaction, as setting aside writes release and park together, so the `unit` machine gets no new state, and dropping frees the key for a later take. Lowest-numbered pull request wins was left out: it settles only a hand-run session opening its pull request in the same seconds, and that side looks first too.
 
 ## The claim commit is recorded with the unit, and every run holds the fence again first
 
@@ -526,9 +526,9 @@ A `+` on the refspec forces the push whatever the lease says, so two takers of a
 
 Closing the draft leaves the branch, so a branch with no open pull request is taken over by a push leased on the tip that was read, which fences two takers the same way. A holder between its push and its draft has no pull request either, so a claim younger than `YOUNG_CLAIM` (15 minutes) that never had one is left alone. The gap is normally seconds; 15 minutes covers a lane or server restarting after a crash there without holding a dead claim long. Past it a takeover is still safe: the crashed holder finds its claim commit gone and drops its unit. "Never had one" compares GitHub's times with the taker's clock, which ordinary drift does not upset.
 
-## An owner's session is switched onto the fence branch, and a lane's tree keeps its own
+## An owner's session is switched onto the unit's branch, and comes off it when it lets go
 
-The claim commit goes on top of the session's tree as it is, and the tree is switched onto `wf/issue-N` tracking the remote's, so work committed before the take is kept under the claim commit and a `t3/` branch never reaches the remote. A tree on the factory's branch with commits not pushed is refused, as before, since they would ride into the pull request. A lane's tree stays on its local `wf/unit-N`, started from the claim commit, and pushes to `wf/issue-N`: a lane makes its tree by removing any work tree on its branch, and the owner's checkout may be on `wf/issue-N`.
+The claim commit goes on top of the session's tree as it is, and the tree is switched onto the unit's branch tracking the remote's, keeping earlier commits under the claim commit; a `t3/` branch never reaches the remote. A tree on the factory's branch with unpushed commits is refused, as before. Git lets one work tree hold a branch, so when the session lets go of the unit, however it ends, its tree is detached at the same commit, changing no file, and a lane's tree can take the branch. A lane finding another tree on the branch, say from a dead server, detaches it the same way: only its own trees are its to remove.
 
 ## A unit ends its draft: it lands through it, or closes it
 
@@ -541,3 +541,15 @@ An issue listed open may be closed by the time it is taken, by the machine that 
 ## A factory names its `gh` once
 
 The take, the fence a run holds and the pull request probes all ask GitHub, and they must ask the same program, or a test's fake would be bypassed by one of them. `Factory::gh` sets it, and the probes `pull_requests` asks for are built when the factory starts, so the order of the calls does not matter.
+
+## A unit has one branch name, made once, from its outside key or its store
+
+Settled with the owner: names differing between machines let two work one issue. A unit claimed from an outside tracker is named from its key, which every machine shares: `wf/` and the key, each run of characters outside `A-Za-z0-9._-` made one dash, trimmed so git takes it. Any other unit is `wf/unit-<tag>-N`, the tag made once per store: numbers come from each machine's store, and other keys (a child's, an ensured one's) are unique only within one. The name is written in the transaction that adds the unit, and everything that makes, pushes or tidies a branch reads it there; a lint refuses names built elsewhere. A key named `unit-…` gets `key-` in front, never meeting a store's name.
+
+## A store's branch tag is six hex digits
+
+Short enough to read in a branch list, and two stores collide only by chance: among ten stores of one factory, about three in a million. The tag is random, not cut from the store's id, whose leading digits are a time.
+
+## Units from before branch tags keep `wf/unit-N`
+
+Their branches, work trees and open pull requests already carry that name, and renaming a pushed branch closes its pull request. So the migration writes each existing unit's old name with it, and only units added after it get new names. Two machines may still share such a name, as they did before; it ends as those units do. The same holds for a GitHub unit handed back before the change: the fence's look and lease still keep it from replacing a branch with an open pull request.

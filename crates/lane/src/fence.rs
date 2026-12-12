@@ -9,15 +9,29 @@ use crate::git::{AUTHOR, Git};
 use crate::pull_request::{is_ancestor, open_for};
 use crate::{Error, Gh, Repo};
 
-pub const ISSUE_BRANCH_PREFIX: &str = "wf/issue-";
 pub const YOUNG_CLAIM: SignedDuration = SignedDuration::from_mins(15);
 pub const FENCE_ROUNDS: u32 = 3;
 pub const CLAIM_TRAILER: &str = "Wf-Claim";
 pub const CLAIM_BY_TRAILER: &str = "Wf-Claimed-By";
 pub const CLAIM_LOG_DEPTH: u32 = 200;
 
-pub fn issue_branch(number: u64) -> String {
-    format!("{ISSUE_BRANCH_PREFIX}{number}")
+pub(crate) fn start_of(
+    git: &Git,
+    dir: &Path,
+    remote: &str,
+    fence: &Fence,
+) -> Result<String, Error> {
+    let local = format!("refs/heads/{}", fence.branch);
+    let tracking = format!("refs/remotes/{remote}/{}", fence.branch);
+    for candidate in [local, tracking] {
+        let Ok(tip) = git.run(dir, &["rev-parse", "--verify", "--quiet", &candidate]) else {
+            continue;
+        };
+        if is_ancestor(git, dir, &fence.claim, &tip)? {
+            return Ok(tip);
+        }
+    }
+    Ok(fence.claim.clone())
 }
 
 pub fn closes_line(repo: &str, number: u64) -> String {
@@ -451,7 +465,8 @@ impl Site<'_> {
         if git.run(tree, &["rev-parse", "--abbrev-ref", "HEAD"])? == *branch {
             return Ok(());
         }
-        let tip = self.fetch_tip(branch)?;
+        self.fetch_tip(branch)?;
+        let tip = start_of(&git, tree, self.remote(), fence)?;
         let head = git.head(tree)?;
         if head != tip && !is_ancestor(&git, tree, &head, &tip)? {
             return Err(Error::TreeNotUnderFence {

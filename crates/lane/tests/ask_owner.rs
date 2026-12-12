@@ -178,12 +178,18 @@ fn a_session_asks_its_unit_waits_and_the_answer_reaches_the_next_session_in_the_
     );
     assert_eq!(sessions[0].dir, sessions[1].dir, "one work tree for both");
     assert_eq!(
-        support::git(&harness.root, &["show", "wf/unit-1:primer.txt"]),
+        support::git(
+            &harness.root,
+            &["show", &format!("{}:primer.txt", harness.branch(1))]
+        ),
         "primed",
         "the second session started from the tree the first one left"
     );
     assert_eq!(
-        support::git(&harness.root, &["show", "wf/unit-1:paint.txt"]),
+        support::git(
+            &harness.root,
+            &["show", &format!("{}:paint.txt", harness.branch(1))]
+        ),
         "green"
     );
 }

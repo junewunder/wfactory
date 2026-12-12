@@ -1,6 +1,7 @@
 #![deny(clippy::print_stdout, clippy::print_stderr)]
 
 mod added;
+mod branches;
 mod checks;
 mod children;
 mod error;
@@ -29,6 +30,10 @@ use crate::labels::set_labels;
 use crate::needs::{CLAIMABLE, WAITING_ON_BROKEN_BASE};
 use crate::waits::{moving_without_the_owner, waiting_taken};
 
+pub use crate::branches::{
+    BRANCH_PREFIX, KEY_CLASHING_WITH_STORE_UNITS, STORE_UNIT_WORD, branch_from_key,
+    branch_in_store, branch_of, branch_owners, branch_tag,
+};
 pub use crate::checks::{CheckVerdict, LatestCheck};
 pub use crate::children::{
     ADD_UNIT_STEP, AddUnitInput, Child, Filed, Parent, children, file_child, parent_of,

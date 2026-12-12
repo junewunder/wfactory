@@ -680,7 +680,7 @@ fn a_suspended_units_tree_stays_as_the_program_left_it_and_another_lane_resumes_
         support::git(&path, &["status", "--porcelain"]),
         format!("?? {LEFT}")
     );
-    let branch_before = support::git(&harness.root, &["rev-parse", "wf/unit-1"]);
+    let branch_before = support::git(&harness.root, &["rev-parse", &harness.branch(1)]);
     work_as(&harness, "lane-1", Mode::UntilEmpty, &[]);
     assert!(
         path.join(LEFT).exists(),
@@ -697,7 +697,10 @@ fn a_suspended_units_tree_stays_as_the_program_left_it_and_another_lane_resumes_
         .map(|(_, _, actor)| actor)
         .collect();
     assert_eq!(resumed_by, ["lane-2"]);
-    let left_commit = support::git(&harness.root, &["log", "-1", "--format=%P", "wf/unit-1"]);
+    let left_commit = support::git(
+        &harness.root,
+        &["log", "-1", "--format=%P", &harness.branch(1)],
+    );
     assert_eq!(
         left_commit, branch_before,
         "the work left was committed once, when the program finished, on top of the branch as it was"
@@ -806,7 +809,10 @@ fn tidy_keeps_a_waiting_units_tree_and_jobs_until_it_is_parked_then_keeps_its_wo
     assert_eq!(stopped, [job]);
     assert!(!path.exists(), "the parked unit's tree was removed");
     assert_eq!(
-        support::git(&harness.root, &["show", &format!("wf/unit-1:{LEFT}")]),
+        support::git(
+            &harness.root,
+            &["show", &format!("{}:{LEFT}", harness.branch(1))]
+        ),
         "left by attempt 1"
     );
     Tracker::new(&mut harness.store())
@@ -865,7 +871,7 @@ fn a_program_that_swallows_its_suspend_cannot_touch_the_unit_another_lane_resume
         "nothing was committed or removed under the resumed unit"
     );
     assert_eq!(
-        support::git(&harness.root, &["rev-parse", "wf/unit-1"]),
+        support::git(&harness.root, &["rev-parse", &harness.branch(1)]),
         support::git(&harness.root, &["rev-parse", "origin/main"]),
         "nothing was committed to the unit's branch"
     );

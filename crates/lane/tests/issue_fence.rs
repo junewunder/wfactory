@@ -210,6 +210,10 @@ impl Machine {
     }
 }
 
+fn issue_branch(number: u64) -> String {
+    tracker::branch_from_key(&key(number))
+}
+
 fn key(number: u64) -> String {
     lane::issue_key(REPO, number)
 }
@@ -323,7 +327,6 @@ fn fenced_claim_without_a_push(harness: &Harness, number: u64) -> (Claim, String
             &NewFence {
                 repo: String::from(REPO),
                 issue: number,
-                branch: lane::issue_branch(number),
                 claim: claim.clone(),
             },
         )
@@ -391,7 +394,7 @@ fn two_machines_taking_one_issue_at_once_leave_exactly_one_holder() {
         let (winner, loser) = (&machines[held[0]], &machines[1 - held[0]]);
         let refused = took[1 - held[0]].as_ref().unwrap_err();
         assert!(
-            refused.contains(&lane::issue_branch(number)) || refused.contains(&key(number)),
+            refused.contains(&issue_branch(number)) || refused.contains(&key(number)),
             "{refused}"
         );
         let unit = winner.unit_under(number).unwrap();
@@ -446,7 +449,7 @@ fn a_lane_passes_over_an_issue_with_someone_elses_pull_request_and_works_the_nex
     );
     assert!(machine.unit_under(1).is_none(), "{:?}", machine.units());
     assert_eq!(machine.unit_under(2).unwrap().state, State::Done);
-    let opened = fake.on_branch("wf/issue-2");
+    let opened = fake.on_branch(&issue_branch(2));
     assert_eq!(opened, vec![2]);
     assert_eq!(
         fake.pr_file(2, "state"),
@@ -478,7 +481,7 @@ fn an_owners_take_of_an_issue_with_an_open_pull_request_is_refused_naming_it_and
         "{refused}"
     );
     assert!(machine.units().is_empty());
-    assert_eq!(remote_tip(&harness, "wf/issue-3"), None);
+    assert_eq!(remote_tip(&harness, &issue_branch(3)), None);
 }
 
 #[test]
@@ -492,8 +495,8 @@ fn a_run_after_a_crash_between_the_claim_and_the_push_pushes_the_fence_before_an
         matches!(settled[0].ended, Ok(Outcome::Finished { .. })),
         "{settled:?}"
     );
-    assert_eq!(remote_tip(&harness, "wf/issue-4"), Some(claim));
-    assert_eq!(fake.on_branch("wf/issue-4"), vec![1]);
+    assert_eq!(remote_tip(&harness, &issue_branch(4)), Some(claim));
+    assert_eq!(fake.on_branch(&issue_branch(4)), vec![1]);
     assert_eq!(fake.called("pr create"), 1);
     assert_eq!(
         Tracker::new(&mut harness.store())
@@ -531,7 +534,7 @@ fn a_run_whose_fence_another_machine_took_meanwhile_drops_its_unit_and_does_no_w
         "{events:?}"
     );
     assert!(support::effects(&harness).is_empty(), "no step ran");
-    let tip = remote_tip(&harness, "wf/issue-5").unwrap();
+    let tip = remote_tip(&harness, &issue_branch(5)).unwrap();
     assert!(!in_history(&harness, &claim, &tip));
 }
 
@@ -546,7 +549,7 @@ fn a_run_after_a_crash_between_the_push_and_the_pull_request_opens_it_once() {
             "push",
             "-q",
             "origin",
-            &format!("{claim}:refs/heads/wf/issue-6"),
+            &format!("{claim}:refs/heads/{}", issue_branch(6)),
         ],
     );
     let (_, second) = fenced_claim_without_a_push(&harness, 7);
@@ -556,7 +559,7 @@ fn a_run_after_a_crash_between_the_push_and_the_pull_request_opens_it_once() {
             "push",
             "-q",
             "origin",
-            &format!("{second}:refs/heads/wf/issue-7"),
+            &format!("{second}:refs/heads/{}", issue_branch(7)),
         ],
     );
     fake.run(&[
@@ -564,7 +567,7 @@ fn a_run_after_a_crash_between_the_push_and_the_pull_request_opens_it_once() {
         "create",
         "--draft",
         "--head",
-        "wf/issue-7",
+        &issue_branch(7),
         "--base",
         "main",
         "--title",
@@ -581,14 +584,14 @@ fn a_run_after_a_crash_between_the_push_and_the_pull_request_opens_it_once() {
             .all(|settled| matches!(settled.ended, Ok(Outcome::Finished { .. }))),
         "{settled:?}"
     );
-    assert_eq!(fake.on_branch("wf/issue-6").len(), 1);
+    assert_eq!(fake.on_branch(&issue_branch(6)).len(), 1);
     assert_eq!(
-        fake.on_branch("wf/issue-7"),
+        fake.on_branch(&issue_branch(7)),
         vec![1],
         "the draft opened before the crash is kept"
     );
     assert_eq!(fake.called("pr create"), 2);
-    assert_eq!(remote_tip(&harness, "wf/issue-6"), Some(claim));
+    assert_eq!(remote_tip(&harness, &issue_branch(6)), Some(claim));
 }
 
 #[test]
@@ -602,7 +605,7 @@ fn a_branch_whose_pull_request_was_closed_is_taken_over_by_exactly_one_of_two_ta
         .take(&gh, 8, harness.clock.now(), None)
         .unwrap()
         .unwrap();
-    let old_tip = remote_tip(&harness, "wf/issue-8").unwrap();
+    let old_tip = remote_tip(&harness, &issue_branch(8)).unwrap();
     fake.run(&["pr", "close", "1"]);
     harness.clock.advance(SignedDuration::from_mins(1));
     fake.now(harness.clock.now() + SignedDuration::from_secs(20));
@@ -643,13 +646,13 @@ fn a_branch_whose_pull_request_was_closed_is_taken_over_by_exactly_one_of_two_ta
     let fence = tracker::fence_of(winner.store().sql(), unit.id)
         .unwrap()
         .unwrap();
-    let tip = remote_tip(&harness, "wf/issue-8").unwrap();
+    let tip = remote_tip(&harness, &issue_branch(8)).unwrap();
     assert_eq!(tip, fence.claim);
     assert!(
         !in_history(&harness, &old_tip, &tip),
         "the takeover replaced the closed branch"
     );
-    assert_eq!(fake.on_branch("wf/issue-8"), vec![1, 2]);
+    assert_eq!(fake.on_branch(&issue_branch(8)), vec![1, 2]);
     assert_eq!(fake.pr_file(2, "state"), "OPEN");
 }
 
@@ -665,7 +668,7 @@ fn a_young_claim_with_no_pull_request_yet_is_left_alone_and_an_old_one_is_taken_
             "push",
             "-q",
             "origin",
-            &format!("{young}:refs/heads/wf/issue-9"),
+            &format!("{young}:refs/heads/{}", issue_branch(9)),
         ],
     );
     harness.clock.advance(SignedDuration::from_mins(3));
@@ -677,7 +680,7 @@ fn a_young_claim_with_no_pull_request_yet_is_left_alone_and_an_old_one_is_taken_
     assert!(refused.contains("has no pull request yet"), "{refused}");
     assert!(refused.contains("3 minutes ago"), "{refused}");
     assert_eq!(machine.unit_under(9).unwrap().state, State::Dropped);
-    assert_eq!(remote_tip(&harness, "wf/issue-9"), Some(young.clone()));
+    assert_eq!(remote_tip(&harness, &issue_branch(9)), Some(young.clone()));
     harness.clock.advance(YOUNG_CLAIM);
     fake.now(harness.clock.now());
     let claim = machine
@@ -687,10 +690,10 @@ fn a_young_claim_with_no_pull_request_yet_is_left_alone_and_an_old_one_is_taken_
     let fence = tracker::fence_of(machine.store().sql(), claim.unit.id)
         .unwrap()
         .unwrap();
-    let tip = remote_tip(&harness, "wf/issue-9").unwrap();
+    let tip = remote_tip(&harness, &issue_branch(9)).unwrap();
     assert_eq!(tip, fence.claim);
     assert!(!in_history(&harness, &young, &tip));
-    assert_eq!(fake.on_branch("wf/issue-9"), vec![1]);
+    assert_eq!(fake.on_branch(&issue_branch(9)), vec![1]);
 }
 
 fn session_tree(harness: &Harness, name: &str, branch: Option<&str>) -> PathBuf {
@@ -725,7 +728,7 @@ fn owners_take_keeps_earlier_work_under_the_claim(branch: Option<&str>, number: 
     let fence = tracker::fence_of(machine.store().sql(), claim.unit.id)
         .unwrap()
         .unwrap();
-    let issue_branch = lane::issue_branch(number);
+    let issue_branch = issue_branch(number);
     assert_eq!(
         support::git(&tree, &["rev-parse", "--abbrev-ref", "HEAD"]),
         issue_branch
@@ -861,5 +864,140 @@ fn an_issue_closed_since_it_was_listed_is_not_taken() {
     let settled = machine.work(&harness, &fake.gh(), &[14], &just_works(), Mode::UntilEmpty);
     assert!(settled.is_empty(), "{settled:?}");
     assert!(machine.units().is_empty());
-    assert_eq!(remote_tip(&harness, "wf/issue-14"), None);
+    assert_eq!(remote_tip(&harness, &issue_branch(14)), None);
+}
+
+fn looks_then_hands_back(cx: &mut Cx<'_>, _unit: &Unit) -> Result<Outcome, Stop> {
+    cx.workspace()?;
+    Ok(Outcome::HandedBack {
+        why: String::from("the owner went to bed"),
+    })
+}
+
+fn names_its_branch(cx: &mut Cx<'_>, _unit: &Unit) -> Result<Outcome, Stop> {
+    let workspace = cx.workspace()?;
+    Ok(Outcome::Finished {
+        note: format!("worked on {}", workspace.branch),
+    })
+}
+
+#[test]
+fn an_owners_session_lets_go_of_the_branch_and_a_lane_works_on_the_same_name() {
+    let harness = Harness::new();
+    let fake = FakeGh::new(&harness);
+    let tree = session_tree(&harness, "session", Some("t3/thread"));
+    let machine = Machine::first(&harness);
+    let claim = machine
+        .take(&fake.gh(), 15, harness.clock.now(), Some(&tree))
+        .unwrap()
+        .unwrap();
+    let branch = issue_branch(15);
+    assert_eq!(
+        support::git(&tree, &["rev-parse", "--abbrev-ref", "HEAD"]),
+        branch
+    );
+    let head = support::git(&tree, &["rev-parse", "HEAD"]);
+    let taken = lane::TakenBy {
+        holder: String::from("owner-session"),
+        checkout: tree.clone(),
+        ids: lane::SessionIds {
+            session: Some(String::from("claude-test")),
+            thread: Some(String::from("test")),
+            t3_home: None,
+        },
+        handover: Arc::new(lane::Handover::new()),
+    };
+    let mut store = machine.store();
+    let mut setup = harness.setup(&mut store, &harness.worker);
+    setup.settings.gh = fake.gh();
+    setup.taken_by = Some(taken);
+    let settled = lane::run(&mut setup, looks_then_hands_back, &claim);
+    assert!(
+        matches!(settled.ended, Ok(Outcome::HandedBack { .. })),
+        "{settled:?}"
+    );
+    drop(store);
+    assert_eq!(
+        support::git(&tree, &["rev-parse", "--abbrev-ref", "HEAD"]),
+        "HEAD",
+        "the owner's tree came off the branch"
+    );
+    assert_eq!(support::git(&tree, &["rev-parse", "HEAD"]), head);
+    assert_eq!(support::git(&tree, &["status", "--porcelain"]), "");
+    assert_eq!(
+        std::fs::read_to_string(tree.join("notes.txt")).unwrap(),
+        "work begun before the take\n"
+    );
+    let settled = machine.work(
+        &harness,
+        &fake.gh(),
+        &[15],
+        &Programs::new().with(ISSUE_KIND, names_its_branch),
+        Mode::UntilEmpty,
+    );
+    let worked: Vec<_> = settled
+        .iter()
+        .filter(|settled| settled.unit == claim.unit.id)
+        .collect();
+    assert_eq!(worked.len(), 1, "{settled:?}");
+    assert!(
+        matches!(&worked[0].ended, Ok(Outcome::Finished { note }) if *note == format!("worked on {branch}")),
+        "{settled:?}"
+    );
+    assert_eq!(
+        support::git(&tree, &["rev-parse", "--abbrev-ref", "HEAD"]),
+        "HEAD"
+    );
+    assert_eq!(support::git(&tree, &["rev-parse", "HEAD"]), head);
+    assert_eq!(
+        std::fs::read_to_string(tree.join("notes.txt")).unwrap(),
+        "work begun before the take\n"
+    );
+    assert_eq!(fake.on_branch(&branch).len(), 1);
+}
+
+#[test]
+fn a_lane_takes_the_branch_off_a_tree_it_does_not_own_and_leaves_the_tree_be() {
+    let harness = Harness::new();
+    let fake = FakeGh::new(&harness);
+    let tree = session_tree(&harness, "session", None);
+    let machine = Machine::first(&harness);
+    let claim = machine
+        .take(&fake.gh(), 16, harness.clock.now(), Some(&tree))
+        .unwrap()
+        .unwrap();
+    let head = support::git(&tree, &["rev-parse", "HEAD"]);
+    Tracker::new(&mut machine.store())
+        .release(
+            claim.unit.id,
+            claim.attempt,
+            "the session's server died",
+            harness.clock.now(),
+        )
+        .unwrap();
+    let settled = machine.work(
+        &harness,
+        &fake.gh(),
+        &[16],
+        &Programs::new().with(ISSUE_KIND, names_its_branch),
+        Mode::UntilEmpty,
+    );
+    assert!(
+        settled.iter().any(|settled| settled.unit == claim.unit.id
+            && matches!(&settled.ended, Ok(Outcome::Finished { .. }))),
+        "{settled:?}"
+    );
+    assert!(
+        tree.join(".git").exists(),
+        "the owner's tree is still there"
+    );
+    assert_eq!(
+        support::git(&tree, &["rev-parse", "--abbrev-ref", "HEAD"]),
+        "HEAD"
+    );
+    assert_eq!(support::git(&tree, &["rev-parse", "HEAD"]), head);
+    assert_eq!(
+        std::fs::read_to_string(tree.join("notes.txt")).unwrap(),
+        "work begun before the take\n"
+    );
 }

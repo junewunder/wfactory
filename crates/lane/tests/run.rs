@@ -51,7 +51,7 @@ fn a_session_then_a_passing_check_lands_the_sessions_edit_as_wf() {
     );
     assert_eq!(support::remote_head(&harness), *commit);
     assert!(
-        support::git(&harness.root, &["branch", "--list", "wf/unit-1"]).is_empty(),
+        support::git(&harness.root, &["branch", "--list", &harness.branch(1)]).is_empty(),
         "the landed unit's branch is deleted"
     );
     assert_eq!(

@@ -66,8 +66,8 @@ pub use crate::clock::{Clock, OnSleep, Stopwatch, VirtualClock};
 pub use crate::command::{HowItRan, Ran, Run};
 pub use crate::error::Error;
 pub use crate::fence::{
-    CLAIM_BY_TRAILER, CLAIM_TRAILER, Closing, FENCE_ROUNDS, Held, ISSUE_BRANCH_PREFIX, Looked,
-    YOUNG_CLAIM, age_in_words, closes_line, held_elsewhere, issue_branch,
+    CLAIM_BY_TRAILER, CLAIM_TRAILER, Closing, FENCE_ROUNDS, Held, Looked, YOUNG_CLAIM,
+    age_in_words, closes_line, held_elsewhere,
 };
 pub use crate::gather::{
     GATHER_NAME_RULE, GATHERED_DIR, Gathered, IGNORES_ITSELF_AND_ALL_IT_HOLDS, gathered_dir,
@@ -457,8 +457,8 @@ pub fn base_tree(state_dir: &std::path::Path, unit: UnitId, attempt: u32) -> Pat
         .join(format!("unit-{unit}-a{attempt}"))
 }
 
-pub fn unit_branch(unit: UnitId) -> String {
-    format!("wf/unit-{unit}")
+pub fn unit_branch(store: &Store, unit: UnitId) -> Result<String, Error> {
+    Ok(tracker::branch_of(store.sql(), unit)?)
 }
 
 pub const CANDIDATE_REFS: &str = "refs/wf/candidate/";

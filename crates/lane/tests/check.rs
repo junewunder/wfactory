@@ -186,7 +186,10 @@ fn a_check_passed_in_an_earlier_attempt_is_not_run_again() {
     assert_eq!(starts_of(&harness, "claude").len(), 2);
     let second_tree = &starts_of(&harness, "claude")[1].dir;
     assert!(second_tree.ends_with("unit-1-a2"));
-    let greeting = support::git(&harness.root, &["show", &format!("wf/unit-1:{GREETING}")]);
+    let greeting = support::git(
+        &harness.root,
+        &["show", &format!("{}:{GREETING}", harness.branch(1))],
+    );
     assert_eq!(greeting, "hello, world");
 }
 

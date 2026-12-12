@@ -51,7 +51,7 @@ fn a_hand_off_pins_the_candidate_records_it_and_lands_nothing() {
         Some(handed.commit())
     );
     assert_eq!(
-        ref_of(&harness, "refs/heads/wf/unit-1").as_deref(),
+        ref_of(&harness, &format!("refs/heads/{}", harness.branch(1))).as_deref(),
         Some(handed.commit())
     );
     assert!(!lane::work_tree(&harness.state_dir, claim.unit.id, 1).exists());

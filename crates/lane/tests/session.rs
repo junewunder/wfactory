@@ -68,7 +68,11 @@ fn each_submitted_outcome_is_said_with_its_report() {
         assert_eq!(
             support::git(
                 &harness.root,
-                &["rev-list", "--count", "origin/main..wf/unit-1"]
+                &[
+                    "rev-list",
+                    "--count",
+                    &format!("origin/main..{}", harness.branch(1))
+                ]
             ),
             "0"
         );
@@ -322,13 +326,19 @@ fn work_a_session_leaves_without_saying_done_is_committed_to_the_unit_branch_wit
     for (plan, ended) in cases {
         let (_, harness) = said(plan);
         assert_eq!(
-            support::git(&harness.root, &["log", "-1", "--format=%B", "wf/unit-1"]),
+            support::git(
+                &harness.root,
+                &["log", "-1", "--format=%B", &harness.branch(1)]
+            ),
             format!(
                 "unit 1: fix the greeting\n\nWork left by attempt 1, whose session ended {ended}."
             )
         );
         assert_eq!(
-            support::git(&harness.root, &["show", "wf/unit-1:half.txt"]),
+            support::git(
+                &harness.root,
+                &["show", &format!("{}:half.txt", harness.branch(1))]
+            ),
             "half"
         );
     }

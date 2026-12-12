@@ -34,6 +34,10 @@ pub enum Error {
         "unit {id} holds no GitHub issue's fence, so it has no pull request to record: only a unit taken through Issues::take_first has one"
     )]
     NoFence { id: UnitId },
+    #[error(
+        "the store has no branch tag, which names its units' branches: open it with this version of wf, which adds one when it migrates the store"
+    )]
+    NoBranchTag,
     #[error(transparent)]
     Illegal(#[from] Illegal),
     #[error("unit {id}: attempt {attempt} no longer holds it (now at attempt {current}, {state})")]

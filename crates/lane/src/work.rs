@@ -192,10 +192,8 @@ pub fn unit_of_ref(name: &str) -> Option<UnitId> {
         rest.strip_prefix('t')?.split_once(".a")?.0
     } else if let Some(rest) = name.strip_prefix(START_REFS) {
         rest.strip_prefix('t')?
-    } else if let Some(rest) = name.strip_prefix(crate::PR_REFS) {
-        rest.strip_prefix('t')?
     } else {
-        name.strip_prefix("refs/heads/wf/unit-")?
+        name.strip_prefix(crate::PR_REFS)?.strip_prefix('t')?
     };
     Some(UnitId(digits.parse().ok()?))
 }
@@ -367,6 +365,7 @@ pub fn tidy(setup: &mut Setup<'_>) -> Result<Tidied, Error> {
     }
     drop(trees);
     let root = &setup.repo.root;
+    let branches = format!("refs/heads/{}", tracker::BRANCH_PREFIX);
     let listed = git.run(
         root,
         &[
@@ -375,12 +374,17 @@ pub fn tidy(setup: &mut Setup<'_>) -> Result<Tidied, Error> {
             CANDIDATE_REFS,
             START_REFS,
             crate::PR_REFS,
-            "refs/heads/wf/",
+            &branches,
         ],
     )?;
+    let owners = tracker::branch_owners(setup.store.sql())?;
     let porcelain = git.run(root, &["worktree", "list", "--porcelain"])?;
     for name in listed.lines() {
-        let Some(unit) = unit_of_ref(name) else {
+        let owner = match name.strip_prefix("refs/heads/") {
+            Some(branch) => owners.get(branch).copied(),
+            None => unit_of_ref(name),
+        };
+        let Some(unit) = owner else {
             continue;
         };
         let finished = units
@@ -1060,10 +1064,8 @@ mod tests {
             super::unit_of_ref("refs/wf/candidate/t12.a3"),
             Some(UnitId(12))
         );
-        assert_eq!(super::unit_of_ref("refs/heads/wf/unit-7"), Some(UnitId(7)));
         assert_eq!(super::unit_of_ref("refs/wf/start/t9"), Some(UnitId(9)));
         assert_eq!(super::unit_of_ref("refs/wf/start/9"), None);
-        assert_eq!(super::unit_of_ref("refs/heads/wf/unit-7x"), None);
         assert_eq!(super::unit_of_ref("refs/heads/main"), None);
     }
 }

@@ -1001,11 +1001,8 @@ pub const PR_REFS: &str = "refs/wf/pr/";
 
 impl Cx<'_> {
     fn pull_request_branch(&self, workspace: &Workspace) -> Result<String, Error> {
-        if let Some(fence) = tracker::fence_of(self.store.sql(), self.unit.id)? {
-            return Ok(fence.branch);
-        }
         Ok(if workspace.branch == DETACHED {
-            unit_branch(self.unit.id)
+            unit_branch(self.store, self.unit.id)?
         } else {
             workspace.branch.clone()
         })

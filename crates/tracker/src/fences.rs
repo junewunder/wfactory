@@ -8,7 +8,6 @@ use crate::{Claim, Error, Keeps, Outside, Tracker, UnitId, Wait, apply, fenced};
 pub struct NewFence {
     pub repo: String,
     pub issue: u64,
-    pub branch: String,
     pub claim: String,
 }
 
@@ -31,7 +30,6 @@ pub struct FencePullRequest {
 struct FenceRow {
     repo: String,
     issue: i64,
-    branch: String,
     claim: String,
     number: Option<i64>,
     url: Option<String>,
@@ -40,16 +38,15 @@ struct FenceRow {
 pub fn fence_of(conn: &Connection, unit: UnitId) -> Result<Option<Fence>, Error> {
     let row = conn
         .query_row(
-            "SELECT repo, issue, branch, claim, pull_request, url FROM fence WHERE unit = ?1",
+            "SELECT repo, issue, claim, pull_request, url FROM fence WHERE unit = ?1",
             [unit.0],
             |row| {
                 Ok(FenceRow {
                     repo: row.get(0)?,
                     issue: row.get(1)?,
-                    branch: row.get(2)?,
-                    claim: row.get(3)?,
-                    number: row.get(4)?,
-                    url: row.get(5)?,
+                    claim: row.get(2)?,
+                    number: row.get(3)?,
+                    url: row.get(4)?,
                 })
             },
         )
@@ -75,7 +72,7 @@ pub fn fence_of(conn: &Connection, unit: UnitId) -> Result<Option<Fence>, Error>
         unit,
         repo: row.repo,
         issue: count("fence.issue", row.issue)?,
-        branch: row.branch,
+        branch: crate::branch_of(conn, unit)?,
         claim: row.claim,
         pull_request,
     }))
@@ -93,16 +90,9 @@ pub(crate) fn record_fence(
         value: fence.issue.to_string(),
     })?;
     conn.execute(
-        "INSERT INTO fence (unit, repo, issue, branch, claim, at) VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+        "INSERT INTO fence (unit, repo, issue, claim, at) VALUES (?1, ?2, ?3, ?4, ?5)
          ON CONFLICT (unit) DO NOTHING",
-        params![
-            unit.0,
-            fence.repo,
-            issue,
-            fence.branch,
-            fence.claim,
-            now.as_millisecond()
-        ],
+        params![unit.0, fence.repo, issue, fence.claim, now.as_millisecond()],
     )?;
     Ok(())
 }

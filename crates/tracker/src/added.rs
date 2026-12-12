@@ -3,6 +3,7 @@ use machines::Machine;
 use machines::unit::State;
 use rusqlite::{Connection, OptionalExtension, params};
 
+use crate::branches::{NamedBy, record_branch};
 use crate::needs::insert_need;
 use crate::{
     Ensured, Error, NewUnit, Tracker, UnitId, is_commit_id, is_label_name, load, set_labels,
@@ -12,7 +13,7 @@ impl Tracker<'_> {
     pub fn add_unit(&mut self, new: &NewUnit<'_>, now: Timestamp) -> Result<UnitId, Error> {
         refuse_unfit(new, None)?;
         let change = self.begin()?;
-        let id = insert_unit(change.sql(), new, None, now)?;
+        let id = insert_unit(change.sql(), new, None, NamedBy::Store, now)?;
         change.commit()?;
         log_added(id, new, None);
         Ok(id)
@@ -47,7 +48,7 @@ impl Tracker<'_> {
             );
             return Ok(Ensured::Exists(Box::new(unit)));
         }
-        let id = insert_unit(change.sql(), new, Some(key), now)?;
+        let id = insert_unit(change.sql(), new, Some(key), NamedBy::Store, now)?;
         change.commit()?;
         log_added(id, new, Some(key));
         Ok(Ensured::Added(id))
@@ -77,6 +78,7 @@ pub(crate) fn insert_unit(
     conn: &Connection,
     new: &NewUnit<'_>,
     key: Option<&str>,
+    named_by: NamedBy<'_>,
     now: Timestamp,
 ) -> Result<UnitId, Error> {
     let payload = new
@@ -98,6 +100,7 @@ pub(crate) fn insert_unit(
         ],
     )?;
     let id = UnitId(conn.last_insert_rowid());
+    record_branch(conn, id, named_by)?;
     for on in new.needs {
         insert_need(conn, id, on)?;
     }

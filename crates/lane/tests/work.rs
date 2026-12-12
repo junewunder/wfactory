@@ -266,7 +266,7 @@ fn tidy_waits_for_whoever_holds_the_trees_lock_before_it_touches_a_tree() {
     assert!(!tree.exists());
     let kept = support::git(
         &harness.root,
-        &["show", "--name-only", "--format=", "wf/unit-1"],
+        &["show", "--name-only", "--format=", &harness.branch(1)],
     );
     assert!(kept.contains("left.txt"), "{kept}");
 }
@@ -391,11 +391,17 @@ fn tidy_commits_the_work_a_lapsed_attempt_left_once_its_jobs_are_gone_then_remov
     assert_eq!(second.removed, vec![tree.clone()]);
     assert!(!tree.exists());
     assert_eq!(
-        support::git(&harness.root, &["log", "-1", "--format=%B", "wf/unit-1"]),
+        support::git(
+            &harness.root,
+            &["log", "-1", "--format=%B", &harness.branch(1)]
+        ),
         "unit 1: a\n\nWork left by attempt 1, whose claim ended."
     );
     assert_eq!(
-        support::git(&harness.root, &["show", "wf/unit-1:half.txt"]),
+        support::git(
+            &harness.root,
+            &["show", &format!("{}:half.txt", harness.branch(1))]
+        ),
         "half"
     );
 }
@@ -423,7 +429,10 @@ fn a_new_attempt_that_takes_the_branch_from_a_lapsed_tree_keeps_the_work_left_in
         "half"
     );
     assert_eq!(
-        support::git(&harness.root, &["log", "-1", "--format=%B", "wf/unit-1"]),
+        support::git(
+            &harness.root,
+            &["log", "-1", "--format=%B", &harness.branch(1)]
+        ),
         "unit 1: a\n\nWork left by attempt 1, kept when attempt 2 took the branch."
     );
 }
@@ -591,7 +600,10 @@ fn a_lapsed_claim_whose_lane_is_gone_is_expired_by_the_lander_and_its_left_work_
     assert_eq!(harness.os.stops().len(), 1);
     assert!(!tree.exists());
     assert_eq!(
-        support::git(&harness.root, &["show", "wf/unit-1:half.txt"]),
+        support::git(
+            &harness.root,
+            &["show", &format!("{}:half.txt", harness.branch(1))]
+        ),
         "half"
     );
 }
