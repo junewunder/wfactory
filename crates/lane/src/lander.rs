@@ -5,7 +5,7 @@ use crate::check::{Check, Checked};
 use crate::git::Git;
 use crate::land::{Landed, Refusal};
 use crate::review::Reviewed;
-use crate::session::SaidRecord;
+use crate::session::{Candidate, SaidRecord};
 use crate::usage::{USAGE_LIMIT_ENDED, USAGE_RECHECK};
 use crate::work::{Mode, expire_lapsed, log_paused, tidy, usage_pause};
 use crate::workspace::{hold_trees, remove_work_tree};
@@ -31,6 +31,10 @@ struct CheckedRecord {
 }
 
 impl Entry {
+    pub fn as_candidate(&self) -> Candidate {
+        Candidate::of(self.commit.clone())
+    }
+
     fn of(taken: Taken) -> Result<Entry, Error> {
         let candidate = taken.candidate;
         let corrupt = |column: &'static str, value: String| Error::CorruptCandidate {

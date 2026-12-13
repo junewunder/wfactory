@@ -928,3 +928,82 @@ fn a_crash_between_measuring_the_base_and_deciding_replays_to_the_same_decision(
     );
     assert!(!lane::base_tree(&harness.state_dir, UnitId(1), 1).exists());
 }
+
+const REVIEW_FINDINGS: &str = "greeting.txt says hello, world but the unit wants a capital H";
+
+fn reviews_then_lands(
+    desk: &mut lane::Desk<'_, '_>,
+    entries: &[lane::Entry],
+) -> Vec<lane::Landing> {
+    entries
+        .iter()
+        .map(|entry| {
+            desk.land(entry, |cx| {
+                let workspace = cx.workspace()?;
+                let ask = lane::ReviewAsk {
+                    prompt: String::from("Review the greeting change before it lands."),
+                    read_first: Vec::new(),
+                    time_limit: jiff::SignedDuration::from_mins(10),
+                    worker: None,
+                };
+                match cx.review(&workspace, &entry.as_candidate(), &ask)? {
+                    lane::Reviewed::Pass { .. } => {
+                        cx.land(&workspace, entry.checked.clone(), &entry.checks)
+                    }
+                    lane::Reviewed::Fix { findings } => Ok(Err(Refusal::Failed(lane::Findings {
+                        check: String::from("review"),
+                        exit: None,
+                        why: findings,
+                        output_tail: String::new(),
+                    }))),
+                    lane::Reviewed::NoVerdict { why } => Ok(Err(Refusal::NoVerdict {
+                        check: String::from("review"),
+                        why,
+                    })),
+                }
+            })
+        })
+        .collect()
+}
+
+fn land_after_review(harness: &Harness) -> Vec<LanderSettled> {
+    let mut store = harness.store();
+    let mut setup = harness.setup(&mut store, &harness.worker);
+    setup.settings.holder = String::from(lane::LANDER_HOLDER);
+    lane::land_queue(&mut setup, reviews_then_lands, Mode::Once).unwrap()
+}
+
+#[test]
+fn a_lander_review_that_passes_lands_the_candidate() {
+    let harness = Harness::new();
+    harness.check_ends("suite", vec![exited(0)]);
+    let id = hand_off(&harness, SessionPlan::done("hello, world"));
+    harness.plan(SessionPlan::says(
+        lane::Submitted::Pass,
+        "the greeting is right",
+    ));
+    let settled = land_after_review(&harness);
+    assert_eq!(settled[0].outcome_name(), "landed", "{settled:?}");
+    assert_eq!(unit(&harness, id).state, State::Done);
+    assert_eq!(remote_file(&harness, GREETING), "hello, world");
+    assert!(kinds(&harness).contains(&String::from("review")));
+}
+
+#[test]
+fn a_lander_review_that_asks_for_fixes_sends_the_unit_back_with_its_findings() {
+    let harness = Harness::new();
+    let id = hand_off(&harness, SessionPlan::done("hello, world"));
+    let before = remote_head(&harness);
+    harness.plan(SessionPlan::says(lane::Submitted::Fix, REVIEW_FINDINGS));
+    let settled = land_after_review(&harness);
+    assert_eq!(settled[0].outcome_name(), "refused", "{settled:?}");
+    let sent_back = unit(&harness, id);
+    assert_eq!((sent_back.state, sent_back.refusals), (State::Queued, 1));
+    let refusal: Refusal =
+        serde_json::from_value(candidate(&harness, id).refusal.unwrap()).unwrap();
+    let Refusal::Failed(findings) = refusal else {
+        panic!("{refusal:?}");
+    };
+    assert_eq!(findings.why, REVIEW_FINDINGS);
+    assert_eq!(remote_head(&harness), before);
+}
