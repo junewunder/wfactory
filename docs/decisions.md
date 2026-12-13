@@ -640,8 +640,12 @@ Its one item says how many units wait on it, counted up to the top. In wfactory 
 
 ## The news cursor carries a transition id, a question id and a time
 
-The design asked for a transition id alone. But questions, a run's end and a lane left down are written outside the transition table, and no transition follows a run's close, so a transition id alone tells their news every read or never. So the cursor also holds the newest question id, and a time: rows stamped with a time are told once two minutes old. A stamp is taken before its write commits, and the keeper stamps a lane left down before launching the other lanes, so a cursor at the newest stamp seen would skip a late row. What also ends in a transition, such as a session the usage limit ended, is told at that transition.
+The design asked for a transition id alone. But questions, a run's end and a lane left down are written outside the transition table, and no transition follows a run's close, so a transition id alone tells their news every read or never. So the cursor also holds the newest question id, and a time: rows stamped with a time are told once five seconds old. Such a row is stamped inside the transaction that writes it; a stamp taken earlier would commit late, behind a cursor already past it. What also ends in a transition, such as a session the usage limit ended, is told at that transition.
 
 ## Status leads with what needs the owner, down to who waits on it
 
 A parent keeps waiting while a child of its is stuck, so fixing the child is the only fix needed. That works only if someone sees the stuck child, and the reader is most often an overseeing agent, not the owner. So status puts open questions and stuck units first, each with why it waits and every unit waiting on it through needs and session waits, up to the top.
+
+## What a lane waits for is a row, opened and ended once, with no machine of its own
+
+A launch waiting for memory or a slot, and a lane paused for usage, lived only in the lane's loop and the log, so status and news could not show them. Each is now a row a lane opens when it starts waiting and ends when it stops, as a run is opened once and closed once; nothing else happens to it, so it needs no machine. A lane ends its own rows when it stops and any left open when it starts, and the keeper ends a dead lane's, so an open row means a live lane waits. A pause whose end moves is a new row, and news tells each pause once, from its start.

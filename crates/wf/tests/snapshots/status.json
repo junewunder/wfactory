@@ -70,8 +70,8 @@
       "lane": "lane-1",
       "running": false,
       "job": null,
-      "unit": null,
-      "attempt": null,
+      "unit": 8,
+      "attempt": 1,
       "step": null,
       "since": null,
       "left_down": null
@@ -131,7 +131,35 @@
     "usage": {
       "until": "2027-01-15T08:10:00Z",
       "why": "5% of the 5-hour window is left, under the 8% the lanes keep"
-    }
+    },
+    "room": [
+      {
+        "lane": "lane-1",
+        "unit": 8,
+        "title": "build the release",
+        "attempt": 1,
+        "memory": 10737418240,
+        "slots": [
+          "heavy"
+        ],
+        "why": "no room: it needs 10 GiB free",
+        "since": "2027-01-15T08:00:09Z"
+      }
+    ],
+    "paused": [
+      {
+        "lane": "lane-2",
+        "until": "2027-01-15T08:10:00Z",
+        "why": "5% of the 5-hour window is left, under the 8% the lanes keep",
+        "since": "2027-01-15T08:00:09Z"
+      },
+      {
+        "lane": "lander",
+        "until": "2027-01-15T08:10:00Z",
+        "why": "5% of the 5-hour window is left, under the 8% the lanes keep",
+        "since": "2027-01-15T08:00:09Z"
+      }
+    ]
   },
   "landed": {
     "since": "2027-01-15T08:00:00Z",
@@ -145,7 +173,7 @@
     ]
   },
   "counts": {
-    "claimed": 0,
+    "claimed": 1,
     "done": 1,
     "dropped": 0,
     "landing": 0,

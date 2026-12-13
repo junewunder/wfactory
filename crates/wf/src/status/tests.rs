@@ -7,13 +7,12 @@ use lane::{Clock, VirtualClock};
 use serde_json::json;
 use store::Store;
 use tracker::{
-    Cursor, HandOff, NewQuestion, NewUnit, NewsKind, On, Only, QuestionRef, Runs, StopTime, Tier,
-    Tracker, UnitId, Up, WaitInput,
+    Cursor, HandOff, LaneWaits, NewQuestion, NewUnit, NewsKind, On, Only, QuestionRef, RoomWait,
+    Runs, StopTime, Tier, Tracker, UnitId, Up, WaitInput,
 };
 use uuid::Uuid;
 
 use super::{NEWS_POLL, read_news, status, wait_for_news};
-use crate::usage::PausedLine;
 
 const TTL: SignedDuration = SignedDuration::from_hours(2);
 const WAIT: SignedDuration = SignedDuration::from_mins(5);
@@ -246,17 +245,48 @@ fn status_json_keeps_its_documented_shape() {
         vec![key, On::Time(at(3600))],
         8,
     );
-    let shown = status(
-        &mut store,
-        &os::Scripted::new(),
-        at(9),
-        None,
-        Some(PausedLine {
-            until: at(600),
-            why: String::from("5% of the 5-hour window is left, under the 8% the lanes keep"),
-        }),
-    )
-    .unwrap();
+    let building = add(&mut store, "build the release", &[], 9);
+    let claimed = claim(&mut store, 9);
+    assert_eq!(claimed.unit.id, building);
+    let mut waits = LaneWaits::new(&mut store);
+    waits
+        .waits_for_room(
+            "lane-1",
+            &RoomWait {
+                unit: building,
+                attempt: claimed.attempt,
+                memory: Some(10 << 30),
+                slots: vec![String::from("heavy")],
+                why: String::from("no room: it needs 10 GiB free"),
+            },
+            || at(9),
+        )
+        .unwrap();
+    for lane in ["lane-2", "lander"] {
+        waits
+            .paused_for_usage(
+                lane,
+                at(600),
+                "5% of the 5-hour window is left, under the 8% the lanes keep",
+                || at(9),
+            )
+            .unwrap();
+    }
+    let shown = status(&mut store, &os::Scripted::new(), at(9), None).unwrap();
+    assert_eq!(
+        shown.waits.usage.as_ref().map(|usage| usage.until),
+        Some(at(600))
+    );
+    let text = crate::output::Render::human(&shown);
+    assert!(
+        text.contains("lane-1 waits since")
+            && text.contains("for 10.0 GiB of memory and the slot heavy to start unit"),
+        "{text}"
+    );
+    assert!(
+        text.contains("lane-2, lander claim nothing until"),
+        "{text}"
+    );
     assert_eq!(shown.needs_the_owner.stuck[0].waiting, 2);
     assert_eq!(shown.needs_the_owner.questions[0].waiting, 2);
     assert_eq!(shown.broken_branch[0].failing, ["tests"]);
@@ -274,8 +304,19 @@ fn news_json_keeps_its_documented_shape() {
     break_the_branch(&mut store, 4);
     land(&mut store, "land me", 5);
     Runs::new(&mut store)
-        .leave_down(run.id, 1, "it died twice in ten minutes", at(6))
+        .leave_down(run.id, 1, "it died twice in ten minutes", || at(6))
         .unwrap();
+    let mut waits = LaneWaits::new(&mut store);
+    for lane in ["lane-1", "lander"] {
+        waits
+            .paused_for_usage(
+                lane,
+                at(600),
+                "5% of the 5-hour window is left, under the 8% the lanes keep",
+                || at(7),
+            )
+            .unwrap();
+    }
     let shown = read_news(&store, Cursor::START, at(200), &BTreeMap::new()).unwrap();
     assert!(shown.woke);
     snapshot("news", &serde_json::to_value(&shown).unwrap());
@@ -318,12 +359,12 @@ fn each_wake_kind_ends_a_wait_at_the_next_look() {
         (NewsKind::LaneLeftDown, |store| {
             let run = Runs::new(store).open_run().unwrap().unwrap();
             Runs::new(store)
-                .leave_down(run.id, 1, "it died twice", at(20))
+                .leave_down(run.id, 1, "it died twice", || at(20))
                 .unwrap();
         }),
         (NewsKind::RunEnded, |store| {
             let down = Runs::new(store).down(true, at(20)).unwrap();
-            assert!(Runs::new(store).close(&down, at(20)).unwrap());
+            assert!(Runs::new(store).close(&down, || at(20)).unwrap());
         }),
         (NewsKind::AllWaitOnTheOwner, |store| {
             let key = ask(store, "which", "Which way?", 20);

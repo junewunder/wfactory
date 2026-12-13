@@ -267,12 +267,30 @@ fn a_killed_lane_is_started_again_and_one_killed_twice_quickly_is_left_down_unti
     assert_eq!(member_jobs(&harness, "lane-1").len(), 1);
     assert_eq!(member_jobs(&harness, "lander").len(), 1);
     for kill in 1..=2 {
+        let mut store = harness.store();
+        let mut waits = tracker::LaneWaits::new(&mut store);
+        let until = harness.clock.now() + SignedDuration::from_hours(1);
+        for member in ["lane-1", "lander"] {
+            waits
+                .paused_for_usage(member, until, "the limit", || harness.clock.now())
+                .unwrap();
+        }
         let lane = member_jobs(&harness, "lane-1").pop().unwrap();
         harness
             .os
             .set(&lane.name, ended(How::Signaled { signal: 9 }));
         harness.clock.advance(SignedDuration::from_mins(3));
         keep_once(&harness, &mut nothing);
+        let open: Vec<String> = tracker::open_lane_waits(harness.store().sql())
+            .unwrap()
+            .into_iter()
+            .map(|wait| wait.holder)
+            .collect();
+        assert_eq!(
+            open,
+            ["lander"],
+            "the keeper ends a dead lane's waits, and only its"
+        );
         let started = member_jobs(&harness, "lane-1").len();
         if kill == 1 {
             assert_eq!(started, 2, "started again after one death");

@@ -6,8 +6,10 @@ use jiff::SignedDuration;
 use jobs::Jobs;
 use lane::{Clock, Cx, Said};
 use os::Memory;
+use std::sync::{Arc, Mutex};
 use support::{Harness, SessionPlan, ask, captured};
-use tracker::Tracker;
+
+use tracker::{Tracker, WaitsOn};
 
 const GIB: u64 = 1 << 30;
 
@@ -23,7 +25,14 @@ fn a_session_that_needs_more_than_is_left_waits_with_its_claim_kept_and_starts_w
     harness.os.set_available(gib(5));
     let room_at = harness.clock.now() + SignedDuration::from_hours(2);
     let os = harness.os.clone();
+    let db = harness.db.clone();
+    let seen_waiting = Arc::new(Mutex::new(Vec::new()));
+    let seen = seen_waiting.clone();
     harness.clock.on_sleep(move |now| {
+        let store = store::Store::open(&db, uuid::Uuid::from_u128(support::STORE_ID)).unwrap();
+        seen.lock()
+            .unwrap()
+            .push(tracker::open_lane_waits(store.sql()).unwrap());
         if now >= room_at {
             os.set_available(gib(20));
         }
@@ -64,6 +73,37 @@ fn a_session_that_needs_more_than_is_left_waits_with_its_claim_kept_and_starts_w
     let found = capture.named("job.found_room");
     assert_eq!(found.len(), 1);
     assert_eq!(found[0]["waited_ms"], "7200000");
+    let seen_waiting = seen_waiting.lock().unwrap();
+    let waiting = &seen_waiting[0];
+    assert_eq!(
+        waiting.len(),
+        1,
+        "status reads the wait from the state while it lasts"
+    );
+    assert_eq!(
+        (
+            waiting[0].holder.as_str(),
+            waiting[0].waits_on,
+            waiting[0].unit,
+            waiting[0].attempt
+        ),
+        (
+            "lane",
+            WaitsOn::Room,
+            Some(claim.unit.id),
+            Some(claim.attempt)
+        )
+    );
+    assert_eq!(waiting[0].memory, Some(10 * GIB));
+    assert!(waiting[0].slots.is_empty());
+    assert_eq!(
+        waiting[0].started_at,
+        jobs[0].launched_at - SignedDuration::from_hours(2)
+    );
+    assert!(
+        tracker::open_lane_waits(store.sql()).unwrap().is_empty(),
+        "finding room ends the wait"
+    );
     assert_eq!(found[0]["job"], jobs[0].id.0.to_string());
 }
 
@@ -167,4 +207,12 @@ fn a_session_that_takes_a_full_slot_waits_for_another_factorys_job_to_end_and_th
         waits[0]
     );
     assert_eq!(capture.named("job.found_room").len(), 1);
+    let (memory, slots, ended): (Option<i64>, String, Option<i64>) = store
+        .sql()
+        .query_row("SELECT memory, slots, ended_at FROM lane_wait", [], |row| {
+            Ok((row.get(0)?, row.get(1)?, row.get(2)?))
+        })
+        .unwrap();
+    assert_eq!((memory, slots.as_str()), (None, r#"["heavy"]"#));
+    assert_eq!(ended, Some(room_at.as_millisecond()));
 }

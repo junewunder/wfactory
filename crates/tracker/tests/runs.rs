@@ -38,7 +38,7 @@ fn up_opens_one_run_and_on_an_open_run_changes_it_in_place() {
         .unwrap();
     assert!(opened.new);
     assert_eq!(opened.run.grace, tracker::DEFAULT_GRACE);
-    runs.leave_down(opened.run.id, 2, "died twice", at(5))
+    runs.leave_down(opened.run.id, 2, "died twice", || at(5))
         .unwrap();
     assert!(runs.get(opened.run.id).unwrap().left_down.contains_key(&2));
     let changed = runs
@@ -114,7 +114,7 @@ fn down_brings_the_stop_time_to_now_and_now_skips_the_grace_and_a_closed_run_sta
         .unwrap()
         .run;
     assert!(
-        !runs.close(&now, at(32)).unwrap(),
+        !runs.close(&now, || at(32)).unwrap(),
         "a run changed since the keeper read it stays open"
     );
     assert_eq!(
@@ -122,8 +122,8 @@ fn down_brings_the_stop_time_to_now_and_now_skips_the_grace_and_a_closed_run_sta
         (2, None, tracker::DEFAULT_GRACE),
         "up after down --now takes the down back"
     );
-    assert!(runs.close(&changed, at(32)).unwrap());
-    assert!(!runs.close(&changed, at(33)).unwrap());
+    assert!(runs.close(&changed, || at(32)).unwrap());
+    assert!(!runs.close(&changed, || at(33)).unwrap());
     assert_eq!(runs.open_run().unwrap(), None);
     assert_eq!(runs.get(run.id).unwrap().ended_at, Some(at(32)));
     let next = runs

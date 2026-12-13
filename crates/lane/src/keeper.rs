@@ -6,7 +6,7 @@ use machines::Machine;
 use machines::unit::State;
 use os::Os;
 use store::Store;
-use tracker::{Run, RunId, Runs, Tracker};
+use tracker::{LaneWaits, Run, RunId, Runs, Tracker};
 
 use crate::work::{CheckRunTag, SessionJobTag, StepTag};
 use crate::{Clock, Error, Stopwatch};
@@ -225,7 +225,7 @@ impl<'a> Keeper<'a> {
             if let Err(why) = on_down() {
                 tracing::warn!(name: "keeper.on_down_failed", run = run.id.0, why, "keeper.on_down_failed");
             }
-            if Runs::new(self.store).close(&run, self.clock.now())? {
+            if Runs::new(self.store).close(&run, || self.clock.now())? {
                 return Ok(Kept::Closed(run.id));
             }
         }
@@ -343,7 +343,12 @@ impl<'a> Keeper<'a> {
         now: Timestamp,
     ) -> Result<(), Error> {
         let found = seen.entry(member).or_default();
-        if !wanted || found.alive() {
+        if found.alive() {
+            return Ok(());
+        }
+        let clock = self.clock;
+        LaneWaits::new(self.store).end_all(&member.to_string(), || clock.now())?;
+        if !wanted {
             return Ok(());
         }
         let deaths = found.fast_deaths(run.upped_at);
@@ -359,7 +364,7 @@ impl<'a> Keeper<'a> {
                 DIES_FAST_WITHIN,
                 hows.join(", ")
             );
-            Runs::new(self.store).leave_down(run.id, member.seat(), &why, now)?;
+            Runs::new(self.store).leave_down(run.id, member.seat(), &why, || self.clock.now())?;
             return Ok(());
         }
         let start = u32::try_from(found.jobs.len()).unwrap_or(u32::MAX) + 1;

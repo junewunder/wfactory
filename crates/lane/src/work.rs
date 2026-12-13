@@ -1,14 +1,13 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{File, TryLockError};
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
 
 use jiff::{SignedDuration, Timestamp};
 use jobs::{JobId, Jobs};
 use machines::Machine;
 use machines::unit::{State, holds_a_candidate};
 use store::Store;
-use tracker::{Claim, Resume, Tracker, Unit, UnitId, Wait};
+use tracker::{Claim, LaneWaits, Resume, Tracker, Unit, UnitId, Wait, WaitsOn};
 
 use crate::git::Git;
 use crate::lander::delete_ref;
@@ -545,7 +544,7 @@ pub fn work(setup: &mut Setup<'_>, programs: &Programs, mode: Mode) -> Result<Ve
             return Ok(settled);
         }
         if let Some(pause) = usage_pause(setup, now) {
-            log_paused(setup, Some(&pause));
+            record_pause(setup, Some(&pause))?;
             let wake = pause
                 .until
                 .duration_since(now)
@@ -557,7 +556,7 @@ pub fn work(setup: &mut Setup<'_>, programs: &Programs, mode: Mode) -> Result<Ve
                 Mode::Once | Mode::UntilEmpty => return Ok(settled),
             }
         }
-        log_paused(setup, None);
+        record_pause(setup, None)?;
         let resumed = Tracker::new(setup.store)
             .with_labels(setup.settings.labels.clone())
             .resume(&setup.settings.holder, setup.settings.lease_ttl, now)?;
@@ -736,31 +735,26 @@ fn take_next(
     }
 }
 
-static PAUSES_LOGGED: Mutex<BTreeMap<String, Timestamp>> = Mutex::new(BTreeMap::new());
-
-pub(crate) fn log_paused(setup: &Setup<'_>, pause: Option<&Pause>) {
-    let key = format!("{}\n{}", setup.state_dir.display(), setup.settings.holder);
-    let mut logged = PAUSES_LOGGED
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
+pub(crate) fn record_pause(setup: &mut Setup<'_>, pause: Option<&Pause>) -> Result<(), Error> {
+    let clock = setup.clock;
+    let mut waits = LaneWaits::new(setup.store);
     match pause {
-        Some(pause) if logged.get(&key) != Some(&pause.until) => {
-            tracing::info!(
-                name: "lane.paused_for_usage",
-                holder = setup.settings.holder,
-                until = %pause.until,
-                why = pause.why,
-                "lane.paused_for_usage"
-            );
-            logged.insert(key, pause.until);
+        Some(pause) => {
+            waits.paused_for_usage(&setup.settings.holder, pause.until, &pause.why, || {
+                clock.now()
+            })?;
         }
-        Some(_) => {}
         None => {
-            if logged.remove(&key).is_some() {
-                tracing::info!(name: "lane.resumed_after_usage", holder = setup.settings.holder, "lane.resumed_after_usage");
-            }
+            waits.end(&setup.settings.holder, WaitsOn::Usage, || clock.now())?;
         }
     }
+    Ok(())
+}
+
+pub fn end_waits_left_open(setup: &mut Setup<'_>) -> Result<(), Error> {
+    let clock = setup.clock;
+    LaneWaits::new(setup.store).end_all(&setup.settings.holder, || clock.now())?;
+    Ok(())
 }
 
 pub fn usage_pause(setup: &Setup<'_>, now: Timestamp) -> Option<Pause> {

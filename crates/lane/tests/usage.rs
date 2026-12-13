@@ -145,6 +145,28 @@ fn a_reading_under_the_share_left_pauses_the_claim_until_the_reset() {
     );
     assert_eq!(paused[0]["until"], reset.to_string());
     assert_eq!(logs.named("lane.resumed_after_usage").len(), 1);
+    let pauses: Vec<(String, i64, i64, Option<i64>)> = harness
+        .store()
+        .sql()
+        .prepare(
+            "SELECT holder, until, started_at, ended_at FROM lane_wait WHERE waits_on = 'usage'",
+        )
+        .unwrap()
+        .query_map([], |row| {
+            Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
+        })
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap();
+    assert_eq!(pauses.len(), 1, "one row for the whole pause: {pauses:?}");
+    assert_eq!(pauses[0].0, "lane");
+    assert_eq!(pauses[0].1, reset.as_millisecond());
+    assert!(
+        pauses[0].3.is_some_and(
+            |ended| ended >= reset.as_millisecond() && ended <= claimed[0].as_millisecond()
+        ),
+        "the pause ends when the lane claims again: {pauses:?}"
+    );
 }
 
 #[test]
@@ -409,6 +431,30 @@ fn a_lander_paused_by_a_limit_its_session_hit_leaves_the_candidate_waiting() {
     let paused = logs.named("lane.paused_for_usage");
     assert_eq!(paused.len(), 1, "{paused:?}");
     assert_eq!(paused[0]["holder"], lane::LANDER_HOLDER);
+    let open = tracker::open_lane_waits(harness.store().sql()).unwrap();
+    assert_eq!(
+        open.len(),
+        1,
+        "status reads the lander's pause from the state: {open:?}"
+    );
+    assert_eq!(
+        (open[0].holder.as_str(), open[0].waits_on),
+        (lane::LANDER_HOLDER, tracker::WaitsOn::Usage)
+    );
+    assert_eq!(
+        open[0].until.map(|until| until.to_string()),
+        Some(paused[0]["until"].clone())
+    );
+    let mut store = harness.store();
+    let mut setup = harness.setup(&mut store, &harness.worker);
+    setup.settings.holder = String::from(lane::LANDER_HOLDER);
+    lane::end_waits_left_open(&mut setup).unwrap();
+    assert!(
+        tracker::open_lane_waits(setup.store.sql())
+            .unwrap()
+            .is_empty(),
+        "a lander that stops ends its pause"
+    );
     assert_eq!(
         Tracker::new(&mut harness.store())
             .show(unit)

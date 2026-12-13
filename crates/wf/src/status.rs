@@ -13,7 +13,7 @@ use store::Store;
 use strum::IntoEnumIterator;
 use tracker::{
     Above, Blocker, BrokenAt, Cursor, LandedUnit, NewsItem, NewsKind, Run, Runs, Tier, Tracker,
-    UnitId, WaitGraph,
+    UnitId, WaitGraph, WaitsOn,
 };
 
 use crate::output::Render;
@@ -87,10 +87,47 @@ pub struct WaitingLine {
 }
 
 #[derive(Debug, Serialize)]
+pub struct RoomLine {
+    pub lane: String,
+    pub unit: UnitId,
+    pub title: String,
+    pub attempt: u32,
+    pub memory: Option<u64>,
+    pub slots: Vec<String>,
+    pub why: String,
+    pub since: Timestamp,
+}
+
+impl RoomLine {
+    fn on(&self) -> String {
+        let mut on: Vec<String> = Vec::new();
+        if let Some(memory) = self.memory {
+            on.push(format!("{} of memory", jobs::bytes_in_words(memory)));
+        }
+        on.extend(self.slots.iter().map(|slot| format!("the slot {slot}")));
+        if on.is_empty() {
+            String::from("room")
+        } else {
+            on.join(" and ")
+        }
+    }
+}
+
+#[derive(Debug, Serialize)]
+pub struct PausedLane {
+    pub lane: String,
+    pub until: Timestamp,
+    pub why: String,
+    pub since: Timestamp,
+}
+
+#[derive(Debug, Serialize)]
 pub struct Waits {
     pub needs: Vec<NeedsLine>,
     pub waiting: Vec<WaitingLine>,
     pub usage: Option<PausedLine>,
+    pub room: Vec<RoomLine>,
+    pub paused: Vec<PausedLane>,
 }
 
 #[derive(Debug, Serialize)]
@@ -235,7 +272,11 @@ impl Render for Status {
             text.push('\n');
         }
         let waits = &self.waits;
-        if !waits.needs.is_empty() || !waits.waiting.is_empty() || waits.usage.is_some() {
+        if !waits.needs.is_empty()
+            || !waits.waiting.is_empty()
+            || !waits.room.is_empty()
+            || !waits.paused.is_empty()
+        {
             text.push_str("waits:\n");
         }
         for line in &waits.needs {
@@ -260,11 +301,34 @@ impl Render for Status {
             };
             text.push_str(&format!("  unit {} {:?} {state}\n", line.unit, line.title));
         }
-        if let Some(paused) = &waits.usage {
+        for line in &waits.room {
             text.push_str(&format!(
-                "  lanes claim nothing until {} for usage: {}\n",
-                clock_time(paused.until),
-                paused.why
+                "  {} waits since {} for {} to start unit {} {:?} at attempt {}: {}\n",
+                line.lane,
+                clock_time(line.since),
+                line.on(),
+                line.unit,
+                line.title,
+                line.attempt,
+                line.why
+            ));
+        }
+        let mut pauses: Vec<(Timestamp, &str, Vec<&str>)> = Vec::new();
+        for paused in &waits.paused {
+            match pauses
+                .iter_mut()
+                .find(|(until, why, _)| *until == paused.until && *why == paused.why)
+            {
+                Some((_, _, lanes)) => lanes.push(&paused.lane),
+                None => pauses.push((paused.until, &paused.why, vec![&paused.lane])),
+            }
+        }
+        for (until, why, lanes) in pauses {
+            text.push_str(&format!(
+                "  {} {} nothing until {} for usage: {why}\n",
+                lanes.join(", "),
+                if lanes.len() == 1 { "claims" } else { "claim" },
+                clock_time(until)
             ));
         }
         if let Some(landed) = &self.landed {
@@ -341,7 +405,7 @@ fn needs_the_owner(store: &mut Store) -> anyhow::Result<NeedsTheOwner> {
     Ok(NeedsTheOwner { questions, stuck })
 }
 
-fn waits(store: &mut Store, now: Timestamp, usage: Option<PausedLine>) -> anyhow::Result<Waits> {
+fn waits(store: &mut Store, now: Timestamp) -> anyhow::Result<Waits> {
     let tracker = Tracker::new(store);
     let all = tracker.list(None)?;
     let title = |id: UnitId| {
@@ -386,6 +450,36 @@ fn waits(store: &mut Store, now: Timestamp, usage: Option<PausedLine>) -> anyhow
             }
         })
         .collect();
+    let mut room = Vec::new();
+    let mut paused = Vec::new();
+    for wait in tracker::open_lane_waits(store.sql())? {
+        match (wait.waits_on, wait.unit, wait.attempt, wait.until) {
+            (WaitsOn::Room, Some(unit), Some(attempt), _) => room.push(RoomLine {
+                lane: wait.holder,
+                unit,
+                title: title(unit),
+                attempt,
+                memory: wait.memory,
+                slots: wait.slots,
+                why: wait.why,
+                since: wait.started_at,
+            }),
+            (WaitsOn::Usage, _, _, Some(until)) => paused.push(PausedLane {
+                lane: wait.holder,
+                until,
+                why: wait.why,
+                since: wait.started_at,
+            }),
+            _ => {}
+        }
+    }
+    let usage = paused
+        .iter()
+        .max_by_key(|paused| paused.until)
+        .map(|paused| PausedLine {
+            until: paused.until,
+            why: paused.why.clone(),
+        });
     Ok(Waits {
         needs: needs
             .into_iter()
@@ -397,6 +491,8 @@ fn waits(store: &mut Store, now: Timestamp, usage: Option<PausedLine>) -> anyhow
             .collect(),
         waiting,
         usage,
+        room,
+        paused,
     })
 }
 
@@ -405,11 +501,10 @@ pub fn status(
     os: &dyn Os,
     now: Timestamp,
     since: Option<Timestamp>,
-    usage: Option<PausedLine>,
 ) -> anyhow::Result<Status> {
     let needs_the_owner = needs_the_owner(store)?;
     let broken_branch = tracker::broken_branch(store.sql())?;
-    let waits = waits(store, now, usage)?;
+    let waits = waits(store, now)?;
     let run = Runs::new(store).open_run()?;
     let since = match (since, &run) {
         (Some(since), _) => Some(since),

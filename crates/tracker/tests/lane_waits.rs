@@ -1,0 +1,213 @@
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
+use jiff::{SignedDuration, Timestamp};
+use store::Store;
+use tracker::{
+    Cursor, LaneWaits, NewUnit, NewsKind, RoomWait, Tracker, UnitId, WaitsOn, news, open_lane_waits,
+};
+use uuid::Uuid;
+
+const USAGE: &str = "the plan's usage limit ended its session";
+const LOW: &str = "5% of the 5-hour window is left, under the 8% the lanes keep";
+
+fn at(second: i64) -> Timestamp {
+    Timestamp::from_second(1_800_000_000 + second).unwrap()
+}
+
+fn store() -> (tempfile::TempDir, Store) {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(&dir.path().join("state.db"), Uuid::from_u128(1)).unwrap();
+    (dir, store)
+}
+
+fn claimed_unit(store: &mut Store) -> (UnitId, u32) {
+    let mut tracker = Tracker::new(store);
+    tracker
+        .add_unit(
+            &NewUnit {
+                title: "build the release",
+                body: "",
+                kind: "unit",
+                ..NewUnit::default()
+            },
+            at(0),
+        )
+        .unwrap();
+    let claim = tracker
+        .claim("lane-1", SignedDuration::from_hours(2), at(0))
+        .unwrap()
+        .unwrap();
+    (claim.unit.id, claim.attempt)
+}
+
+fn room_wait(unit: UnitId, attempt: u32) -> RoomWait {
+    RoomWait {
+        unit,
+        attempt,
+        memory: Some(10 << 30),
+        slots: Vec::new(),
+        why: String::from("no room: it needs 10.0 GiB free"),
+    }
+}
+
+#[test]
+fn a_room_wait_is_open_until_the_lane_ends_it_and_keeps_only_its_latest_why() {
+    let (_dir, mut store) = store();
+    let (unit, attempt) = claimed_unit(&mut store);
+    let mut waits = LaneWaits::new(&mut store);
+    let id = waits
+        .waits_for_room("lane-1", &room_wait(unit, attempt), || at(1))
+        .unwrap();
+    waits
+        .still_waits_for_room(id, "no room: the slot heavy is full")
+        .unwrap();
+    let open = open_lane_waits(store.sql()).unwrap();
+    assert_eq!(open.len(), 1);
+    assert_eq!(
+        (
+            open[0].waits_on,
+            open[0].unit,
+            open[0].attempt,
+            open[0].memory
+        ),
+        (WaitsOn::Room, Some(unit), Some(attempt), Some(10 << 30))
+    );
+    assert_eq!(open[0].why, "no room: the slot heavy is full");
+    assert_eq!(open[0].started_at, at(1));
+    assert!(
+        LaneWaits::new(&mut store)
+            .end("lane-1", WaitsOn::Room, || at(5))
+            .unwrap()
+    );
+    assert!(open_lane_waits(store.sql()).unwrap().is_empty());
+    assert!(
+        !LaneWaits::new(&mut store)
+            .end("lane-1", WaitsOn::Room, || at(6))
+            .unwrap(),
+        "ending what is not open changes nothing"
+    );
+}
+
+#[test]
+fn a_pause_is_one_row_until_its_end_moves() {
+    let (_dir, mut store) = store();
+    let mut waits = LaneWaits::new(&mut store);
+    assert!(
+        waits
+            .paused_for_usage("lane-1", at(600), LOW, || at(1))
+            .unwrap()
+    );
+    assert!(
+        !waits
+            .paused_for_usage("lane-1", at(600), LOW, || at(61))
+            .unwrap(),
+        "the same pause read again each minute is not a new row"
+    );
+    assert!(
+        waits
+            .paused_for_usage("lane-1", at(900), LOW, || at(121))
+            .unwrap()
+    );
+    let open = open_lane_waits(store.sql()).unwrap();
+    assert_eq!(open.len(), 1);
+    assert_eq!(
+        (open[0].until, open[0].started_at),
+        (Some(at(900)), at(121))
+    );
+    let all: i64 = store
+        .sql()
+        .query_row("SELECT count(*) FROM lane_wait", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(all, 2);
+}
+
+#[test]
+fn a_lane_ends_every_wait_it_left_open_and_no_other_lanes() {
+    let (_dir, mut store) = store();
+    let (unit, attempt) = claimed_unit(&mut store);
+    let mut waits = LaneWaits::new(&mut store);
+    waits
+        .waits_for_room("lane-1", &room_wait(unit, attempt), || at(1))
+        .unwrap();
+    waits
+        .paused_for_usage("lane-1", at(600), LOW, || at(2))
+        .unwrap();
+    waits
+        .paused_for_usage("lane-2", at(600), LOW, || at(2))
+        .unwrap();
+    waits.end_all("lane-1", || at(3)).unwrap();
+    let open = open_lane_waits(store.sql()).unwrap();
+    assert_eq!(open.len(), 1);
+    assert_eq!(open[0].holder, "lane-2");
+}
+
+#[test]
+fn an_ended_wait_and_what_a_wait_is_for_are_never_changed() {
+    let (_dir, mut store) = store();
+    LaneWaits::new(&mut store)
+        .paused_for_usage("lane-1", at(600), LOW, || at(1))
+        .unwrap();
+    let refused = |store: &Store, sql: &str| {
+        let error = store.sql().execute(sql, []).unwrap_err().to_string();
+        assert!(error.contains("new row"), "{sql}: {error}");
+    };
+    refused(&store, "UPDATE lane_wait SET until = 0");
+    refused(&store, "UPDATE lane_wait SET why = 'other'");
+    LaneWaits::new(&mut store)
+        .end_all("lane-1", || at(2))
+        .unwrap();
+    refused(&store, "UPDATE lane_wait SET ended_at = 5");
+}
+
+#[test]
+fn news_tells_a_pause_once_as_summary_news_with_every_lane_paused_alike() {
+    let (_dir, mut store) = store();
+    let mut waits = LaneWaits::new(&mut store);
+    for lane in ["lane-1", "lane-2", "lander"] {
+        waits
+            .paused_for_usage(lane, at(600), LOW, || at(10))
+            .unwrap();
+    }
+    waits
+        .paused_for_usage("lane-3", at(900), LOW, || at(11))
+        .unwrap();
+    let told = news(store.sql(), Cursor::START, at(20), USAGE).unwrap();
+    let pauses: Vec<_> = told
+        .items
+        .iter()
+        .filter(|item| item.kind == NewsKind::UsagePause)
+        .collect();
+    assert_eq!(pauses.len(), 2, "{pauses:?}");
+    assert_eq!(pauses[0].kind.tier(), tracker::Tier::Summary);
+    assert_eq!(
+        pauses[0].lanes.as_deref(),
+        Some(&["lane-1", "lane-2", "lander"].map(String::from)[..])
+    );
+    assert_eq!(pauses[0].until, Some(at(600)));
+    assert_eq!(
+        pauses[1].lanes.as_deref(),
+        Some(&[String::from("lane-3")][..])
+    );
+    LaneWaits::new(&mut store)
+        .end_all("lane-1", || at(30))
+        .unwrap();
+    let again = news(store.sql(), told.cursor, at(40), USAGE).unwrap();
+    assert!(
+        again
+            .items
+            .iter()
+            .all(|item| item.kind != NewsKind::UsagePause),
+        "a pause is told at its start, once: {:?}",
+        again.items
+    );
+    let whole = news(store.sql(), Cursor::START, at(40), USAGE).unwrap();
+    assert_eq!(
+        whole
+            .items
+            .iter()
+            .filter(|item| item.kind == NewsKind::UsagePause)
+            .count(),
+        2,
+        "ending a pause does not change how it is told"
+    );
+}
