@@ -44,6 +44,7 @@ pub use lane::{
     Worker, WorkerChoice, Workspace, issue_in_output, issue_key, parse_issue,
 };
 pub use machines::unit::State as UnitState;
+pub use os::executable;
 pub use serde_json::{Value, json};
 pub use tracker::ProbeFn;
 pub use tracker::Wait as TakeWait;
@@ -103,6 +104,7 @@ fn run(
     command: &'static str,
     execute: impl FnOnce(&Path, &dyn Fn() -> Timestamp, Output) -> anyhow::Result<ExitCode>,
 ) -> anyhow::Result<ExitCode> {
+    os::read_executable_at_start();
     let state_dir = logging::resolve_state_dir(global.state_dir.as_deref())?;
     let now = now();
     let invocation = uuid_v7(now).to_string();

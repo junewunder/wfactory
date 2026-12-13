@@ -67,8 +67,8 @@ pub use crate::questions::{
     past_answers, same_question,
 };
 pub use crate::runs::{
-    DEFAULT_GRACE, LANE_HOLDER_PREFIX, LeftDown, Only, Opened, Run, RunId, Runs, StopTime,
-    StopsClaiming, Up, counted_attempts, handed_back_by, lane_holder, lane_of_holder,
+    DEFAULT_GRACE, LANE_HOLDER_PREFIX, LeftDown, Only, Opened, Run, RunBuild, RunId, Runs,
+    StopTime, StopsClaiming, Up, counted_attempts, handed_back_by, lane_holder, lane_of_holder,
     median_finished_attempt, not_counted, queued_kinds,
 };
 pub use crate::schedule::{

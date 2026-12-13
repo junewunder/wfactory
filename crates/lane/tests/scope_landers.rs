@@ -1047,7 +1047,9 @@ fn as_if_written_at_version_24(harness: &Harness) {
     harness
         .sql()
         .execute_batch(
-            "DROP TABLE branch_turn;
+            "ALTER TABLE run DROP COLUMN build_at;
+             ALTER TABLE run DROP COLUMN build;
+             DROP TABLE branch_turn;
              DROP TRIGGER scope_seat_is_never_given_back;
              DROP TABLE scope_seat;
              DROP TRIGGER candidate_keeps_its_scope;

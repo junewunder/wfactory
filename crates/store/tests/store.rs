@@ -207,7 +207,7 @@ fn a_store_whose_version_moved_ends_the_process_at_either_door_with_status_75_an
     for door in ["sql", "change"] {
         let db = Db::new();
         drop(Store::open(&db.path, id(1)).unwrap());
-        let ended = std::process::Command::new(std::env::current_exe().unwrap())
+        let ended = std::process::Command::new(os::executable().unwrap())
             .args(["--exact", THROUGH_A_DOOR, "--ignored", "--nocapture"])
             .env(DB_ENV, &db.path)
             .env(DOOR_ENV, door)

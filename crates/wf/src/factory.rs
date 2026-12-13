@@ -399,6 +399,7 @@ impl Factory {
                             branch: &self.branch,
                             scopes: self.scoped.as_ref(),
                         },
+                        os::Build::running().ok().as_ref(),
                     )?)?;
                     Ok(ExitCode::SUCCESS)
                 })
@@ -483,8 +484,7 @@ impl Factory {
             "a lane works the main git checkout of the directory it runs in, even from one of its worktrees, and this directory is not in one",
         )?;
         check_tool_names(&self.tools).map_err(anyhow::Error::msg)?;
-        let exe = std::env::current_exe().context("cannot find this executable's path")?;
-        let exe = exe.to_string_lossy().into_owned();
+        let exe = Factory::exe()?;
         let submit = vec![exe.clone(), String::from("submit")];
         let os = Systemd::new();
         let clock = SystemClock;
@@ -846,8 +846,8 @@ impl Factory {
             }
             Err(error) => return Err(error.to_string()),
         };
-        let exe = std::env::current_exe()
-            .map_err(|error| format!("cannot find this executable's path: {error}"))?
+        let exe = os::executable()
+            .map_err(|error| error.to_string())?
             .to_string_lossy()
             .into_owned();
         let taken_by = lane::TakenBy {
@@ -1060,8 +1060,7 @@ impl Factory {
 
 impl Factory {
     fn exe() -> anyhow::Result<String> {
-        let exe = std::env::current_exe().context("cannot find this executable's path")?;
-        Ok(exe.to_string_lossy().into_owned())
+        Ok(os::executable()?.to_string_lossy().into_owned())
     }
 
     fn up(
@@ -1115,15 +1114,18 @@ impl Factory {
             root: &root,
             env: self.passed_env(),
         };
-        let installed = os.install_service(&keeper.service(name.clone()))?;
-        os.start_service(&name, installed == os::Installed::Changed)?;
+        let build = os::Build::running()?;
+        let started =
+            crate::up::start_keeper(&os, &keeper.service(name.clone()), &opened.run, &build)?;
         let lingering = crate::up::lingering(&os);
         out.show(&crate::up::UpLine {
+            moves: !opened.new && !opened.run.on_build(&build),
             run: opened.run,
             new: opened.new,
             keeper: name.to_string(),
-            installed: crate::up::installed_name(installed),
+            installed: crate::up::installed_name(started.installed),
             lingering,
+            build,
             unit_scopes: self.unit_scopes(),
         })?;
         Ok(ExitCode::SUCCESS)
@@ -1199,14 +1201,19 @@ impl Factory {
             };
             hook(&mut hand)
         };
-        let mut keeper =
-            lane::Keeper::new(&mut store, &os, &clock, &launch).with_scopes(self.scoped.as_ref());
+        let file_build = |file: &Path| os::Build::of_file(file);
+        let mut keeper = lane::Keeper::new(
+            &mut store,
+            &os,
+            &clock,
+            &launch,
+            os::Build::running()?,
+            &file_build,
+        )
+        .with_scopes(self.scoped.as_ref());
         let kept = crate::up::keep(&mut keeper, &mut run_on_down)?;
         tracing::info!(name: "keeper.ended", kept = ?kept, "keeper.ended");
-        Ok(match kept {
-            lane::Kept::Closed(_) => ExitCode::from(os::LOOK_AGAIN_EXIT),
-            _ => ExitCode::SUCCESS,
-        })
+        Ok(ExitCode::from(crate::up::keeper_exit(&kept)))
     }
 }
 

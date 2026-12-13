@@ -2,6 +2,7 @@
 
 mod awake;
 mod build;
+mod executable;
 mod fence;
 mod memory;
 mod name;
@@ -22,6 +23,7 @@ pub use crate::awake::{AWAKE_WHAT, AWAKE_WHO, Awake, stay_awake};
 pub use crate::build::{
     BUILD_HEX_DIGITS, BUILD_SHOWN_DIGITS, Build, BuildUnread, RUNNING_IMAGE, ThisBuild,
 };
+pub use crate::executable::{ExecutableUnknown, executable, read_executable_at_start};
 pub use crate::fence::{
     Host, NO_OWN_NETWORK_EXIT, OWN_NETWORK_GUARD, SHARED_MEMORY, fence_refusal, fenced_command,
     hidden_by_every_fence,

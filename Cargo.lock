@@ -1062,6 +1062,7 @@ dependencies = [
  "jiff",
  "jobs",
  "machines",
+ "os",
  "rusqlite",
  "serde",
  "serde_json",

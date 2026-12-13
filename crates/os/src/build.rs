@@ -90,6 +90,12 @@ impl From<Build> for ThisBuild {
     }
 }
 
+impl serde::Serialize for Build {
+    fn serialize<S: serde::Serializer>(&self, to: S) -> Result<S::Ok, S::Error> {
+        to.serialize_str(&self.hex)
+    }
+}
+
 impl std::fmt::Display for Build {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(&self.hex[..BUILD_SHOWN_DIGITS])
@@ -101,11 +107,9 @@ fn read_running() -> Result<Build, BuildUnread> {
     if image.exists() {
         return Build::of_file(image);
     }
-    let path = std::env::current_exe().map_err(|error| BuildUnread {
+    let path = crate::executable().map_err(|error| BuildUnread {
         path: image.to_path_buf(),
-        why: format!(
-            "there is no {RUNNING_IMAGE} here, and the executable's path is unknown: {error}"
-        ),
+        why: format!("there is no {RUNNING_IMAGE} here, and {error}"),
     })?;
     Build::of_file(&path)
 }

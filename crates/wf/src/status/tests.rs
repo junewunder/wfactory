@@ -295,7 +295,10 @@ fn snapshot(name: &str, value: &serde_json::Value) {
 fn status_json_keeps_its_documented_shape() {
     let db = Db::new();
     let mut store = db.store();
-    up(&mut store, 0);
+    let run = up(&mut store, 0);
+    Runs::new(&mut store)
+        .move_to_build(&run, &os::Build::of(b"first"), || at(0))
+        .unwrap();
     let key = ask(&mut store, "deploy-key", "Which deploy key?", 1);
     add(&mut store, "deploy staging", std::slice::from_ref(&key), 2);
     let stuck = stick(&mut store, "fix the parser", 3);
@@ -338,7 +341,15 @@ fn status_json_keeps_its_documented_shape() {
     }
     let landing = ready_to_land(&mut store, "land the release", None, 9);
     ask_turn(&mut store, None, landing, 9);
-    let shown = status(&mut store, &os::Scripted::new(), at(9), None, &NO_SCOPES).unwrap();
+    let shown = status(
+        &mut store,
+        &os::Scripted::new(),
+        at(9),
+        None,
+        &NO_SCOPES,
+        Some(&os::Build::of(b"next")),
+    )
+    .unwrap();
     assert_eq!(
         shown.waits.usage.as_ref().map(|usage| usage.until),
         Some(at(600))
@@ -405,6 +416,7 @@ fn with_scopes_status_shows_the_shared_lander_each_scope_lander_with_work_or_lef
             branch: "main",
             scopes: Some(&scopes),
         },
+        None,
     )
     .unwrap();
     let names: Vec<(&str, bool, Option<&str>)> = shown
@@ -436,6 +448,67 @@ fn with_scopes_status_shows_the_shared_lander_each_scope_lander_with_work_or_lef
     assert_eq!(json["turns"][0]["lander"], "lander.zelda");
     assert_eq!(json["turns"][0]["holds"], true);
     assert_eq!(json["turns"][1]["holds"], false);
+}
+
+#[test]
+fn status_leads_with_the_installed_build_while_the_run_is_on_another() {
+    let db = Db::new();
+    let mut store = db.store();
+    let (first, next) = (os::Build::of(b"first"), os::Build::of(b"next"));
+    let shown = |store: &mut Store, installed: Option<&os::Build>| {
+        let shown = status(
+            store,
+            &os::Scripted::new(),
+            at(9),
+            None,
+            &NO_SCOPES,
+            installed,
+        )
+        .unwrap();
+        (
+            shown.on_another_build.is_some(),
+            crate::output::Render::human(&shown),
+        )
+    };
+    assert!(
+        !shown(&mut store, Some(&first)).0,
+        "with no run, no fleet runs a build"
+    );
+    let run = up(&mut store, 0);
+    let (apart, text) = shown(&mut store, Some(&first));
+    assert!(
+        !apart && text.starts_with("nothing waits on the owner"),
+        "a run that names no build is about to get one from its keeper, and may have no lane running: {text}"
+    );
+    let run = Runs::new(&mut store)
+        .move_to_build(&run, &first, || at(1))
+        .unwrap();
+    let (apart, text) = shown(&mut store, Some(&next));
+    assert!(apart);
+    assert!(
+        text.starts_with(&format!(
+            "the installed build {next} is not the run's: lanes and lander still run build {first}; up moves them onto it, and sessions keep running\n"
+        )),
+        "{text}"
+    );
+    assert_eq!(next.to_string().len(), os::BUILD_SHOWN_DIGITS);
+    let (apart, text) = shown(&mut store, None);
+    assert!(
+        !apart && text.starts_with("nothing waits on the owner"),
+        "a status that cannot read its own build leaves the line out: {text}"
+    );
+    let (apart, text) = shown(&mut store, Some(&first));
+    assert!(
+        !apart && text.starts_with("nothing waits on the owner"),
+        "the run's own build: {text}"
+    );
+    Runs::new(&mut store)
+        .move_to_build(&run, &next, || at(2))
+        .unwrap();
+    assert!(
+        !shown(&mut store, Some(&next)).0,
+        "once its keeper moved the run"
+    );
 }
 
 #[test]

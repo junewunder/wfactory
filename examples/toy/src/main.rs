@@ -86,7 +86,7 @@ fn written_tests_of(name: &str) -> RunCheck {
 }
 
 fn landing_tests_bin() -> String {
-    std::env::current_exe()
+    wf::executable()
         .map(|exe| exe.with_file_name(toy::LANDING_TESTS_BIN))
         .map(|bin| bin.to_string_lossy().into_owned())
         .unwrap_or_else(|_| String::from(toy::LANDING_TESTS_BIN))

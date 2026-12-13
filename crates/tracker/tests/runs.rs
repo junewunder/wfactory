@@ -412,3 +412,59 @@ fn a_lane_holder_names_its_seat() {
         assert_eq!(tracker::lane_of_holder(other), None, "{other}");
     }
 }
+
+#[test]
+fn a_run_moves_to_a_build_once_keeps_its_time_while_on_it_and_up_leaves_its_build_alone() {
+    let (_dir, mut store) = store();
+    let mut runs = Runs::new(&mut store);
+    let first = os::Build::of(b"first");
+    let next = os::Build::of(b"next");
+    let opened = open_with(
+        &mut runs,
+        Up {
+            lanes: Some(1),
+            ..Up::default()
+        },
+    );
+    assert_eq!(
+        opened.build, None,
+        "a new run names no build until its keeper writes one"
+    );
+    assert!(!opened.on_build(&first));
+    let moved = runs.move_to_build(&opened, &first, || at(1)).unwrap();
+    assert_eq!(
+        moved.build,
+        Some(tracker::RunBuild {
+            build: first.clone(),
+            since: at(1)
+        })
+    );
+    assert!(moved.on_build(&first) && !moved.on_build(&next));
+    let again = runs.move_to_build(&moved, &first, || at(2)).unwrap();
+    assert_eq!(
+        again, moved,
+        "the build in charge keeps the time it took charge"
+    );
+    let changed = runs
+        .up(
+            &Up {
+                lanes: Some(2),
+                ..Up::default()
+            },
+            at(3),
+        )
+        .unwrap()
+        .run;
+    assert_eq!(
+        changed.build, moved.build,
+        "up writes no build: the keeper does"
+    );
+    let next_moved = runs.move_to_build(&changed, &next, || at(4)).unwrap();
+    assert_eq!(
+        next_moved.build,
+        Some(tracker::RunBuild {
+            build: next,
+            since: at(4)
+        })
+    );
+}

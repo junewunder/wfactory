@@ -81,10 +81,17 @@ fn keep_once(harness: &Harness) -> Kept {
     let mut store = harness.store();
     let launch = launch_for(harness);
     let scopes = factory_scopes();
-    Keeper::new(&mut store, &*harness.os, &*harness.clock, &launch)
-        .with_scopes(Some(&scopes))
-        .keep(&mut || Ok(()))
-        .unwrap()
+    Keeper::new(
+        &mut store,
+        &*harness.os,
+        &*harness.clock,
+        &launch,
+        support::first_build(),
+        &support::installed_first_build,
+    )
+    .with_scopes(Some(&scopes))
+    .keep(&mut || Ok(()))
+    .unwrap()
 }
 
 fn member_jobs(harness: &Harness, member: &str) -> Vec<jobs::Job> {
