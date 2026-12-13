@@ -678,6 +678,10 @@ The schema version was checked once, at open, so after a new build migrated `sta
 
 The older build refuses the store a newer one migrated. A build without one can be: its processes see the version they understand. The first build with the store's gate has none in the processes it replaces, so that once the lanes are stopped by hand before the install. An old process's log lines after the log's own schema moved are dropped, as any failed log write is.
 
+## A session's server answers a call before it ends for a moved store
+
+Before each `tools/call` the server asks the store whether it moved, and if so refuses that call, saying nothing was done and to make it again, then exits 75. Claude Code starts a stdio server again on the next call, by path, so that call reaches the new build. Ending without an answer would fail the call with nothing said. An owner's server ended this way leaves its jobs running, as a kill does, for the server that replaces it.
+
 ## A settle that was not written removes nothing
 
 `run()` removed the unit's work tree whenever the claim was not lost, even when the release or finish failed to write and the unit was still claimed, so a session still working in the tree lost it. The tree and the branch are now removed only once the settle is written, whatever the store error was; tidy finds a tree left this way.

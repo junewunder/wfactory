@@ -393,6 +393,34 @@ fn a_state_dir_given_to_an_owners_session_is_the_one_it_names() {
 }
 
 #[test]
+fn an_owners_session_whose_store_moved_refuses_the_call_ends_with_75_and_leaves_its_jobs_running() {
+    let checkout = Checkout::new();
+    let mut mcp = checkout.mcp();
+    let slow = mcp.started_job("count_slowly");
+    let state = rusqlite::Connection::open(checkout.state_dir().join("state.db")).unwrap();
+    let version: i64 = state
+        .pragma_query_value(None, "user_version", |row| row.get(0))
+        .unwrap();
+    state
+        .pragma_update(None, "user_version", version + 1)
+        .unwrap();
+    let (refused, text) = mcp.call("job", json!({"id": slow, "wait_seconds": 0}));
+    assert!(refused, "{text}");
+    assert!(
+        text.starts_with("Nothing was done: this factory moved to a newer build"),
+        "{text}"
+    );
+    let status = mcp.child.wait().unwrap();
+    assert_eq!(status.code(), Some(75), "{status:?}");
+    state.pragma_update(None, "user_version", version).unwrap();
+    let left = checkout.job_state(slow);
+    assert!(
+        left == "running" || left == "launching",
+        "the server that replaces it picks the job up, so it is left {left}"
+    );
+}
+
+#[test]
 fn an_owners_session_ended_by_a_signal_stops_its_jobs() {
     for (name, number) in [("TERM", 15), ("INT", 2), ("HUP", 1)] {
         let checkout = Checkout::new();

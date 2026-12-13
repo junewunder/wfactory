@@ -195,18 +195,52 @@ impl Answer {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Ended {
+    InputClosed,
+    StoreMoved(store::Moved),
+}
+
+pub fn store_moved_answer(moved: store::Moved) -> String {
+    format!(
+        "Nothing was done: this factory moved to a newer build while this server ran ({moved}). This server ends now. Make the same call again; the newer build answers it."
+    )
+}
+
+fn is_tool_call(message: &Value) -> bool {
+    message.get("method").and_then(Value::as_str) == Some("tools/call")
+        && message.get("id").is_some()
+}
+
 impl Server<'_> {
     pub fn serve(
         &mut self,
         input: impl Iterator<Item = std::io::Result<String>>,
         mut output: impl Write,
-    ) -> anyhow::Result<()> {
+    ) -> anyhow::Result<Ended> {
         for line in input {
             let line = line?;
             if line.trim().is_empty() {
                 continue;
             }
             let reply = match serde_json::from_str::<Value>(&line) {
+                Ok(message) if is_tool_call(&message) => match self.store.moved()? {
+                    Some(moved) => {
+                        let id = message.get("id").cloned().unwrap_or(Value::Null);
+                        let refused = json!({
+                            "jsonrpc": "2.0",
+                            "id": id,
+                            "result": {
+                                "content": [{ "type": "text", "text": store_moved_answer(moved) }],
+                                "isError": true,
+                            },
+                        });
+                        writeln!(output, "{refused}")?;
+                        output.flush()?;
+                        return Ok(Ended::StoreMoved(moved));
+                    }
+                    None => self.handle(&message),
+                },
                 Ok(message) => self.handle(&message),
                 Err(error) => Some(error_reply(
                     Value::Null,
@@ -221,7 +255,7 @@ impl Server<'_> {
                 output.flush()?;
             }
         }
-        Ok(())
+        Ok(Ended::InputClosed)
     }
 
     pub fn stop_jobs_left_by_owner_sessions(&mut self) {
