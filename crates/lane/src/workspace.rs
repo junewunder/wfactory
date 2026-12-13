@@ -7,7 +7,7 @@ use crate::git::Git;
 use crate::land::Refusal;
 use crate::work::work_tree_of;
 use crate::{
-    Cx, Error, PrepareTree, Stop, TREES_LOCK, WORK_DIR, base_tree, kept_dir, landing_tree,
+    Cx, Error, Fence, PrepareTree, Stop, TREES_LOCK, WORK_DIR, base_tree, kept_dir, landing_tree,
     unit_branch, work_tree,
 };
 use tracker::UnitId;
@@ -72,6 +72,7 @@ impl Cx<'_> {
     }
 
     pub fn workspace(&mut self) -> Result<Workspace, Stop> {
+        self.refuse_in_a_landing(WORKSPACE_STEP)?;
         self.refuse_mixed_trees(WORKSPACE_STEP, TIP_STEP)?;
         let repo = self.repo;
         let from_candidate =
@@ -106,6 +107,7 @@ impl Cx<'_> {
     }
 
     pub fn workspace_at_tip(&mut self) -> Result<Workspace, Stop> {
+        self.refuse_in_a_landing(TIP_STEP)?;
         self.refuse_mixed_trees(TIP_STEP, WORKSPACE_STEP)?;
         let repo = self.repo;
         let input = TipInput {
@@ -129,6 +131,13 @@ impl Cx<'_> {
             cx.prepare(&workspace)?;
             Ok(workspace)
         })
+    }
+
+    fn refuse_in_a_landing(&self, asked: &'static str) -> Result<(), Stop> {
+        if self.fence != Fence::Claim {
+            return Err(Stop::Broken(Error::LandingWorksInItsCandidate { asked }));
+        }
+        Ok(())
     }
 
     fn refuse_mixed_trees(&self, asked: &'static str, made: &'static str) -> Result<(), Stop> {
