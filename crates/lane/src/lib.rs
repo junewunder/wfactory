@@ -23,6 +23,7 @@ mod owner;
 mod pull_request;
 mod review;
 mod run;
+mod scope;
 mod script;
 mod session;
 mod session_jobs;
@@ -102,6 +103,7 @@ pub use crate::review::{
     review_prompt,
 };
 pub use crate::run::{LEFT_WORK_NOT_COMMITTED, Settle, Settled, run, settle_of};
+pub use crate::scope::{SHARED_SCOPE, Scope, ScopeOf, Scopes, outside_its_scope};
 pub use crate::script::Script;
 pub use crate::session::{
     Ask, Candidate, FOOTER, PROMPTS_DIR, PreviousAttempt, Said, SessionEnded, SessionEnv,
@@ -249,6 +251,7 @@ pub struct Setup<'a> {
     pub between_polls: Option<&'a dyn Fn(&mut Store) -> Between>,
     pub kind: Option<LaneKind>,
     pub taken_by: Option<TakenBy>,
+    pub scopes: Option<Scopes>,
 }
 
 pub struct PrepareTree<'a> {
@@ -312,6 +315,8 @@ pub enum Stop {
     FenceLost { why: String },
     #[error("{why}")]
     FenceLetGo { why: String },
+    #[error("{why}")]
+    OutsideScope { scope: String, why: String },
     #[error(transparent)]
     Broken(Error),
 }
@@ -352,6 +357,7 @@ pub struct Cx<'a> {
     passed_env: &'a BTreeMap<String, String>,
     prepare: Option<Prepare>,
     taken_by: Option<&'a TakenBy>,
+    scopes: Option<&'a Scopes>,
     unit: Unit,
     attempt: u32,
     next_seq: u32,
@@ -372,6 +378,7 @@ impl<'a> Cx<'a> {
             passed_env: &setup.passed_env,
             prepare: setup.prepare,
             taken_by: setup.taken_by.as_ref(),
+            scopes: setup.scopes.as_ref(),
             unit: claim.unit.clone(),
             attempt: claim.attempt,
             next_seq: 0,
@@ -392,6 +399,7 @@ impl<'a> Cx<'a> {
             passed_env: &setup.passed_env,
             prepare: setup.prepare,
             taken_by: None,
+            scopes: setup.scopes.as_ref(),
             unit: entry.unit.clone(),
             attempt: entry.attempt,
             next_seq: entry.steps_from,

@@ -499,8 +499,8 @@ impl<'store> Tracker<'store> {
         let mut change = self.begin()?;
         let (unit, holder) = fenced(change.sql(), id, attempt)?;
         change.sql().execute(
-            "INSERT INTO candidate (unit, attempt, commit_sha, base, handed_at, checked, checks)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+            "INSERT INTO candidate (unit, attempt, commit_sha, base, handed_at, checked, checks, scope)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
             params![
                 unit.id.0,
                 attempt,
@@ -508,7 +508,8 @@ impl<'store> Tracker<'store> {
                 hand_off.base,
                 now.as_millisecond(),
                 hand_off.checked.to_string(),
-                hand_off.checks.to_string()
+                hand_off.checks.to_string(),
+                hand_off.scope
             ],
         )?;
         let candidate = CandidateId(change.sql().last_insert_rowid());
@@ -1228,7 +1229,7 @@ const CANDIDATE: &str = "candidate";
 const UNIT_COLUMNS: &str = "id, title, body, kind, state, attempt, holder, lease_until, created_at, refusals, candidate, starts_from, payload, key, priority,
   (SELECT json_group_array(name) FROM (SELECT name FROM label WHERE label.unit = unit.id ORDER BY name))";
 
-const CANDIDATE_COLUMNS: &str = "id, unit, attempt, commit_sha, base, handed_at, checked, checks, refusal, landed, put_backs, steps_from, broken_base";
+const CANDIDATE_COLUMNS: &str = "id, unit, attempt, commit_sha, base, handed_at, checked, checks, refusal, landed, put_backs, steps_from, broken_base, scope";
 
 pub fn load_candidate(conn: &Connection, id: CandidateId) -> Result<Candidate, Error> {
     conn.query_row(
@@ -1255,6 +1256,7 @@ struct CandidateRow {
     put_backs: i64,
     steps_from: Option<i64>,
     broken_base: Option<String>,
+    scope: Option<String>,
 }
 
 impl CandidateRow {
@@ -1273,6 +1275,7 @@ impl CandidateRow {
             put_backs: row.get(10)?,
             steps_from: row.get(11)?,
             broken_base: row.get(12)?,
+            scope: row.get(13)?,
         })
     }
 
@@ -1298,6 +1301,7 @@ impl CandidateRow {
             base: self.base,
             landed: self.landed,
             broken_base: self.broken_base,
+            scope: self.scope,
         })
     }
 }

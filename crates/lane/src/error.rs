@@ -37,6 +37,34 @@ pub enum Error {
     #[error("the pattern {pattern:?} of what a unit may change does not parse: {why}")]
     BadPattern { pattern: String, why: String },
     #[error(
+        "the factory's scopes ({names}) have none named \"shared\": add one with .scope(Scope::shared(patterns)), for the changes no unit scope owns"
+    )]
+    NoSharedScope { names: String },
+    #[error(
+        "Scope::shared was given more than once: a factory has one shared scope, so put all its patterns and checks in one"
+    )]
+    SharedScopeTwice,
+    #[error("two scopes are named {name:?}: give each scope a name of its own")]
+    ScopeNamedTwice { name: String },
+    #[error(
+        "the scope name {name:?} is not made of a-z, 0-9, _ and -: rename it, since the name also names its lander"
+    )]
+    BadScopeName { name: String },
+    #[error(
+        "unit {unit}'s scope_of named {named:?}, which is no scope of this factory: scope_of returns one of {names}, and the harness never guesses a unit's scope"
+    )]
+    UnknownScope {
+        unit: tracker::UnitId,
+        named: String,
+        names: String,
+    },
+    #[error("no scope of this factory is named {named:?}: its scopes are {names}")]
+    NoScopeNamed { named: String, names: String },
+    #[error(
+        "a factory with scopes lands each unit through its scope's lander: call cx.hand_off, not cx.land, under a claim"
+    )]
+    LandsThroughItsScope,
+    #[error(
         "unit {unit} starts from commit {commit}, which is not in the checkout: fetch it, or drop the unit and add it again with a --from that resolves here"
     )]
     StartMissing {

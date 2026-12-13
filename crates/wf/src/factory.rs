@@ -56,6 +56,9 @@ pub struct Factory {
     gh: lane::Gh,
     pull_requests_every: Option<SignedDuration>,
     news_tiers: BTreeMap<tracker::NewsKind, tracker::Tier>,
+    scopes: Vec<lane::Scope>,
+    scope_of: Option<lane::ScopeOf>,
+    scoped: Option<lane::Scopes>,
 }
 
 impl Factory {
@@ -89,6 +92,34 @@ impl Factory {
             gh: lane::Gh::default(),
             pull_requests_every: None,
             news_tiers: BTreeMap::new(),
+            scopes: Vec::new(),
+            scope_of: None,
+            scoped: None,
+        }
+    }
+
+    pub fn scope(mut self, scope: lane::Scope) -> Factory {
+        self.scopes.push(scope);
+        self
+    }
+
+    pub fn scope_of(mut self, scope_of: lane::ScopeOf) -> Factory {
+        self.scope_of = Some(scope_of);
+        self
+    }
+
+    fn checked_scopes(&self) -> Result<Option<lane::Scopes>, String> {
+        match (self.scopes.is_empty(), self.scope_of) {
+            (true, None) => Ok(None),
+            (false, None) => Err(String::from(
+                "the factory defines scopes but no scope_of: add .scope_of(fn) naming each unit's scope, since the harness never guesses one",
+            )),
+            (true, Some(_)) => Err(String::from(
+                "the factory sets scope_of but defines no scope: add .scope(Scope::shared(patterns)) and a .scope(Scope::new(name, patterns)) per unit scope, or drop scope_of",
+            )),
+            (false, Some(scope_of)) => lane::Scopes::new(self.scopes.clone(), scope_of)
+                .map(Some)
+                .map_err(|refused| refused.to_string()),
         }
     }
 
@@ -263,6 +294,13 @@ impl Factory {
         {
             output::error(&anyhow::anyhow!(clash));
             return ExitCode::FAILURE;
+        }
+        match self.checked_scopes() {
+            Ok(scoped) => self.scoped = scoped,
+            Err(refused) => {
+                output::error(&anyhow::anyhow!(refused));
+                return ExitCode::FAILURE;
+            }
         }
         self.probes = self.all_probes();
         self.pull_requests_every = None;
@@ -489,6 +527,7 @@ impl Factory {
             between_polls: Some(&run_due_between_polls),
             kind: None,
             taken_by: None,
+            scopes: self.scoped.clone(),
         };
         let run = args.run.map(tracker::RunId);
         setup.settings.run = run;
@@ -812,6 +851,7 @@ impl Factory {
         };
         let passed_env = self.passed_env();
         let prepare = self.prepare;
+        let scopes = self.scoped.clone();
         let (send, claims) = std::sync::mpsc::channel::<tracker::Claim>();
         std::thread::Builder::new()
             .name(String::from("owners-program"))
@@ -847,6 +887,7 @@ impl Factory {
                         between_polls: None,
                         kind: None,
                         taken_by: Some(taken_by.clone()),
+                        scopes: scopes.clone(),
                     };
                     let settled = lane::work_one(&mut setup, &programs, &claim);
                     handover.set(lane::Handing::Ended {
@@ -960,6 +1001,7 @@ impl Factory {
             between_polls: None,
             kind: None,
             taken_by: None,
+            scopes: self.scoped.clone(),
         };
         lane::end_waits_left_open(&mut setup)?;
         let mut serve = || -> anyhow::Result<ExitCode> {
@@ -1244,6 +1286,42 @@ impl Render for SettledLine {
 #[cfg(test)]
 mod tests {
     use super::Factory;
+
+    fn shared_only(_: &tracker::Unit) -> String {
+        String::from(lane::SHARED_SCOPE)
+    }
+
+    #[test]
+    fn scopes_without_scope_of_or_scope_of_without_scopes_refuse_to_start_and_name_the_fix() {
+        let shared = || lane::Scope::shared(["src/**"]).unwrap();
+        let refused = Factory::new("f")
+            .scope(shared())
+            .checked_scopes()
+            .unwrap_err();
+        assert!(refused.contains("add .scope_of(fn)"), "{refused}");
+        let refused = Factory::new("f")
+            .scope_of(shared_only)
+            .checked_scopes()
+            .unwrap_err();
+        assert!(
+            refused.contains("add .scope(Scope::shared(patterns))"),
+            "{refused}"
+        );
+        let refused = Factory::new("f")
+            .scope(lane::Scope::new("zelda", ["fighters/zelda/**"]).unwrap())
+            .scope_of(shared_only)
+            .checked_scopes()
+            .unwrap_err();
+        assert!(refused.contains("none named \"shared\""), "{refused}");
+        assert!(Factory::new("f").checked_scopes().unwrap().is_none());
+        let scoped = Factory::new("f")
+            .scope(shared())
+            .scope_of(shared_only)
+            .checked_scopes()
+            .unwrap()
+            .unwrap();
+        assert_eq!(scoped.names(), [lane::SHARED_SCOPE]);
+    }
 
     #[test]
     fn a_factorys_env_reaches_its_jobs_beside_path_and_home() {

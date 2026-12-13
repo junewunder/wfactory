@@ -644,6 +644,7 @@ fn no_unit_is_claimed_while_the_cap_is_held_by_the_landers_queue_and_open_pull_r
                 base: support::remote_head(&harness),
                 checked: serde_json::json!({}),
                 checks: serde_json::json!([]),
+                scope: None,
             },
             harness.clock.now(),
         )

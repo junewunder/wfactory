@@ -122,6 +122,7 @@ fn break_the_branch(store: &mut Store, second: i64) -> UnitId {
                 base: String::from("t0"),
                 checked: json!({ "commit": "c1", "checks": ["tests"] }),
                 checks: json!([{ "name": "tests" }]),
+                scope: None,
             },
             at(second),
         )
@@ -172,6 +173,7 @@ fn land(store: &mut Store, title: &str, second: i64) -> UnitId {
                 base: String::from("t0"),
                 checked: json!({ "commit": "c2", "checks": ["tests"] }),
                 checks: json!([{ "name": "tests" }]),
+                scope: None,
             },
             at(second),
         )

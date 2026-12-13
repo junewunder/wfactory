@@ -665,3 +665,11 @@ Chosen by the owner. A session's tools fenced it by its claim, so one run while 
 ## What a lane waits for is a row, opened and ended once, with no machine of its own
 
 A launch waiting for memory or a slot, and a lane paused for usage, lived only in the lane's loop and the log, where status and news cannot see. Each is a row opened once and ended once, as a run is, so it needs no machine. A lane ends its own rows when it stops and any left open when it starts, and the keeper ends a dead lane's, so status shows no wait of a lane the keeper knows is gone. An owner's session writes none: its server can be killed with no keeper to end the row. A pause whose end moves is a new row, and news tells each pause once, from its start.
+
+## Scopes are the factory's, and the harness never guesses one
+
+A scope is a name, the files its units may change and the checks that cover them, and one is `shared`. In one factory scopes follow folders; in another, crates and what depends on them. So the factory defines them and names each unit's with `scope_of`, and wf only asks. A name no scope has stops the unit and lists the scopes, rather than falling back to `shared`: a guessed scope would land under checks nobody chose. A factory that defines none has one scope and works as before, so the journals of its running units replay.
+
+## What a scope may change is refused at hand-off, not only at the gate
+
+A scope's promise is that its landing reads only its own files and shared code, so other scopes' landers can skip their checks. A program's gate can hold `cx.scope_gate()`, so the session hears in the same attempt, but a gate is the program's to leave out. So `cx.hand_off` itself checks what changed, as a journaled step, before it records the candidate, and a change outside is handed back saying it belongs in a unit of the shared scope. Under a claim in such a factory, `cx.land` is refused, since landing there would skip the check.

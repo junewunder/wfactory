@@ -147,6 +147,7 @@ fn hand_off_of(commit: &str) -> HandOff {
         base: String::from("base"),
         checked: json!({ "commit": commit, "checks": ["gate"] }),
         checks: json!([{ "name": "suite" }]),
+        scope: None,
     }
 }
 

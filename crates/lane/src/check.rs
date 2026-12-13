@@ -241,6 +241,8 @@ pub(crate) struct CheckRecord {
     pub(crate) output_tail: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     diffed_from: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(crate) outside: Vec<String>,
 }
 
 impl Cx<'_> {
@@ -308,7 +310,7 @@ impl Cx<'_> {
         })
     }
 
-    fn check_what_changed(
+    pub(crate) fn check_what_changed(
         &mut self,
         workspace: &Workspace,
         candidate: &Candidate,
@@ -388,6 +390,7 @@ impl Cx<'_> {
                         reused_from: None,
                         output_tail: None,
                         diffed_from: None,
+                        outside: Vec::new(),
                     };
                     self.log_check(&check.name, &record, 0);
                     return Ok(record);
@@ -410,6 +413,7 @@ impl Cx<'_> {
                         reused_from: Some(effect),
                         output_tail: None,
                         diffed_from: None,
+                        outside: Vec::new(),
                     });
                 }
                 self.launch(
@@ -450,6 +454,7 @@ impl Cx<'_> {
             reused_from: None,
             output_tail,
             diffed_from: None,
+            outside: Vec::new(),
         };
         self.log_check(&check.name, &record, run_ms(&waited.job));
         Ok(record)
@@ -536,6 +541,7 @@ fn judge_changes(may_change: &MayChange, changed: &[String]) -> CheckRecord {
             reused_from: None,
             output_tail: None,
             diffed_from: None,
+            outside: Vec::new(),
         };
     }
     let mut listed = String::from("Changed outside what this unit may change:\n");
@@ -557,6 +563,7 @@ fn judge_changes(may_change: &MayChange, changed: &[String]) -> CheckRecord {
         reused_from: None,
         output_tail: Some(listed),
         diffed_from: None,
+        outside: outside.iter().map(|path| String::from(*path)).collect(),
     }
 }
 

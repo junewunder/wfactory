@@ -111,6 +111,9 @@ impl Cx<'_> {
         checked: Checked,
         checks: &[Check],
     ) -> Result<Result<Landed, Refusal>, Stop> {
+        if self.scopes.is_some() && self.fence == crate::Fence::Claim {
+            return Err(Error::LandsThroughItsScope.into());
+        }
         let started = self.clock.now();
         let mut from = checked.commit().to_owned();
         let mut rounds = 0;

@@ -8,7 +8,7 @@ use crate::{BUSY_TIMEOUT, Error};
 
 const OPEN_RETRY: Duration = Duration::from_millis(20);
 
-pub const VERSION: i64 = 22;
+pub const VERSION: i64 = 23;
 
 pub const STORE_ID_KEY: &str = "store_id";
 
@@ -602,6 +602,15 @@ END;
 PRAGMA user_version = 22;
 ";
 
+const VERSION_23: &str = "
+ALTER TABLE candidate ADD COLUMN scope TEXT CHECK (scope IS NULL OR length(scope) > 0);
+CREATE TRIGGER candidate_keeps_its_scope BEFORE UPDATE OF scope ON candidate
+BEGIN
+  SELECT RAISE(ABORT, 'a candidate keeps the scope it was checked under: hand off a new candidate to check it under another');
+END;
+PRAGMA user_version = 23;
+";
+
 #[cfg(feature = "stores-before-the-unit-rename")]
 pub fn create_before_the_unit_rename(path: &Path, id: Uuid) -> Result<(), Error> {
     let mut conn = Connection::open(path)?;
@@ -643,10 +652,10 @@ fn open_once(path: &Path, id_if_new: Uuid) -> Result<(Connection, Uuid), Error> 
     Ok((conn, id))
 }
 
-const AFTER_VERSION_1: [&str; 21] = [
+const AFTER_VERSION_1: [&str; 22] = [
     VERSION_2, VERSION_3, VERSION_4, VERSION_5, VERSION_6, VERSION_7, VERSION_8, VERSION_9,
     VERSION_10, VERSION_11, VERSION_12, VERSION_13, VERSION_14, VERSION_15, VERSION_16, VERSION_17,
-    VERSION_18, VERSION_19, VERSION_20, VERSION_21, VERSION_22,
+    VERSION_18, VERSION_19, VERSION_20, VERSION_21, VERSION_22, VERSION_23,
 ];
 
 fn apply_from(tx: &rusqlite::Transaction<'_>, first: i64) -> Result<(), Error> {
@@ -1811,5 +1820,56 @@ mod tests {
             )
             .unwrap();
         assert_eq!(tag.len(), 6);
+    }
+
+    #[test]
+    fn a_file_at_version_22_keeps_its_candidates_with_no_scope_and_a_scope_once_written_stays() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("state.db");
+        let old = Connection::open(&path).unwrap();
+        old.execute_batch(VERSION_1).unwrap();
+        for version in &super::AFTER_VERSION_1[..21] {
+            old.execute_batch(version).unwrap();
+        }
+        old.execute(
+            "INSERT INTO meta (key, value) VALUES (?1, ?2)",
+            params![STORE_ID_KEY, Uuid::from_u128(7).to_string()],
+        )
+        .unwrap();
+        old.execute_batch(
+            "INSERT INTO unit (title, state, created_at) VALUES ('first', 'queued', 0), ('second', 'queued', 0);
+             INSERT INTO candidate (unit, attempt, commit_sha, base, handed_at, checked, checks)
+               VALUES (1, 1, 'c', 'b', 0, '{}', '[]');",
+        )
+        .unwrap();
+        drop(old);
+        let (conn, _) = open(&path, Uuid::from_u128(8)).unwrap();
+        let scope: Option<String> = conn
+            .query_row("SELECT scope FROM candidate WHERE unit = 1", [], |row| {
+                row.get(0)
+            })
+            .unwrap();
+        assert_eq!(scope, None);
+        conn.execute(
+            "INSERT INTO candidate (unit, attempt, commit_sha, base, handed_at, checked, checks, scope)
+             VALUES (2, 1, 'd', 'b', 0, '{}', '[]', 'zelda')",
+            [],
+        )
+        .unwrap();
+        assert!(
+            refused(
+                &conn,
+                "UPDATE candidate SET scope = 'shared' WHERE unit = 2"
+            )
+            .contains("a candidate keeps the scope it was checked under")
+        );
+        assert!(
+            refused(
+                &conn,
+                "INSERT INTO candidate (unit, attempt, commit_sha, base, handed_at, checked, checks, scope)
+                 VALUES (2, 2, 'e', 'b', 0, '{}', '[]', '')"
+            )
+            .contains("CHECK")
+        );
     }
 }
