@@ -10,7 +10,7 @@ use jiff::SignedDuration;
 use lane::{CheckRun, CheckRunner, Cx, Judged, Keyed, RunAsk, RunCheck, SessionScope, Unanswered};
 use os::{JobSpec, Observed};
 use store::Store;
-use support::{Harness, exited, run_check, starts_of};
+use support::{Harness, SessionPlan, exited, run_check, starts_of};
 use tracker::Claim;
 
 const READS_TXT: &str = "reads-txt";
@@ -411,4 +411,65 @@ fn a_sessions_keyed_check_that_sees_a_missing_path_is_refused_by_name() {
         "{refused}"
     );
     assert!(starts_of(&harness, READS_TXT).is_empty());
+}
+
+fn lane_checked(harness: &Harness, check: &RunCheck, run: &str) {
+    let claim = harness.claim("leave the greeting");
+    harness.plan(SessionPlan::writes("notes.txt", "unread"));
+    let mut store = harness.store();
+    let mut setup = harness.setup(&mut store, &harness.worker);
+    setup.passed_env = path_only();
+    setup
+        .passed_env
+        .insert(String::from("RUN"), String::from(run));
+    let mut cx = Cx::new(&mut setup, &claim);
+    let workspace = cx.workspace().unwrap();
+    let lane::Said::Done { candidate, .. } =
+        cx.session(&workspace, &support::ask("leave it")).unwrap()
+    else {
+        panic!("not done");
+    };
+    let verdict = cx
+        .check(&workspace, &candidate, &[lane::Check::Run(check.clone())])
+        .unwrap();
+    assert!(matches!(verdict, lane::Verdict::Pass(_)), "{verdict:?}");
+}
+
+#[test]
+fn a_file_the_lane_gives_back_after_a_sessions_run_built_another_content_into_their_kept_folder_gets_a_newer_time()
+ {
+    let harness = Harness::new();
+    let seen: Seen<(String, jiff::Timestamp)> = Arc::default();
+    let kept = seen.clone();
+    harness.check_does(READS_TXT, move |spec: &JobSpec| {
+        let greeting = spec.dir.join("greeting.txt");
+        kept.lock().unwrap().push((
+            std::fs::read_to_string(&greeting).unwrap(),
+            jiff::Timestamp::try_from(std::fs::metadata(&greeting).unwrap().modified().unwrap())
+                .unwrap(),
+        ));
+        vec![exited(0)]
+    });
+    let check = keyed("greeting", READS_TXT, &["greeting.txt"]);
+    lane_checked(&harness, &check, "first");
+    harness.clock.advance(SignedDuration::from_hours(1));
+    let session = open_session(&harness, vec![check.clone()]);
+    std::fs::write(session.workspace.join("greeting.txt"), "v2 in the session").unwrap();
+    assert!(passed(&run(
+        &harness,
+        &session,
+        &Asked::of("greeting"),
+        &mut Unanswered::new()
+    )));
+    lane_checked(&harness, &check, "again, under another key");
+    let seen = seen.lock().unwrap();
+    assert_eq!(seen.len(), 3, "{seen:?}");
+    let ((lane_v1, first), (session_v2, built), (again_v1, given)) = (&seen[0], &seen[1], &seen[2]);
+    assert_eq!(lane_v1, again_v1);
+    assert_eq!(session_v2, "v2 in the session");
+    assert!(built > first, "{first} then {built}");
+    assert!(
+        given > built,
+        "the session built {built}, the lane gave v1 back {given}"
+    );
 }

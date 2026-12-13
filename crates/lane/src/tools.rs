@@ -15,14 +15,12 @@ use crate::check::{Judged, RunCheck, fenced_verdict, output_tail, verdict_of};
 use crate::clock::{Clock, Stopwatch};
 use crate::command::Run;
 use crate::git::Git;
-use crate::keyed::{Keyed, KeyedPlace, Unreplaced, Walls, sandbox_of};
+use crate::keyed::{Keyed, KeyedPlace, Unreplaced, Walls, remove_place_tree, sandbox_of};
 use crate::review::ReviewStep;
 use crate::session::{Ask, WF_ATTEMPT, WF_STATE_DIR, WF_UNIT};
 use crate::submit::Submitter;
 use crate::work::CheckRunTag;
-use crate::{
-    DEFAULT_GIT_LIMIT, Error, JOBS_DIR, LANDER_HOLDER, Prepare, PrepareTree, kept_dir, work_tree,
-};
+use crate::{DEFAULT_GIT_LIMIT, Error, JOBS_DIR, LANDER_HOLDER, Prepare, PrepareTree, work_tree};
 
 pub const TOOLS_SERVER: &str = "wf";
 pub const SUBMIT_TOOL: &str = "submit";
@@ -458,7 +456,8 @@ impl SessionScope {
         let git = Git {
             limit: DEFAULT_GIT_LIMIT,
         };
-        let place = session_place(runner.state_dir, tag);
+        let holder = self.unit.holder.as_deref().unwrap_or(LANDER_HOLDER);
+        let place = KeyedPlace::of(runner.state_dir, &session_place_name(tag), holder);
         let resolve = |path: PathBuf| {
             std::path::absolute(&path).map_err(|source| Error::Io {
                 what: "resolve",
@@ -473,8 +472,7 @@ impl SessionScope {
         let checkout = Path::new(&common)
             .parent()
             .map_or_else(|| PathBuf::from(&common), Path::to_path_buf);
-        let holder = self.unit.holder.as_deref().unwrap_or(LANDER_HOLDER);
-        let kept = resolve(kept_dir(runner.state_dir, holder))?;
+        let kept = resolve(place.kept().to_path_buf())?;
         let tree = resolve(place.tree())?;
         let sandbox = sandbox_of(
             keyed,
@@ -657,13 +655,10 @@ fn runs_not_ended(
 
 pub(crate) const SESSION_PLACE: &str = "session-";
 
-fn session_place(state_dir: &Path, tag: &CheckRunTag) -> KeyedPlace {
-    KeyedPlace::of(
-        state_dir,
-        &format!(
-            "{SESSION_PLACE}{}",
-            CheckRunTag::of_check(tag.unit, tag.attempt, tag.effect, tag.check)
-        ),
+fn session_place_name(tag: &CheckRunTag) -> String {
+    format!(
+        "{SESSION_PLACE}{}",
+        CheckRunTag::of_check(tag.unit, tag.attempt, tag.effect, tag.check)
     )
 }
 
@@ -675,7 +670,7 @@ fn ended(runner: &mut CheckRunner<'_>, check: &RunCheck, job: &Job) -> Result<Ch
     let (ending, stopped_past_limit) = ended_job(job, runner.store)?;
     if check.keyed.is_some()
         && let Some(tag) = job.tag.as_deref().and_then(CheckRunTag::parse)
-        && let Err(error) = session_place(runner.state_dir, &tag).remove_tree()
+        && let Err(error) = remove_place_tree(runner.state_dir, &session_place_name(&tag))
     {
         tracing::warn!(name: "check.tree_kept", unit = tag.unit.0, attempt = tag.attempt, effect = tag.effect, why = %error, "check.tree_kept");
     }

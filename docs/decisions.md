@@ -676,7 +676,7 @@ A verdict that could read which unit asked is not a function of its key, so a ke
 
 ## A keyed tree keeps its path per holder, and a file keeps its time while its content does
 
-Cargo and make rebuild by path and time, so a new folder or new times each run would make every keyed build start cold. Unchanged content gets its time back; changed content, or a file that left the commit and came back, gets a newer one, so nothing built from the old file or without it is taken for fresh. Times are shared by a holder's checks, so two checks that read one file agree on its time. Cost: two holders build the same tree at two paths.
+Cargo and make rebuild by path and time, so a new folder or new times each run would make every keyed build start cold. Unchanged content gets its time back; changed content, or a file that left the commit and came back, gets a newer one, so nothing built from the old file or without it is taken for fresh. The times belong to the kept folder, since that is where a build's output lives: every tree handed one kept folder, a lane's and its sessions' `run_check` alike, draws from one record under a file lock, so a file a session rebuilt is never given back its old time. Cost: two holders build the same tree at two paths.
 
 ## What `prepare` links into a keyed tree is the factory's word, outside the key
 

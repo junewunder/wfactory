@@ -25,7 +25,8 @@ pub const KEY_ENCODING: &str = "wf check key 2";
 pub const HOME_PREFIX: &str = "~/";
 const INDEX: &str = "index";
 const SEEN_INDEX: &str = "seen.index";
-const TIMES: &str = "times.json";
+pub const KEPT_TIMES: &str = ".times.json";
+pub const KEPT_TIMES_LOCK: &str = ".times.lock";
 const GITLINK: &str = "160000";
 const SYMLINK: &str = "120000";
 const EXECUTABLE: &str = "100755";
@@ -307,13 +308,25 @@ struct Given {
 
 pub(crate) struct KeyedPlace {
     dir: PathBuf,
+    kept: PathBuf,
+}
+
+fn beside(kept: &Path, suffix: &str) -> PathBuf {
+    let mut named = kept.as_os_str().to_os_string();
+    named.push(suffix);
+    PathBuf::from(named)
 }
 
 impl KeyedPlace {
-    pub(crate) fn of(state_dir: &Path, holder: &str) -> KeyedPlace {
+    pub(crate) fn of(state_dir: &Path, place: &str, kept_by: &str) -> KeyedPlace {
         KeyedPlace {
-            dir: state_dir.join(KEYED_DIR).join(holder),
+            dir: state_dir.join(KEYED_DIR).join(place),
+            kept: kept_dir(state_dir, kept_by),
         }
+    }
+
+    pub(crate) fn kept(&self) -> &Path {
+        &self.kept
     }
 
     pub(crate) fn tree(&self) -> PathBuf {
@@ -455,17 +468,26 @@ impl KeyedPlace {
     }
 
     fn give_times(&self, tree: &Path, selected: &Selected, now: Timestamp) -> Result<(), Error> {
-        let path = self.dir.join(TIMES);
+        let path = beside(&self.kept, KEPT_TIMES);
+        let lock_path = beside(&self.kept, KEPT_TIMES_LOCK);
+        let io = |what, path: &Path| {
+            let path = path.to_path_buf();
+            move |source| Error::Io { what, path, source }
+        };
+        if let Some(parent) = lock_path.parent() {
+            std::fs::create_dir_all(parent).map_err(io("create", parent))?;
+        }
+        let lock = std::fs::OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .open(&lock_path)
+            .map_err(io("open", &lock_path))?;
+        lock.lock().map_err(io("lock", &lock_path))?;
         let mut given: BTreeMap<String, Given> = match std::fs::read(&path) {
             Ok(bytes) => serde_json::from_slice(&bytes).unwrap_or_default(),
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => BTreeMap::new(),
-            Err(source) => {
-                return Err(Error::Io {
-                    what: "read",
-                    path,
-                    source,
-                });
-            }
+            Err(source) => return Err(io("read", &path)(source)),
         };
         given.retain(|key, _| selected.in_commit.contains(key));
         for entry in selected.entries.iter().filter(|entry| entry.is_dated()) {
@@ -488,40 +510,36 @@ impl KeyedPlace {
                 },
             );
             let file = entry.in_tree(tree);
-            let io = |what, source| Error::Io {
-                what,
-                path: file.clone(),
-                source,
-            };
             std::fs::File::open(&file)
-                .map_err(|source| io("open", source))?
+                .map_err(io("open", &file))?
                 .set_modified(system_time(time))
-                .map_err(|source| io("date", source))?;
+                .map_err(io("date", &file))?;
         }
-        let written = self.dir.join(format!("{TIMES}.new"));
-        std::fs::write(&written, serde_json::to_vec(&given)?).map_err(|source| Error::Io {
-            what: "write",
-            path: written.clone(),
-            source,
-        })?;
-        std::fs::rename(&written, &path).map_err(|source| Error::Io {
-            what: "replace",
-            path,
-            source,
-        })
+        let written = beside(&self.kept, &format!("{KEPT_TIMES}.new"));
+        std::fs::write(&written, serde_json::to_vec(&given)?).map_err(io("write", &written))?;
+        std::fs::rename(&written, &path).map_err(io("replace", &path))?;
+        drop(lock);
+        Ok(())
     }
 
     pub(crate) fn remove_tree(&self) -> Result<(), Error> {
-        let tree = self.tree();
-        match std::fs::remove_dir_all(&tree) {
-            Ok(()) => Ok(()),
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
-            Err(source) => Err(Error::Io {
-                what: "remove",
-                path: tree,
-                source,
-            }),
-        }
+        remove_tree_at(self.tree())
+    }
+}
+
+pub(crate) fn remove_place_tree(state_dir: &Path, place: &str) -> Result<(), Error> {
+    remove_tree_at(state_dir.join(KEYED_DIR).join(place).join(KEYED_TREE))
+}
+
+fn remove_tree_at(tree: PathBuf) -> Result<(), Error> {
+    match std::fs::remove_dir_all(&tree) {
+        Ok(()) => Ok(()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(source) => Err(Error::Io {
+            what: "remove",
+            path: tree,
+            source,
+        }),
     }
 }
 
@@ -619,7 +637,7 @@ impl Cx<'_> {
         keyed: &Keyed,
         commit: &str,
     ) -> Result<Keying, Error> {
-        let place = KeyedPlace::of(self.state_dir, &self.settings.holder);
+        let place = KeyedPlace::of(self.state_dir, &self.settings.holder, &self.settings.holder);
         let selected = place.select_at(&Unreplaced(self.git()), &self.repo.root, commit, keyed)?;
         let key = key_of(
             &check.command,
@@ -683,7 +701,7 @@ impl Cx<'_> {
                     })
                 };
                 let own_tree = resolve(keying.place.tree())?;
-                let kept = resolve(kept_dir(self.state_dir, &self.settings.holder))?;
+                let kept = resolve(keying.place.kept().to_path_buf())?;
                 let walls = Walls {
                     state_dir: self.state_dir,
                     checkout: &self.repo.root,
@@ -888,7 +906,7 @@ mod tests {
             format!("120000 blob {link}\ta\n040000 tree {folder}\ta\n").as_bytes(),
         );
         let commit = commit_of(&repo.root, &root);
-        let place = KeyedPlace::of(&repo.state, "holder");
+        let place = KeyedPlace::of(&repo.state, "holder", "holder");
         let keyed = Keyed::reads(["**"]).unwrap();
         let selected = place
             .select_at(&unreplaced(), &repo.root, &commit, &keyed)
@@ -919,7 +937,7 @@ mod tests {
         );
         let commit = commit_of(&repo.root, &root);
         git(&repo.root, &["replace", &original, &replacement], b"");
-        let place = KeyedPlace::of(&repo.state, "holder");
+        let place = KeyedPlace::of(&repo.state, "holder", "holder");
         let keyed = Keyed::reads(["*.txt"]).unwrap();
         let selected = place
             .select_at(&unreplaced(), &repo.root, &commit, &keyed)
