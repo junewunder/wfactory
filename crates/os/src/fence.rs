@@ -7,7 +7,7 @@ pub const SHARED_MEMORY: &str = "/dev/shm";
 
 pub const NO_OWN_NETWORK_EXIT: i32 = 225;
 
-pub const OWN_NETWORK_GUARD: &str = "own=$(readlink /proc/self/ns/net) && [ -n \"$own\" ] && [ \"$own\" != \"$0\" ] || { echo 'wf: systemd started this fenced job in the network namespace wf runs in, so PrivateNetwork was skipped and the job did not run' >&2; exit 225; }; exec \"$@\"";
+pub const OWN_NETWORK_GUARD: &str = "own=$(readlink /proc/self/ns/net) && [ -n \"$own\" ] && [ \"$own\" != \"$0\" ] || { echo 'wf: systemd started this fenced job in the network namespace wf runs in, so PrivateNetwork was skipped and the job did not run' >&2; exit 225; }; [ -r /proc/net/dev ] || { echo 'wf: this fenced job cannot list its network interfaces, so it cannot be shown to have none, and the job did not run' >&2; exit 225; }; while read -r name rest; do case \"$name\" in Inter-*|face|lo:) ;; *) echo \"wf: this fenced job can reach the network interface ${name%:}, so PrivateNetwork was skipped and the job did not run\" >&2; exit 225 ;; esac; done < /proc/net/dev; exec \"$@\"";
 
 pub const NETWORK_NAMESPACE: &str = "/proc/self/ns/net";
 

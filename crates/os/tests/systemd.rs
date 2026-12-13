@@ -706,6 +706,40 @@ fn a_fenced_job_gets_exactly_the_passed_environment_and_nothing_the_user_manager
 }
 
 #[test]
+fn the_network_guard_refuses_to_run_a_command_that_can_list_an_interface_besides_the_loopback() {
+    let listed = std::fs::read_to_string("/proc/net/dev").unwrap();
+    let reachable: Vec<&str> = listed
+        .lines()
+        .skip(2)
+        .filter_map(|line| line.split(':').next())
+        .map(str::trim)
+        .filter(|name| *name != "lo")
+        .collect();
+    let dir = tempfile::tempdir().unwrap();
+    let ran = dir.path().join("ran");
+    let guarded = std::process::Command::new("sh")
+        .args(["-c", os::OWN_NETWORK_GUARD, "net:[0]", "touch"])
+        .arg(&ran)
+        .output()
+        .unwrap();
+    if reachable.is_empty() {
+        assert_eq!(guarded.status.code(), Some(0), "{guarded:?}");
+        assert!(ran.exists());
+        return;
+    }
+    assert_eq!(
+        guarded.status.code(),
+        Some(os::NO_OWN_NETWORK_EXIT),
+        "{guarded:?}"
+    );
+    assert!(
+        String::from_utf8_lossy(&guarded.stderr).contains("can reach the network interface"),
+        "{guarded:?}"
+    );
+    assert!(!ran.exists());
+}
+
+#[test]
 fn the_network_guard_refuses_to_run_a_command_in_the_network_namespace_wf_runs_in() {
     let dir = tempfile::tempdir().unwrap();
     let ran = dir.path().join("ran");
@@ -725,7 +759,4 @@ fn the_network_guard_refuses_to_run_a_command_in_the_network_namespace_wf_runs_i
         "{refused:?}"
     );
     assert!(!ran.exists());
-    let allowed = guarded("net:[0]");
-    assert!(allowed.status.success(), "{allowed:?}");
-    assert!(ran.exists());
 }

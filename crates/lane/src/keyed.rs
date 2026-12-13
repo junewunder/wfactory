@@ -190,7 +190,9 @@ pub(crate) fn checkouts_of(git: &Git, dir: &Path) -> Result<Vec<PathBuf>, Error>
         dir,
         &["rev-parse", "--path-format=absolute", "--git-common-dir"],
     )?);
-    found.extend(common.parent().map(Path::to_path_buf));
+    if common.file_name() == Some(OsStr::new(".git")) {
+        found.extend(common.parent().map(Path::to_path_buf));
+    }
     found.push(common);
     let listed = git.bytes(dir, &["worktree", "list", "--porcelain", "-z"], None)?;
     found.extend(

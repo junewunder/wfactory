@@ -676,7 +676,7 @@ A verdict that could read which unit asked is not a function of its key, so a ke
 
 ## A keyed tree keeps its path per holder, and a file keeps its time while its content does
 
-Cargo and make rebuild by path and time, so a new folder or new times each run would make every keyed build start cold. Unchanged content gets its time back; changed content, or a file that left the commit and came back, gets a newer one, so nothing built from the old file or without it is taken for fresh. The times belong to the kept folder, since that is where a build's output lives: every tree handed one kept folder, a lane's and its sessions' `run_check` alike, draws from one record under a file lock, so a file a session rebuilt is never given back its old time. Cost: two holders build the same tree at two paths.
+Cargo and make rebuild by path and time, so a new folder or new times each run would make every keyed build start cold. Unchanged content gets its time back; changed content, or a file that left the commit and came back, gets a newer one, so nothing built from the old file or without it is taken for fresh. The times belong to the kept folder, since that is where a build's output lives: every tree handed one kept folder draws from one record under a file lock, so a file a session rebuilt is not given back its old time, unless their runs overlap. Cost: two holders build the same tree at two paths.
 
 ## What `prepare` links into a keyed tree is the factory's word, outside the key
 
@@ -696,11 +696,11 @@ The runtime folder holds the user's service manager, session bus and agent socke
 
 ## A fenced job that systemd left in wf's network runs nothing
 
-systemd 259 skips `PrivateNetwork` with only a notice when it cannot make a network namespace, even for a user unit, whose `PrivateUsers` would otherwise make one possible. So the command is started behind a `sh` guard that compares its network namespace with the one wf runs in and exits 225, a setup code, when they match. The guard is certain while wf and the user manager share a network namespace, as a lane started by that manager does; a wf run from inside another namespace would let a skipped one through. `PrivateIPC` is skipped the same way, unguarded.
+systemd 259 skips `PrivateNetwork` with only a notice when it cannot make a network namespace, even for a user unit, whose `PrivateUsers` would otherwise make one possible. So the command is started behind a `sh` guard that compares its network namespace with the one wf runs in and exits 225, a setup code, when they match. It also exits 225 when it can list any network interface but the loopback, so a wf that runs in a namespace of its own is covered too. `PrivateIPC` is skipped the same way, unguarded.
 
 ## A keyed tree is written from the index its key was made from, with replace refs off
 
-The key and the written files must be one set. A malformed commit can list a link and a folder of one name: the index keeps only one, and writing from the raw listing would make the link and write through it, outside the tree. So the files come from listing that index, a file is never written through anything but a real folder of the tree, and every git call of the keyed code sets `GIT_NO_REPLACE_OBJECTS`, since `cat-file` follows replace refs and `write-tree` does not.
+The key and the written files must be one set. A malformed commit can list a link and a folder of one name: the index keeps only one, and writing from the raw listing would make the link and write through it, outside the tree. So the files come from listing that index, a file is never written through anything but a real folder of the tree, and every git call of the keyed code that reads objects sets `GIT_NO_REPLACE_OBJECTS`, since `cat-file` follows replace refs and `write-tree` does not.
 
 ## The fence hides every checkout of the repo and the real place of each hidden folder
 
