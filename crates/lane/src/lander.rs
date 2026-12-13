@@ -111,7 +111,7 @@ impl Cx<'_> {
         let crate::Fence::Candidate(candidate) = self.fence else {
             return Err(Stop::Broken(Error::NoLandingToWorkIn));
         };
-        let commit = tracker::load_candidate(self.store.sql(), candidate)
+        let commit = tracker::load_candidate(self.store.sql()?, candidate)
             .map_err(Error::from)?
             .commit;
         self.landing_workspace(&commit)
@@ -310,7 +310,7 @@ fn tip(setup: &Setup<'_>) -> Option<String> {
 }
 
 pub fn nothing_to_land(store: &store::Store) -> Result<bool, Error> {
-    let waiting: i64 = store.sql().query_row(
+    let waiting: i64 = store.sql()?.query_row(
         "SELECT count(*) FROM unit WHERE state IN ('ready_to_land', 'landing', 'recalling')",
         [],
         |row| row.get(0),
@@ -377,7 +377,11 @@ fn settle(
         Ok(Ok(_) | Err(Refusal::BranchBroken { .. })) | Err(Stop::ClaimLost | Stop::Recalled) => {
             None
         }
-        _ => limit_ended_in_landing(setup.store.sql(), unit, attempt, candidate),
+        _ => setup
+            .store
+            .sql()
+            .ok()
+            .and_then(|conn| limit_ended_in_landing(conn, unit, attempt, candidate)),
     };
     let mut tracker = Tracker::new(setup.store)
         .with_max_refusals(setup.settings.max_refusals)
@@ -438,8 +442,16 @@ fn settle(
         limit_ended,
         wrote,
     };
-    if !matches!(settled.ended, Err(Stop::ClaimLost)) {
-        clear_away(setup, &settled);
+    match (&settled.ended, &settled.wrote) {
+        (Err(Stop::ClaimLost), _) => {}
+        (_, Ok(_)) => clear_away(setup, &settled),
+        (_, Err(error)) => tracing::warn!(
+            name: "landing.work_tree_kept",
+            unit = unit.0,
+            path = %landing_tree(&setup.state_dir, unit, attempt).display(),
+            why = %format!("the settle was not written, so the candidate may still be landing: {error}"),
+            "landing.work_tree_kept"
+        ),
     }
     tracing::info!(
         name: "landing.ended",

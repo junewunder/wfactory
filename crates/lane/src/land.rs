@@ -310,7 +310,7 @@ impl Cx<'_> {
             if !removed.is_empty() {
                 continue;
             }
-            if self.fenced(self.store.sql())?.state == machines::unit::State::Recalling {
+            if self.fenced(self.store.sql()?)?.state == machines::unit::State::Recalling {
                 return Err(Stop::Recalled);
             }
             self.clock.sleep(self.settings.poll);
@@ -477,7 +477,7 @@ impl Cx<'_> {
         git.run(path, &["fetch", "-q", &self.repo.remote])?;
         let upstream = format!("{}/{}", self.repo.remote, self.repo.branch);
         let onto = git.run(path, &["rev-parse", &upstream])?;
-        let head = match tracker::fence_of(self.store.sql(), self.unit.id)? {
+        let head = match tracker::fence_of(self.store.sql()?, self.unit.id)? {
             Some(fence) => {
                 let key = crate::fence::fence_key(&fence);
                 let spliced = crate::fence::splice(&git, path, &key, &onto, from)?;
@@ -562,7 +562,7 @@ impl Cx<'_> {
         }
         let refspec = format!("{commit}:refs/heads/{}", self.repo.branch);
         let mut push = vec!["push", "-q"];
-        let fence = tracker::fence_of(self.store.sql(), self.unit.id)?;
+        let fence = tracker::fence_of(self.store.sql()?, self.unit.id)?;
         let (lease, kept) = match &fence {
             Some(fence) => {
                 let mirror = crate::pull_request::pr_ref(self.unit.id);

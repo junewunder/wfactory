@@ -201,12 +201,12 @@ pub fn parent_of(conn: &Connection, child: UnitId) -> Result<Option<Parent>, Err
 
 impl Tracker<'_> {
     pub fn children(&self, parent: UnitId) -> Result<Vec<Child>, Error> {
-        load(self.store.sql(), parent)?;
-        children(self.store.sql(), parent)
+        load(self.store.sql()?, parent)?;
+        children(self.store.sql()?, parent)
     }
 
     pub fn parent_of(&self, child: UnitId) -> Result<Option<Parent>, Error> {
-        load(self.store.sql(), child)?;
-        parent_of(self.store.sql(), child)
+        load(self.store.sql()?, child)?;
+        parent_of(self.store.sql()?, child)
     }
 }

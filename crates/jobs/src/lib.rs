@@ -25,7 +25,7 @@ pub use crate::machine::{
 pub use crate::types::{
     Basis, DEFAULT_LAUNCH_TIMEOUT, DEFAULT_MEMORY_RESERVE, DEFAULT_MEMORY_SETTLE, EARLIER_RUNS,
     Ended, Ending, Expected, HEADROOM_FLOOR, Job, JobId, NoRoom, Policy, Promise, Request, Room,
-    Slot, StoredSpec, bytes_in_words, with_headroom,
+    Slot, StoredSpec, bytes_in_words, env_sha256, with_headroom,
 };
 
 pub const JOBS_ACTOR: &str = "jobs";
@@ -87,7 +87,7 @@ impl<'a> Jobs<'a> {
         for service in &services {
             if let Some(needed) = service.memory_needed {
                 let mut promise = Promise::of(service, needed, now, self.policy.memory_settle);
-                if let Some(job) = by_name(self.store.sql(), &service.name)? {
+                if let Some(job) = by_name(self.store.sql()?, &service.name)? {
                     promise.ours = Some(job.id);
                     promise.tag = job.tag;
                 }
@@ -157,7 +157,7 @@ impl<'a> Jobs<'a> {
             return Err(Error::BadSlot(bad.clone()));
         }
         let earlier_peak = match request.memory_needed {
-            Some(_) => earlier_peak(self.store.sql(), &request.command)?,
+            Some(_) => earlier_peak(self.store.sql()?, &request.command)?,
             None => None,
         };
         let expected = request
@@ -244,6 +244,8 @@ impl<'a> Jobs<'a> {
                 .unwrap_or(SignedDuration::MAX),
             time_limit: request.time_limit,
             env_names: request.env.keys().cloned().collect(),
+            sandbox: request.sandbox.clone(),
+            env_sha256: request.sandbox.as_ref().map(|_| env_sha256(&request.env)),
         };
         change.sql().execute(
             "UPDATE job SET name = ?1, spec = ?2 WHERE id = ?3",
@@ -266,6 +268,7 @@ impl<'a> Jobs<'a> {
                 .as_ref()
                 .map(|expected| expected.basis.to_string()),
             slots = request.slots.join(","),
+            fenced = request.sandbox.is_some(),
             "job.launched"
         );
         let spec = JobSpec {
@@ -283,12 +286,13 @@ impl<'a> Jobs<'a> {
             time_limit: request
                 .time_limit
                 .and_then(|limit| std::time::Duration::try_from(limit).ok()),
+            sandbox: request.sandbox.clone(),
         };
         Ok((job, spec))
     }
 
     pub fn observe(&mut self, id: JobId, now: Timestamp) -> Result<Job, Error> {
-        let job = load_job(self.store.sql(), id)?;
+        let job = load_job(self.store.sql()?, id)?;
         if job.state.is_final() {
             return Ok(job);
         }
@@ -394,7 +398,7 @@ impl<'a> Jobs<'a> {
         for (at, name) in names.iter().enumerate() {
             let row: Option<(String, String)> = self
                 .store
-                .sql()
+                .sql()?
                 .query_row(
                     "SELECT state, spec FROM job WHERE name = ?1",
                     params![name.as_str()],
@@ -446,7 +450,7 @@ impl<'a> Jobs<'a> {
     }
 
     pub fn list(&self, state: Option<State>) -> Result<Vec<Job>, Error> {
-        let conn = self.store.sql();
+        let conn = self.store.sql()?;
         let rows: Vec<JobRow> = match state {
             Some(state) => conn
                 .prepare(&format!(
@@ -463,13 +467,13 @@ impl<'a> Jobs<'a> {
     }
 
     pub fn by_tag(&self, tag: &str) -> Result<Option<Job>, Error> {
-        by_tag(self.store.sql(), tag)
+        by_tag(self.store.sql()?, tag)
     }
 
     pub fn tagged_from(&self, prefix: &str) -> Result<Vec<Job>, Error> {
         let rows: Vec<JobRow> = self
             .store
-            .sql()
+            .sql()?
             .prepare(&format!(
                 "SELECT {JOB_COLUMNS} FROM job WHERE substr(tag, 1, length(?1)) = ?1 ORDER BY id"
             ))?
@@ -479,7 +483,7 @@ impl<'a> Jobs<'a> {
     }
 
     pub fn show(&self, id: JobId) -> Result<(Job, Vec<Transition>), Error> {
-        let job = load_job(self.store.sql(), id)?;
+        let job = load_job(self.store.sql()?, id)?;
         let transitions = self.store.transitions(State::NAME, id.0)?;
         Ok((job, transitions))
     }

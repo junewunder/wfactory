@@ -64,7 +64,7 @@ impl LanderOf {
             LanderOf::Branch | LanderOf::SharedScope => {
                 crate::lander::nothing_on_its_way(store, now)
             }
-            LanderOf::UnitScope(scope) => Ok(!tracker::scopes_to_land(store.sql())?
+            LanderOf::UnitScope(scope) => Ok(!tracker::scopes_to_land(store.sql()?)?
                 .iter()
                 .any(|waiting| waiting.as_deref() == Some(scope.as_str()))),
         }

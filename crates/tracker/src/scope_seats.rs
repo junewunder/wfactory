@@ -38,7 +38,7 @@ impl<'s> ScopeSeats<'s> {
         if scope == SHARED_SCOPE {
             return Ok(LANDER_SEAT);
         }
-        if let Some(seat) = seat_in(self.store.sql(), scope)? {
+        if let Some(seat) = seat_in(self.store.sql()?, scope)? {
             return Ok(seat);
         }
         let change = self.store.change()?;
@@ -68,7 +68,7 @@ impl<'s> ScopeSeats<'s> {
         if scope == SHARED_SCOPE {
             return Ok(Some(LANDER_SEAT));
         }
-        seat_in(self.store.sql(), scope)
+        seat_in(self.store.sql()?, scope)
     }
 
     pub fn scope_of(&self, seat: u32) -> Result<Option<String>, Error> {
@@ -77,7 +77,7 @@ impl<'s> ScopeSeats<'s> {
         }
         Ok(self
             .store
-            .sql()
+            .sql()?
             .query_row(
                 "SELECT scope FROM scope_seat WHERE seat = ?1",
                 params![seat],
@@ -89,7 +89,7 @@ impl<'s> ScopeSeats<'s> {
     pub fn assigned(&self) -> Result<Vec<(String, u32)>, Error> {
         Ok(self
             .store
-            .sql()
+            .sql()?
             .prepare("SELECT scope, seat FROM scope_seat ORDER BY seat")?
             .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
             .collect::<Result<_, _>>()?)

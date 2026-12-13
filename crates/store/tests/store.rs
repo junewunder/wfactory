@@ -7,7 +7,7 @@ use std::sync::{Arc, Barrier, Mutex};
 use jiff::Timestamp;
 use machines::job;
 use serde_json::json;
-use store::{Error, Store};
+use store::{Error, Moved, Store};
 use tracing::field::{Field, Visit};
 use tracing_subscriber::layer::{Context, SubscriberExt};
 use tracing_subscriber::{Layer, Registry};
@@ -122,6 +122,111 @@ fn a_newer_schema_is_refused() {
         ),
         "{refused:?}"
     );
+}
+
+impl Db {
+    fn move_to(&self, version: i64) {
+        rusqlite::Connection::open(&self.path)
+            .unwrap()
+            .pragma_update(None, "user_version", version)
+            .unwrap();
+    }
+}
+
+const MOVED: Moved = Moved {
+    found: store::SCHEMA_VERSION + 1,
+    understood: store::SCHEMA_VERSION,
+};
+
+#[test]
+fn a_store_reporting_moves_refuses_both_doors_once_its_version_moved_and_opens_them_when_it_is_back()
+ {
+    let db = Db::new();
+    let mut store = Store::open(&db.path, id(1)).unwrap().reporting_moves();
+    assert_eq!(store.moved().unwrap(), None);
+    db.move_to(MOVED.found);
+    assert_eq!(store.moved().unwrap(), Some(MOVED));
+    assert!(
+        matches!(store.sql(), Err(Error::Moved(moved)) if moved == MOVED),
+        "sql() refuses"
+    );
+    assert!(
+        matches!(store.change(), Err(Error::Moved(moved)) if moved == MOVED),
+        "change() refuses"
+    );
+    assert!(
+        matches!(store.transitions("job", 1), Err(Error::Moved(moved)) if moved == MOVED),
+        "a read through the store refuses"
+    );
+    let said = Error::Moved(MOVED).to_string();
+    assert!(
+        said.contains(&format!(
+            "moved to schema version {} under this process, whose build understands {}",
+            MOVED.found, MOVED.understood
+        )) && said.contains("a newer build is in use and picks up what this process held"),
+        "{said}"
+    );
+    db.move_to(store::SCHEMA_VERSION);
+    assert!(store.sql().is_ok());
+    store.change().unwrap().commit().unwrap();
+}
+
+#[test]
+fn a_store_asked_whether_it_moved_answers_without_ending_the_process() {
+    let db = Db::new();
+    let store = Store::open(&db.path, id(1)).unwrap();
+    db.move_to(MOVED.found);
+    assert_eq!(store.moved().unwrap(), Some(MOVED));
+}
+
+const DOOR_ENV: &str = "STORE_TEST_DOOR";
+const DB_ENV: &str = "STORE_TEST_DB";
+const THROUGH_A_DOOR: &str =
+    "a_store_whose_version_moved_is_touched_through_the_door_named_in_the_environment";
+
+#[test]
+#[ignore = "run in a child process by a_store_whose_version_moved_ends_the_process_at_either_door_with_status_75_and_says_why"]
+fn a_store_whose_version_moved_is_touched_through_the_door_named_in_the_environment() {
+    let path = PathBuf::from(std::env::var_os(DB_ENV).unwrap());
+    let mut store = Store::open(&path, id(1)).unwrap();
+    rusqlite::Connection::open(&path)
+        .unwrap()
+        .pragma_update(None, "user_version", MOVED.found)
+        .unwrap();
+    let door = std::env::var(DOOR_ENV).unwrap();
+    let returned = match door.as_str() {
+        "sql" => store.sql().map(|_| ()),
+        "change" => store.change().map(|_| ()),
+        other => panic!("no door {other}"),
+    };
+    panic!("the {door} door returned {returned:?} instead of ending the process");
+}
+
+#[test]
+fn a_store_whose_version_moved_ends_the_process_at_either_door_with_status_75_and_says_why() {
+    for door in ["sql", "change"] {
+        let db = Db::new();
+        drop(Store::open(&db.path, id(1)).unwrap());
+        let ended = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", THROUGH_A_DOOR, "--ignored", "--nocapture"])
+            .env(DB_ENV, &db.path)
+            .env(DOOR_ENV, door)
+            .output()
+            .unwrap();
+        let said = String::from_utf8_lossy(&ended.stderr);
+        assert_eq!(
+            ended.status.code(),
+            Some(i32::from(store::MOVED_EXIT)),
+            "{door}: {ended:?}"
+        );
+        assert_eq!(store::MOVED_EXIT, os::LOOK_AGAIN_EXIT);
+        assert!(
+            said.contains(&format!(
+                "{MOVED}; this process ends with status 75 and is started again from the installed build"
+            )),
+            "{door}: {said}"
+        );
+    }
 }
 
 #[test]
@@ -239,7 +344,7 @@ fn an_illegal_transition_is_refused_and_writes_nothing() {
 fn a_step_is_one_row_per_unit_attempt_and_seq_and_a_submission_names_its_step() {
     let db = Db::new();
     let store = Store::open(&db.path, id(1)).unwrap();
-    let conn = store.sql();
+    let conn = store.sql().unwrap();
     conn.execute(
         "INSERT INTO unit (title, state, created_at) VALUES ('t', 'queued', 0)",
         [],
@@ -279,7 +384,7 @@ fn a_step_is_one_row_per_unit_attempt_and_seq_and_a_submission_names_its_step() 
 fn a_step_is_in_flight_until_its_result_is_written_and_the_result_is_written_once() {
     let db = Db::new();
     let store = Store::open(&db.path, id(1)).unwrap();
-    let conn = store.sql();
+    let conn = store.sql().unwrap();
     conn.execute(
         "INSERT INTO unit (title, state, created_at) VALUES ('t', 'queued', 0)",
         [],
@@ -345,7 +450,7 @@ fn a_unit_holds_a_candidate_exactly_while_it_is_ready_to_land_landing_or_recalli
     use strum::IntoEnumIterator;
     let db = Db::new();
     let store = Store::open(&db.path, id(1)).unwrap();
-    let conn = store.sql();
+    let conn = store.sql().unwrap();
     conn.execute(
         "INSERT INTO unit (title, state, created_at) VALUES ('t', 'queued', 0)",
         [],

@@ -411,7 +411,7 @@ impl Factory {
                     let after = match args.after {
                         Some(after) => after,
                         None => match tracker::Runs::new(&mut store).open_run()? {
-                            Some(run) => tracker::Cursor::before(store.sql(), run.started_at)?,
+                            Some(run) => tracker::Cursor::before(store.sql()?, run.started_at)?,
                             None => tracker::Cursor::START,
                         },
                     };
@@ -730,10 +730,15 @@ impl Factory {
             poll: settings.poll,
             room_poll: settings.room_poll,
             unanswered: lane::Unanswered::new(),
+            prepare: self.prepare,
         };
         let Served::Owner(owner) = &server.session else {
-            server.serve(std::io::stdin().lines(), std::io::stdout().lock())?;
-            return Ok(ExitCode::SUCCESS);
+            return Ok(
+                match server.serve(std::io::stdin().lines(), std::io::stdout().lock())? {
+                    crate::mcp::Ended::InputClosed => ExitCode::SUCCESS,
+                    crate::mcp::Ended::StoreMoved(moved) => ended_for_a_moved_store(moved),
+                },
+            );
         };
         let owner_session = owner.scope.server.clone();
         let span = tracing::info_span!("owner_session", owner_session);
@@ -788,6 +793,9 @@ impl Factory {
             }
         });
         let served = server.serve(lines, std::io::stdout().lock());
+        if let Ok(crate::mcp::Ended::StoreMoved(moved)) = served {
+            return Ok(ended_for_a_moved_store(moved));
+        }
         let stopped = server.stop_owner_jobs();
         served?;
         stopped?;
@@ -955,6 +963,7 @@ impl Factory {
             scope,
             instructions,
             taking,
+            started: Vec::new(),
         })
     }
 
@@ -1155,6 +1164,7 @@ impl Factory {
             let mut command = vec![exe.clone(), String::from("--state-dir"), state.clone()];
             command.extend(member_arguments(member, scoped, run));
             jobs::Request {
+                sandbox: None,
                 command,
                 dir: root.clone(),
                 env: passed_env.clone(),
@@ -1215,6 +1225,11 @@ fn member_arguments(member: lane::Member, scoped: bool, run: &tracker::Run) -> V
             String::from("--until-empty"),
         ],
     }
+}
+
+fn ended_for_a_moved_store(moved: store::Moved) -> ExitCode {
+    moved.log_the_end();
+    ExitCode::from(store::MOVED_EXIT)
 }
 
 fn awake(why: &str) -> os::Awake {

@@ -15,6 +15,7 @@ mod hand_off;
 mod issues;
 mod journal;
 mod keeper;
+mod keyed;
 mod land;
 mod lander;
 mod lander_of;
@@ -85,6 +86,7 @@ pub use crate::keeper::{
     DIES_FAST_WITHIN, FAST_DEATHS_TO_LEAVE_DOWN, KEEPER_ACTOR, Keeper, Kept, LANDER_SEAT, Launch,
     Member, MemberTag, STOPPED_AT_STOP_TIME, unit_scopes_to_land,
 };
+pub use crate::keyed::{HOME_PREFIX, KEY_ENCODING, KEYED_DIR, KEYED_TREE, Keyed};
 pub use crate::land::{LAND_ROUNDS, Landed, MOVED_WITHOUT_LANDING_CHECK, Refusal};
 pub use crate::lander::{
     Desk, Entry, LANDER_HOLDER, Lander, LanderSettled, Landing, land_queue, nothing_on_its_way,
@@ -329,6 +331,12 @@ enum Fence {
     Candidate(CandidateId),
 }
 
+impl From<store::Error> for Stop {
+    fn from(error: store::Error) -> Stop {
+        Stop::Broken(Error::Store(error))
+    }
+}
+
 impl From<Error> for Stop {
     fn from(error: Error) -> Stop {
         match error {
@@ -420,8 +428,10 @@ impl<'a> Cx<'a> {
         let Fence::Candidate(candidate) = self.fence else {
             return false;
         };
-        tracker::fence_candidate(self.store.sql(), self.unit.id, candidate)
-            .is_ok_and(|unit| unit.state == machines::unit::State::Recalling)
+        self.store.sql().is_ok_and(|conn| {
+            tracker::fence_candidate(conn, self.unit.id, candidate)
+                .is_ok_and(|unit| unit.state == machines::unit::State::Recalling)
+        })
     }
 
     fn fenced(&self, conn: &rusqlite::Connection) -> Result<Unit, Stop> {
@@ -437,7 +447,7 @@ impl<'a> Cx<'a> {
     }
 
     pub fn answers(&self) -> Result<Vec<tracker::Answer>, Stop> {
-        tracker::answers(self.store.sql(), self.unit.id)
+        tracker::answers(self.store.sql()?, self.unit.id)
             .map_err(|error| Stop::Broken(Error::Tracker(error)))
     }
 
@@ -488,7 +498,7 @@ pub fn base_tree(state_dir: &std::path::Path, unit: UnitId, attempt: u32) -> Pat
 }
 
 pub fn unit_branch(store: &Store, unit: UnitId) -> Result<String, Error> {
-    Ok(tracker::branch_of(store.sql(), unit)?)
+    Ok(tracker::branch_of(store.sql()?, unit)?)
 }
 
 pub const CANDIDATE_REFS: &str = "refs/wf/candidate/";

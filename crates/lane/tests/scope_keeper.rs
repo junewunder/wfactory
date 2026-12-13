@@ -35,6 +35,7 @@ fn factory_scopes() -> Scopes {
 fn launch_for(harness: &Harness) -> impl Fn(Member, &Run) -> Request + use<> {
     let (dir, output_dir) = (harness.root.clone(), harness.state_dir.join(lane::JOBS_DIR));
     move |member, _run| Request {
+        sandbox: None,
         command: vec![String::from("member"), member.to_string()],
         dir: dir.clone(),
         env: Default::default(),
@@ -211,7 +212,7 @@ fn a_scope_lander_that_dies_fast_twice_is_left_down_in_its_seat_named_by_its_sco
         harness.clock.advance(SignedDuration::from_mins(3));
         keep_once(&harness);
         assert!(
-            tracker::open_lane_waits(harness.store().sql())
+            tracker::open_lane_waits(harness.store().sql().unwrap())
                 .unwrap()
                 .is_empty(),
             "the keeper ends a dead scope lander's waits by its holder"

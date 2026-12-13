@@ -72,7 +72,7 @@ fn ask(tracker: &mut Tracker<'_>, name: &str, title: &str, second: i64) -> On {
 }
 
 fn wait_in_session(store: &mut Store, claim: &Claim, on: Vec<On>, second: i64) {
-    let on = tracker::resolve_wait(store.sql(), &on).unwrap();
+    let on = tracker::resolve_wait(store.sql().unwrap(), &on).unwrap();
     let input = serde_json::to_string(&WaitInput {
         on,
         wake_on_stalled: false,
@@ -80,7 +80,7 @@ fn wait_in_session(store: &mut Store, claim: &Claim, on: Vec<On>, second: i64) {
     })
     .unwrap();
     store
-        .sql()
+        .sql().unwrap()
         .execute(
             "INSERT INTO effect (unit, attempt, seq, kind, input, started_at) VALUES (?1, ?2, 0, 'wait', ?3, ?4)",
             rusqlite::params![claim.unit.id.0, claim.attempt, input, at(second).as_millisecond()],
@@ -100,7 +100,7 @@ fn ended_effect(
     result: &str,
     second: i64,
 ) {
-    let sql = store.sql();
+    let sql = store.sql().unwrap();
     let seq: i64 = sql
         .query_row(
             "SELECT coalesce(max(seq), 0) + 1 FROM effect WHERE unit = ?1 AND attempt = ?2",
@@ -152,7 +152,7 @@ fn hand_off_of(commit: &str) -> HandOff {
 }
 
 fn kinds(store: &Store, after: Cursor, second: i64) -> Vec<NewsKind> {
-    news(store.sql(), after, at(second), USAGE)
+    news(store.sql().unwrap(), after, at(second), USAGE)
         .unwrap()
         .items
         .iter()
@@ -175,13 +175,13 @@ fn a_stuck_unit_shows_every_unit_waiting_on_it_up_to_the_top() {
     let waiting = claim(&mut tracker, 5);
     assert_eq!(waiting.unit.id, top);
     wait_in_session(&mut store, &waiting, vec![On::Unit(needs)], 6);
-    let found = stuck_units(store.sql()).unwrap();
+    let found = stuck_units(store.sql().unwrap()).unwrap();
     assert_eq!(found.len(), 1);
     assert_eq!(
         (found[0].unit, found[0].why.as_str(), found[0].since),
         (stuck, "the grammar is ambiguous", at(2))
     );
-    let graph = WaitGraph::read(store.sql()).unwrap();
+    let graph = WaitGraph::read(store.sql().unwrap()).unwrap();
     assert_eq!(
         graph.above(Blocker::Unit(stuck)),
         [Above {
@@ -228,7 +228,7 @@ fn a_question_three_units_wait_on_is_told_once_and_counts_all_three() {
     let claimed = claim(&mut tracker, 4);
     assert_eq!(claimed.unit.id, session);
     wait_in_session(&mut store, &claimed, vec![key], 5);
-    let told = news(store.sql(), Cursor::START, at(6), USAGE).unwrap();
+    let told = news(store.sql().unwrap(), Cursor::START, at(6), USAGE).unwrap();
     let asked: Vec<_> = told
         .items
         .iter()
@@ -240,7 +240,7 @@ fn a_question_three_units_wait_on_is_told_once_and_counts_all_three() {
         asked[0].says,
         "q:deploy-key \"Which deploy key?\" is asked, and 3 units wait on it"
     );
-    let again = news(store.sql(), told.cursor, at(7), USAGE).unwrap();
+    let again = news(store.sql().unwrap(), told.cursor, at(7), USAGE).unwrap();
     assert!(again.items.is_empty(), "{:?}", again.items);
 }
 
@@ -251,14 +251,14 @@ fn the_same_cursor_twice_returns_the_same_news() {
     let mut tracker = Tracker::new(&mut store);
     let id = add(&mut tracker, "fix the parser", &[], 0);
     let claimed = claim(&mut tracker, 1);
-    let middle = Cursor::now(store.sql(), Cursor::START, at(1)).unwrap();
+    let middle = Cursor::now(store.sql().unwrap(), Cursor::START, at(1)).unwrap();
     Tracker::new(&mut store)
         .escalate(id, claimed.attempt, "stuck", at(2))
         .unwrap();
     let mut tracker = Tracker::new(&mut store);
     ask(&mut tracker, "which", "Which way?", 3);
-    let first = news(store.sql(), middle, at(4), USAGE).unwrap();
-    let second = news(store.sql(), middle, at(4), USAGE).unwrap();
+    let first = news(store.sql().unwrap(), middle, at(4), USAGE).unwrap();
+    let second = news(store.sql().unwrap(), middle, at(4), USAGE).unwrap();
     assert_eq!(first, second);
     assert_eq!(
         first.items.iter().map(|item| item.kind).collect::<Vec<_>>(),
@@ -387,7 +387,7 @@ fn every_kind_of_news_is_read_from_the_state_in_its_tier() {
     ask(&mut tracker, "which", "Which way?", 2003);
     let down = Runs::new(&mut store).down(true, at(2004)).unwrap();
     assert!(Runs::new(&mut store).close(&down, || at(2005)).unwrap());
-    let told = news(store.sql(), Cursor::START, at(2200), USAGE).unwrap();
+    let told = news(store.sql().unwrap(), Cursor::START, at(2200), USAGE).unwrap();
     let seen: Vec<(NewsKind, Tier)> = told
         .items
         .iter()
@@ -434,7 +434,7 @@ fn every_unit_left_waiting_on_the_owner_is_told_once_something_moved() {
     let free = add(&mut tracker, "rename the module", &[], 2);
     let claimed = claim(&mut tracker, 3);
     assert_eq!(claimed.unit.id, free);
-    let before = Cursor::now(store.sql(), Cursor::START, at(3)).unwrap();
+    let before = Cursor::now(store.sql().unwrap(), Cursor::START, at(3)).unwrap();
     assert!(!kinds(&store, Cursor::START, 4).contains(&NewsKind::AllWaitOnTheOwner));
     Tracker::new(&mut store)
         .finish(free, claimed.attempt, "", at(5))
@@ -443,7 +443,7 @@ fn every_unit_left_waiting_on_the_owner_is_told_once_something_moved() {
         kinds(&store, before, 6),
         [NewsKind::Finished, NewsKind::AllWaitOnTheOwner]
     );
-    let after = Cursor::now(store.sql(), before, at(6)).unwrap();
+    let after = Cursor::now(store.sql().unwrap(), before, at(6)).unwrap();
     assert!(
         kinds(&store, after, 7).is_empty(),
         "with nothing new it is not told again"
@@ -461,7 +461,7 @@ fn handed(tracker: &mut Tracker<'_>, title: &str, second: i64) -> (UnitId, track
 }
 
 fn breaks(store: &Store, after: Cursor, second: i64) -> Vec<(NewsKind, Option<String>)> {
-    news(store.sql(), after, at(second), USAGE)
+    news(store.sql().unwrap(), after, at(second), USAGE)
         .unwrap()
         .items
         .into_iter()
@@ -485,7 +485,10 @@ fn a_second_break_after_a_mend_is_told_though_the_same_candidate_meets_it() {
     Tracker::new(&mut store)
         .put_back_on_broken_base(waiting, candidate, "t1", "broken at t1", at(1))
         .unwrap();
-    assert_eq!(tracker::broken_branch(store.sql()).unwrap()[0].commit, "t1");
+    assert_eq!(
+        tracker::broken_branch(store.sql().unwrap()).unwrap()[0].commit,
+        "t1"
+    );
     let mut tracker = Tracker::new(&mut store);
     let taken = tracker
         .take(at(2), None, &LanderTakes::Every)
@@ -494,7 +497,9 @@ fn a_second_break_after_a_mend_is_told_though_the_same_candidate_meets_it() {
     assert_eq!(taken.unit.id, fix);
     tracker.land(fix, fix_candidate, "t2", at(2)).unwrap();
     assert!(
-        tracker::broken_branch(store.sql()).unwrap().is_empty(),
+        tracker::broken_branch(store.sql().unwrap())
+            .unwrap()
+            .is_empty(),
         "status says the branch is mended once a landing passes, as news does"
     );
     let mut tracker = Tracker::new(&mut store);
@@ -514,7 +519,10 @@ fn a_second_break_after_a_mend_is_told_though_the_same_candidate_meets_it() {
             (NewsKind::BranchBroken, Some(String::from("t3"))),
         ]
     );
-    assert_eq!(tracker::broken_branch(store.sql()).unwrap()[0].commit, "t3");
+    assert_eq!(
+        tracker::broken_branch(store.sql().unwrap()).unwrap()[0].commit,
+        "t3"
+    );
 }
 
 #[test]
@@ -530,7 +538,7 @@ fn an_ordinary_put_back_is_not_a_break_and_does_not_hide_a_later_one() {
     tracker
         .put_back_not_counted(id, candidate, &format!("{USAGE} while it landed"), at(1))
         .unwrap();
-    let first = news(store.sql(), Cursor::START, at(20), USAGE).unwrap();
+    let first = news(store.sql().unwrap(), Cursor::START, at(20), USAGE).unwrap();
     assert_eq!(
         first.items.iter().map(|item| item.kind).collect::<Vec<_>>(),
         [NewsKind::UsageLimit]
@@ -569,7 +577,7 @@ fn a_unit_landed_through_its_pull_request_is_landed_not_finished() {
     Tracker::new(&mut store)
         .finish(id, claimed.attempt, "landed def456", at(3))
         .unwrap();
-    let told = news(store.sql(), Cursor::START, at(20), USAGE).unwrap();
+    let told = news(store.sql().unwrap(), Cursor::START, at(20), USAGE).unwrap();
     assert_eq!(
         told.items
             .iter()
@@ -577,7 +585,7 @@ fn a_unit_landed_through_its_pull_request_is_landed_not_finished() {
             .collect::<Vec<_>>(),
         [(NewsKind::Landed, Some("def456"))]
     );
-    let landed = tracker::landed_since(store.sql(), at(0)).unwrap();
+    let landed = tracker::landed_since(store.sql().unwrap(), at(0)).unwrap();
     assert_eq!(
         (landed[0].unit, landed[0].commit.as_deref()),
         (id, Some("def456"))
@@ -610,7 +618,7 @@ fn news_read_in_two_windows_is_the_news_read_in_one() {
     Runs::new(&mut store)
         .leave_down(run.id, 1, "it died twice", || at(3))
         .unwrap();
-    let split = news(store.sql(), Cursor::START, at(4), USAGE).unwrap();
+    let split = news(store.sql().unwrap(), Cursor::START, at(4), USAGE).unwrap();
     assert!(
         split
             .items
@@ -627,8 +635,8 @@ fn news_read_in_two_windows_is_the_news_read_in_one() {
     tracker
         .escalate(second, claimed.attempt, "two", at(6))
         .unwrap();
-    let rest = news(store.sql(), split.cursor, at(200), USAGE).unwrap();
-    let whole = news(store.sql(), Cursor::START, at(200), USAGE).unwrap();
+    let rest = news(store.sql().unwrap(), split.cursor, at(200), USAGE).unwrap();
+    let whole = news(store.sql().unwrap(), Cursor::START, at(200), USAGE).unwrap();
     let told = |items: Vec<tracker::NewsItem>| {
         items
             .into_iter()
@@ -671,8 +679,8 @@ fn a_cursor_before_a_time_starts_news_at_that_time() {
         .escalate(new, claimed.attempt, "after", at(10))
         .unwrap();
     ask(&mut tracker, "new-question", "New?", 11);
-    let from = Cursor::before(store.sql(), at(10)).unwrap();
-    let told = news(store.sql(), from, at(12), USAGE).unwrap();
+    let from = Cursor::before(store.sql().unwrap(), at(10)).unwrap();
+    let told = news(store.sql().unwrap(), from, at(12), USAGE).unwrap();
     assert_eq!(
         told.items
             .iter()
@@ -702,7 +710,7 @@ fn a_unit_reached_two_ways_is_counted_once_under_its_blocker() {
     let left = add(&mut tracker, "left", &[On::Unit(bottom)], 1);
     let right = add(&mut tracker, "right", &[On::Unit(bottom)], 1);
     add(&mut tracker, "top", &[On::Unit(left), On::Unit(right)], 2);
-    let graph = WaitGraph::read(store.sql()).unwrap();
+    let graph = WaitGraph::read(store.sql().unwrap()).unwrap();
     assert_eq!(graph.count_above(Blocker::Unit(bottom)), 3);
 }
 
@@ -735,7 +743,9 @@ fn a_put_back_reads_only_the_rebase_of_its_own_take() {
         .put_back(waiting, candidate, &json!({}), "the fetch failed", at(3))
         .unwrap();
     assert!(
-        tracker::broken_branch(store.sql()).unwrap().is_empty(),
+        tracker::broken_branch(store.sql().unwrap())
+            .unwrap()
+            .is_empty(),
         "a put-back before its own rebase is not the old break again"
     );
     assert_eq!(
@@ -772,13 +782,14 @@ fn a_left_down_lander_is_named_by_its_holder_so_a_scope_lander_by_its_scope() {
             .leave_down(run.id, seat, "it died twice", || at(second))
             .unwrap();
     }
-    let told: Vec<(Option<String>, String)> = news(store.sql(), Cursor::START, at(200), USAGE)
-        .unwrap()
-        .items
-        .into_iter()
-        .filter(|item| item.kind == NewsKind::LaneLeftDown)
-        .map(|item| (item.lane, item.says))
-        .collect();
+    let told: Vec<(Option<String>, String)> =
+        news(store.sql().unwrap(), Cursor::START, at(200), USAGE)
+            .unwrap()
+            .items
+            .into_iter()
+            .filter(|item| item.kind == NewsKind::LaneLeftDown)
+            .map(|item| (item.lane, item.says))
+            .collect();
     assert_eq!(
         told,
         [

@@ -41,36 +41,36 @@ fn issue(number: u64) -> Outside {
 fn a_store_unit_is_named_by_the_store_tag_and_its_number() {
     let dir = tempfile::tempdir().unwrap();
     let mut store = store_at(&dir, "state.db");
-    let tag = branch_tag(store.sql()).unwrap();
+    let tag = branch_tag(store.sql().unwrap()).unwrap();
     assert_eq!(tag.len(), usize::try_from(BRANCH_TAG_BYTES * 2).unwrap());
     assert!(tag.bytes().all(|byte| byte.is_ascii_hexdigit()));
     let id = Tracker::new(&mut store)
         .add("Plain", "", "unit", at(0))
         .unwrap();
     assert_eq!(
-        branch_of(store.sql(), id).unwrap(),
+        branch_of(store.sql().unwrap(), id).unwrap(),
         format!("wf/unit-{tag}-{id}")
     );
     let other = store_at(&dir, "other.db");
-    assert_ne!(branch_tag(other.sql()).unwrap(), tag);
+    assert_ne!(branch_tag(other.sql().unwrap()).unwrap(), tag);
 }
 
 #[test]
 fn only_a_key_claim_outside_holds_names_a_branch() {
     let dir = tempfile::tempdir().unwrap();
     let mut store = store_at(&dir, "state.db");
-    let tag = branch_tag(store.sql()).unwrap();
+    let tag = branch_tag(store.sql().unwrap()).unwrap();
     let claim = claimed(
         Tracker::new(&mut store)
             .claim_outside("lane-1", TTL, at(0), &[issue(12)])
             .unwrap(),
     );
     assert_eq!(
-        branch_of(store.sql(), claim.unit.id).unwrap(),
+        branch_of(store.sql().unwrap(), claim.unit.id).unwrap(),
         "wf/github-owner-repo-12"
     );
     let child = file_child(
-        store.sql(),
+        store.sql().unwrap(),
         claim.unit.id,
         &AddUnitInput {
             key: String::from("github:OWNER/REPO#12"),
@@ -88,7 +88,7 @@ fn only_a_key_claim_outside_holds_names_a_branch() {
     .unwrap()
     .unit;
     assert_eq!(
-        branch_of(store.sql(), child).unwrap(),
+        branch_of(store.sql().unwrap(), child).unwrap(),
         format!("wf/unit-{tag}-{child}")
     );
     let ensured = match Tracker::new(&mut store)
@@ -107,7 +107,7 @@ fn only_a_key_claim_outside_holds_names_a_branch() {
         tracker::Ensured::Exists(unit) => panic!("expected a new unit, got {}", unit.id),
     };
     assert_eq!(
-        branch_of(store.sql(), ensured).unwrap(),
+        branch_of(store.sql().unwrap(), ensured).unwrap(),
         format!("wf/unit-{tag}-{ensured}")
     );
 }
@@ -135,10 +135,13 @@ fn a_key_taken_again_after_a_drop_names_the_same_branch_and_the_newest_unit_owns
             .unwrap(),
     );
     assert_ne!(first.unit.id, second.unit.id);
-    let name = branch_of(store.sql(), second.unit.id).unwrap();
-    assert_eq!(branch_of(store.sql(), first.unit.id).unwrap(), name);
+    let name = branch_of(store.sql().unwrap(), second.unit.id).unwrap();
     assert_eq!(
-        branch_owners(store.sql()).unwrap().get(&name),
+        branch_of(store.sql().unwrap(), first.unit.id).unwrap(),
+        name
+    );
+    assert_eq!(
+        branch_owners(store.sql().unwrap()).unwrap().get(&name),
         Some(&second.unit.id)
     );
 }
@@ -152,6 +155,7 @@ fn a_unit_keeps_the_branch_name_it_was_added_with() {
         .unwrap();
     let refused = store
         .sql()
+        .unwrap()
         .execute(
             "UPDATE branch SET name = 'wf/other' WHERE unit = ?1",
             [id.0],

@@ -147,7 +147,7 @@ impl<'store> Tracker<'store> {
         let too_long = json!(self.too_long).to_string();
         let rows: Vec<UnitRow> = self
             .store
-            .sql()
+            .sql()?
             .prepare(&format!(
                 "SELECT {UNIT_COLUMNS} FROM unit WHERE {CLAIMABLE} AND {TAKEN} AND {FITS} AND {UNFENCED_UNDER} ORDER BY {QUEUE_ORDER}"
             ))?
@@ -582,7 +582,7 @@ impl<'store> Tracker<'store> {
     }
 
     pub fn landing(&self, takes: &LanderTakes) -> Result<Vec<Taken>, Error> {
-        let conn = self.store.sql();
+        let conn = self.store.sql()?;
         let takes = takes.params();
         let rows: Vec<UnitRow> = conn
             .prepare(&format!(
@@ -777,7 +777,7 @@ impl<'store> Tracker<'store> {
         let takes = takes.params();
         let bases = self
             .store
-            .sql()
+            .sql()?
             .prepare(&format!(
                 "SELECT DISTINCT candidate.broken_base FROM unit JOIN candidate ON candidate.id = unit.candidate
                  WHERE unit.state = 'ready_to_land' AND candidate.broken_base IS NOT NULL AND {TAKES}
@@ -811,10 +811,10 @@ impl<'store> Tracker<'store> {
     }
 
     pub fn candidates(&self, id: UnitId) -> Result<Vec<Candidate>, Error> {
-        load(self.store.sql(), id)?;
+        load(self.store.sql()?, id)?;
         let rows: Vec<CandidateRow> = self
             .store
-            .sql()
+            .sql()?
             .prepare(&format!(
                 "SELECT {CANDIDATE_COLUMNS} FROM candidate WHERE unit = ?1 ORDER BY id"
             ))?
@@ -877,7 +877,7 @@ impl<'store> Tracker<'store> {
         let state = state.map(|state| state.to_string());
         let rows: Vec<UnitRow> = self
             .store
-            .sql()
+            .sql()?
             .prepare(&format!(
                 "SELECT {UNIT_COLUMNS} FROM unit WHERE (:state IS NULL OR state = :state) AND {TAKEN} ORDER BY {QUEUE_ORDER}"
             ))?
@@ -893,7 +893,7 @@ impl<'store> Tracker<'store> {
         let (only, not) = label_params(&self.labels);
         let rows: Vec<UnitRow> = self
             .store
-            .sql()
+            .sql()?
             .prepare(&format!(
                 "SELECT {UNIT_COLUMNS} FROM unit WHERE state = 'claimed' AND holder = :holder AND {TAKEN} ORDER BY id"
             ))?
@@ -914,7 +914,7 @@ impl<'store> Tracker<'store> {
     }
 
     pub fn show(&self, id: UnitId) -> Result<(Unit, Vec<Transition>), Error> {
-        let unit = load(self.store.sql(), id)?;
+        let unit = load(self.store.sql()?, id)?;
         let transitions = self
             .store
             .transitions(State::NAME, id.0)?

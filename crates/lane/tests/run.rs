@@ -8,11 +8,106 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use jiff::SignedDuration;
 use lane::{Clock, Cx, Outcome, Said, Settle, Stop, Verdict};
 use machines::unit::State;
+use os::Observed;
 use support::{
     GREETING, Harness, SessionPlan, ask, captured, effects, exited, fix_and_check, greeting_checks,
     starts_of,
 };
 use tracker::{Tracker, Unit};
+
+#[test]
+fn a_settle_that_could_not_be_written_leaves_the_work_tree_and_the_session_as_they_were() {
+    let harness = Harness::new();
+    let claim = harness.claim("fix the greeting");
+    harness.plan(SessionPlan {
+        then: vec![Observed::Running { pid: 5 }],
+        ..SessionPlan::done("hello, world")
+    });
+    let db = harness.db.clone();
+    let move_to = move |version: i64| {
+        rusqlite::Connection::open(&db)
+            .unwrap()
+            .pragma_update(None, "user_version", version)
+            .unwrap();
+    };
+    let moves = move_to.clone();
+    harness
+        .clock
+        .on_sleep(move |_| moves(store::SCHEMA_VERSION + 1));
+    let mut store = harness.store().reporting_moves();
+    let settled = lane::run(
+        &mut harness.setup(&mut store, &harness.worker),
+        fix_and_check,
+        &claim,
+    );
+    harness.clock.clear_on_sleep();
+    let not_written = settled.wrote.as_ref().unwrap_err().to_string();
+    assert!(
+        not_written.contains("moved to schema version"),
+        "{not_written}"
+    );
+    assert!(
+        matches!(settled.settle, Settle::Release { .. }),
+        "{settled:?}"
+    );
+    move_to(store::SCHEMA_VERSION);
+    let tree = lane::work_tree(&harness.state_dir, claim.unit.id, claim.attempt);
+    assert!(
+        tree.join(GREETING).exists(),
+        "{} was removed",
+        tree.display()
+    );
+    assert!(
+        !support::git(&harness.root, &["branch", "--list", &harness.branch(1)]).is_empty(),
+        "the unit's branch is kept"
+    );
+    let unit = harness.unit(&claim);
+    assert_eq!(
+        (unit.state, unit.attempt),
+        (State::Claimed, claim.attempt),
+        "the release was not written, so the unit is still claimed"
+    );
+}
+
+#[test]
+fn a_release_refused_by_an_ordinary_store_error_leaves_the_work_tree_branch_and_claim() {
+    let harness = Harness::new();
+    let claim = harness.claim("fix the greeting");
+    harness.plan(SessionPlan::done("hello, world"));
+    harness
+        .sql()
+        .execute_batch(
+            "CREATE TRIGGER refuse_the_release BEFORE UPDATE OF state ON unit WHEN NEW.state = 'queued'
+             BEGIN SELECT RAISE(ABORT, 'this test refuses the release'); END;",
+        )
+        .unwrap();
+    let mut store = harness.store();
+    let settled = lane::run(
+        &mut harness.setup(&mut store, &harness.worker),
+        support::fix_and_hand_back,
+        &claim,
+    );
+    assert!(
+        matches!(settled.settle, Settle::Release { .. }),
+        "{settled:?}"
+    );
+    let not_written = settled.wrote.as_ref().unwrap_err().to_string();
+    assert!(
+        not_written.contains("this test refuses the release"),
+        "{not_written}"
+    );
+    let tree = lane::work_tree(&harness.state_dir, claim.unit.id, claim.attempt);
+    assert!(
+        tree.join(GREETING).exists(),
+        "{} was removed",
+        tree.display()
+    );
+    assert!(
+        !support::git(&harness.root, &["branch", "--list", &harness.branch(1)]).is_empty(),
+        "the unit's branch is kept"
+    );
+    assert_eq!(harness.unit(&claim).state, State::Claimed);
+}
 
 #[test]
 fn a_session_then_a_passing_check_lands_the_sessions_edit_as_wf() {

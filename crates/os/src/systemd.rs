@@ -2,6 +2,7 @@ use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use crate::fence::{Host, fence_refusal, fenced_command};
 use crate::memory::{MEMINFO, read_meminfo};
 use crate::promised::{
     ADMISSION_LOCK, ADMISSION_WAIT, JOB_PREFIX, PROMISE_ENV, PROMISED_PROPERTIES, parse_promised,
@@ -26,6 +27,15 @@ const UNLOAD_POLL: Duration = Duration::from_millis(50);
 const UNLOAD_LOOKS: u32 = 10;
 
 pub const STOP_TIMED_OUT_KILLS: &str = "WatchdogSignal=SIGKILL";
+
+pub const SANDBOX_PROPERTIES: [&str; 4] = [
+    "PrivateUsers=yes",
+    "PrivateTmp=yes",
+    "PrivateNetwork=yes",
+    "PrivateIPC=yes",
+];
+
+pub const SETUP_EXIT_CODES: std::ops::RangeInclusive<i32> = 200..=245;
 
 #[derive(Debug, Clone)]
 pub struct Systemd {
@@ -209,7 +219,11 @@ fn refusal(what: &str, ran: &Ran) -> String {
     format!("{what} failed with {code}: {}", ran.stderr.trim())
 }
 
-pub fn start_args(spec: &JobSpec) -> Vec<OsString> {
+fn quoted(path: &Path) -> String {
+    format!("\"{}\"", path.to_string_lossy())
+}
+
+pub fn start_args(spec: &JobSpec, host: &Host) -> Vec<OsString> {
     let mut args: Vec<OsString> = ["--user", "--unit", spec.name.as_str(), "--quiet"]
         .into_iter()
         .map(OsString::from)
@@ -219,7 +233,7 @@ pub fn start_args(spec: &JobSpec) -> Vec<OsString> {
     let own = spec
         .env
         .iter()
-        .filter(|(key, _)| !PROMISE_ENV.contains(&key.as_str()));
+        .filter(|(key, _)| spec.sandbox.is_none() && !PROMISE_ENV.contains(&key.as_str()));
     for (key, value) in own.chain(promise_env.iter().map(|(key, value)| (key, value))) {
         args.push(OsString::from("-E"));
         args.push(OsString::from(format!("{key}={value}")));
@@ -246,9 +260,32 @@ pub fn start_args(spec: &JobSpec) -> Vec<OsString> {
             limit.as_millis()
         )));
     }
+    if let Some(sandbox) = &spec.sandbox {
+        for fixed in SANDBOX_PROPERTIES {
+            property(OsString::from(fixed));
+        }
+        for path in sandbox.hidden.iter().chain(&host.hidden) {
+            property(OsString::from(format!(
+                "TemporaryFileSystem={}",
+                quoted(path)
+            )));
+        }
+        for path in &sandbox.writable {
+            property(OsString::from(format!("BindPaths={}", quoted(path))));
+        }
+        for path in &sandbox.read_only {
+            property(OsString::from(format!(
+                "BindReadOnlyPaths={}",
+                quoted(path)
+            )));
+        }
+    }
     args.push(OsString::from("--expand-environment=no"));
     args.push(OsString::from("--"));
-    args.extend(spec.command.iter().map(OsString::from));
+    match spec.sandbox {
+        Some(_) => args.extend(fenced_command(spec, host).into_iter().map(OsString::from)),
+        None => args.extend(spec.command.iter().map(OsString::from)),
+    }
     args
 }
 
@@ -263,10 +300,28 @@ impl Os for Systemd {
         if spec.command.is_empty() {
             return Err(StartError::EmptyCommand(spec.name.clone()));
         }
-        let ran = run(&self.systemd_run, &start_args(spec), self.limit)
+        if let Some(why) = fence_refusal(spec) {
+            return Err(StartError::SandboxRefused {
+                name: spec.name.clone(),
+                message: why,
+            });
+        }
+        let host = match spec.sandbox {
+            Some(_) => Host::here().map_err(|why| StartError::SandboxRefused {
+                name: spec.name.clone(),
+                message: why,
+            })?,
+            None => Host::unfenced(),
+        };
+        let ran = run(&self.systemd_run, &start_args(spec, &host), self.limit)
             .map_err(|error| Unreachable { why: error.why() })?;
         if ran.succeeded() {
             Ok(())
+        } else if spec.sandbox.is_some() {
+            Err(StartError::SandboxRefused {
+                name: spec.name.clone(),
+                message: refusal("systemd-run", &ran),
+            })
         } else {
             Err(StartError::Refused {
                 name: spec.name.clone(),
@@ -444,7 +499,7 @@ mod tests {
     use std::time::Duration;
 
     use super::start_args;
-    use crate::{JobName, JobSpec};
+    use crate::{Host, JobName, JobSpec, Sandbox, fence_refusal};
 
     #[test]
     fn start_keeps_the_result_caps_memory_carries_its_promise_and_passes_dollars_through() {
@@ -473,8 +528,9 @@ mod tests {
             slots: vec![String::from("heavy"), String::from("gpu")],
             stop_timeout: Duration::from_millis(1500),
             time_limit: Some(Duration::from_secs(90)),
+            sandbox: None,
         };
-        let args: Vec<String> = start_args(&spec)
+        let args: Vec<String> = start_args(&spec, &Host::unfenced())
             .into_iter()
             .map(|arg| arg.into_string().unwrap())
             .collect();
@@ -520,5 +576,144 @@ mod tests {
             ]
         );
         assert!(!args.contains(&String::from("--collect")));
+    }
+
+    fn fenced_spec() -> JobSpec {
+        JobSpec {
+            name: JobName::new("wf-2").unwrap(),
+            command: vec![String::from("make"), String::from("all")],
+            dir: PathBuf::from("/state/keyed/lane/tree"),
+            env: BTreeMap::from([(String::from("PATH"), String::from("/usr/bin"))]),
+            output: PathBuf::from("/state/jobs/2.out"),
+            memory_max: None,
+            memory_needed: Some(1024),
+            memory_earlier_peak: None,
+            slots: vec![String::from("heavy")],
+            stop_timeout: Duration::from_secs(1),
+            time_limit: None,
+            launched_at: jiff::Timestamp::UNIX_EPOCH,
+            sandbox: Some(Sandbox {
+                hidden: vec![PathBuf::from("/home/someone"), PathBuf::from("/state")],
+                writable: vec![PathBuf::from("/state/keyed/lane/tree")],
+                read_only: vec![PathBuf::from("/home/someone/a tool")],
+            }),
+        }
+    }
+
+    fn host() -> Host {
+        Host {
+            network: String::from("net:[1]"),
+            hidden: vec![PathBuf::from("/run/user/1"), PathBuf::from("/dev/shm")],
+        }
+    }
+
+    #[test]
+    fn a_sandboxed_start_hides_and_binds_its_paths_quoted_and_has_no_network_ipc_or_shared_tmp() {
+        let args: Vec<String> = start_args(&fenced_spec(), &host())
+            .into_iter()
+            .map(|arg| arg.into_string().unwrap())
+            .collect();
+        let properties: Vec<&str> = args
+            .windows(2)
+            .filter(|pair| pair[0] == "-p")
+            .map(|pair| pair[1].as_str())
+            .collect();
+        for wanted in [
+            "PrivateUsers=yes",
+            "PrivateTmp=yes",
+            "PrivateNetwork=yes",
+            "PrivateIPC=yes",
+            "TemporaryFileSystem=\"/home/someone\"",
+            "TemporaryFileSystem=\"/state\"",
+            "TemporaryFileSystem=\"/run/user/1\"",
+            "TemporaryFileSystem=\"/dev/shm\"",
+            "BindPaths=\"/state/keyed/lane/tree\"",
+            "BindReadOnlyPaths=\"/home/someone/a tool\"",
+        ] {
+            assert!(properties.contains(&wanted), "{wanted} in {properties:?}");
+        }
+    }
+
+    #[test]
+    fn a_fenced_command_gets_only_the_passed_environment_through_env_i_behind_the_network_guard() {
+        let args: Vec<String> = start_args(&fenced_spec(), &host())
+            .into_iter()
+            .map(|arg| arg.into_string().unwrap())
+            .collect();
+        let set: Vec<&str> = args
+            .windows(2)
+            .filter(|pair| pair[0] == "-E")
+            .map(|pair| pair[1].as_str())
+            .collect();
+        assert_eq!(
+            set,
+            [
+                "WF_MEMORY_NEEDED=1024",
+                "WF_LAUNCHED_AT=0",
+                "WF_SLOTS=heavy"
+            ]
+        );
+        let command = &args[args.iter().position(|arg| arg == "--").unwrap() + 1..];
+        assert_eq!(
+            command,
+            [
+                "sh",
+                "-c",
+                crate::OWN_NETWORK_GUARD,
+                "net:[1]",
+                "env",
+                "-i",
+                "--",
+                "PATH=/usr/bin",
+                "make",
+                "all",
+            ]
+        );
+    }
+
+    #[test]
+    fn a_fenced_job_whose_environment_names_a_promise_variable_or_whose_program_holds_an_equals_sign_is_refused_by_name()
+     {
+        let mut promised = fenced_spec();
+        promised
+            .env
+            .insert(String::from("WF_SLOTS"), String::from("mine"));
+        let why = fence_refusal(&promised).unwrap();
+        assert!(why.contains("WF_SLOTS"), "{why}");
+        let equals = JobSpec {
+            command: vec![String::from("a=b")],
+            ..fenced_spec()
+        };
+        let why = fence_refusal(&equals).unwrap();
+        assert!(why.contains("a=b"), "{why}");
+        assert_eq!(fence_refusal(&fenced_spec()), None);
+        let unfenced = JobSpec {
+            sandbox: None,
+            ..promised
+        };
+        assert_eq!(fence_refusal(&unfenced), None);
+    }
+
+    #[test]
+    fn a_sandbox_path_systemd_cannot_take_is_refused_by_name() {
+        let spec = JobSpec {
+            sandbox: Some(Sandbox {
+                hidden: vec![PathBuf::from("/home/someone")],
+                writable: vec![PathBuf::from("/state/a:b")],
+                read_only: Vec::new(),
+            }),
+            ..fenced_spec()
+        };
+        let why = fence_refusal(&spec).unwrap();
+        assert!(why.contains("/state/a:b"), "{why}");
+        let relative = JobSpec {
+            sandbox: Some(Sandbox {
+                hidden: vec![PathBuf::from("home")],
+                writable: Vec::new(),
+                read_only: Vec::new(),
+            }),
+            ..fenced_spec()
+        };
+        assert!(fence_refusal(&relative).is_some());
     }
 }

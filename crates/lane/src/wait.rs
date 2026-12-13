@@ -27,6 +27,7 @@ pub struct Launch<'r> {
     pub memory_max: Option<u64>,
     pub memory_needed: Option<u64>,
     pub slots: Vec<String>,
+    pub sandbox: Option<os::Sandbox>,
 }
 
 #[derive(Clone, Copy)]
@@ -119,6 +120,36 @@ impl Cx<'_> {
             .map_err(Error::from)?)
     }
 
+    pub(crate) fn wait_out_jobs_in(&mut self, dir: &Path) -> Result<(), Stop> {
+        loop {
+            let now = self.clock.now();
+            let mut jobs = Jobs::new(self.store, self.os);
+            let mut not_ended = Vec::new();
+            for job in jobs.list(None).map_err(Error::from)? {
+                if job.state.is_final() || job.spec.dir != dir {
+                    continue;
+                }
+                let job = jobs.observe(job.id, now).map_err(Error::from)?;
+                if !job.state.is_final() {
+                    not_ended.push(job.id.0);
+                }
+            }
+            if not_ended.is_empty() {
+                return Ok(());
+            }
+            tracing::info!(
+                name: "check.tree_in_use",
+                unit = self.unit.id.0,
+                attempt = self.attempt,
+                tree = %dir.display(),
+                jobs = format!("{not_ended:?}"),
+                "check.tree_in_use"
+            );
+            self.keep_lease(now)?;
+            self.clock.sleep(self.settings.poll);
+        }
+    }
+
     pub(crate) fn launch(&mut self, seq: u32, launch: Launch<'_>) -> Result<Job, Stop> {
         self.launch_within(seq, launch, None)
     }
@@ -138,6 +169,7 @@ impl Cx<'_> {
         let mut env = self.passed_env.clone();
         env.extend(launch.env);
         let request = Request {
+            sandbox: launch.sandbox,
             command: launch.command,
             dir: launch.dir.to_path_buf(),
             env,
@@ -259,7 +291,7 @@ impl Cx<'_> {
                 .map_err(Error::from)?;
             if job.state.is_final() {
                 timed_out = timed_out
-                    || jobs::stopped_past_limit(self.store.sql(), id)
+                    || jobs::stopped_past_limit(self.store.sql()?, id)
                         .map_err(Error::from)?
                         .is_some();
                 if let Some(watch) = session {
@@ -306,7 +338,7 @@ impl Cx<'_> {
                         self.settings.submit_grace
                     );
                     crate::submit::act_on_submission(
-                        self.store.sql(),
+                        self.store.sql()?,
                         (self.unit.id, self.attempt, watch.effect),
                         crate::submit::ActedOn::GraceStop,
                     )
@@ -426,7 +458,7 @@ impl Cx<'_> {
     fn submitted_at(&self, effect: i64) -> Result<Option<jiff::Timestamp>, Error> {
         let at: Option<i64> = self
             .store
-            .sql()
+            .sql()?
             .query_row(
                 "SELECT at FROM submission WHERE effect = ?1",
                 params![effect],
@@ -444,7 +476,7 @@ impl Cx<'_> {
     }
 
     fn keep_lease(&mut self, now: jiff::Timestamp) -> Result<(), Stop> {
-        let unit = self.fenced(self.store.sql())?;
+        let unit = self.fenced(self.store.sql()?)?;
         if unit.state != machines::unit::State::Claimed {
             return Ok(());
         }

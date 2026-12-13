@@ -74,6 +74,7 @@ impl Cx<'_> {
                 None => cx.launch_within(
                     in_flight.seq,
                     Launch {
+                        sandbox: None,
                         command: run.command.clone(),
                         dir: &workspace.path,
                         env: cx.whose_job(),
@@ -111,7 +112,7 @@ struct StartedJob {
 
 fn started_jobs(store: &store::Store, of: Option<(UnitId, u32)>) -> Result<Vec<StartedJob>, Error> {
     let live: Vec<(i64, String)> = store
-        .sql()
+        .sql()?
         .prepare("SELECT id, tag FROM job WHERE ended_at IS NULL AND tag IS NOT NULL ORDER BY id")?
         .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
         .collect::<Result<_, _>>()?;
@@ -121,7 +122,7 @@ fn started_jobs(store: &store::Store, of: Option<(UnitId, u32)>) -> Result<Vec<S
             if of.is_some_and(|of| of != (of_session.unit, of_session.attempt)) {
                 continue;
             }
-            let Some(run) = may_start_of(store.sql(), of_session.effect)?
+            let Some(run) = may_start_of(store.sql()?, of_session.effect)?
                 .into_iter()
                 .nth(of_session.offered)
             else {
@@ -142,7 +143,7 @@ fn started_jobs(store: &store::Store, of: Option<(UnitId, u32)>) -> Result<Vec<S
             continue;
         }
         let input: Option<(i64, String)> = store
-            .sql()
+            .sql()?
             .query_row(
                 "SELECT id, input FROM effect WHERE unit = ?1 AND attempt = ?2 AND seq = ?3 AND kind = ?4",
                 params![step.unit.0, step.attempt, step.seq, START_STEP],

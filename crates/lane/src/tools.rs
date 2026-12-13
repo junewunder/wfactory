@@ -11,14 +11,18 @@ use rusqlite::{OptionalExtension, params};
 use store::Store;
 use tracker::{Unit, UnitId};
 
-use crate::check::{Judged, RunCheck, output_tail, verdict_of};
+use crate::check::{Judged, RunCheck, fenced_verdict, output_tail, verdict_of};
 use crate::clock::{Clock, Stopwatch};
 use crate::command::Run;
+use crate::git::Git;
+use crate::keyed::{
+    Keyed, KeyedPlace, Unreplaced, Walls, checkouts_of, remove_place_tree, sandbox_of,
+};
 use crate::review::ReviewStep;
 use crate::session::{Ask, WF_ATTEMPT, WF_STATE_DIR, WF_UNIT};
 use crate::submit::Submitter;
 use crate::work::CheckRunTag;
-use crate::{Error, JOBS_DIR, work_tree};
+use crate::{DEFAULT_GIT_LIMIT, Error, JOBS_DIR, LANDER_HOLDER, Prepare, PrepareTree, work_tree};
 
 pub const TOOLS_SERVER: &str = "wf";
 pub const SUBMIT_TOOL: &str = "submit";
@@ -57,6 +61,11 @@ pub fn past_its_limit(time_limit: SignedDuration) -> String {
     format!("ran past its limit of {time_limit:#}")
 }
 
+pub(crate) struct OwnTree {
+    tree: PathBuf,
+    sandbox: os::Sandbox,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SessionScope {
     pub submitter: Submitter,
@@ -75,7 +84,7 @@ pub fn session_scope(
     effect: i64,
 ) -> Result<SessionScope, Error> {
     let found: Option<(String, String)> = store
-        .sql()
+        .sql()?
         .query_row(
             "SELECT kind, input FROM effect WHERE id = ?1 AND unit = ?2 AND attempt = ?3 AND kind IN ('session', 'review') AND result IS NULL",
             params![effect, unit.0, attempt],
@@ -95,7 +104,7 @@ pub fn session_scope(
             .map_err(|_| corrupt())?
             .as_ask(),
     };
-    let unit = fence_step(store.sql(), unit, attempt)?;
+    let unit = fence_step(store.sql()?, unit, attempt)?;
     let workspace = match unit.state {
         machines::unit::State::Landing => crate::landing_tree(state_dir, unit.id, attempt),
         _ => work_tree(state_dir, unit.id, attempt),
@@ -132,6 +141,7 @@ pub struct CheckRunner<'a> {
     pub stop_timeout: Duration,
     pub poll: SignedDuration,
     pub room_poll: SignedDuration,
+    pub prepare: Option<Prepare>,
 }
 
 impl CheckRunner<'_> {
@@ -355,7 +365,26 @@ impl SessionScope {
                     check: index,
                     run: last_run + 1,
                 };
-                match self.start_run(runner, &Run::from(check), tag.to_string(), budget)? {
+                let own_tree = match &check.keyed {
+                    Some(keyed) => {
+                        if let Some(still) = runs_not_ended(runner, &prefix, budget)? {
+                            let answer = running(runner, check, &still, unanswered)?;
+                            let answer = self.answered(answer, unanswered);
+                            unanswered.open.remove(&still.id);
+                            unanswered.ran.remove(&still.id);
+                            return Ok(answer);
+                        }
+                        Some(self.keyed_tree(runner, &tag, keyed)?)
+                    }
+                    None => None,
+                };
+                match self.start_run(
+                    runner,
+                    &Run::from(check),
+                    tag.to_string(),
+                    budget,
+                    own_tree,
+                )? {
                     Ok(job) => job,
                     Err(no_room) => {
                         return Ok(self.answered(
@@ -408,7 +437,7 @@ impl SessionScope {
 
     pub(crate) fn still_open(&self, store: &Store) -> Result<(), Error> {
         let open: Option<i64> = store
-            .sql()
+            .sql()?
             .query_row(
                 "SELECT id FROM effect WHERE id = ?1 AND kind IN ('session', 'review') AND result IS NULL",
                 params![self.effect],
@@ -416,8 +445,67 @@ impl SessionScope {
             )
             .optional()?;
         open.ok_or(Error::MovedOn)?;
-        fence_step(store.sql(), self.unit.id, self.attempt)?;
+        fence_step(store.sql()?, self.unit.id, self.attempt)?;
         Ok(())
+    }
+
+    fn keyed_tree(
+        &self,
+        runner: &CheckRunner<'_>,
+        tag: &CheckRunTag,
+        keyed: &Keyed,
+    ) -> Result<OwnTree, Error> {
+        let git = Git {
+            limit: DEFAULT_GIT_LIMIT,
+        };
+        let holder = self.unit.holder.as_deref().unwrap_or(LANDER_HOLDER);
+        let place = KeyedPlace::of(runner.state_dir, &session_place_name(tag), holder);
+        let resolve = |path: PathBuf| {
+            std::path::absolute(&path).map_err(|source| Error::Io {
+                what: "resolve",
+                path,
+                source,
+            })
+        };
+        let common = git.run(
+            &self.workspace,
+            &["rev-parse", "--path-format=absolute", "--git-common-dir"],
+        )?;
+        let checkout = Path::new(&common)
+            .parent()
+            .map_or_else(|| PathBuf::from(&common), Path::to_path_buf);
+        let kept = resolve(place.kept().to_path_buf())?;
+        let tree = resolve(place.tree())?;
+        let sandbox = sandbox_of(
+            keyed,
+            &Walls {
+                state_dir: runner.state_dir,
+                checkouts: &checkouts_of(&git, &self.workspace)?,
+                tree: &tree,
+                kept: &kept,
+            },
+        )
+        .map_err(|why| Error::CannotFence { why })?;
+        let unreplaced = Unreplaced(git);
+        let selected = place.select_as_it_stands(&unreplaced, &self.workspace, keyed)?;
+        let tree = place.check_out(&unreplaced, &self.workspace, &selected, runner.clock.now())?;
+        std::fs::create_dir_all(&kept).map_err(|source| Error::Io {
+            what: "create",
+            path: kept.clone(),
+            source,
+        })?;
+        if let Some(prepare) = runner.prepare {
+            prepare(&PrepareTree {
+                checkout: &checkout,
+                tree: &tree,
+                kept: &kept,
+            })
+            .map_err(|why| Error::PrepareFailed {
+                tree: tree.clone(),
+                why,
+            })?;
+        }
+        Ok(OwnTree { tree, sandbox })
     }
 
     pub(crate) fn start_run(
@@ -426,6 +514,7 @@ impl SessionScope {
         run: &Run,
         tag: String,
         budget: Budget,
+        own_tree: Option<OwnTree>,
     ) -> Result<Result<Job, Box<NoRoom>>, Error> {
         let output_dir = runner.state_dir.join(JOBS_DIR);
         std::fs::create_dir_all(&output_dir).map_err(|source| Error::Io {
@@ -434,17 +523,24 @@ impl SessionScope {
             source,
         })?;
         let mut env = runner.passed_env.clone();
-        env.extend([
-            (
-                String::from(WF_STATE_DIR),
-                runner.state_dir.to_string_lossy().into_owned(),
-            ),
-            (String::from(WF_UNIT), self.unit.id.to_string()),
-            (String::from(WF_ATTEMPT), self.attempt.to_string()),
-        ]);
+        if own_tree.is_none() {
+            env.extend([
+                (
+                    String::from(WF_STATE_DIR),
+                    runner.state_dir.to_string_lossy().into_owned(),
+                ),
+                (String::from(WF_UNIT), self.unit.id.to_string()),
+                (String::from(WF_ATTEMPT), self.attempt.to_string()),
+            ]);
+        }
+        let (dir, sandbox) = match own_tree {
+            Some(own) => (own.tree, Some(own.sandbox)),
+            None => (self.workspace.clone(), None),
+        };
         let request = Request {
+            sandbox,
             command: run.command.clone(),
-            dir: self.workspace.clone(),
+            dir,
             env,
             output_dir,
             memory_max: run.memory_max,
@@ -503,25 +599,91 @@ fn follow(
         }
         let left = budget.left(clock);
         if left.is_zero() {
-            return Ok(CheckRun::Running {
-                check: check.name.clone(),
-                job: job.id,
-                since: job.launched_at,
-                ran,
-                time_limit: check.time_limit,
-                output_tail: output_tail(&job.spec.output)?,
-            });
+            return running(runner, check, &job, unanswered);
         }
         runner.clock.sleep(runner.poll.min(left));
     }
 }
 
+fn running(
+    runner: &CheckRunner<'_>,
+    check: &RunCheck,
+    job: &Job,
+    unanswered: &mut Unanswered,
+) -> Result<CheckRun, Error> {
+    let clock = runner.clock;
+    let ran = unanswered
+        .ran
+        .entry(job.id)
+        .or_insert_with(|| Stopwatch::since(clock, job.launched_at))
+        .elapsed(clock);
+    Ok(CheckRun::Running {
+        check: check.name.clone(),
+        job: job.id,
+        since: job.launched_at,
+        ran,
+        time_limit: check.time_limit,
+        output_tail: output_tail(&job.spec.output)?,
+    })
+}
+
+fn runs_not_ended(
+    runner: &mut CheckRunner<'_>,
+    prefix: &str,
+    budget: Budget,
+) -> Result<Option<Job>, Error> {
+    loop {
+        let mut not_ended = None;
+        for job in runner.jobs().tagged_from(prefix)? {
+            if job.state.is_final() {
+                continue;
+            }
+            let now = runner.clock.now();
+            let job = runner.jobs().observe(job.id, now)?;
+            if !job.state.is_final() {
+                not_ended = Some(job);
+            }
+        }
+        let Some(job) = not_ended else {
+            return Ok(None);
+        };
+        let left = budget.left(runner.clock);
+        if left.is_zero() {
+            return Ok(Some(job));
+        }
+        runner.clock.sleep(runner.poll.min(left));
+    }
+}
+
+pub(crate) const SESSION_PLACE: &str = "session-";
+
+fn session_place_name(tag: &CheckRunTag) -> String {
+    format!(
+        "{SESSION_PLACE}{}",
+        CheckRunTag::of_check(tag.unit, tag.attempt, tag.effect, tag.check)
+    )
+}
+
+pub(crate) fn session_place_of(name: &str) -> Option<CheckRunTag> {
+    CheckRunTag::parse(&format!("{}0", name.strip_prefix(SESSION_PLACE)?))
+}
+
 fn ended(runner: &mut CheckRunner<'_>, check: &RunCheck, job: &Job) -> Result<CheckRun, Error> {
     let (ending, stopped_past_limit) = ended_job(job, runner.store)?;
+    if check.keyed.is_some()
+        && let Some(tag) = job.tag.as_deref().and_then(CheckRunTag::parse)
+        && let Err(error) = remove_place_tree(runner.state_dir, &session_place_name(&tag))
+    {
+        tracing::warn!(name: "check.tree_kept", unit = tag.unit.0, attempt = tag.attempt, effect = tag.effect, why = %error, "check.tree_kept");
+    }
+    let judged = verdict_of(&ending, stopped_past_limit, check.time_limit);
     Ok(CheckRun::Ended {
         check: check.name.clone(),
         job: job.id,
-        judged: verdict_of(&ending, stopped_past_limit, check.time_limit),
+        judged: match check.keyed {
+            Some(_) => fenced_verdict(&ending, judged),
+            None => judged,
+        },
         ran: job.ended_at.map_or(SignedDuration::ZERO, |at| {
             at.duration_since(job.launched_at)
         }),
@@ -530,7 +692,7 @@ fn ended(runner: &mut CheckRunner<'_>, check: &RunCheck, job: &Job) -> Result<Ch
 }
 
 pub(crate) fn ended_job(job: &Job, store: &Store) -> Result<(Ended, bool), Error> {
-    let stopped_past_limit = jobs::stopped_past_limit(store.sql(), job.id)?.is_some();
+    let stopped_past_limit = jobs::stopped_past_limit(store.sql()?, job.id)?.is_some();
     let ending = job.ending.as_ref().map_or_else(
         || Ended::Lost {
             why: String::from("no ending recorded"),

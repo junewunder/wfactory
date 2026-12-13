@@ -102,7 +102,7 @@ impl Tracker<'_> {
     pub fn questions(&self) -> Result<Vec<Question>, Error> {
         let rows: Vec<QuestionRow> = self
             .store
-            .sql()
+            .sql()?
             .prepare(&format!(
                 "SELECT {QUESTION_COLUMNS} FROM question ORDER BY resolved_at IS NOT NULL, id"
             ))?
@@ -112,7 +112,7 @@ impl Tracker<'_> {
     }
 
     pub fn question(&self, reference: &QuestionRef) -> Result<(Question, Vec<Unit>), Error> {
-        let conn = self.store.sql();
+        let conn = self.store.sql()?;
         let question = load_question(conn, reference)?;
         let needing: Vec<i64> = conn
             .prepare("SELECT unit FROM need WHERE on_question = ?1 ORDER BY unit")?
@@ -126,7 +126,7 @@ impl Tracker<'_> {
     }
 
     pub fn answers(&self, unit: UnitId) -> Result<Vec<Answer>, Error> {
-        answers(self.store.sql(), unit)
+        answers(self.store.sql()?, unit)
     }
 }
 

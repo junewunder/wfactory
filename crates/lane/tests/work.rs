@@ -154,6 +154,7 @@ fn after_a_crash_mid_session_the_next_lane_resumes_that_attempt_before_claiming_
 
 fn sleeper(harness: &Harness, store: &mut store::Store, tag: &str, dir: &std::path::Path) {
     let request = Request {
+        sandbox: None,
         command: vec![String::from("sleeper")],
         dir: dir.to_path_buf(),
         env: BTreeMap::new(),
@@ -525,6 +526,7 @@ fn a_lane_that_slept_past_its_lease_keeps_its_claim_and_its_session_and_lands() 
         let mut store = store::Store::open(db, uuid::Uuid::from_u128(support::STORE_ID)).unwrap();
         let session: i64 = store
             .sql()
+            .unwrap()
             .query_row("SELECT id FROM effect WHERE kind = 'session'", [], |row| {
                 row.get(0)
             })

@@ -8,7 +8,7 @@ use crate::{BUSY_TIMEOUT, Error};
 
 const OPEN_RETRY: Duration = Duration::from_millis(20);
 
-pub const VERSION: i64 = 24;
+pub const VERSION: i64 = 25;
 
 pub const STORE_ID_KEY: &str = "store_id";
 
@@ -603,15 +603,34 @@ PRAGMA user_version = 22;
 ";
 
 const VERSION_23: &str = "
+DROP VIEW check_run;
+CREATE VIEW check_run AS
+  SELECT
+    COALESCE(json_extract(result, '$.check'), json_extract(input, '$.name')) AS check_name,
+    json_extract(input, '$.commit') AS commit_id,
+    json_extract(result, '$.tree') AS tree_id,
+    json_extract(result, '$.verdict') AS verdict,
+    unit,
+    attempt,
+    ended_at,
+    id AS effect,
+    json_extract(result, '$.key') AS key,
+    json_extract(result, '$.reused_from') AS reused_from
+  FROM effect
+  WHERE kind = 'check' AND result IS NOT NULL;
+PRAGMA user_version = 23;
+";
+
+const VERSION_24: &str = "
 ALTER TABLE candidate ADD COLUMN scope TEXT CHECK (scope IS NULL OR length(scope) > 0);
 CREATE TRIGGER candidate_keeps_its_scope BEFORE UPDATE OF scope ON candidate
 BEGIN
   SELECT RAISE(ABORT, 'a candidate keeps the scope it was checked under: hand off a new candidate to check it under another');
 END;
-PRAGMA user_version = 23;
+PRAGMA user_version = 24;
 ";
 
-const VERSION_24: &str = "
+const VERSION_25: &str = "
 CREATE TABLE branch_turn (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   branch TEXT NOT NULL CHECK (length(branch) > 0),
@@ -643,7 +662,7 @@ CREATE TRIGGER scope_seat_is_never_given_back BEFORE DELETE ON scope_seat
 BEGIN
   SELECT RAISE(ABORT, 'the seat of a scope is never given back, so the lander of no other scope is ever told by it');
 END;
-PRAGMA user_version = 24;
+PRAGMA user_version = 25;
 ";
 
 #[cfg(feature = "stores-before-the-unit-rename")]
@@ -687,10 +706,10 @@ fn open_once(path: &Path, id_if_new: Uuid) -> Result<(Connection, Uuid), Error> 
     Ok((conn, id))
 }
 
-const AFTER_VERSION_1: [&str; 23] = [
+const AFTER_VERSION_1: [&str; 24] = [
     VERSION_2, VERSION_3, VERSION_4, VERSION_5, VERSION_6, VERSION_7, VERSION_8, VERSION_9,
     VERSION_10, VERSION_11, VERSION_12, VERSION_13, VERSION_14, VERSION_15, VERSION_16, VERSION_17,
-    VERSION_18, VERSION_19, VERSION_20, VERSION_21, VERSION_22, VERSION_23, VERSION_24,
+    VERSION_18, VERSION_19, VERSION_20, VERSION_21, VERSION_22, VERSION_23, VERSION_24, VERSION_25,
 ];
 
 fn apply_from(tx: &rusqlite::Transaction<'_>, first: i64) -> Result<(), Error> {
@@ -1858,12 +1877,62 @@ mod tests {
     }
 
     #[test]
-    fn a_file_at_version_22_keeps_its_candidates_with_no_scope_and_a_scope_once_written_stays() {
+    fn a_file_at_version_22_shows_the_key_and_the_reused_step_of_each_check_run() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("state.db");
         let old = Connection::open(&path).unwrap();
         old.execute_batch(VERSION_1).unwrap();
         for version in &super::AFTER_VERSION_1[..21] {
+            old.execute_batch(version).unwrap();
+        }
+        old.execute(
+            "INSERT INTO meta (key, value) VALUES (?1, ?2)",
+            params![STORE_ID_KEY, Uuid::from_u128(7).to_string()],
+        )
+        .unwrap();
+        old.execute_batch(
+            "INSERT INTO unit (title, state, created_at) VALUES ('first', 'queued', 0), ('second', 'queued', 0);
+             INSERT INTO effect (unit, attempt, seq, kind, input, started_at) VALUES
+               (1, 1, 0, 'check', '{\"name\":\"tests\",\"command\":[\"true\"],\"commit\":\"c1\"}', 0),
+               (1, 1, 1, 'check', '{\"name\":\"unit\",\"command\":[\"true\"],\"reads\":[\"src/**\"],\"commit\":\"c1\"}', 2),
+               (2, 1, 0, 'check', '{\"name\":\"unit\",\"command\":[\"true\"],\"reads\":[\"src/**\"],\"commit\":\"c2\"}', 4);
+             UPDATE effect SET result = '{\"verdict\":\"pass\",\"check\":\"tests\",\"job\":4}', ended_at = 1 WHERE id = 1;
+             UPDATE effect SET result = '{\"verdict\":\"pass\",\"check\":\"unit\",\"key\":\"k1\",\"job\":5}', ended_at = 3 WHERE id = 2;
+             UPDATE effect SET result = '{\"verdict\":\"pass\",\"check\":\"unit\",\"key\":\"k1\",\"reused_from\":2}', ended_at = 5 WHERE id = 3;",
+        )
+        .unwrap();
+        drop(old);
+        let (conn, _) = open(&path, Uuid::from_u128(8)).unwrap();
+        let rows: Vec<(String, String, Option<String>, Option<i64>)> = conn
+            .prepare(
+                "SELECT check_name, commit_id, key, reused_from FROM check_run ORDER BY effect",
+            )
+            .unwrap()
+            .query_map([], |row| {
+                Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
+            })
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap();
+        let text = String::from;
+        assert_eq!(
+            rows,
+            vec![
+                (text("tests"), text("c1"), None, None),
+                (text("unit"), text("c1"), Some(text("k1")), None),
+                (text("unit"), text("c2"), Some(text("k1")), Some(2)),
+            ],
+            "a check with no key shows none, and a reused pass names the step it came from"
+        );
+    }
+
+    #[test]
+    fn a_file_at_version_23_keeps_its_candidates_with_no_scope_and_a_scope_once_written_stays() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("state.db");
+        let old = Connection::open(&path).unwrap();
+        old.execute_batch(VERSION_1).unwrap();
+        for version in &super::AFTER_VERSION_1[..22] {
             old.execute_batch(version).unwrap();
         }
         old.execute(
@@ -1909,13 +1978,13 @@ mod tests {
     }
 
     #[test]
-    fn a_file_at_version_23_gains_an_empty_branch_queue_whose_turns_are_one_per_lander_and_never_change()
+    fn a_file_at_version_24_gains_an_empty_branch_queue_whose_turns_are_one_per_lander_and_never_change()
      {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("state.db");
         let old = Connection::open(&path).unwrap();
         old.execute_batch(VERSION_1).unwrap();
-        for version in &super::AFTER_VERSION_1[..22] {
+        for version in &super::AFTER_VERSION_1[..23] {
             old.execute_batch(version).unwrap();
         }
         old.execute(

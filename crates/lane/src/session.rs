@@ -580,7 +580,7 @@ impl Cx<'_> {
     pub fn previous_attempt(&self) -> Result<Option<PreviousAttempt>, Stop> {
         let latest: Option<(i64, u32, String)> = self
             .store
-            .sql()
+            .sql()?
             .query_row(
                 "SELECT id, attempt, result FROM effect
                  WHERE unit = ?1 AND attempt < ?2 AND kind = 'session' AND result IS NOT NULL
@@ -652,7 +652,7 @@ impl Cx<'_> {
             Some((Submitted::Cant, why, _)) => SaidRecord::Cant { why },
             Some((Submitted::Needs, question, _)) => SaidRecord::Needs {
                 question,
-                asked: tracker::asked_in(self.store.sql(), in_flight.effect)
+                asked: tracker::asked_in(self.store.sql()?, in_flight.effect)
                     .map_err(Error::from)?,
             },
             Some((Submitted::HandsBack, why, _)) => SaidRecord::HandsBack { why },
@@ -736,6 +736,7 @@ impl Cx<'_> {
                 self.launch(
                     in_flight.seq,
                     Launch {
+                        sandbox: None,
                         command,
                         dir,
                         env: vars,
@@ -803,7 +804,7 @@ impl Cx<'_> {
         if self.fence != crate::Fence::Claim {
             return Ok(());
         }
-        match tracker::not_counted(self.store.sql(), self.unit.id, self.attempt)
+        match tracker::not_counted(self.store.sql()?, self.unit.id, self.attempt)
             .map_err(Error::from)?
         {
             Some(why) => Err(Stop::CalledOff { why }),
@@ -890,7 +891,7 @@ impl Cx<'_> {
 
     pub(crate) fn take_submission(&self, effect: i64) -> Result<Option<Submission>, Error> {
         let row = crate::submit::act_on_submission(
-            self.store.sql(),
+            self.store.sql()?,
             (self.unit.id, self.attempt, effect),
             crate::submit::ActedOn::Result,
         )?
@@ -917,7 +918,7 @@ impl Cx<'_> {
         job: JobId,
         may_start: &[Run],
     ) -> Result<Started, Error> {
-        let found = jobs::load_job(self.store.sql(), job)?;
+        let found = jobs::load_job(self.store.sql()?, job)?;
         let corrupt = || Error::Corrupt {
             effect,
             column: "job.tag",
@@ -977,6 +978,7 @@ mod tests {
                 memory_max: None,
                 memory_needed: None,
                 slots: Vec::new(),
+                keyed: None,
             }],
             may_start: Vec::new(),
             read_first: Vec::new(),

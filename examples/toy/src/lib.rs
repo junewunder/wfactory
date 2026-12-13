@@ -208,6 +208,15 @@ pub fn test_module(name: &str) -> String {
     format!("tests.test_{name}")
 }
 
+pub fn reads_of(name: &str) -> [String; 4] {
+    [
+        String::from("src/toy/__init__.py"),
+        String::from("src/toy/_*.py"),
+        format!("src/toy/{name}.py"),
+        format!("tests/test_{name}.py"),
+    ]
+}
+
 pub fn landing_test_modules(tree: &Path) -> Result<Vec<String>, Error> {
     landing_test_modules_among(tree, &[])
 }

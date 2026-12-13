@@ -1,8 +1,8 @@
 use std::process::ExitCode;
 
 use wf::{
-    Ask, Candidate, Check, ClaudeCode, Cx, Factory, Findings, Judged, MayChange, NewUnit, On,
-    Outcome, PreviousRefusal, QuestionRef, Refusal, ReviewAsk, Reviewed, Run, RunCheck, Said,
+    Ask, Candidate, Check, ClaudeCode, Cx, Factory, Findings, Judged, Keyed, MayChange, NewUnit,
+    On, Outcome, PreviousRefusal, QuestionRef, Refusal, ReviewAsk, Reviewed, Run, RunCheck, Said,
     Scope, Script, SignedDuration, Standing, Stands, Stop, Unit, Verdict, Wait, Workspace,
 };
 
@@ -47,6 +47,7 @@ fn check(name: &str, command: &str) -> RunCheck {
         memory_max: None,
         memory_needed: None,
         slots: Vec::new(),
+        keyed: None,
     }
 }
 
@@ -178,7 +179,7 @@ fn solve_reviewed(cx: &mut Cx<'_>, unit: &Unit) -> Result<Outcome, Stop> {
 
 fn solve_gated_by_tests(cx: &mut Cx<'_>, unit: &Unit) -> Result<Outcome, Stop> {
     let toy::Payload { function: name } = unit.payload()?;
-    let gate = [Check::Run(function_tests(&name))];
+    let gate = [Check::Run(function_tests(&name)?)];
     solve_behind(cx, unit, Review::No, &gate)
 }
 
@@ -188,16 +189,19 @@ enum Review {
     AfterTheGate,
 }
 
-fn function_tests(name: &str) -> RunCheck {
-    check(
-        "tests",
-        &format!("python3 -m unittest -q {}", toy::test_module(name)),
-    )
+fn function_tests(name: &str) -> Result<RunCheck, Stop> {
+    Ok(RunCheck {
+        keyed: Some(Keyed::reads(toy::reads_of(name))?),
+        ..check(
+            "tests",
+            &format!("python3 -m unittest -q {}", toy::test_module(name)),
+        )
+    })
 }
 
 fn solve_with(cx: &mut Cx<'_>, unit: &Unit, review: Review) -> Result<Outcome, Stop> {
     let toy::Payload { function: name } = unit.payload()?;
-    let tests = function_tests(&name);
+    let tests = function_tests(&name)?;
     let mut gate = cx.scope_gate()?;
     if gate.is_empty() {
         gate.push(Check::may_change([toy::function_file(&name)])?);
@@ -214,7 +218,7 @@ fn solve_behind(
 ) -> Result<Outcome, Stop> {
     let toy::Payload { function: name } = unit.payload()?;
     let name = &name;
-    let tests = function_tests(name);
+    let tests = function_tests(name)?;
     let may_run = vec![tests.clone()];
     let scoped = !cx.scope_gate()?.is_empty();
     let suite = if scoped {

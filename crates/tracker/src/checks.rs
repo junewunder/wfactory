@@ -44,7 +44,7 @@ impl Tracker<'_> {
         let command = serde_json::Value::from(command.to_vec()).to_string();
         let found: Option<(i64, String)> = self
             .store
-            .sql()
+            .sql()?
             .query_row(
                 "SELECT check_run.effect, check_run.verdict FROM check_run JOIN effect ON effect.id = check_run.effect
                  WHERE check_run.check_name = ?1 AND check_run.commit_id = ?3
@@ -55,24 +55,29 @@ impl Tracker<'_> {
                 |row| Ok((row.get(0)?, row.get(1)?)),
             )
             .optional()?;
-        found
-            .map(|(effect, verdict)| match verdict.as_str() {
-                "pass" => Ok(CheckVerdict::Pass),
-                "fail" => Ok(CheckVerdict::Fail),
-                _ => Err(Error::CorruptCheckRun {
-                    effect,
-                    column: "verdict",
-                    value: verdict,
-                }),
-            })
-            .transpose()
+        found.map(verdict_of_row).transpose()
+    }
+
+    pub fn verdict_under(&self, key: &str) -> Result<Option<CheckVerdict>, Error> {
+        let found: Option<(i64, String)> = self
+            .store
+            .sql()?
+            .query_row(
+                "SELECT effect, verdict FROM check_run
+                 WHERE key = ?1 AND verdict IN ('pass', 'fail')
+                 ORDER BY ended_at DESC, effect DESC LIMIT 1",
+                rusqlite::params![key],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .optional()?;
+        found.map(verdict_of_row).transpose()
     }
 
     pub fn latest_checks<'c>(
         &self,
         newest_first: impl IntoIterator<Item = &'c str>,
     ) -> Result<Vec<LatestCheck>, Error> {
-        let mut statement = self.store.sql().prepare(
+        let mut statement = self.store.sql()?.prepare(
             "SELECT effect, check_name, commit_id, tree_id, verdict, unit, attempt, ended_at FROM check_run
              WHERE verdict IN ('pass', 'fail') AND check_name IS NOT NULL AND commit_id IS NOT NULL
              ORDER BY ended_at DESC, effect DESC",
@@ -143,5 +148,17 @@ impl Tracker<'_> {
             }
         }
         Ok(found.into_values().collect())
+    }
+}
+
+fn verdict_of_row((effect, verdict): (i64, String)) -> Result<CheckVerdict, Error> {
+    match verdict.as_str() {
+        "pass" => Ok(CheckVerdict::Pass),
+        "fail" => Ok(CheckVerdict::Fail),
+        _ => Err(Error::CorruptCheckRun {
+            effect,
+            column: "verdict",
+            value: verdict,
+        }),
     }
 }

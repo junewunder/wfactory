@@ -67,7 +67,7 @@ pub struct PreviousRefusal {
 impl Cx<'_> {
     pub(crate) fn hold_tree_while_claimed(&self) -> Result<TreesHeld, Stop> {
         let trees = hold_trees(self.state_dir)?;
-        self.fenced(self.store.sql())?;
+        self.fenced(self.store.sql()?)?;
         Ok(trees)
     }
 
@@ -76,7 +76,7 @@ impl Cx<'_> {
         self.refuse_mixed_trees(WORKSPACE_STEP, TIP_STEP)?;
         let repo = self.repo;
         let from_candidate =
-            tracker::previous_candidate(self.store.sql(), self.unit.id, self.attempt)
+            tracker::previous_candidate(self.store.sql()?, self.unit.id, self.attempt)
                 .map_err(Error::from)?
                 .map(|candidate| FromCandidate {
                     id: candidate.id.0,
@@ -143,7 +143,7 @@ impl Cx<'_> {
     fn refuse_mixed_trees(&self, asked: &'static str, made: &'static str) -> Result<(), Stop> {
         let found: bool = self
             .store
-            .sql()
+            .sql()?
             .query_row(
                 "SELECT EXISTS (SELECT 1 FROM effect WHERE unit = ?1 AND attempt = ?2 AND kind = ?3)",
                 rusqlite::params![self.unit.id.0, self.attempt, made],
@@ -163,7 +163,7 @@ impl Cx<'_> {
 
     pub fn previous_refusal(&self) -> Result<Option<PreviousRefusal>, Stop> {
         let Some(candidate) =
-            tracker::previous_candidate(self.store.sql(), self.unit.id, self.attempt)
+            tracker::previous_candidate(self.store.sql()?, self.unit.id, self.attempt)
                 .map_err(Error::from)?
         else {
             return Ok(None);
@@ -204,11 +204,15 @@ impl Cx<'_> {
     }
 
     pub(crate) fn prepare(&self, workspace: &Workspace) -> Result<(), Stop> {
+        self.prepare_tree(&workspace.path)
+    }
+
+    pub(crate) fn prepare_tree(&self, tree: &Path) -> Result<(), Stop> {
         let Some(prepare) = self.prepare else {
             return Ok(());
         };
         let failed = |why| Stop::PrepareFailed {
-            tree: workspace.path.clone(),
+            tree: tree.to_path_buf(),
             why,
         };
         let kept = std::path::absolute(kept_dir(self.state_dir, &self.settings.holder))
@@ -217,7 +221,7 @@ impl Cx<'_> {
             .map_err(|error| failed(format!("cannot create {}: {error}", kept.display())))?;
         prepare(&PrepareTree {
             checkout: &self.repo.root,
-            tree: &workspace.path,
+            tree,
             kept: &kept,
         })
         .map_err(failed)
@@ -403,7 +407,7 @@ impl Cx<'_> {
                     .ran(root, &["rev-parse", "--verify", "--quiet", &local])?
                     .code
                     == Some(0);
-                let fenced = tracker::fence_of(self.store.sql(), self.unit.id)?;
+                let fenced = tracker::fence_of(self.store.sql()?, self.unit.id)?;
                 match starts_from {
                     _ if let Some(fence) = fenced => {
                         let mut start =

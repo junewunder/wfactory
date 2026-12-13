@@ -404,6 +404,7 @@ fn a_waited_on_job_survives_down_and_the_grace_running_out_and_tidy_stops_it_onc
     let launch = {
         let (dir, output_dir) = (harness.root.clone(), harness.state_dir.join(lane::JOBS_DIR));
         move |member: lane::Member, _: &tracker::Run| jobs::Request {
+            sandbox: None,
             command: vec![String::from("member"), member.to_string()],
             dir: dir.clone(),
             env: Default::default(),
@@ -430,7 +431,7 @@ fn a_waited_on_job_survives_down_and_the_grace_running_out_and_tidy_stops_it_onc
         "nothing stopped the job of a unit no lane holds"
     );
     assert_eq!(
-        tracker::not_counted(harness.store().sql(), unit, 1).unwrap(),
+        tracker::not_counted(harness.store().sql().unwrap(), unit, 1).unwrap(),
         None,
         "the waiting unit's attempt was not called off"
     );

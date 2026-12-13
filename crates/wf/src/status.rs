@@ -421,7 +421,7 @@ impl Render for Status {
 }
 
 fn needs_the_owner(store: &mut Store) -> anyhow::Result<NeedsTheOwner> {
-    let graph = WaitGraph::read(store.sql())?;
+    let graph = WaitGraph::read(store.sql()?)?;
     let questions = Tracker::new(store)
         .questions()?
         .into_iter()
@@ -437,7 +437,7 @@ fn needs_the_owner(store: &mut Store) -> anyhow::Result<NeedsTheOwner> {
             }
         })
         .collect();
-    let stuck = tracker::stuck_units(store.sql())?
+    let stuck = tracker::stuck_units(store.sql()?)?
         .into_iter()
         .map(|stuck| {
             let blocker = Blocker::Unit(stuck.unit);
@@ -501,7 +501,7 @@ fn waits(store: &mut Store, now: Timestamp) -> anyhow::Result<Waits> {
         .collect();
     let mut room = Vec::new();
     let mut paused = Vec::new();
-    for wait in tracker::open_lane_waits(store.sql())? {
+    for wait in tracker::open_lane_waits(store.sql()?)? {
         match (wait.waits_on, wait.unit, wait.attempt, wait.until) {
             (WaitsOn::Room, Some(unit), Some(attempt), _) => room.push(RoomLine {
                 lane: wait.holder,
@@ -553,19 +553,19 @@ pub fn status(
     landers: &Landers<'_>,
 ) -> anyhow::Result<Status> {
     let needs_the_owner = needs_the_owner(store)?;
-    let broken_branch = tracker::broken_branch(store.sql())?;
+    let broken_branch = tracker::broken_branch(store.sql()?)?;
     let waits = waits(store, now)?;
     let run = Runs::new(store).open_run()?;
     let since = match (since, &run) {
         (Some(since), _) => Some(since),
         (None, Some(run)) => Some(run.started_at),
-        (None, None) => tracker::last_run_start(store.sql())?,
+        (None, None) => tracker::last_run_start(store.sql()?)?,
     };
     let landed = since
         .map(|since| -> anyhow::Result<LandedSince> {
             Ok(LandedSince {
                 since,
-                units: tracker::landed_since(store.sql(), since)?,
+                units: tracker::landed_since(store.sql()?, since)?,
             })
         })
         .transpose()?;
@@ -744,7 +744,7 @@ fn current_step(
     attempt: u32,
 ) -> anyhow::Result<Option<(String, Timestamp)>> {
     let found: Option<(String, i64)> = store
-        .sql()
+        .sql()?
         .prepare(
             "SELECT kind, started_at FROM effect WHERE unit = ?1 AND attempt = ?2 ORDER BY seq DESC LIMIT 1",
         )?
@@ -807,7 +807,7 @@ pub fn read_news(
     now: Timestamp,
     tiers: &BTreeMap<NewsKind, Tier>,
 ) -> anyhow::Result<NewsShown> {
-    let news = tracker::news(store.sql(), after, now, lane::USAGE_LIMIT_ENDED)?;
+    let news = tracker::news(store.sql()?, after, now, lane::USAGE_LIMIT_ENDED)?;
     let items: Vec<TieredItem> = news
         .items
         .into_iter()

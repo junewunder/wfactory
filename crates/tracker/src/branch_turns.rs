@@ -207,7 +207,7 @@ impl<'s> BranchTurns<'s> {
     }
 
     pub fn may_go(&self, id: TurnId) -> Result<bool, Error> {
-        turn(self.store.sql(), id)?
+        turn(self.store.sql()?, id)?
             .map(|turn| turn.may_go)
             .ok_or(Error::TurnGone { id })
     }
@@ -257,6 +257,6 @@ impl<'s> BranchTurns<'s> {
     }
 
     pub fn on_branch(&self, branch: &str) -> Result<Vec<Turn>, Error> {
-        turns_where(self.store.sql(), "branch = ?1", params![branch])
+        turns_where(self.store.sql()?, "branch = ?1", params![branch])
     }
 }

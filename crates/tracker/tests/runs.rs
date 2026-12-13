@@ -275,6 +275,7 @@ fn all_is_no_label_name_because_up_only_all_means_every_label() {
         .unwrap();
     store
         .sql()
+        .unwrap()
         .execute("INSERT INTO label (unit, name) VALUES (?1, 'all')", [id.0])
         .unwrap();
     let cleaned = Tracker::new(&mut store)
@@ -316,7 +317,7 @@ fn an_attempt_that_does_not_count_leaves_the_unit_queued_on_what_would_be_its_la
             .unwrap()
     );
     assert_eq!(
-        tracker::counted_attempts(store.sql(), id, claim.attempt).unwrap(),
+        tracker::counted_attempts(store.sql().unwrap(), id, claim.attempt).unwrap(),
         0
     );
     let unit = Tracker::new(&mut store)
@@ -331,7 +332,7 @@ fn an_attempt_that_does_not_count_leaves_the_unit_queued_on_what_would_be_its_la
         .unwrap();
     assert_eq!(again.attempt, 2);
     assert_eq!(
-        tracker::not_counted(store.sql(), id, 2).unwrap(),
+        tracker::not_counted(store.sql().unwrap(), id, 2).unwrap(),
         None,
         "only the attempt called off is not counted"
     );
@@ -370,7 +371,7 @@ fn a_kind_too_long_for_the_stop_time_is_not_claimed_and_the_wait_says_so() {
 fn the_median_attempt_of_a_kind_counts_only_attempts_that_finished_or_handed_off() {
     let (_dir, mut store) = store();
     assert_eq!(
-        tracker::median_finished_attempt(store.sql(), "unit").unwrap(),
+        tracker::median_finished_attempt(store.sql().unwrap(), "unit").unwrap(),
         None
     );
     for (minutes, finished) in [(10, true), (20, true), (40, true), (600, false)] {
@@ -394,11 +395,11 @@ fn the_median_attempt_of_a_kind_counts_only_attempts_that_finished_or_handed_off
         }
     }
     assert_eq!(
-        tracker::median_finished_attempt(store.sql(), "unit").unwrap(),
+        tracker::median_finished_attempt(store.sql().unwrap(), "unit").unwrap(),
         Some(SignedDuration::from_mins(20))
     );
     assert_eq!(
-        tracker::median_finished_attempt(store.sql(), "other").unwrap(),
+        tracker::median_finished_attempt(store.sql().unwrap(), "other").unwrap(),
         None
     );
 }

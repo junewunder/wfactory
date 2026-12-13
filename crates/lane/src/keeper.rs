@@ -107,7 +107,7 @@ pub fn unit_scopes_to_land(store: &Store, scopes: Option<&Scopes>) -> Result<Vec
     let Some(scopes) = scopes else {
         return Ok(Vec::new());
     };
-    Ok(tracker::scopes_to_land(store.sql())?
+    Ok(tracker::scopes_to_land(store.sql()?)?
         .into_iter()
         .flatten()
         .filter(|scope| scope != SHARED_SCOPE && scopes.named(scope).is_some())
@@ -160,7 +160,11 @@ fn died_fast(job: &Job) -> bool {
     let Some(ending) = &job.ending else {
         return false;
     };
-    let died = !matches!(ending.ended, Ended::Exited { code: 0 } | Ended::Stopped);
+    let died = match ending.ended {
+        Ended::Stopped => false,
+        Ended::Exited { code } => code != 0 && code != i32::from(os::LOOK_AGAIN_EXIT),
+        Ended::Signaled { .. } | Ended::OutOfMemory | Ended::Lost { .. } => true,
+    };
     let lived = job
         .ended_at
         .map(|ended| ended.duration_since(job.launched_at));
