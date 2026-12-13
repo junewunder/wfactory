@@ -169,6 +169,7 @@ pub struct UpLine {
     pub keeper: String,
     pub installed: &'static str,
     pub lingering: Option<bool>,
+    pub unit_scopes: Vec<String>,
 }
 
 impl Render for UpLine {
@@ -177,7 +178,7 @@ impl Render for UpLine {
             "{} run {}: {}, kept by {}",
             if self.new { "opened" } else { "changed" },
             self.run.id,
-            describe(&self.run),
+            describe(&self.run, &self.unit_scopes),
             self.keeper
         );
         if self.lingering == Some(false) {
@@ -187,7 +188,7 @@ impl Render for UpLine {
     }
 }
 
-pub(crate) fn describe(run: &Run) -> String {
+pub(crate) fn describe(run: &Run, unit_scopes: &[String]) -> String {
     let lanes = match run.lanes {
         1 => String::from("1 lane"),
         n => format!("{n} lanes"),
@@ -210,7 +211,15 @@ pub(crate) fn describe(run: &Run) -> String {
     } else {
         format!(", only {}", run.only.join(", "))
     };
-    format!("{lanes} and a lander {until} (grace {:#}){only}", run.grace)
+    let landers = if unit_scopes.is_empty() {
+        String::from(" and a lander")
+    } else {
+        format!(
+            ", the shared lander and the lander of each scope with something to land ({})",
+            unit_scopes.join(", ")
+        )
+    };
+    format!("{lanes}{landers} {until} (grace {:#}){only}", run.grace)
 }
 
 fn kinds_in_words(run: &Run) -> Option<String> {

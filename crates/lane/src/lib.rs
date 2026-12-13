@@ -18,12 +18,14 @@ mod keeper;
 mod keyed;
 mod land;
 mod lander;
+mod lander_of;
 mod measure;
 mod old_spelling;
 mod owner;
 mod pull_request;
 mod review;
 mod run;
+mod scope;
 mod script;
 mod session;
 mod session_jobs;
@@ -83,7 +85,7 @@ pub use crate::issues::{
 pub use crate::journal::BUILD_NOT_NAMED;
 pub use crate::keeper::{
     DIES_FAST_WITHIN, FAST_DEATHS_TO_LEAVE_DOWN, KEEPER_ACTOR, Keeper, Kept, LANDER_SEAT, Launch,
-    Member, MemberTag, STOPPED_AT_STOP_TIME,
+    Member, MemberTag, STOPPED_AT_STOP_TIME, unit_scopes_to_land,
 };
 pub use crate::keyed::{HOME_PREFIX, KEY_ENCODING, KEYED_DIR, KEYED_TREE, Keyed};
 pub use crate::land::{LAND_ROUNDS, Landed, MOVED_WITHOUT_LANDING_CHECK, Refusal};
@@ -91,6 +93,7 @@ pub use crate::lander::{
     Desk, Entry, LANDER_HOLDER, Lander, LanderSettled, Landing, land_queue, nothing_on_its_way,
     nothing_to_land, serial,
 };
+pub use crate::lander_of::LanderOf;
 pub use crate::measure::Measured;
 pub use crate::owner::OwnerScope;
 pub use crate::pull_request::{
@@ -107,6 +110,7 @@ pub use crate::review::{
 pub use crate::run::{
     DIVERGED, LEFT_WORK_NOT_COMMITTED, Settle, Settled, run, settle_of, two_builds_at_work,
 };
+pub use crate::scope::{SHARED_SCOPE, Scope, ScopeOf, Scopes, outside_its_scope};
 pub use crate::script::Script;
 pub use crate::session::{
     Ask, Candidate, FOOTER, PROMPTS_DIR, PreviousAttempt, Said, SessionEnded, SessionEnv,
@@ -144,8 +148,8 @@ pub use crate::work::{
     CLAIM_NOT_LIVE, CheckRunTag, HOLD_RETRY_AFTER, HOLD_TRIES, KEEPERS_DIR, LANDERS_DIR, LANES_DIR,
     Mode, NameGuard, Programs, SESSIONS_DIR, SessionJobTag, StepTag, Tidied, end_waits_left_open,
     expected_length, expire_claims_of_gone_holders, expire_lapsed, hold_keeper, hold_lander,
-    hold_name, hold_session, holder_gone, stops_claiming, tidy, usage_pause, work, work_one,
-    work_tree_of,
+    hold_name, hold_session, holder_gone, lander_gone, stops_claiming, tidy, usage_pause, work,
+    work_one, work_tree_of,
 };
 pub use crate::workspace::{PreviousRefusal, Workspace};
 pub use tracker::{Standing, Stands, Woke};
@@ -261,6 +265,7 @@ pub struct Setup<'a> {
     pub between_polls: Option<&'a dyn Fn(&mut Store) -> Between>,
     pub kind: Option<LaneKind>,
     pub taken_by: Option<TakenBy>,
+    pub scopes: Option<Scopes>,
 }
 
 pub struct PrepareTree<'a> {
@@ -334,6 +339,8 @@ pub enum Stop {
     FenceLost { why: String },
     #[error("{why}")]
     FenceLetGo { why: String },
+    #[error("{why}")]
+    OutsideScope { scope: String, why: String },
     #[error(transparent)]
     Broken(Error),
 }
@@ -380,6 +387,9 @@ pub struct Cx<'a> {
     passed_env: &'a BTreeMap<String, String>,
     prepare: Option<Prepare>,
     taken_by: Option<&'a TakenBy>,
+    scopes: Option<&'a Scopes>,
+    lander: Option<LanderOf>,
+    landing_scope: Option<String>,
     unit: Unit,
     attempt: u32,
     next_seq: u32,
@@ -401,6 +411,9 @@ impl<'a> Cx<'a> {
             passed_env: &setup.passed_env,
             prepare: setup.prepare,
             taken_by: setup.taken_by.as_ref(),
+            scopes: setup.scopes.as_ref(),
+            lander: None,
+            landing_scope: None,
             unit: claim.unit.clone(),
             attempt: claim.attempt,
             next_seq: 0,
@@ -410,7 +423,7 @@ impl<'a> Cx<'a> {
         }
     }
 
-    fn landing(setup: &'a mut Setup<'_>, entry: &Entry) -> Cx<'a> {
+    fn landing(setup: &'a mut Setup<'_>, entry: &Entry, lander: &LanderOf) -> Cx<'a> {
         Cx {
             store: &mut *setup.store,
             os: setup.os,
@@ -422,6 +435,9 @@ impl<'a> Cx<'a> {
             passed_env: &setup.passed_env,
             prepare: setup.prepare,
             taken_by: None,
+            scopes: setup.scopes.as_ref(),
+            lander: Some(lander.clone()),
+            landing_scope: entry.scope.clone(),
             unit: entry.unit.clone(),
             attempt: entry.attempt,
             next_seq: entry.steps_from,

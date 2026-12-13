@@ -176,6 +176,7 @@ pub struct Candidate {
     pub put_backs: u32,
     pub steps_from: Option<u32>,
     pub broken_base: Option<String>,
+    pub scope: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -184,6 +185,7 @@ pub struct HandOff {
     pub base: String,
     pub checked: Value,
     pub checks: Value,
+    pub scope: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]

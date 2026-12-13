@@ -8,7 +8,7 @@ use crate::{BUSY_TIMEOUT, Error};
 
 const OPEN_RETRY: Duration = Duration::from_millis(20);
 
-pub const VERSION: i64 = 24;
+pub const VERSION: i64 = 26;
 
 pub const STORE_ID_KEY: &str = "store_id";
 
@@ -637,6 +637,50 @@ END;
 PRAGMA user_version = 24;
 ";
 
+const VERSION_25: &str = "
+ALTER TABLE candidate ADD COLUMN scope TEXT CHECK (scope IS NULL OR length(scope) > 0);
+CREATE TRIGGER candidate_keeps_its_scope BEFORE UPDATE OF scope ON candidate
+BEGIN
+  SELECT RAISE(ABORT, 'a candidate keeps the scope it was checked under: hand off a new candidate to check it under another');
+END;
+PRAGMA user_version = 25;
+";
+
+const VERSION_26: &str = "
+CREATE TABLE branch_turn (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  branch TEXT NOT NULL CHECK (length(branch) > 0),
+  lander TEXT CHECK (lander IS NULL OR length(lander) > 0),
+  alone INTEGER NOT NULL CHECK (alone IN (0, 1)),
+  unit INTEGER NOT NULL REFERENCES unit(id),
+  candidate INTEGER NOT NULL REFERENCES candidate(id),
+  asked_at INTEGER NOT NULL
+) STRICT;
+CREATE UNIQUE INDEX branch_turn_one_per_lander ON branch_turn(branch, coalesce(lander, ''));
+CREATE TRIGGER branch_turn_is_for_its_units_candidate BEFORE INSERT ON branch_turn
+WHEN NOT EXISTS (SELECT 1 FROM candidate WHERE id = NEW.candidate AND unit = NEW.unit)
+BEGIN
+  SELECT RAISE(ABORT, 'a turn on the branch is asked for a candidate of the unit it names: pass the candidate the lander took with the unit');
+END;
+CREATE TRIGGER branch_turn_keeps_its_place BEFORE UPDATE ON branch_turn
+BEGIN
+  SELECT RAISE(ABORT, 'a turn on the branch keeps its place and what it is for: give it back and ask for a new one');
+END;
+CREATE TABLE scope_seat (
+  scope TEXT PRIMARY KEY CHECK (length(scope) > 0 AND scope != 'shared'),
+  seat INTEGER NOT NULL UNIQUE CHECK (seat >= 1000000)
+) STRICT;
+CREATE TRIGGER scope_seat_is_kept BEFORE UPDATE ON scope_seat
+BEGIN
+  SELECT RAISE(ABORT, 'a scope keeps the seat it was given, so the runs and news of its lander stay its own: name a new scope for a new seat');
+END;
+CREATE TRIGGER scope_seat_is_never_given_back BEFORE DELETE ON scope_seat
+BEGIN
+  SELECT RAISE(ABORT, 'the seat of a scope is never given back, so the lander of no other scope is ever told by it');
+END;
+PRAGMA user_version = 26;
+";
+
 #[cfg(feature = "stores-before-the-unit-rename")]
 pub fn create_before_the_unit_rename(path: &Path, id: Uuid) -> Result<(), Error> {
     let mut conn = Connection::open(path)?;
@@ -678,10 +722,11 @@ fn open_once(path: &Path, id_if_new: Uuid) -> Result<(Connection, Uuid), Error> 
     Ok((conn, id))
 }
 
-const AFTER_VERSION_1: [&str; 23] = [
+const AFTER_VERSION_1: [&str; 25] = [
     VERSION_2, VERSION_3, VERSION_4, VERSION_5, VERSION_6, VERSION_7, VERSION_8, VERSION_9,
     VERSION_10, VERSION_11, VERSION_12, VERSION_13, VERSION_14, VERSION_15, VERSION_16, VERSION_17,
-    VERSION_18, VERSION_19, VERSION_20, VERSION_21, VERSION_22, VERSION_23, VERSION_24,
+    VERSION_18, VERSION_19, VERSION_20, VERSION_21, VERSION_22, VERSION_23, VERSION_24, VERSION_25,
+    VERSION_26,
 ];
 
 fn apply_from(tx: &rusqlite::Transaction<'_>, first: i64) -> Result<(), Error> {
@@ -1978,5 +2023,146 @@ mod tests {
             )
             .contains("CHECK")
         );
+    }
+
+    #[test]
+    fn a_file_at_version_24_keeps_its_candidates_with_no_scope_and_a_scope_once_written_stays() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("state.db");
+        let old = Connection::open(&path).unwrap();
+        old.execute_batch(VERSION_1).unwrap();
+        for version in &super::AFTER_VERSION_1[..23] {
+            old.execute_batch(version).unwrap();
+        }
+        old.execute(
+            "INSERT INTO meta (key, value) VALUES (?1, ?2)",
+            params![STORE_ID_KEY, Uuid::from_u128(7).to_string()],
+        )
+        .unwrap();
+        old.execute_batch(
+            "INSERT INTO unit (title, state, created_at) VALUES ('first', 'queued', 0), ('second', 'queued', 0);
+             INSERT INTO candidate (unit, attempt, commit_sha, base, handed_at, checked, checks)
+               VALUES (1, 1, 'c', 'b', 0, '{}', '[]');",
+        )
+        .unwrap();
+        drop(old);
+        let (conn, _) = open(&path, Uuid::from_u128(8)).unwrap();
+        let scope: Option<String> = conn
+            .query_row("SELECT scope FROM candidate WHERE unit = 1", [], |row| {
+                row.get(0)
+            })
+            .unwrap();
+        assert_eq!(scope, None);
+        conn.execute(
+            "INSERT INTO candidate (unit, attempt, commit_sha, base, handed_at, checked, checks, scope)
+             VALUES (2, 1, 'd', 'b', 0, '{}', '[]', 'zelda')",
+            [],
+        )
+        .unwrap();
+        assert!(
+            refused(
+                &conn,
+                "UPDATE candidate SET scope = 'shared' WHERE unit = 2"
+            )
+            .contains("a candidate keeps the scope it was checked under")
+        );
+        assert!(
+            refused(
+                &conn,
+                "INSERT INTO candidate (unit, attempt, commit_sha, base, handed_at, checked, checks, scope)
+                 VALUES (2, 2, 'e', 'b', 0, '{}', '[]', '')"
+            )
+            .contains("CHECK")
+        );
+    }
+
+    #[test]
+    fn a_file_at_version_25_gains_an_empty_branch_queue_whose_turns_are_one_per_lander_and_never_change()
+     {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("state.db");
+        let old = Connection::open(&path).unwrap();
+        old.execute_batch(VERSION_1).unwrap();
+        for version in &super::AFTER_VERSION_1[..24] {
+            old.execute_batch(version).unwrap();
+        }
+        old.execute(
+            "INSERT INTO meta (key, value) VALUES (?1, ?2)",
+            params![STORE_ID_KEY, Uuid::from_u128(7).to_string()],
+        )
+        .unwrap();
+        old.execute_batch(
+            "INSERT INTO unit (title, state, created_at) VALUES ('first', 'queued', 0), ('second', 'queued', 0);
+             INSERT INTO candidate (unit, attempt, commit_sha, base, handed_at, checked, checks, scope)
+               VALUES (1, 1, 'c', 'b', 0, '{}', '[]', 'zelda'), (2, 1, 'd', 'b', 0, '{}', '[]', NULL);",
+        )
+        .unwrap();
+        drop(old);
+        let (conn, _) = open(&path, Uuid::from_u128(8)).unwrap();
+        let turns: i64 = conn
+            .query_row("SELECT count(*) FROM branch_turn", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(turns, 0);
+        conn.execute(
+            "INSERT INTO branch_turn (branch, lander, alone, unit, candidate, asked_at)
+             VALUES ('main', NULL, 1, 2, 2, 0), ('main', 'zelda', 0, 1, 1, 0)",
+            [],
+        )
+        .unwrap();
+        assert!(
+            refused(
+                &conn,
+                "INSERT INTO branch_turn (branch, lander, alone, unit, candidate, asked_at)
+                 VALUES ('main', NULL, 1, 2, 2, 1)"
+            )
+            .contains("UNIQUE")
+        );
+        assert!(
+            refused(
+                &conn,
+                "INSERT INTO branch_turn (branch, lander, alone, unit, candidate, asked_at)
+                 VALUES ('release', 'zelda', 0, 2, 1, 1)"
+            )
+            .contains("a turn on the branch is asked for a candidate of the unit it names")
+        );
+        assert!(refused(&conn, "UPDATE branch_turn SET alone = 0").contains("keeps its place"));
+        conn.execute("DELETE FROM branch_turn WHERE lander = 'zelda'", [])
+            .unwrap();
+    }
+
+    #[test]
+    fn a_scope_seat_is_given_once_never_to_the_shared_scope_and_never_changed_or_given_back() {
+        let (_dir, conn) = fresh();
+        conn.execute(
+            "INSERT INTO scope_seat (scope, seat) VALUES ('zelda', 1000000)",
+            [],
+        )
+        .unwrap();
+        assert!(
+            refused(
+                &conn,
+                "INSERT INTO scope_seat (scope, seat) VALUES ('shared', 1000001)"
+            )
+            .contains("CHECK")
+        );
+        assert!(
+            refused(
+                &conn,
+                "INSERT INTO scope_seat (scope, seat) VALUES ('link', 1000000)"
+            )
+            .contains("UNIQUE")
+        );
+        assert!(
+            refused(
+                &conn,
+                "INSERT INTO scope_seat (scope, seat) VALUES ('link', 7)"
+            )
+            .contains("CHECK")
+        );
+        assert!(
+            refused(&conn, "UPDATE scope_seat SET seat = 1000005")
+                .contains("a scope keeps the seat it was given")
+        );
+        assert!(refused(&conn, "DELETE FROM scope_seat").contains("is never given back"));
     }
 }

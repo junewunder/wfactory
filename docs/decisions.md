@@ -86,6 +86,10 @@ The session's Claude Code starts `<factory> mcp`, which reads the same variables
 
 The work is rebased onto the remote branch, the landing checks run on that exact commit, and the commit is pushed to the remote branch. The remote refuses a push that is not a fast-forward, so a tree nobody checked cannot land even when something else moved the branch in between: the round is run again. Moving a local `main` instead would leave the owner's own checkout showing files it no longer has. With one lane this needs no lock. A second lane needs one, so the expensive check runs once per landing.
 
+## After a lost push, the checks run again only when the rebase brought in a file they read
+
+A landing's first rebase runs its checks. A lost push is rebased again, recording the files that came in. With scopes, only other unit scopes' files that no landing check names in its reads are known unread: a unit landing whose rebase brought in only those pushes without rerunning. One with no checks counts its first rebase too, rather than being put back whenever the branch moved. Anything else, shared code pushed by hand included, reruns them, as always in the shared lander and a factory with no scopes. Rerunning every time would make unit landers side by side pay for each other. The cost: a landed commit with no check row; the log names where they passed.
+
 ## A lane stops only by being killed
 
 There is no graceful shutdown to get wrong. Sessions and checks are jobs of their own, so they keep running while the lane is down, and a lane that starts again replays its claim from the journal and picks them up. The recovery path is the ordinary path, run on every restart and by the crash tests at every step.
@@ -134,9 +138,9 @@ Chosen by the owner. A refused or recalled candidate was checked work, so the ne
 
 In GBAA's first batch two sessions handed back with the code written, and the next attempts started from nothing, because the harness removed their work trees. A session that ends any way but done has its tree committed to the unit's branch, as does a tree that tidy or a new attempt removes after its claim ended, once no job of that attempt runs in it. The next attempt starts from that branch when there is no earlier candidate, and `cx.previous_attempt` tells the program how the last one ended. The cost: the landed history keeps those commits.
 
-## A lander is its own process, one per branch
+## A lander is its own process, one per branch and scope
 
-`<factory> lander` runs beside the lanes and holds a file lock named after the branch it lands on, as a lane holds one named after itself. A second lander on the same branch would race the first for the push and run each landing check twice, which is what the lander exists to stop. Being its own process, it is killed and restarted like a lane and resumes the landing it was in.
+`<factory> lander` runs beside the lanes and holds a file lock named after the branch it lands on, and in a factory with scopes after its `--scope` too, as a lane holds one named after itself. A second lander on the same branch would race the first for the push and run each landing check twice, which is what the lander exists to stop. Being its own process, it is killed and restarted like a lane and resumes the landing it was in.
 
 ## What a unit may change is checked at the gate, from where it meets the remote
 
@@ -669,6 +673,42 @@ Chosen by the owner. A session's tools fenced it by its claim, so one run while 
 ## What a lane waits for is a row, opened and ended once, with no machine of its own
 
 A launch waiting for memory or a slot, and a lane paused for usage, lived only in the lane's loop and the log, where status and news cannot see. Each is a row opened once and ended once, as a run is, so it needs no machine. A lane ends its own rows when it stops and any left open when it starts, and the keeper ends a dead lane's, so status shows no wait of a lane the keeper knows is gone. An owner's session writes none: its server can be killed with no keeper to end the row. A pause whose end moves is a new row, and news tells each pause once, from its start.
+
+## Scopes are the factory's, and the harness never guesses one
+
+A scope is a name, the files its units may change and the checks that cover them, and one is `shared`. In one factory scopes follow folders; in another, crates and what depends on them. So the factory defines them and names each unit's with `scope_of`, and wf only asks. A name no scope has stops the unit and lists the scopes, rather than falling back to `shared`: a guessed scope would land under checks nobody chose. A factory that defines none has one scope and works as before, so the journals of its running units replay.
+
+## What a scope may change is refused at hand-off, not only at the gate
+
+A scope's promise is that its landing reads only its own files and shared code, so other scopes' landers can skip their checks. A program's gate can hold `cx.scope_gate()`, so the session hears in the same attempt, but a gate is the program's to leave out. So `cx.hand_off` itself checks what changed, as a journaled step, before it records the candidate, and a change outside is handed back saying it belongs in a unit of the shared scope. Under a claim in such a factory, `cx.land` and `cx.land_by_pull_request` are refused, since landing there would skip the check.
+
+## The branch is shared through a first-come queue of tickets, not a bare read/write lock
+
+Unit scopes' landers may land side by side, and the shared lander lands alone. A read/write lock on a file would hold that, but it keeps no order: unit landings that overlap could keep the shared lander waiting forever, and a steady stream of shared landings could do the same to the units. So each lander asks for a ticket, and tickets go in the order asked: a unit scope's once no ticket alone is ahead of it, one alone once nothing is ahead of it. A ticket that arrives behind one alone waits for it, so neither side starves the other.
+
+## A ticket has no state of its own and is cleared through its lander's lock file
+
+Whether a ticket may go is read from the order alone, and once true it stays true until the ticket is removed, so a column saying so would be a second copy that could disagree. A file lock lets go when its process dies, and a row does not. So a ticket whose lander's lock file is free belongs to a dead lander and is removed by whoever waits behind it, and a lander that starts removes its own, left by an earlier life that was killed or could not give it back, since none of its landings is under way yet.
+
+## The shared lander takes candidates whose scope the factory no longer names
+
+A candidate records the scope it was checked under, and a factory may rename or drop a scope while candidates of it wait. No lander would take them, and they would wait forever. So the shared lander takes candidates of the shared scope, those with no scope, and those whose scope the factory no longer names, and lands them under its checks, which are every scope's. Refusing them would throw away work that passed its checks, for a change the owner made.
+
+## Each scope has its own lander, and a landing holds its turn from its first rebase to its end
+
+One lander for every scope would land them one at a time, and a unit's landing would wait behind checks it does not need. So each scope's lander takes only its own candidates and runs its scope's checks, then those the program handed off; the shared lander runs every scope's. A landing asks for its turn when it reaches `cx.land` and gives it back however the landing ends, so a review before landing does not hold the branch. A program landing under its claim asks for none: a factory with no scopes has nobody to share the branch with.
+
+## A landing's machine state is kept in memory and walked again on restart
+
+A landing's state changes only through the landing machine, logged with each move. A column would be a second copy of what the journal already holds: every rebase, check and push is a step. So a lander that starts again walks the machine from `taken`, asks for its turn anew, and the journal replays the steps it took, landing where it was.
+
+## A unit scope's lander runs only while its scope has work
+
+A factory with one scope per character would keep dozens of landers polling an empty queue all night. So the keeper starts a unit scope's lander only while its scope has a candidate on its way to the branch, with `--until-empty`, and the lander exits once its scope is quiet. An exit with nothing left is not a death, so it never counts toward leaving a lander down. The shared lander is kept as the one lander always was. What it costs: a scope's first landing waits up to one look of the keeper, a couple of seconds, for its lander to start.
+
+## A unit's change to shared code becomes a child in the shared scope, and the unit rebases onto it
+
+Chosen by the owner. A unit's candidate never carries shared code: its lander runs only its own scope's checks, on code every scope reads. The shared part becomes a child in the shared scope, landed under every scope's checks, and the unit waits on it. The toy files it when its gate refuses only files under the shared patterns, not on `submit --outcome needs`, which asks the owner. Once the child lands, the unit's next session rebases onto the tip, as after a conflict: no harness step brings a claimed tree to the tip, and the rebase drops the shared part the tip already holds.
 
 ## A check that names what it reads is keyed by those files, and runs in a tree that holds only them
 

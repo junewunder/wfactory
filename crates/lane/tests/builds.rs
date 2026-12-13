@@ -458,7 +458,12 @@ fn hand_off_then_crash_while_landing(harness: &Harness) -> Claim {
         let mut store = harness.store();
         let mut setup = harness.setup(&mut store, &harness.worker);
         setup.settings.holder = String::from(lane::LANDER_HOLDER);
-        lane::land_queue(&mut setup, crashes_after_its_workspace, Mode::Once)
+        lane::land_queue(
+            &mut setup,
+            crashes_after_its_workspace,
+            &lane::LanderOf::Branch,
+            Mode::Once,
+        )
     }));
     assert!(crashed.is_err(), "the landing was meant to crash");
     assert_eq!(harness.unit(&claim).state, State::Landing);
@@ -504,7 +509,13 @@ fn a_landing_from_another_build_is_put_back_uncounted_and_lands_on_the_next_take
     let mut setup = harness.setup(&mut store, &harness.worker);
     setup.settings.holder = String::from(lane::LANDER_HOLDER);
     setup.settings.build = next_build().into();
-    let settled = lane::land_queue(&mut setup, lane::serial, Mode::UntilEmpty).unwrap();
+    let settled = lane::land_queue(
+        &mut setup,
+        lane::serial,
+        &lane::LanderOf::Branch,
+        Mode::UntilEmpty,
+    )
+    .unwrap();
     drop(setup);
     assert_eq!(settled.len(), 2, "{settled:?}");
     assert!(
@@ -550,7 +561,12 @@ fn a_check_running_in_a_landing_from_another_build_is_stopped_before_the_landing
         let mut store = harness.store();
         let mut setup = harness.setup(&mut store, &harness.worker);
         setup.settings.holder = String::from(lane::LANDER_HOLDER);
-        lane::land_queue(&mut setup, lane::serial, Mode::Once)
+        lane::land_queue(
+            &mut setup,
+            lane::serial,
+            &lane::LanderOf::Branch,
+            Mode::Once,
+        )
     }));
     assert!(crashed.is_err(), "the landing was meant to crash");
     harness.clock.clear_on_sleep();
@@ -574,7 +590,13 @@ fn a_check_running_in_a_landing_from_another_build_is_stopped_before_the_landing
     let mut setup = harness.setup(&mut store, &harness.worker);
     setup.settings.holder = String::from(lane::LANDER_HOLDER);
     setup.settings.build = next_build().into();
-    let settled = lane::land_queue(&mut setup, lane::serial, Mode::Once).unwrap();
+    let settled = lane::land_queue(
+        &mut setup,
+        lane::serial,
+        &lane::LanderOf::Branch,
+        Mode::Once,
+    )
+    .unwrap();
     drop(setup);
     assert!(
         matches!(settled[0].ended, Err(Stop::FromAnotherBuild { .. })),
@@ -853,7 +875,12 @@ fn a_landing_taken_again_while_a_check_of_its_last_landing_still_runs_waits_for_
         let mut store = harness.store();
         let mut setup = harness.setup(&mut store, &harness.worker);
         setup.settings.holder = String::from(lane::LANDER_HOLDER);
-        lane::land_queue(&mut setup, lane::serial, Mode::Once)
+        lane::land_queue(
+            &mut setup,
+            lane::serial,
+            &lane::LanderOf::Branch,
+            Mode::Once,
+        )
     }));
     assert!(crashed.is_err(), "the landing was meant to crash");
     harness.clock.clear_on_sleep();
@@ -870,7 +897,13 @@ fn a_landing_taken_again_while_a_check_of_its_last_landing_still_runs_waits_for_
         let mut setup = harness.setup(&mut store, &harness.worker);
         setup.settings.holder = String::from(lane::LANDER_HOLDER);
         setup.settings.build = build.into();
-        lane::land_queue(&mut setup, lane::serial, Mode::Once).unwrap()
+        lane::land_queue(
+            &mut setup,
+            lane::serial,
+            &lane::LanderOf::Branch,
+            Mode::Once,
+        )
+        .unwrap()
     };
     let began = harness.clock.now();
     let put_back = land_once(next_build());
@@ -998,8 +1031,13 @@ fn a_lander_that_swallows_the_hand_back_is_still_put_back_uncounted_and_writes_n
     let mut setup = harness.setup(&mut store, &harness.worker);
     setup.settings.holder = String::from(lane::LANDER_HOLDER);
     setup.settings.build = next_build().into();
-    let settled =
-        lane::land_queue(&mut setup, swallows_the_hand_back_while_landing, Mode::Once).unwrap();
+    let settled = lane::land_queue(
+        &mut setup,
+        swallows_the_hand_back_while_landing,
+        &lane::LanderOf::Branch,
+        Mode::Once,
+    )
+    .unwrap();
     drop(setup);
     assert!(
         matches!(settled[0].ended, Err(Stop::FromAnotherBuild { .. })),

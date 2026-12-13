@@ -249,9 +249,9 @@ fn time(table: &'static str, column: &'static str, ms: i64) -> Result<Timestamp,
     })
 }
 
-fn seat_name(seat: u32) -> String {
-    if seat == LANDER_SEAT {
-        String::from("lander")
+fn seat_name(seat: u32, scope: Option<&str>) -> String {
+    if seat == LANDER_SEAT || scope.is_some() {
+        crate::lander_holder(scope)
     } else {
         format!("{LANE_HOLDER_PREFIX}{seat}")
     }
@@ -554,14 +554,23 @@ pub fn news(
         }
     }
     items.extend(long_waits(conn, after, cursor)?);
-    let left_down: Vec<(i64, u32, String, i64)> = conn
-        .prepare("SELECT run, lane, why, at FROM lane_left_down WHERE at > ?1 AND at <= ?2")?
+    let left_down: Vec<(i64, u32, String, i64, Option<String>)> = conn
+        .prepare(
+            "SELECT run, lane, why, at, (SELECT scope FROM scope_seat WHERE seat = lane_left_down.lane)
+             FROM lane_left_down WHERE at > ?1 AND at <= ?2",
+        )?
         .query_map(params![after.at, cursor.at], |row| {
-            Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
+            Ok((
+                row.get(0)?,
+                row.get(1)?,
+                row.get(2)?,
+                row.get(3)?,
+                row.get(4)?,
+            ))
         })?
         .collect::<Result<_, _>>()?;
-    for (run, seat, why, at) in left_down {
-        let lane = seat_name(seat);
+    for (run, seat, why, at, scope) in left_down {
+        let lane = seat_name(seat, scope.as_deref());
         let mut item = NewsItem::new(
             NewsKind::LaneLeftDown,
             time("lane_left_down", "at", at)?,

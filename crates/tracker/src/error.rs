@@ -234,6 +234,10 @@ pub enum Error {
         column: &'static str,
         value: String,
     },
+    #[error(
+        "turn {id} on the branch is no longer in its queue: it was given back, or removed when its lander's lock was found free; ask for a new turn"
+    )]
+    TurnGone { id: crate::TurnId },
     #[error("lane wait {id}: column {column} holds {value:?}, which is not a valid value")]
     CorruptLaneWait {
         id: i64,

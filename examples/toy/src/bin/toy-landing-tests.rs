@@ -3,13 +3,21 @@ use std::process::{Command, ExitCode};
 
 #[allow(clippy::print_stderr)]
 fn main() -> ExitCode {
-    if std::env::args().nth(1).is_some() {
+    let among: Vec<String> = std::env::args().skip(1).collect();
+    if let Some(unknown) = among.iter().find(|name| {
+        name.starts_with('-') || !toy::FUNCTIONS.iter().any(|function| function.name == *name)
+    }) {
+        let known: Vec<&str> = toy::FUNCTIONS
+            .iter()
+            .map(|function| function.name)
+            .collect();
         eprintln!(
-            "usage: toy-landing-tests: runs, in the current directory's tree, the tests of every function written there"
+            "usage: toy-landing-tests [function...]: runs, in the current directory's tree, the tests of every function written there, or of those named among {}; {unknown} is not one",
+            known.join(", ")
         );
         return ExitCode::FAILURE;
     }
-    let modules = match toy::landing_test_modules(Path::new(".")) {
+    let modules = match toy::landing_test_modules_among(Path::new("."), &among) {
         Ok(modules) => modules,
         Err(error) => {
             eprintln!("error: {error}");
