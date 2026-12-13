@@ -110,6 +110,10 @@ A tree tidy reads as a leftover can still be in use: a hand-off ends the claim w
 
 The owner recalls a unit the lander is landing; the lander checks before each new step and stops it there, parked with its candidate kept, so unparking starts the next attempt from that work. A step already running finishes, because killing a rebase or a check halfway leaves nothing cleaner. The push is the one step that cannot be taken back: once it landed, the recall ends the unit done. A push found in flight after a crash is finished only if it already reached the remote.
 
+## A recall after the last step wins over how that step ended
+
+Chosen by the owner. A refusal or put-back that finds the unit recalling stops it instead, parked with its candidate and nothing counted, in the transaction that reads the state. Only a push that landed beats it. Counting the refusal first would need a row out of `recalling`, and the owner asked for the unit back, not for the lander's verdict.
+
 ## The next attempt starts from the last candidate
 
 Chosen by the owner. A refused or recalled candidate was checked work, so the next attempt's branch starts at its commit, found in the candidate table and written into the workspace step's input, rather than whatever the unit's branch holds. The refusal and the refusal count are given to the program, so a factory can tell the session why and look harder each time. With no earlier candidate the branch is kept as before.
@@ -253,6 +257,14 @@ A session's id is made from the store's id and its step's row, so a lane that cr
 ## Attempts that judged nothing do not count
 
 A unit is stuck after its maximum of attempts that ended with a verdict on the work. Refusals were already counted apart from attempts because a refusal is not a failed try; the same holds the other way, and a try that never judged the work is not a failure of it. Such tries get the mark the stop time uses: a session the usage limit ended, and a claim whose lane was gone when its lease lapsed. There is no memory wait that times out to mark: a launch waits for room with its lease kept. A lane that keeps crashing is left down by the keeper.
+
+## Three lapsed attempts in a row park the unit
+
+Chosen by the owner. An uncounted lapse must still stop somewhere, as wfactory 1 found: a unit whose own session or check ends its lane each time would be retried without end. Three attempts that lapsed with their lane gone, with no judged attempt between, park the unit with a note naming each lease. Other uncounted attempts neither break the row nor add to it, and an unpark or requeue starts it again. Parked, not stuck: the owner has to look at the work, not grant more tries.
+
+## The lander keeps the usage promise lanes keep
+
+Chosen by the owner. A landing in which the usage limit ended a session or review is put back with nothing counted, whatever the program then said, and the lander pauses at the lanes' threshold before it takes a candidate. A landing under way finishes first, as a lane finishes a unit it holds.
 
 ## A session the usage limit ended ends the attempt, whatever its program does next
 

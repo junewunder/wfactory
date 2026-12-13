@@ -325,3 +325,115 @@ fn a_paused_lane_with_nothing_queued_comes_back_at_once_so_its_caller_runs_the_r
         harness.clock.now()
     );
 }
+
+fn handed_off(harness: &Harness) -> UnitId {
+    harness.check_ends("suite", vec![exited(0)]);
+    let unit = add(harness, "greet");
+    harness.plan(SessionPlan::done("hello, world"));
+    let mut store = harness.store();
+    let settled = lane::work(
+        &mut harness.setup(&mut store, &harness.worker),
+        &Programs::new().with("unit", support::fix_and_hand_off),
+        Mode::Once,
+    )
+    .unwrap();
+    assert_eq!(settled[0].outcome_name(), "handed_off", "{settled:?}");
+    unit
+}
+
+fn looks_then_refuses(cx: &mut Cx<'_>) -> Result<lane::Refusal, Stop> {
+    let workspace = cx.workspace()?;
+    let said = cx.session(&workspace, &ask("Look the work over before it lands."))?;
+    Ok(lane::Refusal::Conflict {
+        onto: format!("{said:?}"),
+    })
+}
+
+fn looking_lander(desk: &mut lane::Desk<'_, '_>, entries: &[lane::Entry]) -> Vec<lane::Landing> {
+    entries
+        .iter()
+        .map(|entry| desk.land(entry, |cx| looks_then_refuses(cx).map(Err)))
+        .collect()
+}
+
+fn land(harness: &Harness, usage: &Path, mode: Mode) -> Vec<lane::LanderSettled> {
+    let mut store = harness.store();
+    let mut setup = harness.setup(&mut store, &harness.worker);
+    setup.settings.holder = String::from(lane::LANDER_HOLDER);
+    setup.settings.usage_file = Some(usage.to_path_buf());
+    lane::land_queue(&mut setup, looking_lander, mode).unwrap()
+}
+
+fn assert_put_back_with_nothing_counted(
+    harness: &Harness,
+    unit: UnitId,
+    settled: &[lane::LanderSettled],
+) {
+    assert_eq!(settled.len(), 1, "{settled:?}");
+    assert!(settled[0].wrote.is_ok(), "{settled:?}");
+    assert_eq!(settled[0].outcome_name(), "put_back", "{settled:?}");
+    assert!(
+        settled[0].note().contains("You've hit your limit"),
+        "{}",
+        settled[0].note()
+    );
+    let (kept, _) = Tracker::new(&mut harness.store()).show(unit).unwrap();
+    assert_eq!((kept.state, kept.refusals), (State::ReadyToLand, 0));
+    let candidate = Tracker::new(&mut harness.store())
+        .candidates(unit)
+        .unwrap()
+        .pop()
+        .unwrap();
+    assert_eq!((candidate.put_backs, candidate.refusal), (0, None));
+}
+
+#[test]
+fn a_lander_session_the_limit_ended_leaves_the_refusal_count_alone() {
+    let harness = Harness::new();
+    let usage = usage_path(&harness);
+    let unit = handed_off(&harness);
+    harness.plan(ended_by_the_limit("half a look", LIMIT_TEXT_ONLY));
+    let settled = land(&harness, &usage, Mode::Once);
+    assert_put_back_with_nothing_counted(&harness, unit, &settled);
+}
+
+#[test]
+fn a_lander_paused_by_a_limit_its_session_hit_leaves_the_candidate_waiting() {
+    let harness = Harness::new();
+    let usage = usage_path(&harness);
+    let unit = handed_off(&harness);
+    harness.plan(ended_by_the_limit("half a look", LIMIT_TEXT_ONLY));
+    land(&harness, &usage, Mode::Once);
+    let (settled, logs) = captured(|| land(&harness, &usage, Mode::UntilEmpty));
+    assert!(settled.is_empty(), "{settled:?}");
+    let paused = logs.named("lane.paused_for_usage");
+    assert_eq!(paused.len(), 1, "{paused:?}");
+    assert_eq!(paused[0]["holder"], lane::LANDER_HOLDER);
+    assert_eq!(
+        Tracker::new(&mut harness.store())
+            .show(unit)
+            .unwrap()
+            .0
+            .state,
+        State::ReadyToLand
+    );
+}
+
+#[test]
+fn a_lander_under_the_share_left_takes_nothing_until_the_reset() {
+    let harness = Harness::new();
+    let usage = usage_path(&harness);
+    let unit = handed_off(&harness);
+    let now = harness.clock.now();
+    lane::take_reading(&usage, &five_hour(93, reset_of(&harness)), now, now).unwrap();
+    let settled = land(&harness, &usage, Mode::Once);
+    assert!(settled.is_empty(), "{settled:?}");
+    assert_eq!(
+        Tracker::new(&mut harness.store())
+            .show(unit)
+            .unwrap()
+            .0
+            .state,
+        State::ReadyToLand
+    );
+}

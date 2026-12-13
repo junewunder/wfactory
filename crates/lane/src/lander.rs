@@ -4,7 +4,10 @@ use tracker::{CandidateId, Taken, Tracker, Unit, UnitId};
 use crate::check::{Check, Checked};
 use crate::git::Git;
 use crate::land::{Landed, Refusal};
-use crate::work::{Mode, expire_lapsed, tidy};
+use crate::review::Reviewed;
+use crate::session::SaidRecord;
+use crate::usage::{USAGE_LIMIT_ENDED, USAGE_RECHECK};
+use crate::work::{Mode, expire_lapsed, log_paused, tidy, usage_pause};
 use crate::workspace::{hold_trees, remove_work_tree};
 use crate::{Cx, Error, Setup, Stop, base_tree, candidate_ref, landing_tree, unit_branch};
 
@@ -98,11 +101,23 @@ pub struct LanderSettled {
     pub attempt: u32,
     pub candidate: CandidateId,
     pub ended: Landing,
+    pub limit_ended: Option<String>,
     pub wrote: Result<Option<Unit>, Error>,
 }
 
 impl LanderSettled {
+    pub fn recalled_while_settling(&self) -> bool {
+        !matches!(self.ended, Ok(Ok(_)) | Err(Stop::Recalled))
+            && matches!(&self.wrote, Ok(Some(unit)) if unit.state == machines::unit::State::Parked)
+    }
+
     pub fn outcome_name(&self) -> &'static str {
+        if self.recalled_while_settling() {
+            return "stopped";
+        }
+        if self.limit_ended.is_some() {
+            return "put_back";
+        }
         match &self.ended {
             Ok(Ok(_)) => "landed",
             Ok(Err(Refusal::BranchBroken { .. })) => "branch_broken",
@@ -115,10 +130,19 @@ impl LanderSettled {
     }
 
     pub fn note(&self) -> String {
-        match &self.ended {
+        let ended = match &self.ended {
             Ok(Ok(landed)) => format!("landed {}", landed.commit()),
             Ok(Err(refusal)) => refusal.describe(),
             Err(stop) => stop.to_string(),
+        };
+        let ended = match &self.limit_ended {
+            Some(words) => format!("{ended}; {}", not_counted_for_usage(words)),
+            None => ended,
+        };
+        if self.recalled_while_settling() {
+            tracker::recalled_while_settling(&ended)
+        } else {
+            ended
         }
     }
 }
@@ -138,6 +162,21 @@ pub fn land_queue(
         tidy(setup)?;
         let resumed = Tracker::new(setup.store).landing()?;
         let batch = if resumed.is_empty() {
+            let now = setup.clock.now();
+            if let Some(pause) = usage_pause(setup, now) {
+                log_paused(setup, Some(&pause));
+                let wake = pause
+                    .until
+                    .duration_since(now)
+                    .min(USAGE_RECHECK)
+                    .max(jiff::SignedDuration::from_secs(1));
+                setup.clock.sleep(wake);
+                match mode {
+                    Mode::Forever { .. } => continue,
+                    Mode::Once | Mode::UntilEmpty => return Ok(settled),
+                }
+            }
+            log_paused(setup, None);
             let tip = if Tracker::new(setup.store).broken_bases_waiting()?.is_empty() {
                 None
             } else {
@@ -289,56 +328,69 @@ fn settle(
     ended: Landing,
 ) -> LanderSettled {
     let now = setup.clock.now();
+    let limit_ended = match &ended {
+        Ok(Ok(_) | Err(Refusal::BranchBroken { .. })) | Err(Stop::ClaimLost | Stop::Recalled) => {
+            None
+        }
+        _ => limit_ended_in_landing(setup.store.sql(), unit, attempt, candidate),
+    };
     let mut tracker = Tracker::new(setup.store)
         .with_max_refusals(setup.settings.max_refusals)
         .with_max_put_backs(setup.settings.max_put_backs);
-    let wrote = match &ended {
-        Ok(Ok(landed)) => tracker
-            .land(unit, candidate, landed.commit(), now)
+    let wrote = match (&ended, &limit_ended) {
+        (_, Some(words)) => tracker
+            .put_back_not_counted(unit, candidate, &not_counted_for_usage(words), now)
             .map(Some)
             .map_err(Error::from),
-        Ok(Err(refusal @ Refusal::BranchBroken { base, .. })) => tracker
-            .put_back_on_broken_base(unit, candidate, base, &refusal.describe(), now)
-            .map(Some)
-            .map_err(Error::from),
-        Ok(Err(refusal)) => {
-            serde_json::to_value(refusal)
-                .map_err(Error::from)
-                .and_then(|recorded| {
-                    let note = refusal.describe();
-                    if refusal.is_verdict_on_the_work() {
-                        tracker.refuse(unit, candidate, &recorded, &note, now)
-                    } else {
-                        tracker.put_back(unit, candidate, &recorded, &note, now)
-                    }
-                    .map(Some)
+        (ended, None) => match ended {
+            Ok(Ok(landed)) => tracker
+                .land(unit, candidate, landed.commit(), now)
+                .map(Some)
+                .map_err(Error::from),
+            Ok(Err(refusal @ Refusal::BranchBroken { base, .. })) => tracker
+                .put_back_on_broken_base(unit, candidate, base, &refusal.describe(), now)
+                .map(Some)
+                .map_err(Error::from),
+            Ok(Err(refusal)) => {
+                serde_json::to_value(refusal)
                     .map_err(Error::from)
-                })
-        }
-        Err(Stop::ClaimLost) => Ok(None),
-        Err(Stop::Recalled) => tracker
-            .stop(unit, candidate, &Stop::Recalled.to_string(), now)
-            .map(Some)
-            .map_err(Error::from),
-        Err(stop) => {
-            let refusal = Refusal::Broken {
-                why: stop.to_string(),
-            };
-            serde_json::to_value(&refusal)
-                .map_err(Error::from)
-                .and_then(|recorded| {
-                    tracker
-                        .put_back(unit, candidate, &recorded, &refusal.describe(), now)
+                    .and_then(|recorded| {
+                        let note = refusal.describe();
+                        if refusal.is_verdict_on_the_work() {
+                            tracker.refuse(unit, candidate, &recorded, &note, now)
+                        } else {
+                            tracker.put_back(unit, candidate, &recorded, &note, now)
+                        }
                         .map(Some)
                         .map_err(Error::from)
-                })
-        }
+                    })
+            }
+            Err(Stop::ClaimLost) => Ok(None),
+            Err(Stop::Recalled) => tracker
+                .stop(unit, candidate, &Stop::Recalled.to_string(), now)
+                .map(Some)
+                .map_err(Error::from),
+            Err(stop) => {
+                let refusal = Refusal::Broken {
+                    why: stop.to_string(),
+                };
+                serde_json::to_value(&refusal)
+                    .map_err(Error::from)
+                    .and_then(|recorded| {
+                        tracker
+                            .put_back(unit, candidate, &recorded, &refusal.describe(), now)
+                            .map(Some)
+                            .map_err(Error::from)
+                    })
+            }
+        },
     };
     let settled = LanderSettled {
         unit,
         attempt,
         candidate,
         ended,
+        limit_ended,
         wrote,
     };
     if !matches!(settled.ended, Err(Stop::ClaimLost)) {
@@ -355,6 +407,55 @@ fn settle(
         "landing.ended"
     );
     settled
+}
+
+pub fn not_counted_for_usage(words: &str) -> String {
+    format!("{USAGE_LIMIT_ENDED} while it landed, so nothing is counted: {words}")
+}
+
+fn limit_ended_in_landing(
+    conn: &rusqlite::Connection,
+    unit: UnitId,
+    attempt: u32,
+    candidate: CandidateId,
+) -> Option<String> {
+    let read = || -> Result<Vec<(String, String)>, rusqlite::Error> {
+        conn.prepare(
+            "SELECT effect.kind, effect.result FROM effect JOIN candidate ON candidate.id = ?3
+             WHERE effect.unit = ?1 AND effect.attempt = ?2 AND effect.seq >= candidate.steps_from
+               AND effect.kind IN ('session', 'review') AND effect.result IS NOT NULL
+             ORDER BY effect.seq",
+        )?
+        .query_map(rusqlite::params![unit.0, attempt, candidate.0], |row| {
+            Ok((row.get(0)?, row.get(1)?))
+        })?
+        .collect()
+    };
+    let rows = match read() {
+        Ok(rows) => rows,
+        Err(error) => {
+            tracing::warn!(name: "landing.usage_unread", unit = unit.0, why = %error, "landing.usage_unread");
+            return None;
+        }
+    };
+    rows.into_iter()
+        .find_map(|(kind, result)| limit_ended_words(&kind, &result))
+}
+
+fn limit_ended_words(kind: &str, result: &str) -> Option<String> {
+    let why = if kind == "review" {
+        match serde_json::from_str(result).ok()? {
+            Reviewed::NoVerdict { why } => why,
+            _ => return None,
+        }
+    } else {
+        match serde_json::from_str(result).ok()? {
+            SaidRecord::Lost { how } => how,
+            _ => return None,
+        }
+    };
+    why.strip_prefix(USAGE_LIMIT_ENDED)
+        .map(|words| words.trim_start_matches(": ").to_owned())
 }
 
 fn clear_away(setup: &Setup<'_>, settled: &LanderSettled) {
@@ -425,4 +526,31 @@ pub(crate) fn delete_ref(git: &Git, root: &std::path::Path, name: &str) -> Resul
         git.run(root, &["update-ref", "-d", name])?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::limit_ended_words;
+    use crate::usage::USAGE_LIMIT_ENDED;
+
+    #[test]
+    fn a_review_or_session_the_limit_ended_is_read_back_from_its_step_and_others_are_not() {
+        let limit = format!("{USAGE_LIMIT_ENDED}: You've hit your limit");
+        let review = json!({"reviewed": "no_verdict", "why": limit, "job": 4}).to_string();
+        let session = json!({"said": "lost", "how": limit, "job": 4}).to_string();
+        for (kind, result) in [("review", &review), ("session", &session)] {
+            assert_eq!(
+                limit_ended_words(kind, result).as_deref(),
+                Some("You've hit your limit"),
+                "{kind}"
+            );
+        }
+        let silent =
+            json!({"reviewed": "no_verdict", "why": "the reviewer fell silent"}).to_string();
+        let passed = json!({"reviewed": "pass", "report": limit}).to_string();
+        assert_eq!(limit_ended_words("review", &silent), None);
+        assert_eq!(limit_ended_words("review", &passed), None);
+    }
 }
