@@ -668,15 +668,15 @@ A launch waiting for memory or a slot, and a lane paused for usage, lived only i
 
 ## A check that names what it reads is keyed by those files, and runs in a tree that holds only them
 
-Factories that cached their own checks went stale whenever a step read something its key missed. A declaration cannot be trusted, so the step sees only what it declares: a tree checked out fresh for each run from an index of the selected files, outside the unit's work tree, where git cannot find a repository above. An undeclared read fails on the first run instead of going stale later. The key is a SHA-256 over a version tag and the JSON of the command, the git tree id of the selected files and the environment, so it is worked out from a commit with nothing read or built. Cost: a factory widens `reads` by those failures.
+Factories that cached their own checks went stale whenever a step read something its key missed. A declaration cannot be trusted, so the step sees only what it declares, in a tree made fresh for each run outside the unit's work tree. An undeclared read fails on the first run instead of going stale later. The key covers the command, the selected files and the environment, so it is worked out from a commit with nothing read or built. Files get their blobs' own bytes, because the checkout's attributes and filters are not in the key. Cost: a factory widens `reads` by those failures.
 
 ## A keyed check is told nothing of the unit, and a pass under its key is reused by any unit
 
-A verdict that could read which unit asked is not a function of its key, so a keyed check gets the passed environment and no `WF_UNIT`, `WF_ATTEMPT` or `WF_STATE_DIR`. A pass recorded under the key is taken, naming its step; a fail runs again so a flaky one does not stick, and no verdict is never reused. This pays at landing: a rebase that moved nothing the check reads runs nothing. The lander asks the branch's tip by the key there, not by name and commit. The key and the reused step go in the step's result, and the `check_run` view shows them.
+A verdict that could read which unit asked is not a function of its key, so a keyed check gets only the passed environment. A pass under the key is taken, naming its step; a fail runs again so a flaky one does not stick, and no verdict is never reused. This pays at landing: a rebase that moved nothing the check reads runs nothing. The lander's question of whether the branch's tip fails a check is answered by the latest pass or fail under the key from any unit, because the same key is the same inputs.
 
 ## A keyed tree keeps its path per holder, and a file keeps its time while its content does
 
-Cargo and make rebuild by path and time, so a new folder or new times each run would make every keyed build start cold. The tree is `keyed/<holder>/tree`, and `keyed/<holder>/times.json` remembers the time given to each path with its blob; unchanged content gets that time back, changed content a newer one, so nothing built from the old file is taken for fresh. A session's run gets a place of its own per check. Cost: two holders build the same tree at two paths.
+Cargo and make rebuild by path and time, so a new folder or new times each run would make every keyed build start cold. Unchanged content gets its time back; changed content, or a file that left the commit and came back, gets a newer one, so nothing built from the old file or without it is taken for fresh. Times are shared by a holder's checks, so two checks that read one file agree on its time. Cost: two holders build the same tree at two paths.
 
 ## What `prepare` links into a keyed tree is the factory's word, outside the key
 
