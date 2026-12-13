@@ -61,6 +61,16 @@ pub enum Error {
     #[error("no scope of this factory is named {named:?}: its scopes are {names}")]
     NoScopeNamed { named: String, names: String },
     #[error(
+        "this factory has scopes, and each has a lander of its own: start the lander with --scope and one of {names}"
+    )]
+    LanderNeedsScope { names: String },
+    #[error(
+        "this factory defines no scopes, so its one lander lands every candidate: start it without --scope (it was given {scope:?})"
+    )]
+    LanderScopeWithoutScopes { scope: String },
+    #[error("a landing moved against its machine: {0}")]
+    LandingIllegal(machines::Illegal),
+    #[error(
         "a factory with scopes lands each unit through its scope's lander: call cx.hand_off, not cx.land, under a claim"
     )]
     LandsThroughItsScope,

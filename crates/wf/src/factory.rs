@@ -979,8 +979,12 @@ impl Factory {
     }
 
     fn land(&self, args: &LanderArgs, state_dir: &Path, out: Output) -> anyhow::Result<ExitCode> {
-        let _lander = lane::hold_lander(state_dir, &self.branch, None)?;
-        let _awake = awake(&format!("the lander of {} is landing", self.branch));
+        let of = lane::LanderOf::chosen(self.scoped.as_ref(), args.scope.as_deref())?;
+        let _lander = lane::hold_lander(state_dir, &self.branch, of.scope())?;
+        let _awake = awake(&match of.scope() {
+            None => format!("the lander of {} is landing", self.branch),
+            Some(scope) => format!("the lander of scope {scope} on {} is landing", self.branch),
+        });
         let root = crate::logging::main_checkout().context(
             "a lander works the main git checkout of the directory it runs in, even from one of its worktrees, and this directory is not in one",
         )?;
@@ -994,7 +998,7 @@ impl Factory {
             worker: &*self.worker,
             repo: self.repo(root),
             state_dir: state_dir.to_path_buf(),
-            settings: self.settings(lane::LANDER_HOLDER, Vec::new()),
+            settings: self.settings(&of.holder(), Vec::new()),
             passed_env: self.passed_env(),
             prepare: self.prepare,
             watched: lane::Watched::default(),
@@ -1006,7 +1010,7 @@ impl Factory {
         lane::end_waits_left_open(&mut setup)?;
         let mut serve = || -> anyhow::Result<ExitCode> {
             loop {
-                let settled = lane::land_queue(&mut setup, self.lander, Mode::Once)?;
+                let settled = lane::land_queue(&mut setup, self.lander, &of, Mode::Once)?;
                 for one in &settled {
                     out.show(&LandingLine::from(one))?;
                 }
@@ -1014,7 +1018,7 @@ impl Factory {
                     return Ok(ExitCode::SUCCESS);
                 }
                 if settled.is_empty() {
-                    if args.until_empty && lane::nothing_on_its_way(setup.store, clock.now())? {
+                    if args.until_empty && of.is_quiet(setup.store, clock.now())? {
                         return Ok(ExitCode::SUCCESS);
                     }
                     clock.sleep(args.idle);

@@ -17,6 +17,7 @@ mod journal;
 mod keeper;
 mod land;
 mod lander;
+mod lander_of;
 mod measure;
 mod old_spelling;
 mod owner;
@@ -89,6 +90,7 @@ pub use crate::lander::{
     Desk, Entry, LANDER_HOLDER, Lander, LanderSettled, Landing, land_queue, nothing_on_its_way,
     nothing_to_land, serial,
 };
+pub use crate::lander_of::LanderOf;
 pub use crate::measure::Measured;
 pub use crate::owner::OwnerScope;
 pub use crate::pull_request::{
@@ -358,6 +360,8 @@ pub struct Cx<'a> {
     prepare: Option<Prepare>,
     taken_by: Option<&'a TakenBy>,
     scopes: Option<&'a Scopes>,
+    lander: Option<LanderOf>,
+    landing_scope: Option<String>,
     unit: Unit,
     attempt: u32,
     next_seq: u32,
@@ -379,6 +383,8 @@ impl<'a> Cx<'a> {
             prepare: setup.prepare,
             taken_by: setup.taken_by.as_ref(),
             scopes: setup.scopes.as_ref(),
+            lander: None,
+            landing_scope: None,
             unit: claim.unit.clone(),
             attempt: claim.attempt,
             next_seq: 0,
@@ -387,7 +393,7 @@ impl<'a> Cx<'a> {
         }
     }
 
-    fn landing(setup: &'a mut Setup<'_>, entry: &Entry) -> Cx<'a> {
+    fn landing(setup: &'a mut Setup<'_>, entry: &Entry, lander: &LanderOf) -> Cx<'a> {
         Cx {
             store: &mut *setup.store,
             os: setup.os,
@@ -400,6 +406,8 @@ impl<'a> Cx<'a> {
             prepare: setup.prepare,
             taken_by: None,
             scopes: setup.scopes.as_ref(),
+            lander: Some(lander.clone()),
+            landing_scope: entry.scope.clone(),
             unit: entry.unit.clone(),
             attempt: entry.attempt,
             next_seq: entry.steps_from,

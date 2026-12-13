@@ -56,7 +56,13 @@ fn the_factorys_prepare_runs_in_every_lane_and_landing_work_tree_with_a_folder_k
         holder: String::from(lane::LANDER_HOLDER),
         ..setup.settings
     };
-    let landed = lane::land_queue(&mut setup, lane::serial, Mode::UntilEmpty).unwrap();
+    let landed = lane::land_queue(
+        &mut setup,
+        lane::serial,
+        &lane::LanderOf::Branch,
+        Mode::UntilEmpty,
+    )
+    .unwrap();
     assert_eq!(landed[0].outcome_name(), "landed");
     assert_eq!(remote_file(&harness, GREETING), "hello, world");
     let id = tracker::UnitId(1);

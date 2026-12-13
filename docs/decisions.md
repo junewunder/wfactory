@@ -86,6 +86,10 @@ The session's Claude Code starts `<factory> mcp`, which reads the same variables
 
 The work is rebased onto the remote branch, the landing checks run on that exact commit, and the commit is pushed to the remote branch. The remote refuses a push that is not a fast-forward, so a tree nobody checked cannot land even when something else moved the branch in between: the round is run again. Moving a local `main` instead would leave the owner's own checkout showing files it no longer has. With one lane this needs no lock. A second lane needs one, so the expensive check runs once per landing.
 
+## After a lost push, the checks run again only when the rebase brought in a file they read
+
+A landing's first rebase always runs its checks. A push that lost the race is rebased again, and that step records the files that came in. In a factory with scopes, the files of other unit scopes are the only ones known not to be read: a unit landing whose rebase brought in only those pushes without running its checks again. Anything else, a change pushed by hand to shared code included, runs them again, as the shared lander and a factory with no scopes always do. Rerunning every time would make unit landers side by side pay for each other. The cost is a landed commit with no check row of its own; the log names where they passed.
+
 ## A lane stops only by being killed
 
 There is no graceful shutdown to get wrong. Sessions and checks are jobs of their own, so they keep running while the lane is down, and a lane that starts again replays its claim from the journal and picks them up. The recovery path is the ordinary path, run on every restart and by the crash tests at every step.
@@ -134,9 +138,9 @@ Chosen by the owner. A refused or recalled candidate was checked work, so the ne
 
 In GBAA's first batch two sessions handed back with the code written, and the next attempts started from nothing, because the harness removed their work trees. A session that ends any way but done has its tree committed to the unit's branch, as does a tree that tidy or a new attempt removes after its claim ended, once no job of that attempt runs in it. The next attempt starts from that branch when there is no earlier candidate, and `cx.previous_attempt` tells the program how the last one ended. The cost: the landed history keeps those commits.
 
-## A lander is its own process, one per branch
+## A lander is its own process, one per branch and scope
 
-`<factory> lander` runs beside the lanes and holds a file lock named after the branch it lands on, as a lane holds one named after itself. A second lander on the same branch would race the first for the push and run each landing check twice, which is what the lander exists to stop. Being its own process, it is killed and restarted like a lane and resumes the landing it was in.
+`<factory> lander` runs beside the lanes and holds a file lock named after the branch it lands on, and in a factory with scopes after its `--scope` too, as a lane holds one named after itself. A second lander on the same branch would race the first for the push and run each landing check twice, which is what the lander exists to stop. Being its own process, it is killed and restarted like a lane and resumes the landing it was in.
 
 ## What a unit may change is checked at the gate, from where it meets the remote
 
@@ -689,3 +693,11 @@ Whether a ticket may go is read from the order alone, and once true it stays tru
 ## The shared lander takes candidates whose scope the factory no longer names
 
 A candidate records the scope it was checked under, and a factory may rename or drop a scope while candidates of it wait. No lander would take them, and they would wait forever. So the shared lander takes candidates of the shared scope, those with no scope, and those whose scope the factory no longer names, and lands them under its checks, which are every scope's. Refusing them would throw away work that passed its checks, for a change the owner made.
+
+## Each scope has its own lander, and a landing holds its turn from its first rebase to its end
+
+One lander for every scope would land them one at a time, and a unit's landing would wait behind checks it does not need. So each scope's lander takes only its own candidates and runs its scope's checks, then those the program handed off; the shared lander runs every scope's. A landing asks for its turn when it reaches `cx.land` and gives it back however the landing ends, so a review before landing does not hold the branch. A program landing under its claim asks for none: a factory with no scopes has nobody to share the branch with.
+
+## A landing's machine state is kept in memory and walked again on restart
+
+A landing's state changes only through the landing machine, logged with each move. A column would be a second copy of what the journal already holds: every rebase, check and push is a step. So a lander that starts again walks the machine from `taken`, asks for its turn anew, and the journal replays the steps it took, landing where it was.

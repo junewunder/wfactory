@@ -383,7 +383,7 @@ fn land(harness: &Harness, usage: &Path, mode: Mode) -> Vec<lane::LanderSettled>
     let mut setup = harness.setup(&mut store, &harness.worker);
     setup.settings.holder = String::from(lane::LANDER_HOLDER);
     setup.settings.usage_file = Some(usage.to_path_buf());
-    lane::land_queue(&mut setup, looking_lander, mode).unwrap()
+    lane::land_queue(&mut setup, looking_lander, &lane::LanderOf::Branch, mode).unwrap()
 }
 
 fn assert_put_back_with_nothing_counted(

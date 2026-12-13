@@ -195,7 +195,13 @@ fn a_lander_run_until_empty_stops_when_only_the_owner_can_unblock_the_queue() {
         .on_sleep(|_| panic!("the lander waited on a queue only the owner can unblock"));
     let mut setup = harness.setup(&mut store, &harness.worker);
     setup.settings.holder = String::from(lane::LANDER_HOLDER);
-    let landed = lane::land_queue(&mut setup, lane::serial, Mode::UntilEmpty).unwrap();
+    let landed = lane::land_queue(
+        &mut setup,
+        lane::serial,
+        &lane::LanderOf::Branch,
+        Mode::UntilEmpty,
+    )
+    .unwrap();
     harness.clock.clear_on_sleep();
     assert_eq!(landed.len(), 1);
     assert_eq!(landed[0].unit, first);

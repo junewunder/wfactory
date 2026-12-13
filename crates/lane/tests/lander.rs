@@ -60,7 +60,7 @@ fn land_with(
         holder: String::from(lane::LANDER_HOLDER),
         ..setup.settings
     });
-    lane::land_queue(&mut setup, lane::serial, mode).unwrap()
+    lane::land_queue(&mut setup, lane::serial, &lane::LanderOf::Branch, mode).unwrap()
 }
 
 fn land(harness: &Harness, mode: Mode) -> Vec<LanderSettled> {
@@ -387,7 +387,14 @@ fn a_lane_facing_a_full_queue_waits_until_the_lander_makes_room() {
                 taken_by: None,
                 scopes: None,
             };
-            for one in lane::land_queue(&mut setup, lane::serial, Mode::Once).unwrap() {
+            for one in lane::land_queue(
+                &mut setup,
+                lane::serial,
+                &lane::LanderOf::Branch,
+                Mode::Once,
+            )
+            .unwrap()
+            {
                 landed.lock().unwrap().push(one.unit);
             }
             busy.store(false, Ordering::SeqCst);
@@ -417,7 +424,13 @@ fn land_on(harness: &Harness, clock: &dyn Clock) -> Vec<LanderSettled> {
     let mut store = harness.store();
     let mut setup = harness.setup_on(&mut store, &harness.worker, clock);
     setup.settings.holder = String::from(lane::LANDER_HOLDER);
-    lane::land_queue(&mut setup, lane::serial, Mode::Once).unwrap()
+    lane::land_queue(
+        &mut setup,
+        lane::serial,
+        &lane::LanderOf::Branch,
+        Mode::Once,
+    )
+    .unwrap()
 }
 
 fn push_row(harness: &Harness) -> Option<bool> {
@@ -984,7 +997,13 @@ fn land_after_review(harness: &Harness) -> Vec<LanderSettled> {
     let mut store = harness.store();
     let mut setup = harness.setup(&mut store, &harness.worker);
     setup.settings.holder = String::from(lane::LANDER_HOLDER);
-    lane::land_queue(&mut setup, reviews_then_lands, Mode::Once).unwrap()
+    lane::land_queue(
+        &mut setup,
+        reviews_then_lands,
+        &lane::LanderOf::Branch,
+        Mode::Once,
+    )
+    .unwrap()
 }
 
 #[test]
