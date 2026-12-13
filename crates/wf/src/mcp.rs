@@ -6,9 +6,9 @@ use std::time::Duration;
 use jiff::SignedDuration;
 use lane::{
     ASK_OWNER_TOOL, CheckRunner, Clock, DEFAULT_CHECK_WAIT, JOB_TOOL, MAX_CHECK_WAIT,
-    OwnerQuestion, OwnerScope, PAST_ANSWERS_TOOL, READ_INPUTS_TOOL, RUN_CHECK_TOOL, RunAsk,
-    START_JOB_TOOL, SUBMIT_TOOL, SessionScope, Submitted, Submitter, TAKE_TOOL, TOOLS_SERVER,
-    Unanswered,
+    OwnerQuestion, OwnerScope, PAST_ANSWERS_TOOL, Prepare, READ_INPUTS_TOOL, RUN_CHECK_TOOL,
+    RunAsk, START_JOB_TOOL, SUBMIT_TOOL, SessionScope, Submitted, Submitter, TAKE_TOOL,
+    TOOLS_SERVER, Unanswered,
 };
 use os::Os;
 use serde::Deserialize;
@@ -131,6 +131,7 @@ pub struct Server<'a> {
     pub poll: SignedDuration,
     pub room_poll: SignedDuration,
     pub unanswered: Unanswered,
+    pub prepare: Option<Prepare>,
 }
 
 struct RpcError {
@@ -903,6 +904,7 @@ impl Server<'_> {
             stop_timeout: self.stop_timeout,
             poll: self.poll,
             room_poll: self.room_poll,
+            prepare: self.prepare,
         }
     }
 

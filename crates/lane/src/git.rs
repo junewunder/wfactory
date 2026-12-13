@@ -98,7 +98,18 @@ impl Git {
         args: &[&str],
         input: Option<&[u8]>,
     ) -> Result<Vec<u8>, ToolError> {
-        let env = [("GIT_TERMINAL_PROMPT", "0")];
+        self.bytes_with(dir, args, &[], input)
+    }
+
+    pub fn bytes_with(
+        &self,
+        dir: &Path,
+        args: &[&str],
+        env: &[(&str, &str)],
+        input: Option<&[u8]>,
+    ) -> Result<Vec<u8>, ToolError> {
+        let mut env = env.to_vec();
+        env.push(("GIT_TERMINAL_PROMPT", "0"));
         let ran = ran_bytes(Path::new("git"), dir, args, self.limit, &env, input)?;
         tracing::debug!(name: "git.run", args = args.join(" "), dir = %dir.display(), code = ran.code, "git.run");
         if ran.code == Some(0) {
@@ -138,6 +149,72 @@ impl Git {
         self.run(dir, &["reset", "-q", "--hard", commit])?;
         self.run(dir, &["clean", "-q", "-f", "-d"])?;
         Ok(())
+    }
+
+    pub fn each_blob<E: From<ToolError>>(
+        &self,
+        dir: &Path,
+        env: &[(&str, &str)],
+        objects: &[&str],
+        mut each: impl FnMut(usize, &mut dyn Read) -> Result<(), E>,
+    ) -> Result<(), E> {
+        let args = ["cat-file", "--batch"];
+        let failed = |stderr: String| ToolError::Failed {
+            program: String::from("git"),
+            args: args.join(" "),
+            dir: dir.to_path_buf(),
+            code: String::from("no blob"),
+            stderr,
+        };
+        let mut child = Command::new("git")
+            .args(args)
+            .current_dir(dir)
+            .envs(env.iter().copied())
+            .env("GIT_TERMINAL_PROMPT", "0")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .map_err(|source| ToolError::Spawn {
+                program: String::from("git"),
+                args: args.join(" "),
+                dir: dir.to_path_buf(),
+                source,
+            })?;
+        let (Some(mut asked), Some(answers)) = (child.stdin.take(), child.stdout.take()) else {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(failed(String::from("its pipes were not open")).into());
+        };
+        let mut answers = std::io::BufReader::new(answers);
+        let io = |error: std::io::Error| failed(error.to_string());
+        let read = (|| -> Result<(), E> {
+            use std::io::{BufRead, Write};
+            for (index, object) in objects.iter().enumerate() {
+                asked
+                    .write_all(format!("{object}\n").as_bytes())
+                    .and_then(|()| asked.flush())
+                    .map_err(io)?;
+                let mut header = String::new();
+                answers.read_line(&mut header).map_err(io)?;
+                let size: u64 = match header.trim_end().split(' ').collect::<Vec<_>>()[..] {
+                    [_, "blob", size] => size.parse().map_err(|_| failed(header.clone()))?,
+                    _ => return Err(failed(header.trim_end().to_owned()).into()),
+                };
+                let mut blob = (&mut answers).take(size);
+                each(index, &mut blob)?;
+                std::io::copy(&mut blob, &mut std::io::sink()).map_err(io)?;
+                let mut end = [0u8; 1];
+                answers.read_exact(&mut end).map_err(io)?;
+            }
+            Ok(())
+        })();
+        drop(asked);
+        if read.is_err() {
+            let _ = child.kill();
+        }
+        let _ = child.wait();
+        read
     }
 
     pub fn commit_all(&self, dir: &Path, message: &str) -> Result<bool, ToolError> {

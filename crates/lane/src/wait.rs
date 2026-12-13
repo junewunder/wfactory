@@ -27,6 +27,7 @@ pub struct Launch<'r> {
     pub memory_max: Option<u64>,
     pub memory_needed: Option<u64>,
     pub slots: Vec<String>,
+    pub sandbox: Option<os::Sandbox>,
 }
 
 #[derive(Clone, Copy)]
@@ -119,6 +120,36 @@ impl Cx<'_> {
             .map_err(Error::from)?)
     }
 
+    pub(crate) fn wait_out_jobs_in(&mut self, dir: &Path) -> Result<(), Stop> {
+        loop {
+            let now = self.clock.now();
+            let mut jobs = Jobs::new(self.store, self.os);
+            let mut not_ended = Vec::new();
+            for job in jobs.list(None).map_err(Error::from)? {
+                if job.state.is_final() || job.spec.dir != dir {
+                    continue;
+                }
+                let job = jobs.observe(job.id, now).map_err(Error::from)?;
+                if !job.state.is_final() {
+                    not_ended.push(job.id.0);
+                }
+            }
+            if not_ended.is_empty() {
+                return Ok(());
+            }
+            tracing::info!(
+                name: "check.tree_in_use",
+                unit = self.unit.id.0,
+                attempt = self.attempt,
+                tree = %dir.display(),
+                jobs = format!("{not_ended:?}"),
+                "check.tree_in_use"
+            );
+            self.keep_lease(now)?;
+            self.clock.sleep(self.settings.poll);
+        }
+    }
+
     pub(crate) fn launch(&mut self, seq: u32, launch: Launch<'_>) -> Result<Job, Stop> {
         self.launch_within(seq, launch, None)
     }
@@ -138,6 +169,7 @@ impl Cx<'_> {
         let mut env = self.passed_env.clone();
         env.extend(launch.env);
         let request = Request {
+            sandbox: launch.sandbox,
             command: launch.command,
             dir: launch.dir.to_path_buf(),
             env,

@@ -204,11 +204,15 @@ impl Cx<'_> {
     }
 
     pub(crate) fn prepare(&self, workspace: &Workspace) -> Result<(), Stop> {
+        self.prepare_tree(&workspace.path)
+    }
+
+    pub(crate) fn prepare_tree(&self, tree: &Path) -> Result<(), Stop> {
         let Some(prepare) = self.prepare else {
             return Ok(());
         };
         let failed = |why| Stop::PrepareFailed {
-            tree: workspace.path.clone(),
+            tree: tree.to_path_buf(),
             why,
         };
         let kept = std::path::absolute(kept_dir(self.state_dir, &self.settings.holder))
@@ -217,7 +221,7 @@ impl Cx<'_> {
             .map_err(|error| failed(format!("cannot create {}: {error}", kept.display())))?;
         prepare(&PrepareTree {
             checkout: &self.repo.root,
-            tree: &workspace.path,
+            tree,
             kept: &kept,
         })
         .map_err(failed)

@@ -10,8 +10,9 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::journal::InFlight;
+use crate::keyed::Keyed;
 use crate::session::{Candidate, WF_ATTEMPT, WF_STATE_DIR, WF_UNIT};
-use crate::wait::{Launch, run_ms};
+use crate::wait::{Launch, Waited, run_ms};
 use crate::workspace::Workspace;
 use crate::{Cx, Error, Stop};
 
@@ -36,15 +37,62 @@ pub struct RunCheck {
     pub memory_needed: Option<u64>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub slots: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub keyed: Option<Keyed>,
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct Globs {
+    patterns: Vec<String>,
+    set: GlobSet,
+}
+
+impl PartialEq for Globs {
+    fn eq(&self, other: &Globs) -> bool {
+        self.patterns == other.patterns
+    }
+}
+
+impl Eq for Globs {}
+
+impl Globs {
+    pub(crate) fn new(
+        patterns: impl IntoIterator<Item = impl Into<String>>,
+        bad: impl Fn(String, String) -> Error,
+    ) -> Result<Globs, Error> {
+        let patterns: Vec<String> = patterns.into_iter().map(Into::into).collect();
+        let mut set = GlobSetBuilder::new();
+        for pattern in &patterns {
+            let glob = GlobBuilder::new(pattern)
+                .literal_separator(true)
+                .build()
+                .map_err(|error| bad(pattern.clone(), error.kind().to_string()))?;
+            set.add(glob);
+        }
+        let set = set.build().map_err(|error| {
+            bad(
+                error.glob().unwrap_or_default().to_owned(),
+                error.kind().to_string(),
+            )
+        })?;
+        Ok(Globs { patterns, set })
+    }
+
+    pub(crate) fn patterns(&self) -> &[String] {
+        &self.patterns
+    }
+
+    pub(crate) fn matches(&self, path: &str) -> bool {
+        self.set.is_match(path)
+    }
 }
 
 pub const MAY_CHANGE_CHECK: &str = "may change";
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(try_from = "MayChangePatterns", into = "MayChangePatterns")]
 pub struct MayChange {
-    patterns: Vec<String>,
-    set: GlobSet,
+    globs: Globs,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -64,46 +112,24 @@ impl TryFrom<MayChangePatterns> for MayChange {
 impl From<MayChange> for MayChangePatterns {
     fn from(may_change: MayChange) -> MayChangePatterns {
         MayChangePatterns {
-            may_change: may_change.patterns,
+            may_change: may_change.globs.patterns,
         }
     }
 }
-
-impl PartialEq for MayChange {
-    fn eq(&self, other: &MayChange) -> bool {
-        self.patterns == other.patterns
-    }
-}
-
-impl Eq for MayChange {}
 
 impl MayChange {
     pub fn new(patterns: impl IntoIterator<Item = impl Into<String>>) -> Result<MayChange, Error> {
-        let patterns: Vec<String> = patterns.into_iter().map(Into::into).collect();
-        let mut set = GlobSetBuilder::new();
-        for pattern in &patterns {
-            let glob = GlobBuilder::new(pattern)
-                .literal_separator(true)
-                .build()
-                .map_err(|error| Error::BadPattern {
-                    pattern: pattern.clone(),
-                    why: error.kind().to_string(),
-                })?;
-            set.add(glob);
-        }
-        let set = set.build().map_err(|error| Error::BadPattern {
-            pattern: error.glob().unwrap_or_default().to_owned(),
-            why: error.kind().to_string(),
-        })?;
-        Ok(MayChange { patterns, set })
+        Ok(MayChange {
+            globs: Globs::new(patterns, |pattern, why| Error::BadPattern { pattern, why })?,
+        })
     }
 
     pub fn patterns(&self) -> &[String] {
-        &self.patterns
+        self.globs.patterns()
     }
 
     pub fn allows(&self, path: &str) -> bool {
-        self.set.is_match(path)
+        self.globs.matches(path)
     }
 
     pub fn outside<'p>(&self, paths: &'p [String]) -> Vec<&'p str> {
@@ -185,6 +211,21 @@ impl Judged {
 
 pub const COULD_NOT_RUN: [i32; 3] = [75, 126, 127];
 
+pub const CANNOT_FENCE: &str = "could not run inside the fence outside its tree";
+
+pub fn fenced_verdict(ended: &Ended, judged: Judged) -> Judged {
+    match ended {
+        Ended::Exited { code } if os::SETUP_EXIT_CODES.contains(code) => Judged::NoVerdict {
+            why: format!(
+                "{CANNOT_FENCE}: exit {code}, which systemd gives when it cannot set a job up and wf's network guard gives when systemd skipped the job's own network; a fenced command that itself exits {} to {} gets no verdict too, since the two cannot be told apart, so make the command exit otherwise",
+                os::SETUP_EXIT_CODES.start(),
+                os::SETUP_EXIT_CODES.end()
+            ),
+        },
+        _ => judged,
+    }
+}
+
 pub fn verdict_of(ended: &Ended, timed_out: bool, limit: SignedDuration) -> Judged {
     match ended {
         Ended::Exited { code: 0 } => Judged::Pass,
@@ -222,7 +263,25 @@ struct CheckInput<'a> {
     memory_needed: Option<u64>,
     #[serde(skip_serializing_if = "<[String]>::is_empty")]
     slots: &'a [String],
+    #[serde(skip_serializing_if = "Option::is_none")]
+    reads: Option<&'a [String]>,
+    #[serde(skip_serializing_if = "<[String]>::is_empty")]
+    sees: &'a [String],
     commit: &'a str,
+}
+
+fn check_input<'a>(check: &'a RunCheck, commit: &'a str) -> CheckInput<'a> {
+    CheckInput {
+        name: &check.name,
+        command: &check.command,
+        time_limit: check.time_limit,
+        memory_max: check.memory_max,
+        memory_needed: check.memory_needed,
+        slots: &check.slots,
+        reads: check.keyed.as_ref().map(Keyed::patterns),
+        sees: check.keyed.as_ref().map_or(&[], Keyed::seen),
+        commit,
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -234,13 +293,35 @@ pub(crate) struct CheckRecord {
     #[serde(flatten)]
     pub(crate) judged: Judged,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    job: Option<i64>,
+    pub(crate) job: Option<i64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    reused_from: Option<i64>,
+    pub(crate) reused_from: Option<i64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) output_tail: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    diffed_from: Option<String>,
+    pub(crate) diffed_from: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) key: Option<String>,
+}
+
+impl CheckRecord {
+    pub(crate) fn of(
+        check: &RunCheck,
+        tree: String,
+        judged: Judged,
+        key: Option<String>,
+    ) -> CheckRecord {
+        CheckRecord {
+            check: check.name.clone(),
+            tree: Some(tree),
+            judged,
+            job: None,
+            reused_from: None,
+            output_tail: None,
+            diffed_from: None,
+            key,
+        }
+    }
 }
 
 impl Cx<'_> {
@@ -294,17 +375,22 @@ impl Cx<'_> {
         candidate: &Candidate,
         check: &RunCheck,
     ) -> Result<CheckRecord, Stop> {
-        let input = CheckInput {
-            name: &check.name,
-            command: &check.command,
-            time_limit: check.time_limit,
-            memory_max: check.memory_max,
-            memory_needed: check.memory_needed,
-            slots: &check.slots,
-            commit: candidate.commit(),
-        };
+        let input = check_input(check, candidate.commit());
+        self.step("check", &input, |cx, in_flight| match &check.keyed {
+            Some(keyed) => cx.run_keyed(candidate, check, keyed, in_flight),
+            None => cx.run_check(workspace, candidate, check, in_flight),
+        })
+    }
+
+    pub(crate) fn check_in_own_tree(
+        &mut self,
+        candidate: &Candidate,
+        check: &RunCheck,
+        keyed: &Keyed,
+    ) -> Result<CheckRecord, Stop> {
+        let input = check_input(check, candidate.commit());
         self.step("check", &input, |cx, in_flight| {
-            cx.run_check(workspace, candidate, check, in_flight)
+            cx.run_keyed(candidate, check, keyed, in_flight)
         })
     }
 
@@ -378,17 +464,14 @@ impl Cx<'_> {
                     == candidate.commit()
                     && git.is_clean(&workspace.path).map_err(Error::from)?;
                 if !at_candidate {
-                    let record = CheckRecord {
-                        check: check.name.clone(),
-                        tree: Some(self.tree_of(candidate.commit())?),
-                        judged: Judged::NoVerdict {
+                    let record = CheckRecord::of(
+                        check,
+                        self.tree_of(candidate.commit())?,
+                        Judged::NoVerdict {
                             why: String::from(NOT_AT_CANDIDATE),
                         },
-                        job: None,
-                        reused_from: None,
-                        output_tail: None,
-                        diffed_from: None,
-                    };
+                        None,
+                    );
                     self.log_check(&check.name, &record, 0);
                     return Ok(record);
                 }
@@ -403,18 +486,19 @@ impl Cx<'_> {
                         "check.reused"
                     );
                     return Ok(CheckRecord {
-                        check: check.name.clone(),
-                        tree: Some(self.tree_of(candidate.commit())?),
-                        judged: Judged::Pass,
-                        job: None,
                         reused_from: Some(effect),
-                        output_tail: None,
-                        diffed_from: None,
+                        ..CheckRecord::of(
+                            check,
+                            self.tree_of(candidate.commit())?,
+                            Judged::Pass,
+                            None,
+                        )
                     });
                 }
                 self.launch(
                     in_flight.seq,
                     Launch {
+                        sandbox: None,
                         command: check.command.clone(),
                         dir: &workspace.path,
                         env: self.whose_job(),
@@ -431,6 +515,17 @@ impl Cx<'_> {
             .restore(&workspace.path, candidate.commit())
             .map_err(Error::from)?;
         drop(trees);
+        let tree = self.tree_of(candidate.commit())?;
+        self.record_of(check, tree, &waited, None)
+    }
+
+    pub(crate) fn record_of(
+        &self,
+        check: &RunCheck,
+        tree: String,
+        waited: &Waited,
+        key: Option<String>,
+    ) -> Result<CheckRecord, Stop> {
         let ended = waited.job.ending.as_ref().map_or_else(
             || Ended::Lost {
                 why: String::from("no ending recorded"),
@@ -438,18 +533,19 @@ impl Cx<'_> {
             |ending| ending.ended.clone(),
         );
         let judged = verdict_of(&ended, waited.timed_out, check.time_limit);
+        let judged = if key.is_some() {
+            fenced_verdict(&ended, judged)
+        } else {
+            judged
+        };
         let output_tail = match judged {
             Judged::Fail { .. } => Some(output_tail(&waited.job.spec.output)?),
             _ => None,
         };
         let record = CheckRecord {
-            check: check.name.clone(),
-            tree: Some(self.tree_of(candidate.commit())?),
-            judged,
             job: Some(waited.job.id.0),
-            reused_from: None,
             output_tail,
-            diffed_from: None,
+            ..CheckRecord::of(check, tree, judged, key)
         };
         self.log_check(&check.name, &record, run_ms(&waited.job));
         Ok(record)
@@ -504,7 +600,7 @@ impl Cx<'_> {
         Ok(None)
     }
 
-    fn log_check(&self, check: &str, record: &CheckRecord, run_ms: i64) {
+    pub(crate) fn log_check(&self, check: &str, record: &CheckRecord, run_ms: i64) {
         tracing::info!(
             name: "check.ended",
             unit = self.unit.id.0,
@@ -536,6 +632,7 @@ fn judge_changes(may_change: &MayChange, changed: &[String]) -> CheckRecord {
             reused_from: None,
             output_tail: None,
             diffed_from: None,
+            key: None,
         };
     }
     let mut listed = String::from("Changed outside what this unit may change:\n");
@@ -557,6 +654,7 @@ fn judge_changes(may_change: &MayChange, changed: &[String]) -> CheckRecord {
         reused_from: None,
         output_tail: Some(listed),
         diffed_from: None,
+        key: None,
     }
 }
 
@@ -620,6 +718,8 @@ mod tests {
             memory_max: None,
             memory_needed: None,
             slots: &[],
+            reads: None,
+            sees: &[],
             commit: "abc",
         };
         assert_eq!(

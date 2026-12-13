@@ -347,7 +347,7 @@ impl SessionScope {
         };
         let budget = Budget::start(runner.clock, wait_for_room);
         Ok(
-            match self.start_run(runner, run, tag.to_string(), budget)? {
+            match self.start_run(runner, run, tag.to_string(), budget, None)? {
                 Ok(job) => {
                     tracing::info!(
                         name: "job.started_by_session",

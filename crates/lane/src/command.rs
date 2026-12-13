@@ -104,6 +104,7 @@ impl Cx<'_> {
                 None => cx.launch(
                     in_flight.seq,
                     Launch {
+                        sandbox: None,
                         command: run.command.clone(),
                         dir: &workspace.path,
                         env: cx.whose_job(),

@@ -1,0 +1,139 @@
+use std::path::{Path, PathBuf};
+
+use crate::promised::PROMISE_ENV;
+use crate::{JobSpec, Sandbox};
+
+pub const SHARED_MEMORY: &str = "/dev/shm";
+
+pub const NO_OWN_NETWORK_EXIT: i32 = 225;
+
+pub const OWN_NETWORK_GUARD: &str = "own=$(readlink /proc/self/ns/net) && [ -n \"$own\" ] && [ \"$own\" != \"$0\" ] || { echo 'wf: systemd started this fenced job in the network namespace wf runs in, so PrivateNetwork was skipped and the job did not run' >&2; exit 225; }; [ -r /proc/net/dev ] || { echo 'wf: this fenced job cannot list its network interfaces, so it cannot be shown to have none, and the job did not run' >&2; exit 225; }; while read -r name rest; do case \"$name\" in Inter-*|face|lo:) ;; *) echo \"wf: this fenced job can reach the network interface ${name%:}, so PrivateNetwork was skipped and the job did not run\" >&2; exit 225 ;; esac; done < /proc/net/dev; exec \"$@\"";
+
+pub const NETWORK_NAMESPACE: &str = "/proc/self/ns/net";
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Host {
+    pub network: String,
+    pub hidden: Vec<PathBuf>,
+}
+
+impl Host {
+    pub fn here() -> Result<Host, String> {
+        let network = std::fs::read_link(NETWORK_NAMESPACE)
+            .map_err(|error| {
+                format!("cannot read {NETWORK_NAMESPACE}, so a fenced job's own network cannot be told from wf's: {error}")
+            })?
+            .to_string_lossy()
+            .into_owned();
+        Ok(Host {
+            network,
+            hidden: hidden_by_every_fence(),
+        })
+    }
+
+    pub fn unfenced() -> Host {
+        Host {
+            network: String::new(),
+            hidden: Vec::new(),
+        }
+    }
+}
+
+pub fn hidden_by_every_fence() -> Vec<PathBuf> {
+    use std::os::unix::fs::MetadataExt;
+    let mut candidates: Vec<PathBuf> = Vec::new();
+    if let Some(dir) = std::env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from)
+        && dir.is_absolute()
+    {
+        candidates.push(dir);
+    }
+    if let Ok(own) = std::fs::metadata("/proc/self") {
+        candidates.push(PathBuf::from(format!("/run/user/{}", own.uid())));
+    }
+    candidates.push(PathBuf::from(SHARED_MEMORY));
+    let mut hidden: Vec<PathBuf> = Vec::new();
+    for path in candidates {
+        for form in [Some(path.clone()), std::fs::canonicalize(&path).ok()]
+            .into_iter()
+            .flatten()
+        {
+            if form.is_dir() && !hidden.contains(&form) {
+                hidden.push(form);
+            }
+        }
+    }
+    hidden
+}
+
+fn takes(path: &Path) -> bool {
+    path.is_absolute()
+        && path.to_str().is_some_and(|shown| {
+            !shown
+                .chars()
+                .any(|c| c == '"' || c == '\\' || c == ':' || c.is_control())
+        })
+}
+
+fn sandbox_path_refusal(sandbox: &Sandbox) -> Option<String> {
+    sandbox
+        .hidden
+        .iter()
+        .chain(&sandbox.writable)
+        .chain(&sandbox.read_only)
+        .find(|path| !takes(path))
+        .map(|path| {
+            format!(
+                "{} is not a path systemd takes in a sandbox property: it must be absolute UTF-8, with no quote, backslash, colon or control character",
+                path.display()
+            )
+        })
+}
+
+pub fn fence_refusal(spec: &JobSpec) -> Option<String> {
+    let sandbox = spec.sandbox.as_ref()?;
+    if let Some(why) = sandbox_path_refusal(sandbox) {
+        return Some(why);
+    }
+    if let Some(name) = PROMISE_ENV
+        .into_iter()
+        .find(|name| spec.env.contains_key(*name))
+    {
+        return Some(format!(
+            "the environment passed to a fenced job names {name}, which wf sets on the unit for its own promise and never gives a fenced command; pass it under another name"
+        ));
+    }
+    if let Some(name) = spec
+        .env
+        .keys()
+        .find(|name| name.is_empty() || name.contains('='))
+    {
+        return Some(format!(
+            "the environment passed to a fenced job names {name:?}, which env -i cannot set: a name is not empty and holds no ="
+        ));
+    }
+    match spec.command.first() {
+        Some(program) if program.contains('=') => Some(format!(
+            "a fenced job's program {program} holds a =, so env -i would take it for a variable; name the program by a path without one"
+        )),
+        _ => None,
+    }
+}
+
+pub fn fenced_command(spec: &JobSpec, host: &Host) -> Vec<String> {
+    let mut command = vec![
+        String::from("sh"),
+        String::from("-c"),
+        String::from(OWN_NETWORK_GUARD),
+        host.network.clone(),
+        String::from("env"),
+        String::from("-i"),
+        String::from("--"),
+    ];
+    command.extend(
+        spec.env
+            .iter()
+            .map(|(name, value)| format!("{name}={value}")),
+    );
+    command.extend(spec.command.iter().cloned());
+    command
+}

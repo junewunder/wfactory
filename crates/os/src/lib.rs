@@ -2,6 +2,7 @@
 
 mod awake;
 mod build;
+mod fence;
 mod memory;
 mod name;
 mod promised;
@@ -15,11 +16,15 @@ use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::time::Duration;
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 pub use crate::awake::{AWAKE_WHAT, AWAKE_WHO, Awake, stay_awake};
 pub use crate::build::{
     BUILD_HEX_DIGITS, BUILD_SHOWN_DIGITS, Build, BuildUnread, RUNNING_IMAGE, ThisBuild,
+};
+pub use crate::fence::{
+    Host, NO_OWN_NETWORK_EXIT, OWN_NETWORK_GUARD, SHARED_MEMORY, fence_refusal, fenced_command,
+    hidden_by_every_fence,
 };
 pub use crate::memory::{AVAILABLE_FIELD, MEMINFO, Memory, parse_meminfo};
 pub use crate::name::{BadName, JobName};
@@ -37,7 +42,9 @@ pub use crate::show::{
     HELD_PROPERTY, SHOWN_PROPERTIES, STOP_TIMEOUT_PROPERTY, parse_held, parse_show,
     parse_stop_timeout,
 };
-pub use crate::systemd::{DEFAULT_LIMIT, STOP_TIMED_OUT_KILLS, Systemd};
+pub use crate::systemd::{
+    DEFAULT_LIMIT, SANDBOX_PROPERTIES, SETUP_EXIT_CODES, STOP_TIMED_OUT_KILLS, Systemd, start_args,
+};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct JobSpec {
@@ -53,6 +60,14 @@ pub struct JobSpec {
     pub slots: Vec<String>,
     pub stop_timeout: Duration,
     pub time_limit: Option<Duration>,
+    pub sandbox: Option<Sandbox>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Sandbox {
+    pub hidden: Vec<PathBuf>,
+    pub writable: Vec<PathBuf>,
+    pub read_only: Vec<PathBuf>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -102,6 +117,10 @@ pub enum StartError {
     EmptyCommand(JobName),
     #[error("the service manager refused to start {name}: {message}")]
     Refused { name: JobName, message: String },
+    #[error(
+        "the service manager could not start {name} inside the fence outside its tree: {message}"
+    )]
+    SandboxRefused { name: JobName, message: String },
     #[error(transparent)]
     Unreachable(#[from] Unreachable),
 }

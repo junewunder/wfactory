@@ -408,6 +408,7 @@ pub fn started_jobs(
         stop_timeout: std::time::Duration::from_secs(10),
         poll: SignedDuration::from_secs(1),
         room_poll: SignedDuration::from_secs(1),
+        prepare: None,
     };
     names
         .iter()
@@ -570,6 +571,7 @@ pub fn run_check(name: &str, command: &str) -> RunCheck {
         memory_max: None,
         memory_needed: None,
         slots: Vec::new(),
+        keyed: None,
     }
 }
 
@@ -1002,4 +1004,8 @@ impl Harness {
             }
         });
     }
+}
+
+pub fn path_only() -> BTreeMap<String, String> {
+    BTreeMap::from([(String::from("PATH"), String::from("/usr/bin"))])
 }
