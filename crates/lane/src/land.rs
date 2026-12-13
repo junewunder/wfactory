@@ -178,6 +178,16 @@ fn event_of_refusal(refusal: &Refusal) -> Event {
     }
 }
 
+pub(crate) fn read_by_a_key(checks: &[Check], came_in: &[String]) -> bool {
+    checks.iter().any(|check| match check {
+        Check::Run(run) => run
+            .keyed
+            .as_ref()
+            .is_some_and(|keyed| came_in.iter().any(|path| keyed.selects(path))),
+        Check::MayChange(_) => false,
+    })
+}
+
 impl Cx<'_> {
     pub fn land(
         &mut self,
@@ -375,7 +385,7 @@ impl Cx<'_> {
         };
         let touched = came_in
             .as_deref()
-            .is_none_or(|came_in| self.reaches_its_checks(came_in));
+            .is_none_or(|came_in| self.reaches_its_checks(came_in, checks));
         let nothing_left_to_check =
             rounds.checks_passed_at.is_some() || nothing_to_check_in_a_scope;
         let event = after_rebase(touched, nothing_left_to_check);
@@ -396,9 +406,11 @@ impl Cx<'_> {
         Ok(Next::Goes(event))
     }
 
-    fn reaches_its_checks(&self, came_in: &[String]) -> bool {
+    fn reaches_its_checks(&self, came_in: &[String], checks: &[Check]) -> bool {
         match (self.scopes, &self.landing_scope) {
-            (Some(scopes), Some(scope)) => scopes.checks_run_again(scope, came_in),
+            (Some(scopes), Some(scope)) => {
+                scopes.checks_run_again(scope, came_in) || read_by_a_key(checks, came_in)
+            }
             _ => !came_in.is_empty(),
         }
     }
@@ -633,5 +645,37 @@ impl Cx<'_> {
         } else {
             Err(failed(path, &push, &ran).into())
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use jiff::SignedDuration;
+
+    use super::read_by_a_key;
+    use crate::check::{Check, RunCheck};
+    use crate::keyed::Keyed;
+
+    fn handed_off(keyed: Option<Keyed>) -> Check {
+        Check::Run(RunCheck {
+            name: String::from("frames"),
+            command: vec![String::from("true")],
+            time_limit: SignedDuration::from_mins(5),
+            memory_max: None,
+            memory_needed: None,
+            slots: Vec::new(),
+            keyed,
+        })
+    }
+
+    #[test]
+    fn a_handed_off_check_whose_key_reads_a_file_that_came_in_runs_again() {
+        let keyed = handed_off(Some(Keyed::reads(["fighters/link/frames/**"]).unwrap()));
+        let came_in = [String::from("fighters/link/frames/jab.json")];
+        let elsewhere = [String::from("fighters/link/moves.json")];
+        assert!(read_by_a_key(std::slice::from_ref(&keyed), &came_in));
+        assert!(!read_by_a_key(std::slice::from_ref(&keyed), &elsewhere));
+        assert!(!read_by_a_key(&[handed_off(None)], &came_in));
+        assert!(!read_by_a_key(&[], &came_in));
     }
 }

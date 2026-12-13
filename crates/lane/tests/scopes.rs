@@ -267,11 +267,7 @@ fn a_candidate_outside_its_scope_is_handed_back_naming_the_files_the_scope_and_t
     );
     assert_eq!(
         why,
-        "changed files outside the scope greet: notes.txt, src.rs. The scope greet may change only greeting.txt. A change to src.rs belongs in a unit of the shared scope, which this factory's program files: undo it here, and if this unit really needs it, end the session with `submit --outcome hands-back` and a report that names the shared change it needs, which hands the unit back to the program without asking the owner. notes.txt belongs to the scope notes: undo it here, since a change to another scope's files belongs in a unit of that scope"
-    );
-    assert!(
-        !why.contains("--outcome needs"),
-        "a shared change is the program's to file, not a question to the owner: {why}"
+        "changed files outside the scope greet: notes.txt, src.rs. The scope greet may change only greeting.txt. A change to src.rs belongs in a unit of the shared scope: undo it here, and if this unit really needs it, say so with `submit --outcome needs`, naming the shared change. notes.txt belongs to the scope notes: undo it here, since a change to another scope's files belongs in a unit of that scope"
     );
     assert_eq!(settled.outcome_name(), "outside_scope");
     assert_eq!(

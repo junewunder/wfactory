@@ -231,7 +231,7 @@ pub fn outside_its_scope(scopes: &Scopes, scope: &Scope, outside: &[&str]) -> St
     )];
     if !shared_change.is_empty() {
         told.push(format!(
-            "A change to {} belongs in a unit of the {SHARED_SCOPE} scope, which this factory's program files: undo it here, and if this unit really needs it, end the session with `submit --outcome hands-back` and a report that names the shared change it needs, which hands the unit back to the program without asking the owner",
+            "A change to {} belongs in a unit of the {SHARED_SCOPE} scope: undo it here, and if this unit really needs it, say so with `submit --outcome needs`, naming the shared change",
             shared_change.join(", ")
         ));
     }
