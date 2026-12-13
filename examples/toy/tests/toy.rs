@@ -354,6 +354,31 @@ fn the_tip_with_every_function_written_is_measured_once_and_checks_falls_back_to
 }
 
 #[test]
+fn a_tip_whose_measuring_unit_ended_without_a_verdict_is_not_filed_again() {
+    let toy = Toy::unfiled(&RIGHT);
+    toy.lane();
+    toy.lander();
+    toy.json(&["schedule", "run", toy::FILE_UNWRITTEN]);
+    let units = toy.units();
+    assert_eq!(units.len(), 3, "{units:?}");
+    let tip = git(&toy.origin, &["rev-parse", "main"]);
+    assert_eq!(
+        (&units[2]["kind"], &units[2]["payload"][toy::MEASURING_TIP]),
+        (&Value::from(toy::MEASURING), &Value::from(tip.as_str())),
+        "the measuring unit names the tip it was filed for"
+    );
+    toy.json(&["tracker", "drop", "3"]);
+    for _ in 0..2 {
+        toy.json(&["schedule", "run", toy::FILE_UNWRITTEN]);
+    }
+    assert_eq!(
+        toy.units().len(),
+        3,
+        "a tip already filed for is not filed again, verdict or not"
+    );
+}
+
+#[test]
 fn a_wrong_first_try_gets_the_findings_and_lands_on_the_second_session() {
     let toy = Toy::new(&WRONG);
     toy.json(&["tracker", "drop", "2"]);

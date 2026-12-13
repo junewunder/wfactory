@@ -679,3 +679,118 @@ fn lanes_racing_on_their_own_connections_never_claim_one_unit_twice() {
     assert_eq!(before, won.len(), "a unit was claimed by two lanes");
     assert_eq!(won.len(), units);
 }
+
+fn lapse(tracker: &mut Tracker<'_>, lane: &str, minute: i64) -> Unit {
+    claimed(tracker.claim(lane, TTL, at(minute)).unwrap());
+    tracker
+        .expire(at(minute) + TTL * 2, &|_| true)
+        .unwrap()
+        .pop()
+        .unwrap()
+}
+
+#[test]
+fn three_lapsed_leases_in_a_row_park_the_unit_with_a_reason_that_names_them() {
+    let db = Db::new();
+    let mut store = db.store();
+    let mut tracker = Tracker::new(&mut store).with_max_attempts(1);
+    let id = tracker.add("kills its lane", "", "unit", at(0)).unwrap();
+    assert_eq!(lapse(&mut tracker, "lane-1", 0).state, State::Queued);
+    assert_eq!(lapse(&mut tracker, "lane-2", 100).state, State::Queued);
+    let parked = lapse(&mut tracker, "lane-1", 200);
+    assert_eq!((parked.id, parked.state), (id, State::Parked));
+    let (_, transitions) = tracker.show(id).unwrap();
+    let last = transitions.last().unwrap();
+    assert_eq!((last.event, last.actor.as_str()), (Event::Park, "tracker"));
+    assert!(
+        last.note.contains(
+            "3 attempts in a row whose leases lapsed with their lane gone, and no judged attempt between them (attempt 1 held by lane-1, attempt 2 held by lane-2, attempt 3 held by lane-1)"
+        ),
+        "{}",
+        last.note
+    );
+    tracker.unpark(id, "", at(300)).unwrap();
+    assert_eq!(
+        lapse(&mut tracker, "lane-1", 400).state,
+        State::Queued,
+        "the owner's unpark starts the count again"
+    );
+}
+
+#[test]
+fn a_judged_attempt_between_lapses_starts_the_count_again() {
+    let db = Db::new();
+    let mut store = db.store();
+    let mut tracker = Tracker::new(&mut store);
+    let id = tracker.add("flaky lanes", "", "unit", at(0)).unwrap();
+    lapse(&mut tracker, "lane-1", 0);
+    lapse(&mut tracker, "lane-1", 100);
+    let claim = claimed(tracker.claim("lane-1", TTL, at(200)).unwrap());
+    tracker
+        .release(id, claim.attempt, "a real failure", at(201))
+        .unwrap();
+    assert_eq!(lapse(&mut tracker, "lane-1", 300).state, State::Queued);
+    assert_eq!(lapse(&mut tracker, "lane-1", 400).state, State::Queued);
+    assert_eq!(lapse(&mut tracker, "lane-1", 500).state, State::Parked);
+}
+
+#[test]
+fn an_attempt_stopped_for_usage_between_lapses_neither_breaks_the_row_nor_adds_to_it() {
+    let db = Db::new();
+    let mut store = db.store();
+    let id = Tracker::new(&mut store)
+        .add("kills its lane", "", "unit", at(0))
+        .unwrap();
+    lapse(&mut Tracker::new(&mut store), "lane-1", 0);
+    lapse(&mut Tracker::new(&mut store), "lane-1", 100);
+    let claim = claimed(
+        Tracker::new(&mut store)
+            .claim("lane-1", TTL, at(200))
+            .unwrap(),
+    );
+    tracker::Runs::new(&mut store)
+        .do_not_count(
+            id,
+            claim.attempt,
+            "the plan's usage limit ended its session",
+            at(201),
+        )
+        .unwrap();
+    let released = Tracker::new(&mut store)
+        .release(id, claim.attempt, "called off", at(202))
+        .unwrap();
+    assert_eq!(released.state, State::Queued);
+    let parked = lapse(&mut Tracker::new(&mut store), "lane-1", 300);
+    assert_eq!(parked.state, State::Parked);
+    let (_, transitions) = Tracker::new(&mut store).show(id).unwrap();
+    let note = &transitions.last().unwrap().note;
+    assert!(
+        note.contains(
+            "(attempt 1 held by lane-1, attempt 2 held by lane-1, attempt 4 held by lane-1)"
+        ),
+        "{note}"
+    );
+}
+
+#[test]
+fn a_requeue_starts_the_count_of_lapses_again() {
+    let db = Db::new();
+    let mut store = db.store();
+    let mut tracker = Tracker::new(&mut store).with_max_attempts(3);
+    let id = tracker.add("kills its lane", "", "unit", at(0)).unwrap();
+    lapse(&mut tracker, "lane-1", 0);
+    lapse(&mut tracker, "lane-1", 100);
+    let claim = claimed(tracker.claim("lane-1", TTL, at(200)).unwrap());
+    drop(tracker);
+    tracker::Runs::new(&mut store)
+        .do_not_count(id, claim.attempt, "the keeper stopped it", at(201))
+        .unwrap();
+    let mut tracker = Tracker::new(&mut store).with_max_attempts(3);
+    tracker
+        .escalate(id, claim.attempt, "the owner should look", at(201))
+        .unwrap();
+    tracker.requeue(id, "", at(202)).unwrap();
+    assert_eq!(lapse(&mut tracker, "lane-1", 300).state, State::Queued);
+    assert_eq!(lapse(&mut tracker, "lane-1", 400).state, State::Queued);
+    assert_eq!(lapse(&mut tracker, "lane-1", 500).state, State::Parked);
+}

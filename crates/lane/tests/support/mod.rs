@@ -439,14 +439,18 @@ fn act(plan: &SessionPlan, spec: &JobSpec, acting: &Acting<'_>) {
         var("WF_ATTEMPT").parse().unwrap(),
         var("WF_EFFECT").parse().unwrap(),
     );
-    let started = started_jobs(
-        &mut Store::open(db, Uuid::from_u128(STORE_ID)).unwrap(),
-        acting.os,
-        acting.clock,
-        acting.state_dir,
-        session,
-        &plan.starts,
-    );
+    let started = if plan.starts.is_empty() {
+        Vec::new()
+    } else {
+        started_jobs(
+            &mut Store::open(db, Uuid::from_u128(STORE_ID)).unwrap(),
+            acting.os,
+            acting.clock,
+            acting.state_dir,
+            session,
+            &plan.starts,
+        )
+    };
     if let Some(report) = &plan.waits {
         let mut store = Store::open(db, Uuid::from_u128(STORE_ID)).unwrap();
         lane::submit_waits(

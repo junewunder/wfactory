@@ -526,6 +526,86 @@ fn a_recall_while_a_push_was_in_flight_and_never_ran_does_not_push_it() {
     assert_eq!(unit(&harness, id).state, State::Parked);
 }
 
+#[derive(Clone, Copy, PartialEq)]
+enum LastCheck {
+    OnTheWork,
+    OnTheBase,
+}
+
+fn recalled_during(harness: &Harness, last: LastCheck, code_on_the_work: i32) {
+    let db = harness.db.clone();
+    let now = harness.clock.now();
+    let base = harness.state_dir.join(lane::BASE_DIR);
+    harness.check_does("suite", move |spec| {
+        let on = if spec.dir.starts_with(&base) {
+            LastCheck::OnTheBase
+        } else {
+            LastCheck::OnTheWork
+        };
+        if on == last {
+            let mut store =
+                store::Store::open(&db, uuid::Uuid::from_u128(support::STORE_ID)).unwrap();
+            Tracker::new(&mut store).recall(UnitId(1), "", now).unwrap();
+        }
+        match on {
+            LastCheck::OnTheBase => vec![exited(0)],
+            LastCheck::OnTheWork => vec![exited(code_on_the_work)],
+        }
+    });
+}
+
+fn assert_parked_with_its_work(harness: &Harness, id: UnitId, settled: &[LanderSettled]) {
+    assert_eq!(settled.len(), 1, "{settled:?}");
+    assert!(settled[0].wrote.is_ok(), "{settled:?}");
+    assert_eq!(settled[0].outcome_name(), "stopped", "{settled:?}");
+    let parked = unit(harness, id);
+    assert_eq!(
+        (parked.state, parked.refusals, parked.candidate),
+        (State::Parked, 0, None)
+    );
+    assert_eq!(*events(harness, id).last().unwrap(), Event::Stop);
+    let kept = candidate(harness, id);
+    assert_eq!(
+        (&kept.refusal, &kept.landed, kept.put_backs),
+        (&None, &None, 0)
+    );
+    assert_eq!(ref_of(harness, &candidate_ref(id, 1)), Some(kept.commit));
+    assert!(!lane::landing_tree(&harness.state_dir, id, 1).exists());
+}
+
+#[test]
+fn a_recall_during_the_last_step_of_a_refused_landing_parks_the_unit_with_its_work() {
+    let harness = Harness::new();
+    let id = hand_off(&harness, SessionPlan::done("hello, world"));
+    recalled_during(&harness, LastCheck::OnTheBase, 1);
+    let settled = land(&harness, Mode::UntilEmpty);
+    assert!(
+        matches!(settled[0].ended, Ok(Err(Refusal::Failed(_)))),
+        "{settled:?}"
+    );
+    assert_parked_with_its_work(&harness, id, &settled);
+    assert!(
+        settled[0]
+            .note()
+            .starts_with("recalled before the landing settled"),
+        "{}",
+        settled[0].note()
+    );
+}
+
+#[test]
+fn a_recall_during_the_last_step_of_a_put_back_landing_parks_the_unit_with_its_work() {
+    let harness = Harness::new();
+    let id = hand_off(&harness, SessionPlan::done("hello, world"));
+    recalled_during(&harness, LastCheck::OnTheWork, 127);
+    let settled = land(&harness, Mode::UntilEmpty);
+    assert!(
+        matches!(settled[0].ended, Ok(Err(Refusal::NoVerdict { .. }))),
+        "{settled:?}"
+    );
+    assert_parked_with_its_work(&harness, id, &settled);
+}
+
 fn look(cx: &mut lane::Cx<'_>, _unit: &Unit) -> Result<lane::Outcome, lane::Stop> {
     let workspace = cx.workspace()?;
     let previous = cx.previous_refusal()?.map(|previous| {

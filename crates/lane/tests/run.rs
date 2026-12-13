@@ -7,6 +7,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use jiff::SignedDuration;
 use lane::{Clock, Cx, Outcome, Said, Settle, Stop, Verdict};
+use machines::Machine;
 use machines::unit::State;
 use support::{
     GREETING, Harness, SessionPlan, ask, captured, effects, exited, fix_and_check, greeting_checks,
@@ -396,6 +397,92 @@ fn a_claim_taken_while_its_session_runs_stops_the_job_and_writes_nothing() {
             (1, 1, String::from("session"), false),
         ]
     );
+}
+
+#[test]
+fn a_session_whose_lease_lapses_after_it_submits_stops_before_it_commits_in_its_tree() {
+    let harness = Harness::new();
+    let claim = harness.claim("fix the greeting");
+    harness.plan(SessionPlan {
+        then: vec![os::Observed::Running { pid: 7 }, exited(0)],
+        ..SessionPlan::done("hello, world")
+    });
+    let tree = harness.state_dir.join("work").join("unit-1-a1");
+    let base = support::git(&harness.root, &["rev-parse", "HEAD"]);
+    let held = Arc::new(std::sync::Mutex::new(None));
+    let lock_path = harness.state_dir.join(lane::TREES_LOCK);
+    let os = harness.os.clone();
+    let holding = held.clone();
+    harness.clock.on_sleep(move |_| {
+        let mut held = holding.lock().unwrap();
+        if held.is_some() || os.starts().is_empty() {
+            return;
+        }
+        let lock = std::fs::File::options()
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .open(&lock_path)
+            .unwrap();
+        lock.lock().unwrap();
+        *held = Some(lock);
+    });
+    let settled = std::thread::scope(|scope| {
+        let running = scope.spawn(|| {
+            let mut store = harness.store();
+            lane::run(
+                &mut harness.setup(&mut store, &harness.worker),
+                fix_and_check,
+                &claim,
+            )
+        });
+        let session_ended = || {
+            let mut store = harness.store();
+            let listed = jobs::Jobs::new(&mut store, &*harness.os)
+                .list(None)
+                .unwrap();
+            held.lock().unwrap().is_some()
+                && !listed.is_empty()
+                && listed.iter().all(|job| job.state.is_final())
+        };
+        let mut polls = 0;
+        while !session_ended() {
+            polls += 1;
+            assert!(polls < 3000, "the session never ended");
+            assert!(
+                !running.is_finished(),
+                "the run ended before its session did"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        harness.clock.advance(SignedDuration::from_mins(31));
+        let mut store = harness.store();
+        let expired = lane::expire_claims_of_gone_holders(
+            &mut store,
+            &harness.state_dir,
+            tracker::DEFAULT_MAX_ATTEMPTS,
+            harness.clock.now(),
+        )
+        .unwrap();
+        assert_eq!(expired.len(), 1);
+        held.lock().unwrap().take();
+        running.join().unwrap()
+    });
+    assert!(matches!(settled.ended, Err(Stop::ClaimLost)), "{settled:?}");
+    assert_eq!(settled.settle, Settle::Nothing);
+    assert_eq!(support::git(&tree, &["rev-parse", "HEAD"]), base);
+    assert!(
+        !support::git(&tree, &["status", "--porcelain"]).is_empty(),
+        "the session's edit is left for tidy to keep"
+    );
+    let mut store = harness.store();
+    let tidied = lane::tidy(&mut harness.setup(&mut store, &harness.worker)).unwrap();
+    assert_eq!(tidied.removed, vec![tree.clone()]);
+    let kept = support::git(
+        &harness.root,
+        &["show", &format!("{}:{GREETING}", harness.branch(1))],
+    );
+    assert_eq!(kept, "hello, world");
 }
 
 #[test]
