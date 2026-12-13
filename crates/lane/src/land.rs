@@ -1,6 +1,7 @@
 use serde::{Deserialize, Serialize};
 
 use crate::check::{Check, Checked, Findings, Verdict};
+use crate::fence::Spliced;
 use crate::git::{AUTHOR, failed};
 use crate::session::Candidate;
 use crate::workspace::Workspace;
@@ -216,34 +217,47 @@ impl Cx<'_> {
         git.run(path, &["fetch", "-q", &self.repo.remote])?;
         let upstream = format!("{}/{}", self.repo.remote, self.repo.branch);
         let onto = git.run(path, &["rev-parse", &upstream])?;
-        let mut args: Vec<&str> = AUTHOR.to_vec();
-        args.extend(["rebase", "-q", &upstream]);
-        let ran = git.ran(path, &args)?;
-        if ran.code != Some(0) {
-            if git.rebasing(path)? {
-                git.run(path, &["rebase", "--abort"])?;
-                return Ok(Rebased::Conflict { onto });
+        let head = match tracker::fence_of(self.store.sql(), self.unit.id)? {
+            Some(fence) => {
+                let key = crate::fence::fence_key(&fence);
+                let spliced = crate::fence::splice(&git, path, &key, &onto, from)?;
+                let Spliced::Onto {
+                    tip,
+                    claims_dropped,
+                } = spliced
+                else {
+                    return Ok(Rebased::Conflict { onto });
+                };
+                if tip != from {
+                    git.run(path, &["reset", "-q", "--hard", &tip])?;
+                }
+                if claims_dropped > 0 {
+                    tracing::info!(
+                        name: "land.claim_dropped",
+                        unit = self.unit.id.0,
+                        attempt = self.attempt,
+                        claim = fence.claim,
+                        from,
+                        head = tip,
+                        "land.claim_dropped"
+                    );
+                }
+                tip
             }
-            return Err(failed(path, &args, &ran).into());
-        }
-        let mut head = git.head(path)?;
-        if let Some(fence) = tracker::fence_of(self.store.sql(), self.unit.id)? {
-            let key = crate::fence::fence_key(&fence);
-            let without = crate::fence::without_claims(&git, path, &key, &upstream, &head)?;
-            if without != head && without != onto {
-                git.run(path, &["reset", "-q", "--hard", &without])?;
-                tracing::info!(
-                    name: "land.claim_dropped",
-                    unit = self.unit.id.0,
-                    attempt = self.attempt,
-                    claim = fence.claim,
-                    from = head,
-                    head = without,
-                    "land.claim_dropped"
-                );
-                head = without;
+            None => {
+                let mut args: Vec<&str> = AUTHOR.to_vec();
+                args.extend(["rebase", "-q", &upstream]);
+                let ran = git.ran(path, &args)?;
+                if ran.code != Some(0) {
+                    if git.rebasing(path)? {
+                        git.run(path, &["rebase", "--abort"])?;
+                        return Ok(Rebased::Conflict { onto });
+                    }
+                    return Err(failed(path, &args, &ran).into());
+                }
+                git.head(path)?
             }
-        }
+        };
         let tree_of = |commit: &str| git.run(path, &["rev-parse", &format!("{commit}^{{tree}}")]);
         Ok(Rebased::Onto {
             changed: tree_of(&head)? != tree_of(from)?,

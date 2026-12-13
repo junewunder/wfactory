@@ -95,17 +95,29 @@ pub fn session_scope(
             .map_err(|_| corrupt())?
             .as_ask(),
     };
-    let unit = tracker::fence(store.sql(), unit, attempt).map_err(|error| match error {
-        tracker::Error::Stale { .. } | tracker::Error::NoSuchUnit(_) => Error::MovedOn,
-        other => Error::Tracker(other),
-    })?;
+    let unit = fence_step(store.sql(), unit, attempt)?;
+    let workspace = match unit.state {
+        machines::unit::State::Landing => crate::landing_tree(state_dir, unit.id, attempt),
+        _ => work_tree(state_dir, unit.id, attempt),
+    };
     Ok(SessionScope {
         submitter,
-        workspace: work_tree(state_dir, unit.id, attempt),
+        workspace,
         unit,
         attempt,
         effect,
         ask,
+    })
+}
+
+pub(crate) fn fence_step(
+    sql: &rusqlite::Connection,
+    unit: UnitId,
+    attempt: u32,
+) -> Result<Unit, Error> {
+    tracker::fence_attempt(sql, unit, attempt).map_err(|error| match error {
+        tracker::Error::Stale { .. } | tracker::Error::NoSuchUnit(_) => Error::MovedOn,
+        other => Error::Tracker(other),
     })
 }
 
@@ -404,10 +416,7 @@ impl SessionScope {
             )
             .optional()?;
         open.ok_or(Error::MovedOn)?;
-        tracker::fence(store.sql(), self.unit.id, self.attempt).map_err(|error| match error {
-            tracker::Error::Stale { .. } | tracker::Error::NoSuchUnit(_) => Error::MovedOn,
-            other => Error::Tracker(other),
-        })?;
+        fence_step(store.sql(), self.unit.id, self.attempt)?;
         Ok(())
     }
 

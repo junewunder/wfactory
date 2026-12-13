@@ -1038,6 +1038,17 @@ pub fn fence_candidate(
     }
 }
 
+pub fn fence_attempt(conn: &Connection, id: UnitId, attempt: u32) -> Result<Unit, Error> {
+    let unit = load(conn, id)?;
+    if let Some(candidate) = unit.candidate
+        && unit.state == State::Landing
+        && load_candidate(conn, candidate)?.attempt == attempt
+    {
+        return Ok(unit);
+    }
+    fence(conn, id, attempt)
+}
+
 pub fn previous_candidate(
     conn: &Connection,
     id: UnitId,

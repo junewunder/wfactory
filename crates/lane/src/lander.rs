@@ -5,10 +5,10 @@ use crate::check::{Check, Checked};
 use crate::git::Git;
 use crate::land::{Landed, Refusal};
 use crate::review::Reviewed;
-use crate::session::SaidRecord;
+use crate::session::{Candidate, SaidRecord};
 use crate::usage::{USAGE_LIMIT_ENDED, USAGE_RECHECK};
 use crate::work::{Mode, expire_lapsed, record_pause, tidy, usage_pause};
-use crate::workspace::{hold_trees, remove_work_tree};
+use crate::workspace::{Workspace, hold_trees, remove_work_tree};
 use crate::{Cx, Error, Setup, Stop, base_tree, candidate_ref, landing_tree, unit_branch};
 
 pub const LANDER_HOLDER: &str = tracker::LANDER_ACTOR;
@@ -31,6 +31,10 @@ struct CheckedRecord {
 }
 
 impl Entry {
+    pub fn as_candidate(&self) -> Candidate {
+        Candidate::of(self.commit.clone())
+    }
+
     fn of(taken: Taken) -> Result<Entry, Error> {
         let candidate = taken.candidate;
         let corrupt = |column: &'static str, value: String| Error::CorruptCandidate {
@@ -83,12 +87,24 @@ impl Desk<'_, '_> {
     }
 }
 
+impl Cx<'_> {
+    pub fn workspace_to_land(&mut self) -> Result<Workspace, Stop> {
+        let crate::Fence::Candidate(candidate) = self.fence else {
+            return Err(Stop::Broken(Error::NoLandingToWorkIn));
+        };
+        let commit = tracker::load_candidate(self.store.sql(), candidate)
+            .map_err(Error::from)?
+            .commit;
+        self.landing_workspace(&commit)
+    }
+}
+
 pub fn serial(desk: &mut Desk<'_, '_>, entries: &[Entry]) -> Vec<Landing> {
     entries
         .iter()
         .map(|entry| {
             desk.land(entry, |cx| {
-                let workspace = cx.landing_workspace(&entry.commit)?;
+                let workspace = cx.workspace_to_land()?;
                 cx.land(&workspace, entry.checked.clone(), &entry.checks)
             })
         })

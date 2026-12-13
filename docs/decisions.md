@@ -570,6 +570,10 @@ The draft is the pull request the unit lands through: landing marks it ready and
 
 The empty claim commit says who held the issue, which the factory's branch has no use for, and a squash merge leaves it out. A push landing splices it out of what it pushes: each later commit keeps its tree, message, author and dates, and only its parent changes, so nothing is merged again and nothing can conflict. A landing whose tree did not change counts as unmoved, so dropping the claim needs no landing check.
 
+## A fenced unit lands by a splice, not a rebase
+
+Its history can hold merges, such as local work kept only in history because it conflicted with the claim's branch. A rebase flattens them and replays that work, refusing the landing every round. The splice instead attaches the factory's new tip once: at the unit's newest merge of the factory branch, or under its oldest commit. Each commit above takes its tree from merging itself with that tip, so what it already held of the factory is not counted as its own and no merge is done again, which `--rebase-merges` would do. A spliced commit is its original object with new tree and parent lines and no signature, so its message and author come through byte for byte.
+
 ## The look reads whether the issue is still open
 
 An issue listed open may be closed by the time it is taken, by the machine that just worked it. The look's one `gh issue view` reads the state with the closing pull requests, so such an issue is skipped, or refused to an owner's session with the fix, rather than worked again.
@@ -645,6 +649,10 @@ The design asked for a transition id alone. But questions, a run's end and a lan
 ## Status leads with what needs the owner, down to who waits on it
 
 A parent keeps waiting while a child of its is stuck, so fixing the child is the only fix needed. That works only if someone sees the stuck child, and the reader is most often an overseeing agent, not the owner. So status puts open questions and stuck units first, each with why it waits and every unit waiting on it through needs and session waits, up to the top.
+
+## A session or review the lander runs is fenced by the landing's candidate
+
+Chosen by the owner. A session's tools fenced it by its claim, so one run while landing could not submit, and a lander review could never give a verdict. Refusing `cx.session` and `cx.review` in a landing would have said so, but a review before landing is a check a factory wants. So a session's tools hold while the unit is claimed at that attempt or is landing that attempt's candidate, and work in the landing tree (`Cx::workspace_to_land`), which no lane's tidy removes. A recall ends them, as it ends the landing's new steps.
 
 ## What a lane waits for is a row, opened and ended once, with no machine of its own
 
