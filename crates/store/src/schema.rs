@@ -8,7 +8,7 @@ use crate::{BUSY_TIMEOUT, Error};
 
 const OPEN_RETRY: Duration = Duration::from_millis(20);
 
-pub const VERSION: i64 = 20;
+pub const VERSION: i64 = 21;
 
 pub const STORE_ID_KEY: &str = "store_id";
 
@@ -552,6 +552,20 @@ END;
 PRAGMA user_version = 20;
 ";
 
+const VERSION_21: &str = "
+DROP TRIGGER fence_keeps_its_claim;
+CREATE TRIGGER fence_keeps_its_issue BEFORE UPDATE OF repo, issue ON fence
+BEGIN
+  SELECT RAISE(ABORT, 'a fence keeps the issue it was taken for: take the other issue as a unit of its own');
+END;
+CREATE TRIGGER fence_keeps_its_claim BEFORE UPDATE OF claim ON fence
+WHEN OLD.pull_request IS NOT NULL
+BEGIN
+  SELECT RAISE(ABORT, 'a fence with a pull request keeps the claim commit it was pushed with: the branch is held by the history that commit is in, and only a takeover before the draft opens dates the claim again');
+END;
+PRAGMA user_version = 21;
+";
+
 #[cfg(feature = "stores-before-the-unit-rename")]
 pub fn create_before_the_unit_rename(path: &Path, id: Uuid) -> Result<(), Error> {
     let mut conn = Connection::open(path)?;
@@ -593,10 +607,10 @@ fn open_once(path: &Path, id_if_new: Uuid) -> Result<(Connection, Uuid), Error> 
     Ok((conn, id))
 }
 
-const AFTER_VERSION_1: [&str; 19] = [
+const AFTER_VERSION_1: [&str; 20] = [
     VERSION_2, VERSION_3, VERSION_4, VERSION_5, VERSION_6, VERSION_7, VERSION_8, VERSION_9,
     VERSION_10, VERSION_11, VERSION_12, VERSION_13, VERSION_14, VERSION_15, VERSION_16, VERSION_17,
-    VERSION_18, VERSION_19, VERSION_20,
+    VERSION_18, VERSION_19, VERSION_20, VERSION_21,
 ];
 
 fn apply_from(tx: &rusqlite::Transaction<'_>, first: i64) -> Result<(), Error> {

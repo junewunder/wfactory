@@ -136,6 +136,8 @@ pub enum Error {
     },
     #[error("{why}")]
     FenceLost { why: String },
+    #[error("{why}")]
+    FenceLetGo { why: String },
     #[error("gh {asked} answered {answer:?}, which is not what was asked for: {why}")]
     GhAnswer {
         asked: String,

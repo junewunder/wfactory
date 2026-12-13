@@ -8,6 +8,7 @@ use tracker::{Claim, LabelFilter, Outside, Tracker, Wait};
 
 use crate::fence::Site;
 use crate::git::Git;
+use crate::issues::{GITHUB_KEY_PREFIX, take_queued_issue};
 use crate::{Gh, Repo};
 
 pub const QUEUE_KIND: &str = "queue";
@@ -113,11 +114,30 @@ impl<'a> Take<'a> {
                 queued: queued_count(self.store)?,
             }));
         };
+        let unfenced = Tracker::new(self.store)
+            .with_labels(labels.clone())
+            .with_too_long(self.too_long.clone())
+            .queued_unfenced(GITHUB_KEY_PREFIX, self.now)?;
+        for unit in &unfenced {
+            match take_queued_issue(self, unit) {
+                Ok(Some(took)) => return Ok(took),
+                Ok(None) => {}
+                Err(TakeFailed::Tracker(why)) => tracing::warn!(
+                    name: "take.queued_issue_passed_over",
+                    unit = unit.id.0,
+                    key = unit.key,
+                    why,
+                    "take.queued_issue_passed_over"
+                ),
+                Err(failed) => return Err(failed),
+            }
+        }
         Tracker::new(self.store)
             .with_max_attempts(self.max_attempts)
             .with_queue_cap(self.queue_cap)
             .with_labels(labels)
             .with_too_long(self.too_long.clone())
+            .with_fenced_keys(GITHUB_KEY_PREFIX)
             .claim(self.holder, self.ttl, self.now)
             .map(Took::from)
             .map_err(TakeFailed::from)
