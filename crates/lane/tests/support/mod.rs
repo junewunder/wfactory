@@ -78,6 +78,8 @@ pub fn exited(code: i32) -> Observed {
     ended(How::Exited { code })
 }
 
+pub type Scoped = Arc<Mutex<Vec<Result<PathBuf, String>>>>;
+
 #[derive(Debug, Clone, Default)]
 pub struct SessionPlan {
     pub git_first: Vec<Vec<String>>,
@@ -93,7 +95,7 @@ pub struct SessionPlan {
     pub then: Vec<Observed>,
     pub output: Option<String>,
     pub recall_first: bool,
-    pub scoped: Option<Arc<Mutex<Vec<Result<PathBuf, String>>>>>,
+    pub scoped: Option<Scoped>,
 }
 
 impl SessionPlan {
