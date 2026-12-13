@@ -364,7 +364,7 @@ fn handed_off(harness: &Harness) -> UnitId {
 }
 
 fn looks_then_refuses(cx: &mut Cx<'_>) -> Result<lane::Refusal, Stop> {
-    let workspace = cx.workspace()?;
+    let workspace = cx.workspace_to_land()?;
     let said = cx.session(&workspace, &ask("Look the work over before it lands."))?;
     Ok(lane::Refusal::Conflict {
         onto: format!("{said:?}"),
