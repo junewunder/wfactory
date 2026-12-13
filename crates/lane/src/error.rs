@@ -34,6 +34,10 @@ pub enum Error {
         column: &'static str,
         value: String,
     },
+    #[error(
+        "a keeper's job sits in seat {seat}, a scope lander's seat that no scope was given: the scope_seat table lost a row, so restore the state database from a copy"
+    )]
+    SeatWithoutScope { seat: u32 },
     #[error("the pattern {pattern:?} of what a unit may change does not parse: {why}")]
     BadPattern { pattern: String, why: String },
     #[error(

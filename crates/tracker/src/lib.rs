@@ -74,7 +74,7 @@ pub use crate::runs::{
 pub use crate::schedule::{
     Every, SCHEDULE_NAME_RULE, Schedule, ScheduleRow, TakenRun, is_schedule_name,
 };
-pub use crate::scope_seats::{SCOPE_SEATS_FROM, SHARED_SCOPE, ScopeSeats};
+pub use crate::scope_seats::{SCOPE_SEATS_FROM, SHARED_SCOPE, ScopeSeats, lander_holder};
 pub use crate::take_unit::NotTaken;
 pub use crate::types::{
     Answer, AskedBy, Asking, Candidate, CandidateId, Claim, EVERY_LABEL, Ensured, HandOff,

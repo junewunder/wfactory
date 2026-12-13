@@ -1,6 +1,5 @@
 use tracker::LanderTakes;
 
-use crate::lander::LANDER_HOLDER;
 use crate::scope::{SHARED_SCOPE, Scopes};
 use crate::{Error, lander_gone};
 
@@ -41,10 +40,7 @@ impl LanderOf {
     }
 
     pub fn holder(&self) -> String {
-        match self {
-            LanderOf::Branch | LanderOf::SharedScope => String::from(LANDER_HOLDER),
-            LanderOf::UnitScope(scope) => format!("{LANDER_HOLDER}.{scope}"),
-        }
+        tracker::lander_holder(self.scope())
     }
 
     pub fn goes_alone(&self) -> bool {

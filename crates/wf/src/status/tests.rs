@@ -7,13 +7,17 @@ use lane::{Clock, VirtualClock};
 use serde_json::json;
 use store::Store;
 use tracker::{
-    Cursor, HandOff, LaneWaits, NewQuestion, NewUnit, NewsKind, On, Only, QuestionRef, RoomWait,
-    Runs, StopTime, Tier, Tracker, UnitId, Up, WaitInput,
+    BranchTurns, Cursor, HandOff, LaneWaits, NewQuestion, NewUnit, NewsKind, On, Only, QuestionRef,
+    RoomWait, Runs, StopTime, Tier, Tracker, TurnAsked, UnitId, Up, WaitInput,
 };
 use uuid::Uuid;
 
-use super::{NEWS_POLL, read_news, status, wait_for_news};
+use super::{Landers, NEWS_POLL, read_news, status, wait_for_news};
 
+const NO_SCOPES: Landers<'static> = Landers {
+    branch: "main",
+    scopes: None,
+};
 const TTL: SignedDuration = SignedDuration::from_hours(2);
 const WAIT: SignedDuration = SignedDuration::from_mins(5);
 
@@ -214,6 +218,58 @@ fn wait_in_session(store: &mut Store, title: &str, on: Vec<On>, second: i64) -> 
     claimed.unit.id
 }
 
+fn ready_to_land(
+    store: &mut Store,
+    title: &str,
+    scope: Option<&str>,
+    second: i64,
+) -> (UnitId, tracker::CandidateId) {
+    let id = add(store, title, &[], second);
+    let claimed = match Tracker::new(store)
+        .claim("lane-2", TTL, at(second))
+        .unwrap()
+    {
+        Ok(claim) => claim,
+        Err(wait) => panic!("nothing to claim: {wait}"),
+    };
+    assert_eq!(claimed.unit.id, id);
+    let (_, candidate) = Tracker::new(store)
+        .hand_off(
+            id,
+            claimed.attempt,
+            &HandOff {
+                commit: format!("c{second}"),
+                base: String::from("t0"),
+                checked: json!({ "commit": format!("c{second}"), "checks": [] }),
+                checks: json!([]),
+                scope: scope.map(String::from),
+            },
+            at(second),
+        )
+        .unwrap();
+    (id, candidate)
+}
+
+fn ask_turn(
+    store: &mut Store,
+    lander: Option<&str>,
+    (unit, candidate): (UnitId, tracker::CandidateId),
+    second: i64,
+) {
+    BranchTurns::new(store)
+        .ask(
+            &TurnAsked {
+                branch: "main",
+                lander,
+                alone: !matches!(lander, Some(scope) if scope != lane::SHARED_SCOPE),
+                unit,
+                candidate,
+            },
+            || at(second),
+        )
+        .unwrap();
+}
+
 fn holds_a_claim(store: &mut Store, second: i64) {
     add(store, "keep a lane busy", &[], second);
     claim(store, second);
@@ -280,7 +336,9 @@ fn status_json_keeps_its_documented_shape() {
             )
             .unwrap();
     }
-    let shown = status(&mut store, &os::Scripted::new(), at(9), None).unwrap();
+    let landing = ready_to_land(&mut store, "land the release", None, 9);
+    ask_turn(&mut store, None, landing, 9);
+    let shown = status(&mut store, &os::Scripted::new(), at(9), None, &NO_SCOPES).unwrap();
     assert_eq!(
         shown.waits.usage.as_ref().map(|usage| usage.until),
         Some(at(600))
@@ -295,10 +353,89 @@ fn status_json_keeps_its_documented_shape() {
         text.contains("lane-2, lander claim nothing until"),
         "{text}"
     );
+    assert!(
+        text.contains("  lander holds main for unit 9 \"land the release\", alone, since"),
+        "{text}"
+    );
     assert_eq!(shown.needs_the_owner.stuck[0].waiting, 2);
     assert_eq!(shown.needs_the_owner.questions[0].waiting, 2);
     assert_eq!(shown.broken_branch[0].failing, ["tests"]);
     snapshot("status", &serde_json::to_value(&shown).unwrap());
+}
+
+fn scope_named_by_title(unit: &tracker::Unit) -> String {
+    unit.title.clone()
+}
+
+fn zelda_and_link() -> lane::Scopes {
+    lane::Scopes::new(
+        vec![
+            lane::Scope::shared(["src/**"]).unwrap(),
+            lane::Scope::new("zelda", ["zelda/**"]).unwrap(),
+            lane::Scope::new("link", ["link/**"]).unwrap(),
+        ],
+        scope_named_by_title,
+    )
+    .unwrap()
+}
+
+#[test]
+fn with_scopes_status_shows_the_shared_lander_each_scope_lander_with_work_or_left_down_and_the_branch_queue()
+ {
+    let db = Db::new();
+    let mut store = db.store();
+    let run = up(&mut store, 0);
+    let zelda = ready_to_land(&mut store, "zelda", Some("zelda"), 1);
+    let shared = ready_to_land(&mut store, "shared", Some("shared"), 2);
+    let link_seat = tracker::ScopeSeats::new(&mut store)
+        .seat_of("link")
+        .unwrap();
+    Runs::new(&mut store)
+        .leave_down(run.id, link_seat, "it died twice", || at(3))
+        .unwrap();
+    ask_turn(&mut store, Some("zelda"), zelda, 4);
+    ask_turn(&mut store, Some(lane::SHARED_SCOPE), shared, 5);
+    let scopes = zelda_and_link();
+    let shown = status(
+        &mut store,
+        &os::Scripted::new(),
+        at(6),
+        None,
+        &Landers {
+            branch: "main",
+            scopes: Some(&scopes),
+        },
+    )
+    .unwrap();
+    let names: Vec<(&str, bool, Option<&str>)> = shown
+        .scope_landers
+        .iter()
+        .map(|line| (line.lane.as_str(), line.running, line.left_down.as_deref()))
+        .collect();
+    assert_eq!(
+        names,
+        [
+            ("lander.link", false, Some("it died twice")),
+            ("lander.zelda", false, None)
+        ],
+        "a scope lander is shown while its scope has work or while it is left down"
+    );
+    assert_eq!(shown.unit_scopes, ["zelda", "link"]);
+    let text = crate::output::Render::human(&shown);
+    for line in [
+        "and the lander of each scope with something to land (zelda, link) until down",
+        "  lander: down\n",
+        "  lander.link: down, left down: it died twice\n",
+        "  lander.zelda: down\n",
+        "  lander.zelda holds main for unit 1 \"zelda\", beside other unit scopes, since",
+        "  lander waits for main for unit 2 \"shared\", alone, since",
+    ] {
+        assert!(text.contains(line), "{line:?} in\n{text}");
+    }
+    let json = serde_json::to_value(&shown).unwrap();
+    assert_eq!(json["turns"][0]["lander"], "lander.zelda");
+    assert_eq!(json["turns"][0]["holds"], true);
+    assert_eq!(json["turns"][1]["holds"], false);
 }
 
 #[test]

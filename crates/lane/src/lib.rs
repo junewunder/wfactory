@@ -83,7 +83,7 @@ pub use crate::issues::{
 };
 pub use crate::keeper::{
     DIES_FAST_WITHIN, FAST_DEATHS_TO_LEAVE_DOWN, KEEPER_ACTOR, Keeper, Kept, LANDER_SEAT, Launch,
-    Member, MemberTag, STOPPED_AT_STOP_TIME,
+    Member, MemberTag, STOPPED_AT_STOP_TIME, unit_scopes_to_land,
 };
 pub use crate::land::{LAND_ROUNDS, Landed, MOVED_WITHOUT_LANDING_CHECK, Refusal};
 pub use crate::lander::{

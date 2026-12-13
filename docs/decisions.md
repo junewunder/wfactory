@@ -701,3 +701,7 @@ One lander for every scope would land them one at a time, and a unit's landing w
 ## A landing's machine state is kept in memory and walked again on restart
 
 A landing's state changes only through the landing machine, logged with each move. A column would be a second copy of what the journal already holds: every rebase, check and push is a step. So a lander that starts again walks the machine from `taken`, asks for its turn anew, and the journal replays the steps it took, landing where it was.
+
+## A unit scope's lander runs only while its scope has work
+
+A factory with one scope per character would keep dozens of landers polling an empty queue all night. So the keeper starts a unit scope's lander only while its scope has a candidate on its way to the branch, with `--until-empty`, and the lander exits once its scope is quiet. An exit with nothing left is not a death, so it never counts toward leaving a lander down. The shared lander is kept as the one lander always was. What it costs: a scope's first landing waits up to one look of the keeper, a couple of seconds, for its lander to start.

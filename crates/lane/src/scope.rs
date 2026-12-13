@@ -109,6 +109,14 @@ impl Scopes {
         self.scopes.iter().map(Scope::name).collect()
     }
 
+    pub fn unit_scope_names(&self) -> Vec<String> {
+        self.names()
+            .into_iter()
+            .filter(|name| *name != SHARED_SCOPE)
+            .map(String::from)
+            .collect()
+    }
+
     pub fn of_unit(&self, unit: &Unit) -> Result<&Scope, Error> {
         let named = (self.scope_of)(unit);
         self.named(&named).ok_or_else(|| Error::UnknownScope {

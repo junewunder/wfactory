@@ -746,3 +746,54 @@ fn a_put_back_reads_only_the_rebase_of_its_own_take() {
         ]
     );
 }
+
+#[test]
+fn a_left_down_lander_is_named_by_its_holder_so_a_scope_lander_by_its_scope() {
+    let db = Db::new();
+    let mut store = db.store();
+    let run = Runs::new(&mut store)
+        .up(
+            &Up {
+                lanes: Some(1),
+                until: StopTime::Keep,
+                only: Only::Keep,
+                kinds: None,
+                grace: None,
+            },
+            at(0),
+        )
+        .unwrap()
+        .run;
+    let zelda = tracker::ScopeSeats::new(&mut store)
+        .seat_of("zelda")
+        .unwrap();
+    for (seat, second) in [(1, 1), (tracker::LANDER_SEAT, 2), (zelda, 3)] {
+        Runs::new(&mut store)
+            .leave_down(run.id, seat, "it died twice", || at(second))
+            .unwrap();
+    }
+    let told: Vec<(Option<String>, String)> = news(store.sql(), Cursor::START, at(200), USAGE)
+        .unwrap()
+        .items
+        .into_iter()
+        .filter(|item| item.kind == NewsKind::LaneLeftDown)
+        .map(|item| (item.lane, item.says))
+        .collect();
+    assert_eq!(
+        told,
+        [
+            (
+                Some(String::from("lane-1")),
+                String::from("lane-1 is left down: it died twice")
+            ),
+            (
+                Some(String::from("lander")),
+                String::from("lander is left down: it died twice")
+            ),
+            (
+                Some(String::from("lander.zelda")),
+                String::from("lander.zelda is left down: it died twice")
+            ),
+        ]
+    );
+}

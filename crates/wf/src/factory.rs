@@ -390,7 +390,16 @@ impl Factory {
                         .map(|since| since.at(now, &jiff::tz::TimeZone::system()))
                         .transpose()
                         .map_err(anyhow::Error::msg)?;
-                    out.show(&crate::status::status(&mut store, &os, now, since)?)?;
+                    out.show(&crate::status::status(
+                        &mut store,
+                        &os,
+                        now,
+                        since,
+                        &crate::status::Landers {
+                            branch: &self.branch,
+                            scopes: self.scoped.as_ref(),
+                        },
+                    )?)?;
                     Ok(ExitCode::SUCCESS)
                 })
             }
@@ -1099,6 +1108,7 @@ impl Factory {
             keeper: name.to_string(),
             installed: crate::up::installed_name(installed),
             lingering,
+            unit_scopes: self.unit_scopes(),
         })?;
         Ok(ExitCode::SUCCESS)
     }
@@ -1122,6 +1132,13 @@ impl Factory {
         Ok(ExitCode::SUCCESS)
     }
 
+    fn unit_scopes(&self) -> Vec<String> {
+        self.scoped
+            .as_ref()
+            .map(lane::Scopes::unit_scope_names)
+            .unwrap_or_default()
+    }
+
     fn keep(&self, state_dir: &Path, out: Output) -> anyhow::Result<ExitCode> {
         let _held = lane::hold_keeper(state_dir)?;
         let root = crate::logging::main_checkout().context(
@@ -1133,18 +1150,10 @@ impl Factory {
         let mut store = open_store(state_dir, clock.now())?;
         let passed_env = self.passed_env();
         let state = state_dir.to_string_lossy().into_owned();
+        let scoped = self.scoped.is_some();
         let launch = |member: lane::Member, run: &tracker::Run| {
             let mut command = vec![exe.clone(), String::from("--state-dir"), state.clone()];
-            match member {
-                lane::Member::Lane(lane) => command.extend([
-                    String::from("lane"),
-                    String::from("--name"),
-                    tracker::lane_holder(lane),
-                    String::from("--run"),
-                    run.id.to_string(),
-                ]),
-                lane::Member::Lander => command.push(String::from("lander")),
-            }
+            command.extend(member_arguments(member, scoped, run));
             jobs::Request {
                 command,
                 dir: root.clone(),
@@ -1173,13 +1182,38 @@ impl Factory {
             };
             hook(&mut hand)
         };
-        let mut keeper = lane::Keeper::new(&mut store, &os, &clock, &launch);
+        let mut keeper =
+            lane::Keeper::new(&mut store, &os, &clock, &launch).with_scopes(self.scoped.as_ref());
         let kept = crate::up::keep(&mut keeper, &mut run_on_down)?;
         tracing::info!(name: "keeper.ended", kept = ?kept, "keeper.ended");
         Ok(match kept {
             lane::Kept::Closed(_) => ExitCode::from(os::LOOK_AGAIN_EXIT),
             _ => ExitCode::SUCCESS,
         })
+    }
+}
+
+fn member_arguments(member: lane::Member, scoped: bool, run: &tracker::Run) -> Vec<String> {
+    match member {
+        lane::Member::Lane(lane) => vec![
+            String::from("lane"),
+            String::from("--name"),
+            tracker::lane_holder(lane),
+            String::from("--run"),
+            run.id.to_string(),
+        ],
+        lane::Member::Lander if scoped => vec![
+            String::from("lander"),
+            String::from("--scope"),
+            String::from(lane::SHARED_SCOPE),
+        ],
+        lane::Member::Lander => vec![String::from("lander")],
+        lane::Member::ScopeLander { scope, .. } => vec![
+            String::from("lander"),
+            String::from("--scope"),
+            scope,
+            String::from("--until-empty"),
+        ],
     }
 }
 
@@ -1289,7 +1323,49 @@ impl Render for SettledLine {
 
 #[cfg(test)]
 mod tests {
-    use super::Factory;
+    use super::{Factory, member_arguments};
+
+    #[test]
+    fn the_keeper_starts_the_one_lander_bare_the_shared_one_with_its_scope_and_a_unit_scopes_until_its_scope_is_empty()
+     {
+        let dir = tempfile::tempdir().unwrap();
+        let mut store =
+            store::Store::open(&dir.path().join("state.db"), uuid::Uuid::from_u128(1)).unwrap();
+        let run = tracker::Runs::new(&mut store)
+            .up(
+                &tracker::Up {
+                    lanes: Some(2),
+                    ..tracker::Up::default()
+                },
+                jiff::Timestamp::UNIX_EPOCH,
+            )
+            .unwrap()
+            .run;
+        let zelda = lane::Member::ScopeLander {
+            seat: tracker::SCOPE_SEATS_FROM,
+            scope: String::from("zelda"),
+        };
+        for (member, scoped, arguments) in [
+            (lane::Member::Lander, false, vec!["lander"]),
+            (
+                lane::Member::Lander,
+                true,
+                vec!["lander", "--scope", "shared"],
+            ),
+            (
+                zelda,
+                true,
+                vec!["lander", "--scope", "zelda", "--until-empty"],
+            ),
+            (
+                lane::Member::Lane(2),
+                true,
+                vec!["lane", "--name", "lane-2", "--run", "1"],
+            ),
+        ] {
+            assert_eq!(member_arguments(member, scoped, &run), arguments);
+        }
+    }
 
     fn shared_only(_: &tracker::Unit) -> String {
         String::from(lane::SHARED_SCOPE)
