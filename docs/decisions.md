@@ -670,6 +670,50 @@ Chosen by the owner. A session's tools fenced it by its claim, so one run while 
 
 A launch waiting for memory or a slot, and a lane paused for usage, lived only in the lane's loop and the log, where status and news cannot see. Each is a row opened once and ended once, as a run is, so it needs no machine. A lane ends its own rows when it stops and any left open when it starts, and the keeper ends a dead lane's, so status shows no wait of a lane the keeper knows is gone. An owner's session writes none: its server can be killed with no keeper to end the row. A pause whose end moves is a new row, and news tells each pause once, from its start.
 
+## A check that names what it reads is keyed by those files, and runs in a tree that holds only them
+
+Factories that cached their own checks went stale whenever a step read something its key missed. So the step sees only what it declares, in a tree made fresh for each run outside the unit's work tree, and an undeclared read fails on the first run instead of going stale later. The key covers the command, the selected files and the environment, so a commit alone gives it. Files get their blobs' own bytes, because the checkout's attributes and filters are not in the key. The job keeps a digest of its environment, so a resumed step keys what really ran and the store holds no value. Cost: a factory widens `reads` by those failures.
+
+## A keyed check is told nothing of the unit, and a pass under its key is reused by any unit
+
+A verdict that could read which unit asked is not a function of its key, so a keyed check gets only the passed environment. A pass under the key is taken, naming its step; a fail runs again so a flaky one does not stick, and no verdict is never reused. This pays at landing: a rebase that moved nothing the check reads runs nothing. The lander's question of whether the branch's tip fails a check is answered by the latest pass or fail under the key from any unit, because the same key is the same inputs.
+
+## A keyed tree keeps its path per holder, and a file keeps its time while its content does
+
+Cargo and make rebuild by path and time, so a new folder or new times each run would make every keyed build start cold. Unchanged content gets its time back; changed content, or a file that left the commit and came back, gets a newer one, so nothing built from the old file or without it is taken for fresh. The times belong to the kept folder, since that is where a build's output lives: every tree handed one kept folder draws from one record under a file lock, so a file a session rebuilt is not given back its old time, unless their runs overlap. Cost: two holders build the same tree at two paths.
+
+## What `prepare` links into a keyed tree is the factory's word, outside the key
+
+`prepare` runs on a keyed tree with the holder's kept folder, as on a work tree, because a build cache linked there is what makes a keyed build fast. wf does not see what is linked, so it is not in the key: a factory that links something a verdict depends on has made that verdict depend on more than its key, and answers for it.
+
+## A keyed step runs inside a fence, and a machine without one gives no verdict
+
+A declaration is trusted only because the step sees nothing else: tools search the folders above a tree, and a home folder holds caches no key covers. So the home folder, every checkout, the state folder, the user's runtime folder and `/dev/shm` are hidden, with the tree and kept folder bound back writable, what the step `sees` read-only, its own `/tmp` and IPC, no network and only the passed environment. The system outside the home folder stays, by choice: the compilers live there. A machine that cannot fence gives no verdict, since an unfenced pass would be reused as a fenced one; so does a command that itself exits 200 to 245, systemd's setup codes.
+
+## A fenced command gets only the passed environment, through `env -i`
+
+A user unit inherits its manager's whole environment, dozens of variables the key's digest never covered. So the command runs under `env -i` with exactly the passed variables, which is what the digest covers; listing the manager's variables to unset them would race a change to them. wf's promise variables stay on the unit, where `promised` reads them, and the command never sees them: a fenced job whose passed environment names one is refused. A program whose name holds `=` is refused too, since `env` would take it for a variable.
+
+## A fence hides the user's runtime folder and shared memory
+
+The runtime folder holds the user's service manager, session bus and agent sockets, and from those a job could start anything outside the fence; `/dev/shm` and System V IPC are shared state no key covers. So both folders are hidden like the home folder, and the job gets its own IPC namespace.
+
+## A fenced job that systemd left in wf's network runs nothing
+
+systemd 259 skips `PrivateNetwork` with only a notice when it cannot make a network namespace, even for a user unit, whose `PrivateUsers` would otherwise make one possible. So the command is started behind a `sh` guard that compares its network namespace with the one wf runs in and exits 225, a setup code, when they match. It also exits 225 when it can list any network interface but the loopback, so a wf that runs in a namespace of its own is covered too. `PrivateIPC` is skipped the same way, unguarded.
+
+## A keyed tree is written from the index its key was made from, with replace refs off
+
+The key and the written files must be one set. A malformed commit can list a link and a folder of one name: the index keeps only one, and writing from the raw listing would make the link and write through it, outside the tree. So the files come from listing that index, a file is never written through anything but a real folder of the tree, and every git call of the keyed code that reads objects sets `GIT_NO_REPLACE_OBJECTS`, since `cat-file` follows replace refs and `write-tree` does not.
+
+## The fence hides every checkout of the repo and the real place of each hidden folder
+
+A lane starts from its checkout and a session from its work tree, and with a linked worktree as the checkout each saw a different "checkout", leaving the other readable. So one function lists them for both: the work trees git knows, the common git folder and its parent. A folder reached through a link is hidden at the path given and at its real place, since hiding only the link leaves the real one in view.
+
+## A path a keyed step sees may not show what the fence hides
+
+Where a bound path and a hidden one meet, the bind wins, so seeing `~/` showed the whole home folder. A seen path that is, holds or lies inside the state folder, a checkout, the user's runtime folder, shared memory or a shared temporary folder is refused by name, by a lane and by a session alike. Inside the home folder is allowed, as the reason `sees` exists, and so is the home folder itself when no checkout or state folder lies in it.
+
 ## A process whose store moved under it ends at its next touch of it
 
 The schema version was checked once, at open, so after a new build migrated `state.db` every older lane, lander, keeper and server went on with old SQL. Now `change()` reads the version inside its transaction and `sql()` before handing out the connection, and on a mismatch the process logs both versions and exits 75, which the keeper's unit restarts and the keeper does not count as a death. An error would ask every handler between the store and `main` to be right about it; ending is the path a kill takes, which the crash tests cover. A test's store reports the move as an error instead. `process::exit` runs no destructors, so the log is flushed by a hook first.

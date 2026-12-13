@@ -76,6 +76,7 @@ fn says_done() -> RunCheck {
         memory_max: None,
         memory_needed: None,
         slots: Vec::new(),
+        keyed: None,
     }
 }
 

@@ -36,6 +36,29 @@ pub enum Error {
     },
     #[error("the pattern {pattern:?} of what a unit may change does not parse: {why}")]
     BadPattern { pattern: String, why: String },
+    #[error("the pattern {pattern:?} of what a check reads does not parse: {why}")]
+    BadReadPattern { pattern: String, why: String },
+    #[error(
+        "a check sees {path:?}, which is neither absolute nor under ~/: name the path a keyed step may read outside its tree in full"
+    )]
+    BadSeenPath { path: String },
+    #[error(
+        "a check sees {path}, and {} does not exist here: make it, or take it out of the check's sees",
+        at.display()
+    )]
+    SeenMissing { path: String, at: PathBuf },
+    #[error(
+        "the keyed tree would write {path:?} through {through}, which is not a folder of the tree: the commit's tree is malformed, so fix it with git fsck before the check can run"
+    )]
+    WritesOutsideTree { path: String, through: String },
+    #[error("a keyed check cannot run inside the fence outside its tree: {why}")]
+    CannotFence { why: String },
+    #[error(
+        "job {job} ran a keyed check but holds no digest of its environment, so the check's key cannot be told: drop the unit's attempt and run it again"
+    )]
+    NoEnvDigest { job: jobs::JobId },
+    #[error("preparing the check's tree {} failed: {why}", tree.display())]
+    PrepareFailed { tree: PathBuf, why: String },
     #[error(
         "unit {unit} starts from commit {commit}, which is not in the checkout: fetch it, or drop the unit and add it again with a --from that resolves here"
     )]

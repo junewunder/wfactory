@@ -36,11 +36,11 @@ pub use jiff::{SignedDuration, Timestamp};
 pub use jobs::JobId;
 pub use lane::{
     Ask, Candidate, Check, Checked, ClaudeCode, Cx, Findings, GITHUB_KEY_PREFIX, Gathered, Gh,
-    HandedOff, HowItRan, Issue, IssueRef, Issues, Judged, KEPT_DIR, Landed, Lander, LaneKind,
-    MayChange, Measured, MergeMethod, Merges, Outcome, PermissionMode, Prepare, PrepareTree,
-    PreviousAttempt, PreviousRefusal, Program, PullRequest, QUEUE_KIND, Ran, Refusal, ReviewAsk,
-    Reviewed, Run, RunCheck, Said, Script, SessionRef, Standing, Stands, Started, Stop, Take,
-    TakeFailed, Took, Verdict, Wait, Woke, Worker, WorkerChoice, Workspace, issue_in_output,
+    HandedOff, HowItRan, Issue, IssueRef, Issues, Judged, KEPT_DIR, Keyed, Landed, Lander,
+    LaneKind, MayChange, Measured, MergeMethod, Merges, Outcome, PermissionMode, Prepare,
+    PrepareTree, PreviousAttempt, PreviousRefusal, Program, PullRequest, QUEUE_KIND, Ran, Refusal,
+    ReviewAsk, Reviewed, Run, RunCheck, Said, Script, SessionRef, Standing, Stands, Started, Stop,
+    Take, TakeFailed, Took, Verdict, Wait, Woke, Worker, WorkerChoice, Workspace, issue_in_output,
     issue_key, parse_issue,
 };
 pub use machines::unit::State as UnitState;

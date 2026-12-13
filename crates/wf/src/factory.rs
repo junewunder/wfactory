@@ -682,6 +682,7 @@ impl Factory {
             poll: settings.poll,
             room_poll: settings.room_poll,
             unanswered: lane::Unanswered::new(),
+            prepare: self.prepare,
         };
         let Served::Owner(owner) = &server.session else {
             return Ok(
@@ -1108,6 +1109,7 @@ impl Factory {
                 lane::Member::Lander => command.push(String::from("lander")),
             }
             jobs::Request {
+                sandbox: None,
                 command,
                 dir: root.clone(),
                 env: passed_env.clone(),

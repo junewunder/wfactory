@@ -51,6 +51,7 @@ impl Fixture {
 
     fn request(&self) -> Request {
         Request {
+            sandbox: None,
             command: vec![String::from("make"), String::from("check")],
             dir: PathBuf::from("/work"),
             env: BTreeMap::from([
@@ -586,6 +587,48 @@ fn env_values_never_reach_the_store() {
         fixture.count("SELECT count(*) FROM job WHERE spec LIKE '%TOKEN%'"),
         1
     );
+}
+
+#[test]
+fn a_fenced_job_keeps_its_sandbox_and_a_digest_of_its_environment_but_never_a_value() {
+    let fixture = Fixture::new();
+    let mut store = fixture.store();
+    let mut jobs = Jobs::new(&mut store, &fixture.os);
+    let unfenced = jobs.launch(&fixture.request(), "owner", at(0)).unwrap();
+    assert_eq!(unfenced.spec.sandbox, None);
+    assert_eq!(unfenced.spec.env_sha256, None);
+    let sandbox = os::Sandbox {
+        hidden: vec![PathBuf::from("/home/someone")],
+        writable: vec![PathBuf::from("/work")],
+        read_only: Vec::new(),
+    };
+    let request = Request {
+        sandbox: Some(sandbox.clone()),
+        ..fixture.request()
+    };
+    let fenced = jobs.launch(&request, "owner", at(0)).unwrap();
+    assert_eq!(fenced.spec.sandbox, Some(sandbox.clone()));
+    assert_eq!(fenced.spec.env_sha256, Some(jobs::env_sha256(&request.env)));
+    assert_eq!(fixture.os.starts()[1].sandbox, Some(sandbox));
+    drop(jobs);
+    drop(store);
+    let bytes = std::fs::read(fixture.path()).unwrap();
+    let wal = std::fs::read(fixture.dir.path().join("state.db-wal")).unwrap_or_default();
+    for haystack in [bytes, wal] {
+        assert!(
+            !haystack.windows(7).any(|window| window == b"hunter2"),
+            "an env value reached the state file"
+        );
+    }
+}
+
+#[test]
+fn an_environment_digest_tells_apart_values_that_join_alike() {
+    let split = |name: &str, value: &str| {
+        jobs::env_sha256(&BTreeMap::from([(String::from(name), String::from(value))]))
+    };
+    assert_ne!(split("AB", "C"), split("A", "BC"));
+    assert_eq!(split("A", "BC"), split("A", "BC"));
 }
 
 struct CrashesOnStart(Scripted);

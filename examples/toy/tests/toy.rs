@@ -397,6 +397,31 @@ fn a_wrong_first_try_gets_the_findings_and_lands_on_the_second_session() {
         .map(|logged| logged["fields"]["verdict"].as_str().unwrap().to_owned())
         .collect();
     assert_eq!(checks, ["pass", "fail", "pass", "pass", "pass"]);
+    let keyed: Vec<String> = toy
+        .logged("check.keyed")
+        .iter()
+        .map(|logged| logged["fields"]["check"].as_str().unwrap().to_owned())
+        .collect();
+    assert_eq!(
+        keyed,
+        ["tests", "tests"],
+        "the gate's tests ran in a tree of their own, once per try"
+    );
+    let fenced: Vec<bool> = toy
+        .logged("job.launched")
+        .iter()
+        .filter(|logged| {
+            logged["fields"]["argv"]
+                .as_str()
+                .is_some_and(|argv| argv.contains("unittest"))
+        })
+        .map(|logged| logged["fields"]["fenced"].as_bool().unwrap())
+        .collect();
+    assert_eq!(
+        fenced,
+        [true, true],
+        "the gate's tests ran inside the fence outside their tree"
+    );
     let second = toy.repo.join(".wf").join("prompts").join("t1.a1.s5.txt");
     let prompt = std::fs::read_to_string(&second).unwrap();
     assert!(

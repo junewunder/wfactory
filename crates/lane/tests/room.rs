@@ -150,6 +150,7 @@ fn a_session_that_takes_a_full_slot_waits_for_another_factorys_job_to_end_and_th
         })
         .launch(
             &jobs::Request {
+                sandbox: None,
                 command: vec![String::from("cargo"), String::from("build")],
                 dir: harness.dir.path().to_path_buf(),
                 env: std::collections::BTreeMap::new(),

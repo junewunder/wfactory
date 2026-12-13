@@ -736,6 +736,7 @@ impl Cx<'_> {
                 self.launch(
                     in_flight.seq,
                     Launch {
+                        sandbox: None,
                         command,
                         dir,
                         env: vars,
@@ -977,6 +978,7 @@ mod tests {
                 memory_max: None,
                 memory_needed: None,
                 slots: Vec::new(),
+                keyed: None,
             }],
             may_start: Vec::new(),
             read_first: Vec::new(),

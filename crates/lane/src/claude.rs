@@ -387,6 +387,7 @@ mod tests {
             memory_max: None,
             memory_needed: None,
             slots: Vec::new(),
+            keyed: None,
         }
     }
 
