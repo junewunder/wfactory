@@ -1,9 +1,9 @@
 use std::process::ExitCode;
 
 use wf::{
-    Ask, Check, ClaudeCode, Cx, Factory, Findings, Judged, Keyed, NewUnit, On, Outcome,
-    PreviousRefusal, QuestionRef, Refusal, ReviewAsk, Reviewed, Run, RunCheck, Said, Script,
-    SignedDuration, Standing, Stop, Unit, Verdict, Wait,
+    Ask, Build, Check, ClaudeCode, Cx, Factory, Findings, Judged, Keeps, Keyed, NewUnit, On,
+    Outcome, PreviousRefusal, QuestionRef, Refusal, ReviewAsk, Reviewed, Run, RunCheck, Said,
+    Script, SignedDuration, Standing, Stop, Unit, Verdict, Wait,
 };
 
 fn main() -> ExitCode {
@@ -16,6 +16,7 @@ fn main() -> ExitCode {
         .program("suite", run_the_suite)
         .program(toy::MEASURING, measure_the_tip)
         .program(toy::WHOLE, write_every_function)
+        .program(toy::BUILT, check_with_a_build)
         .every(
             toy::FILE_UNWRITTEN,
             SignedDuration::from_secs(30),
@@ -250,6 +251,86 @@ fn solve_with(cx: &mut Cx<'_>, unit: &Unit, review: Review) -> Result<Outcome, S
     Ok(Outcome::Needs {
         question: format!("{rounds} rounds did not pass the checks and the review"),
     })
+}
+
+fn listing_build() -> Result<Build, Stop> {
+    Ok(Build {
+        name: String::from(toy::LISTING),
+        command: [
+            "sh",
+            "-c",
+            "mkdir -p listing && ls tests > listing/tests.txt",
+        ]
+        .map(String::from)
+        .to_vec(),
+        time_limit: SignedDuration::from_mins(5),
+        memory_max: None,
+        memory_needed: None,
+        slots: Vec::new(),
+        keyed: Keyed::reads(["tests/*.py"])?,
+        keeps: Keeps::new(["listing/**"])?,
+    })
+}
+
+fn listing_check() -> Result<RunCheck, Stop> {
+    let store = std::env::current_dir()
+        .map(|dir| toy::store_of(&dir))
+        .map_err(|error| Stop::GatherFailed {
+            name: String::from(toy::LISTING),
+            why: error.to_string(),
+        })?;
+    Ok(RunCheck {
+        command: vec![
+            String::from("sh"),
+            String::from("-c"),
+            format!("grep -q test_ {} && ! test -e \"$0\"", toy::LISTING_FILE),
+            store.to_string_lossy().into_owned(),
+        ],
+        keyed: Some(Keyed::reads(["tests/*.py"])?.uses([listing_build()?])?),
+        ..check(toy::LISTING, "")
+    })
+}
+
+fn check_with_a_build(cx: &mut Cx<'_>, unit: &Unit) -> Result<Outcome, Stop> {
+    let toy::Payload { function: name } = unit.payload()?;
+    let workspace = cx.workspace()?;
+    let inputs = cx.gather(&workspace, "inputs.md", |workspace| {
+        toy::inputs_for(&name, &workspace.path)
+    })?;
+    let ask = Ask {
+        prompt: format!(
+            "Implement the function `{name}` in src/toy/{name}.py.\n\n{}",
+            unit.body
+        ),
+        time_limit: SignedDuration::from_mins(15),
+        memory_max: None,
+        memory_needed: None,
+        slots: Vec::new(),
+        may_run: Vec::new(),
+        may_start: Vec::new(),
+        read_first: vec![inputs],
+        worker: None,
+        continues: None,
+        silent_after: None,
+    };
+    let Said::Done { candidate, .. } = cx.session(&workspace, &ask)? else {
+        return Ok(Outcome::HandedBack {
+            why: String::from("the session did not say it was done"),
+        });
+    };
+    Ok(
+        match cx.check(&workspace, &candidate, &[Check::Run(listing_check()?)])? {
+            Verdict::Pass(_) => Outcome::Finished {
+                note: String::from("the check that uses the listing passed"),
+            },
+            Verdict::Fail(findings) => Outcome::HandedBack {
+                why: failed(&findings),
+            },
+            Verdict::NoVerdict { check, why } => Outcome::HandedBack {
+                why: format!("{check} gave no verdict: {why}"),
+            },
+        },
+    )
 }
 
 fn review_ask(name: &str, unit: &Unit) -> ReviewAsk {

@@ -171,6 +171,14 @@ pub struct SessionStarts {
     pub seconds: u32,
 }
 
+pub const BUILT: &str = "built";
+pub const LISTING: &str = "listing";
+pub const LISTING_FILE: &str = "listing/tests.txt";
+
+pub fn store_of(repo: &Path) -> PathBuf {
+    repo.join(".wf").join("builds")
+}
+
 pub const NOT_WRITTEN: &str = "raise NotImplementedError";
 
 pub struct FunctionFile {
