@@ -692,7 +692,7 @@ A step row names the build that began it, so a replay can tell the program's fau
 
 ## A step's input is compared for equality, and a new field is left out at its default
 
-Within a build and across builds alike. A subset rule, letting a newer build ask for keys the journal lacks, was dropped: with `skip_serializing_if` an absent key means "the default", so it could not tell an added field from a changed value. Leaving a new field out at its default keeps the journaled JSON byte for byte, so an attempt in flight replays; a program that sets it has changed its ask and is handed back. Tests pin the input of the long steps (session, review, check, a started job or run), and their message names this. Other steps are not pinned: a change to a `workspace`, `pull_request` or `wait` input hands back everything waiting.
+Within a build and across builds alike. A subset rule, letting a newer build ask for keys the journal lacks, was dropped: with `skip_serializing_if` an absent key means "the default", so it could not tell an added field from a changed value. A new field left out at its default keeps the journaled JSON byte for byte, so an attempt in flight replays; a program that sets it is handed back. Tests pin the long steps' input (session, review, check, job or run) and a wait's: every lane's resume reads a waiting row before any replay, so one it cannot read stops resume until it is readable. Other changed inputs hand back the attempts at that step.
 
 ## What another build cannot replay is handed back, not escalated
 
@@ -704,4 +704,4 @@ With one build in charge a hand-back cannot repeat: the next attempt's rows are 
 
 ## A run that stops ends every job of its attempt before its tree goes
 
-`run()` stopped only jobs a program or session started, not the job of a step in flight, so a session whose step diverged went on in a tree being committed and removed. Now a run that ends with a stop, other than a wait, stops every job tagged with its attempt and waits; the lander does the same before clearing a landing's trees, and before a candidate it takes afresh starts a landing in that same tree. A job that will not end leaves the tree for tidy and changes nothing about the settle. A run that ends with an outcome still stops only started jobs: a handed-off attempt's tag is the lander's too.
+`run()` stopped only jobs a program or session started, not the job of a step in flight, so a diverged session went on in a tree being committed and removed. Now a run ending in a stop other than a wait stops every job tagged with its attempt and waits; the lander does so before clearing a landing's trees and before a fresh take lands in that tree. A job that will not end changes nothing about the settle and leaves the tree; a released unit's next attempt may take that tree while the job still runs, a known gap. A run that ends with an outcome stops only started jobs: a handed-off attempt's tag is the lander's too.

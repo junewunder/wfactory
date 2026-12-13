@@ -28,6 +28,7 @@ impl Cx<'_> {
         checked: Checked,
         landing_checks: &[Check],
     ) -> Result<HandedOff, Stop> {
+        self.unless_stopped()?;
         let git = self.git();
         let head = git.head(&workspace.path).map_err(Error::from)?;
         let clean = git.is_clean(&workspace.path).map_err(Error::from)?;

@@ -357,13 +357,7 @@ impl<'store> Runs<'store> {
         why: &str,
         now: Timestamp,
     ) -> Result<bool, Error> {
-        let change = self.store.change()?;
-        let written = mark_not_counted(change.sql(), unit, attempt, why, now)?;
-        change.commit()?;
-        if written {
-            log_not_counted(unit, attempt, why);
-        }
-        Ok(written)
+        self.not_counted_for(unit, attempt, why, None, now)
     }
 
     pub fn hand_back_for_another_build(
@@ -374,12 +368,19 @@ impl<'store> Runs<'store> {
         build: &str,
         now: Timestamp,
     ) -> Result<bool, Error> {
+        self.not_counted_for(unit, attempt, why, Some(build), now)
+    }
+
+    fn not_counted_for(
+        &mut self,
+        unit: UnitId,
+        attempt: u32,
+        why: &str,
+        build: Option<&str>,
+        now: Timestamp,
+    ) -> Result<bool, Error> {
         let change = self.store.change()?;
-        let written = change.sql().execute(
-            "INSERT INTO attempt_not_counted (unit, attempt, why, at, build) VALUES (?1, ?2, ?3, ?4, ?5)
-             ON CONFLICT (unit, attempt) DO NOTHING",
-            params![unit.0, attempt, why, now.as_millisecond(), build],
-        )? == 1;
+        let written = mark_not_counted(change.sql(), unit, attempt, why, build, now)?;
         change.commit()?;
         if written {
             log_not_counted(unit, attempt, why);
@@ -408,12 +409,13 @@ pub(crate) fn mark_not_counted(
     unit: UnitId,
     attempt: u32,
     why: &str,
+    build: Option<&str>,
     now: Timestamp,
 ) -> Result<bool, Error> {
     Ok(conn.execute(
-        "INSERT INTO attempt_not_counted (unit, attempt, why, at) VALUES (?1, ?2, ?3, ?4)
+        "INSERT INTO attempt_not_counted (unit, attempt, why, at, build) VALUES (?1, ?2, ?3, ?4, ?5)
          ON CONFLICT (unit, attempt) DO NOTHING",
-        params![unit.0, attempt, why, now.as_millisecond()],
+        params![unit.0, attempt, why, now.as_millisecond(), build],
     )? == 1)
 }
 

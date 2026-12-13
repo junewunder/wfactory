@@ -326,12 +326,14 @@ fn land_batch(
             }
             .every_job_of(unit, attempt);
             if let Err(error) = left_running {
-                settled.push(settle(
+                let still_running = Err(error.to_string());
+                settled.push(settle_after_stopping(
                     setup,
                     unit,
                     attempt,
                     candidate,
                     Err(Stop::Broken(error)),
+                    still_running,
                 ));
                 continue;
             }
@@ -369,17 +371,6 @@ fn settle(
     candidate: CandidateId,
     ended: Landing,
 ) -> LanderSettled {
-    let now = setup.clock.now();
-    let limit_ended = match &ended {
-        Ok(Ok(_) | Err(Refusal::BranchBroken { .. })) | Err(Stop::ClaimLost | Stop::Recalled) => {
-            None
-        }
-        _ => setup
-            .store
-            .sql()
-            .ok()
-            .and_then(|conn| limit_ended_in_landing(conn, unit, attempt, candidate)),
-    };
     let stopped = match &ended {
         Err(Stop::ClaimLost) | Ok(_) => Ok(()),
         Err(_) => crate::start::StopAndWait {
@@ -390,7 +381,30 @@ fn settle(
             stop_timeout: setup.settings.stop_timeout,
             build: &setup.settings.build,
         }
-        .every_job_of(unit, attempt),
+        .every_job_of(unit, attempt)
+        .map_err(|error| error.to_string()),
+    };
+    settle_after_stopping(setup, unit, attempt, candidate, ended, stopped)
+}
+
+fn settle_after_stopping(
+    setup: &mut Setup<'_>,
+    unit: UnitId,
+    attempt: u32,
+    candidate: CandidateId,
+    ended: Landing,
+    stopped: Result<(), String>,
+) -> LanderSettled {
+    let now = setup.clock.now();
+    let limit_ended = match &ended {
+        Ok(Ok(_) | Err(Refusal::BranchBroken { .. })) | Err(Stop::ClaimLost | Stop::Recalled) => {
+            None
+        }
+        _ => setup
+            .store
+            .sql()
+            .ok()
+            .and_then(|conn| limit_ended_in_landing(conn, unit, attempt, candidate)),
     };
     let mut tracker = Tracker::new(setup.store)
         .with_max_refusals(setup.settings.max_refusals)

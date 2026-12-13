@@ -62,6 +62,16 @@ impl HandedBack {
 }
 
 impl Cx<'_> {
+    pub(crate) fn unless_stopped(&self) -> Result<(), Stop> {
+        if let Some(on) = &self.suspended {
+            return Err(Stop::Suspended { on: on.clone() });
+        }
+        if let Some(back) = &self.handed_back {
+            return Err(back.stop());
+        }
+        Ok(())
+    }
+
     pub(crate) fn step<T, F>(
         &mut self,
         kind: &'static str,
@@ -72,12 +82,7 @@ impl Cx<'_> {
         T: Serialize + DeserializeOwned,
         F: FnOnce(&mut Self, InFlight) -> Result<T, Stop>,
     {
-        if let Some(on) = &self.suspended {
-            return Err(Stop::Suspended { on: on.clone() });
-        }
-        if let Some(back) = &self.handed_back {
-            return Err(back.stop());
-        }
+        self.unless_stopped()?;
         let seq = self.next_seq;
         self.next_seq += 1;
         let input = serde_json::to_value(input).map_err(Error::from)?;
@@ -139,12 +144,7 @@ impl Cx<'_> {
         T: Serialize + DeserializeOwned,
         F: FnOnce(&rusqlite::Connection, Timestamp) -> Result<T, Stop>,
     {
-        if let Some(on) = &self.suspended {
-            return Err(Stop::Suspended { on: on.clone() });
-        }
-        if let Some(back) = &self.handed_back {
-            return Err(back.stop());
-        }
+        self.unless_stopped()?;
         let seq = self.next_seq;
         self.next_seq += 1;
         let input = serde_json::to_value(input).map_err(Error::from)?;

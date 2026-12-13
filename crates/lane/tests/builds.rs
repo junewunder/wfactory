@@ -13,7 +13,7 @@ use machines::unit::State;
 use os::{Build, Observed};
 use support::{
     CRASH, GREETING, Harness, SessionPlan, ask, effects, exited, first_build, fix_and_check,
-    fix_and_hand_off, git, next_build, outcome_of, quiet_crashes, starts_of,
+    fix_and_gate, fix_and_hand_off, git, next_build, outcome_of, quiet_crashes, starts_of,
 };
 use tracker::{Claim, Tracker, Unit};
 
@@ -465,11 +465,7 @@ fn hand_off_then_crash_while_landing(harness: &Harness) -> Claim {
     claim
 }
 
-#[test]
-fn a_landing_from_another_build_is_put_back_uncounted_and_lands_on_the_next_take() {
-    let harness = Harness::new();
-    harness.check_ends("suite", vec![exited(0)]);
-    let claim = hand_off_then_crash_while_landing(&harness);
+fn ask_otherwise_at_the_landing_workspace(harness: &Harness, claim: &Claim) -> i64 {
     let conn = harness.sql();
     let (seq, input): (i64, String) = conn
         .query_row(
@@ -495,6 +491,15 @@ fn a_landing_from_another_build_is_put_back_uncounted_and_lands_on_the_next_take
         rusqlite::params![claim.unit.id.0, claim.attempt, seq, asked.to_string(), first_build().hex()],
     )
     .unwrap();
+    seq
+}
+
+#[test]
+fn a_landing_from_another_build_is_put_back_uncounted_and_lands_on_the_next_take() {
+    let harness = Harness::new();
+    harness.check_ends("suite", vec![exited(0)]);
+    let claim = hand_off_then_crash_while_landing(&harness);
+    let seq = ask_otherwise_at_the_landing_workspace(&harness, &claim);
     let mut store = harness.store();
     let mut setup = harness.setup(&mut store, &harness.worker);
     setup.settings.holder = String::from(lane::LANDER_HOLDER);
@@ -867,7 +872,9 @@ fn a_landing_taken_again_while_a_check_of_its_last_landing_still_runs_waits_for_
         setup.settings.build = build.into();
         lane::land_queue(&mut setup, lane::serial, Mode::Once).unwrap()
     };
+    let began = harness.clock.now();
     let put_back = land_once(next_build());
+    let one_wait = harness.clock.now().duration_since(began);
     assert!(
         matches!(put_back[0].ended, Err(Stop::FromAnotherBuild { .. })),
         "{put_back:?}"
@@ -884,16 +891,130 @@ fn a_landing_taken_again_while_a_check_of_its_last_landing_still_runs_waits_for_
             .count()
     };
     let rows = landing_rows();
+    let began = harness.clock.now();
     let refused = land_once(next_build());
+    let waited = harness.clock.now().duration_since(began);
     assert!(
         matches!(&refused[0].ended, Err(Stop::Broken(lane::Error::StillRunning { jobs })) if jobs.len() == 1),
         "{refused:?}"
     );
     assert_eq!(landing_rows(), rows, "no landing began beside the check");
+    assert_eq!(
+        waited, one_wait,
+        "a take that found the check still running waits for it once, not again as it settles"
+    );
     assert_eq!(starts_of(&harness, "suite").len(), 1);
     harness.os.set(&suite, exited(0));
     harness.check_ends("suite", vec![exited(0)]);
     let landed = land_once(next_build());
     assert!(matches!(landed[0].ended, Ok(Ok(_))), "{landed:?}");
     assert_eq!(harness.unit(&claim).state, State::Done);
+}
+
+fn gate_then_gather_then_crash(cx: &mut Cx<'_>, unit: &Unit) -> Result<Outcome, Stop> {
+    let (workspace, _) = fix_and_gate(cx, unit)?.unwrap();
+    cx.gather(&workspace, "before", |_| {
+        Ok::<_, std::convert::Infallible>(String::from("noted"))
+    })?;
+    std::panic::panic_any(CRASH);
+}
+
+fn gate_then_swallow_then_hand_off(cx: &mut Cx<'_>, unit: &Unit) -> Result<Outcome, Stop> {
+    let (workspace, checked) = fix_and_gate(cx, unit)?.unwrap();
+    let swallowed = cx.gather(&workspace, "after", |_| {
+        Ok::<_, std::convert::Infallible>(String::from("noted"))
+    });
+    assert!(
+        matches!(swallowed, Err(Stop::FromAnotherBuild { .. })),
+        "{swallowed:?}"
+    );
+    Ok(Outcome::HandedOff(cx.hand_off(
+        &workspace,
+        checked,
+        &support::landing_checks(),
+    )?))
+}
+
+#[test]
+fn a_hand_off_after_a_swallowed_hand_back_is_refused_and_files_no_candidate() {
+    let harness = Harness::new();
+    let claim = harness.claim("fix the greeting");
+    harness.plan(SessionPlan::done("hello, world"));
+    crashes(&harness, gate_then_gather_then_crash, &claim);
+    let settled = run_on(
+        &harness,
+        next_build(),
+        gate_then_swallow_then_hand_off,
+        &claim,
+    );
+    assert!(
+        matches!(settled.ended, Err(Stop::FromAnotherBuild { .. })),
+        "{settled:?}"
+    );
+    assert!(
+        matches!(settled.settle, Settle::Release { .. }),
+        "{settled:?}"
+    );
+    let candidates: i64 = harness
+        .sql()
+        .query_row("SELECT COUNT(*) FROM candidate", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(candidates, 0);
+    assert!(
+        support::ref_of(&harness, &lane::candidate_ref(claim.unit.id, claim.attempt)).is_none()
+    );
+    assert_eq!(harness.unit(&claim).state, State::Queued);
+    assert!(not_counted(&harness, &claim).is_some());
+}
+
+fn swallows_the_hand_back_while_landing(
+    desk: &mut lane::Desk<'_, '_>,
+    entries: &[lane::Entry],
+) -> Vec<lane::Landing> {
+    entries
+        .iter()
+        .map(|entry| {
+            desk.land(entry, |cx| {
+                let swallowed = cx.workspace_to_land();
+                assert!(
+                    matches!(swallowed, Err(Stop::FromAnotherBuild { .. })),
+                    "{swallowed:?}"
+                );
+                Ok(Err(lane::Refusal::Conflict {
+                    onto: String::from("as if the work conflicted"),
+                }))
+            })
+        })
+        .collect()
+}
+
+#[test]
+fn a_lander_that_swallows_the_hand_back_is_still_put_back_uncounted_and_writes_no_step_after_it() {
+    let harness = Harness::new();
+    let claim = hand_off_then_crash_while_landing(&harness);
+    ask_otherwise_at_the_landing_workspace(&harness, &claim);
+    let rows = effects(&harness).len();
+    let mut store = harness.store();
+    let mut setup = harness.setup(&mut store, &harness.worker);
+    setup.settings.holder = String::from(lane::LANDER_HOLDER);
+    setup.settings.build = next_build().into();
+    let settled =
+        lane::land_queue(&mut setup, swallows_the_hand_back_while_landing, Mode::Once).unwrap();
+    drop(setup);
+    assert!(
+        matches!(settled[0].ended, Err(Stop::FromAnotherBuild { .. })),
+        "{settled:?}"
+    );
+    assert_eq!(settled[0].outcome_name(), "put_back");
+    assert_eq!(effects(&harness).len(), rows);
+    let (put_backs, refusal): (i64, Option<String>) = harness
+        .sql()
+        .query_row("SELECT put_backs, refusal FROM candidate", [], |row| {
+            Ok((row.get(0)?, row.get(1)?))
+        })
+        .unwrap();
+    assert_eq!((put_backs, refusal), (0, None));
+    let unit = harness.unit(&claim);
+    assert_eq!(unit.state, State::ReadyToLand);
+    assert_eq!(unit.refusals, 0);
 }

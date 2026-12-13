@@ -241,7 +241,7 @@ impl<'store> Tracker<'store> {
             }
             let id = UnitId(id);
             let attempt = count(id, "attempt", attempt)?;
-            if runs::mark_not_counted(change.sql(), id, attempt, LANE_GONE, now)? {
+            if runs::mark_not_counted(change.sql(), id, attempt, LANE_GONE, None, now)? {
                 gone_attempts.push((id, attempt));
             }
             let counted = counted_attempts(change.sql(), id, attempt)?;
