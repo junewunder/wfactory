@@ -80,6 +80,7 @@ pub use crate::issues::{
     Assignee, GITHUB_KEY_PREFIX, ISSUE_COMMAND_LIMIT, ISSUE_FIELDS, ISSUE_LIST_LIMIT, Issue,
     IssueLabel, IssueRef, Issues, issue_in_output, issue_key, parse_issue,
 };
+pub use crate::journal::BUILD_NOT_NAMED;
 pub use crate::keeper::{
     DIES_FAST_WITHIN, FAST_DEATHS_TO_LEAVE_DOWN, KEEPER_ACTOR, Keeper, Kept, LANDER_SEAT, Launch,
     Member, MemberTag, STOPPED_AT_STOP_TIME,
@@ -103,7 +104,9 @@ pub use crate::review::{
     REVIEWS_DIR, ReviewAsk, ReviewEnded, Reviewed, Reviewer, change_section, log_review_ended,
     review_prompt,
 };
-pub use crate::run::{LEFT_WORK_NOT_COMMITTED, Settle, Settled, run, settle_of};
+pub use crate::run::{
+    DIVERGED, LEFT_WORK_NOT_COMMITTED, Settle, Settled, run, settle_of, two_builds_at_work,
+};
 pub use crate::script::Script;
 pub use crate::session::{
     Ask, Candidate, FOOTER, PROMPTS_DIR, PreviousAttempt, Said, SessionEnded, SessionEnv,
@@ -114,7 +117,8 @@ pub use crate::session::{
 pub use crate::session_jobs::{JobNow, JobStart, ran_in_words};
 pub use crate::settle::{JOB_ENDED, with_jobs_ended};
 pub use crate::start::{
-    A_STARTED_JOB_RUNS_BESIDE_ITS_LANE, PROGRAM_ENDED, START_STEP, Started, Watched,
+    A_STARTED_JOB_RUNS_BESIDE_ITS_LANE, PROGRAM_ENDED, START_STEP, STOPPED_WITH_ITS_RUN, Started,
+    Watched,
 };
 pub use crate::submit::{Submitted, Submitter, submit, submit_waits};
 pub use crate::t3::{NotCopied, T3_HOME_VAR, T3_STORE, thread_calls};
@@ -200,10 +204,15 @@ pub struct Settings {
     pub pause_below: u32,
     pub probes: Vec<String>,
     pub gh: Gh,
+    pub build: os::ThisBuild,
 }
 
 impl Settings {
-    pub fn new(holder: impl Into<String>, submit_command: Vec<String>) -> Settings {
+    pub fn new(
+        holder: impl Into<String>,
+        submit_command: Vec<String>,
+        build: impl Into<os::ThisBuild>,
+    ) -> Settings {
         Settings {
             holder: holder.into(),
             lease_ttl: DEFAULT_LEASE_TTL,
@@ -227,6 +236,7 @@ impl Settings {
             pause_below: DEFAULT_PAUSE_BELOW,
             probes: Vec::new(),
             gh: Gh::default(),
+            build: build.into(),
         }
     }
 }
@@ -289,6 +299,16 @@ pub enum Stop {
     )]
     Diverged {
         seq: u32,
+        journal: String,
+        program: String,
+    },
+    #[error(
+        "step {seq} was begun by {began_by} and does not replay on build {build}, so it is handed back without counting: the journal has {journal}, this build asks for {program}"
+    )]
+    FromAnotherBuild {
+        seq: u32,
+        began_by: String,
+        build: os::Build,
         journal: String,
         program: String,
     },
@@ -365,6 +385,7 @@ pub struct Cx<'a> {
     next_seq: u32,
     fence: Fence,
     suspended: Option<String>,
+    handed_back: Option<crate::journal::HandedBack>,
 }
 
 impl<'a> Cx<'a> {
@@ -385,6 +406,7 @@ impl<'a> Cx<'a> {
             next_seq: 0,
             fence: Fence::Claim,
             suspended: None,
+            handed_back: None,
         }
     }
 
@@ -405,6 +427,7 @@ impl<'a> Cx<'a> {
             next_seq: entry.steps_from,
             fence: Fence::Candidate(entry.candidate),
             suspended: None,
+            handed_back: None,
         }
     }
 

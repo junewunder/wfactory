@@ -215,23 +215,24 @@ pub(crate) fn kept_by_waits_anywhere(sql: &Connection) -> Result<BTreeSet<JobId>
         .collect::<Result<_, _>>()?)
 }
 
-pub(crate) fn may_start_of(sql: &Connection, effect: i64) -> Result<Vec<Run>, Error> {
-    let input: Option<String> = sql
+pub(crate) fn may_start_of(
+    sql: &Connection,
+    effect: i64,
+    this: &os::ThisBuild,
+) -> Result<Vec<Run>, Error> {
+    let input: Option<(String, Option<String>)> = sql
         .query_row(
-            "SELECT input FROM effect WHERE id = ?1 AND kind = 'session'",
+            "SELECT input, build FROM effect WHERE id = ?1 AND kind = 'session'",
             params![effect],
-            |row| row.get(0),
+            |row| Ok((row.get(0)?, row.get(1)?)),
         )
         .optional()?;
-    let Some(input) = input else {
+    let Some((input, began_by)) = input else {
         return Ok(Vec::new());
     };
-    let ask: crate::session::Ask = serde_json::from_str(&input).map_err(|_| Error::Corrupt {
-        effect,
-        column: "input",
-        value: input.clone(),
-    })?;
-    Ok(ask.may_start)
+    let ask: Option<crate::session::Ask> =
+        crate::journal::read_journaled(effect, "input", &input, began_by.as_deref(), this)?;
+    Ok(ask.map(|ask| ask.may_start).unwrap_or_default())
 }
 
 pub(crate) fn live_session_jobs(
@@ -476,4 +477,54 @@ fn ended(store: &Store, run: &Run, job: &Job) -> Result<JobNow, Error> {
         output_tail: output_tail(&ran.output)?,
         ran,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use rusqlite::params;
+
+    use super::may_start_of;
+    use crate::Error;
+
+    fn session_row(build: Option<&str>) -> (tempfile::TempDir, store::Store) {
+        let dir = tempfile::tempdir().unwrap();
+        let store =
+            store::Store::open(&dir.path().join("state.db"), uuid::Uuid::from_u128(1)).unwrap();
+        let conn = store.sql().unwrap();
+        conn.execute(
+            "INSERT INTO unit (title, state, created_at) VALUES ('a', 'queued', 0)",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO effect (unit, attempt, seq, kind, input, started_at, build) VALUES (1, 1, 0, 'session', '{\"asks\": \"in a shape this build does not read\"}', 0, ?1)",
+            params![build],
+        )
+        .unwrap();
+        (dir, store)
+    }
+
+    #[test]
+    fn a_session_input_another_build_wrote_in_a_shape_this_one_cannot_read_offers_no_jobs() {
+        let this = os::Build::of(b"this");
+        let other = os::Build::of(b"other");
+        for began_by in [None, Some(other.hex())] {
+            let (_dir, store) = session_row(began_by);
+            let offered = may_start_of(store.sql().unwrap(), 1, &this.clone().into()).unwrap();
+            assert!(offered.is_empty(), "{began_by:?}");
+        }
+        let (_dir, store) = session_row(Some(this.hex()));
+        let refused = may_start_of(store.sql().unwrap(), 1, &this.into());
+        assert!(
+            matches!(
+                refused,
+                Err(Error::Corrupt {
+                    effect: 1,
+                    column: "input",
+                    ..
+                })
+            ),
+            "{refused:?}"
+        );
+    }
 }

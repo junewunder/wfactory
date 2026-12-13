@@ -62,8 +62,8 @@ pub use crate::questions::{
 };
 pub use crate::runs::{
     DEFAULT_GRACE, LANE_HOLDER_PREFIX, LeftDown, Only, Opened, Run, RunId, Runs, StopTime,
-    StopsClaiming, Up, counted_attempts, lane_holder, lane_of_holder, median_finished_attempt,
-    not_counted, queued_kinds,
+    StopsClaiming, Up, counted_attempts, handed_back_by, lane_holder, lane_of_holder,
+    median_finished_attempt, not_counted, queued_kinds,
 };
 pub use crate::schedule::{
     Every, SCHEDULE_NAME_RULE, Schedule, ScheduleRow, TakenRun, is_schedule_name,
@@ -241,7 +241,7 @@ impl<'store> Tracker<'store> {
             }
             let id = UnitId(id);
             let attempt = count(id, "attempt", attempt)?;
-            if runs::mark_not_counted(change.sql(), id, attempt, LANE_GONE, now)? {
+            if runs::mark_not_counted(change.sql(), id, attempt, LANE_GONE, None, now)? {
                 gone_attempts.push((id, attempt));
             }
             let counted = counted_attempts(change.sql(), id, attempt)?;

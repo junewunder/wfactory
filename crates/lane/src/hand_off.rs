@@ -28,6 +28,7 @@ impl Cx<'_> {
         checked: Checked,
         landing_checks: &[Check],
     ) -> Result<HandedOff, Stop> {
+        self.unless_stopped()?;
         let git = self.git();
         let head = git.head(&workspace.path).map_err(Error::from)?;
         let clean = git.is_clean(&workspace.path).map_err(Error::from)?;
@@ -46,6 +47,7 @@ impl Cx<'_> {
             clock: self.clock,
             poll: self.settings.poll,
             stop_timeout: self.settings.stop_timeout,
+            build: &self.settings.build,
         }
         .started_jobs_of(self.unit.id, self.attempt)?;
         let pinned = candidate_ref(self.unit.id, self.attempt);

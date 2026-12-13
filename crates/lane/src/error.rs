@@ -12,6 +12,8 @@ pub enum Error {
     Tracker(#[from] tracker::Error),
     #[error(transparent)]
     Store(#[from] store::Error),
+    #[error(transparent)]
+    BuildUnread(#[from] os::BuildUnread),
     #[error("the state database: {0}")]
     Sqlite(#[from] rusqlite::Error),
     #[error("cannot write a step's record as JSON: {0}")]
@@ -22,6 +24,10 @@ pub enum Error {
         path: PathBuf,
         source: std::io::Error,
     },
+    #[error(
+        "jobs {jobs:?} of this attempt still ran after they were stopped, so the work tree is left as it is for tidy, which keeps its work once they end"
+    )]
+    StillRunning { jobs: Vec<i64> },
     #[error("step {effect}: column {column} holds {value:?}, which is not a valid value")]
     Corrupt {
         effect: i64,

@@ -729,3 +729,23 @@ Before each `tools/call` the server asks the store whether it moved, and if so r
 ## A settle that was not written removes nothing
 
 `run()` removed the unit's work tree whenever the claim was not lost, even when the release or finish failed to write and the unit was still claimed, so a session still working in the tree lost it. The lander did the same with a landing's trees and refs while the candidate was still landing, and the landing that resumes it works in them. Both now remove only once the settle is written, whatever the store error was; tidy finds a tree left this way once the claim lapses.
+
+## A build is the hash of the running image
+
+A step row names the build that began it, so a replay can tell the program's fault from a program that changed. The build is the SHA-256 of the file behind `/proc/self/exe`, which is the image that runs even after the file at its path was replaced; without `/proc`, the executable's path read once. It covers the harness, the factory's own code and every dependency, and an identical rebuild is the same build. A lane, lander or owner's server works it out once at start; a session's server, which writes no step, never does. It is shown by its first 12 digits. A row from before builds were named counts as another build.
+
+## A step's input is compared for equality, and a new field is left out at its default
+
+Within a build and across builds alike. A subset rule, letting a newer build ask for keys the journal lacks, was dropped: with `skip_serializing_if` an absent key means "the default", so it could not tell an added field from a changed value. A new field left out at its default keeps the journaled JSON byte for byte, so an attempt in flight replays; a program that sets it is handed back. Tests pin the long steps' input (session, review, check, job or run) and a wait's: every lane's resume reads a waiting row before any replay, so one it cannot read stops resume until it is readable. Other changed inputs hand back the attempts at that step.
+
+## What another build cannot replay is handed back, not escalated
+
+A unit that waits meets many builds before it resumes. A row from another build whose kind differs, whose input does not match, or whose result this build cannot read ends the run with `Stop::FromAnotherBuild`, whatever the program does with it. At the settle the attempt is marked not counted, naming the build that handed it back, and the unit released; a landing is put back uncounted and its next take starts a fresh run of steps. The costs: an attempt handed back runs its session again from the kept work; a build that changes a step every program takes hands back every unit in flight or waiting at once; an edited prompt is a changed input.
+
+## A build that meets a unit it handed back escalates it
+
+With one build in charge a hand-back cannot repeat: the next attempt's rows are that build's. With lanes on two builds it can, for ever, a session each round. So a build about to hand back an attempt whose previous attempt it handed back itself escalates instead, naming both builds: another build wrote the newer attempt, which only a mixed fleet does. Two rollouts in a row hand back through different builds and are left alone. A landing cannot bounce: one lander holds a branch, a put-back's next landing is that lander's own rows, and it never replays a lane's.
+
+## A run that stops ends every job of its attempt before its tree goes
+
+`run()` stopped only jobs a program or session started, not the job of a step in flight, so a diverged session went on in a tree being committed and removed. Now a run ending in a stop other than a wait stops every job tagged with its attempt and waits; the lander does so before clearing a landing's trees and before a fresh take lands in that tree. A job that will not end changes nothing about the settle and leaves the tree; a released unit's next attempt may take that tree while the job still runs, a known gap. A run that ends with an outcome stops only started jobs: a handed-off attempt's tag is the lander's too.
