@@ -945,6 +945,6 @@ fn nothing_kept(build: &Build) -> Judged {
 fn kept_nothing_because(why: String) -> Judged {
     Judged::Fail {
         exit: Some(0),
-        why: format!("its command exited 0 but it kept nothing: {why}"),
+        why: format!("its command exited 0, but {why}"),
     }
 }

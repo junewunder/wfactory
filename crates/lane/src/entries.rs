@@ -340,13 +340,14 @@ impl Entries {
 
 pub(crate) fn nothing_matched(keeps: &Globs) -> String {
     format!(
-        "nothing in its tree matched what it keeps ({}): a build's outputs are written inside its tree, not through a link out of it",
+        "it kept nothing: nothing in its tree matched what it keeps ({}): a build's outputs are written inside its tree, not through a link out of it",
         keeps.patterns().join(", ")
     )
 }
 
 pub(crate) fn kept_in(tree: &Path, keeps: &Globs) -> Result<Result<Vec<String>, String>, Error> {
     let mut found = Vec::new();
+    let mut links = Vec::new();
     let mut left = vec![PathBuf::new()];
     while let Some(below) = left.pop() {
         let dir = tree.join(&below);
@@ -377,11 +378,60 @@ pub(crate) fn kept_in(tree: &Path, keeps: &Globs) -> Result<Result<Vec<String>, 
             };
             if keeps.matches(path) {
                 found.push(path.to_owned());
+                if kind.is_symlink() {
+                    let at = tree.join(path);
+                    links.push((
+                        path.to_owned(),
+                        std::fs::read_link(&at).map_err(io("read the link of", &at))?,
+                    ));
+                }
             }
         }
     }
     found.sort();
+    let kept: std::collections::BTreeSet<&str> = found.iter().map(String::as_str).collect();
+    for (path, target) in &links {
+        if let Err(why) = link_stays_in_entry(path, target, &kept) {
+            return Ok(Err(format!(
+                "it keeps {path}, a link to {}, which {why}: a kept link must name another file it keeps by a path inside its tree, or what is read through it is not the entry",
+                target.display()
+            )));
+        }
+    }
     Ok(Ok(found))
+}
+
+fn link_stays_in_entry(
+    path: &str,
+    target: &Path,
+    kept: &std::collections::BTreeSet<&str>,
+) -> Result<(), &'static str> {
+    let mut at: Vec<&str> = path.split('/').collect();
+    at.pop();
+    let mut named_a_folder = false;
+    for part in target.components() {
+        match part {
+            Component::CurDir => {}
+            Component::ParentDir if named_a_folder => {
+                return Err("names a folder and then climbs back out of it");
+            }
+            Component::ParentDir => {
+                if at.pop().is_none() {
+                    return Err("climbs out of its tree");
+                }
+            }
+            Component::Normal(name) => {
+                named_a_folder = true;
+                at.push(name.to_str().ok_or("is not UTF-8")?);
+            }
+            Component::RootDir | Component::Prefix(_) => return Err("is absolute"),
+        }
+    }
+    if kept.contains(at.join("/").as_str()) {
+        Ok(())
+    } else {
+        Err("is not a file it keeps")
+    }
 }
 
 fn remove_dir(path: &Path) -> Result<(), Error> {

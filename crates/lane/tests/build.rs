@@ -679,3 +679,59 @@ fn a_lane_build_whose_tree_was_made_again_for_another_run_before_it_was_publishe
     assert_eq!(rows[0].1, "absent", "{rows:?}");
     assert!(!entry_dir(&harness, &rows[0].0).exists());
 }
+
+#[test]
+fn a_kept_link_that_is_absolute_climbs_out_or_names_a_file_not_kept_fails_the_build_by_name() {
+    for (target, why) in [
+        ("/etc/hostname", "is absolute"),
+        ("../../outside", "climbs out of its tree"),
+        ("../notes.txt", "is not a file it keeps"),
+        (
+            "run.sh/../lib.a",
+            "names a folder and then climbs back out of it",
+        ),
+    ] {
+        let harness = Harness::new();
+        harness.check_does(COMMAND, move |spec: &JobSpec| {
+            writes_out(&spec.dir, "built");
+            std::os::unix::fs::symlink(target, spec.dir.join("out/bad")).unwrap();
+            vec![exited(0)]
+        });
+        let first = unit(&harness, "first", "lane");
+        let Built::Failed(findings) = built_on(&harness, &first, &*harness.clock) else {
+            panic!("{target}: not failed");
+        };
+        assert!(
+            findings
+                .why
+                .contains(&format!("out/bad, a link to {target}, which {why}")),
+            "{target}: {}",
+            findings.why
+        );
+        let rows = build_rows(&harness);
+        assert_eq!(rows[0].1, "absent", "{target}");
+        assert!(!entry_dir(&harness, &rows[0].0).exists(), "{target}");
+    }
+}
+
+#[test]
+fn a_kept_link_to_another_kept_link_inside_the_tree_is_kept() {
+    let harness = Harness::new();
+    harness.check_does(COMMAND, |spec: &JobSpec| {
+        writes_out(&spec.dir, "built");
+        std::fs::create_dir_all(spec.dir.join("out/sub")).unwrap();
+        std::os::unix::fs::symlink("../link", spec.dir.join("out/sub/again")).unwrap();
+        vec![exited(0)]
+    });
+    let first = unit(&harness, "first", "lane");
+    let built = there(&built_on(&harness, &first, &*harness.clock));
+    let into = harness.dir.path().join("into");
+    let Taken::Files(files) = take(&harness, &built.key, &into) else {
+        panic!("not published");
+    };
+    assert!(files.contains(&String::from("out/sub/again")), "{files:?}");
+    assert_eq!(
+        std::fs::read_to_string(into.join("out/sub/again")).unwrap(),
+        "built"
+    );
+}

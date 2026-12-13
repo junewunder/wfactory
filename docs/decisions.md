@@ -746,6 +746,10 @@ A lane that wants a key being built polls, renewing its claim, stops on a recall
 
 The spike that hard-linked entries had most stages write through into the store, so entries are copied in and out with `std::fs::copy`, whose `copy_file_range` btrfs and XFS serve by sharing extents, a reflink, and other filesystems by copying. Stored files are read-only and their modes are kept in a manifest. The tree is walked without following links, so what `prepare` linked to the kept folder is never kept: that folder is the factory's word and outside the key. A build that keeps nothing fails and says why, since an empty entry would be reused as an empty output. The store lives in the state folder, which the fence hides.
 
+## A kept link must name another kept file, inside the tree
+
+A link is stored with its target as written and placed the same way, so a link that is absolute or climbs out of the tree, once placed, reads whatever lies there in the consumer's tree or on the machine, which can change after the entry was published. Only a relative target that resolves to another kept path is the entry's own; anything else fails the build by name. A target that names a folder and then climbs out of it is refused too, since that folder may be a link in the consumer's tree.
+
 ## An entry unused for 14 days is pruned by tidy, never while a step copies from it
 
 Entries pile up as commits move on, and one no step has built or taken for a while is unlikely to be wanted. Fourteen days covers a branch left over a holiday; `Factory::builds_kept_unused` changes it. A step copying out holds the key's lock shared and tidy tries it exclusively, so a copy in progress is skipped, never waited on or cut short, and pruned at a later tidy.
