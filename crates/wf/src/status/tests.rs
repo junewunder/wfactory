@@ -127,7 +127,10 @@ fn break_the_branch(store: &mut Store, second: i64) -> UnitId {
             at(second),
         )
         .unwrap();
-    tracker.take(at(second), None).unwrap().unwrap();
+    tracker
+        .take(at(second), None, &tracker::LanderTakes::Every)
+        .unwrap()
+        .unwrap();
     let sql = store.sql();
     sql.execute(
         "INSERT INTO effect (unit, attempt, seq, kind, input, started_at)
@@ -178,7 +181,10 @@ fn land(store: &mut Store, title: &str, second: i64) -> UnitId {
             at(second),
         )
         .unwrap();
-    let taken = tracker.take(at(second), None).unwrap().unwrap();
+    let taken = tracker
+        .take(at(second), None, &tracker::LanderTakes::Every)
+        .unwrap()
+        .unwrap();
     assert_eq!(taken.unit.id, id);
     tracker.land(id, candidate, "abc123", at(second)).unwrap();
     id

@@ -261,9 +261,15 @@ fn the_lander_resumes_a_unit_already_landing_before_taking_a_waiting_one() {
         let mut store = harness.store();
         let mut tracker = Tracker::new(&mut store);
         let now = harness.clock.now();
-        let taken = tracker.take(now, None).unwrap().unwrap();
+        let taken = tracker
+            .take(now, None, &tracker::LanderTakes::Every)
+            .unwrap()
+            .unwrap();
         assert_eq!(taken.unit.id, first);
-        tracker.take(now, None).unwrap().unwrap();
+        tracker
+            .take(now, None, &tracker::LanderTakes::Every)
+            .unwrap()
+            .unwrap();
         tracker
             .put_back(first, taken.candidate.id, &serde_json::json!({}), "", now)
             .unwrap();
@@ -742,14 +748,20 @@ fn tidy_deletes_the_refs_and_branches_of_finished_units_and_keeps_a_parked_ones_
 #[test]
 fn one_lander_runs_per_branch() {
     let dir = tempfile::tempdir().unwrap();
-    let held = lane::hold_lander(dir.path(), "release/1.0").unwrap();
-    let refused = lane::hold_lander(dir.path(), "release/1.0").unwrap_err();
+    let held = lane::hold_lander(dir.path(), "release/1.0", None).unwrap();
+    let refused = lane::hold_lander(dir.path(), "release/1.0", None).unwrap_err();
     assert_eq!(
         refused.to_string(),
         "a lander for branch release/1.0 is already running here"
     );
-    let other = lane::hold_lander(dir.path(), "main").unwrap();
+    let other = lane::hold_lander(dir.path(), "main", None).unwrap();
     assert!(lane::hold_name(dir.path(), "main").is_ok());
+    assert!(
+        dir.path()
+            .join(lane::LANDERS_DIR)
+            .join("release%2F1.0.lock")
+            .exists()
+    );
     drop((held, other));
 }
 

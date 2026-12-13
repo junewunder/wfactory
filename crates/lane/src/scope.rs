@@ -3,7 +3,7 @@ use tracker::Unit;
 use crate::check::{Check, MayChange, RunCheck};
 use crate::{Cx, Error, Stop};
 
-pub const SHARED_SCOPE: &str = "shared";
+pub use tracker::SHARED_SCOPE;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Scope {

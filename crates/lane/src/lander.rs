@@ -1,5 +1,5 @@
 use serde::Deserialize;
-use tracker::{CandidateId, Taken, Tracker, Unit, UnitId};
+use tracker::{CandidateId, LanderTakes, Taken, Tracker, Unit, UnitId};
 
 use crate::check::{Check, Checked};
 use crate::git::Git;
@@ -176,7 +176,7 @@ pub fn land_queue(
     loop {
         expire_lapsed(setup)?;
         tidy(setup)?;
-        let resumed = Tracker::new(setup.store).landing()?;
+        let resumed = Tracker::new(setup.store).landing(&LanderTakes::Every)?;
         let batch = if resumed.is_empty() {
             let now = setup.clock.now();
             if let Some(pause) = usage_pause(setup, now) {
@@ -193,13 +193,16 @@ pub fn land_queue(
                 }
             }
             record_pause(setup, None);
-            let tip = if Tracker::new(setup.store).broken_bases_waiting()?.is_empty() {
+            let tip = if Tracker::new(setup.store)
+                .broken_bases_waiting(&LanderTakes::Every)?
+                .is_empty()
+            {
                 None
             } else {
                 tip(setup)
             };
             let now = setup.clock.now();
-            match Tracker::new(setup.store).take(now, tip.as_deref())? {
+            match Tracker::new(setup.store).take(now, tip.as_deref(), &LanderTakes::Every)? {
                 Some(taken) => vec![taken],
                 None => {
                     match mode {
@@ -227,7 +230,7 @@ struct BranchWatch {
 
 impl BranchWatch {
     fn of(setup: &mut Setup<'_>) -> Result<BranchWatch, Error> {
-        let waiting = Tracker::new(setup.store).broken_bases_waiting()?;
+        let waiting = Tracker::new(setup.store).broken_bases_waiting(&LanderTakes::Every)?;
         let broken = if waiting.is_empty() {
             None
         } else {

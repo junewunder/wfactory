@@ -178,6 +178,8 @@ pub enum Error {
     PullRequestBranchKeptMoving { branch: String, rounds: u32 },
     #[error("a lander for branch {branch} is already running here")]
     LanderTaken { branch: String },
+    #[error("a lander for scope {scope} on branch {branch} is already running here")]
+    ScopeLanderTaken { branch: String, scope: String },
     #[error("a lane named {holder} is already running here")]
     NameTaken { holder: String },
     #[error(

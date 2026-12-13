@@ -677,3 +677,15 @@ A scope is a name, the files its units may change and the checks that cover them
 ## What a scope may change is refused at hand-off, not only at the gate
 
 A scope's promise is that its landing reads only its own files and shared code, so other scopes' landers can skip their checks. A program's gate can hold `cx.scope_gate()`, so the session hears in the same attempt, but a gate is the program's to leave out. So `cx.hand_off` itself checks what changed, as a journaled step, before it records the candidate, and a change outside is handed back saying it belongs in a unit of the shared scope. Under a claim in such a factory, `cx.land` is refused, since landing there would skip the check.
+
+## The branch is shared through a first-come queue of tickets, not a bare read/write lock
+
+Unit scopes' landers may land side by side, and the shared lander lands alone. A read/write lock on a file would hold that, but it keeps no order: unit landings that overlap could keep the shared lander waiting forever, and a steady stream of shared landings could do the same to the units. So each lander asks for a ticket, and tickets go in the order asked: a unit scope's once no ticket alone is ahead of it, one alone once nothing is ahead of it. A ticket that arrives behind one alone waits for it, so neither side starves the other.
+
+## A ticket has no state of its own and is cleared through its lander's lock file
+
+Whether a ticket may go is read from the order alone, and once true it stays true until the ticket is removed, so a column saying so would be a second copy that could disagree. A file lock lets go when its process dies, and a row does not. So a ticket whose lander's lock file is free belongs to a dead lander and is removed by whoever waits behind it, and a lander that starts again asks anew, which removes its old ticket and puts it at the back.
+
+## The shared lander takes candidates whose scope the factory no longer names
+
+A candidate records the scope it was checked under, and a factory may rename or drop a scope while candidates of it wait. No lander would take them, and they would wait forever. So the shared lander takes candidates of the shared scope, those with no scope, and those whose scope the factory no longer names, and lands them under its checks, which are every scope's. Refusing them would throw away work that passed its checks, for a change the owner made.

@@ -877,7 +877,15 @@ pub fn expire_claims_of_gone_holders(
 }
 
 pub fn holder_gone(state_dir: &Path, holder: &str) -> Result<bool, Error> {
-    let path = name_lock(state_dir, LANES_DIR, holder);
+    lock_free(name_lock(state_dir, LANES_DIR, holder))
+}
+
+pub fn lander_gone(state_dir: &Path, branch: &str, scope: Option<&str>) -> Result<bool, Error> {
+    let (under, name) = lander_lock(branch, scope);
+    lock_free(name_lock(state_dir, &under, &name))
+}
+
+fn lock_free(path: PathBuf) -> Result<bool, Error> {
     let file = match File::open(&path) {
         Ok(file) => file,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(true),
@@ -926,12 +934,29 @@ pub fn hold_keeper(state_dir: &Path) -> Result<NameGuard, Error> {
     hold(state_dir, KEEPERS_DIR, "keeper")
 }
 
-pub fn hold_lander(state_dir: &Path, branch: &str) -> Result<NameGuard, Error> {
-    hold(state_dir, LANDERS_DIR, &branch.replace('/', "%2F")).map_err(|error| match error {
-        Error::NameTaken { .. } => Error::LanderTaken {
+fn lander_lock(branch: &str, scope: Option<&str>) -> (String, String) {
+    let branch = branch.replace('/', "%2F");
+    match scope {
+        None => (String::from(LANDERS_DIR), branch),
+        Some(scope) => (format!("{LANDERS_DIR}/{branch}"), scope.to_owned()),
+    }
+}
+
+pub fn hold_lander(
+    state_dir: &Path,
+    branch: &str,
+    scope: Option<&str>,
+) -> Result<NameGuard, Error> {
+    let (under, name) = lander_lock(branch, scope);
+    hold(state_dir, &under, &name).map_err(|error| match (error, scope) {
+        (Error::NameTaken { .. }, None) => Error::LanderTaken {
             branch: branch.to_owned(),
         },
-        other => other,
+        (Error::NameTaken { .. }, Some(scope)) => Error::ScopeLanderTaken {
+            branch: branch.to_owned(),
+            scope: scope.to_owned(),
+        },
+        (other, _) => other,
     })
 }
 

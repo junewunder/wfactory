@@ -979,7 +979,7 @@ impl Factory {
     }
 
     fn land(&self, args: &LanderArgs, state_dir: &Path, out: Output) -> anyhow::Result<ExitCode> {
-        let _lander = lane::hold_lander(state_dir, &self.branch)?;
+        let _lander = lane::hold_lander(state_dir, &self.branch, None)?;
         let _awake = awake(&format!("the lander of {} is landing", self.branch));
         let root = crate::logging::main_checkout().context(
             "a lander works the main git checkout of the directory it runs in, even from one of its worktrees, and this directory is not in one",
