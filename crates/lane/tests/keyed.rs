@@ -16,7 +16,12 @@ const READS_TXT: &str = "reads-txt";
 
 type Seen<T> = Arc<Mutex<Vec<T>>>;
 
-type RanIn = (PathBuf, Vec<String>, bool, BTreeMap<String, String>);
+type RanIn = (
+    PathBuf,
+    Vec<String>,
+    Option<os::Sandbox>,
+    BTreeMap<String, String>,
+);
 
 fn keyed(name: &str, command: &str, reads: &[&str]) -> RunCheck {
     RunCheck {
@@ -158,25 +163,16 @@ fn a_change_to_a_file_it_reads_to_its_command_or_to_the_passed_environment_chang
 }
 
 #[test]
-fn a_keyed_check_that_reads_a_file_it_did_not_name_fails_in_a_tree_of_exactly_the_selected_files() {
+fn a_keyed_check_that_reads_a_file_it_did_not_name_fails_in_a_fenced_tree_of_exactly_the_selected_files()
+ {
     let harness = Harness::new();
-    support::git(&harness.state_dir, &["init", "-q"]);
     let seen: Seen<RanIn> = Arc::default();
     let kept = seen.clone();
     harness.check_does("reads-notes", move |spec: &JobSpec| {
-        let in_a_repo = std::process::Command::new("git")
-            .args(["rev-parse", "--git-dir"])
-            .current_dir(&spec.dir)
-            .env_clear()
-            .envs(&spec.env)
-            .output()
-            .unwrap()
-            .status
-            .success();
         kept.lock().unwrap().push((
             spec.dir.clone(),
             files_in(&spec.dir),
-            in_a_repo,
+            spec.sandbox.clone(),
             spec.env.clone(),
         ));
         if spec.dir.join("notes.txt").exists() {
@@ -192,24 +188,41 @@ fn a_keyed_check_that_reads_a_file_it_did_not_name_fails_in_a_tree_of_exactly_th
     );
     assert!(matches!(verdict, Verdict::Fail(_)), "{verdict:?}");
     let seen = seen.lock().unwrap();
-    let (dir, files, in_a_repo, env) = &seen[0];
+    let (dir, files, sandbox, env) = &seen[0];
     assert_eq!(files, &[String::from("greeting.txt")]);
-    assert!(
-        !in_a_repo,
-        "git found a repository above the tree {}",
-        dir.display()
+    let sandbox = sandbox.as_ref().expect("a keyed check is started fenced");
+    let home = PathBuf::from(std::env::var_os("HOME").unwrap());
+    let state = std::path::absolute(&harness.state_dir).unwrap();
+    assert_eq!(
+        sandbox.hidden,
+        vec![home, harness.root.clone(), state.clone()]
     );
-    assert!(dir.starts_with(harness.state_dir.join(lane::KEYED_DIR)));
+    assert_eq!(
+        sandbox.writable,
+        vec![
+            dir.clone(),
+            std::path::absolute(lane::kept_dir(&harness.state_dir, "lane")).unwrap()
+        ]
+    );
+    assert!(sandbox.read_only.is_empty());
+    assert!(dir.starts_with(state.join(lane::KEYED_DIR)));
     assert!(!dir.exists(), "the tree is removed after the run");
-    assert_eq!(env.get("PATH").map(String::as_str), Some("/usr/bin"));
-    for variable in [lane::WF_UNIT, lane::WF_ATTEMPT, lane::WF_STATE_DIR] {
-        assert!(
-            !env.contains_key(variable),
-            "{variable} reached a keyed check"
-        );
-    }
+    assert_eq!(env, &path_only());
     let workspace_tree = lane::work_tree(&harness.state_dir, tracker::UnitId(1), 1);
     assert!(support::git(&workspace_tree, &["status", "--porcelain"]).is_empty());
+}
+
+#[test]
+fn an_unkeyed_check_is_started_with_no_fence() {
+    let harness = Harness::new();
+    checked(
+        &harness,
+        &[("greeting.txt", "hello, world")],
+        &run_check("greeting", "check-greeting"),
+    );
+    let spec = &starts_of(&harness, "check-greeting")[0];
+    assert_eq!(spec.sandbox, None);
+    assert!(spec.env.contains_key(lane::WF_UNIT));
 }
 
 #[test]
@@ -756,4 +769,105 @@ fn a_symlink_is_written_as_a_link_and_a_submodule_is_not_written_and_both_are_in
     assert_ne!(keys[0], keys[1], "the submodule's commit is in the key");
     assert_ne!(keys[1], keys[2], "the link's target is in the key");
     assert_eq!(starts_of(&harness, "links").len(), 3);
+}
+
+fn no_verdict_why(verdict: &Verdict) -> String {
+    match verdict {
+        Verdict::NoVerdict { why, .. } => why.clone(),
+        other => panic!("a verdict where none was wanted: {other:?}"),
+    }
+}
+
+#[test]
+fn a_machine_that_refuses_the_fence_gives_no_verdict_and_nothing_ran() {
+    use std::sync::atomic::{AtomicU32, Ordering};
+    let harness = Harness::new();
+    harness.os.refuse_sandboxes("user namespaces are off");
+    let ran = Arc::new(AtomicU32::new(0));
+    let counted = ran.clone();
+    harness.check_does("greeting-tests", move |_| {
+        counted.fetch_add(1, Ordering::SeqCst);
+        vec![exited(1)]
+    });
+    let verdict = checked(&harness, &[("notes.txt", "one")], &greeting_keyed());
+    let why = no_verdict_why(&verdict);
+    assert!(why.contains("fence outside its tree"), "{why}");
+    assert!(why.contains("user namespaces are off"), "{why}");
+    assert_eq!(ran.load(Ordering::SeqCst), 0);
+    let rows = check_rows(&harness);
+    assert_eq!(rows[0].verdict, "no_verdict");
+}
+
+#[test]
+fn a_fenced_job_that_systemd_could_not_set_up_gives_no_verdict_where_an_unfenced_one_fails() {
+    let harness = Harness::new();
+    harness.check_ends("greeting-tests", vec![exited(226)]);
+    let verdict = checked(&harness, &[("notes.txt", "one")], &greeting_keyed());
+    let why = no_verdict_why(&verdict);
+    assert!(why.contains("fence outside its tree"), "{why}");
+    assert!(why.contains("226"), "{why}");
+    let unfenced = checked(
+        &harness,
+        &[("notes.txt", "two")],
+        &run_check("greeting", "greeting-tests"),
+    );
+    assert!(matches!(unfenced, Verdict::Fail(_)), "{unfenced:?}");
+}
+
+#[test]
+fn a_path_a_check_sees_is_bound_read_only_and_in_the_key_as_a_path() {
+    let harness = Harness::new();
+    passes(&harness, "greeting-tests");
+    let plain = greeting_keyed();
+    let seeing = RunCheck {
+        keyed: Some(
+            Keyed::reads(["greeting.txt"])
+                .unwrap()
+                .sees(["/usr", "~/"])
+                .unwrap(),
+        ),
+        ..greeting_keyed()
+    };
+    checked(&harness, &[("notes.txt", "one")], &plain);
+    checked(&harness, &[("notes.txt", "one")], &seeing);
+    let rows = check_rows(&harness);
+    assert_ne!(rows[0].key, rows[1].key);
+    let starts = starts_of(&harness, "greeting-tests");
+    assert_eq!(starts.len(), 2);
+    let home = PathBuf::from(std::env::var_os("HOME").unwrap());
+    assert_eq!(
+        starts[1].sandbox.as_ref().unwrap().read_only,
+        vec![PathBuf::from("/usr"), home]
+    );
+}
+
+#[test]
+fn a_path_a_check_sees_that_does_not_exist_is_refused_by_name_when_built_and_when_run() {
+    let refused = Keyed::reads(["greeting.txt"])
+        .unwrap()
+        .sees(["/no/such/wf-path"])
+        .unwrap_err();
+    assert!(
+        refused.to_string().contains("/no/such/wf-path"),
+        "{refused}"
+    );
+    let relative = Keyed::reads(["greeting.txt"])
+        .unwrap()
+        .sees(["usr"])
+        .unwrap_err();
+    assert!(
+        matches!(relative, lane::Error::BadSeenPath { .. }),
+        "{relative}"
+    );
+    let harness = Harness::new();
+    passes(&harness, "greeting-tests");
+    let keyed: Keyed =
+        serde_json::from_str(r#"{"reads":["greeting.txt"],"sees":["/no/such/wf-path"]}"#).unwrap();
+    let check = RunCheck {
+        keyed: Some(keyed),
+        ..greeting_keyed()
+    };
+    let why = no_verdict_why(&checked(&harness, &[("notes.txt", "one")], &check));
+    assert!(why.contains("/no/such/wf-path"), "{why}");
+    assert!(starts_of(&harness, "greeting-tests").is_empty());
 }

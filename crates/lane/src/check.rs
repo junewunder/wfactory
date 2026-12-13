@@ -211,6 +211,19 @@ impl Judged {
 
 pub const COULD_NOT_RUN: [i32; 3] = [75, 126, 127];
 
+pub const CANNOT_FENCE: &str = "could not run inside the fence outside its tree";
+
+pub fn fenced_verdict(ended: &Ended, judged: Judged) -> Judged {
+    match ended {
+        Ended::Exited { code } if os::SETUP_EXIT_CODES.contains(code) => Judged::NoVerdict {
+            why: format!(
+                "{CANNOT_FENCE}: exit {code}, which systemd gives when it cannot set a job up"
+            ),
+        },
+        _ => judged,
+    }
+}
+
 pub fn verdict_of(ended: &Ended, timed_out: bool, limit: SignedDuration) -> Judged {
     match ended {
         Ended::Exited { code: 0 } => Judged::Pass,
@@ -250,6 +263,8 @@ struct CheckInput<'a> {
     slots: &'a [String],
     #[serde(skip_serializing_if = "Option::is_none")]
     reads: Option<&'a [String]>,
+    #[serde(skip_serializing_if = "<[String]>::is_empty")]
+    sees: &'a [String],
     commit: &'a str,
 }
 
@@ -262,6 +277,7 @@ fn check_input<'a>(check: &'a RunCheck, commit: &'a str) -> CheckInput<'a> {
         memory_needed: check.memory_needed,
         slots: &check.slots,
         reads: check.keyed.as_ref().map(Keyed::patterns),
+        sees: check.keyed.as_ref().map_or(&[], Keyed::seen),
         commit,
     }
 }
@@ -480,6 +496,7 @@ impl Cx<'_> {
                 self.launch(
                     in_flight.seq,
                     Launch {
+                        sandbox: None,
                         command: check.command.clone(),
                         dir: &workspace.path,
                         env: self.whose_job(),
@@ -514,6 +531,11 @@ impl Cx<'_> {
             |ending| ending.ended.clone(),
         );
         let judged = verdict_of(&ended, waited.timed_out, check.time_limit);
+        let judged = if key.is_some() {
+            fenced_verdict(&ended, judged)
+        } else {
+            judged
+        };
         let output_tail = match judged {
             Judged::Fail { .. } => Some(output_tail(&waited.job.spec.output)?),
             _ => None,
@@ -576,7 +598,7 @@ impl Cx<'_> {
         Ok(None)
     }
 
-    fn log_check(&self, check: &str, record: &CheckRecord, run_ms: i64) {
+    pub(crate) fn log_check(&self, check: &str, record: &CheckRecord, run_ms: i64) {
         tracing::info!(
             name: "check.ended",
             unit = self.unit.id.0,
@@ -695,6 +717,7 @@ mod tests {
             memory_needed: None,
             slots: &[],
             reads: None,
+            sees: &[],
             commit: "abc",
         };
         assert_eq!(

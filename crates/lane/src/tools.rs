@@ -11,11 +11,11 @@ use rusqlite::{OptionalExtension, params};
 use store::Store;
 use tracker::{Unit, UnitId};
 
-use crate::check::{Judged, RunCheck, output_tail, verdict_of};
+use crate::check::{Judged, RunCheck, fenced_verdict, output_tail, verdict_of};
 use crate::clock::{Clock, Stopwatch};
 use crate::command::Run;
 use crate::git::Git;
-use crate::keyed::{Keyed, KeyedPlace, fence_env};
+use crate::keyed::{Keyed, KeyedPlace, Walls, sandbox_of};
 use crate::review::ReviewStep;
 use crate::session::{Ask, WF_ATTEMPT, WF_STATE_DIR, WF_UNIT};
 use crate::submit::Submitter;
@@ -59,6 +59,11 @@ pub fn all_served_tools() -> String {
 
 pub fn past_its_limit(time_limit: SignedDuration) -> String {
     format!("ran past its limit of {time_limit:#}")
+}
+
+pub(crate) struct OwnTree {
+    tree: PathBuf,
+    sandbox: os::Sandbox,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -378,7 +383,7 @@ impl SessionScope {
                     &Run::from(check),
                     tag.to_string(),
                     budget,
-                    own_tree.as_deref(),
+                    own_tree,
                 )? {
                     Ok(job) => job,
                     Err(no_room) => {
@@ -449,19 +454,17 @@ impl SessionScope {
         runner: &CheckRunner<'_>,
         tag: &CheckRunTag,
         keyed: &Keyed,
-    ) -> Result<PathBuf, Error> {
+    ) -> Result<OwnTree, Error> {
         let git = Git {
             limit: DEFAULT_GIT_LIMIT,
         };
         let place = session_place(runner.state_dir, tag);
-        let selected = place.select_as_it_stands(&git, &self.workspace, keyed)?;
-        let tree = place.check_out(&git, &self.workspace, &selected, runner.clock.now())?;
-        let Some(prepare) = runner.prepare else {
-            return Ok(tree);
-        };
-        let failed = |why: String| Error::PrepareFailed {
-            tree: tree.clone(),
-            why,
+        let resolve = |path: PathBuf| {
+            std::path::absolute(&path).map_err(|source| Error::Io {
+                what: "resolve",
+                path,
+                source,
+            })
         };
         let common = git.run(
             &self.workspace,
@@ -471,17 +474,37 @@ impl SessionScope {
             .parent()
             .map_or_else(|| PathBuf::from(&common), Path::to_path_buf);
         let holder = self.unit.holder.as_deref().unwrap_or(LANDER_HOLDER);
-        let kept = std::path::absolute(kept_dir(runner.state_dir, holder))
-            .map_err(|error| failed(error.to_string()))?;
-        std::fs::create_dir_all(&kept)
-            .map_err(|error| failed(format!("cannot create {}: {error}", kept.display())))?;
-        prepare(&PrepareTree {
-            checkout: &checkout,
-            tree: &tree,
-            kept: &kept,
-        })
-        .map_err(failed)?;
-        Ok(tree)
+        let kept = resolve(kept_dir(runner.state_dir, holder))?;
+        let tree = resolve(place.tree())?;
+        let sandbox = sandbox_of(
+            keyed,
+            &Walls {
+                state_dir: runner.state_dir,
+                checkout: &checkout,
+                tree: &tree,
+                kept: &kept,
+            },
+        )
+        .map_err(|why| Error::CannotFence { why })?;
+        let selected = place.select_as_it_stands(&git, &self.workspace, keyed)?;
+        let tree = place.check_out(&git, &self.workspace, &selected, runner.clock.now())?;
+        std::fs::create_dir_all(&kept).map_err(|source| Error::Io {
+            what: "create",
+            path: kept.clone(),
+            source,
+        })?;
+        if let Some(prepare) = runner.prepare {
+            prepare(&PrepareTree {
+                checkout: &checkout,
+                tree: &tree,
+                kept: &kept,
+            })
+            .map_err(|why| Error::PrepareFailed {
+                tree: tree.clone(),
+                why,
+            })?;
+        }
+        Ok(OwnTree { tree, sandbox })
     }
 
     pub(crate) fn start_run(
@@ -490,7 +513,7 @@ impl SessionScope {
         run: &Run,
         tag: String,
         budget: Budget,
-        own_tree: Option<&Path>,
+        own_tree: Option<OwnTree>,
     ) -> Result<Result<Job, Box<NoRoom>>, Error> {
         let output_dir = runner.state_dir.join(JOBS_DIR);
         std::fs::create_dir_all(&output_dir).map_err(|source| Error::Io {
@@ -499,21 +522,24 @@ impl SessionScope {
             source,
         })?;
         let mut env = runner.passed_env.clone();
-        match own_tree {
-            Some(_) => env.extend(fence_env(runner.state_dir)?),
-            None => env.extend([
+        if own_tree.is_none() {
+            env.extend([
                 (
                     String::from(WF_STATE_DIR),
                     runner.state_dir.to_string_lossy().into_owned(),
                 ),
                 (String::from(WF_UNIT), self.unit.id.to_string()),
                 (String::from(WF_ATTEMPT), self.attempt.to_string()),
-            ]),
+            ]);
         }
+        let (dir, sandbox) = match own_tree {
+            Some(own) => (own.tree, Some(own.sandbox)),
+            None => (self.workspace.clone(), None),
+        };
         let request = Request {
-            sandbox: None,
+            sandbox,
             command: run.command.clone(),
-            dir: own_tree.map_or_else(|| self.workspace.clone(), Path::to_path_buf),
+            dir,
             env,
             output_dir,
             memory_max: run.memory_max,
@@ -652,10 +678,14 @@ fn ended(runner: &mut CheckRunner<'_>, check: &RunCheck, job: &Job) -> Result<Ch
     {
         tracing::warn!(name: "check.tree_kept", unit = tag.unit.0, attempt = tag.attempt, effect = tag.effect, why = %error, "check.tree_kept");
     }
+    let judged = verdict_of(&ending, stopped_past_limit, check.time_limit);
     Ok(CheckRun::Ended {
         check: check.name.clone(),
         job: job.id,
-        judged: verdict_of(&ending, stopped_past_limit, check.time_limit),
+        judged: match check.keyed {
+            Some(_) => fenced_verdict(&ending, judged),
+            None => judged,
+        },
         ran: job.ended_at.map_or(SignedDuration::ZERO, |at| {
             at.duration_since(job.launched_at)
         }),

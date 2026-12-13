@@ -2,9 +2,10 @@
 
 mod support;
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::panic::{AssertUnwindSafe, catch_unwind};
-use std::sync::atomic::AtomicU32;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
 use lane::{Check, Clock, Cx, Keyed, RunCheck, Said, Verdict};
 use os::Observed;
@@ -21,8 +22,18 @@ fn greeting_keyed() -> RunCheck {
 }
 
 fn checked_on(harness: &Harness, claim: &Claim, clock: &dyn Clock) -> Verdict {
+    checked_with(harness, claim, clock, &support::path_only())
+}
+
+fn checked_with(
+    harness: &Harness,
+    claim: &Claim,
+    clock: &dyn Clock,
+    env: &BTreeMap<String, String>,
+) -> Verdict {
     let mut store = harness.store();
     let mut setup = harness.setup_on(&mut store, &harness.worker, clock);
+    setup.passed_env = env.clone();
     let mut cx = Cx::new(&mut setup, claim);
     let workspace = cx.workspace().unwrap();
     let Said::Done { candidate, .. } = cx.session(&workspace, &support::ask("fix")).unwrap() else {
@@ -99,6 +110,10 @@ fn where_it_stopped(harness: &Harness) -> &'static str {
 #[test]
 fn a_keyed_check_killed_at_any_point_runs_its_command_once_and_records_one_pass_under_its_key() {
     quiet_crashes();
+    let (clean, clean_claim) = world();
+    let verdict = checked_on(&clean, &clean_claim, &*clean.clock);
+    assert!(matches!(verdict, Verdict::Pass(_)), "{verdict:?}");
+    let expected = keys(&clean);
     let mut seen = BTreeSet::new();
     for at in 0.. {
         let (harness, claim) = world();
@@ -123,11 +138,7 @@ fn a_keyed_check_killed_at_any_point_runs_its_command_once_and_records_one_pass_
             1,
             "killed at call {at} {stopped}"
         );
-        let recorded = keys(&harness);
-        assert!(
-            matches!(&recorded[..], [Some(_)]),
-            "killed at call {at} {stopped}: {recorded:?}"
-        );
+        assert_eq!(keys(&harness), expected, "killed at call {at} {stopped}");
         assert!(
             !harness
                 .state_dir
@@ -146,4 +157,43 @@ fn a_keyed_check_killed_at_any_point_runs_its_command_once_and_records_one_pass_
     ] {
         assert!(seen.contains(point), "no kill {point}: {seen:?}");
     }
+}
+
+#[test]
+fn a_keyed_check_resumed_after_launch_is_recorded_under_the_key_of_the_environment_its_job_ran_with()
+ {
+    quiet_crashes();
+    let mut with_lang = support::path_only();
+    with_lang.insert(String::from("LANG"), String::from("C.UTF-8"));
+    let key_with = |env: &BTreeMap<String, String>| {
+        let (harness, claim) = world();
+        checked_with(&harness, &claim, &*harness.clock, env);
+        keys(&harness)
+    };
+    let ran_with = key_with(&support::path_only());
+    let passed_now = key_with(&with_lang);
+    assert_ne!(ran_with, passed_now);
+    let (harness, claim) = world();
+    let armed = Arc::new(AtomicBool::new(true));
+    let disarm = armed.clone();
+    let os = harness.os.clone();
+    harness.clock.on_sleep(move |_| {
+        let launched = os
+            .starts()
+            .iter()
+            .any(|spec| spec.command.first().map(String::as_str) == Some(COMMAND));
+        if launched && disarm.swap(false, Ordering::SeqCst) {
+            std::panic::panic_any(support::CRASH);
+        }
+    });
+    let crashed = catch_unwind(AssertUnwindSafe(|| {
+        checked_with(&harness, &claim, &*harness.clock, &support::path_only())
+    }));
+    assert!(crashed.is_err());
+    assert!(!armed.load(Ordering::SeqCst));
+    assert_eq!(where_it_stopped(&harness), "after launch");
+    let verdict = checked_with(&harness, &claim, &*harness.clock, &with_lang);
+    assert!(matches!(verdict, Verdict::Pass(_)), "{verdict:?}");
+    assert_eq!(starts_of(&harness, COMMAND).len(), 1);
+    assert_eq!(keys(&harness), ran_with);
 }

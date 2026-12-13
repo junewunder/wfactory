@@ -38,6 +38,21 @@ pub enum Error {
     BadPattern { pattern: String, why: String },
     #[error("the pattern {pattern:?} of what a check reads does not parse: {why}")]
     BadReadPattern { pattern: String, why: String },
+    #[error(
+        "a check sees {path:?}, which is neither absolute nor under ~/: name the path a keyed step may read outside its tree in full"
+    )]
+    BadSeenPath { path: String },
+    #[error(
+        "a check sees {path}, and {} does not exist here: make it, or take it out of the check's sees",
+        at.display()
+    )]
+    SeenMissing { path: String, at: PathBuf },
+    #[error("a keyed check cannot run inside the fence outside its tree: {why}")]
+    CannotFence { why: String },
+    #[error(
+        "job {job} ran a keyed check but holds no digest of its environment, so the check's key cannot be told: drop the unit's attempt and run it again"
+    )]
+    NoEnvDigest { job: jobs::JobId },
     #[error("preparing the check's tree {} failed: {why}", tree.display())]
     PrepareFailed { tree: PathBuf, why: String },
     #[error(

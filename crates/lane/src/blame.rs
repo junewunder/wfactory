@@ -14,6 +14,8 @@ struct AtBaseInput<'a> {
     command: &'a [String],
     #[serde(skip_serializing_if = "Option::is_none")]
     reads: Option<&'a [String]>,
+    #[serde(skip_serializing_if = "<[String]>::is_empty")]
+    sees: &'a [String],
     commit: &'a str,
 }
 
@@ -39,6 +41,7 @@ impl Cx<'_> {
             check: &run.name,
             command: &run.command,
             reads: run.keyed.as_ref().map(Keyed::patterns),
+            sees: run.keyed.as_ref().map_or(&[], Keyed::seen),
             commit: base,
         };
         let known: AtBase = self.step("at_base", &input, |cx, _| Ok(cx.verdict_at(run, base)?))?;

@@ -668,7 +668,7 @@ A launch waiting for memory or a slot, and a lane paused for usage, lived only i
 
 ## A check that names what it reads is keyed by those files, and runs in a tree that holds only them
 
-Factories that cached their own checks went stale whenever a step read something its key missed. A declaration cannot be trusted, so the step sees only what it declares, in a tree made fresh for each run outside the unit's work tree. An undeclared read fails on the first run instead of going stale later. The key covers the command, the selected files and the environment, so it is worked out from a commit with nothing read or built. Files get their blobs' own bytes, because the checkout's attributes and filters are not in the key. Cost: a factory widens `reads` by those failures.
+Factories that cached their own checks went stale whenever a step read something its key missed. So the step sees only what it declares, in a tree made fresh for each run outside the unit's work tree, and an undeclared read fails on the first run instead of going stale later. The key covers the command, the selected files and the environment, so a commit alone gives it. Files get their blobs' own bytes, because the checkout's attributes and filters are not in the key. The job keeps a digest of its environment, so a resumed step keys what really ran and the store holds no value. Cost: a factory widens `reads` by those failures.
 
 ## A keyed check is told nothing of the unit, and a pass under its key is reused by any unit
 
@@ -681,3 +681,7 @@ Cargo and make rebuild by path and time, so a new folder or new times each run w
 ## What `prepare` links into a keyed tree is the factory's word, outside the key
 
 `prepare` runs on a keyed tree with the holder's kept folder, as on a work tree, because a build cache linked there is what makes a keyed build fast. wf does not see what is linked, so it is not in the key: a factory that links something a verdict depends on has made that verdict depend on more than its key, and answers for it.
+
+## A keyed step runs inside a fence, and a machine without one gives no verdict
+
+A declaration is trusted only because the step sees nothing else: a tree under the checkout is reachable by any tool that searches the folders above it, and a home folder holds caches no key covers. So the home folder, the checkout and the state folder are hidden, with the tree and kept folder bound back writable, what the step `sees` read-only, a `/tmp` of its own and no network. The system outside the home folder is left as it is, by choice: the compilers and interpreters live there, and naming them all would cost each factory more than the gap. A machine that cannot fence gives no verdict, since an unfenced pass would be reused as a fenced one.

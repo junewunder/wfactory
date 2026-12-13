@@ -84,7 +84,7 @@ pub use crate::keeper::{
     DIES_FAST_WITHIN, FAST_DEATHS_TO_LEAVE_DOWN, KEEPER_ACTOR, Keeper, Kept, LANDER_SEAT, Launch,
     Member, MemberTag, STOPPED_AT_STOP_TIME,
 };
-pub use crate::keyed::{GIT_CEILING_DIRECTORIES, KEY_ENCODING, KEYED_DIR, KEYED_TREE, Keyed};
+pub use crate::keyed::{HOME_PREFIX, KEY_ENCODING, KEYED_DIR, KEYED_TREE, Keyed};
 pub use crate::land::{LAND_ROUNDS, Landed, MOVED_WITHOUT_LANDING_CHECK, Refusal};
 pub use crate::lander::{
     Desk, Entry, LANDER_HOLDER, Lander, LanderSettled, Landing, land_queue, nothing_on_its_way,

@@ -345,3 +345,70 @@ fn a_sessions_keyed_folders_go_once_its_session_is_over_and_no_run_of_it_is_left
     tidy();
     assert_eq!(session_places(&harness), Vec::<String>::new());
 }
+
+#[test]
+fn a_sessions_keyed_check_is_started_fenced_like_the_gates() {
+    let harness = Harness::new();
+    harness.check_ends(READS_TXT, vec![exited(0)]);
+    let session = open_session(&harness, vec![keyed("text", READS_TXT, &["*.txt"])]);
+    assert!(passed(&run(
+        &harness,
+        &session,
+        &Asked::of("text"),
+        &mut Unanswered::new()
+    )));
+    let spec = &starts_of(&harness, READS_TXT)[0];
+    let sandbox = spec.sandbox.as_ref().expect("fenced");
+    let home = PathBuf::from(std::env::var_os("HOME").unwrap());
+    let state = std::path::absolute(&harness.state_dir).unwrap();
+    assert_eq!(
+        sandbox.hidden,
+        vec![home, harness.root.clone(), state.clone()]
+    );
+    assert_eq!(sandbox.writable[0], spec.dir);
+    assert_eq!(spec.env, path_only());
+}
+
+#[test]
+fn a_sessions_keyed_check_that_sees_a_missing_path_is_refused_by_name() {
+    let harness = Harness::new();
+    let keyed: Keyed =
+        serde_json::from_str(r#"{"reads":["*.txt"],"sees":["/no/such/wf-path"]}"#).unwrap();
+    let check = RunCheck {
+        keyed: Some(keyed),
+        ..run_check("text", READS_TXT)
+    };
+    let session = open_session(&harness, vec![check]);
+    let mut store = harness.store();
+    let scope = scope(&harness, &store, &session);
+    let env = path_only();
+    let mut runner = CheckRunner {
+        store: &mut store,
+        os: &*harness.os,
+        clock: &*harness.clock,
+        state_dir: &harness.state_dir,
+        passed_env: &env,
+        memory_reserve: 0,
+        machine_file: None,
+        stop_timeout: std::time::Duration::from_secs(10),
+        poll: SignedDuration::from_secs(1),
+        room_poll: SignedDuration::from_secs(1),
+        prepare: None,
+    };
+    let refused = scope
+        .run_check(
+            &mut runner,
+            &RunAsk {
+                check: String::from("text"),
+                wait: SignedDuration::from_secs(1),
+                restart: false,
+            },
+            &mut Unanswered::new(),
+        )
+        .unwrap_err();
+    assert!(
+        refused.to_string().contains("/no/such/wf-path"),
+        "{refused}"
+    );
+    assert!(starts_of(&harness, READS_TXT).is_empty());
+}

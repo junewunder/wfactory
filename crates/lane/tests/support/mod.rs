@@ -996,3 +996,7 @@ impl Harness {
         });
     }
 }
+
+pub fn path_only() -> BTreeMap<String, String> {
+    BTreeMap::from([(String::from("PATH"), String::from("/usr/bin"))])
+}

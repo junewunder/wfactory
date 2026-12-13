@@ -27,6 +27,7 @@ pub struct Launch<'r> {
     pub memory_max: Option<u64>,
     pub memory_needed: Option<u64>,
     pub slots: Vec<String>,
+    pub sandbox: Option<os::Sandbox>,
 }
 
 #[derive(Clone, Copy)]
@@ -168,7 +169,7 @@ impl Cx<'_> {
         let mut env = self.passed_env.clone();
         env.extend(launch.env);
         let request = Request {
-            sandbox: None,
+            sandbox: launch.sandbox,
             command: launch.command,
             dir: launch.dir.to_path_buf(),
             env,

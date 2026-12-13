@@ -736,6 +736,7 @@ impl Cx<'_> {
                 self.launch(
                     in_flight.seq,
                     Launch {
+                        sandbox: None,
                         command,
                         dir,
                         env: vars,
