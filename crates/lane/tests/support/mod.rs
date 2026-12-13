@@ -92,6 +92,8 @@ pub struct SessionPlan {
     pub submits: Vec<(Submitted, String)>,
     pub then: Vec<Observed>,
     pub output: Option<String>,
+    pub recall_first: bool,
+    pub scoped: Option<Arc<Mutex<Vec<Result<PathBuf, String>>>>>,
 }
 
 impl SessionPlan {
@@ -453,6 +455,21 @@ fn act(plan: &SessionPlan, spec: &JobSpec, acting: &Acting<'_>) {
         var("WF_ATTEMPT").parse().unwrap(),
         var("WF_EFFECT").parse().unwrap(),
     );
+    if plan.recall_first {
+        let mut store = Store::open(db, Uuid::from_u128(STORE_ID)).unwrap();
+        tracker::Tracker::new(&mut store)
+            .recall(session.0, "recalled while its reviewer read", now)
+            .unwrap();
+    }
+    if let Some(scoped) = &plan.scoped {
+        let store = Store::open(db, Uuid::from_u128(STORE_ID)).unwrap();
+        let scope = lane::session_scope(&store, acting.state_dir, session.0, session.1, session.2);
+        scoped.lock().unwrap().push(
+            scope
+                .map(|scope| scope.workspace)
+                .map_err(|error| error.to_string()),
+        );
+    }
     let started = if plan.starts.is_empty() {
         Vec::new()
     } else {

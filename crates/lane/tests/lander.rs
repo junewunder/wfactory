@@ -939,7 +939,7 @@ fn reviews_then_lands(
         .iter()
         .map(|entry| {
             desk.land(entry, |cx| {
-                let workspace = cx.workspace_to_land(entry)?;
+                let workspace = cx.workspace_to_land()?;
                 let ask = lane::ReviewAsk {
                     prompt: String::from("Review the greeting change before it lands."),
                     read_first: Vec::new(),
@@ -978,13 +978,19 @@ fn a_lander_review_that_passes_lands_the_candidate() {
     let harness = Harness::new();
     harness.check_ends("suite", vec![exited(0)]);
     let id = hand_off(&harness, SessionPlan::done("hello, world"));
-    harness.plan(SessionPlan::says(
-        lane::Submitted::Pass,
-        "the greeting is right",
-    ));
+    let scoped = Arc::default();
+    harness.plan(SessionPlan {
+        scoped: Some(Arc::clone(&scoped)),
+        ..SessionPlan::says(lane::Submitted::Pass, "the greeting is right")
+    });
     let settled = land_after_review(&harness);
     assert_eq!(settled[0].outcome_name(), "landed", "{settled:?}");
     assert_eq!(unit(&harness, id).state, State::Done);
+    assert_eq!(
+        *scoped.lock().unwrap(),
+        [Ok(lane::landing_tree(&harness.state_dir, id, 1))],
+        "the reviewer's tools work in the tree it reads"
+    );
     assert_eq!(remote_file(&harness, GREETING), "hello, world");
     assert!(kinds(&harness).contains(&String::from("review")));
 }
@@ -1029,6 +1035,25 @@ fn a_lander_review_of_a_second_attempt_reads_that_attempts_candidate_in_the_land
     assert_eq!((landed.state, landed.attempt), (State::Done, 2));
     assert_eq!(remote_file(&harness, "NOTES"), "capital H asked for");
     let reviewer = starts_of(&harness, "claude").pop().unwrap();
-    assert_eq!(reviewer.dir, lane::landing_tree(&harness.state_dir, id, 2));
     assert!(support::prompt_of(&reviewer).contains(&second));
+}
+
+#[test]
+fn a_recall_while_a_lander_review_runs_ends_its_tools_and_parks_the_unit() {
+    let harness = Harness::new();
+    let id = hand_off(&harness, SessionPlan::done("hello, world"));
+    let scoped = Arc::default();
+    harness.plan(SessionPlan {
+        recall_first: true,
+        scoped: Some(Arc::clone(&scoped)),
+        then: vec![exited(0)],
+        ..SessionPlan::default()
+    });
+    let settled = land_after_review(&harness);
+    assert_eq!(settled[0].outcome_name(), "stopped", "{settled:?}");
+    assert_eq!(unit(&harness, id).state, State::Parked);
+    assert_eq!(
+        *scoped.lock().unwrap(),
+        [Err(lane::Error::MovedOn.to_string())]
+    );
 }

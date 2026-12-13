@@ -88,8 +88,14 @@ impl Desk<'_, '_> {
 }
 
 impl Cx<'_> {
-    pub fn workspace_to_land(&mut self, entry: &Entry) -> Result<Workspace, Stop> {
-        self.landing_workspace(&entry.commit)
+    pub fn workspace_to_land(&mut self) -> Result<Workspace, Stop> {
+        let crate::Fence::Candidate(candidate) = self.fence else {
+            return Err(Stop::Broken(Error::NoLandingToWorkIn));
+        };
+        let commit = tracker::load_candidate(self.store.sql(), candidate)
+            .map_err(Error::from)?
+            .commit;
+        self.landing_workspace(&commit)
     }
 }
 
@@ -98,7 +104,7 @@ pub fn serial(desk: &mut Desk<'_, '_>, entries: &[Entry]) -> Vec<Landing> {
         .iter()
         .map(|entry| {
             desk.land(entry, |cx| {
-                let workspace = cx.workspace_to_land(entry)?;
+                let workspace = cx.workspace_to_land()?;
                 cx.land(&workspace, entry.checked.clone(), &entry.checks)
             })
         })
