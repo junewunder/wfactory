@@ -552,6 +552,7 @@ fn sleeper(harness: &Harness, tag: &str, dir: &std::path::Path) -> Job {
         memory_needed: None,
         slots: Vec::new(),
         stop_timeout: Duration::from_secs(1),
+        time_limit: None,
         tag: Some(tag.to_owned()),
     };
     std::fs::create_dir_all(&request.output_dir).unwrap();

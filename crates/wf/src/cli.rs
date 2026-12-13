@@ -54,7 +54,7 @@ pub enum FactoryCommand {
     Schedule(ScheduleCommand),
     #[command(
         about = "Start a run: lanes and a lander kept running by a service of their own until a stop time",
-        after_help = "Opens the run and starts the factory's keeper, a user service that starts lane-1 to lane-N and the lander, starts again any that die, and comes back after a reboot. A lane that dies twice within ten minutes of starting is left down, and status says why. Lanes stop claiming at the stop time, and claim no unit they are not expected to finish by it. Sessions still running then get the grace period, after which the keeper stops them: their work is kept on the unit's branch and the attempt does not count. On a run already open, up changes its lanes, stop time, labels or grace in place, and brings back lanes left down. Run it inside the factory's git checkout."
+        after_help = "Opens the run and starts the factory's keeper, a user service that starts lane-1 to lane-N and the lander, starts again any that die, and comes back after a reboot. A lane that dies twice within ten minutes of starting is left down, and status says why. Lanes stop claiming at the stop time, and claim no unit they are not expected to finish by it. Sessions still running then get the grace period, after which the keeper stops them: their work is kept on the unit's branch and the attempt does not count. On a run already open, up changes its lanes, stop time, labels or grace in place, keeps what it is not given, and brings back lanes left down. Once the open run's stop time has passed, as after down, up takes it back: the stop time goes and the grace is 20m again, unless --until or --grace says otherwise. Run it inside the factory's git checkout."
     )]
     Up(UpArgs),
     #[command(
@@ -113,16 +113,16 @@ pub struct UpArgs {
         help = "Run N lanes of this kind of lane, such as issues=1; repeat for more kinds; together they say how many lanes run and which kind each is"
     )]
     pub kind: Vec<(String, u32)>,
-    #[arg(long, value_parser = crate::up::parse_until, help = "When lanes stop claiming: a time of day such as 07:30, a date and time such as 2026-12-10T07:30, or a length such as 8h; with none the run lasts until down")]
+    #[arg(long, value_parser = crate::up::parse_until, help = "When lanes stop claiming: a time of day such as 07:30, a date and time such as 2026-12-10T07:30, a length such as 8h, or none for no stop time; a new run has none, an open run keeps its own unless it has passed")]
     pub until: Option<crate::up::Until>,
     #[arg(
         long,
         value_name = "LABEL",
-        value_parser = parse_label,
-        help = "Lanes take only units carrying this label; repeat to take units carrying any of them"
+        value_parser = parse_only_label,
+        help = "Lanes take only units carrying this label; repeat to take units carrying any of them; all takes units whatever their labels"
     )]
     pub only: Vec<String>,
-    #[arg(long, value_parser = crate::up::parse_grace, help = "How long sessions still running at the stop time get to finish before they are stopped, such as 20m or 0s; 20m unless set")]
+    #[arg(long, value_parser = crate::up::parse_grace, help = "How long sessions still running at the stop time get to finish before they are stopped, such as 20m or 0s; 20m for a new run, and an open run keeps its own unless its stop time has passed")]
     pub grace: Option<SignedDuration>,
 }
 
@@ -881,6 +881,14 @@ fn parse_label(text: &str) -> Result<String, String> {
     }
 }
 
+fn parse_only_label(text: &str) -> Result<String, String> {
+    if text == tracker::EVERY_LABEL {
+        Ok(text.to_owned())
+    } else {
+        parse_label(text)
+    }
+}
+
 fn parse_json(text: &str) -> Result<serde_json::Value, String> {
     serde_json::from_str(text).map_err(|error| {
         format!("{text:?} is not one JSON value: {error}; quote a string as '\"text\"'")
@@ -931,6 +939,43 @@ mod tests {
         assert!(super::parse_size("2GB").is_err());
         assert!(super::parse_size("lots").is_err());
         assert!(super::parse_size("99999999999T").is_err());
+    }
+
+    #[test]
+    fn up_takes_until_none_and_only_all_alone() {
+        use clap::Parser;
+
+        use super::{FactoryCli, FactoryCommand};
+        let up = |args: &[&str]| {
+            let cli = FactoryCli::try_parse_from(["toy", "up"].iter().chain(args)).unwrap();
+            let FactoryCommand::Up(up) = cli.command else {
+                panic!("{cli:?}");
+            };
+            up
+        };
+        let now = jiff::Timestamp::from_second(1_800_000_000).unwrap();
+        let zone = jiff::tz::TimeZone::UTC;
+        let cleared = up(&["--until", "none", "--only", "all"]);
+        assert_eq!(
+            cleared.until.unwrap().stop_time(now, &zone),
+            Ok(tracker::StopTime::Clear)
+        );
+        assert_eq!(crate::up::only(&cleared.only), Ok(tracker::Only::Every));
+        assert_eq!(
+            up(&["--until", "1h"]).until.unwrap().stop_time(now, &zone),
+            Ok(tracker::StopTime::At(now + SignedDuration::from_hours(1)))
+        );
+        assert_eq!(crate::up::only(&up(&[]).only), Ok(tracker::Only::Keep));
+        let mixed = crate::up::only(&up(&["--only", "all", "--only", "docs"]).only);
+        assert!(
+            mixed
+                .as_ref()
+                .is_err_and(|why| why.contains("give it alone")),
+            "{mixed:?}"
+        );
+        assert!(
+            FactoryCli::try_parse_from(["toy", "lane", "--name", "n", "--only", "all"]).is_err()
+        );
     }
 
     #[test]

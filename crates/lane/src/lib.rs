@@ -228,6 +228,12 @@ impl Settings {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Between {
+    Ran(String),
+    NothingDue,
+}
+
 pub struct Setup<'a> {
     pub store: &'a mut Store,
     pub os: &'a dyn Os,
@@ -239,7 +245,7 @@ pub struct Setup<'a> {
     pub passed_env: BTreeMap<String, String>,
     pub prepare: Option<Prepare>,
     pub watched: Watched,
-    pub between_polls: Option<&'a dyn Fn(&mut Store)>,
+    pub between_polls: Option<&'a dyn Fn(&mut Store) -> Between>,
     pub kind: Option<LaneKind>,
     pub taken_by: Option<TakenBy>,
 }

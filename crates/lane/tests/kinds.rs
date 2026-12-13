@@ -5,7 +5,7 @@ mod support;
 use jiff::SignedDuration;
 use lane::{Clock, Cx, LaneKind, Mode, Outcome, Programs, Stop, TakeFailed};
 use support::Harness;
-use tracker::{Outside, Runs, Tracker, Unit, Up};
+use tracker::{Outside, Runs, StopTime, Tracker, Unit, Up};
 
 fn finishes(_: &mut Cx<'_>, unit: &Unit) -> Result<Outcome, Stop> {
     Ok(Outcome::Finished {
@@ -56,7 +56,7 @@ fn an_outside_item_of_a_kind_not_expected_to_finish_before_the_stop_time_is_not_
         .up(
             &Up {
                 lanes: Some(1),
-                until: Some(harness.clock.now() + SignedDuration::from_mins(30)),
+                until: StopTime::At(harness.clock.now() + SignedDuration::from_mins(30)),
                 ..Up::default()
             },
             harness.clock.now(),

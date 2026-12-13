@@ -189,6 +189,7 @@ impl OwnerScope {
             memory_needed: run.memory_needed,
             slots: run.slots.clone(),
             stop_timeout: runner.stop_timeout,
+            time_limit: Some(run.time_limit),
             tag: Some(tag),
         };
         loop {

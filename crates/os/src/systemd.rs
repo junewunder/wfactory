@@ -18,6 +18,10 @@ pub const DEFAULT_LIMIT: Duration = Duration::from_secs(5);
 
 const NOT_LOADED: &str = "not loaded";
 
+const UNLOAD_POLL: Duration = Duration::from_millis(50);
+
+const UNLOAD_LOOKS: u32 = 10;
+
 pub const STOP_TIMED_OUT_KILLS: &str = "WatchdogSignal=SIGKILL";
 
 #[derive(Debug, Clone)]
@@ -127,6 +131,32 @@ impl Systemd {
             })
         }
     }
+
+    fn until_unloaded(&self, name: &JobName) -> Result<(), Unreachable> {
+        let unit = name.systemd_unit();
+        let mut looks_left = UNLOAD_LOOKS;
+        loop {
+            let ran = self.systemctl(&["show", "-p", "LoadState"], &unit)?;
+            if !ran.succeeded() {
+                return Err(Unreachable {
+                    why: refusal(&format!("systemctl show {unit}"), &ran),
+                });
+            }
+            if ran.stdout.trim() == "LoadState=not-found" {
+                return Ok(());
+            }
+            if looks_left == 0 {
+                return Err(Unreachable {
+                    why: format!(
+                        "{unit} stopped but was still loaded after {UNLOAD_LOOKS} more looks {UNLOAD_POLL:?} apart: {}",
+                        ran.stdout.trim()
+                    ),
+                });
+            }
+            looks_left -= 1;
+            std::thread::sleep(UNLOAD_POLL);
+        }
+    }
 }
 
 fn refusal(what: &str, ran: &Ran) -> String {
@@ -168,6 +198,12 @@ pub fn start_args(spec: &JobSpec) -> Vec<OsString> {
         spec.stop_timeout.as_millis()
     )));
     property(OsString::from(STOP_TIMED_OUT_KILLS));
+    if let Some(limit) = spec.time_limit {
+        property(OsString::from(format!(
+            "RuntimeMaxSec={}ms",
+            limit.as_millis()
+        )));
+    }
     args.push(OsString::from("--expand-environment=no"));
     args.push(OsString::from("--"));
     args.extend(spec.command.iter().map(OsString::from));
@@ -218,8 +254,9 @@ impl Os for Systemd {
     }
 
     fn forget(&self, name: &JobName) -> Result<(), Unreachable> {
-        self.unit_call(&["stop", "--no-block"], name)?;
-        self.unit_call(&["reset-failed"], name)
+        self.unit_call(&["stop"], name)?;
+        self.unit_call(&["reset-failed"], name)?;
+        self.until_unloaded(name)
     }
 
     fn names(&self, prefix: &str) -> Result<Vec<JobName>, Unreachable> {
@@ -382,6 +419,7 @@ mod tests {
             memory_needed: Some(1024),
             slots: vec![String::from("heavy"), String::from("gpu")],
             stop_timeout: Duration::from_millis(1500),
+            time_limit: Some(Duration::from_secs(90)),
         };
         let args: Vec<String> = start_args(&spec)
             .into_iter()
@@ -415,6 +453,8 @@ mod tests {
                 "TimeoutStopSec=1500ms",
                 "-p",
                 "WatchdogSignal=SIGKILL",
+                "-p",
+                "RuntimeMaxSec=90000ms",
                 "--expand-environment=no",
                 "--",
                 "sh",

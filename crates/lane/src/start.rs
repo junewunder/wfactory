@@ -71,7 +71,7 @@ impl Cx<'_> {
         self.step(START_STEP, &run, |cx, in_flight| {
             let job = match cx.found_by_tag(in_flight.seq)? {
                 Some(job) => job,
-                None => cx.launch(
+                None => cx.launch_within(
                     in_flight.seq,
                     Launch {
                         command: run.command.clone(),
@@ -81,6 +81,7 @@ impl Cx<'_> {
                         memory_needed: run.memory_needed,
                         slots: run.slots.clone(),
                     },
+                    Some(run.time_limit),
                 )?,
             };
             tracing::info!(

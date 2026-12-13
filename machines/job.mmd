@@ -6,11 +6,13 @@ stateDiagram-v2
     launching --> killed: oom
     launching --> lost: launch_failed
     launching --> lost: launch_timed_out
+    launching --> stopped: past_its_limit
     launching --> launching: unknown
     running --> exited: exited
     running --> stopping: stop
     running --> killed: oom
     running --> lost: vanished
+    running --> stopped: past_its_limit
     running --> running: unknown
     stopping --> stopped: gone
     stopping --> stopping: unknown

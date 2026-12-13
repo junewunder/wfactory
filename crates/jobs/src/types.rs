@@ -32,6 +32,7 @@ pub struct Request {
     pub memory_needed: Option<u64>,
     pub slots: Vec<String>,
     pub stop_timeout: Duration,
+    pub time_limit: Option<SignedDuration>,
     pub tag: Option<String>,
 }
 
@@ -46,6 +47,8 @@ pub struct StoredSpec {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub slots: Vec<String>,
     pub stop_timeout: SignedDuration,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub time_limit: Option<SignedDuration>,
     pub env_names: Vec<String>,
 }
 

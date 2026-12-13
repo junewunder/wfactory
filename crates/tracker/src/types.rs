@@ -116,27 +116,38 @@ impl std::str::FromStr for LabelChange {
     type Err = String;
 
     fn from_str(text: &str) -> Result<LabelChange, String> {
-        let (change, name): (fn(String) -> LabelChange, &str) =
-            if let Some(name) = text.strip_prefix('+') {
-                (LabelChange::Add, name)
-            } else if let Some(name) = text.strip_prefix('-') {
-                (LabelChange::Remove, name)
-            } else {
-                return Err(format!(
-                    "{text:?} says neither +NAME to add a label nor -NAME to remove one"
-                ));
-            };
-        if is_label_name(name) {
-            Ok(change(name.to_owned()))
+        let (name, adding) = if let Some(name) = text.strip_prefix('+') {
+            (name, true)
+        } else if let Some(name) = text.strip_prefix('-') {
+            (name, false)
+        } else {
+            return Err(format!(
+                "{text:?} says neither +NAME to add a label nor -NAME to remove one"
+            ));
+        };
+        let allowed = if adding {
+            is_label_name(name)
+        } else {
+            is_plain_name(name)
+        };
+        if allowed && adding {
+            Ok(LabelChange::Add(name.to_owned()))
+        } else if allowed {
+            Ok(LabelChange::Remove(name.to_owned()))
         } else {
             Err(format!("{name:?} is not a label name: {LABEL_NAME_RULE}"))
         }
     }
 }
 
-pub const LABEL_NAME_RULE: &str = "a label name is lowercase letters, digits and dashes, starting with a letter or digit, such as gpu or mage";
+pub const LABEL_NAME_RULE: &str = "a label name is lowercase letters, digits and dashes, starting with a letter or digit, such as gpu or mage, and is not all, which up --only all uses for every label";
+pub const EVERY_LABEL: &str = "all";
 
 pub fn is_label_name(name: &str) -> bool {
+    is_plain_name(name) && name != EVERY_LABEL
+}
+
+pub(crate) fn is_plain_name(name: &str) -> bool {
     is_lowercase_name(name) && !name.starts_with('-')
 }
 
@@ -399,7 +410,7 @@ const PROBE_SHAPE: &str =
 const TIME_SHAPE: &str = "a time is written after:<time with its offset>, such as after:2026-12-10T02:00:00Z or after:2026-12-10T02:00:00+01:00";
 
 pub fn is_probe_name(name: &str) -> bool {
-    is_label_name(name)
+    is_plain_name(name)
 }
 
 fn probe_from(text: &str) -> Result<On, String> {

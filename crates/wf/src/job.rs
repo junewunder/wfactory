@@ -65,6 +65,7 @@ pub fn execute(
                 memory_needed: *memory_needed,
                 slots: slots.clone(),
                 stop_timeout: stop_timeout.unsigned_abs(),
+                time_limit: None,
                 tag: None,
             };
             let job = jobs.launch(&request, OWNER_ACTOR, now)?;

@@ -486,6 +486,18 @@ fn poll_after(setup: &mut Setup<'_>, wait: SignedDuration) {
     setup.clock.sleep(wait);
 }
 
+fn ask_every_due(setup: &mut Setup<'_>) {
+    let Some(between) = setup.between_polls else {
+        return;
+    };
+    let mut ran = std::collections::BTreeSet::new();
+    while let crate::Between::Ran(name) = between(setup.store) {
+        if !ran.insert(name) {
+            return;
+        }
+    }
+}
+
 pub fn work_one(setup: &mut Setup<'_>, programs: &Programs, claim: &Claim) -> Settled {
     let program = programs.get(&claim.unit.kind).unwrap_or(no_program);
     run(setup, program, claim)
@@ -599,9 +611,7 @@ pub fn work(setup: &mut Setup<'_>, programs: &Programs, mode: Mode) -> Result<Ve
                 Mode::Once | Mode::UntilEmpty,
             ) if !asked_before_stopping => {
                 asked_before_stopping = true;
-                if let Some(between) = setup.between_polls {
-                    between(setup.store);
-                }
+                ask_every_due(setup);
             }
             (Err(wait @ Wait::QueueFullOnTheOwner { .. }), Mode::Forever { idle }) => {
                 tracing::info!(name: "lane.queue_full", holder = setup.settings.holder, waits = %wait, "lane.queue_full");

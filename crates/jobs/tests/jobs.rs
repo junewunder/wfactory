@@ -60,6 +60,7 @@ impl Fixture {
             memory_needed: None,
             slots: Vec::new(),
             stop_timeout: Duration::from_secs(10),
+            time_limit: None,
             tag: None,
         }
     }
@@ -89,6 +90,7 @@ fn ended(how: How, second: i64) -> Observed {
         ended_at: Some(at(second)),
         memory_peak: Some(2048),
         cpu_ns: Some(99),
+        timed_out: false,
     })
 }
 
@@ -185,6 +187,74 @@ fn a_signal_is_exited_with_the_signal_in_its_ending() {
     assert_eq!(done.state, State::Exited);
     assert_eq!(done.ending.unwrap().ended, Ended::Signaled { signal: 9 });
     assert_eq!(steps(&jobs, job.id)[1].3, "signal 9");
+}
+
+fn timed_out(how: How, second: i64) -> Observed {
+    let Observed::Ended(end) = ended(how, second) else {
+        unreachable!()
+    };
+    Observed::Ended(os::End {
+        timed_out: true,
+        ..end
+    })
+}
+
+#[test]
+fn a_job_with_a_limit_carries_it_to_the_os_and_the_os_stopping_it_there_reads_as_past_its_limit() {
+    let fixture = Fixture::new();
+    let mut store = fixture.store();
+    let limit = jiff::SignedDuration::from_mins(5);
+    let request = Request {
+        time_limit: Some(limit),
+        ..fixture.request()
+    };
+    let mut jobs = Jobs::new(&mut store, &fixture.os);
+    let job = jobs.launch(&request, "owner", at(0)).unwrap();
+    assert_eq!(
+        fixture.os.starts()[0].time_limit,
+        Some(Duration::from_secs(300))
+    );
+    assert_eq!(job.spec.time_limit, Some(limit));
+    fixture.os.set(&job.name, Observed::Running { pid: 1 });
+    jobs.observe(job.id, at(1)).unwrap();
+    fixture
+        .os
+        .set(&job.name, timed_out(How::Signaled { signal: 15 }, 300));
+    let done = jobs.observe(job.id, at(301)).unwrap();
+    assert_eq!(done.state, State::Stopped);
+    assert_eq!(done.ending.unwrap().ended, Ended::Stopped);
+    assert_eq!(
+        steps(&jobs, job.id)[1],
+        step(
+            "running",
+            "past_its_limit",
+            "stopped",
+            "the OS stopped it at its limit of 5m"
+        )
+    );
+    drop(jobs);
+    assert_eq!(
+        jobs::stopped_past_limit(store.sql(), job.id).unwrap(),
+        Some(limit)
+    );
+}
+
+#[test]
+fn a_timeout_on_a_job_with_no_limit_is_an_ordinary_exit() {
+    let fixture = Fixture::new();
+    let mut store = fixture.store();
+    let mut jobs = Jobs::new(&mut store, &fixture.os);
+    let job = jobs.launch(&fixture.request(), "owner", at(0)).unwrap();
+    assert_eq!(fixture.os.starts()[0].time_limit, None);
+    fixture.os.set(&job.name, Observed::Running { pid: 1 });
+    jobs.observe(job.id, at(1)).unwrap();
+    fixture
+        .os
+        .set(&job.name, timed_out(How::Signaled { signal: 6 }, 2));
+    let done = jobs.observe(job.id, at(3)).unwrap();
+    assert_eq!(done.state, State::Exited);
+    drop(jobs);
+    assert_eq!(jobs::stopped_past_limit(store.sql(), job.id).unwrap(), None);
 }
 
 #[test]
@@ -1126,4 +1196,70 @@ fn a_slot_with_a_capacity_of_zero_says_so() {
         refused.to_string(),
         "no room: the slot heavy has a capacity of 0 on this machine, so it admits nothing"
     );
+}
+
+struct OneWontUnload {
+    os: Scripted,
+    stuck: JobName,
+}
+
+impl Os for OneWontUnload {
+    fn start(&self, spec: &JobSpec) -> Result<(), StartError> {
+        self.os.start(spec)
+    }
+
+    fn observe(&self, name: &JobName) -> Observed {
+        self.os.observe(name)
+    }
+
+    fn stop(&self, name: &JobName) -> Result<(), Unreachable> {
+        self.os.stop(name)
+    }
+
+    fn forget(&self, name: &JobName) -> Result<(), Unreachable> {
+        if *name == self.stuck {
+            return Err(Unreachable {
+                why: format!("{name} stopped but was still loaded"),
+            });
+        }
+        self.os.forget(name)
+    }
+
+    fn names(&self, prefix: &str) -> Result<Vec<JobName>, Unreachable> {
+        self.os.names(prefix)
+    }
+
+    fn memory_available(&self) -> Memory {
+        self.os.memory_available()
+    }
+
+    fn memory_held(&self, name: &JobName) -> Memory {
+        self.os.memory_held(name)
+    }
+
+    fn promised(&self) -> Result<Vec<Promised>, Unreachable> {
+        self.os.promised()
+    }
+
+    fn admission(&self) -> Result<Admission, Unreachable> {
+        self.os.admission()
+    }
+}
+
+#[test]
+fn sweep_goes_on_past_a_service_that_will_not_unload() {
+    let fixture = Fixture::new();
+    let stuck = JobName::new(format!("{PREFIX}98")).unwrap();
+    let orphan = JobName::new(format!("{PREFIX}99")).unwrap();
+    let os = OneWontUnload {
+        os: Scripted::new(),
+        stuck: stuck.clone(),
+    };
+    os.os.set(&stuck, Observed::Running { pid: 6 });
+    os.os.set(&orphan, Observed::Running { pid: 7 });
+    let mut store = fixture.store();
+    let mut jobs = Jobs::new(&mut store, &os);
+    assert_eq!(jobs.sweep().unwrap(), vec![orphan]);
+    assert_eq!(os.os.observe(&stuck), Observed::Running { pid: 6 });
+    assert_eq!(os.os.names(PREFIX).unwrap(), vec![stuck]);
 }

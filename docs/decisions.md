@@ -46,6 +46,10 @@ One crate opens `state.db` and holds its whole schema, so the list of facts the 
 
 Carried over from wfactory 1, where it made the macOS port a second implementation. The harness says what it wants in its own words (start a job under a name, ask about it, stop it) and systemd sits behind that. Every call has a time limit, and an answer that did not come is `Unknown`, never "not running".
 
+## Forgetting a job's service waits until systemd has unloaded it
+
+`forget` asked for a stop without waiting, so a lane could return while a busy user manager still listed a finished job's service. Waiting in the one call that ends a service, rather than at a lane's exit, covers every caller: the lane, the lander, `job sweep`. The stop blocks under the call's time limit, then a few short looks wait while systemd unloads the service. A finished job's service has nothing left to stop, so this takes milliseconds. A service whose processes outlast the time limit is reported instead: its stop carries on in systemd, and the next sweep forgets it. A sweep logs a service it could not forget and goes on to the others.
+
 ## A job's row is written before the job is started
 
 A crash between the two leaves a row with no process, which times out as lost. The other order leaves a process nobody knows about. The job's name carries the store's id and the row's id, so a later run or a second factory on the machine never finds it by mistake, and a job the OS has that no row accounts for can be stopped.
@@ -242,6 +246,10 @@ A run is opened once and closed once, and its lanes and lander are jobs, which h
 
 The stop time, the number of lanes and the labels are read live, so `up` and `down` change a running fleet by writing one row. A lane past the stop time, or numbered above the run's lanes, stops claiming and exits once it holds nothing; the keeper never kills a lane to shrink the fleet, so no claim is left to wait out its lease. A lane does not claim a unit it is not expected to finish by the stop time: the factory's `expects` for that kind, else the median of its finished attempts, else 45 minutes.
 
+## `up` after the stop time takes `down` back
+
+`up` changes only what it is given, so on a run still open it could not undo a `down`: the passed stop time stayed, and after `down --now` so did a grace of zero. A stop time that has passed has done its work, so `up` on such a run clears it and puts the grace back to its default, unless `--until` or `--grace` is given; lanes and labels, which `down` does not touch, are kept. `--until none` and `--only all` clear a stop time or labels before the stop time, since a flag left out means keep it, so `all` is no label name.
+
 ## An attempt called off by the harness does not count
 
 At the stop time plus the grace period the keeper marks each attempt a lane still holds as not counted, then stops its jobs; the lane hands the unit back with its work committed, and the attempt starts no new step. A row per attempt, not a counter on the unit, keeps the reason and is written once. Attempts counted against the limit are the unit's attempt less these rows. Pausing for usage, or anything else stopping work through no fault of the unit, uses the same mark. The grace runs on a stopwatch from the stop time, so a suspend does not use it up; the stop time is a time of day, on the wall clock.
@@ -372,7 +380,7 @@ Nobody may come back for a job past its limit, so its own limit ends it and the 
 
 ## The stop time leaves a waited-on job running
 
-Stopping it would throw away hours of a score or a build to save nothing: a waiting unit holds no lane and runs no session, and its job has a limit of its own. `down` and the grace running out reach only the attempts lanes hold; the owner who wants a waited-on job gone stops it or parks its unit, and tidy then stops the jobs of an attempt no longer live. The cost: only lanes and landers tidy, so once the run has closed a waited-on job past its limit runs on until one starts again.
+Stopping it would throw away hours of a score or a build to save nothing: a waiting unit holds no lane and runs no session, and its job has a limit of its own. `down` and the grace running out reach only the attempts lanes hold; the owner who wants a waited-on job gone stops it or parks its unit. The limit goes to systemd as `RuntimeMaxSec`, so it holds once the run has closed and while a lane sits in a long session, and systemd's timeout reads back as stopped past its limit. systemd times it on the monotonic clock, which stops with the machine as wf's limits do.
 
 ## A started job builds in the folder kept for its lane, with no folder of its own
 
@@ -428,7 +436,7 @@ A subprocess with a time limit, faked in tests by a script holding the pull requ
 
 ## Who merges is the probe's name, and an `owner-` probe waits on the owner
 
-The probe is `pr` when the factory merges and `owner-pr` when the owner does. A probe only the owner can move is like an open question: a lane run until empty stops when only such waits are left, and `tracker list` shows them. The rule stays generic and needs no column, since what a unit waits on is still its wait step's input alone. A lane run until empty asks what is due once before it stops on the owner, so a merge made while no lane ran is read on the next run. The unit ends only on "merged": the factory's merge step counts one someone merged first as landed.
+The probe is `pr` when the factory merges and `owner-pr` when the owner does. A probe only the owner can move is like an open question: a lane run until empty stops when only such waits are left, and `tracker list` shows them. The rule stays generic and needs no column, since what a unit waits on is still its wait step's input alone. Before a lane run until empty stops on the owner, it runs what is due until nothing is, so a merge made while no lane ran is read on the next run. The unit ends only on "merged": the factory's merge step counts one someone merged first as landed.
 
 ## A pull request's conflict is merged, not rebased
 
