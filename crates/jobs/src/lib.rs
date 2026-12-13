@@ -357,7 +357,16 @@ impl<'a> Jobs<'a> {
                 Some(state) => State::from_str(&state).map_or(true, |state| !state.is_final()),
             };
             if !live {
-                self.os.forget(&name)?;
+                if let Err(error) = self.os.forget(&name) {
+                    tracing::warn!(
+                        name: "job.forget_failed",
+                        machine = State::NAME,
+                        name = name.as_str(),
+                        why = error.why,
+                        "job.forget_failed"
+                    );
+                    continue;
+                }
                 tracing::info!(
                     name: "job.swept",
                     machine = State::NAME,
