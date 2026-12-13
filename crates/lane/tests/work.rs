@@ -162,6 +162,7 @@ fn sleeper(harness: &Harness, store: &mut store::Store, tag: &str, dir: &std::pa
         memory_needed: None,
         slots: Vec::new(),
         stop_timeout: Duration::from_secs(1),
+        time_limit: None,
         tag: Some(tag.to_owned()),
     };
     std::fs::create_dir_all(&request.output_dir).unwrap();

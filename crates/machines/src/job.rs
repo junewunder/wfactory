@@ -25,6 +25,7 @@ pub enum Event {
     Vanished,
     LaunchFailed,
     LaunchTimedOut,
+    PastItsLimit,
     Unknown,
 }
 
@@ -42,11 +43,13 @@ impl Machine for State {
         (S::Launching, E::Oom, S::Killed),
         (S::Launching, E::LaunchFailed, S::Lost),
         (S::Launching, E::LaunchTimedOut, S::Lost),
+        (S::Launching, E::PastItsLimit, S::Stopped),
         (S::Launching, E::Unknown, S::Launching),
         (S::Running, E::Exited, S::Exited),
         (S::Running, E::Stop, S::Stopping),
         (S::Running, E::Oom, S::Killed),
         (S::Running, E::Vanished, S::Lost),
+        (S::Running, E::PastItsLimit, S::Stopped),
         (S::Running, E::Unknown, S::Running),
         (S::Stopping, E::Gone, S::Stopped),
         (S::Stopping, E::Unknown, S::Stopping),
@@ -63,6 +66,14 @@ mod tests {
         for state in [State::Launching, State::Running, State::Stopping] {
             assert_eq!(state.on(Event::Unknown), Some(state));
         }
+    }
+
+    #[test]
+    fn a_job_the_os_stopped_at_its_limit_is_stopped_unless_already_stopping() {
+        for state in [State::Launching, State::Running] {
+            assert_eq!(state.on(Event::PastItsLimit), Some(State::Stopped));
+        }
+        assert_eq!(State::Stopping.on(Event::PastItsLimit), None);
     }
 
     #[test]

@@ -353,11 +353,11 @@ pub fn run_one_due(
     lane: &LaneRun<'_>,
     clock: &dyn Fn() -> Timestamp,
     out: Output,
-) -> anyhow::Result<bool> {
+) -> anyhow::Result<Option<String>> {
     let functions: Vec<Every<'_>> = scheduled.iter().map(Scheduled::every).collect();
     let taken_at = clock();
     let Some(taken) = Schedule::new(store).take_due(&functions, lane.holder, taken_at)? else {
-        return Ok(false);
+        return Ok(None);
     };
     let every = find(scheduled, &taken.name)?;
     let left = every.interval - clock().duration_since(taken_at);
@@ -381,7 +381,7 @@ pub fn run_one_due(
         .filter(|row| row.ended_run == Some(taken.run))
         .and_then(|row| row.error);
     out.show(&RunLine::new(&taken, error))?;
-    Ok(true)
+    Ok(Some(taken.name))
 }
 
 fn run_child(

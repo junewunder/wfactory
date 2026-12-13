@@ -49,6 +49,7 @@ impl Unit {
             memory_needed: None,
             slots: Vec::new(),
             stop_timeout: Duration::from_secs(5),
+            time_limit: None,
         }
     }
 
@@ -119,6 +120,26 @@ fn exit_3_is_exited_3() {
     let unit = Unit::new("exit3");
     unit.start(&["sh", "-c", "exit 3"]);
     assert_eq!(unit.ended().how, How::Exited { code: 3 });
+}
+
+#[test]
+fn a_job_past_its_time_limit_is_stopped_by_systemd_and_reads_as_timed_out() {
+    let unit = Unit::new("limit");
+    let mut spec = unit.spec(&["sleep", "30"]);
+    spec.time_limit = Some(Duration::from_secs(1));
+    unit.os.start(&spec).unwrap();
+    let end = unit.ended();
+    assert!(end.timed_out, "{end:?}");
+}
+
+#[test]
+fn a_job_that_exits_inside_its_limit_did_not_time_out() {
+    let unit = Unit::new("inside");
+    let mut spec = unit.spec(&["true"]);
+    spec.time_limit = Some(Duration::from_secs(30));
+    unit.os.start(&spec).unwrap();
+    let end = unit.ended();
+    assert_eq!((end.how, end.timed_out), (How::Exited { code: 0 }, false));
 }
 
 #[test]

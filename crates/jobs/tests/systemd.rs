@@ -87,6 +87,7 @@ impl Machine {
             memory_needed: Some(needed),
             slots: Vec::new(),
             stop_timeout: Duration::from_secs(2),
+            time_limit: None,
             tag: None,
         }
     }

@@ -215,6 +215,7 @@ impl<'a> Jobs<'a> {
             slots: request.slots.clone(),
             stop_timeout: SignedDuration::try_from(request.stop_timeout)
                 .unwrap_or(SignedDuration::MAX),
+            time_limit: request.time_limit,
             env_names: request.env.keys().cloned().collect(),
         };
         change.sql().execute(
@@ -245,6 +246,9 @@ impl<'a> Jobs<'a> {
             memory_needed: request.memory_needed,
             slots: request.slots.clone(),
             stop_timeout: request.stop_timeout,
+            time_limit: request
+                .time_limit
+                .and_then(|limit| std::time::Duration::try_from(limit).ok()),
         };
         Ok((job, spec))
     }
@@ -276,9 +280,16 @@ impl<'a> Jobs<'a> {
                 Ok(job)
             }
             Some(event) => {
-                let note = match event {
-                    Event::LaunchTimedOut => {
+                let event = match (event, job.spec.time_limit) {
+                    (Event::PastItsLimit, None) => Event::Exited,
+                    (event, _) => event,
+                };
+                let note = match (event, job.spec.time_limit) {
+                    (Event::LaunchTimedOut, _) => {
                         format!("no start within {:#}", self.policy.launch_timeout)
+                    }
+                    (Event::PastItsLimit, Some(limit)) => {
+                        format!("the OS stopped it at its limit of {limit:#}")
                     }
                     _ => decide::seen(&observed),
                 };
@@ -445,10 +456,15 @@ impl<'a> Jobs<'a> {
                 ended_at: now,
             })
         });
-        let detail = match &outcome {
+        let mut detail = match &outcome {
             Some(outcome) => serde_json::to_value(&outcome.ending)?,
             None => json!({}),
         };
+        if let (Event::PastItsLimit, Some(limit), Some(fields)) =
+            (event, job.spec.time_limit, detail.as_object_mut())
+        {
+            fields.insert(String::from(PAST_ITS_LIMIT), serde_json::to_value(limit)?);
+        }
         change.transition(job.id.0, job.state, event, actor, note, detail, now)?;
         let ending = outcome
             .as_ref()
@@ -491,7 +507,7 @@ fn outcome(event: Event, observed: &Observed, now: Timestamp) -> Option<Outcome>
     };
     let ended = match (event, end) {
         (Event::Exited | Event::Oom, Some(end)) => Ended::from(end.how),
-        (Event::Gone, _) => Ended::Stopped,
+        (Event::Gone | Event::PastItsLimit, _) => Ended::Stopped,
         (Event::Vanished, _) => Ended::Lost {
             why: String::from("vanished"),
         },
@@ -574,10 +590,16 @@ pub fn stopped_past_limit(conn: &Connection, id: JobId) -> Result<Option<SignedD
     let limit: Option<String> = conn
         .query_row(
             "SELECT json_extract(detail, '$.' || ?3) FROM transition
-             WHERE machine = ?1 AND subject = ?2 AND event = ?4
+             WHERE machine = ?1 AND subject = ?2 AND event IN (?4, ?5)
                AND json_extract(detail, '$.' || ?3) IS NOT NULL
              ORDER BY id LIMIT 1",
-            params![State::NAME, id.0, PAST_ITS_LIMIT, Event::Stop.to_string()],
+            params![
+                State::NAME,
+                id.0,
+                PAST_ITS_LIMIT,
+                Event::Stop.to_string(),
+                Event::PastItsLimit.to_string()
+            ],
             |row| row.get(0),
         )
         .optional()?;

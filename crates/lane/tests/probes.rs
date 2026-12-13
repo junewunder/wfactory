@@ -11,7 +11,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use store::Store;
 use support::Harness;
-use tracker::{NewUnit, On, Probe, ProbeFn, Probes, Tracker, UnitId};
+use tracker::{NewUnit, On, Probe, ProbeFn, Tracker, UnitId};
 
 const POLL: SignedDuration = SignedDuration::from_mins(1);
 const EVERY: SignedDuration = SignedDuration::from_mins(2);
@@ -75,9 +75,7 @@ fn probe(name: &str, arg: &str) -> On {
 
 fn work(harness: &Harness, probes: &[Probe]) -> Vec<lane::Settled> {
     let clock = harness.clock.clone();
-    let run_probes = |store: &mut Store| {
-        Probes::new(store).run_due(probes, &|| clock.now()).unwrap();
-    };
+    let run_probes = |store: &mut Store| support::ask_probes(store, probes, &|| clock.now());
     let mut store = harness.store();
     let mut setup = harness.setup(&mut store, &harness.worker);
     setup.settings.poll = POLL;
