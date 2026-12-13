@@ -184,7 +184,11 @@ wfactory 1 copied each answer into a store of decisions, with scopes, expiry and
 
 ## A job that names the memory it needs waits for room before it starts
 
-Sessions once waited unseen for 10 GB that was never free. Launch checks a need against available memory, less a reserve and what running jobs hold back. A need is guessed before the job runs: three jobs once declared 18 GB, used under 2. So a job holds its need until it shows its size, two minutes in, or at once when its command has an earlier peak: then the higher peak plus half, at least 512 MiB, capped at the need. The cost: two jobs can be promised the same memory, when a first run grows late past that headroom, or after five early failures; the reserve and `memory_max` absorb it. Waiters are not queued in order.
+In GBAA's first batch two sessions sat out their time limits in an outside runner waiting for 10 GB the laptop never had free, unseen by the harness. A need is checked at launch against available memory, less a reserve for the machine and what running jobs hold back. Waiting is not a job state: a waiter writes no row, so a crash leaves nothing to clean up, and its step in flight already says it. The cost: waiters are not queued in order, and `job list` omits them (the log and `job room` show them).
+
+## A running job holds its declared need only until it has shown its size
+
+A need is a guess made before the job runs. Held for the whole run, three jobs that declared 18 GB and used under 2 left 1 GB to admit into with 18 GB free. So a job holds its need for two minutes, then half again over its peak (at least 512 MiB more), never above the need. A command run before holds that over its earlier peak from the start, since what grows late is mostly a check run again; earlier peaks alone would miss commands typed once. The cost: two jobs can be promised the same memory, when a first run grows late past its headroom, or after five early failures; the reserve and `memory_max` absorb it.
 
 ## A promise is read from the running job, on every factory's jobs alike
 
