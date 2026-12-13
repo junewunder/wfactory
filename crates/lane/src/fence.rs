@@ -106,6 +106,7 @@ pub(crate) fn splice(
     let first_parents = git.run(dir, &["rev-list", "--first-parent", &range])?;
     let on_first_parents: std::collections::BTreeSet<&str> = first_parents.lines().collect();
     let in_range: std::collections::BTreeSet<&str> = listed.lines().collect();
+    let moving = !is_ancestor(git, dir, onto, head)?;
     let trailer = format!("{CLAIM_TRAILER}: {key}");
     let tree_of = |commit: &str| git.run(dir, &["rev-parse", &format!("{commit}^{{tree}}")]);
     let mut rewritten: std::collections::BTreeMap<&str, String> = std::collections::BTreeMap::new();
@@ -119,7 +120,8 @@ pub(crate) fn splice(
             .enumerate()
             .map(|(at, parent)| match rewritten.get(parent.as_str()) {
                 Some(made) => made.clone(),
-                None if at == 0
+                None if moving
+                    && at == 0
                     && on_first_parents.contains(commit)
                     && !in_range.contains(parent.as_str()) =>
                 {
@@ -143,7 +145,10 @@ pub(crate) fn splice(
                 let tree = if tree_of(was)? == tree_of(now)? {
                     object.tree.clone()
                 } else {
-                    let base = format!("--merge-base={was}");
+                    let merged_from_upstream = object.parents[1..]
+                        .iter()
+                        .rfind(|parent| !in_range.contains(parent.as_str()));
+                    let base = format!("--merge-base={}", merged_from_upstream.unwrap_or(was));
                     let merged =
                         git.ran(dir, &["merge-tree", "--write-tree", &base, now, commit])?;
                     match merged.code {
@@ -162,7 +167,14 @@ pub(crate) fn splice(
                 let written = object.with(&tree, &parents);
                 git.bytes(
                     dir,
-                    &["hash-object", "-t", "commit", "-w", "--stdin"],
+                    &[
+                        "hash-object",
+                        "-t",
+                        "commit",
+                        "--literally",
+                        "-w",
+                        "--stdin",
+                    ],
                     Some(&written),
                 )
                 .map(|out| String::from_utf8_lossy(&out).trim().to_owned())?
@@ -1036,19 +1048,25 @@ mod tests {
         let out = GIT
             .bytes(
                 dir,
-                &["hash-object", "-t", "commit", "-w", "--stdin"],
+                &[
+                    "hash-object",
+                    "-t",
+                    "commit",
+                    "--literally",
+                    "-w",
+                    "--stdin",
+                ],
                 Some(raw),
             )
             .unwrap();
         String::from_utf8(out).unwrap().trim().to_owned()
     }
 
-    fn spliced_past_a_claim(author: &str, message: &[u8]) {
+    fn spliced_past_a_claim(ident: &str, message: &[u8]) {
         let dir = tempfile::tempdir().unwrap();
         let dir = dir.path();
         GIT.run(dir, &["init", "-q"]).unwrap();
         let tree = GIT.run(dir, &["write-tree"]).unwrap();
-        let ident = format!("{author} <someone@localhost> 1700000000 +0000");
         let base = object(
             dir,
             format!("tree {tree}\nauthor {ident}\ncommitter {ident}\n\nbase\n").as_bytes(),
@@ -1090,12 +1108,15 @@ mod tests {
 
     #[test]
     fn a_commit_with_an_empty_author_name_is_spliced_past_a_claim() {
-        spliced_past_a_claim("", b"work\n");
+        spliced_past_a_claim(" <someone@localhost> 1700000000 +0000", b"work\n");
     }
 
     #[test]
     fn a_message_keeps_its_trailing_blank_lines_and_every_byte_when_spliced() {
-        spliced_past_a_claim("someone", b"work\x1e cut here?\n\nbody \xff\x1e\n\n\n");
+        spliced_past_a_claim(
+            "someone <someone@localhost> 1700000000 +0000",
+            b"work\x1e cut here?\n\nbody \xff\x1e\n\n\n",
+        );
     }
 
     #[test]
@@ -1106,5 +1127,142 @@ mod tests {
         assert_eq!(said(42), "42 minutes");
         assert_eq!(said(185), "3 hours");
         assert_eq!(said(4 * 1440 + 5), "4 days");
+    }
+
+    #[test]
+    fn a_commit_with_an_ident_git_would_not_write_today_is_spliced_past_a_claim() {
+        spliced_past_a_claim("someone<someone@localhost> 1700000000 +0000", b"work\n");
+    }
+
+    fn blob(dir: &Path, content: &str) -> String {
+        let out = GIT
+            .bytes(
+                dir,
+                &["hash-object", "-w", "--stdin"],
+                Some(content.as_bytes()),
+            )
+            .unwrap();
+        String::from_utf8(out).unwrap().trim().to_owned()
+    }
+
+    fn commit(dir: &Path, files: &[(&str, &str)], parents: &[&str], message: &str) -> String {
+        let listing: String = files
+            .iter()
+            .map(|(name, content)| format!("100644 blob {}\t{name}\n", blob(dir, content)))
+            .collect();
+        let tree = GIT
+            .bytes(dir, &["mktree"], Some(listing.as_bytes()))
+            .map(|out| String::from_utf8(out).unwrap().trim().to_owned())
+            .unwrap();
+        let ident = "someone <someone@localhost> 1700000000 +0000";
+        let mut raw = format!("tree {tree}\n");
+        for parent in parents {
+            raw.push_str(&format!("parent {parent}\n"));
+        }
+        raw.push_str(&format!("author {ident}\ncommitter {ident}\n\n{message}\n"));
+        object(dir, raw.as_bytes())
+    }
+
+    fn lines(first: &str, last: &str) -> String {
+        format!("{first}\n2\n3\n4\n5\n6\n7\n{last}\n")
+    }
+
+    fn file_at(dir: &Path, commit: &str, file: &str) -> String {
+        GIT.run(dir, &["show", &format!("{commit}:{file}")])
+            .unwrap()
+    }
+
+    fn spliced(dir: &Path, onto: &str, head: &str) -> (String, usize) {
+        match splice(&GIT, dir, "k", onto, head).unwrap() {
+            Spliced::Onto {
+                tip,
+                claims_dropped,
+            } => (tip, claims_dropped),
+            Spliced::Conflict => panic!("the splice conflicted"),
+        }
+    }
+
+    fn contains(dir: &Path, tip: &str, commit: &str) -> bool {
+        super::is_ancestor(&GIT, dir, commit, tip).unwrap()
+    }
+
+    fn repo() -> tempfile::TempDir {
+        let dir = tempfile::tempdir().unwrap();
+        GIT.run(dir.path(), &["init", "-q"]).unwrap();
+        dir
+    }
+
+    #[test]
+    fn a_merge_of_the_factory_branch_is_not_merged_again_when_the_branch_moved_since() {
+        let dir = repo();
+        let dir = dir.path();
+        let start = commit(dir, &[("f", &lines("1", "8"))], &[], "start");
+        let work = commit(dir, &[("f", &lines("work", "8"))], &[&start], "work");
+        let upstream = commit(dir, &[("f", &lines("1", "first"))], &[&start], "first");
+        let merged = commit(
+            dir,
+            &[("f", &lines("work", "first"))],
+            &[&work, &upstream],
+            "merge the factory branch",
+        );
+        let moved = commit(dir, &[("f", &lines("1", "second"))], &[&upstream], "second");
+        let (tip, _) = spliced(dir, &moved, &merged);
+        assert!(contains(dir, &tip, &moved));
+        assert_eq!(file_at(dir, &tip, "f"), lines("work", "second").trim_end());
+    }
+
+    #[test]
+    fn a_unit_that_already_merged_the_factory_branch_is_left_where_it_is() {
+        let dir = repo();
+        let dir = dir.path();
+        let start = commit(dir, &[("f", &lines("1", "8"))], &[], "start");
+        let work = commit(dir, &[("f", &lines("work", "8"))], &[&start], "work");
+        let upstream = commit(dir, &[("f", &lines("1", "first"))], &[&start], "first");
+        let merged = commit(
+            dir,
+            &[("f", &lines("work", "first"))],
+            &[&work, &upstream],
+            "merge the factory branch",
+        );
+        assert_eq!(spliced(dir, &upstream, &merged), (merged, 0));
+    }
+
+    #[test]
+    fn kept_work_that_conflicted_rides_along_when_the_factory_branch_moved() {
+        let dir = repo();
+        let dir = dir.path();
+        let start = commit(dir, &[("shared", "start")], &[], "start");
+        let pushed = commit(dir, &[("shared", "pushed")], &[&start], "pushed");
+        let claim = commit(
+            dir,
+            &[("shared", "pushed")],
+            &[&pushed],
+            &format!("claim\n\n{CLAIM_TRAILER}: k"),
+        );
+        let local = commit(dir, &[("shared", "local")], &[&start], "local");
+        let kept = commit(dir, &[("shared", "pushed")], &[&claim, &local], "kept");
+        let work = commit(
+            dir,
+            &[("shared", "pushed"), ("work", "done")],
+            &[&kept],
+            "work",
+        );
+        let moved = commit(
+            dir,
+            &[("other", "moved"), ("shared", "start")],
+            &[&start],
+            "moved",
+        );
+        let (tip, claims_dropped) = spliced(dir, &moved, &work);
+        assert_eq!(claims_dropped, 1);
+        assert!(contains(dir, &tip, &moved));
+        assert!(
+            contains(dir, &tip, &local),
+            "the kept work stays in history"
+        );
+        assert!(!contains(dir, &tip, &claim));
+        assert_eq!(file_at(dir, &tip, "shared"), "pushed");
+        assert_eq!(file_at(dir, &tip, "work"), "done");
+        assert_eq!(file_at(dir, &tip, "other"), "moved");
     }
 }

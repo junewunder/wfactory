@@ -570,7 +570,9 @@ The draft is the pull request the unit lands through: landing marks it ready and
 
 The empty claim commit says who held the issue, which the factory's branch has no use for, and a squash merge leaves it out. A push landing splices it out of what it pushes: each later commit keeps its tree, message, author and dates, and only its parent changes, so nothing is merged again and nothing can conflict. A landing whose tree did not change counts as unmoved, so dropping the claim needs no landing check.
 
-A fenced unit's landing is that splice, not a rebase. Its history can hold merges, such as local work kept in history only because it conflicted with the claim's branch, and a rebase flattens them and replays that work, refusing the landing every round though its tree was checked. When the factory's branch moved, only the commits along the first parents move onto it, each carrying its change against its first parent; a merge keeps its other parents and is not merged again, so `--rebase-merges` was passed over. A spliced commit is its original object with new tree and parent lines and its signature left out, so a message, an empty author name or any other byte comes through as it was.
+## A fenced unit lands by a splice, not a rebase
+
+Its history can hold merges, such as local work kept only in history because it conflicted with the claim's branch. A rebase flattens them and replays that work, refusing the landing every round. When the factory's branch moved and the unit has not merged it since, the first-parent commits move onto it, each carrying its change against its first parent, or against the factory commit it merged. A merge keeps its other parents and is not merged again, which `--rebase-merges` would do. A spliced commit is its original object with new tree and parent lines and no signature, so its message and author come through byte for byte.
 
 ## The look reads whether the issue is still open
 
