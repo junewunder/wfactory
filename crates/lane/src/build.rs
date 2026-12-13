@@ -2,8 +2,10 @@ use jiff::{SignedDuration, Timestamp};
 use jobs::{Ended, Job, Jobs};
 use machines::Machine;
 use machines::entry::State;
+use os::Os;
 use rusqlite::{OptionalExtension, params};
 use serde::{Deserialize, Serialize};
+use store::Store;
 use tracker::{Tracker, UnitId};
 
 use crate::check::{Findings, Globs, Judged, fenced_verdict, output_tail, verdict_of};
@@ -15,6 +17,8 @@ use crate::entries::{
 use crate::journal::InFlight;
 use crate::keyed::{KeyOf, Keyed, Keying};
 use crate::session::Candidate;
+use crate::session_build::SessionBuildTag;
+use crate::submit::Submitter;
 use crate::wait::run_ms;
 use crate::workspace::Workspace;
 use crate::{Cx, Error, ROOM_LOG_EVERY, Stop};
@@ -269,11 +273,148 @@ struct Waiting {
     logged: Option<Timestamp>,
 }
 
-struct Builder {
-    unit: UnitId,
-    attempt: u32,
-    seq: u32,
-    open: bool,
+pub(crate) enum BuilderIs {
+    Working(Option<Job>),
+    Ended(Job),
+    Lost,
+}
+
+pub(crate) fn builder_of(
+    store: &mut Store,
+    os: &dyn Os,
+    key: &str,
+    builder: i64,
+    now: Timestamp,
+) -> Result<BuilderIs, Error> {
+    let found: Option<(i64, u32, u32, String, bool)> = store
+        .sql()?
+        .query_row(
+            "SELECT unit, attempt, seq, kind, result IS NULL FROM effect WHERE id = ?1",
+            params![builder],
+            |row| {
+                Ok((
+                    row.get(0)?,
+                    row.get(1)?,
+                    row.get(2)?,
+                    row.get(3)?,
+                    row.get(4)?,
+                ))
+            },
+        )
+        .optional()?;
+    let Some((unit, attempt, seq, kind, open)) = found else {
+        return Ok(BuilderIs::Lost);
+    };
+    let unit = UnitId(unit);
+    let session = Submitter::of_kind(&kind).is_some();
+    let mut jobs = Jobs::new(store, os);
+    let listed = if session {
+        jobs.tagged_from(&SessionBuildTag::of_key(unit, attempt, builder, key))?
+            .pop()
+    } else {
+        jobs.by_tag(&format!("t{unit}.a{attempt}.s{seq}"))?
+    };
+    let job = listed
+        .map(|listed| jobs.observe(listed.id, now))
+        .transpose()?;
+    match job {
+        Some(job) if !job.state.is_final() => return Ok(BuilderIs::Working(Some(job))),
+        Some(job) if session => return Ok(BuilderIs::Ended(job)),
+        _ => {}
+    }
+    let units = Tracker::new(store).list(None)?;
+    Ok(
+        if open && crate::work::step_may_come_back(&units, unit, attempt) {
+            BuilderIs::Working(job)
+        } else {
+            BuilderIs::Lost
+        },
+    )
+}
+
+pub(crate) struct Finishing<'a> {
+    pub(crate) key: &'a str,
+    pub(crate) builder: i64,
+    pub(crate) job: &'a Job,
+    pub(crate) build: &'a Build,
+}
+
+pub(crate) fn judged_job(
+    store: &Store,
+    job: &Job,
+    time_limit: SignedDuration,
+) -> Result<Judged, Error> {
+    let (ended, stopped_past_limit) = crate::tools::ended_job(job, store)?;
+    Ok(fenced_verdict(
+        &ended,
+        verdict_of(&ended, stopped_past_limit, time_limit),
+    ))
+}
+
+pub(crate) fn finish_entry(
+    store: &mut Store,
+    state_dir: &std::path::Path,
+    finishing: &Finishing<'_>,
+    now: Timestamp,
+) -> Result<Judged, Error> {
+    let Finishing {
+        key,
+        builder,
+        job,
+        build,
+    } = *finishing;
+    let judged = judged_job(store, job, build.time_limit)?;
+    let entries = Entries::of(state_dir);
+    let alone = entries.lock(key, Lock::Exclusive)?;
+    let ours = entry_of(store.sql()?, key)?
+        .is_some_and(|row| row.state == State::Building && row.builder == Some(builder));
+    if !ours {
+        return Ok(judged);
+    }
+    let judged = match judged {
+        Judged::Pass => {
+            entries.clear(key)?;
+            match entries.assemble(key, &job.spec.dir, &build.keeps.globs)? {
+                Ok(()) => Judged::Pass,
+                Err(why) => kept_nothing_because(why),
+            }
+        }
+        judged => judged,
+    };
+    let mut change = store.change()?;
+    match &judged {
+        Judged::Pass => {
+            entries.put_in_place(key)?;
+            change_entry(
+                &mut change,
+                key,
+                EntryChange::Publish { by: builder },
+                &build.name,
+                now,
+            )?;
+        }
+        Judged::Fail { why, .. } | Judged::NoVerdict { why } => {
+            change_entry(
+                &mut change,
+                key,
+                EntryChange::Fail { by: builder },
+                why,
+                now,
+            )?;
+        }
+    }
+    change.commit()?;
+    drop(alone);
+    tracing::info!(
+        name: "build.finished_for",
+        build = build.name,
+        key,
+        builder,
+        job = job.id.0,
+        verdict = judged.name(),
+        "build.finished_for"
+    );
+    Ok(judged)
 }
 
 impl Cx<'_> {
@@ -648,37 +789,23 @@ impl Cx<'_> {
         waiting: &mut Waiting,
     ) -> Result<(), Stop> {
         let now = self.clock.now();
-        let found: Option<(i64, u32, u32, bool)> = self
-            .store
-            .sql()?
-            .query_row(
-                "SELECT unit, attempt, seq, result IS NULL FROM effect WHERE id = ?1",
-                params![builder],
-                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
-            )
-            .optional()
-            .map_err(Error::from)?;
-        let found = found.map(|(unit, attempt, seq, open)| Builder {
-            unit: UnitId(unit),
-            attempt,
-            seq,
-            open,
-        });
-        let mut job = None;
-        if let Some(found) = &found {
-            let tag = format!("t{}.a{}.s{}", found.unit, found.attempt, found.seq);
-            let mut jobs = Jobs::new(self.store, self.os);
-            if let Some(listed) = jobs.by_tag(&tag).map_err(Error::from)? {
-                job = Some(jobs.observe(listed.id, now).map_err(Error::from)?);
+        let job = match builder_of(self.store, self.os, key, builder, now)? {
+            BuilderIs::Working(job) => job,
+            BuilderIs::Ended(job) => {
+                finish_entry(
+                    self.store,
+                    self.state_dir,
+                    &Finishing {
+                        key,
+                        builder,
+                        job: &job,
+                        build,
+                    },
+                    now,
+                )?;
+                return Ok(());
             }
-        }
-        let running = job.as_ref().is_some_and(|job| !job.state.is_final());
-        if !running {
-            let units = Tracker::new(self.store).list(None).map_err(Error::from)?;
-            let comes_back = found.as_ref().is_some_and(|found| {
-                found.open && crate::work::step_may_come_back(&units, found.unit, found.attempt)
-            });
-            if !comes_back {
+            BuilderIs::Lost => {
                 let mut change = self.store.change()?;
                 change_entry(
                     &mut change,
@@ -690,7 +817,7 @@ impl Cx<'_> {
                 change.commit()?;
                 return Ok(());
             }
-        }
+        };
         let since = *waiting.since.get_or_insert(now);
         if waiting
             .logged

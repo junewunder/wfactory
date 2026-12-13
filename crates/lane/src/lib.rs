@@ -28,6 +28,7 @@ mod review;
 mod run;
 mod script;
 mod session;
+mod session_build;
 mod session_jobs;
 mod settle;
 mod start;

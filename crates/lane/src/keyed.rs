@@ -351,7 +351,7 @@ pub(crate) struct UsedKey {
     pub(crate) key: String,
 }
 
-fn key_of(
+pub(crate) fn key_of(
     of: KeyOf<'_>,
     command: &[String],
     reads_tree: &str,
@@ -573,6 +573,7 @@ impl KeyedPlace {
         })
     }
 
+    #[cfg(test)]
     pub(crate) fn check_out(
         &self,
         git: &Unreplaced,

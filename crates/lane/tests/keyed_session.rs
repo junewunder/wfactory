@@ -7,7 +7,9 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use jiff::SignedDuration;
-use lane::{CheckRun, CheckRunner, Cx, Judged, Keyed, RunAsk, RunCheck, SessionScope, Unanswered};
+use lane::{
+    CheckRun, CheckRunner, Clock, Cx, Judged, Keyed, RunAsk, RunCheck, SessionScope, Unanswered,
+};
 use os::{JobSpec, Observed};
 use store::Store;
 use support::{Harness, SessionPlan, exited, run_check, starts_of};
@@ -555,4 +557,234 @@ fn a_sessions_keyed_check_that_sees_the_state_folder_is_refused_by_name() {
     assert!(refused.contains(state.to_str().unwrap()), "{refused}");
     assert!(refused.contains("the state folder"), "{refused}");
     assert!(starts_of(&harness, READS_TXT).is_empty());
+}
+
+const MAKE: &str = "make-out";
+const USE: &str = "use-out";
+
+fn out_build() -> lane::Build {
+    lane::Build {
+        name: String::from("out"),
+        command: vec![String::from(MAKE)],
+        time_limit: SignedDuration::from_mins(5),
+        memory_max: None,
+        memory_needed: None,
+        slots: Vec::new(),
+        keyed: Keyed::reads(["greeting.txt"]).unwrap(),
+        keeps: lane::Keeps::new(["out/**"]).unwrap(),
+    }
+}
+
+fn uses_out() -> RunCheck {
+    RunCheck {
+        keyed: Some(
+            Keyed::reads(["notes.txt"])
+                .unwrap()
+                .uses([out_build()])
+                .unwrap(),
+        ),
+        ..run_check("uses out", USE)
+    }
+}
+
+fn builds(harness: &Harness, then: Vec<Observed>) {
+    harness.check_does(MAKE, move |spec: &JobSpec| {
+        std::fs::create_dir_all(spec.dir.join("out")).unwrap();
+        std::fs::write(spec.dir.join("out/lib.a"), "built").unwrap();
+        then.clone()
+    });
+}
+
+fn passes_if_it_finds_the_build(harness: &Harness) {
+    harness.check_does(USE, |spec: &JobSpec| {
+        match std::fs::read_to_string(spec.dir.join("out/lib.a")).as_deref() {
+            Ok("built") => vec![exited(0)],
+            _ => vec![exited(1)],
+        }
+    });
+}
+
+fn lane_checked_with(harness: &Harness, check: &RunCheck, clock: &dyn Clock) -> lane::Verdict {
+    let claim = harness.claim("write the greeting");
+    harness.plan(SessionPlan {
+        writes: vec![
+            (String::from("greeting.txt"), String::from("hello, world")),
+            (String::from("notes.txt"), String::from("notes")),
+        ],
+        ..SessionPlan::writes("unused.txt", "")
+    });
+    let mut store = harness.store();
+    let mut setup = harness.setup_on(&mut store, &harness.worker, clock);
+    setup.passed_env = path_only();
+    let mut cx = Cx::new(&mut setup, &claim);
+    let workspace = cx.workspace().unwrap();
+    let lane::Said::Done { candidate, .. } =
+        cx.session(&workspace, &support::ask("write it")).unwrap()
+    else {
+        panic!("not done");
+    };
+    cx.check(&workspace, &candidate, &[lane::Check::Run(check.clone())])
+        .unwrap()
+}
+
+fn session_with_the_greeting(harness: &Harness) -> Session {
+    let session = open_session(harness, vec![uses_out()]);
+    std::fs::write(session.workspace.join("greeting.txt"), "hello, world").unwrap();
+    std::fs::write(session.workspace.join("notes.txt"), "notes").unwrap();
+    session
+}
+
+#[test]
+fn a_build_run_by_a_sessions_run_check_is_published_and_a_hit_for_the_gate() {
+    let harness = Harness::new();
+    builds(&harness, vec![exited(0)]);
+    passes_if_it_finds_the_build(&harness);
+    let session = session_with_the_greeting(&harness);
+    let steps_before: i64 = harness
+        .sql()
+        .query_row("SELECT count(*) FROM effect", [], |row| row.get(0))
+        .unwrap();
+    let answer = run(
+        &harness,
+        &session,
+        &Asked::of("uses out"),
+        &mut Unanswered::new(),
+    );
+    assert!(passed(&answer), "{answer:?}");
+    let steps_after: i64 = harness
+        .sql()
+        .query_row("SELECT count(*) FROM effect", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(steps_after, steps_before, "the session wrote a step");
+    let made = &starts_of(&harness, MAKE)[0];
+    assert!(made.sandbox.is_some(), "the session's build ran unfenced");
+    let published: Vec<(String, String)> = harness
+        .sql()
+        .prepare("SELECT key, state FROM build_entry")
+        .unwrap()
+        .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap();
+    assert_eq!(published.len(), 1);
+    assert_eq!(published[0].1, "published");
+    end_session(&harness, &session);
+    let verdict = lane_checked_with(&harness, &uses_out(), &*harness.clock);
+    assert!(matches!(verdict, lane::Verdict::Pass(_)), "{verdict:?}");
+    assert_eq!(
+        starts_of(&harness, MAKE).len(),
+        1,
+        "the gate built it again"
+    );
+    assert_eq!(starts_of(&harness, USE).len(), 2);
+    let hit: bool = harness
+        .sql()
+        .query_row(
+            "SELECT json_extract(result, '$.hit') FROM effect WHERE kind = 'build'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert!(hit);
+}
+
+#[test]
+fn a_sessions_build_still_running_when_the_call_ends_is_answered_as_running_and_the_next_call_attaches()
+ {
+    let harness = Harness::new();
+    builds(&harness, vec![Observed::Running { pid: 3 }]);
+    passes_if_it_finds_the_build(&harness);
+    let session = session_with_the_greeting(&harness);
+    let asked = Asked {
+        wait: SignedDuration::ZERO,
+        ..Asked::of("uses out")
+    };
+    let mut unanswered = Unanswered::new();
+    let answer = run(&harness, &session, &asked, &mut unanswered);
+    let CheckRun::Building { build, .. } = &answer else {
+        panic!("{answer:?}");
+    };
+    assert_eq!(build, "out");
+    assert_eq!(answer.verdict(), "running");
+    assert!(
+        answer
+            .in_words()
+            .contains("the build out it uses is still running")
+    );
+    let job = starts_of(&harness, MAKE)[0].name.clone();
+    harness.os.set(&job, exited(0));
+    let answer = run(&harness, &session, &Asked::of("uses out"), &mut unanswered);
+    assert!(passed(&answer), "{answer:?}");
+    assert_eq!(starts_of(&harness, MAKE).len(), 1);
+}
+
+#[test]
+fn a_lane_that_wants_a_key_a_session_is_building_waits_for_that_job_and_publishes_what_it_wrote() {
+    let harness = Harness::new();
+    builds(&harness, vec![Observed::Running { pid: 3 }]);
+    passes_if_it_finds_the_build(&harness);
+    let session = session_with_the_greeting(&harness);
+    let asked = Asked {
+        wait: SignedDuration::ZERO,
+        ..Asked::of("uses out")
+    };
+    let answer = run(&harness, &session, &asked, &mut Unanswered::new());
+    assert!(matches!(answer, CheckRun::Building { .. }), "{answer:?}");
+    let job = starts_of(&harness, MAKE)[0].name.clone();
+    let os = harness.os.clone();
+    let lane_clock = Arc::new(lane::VirtualClock::new(harness.clock.now()));
+    lane_clock.on_sleep(move |_| os.set(&job, exited(0)));
+    let verdict = lane_checked_with(&harness, &uses_out(), &*lane_clock);
+    assert!(matches!(verdict, lane::Verdict::Pass(_)), "{verdict:?}");
+    assert_eq!(starts_of(&harness, MAKE).len(), 1, "one key built twice");
+    let events: Vec<String> = harness
+        .sql()
+        .prepare("SELECT event FROM transition WHERE machine = 'entry' ORDER BY id")
+        .unwrap()
+        .query_map([], |row| row.get(0))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap();
+    assert_eq!(events, ["claim", "publish"]);
+    let answer = run(
+        &harness,
+        &session,
+        &Asked::of("uses out"),
+        &mut Unanswered::new(),
+    );
+    assert!(passed(&answer), "{answer:?}");
+    assert_eq!(starts_of(&harness, MAKE).len(), 1);
+}
+
+#[test]
+fn a_session_that_moved_on_to_other_files_lets_go_of_the_key_its_ended_build_held() {
+    let harness = Harness::new();
+    builds(&harness, vec![Observed::Running { pid: 3 }]);
+    passes_if_it_finds_the_build(&harness);
+    let session = session_with_the_greeting(&harness);
+    let asked = Asked {
+        wait: SignedDuration::ZERO,
+        ..Asked::of("uses out")
+    };
+    run(&harness, &session, &asked, &mut Unanswered::new());
+    let job = starts_of(&harness, MAKE)[0].name.clone();
+    harness.os.set(&job, exited(0));
+    std::fs::write(session.workspace.join("greeting.txt"), "hello, other").unwrap();
+    builds(&harness, vec![exited(0)]);
+    let answer = run(
+        &harness,
+        &session,
+        &Asked::of("uses out"),
+        &mut Unanswered::new(),
+    );
+    assert!(passed(&answer), "{answer:?}");
+    let states: Vec<String> = harness
+        .sql()
+        .prepare("SELECT state FROM build_entry ORDER BY id")
+        .unwrap()
+        .query_map([], |row| row.get(0))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap();
+    assert_eq!(states, ["absent", "published"]);
 }

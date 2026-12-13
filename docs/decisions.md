@@ -765,3 +765,7 @@ At the tip the question is whether the branch already fails. A pass or fail unde
 ## `cx.place` copies a built entry into a work tree, and refuses a path git tracks or a file holds
 
 A program places a base commit's outputs so a session starts warm, without building them itself. The copies are a step of their own, so a replay neither copies twice nor reports a refusal its first run did not give: a file identical to the stored one counts as placed when the step resumes. A tracked or present path is refused, named, rather than overwritten, because what is there is the work's or the session's. Placed paths should be ignored by git, or a session that commits all it changed carries them into its candidate.
+
+## A session's `run_check` builds what its check uses and publishes it, with the session's step as builder
+
+A key is of content, so a build from uncommitted files is the gate's build once committed, saving the gate a run. The session's step claims the key as a lane's step would, so one builder per key holds between them; its job is found by a tag naming the key. A call whose budget ends mid-build answers as for a running check, and the next attaches. Whoever first sees the job ended, the session or a lane waiting on it, publishes its tree under the key's lock; a session that moves to other files first lets go of a key it no longer wants. Cost: a lane can wait out a session's step whose job never started.

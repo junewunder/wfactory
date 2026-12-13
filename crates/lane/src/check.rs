@@ -200,7 +200,7 @@ pub enum Judged {
 }
 
 impl Judged {
-    fn name(&self) -> &'static str {
+    pub(crate) fn name(&self) -> &'static str {
         match self {
             Judged::Pass => "pass",
             Judged::Fail { .. } => "fail",
