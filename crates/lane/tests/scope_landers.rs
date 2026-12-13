@@ -173,7 +173,7 @@ impl Parts {
             worker: &worker,
             repo: lane::Repo::new(&self.root),
             state_dir: self.state_dir.clone(),
-            settings: lane::Settings::new(of.holder(), Vec::new()),
+            settings: lane::Settings::new(of.holder(), Vec::new(), support::first_build()),
             passed_env: Default::default(),
             prepare: None,
             watched: lane::Watched::default(),
@@ -1043,7 +1043,7 @@ fn a_unit_scope_with_no_landing_checks_that_loses_its_push_to_shared_code_pushed
     );
 }
 
-fn as_if_written_at_version_23(harness: &Harness) {
+fn as_if_written_at_version_24(harness: &Harness) {
     harness
         .sql()
         .execute_batch(
@@ -1052,17 +1052,17 @@ fn as_if_written_at_version_23(harness: &Harness) {
              DROP TABLE scope_seat;
              DROP TRIGGER candidate_keeps_its_scope;
              ALTER TABLE candidate DROP COLUMN scope;
-             PRAGMA user_version = 23;",
+             PRAGMA user_version = 24;",
         )
         .unwrap();
     let version: i64 = harness
         .sql()
         .query_row("PRAGMA user_version", [], |row| row.get(0))
         .unwrap();
-    assert_eq!(version, 23);
+    assert_eq!(version, 24);
 }
 
-fn landing_killed_at_version_23(harness: &Harness) -> UnitId {
+fn landing_killed_at_version_24(harness: &Harness) -> UnitId {
     support::quiet_crashes();
     harness.check_ends("check-greeting", vec![exited(0)]);
     let id = handed_off_greeting(harness);
@@ -1089,14 +1089,14 @@ fn landing_killed_at_version_23(harness: &Harness) -> UnitId {
         )
         .unwrap();
     assert!(steps > 0, "the landing journaled its steps");
-    as_if_written_at_version_23(harness);
+    as_if_written_at_version_24(harness);
     id
 }
 
 #[test]
-fn a_landing_in_a_store_at_version_23_resumes_and_finishes_after_the_migration() {
+fn a_landing_in_a_store_at_version_24_resumes_and_finishes_after_the_migration() {
     let harness = Harness::new();
-    let id = landing_killed_at_version_23(&harness);
+    let id = landing_killed_at_version_24(&harness);
     let (settled, _) = land_only(&harness, lane::serial);
     assert_eq!(outcomes(&settled), [(id, "landed")], "{settled:?}");
     assert_eq!(unit(&harness, id).state, State::Done);
@@ -1111,10 +1111,10 @@ fn a_landing_in_a_store_at_version_23_resumes_and_finishes_after_the_migration()
 }
 
 #[test]
-fn a_landing_in_a_store_at_version_23_is_taken_by_the_shared_lander_once_the_factory_has_scopes() {
+fn a_landing_in_a_store_at_version_24_is_taken_by_the_shared_lander_once_the_factory_has_scopes() {
     let harness = Harness::new();
     passing_checks(&harness);
-    let id = landing_killed_at_version_23(&harness);
+    let id = landing_killed_at_version_24(&harness);
     assert!(land_as(&harness, &zelda(), Mode::Once).is_empty());
     let resumed = land_as(&harness, &LanderOf::SharedScope, Mode::Once);
     assert_eq!(outcomes(&resumed), [(id, "put_back")], "{resumed:?}");

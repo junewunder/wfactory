@@ -528,6 +528,7 @@ impl Factory {
                     .session_tools
                     .then(|| vec![exe.clone(), String::from("mcp")]),
                 labels: args.labels(),
+                build: os::Build::running()?.into(),
                 ..self.settings(&args.name, submit)
             },
             passed_env: self.passed_env(),
@@ -864,6 +865,9 @@ impl Factory {
             tools_command: self
                 .session_tools
                 .then(|| vec![exe.clone(), String::from("mcp")]),
+            build: os::Build::running()
+                .map_err(|error| error.to_string())?
+                .into(),
             ..self.settings(holder, vec![exe.clone(), String::from("submit")])
         };
         let passed_env = self.passed_env();
@@ -992,7 +996,7 @@ impl Factory {
             pause_below: self.pause_below,
             probes: self.probe_names(),
             gh: self.gh.clone(),
-            ..Settings::new(holder, submit)
+            ..Settings::new(holder, submit, os::ThisBuild::Running)
         }
     }
 
@@ -1016,7 +1020,10 @@ impl Factory {
             worker: &*self.worker,
             repo: self.repo(root),
             state_dir: state_dir.to_path_buf(),
-            settings: self.settings(&of.holder(), Vec::new()),
+            settings: Settings {
+                build: os::Build::running()?.into(),
+                ..self.settings(&of.holder(), Vec::new())
+            },
             passed_env: self.passed_env(),
             prepare: self.prepare,
             watched: lane::Watched::default(),
@@ -1416,6 +1423,34 @@ mod tests {
             .unwrap()
             .unwrap();
         assert_eq!(scoped.names(), [lane::SHARED_SCOPE]);
+    }
+
+    #[test]
+    fn an_owners_session_whose_unit_another_build_handed_back_hears_why_at_its_next_call() {
+        let stop = || lane::Stop::FromAnotherBuild {
+            seq: 1,
+            began_by: format!("build {}", os::Build::of(b"before")),
+            build: os::Build::of(b"after"),
+            journal: String::from("session {}"),
+            program: String::from("session {\"prompt\":\"new\"}"),
+        };
+        let settled = lane::Settled {
+            unit: tracker::UnitId(4),
+            attempt: 2,
+            settle: lane::settle_of(&Err(stop())),
+            ended: Err(stop()),
+            wrote: Ok(None),
+        };
+        let line = crate::output::Render::human(&super::SettledLine::from(&settled));
+        assert_eq!(
+            line,
+            format!("unit 4 at attempt 2: from_another_build: {}", stop())
+        );
+        assert!(line.contains("handed back without counting"), "{line}");
+        assert!(
+            line.contains(&os::Build::of(b"after").to_string()),
+            "{line}"
+        );
     }
 
     #[test]

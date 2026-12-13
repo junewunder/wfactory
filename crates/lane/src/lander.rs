@@ -102,7 +102,11 @@ impl Desk<'_, '_> {
         );
         let _entered = span.enter();
         let mut cx = Cx::landing(self.setup, entry, self.lander);
-        work(&mut cx)
+        let ended = work(&mut cx);
+        match cx.handed_back.take() {
+            Some(back) => Err(back.stop()),
+            None => ended,
+        }
     }
 }
 
@@ -201,7 +205,7 @@ pub fn land_queue(
         expire_lapsed(setup)?;
         tidy(setup)?;
         let resumed = Tracker::new(setup.store).landing(&takes)?;
-        let batch = if resumed.is_empty() {
+        let (batch, fresh) = if resumed.is_empty() {
             let now = setup.clock.now();
             if let Some(pause) = usage_pause(setup, now) {
                 record_pause(setup, Some(&pause));
@@ -227,7 +231,7 @@ pub fn land_queue(
             };
             let now = setup.clock.now();
             match Tracker::new(setup.store).take(now, tip.as_deref(), &takes)? {
-                Some(taken) => vec![taken],
+                Some(taken) => (vec![taken], true),
                 None => {
                     match mode {
                         Mode::Once => return Ok(settled),
@@ -241,9 +245,9 @@ pub fn land_queue(
                 }
             }
         } else {
-            resumed
+            (resumed, false)
         };
-        settled.extend(land_batch(setup, lander, &of, batch, &mut branch));
+        settled.extend(land_batch(setup, lander, &of, batch, fresh, &mut branch));
         if mode == Mode::Once {
             return Ok(settled);
         }
@@ -329,12 +333,36 @@ fn land_batch(
     lander: Lander,
     of: &LanderOf,
     batch: Vec<Taken>,
+    fresh: bool,
     branch: &mut BranchWatch,
 ) -> Vec<LanderSettled> {
     let mut settled = Vec::new();
     for taken in batch {
         let (unit, attempt, candidate) =
             (taken.unit.id, taken.candidate.attempt, taken.candidate.id);
+        if fresh {
+            let left_running = crate::start::StopAndWait {
+                store: setup.store,
+                os: setup.os,
+                clock: setup.clock,
+                poll: setup.settings.poll,
+                stop_timeout: setup.settings.stop_timeout,
+                build: &setup.settings.build,
+            }
+            .every_job_of(unit, attempt);
+            if let Err(error) = left_running {
+                let still_running = Err(error.to_string());
+                settled.push(settle_after_stopping(
+                    setup,
+                    unit,
+                    attempt,
+                    candidate,
+                    Err(Stop::Broken(error)),
+                    still_running,
+                ));
+                continue;
+            }
+        }
         let entry = match Entry::of(taken, setup.scopes.as_ref()) {
             Ok(entry) => entry,
             Err(error) => {
@@ -374,6 +402,30 @@ fn settle(
     candidate: CandidateId,
     ended: Landing,
 ) -> LanderSettled {
+    let stopped = match &ended {
+        Err(Stop::ClaimLost) | Ok(_) => Ok(()),
+        Err(_) => crate::start::StopAndWait {
+            store: setup.store,
+            os: setup.os,
+            clock: setup.clock,
+            poll: setup.settings.poll,
+            stop_timeout: setup.settings.stop_timeout,
+            build: &setup.settings.build,
+        }
+        .every_job_of(unit, attempt)
+        .map_err(|error| error.to_string()),
+    };
+    settle_after_stopping(setup, unit, attempt, candidate, ended, stopped)
+}
+
+fn settle_after_stopping(
+    setup: &mut Setup<'_>,
+    unit: UnitId,
+    attempt: u32,
+    candidate: CandidateId,
+    ended: Landing,
+    stopped: Result<(), String>,
+) -> LanderSettled {
     let now = setup.clock.now();
     let limit_ended = match &ended {
         Ok(Ok(_) | Err(Refusal::BranchBroken { .. })) | Err(Stop::ClaimLost | Stop::Recalled) => {
@@ -389,6 +441,10 @@ fn settle(
         .with_max_refusals(setup.settings.max_refusals)
         .with_max_put_backs(setup.settings.max_put_backs);
     let wrote = match (&ended, &limit_ended) {
+        (Err(stop @ Stop::FromAnotherBuild { .. }), _) => tracker
+            .put_back_not_counted(unit, candidate, &stop.to_string(), now)
+            .map(Some)
+            .map_err(Error::from),
         (_, Some(words)) => tracker
             .put_back_not_counted(unit, candidate, &not_counted_for_usage(words), now)
             .map(Some)
@@ -444,10 +500,17 @@ fn settle(
         limit_ended,
         wrote,
     };
-    match (&settled.ended, &settled.wrote) {
-        (Err(Stop::ClaimLost), _) => {}
-        (_, Ok(_)) => clear_away(setup, &settled),
-        (_, Err(error)) => tracing::warn!(
+    match (&settled.ended, &settled.wrote, &stopped) {
+        (Err(Stop::ClaimLost), _, _) => {}
+        (_, Ok(_), Err(error)) => tracing::warn!(
+            name: "landing.work_tree_kept",
+            unit = unit.0,
+            path = %landing_tree(&setup.state_dir, unit, attempt).display(),
+            why = %error,
+            "landing.work_tree_kept"
+        ),
+        (_, Ok(_), Ok(())) => clear_away(setup, &settled),
+        (_, Err(error), _) => tracing::warn!(
             name: "landing.work_tree_kept",
             unit = unit.0,
             path = %landing_tree(&setup.state_dir, unit, attempt).display(),

@@ -735,3 +735,44 @@ impl Tracker<'_> {
         waiting_taken(self.store.sql()?, "[]", "[]", now)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use jiff::Timestamp;
+
+    use super::WaitInput;
+    use jobs::JobId;
+
+    use crate::{On, QuestionId, QuestionRef, UnitId};
+
+    const WAIT_INPUT_PINNED: &str = "the wait step's journaled input changed shape, and a waiting unit's row is read by every lane's resume before any replay, so a row this build cannot read stops resume for every lane until it is gone: keep old rows readable, with a serde alias for a renamed field and a default for a new one, and leave a new field out at its default with skip_serializing_if";
+
+    #[test]
+    fn a_wait_on_one_of_each_thing_is_journaled_as_pinned_and_read_back() {
+        let input = WaitInput {
+            on: vec![
+                On::Unit(UnitId(3)),
+                On::Question(QuestionRef::Id(QuestionId(4))),
+                On::Job(JobId(5)),
+                On::Probe {
+                    name: String::from("crate-published"),
+                    arg: String::from("foo@2.0"),
+                },
+                On::Time(Timestamp::from_second(1_800_000_000).unwrap()),
+            ],
+            wake_on_stalled: false,
+            give_up_after: None,
+        };
+        let pinned = r#"{"on":[{"unit":3},{"question":{"id":4}},{"job":5},{"probe":{"name":"crate-published","arg":"foo@2.0"}},{"time":"2027-01-15T08:00:00Z"}],"wake_on_stalled":false}"#;
+        assert_eq!(
+            serde_json::to_string(&input).unwrap(),
+            pinned,
+            "{WAIT_INPUT_PINNED}"
+        );
+        assert_eq!(
+            serde_json::from_str::<WaitInput>(pinned).unwrap(),
+            input,
+            "{WAIT_INPUT_PINNED}"
+        );
+    }
+}

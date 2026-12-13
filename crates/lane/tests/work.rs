@@ -455,7 +455,11 @@ fn another_lane_and_the_lander_pass(
         worker: &worker,
         repo: lane::Repo::new(root),
         state_dir: state_dir.to_path_buf(),
-        settings: lane::Settings::new("other", vec![String::from("submit")]),
+        settings: lane::Settings::new(
+            "other",
+            vec![String::from("submit")],
+            support::first_build(),
+        ),
         passed_env: BTreeMap::new(),
         prepare: None,
         watched: lane::Watched::default(),

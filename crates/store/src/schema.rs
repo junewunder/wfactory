@@ -8,7 +8,7 @@ use crate::{BUSY_TIMEOUT, Error};
 
 const OPEN_RETRY: Duration = Duration::from_millis(20);
 
-pub const VERSION: i64 = 25;
+pub const VERSION: i64 = 26;
 
 pub const STORE_ID_KEY: &str = "store_id";
 
@@ -622,15 +622,31 @@ PRAGMA user_version = 23;
 ";
 
 const VERSION_24: &str = "
-ALTER TABLE candidate ADD COLUMN scope TEXT CHECK (scope IS NULL OR length(scope) > 0);
-CREATE TRIGGER candidate_keeps_its_scope BEFORE UPDATE OF scope ON candidate
+ALTER TABLE effect ADD COLUMN build TEXT
+  CHECK (build IS NULL OR (length(build) = 64 AND build NOT GLOB '*[^0-9a-f]*'));
+CREATE TRIGGER effect_keeps_its_build BEFORE UPDATE OF build ON effect
 BEGIN
-  SELECT RAISE(ABORT, 'a candidate keeps the scope it was checked under: hand off a new candidate to check it under another');
+  SELECT RAISE(ABORT, 'a step keeps the build that began it: a later build replays it against that build, and a row is never rewritten');
+END;
+ALTER TABLE attempt_not_counted ADD COLUMN build TEXT
+  CHECK (build IS NULL OR (length(build) = 64 AND build NOT GLOB '*[^0-9a-f]*'));
+CREATE TRIGGER attempt_not_counted_keeps_its_build BEFORE UPDATE OF build ON attempt_not_counted
+BEGIN
+  SELECT RAISE(ABORT, 'an attempt handed back for another build''s journal keeps the build that handed it back: the next hand-back reads it to tell a mixed fleet');
 END;
 PRAGMA user_version = 24;
 ";
 
 const VERSION_25: &str = "
+ALTER TABLE candidate ADD COLUMN scope TEXT CHECK (scope IS NULL OR length(scope) > 0);
+CREATE TRIGGER candidate_keeps_its_scope BEFORE UPDATE OF scope ON candidate
+BEGIN
+  SELECT RAISE(ABORT, 'a candidate keeps the scope it was checked under: hand off a new candidate to check it under another');
+END;
+PRAGMA user_version = 25;
+";
+
+const VERSION_26: &str = "
 CREATE TABLE branch_turn (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   branch TEXT NOT NULL CHECK (length(branch) > 0),
@@ -662,7 +678,7 @@ CREATE TRIGGER scope_seat_is_never_given_back BEFORE DELETE ON scope_seat
 BEGIN
   SELECT RAISE(ABORT, 'the seat of a scope is never given back, so the lander of no other scope is ever told by it');
 END;
-PRAGMA user_version = 25;
+PRAGMA user_version = 26;
 ";
 
 #[cfg(feature = "stores-before-the-unit-rename")]
@@ -706,10 +722,11 @@ fn open_once(path: &Path, id_if_new: Uuid) -> Result<(Connection, Uuid), Error> 
     Ok((conn, id))
 }
 
-const AFTER_VERSION_1: [&str; 24] = [
+const AFTER_VERSION_1: [&str; 25] = [
     VERSION_2, VERSION_3, VERSION_4, VERSION_5, VERSION_6, VERSION_7, VERSION_8, VERSION_9,
     VERSION_10, VERSION_11, VERSION_12, VERSION_13, VERSION_14, VERSION_15, VERSION_16, VERSION_17,
     VERSION_18, VERSION_19, VERSION_20, VERSION_21, VERSION_22, VERSION_23, VERSION_24, VERSION_25,
+    VERSION_26,
 ];
 
 fn apply_from(tx: &rusqlite::Transaction<'_>, first: i64) -> Result<(), Error> {
@@ -1927,12 +1944,94 @@ mod tests {
     }
 
     #[test]
-    fn a_file_at_version_23_keeps_its_candidates_with_no_scope_and_a_scope_once_written_stays() {
+    fn a_file_at_version_23_keeps_its_steps_with_no_build_and_a_step_keeps_the_build_that_began_it()
+    {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("state.db");
         let old = Connection::open(&path).unwrap();
         old.execute_batch(VERSION_1).unwrap();
         for version in &super::AFTER_VERSION_1[..22] {
+            old.execute_batch(version).unwrap();
+        }
+        old.execute(
+            "INSERT INTO meta (key, value) VALUES (?1, ?2)",
+            params![STORE_ID_KEY, Uuid::from_u128(7).to_string()],
+        )
+        .unwrap();
+        old.execute_batch(
+            "INSERT INTO unit (title, state, created_at) VALUES ('first', 'queued', 0);
+             INSERT INTO effect (unit, attempt, seq, kind, input, started_at) VALUES (1, 1, 0, 'workspace', '{}', 0);",
+        )
+        .unwrap();
+        drop(old);
+        let (conn, _) = open(&path, Uuid::from_u128(8)).unwrap();
+        let kept: (i64, Option<String>) = conn
+            .query_row("SELECT count(*), max(build) FROM effect", [], |row| {
+                Ok((row.get(0)?, row.get(1)?))
+            })
+            .unwrap();
+        assert_eq!(
+            kept,
+            (1, None),
+            "a step from before builds were named names none"
+        );
+        let build = "ab".repeat(32);
+        conn.execute(
+            "INSERT INTO effect (unit, attempt, seq, kind, input, started_at, build) VALUES (1, 1, 1, 'session', '{}', 2, ?1)",
+            params![build],
+        )
+        .unwrap();
+        let kept = "a step keeps the build that began it";
+        assert!(refused(&conn, "UPDATE effect SET build = NULL WHERE seq = 1").contains(kept));
+        assert!(
+            refused(
+                &conn,
+                &format!("UPDATE effect SET build = '{build}' WHERE seq = 0")
+            )
+            .contains(kept)
+        );
+        for malformed in [String::from("ab12"), "AB".repeat(32), "zz".repeat(32)] {
+            assert!(
+                refused(
+                    &conn,
+                    &format!(
+                        "INSERT INTO effect (unit, attempt, seq, kind, input, started_at, build) VALUES (1, 1, 2, 'x', '{{}}', 3, '{malformed}')"
+                    )
+                )
+                .contains("CHECK"),
+                "{malformed}"
+            );
+        }
+        conn.execute(
+            "UPDATE effect SET result = '{}', ended_at = 4 WHERE seq = 1",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO attempt_not_counted (unit, attempt, why, at, build) VALUES (1, 1, 'another build', 5, ?1)",
+            params![build],
+        )
+        .unwrap();
+        assert!(
+            refused(&conn, "UPDATE attempt_not_counted SET build = NULL")
+                .contains("keeps the build that handed it back")
+        );
+        assert!(
+            refused(
+                &conn,
+                "INSERT INTO attempt_not_counted (unit, attempt, why, at, build) VALUES (1, 2, 'x', 5, 'ab')"
+            )
+            .contains("CHECK")
+        );
+    }
+
+    #[test]
+    fn a_file_at_version_24_keeps_its_candidates_with_no_scope_and_a_scope_once_written_stays() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("state.db");
+        let old = Connection::open(&path).unwrap();
+        old.execute_batch(VERSION_1).unwrap();
+        for version in &super::AFTER_VERSION_1[..23] {
             old.execute_batch(version).unwrap();
         }
         old.execute(
@@ -1978,13 +2077,13 @@ mod tests {
     }
 
     #[test]
-    fn a_file_at_version_24_gains_an_empty_branch_queue_whose_turns_are_one_per_lander_and_never_change()
+    fn a_file_at_version_25_gains_an_empty_branch_queue_whose_turns_are_one_per_lander_and_never_change()
      {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("state.db");
         let old = Connection::open(&path).unwrap();
         old.execute_batch(VERSION_1).unwrap();
-        for version in &super::AFTER_VERSION_1[..23] {
+        for version in &super::AFTER_VERSION_1[..24] {
             old.execute_batch(version).unwrap();
         }
         old.execute(
