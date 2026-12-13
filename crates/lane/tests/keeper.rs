@@ -358,12 +358,26 @@ fn more_lanes_start_more_and_past_the_stop_time_the_keeper_stops_the_lander_runs
         },
     );
     let lane_3 = member_jobs(&harness, "lane-3").pop().unwrap();
+    tracker::LaneWaits::new(&mut harness.store())
+        .paused_for_usage(
+            "lane-3",
+            harness.clock.now() + SignedDuration::from_hours(1),
+            "the limit",
+            || harness.clock.now(),
+        )
+        .unwrap();
     harness.os.set(&lane_3.name, exited(0));
     keep_once(&harness, &mut on_down);
     assert_eq!(
         member_jobs(&harness, "lane-3").len(),
         1,
         "a lane past the run's lanes that stopped is not started again"
+    );
+    assert!(
+        tracker::open_lane_waits(harness.store().sql())
+            .unwrap()
+            .is_empty(),
+        "the keeper ends the waits of a lane past the run's lanes once it is gone"
     );
     harness.clock.advance(SignedDuration::from_hours(2));
     for lane in ["lane-1", "lane-2"] {
