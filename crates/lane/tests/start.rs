@@ -419,9 +419,16 @@ fn a_waited_on_job_survives_down_and_the_grace_running_out_and_tidy_stops_it_onc
     };
     for _ in 0..4 {
         let mut store = harness.store();
-        lane::Keeper::new(&mut store, &*harness.os, &*harness.clock, &launch)
-            .keep(&mut || Ok(()))
-            .unwrap();
+        lane::Keeper::new(
+            &mut store,
+            &*harness.os,
+            &*harness.clock,
+            &launch,
+            support::first_build(),
+            &support::installed_first_build,
+        )
+        .keep(&mut || Ok(()))
+        .unwrap();
         harness.clock.advance(SignedDuration::from_mins(30));
     }
     let mut watched = lane::Watched::default();

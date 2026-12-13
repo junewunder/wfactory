@@ -137,7 +137,14 @@ pub struct LandedSince {
 }
 
 #[derive(Debug, Serialize)]
+pub struct OnAnotherBuild {
+    pub installed: os::Build,
+    pub run: Option<os::Build>,
+}
+
+#[derive(Debug, Serialize)]
 pub struct Status {
+    pub on_another_build: Option<OnAnotherBuild>,
     pub needs_the_owner: NeedsTheOwner,
     pub broken_branch: Vec<BrokenAt>,
     pub run: Option<Run>,
@@ -172,11 +179,19 @@ fn above_lines(text: &mut String, above: &[Above]) {
 impl Render for Status {
     fn human(&self) -> String {
         let owner = &self.needs_the_owner;
-        let mut text = if owner.questions.is_empty() && owner.stuck.is_empty() {
-            String::from("nothing waits on the owner\n")
-        } else {
-            String::from("waits on the owner:\n")
+        let mut text = match &self.on_another_build {
+            Some(another) => format!(
+                "the installed build {} is not the run's: lanes and lander still run {}; up moves them onto it, and sessions keep running\n",
+                another.installed,
+                crate::up::shown_build(another.run.as_ref())
+            ),
+            None => String::new(),
         };
+        text.push_str(if owner.questions.is_empty() && owner.stuck.is_empty() {
+            "nothing waits on the owner\n"
+        } else {
+            "waits on the owner:\n"
+        });
         for asked in &owner.questions {
             text.push_str(&format!(
                 "  {} {:?} is open since {}; {} on it\n",
@@ -501,6 +516,7 @@ pub fn status(
     os: &dyn Os,
     now: Timestamp,
     since: Option<Timestamp>,
+    installed: &os::Build,
 ) -> anyhow::Result<Status> {
     let needs_the_owner = needs_the_owner(store)?;
     let broken_branch = tracker::broken_branch(store.sql()?)?;
@@ -548,7 +564,15 @@ pub fn status(
         Some(run) => running(store, os, run, now)?,
         None => (Vec::new(), None),
     };
+    let on_another_build = run
+        .as_ref()
+        .filter(|run| !run.on_build(installed))
+        .map(|run| OnAnotherBuild {
+            installed: installed.clone(),
+            run: run.build.as_ref().map(|run| run.build.clone()),
+        });
     Ok(Status {
+        on_another_build,
         needs_the_owner,
         broken_branch,
         run,

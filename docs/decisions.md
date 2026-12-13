@@ -732,7 +732,7 @@ Before each `tools/call` the server asks the store whether it moved, and if so r
 
 ## A build is the hash of the running image
 
-A step row names the build that began it, so a replay can tell the program's fault from a program that changed. The build is the SHA-256 of the file behind `/proc/self/exe`, which is the image that runs even after the file at its path was replaced; without `/proc`, the executable's path read once. It covers the harness, the factory's own code and every dependency, and an identical rebuild is the same build. A lane, lander or owner's server works it out once at start; a session's server, which writes no step, never does. It is shown by its first 12 digits. A row from before builds were named counts as another build.
+A step row names the build that began it, so a replay can tell the program's fault from a program that changed. The build is the SHA-256 of the file behind `/proc/self/exe`, which is the image that runs even after the file at its path was replaced; without `/proc`, the executable's path read once. It covers the harness, the factory's own code and every dependency, and an identical rebuild is the same build. A keeper, lane, lander, owner's server, `up` and `status` work it out once; a session's server never does. It is shown by its first 12 digits. A row from before builds were named counts as another build.
 
 ## A step's input is compared for equality, and a new field is left out at its default
 
@@ -749,3 +749,23 @@ With one build in charge a hand-back cannot repeat: the next attempt's rows are 
 ## A run that stops ends every job of its attempt before its tree goes
 
 `run()` stopped only jobs a program or session started, not the job of a step in flight, so a diverged session went on in a tree being committed and removed. Now a run ending in a stop other than a wait stops every job tagged with its attempt and waits; the lander does so before clearing a landing's trees and before a fresh take lands in that tree. A job that will not end changes nothing about the settle and leaves the tree; a released unit's next attempt may take that tree while the job still runs, a known gap. A run that ends with an outcome stops only started jobs: a handed-off attempt's tag is the lander's too.
+
+## A run names the build in charge, and its keeper writes it
+
+Every start of the fleet goes through the keeper: `up`, a moved store, a crash, a reboot. So a keeper that finds another build on its run, or none, writes its own and the time (`run.build`, `run.build_at`), stops each lane and the lander launched before that time, and starts each again the ordinary way. A stopped job is not a death. The lane that comes back holds the same name and replays what the old one held, so sessions run on. A run from before this names no build, so its first keeper moves everything once. The cost: a keeper started again after an install, by a crash, a reboot or a lane that died, moves the fleet without `up`.
+
+## `up` restarts the keeper when its build is not the run's
+
+Installing a build replaces the file at the path the keeper's unit names, so the unit's text does not change, and restarting only on changed text left the keeper on its old build. `up` compares its own build with the run's and restarts the keeper when they differ; from the run's build it restarts nothing. The cost: a new build whose lanes die at start is left down after two deaths, as any lane is, and the sessions run on to their limits, watched by nobody.
+
+## A keeper never starts a member from another build than its own
+
+Before starting a lane or the lander the keeper hashes the file it would start. If that is not its build, another file was installed and no `up` followed, and starting it would put two builds to work on one store. The keeper ends with 75 instead; the one systemd starts in its place is the installed build, and moves the fleet. So a lane that dies after an install moves the fleet. A start is rare, so reading the file each time costs little. Lanes started by hand are the owner's to keep on one build.
+
+## The executable's path is read once, at the process's start
+
+On Linux, `current_exe()` after the file was replaced ends in ` (deleted)`, and an owner's session server asked at each take, so a take after an install named a `submit` that was gone. `os::executable()` reads the path once, as a command begins, and clippy refuses `current_exe` anywhere else.
+
+## Status leads with a run on another build than the installed one
+
+Between an install and the keeper moving the fleet, lanes and lander run the build before, which nothing else shows. `status` compares its own build, the installed one, with the run's, and leads with it, as with what needs the owner. It hashes its executable to know, a fraction of a second.

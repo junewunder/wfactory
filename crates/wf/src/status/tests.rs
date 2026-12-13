@@ -231,7 +231,10 @@ fn snapshot(name: &str, value: &serde_json::Value) {
 fn status_json_keeps_its_documented_shape() {
     let db = Db::new();
     let mut store = db.store();
-    up(&mut store, 0);
+    let run = up(&mut store, 0);
+    Runs::new(&mut store)
+        .move_to_build(&run, &os::Build::of(b"first"), || at(0))
+        .unwrap();
     let key = ask(&mut store, "deploy-key", "Which deploy key?", 1);
     add(&mut store, "deploy staging", std::slice::from_ref(&key), 2);
     let stuck = stick(&mut store, "fix the parser", 3);
@@ -272,7 +275,14 @@ fn status_json_keeps_its_documented_shape() {
             )
             .unwrap();
     }
-    let shown = status(&mut store, &os::Scripted::new(), at(9), None).unwrap();
+    let shown = status(
+        &mut store,
+        &os::Scripted::new(),
+        at(9),
+        None,
+        &os::Build::of(b"next"),
+    )
+    .unwrap();
     assert_eq!(
         shown.waits.usage.as_ref().map(|usage| usage.until),
         Some(at(600))
@@ -291,6 +301,59 @@ fn status_json_keeps_its_documented_shape() {
     assert_eq!(shown.needs_the_owner.questions[0].waiting, 2);
     assert_eq!(shown.broken_branch[0].failing, ["tests"]);
     snapshot("status", &serde_json::to_value(&shown).unwrap());
+}
+
+#[test]
+fn status_leads_with_the_installed_build_while_the_run_is_on_another() {
+    let db = Db::new();
+    let mut store = db.store();
+    let (first, next) = (os::Build::of(b"first"), os::Build::of(b"next"));
+    let shown = |store: &mut Store, installed: &os::Build| {
+        let shown = status(store, &os::Scripted::new(), at(9), None, installed).unwrap();
+        (
+            shown.on_another_build.is_some(),
+            crate::output::Render::human(&shown),
+        )
+    };
+    assert!(
+        !shown(&mut store, &first).0,
+        "with no run, no fleet runs a build"
+    );
+    let run = up(&mut store, 0);
+    let (apart, text) = shown(&mut store, &first);
+    assert!(apart, "a run no keeper has named a build for");
+    assert!(
+        text.starts_with(&format!(
+            "the installed build {first} is not the run's: lanes and lander still run a build from before runs named theirs; up moves them onto it, and sessions keep running\n"
+        )),
+        "{text}"
+    );
+    let run = Runs::new(&mut store)
+        .move_to_build(&run, &first, || at(1))
+        .unwrap();
+    let (apart, text) = shown(&mut store, &next);
+    assert!(apart);
+    assert!(
+        text.starts_with(&format!(
+            "the installed build {next} is not the run's: lanes and lander still run build {first}; up moves them onto it, and sessions keep running\n"
+        )),
+        "{text}"
+    );
+    assert_eq!(next.to_string().len(), os::BUILD_SHOWN_DIGITS);
+    assert_eq!(
+        shown(&mut store, &first),
+        (false, shown(&mut store, &first).1),
+        "the run's own build"
+    );
+    assert!(
+        shown(&mut store, &first)
+            .1
+            .starts_with("nothing waits on the owner")
+    );
+    Runs::new(&mut store)
+        .move_to_build(&run, &next, || at(2))
+        .unwrap();
+    assert!(!shown(&mut store, &next).0, "once its keeper moved the run");
 }
 
 #[test]

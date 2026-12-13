@@ -8,7 +8,7 @@ use crate::{BUSY_TIMEOUT, Error};
 
 const OPEN_RETRY: Duration = Duration::from_millis(20);
 
-pub const VERSION: i64 = 24;
+pub const VERSION: i64 = 25;
 
 pub const STORE_ID_KEY: &str = "store_id";
 
@@ -637,6 +637,14 @@ END;
 PRAGMA user_version = 24;
 ";
 
+const VERSION_25: &str = "
+ALTER TABLE run ADD COLUMN build TEXT
+  CHECK (build IS NULL OR (length(build) = 64 AND build NOT GLOB '*[^0-9a-f]*'));
+ALTER TABLE run ADD COLUMN build_at INTEGER
+  CHECK ((build IS NULL) = (build_at IS NULL) AND (build_at IS NULL OR build_at >= started_at));
+PRAGMA user_version = 25;
+";
+
 #[cfg(feature = "stores-before-the-unit-rename")]
 pub fn create_before_the_unit_rename(path: &Path, id: Uuid) -> Result<(), Error> {
     let mut conn = Connection::open(path)?;
@@ -678,10 +686,10 @@ fn open_once(path: &Path, id_if_new: Uuid) -> Result<(Connection, Uuid), Error> 
     Ok((conn, id))
 }
 
-const AFTER_VERSION_1: [&str; 23] = [
+const AFTER_VERSION_1: [&str; 24] = [
     VERSION_2, VERSION_3, VERSION_4, VERSION_5, VERSION_6, VERSION_7, VERSION_8, VERSION_9,
     VERSION_10, VERSION_11, VERSION_12, VERSION_13, VERSION_14, VERSION_15, VERSION_16, VERSION_17,
-    VERSION_18, VERSION_19, VERSION_20, VERSION_21, VERSION_22, VERSION_23, VERSION_24,
+    VERSION_18, VERSION_19, VERSION_20, VERSION_21, VERSION_22, VERSION_23, VERSION_24, VERSION_25,
 ];
 
 fn apply_from(tx: &rusqlite::Transaction<'_>, first: i64) -> Result<(), Error> {
@@ -1977,6 +1985,64 @@ mod tests {
                 "INSERT INTO attempt_not_counted (unit, attempt, why, at, build) VALUES (1, 2, 'x', 5, 'ab')"
             )
             .contains("CHECK")
+        );
+    }
+
+    #[test]
+    fn a_file_at_version_24_keeps_its_run_with_no_build_and_a_run_names_a_build_with_its_time() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("state.db");
+        let old = Connection::open(&path).unwrap();
+        old.execute_batch(VERSION_1).unwrap();
+        for version in &super::AFTER_VERSION_1[..23] {
+            old.execute_batch(version).unwrap();
+        }
+        old.execute(
+            "INSERT INTO meta (key, value) VALUES (?1, ?2)",
+            params![STORE_ID_KEY, Uuid::from_u128(7).to_string()],
+        )
+        .unwrap();
+        old.execute(
+            "INSERT INTO run (started_at, upped_at, lanes, grace_ms) VALUES (10, 10, 2, 0)",
+            [],
+        )
+        .unwrap();
+        drop(old);
+        let (conn, _) = open(&path, Uuid::from_u128(8)).unwrap();
+        let kept: (i64, Option<String>, Option<i64>) = conn
+            .query_row("SELECT lanes, build, build_at FROM run", [], |row| {
+                Ok((row.get(0)?, row.get(1)?, row.get(2)?))
+            })
+            .unwrap();
+        assert_eq!(
+            kept,
+            (2, None, None),
+            "a run from before builds were named names none, so the first keeper moves everything once"
+        );
+        let build = "ab".repeat(32);
+        for malformed in [
+            format!("build = '{build}', build_at = NULL"),
+            String::from("build = NULL, build_at = 11"),
+            format!("build = '{build}', build_at = 9"),
+            String::from("build = 'ab12', build_at = 11"),
+            format!("build = '{}', build_at = 11", "AB".repeat(32)),
+        ] {
+            assert!(
+                refused(&conn, &format!("UPDATE run SET {malformed}")).contains("CHECK"),
+                "{malformed}"
+            );
+        }
+        conn.execute("UPDATE run SET build = ?1, build_at = 11", params![build])
+            .unwrap();
+        conn.execute(
+            "UPDATE run SET build = ?1, build_at = 12",
+            params!["cd".repeat(32)],
+        )
+        .unwrap();
+        conn.execute("UPDATE run SET ended_at = 13", []).unwrap();
+        assert!(
+            refused(&conn, &format!("UPDATE run SET build = '{build}'")).contains("start another"),
+            "a closed run keeps the build it ended on"
         );
     }
 }

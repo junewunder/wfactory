@@ -86,9 +86,33 @@ fn members_run(harness: &Harness) {
 fn keep_once(harness: &Harness, on_down: &mut dyn FnMut() -> Result<(), String>) -> Kept {
     let mut store = harness.store();
     let launch = launch_for(harness);
-    Keeper::new(&mut store, &*harness.os, &*harness.clock, &launch)
-        .keep(on_down)
-        .unwrap()
+    Keeper::new(
+        &mut store,
+        &*harness.os,
+        &*harness.clock,
+        &launch,
+        support::first_build(),
+        &support::installed_first_build,
+    )
+    .keep(on_down)
+    .unwrap()
+}
+
+fn keep_on(harness: &Harness, build: &os::Build, installed: &os::Build) -> Kept {
+    let mut store = harness.store();
+    let launch = launch_for(harness);
+    let installed = installed.clone();
+    let file_build = move |_: &std::path::Path| Ok(installed.clone());
+    Keeper::new(
+        &mut store,
+        &*harness.os,
+        &*harness.clock,
+        &launch,
+        build.clone(),
+        &file_build,
+    )
+    .keep(&mut || Ok(()))
+    .unwrap()
 }
 
 fn member_jobs(harness: &Harness, member: &str) -> Vec<jobs::Job> {
@@ -199,7 +223,14 @@ fn stopped_at_grace_end(program: lane::Program) {
     let launch = launch_for(&harness);
     harness.clock.on_sleep(move |now| {
         let mut store = store::Store::open(&db, uuid::Uuid::from_u128(support::STORE_ID)).unwrap();
-        let mut keeper = Keeper::new(&mut store, &*os, &*clock, &launch);
+        let mut keeper = Keeper::new(
+            &mut store,
+            &*os,
+            &*clock,
+            &launch,
+            support::first_build(),
+            &support::installed_first_build,
+        );
         let result = keeper.keep(&mut || Ok(())).unwrap();
         seen.lock().unwrap().push((now, result));
         if now < until + grace {
@@ -470,4 +501,189 @@ fn up_after_down_brings_the_lanes_back_and_the_run_stays_open() {
     );
     let open = Runs::new(&mut harness.store()).open_run().unwrap().unwrap();
     assert_eq!((open.id, open.until), (run.id, None));
+}
+
+const MEMBERS: [&str; 3] = ["lane-1", "lane-2", "lander"];
+
+fn stopped(harness: &Harness) -> usize {
+    let count: i64 = harness
+        .store()
+        .sql()
+        .unwrap()
+        .query_row(
+            "SELECT count(*) FROM transition WHERE machine = 'job' AND event = 'stop'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    usize::try_from(count).unwrap()
+}
+
+fn started(harness: &Harness) -> Vec<usize> {
+    MEMBERS
+        .iter()
+        .map(|member| member_jobs(harness, member).len())
+        .collect()
+}
+
+#[test]
+fn a_keeper_on_another_build_than_the_runs_writes_its_own_and_starts_every_member_again_once() {
+    let harness = Harness::new();
+    members_run(&harness);
+    let (first, next) = (support::first_build(), support::next_build());
+    let run = open_run(
+        &harness,
+        Up {
+            lanes: Some(2),
+            ..Up::default()
+        },
+    );
+    assert_eq!(run.build, None);
+    assert_eq!(keep_on(&harness, &first, &first), Kept::Keeping(run.id));
+    let on_first = Runs::new(&mut harness.store()).get(run.id).unwrap();
+    assert!(on_first.on_build(&first), "{:?}", on_first.build);
+    assert_eq!(started(&harness), [1, 1, 1]);
+    harness.clock.advance(SignedDuration::from_mins(1));
+    keep_on(&harness, &first, &first);
+    assert_eq!(
+        (started(&harness), stopped(&harness)),
+        (vec![1, 1, 1], 0),
+        "a keeper on the run's build restarts nothing"
+    );
+    assert_eq!(
+        Runs::new(&mut harness.store()).get(run.id).unwrap().build,
+        on_first.build,
+        "and keeps the time the build took charge"
+    );
+    for moved in 1..=2 {
+        let (to, from) = if moved == 1 {
+            (&next, &first)
+        } else {
+            (&first, &next)
+        };
+        harness.clock.advance(SignedDuration::from_mins(1));
+        let moved_at = harness.clock.now();
+        keep_on(&harness, to, to);
+        let on_to = Runs::new(&mut harness.store()).get(run.id).unwrap();
+        assert_eq!(
+            on_to.build,
+            Some(tracker::RunBuild {
+                build: to.clone(),
+                since: moved_at
+            }),
+            "the keeper on {to} writes its build over {from}'s"
+        );
+        assert_eq!(stopped(&harness), 3 * moved, "every member is stopped");
+        for member in MEMBERS {
+            assert_eq!(
+                member_jobs(&harness, member).pop().unwrap().state,
+                machines::job::State::Stopping,
+                "{member}"
+            );
+        }
+        harness.clock.advance(SignedDuration::from_secs(2));
+        keep_on(&harness, to, to);
+        assert_eq!(
+            (started(&harness), stopped(&harness)),
+            (vec![moved, moved, moved], 3 * moved),
+            "a member still stopping is neither stopped again nor started beside"
+        );
+        for member in MEMBERS {
+            let stopping = member_jobs(&harness, member).pop().unwrap();
+            harness
+                .os
+                .set(&stopping.name, ended(How::Signaled { signal: 15 }));
+        }
+        harness.clock.advance(SignedDuration::from_secs(2));
+        keep_on(&harness, to, to);
+        assert_eq!(
+            started(&harness),
+            [moved + 1, moved + 1, moved + 1],
+            "each member is started again once it stopped"
+        );
+        for member in MEMBERS {
+            let stopped = member_jobs(&harness, member)
+                .into_iter()
+                .nth_back(1)
+                .unwrap();
+            assert_eq!(
+                stopped.ending.map(|ending| ending.ended),
+                Some(jobs::Ended::Stopped),
+                "{member}"
+            );
+        }
+        harness.clock.advance(SignedDuration::from_secs(2));
+        keep_on(&harness, to, to);
+        assert_eq!(
+            (started(&harness), stopped(&harness)),
+            (vec![moved + 1, moved + 1, moved + 1], 3 * moved),
+            "a member started on the run's build is not moved again"
+        );
+    }
+    let run = Runs::new(&mut harness.store()).get(run.id).unwrap();
+    assert!(
+        run.left_down.is_empty(),
+        "two moves within minutes are not deaths: {:?}",
+        run.left_down
+    );
+}
+
+#[test]
+fn a_keeper_about_to_start_a_member_from_a_file_of_another_build_starts_nothing_and_says_so() {
+    let harness = Harness::new();
+    members_run(&harness);
+    let (first, next) = (support::first_build(), support::next_build());
+    let run = open_run(
+        &harness,
+        Up {
+            lanes: Some(2),
+            ..Up::default()
+        },
+    );
+    keep_on(&harness, &first, &first);
+    assert_eq!(started(&harness), [1, 1, 1]);
+    harness.clock.advance(SignedDuration::from_mins(1));
+    assert_eq!(
+        keep_on(&harness, &first, &next),
+        Kept::Keeping(run.id),
+        "with nothing to start, the file is not read"
+    );
+    let lane = member_jobs(&harness, "lane-1").pop().unwrap();
+    harness
+        .os
+        .set(&lane.name, ended(How::Signaled { signal: 9 }));
+    harness.clock.advance(SignedDuration::from_mins(1));
+    assert_eq!(
+        keep_on(&harness, &first, &next),
+        Kept::AnotherBuildInstalled {
+            run: run.id,
+            file: std::path::PathBuf::from("member"),
+            installed: next.clone(),
+        }
+    );
+    assert_eq!(
+        started(&harness),
+        [1, 1, 1],
+        "nothing is started from a build the keeper is not"
+    );
+    assert_eq!(stopped(&harness), 0);
+    harness.clock.advance(SignedDuration::from_secs(5));
+    assert_eq!(keep_on(&harness, &next, &next), Kept::Keeping(run.id));
+    assert_eq!(
+        started(&harness),
+        [2, 1, 1],
+        "the keeper on the installed build starts the dead lane"
+    );
+    assert_eq!(
+        stopped(&harness),
+        2,
+        "and moves the lane and lander still on the old build"
+    );
+    harness.clock.advance(SignedDuration::from_secs(2));
+    keep_on(&harness, &next, &next);
+    assert_eq!(
+        (started(&harness), stopped(&harness)),
+        (vec![2, 1, 1], 2),
+        "the lane started in the round the run moved is on its build and is not moved"
+    );
 }

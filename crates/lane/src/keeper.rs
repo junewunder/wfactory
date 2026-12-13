@@ -1,4 +1,5 @@
 use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
 
 use jiff::{SignedDuration, Timestamp};
 use jobs::{Ended, Job, Jobs, Request};
@@ -15,6 +16,7 @@ pub const KEEPER_ACTOR: &str = "keeper";
 pub const DIES_FAST_WITHIN: SignedDuration = SignedDuration::from_mins(10);
 pub const FAST_DEATHS_TO_LEAVE_DOWN: usize = 2;
 pub const LANDER_SEAT: u32 = 0;
+pub const NO_LONGER_WANTED: &str = "the run no longer wants it";
 pub const STOPPED_AT_STOP_TIME: &str = "the run reached its stop time and its grace period ran out, so the keeper stopped this attempt's work";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -86,12 +88,15 @@ impl std::fmt::Display for MemberTag {
 }
 
 pub type Launch<'a> = &'a dyn Fn(Member, &Run) -> Request;
+pub type FileBuild<'a> = &'a dyn Fn(&Path) -> Result<os::Build, os::BuildUnread>;
 
 pub struct Keeper<'a> {
     store: &'a mut Store,
     os: &'a dyn Os,
     clock: &'a dyn Clock,
     launch: Launch<'a>,
+    build: os::Build,
+    file_build: FileBuild<'a>,
     grace: Option<(RunId, Timestamp, Stopwatch)>,
 }
 
@@ -100,6 +105,11 @@ pub enum Kept {
     NoRun,
     Keeping(RunId),
     Closed(RunId),
+    AnotherBuildInstalled {
+        run: RunId,
+        file: PathBuf,
+        installed: os::Build,
+    },
 }
 
 #[derive(Debug, Clone, Default)]
@@ -154,12 +164,16 @@ impl<'a> Keeper<'a> {
         os: &'a dyn Os,
         clock: &'a dyn Clock,
         launch: Launch<'a>,
+        build: os::Build,
+        file_build: FileBuild<'a>,
     ) -> Keeper<'a> {
         Keeper {
             store,
             os,
             clock,
             launch,
+            build,
+            file_build,
             grace: None,
         }
     }
@@ -194,7 +208,13 @@ impl<'a> Keeper<'a> {
         let span = tracing::info_span!("keeper", run = run.id.0);
         let _entered = span.enter();
         let now = self.clock.now();
+        let run = if run.on_build(&self.build) {
+            run
+        } else {
+            Runs::new(self.store).move_to_build(&run, &self.build, || now)?
+        };
         let mut seen = self.members(&run, now)?;
+        self.move_members(&run, &mut seen, now)?;
         for (member, found) in &seen {
             if !found.alive() {
                 let clock = self.clock;
@@ -214,7 +234,9 @@ impl<'a> Keeper<'a> {
             let member = Member::Lane(lane);
             let wanted = !run.left_down.contains_key(&lane)
                 && (held.contains_key(&lane) || (!run.past_until(now) && lane <= run.lanes));
-            self.bring_up(&run, member, wanted, &mut seen, now)?;
+            if let Some(ended) = self.bring_up(&run, member, wanted, &mut seen, now)? {
+                return Ok(ended);
+            }
         }
         let lanes_alive = seen
             .iter()
@@ -225,10 +247,12 @@ impl<'a> Keeper<'a> {
         let lander = seen.entry(Member::Lander).or_default().clone();
         if lander.alive() && !lander_wanted {
             if let Some(job) = lander.latest() {
-                self.stop_member(&run, Member::Lander, job, now)?;
+                self.stop_member(&run, Member::Lander, job, NO_LONGER_WANTED, now)?;
             }
-        } else {
-            self.bring_up(&run, Member::Lander, lander_wanted, &mut seen, now)?;
+        } else if let Some(ended) =
+            self.bring_up(&run, Member::Lander, lander_wanted, &mut seen, now)?
+        {
+            return Ok(ended);
         }
         let anything_alive = seen.values().any(Seen::alive);
         if run.past_until(now) && !anything_alive && !lander_wanted {
@@ -318,30 +342,54 @@ impl<'a> Keeper<'a> {
         Ok(())
     }
 
+    fn move_members(
+        &mut self,
+        run: &Run,
+        seen: &mut BTreeMap<Member, Seen>,
+        now: Timestamp,
+    ) -> Result<(), Error> {
+        let Some(since) = run.build.as_ref().map(|build| build.since) else {
+            return Ok(());
+        };
+        let why = format!(
+            "it was started before the run moved to build {} at {since}, so it is started again from that build; its sessions keep running",
+            self.build
+        );
+        for (member, found) in seen.iter_mut() {
+            let Some(job) = found.jobs.last_mut() else {
+                continue;
+            };
+            if job.state.is_final() || job.launched_at >= since {
+                continue;
+            }
+            if let Some(stopped) = self.stop_member(run, *member, job, &why, now)? {
+                *job = stopped;
+            }
+        }
+        Ok(())
+    }
+
     fn stop_member(
         &mut self,
         run: &Run,
         member: Member,
         job: &Job,
+        why: &str,
         now: Timestamp,
-    ) -> Result<(), Error> {
+    ) -> Result<Option<Job>, Error> {
         if job.state == machines::job::State::Stopping {
-            return Ok(());
+            return Ok(None);
         }
-        Jobs::new(self.store, self.os).stop(
-            job.id,
-            KEEPER_ACTOR,
-            "the run no longer wants it",
-            now,
-        )?;
+        let stopped = Jobs::new(self.store, self.os).stop(job.id, KEEPER_ACTOR, why, now)?;
         tracing::info!(
             name: "keeper.stopped",
             run = run.id.0,
             member = %member,
             job = job.id.0,
+            why,
             "keeper.stopped"
         );
-        Ok(())
+        Ok(Some(stopped))
     }
 
     fn bring_up(
@@ -351,10 +399,10 @@ impl<'a> Keeper<'a> {
         wanted: bool,
         seen: &mut BTreeMap<Member, Seen>,
         now: Timestamp,
-    ) -> Result<(), Error> {
+    ) -> Result<Option<Kept>, Error> {
         let found = seen.entry(member).or_default();
         if !wanted || found.alive() {
-            return Ok(());
+            return Ok(None);
         }
         let deaths = found.fast_deaths(run.upped_at);
         if deaths.len() >= FAST_DEATHS_TO_LEAVE_DOWN {
@@ -370,7 +418,7 @@ impl<'a> Keeper<'a> {
                 hows.join(", ")
             );
             Runs::new(self.store).leave_down(run.id, member.seat(), &why, || self.clock.now())?;
-            return Ok(());
+            return Ok(None);
         }
         let start = u32::try_from(found.jobs.len()).unwrap_or(u32::MAX) + 1;
         let tag = MemberTag {
@@ -382,6 +430,25 @@ impl<'a> Keeper<'a> {
             tag: Some(tag.to_string()),
             ..(self.launch)(member, run)
         };
+        let file = PathBuf::from(request.command.first().map_or("", String::as_str));
+        let installed = (self.file_build)(&file)?;
+        if installed != self.build {
+            tracing::warn!(
+                name: "keeper.another_build_installed",
+                run = run.id.0,
+                member = %member,
+                file = %file.display(),
+                installed = %installed,
+                build = %self.build,
+                "keeper.another_build_installed: the file it would start is build {installed} and this keeper is build {}, so it starts nothing and ends, and the keeper started in its place moves the run onto the installed build",
+                self.build
+            );
+            return Ok(Some(Kept::AnotherBuildInstalled {
+                run: run.id,
+                file,
+                installed,
+            }));
+        }
         std::fs::create_dir_all(&request.output_dir).map_err(|source| Error::Io {
             what: "create",
             path: request.output_dir.clone(),
@@ -397,7 +464,7 @@ impl<'a> Keeper<'a> {
             "keeper.started"
         );
         found.jobs.push(job);
-        Ok(())
+        Ok(None)
     }
 }
 

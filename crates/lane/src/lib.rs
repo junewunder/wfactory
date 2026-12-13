@@ -82,8 +82,8 @@ pub use crate::issues::{
 };
 pub use crate::journal::BUILD_NOT_NAMED;
 pub use crate::keeper::{
-    DIES_FAST_WITHIN, FAST_DEATHS_TO_LEAVE_DOWN, KEEPER_ACTOR, Keeper, Kept, LANDER_SEAT, Launch,
-    Member, MemberTag, STOPPED_AT_STOP_TIME,
+    DIES_FAST_WITHIN, FAST_DEATHS_TO_LEAVE_DOWN, FileBuild, KEEPER_ACTOR, Keeper, Kept,
+    LANDER_SEAT, Launch, Member, MemberTag, STOPPED_AT_STOP_TIME,
 };
 pub use crate::keyed::{HOME_PREFIX, KEY_ENCODING, KEYED_DIR, KEYED_TREE, Keyed};
 pub use crate::land::{LAND_ROUNDS, Landed, MOVED_WITHOUT_LANDING_CHECK, Refusal};
