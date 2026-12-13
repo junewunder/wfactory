@@ -96,6 +96,8 @@ fn a_hanging_systemd_run_is_an_unreachable_start() {
         output: dir.path().join("out"),
         memory_max: None,
         memory_needed: None,
+        memory_earlier_peak: None,
+        launched_at: jiff::Timestamp::UNIX_EPOCH,
         slots: Vec::new(),
         stop_timeout: Duration::from_secs(1),
         time_limit: None,

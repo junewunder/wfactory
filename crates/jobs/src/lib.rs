@@ -244,6 +244,8 @@ impl<'a> Jobs<'a> {
             output,
             memory_max: request.memory_max,
             memory_needed: request.memory_needed,
+            memory_earlier_peak: None,
+            launched_at: now,
             slots: request.slots.clone(),
             stop_timeout: request.stop_timeout,
             time_limit: request
