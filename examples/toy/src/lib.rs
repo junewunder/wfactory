@@ -208,18 +208,24 @@ pub fn test_module(name: &str) -> String {
     format!("tests.test_{name}")
 }
 
-pub fn reads_of(name: &str) -> [String; 3] {
+pub fn reads_of(name: &str) -> [String; 4] {
     [
         String::from("src/toy/__init__.py"),
+        String::from("src/toy/_*.py"),
         format!("src/toy/{name}.py"),
         format!("tests/test_{name}.py"),
     ]
 }
 
 pub fn landing_test_modules(tree: &Path) -> Result<Vec<String>, Error> {
+    landing_test_modules_among(tree, &[])
+}
+
+pub fn landing_test_modules_among(tree: &Path, among: &[String]) -> Result<Vec<String>, Error> {
     let mut names: Vec<String> = function_files(tree)?
         .into_iter()
         .filter(FunctionFile::is_written)
+        .filter(|file| among.is_empty() || among.contains(&file.name))
         .map(|file| file.name)
         .collect();
     names.sort();
@@ -227,6 +233,49 @@ pub fn landing_test_modules(tree: &Path) -> Result<Vec<String>, Error> {
 }
 
 pub const LANDING_TESTS_BIN: &str = "toy-landing-tests";
+
+pub const SCOPES_ENV: &str = "TOY_SCOPES";
+pub const SHARED_CHANGE: &str = "shared-change";
+pub const GATED_BY_TESTS: &str = "gated-by-tests";
+pub const SHARED_PATTERNS: [&str; 4] = [
+    "src/toy/__init__.py",
+    "src/toy/_*.py",
+    "tests/**",
+    ".gitignore",
+];
+pub const COMPILES_CHECK: &str = "compiles";
+pub const LANDED_ON_THE_TIP: &str =
+    "The shared change this function needed has landed on origin/main";
+
+pub fn function_file(name: &str) -> String {
+    format!("src/toy/{name}.py")
+}
+
+pub fn changed_between(tree: &Path, base: &str, commit: &str) -> Result<Vec<String>, Error> {
+    let listed = git_output(
+        tree,
+        &[
+            "diff",
+            "--name-only",
+            "--no-renames",
+            &format!("{base}...{commit}"),
+        ],
+    )?;
+    Ok(listed.lines().map(String::from).collect())
+}
+
+pub fn scope_of(unit: &wf::Unit) -> String {
+    unit.payload
+        .get("function")
+        .and_then(wf::Value::as_str)
+        .map_or_else(|| String::from(wf::SHARED_SCOPE), String::from)
+}
+
+pub fn compiles_command() -> Vec<String> {
+    ["python3", "-m", "compileall", "-q", "src", "tests"]
+        .map(String::from)
+        .to_vec()
+}
 
 pub fn inputs_for(name: &str, work_tree: &Path) -> Result<String, Error> {
     let test_file = format!("tests/test_{name}.py");

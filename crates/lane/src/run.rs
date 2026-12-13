@@ -71,16 +71,24 @@ pub fn settle_of(ended: &Result<Outcome, Stop>) -> Settle {
         ) => Settle::Escalate {
             reason: stop.to_string(),
         },
-        Err(stop @ Stop::Broken(Error::StartMissing { .. } | Error::TreesMixed { .. })) => {
-            Settle::Escalate {
-                reason: stop.to_string(),
-            }
-        }
-        Err(stop @ (Stop::Broken(_) | Stop::CalledOff { .. } | Stop::FromAnotherBuild { .. })) => {
-            Settle::Release {
-                reason: stop.to_string(),
-            }
-        }
+        Err(
+            stop @ Stop::Broken(
+                Error::StartMissing { .. }
+                | Error::TreesMixed { .. }
+                | Error::UnknownScope { .. }
+                | Error::LandsThroughItsScope { .. },
+            ),
+        ) => Settle::Escalate {
+            reason: stop.to_string(),
+        },
+        Err(
+            stop @ (Stop::Broken(_)
+            | Stop::CalledOff { .. }
+            | Stop::OutsideScope { .. }
+            | Stop::FromAnotherBuild { .. }),
+        ) => Settle::Release {
+            reason: stop.to_string(),
+        },
     }
 }
 
@@ -126,6 +134,7 @@ impl Settled {
             Err(Stop::ChildRefused { .. }) => "child_refused",
             Err(Stop::FenceLost { .. }) => "fence_lost",
             Err(Stop::FenceLetGo { .. }) => "fence_let_go",
+            Err(Stop::OutsideScope { .. }) => "outside_scope",
         }
     }
 }
@@ -600,6 +609,25 @@ mod tests {
                 Settle::Escalate {
                     reason: text(
                         "the program diverged from its journal: step 1 diverged from the journal: the journal has session {}, the program asked for check {}",
+                    ),
+                },
+            ),
+            (
+                Err(Stop::OutsideScope {
+                    scope: text("zelda"),
+                    why: text("changed files outside the scope zelda: src/lib.rs"),
+                }),
+                Settle::Release {
+                    reason: text("changed files outside the scope zelda: src/lib.rs"),
+                },
+            ),
+            (
+                Err(Stop::Broken(Error::LandsThroughItsScope {
+                    called: "cx.land",
+                })),
+                Settle::Escalate {
+                    reason: text(
+                        "a factory with scopes lands each unit through its scope's lander: call cx.hand_off, not cx.land, under a claim",
                     ),
                 },
             ),

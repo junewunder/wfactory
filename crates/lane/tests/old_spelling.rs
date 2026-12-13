@@ -111,7 +111,13 @@ fn a_lander_refuses_to_start_while_a_branch_has_the_old_name() {
     store_and_checkout_from_before_the_rename(&harness);
     let mut store = harness.store();
     let mut setup = harness.setup(&mut store, &harness.worker);
-    let refused = lane::land_queue(&mut setup, lane::serial, Mode::Once).unwrap_err();
+    let refused = lane::land_queue(
+        &mut setup,
+        lane::serial,
+        &lane::LanderOf::Branch,
+        Mode::Once,
+    )
+    .unwrap_err();
     assert!(
         refused
             .to_string()

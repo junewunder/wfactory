@@ -243,6 +243,7 @@ impl Harness {
             between_polls: None,
             kind: None,
             taken_by: None,
+            scopes: None,
         }
     }
 

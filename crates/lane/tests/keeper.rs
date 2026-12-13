@@ -115,6 +115,27 @@ fn keep_on(harness: &Harness, build: &os::Build, installed: &os::Build) -> Kept 
     .unwrap()
 }
 
+fn keep_with_file_unread(harness: &Harness) -> Kept {
+    let mut store = harness.store();
+    let launch = launch_for(harness);
+    let unread = |file: &std::path::Path| {
+        Err(os::BuildUnread {
+            path: file.to_path_buf(),
+            why: String::from("No such file or directory (os error 2)"),
+        })
+    };
+    Keeper::new(
+        &mut store,
+        &*harness.os,
+        &*harness.clock,
+        &launch,
+        support::first_build(),
+        &unread,
+    )
+    .keep(&mut || Ok(()))
+    .unwrap()
+}
+
 fn member_jobs(harness: &Harness, member: &str) -> Vec<jobs::Job> {
     let mut store = harness.store();
     jobs::Jobs::new(&mut store, &*harness.os)
@@ -685,5 +706,118 @@ fn a_keeper_about_to_start_a_member_from_a_file_of_another_build_starts_nothing_
         (started(&harness), stopped(&harness)),
         (vec![2, 1, 1], 2),
         "the lane started in the round the run moved is on its build and is not moved"
+    );
+}
+
+fn a_file_unread_at_the_stop_time(lander_alive: bool) {
+    let harness = Harness::new();
+    harness.os.on_stop(|_| None);
+    members_run(&harness);
+    let first = support::first_build();
+    let unit = add(&harness, "unit");
+    let run = open_run(
+        &harness,
+        Up {
+            lanes: Some(1),
+            until: StopTime::At(harness.clock.now() + SignedDuration::from_hours(1)),
+            ..Up::default()
+        },
+    );
+    keep_on(&harness, &first, &first);
+    let claimed = Tracker::new(&mut harness.store())
+        .claim(LANE, support::TTL, harness.clock.now())
+        .unwrap()
+        .unwrap();
+    assert_eq!(claimed.unit.id, unit);
+    let lane = member_jobs(&harness, "lane-1").pop().unwrap();
+    harness
+        .os
+        .set(&lane.name, ended(How::Signaled { signal: 9 }));
+    if !lander_alive {
+        let lander = member_jobs(&harness, "lander").pop().unwrap();
+        harness.os.set(&lander.name, exited(0));
+    }
+    harness.clock.advance(SignedDuration::from_hours(2));
+    let kept = keep_with_file_unread(&harness);
+    let run = Runs::new(&mut harness.store()).get(run.id).unwrap();
+    let why = &run.left_down[&1].why;
+    assert!(
+        why.contains("cannot read member to learn its build (No such file or directory")
+            && why.contains("Install the factory, then run up again"),
+        "{why}"
+    );
+    assert_eq!(
+        member_jobs(&harness, "lane-1").len(),
+        1,
+        "nothing unread is started"
+    );
+    let lander = member_jobs(&harness, "lander").pop().unwrap();
+    if lander_alive {
+        assert_eq!(kept, Kept::Keeping(run.id));
+        assert_eq!(
+            lander.state,
+            machines::job::State::Stopping,
+            "the lander past the stop time is stopped in the same round"
+        );
+    } else {
+        assert_eq!(
+            kept,
+            Kept::Closed(run.id),
+            "the run past its stop time closes in the same round"
+        );
+    }
+}
+
+#[test]
+fn a_member_whose_file_cannot_be_read_is_left_down_saying_why_and_the_round_stops_the_lander() {
+    a_file_unread_at_the_stop_time(true);
+}
+
+#[test]
+fn a_member_whose_file_cannot_be_read_is_left_down_saying_why_and_the_round_closes_the_run() {
+    a_file_unread_at_the_stop_time(false);
+}
+
+#[test]
+fn deaths_before_the_run_moved_to_a_build_do_not_count_against_it() {
+    let harness = Harness::new();
+    members_run(&harness);
+    let (first, next) = (support::first_build(), support::next_build());
+    let run = open_run(
+        &harness,
+        Up {
+            lanes: Some(1),
+            ..Up::default()
+        },
+    );
+    keep_on(&harness, &first, &first);
+    let kill_lane = |harness: &Harness| {
+        let lane = member_jobs(harness, "lane-1").pop().unwrap();
+        harness
+            .os
+            .set(&lane.name, ended(How::Signaled { signal: 9 }));
+        harness.clock.advance(SignedDuration::from_mins(1));
+    };
+    kill_lane(&harness);
+    keep_on(&harness, &first, &first);
+    assert_eq!(member_jobs(&harness, "lane-1").len(), 2);
+    kill_lane(&harness);
+    keep_on(&harness, &next, &next);
+    assert_eq!(
+        member_jobs(&harness, "lane-1").len(),
+        3,
+        "two quick deaths on the build before do not leave the lane down on the one after"
+    );
+    kill_lane(&harness);
+    keep_on(&harness, &next, &next);
+    assert_eq!(member_jobs(&harness, "lane-1").len(), 4);
+    kill_lane(&harness);
+    keep_on(&harness, &next, &next);
+    assert_eq!(member_jobs(&harness, "lane-1").len(), 4);
+    let run = Runs::new(&mut harness.store()).get(run.id).unwrap();
+    assert!(
+        run.left_down[&1].why.contains("lane-1 died 2 times within"),
+        "{:?}",
+        run.left_down
     );
 }

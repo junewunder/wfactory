@@ -302,6 +302,8 @@ pub(crate) struct CheckRecord {
     pub(crate) diffed_from: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) key: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(crate) outside: Vec<String>,
 }
 
 impl CheckRecord {
@@ -320,6 +322,7 @@ impl CheckRecord {
             output_tail: None,
             diffed_from: None,
             key,
+            outside: Vec::new(),
         }
     }
 }
@@ -394,7 +397,7 @@ impl Cx<'_> {
         })
     }
 
-    fn check_what_changed(
+    pub(crate) fn check_what_changed(
         &mut self,
         workspace: &Workspace,
         candidate: &Candidate,
@@ -632,6 +635,7 @@ fn judge_changes(may_change: &MayChange, changed: &[String]) -> CheckRecord {
             reused_from: None,
             output_tail: None,
             diffed_from: None,
+            outside: Vec::new(),
             key: None,
         };
     }
@@ -655,6 +659,7 @@ fn judge_changes(may_change: &MayChange, changed: &[String]) -> CheckRecord {
         output_tail: Some(listed),
         diffed_from: None,
         key: None,
+        outside: outside.iter().map(|path| String::from(*path)).collect(),
     }
 }
 

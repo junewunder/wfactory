@@ -2,12 +2,14 @@
 
 mod added;
 mod blocked;
+mod branch_turns;
 mod branches;
 mod checks;
 mod children;
 mod error;
 mod fences;
 mod labels;
+mod lander_takes;
 mod lane_waits;
 mod needs;
 mod news;
@@ -16,6 +18,7 @@ mod probes;
 mod questions;
 mod runs;
 mod schedule;
+mod scope_seats;
 mod take_unit;
 mod types;
 mod waits;
@@ -30,10 +33,12 @@ use serde_json::{Value, json};
 use store::{Change, Store};
 
 use crate::labels::set_labels;
+use crate::lander_takes::TAKES;
 use crate::needs::{CLAIMABLE, WAITING_ON_BROKEN_BASE};
 use crate::waits::{moving_without_the_owner, waiting_taken};
 
 pub use crate::blocked::{Above, Blocker, StuckUnit, WaitGraph, WaitsBy, stuck_units};
+pub use crate::branch_turns::{BranchTurns, Turn, TurnAsked, TurnId};
 pub use crate::branches::{
     BRANCH_PREFIX, KEY_CLASHING_WITH_STORE_UNITS, STORE_UNIT_WORD, branch_from_key,
     branch_in_store, branch_of, branch_owners, branch_tag,
@@ -44,12 +49,13 @@ pub use crate::children::{
 };
 pub use crate::error::Error;
 pub use crate::fences::{Fence, FencePullRequest, NewFence, fence_of};
+pub use crate::lander_takes::{LanderTakes, scopes_to_land};
 pub use crate::lane_waits::{
     LaneWait, LaneWaitId, LaneWaits, RoomWait, WaitsOn, open_lane_waits, pauses_started,
 };
 pub use crate::news::{
-    BrokenAt, Cursor, LONG_WAIT, LandedUnit, News, NewsItem, NewsKind, SETTLED_AFTER, Tier,
-    broken_branch, failing_checks, landed_since, last_run_start, news,
+    BrokenAt, Cursor, LANDER_SEAT, LONG_WAIT, LandedUnit, News, NewsItem, NewsKind, SETTLED_AFTER,
+    Tier, broken_branch, failing_checks, landed_since, last_run_start, news,
 };
 pub use crate::outside::Outside;
 pub use crate::probes::{
@@ -68,6 +74,7 @@ pub use crate::runs::{
 pub use crate::schedule::{
     Every, SCHEDULE_NAME_RULE, Schedule, ScheduleRow, TakenRun, is_schedule_name,
 };
+pub use crate::scope_seats::{SCOPE_SEATS_FROM, SHARED_SCOPE, ScopeSeats, lander_holder};
 pub use crate::take_unit::NotTaken;
 pub use crate::types::{
     Answer, AskedBy, Asking, Candidate, CandidateId, Claim, EVERY_LABEL, Ensured, HandOff,
@@ -499,8 +506,8 @@ impl<'store> Tracker<'store> {
         let mut change = self.begin()?;
         let (unit, holder) = fenced(change.sql(), id, attempt)?;
         change.sql().execute(
-            "INSERT INTO candidate (unit, attempt, commit_sha, base, handed_at, checked, checks)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+            "INSERT INTO candidate (unit, attempt, commit_sha, base, handed_at, checked, checks, scope)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
             params![
                 unit.id.0,
                 attempt,
@@ -508,7 +515,8 @@ impl<'store> Tracker<'store> {
                 hand_off.base,
                 now.as_millisecond(),
                 hand_off.checked.to_string(),
-                hand_off.checks.to_string()
+                hand_off.checks.to_string(),
+                hand_off.scope
             ],
         )?;
         let candidate = CandidateId(change.sql().last_insert_rowid());
@@ -526,16 +534,26 @@ impl<'store> Tracker<'store> {
         Ok((unit, candidate))
     }
 
-    pub fn take(&mut self, now: Timestamp, tip: Option<&str>) -> Result<Option<Taken>, Error> {
+    pub fn take(
+        &mut self,
+        now: Timestamp,
+        tip: Option<&str>,
+        takes: &LanderTakes,
+    ) -> Result<Option<Taken>, Error> {
         let mut change = self.begin()?;
+        let takes = takes.params();
+        let mut values = takes.named().to_vec();
+        values.push((":tip", &tip));
         let next: Option<(i64, i64, i64)> = change
             .sql()
             .query_row(
-                "SELECT unit.id, unit.attempt, candidate.id FROM unit JOIN candidate ON candidate.id = unit.candidate
-                 WHERE unit.state = 'ready_to_land'
-                   AND (candidate.broken_base IS NULL OR (?1 IS NOT NULL AND candidate.broken_base != ?1))
-                 ORDER BY candidate.id LIMIT 1",
-                params![tip],
+                &format!(
+                    "SELECT unit.id, unit.attempt, candidate.id FROM unit JOIN candidate ON candidate.id = unit.candidate
+                     WHERE unit.state = 'ready_to_land' AND {TAKES}
+                       AND (candidate.broken_base IS NULL OR (:tip IS NOT NULL AND candidate.broken_base != :tip))
+                     ORDER BY candidate.id LIMIT 1"
+                ),
+                values.as_slice(),
                 |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
             )
             .optional()?;
@@ -563,13 +581,16 @@ impl<'store> Tracker<'store> {
         Ok(Some(Taken { unit, candidate }))
     }
 
-    pub fn landing(&self) -> Result<Vec<Taken>, Error> {
+    pub fn landing(&self, takes: &LanderTakes) -> Result<Vec<Taken>, Error> {
         let conn = self.store.sql()?;
+        let takes = takes.params();
         let rows: Vec<UnitRow> = conn
             .prepare(&format!(
-                "SELECT {UNIT_COLUMNS} FROM unit WHERE state IN ('landing', 'recalling') ORDER BY candidate"
+                "SELECT {UNIT_COLUMNS} FROM unit WHERE state IN ('landing', 'recalling')
+                   AND candidate IN (SELECT candidate.id FROM candidate WHERE {TAKES})
+                 ORDER BY candidate"
             ))?
-            .query_map([], UnitRow::read)?
+            .query_map(takes.named().as_slice(), UnitRow::read)?
             .collect::<Result<_, _>>()?;
         rows.into_iter()
             .map(|row| {
@@ -752,16 +773,17 @@ impl<'store> Tracker<'store> {
         Ok(unit)
     }
 
-    pub fn broken_bases_waiting(&self) -> Result<Vec<String>, Error> {
+    pub fn broken_bases_waiting(&self, takes: &LanderTakes) -> Result<Vec<String>, Error> {
+        let takes = takes.params();
         let bases = self
             .store
             .sql()?
-            .prepare(
+            .prepare(&format!(
                 "SELECT DISTINCT candidate.broken_base FROM unit JOIN candidate ON candidate.id = unit.candidate
-                 WHERE unit.state = 'ready_to_land' AND candidate.broken_base IS NOT NULL
-                 ORDER BY candidate.broken_base",
-            )?
-            .query_map([], |row| row.get(0))?
+                 WHERE unit.state = 'ready_to_land' AND candidate.broken_base IS NOT NULL AND {TAKES}
+                 ORDER BY candidate.broken_base"
+            ))?
+            .query_map(takes.named().as_slice(), |row| row.get(0))?
             .collect::<Result<_, _>>()?;
         Ok(bases)
     }
@@ -1228,7 +1250,7 @@ const CANDIDATE: &str = "candidate";
 const UNIT_COLUMNS: &str = "id, title, body, kind, state, attempt, holder, lease_until, created_at, refusals, candidate, starts_from, payload, key, priority,
   (SELECT json_group_array(name) FROM (SELECT name FROM label WHERE label.unit = unit.id ORDER BY name))";
 
-const CANDIDATE_COLUMNS: &str = "id, unit, attempt, commit_sha, base, handed_at, checked, checks, refusal, landed, put_backs, steps_from, broken_base";
+const CANDIDATE_COLUMNS: &str = "id, unit, attempt, commit_sha, base, handed_at, checked, checks, refusal, landed, put_backs, steps_from, broken_base, scope";
 
 pub fn load_candidate(conn: &Connection, id: CandidateId) -> Result<Candidate, Error> {
     conn.query_row(
@@ -1255,6 +1277,7 @@ struct CandidateRow {
     put_backs: i64,
     steps_from: Option<i64>,
     broken_base: Option<String>,
+    scope: Option<String>,
 }
 
 impl CandidateRow {
@@ -1273,6 +1296,7 @@ impl CandidateRow {
             put_backs: row.get(10)?,
             steps_from: row.get(11)?,
             broken_base: row.get(12)?,
+            scope: row.get(13)?,
         })
     }
 
@@ -1298,6 +1322,7 @@ impl CandidateRow {
             base: self.base,
             landed: self.landed,
             broken_base: self.broken_base,
+            scope: self.scope,
         })
     }
 }

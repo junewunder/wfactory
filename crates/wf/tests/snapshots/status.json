@@ -73,6 +73,7 @@
       "since": "2027-01-15T08:00:00Z"
     }
   },
+  "unit_scopes": [],
   "lanes": [
     {
       "lane": "lane-1",
@@ -95,6 +96,18 @@
     "since": null,
     "left_down": null
   },
+  "scope_landers": [],
+  "branch": "main",
+  "turns": [
+    {
+      "lander": "lander",
+      "unit": 9,
+      "title": "land the release",
+      "alone": true,
+      "holds": true,
+      "since": "2027-01-15T08:00:09Z"
+    }
+  ],
   "owner_sessions": [],
   "waits": {
     "needs": [
@@ -187,7 +200,7 @@
     "landing": 0,
     "parked": 0,
     "queued": 2,
-    "ready_to_land": 1,
+    "ready_to_land": 2,
     "recalling": 0,
     "stuck": 1,
     "waiting": 2

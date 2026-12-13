@@ -39,7 +39,7 @@ pub enum FactoryCommand {
     Lane(LaneArgs),
     #[command(
         about = "Land what the lanes hand off: resume a landing in flight, then take the oldest candidate, rebase it, run its landing checks and push it",
-        after_help = "Run it inside the factory's git checkout, beside the lanes. One lander runs per branch. It stops only when killed, or with --once or --until-empty; started again it picks up the landing it was in. Prints one line per candidate it settles."
+        after_help = "Run it inside the factory's git checkout, beside the lanes. One lander runs per branch, or in a factory with scopes one per branch and scope, and a landing waits its turn on the branch: a unit scope's beside other unit scopes', the shared scope's alone. It stops only when killed, or with --once or --until-empty; started again it picks up the landing it was in. Prints one line per candidate it settles."
     )]
     Lander(LanderArgs),
     #[command(
@@ -234,6 +234,11 @@ pub struct LanderArgs {
     pub until_empty: bool,
     #[arg(long, default_value = "5s", value_parser = parse_duration, help = "How long to wait before looking again when nothing waits to land, such as 5s or 1m")]
     pub idle: SignedDuration,
+    #[arg(
+        long,
+        help = "The scope this lander lands, in a factory with scopes, which needs one lander per scope; a factory without scopes refuses it"
+    )]
+    pub scope: Option<String>,
 }
 
 #[derive(Debug, Args)]
@@ -1065,6 +1070,11 @@ mod tests {
             })
         ));
         assert!(Cli::try_parse_from(["wf", "lander"]).is_err());
+        let scoped = FactoryCli::try_parse_from(["toy", "lander", "--scope", "zelda"]).unwrap();
+        assert!(matches!(
+            scoped.command,
+            FactoryCommand::Lander(super::LanderArgs { scope: Some(ref scope), .. }) if scope == "zelda"
+        ));
     }
 
     #[test]

@@ -1,4 +1,5 @@
 use std::collections::BTreeMap;
+use std::ops::ControlFlow;
 use std::path::{Path, PathBuf};
 
 use jiff::{SignedDuration, Timestamp};
@@ -7,38 +8,55 @@ use machines::Machine;
 use machines::unit::State;
 use os::Os;
 use store::Store;
-use tracker::{LaneWaits, Run, RunId, Runs, Tracker};
+use tracker::{LaneWaits, Run, RunId, Runs, SCOPE_SEATS_FROM, ScopeSeats, Tracker};
 
+use crate::scope::{SHARED_SCOPE, Scopes};
 use crate::work::{CheckRunTag, SessionJobTag, StepTag};
 use crate::{Clock, Error, Stopwatch};
 
 pub const KEEPER_ACTOR: &str = "keeper";
 pub const DIES_FAST_WITHIN: SignedDuration = SignedDuration::from_mins(10);
 pub const FAST_DEATHS_TO_LEAVE_DOWN: usize = 2;
-pub const LANDER_SEAT: u32 = 0;
+pub use tracker::LANDER_SEAT;
 pub const NO_LONGER_WANTED: &str = "the run no longer wants it";
 pub const STOPPED_AT_STOP_TIME: &str = "the run reached its stop time and its grace period ran out, so the keeper stopped this attempt's work";
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Member {
     Lane(u32),
     Lander,
+    ScopeLander { seat: u32, scope: String },
 }
 
 impl Member {
-    pub fn seat(self) -> u32 {
+    pub fn seat(&self) -> u32 {
         match self {
-            Member::Lane(lane) => lane,
+            Member::Lane(lane) => *lane,
             Member::Lander => LANDER_SEAT,
+            Member::ScopeLander { seat, .. } => *seat,
         }
     }
 
-    fn of_seat(seat: u32) -> Member {
+    pub fn in_seat(store: &mut Store, seat: u32) -> Result<Member, Error> {
         if seat == LANDER_SEAT {
-            Member::Lander
-        } else {
-            Member::Lane(seat)
+            return Ok(Member::Lander);
         }
+        if seat < SCOPE_SEATS_FROM {
+            return Ok(Member::Lane(seat));
+        }
+        match ScopeSeats::new(store).scope_of(seat)? {
+            Some(scope) => Ok(Member::ScopeLander { seat, scope }),
+            None => Err(Error::SeatWithoutScope { seat }),
+        }
+    }
+
+    pub fn of_scope(store: &mut Store, scope: &str) -> Result<Member, Error> {
+        let seat = ScopeSeats::new(store).seat_of(scope)?;
+        Member::in_seat(store, seat)
+    }
+
+    pub fn is_lane(&self) -> bool {
+        matches!(self, Member::Lane(_))
     }
 }
 
@@ -46,7 +64,8 @@ impl std::fmt::Display for Member {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Member::Lane(lane) => f.write_str(&tracker::lane_holder(*lane)),
-            Member::Lander => f.write_str("lander"),
+            Member::Lander => f.write_str(&tracker::lander_holder(None)),
+            Member::ScopeLander { scope, .. } => f.write_str(&tracker::lander_holder(Some(scope))),
         }
     }
 }
@@ -54,7 +73,7 @@ impl std::fmt::Display for Member {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub struct MemberTag {
     pub run: RunId,
-    pub member: Member,
+    pub seat: u32,
     pub start: u32,
 }
 
@@ -65,7 +84,7 @@ impl MemberTag {
         let (seat, start) = rest.split_once(".n")?;
         Some(MemberTag {
             run: RunId(run.parse().ok()?),
-            member: Member::of_seat(seat.parse().ok()?),
+            seat: seat.parse().ok()?,
             start: start.parse().ok()?,
         })
     }
@@ -81,10 +100,21 @@ impl std::fmt::Display for MemberTag {
             f,
             "{}{}.n{}",
             MemberTag::of_run(self.run),
-            self.member.seat(),
+            self.seat,
             self.start
         )
     }
+}
+
+pub fn unit_scopes_to_land(store: &Store, scopes: Option<&Scopes>) -> Result<Vec<String>, Error> {
+    let Some(scopes) = scopes else {
+        return Ok(Vec::new());
+    };
+    Ok(tracker::scopes_to_land(store.sql()?)?
+        .into_iter()
+        .flatten()
+        .filter(|scope| scope != SHARED_SCOPE && scopes.named(scope).is_some())
+        .collect())
 }
 
 pub type Launch<'a> = &'a dyn Fn(Member, &Run) -> Request;
@@ -97,6 +127,7 @@ pub struct Keeper<'a> {
     launch: Launch<'a>,
     build: os::Build,
     file_build: FileBuild<'a>,
+    scopes: Option<&'a Scopes>,
     grace: Option<(RunId, Timestamp, Stopwatch)>,
 }
 
@@ -174,8 +205,14 @@ impl<'a> Keeper<'a> {
             launch,
             build,
             file_build,
+            scopes: None,
             grace: None,
         }
+    }
+
+    pub fn with_scopes(mut self, scopes: Option<&'a Scopes>) -> Keeper<'a> {
+        self.scopes = scopes;
+        self
     }
 
     pub fn clock(&self) -> &dyn Clock {
@@ -234,28 +271,34 @@ impl<'a> Keeper<'a> {
             let member = Member::Lane(lane);
             let wanted = !run.left_down.contains_key(&lane)
                 && (held.contains_key(&lane) || (!run.past_until(now) && lane <= run.lanes));
-            if let Some(ended) = self.bring_up(&run, member, wanted, &mut seen, now)? {
+            if let ControlFlow::Break(ended) =
+                self.bring_up(&run, member, wanted, &mut seen, now)?
+            {
                 return Ok(ended);
             }
         }
         let lanes_alive = seen
             .iter()
-            .any(|(member, seen)| matches!(member, Member::Lane(_)) && seen.alive());
+            .any(|(member, seen)| member.is_lane() && seen.alive());
         let lander_wanted = !run.left_down.contains_key(&LANDER_SEAT)
             && !past_grace
             && (!run.past_until(now) || lanes_alive || !crate::nothing_to_land(self.store)?);
         let lander = seen.entry(Member::Lander).or_default().clone();
         if lander.alive() && !lander_wanted {
             if let Some(job) = lander.latest() {
-                self.stop_member(&run, Member::Lander, job, NO_LONGER_WANTED, now)?;
+                self.stop_member(&run, &Member::Lander, job, NO_LONGER_WANTED, now)?;
             }
-        } else if let Some(ended) =
+        } else if let ControlFlow::Break(ended) =
             self.bring_up(&run, Member::Lander, lander_wanted, &mut seen, now)?
         {
             return Ok(ended);
         }
+        let scope_lander_wanted = match self.keep_scope_landers(&run, past_grace, &mut seen, now)? {
+            ControlFlow::Continue(wanted) => wanted,
+            ControlFlow::Break(ended) => return Ok(ended),
+        };
         let anything_alive = seen.values().any(Seen::alive);
-        if run.past_until(now) && !anything_alive && !lander_wanted {
+        if run.past_until(now) && !anything_alive && !lander_wanted && !scope_lander_wanted {
             if let Err(why) = on_down() {
                 tracing::warn!(name: "keeper.on_down_failed", run = run.id.0, why, "keeper.on_down_failed");
             }
@@ -264,6 +307,45 @@ impl<'a> Keeper<'a> {
             }
         }
         Ok(Kept::Keeping(run.id))
+    }
+
+    fn keep_scope_landers(
+        &mut self,
+        run: &Run,
+        past_grace: bool,
+        seen: &mut BTreeMap<Member, Seen>,
+        now: Timestamp,
+    ) -> Result<ControlFlow<Kept, bool>, Error> {
+        let mut with_work = Vec::new();
+        for scope in unit_scopes_to_land(self.store, self.scopes)? {
+            with_work.push(Member::of_scope(self.store, &scope)?);
+        }
+        let mut landers: Vec<Member> = seen
+            .keys()
+            .filter(|member| matches!(member, Member::ScopeLander { .. }))
+            .cloned()
+            .collect();
+        landers.extend(with_work.iter().cloned());
+        landers.sort_unstable();
+        landers.dedup();
+        let mut any_wanted = false;
+        for member in landers {
+            let wanted = with_work.contains(&member)
+                && !run.left_down.contains_key(&member.seat())
+                && !past_grace;
+            any_wanted |= wanted;
+            let found = seen.entry(member.clone()).or_default().clone();
+            if found.alive() && past_grace {
+                if let Some(job) = found.latest() {
+                    self.stop_member(run, &member, job, NO_LONGER_WANTED, now)?;
+                }
+            } else if let ControlFlow::Break(ended) =
+                self.bring_up(run, member, wanted, seen, now)?
+            {
+                return Ok(ControlFlow::Break(ended));
+            }
+        }
+        Ok(ControlFlow::Continue(any_wanted))
     }
 
     fn members(&mut self, run: &Run, now: Timestamp) -> Result<BTreeMap<Member, Seen>, Error> {
@@ -278,7 +360,7 @@ impl<'a> Keeper<'a> {
                     .is_some_and(|tag| tag.starts_with(&prefix))
             })
             .collect();
-        let mut seen: BTreeMap<Member, Seen> = BTreeMap::new();
+        let mut by_seat: Vec<(u32, Job)> = Vec::new();
         for job in ours {
             let Some(tag) = job.tag.as_deref().and_then(MemberTag::parse) else {
                 continue;
@@ -288,7 +370,12 @@ impl<'a> Keeper<'a> {
             } else {
                 jobs.observe(job.id, now)?
             };
-            seen.entry(tag.member).or_default().jobs.push(job);
+            by_seat.push((tag.seat, job));
+        }
+        let mut seen: BTreeMap<Member, Seen> = BTreeMap::new();
+        for (seat, job) in by_seat {
+            let member = Member::in_seat(self.store, seat)?;
+            seen.entry(member).or_default().jobs.push(job);
         }
         Ok(seen)
     }
@@ -362,7 +449,7 @@ impl<'a> Keeper<'a> {
             if job.state.is_final() || job.launched_at >= since {
                 continue;
             }
-            if let Some(stopped) = self.stop_member(run, *member, job, &why, now)? {
+            if let Some(stopped) = self.stop_member(run, member, job, &why, now)? {
                 *job = stopped;
             }
         }
@@ -372,7 +459,7 @@ impl<'a> Keeper<'a> {
     fn stop_member(
         &mut self,
         run: &Run,
-        member: Member,
+        member: &Member,
         job: &Job,
         why: &str,
         now: Timestamp,
@@ -399,12 +486,16 @@ impl<'a> Keeper<'a> {
         wanted: bool,
         seen: &mut BTreeMap<Member, Seen>,
         now: Timestamp,
-    ) -> Result<Option<Kept>, Error> {
-        let found = seen.entry(member).or_default();
+    ) -> Result<ControlFlow<Kept>, Error> {
+        let found = seen.entry(member.clone()).or_default();
         if !wanted || found.alive() {
-            return Ok(None);
+            return Ok(ControlFlow::Continue(()));
         }
-        let deaths = found.fast_deaths(run.upped_at);
+        let counted_since = run
+            .build
+            .as_ref()
+            .map_or(run.upped_at, |build| build.since.max(run.upped_at));
+        let deaths = found.fast_deaths(counted_since);
         if deaths.len() >= FAST_DEATHS_TO_LEAVE_DOWN {
             let hows: Vec<String> = deaths.iter().map(|job| how_it_ended(job)).collect();
             let output = deaths
@@ -418,20 +509,32 @@ impl<'a> Keeper<'a> {
                 hows.join(", ")
             );
             Runs::new(self.store).leave_down(run.id, member.seat(), &why, || self.clock.now())?;
-            return Ok(None);
+            return Ok(ControlFlow::Continue(()));
         }
         let start = u32::try_from(found.jobs.len()).unwrap_or(u32::MAX) + 1;
         let tag = MemberTag {
             run: run.id,
-            member,
+            seat: member.seat(),
             start,
         };
         let request = Request {
             tag: Some(tag.to_string()),
-            ..(self.launch)(member, run)
+            ..(self.launch)(member.clone(), run)
         };
         let file = PathBuf::from(request.command.first().map_or("", String::as_str));
-        let installed = (self.file_build)(&file)?;
+        let installed = match (self.file_build)(&file) {
+            Ok(installed) => installed,
+            Err(unread) => {
+                let why = format!(
+                    "{member} was not started because the keeper cannot read {} to learn its build ({}). Install the factory, then run up again to bring it back",
+                    file.display(),
+                    unread.why
+                );
+                Runs::new(self.store)
+                    .leave_down(run.id, member.seat(), &why, || self.clock.now())?;
+                return Ok(ControlFlow::Continue(()));
+            }
+        };
         if installed != self.build {
             tracing::warn!(
                 name: "keeper.another_build_installed",
@@ -443,7 +546,7 @@ impl<'a> Keeper<'a> {
                 "keeper.another_build_installed: the file it would start is build {installed} and this keeper is build {}, so it starts nothing and ends, and the keeper started in its place moves the run onto the installed build",
                 self.build
             );
-            return Ok(Some(Kept::AnotherBuildInstalled {
+            return Ok(ControlFlow::Break(Kept::AnotherBuildInstalled {
                 run: run.id,
                 file,
                 installed,
@@ -464,22 +567,22 @@ impl<'a> Keeper<'a> {
             "keeper.started"
         );
         found.jobs.push(job);
-        Ok(None)
+        Ok(ControlFlow::Continue(()))
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use tracker::RunId;
+    use tracker::{RunId, SCOPE_SEATS_FROM};
 
-    use super::{Member, MemberTag};
+    use super::MemberTag;
 
     #[test]
     fn a_member_tag_reads_back_and_is_never_taken_for_a_step() {
-        for member in [Member::Lane(3), Member::Lander] {
+        for seat in [3, 0, SCOPE_SEATS_FROM] {
             let tag = MemberTag {
                 run: RunId(7),
-                member,
+                seat,
                 start: 2,
             };
             assert_eq!(MemberTag::parse(&tag.to_string()), Some(tag));
@@ -489,7 +592,7 @@ mod tests {
         assert_eq!(
             MemberTag {
                 run: RunId(7),
-                member: Member::Lander,
+                seat: 0,
                 start: 1
             }
             .to_string(),

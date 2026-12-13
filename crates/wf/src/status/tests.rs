@@ -7,13 +7,17 @@ use lane::{Clock, VirtualClock};
 use serde_json::json;
 use store::Store;
 use tracker::{
-    Cursor, HandOff, LaneWaits, NewQuestion, NewUnit, NewsKind, On, Only, QuestionRef, RoomWait,
-    Runs, StopTime, Tier, Tracker, UnitId, Up, WaitInput,
+    BranchTurns, Cursor, HandOff, LaneWaits, NewQuestion, NewUnit, NewsKind, On, Only, QuestionRef,
+    RoomWait, Runs, StopTime, Tier, Tracker, TurnAsked, UnitId, Up, WaitInput,
 };
 use uuid::Uuid;
 
-use super::{NEWS_POLL, read_news, status, wait_for_news};
+use super::{Landers, NEWS_POLL, read_news, status, wait_for_news};
 
+const NO_SCOPES: Landers<'static> = Landers {
+    branch: "main",
+    scopes: None,
+};
 const TTL: SignedDuration = SignedDuration::from_hours(2);
 const WAIT: SignedDuration = SignedDuration::from_mins(5);
 
@@ -122,11 +126,15 @@ fn break_the_branch(store: &mut Store, second: i64) -> UnitId {
                 base: String::from("t0"),
                 checked: json!({ "commit": "c1", "checks": ["tests"] }),
                 checks: json!([{ "name": "tests" }]),
+                scope: None,
             },
             at(second),
         )
         .unwrap();
-    tracker.take(at(second), None).unwrap().unwrap();
+    tracker
+        .take(at(second), None, &tracker::LanderTakes::Every)
+        .unwrap()
+        .unwrap();
     let sql = store.sql().unwrap();
     sql.execute(
         "INSERT INTO effect (unit, attempt, seq, kind, input, started_at)
@@ -172,11 +180,15 @@ fn land(store: &mut Store, title: &str, second: i64) -> UnitId {
                 base: String::from("t0"),
                 checked: json!({ "commit": "c2", "checks": ["tests"] }),
                 checks: json!([{ "name": "tests" }]),
+                scope: None,
             },
             at(second),
         )
         .unwrap();
-    let taken = tracker.take(at(second), None).unwrap().unwrap();
+    let taken = tracker
+        .take(at(second), None, &tracker::LanderTakes::Every)
+        .unwrap()
+        .unwrap();
     assert_eq!(taken.unit.id, id);
     tracker.land(id, candidate, "abc123", at(second)).unwrap();
     id
@@ -204,6 +216,58 @@ fn wait_in_session(store: &mut Store, title: &str, on: Vec<On>, second: i64) -> 
         .suspend(claimed.unit.id, claimed.attempt, "waits", at(second))
         .unwrap();
     claimed.unit.id
+}
+
+fn ready_to_land(
+    store: &mut Store,
+    title: &str,
+    scope: Option<&str>,
+    second: i64,
+) -> (UnitId, tracker::CandidateId) {
+    let id = add(store, title, &[], second);
+    let claimed = match Tracker::new(store)
+        .claim("lane-2", TTL, at(second))
+        .unwrap()
+    {
+        Ok(claim) => claim,
+        Err(wait) => panic!("nothing to claim: {wait}"),
+    };
+    assert_eq!(claimed.unit.id, id);
+    let (_, candidate) = Tracker::new(store)
+        .hand_off(
+            id,
+            claimed.attempt,
+            &HandOff {
+                commit: format!("c{second}"),
+                base: String::from("t0"),
+                checked: json!({ "commit": format!("c{second}"), "checks": [] }),
+                checks: json!([]),
+                scope: scope.map(String::from),
+            },
+            at(second),
+        )
+        .unwrap();
+    (id, candidate)
+}
+
+fn ask_turn(
+    store: &mut Store,
+    lander: Option<&str>,
+    (unit, candidate): (UnitId, tracker::CandidateId),
+    second: i64,
+) {
+    BranchTurns::new(store)
+        .ask(
+            &TurnAsked {
+                branch: "main",
+                lander,
+                alone: !matches!(lander, Some(scope) if scope != lane::SHARED_SCOPE),
+                unit,
+                candidate,
+            },
+            || at(second),
+        )
+        .unwrap();
 }
 
 fn holds_a_claim(store: &mut Store, second: i64) {
@@ -275,12 +339,15 @@ fn status_json_keeps_its_documented_shape() {
             )
             .unwrap();
     }
+    let landing = ready_to_land(&mut store, "land the release", None, 9);
+    ask_turn(&mut store, None, landing, 9);
     let shown = status(
         &mut store,
         &os::Scripted::new(),
         at(9),
         None,
-        &os::Build::of(b"next"),
+        &NO_SCOPES,
+        Some(&os::Build::of(b"next")),
     )
     .unwrap();
     assert_eq!(
@@ -297,10 +364,90 @@ fn status_json_keeps_its_documented_shape() {
         text.contains("lane-2, lander claim nothing until"),
         "{text}"
     );
+    assert!(
+        text.contains("  lander holds main for unit 9 \"land the release\", alone, since"),
+        "{text}"
+    );
     assert_eq!(shown.needs_the_owner.stuck[0].waiting, 2);
     assert_eq!(shown.needs_the_owner.questions[0].waiting, 2);
     assert_eq!(shown.broken_branch[0].failing, ["tests"]);
     snapshot("status", &serde_json::to_value(&shown).unwrap());
+}
+
+fn scope_named_by_title(unit: &tracker::Unit) -> String {
+    unit.title.clone()
+}
+
+fn zelda_and_link() -> lane::Scopes {
+    lane::Scopes::new(
+        vec![
+            lane::Scope::shared(["src/**"]).unwrap(),
+            lane::Scope::new("zelda", ["zelda/**"]).unwrap(),
+            lane::Scope::new("link", ["link/**"]).unwrap(),
+        ],
+        scope_named_by_title,
+    )
+    .unwrap()
+}
+
+#[test]
+fn with_scopes_status_shows_the_shared_lander_each_scope_lander_with_work_or_left_down_and_the_branch_queue()
+ {
+    let db = Db::new();
+    let mut store = db.store();
+    let run = up(&mut store, 0);
+    let zelda = ready_to_land(&mut store, "zelda", Some("zelda"), 1);
+    let shared = ready_to_land(&mut store, "shared", Some("shared"), 2);
+    let link_seat = tracker::ScopeSeats::new(&mut store)
+        .seat_of("link")
+        .unwrap();
+    Runs::new(&mut store)
+        .leave_down(run.id, link_seat, "it died twice", || at(3))
+        .unwrap();
+    ask_turn(&mut store, Some("zelda"), zelda, 4);
+    ask_turn(&mut store, Some(lane::SHARED_SCOPE), shared, 5);
+    let scopes = zelda_and_link();
+    let shown = status(
+        &mut store,
+        &os::Scripted::new(),
+        at(6),
+        None,
+        &Landers {
+            branch: "main",
+            scopes: Some(&scopes),
+        },
+        None,
+    )
+    .unwrap();
+    let names: Vec<(&str, bool, Option<&str>)> = shown
+        .scope_landers
+        .iter()
+        .map(|line| (line.lane.as_str(), line.running, line.left_down.as_deref()))
+        .collect();
+    assert_eq!(
+        names,
+        [
+            ("lander.link", false, Some("it died twice")),
+            ("lander.zelda", false, None)
+        ],
+        "a scope lander is shown while its scope has work or while it is left down"
+    );
+    assert_eq!(shown.unit_scopes, ["zelda", "link"]);
+    let text = crate::output::Render::human(&shown);
+    for line in [
+        "and the lander of each scope with something to land (zelda, link) until down",
+        "  lander: down\n",
+        "  lander.link: down, left down: it died twice\n",
+        "  lander.zelda: down\n",
+        "  lander.zelda holds main for unit 1 \"zelda\", beside other unit scopes, since",
+        "  lander waits for main for unit 2 \"shared\", alone, since",
+    ] {
+        assert!(text.contains(line), "{line:?} in\n{text}");
+    }
+    let json = serde_json::to_value(&shown).unwrap();
+    assert_eq!(json["turns"][0]["lander"], "lander.zelda");
+    assert_eq!(json["turns"][0]["holds"], true);
+    assert_eq!(json["turns"][1]["holds"], false);
 }
 
 #[test]
@@ -308,30 +455,35 @@ fn status_leads_with_the_installed_build_while_the_run_is_on_another() {
     let db = Db::new();
     let mut store = db.store();
     let (first, next) = (os::Build::of(b"first"), os::Build::of(b"next"));
-    let shown = |store: &mut Store, installed: &os::Build| {
-        let shown = status(store, &os::Scripted::new(), at(9), None, installed).unwrap();
+    let shown = |store: &mut Store, installed: Option<&os::Build>| {
+        let shown = status(
+            store,
+            &os::Scripted::new(),
+            at(9),
+            None,
+            &NO_SCOPES,
+            installed,
+        )
+        .unwrap();
         (
             shown.on_another_build.is_some(),
             crate::output::Render::human(&shown),
         )
     };
     assert!(
-        !shown(&mut store, &first).0,
+        !shown(&mut store, Some(&first)).0,
         "with no run, no fleet runs a build"
     );
     let run = up(&mut store, 0);
-    let (apart, text) = shown(&mut store, &first);
-    assert!(apart, "a run no keeper has named a build for");
+    let (apart, text) = shown(&mut store, Some(&first));
     assert!(
-        text.starts_with(&format!(
-            "the installed build {first} is not the run's: lanes and lander still run a build from before runs named theirs; up moves them onto it, and sessions keep running\n"
-        )),
-        "{text}"
+        !apart && text.starts_with("nothing waits on the owner"),
+        "a run that names no build is about to get one from its keeper, and may have no lane running: {text}"
     );
     let run = Runs::new(&mut store)
         .move_to_build(&run, &first, || at(1))
         .unwrap();
-    let (apart, text) = shown(&mut store, &next);
+    let (apart, text) = shown(&mut store, Some(&next));
     assert!(apart);
     assert!(
         text.starts_with(&format!(
@@ -340,20 +492,23 @@ fn status_leads_with_the_installed_build_while_the_run_is_on_another() {
         "{text}"
     );
     assert_eq!(next.to_string().len(), os::BUILD_SHOWN_DIGITS);
-    assert_eq!(
-        shown(&mut store, &first),
-        (false, shown(&mut store, &first).1),
-        "the run's own build"
-    );
+    let (apart, text) = shown(&mut store, None);
     assert!(
-        shown(&mut store, &first)
-            .1
-            .starts_with("nothing waits on the owner")
+        !apart && text.starts_with("nothing waits on the owner"),
+        "a status that cannot read its own build leaves the line out: {text}"
+    );
+    let (apart, text) = shown(&mut store, Some(&first));
+    assert!(
+        !apart && text.starts_with("nothing waits on the owner"),
+        "the run's own build: {text}"
     );
     Runs::new(&mut store)
         .move_to_build(&run, &next, || at(2))
         .unwrap();
-    assert!(!shown(&mut store, &next).0, "once its keeper moved the run");
+    assert!(
+        !shown(&mut store, Some(&next)).0,
+        "once its keeper moved the run"
+    );
 }
 
 #[test]
