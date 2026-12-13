@@ -537,17 +537,28 @@ impl Cx<'_> {
         build: &Build,
         in_flight: InFlight,
     ) -> Result<BuildRecord, Stop> {
+        let effect = in_flight.effect;
+        if let Some(job) = self.found_by_tag(in_flight.seq)? {
+            return match self.key_ran_at(
+                build.key_of(),
+                &build.command,
+                &build.keyed,
+                candidate.commit(),
+                &job,
+            )? {
+                Some(keying) => {
+                    let key = keying.key.clone();
+                    self.finish_build(build, &keying, &key, &job, effect)
+                }
+                None => self.ran_under_no_known_key(build, &job, effect),
+            };
+        }
         let keying = self.key_at(
             build.key_of(),
             &build.command,
             &build.keyed,
             candidate.commit(),
         )?;
-        let effect = in_flight.effect;
-        if let Some(job) = self.found_by_tag(in_flight.seq)? {
-            let key = keying.of_job(build.key_of(), &build.command, &build.keyed, &job)?;
-            return self.finish_build(build, &keying, &key, &job, effect);
-        }
         let key = keying.key.clone();
         self.let_go_of_other_keys(&key, effect)?;
         let fenced = self.fence_for(&keying, &build.keyed)?;
@@ -624,6 +635,38 @@ impl Cx<'_> {
             "build.started"
         );
         self.finish_build(build, &keying, &key, &job, effect)
+    }
+
+    fn ran_under_no_known_key(
+        &mut self,
+        build: &Build,
+        job: &Job,
+        effect: i64,
+    ) -> Result<BuildRecord, Stop> {
+        self.wait(job.id, build.time_limit, None)?;
+        let why = crate::keyed::env_not_recorded(job.id);
+        let held: Vec<String> = self
+            .store
+            .sql()?
+            .prepare("SELECT key FROM build_entry WHERE builder = ?1 AND state = 'building'")
+            .map_err(Error::from)?
+            .query_map(params![effect], |row| row.get(0))
+            .map_err(Error::from)?
+            .collect::<Result<_, _>>()
+            .map_err(Error::from)?;
+        for key in &held {
+            self.fail_key(key, effect, &why)?;
+        }
+        let record = BuildRecord {
+            job: Some(job.id.0),
+            ..BuildRecord::of(
+                build,
+                held.first().map_or("", String::as_str),
+                Judged::NoVerdict { why },
+            )
+        };
+        self.log_build(&record, 0);
+        Ok(record)
     }
 
     fn no_fence(&self, build: &Build, key: &str, why: &str) -> BuildRecord {

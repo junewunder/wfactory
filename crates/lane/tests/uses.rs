@@ -865,3 +865,109 @@ fn a_check_whose_build_failed_shows_in_the_check_runs_failing_at_that_commit_und
     assert_eq!(starts_of(&harness, MAKE).len(), 2, "a fail was reused");
     assert!(starts_of(&harness, USE).is_empty());
 }
+
+fn checked_with_env(
+    harness: &Harness,
+    claim: &Claim,
+    env: &std::collections::BTreeMap<String, String>,
+) -> Verdict {
+    let mut store = harness.store();
+    let mut setup = harness.setup(&mut store, &harness.worker);
+    setup.passed_env = env.clone();
+    let mut cx = Cx::new(&mut setup, claim);
+    let workspace = cx.workspace().unwrap();
+    let Said::Done { candidate, .. } = cx.session(&workspace, &support::ask("write it")).unwrap()
+    else {
+        panic!("not done");
+    };
+    cx.check(&workspace, &candidate, &[Check::Run(uses_out())])
+        .unwrap()
+}
+
+#[test]
+fn a_check_that_uses_a_build_resumed_after_launch_is_recorded_under_the_keys_its_job_ran_with_though_the_environment_changed()
+ {
+    quiet_crashes();
+    let mut with_lang = support::path_only();
+    with_lang.insert(String::from("LANG"), String::from("C.UTF-8"));
+    let world = || {
+        let harness = Harness::new();
+        builds(&harness, vec![exited(0)]);
+        harness.check_ends(USE, vec![Observed::Running { pid: 4 }, exited(0)]);
+        let claim = unit(&harness, "first");
+        (harness, claim)
+    };
+    let key_with = |env: &std::collections::BTreeMap<String, String>| {
+        let (harness, claim) = world();
+        assert!(matches!(
+            checked_with_env(&harness, &claim, env),
+            Verdict::Pass(_)
+        ));
+        keys_of_checks(&harness)
+    };
+    let ran_with = key_with(&support::path_only());
+    assert_ne!(ran_with, key_with(&with_lang));
+    let (harness, claim) = world();
+    let os = harness.os.clone();
+    let armed = Arc::new(std::sync::atomic::AtomicBool::new(true));
+    let disarm = armed.clone();
+    harness.clock.on_sleep(move |_| {
+        let launched = os
+            .starts()
+            .iter()
+            .any(|spec| spec.command.first().map(String::as_str) == Some(USE));
+        if launched && disarm.swap(false, Ordering::SeqCst) {
+            std::panic::panic_any(support::CRASH);
+        }
+    });
+    let crashed = catch_unwind(AssertUnwindSafe(|| {
+        checked_with_env(&harness, &claim, &support::path_only())
+    }));
+    assert!(crashed.is_err());
+    assert!(!armed.load(Ordering::SeqCst));
+    let verdict = checked_with_env(&harness, &claim, &with_lang);
+    assert!(matches!(verdict, Verdict::Pass(_)), "{verdict:?}");
+    assert_eq!(starts_of(&harness, MAKE).len(), 1);
+    assert_eq!(starts_of(&harness, USE).len(), 1);
+    assert_eq!(keys_of_checks(&harness), ran_with);
+}
+
+#[test]
+fn a_check_resumed_after_launch_whose_job_holds_no_digest_of_its_environment_gives_no_verdict_and_says_why()
+ {
+    quiet_crashes();
+    let harness = Harness::new();
+    builds(&harness, vec![exited(0)]);
+    harness.check_ends(USE, vec![Observed::Running { pid: 4 }, exited(0)]);
+    let claim = unit(&harness, "first");
+    let os = harness.os.clone();
+    harness.clock.on_sleep(move |_| {
+        if os
+            .starts()
+            .iter()
+            .any(|spec| spec.command.first().map(String::as_str) == Some(USE))
+        {
+            std::panic::panic_any(support::CRASH);
+        }
+    });
+    let crashed = catch_unwind(AssertUnwindSafe(|| {
+        checked_with_env(&harness, &claim, &support::path_only())
+    }));
+    harness.clock.clear_on_sleep();
+    assert!(crashed.is_err());
+    harness
+        .sql()
+        .execute(
+            "UPDATE job SET spec = json_remove(spec, '$.env_sha256') WHERE json_extract(spec, '$.command[0]') = ?1",
+            [USE],
+        )
+        .unwrap();
+    let Verdict::NoVerdict { check, why } =
+        checked_with_env(&harness, &claim, &support::path_only())
+    else {
+        panic!("a verdict under a guessed key");
+    };
+    assert_eq!(check, "uses out");
+    assert!(why.contains("holds no digest of the environment"), "{why}");
+    assert_eq!(starts_of(&harness, USE).len(), 1);
+}

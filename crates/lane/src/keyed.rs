@@ -891,28 +891,10 @@ pub(crate) struct Keying {
     selected: Selected,
 }
 
-impl Keying {
-    pub(crate) fn of_job(
-        &self,
-        of: KeyOf<'_>,
-        command: &[String],
-        keyed: &Keyed,
-        job: &jobs::Job,
-    ) -> Result<String, Error> {
-        let env_sha256 = job
-            .spec
-            .env_sha256
-            .as_deref()
-            .ok_or(Error::NoEnvDigest { job: job.id })?;
-        key_of(
-            of,
-            command,
-            &self.selected.reads_tree,
-            env_sha256,
-            keyed.seen(),
-            &self.uses,
-        )
-    }
+pub(crate) fn env_not_recorded(job: jobs::JobId) -> String {
+    format!(
+        "job {job} holds no digest of the environment it ran with, so the key it ran under, and the keys of the builds placed for it, cannot be told"
+    )
 }
 
 pub(crate) struct Fenced {
@@ -929,12 +911,50 @@ impl Cx<'_> {
         keyed: &Keyed,
         commit: &str,
     ) -> Result<Keying, Error> {
+        self.key_at_with(
+            of,
+            command,
+            keyed,
+            commit,
+            &jobs::env_sha256(self.passed_env),
+        )
+    }
+
+    pub(crate) fn key_ran_at(
+        &self,
+        of: KeyOf<'_>,
+        command: &[String],
+        keyed: &Keyed,
+        commit: &str,
+        job: &Job,
+    ) -> Result<Option<Keying>, Error> {
+        job.spec
+            .env_sha256
+            .as_deref()
+            .map(|env_sha256| self.key_at_with(of, command, keyed, commit, env_sha256))
+            .transpose()
+    }
+
+    fn key_at_with(
+        &self,
+        of: KeyOf<'_>,
+        command: &[String],
+        keyed: &Keyed,
+        commit: &str,
+        env_sha256: &str,
+    ) -> Result<Keying, Error> {
         let mut uses = Vec::new();
         for build in keyed.used() {
             uses.push(UsedKey {
                 name: build.name.clone(),
                 key: self
-                    .key_at(build.key_of(), &build.command, &build.keyed, commit)?
+                    .key_at_with(
+                        build.key_of(),
+                        &build.command,
+                        &build.keyed,
+                        commit,
+                        env_sha256,
+                    )?
                     .key,
             });
         }
@@ -944,7 +964,7 @@ impl Cx<'_> {
             of,
             command,
             &selected.reads_tree,
-            &jobs::env_sha256(self.passed_env),
+            env_sha256,
             keyed.seen(),
             &uses,
         )?;
@@ -1043,14 +1063,44 @@ impl Cx<'_> {
         keyed: &Keyed,
         in_flight: InFlight,
     ) -> Result<CheckRecord, Stop> {
-        let keying = self.key_at(KeyOf::Check, &check.command, keyed, candidate.commit())?;
         let tree = self.tree_of(candidate.commit())?;
-        let (job, key) = match self.found_by_tag(in_flight.seq)? {
+        let (job, keying) = match self.found_by_tag(in_flight.seq)? {
             Some(job) => {
-                let key = keying.of_job(KeyOf::Check, &check.command, keyed, &job)?;
-                (job, key)
+                match self.key_ran_at(
+                    KeyOf::Check,
+                    &check.command,
+                    keyed,
+                    candidate.commit(),
+                    &job,
+                )? {
+                    Some(keying) => (job, keying),
+                    None => {
+                        self.wait(job.id, check.time_limit, None)?;
+                        let place = KeyedPlace::of(
+                            self.state_dir,
+                            &self.settings.holder,
+                            &self.settings.holder,
+                        );
+                        place.remove_tree()?;
+                        let record = CheckRecord {
+                            job: Some(job.id.0),
+                            ..CheckRecord::of(
+                                check,
+                                tree,
+                                Judged::NoVerdict {
+                                    why: env_not_recorded(job.id),
+                                },
+                                None,
+                            )
+                        };
+                        self.log_check(&check.name, &record, 0);
+                        return Ok(record);
+                    }
+                }
             }
             None => {
+                let keying =
+                    self.key_at(KeyOf::Check, &check.command, keyed, candidate.commit())?;
                 if let Some(effect) = self.passed_under(&keying.key)? {
                     tracing::info!(
                         name: "check.reused",
@@ -1107,7 +1157,7 @@ impl Cx<'_> {
                     tree = %dir.display(),
                     "check.keyed"
                 );
-                (job, keying.key.clone())
+                (job, keying)
             }
         };
         let waited = self.wait(job.id, check.time_limit, None)?;
@@ -1121,7 +1171,7 @@ impl Cx<'_> {
                 "check.tree_kept"
             );
         }
-        self.record_of(check, tree, &waited, Some(key))
+        self.record_of(check, tree, &waited, Some(keying.key))
     }
 
     pub(crate) fn passed_under(&self, key: &str) -> Result<Option<i64>, Error> {

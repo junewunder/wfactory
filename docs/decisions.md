@@ -672,7 +672,7 @@ A launch waiting for memory or a slot, and a lane paused for usage, lived only i
 
 ## A check that names what it reads is keyed by those files, and runs in a tree that holds only them
 
-Factories that cached their own checks went stale whenever a step read something its key missed. So the step sees only what it declares, in a tree made fresh for each run outside the unit's work tree, and an undeclared read fails on the first run instead of going stale later. The key covers the command, the selected files and the environment, so a commit alone gives it. Files get their blobs' own bytes, because the checkout's attributes and filters are not in the key. The job keeps a digest of its environment, so a resumed step keys what really ran and the store holds no value. Cost: a factory widens `reads` by those failures.
+Factories that cached their own checks went stale whenever a step read something its key missed. So the step sees only what it declares, in a tree made fresh for each run outside the unit's work tree, and an undeclared read fails on the first run instead of going stale later. The key covers the command, the selected files and the environment, so a commit alone gives it. Files get their blobs' own bytes, because the checkout's attributes and filters are not in the key. The job keeps a digest of its environment, so a resumed step keys what really ran, its builds included, and the store holds no value. Cost: a factory widens `reads` by those failures.
 
 ## A keyed check is told nothing of the unit, and a pass under its key is reused by any unit
 

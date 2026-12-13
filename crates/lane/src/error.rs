@@ -72,10 +72,6 @@ pub enum Error {
     KeepsNothing,
     #[error("a keyed check cannot run inside the fence outside its tree: {why}")]
     CannotFence { why: String },
-    #[error(
-        "job {job} ran a keyed check but holds no digest of its environment, so the check's key cannot be told: drop the unit's attempt and run it again"
-    )]
-    NoEnvDigest { job: jobs::JobId },
     #[error("preparing the check's tree {} failed: {why}", tree.display())]
     PrepareFailed { tree: PathBuf, why: String },
     #[error(
