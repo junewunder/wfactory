@@ -116,18 +116,24 @@ impl std::str::FromStr for LabelChange {
     type Err = String;
 
     fn from_str(text: &str) -> Result<LabelChange, String> {
-        let (change, name): (fn(String) -> LabelChange, &str) =
-            if let Some(name) = text.strip_prefix('+') {
-                (LabelChange::Add, name)
-            } else if let Some(name) = text.strip_prefix('-') {
-                (LabelChange::Remove, name)
-            } else {
-                return Err(format!(
-                    "{text:?} says neither +NAME to add a label nor -NAME to remove one"
-                ));
-            };
-        if is_label_name(name) {
-            Ok(change(name.to_owned()))
+        let (name, adding) = if let Some(name) = text.strip_prefix('+') {
+            (name, true)
+        } else if let Some(name) = text.strip_prefix('-') {
+            (name, false)
+        } else {
+            return Err(format!(
+                "{text:?} says neither +NAME to add a label nor -NAME to remove one"
+            ));
+        };
+        let allowed = if adding {
+            is_label_name(name)
+        } else {
+            is_plain_name(name)
+        };
+        if allowed && adding {
+            Ok(LabelChange::Add(name.to_owned()))
+        } else if allowed {
+            Ok(LabelChange::Remove(name.to_owned()))
         } else {
             Err(format!("{name:?} is not a label name: {LABEL_NAME_RULE}"))
         }

@@ -264,6 +264,23 @@ fn all_is_no_label_name_because_up_only_all_means_every_label() {
     assert!(!tracker::is_label_name(tracker::EVERY_LABEL));
     assert!(tracker::is_probe_name(tracker::EVERY_LABEL));
     assert!(tracker::is_schedule_name(tracker::EVERY_LABEL));
+    assert!("+all".parse::<tracker::LabelChange>().is_err());
+    assert_eq!(
+        "-all".parse::<tracker::LabelChange>(),
+        Ok(tracker::LabelChange::Remove(String::from("all"))),
+        "a unit labelled all before the name was taken can still lose it"
+    );
+    let id = Tracker::new(&mut store)
+        .add("t", "", "unit", at(0))
+        .unwrap();
+    store
+        .sql()
+        .execute("INSERT INTO label (unit, name) VALUES (?1, 'all')", [id.0])
+        .unwrap();
+    let cleaned = Tracker::new(&mut store)
+        .label(id, &[tracker::LabelChange::Remove(String::from("all"))])
+        .unwrap();
+    assert!(cleaned.labels.is_empty(), "{:?}", cleaned.labels);
     assert!(matches!(
         Runs::new(&mut store).up(
             &Up {
