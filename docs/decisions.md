@@ -729,3 +729,23 @@ Before each `tools/call` the server asks the store whether it moved, and if so r
 ## A settle that was not written removes nothing
 
 `run()` removed the unit's work tree whenever the claim was not lost, even when the release or finish failed to write and the unit was still claimed, so a session still working in the tree lost it. The lander did the same with a landing's trees and refs while the candidate was still landing, and the landing that resumes it works in them. Both now remove only once the settle is written, whatever the store error was; tidy finds a tree left this way once the claim lapses.
+
+## A build's key is a check's key and its `keeps`, under an encoding tag of its own
+
+A build is keyed like a keyed check so a commit alone gives its key and no output bytes enter it: an exporter that writes different bytes each run cannot make anything after it run again. `keeps` is in the key because two builds of one command that keep different files are different entries. The tag differs so a build's key never equals a check's and a pass is never read as an entry. The names and keys of used builds join as one more field, left out when empty, so adding them moves no key that exists.
+
+## A build entry's state is a row per key, changed only through the entry machine
+
+Two lanes must not both claim a key, and a claim is a test and a write that one store transaction makes atomic; read from the folder and the job, it would need a lock and a second copy of who builds. So `build_entry` holds the state and the builder's step, and the transition table logs each change. The folder holds only content: an entry is put together beside the store and moved into place by one rename inside the transaction that publishes it, under the key's lock, so a folder in place is whole. One left by a builder that died first is cleared by whoever claims next.
+
+## A step waits for another's build as a lane waits for room, and a builder is lost only when its step cannot come back
+
+A lane that wants a key being built polls, renewing its claim, stops on a recall or a lost claim, and never stops the builder's job. The builder is lost once its job has ended or never started and its step cannot resume: the step has a result, or its attempt is no longer claimed, waiting or landing. A builder whose lane died with its claim standing is waited for, because its replay publishes or fails. Cost: such a wait can last until the lease lapses. A builder that comes back to a key taken over has lost its claim, and stops as one.
+
+## A build keeps copies, read-only, of what it wrote inside its tree
+
+The spike that hard-linked entries had most stages write through into the store, so entries are copied in and out with `std::fs::copy`, whose `copy_file_range` btrfs and XFS serve by sharing extents, a reflink, and other filesystems by copying. Stored files are read-only and their modes are kept in a manifest. The tree is walked without following links, so what `prepare` linked to the kept folder is never kept: that folder is the factory's word and outside the key. A build that keeps nothing fails and says why, since an empty entry would be reused as an empty output. The store lives in the state folder, which the fence hides.
+
+## An entry unused for 14 days is pruned by tidy, never while a step copies from it
+
+Entries pile up as commits move on, and one no step has built or taken for a while is unlikely to be wanted. Fourteen days covers a branch left over a holiday; `Factory::builds_kept_unused` changes it. A step copying out holds the key's lock shared and tidy tries it exclusively, so a copy in progress is skipped, never waited on or cut short, and pruned at a later tidy.

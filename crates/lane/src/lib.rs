@@ -3,10 +3,12 @@
 mod add_unit;
 mod ask_owner;
 mod blame;
+mod build;
 mod check;
 mod claude;
 mod clock;
 mod command;
+mod entries;
 mod error;
 mod fence;
 mod gather;
@@ -54,6 +56,9 @@ pub use crate::ask_owner::{
     ANSWERS_HEARD, NEEDS_WITHOUT_WORDS, OwnerQuestion, answer_in_words, ask_owner, past_answers,
     with_answers,
 };
+pub use crate::build::{
+    BUILD_STEP, BUILDER_LOST, Build, Built, BuiltEntry, CAME_BACK_UNDER_ANOTHER_KEY, Keeps,
+};
 pub use crate::check::{
     Check, Checked, Findings, Judged, MAY_CHANGE_CHECK, MayChange, NO_CHECKS, NOT_AT_CANDIDATE,
     RunCheck, Verdict, outside_what_it_may_change, verdict_of,
@@ -65,6 +70,11 @@ pub use crate::claude::{
 };
 pub use crate::clock::{Clock, OnSleep, Stopwatch, VirtualClock};
 pub use crate::command::{HowItRan, Ran, Run};
+pub use crate::entries::{
+    ASSEMBLING_DIR, BUILDS_DIR, DEFAULT_BUILDS_KEPT_UNUSED, ENTRIES_DIR, Entries, EntryRow,
+    FILES_DIR, KeptFile, LOCKS_DIR, MANIFEST, Manifest, Pruned, Taken, entry_of, state_of,
+    take_entry,
+};
 pub use crate::error::Error;
 pub use crate::fence::{
     CLAIM_BY_TRAILER, CLAIM_TRAILER, Closing, Drafts, FENCE_ROUNDS, Held, Looked, YOUNG_CLAIM,
@@ -84,7 +94,9 @@ pub use crate::keeper::{
     DIES_FAST_WITHIN, FAST_DEATHS_TO_LEAVE_DOWN, KEEPER_ACTOR, Keeper, Kept, LANDER_SEAT, Launch,
     Member, MemberTag, STOPPED_AT_STOP_TIME,
 };
-pub use crate::keyed::{HOME_PREFIX, KEY_ENCODING, KEYED_DIR, KEYED_TREE, Keyed};
+pub use crate::keyed::{
+    BUILD_KEY_ENCODING, HOME_PREFIX, KEY_ENCODING, KEYED_DIR, KEYED_TREE, Keyed,
+};
 pub use crate::land::{LAND_ROUNDS, Landed, MOVED_WITHOUT_LANDING_CHECK, Refusal};
 pub use crate::lander::{
     Desk, Entry, LANDER_HOLDER, Lander, LanderSettled, Landing, land_queue, nothing_on_its_way,
@@ -200,6 +212,7 @@ pub struct Settings {
     pub pause_below: u32,
     pub probes: Vec<String>,
     pub gh: Gh,
+    pub builds_kept_unused: SignedDuration,
 }
 
 impl Settings {
@@ -227,6 +240,7 @@ impl Settings {
             pause_below: DEFAULT_PAUSE_BELOW,
             probes: Vec::new(),
             gh: Gh::default(),
+            builds_kept_unused: DEFAULT_BUILDS_KEPT_UNUSED,
         }
     }
 }

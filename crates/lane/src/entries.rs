@@ -1,0 +1,526 @@
+use std::fs::File;
+use std::os::unix::fs::PermissionsExt;
+use std::path::{Component, Path, PathBuf};
+
+use jiff::{SignedDuration, Timestamp};
+use machines::Machine;
+use machines::entry::{Event, State};
+use rusqlite::{Connection, OptionalExtension, params};
+use serde::{Deserialize, Serialize};
+use serde_json::json;
+use store::{Change, Store};
+
+use crate::check::Globs;
+use crate::{Error, LANE_ACTOR};
+
+pub const BUILDS_DIR: &str = "builds";
+pub const ENTRIES_DIR: &str = "entries";
+pub const ASSEMBLING_DIR: &str = "new";
+pub const LOCKS_DIR: &str = "locks";
+pub const MANIFEST: &str = "manifest.json";
+pub const FILES_DIR: &str = "files";
+pub const DEFAULT_BUILDS_KEPT_UNUSED: SignedDuration = SignedDuration::from_hours(14 * 24);
+const WRITE_BITS: u32 = 0o222;
+const MODE_BITS: u32 = 0o7777;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EntryRow {
+    pub id: i64,
+    pub state: State,
+    pub builder: Option<i64>,
+    pub used_at: Option<Timestamp>,
+}
+
+pub fn entry_of(conn: &Connection, key: &str) -> Result<Option<EntryRow>, Error> {
+    let found: Option<(i64, String, Option<i64>, Option<i64>)> = conn
+        .query_row(
+            "SELECT id, state, builder, used_at FROM build_entry WHERE key = ?1",
+            params![key],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+        )
+        .optional()?;
+    found
+        .map(|(id, state, builder, used_at)| {
+            let corrupt = |column: &'static str, value: String| {
+                Error::Store(store::Error::Corrupt {
+                    table: "build_entry",
+                    id,
+                    column,
+                    value,
+                })
+            };
+            Ok(EntryRow {
+                id,
+                state: state.parse().map_err(|_| corrupt("state", state.clone()))?,
+                builder,
+                used_at: used_at
+                    .map(|at| {
+                        Timestamp::from_millisecond(at)
+                            .map_err(|_| corrupt("used_at", at.to_string()))
+                    })
+                    .transpose()?,
+            })
+        })
+        .transpose()
+}
+
+pub fn state_of(conn: &Connection, key: &str) -> Result<State, Error> {
+    Ok(entry_of(conn, key)?.map_or(State::INITIAL, |row| row.state))
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum EntryChange {
+    Claim { by: i64 },
+    Publish { by: i64 },
+    Fail { by: i64 },
+    BuilderLost { of: i64 },
+    Prune { unused_since: Timestamp },
+}
+
+impl EntryChange {
+    fn event(self) -> Event {
+        match self {
+            EntryChange::Claim { .. } => Event::Claim,
+            EntryChange::Publish { .. } => Event::Publish,
+            EntryChange::Fail { .. } => Event::Fail,
+            EntryChange::BuilderLost { .. } => Event::BuilderLost,
+            EntryChange::Prune { .. } => Event::Prune,
+        }
+    }
+
+    fn holds(self, row: Option<&EntryRow>) -> bool {
+        let state = row.map_or(State::INITIAL, |row| row.state);
+        let builder = row.and_then(|row| row.builder);
+        match self {
+            EntryChange::Claim { .. } => state == State::Absent,
+            EntryChange::Publish { by } | EntryChange::Fail { by } => {
+                state == State::Building && builder == Some(by)
+            }
+            EntryChange::BuilderLost { of } => state == State::Building && builder == Some(of),
+            EntryChange::Prune { unused_since } => {
+                state == State::Published
+                    && row
+                        .and_then(|row| row.used_at)
+                        .is_some_and(|used| used < unused_since)
+            }
+        }
+    }
+}
+
+pub(crate) fn change_entry(
+    change: &mut Change<'_>,
+    key: &str,
+    asked: EntryChange,
+    note: &str,
+    now: Timestamp,
+) -> Result<Option<State>, Error> {
+    let row = entry_of(change.sql(), key)?;
+    if !asked.holds(row.as_ref()) {
+        return Ok(None);
+    }
+    let id = match &row {
+        Some(row) => row.id,
+        None => {
+            change.sql().execute(
+                "INSERT INTO build_entry (key, state) VALUES (?1, ?2)",
+                params![key, State::INITIAL.to_string()],
+            )?;
+            change.sql().last_insert_rowid()
+        }
+    };
+    let from = row.as_ref().map_or(State::INITIAL, |row| row.state);
+    let builder = match asked {
+        EntryChange::Claim { by } | EntryChange::Publish { by } | EntryChange::Fail { by } => {
+            Some(by)
+        }
+        EntryChange::BuilderLost { of } => Some(of),
+        EntryChange::Prune { .. } => row.as_ref().and_then(|row| row.builder),
+    };
+    let to = change.transition(
+        id,
+        from,
+        asked.event(),
+        LANE_ACTOR,
+        note,
+        json!({ "key": key, "builder": builder }),
+        now,
+    )?;
+    let (kept_builder, used_at) = match to {
+        State::Absent => (None, None),
+        State::Building => (builder, None),
+        State::Published => (builder, Some(now.as_millisecond())),
+    };
+    change.sql().execute(
+        "UPDATE build_entry SET state = ?1, builder = ?2, used_at = ?3 WHERE id = ?4",
+        params![to.to_string(), kept_builder, used_at, id],
+    )?;
+    Ok(Some(to))
+}
+
+pub(crate) fn used(conn: &Connection, key: &str, now: Timestamp) -> Result<Option<i64>, Error> {
+    Ok(conn
+        .query_row(
+            "UPDATE build_entry SET used_at = max(used_at, ?2) WHERE key = ?1 AND state = 'published' RETURNING builder",
+            params![key, now.as_millisecond()],
+            |row| row.get(0),
+        )
+        .optional()?)
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct KeptFile {
+    pub path: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mode: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub link: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Manifest {
+    pub kept: Vec<KeptFile>,
+}
+
+#[derive(Debug, Clone)]
+pub struct Entries {
+    root: PathBuf,
+}
+
+fn io(what: &'static str, path: &Path) -> impl FnOnce(std::io::Error) -> Error {
+    let path = path.to_path_buf();
+    move |source| Error::Io { what, path, source }
+}
+
+pub(crate) enum Lock {
+    Shared,
+    Exclusive,
+    ExclusiveIfFree,
+}
+
+impl Entries {
+    pub fn of(state_dir: &Path) -> Entries {
+        Entries {
+            root: state_dir.join(BUILDS_DIR),
+        }
+    }
+
+    pub fn entry(&self, key: &str) -> PathBuf {
+        self.root.join(ENTRIES_DIR).join(key)
+    }
+
+    fn assembling(&self, key: &str) -> PathBuf {
+        self.root.join(ASSEMBLING_DIR).join(key)
+    }
+
+    pub(crate) fn lock(&self, key: &str, how: Lock) -> Result<Option<File>, Error> {
+        let dir = self.root.join(LOCKS_DIR);
+        std::fs::create_dir_all(&dir).map_err(io("create", &dir))?;
+        let path = dir.join(key);
+        let file = std::fs::OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .open(&path)
+            .map_err(io("open", &path))?;
+        match how {
+            Lock::Shared => file.lock_shared().map_err(io("lock", &path))?,
+            Lock::Exclusive => file.lock().map_err(io("lock", &path))?,
+            Lock::ExclusiveIfFree => match file.try_lock() {
+                Ok(()) => {}
+                Err(std::fs::TryLockError::WouldBlock) => return Ok(None),
+                Err(std::fs::TryLockError::Error(source)) => return Err(io("lock", &path)(source)),
+            },
+        }
+        Ok(Some(file))
+    }
+
+    pub(crate) fn clear(&self, key: &str) -> Result<(), Error> {
+        remove_dir(&self.entry(key))?;
+        remove_dir(&self.assembling(key))
+    }
+
+    pub(crate) fn assemble(
+        &self,
+        key: &str,
+        tree: &Path,
+        keeps: &Globs,
+    ) -> Result<Result<(), String>, Error> {
+        let found = match kept_in(tree, keeps)? {
+            Ok(found) => found,
+            Err(why) => return Ok(Err(why)),
+        };
+        if found.is_empty() {
+            return Ok(Err(nothing_matched(keeps)));
+        }
+        let at = self.assembling(key);
+        remove_dir(&at)?;
+        let files = at.join(FILES_DIR);
+        std::fs::create_dir_all(&files).map_err(io("create", &files))?;
+        let mut kept = Vec::new();
+        for path in found {
+            let from = tree.join(&path);
+            let to = files.join(&path);
+            if let Some(parent) = to.parent() {
+                std::fs::create_dir_all(parent).map_err(io("create", parent))?;
+            }
+            let meta = std::fs::symlink_metadata(&from).map_err(io("look at", &from))?;
+            if meta.file_type().is_symlink() {
+                let target = std::fs::read_link(&from).map_err(io("read the link of", &from))?;
+                std::os::unix::fs::symlink(&target, &to).map_err(io("link", &to))?;
+                kept.push(KeptFile {
+                    path,
+                    mode: None,
+                    link: Some(target.to_string_lossy().into_owned()),
+                });
+            } else {
+                let mode = meta.permissions().mode() & MODE_BITS;
+                std::fs::copy(&from, &to).map_err(io("copy", &from))?;
+                std::fs::set_permissions(&to, std::fs::Permissions::from_mode(mode & !WRITE_BITS))
+                    .map_err(io("make read-only", &to))?;
+                kept.push(KeptFile {
+                    path,
+                    mode: Some(mode),
+                    link: None,
+                });
+            }
+        }
+        let manifest = at.join(MANIFEST);
+        std::fs::write(&manifest, serde_json::to_vec(&Manifest { kept })?)
+            .map_err(io("write", &manifest))?;
+        std::fs::set_permissions(&manifest, std::fs::Permissions::from_mode(0o444))
+            .map_err(io("make read-only", &manifest))?;
+        Ok(Ok(()))
+    }
+
+    pub(crate) fn put_in_place(&self, key: &str) -> Result<(), Error> {
+        let entry = self.entry(key);
+        if entry.exists() {
+            return remove_dir(&self.assembling(key));
+        }
+        if let Some(parent) = entry.parent() {
+            std::fs::create_dir_all(parent).map_err(io("create", parent))?;
+        }
+        let assembled = self.assembling(key);
+        std::fs::rename(&assembled, &entry).map_err(io("move into place", &assembled))
+    }
+
+    pub fn manifest(&self, key: &str) -> Result<Manifest, Error> {
+        let path = self.entry(key).join(MANIFEST);
+        let bytes = std::fs::read(&path).map_err(io("read", &path))?;
+        Ok(serde_json::from_slice(&bytes)?)
+    }
+
+    fn keys_in(&self, dir: &str) -> Result<Vec<String>, Error> {
+        let dir = self.root.join(dir);
+        let listed = match std::fs::read_dir(&dir) {
+            Ok(listed) => listed,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+            Err(source) => return Err(io("list", &dir)(source)),
+        };
+        let mut keys = Vec::new();
+        for found in listed {
+            let found = found.map_err(io("list", &dir))?;
+            keys.push(found.file_name().to_string_lossy().into_owned());
+        }
+        keys.sort();
+        Ok(keys)
+    }
+}
+
+pub(crate) fn nothing_matched(keeps: &Globs) -> String {
+    format!(
+        "nothing in its tree matched what it keeps ({}): a build's outputs are written inside its tree, not through a link out of it",
+        keeps.patterns().join(", ")
+    )
+}
+
+pub(crate) fn kept_in(tree: &Path, keeps: &Globs) -> Result<Result<Vec<String>, String>, Error> {
+    let mut found = Vec::new();
+    let mut left = vec![PathBuf::new()];
+    while let Some(below) = left.pop() {
+        let dir = tree.join(&below);
+        let listing = match std::fs::read_dir(&dir) {
+            Ok(listing) => listing,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(source) => return Err(io("list", &dir)(source)),
+        };
+        for listed in listing {
+            let listed = listed.map_err(io("list", &dir))?;
+            let relative = below.join(listed.file_name());
+            let kind = listed.file_type().map_err(io("look at", &listed.path()))?;
+            if kind.is_dir() {
+                left.push(relative);
+                continue;
+            }
+            if !(kind.is_file() || kind.is_symlink()) {
+                continue;
+            }
+            let Some(path) = relative.to_str() else {
+                if keeps.matches(&relative.to_string_lossy()) {
+                    return Ok(Err(format!(
+                        "it keeps {}, whose name is not UTF-8: give a kept file a UTF-8 name",
+                        relative.display()
+                    )));
+                }
+                continue;
+            };
+            if keeps.matches(path) {
+                found.push(path.to_owned());
+            }
+        }
+    }
+    found.sort();
+    Ok(Ok(found))
+}
+
+fn remove_dir(path: &Path) -> Result<(), Error> {
+    match std::fs::remove_dir_all(path) {
+        Ok(()) => Ok(()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(source) => Err(io("remove", path)(source)),
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Taken {
+    Files(Vec<String>),
+    NotPublished,
+}
+
+pub fn take_entry(
+    store: &Store,
+    state_dir: &Path,
+    key: &str,
+    into: &Path,
+    now: Timestamp,
+) -> Result<Taken, Error> {
+    let entries = Entries::of(state_dir);
+    let _reading = entries.lock(key, Lock::Shared)?;
+    if used(store.sql()?, key, now)?.is_none() {
+        return Ok(Taken::NotPublished);
+    }
+    let manifest = entries.manifest(key)?;
+    let files = entries.entry(key).join(FILES_DIR);
+    let mut taken = Vec::new();
+    for kept in &manifest.kept {
+        let to = inside(into, &kept.path)?;
+        if std::fs::symlink_metadata(&to).is_ok() {
+            return Err(Error::KeptPathTaken {
+                path: kept.path.clone(),
+                into: into.to_path_buf(),
+            });
+        }
+        let from = files.join(&kept.path);
+        match (&kept.link, kept.mode) {
+            (Some(target), _) => {
+                std::os::unix::fs::symlink(target, &to).map_err(io("link", &to))?;
+            }
+            (None, mode) => {
+                std::fs::copy(&from, &to).map_err(io("copy", &from))?;
+                std::fs::set_permissions(
+                    &to,
+                    std::fs::Permissions::from_mode(mode.unwrap_or(0o644)),
+                )
+                .map_err(io("set the mode of", &to))?;
+            }
+        }
+        taken.push(kept.path.clone());
+    }
+    Ok(Taken::Files(taken))
+}
+
+fn inside(into: &Path, path: &str) -> Result<PathBuf, Error> {
+    let relative = Path::new(path);
+    let outside = |through: &Path| Error::WritesOutsideTree {
+        path: path.to_owned(),
+        through: through.display().to_string(),
+    };
+    let parts: Vec<Component<'_>> = relative.components().collect();
+    if parts.is_empty()
+        || parts
+            .iter()
+            .any(|part| !matches!(part, Component::Normal(_)))
+    {
+        return Err(outside(relative));
+    }
+    let mut at = into.to_path_buf();
+    for part in &parts[..parts.len() - 1] {
+        at.push(part);
+        match std::fs::symlink_metadata(&at) {
+            Ok(found) if found.file_type().is_dir() => {}
+            Ok(_) => return Err(outside(&at)),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                std::fs::create_dir(&at).map_err(io("create", &at))?;
+            }
+            Err(source) => return Err(io("look at", &at)(source)),
+        }
+    }
+    Ok(into.join(relative))
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Pruned {
+    pub pruned: Vec<String>,
+    pub in_use: Vec<String>,
+    pub cleared: Vec<String>,
+}
+
+pub(crate) fn prune(
+    store: &mut Store,
+    state_dir: &Path,
+    unused_for: SignedDuration,
+    now: Timestamp,
+) -> Result<Pruned, Error> {
+    let entries = Entries::of(state_dir);
+    let unused_since = now.checked_sub(unused_for).unwrap_or(Timestamp::MIN);
+    let old: Vec<String> = store
+        .sql()?
+        .prepare(
+            "SELECT key FROM build_entry WHERE state = 'published' AND used_at < ?1 ORDER BY key",
+        )?
+        .query_map(params![unused_since.as_millisecond()], |row| row.get(0))?
+        .collect::<Result<_, _>>()?;
+    let mut pruned = Pruned::default();
+    for key in old {
+        let Some(_alone) = entries.lock(&key, Lock::ExclusiveIfFree)? else {
+            tracing::info!(name: "build.prune_skipped", key, why = "a step is copying from it", "build.prune_skipped");
+            pruned.in_use.push(key);
+            continue;
+        };
+        let mut change = store.change()?;
+        let note = format!("not used since {unused_since}");
+        let changed = change_entry(
+            &mut change,
+            &key,
+            EntryChange::Prune { unused_since },
+            &note,
+            now,
+        )?;
+        change.commit()?;
+        if changed.is_some() {
+            entries.clear(&key)?;
+            pruned.pruned.push(key);
+        }
+    }
+    let mut left: Vec<String> = entries.keys_in(ENTRIES_DIR)?;
+    left.extend(entries.keys_in(ASSEMBLING_DIR)?);
+    left.sort();
+    left.dedup();
+    for key in left {
+        if state_of(store.sql()?, &key)? != State::Absent {
+            continue;
+        }
+        let Some(_alone) = entries.lock(&key, Lock::ExclusiveIfFree)? else {
+            continue;
+        };
+        if state_of(store.sql()?, &key)? != State::Absent {
+            continue;
+        }
+        entries.clear(&key)?;
+        tracing::info!(name: "build.cleared", key, "build.cleared");
+        pruned.cleared.push(key);
+    }
+    Ok(pruned)
+}

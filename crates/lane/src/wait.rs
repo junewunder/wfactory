@@ -476,7 +476,7 @@ impl Cx<'_> {
         .transpose()
     }
 
-    fn keep_lease(&mut self, now: jiff::Timestamp) -> Result<(), Stop> {
+    pub(crate) fn keep_lease(&mut self, now: jiff::Timestamp) -> Result<(), Stop> {
         let unit = self.fenced(self.store.sql()?)?;
         if unit.state != machines::unit::State::Claimed {
             return Ok(());

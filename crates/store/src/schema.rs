@@ -8,7 +8,7 @@ use crate::{BUSY_TIMEOUT, Error};
 
 const OPEN_RETRY: Duration = Duration::from_millis(20);
 
-pub const VERSION: i64 = 23;
+pub const VERSION: i64 = 24;
 
 pub const STORE_ID_KEY: &str = "store_id";
 
@@ -621,6 +621,25 @@ CREATE VIEW check_run AS
 PRAGMA user_version = 23;
 ";
 
+const VERSION_24: &str = "
+CREATE TABLE build_entry (
+  id INTEGER PRIMARY KEY,
+  key TEXT NOT NULL UNIQUE CHECK (length(key) = 64),
+  state TEXT NOT NULL CHECK (state IN ('absent', 'building', 'published')),
+  builder INTEGER REFERENCES effect(id),
+  used_at INTEGER,
+  CHECK ((state = 'absent') = (builder IS NULL)),
+  CHECK ((state = 'published') = (used_at IS NOT NULL))
+) STRICT;
+CREATE INDEX build_entry_by_use ON build_entry(state, used_at);
+CREATE INDEX build_entry_by_builder ON build_entry(builder) WHERE builder IS NOT NULL;
+CREATE TRIGGER build_entry_keeps_its_key BEFORE UPDATE OF key ON build_entry
+BEGIN
+  SELECT RAISE(ABORT, 'a build entry keeps its key: a different key is a different entry');
+END;
+PRAGMA user_version = 24;
+";
+
 #[cfg(feature = "stores-before-the-unit-rename")]
 pub fn create_before_the_unit_rename(path: &Path, id: Uuid) -> Result<(), Error> {
     let mut conn = Connection::open(path)?;
@@ -662,10 +681,10 @@ fn open_once(path: &Path, id_if_new: Uuid) -> Result<(Connection, Uuid), Error> 
     Ok((conn, id))
 }
 
-const AFTER_VERSION_1: [&str; 22] = [
+const AFTER_VERSION_1: [&str; 23] = [
     VERSION_2, VERSION_3, VERSION_4, VERSION_5, VERSION_6, VERSION_7, VERSION_8, VERSION_9,
     VERSION_10, VERSION_11, VERSION_12, VERSION_13, VERSION_14, VERSION_15, VERSION_16, VERSION_17,
-    VERSION_18, VERSION_19, VERSION_20, VERSION_21, VERSION_22, VERSION_23,
+    VERSION_18, VERSION_19, VERSION_20, VERSION_21, VERSION_22, VERSION_23, VERSION_24,
 ];
 
 fn apply_from(tx: &rusqlite::Transaction<'_>, first: i64) -> Result<(), Error> {
@@ -1880,5 +1899,72 @@ mod tests {
             ],
             "a check with no key shows none, and a reused pass names the step it came from"
         );
+    }
+
+    #[test]
+    fn a_file_at_version_23_gains_one_build_entry_per_key_that_is_absent_until_built() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("state.db");
+        let old = Connection::open(&path).unwrap();
+        old.execute_batch(VERSION_1).unwrap();
+        for version in &super::AFTER_VERSION_1[..22] {
+            old.execute_batch(version).unwrap();
+        }
+        old.execute(
+            "INSERT INTO meta (key, value) VALUES (?1, ?2)",
+            params![STORE_ID_KEY, Uuid::from_u128(7).to_string()],
+        )
+        .unwrap();
+        old.execute_batch(
+            "INSERT INTO unit (title, state, created_at) VALUES ('first', 'queued', 0);
+             INSERT INTO effect (unit, attempt, seq, kind, input, started_at) VALUES (1, 1, 0, 'build', '{}', 0);",
+        )
+        .unwrap();
+        drop(old);
+        let (conn, _) = open(&path, Uuid::from_u128(8)).unwrap();
+        let key = "a".repeat(64);
+        conn.execute(
+            "INSERT INTO build_entry (key, state, builder) VALUES (?1, 'building', 1)",
+            params![key],
+        )
+        .unwrap();
+        for (refused, why) in [
+            (
+                "INSERT INTO build_entry (key, state) VALUES ('short', 'absent')",
+                "a key is a sha-256 in hex",
+            ),
+            (
+                "UPDATE build_entry SET state = 'absent'",
+                "an absent entry has no builder",
+            ),
+            (
+                "UPDATE build_entry SET state = 'published'",
+                "a published entry was last used at a time",
+            ),
+            (
+                "INSERT INTO build_entry (key, state, builder) VALUES (?1, 'building', 1)",
+                "one row per key",
+            ),
+            (
+                "UPDATE build_entry SET key = replace(key, 'a', 'c')",
+                "an entry keeps its key",
+            ),
+        ] {
+            let written = if refused.contains("?1") {
+                conn.execute(refused, params![key])
+            } else {
+                conn.execute(refused, [])
+            };
+            assert!(written.is_err(), "{why}: {refused}");
+        }
+        conn.execute(
+            "UPDATE build_entry SET state = 'published', used_at = 5",
+            [],
+        )
+        .unwrap();
+        let units: i64 = conn
+            .query_row("SELECT count(*) FROM unit", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(units, 1);
     }
 }

@@ -69,6 +69,7 @@ pub struct Tidied {
     pub stopped: Vec<JobId>,
     pub removed: Vec<PathBuf>,
     pub deleted_refs: Vec<String>,
+    pub builds: crate::entries::Pruned,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -218,6 +219,10 @@ fn live(units: &[Unit], unit: UnitId, attempt: u32) -> bool {
                 && found.attempt == attempt
                 && matches!(found.state, State::Claimed | State::Waiting)
         })
+}
+
+pub(crate) fn step_may_come_back(units: &[Unit], unit: UnitId, attempt: u32) -> bool {
+    live(units, unit, attempt) || being_landed(units, unit, attempt)
 }
 
 fn being_landed(units: &[Unit], unit: UnitId, attempt: u32) -> bool {
@@ -429,6 +434,12 @@ pub fn tidy(setup: &mut Setup<'_>) -> Result<Tidied, Error> {
         tracing::info!(name: "tidy.deleted_ref", unit = unit.0, git_ref = name, "tidy.deleted_ref");
         tidied.deleted_refs.push(name.to_owned());
     }
+    tidied.builds = crate::entries::prune(
+        setup.store,
+        &setup.state_dir,
+        setup.settings.builds_kept_unused,
+        now,
+    )?;
     Ok(tidied)
 }
 

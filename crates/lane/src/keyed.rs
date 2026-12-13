@@ -7,12 +7,14 @@ use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
 use jiff::{SignedDuration, Timestamp};
+use jobs::Job;
 use os::Sandbox;
 use rusqlite::{OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 use crate::check::{CANNOT_FENCE, CheckRecord, Globs, Judged, RunCheck};
+use crate::command::Run;
 use crate::git::Git;
 use crate::journal::InFlight;
 use crate::session::Candidate;
@@ -300,28 +302,44 @@ pub(crate) fn sandbox_of(keyed: &Keyed, walls: &Walls<'_>) -> Result<Sandbox, St
     })
 }
 
+pub const BUILD_KEY_ENCODING: &str = "wf build key 1";
+
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum KeyOf<'a> {
+    Check,
+    Build { keeps: &'a [String] },
+}
+
 #[derive(Serialize)]
 struct KeyInput<'a> {
     command: &'a [String],
     reads_tree: &'a str,
     env_sha256: &'a str,
     sees: &'a [String],
+    #[serde(skip_serializing_if = "Option::is_none")]
+    keeps: Option<&'a [String]>,
 }
 
 fn key_of(
+    of: KeyOf<'_>,
     command: &[String],
     reads_tree: &str,
     env_sha256: &str,
     sees: &[String],
 ) -> Result<String, Error> {
+    let (encoding, keeps) = match of {
+        KeyOf::Check => (KEY_ENCODING, None),
+        KeyOf::Build { keeps } => (BUILD_KEY_ENCODING, Some(keeps)),
+    };
     let mut hasher = Sha256::new();
-    hasher.update(KEY_ENCODING.as_bytes());
+    hasher.update(encoding.as_bytes());
     hasher.update(b"\n");
     hasher.update(serde_json::to_vec(&KeyInput {
         command,
         reads_tree,
         env_sha256,
         sees,
+        keeps,
     })?);
     Ok(hasher
         .finalize()
@@ -713,21 +731,52 @@ fn remove_file(path: &Path) -> Result<(), Error> {
 
 pub(crate) struct Keying {
     pub(crate) key: String,
-    place: KeyedPlace,
+    pub(crate) place: KeyedPlace,
     selected: Selected,
+}
+
+impl Keying {
+    pub(crate) fn of_job(
+        &self,
+        of: KeyOf<'_>,
+        command: &[String],
+        keyed: &Keyed,
+        job: &jobs::Job,
+    ) -> Result<String, Error> {
+        let env_sha256 = job
+            .spec
+            .env_sha256
+            .as_deref()
+            .ok_or(Error::NoEnvDigest { job: job.id })?;
+        key_of(
+            of,
+            command,
+            &self.selected.reads_tree,
+            env_sha256,
+            keyed.seen(),
+        )
+    }
+}
+
+pub(crate) struct Fenced {
+    tree: PathBuf,
+    kept: PathBuf,
+    sandbox: Sandbox,
 }
 
 impl Cx<'_> {
     pub(crate) fn key_at(
         &self,
-        check: &RunCheck,
+        of: KeyOf<'_>,
+        command: &[String],
         keyed: &Keyed,
         commit: &str,
     ) -> Result<Keying, Error> {
         let place = KeyedPlace::of(self.state_dir, &self.settings.holder, &self.settings.holder);
         let selected = place.select_at(&Unreplaced(self.git()), &self.repo.root, commit, keyed)?;
         let key = key_of(
-            &check.command,
+            of,
+            command,
             &selected.reads_tree,
             &jobs::env_sha256(self.passed_env),
             keyed.seen(),
@@ -739,6 +788,69 @@ impl Cx<'_> {
         })
     }
 
+    pub(crate) fn fence_for(
+        &self,
+        keying: &Keying,
+        keyed: &Keyed,
+    ) -> Result<Result<Fenced, String>, Error> {
+        let resolve = |path: PathBuf| {
+            std::path::absolute(&path).map_err(|source| Error::Io {
+                what: "resolve",
+                path,
+                source,
+            })
+        };
+        let tree = resolve(keying.place.tree())?;
+        let kept = resolve(keying.place.kept().to_path_buf())?;
+        let checkouts = checkouts_of(&self.git(), &self.repo.root)?;
+        let walls = Walls {
+            state_dir: self.state_dir,
+            checkouts: &checkouts,
+            tree: &tree,
+            kept: &kept,
+        };
+        Ok(sandbox_of(keyed, &walls).map(|sandbox| Fenced {
+            tree,
+            kept,
+            sandbox,
+        }))
+    }
+
+    pub(crate) fn launch_keyed(
+        &mut self,
+        keying: &Keying,
+        fenced: Fenced,
+        run: &Run,
+        seq: u32,
+    ) -> Result<(Job, PathBuf), Stop> {
+        self.wait_out_jobs_in(&fenced.tree, &fenced.kept)?;
+        let dir = keying.place.check_out(
+            &Unreplaced(self.git()),
+            &self.repo.root,
+            &keying.selected,
+            self.clock.now(),
+        )?;
+        std::fs::create_dir_all(&fenced.kept).map_err(|source| Error::Io {
+            what: "create",
+            path: fenced.kept.clone(),
+            source,
+        })?;
+        self.prepare_tree(&dir)?;
+        let job = self.launch(
+            seq,
+            Launch {
+                command: run.command.clone(),
+                dir: &dir,
+                env: BTreeMap::new(),
+                memory_max: run.memory_max,
+                memory_needed: run.memory_needed,
+                slots: run.slots.clone(),
+                sandbox: Some(fenced.sandbox),
+            },
+        )?;
+        Ok((job, dir))
+    }
+
     pub(crate) fn run_keyed(
         &mut self,
         candidate: &Candidate,
@@ -746,21 +858,11 @@ impl Cx<'_> {
         keyed: &Keyed,
         in_flight: InFlight,
     ) -> Result<CheckRecord, Stop> {
-        let keying = self.key_at(check, keyed, candidate.commit())?;
+        let keying = self.key_at(KeyOf::Check, &check.command, keyed, candidate.commit())?;
         let tree = self.tree_of(candidate.commit())?;
         let (job, key) = match self.found_by_tag(in_flight.seq)? {
             Some(job) => {
-                let env_sha256 = job
-                    .spec
-                    .env_sha256
-                    .as_deref()
-                    .ok_or(Error::NoEnvDigest { job: job.id })?;
-                let key = key_of(
-                    &check.command,
-                    &keying.selected.reads_tree,
-                    env_sha256,
-                    keyed.seen(),
-                )?;
+                let key = keying.of_job(KeyOf::Check, &check.command, keyed, &job)?;
                 (job, key)
             }
             None => {
@@ -780,24 +882,8 @@ impl Cx<'_> {
                         ..CheckRecord::of(check, tree, Judged::Pass, Some(keying.key))
                     });
                 }
-                let resolve = |path: PathBuf| {
-                    std::path::absolute(&path).map_err(|source| Error::Io {
-                        what: "resolve",
-                        path,
-                        source,
-                    })
-                };
-                let own_tree = resolve(keying.place.tree())?;
-                let kept = resolve(keying.place.kept().to_path_buf())?;
-                let checkouts = checkouts_of(&self.git(), &self.repo.root)?;
-                let walls = Walls {
-                    state_dir: self.state_dir,
-                    checkouts: &checkouts,
-                    tree: &own_tree,
-                    kept: &kept,
-                };
-                let sandbox = match sandbox_of(keyed, &walls) {
-                    Ok(sandbox) => sandbox,
+                let fenced = match self.fence_for(&keying, keyed)? {
+                    Ok(fenced) => fenced,
                     Err(why) => {
                         let record = CheckRecord::of(
                             check,
@@ -811,19 +897,8 @@ impl Cx<'_> {
                         return Ok(record);
                     }
                 };
-                self.wait_out_jobs_in(&own_tree, &kept)?;
-                let dir = keying.place.check_out(
-                    &Unreplaced(self.git()),
-                    &self.repo.root,
-                    &keying.selected,
-                    self.clock.now(),
-                )?;
-                std::fs::create_dir_all(&kept).map_err(|source| Error::Io {
-                    what: "create",
-                    path: kept.clone(),
-                    source,
-                })?;
-                self.prepare_tree(&dir)?;
+                let (job, dir) =
+                    self.launch_keyed(&keying, fenced, &Run::from(check), in_flight.seq)?;
                 tracing::info!(
                     name: "check.keyed",
                     unit = self.unit.id.0,
@@ -835,19 +910,7 @@ impl Cx<'_> {
                     tree = %dir.display(),
                     "check.keyed"
                 );
-                let job = self.launch(
-                    in_flight.seq,
-                    Launch {
-                        command: check.command.clone(),
-                        dir: &dir,
-                        env: BTreeMap::new(),
-                        memory_max: check.memory_max,
-                        memory_needed: check.memory_needed,
-                        slots: check.slots.clone(),
-                        sandbox: Some(sandbox),
-                    },
-                )?;
-                (job, keying.key)
+                (job, keying.key.clone())
             }
         };
         let waited = self.wait(job.id, check.time_limit, None)?;

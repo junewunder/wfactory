@@ -51,6 +51,17 @@ pub enum Error {
         "the keyed tree would write {path:?} through {through}, which is not a folder of the tree: the commit's tree is malformed, so fix it with git fsck before the check can run"
     )]
     WritesOutsideTree { path: String, through: String },
+    #[error(
+        "a build's kept file {path} would be written over a file already at that path in {}: a build keeps only files its tree did not already hold there",
+        into.display()
+    )]
+    KeptPathTaken { path: String, into: PathBuf },
+    #[error("the pattern {pattern:?} of what a build keeps does not parse: {why}")]
+    BadKeepsPattern { pattern: String, why: String },
+    #[error(
+        "a build that keeps no pattern keeps nothing: give it at least one pattern of the files it keeps"
+    )]
+    KeepsNothing,
     #[error("a keyed check cannot run inside the fence outside its tree: {why}")]
     CannotFence { why: String },
     #[error(

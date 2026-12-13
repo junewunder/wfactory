@@ -82,7 +82,9 @@ impl Cx<'_> {
     fn verdict_at(&mut self, run: &RunCheck, commit: &str) -> Result<AtBase, Error> {
         let verdict = match &run.keyed {
             Some(keyed) => {
-                let key = self.key_at(run, keyed, commit)?.key;
+                let key = self
+                    .key_at(crate::keyed::KeyOf::Check, &run.command, keyed, commit)?
+                    .key;
                 Tracker::new(&mut *self.store).verdict_under(&key)?
             }
             None => Tracker::new(&mut *self.store).verdict_at(&run.name, &run.command, commit)?,
