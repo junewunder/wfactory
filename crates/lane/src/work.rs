@@ -352,6 +352,10 @@ pub fn tidy(setup: &mut Setup<'_>) -> Result<Tidied, Error> {
         if open || running_in_places.contains(&prefix) {
             continue;
         }
+        let _alone = crate::keyed::hold_tree(
+            &path.join(crate::keyed::KEYED_TREE),
+            crate::keyed::TreeLock::Exclusive,
+        )?;
         std::fs::remove_dir_all(&path).map_err(|source| Error::Io {
             what: "remove",
             path: path.clone(),

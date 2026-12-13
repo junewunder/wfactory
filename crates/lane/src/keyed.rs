@@ -25,6 +25,8 @@ use crate::{Cx, Error, Stop, kept_dir};
 
 pub const KEYED_DIR: &str = "keyed";
 pub const KEYED_TREE: &str = "tree";
+pub const TREE_MADE_FOR: &str = "tree.made-for";
+pub const TREE_LOCK: &str = "tree.lock";
 pub const KEY_ENCODING: &str = "wf check key 2";
 pub const HOME_PREFIX: &str = "~/";
 const INDEX: &str = "index";
@@ -581,6 +583,8 @@ impl KeyedPlace {
         selected: &Selected,
         now: Timestamp,
     ) -> Result<PathBuf, Error> {
+        self.made()?;
+        let _alone = hold_tree(&self.tree(), TreeLock::Exclusive)?;
         let tree = self.write_selected(git, at, selected)?;
         self.give_times(&tree, selected, &[], now)?;
         Ok(tree)
@@ -591,9 +595,12 @@ impl KeyedPlace {
         git: &Unreplaced,
         at: &Path,
         selected: &Selected,
+        made_for: &str,
         place: impl FnOnce(&Path, Paths<'_>) -> Result<Result<Vec<PlacedFile>, String>, Error>,
         now: Timestamp,
     ) -> Result<Result<PathBuf, String>, Error> {
+        self.made()?;
+        let _alone = hold_tree(&self.tree(), TreeLock::Exclusive)?;
         let tree = self.write_selected(git, at, selected)?;
         let mut held = Paths::new();
         for entry in &selected.entries {
@@ -606,6 +613,12 @@ impl KeyedPlace {
             Err(why) => return Ok(Err(why)),
         };
         self.give_times(&tree, selected, &placed, now)?;
+        let marker = self.dir.join(TREE_MADE_FOR);
+        std::fs::write(&marker, made_for).map_err(|source| Error::Io {
+            what: "write",
+            path: marker.clone(),
+            source,
+        })?;
         Ok(Ok(tree))
     }
 
@@ -616,7 +629,7 @@ impl KeyedPlace {
         selected: &Selected,
     ) -> Result<PathBuf, Error> {
         let tree = self.tree();
-        self.remove_tree()?;
+        unmade(&tree)?;
         std::fs::create_dir_all(&tree).map_err(|source| Error::Io {
             what: "create",
             path: tree.clone(),
@@ -725,12 +738,66 @@ pub(crate) fn remove_place_tree(state_dir: &Path, place: &str) -> Result<(), Err
 }
 
 fn remove_tree_at(tree: PathBuf) -> Result<(), Error> {
-    match std::fs::remove_dir_all(&tree) {
+    let Some(_alone) = hold_tree(&tree, TreeLock::Exclusive)? else {
+        return Ok(());
+    };
+    unmade(&tree)
+}
+
+fn unmade(tree: &Path) -> Result<(), Error> {
+    if let Some(dir) = tree.parent() {
+        remove_file(&dir.join(TREE_MADE_FOR))?;
+    }
+    match std::fs::remove_dir_all(tree) {
         Ok(()) => Ok(()),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
         Err(source) => Err(Error::Io {
             what: "remove",
-            path: tree,
+            path: tree.to_path_buf(),
+            source,
+        }),
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum TreeLock {
+    Shared,
+    Exclusive,
+}
+
+pub(crate) fn hold_tree(tree: &Path, how: TreeLock) -> Result<Option<std::fs::File>, Error> {
+    let Some(dir) = tree.parent().filter(|dir| dir.is_dir()) else {
+        return Ok(None);
+    };
+    let path = dir.join(TREE_LOCK);
+    let io = |what| {
+        let path = path.clone();
+        move |source| Error::Io { what, path, source }
+    };
+    let file = std::fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(&path)
+        .map_err(io("open"))?;
+    match how {
+        TreeLock::Shared => file.lock_shared().map_err(io("lock"))?,
+        TreeLock::Exclusive => file.lock().map_err(io("lock"))?,
+    }
+    Ok(Some(file))
+}
+
+pub(crate) fn made_for(tree: &Path) -> Result<Option<String>, Error> {
+    let Some(dir) = tree.parent() else {
+        return Ok(None);
+    };
+    let path = dir.join(TREE_MADE_FOR);
+    match std::fs::read_to_string(&path) {
+        Ok(found) => Ok(Some(found)),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(source) => Err(Error::Io {
+            what: "read",
+            path,
             source,
         }),
     }
@@ -933,10 +1000,12 @@ impl Cx<'_> {
             .collect();
         let store: &store::Store = self.store;
         let state_dir = self.state_dir;
+        let made_for = self.tag(seq);
         let dir = match keying.place.check_out_with(
             &Unreplaced(self.git()),
             &self.repo.root,
             &keying.selected,
+            &made_for,
             |tree, held| take_entries(store, state_dir, &uses, held, tree, now),
             now,
         )? {

@@ -59,7 +59,7 @@ pub use crate::ask_owner::{
 };
 pub use crate::build::{
     BUILD_STEP, BUILDER_LOST, Build, Built, BuiltEntry, CAME_BACK_UNDER_ANOTHER_KEY, Keeps,
-    PLACE_STEP, Placed,
+    PLACE_STEP, Placed, TREE_REMADE,
 };
 pub use crate::check::{
     Check, Checked, Findings, Judged, MAY_CHANGE_CHECK, MayChange, NO_CHECKS, NOT_AT_CANDIDATE,
@@ -97,7 +97,7 @@ pub use crate::keeper::{
     Member, MemberTag, STOPPED_AT_STOP_TIME,
 };
 pub use crate::keyed::{
-    BUILD_KEY_ENCODING, HOME_PREFIX, KEY_ENCODING, KEYED_DIR, KEYED_TREE, Keyed,
+    BUILD_KEY_ENCODING, HOME_PREFIX, KEY_ENCODING, KEYED_DIR, KEYED_TREE, Keyed, TREE_MADE_FOR,
 };
 pub use crate::land::{LAND_ROUNDS, Landed, MOVED_WITHOUT_LANDING_CHECK, Refusal};
 pub use crate::lander::{

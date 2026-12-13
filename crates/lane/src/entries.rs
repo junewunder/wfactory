@@ -306,6 +306,15 @@ impl Entries {
         std::fs::rename(&assembled, &entry).map_err(io("move into place", &assembled))
     }
 
+    pub(crate) fn replace_in_place(&self, key: &str) -> Result<(), Error> {
+        remove_dir(&self.entry(key))?;
+        self.put_in_place(key)
+    }
+
+    pub(crate) fn unassembled(&self, key: &str) -> Result<(), Error> {
+        remove_dir(&self.assembling(key))
+    }
+
     pub fn manifest(&self, key: &str) -> Result<Manifest, Error> {
         let path = self.entry(key).join(MANIFEST);
         let bytes = std::fs::read(&path).map_err(io("read", &path))?;

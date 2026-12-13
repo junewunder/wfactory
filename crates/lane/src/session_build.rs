@@ -136,7 +136,7 @@ impl SessionScope {
         for build in keyed.used() {
             self.want(runner, &place, build, &mut wanted)?;
         }
-        self.settle_own_builds(runner, &wanted)?;
+        self.settle_own_builds(runner, &wanted, None)?;
         let building = Building {
             check,
             wanted: &wanted,
@@ -221,6 +221,7 @@ impl SessionScope {
         &self,
         runner: &mut CheckRunner<'_>,
         wanted: &BTreeMap<String, Wanted<'_>>,
+        launching: Option<&str>,
     ) -> Result<(), Error> {
         let held: Vec<String> = runner
             .store
@@ -228,7 +229,10 @@ impl SessionScope {
             .prepare("SELECT key FROM build_entry WHERE builder = ?1 AND state = 'building'")?
             .query_map(params![self.effect], |row| row.get(0))?
             .collect::<Result<_, _>>()?;
-        for key in held {
+        for key in held
+            .into_iter()
+            .filter(|key| Some(key.as_str()) != launching)
+        {
             let job = self.own_job(runner, &key)?;
             if job.as_ref().is_some_and(|job| !job.state.is_final()) {
                 continue;
@@ -370,6 +374,7 @@ impl SessionScope {
                 kept,
             }));
         }
+        self.settle_own_builds(runner, building.wanted, Some(key))?;
         let found = &building.wanted[&build.name];
         let git = Git {
             limit: DEFAULT_GIT_LIMIT,
@@ -390,12 +395,26 @@ impl SessionScope {
             .iter()
             .map(|used| (used.name.as_str(), used.key.as_str()))
             .collect();
+        let run = self.own_job(runner, key)?.map_or(1, |job| {
+            job.tag
+                .as_deref()
+                .and_then(SessionBuildTag::parse)
+                .map_or(1, |tag| tag.run + 1)
+        });
+        let tag = SessionBuildTag {
+            unit: self.unit.id,
+            attempt: self.attempt,
+            effect: self.effect,
+            key: key.to_owned(),
+            run,
+        };
         let store: &store::Store = runner.store;
         let state_dir = runner.state_dir;
         let written = place.check_out_with(
             &Unreplaced(git),
             &self.workspace,
             &found.selected,
+            &tag.to_string(),
             |tree, held| take_entries(store, state_dir, &uses, held, tree, now),
             now,
         )?;
@@ -411,19 +430,6 @@ impl SessionScope {
             }
         };
         self.prepared(runner, &tree, &kept)?;
-        let run = self.own_job(runner, key)?.map_or(1, |job| {
-            job.tag
-                .as_deref()
-                .and_then(SessionBuildTag::parse)
-                .map_or(1, |tag| tag.run + 1)
-        });
-        let tag = SessionBuildTag {
-            unit: self.unit.id,
-            attempt: self.attempt,
-            effect: self.effect,
-            key: key.to_owned(),
-            run,
-        };
         let job = match self.start_run(
             runner,
             &Run::from(build),

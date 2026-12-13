@@ -15,7 +15,7 @@ use crate::entries::{
     take_entries_resuming, used,
 };
 use crate::journal::InFlight;
-use crate::keyed::{KeyOf, Keyed, Keying};
+use crate::keyed::{KeyOf, Keyed, Keying, TreeLock, hold_tree, made_for};
 use crate::session::Candidate;
 use crate::session_build::SessionBuildTag;
 use crate::submit::Submitter;
@@ -27,6 +27,7 @@ pub const BUILD_STEP: &str = "build";
 pub const PLACE_STEP: &str = "place";
 pub const BUILDER_LOST: &str =
     "its job ended without the entry published, and its step will not come back to publish it";
+pub const TREE_REMADE: &str = "its tree was made again for another run before what it kept was stored, so what is there now is not what it wrote";
 pub const CAME_BACK_UNDER_ANOTHER_KEY: &str =
     "its step came back under another key and builds that one instead";
 
@@ -364,28 +365,25 @@ pub(crate) fn finish_entry(
         job,
         build,
     } = *finishing;
-    let judged = judged_job(store, job, build.time_limit)?;
+    let ran = judged_job(store, job, build.time_limit)?;
     let entries = Entries::of(state_dir);
+    let tree = hold_tree(&job.spec.dir, TreeLock::Shared)?;
     let alone = entries.lock(key, Lock::Exclusive)?;
-    let ours = entry_of(store.sql()?, key)?
-        .is_some_and(|row| row.state == State::Building && row.builder == Some(builder));
-    if !ours {
-        return Ok(judged);
-    }
-    let judged = match judged {
-        Judged::Pass => {
-            entries.clear(key)?;
-            match entries.assemble(key, &job.spec.dir, &build.keeps.globs)? {
-                Ok(()) => Judged::Pass,
-                Err(why) => kept_nothing_because(why),
-            }
-        }
-        judged => judged,
+    let judged = match &ran {
+        Judged::Pass => assembled(&entries, key, job, &build.keeps.globs)?,
+        judged => judged.clone(),
     };
     let mut change = store.change()?;
+    let ours = entry_of(change.sql(), key)?
+        .is_some_and(|row| row.state == State::Building && row.builder == Some(builder));
+    if !ours {
+        drop(change);
+        entries.unassembled(key)?;
+        return Ok(ran);
+    }
     match &judged {
         Judged::Pass => {
-            entries.put_in_place(key)?;
+            entries.replace_in_place(key)?;
             change_entry(
                 &mut change,
                 key,
@@ -406,6 +404,7 @@ pub(crate) fn finish_entry(
     }
     change.commit()?;
     drop(alone);
+    drop(tree);
     tracing::info!(
         name: "build.finished_for",
         build = build.name,
@@ -416,6 +415,32 @@ pub(crate) fn finish_entry(
         "build.finished_for"
     );
     Ok(judged)
+}
+
+fn assembled(
+    entries: &Entries,
+    key: &str,
+    job: &Job,
+    keeps: &crate::check::Globs,
+) -> Result<Judged, Error> {
+    let made = made_for(&job.spec.dir)?;
+    if job.tag.is_none() || made != job.tag {
+        tracing::warn!(
+            name: "build.tree_remade",
+            key,
+            job = job.id.0,
+            tag = job.tag,
+            made_for = made,
+            "build.tree_remade"
+        );
+        return Ok(Judged::NoVerdict {
+            why: String::from(TREE_REMADE),
+        });
+    }
+    Ok(match entries.assemble(key, &job.spec.dir, keeps)? {
+        Ok(()) => Judged::Pass,
+        Err(why) => kept_nothing_because(why),
+    })
 }
 
 impl Cx<'_> {
@@ -632,11 +657,6 @@ impl Cx<'_> {
             &ended,
             verdict_of(&ended, waited.timed_out, build.time_limit),
         );
-        let tree = std::path::absolute(keying.place.tree()).map_err(|source| Error::Io {
-            what: "resolve",
-            path: keying.place.tree(),
-            source,
-        })?;
         let row = entry_of(self.store.sql()?, key)?;
         let ours = row
             .as_ref()
@@ -644,22 +664,26 @@ impl Cx<'_> {
             .map(|row| row.state);
         let judged = match (judged, ours) {
             (Judged::Pass, Some(State::Published)) => Judged::Pass,
-            (Judged::Pass, Some(State::Building)) => self.publish(build, key, &tree, effect)?,
-            (Judged::Pass, _) => match crate::entries::kept_in(&tree, &build.keeps.globs)? {
-                Ok(found) if !found.is_empty() => {
-                    tracing::warn!(
-                        name: "build.taken_over",
-                        unit = self.unit.id.0,
-                        attempt = self.attempt,
-                        build = build.name,
-                        key,
-                        "build.taken_over"
-                    );
-                    return Err(Stop::ClaimLost);
+            (Judged::Pass, Some(State::Building)) => {
+                self.publish(build, key, &waited.job, effect)?
+            }
+            (Judged::Pass, _) => {
+                match crate::entries::kept_in(&waited.job.spec.dir, &build.keeps.globs)? {
+                    Ok(found) if !found.is_empty() => {
+                        tracing::warn!(
+                            name: "build.taken_over",
+                            unit = self.unit.id.0,
+                            attempt = self.attempt,
+                            build = build.name,
+                            key,
+                            "build.taken_over"
+                        );
+                        return Err(Stop::ClaimLost);
+                    }
+                    Ok(_) => nothing_kept(build),
+                    Err(why) => kept_nothing_because(why),
                 }
-                Ok(_) => nothing_kept(build),
-                Err(why) => kept_nothing_because(why),
-            },
+            }
             (judged, Some(State::Building)) => {
                 self.fail_key(key, effect, &ended.to_string())?;
                 judged
@@ -694,20 +718,28 @@ impl Cx<'_> {
         &mut self,
         build: &Build,
         key: &str,
-        tree: &std::path::Path,
+        job: &Job,
         effect: i64,
     ) -> Result<Judged, Stop> {
         let now = self.clock.now();
         self.keep_lease(now)?;
         let entries = Entries::of(self.state_dir);
+        let tree = hold_tree(&job.spec.dir, TreeLock::Shared)?;
         let alone = entries.lock(key, Lock::Exclusive)?;
         if !entries.entry(key).exists() {
-            match entries.assemble(key, tree, &build.keeps.globs)? {
-                Ok(()) => {}
-                Err(why) => {
+            match assembled(&entries, key, job, &build.keeps.globs)? {
+                Judged::Pass => {}
+                Judged::Fail { why, exit } => {
                     drop(alone);
+                    drop(tree);
                     self.fail_key(key, effect, &why)?;
-                    return Ok(kept_nothing_because(why));
+                    return Ok(Judged::Fail { exit, why });
+                }
+                Judged::NoVerdict { why } => {
+                    drop(alone);
+                    drop(tree);
+                    self.fail_key(key, effect, &why)?;
+                    return Ok(Judged::NoVerdict { why });
                 }
             }
         }
@@ -737,6 +769,7 @@ impl Cx<'_> {
         )?;
         change.commit()?;
         drop(alone);
+        drop(tree);
         Ok(Judged::Pass)
     }
 

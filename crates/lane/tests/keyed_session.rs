@@ -788,3 +788,145 @@ fn a_session_that_moved_on_to_other_files_lets_go_of_the_key_its_ended_build_hel
         .unwrap();
     assert_eq!(states, ["absent", "published"]);
 }
+
+fn builds_the_greeting(harness: &Harness) {
+    harness.check_does(MAKE, |spec: &JobSpec| {
+        let greeting = std::fs::read(spec.dir.join("greeting.txt")).unwrap();
+        std::fs::create_dir_all(spec.dir.join("out")).unwrap();
+        std::fs::write(spec.dir.join("out/lib.a"), greeting).unwrap();
+        vec![Observed::Running { pid: 3 }]
+    });
+    harness.check_does(USE, |spec: &JobSpec| {
+        match std::fs::read_to_string(spec.dir.join("out/lib.a")).as_deref() {
+            Ok("hello, world") => vec![exited(0)],
+            _ => vec![exited(1)],
+        }
+    });
+}
+
+fn ends_the_first_builds(harness: &Harness, clock: &lane::VirtualClock) -> Arc<Mutex<usize>> {
+    let ending = Arc::new(Mutex::new(0));
+    let os = harness.os.clone();
+    let count = ending.clone();
+    clock.on_sleep(move |_| {
+        let first = *count.lock().unwrap();
+        for spec in os
+            .starts()
+            .into_iter()
+            .filter(|spec| spec.command.first().map(String::as_str) == Some(MAKE))
+            .take(first)
+        {
+            os.set(&spec.name, exited(0));
+        }
+    });
+    ending
+}
+
+fn entries_in_claim_order(harness: &Harness) -> Vec<(String, String, Option<String>)> {
+    let rows: Vec<(String, String)> = harness
+        .sql()
+        .prepare("SELECT key, state FROM build_entry ORDER BY id")
+        .unwrap()
+        .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap();
+    rows.into_iter()
+        .map(|(key, state)| {
+            let content = (state == "published").then(|| {
+                std::fs::read_to_string(
+                    lane::Entries::of(&harness.state_dir)
+                        .entry(&key)
+                        .join(lane::FILES_DIR)
+                        .join("out/lib.a"),
+                )
+                .unwrap()
+            });
+            (key, state, content)
+        })
+        .collect()
+}
+
+fn built_then_edited_while_it_ran(harness: &Harness) -> (Session, Arc<Mutex<usize>>, String) {
+    builds_the_greeting(harness);
+    let ending = ends_the_first_builds(harness, &harness.clock);
+    let session = session_with_the_greeting(harness);
+    let at_once = Asked {
+        wait: SignedDuration::ZERO,
+        ..Asked::of("uses out")
+    };
+    let answer = run(harness, &session, &at_once, &mut Unanswered::new());
+    assert!(matches!(answer, CheckRun::Building { .. }), "{answer:?}");
+    let first = entries_in_claim_order(harness)[0].0.clone();
+    std::fs::write(session.workspace.join("greeting.txt"), "hello, other").unwrap();
+    *ending.lock().unwrap() = 1;
+    let answer = run(
+        harness,
+        &session,
+        &Asked::of("uses out"),
+        &mut Unanswered::new(),
+    );
+    assert!(matches!(answer, CheckRun::Building { .. }), "{answer:?}");
+    assert_eq!(starts_of(harness, MAKE).len(), 2);
+    (session, ending, first)
+}
+
+fn holds_its_own_content_or_nothing(harness: &Harness, first: &str) {
+    for (key, state, content) in entries_in_claim_order(harness) {
+        let wanted = if key == first {
+            "hello, world"
+        } else {
+            "hello, other"
+        };
+        assert!(
+            content.as_deref().is_none_or(|content| content == wanted),
+            "{key} is {state} holding {content:?}"
+        );
+    }
+}
+
+#[test]
+fn a_session_that_edits_what_its_running_build_reads_never_publishes_the_first_key_with_the_second_runs_files()
+ {
+    let harness = Harness::new();
+    let (session, ending, first) = built_then_edited_while_it_ran(&harness);
+    std::fs::write(session.workspace.join("greeting.txt"), "hello, world").unwrap();
+    *ending.lock().unwrap() = usize::MAX;
+    let answer = run(
+        &harness,
+        &session,
+        &Asked::of("uses out"),
+        &mut Unanswered::new(),
+    );
+    assert!(passed(&answer), "{answer:?}");
+    holds_its_own_content_or_nothing(&harness, &first);
+    let found = entries_in_claim_order(&harness);
+    assert_eq!(
+        found[0],
+        (
+            first,
+            String::from("published"),
+            Some(String::from("hello, world"))
+        )
+    );
+}
+
+#[test]
+fn a_lane_waiting_on_a_key_whose_session_tree_was_made_again_for_another_key_never_publishes_the_other_runs_files()
+ {
+    let harness = Harness::new();
+    let (_session, _ending, first) = built_then_edited_while_it_ran(&harness);
+    let lane_clock = lane::VirtualClock::new(harness.clock.now());
+    *ends_the_first_builds(&harness, &lane_clock).lock().unwrap() = usize::MAX;
+    let verdict = lane_checked_with(&harness, &uses_out(), &lane_clock);
+    assert!(matches!(verdict, lane::Verdict::Pass(_)), "{verdict:?}");
+    holds_its_own_content_or_nothing(&harness, &first);
+    assert_eq!(
+        entries_in_claim_order(&harness)[0],
+        (
+            first,
+            String::from("published"),
+            Some(String::from("hello, world"))
+        )
+    );
+}

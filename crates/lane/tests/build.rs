@@ -650,3 +650,32 @@ fn a_build_whose_fence_cannot_be_made_gives_no_verdict_claims_nothing_and_runs_n
     assert!(starts_of(&harness, COMMAND).is_empty());
     assert_eq!(build_rows(&harness), Vec::new());
 }
+
+#[test]
+fn a_lane_build_whose_tree_was_made_again_for_another_run_before_it_was_published_publishes_nothing()
+ {
+    let harness = Harness::new();
+    builds_then(&harness, vec![Observed::Running { pid: 3 }]);
+    let first = unit(&harness, "first", "lane");
+    crash_after_launch(&harness, &first);
+    let place = harness.state_dir.join(lane::KEYED_DIR).join("lane");
+    std::fs::write(
+        place.join(lane::KEYED_TREE).join("out/lib.a"),
+        "another run's",
+    )
+    .unwrap();
+    std::fs::write(place.join(lane::TREE_MADE_FOR), "t9.a1.s0").unwrap();
+    let job = starts_of(&harness, COMMAND)[0].name.clone();
+    harness.os.set(&job, exited(0));
+    let built = built_on(&harness, &first, &*harness.clock);
+    assert_eq!(
+        built,
+        Built::NoVerdict {
+            build: String::from("out"),
+            why: String::from(lane::TREE_REMADE)
+        }
+    );
+    let rows = build_rows(&harness);
+    assert_eq!(rows[0].1, "absent", "{rows:?}");
+    assert!(!entry_dir(&harness, &rows[0].0).exists());
+}

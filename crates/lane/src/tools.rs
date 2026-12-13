@@ -446,7 +446,7 @@ impl SessionScope {
                             unanswered.ran.remove(&still.id);
                             return Ok(answer);
                         }
-                        match self.keyed_tree(runner, &place, keyed, &placed)? {
+                        match self.keyed_tree(runner, &place, keyed, &placed, &tag.to_string())? {
                             Ok(own) => Some(own),
                             Err(why) => {
                                 return Ok(self.answered(
@@ -556,6 +556,7 @@ impl SessionScope {
         place: &KeyedPlace,
         keyed: &Keyed,
         placed: &[(String, String)],
+        made_for: &str,
     ) -> Result<Result<OwnTree, String>, Error> {
         let git = Git {
             limit: DEFAULT_GIT_LIMIT,
@@ -585,6 +586,7 @@ impl SessionScope {
             &unreplaced,
             &self.workspace,
             &selected,
+            made_for,
             |tree, held| take_entries(store, state_dir, &uses, held, tree, now),
             now,
         )? {
