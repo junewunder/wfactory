@@ -131,7 +131,7 @@ impl Drop for Machine {
     fn drop(&mut self) {
         for name in &self.started {
             let _ = self.os.stop(name);
-            let _ = self.os.forget(name);
+            let _ = self.os.forget(name, None);
         }
     }
 }

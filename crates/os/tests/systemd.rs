@@ -80,7 +80,7 @@ impl Unit {
 impl Drop for Unit {
     fn drop(&mut self) {
         let _ = self.os.stop(&self.name);
-        let _ = self.os.forget(&self.name);
+        let _ = self.os.forget(&self.name, None);
     }
 }
 
@@ -111,7 +111,7 @@ fn true_ends_exited_0_and_stays_until_forgotten() {
     assert!(end.ended_at.is_some(), "{end:?}");
     assert!(end.cpu_ns.is_some(), "{end:?}");
     assert_eq!(unit.observe(), Observed::Ended(end));
-    unit.os.forget(&unit.name).unwrap();
+    unit.os.forget(&unit.name, None).unwrap();
     assert_eq!(unit.observe(), Observed::Absent);
 }
 
@@ -124,7 +124,7 @@ fn a_forgotten_job_that_takes_a_second_to_stop_is_gone_when_forget_returns() {
         "trap 'sleep 1; exit 0' TERM; echo trapped; while :; do sleep 0.1; done",
     ]);
     until_output(&unit, "trapped");
-    unit.os.forget(&unit.name).unwrap();
+    unit.os.forget(&unit.name, None).unwrap();
     assert_eq!(unit.observe(), Observed::Absent);
 }
 
@@ -187,7 +187,7 @@ fn a_shell_that_kills_itself_is_signaled_9_so_dollars_reach_it() {
 fn a_name_never_started_is_absent() {
     let unit = Unit::new("never");
     assert_eq!(unit.observe(), Observed::Absent);
-    unit.os.forget(&unit.name).unwrap();
+    unit.os.forget(&unit.name, None).unwrap();
     unit.os.stop(&unit.name).unwrap();
 }
 
@@ -355,4 +355,60 @@ fn a_stop_ends_every_process_the_job_started() {
         );
         std::thread::sleep(POLL);
     }
+}
+
+fn systemd_run_no_block(unit: &str, properties: &[&str], command: &[&str]) {
+    let mut args = vec!["--user", "--unit", unit, "--quiet", "--no-block"];
+    for property in properties {
+        args.extend(["-p", property]);
+    }
+    args.push("--");
+    args.extend(command);
+    let ran = std::process::Command::new("systemd-run")
+        .args(&args)
+        .output()
+        .unwrap();
+    assert!(ran.status.success(), "systemd-run {args:?}: {ran:?}");
+}
+
+#[test]
+fn a_job_whose_start_waits_behind_another_unit_is_not_started_never_unknown_or_ended() {
+    let ahead = Unit::new("ahead");
+    let queued = Unit::new("queued");
+    let ahead_unit = ahead.name.systemd_unit();
+    systemd_run_no_block(
+        ahead.name.as_str(),
+        &["Type=oneshot", "RemainAfterExit=yes"],
+        &["sleep", "3"],
+    );
+    ahead.until(|seen| *seen == Observed::Starting);
+    systemd_run_no_block(
+        queued.name.as_str(),
+        &[&format!("After={ahead_unit}"), "RemainAfterExit=yes"],
+        &["sleep", "30"],
+    );
+    assert_eq!(queued.observe(), Observed::NotStarted);
+    queued.until(|seen| matches!(seen, Observed::Running { .. }));
+}
+
+#[test]
+fn forget_waits_out_a_stop_timeout_longer_than_the_call_limit_and_leaves_nothing_loaded() {
+    let unit = Unit::new("outlasts");
+    let mut spec = unit.spec(&["sh", "-c", "trap '' TERM; echo trapped; sleep 60"]);
+    spec.stop_timeout = os::DEFAULT_LIMIT + Duration::from_secs(2);
+    unit.os.start(&spec).unwrap();
+    until_output(&unit, "trapped");
+    unit.os.forget(&unit.name, Some(spec.stop_timeout)).unwrap();
+    assert_eq!(unit.observe(), Observed::Absent);
+}
+
+#[test]
+fn forget_with_no_stop_timeout_given_waits_out_the_one_systemd_has() {
+    let unit = Unit::new("outlastsorphan");
+    let mut spec = unit.spec(&["sh", "-c", "trap '' TERM; echo trapped; sleep 60"]);
+    spec.stop_timeout = os::DEFAULT_LIMIT + Duration::from_secs(2);
+    unit.os.start(&spec).unwrap();
+    until_output(&unit, "trapped");
+    unit.os.forget(&unit.name, None).unwrap();
+    assert_eq!(unit.observe(), Observed::Absent);
 }

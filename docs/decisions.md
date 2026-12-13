@@ -44,11 +44,15 @@ One crate opens `state.db` and holds its whole schema, so the list of facts the 
 
 ## The OS is asked through one trait
 
-Carried over from wfactory 1, where it made the macOS port a second implementation. The harness says what it wants in its own words (start a job under a name, ask about it, stop it) and systemd sits behind that. Every call has a time limit, and an answer that did not come is `Unknown`, never "not running".
+Carried over from wfactory 1, where it made the macOS port a second implementation. The harness says what it wants in its own words (start a job under a name, ask about it, stop it) and systemd sits behind that. Every call has a time limit, and an answer that did not come is `Unknown`, never "not running". A service systemd has loaded but not yet started (its start is queued) reads as not started, so another process looking at a job that is still launching waits out the launch timeout instead of seeing it as dead.
 
 ## Forgetting a job's service waits until systemd has unloaded it
 
-`forget` asked for a stop without waiting, so a lane could return while a busy user manager still listed a finished job's service. Waiting in the one call that ends a service, rather than at a lane's exit, covers every caller: the lane, the lander, `job sweep`. The stop blocks under the call's time limit, then a few short looks wait while systemd unloads the service. A finished job's service has nothing left to stop, so this takes milliseconds. A service whose processes outlast the time limit is reported instead: its stop carries on in systemd, and the next sweep forgets it. A sweep logs a service it could not forget and goes on to the others.
+`forget` asked for a stop without waiting, so a lane could return while a busy user manager still listed a finished job's service. Waiting in the one call that ends a service, rather than at a lane's exit, covers every caller: the lane, the lander, `job sweep`. The stop blocks, then a few short looks wait while systemd unloads the service. A finished job's service has nothing left to stop, so this takes milliseconds. A sweep logs a service it could not forget and goes on to the others.
+
+## Forget waits as long as the job's stop timeout
+
+Leftover processes that ignore SIGTERM are systemd's to kill at the stop timeout, so a forget that gave up at the 5 s call limit left the service failed and loaded until the next sweep. `Jobs` passes the timeout from the job's row; a service with no row is asked for its `TimeoutStopUSec`. After the first call a sweep gets no answer to, it asks the manager nothing more until the next sweep: a jammed manager would otherwise cost a full wait for every stale name.
 
 ## A job's row is written before the job is started
 
@@ -233,6 +237,10 @@ A session that stopped calling tools and writing sat out its whole time limit, 1
 ## Time limits run on a clock that stops with the machine
 
 A limit is a budget of work, and a sleeping machine does none. `Clock::awake` does not advance through a suspend (the monotonic clock), and a `Stopwatch` on it measures time limits, the submit grace, silence and `run_check`'s wait. What is stored or compared across processes stays on the wall clock: leases, rows' times, when a scheduled function is due, a job's launch timeout. A stopwatch for a job that began before its process saw it counts that earlier time on the wall clock, so a suspend nobody watched still counts. A job is past its limit when its stop says so, not by comparing stored times, which a suspend stretches.
+
+## A timeout counts as the limit only once the limit has passed
+
+systemd says `timeout` both for its runtime limit and for any stop that overran its stop timeout, such as an outside `systemctl stop`. So a `timeout` counts as the job's limit only once the wall clock has passed its launch plus the limit. A suspend only lengthens wall time, so a real limit always passes this; an outside stop that timed out earlier reads as an ordinary end.
 
 ## One run row says what should run, and one keeper per factory makes it so
 

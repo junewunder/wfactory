@@ -11,7 +11,7 @@ use std::str::FromStr;
 use jiff::{SignedDuration, Timestamp};
 use machines::job::{Event, State};
 use machines::{Machine, step};
-use os::{Admission, End, JobName, JobSpec, Memory, Observed, Os, Promised};
+use os::{Admission, End, ForgetError, JobName, JobSpec, Memory, Observed, Os, Promised};
 use rusqlite::{Connection, OptionalExtension, Row, params};
 use serde_json::{Value, json};
 use store::{Store, Transition};
@@ -281,7 +281,10 @@ impl<'a> Jobs<'a> {
             }
             Some(event) => {
                 let event = match (event, job.spec.time_limit) {
-                    (Event::PastItsLimit, None) => Event::Exited,
+                    (Event::PastItsLimit, Some(limit)) if reached(&job, limit, &observed, now) => {
+                        Event::PastItsLimit
+                    }
+                    (Event::PastItsLimit, _) => Event::Exited,
                     (event, _) => event,
                 };
                 let note = match (event, job.spec.time_limit) {
@@ -353,38 +356,56 @@ impl<'a> Jobs<'a> {
 
     pub fn sweep(&mut self) -> Result<Vec<JobName>, Error> {
         let mut swept = Vec::new();
-        for name in self.os.names(&self.prefix)? {
-            let state: Option<String> = self
+        let names = self.os.names(&self.prefix)?;
+        for (at, name) in names.iter().enumerate() {
+            let row: Option<(String, String)> = self
                 .store
                 .sql()
                 .query_row(
-                    "SELECT state FROM job WHERE name = ?1",
+                    "SELECT state, spec FROM job WHERE name = ?1",
                     params![name.as_str()],
-                    |row| row.get(0),
+                    |row| Ok((row.get(0)?, row.get(1)?)),
                 )
                 .optional()?;
-            let live = match state {
-                None => false,
-                Some(state) => State::from_str(&state).map_or(true, |state| !state.is_final()),
-            };
-            if !live {
-                if let Err(error) = self.os.forget(&name) {
+            let live = row.as_ref().is_some_and(|(state, _)| {
+                State::from_str(state).map_or(true, |state| !state.is_final())
+            });
+            if live {
+                continue;
+            }
+            let stop_timeout = row
+                .and_then(|(_, spec)| serde_json::from_str::<StoredSpec>(&spec).ok())
+                .and_then(|spec| std::time::Duration::try_from(spec.stop_timeout).ok());
+            match self.os.forget(name, stop_timeout) {
+                Ok(()) => {
+                    tracing::info!(
+                        name: "job.swept",
+                        machine = State::NAME,
+                        name = name.as_str(),
+                        "job.swept"
+                    );
+                    swept.push(name.clone());
+                }
+                Err(ForgetError::Failed { why }) => {
                     tracing::warn!(
                         name: "job.forget_failed",
                         machine = State::NAME,
                         name = name.as_str(),
-                        why = error.why,
+                        why,
                         "job.forget_failed"
                     );
-                    continue;
                 }
-                tracing::info!(
-                    name: "job.swept",
-                    machine = State::NAME,
-                    name = name.as_str(),
-                    "job.swept"
-                );
-                swept.push(name);
+                Err(ForgetError::NoAnswer { why }) => {
+                    tracing::warn!(
+                        name: "job.sweep_gave_up",
+                        machine = State::NAME,
+                        name = name.as_str(),
+                        why,
+                        not_looked_at = names.len() - at - 1,
+                        "job.sweep_gave_up: the service manager gave no answer, so this sweep asks it nothing more"
+                    );
+                    break;
+                }
             }
         }
         Ok(swept)
@@ -494,19 +515,28 @@ impl<'a> Jobs<'a> {
         change.commit()?;
         if let Some(outcome) = &outcome {
             log_ended(&after, outcome);
-            if let Err(error) = self.os.forget(&after.name) {
+            let stop_timeout = std::time::Duration::try_from(after.spec.stop_timeout).ok();
+            if let Err(error) = self.os.forget(&after.name, stop_timeout) {
                 tracing::warn!(
                     name: "job.forget_failed",
                     machine = State::NAME,
                     id = after.id.0,
                     name = after.name.as_str(),
-                    why = error.why,
+                    why = %error,
                     "job.forget_failed"
                 );
             }
         }
         Ok(after)
     }
+}
+
+fn reached(job: &Job, limit: SignedDuration, observed: &Observed, now: Timestamp) -> bool {
+    let ended_at = match observed {
+        Observed::Ended(end) => end.ended_at.unwrap_or(now),
+        _ => now,
+    };
+    ended_at.duration_since(job.launched_at) >= limit
 }
 
 fn outcome(event: Event, observed: &Observed, now: Timestamp) -> Option<Outcome> {

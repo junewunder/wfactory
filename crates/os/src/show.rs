@@ -6,6 +6,8 @@ pub const HELD_PROPERTY: &str = "MemoryCurrent";
 
 pub const SHOWN_PROPERTIES: &str = "LoadState,ActiveState,SubState,Result,ExecMainStatus,ExecMainCode,MainPID,MemoryPeak,CPUUsageNSec,ExecMainExitTimestamp";
 
+pub const STOP_TIMEOUT_PROPERTY: &str = "TimeoutStopUSec";
+
 pub const TIMED_OUT_RESULT: &str = "timeout";
 
 const CLD_EXITED: i64 = 1;
@@ -88,6 +90,34 @@ pub fn parse_held(text: &str) -> Memory {
     }
 }
 
+pub fn parse_stop_timeout(text: &str) -> Option<std::time::Duration> {
+    let props = Props::parse(text);
+    let span = props.0.get(STOP_TIMEOUT_PROPERTY)?;
+    let mut total = std::time::Duration::ZERO;
+    let mut any = false;
+    for word in span.split_whitespace() {
+        let split = word.find(|c: char| c.is_ascii_alphabetic())?;
+        let (number, unit) = word.split_at(split);
+        let micros_per: f64 = match unit {
+            "us" => 1.0,
+            "ms" => 1e3,
+            "s" => 1e6,
+            "min" => 60e6,
+            "h" => 3_600e6,
+            "d" => 86_400e6,
+            "w" => 604_800e6,
+            "M" => 2_629_800e6,
+            "y" => 31_557_600e6,
+            _ => return None,
+        };
+        let number: f64 = number.parse().ok()?;
+        total = total
+            .checked_add(std::time::Duration::try_from_secs_f64(number * micros_per / 1e6).ok()?)?;
+        any = true;
+    }
+    any.then_some(total)
+}
+
 pub fn parse_show(text: &str) -> Observed {
     match observed(&Props::parse(text)) {
         Ok(observed) => observed,
@@ -117,6 +147,7 @@ fn observed(props: &Props<'_>) -> Result<Observed, String> {
         }
         "failed" => ended(props),
         "inactive" if props.number("ExecMainCode")? != 0 => ended(props),
+        "inactive" => Ok(Observed::NotStarted),
         other => Err(format!("the unit is {other}/{sub} with no exit recorded")),
     }
 }
@@ -148,7 +179,9 @@ fn ended(props: &Props<'_>) -> Result<Observed, String> {
 
 #[cfg(test)]
 mod tests {
-    use super::{parse_held, parse_show};
+    use std::time::Duration;
+
+    use super::{parse_held, parse_show, parse_stop_timeout};
     use crate::{End, How, Memory, Observed};
 
     const NOT_FOUND: &str = "LoadState=not-found
@@ -166,6 +199,18 @@ CPUUsageNSec=[not set]
     const ACTIVATING: &str = "LoadState=loaded
 ActiveState=activating
 SubState=start
+MainPID=0
+Result=success
+ExecMainExitTimestamp=
+ExecMainCode=0
+ExecMainStatus=0
+MemoryPeak=[not set]
+CPUUsageNSec=[not set]
+";
+
+    const QUEUED: &str = "LoadState=loaded
+ActiveState=inactive
+SubState=dead
 MainPID=0
 Result=success
 ExecMainExitTimestamp=
@@ -274,6 +319,11 @@ CPUUsageNSec=31046000
     }
 
     #[test]
+    fn loaded_and_inactive_with_no_exit_is_not_started_yet_never_unknown() {
+        assert_eq!(parse_show(QUEUED), Observed::NotStarted);
+    }
+
+    #[test]
     fn running_has_its_pid() {
         assert_eq!(parse_show(RUNNING), Observed::Running { pid: 3_902_106 });
     }
@@ -339,6 +389,17 @@ CPUUsageNSec=31046000
     }
 
     #[test]
+    fn a_stop_timeout_reads_in_systemds_own_spelling_and_infinity_is_none() {
+        let read = |shown: &str| parse_stop_timeout(&format!("TimeoutStopUSec={shown}\n"));
+        assert_eq!(read("45s"), Some(Duration::from_secs(45)));
+        assert_eq!(read("1min 30.500000s"), Some(Duration::from_millis(90_500)));
+        assert_eq!(read("1500ms"), Some(Duration::from_millis(1_500)));
+        assert_eq!(read("infinity"), None);
+        assert_eq!(read(""), None);
+        assert_eq!(parse_stop_timeout("LoadState=loaded\n"), None);
+    }
+
+    #[test]
     fn garbage_is_unknown_never_absent() {
         for garbage in [
             "",
@@ -346,7 +407,7 @@ CPUUsageNSec=31046000
             "LoadState=loaded\nActiveState=active\n",
             "LoadState=masked\nActiveState=inactive\nSubState=dead\nMainPID=0\n",
             "LoadState=loaded\nActiveState=active\nSubState=running\nMainPID=x\n",
-            "LoadState=loaded\nActiveState=inactive\nSubState=dead\nMainPID=0\nExecMainCode=0\n",
+            "LoadState=loaded\nActiveState=inactive\nSubState=dead\nMainPID=0\n",
         ] {
             assert!(
                 matches!(parse_show(garbage), Observed::Unknown { .. }),

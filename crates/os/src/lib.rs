@@ -28,7 +28,10 @@ pub use crate::service::{
     InstallError, Installed, LOOK_AGAIN_EXIT, Lingering, RESTART_AFTER_SECS, Service,
     systemd_unit_text,
 };
-pub use crate::show::{HELD_PROPERTY, SHOWN_PROPERTIES, parse_held, parse_show};
+pub use crate::show::{
+    HELD_PROPERTY, SHOWN_PROPERTIES, STOP_TIMEOUT_PROPERTY, parse_held, parse_show,
+    parse_stop_timeout,
+};
 pub use crate::systemd::{DEFAULT_LIMIT, STOP_TIMED_OUT_KILLS, Systemd};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -49,6 +52,7 @@ pub struct JobSpec {
 pub enum Observed {
     Unknown { why: String },
     Absent,
+    NotStarted,
     Starting,
     Running { pid: u32 },
     Ended(End),
@@ -78,6 +82,14 @@ pub struct Unreachable {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum ForgetError {
+    #[error("the service manager gave no answer: {why}")]
+    NoAnswer { why: String },
+    #[error("the service manager did not forget it: {why}")]
+    Failed { why: String },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum StartError {
     #[error("a job needs a command to run, and {0} has none")]
     EmptyCommand(JobName),
@@ -91,7 +103,7 @@ pub trait Os {
     fn start(&self, spec: &JobSpec) -> Result<(), StartError>;
     fn observe(&self, name: &JobName) -> Observed;
     fn stop(&self, name: &JobName) -> Result<(), Unreachable>;
-    fn forget(&self, name: &JobName) -> Result<(), Unreachable>;
+    fn forget(&self, name: &JobName, stop_timeout: Option<Duration>) -> Result<(), ForgetError>;
     fn names(&self, prefix: &str) -> Result<Vec<JobName>, Unreachable>;
     fn memory_available(&self) -> Memory;
     fn memory_held(&self, name: &JobName) -> Memory;
