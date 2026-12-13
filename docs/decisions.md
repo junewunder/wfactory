@@ -740,7 +740,7 @@ Two lanes must not both claim a key, and a claim is a test and a write that one 
 
 ## A step waits for another's build as a lane waits for room, and a builder is lost only when its step cannot come back
 
-A lane that wants a key being built polls, renewing its claim, stops on a recall or a lost claim, and never stops the builder's job. The builder is lost once its job has ended or never started and its step cannot resume: the step has a result, or its attempt is no longer claimed, waiting or landing. A builder whose lane died with its claim standing is waited for, because its replay publishes or fails, until its lease lapses: a waiter whose builder runs no job runs the lanes' own expiry, as nothing else may while every lane waits. A builder that comes back to a key taken over has lost its claim, and stops as one.
+A lane that wants a key being built polls, renewing its claim, stops on a recall or a lost claim, and never stops the builder's job. The builder is lost once its job has ended or never started and its step cannot resume: it has a result, or its attempt is no longer claimed, waiting or landing. A builder whose lane died is waited for until its lease lapses, because its replay publishes or fails; the waiter runs the lanes' expiry, since nothing else would. A landing has no lease, so the lander's build is waited for until the lander is back. A builder that returns to a key taken over has lost its claim.
 
 ## A build keeps copies, read-only, of what it wrote inside its tree
 

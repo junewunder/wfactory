@@ -774,12 +774,16 @@ pub(crate) fn hold_tree(tree: &Path, how: TreeLock) -> Result<Option<std::fs::Fi
         let path = path.clone();
         move |source| Error::Io { what, path, source }
     };
-    let file = std::fs::OpenOptions::new()
+    let file = match std::fs::OpenOptions::new()
         .create(true)
         .truncate(false)
         .write(true)
         .open(&path)
-        .map_err(io("open"))?;
+    {
+        Ok(file) => file,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(source) => return Err(io("open")(source)),
+    };
     match how {
         TreeLock::Shared => file.lock_shared().map_err(io("lock"))?,
         TreeLock::Exclusive => file.lock().map_err(io("lock"))?,
