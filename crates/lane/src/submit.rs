@@ -1,6 +1,6 @@
 use jiff::Timestamp;
 use jobs::JobId;
-use rusqlite::params;
+use rusqlite::{OptionalExtension, params};
 use store::Store;
 use tracker::{Question, QuestionRef, UnitId};
 
@@ -17,6 +17,75 @@ pub enum Submitted {
     Waits,
     Pass,
     Fix,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ActedOn {
+    GraceStop,
+    Result,
+}
+
+impl ActedOn {
+    pub const ALL: [ActedOn; 2] = [ActedOn::GraceStop, ActedOn::Result];
+
+    pub fn stored(self) -> &'static str {
+        match self {
+            ActedOn::GraceStop => "grace_stop",
+            ActedOn::Result => "result",
+        }
+    }
+
+    pub fn from_stored(text: &str) -> Option<ActedOn> {
+        ActedOn::ALL
+            .into_iter()
+            .find(|acted| acted.stored() == text)
+    }
+
+    pub fn in_words(self) -> &'static str {
+        match self {
+            ActedOn::GraceStop => {
+                "stopped the session and its jobs when it kept running past the submit grace"
+            }
+            ActedOn::Result => "took it as the step's result",
+        }
+    }
+}
+
+pub(crate) fn mark_acted_on(
+    sql: &rusqlite::Connection,
+    effect: i64,
+    acted: ActedOn,
+) -> Result<(), rusqlite::Error> {
+    sql.execute(
+        "UPDATE submission SET acted_on = ?2 WHERE effect = ?1 AND acted_on IS NULL",
+        params![effect, acted.stored()],
+    )?;
+    Ok(())
+}
+
+fn refuse_once_acted_on(
+    sql: &rusqlite::Connection,
+    (unit, attempt, effect): (UnitId, u32, i64),
+) -> Result<(), Error> {
+    let found: Option<(String, Option<String>)> = sql
+        .query_row(
+            "SELECT submission.outcome, submission.acted_on FROM submission JOIN effect ON effect.id = submission.effect WHERE submission.effect = ?1 AND effect.unit = ?2 AND effect.attempt = ?3",
+            params![effect, unit.0, attempt],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .optional()?;
+    let Some((first, Some(acted))) = found else {
+        return Ok(());
+    };
+    let acted = ActedOn::from_stored(&acted).ok_or(Error::Corrupt {
+        effect,
+        column: "submission.acted_on",
+        value: acted.clone(),
+    })?;
+    Err(Error::SubmittedAlready {
+        first,
+        acted: acted.in_words(),
+    })
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -164,6 +233,7 @@ fn record(
         report,
     } = submission;
     let change = store.change()?;
+    refuse_once_acted_on(change.sql(), (unit, attempt, effect))?;
     let submitter = open_step(&change, unit, attempt, effect)?;
     if !submitter.outcomes().contains(&outcome) {
         return Err(Error::NotThisStepsOutcome {

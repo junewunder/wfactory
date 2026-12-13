@@ -889,6 +889,7 @@ impl Cx<'_> {
     }
 
     pub(crate) fn submission(&self, effect: i64) -> Result<Option<Submission>, Error> {
+        crate::submit::mark_acted_on(self.store.sql(), effect, crate::submit::ActedOn::Result)?;
         let row: Option<(String, String, Option<i64>)> = self
             .store
             .sql()

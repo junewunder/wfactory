@@ -601,3 +601,7 @@ A tree that took one issue is left at that unit's tip, and a second take would c
 ## A reviewer's tool calls are logged apart from a session's
 
 A review step logs its reviewer's calls as `review.tool`, with the fields of `session.tool`, inside the step's span, and `review.ended` carries the work tree, submit command and transcript totals `session.ended` does. `wf report tools` counts a reviewer as a session of its own but lists the reviews of a kind apart from its sessions: a reviewer only reads, so counted with them it would make every session look slower to its first edit.
+
+## A session's submit is final once the lane has acted on it
+
+A session may submit again while the lane has not looked, and the new row replaces the old. Once the lane stops the session at the end of the submit grace, or reads the row as the step's result, it marks the row acted on, and a later submit is refused naming the first outcome. Otherwise the lane would act on one outcome while the step recorded another: a late `waits` naming a job the grace had already stopped, or an outcome that landed after the step read the row and was lost. A trigger keeps a marked row as it is.
