@@ -45,13 +45,28 @@ pub(crate) fn newest_claim(
     key: &str,
     tip: &str,
 ) -> Result<Option<ClaimSeen>, Error> {
+    for walk in ["--first-parent", "--topo-order"] {
+        if let Some(seen) = first_claim_in_walk(git, dir, key, tip, walk)? {
+            return Ok(Some(seen));
+        }
+    }
+    Ok(None)
+}
+
+fn first_claim_in_walk(
+    git: &Git,
+    dir: &Path,
+    key: &str,
+    tip: &str,
+    walk: &str,
+) -> Result<Option<ClaimSeen>, Error> {
     let trailer = format!("{CLAIM_TRAILER}: {key}");
     let grep = format!("--grep={trailer}");
     let shown = git.run(
         dir,
         &[
             "log",
-            "--topo-order",
+            walk,
             "--fixed-strings",
             "--regexp-ignore-case",
             &grep,

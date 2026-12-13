@@ -992,7 +992,7 @@ enum DraftAfterDrop {
     LeftOpen { url: String, why: String },
 }
 
-pub const PLAIN_WF_CLOSES_NO_DRAFTS: &str = "plain wf knows no factory's GitHub, so it cannot close the draft: close it by hand, or drop units with the factory's own command, which closes it";
+pub const DROP_CLOSES_NO_DRAFT_HERE: &str = "this command knows no factory checkout and GitHub to close it with: close it by hand, or drop units with the factory's own command from its checkout, which closes it";
 
 fn draft_after_drop(
     store: &Store,
@@ -1008,7 +1008,7 @@ fn draft_after_drop(
     let Some(drafts) = drafts else {
         return Ok(Some(DraftAfterDrop::LeftOpen {
             url: recorded.url,
-            why: String::from(PLAIN_WF_CLOSES_NO_DRAFTS),
+            why: String::from(DROP_CLOSES_NO_DRAFT_HERE),
         }));
     };
     let why = format!("the owner dropped wf unit {unit}, which held this issue: {note}");

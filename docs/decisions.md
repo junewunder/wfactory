@@ -564,11 +564,11 @@ Their branches, work trees and open pull requests already carry that name, and r
 
 ## An issue's unit with no fence gets one when it is taken again
 
-A unit from before fences, or added by `ensure`, has no claim yet. When `take_first` takes it again, its own open pull request (from its branch, closing its issue, with no claim on it) counts as its own, and the claim goes on top of the branch's tip, leased on it. A branch with any other open pull request is someone else's work, so the unit is passed over or refused, never dropped. Taken back by `queued`, such a unit goes through the same take first and is fenced before it runs, or passed over; the store's queue never hands out an issue's unit with no fence.
+A unit from before fences, or added by `ensure`, has no claim yet. When `take_first` takes it again, its own open pull request (from its branch, closing its issue, with no claim on it) counts as its own, and the claim goes on top of the branch's tip, leased on it. A branch with any other open pull request is someone else's work, so the unit is passed over or refused, never dropped. Taken back by `queued`, such a unit goes through the same take and is fenced before it runs, or passed over. One that cannot be fenced is escalated, and one whose issue closed is set aside, so neither holds up the queue.
 
 ## The newest claim is the one furthest down the history
 
-Claims are read in topological order: commit dates come from each machine's clock, and a merge of a branch dated ahead would otherwise rank an older claim first.
+Commit dates come from each machine's clock, so claims are read by the history's shape: first along the branch's first parents, where a takeover and a claim built on another land, then, if none is there, everywhere in topological order. A merge keeping work left on an older claim puts that claim on its second parent, where it does not outrank the unit's own.
 
 ## Holding a branch is having the newest claim in its history
 

@@ -74,6 +74,51 @@ pub fn issue_of_key(key: &str) -> Option<IssueRef> {
     })
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum AtTake {
+    Escalate,
+    SetAside,
+}
+
+fn settle_at_take(
+    take: &mut Take<'_>,
+    candidate: &Outside,
+    how: AtTake,
+    why_for: impl FnOnce(tracker::UnitId) -> String,
+) -> Result<Option<Took>, TakeFailed> {
+    let (holder, ttl, now) = (take.holder, take.ttl, take.now);
+    let claim =
+        match take
+            .tracker()
+            .claim_outside(holder, ttl, now, std::slice::from_ref(candidate))?
+        {
+            Ok(claim) => claim,
+            Err(Wait::Empty) => return Ok(None),
+            Err(wait) => return Ok(Some(Took::Nothing(wait))),
+        };
+    let (id, attempt) = (claim.unit.id, claim.attempt);
+    let why = why_for(id);
+    let mut tracker = Tracker::new(take.store);
+    match how {
+        AtTake::Escalate => tracker.escalate(id, attempt, &why, now)?,
+        AtTake::SetAside => tracker.set_aside(id, attempt, &why, now)?,
+    };
+    tracing::info!(
+        name: "issue.settled_at_take",
+        unit = id.0,
+        attempt,
+        key = candidate.key,
+        how = ?how,
+        why,
+        "issue.settled_at_take"
+    );
+    if take.by_key() {
+        Err(why.into())
+    } else {
+        Ok(None)
+    }
+}
+
 pub(crate) fn take_queued_issue(
     take: &mut Take<'_>,
     unit: &tracker::Unit,
@@ -85,11 +130,15 @@ pub(crate) fn take_queued_issue(
         .ok()
         .or_else(|| issue_of_key(key));
     let Some(at) = at else {
-        return Err(format!(
-            "unit {} is keyed {key}, which names no GitHub issue as {GITHUB_KEY_PREFIX}owner/repo#number, so it cannot be fenced: drop it",
-            unit.id
-        )
-        .into());
+        let candidate = Outside {
+            labels: unit.labels.clone(),
+            ..Outside::new(key, &unit.title, &unit.kind)
+        };
+        return settle_at_take(take, &candidate, AtTake::Escalate, |id| {
+            format!(
+                "unit {id} is keyed {key}, which names no GitHub issue as {GITHUB_KEY_PREFIX}owner/repo#number, so it cannot be fenced: drop it, or add it again under the issue's key"
+            )
+        });
     };
     let candidate = Outside {
         body: unit.body.clone(),
@@ -243,6 +292,13 @@ impl Issues {
         let looked = site.look(&at.repo, at.number)?;
         if looked.closed {
             tracing::info!(name: "issue.closed_before_take", key, holder = take.holder, "issue.closed_before_take");
+            if existing.is_some() {
+                return settle_at_take(take, candidate, AtTake::SetAside, |_| {
+                    format!(
+                        "{key} was closed before the unit was taken again: reopen it on GitHub and unpark the unit to work it"
+                    )
+                });
+            }
             return if take.by_key() {
                 Err(format!(
                     "{key} is closed, so there is nothing to take: reopen it on GitHub first"
@@ -383,36 +439,13 @@ impl Issues {
         candidate: &Outside,
         from: &str,
     ) -> Result<Option<Took>, TakeFailed> {
-        let (holder, ttl, now) = (take.holder, take.ttl, take.now);
-        let claim =
-            match take
-                .tracker()
-                .claim_outside(holder, ttl, now, std::slice::from_ref(candidate))?
-            {
-                Ok(claim) => claim,
-                Err(Wait::Empty) => return Ok(None),
-                Err(wait) => return Ok(Some(Took::Nothing(wait))),
-            };
-        let (id, attempt) = (claim.unit.id, claim.attempt);
-        let why = Error::StartMissing {
-            unit: id,
-            commit: from.to_owned(),
-        }
-        .to_string();
-        Tracker::new(take.store).escalate(id, attempt, &why, now)?;
-        tracing::info!(
-            name: "issue.start_missing",
-            unit = id.0,
-            attempt,
-            key = candidate.key,
-            commit = from,
-            "issue.start_missing"
-        );
-        if take.by_key() {
-            Err(why.into())
-        } else {
-            Ok(None)
-        }
+        settle_at_take(take, candidate, AtTake::Escalate, |id| {
+            Error::StartMissing {
+                unit: id,
+                commit: from.to_owned(),
+            }
+            .to_string()
+        })
     }
 
     pub fn view_step(&self, number: u64) -> Run {

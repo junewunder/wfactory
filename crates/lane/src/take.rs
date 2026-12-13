@@ -119,8 +119,17 @@ impl<'a> Take<'a> {
             .with_too_long(self.too_long.clone())
             .queued_unfenced(GITHUB_KEY_PREFIX, self.now)?;
         for unit in &unfenced {
-            if let Some(took) = take_queued_issue(self, unit)? {
-                return Ok(took);
+            match take_queued_issue(self, unit) {
+                Ok(Some(took)) => return Ok(took),
+                Ok(None) => {}
+                Err(TakeFailed::Tracker(why)) => tracing::warn!(
+                    name: "take.queued_issue_passed_over",
+                    unit = unit.id.0,
+                    key = unit.key,
+                    why,
+                    "take.queued_issue_passed_over"
+                ),
+                Err(failed) => return Err(failed),
             }
         }
         Tracker::new(self.store)

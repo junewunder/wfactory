@@ -1917,7 +1917,7 @@ fn a_missing_start_escalates_that_unit_and_the_take_goes_on_to_the_next_issue() 
     });
     let escalated = Tracker::new(&mut machine.store()).show(id).unwrap().0;
     assert_eq!(escalated.state, State::Stuck);
-    assert_eq!(capture.named("issue.start_missing").len(), 1);
+    assert_eq!(capture.named("issue.settled_at_take").len(), 1);
     assert_eq!(settled.len(), 1, "{settled:?}");
     assert!(
         matches!(&settled[0].ended, Ok(Outcome::Finished { .. })),
@@ -2339,4 +2339,102 @@ fn a_unit_whose_key_differs_only_in_case_sees_the_claim_already_on_its_branch() 
         "the unit is passed over, not dropped"
     );
     assert_eq!(remote_tip(&harness, &issue_branch(62)), Some(theirs));
+}
+
+#[test]
+fn a_claim_merged_in_beside_the_units_own_does_not_outrank_it() {
+    let harness = Harness::new();
+    let fake = FakeGh::new(&harness);
+    let now = harness.clock.now();
+    let hour = SignedDuration::from_hours(1);
+    let ours = claim_commit(&harness.root, 63, "origin/main", now);
+    let old = claim_commit(&harness.root, 63, "origin/main", now - hour);
+    let kept = commit_dated(
+        &harness.root,
+        &old,
+        &[&old],
+        "work left on the old claim",
+        now - hour,
+    );
+    let merged = commit_dated(&harness.root, &ours, &[&ours, &kept], "keep the work", now);
+    support::git(
+        &harness.root,
+        &[
+            "push",
+            "-q",
+            "origin",
+            &format!("{merged}:refs/heads/{}", issue_branch(63)),
+        ],
+    );
+    let claim = fenced_on(&harness, 63, &ours);
+    let settled = run_as(&Machine::first(&harness), &harness, &fake, &claim);
+    assert!(
+        matches!(&settled.ended, Ok(Outcome::Finished { .. })),
+        "the claim on the branch's own line holds over one merged in beside it: {settled:?}"
+    );
+    assert_eq!(
+        remote_tip(&harness, &issue_branch(63)),
+        Some(merged),
+        "the unit holds its branch as it is, with no takeover of its own work"
+    );
+}
+
+#[test]
+fn a_queued_issue_unit_that_cannot_be_fenced_is_escalated_and_the_queue_goes_on() {
+    let harness = Harness::new();
+    let fake = FakeGh::new(&harness);
+    let claim = Tracker::new(&mut harness.store())
+        .claim_outside(
+            "lane",
+            TTL,
+            harness.clock.now(),
+            &[Outside::new(
+                "github:no-issue-here",
+                "a key with no issue",
+                ISSUE_KIND,
+            )],
+        )
+        .unwrap()
+        .unwrap();
+    Tracker::new(&mut harness.store())
+        .release(
+            claim.unit.id,
+            claim.attempt,
+            "handed back",
+            harness.clock.now(),
+        )
+        .unwrap();
+    let handed = unfenced_unit_handed_back(&harness, 64);
+    let machine = Machine::first(&harness);
+    let settled = machine.work(&harness, &fake.gh(), &[], &just_works(), Mode::Once);
+    let stuck = Tracker::new(&mut machine.store())
+        .show(claim.unit.id)
+        .unwrap()
+        .0;
+    assert_eq!(stuck.state, State::Stuck);
+    assert_eq!(settled.len(), 1, "{settled:?}");
+    assert_eq!(settled[0].unit, handed.unit.id);
+}
+
+#[test]
+fn a_queued_issue_unit_whose_issue_closed_is_set_aside_not_looked_at_again() {
+    let harness = Harness::new();
+    let fake = FakeGh::new(&harness);
+    let handed = unfenced_unit_handed_back(&harness, 65);
+    std::fs::write(fake.state.join("closed_issues"), "65\n").unwrap();
+    let machine = Machine::first(&harness);
+    let settled = machine.work(&harness, &fake.gh(), &[], &just_works(), Mode::Once);
+    assert!(settled.is_empty(), "{settled:?}");
+    let unit = Tracker::new(&mut machine.store())
+        .show(handed.unit.id)
+        .unwrap()
+        .0;
+    assert_eq!(unit.state, State::Parked);
+    let looks = fake.called("issue view");
+    machine.work(&harness, &fake.gh(), &[], &just_works(), Mode::Once);
+    assert_eq!(
+        fake.called("issue view"),
+        looks,
+        "a parked unit is not looked at"
+    );
 }
