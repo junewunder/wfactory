@@ -97,6 +97,11 @@ enum Rebased {
     },
 }
 
+enum CameInSince {
+    LastTip(String),
+    WhereItMeetsTheBranch,
+}
+
 #[derive(Serialize)]
 struct PushInput<'a> {
     commit: &'a str,
@@ -181,7 +186,7 @@ impl Cx<'_> {
         checks: &[Check],
     ) -> Result<Result<Landed, Refusal>, Stop> {
         if self.scopes.is_some() && self.fence == crate::Fence::Claim {
-            return Err(Error::LandsThroughItsScope.into());
+            return Err(Error::LandsThroughItsScope { called: "cx.land" }.into());
         }
         let started = self.clock.now();
         let mut rounds = Rounds {
@@ -266,7 +271,7 @@ impl Cx<'_> {
                 self.wait_for_the_branch(turn)?;
                 Ok(Next::Goes(Event::BranchHeld))
             }
-            State::Rebasing => self.rebase_round(workspace, rounds),
+            State::Rebasing => self.rebase_round(workspace, checks, rounds),
             State::Checking => self.check_round(workspace, checks, rounds),
             State::Pushing => self.push_round(workspace, rounds),
             State::Landed | State::Refused | State::PutBack | State::Stopped => {
@@ -330,20 +335,32 @@ impl Cx<'_> {
         }
     }
 
-    fn rebase_round(&mut self, workspace: &Workspace, rounds: &mut Rounds) -> Result<Next, Stop> {
+    fn rebase_round(
+        &mut self,
+        workspace: &Workspace,
+        checks: &[Check],
+        rounds: &mut Rounds,
+    ) -> Result<Next, Stop> {
         let input = RebaseInput {
             round: rounds.rounds,
             remote: &self.repo.remote,
             branch: &self.repo.branch,
         };
         let from = rounds.from.clone();
-        let since = (rounds.rounds > 0).then(|| rounds.onto.clone());
+        let nothing_to_check_in_a_scope = self.scopes.is_some() && checks.is_empty();
+        let since = if rounds.rounds > 0 {
+            Some(CameInSince::LastTip(rounds.onto.clone()))
+        } else if nothing_to_check_in_a_scope {
+            Some(CameInSince::WhereItMeetsTheBranch)
+        } else {
+            None
+        };
         rounds.rounds += 1;
         let rebased: Rebased = self.step("rebase", &input, |cx, in_flight| {
             if in_flight.resuming {
                 cx.undo_rebase(workspace, &from)?;
             }
-            Ok(cx.rebase(workspace, &from, in_flight.resuming, since.as_deref())?)
+            Ok(cx.rebase(workspace, &from, in_flight.resuming, since.as_ref())?)
         })?;
         let (head, onto, changed, came_in) = match rebased {
             Rebased::Conflict { onto } => {
@@ -359,7 +376,9 @@ impl Cx<'_> {
         let touched = came_in
             .as_deref()
             .is_none_or(|came_in| self.reaches_its_checks(came_in));
-        let event = after_rebase(touched, rounds.checks_passed_at.is_some());
+        let nothing_left_to_check =
+            rounds.checks_passed_at.is_some() || nothing_to_check_in_a_scope;
+        let event = after_rebase(touched, nothing_left_to_check);
         if event == Event::RebasedAroundWhatItsChecksRead {
             tracing::info!(
                 name: "land.checks_kept",
@@ -458,7 +477,7 @@ impl Cx<'_> {
         workspace: &Workspace,
         from: &str,
         resuming: bool,
-        since: Option<&str>,
+        since: Option<&CameInSince>,
     ) -> Result<Rebased, Error> {
         let git = self.git();
         let path = &workspace.path;
@@ -519,13 +538,23 @@ impl Cx<'_> {
             }
         };
         let tree_of = |commit: &str| git.run(path, &["rev-parse", &format!("{commit}^{{tree}}")]);
+        let since = match since {
+            None => None,
+            Some(CameInSince::LastTip(tip)) => Some(tip.clone()),
+            Some(CameInSince::WhereItMeetsTheBranch) => {
+                Some(git.run(path, &["merge-base", from, &onto])?)
+            }
+        };
         let came_in = match since {
             None => None,
             Some(since) => Some(
-                git.run(path, &["diff", "--name-only", "--no-renames", since, &onto])?
-                    .lines()
-                    .map(String::from)
-                    .collect(),
+                git.run(
+                    path,
+                    &["diff", "--name-only", "--no-renames", &since, &onto],
+                )?
+                .lines()
+                .map(String::from)
+                .collect(),
             ),
         };
         Ok(Rebased::Onto {

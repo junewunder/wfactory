@@ -76,7 +76,7 @@ pub fn settle_of(ended: &Result<Outcome, Stop>) -> Settle {
                 Error::StartMissing { .. }
                 | Error::TreesMixed { .. }
                 | Error::UnknownScope { .. }
-                | Error::LandsThroughItsScope,
+                | Error::LandsThroughItsScope { .. },
             ),
         ) => Settle::Escalate {
             reason: stop.to_string(),
@@ -528,7 +528,9 @@ mod tests {
                 },
             ),
             (
-                Err(Stop::Broken(Error::LandsThroughItsScope)),
+                Err(Stop::Broken(Error::LandsThroughItsScope {
+                    called: "cx.land",
+                })),
                 Settle::Escalate {
                     reason: text(
                         "a factory with scopes lands each unit through its scope's lander: call cx.hand_off, not cx.land, under a claim",

@@ -3,12 +3,13 @@
 mod support;
 
 use lane::{
-    Check, Cx, Error, MAY_CHANGE_CHECK, Outcome, SHARED_SCOPE, Scope, Scopes, Settle, Stop,
-    outside_its_scope,
+    Check, Cx, Error, MAY_CHANGE_CHECK, MergeMethod, Merges, Outcome, PullRequest, SHARED_SCOPE,
+    Scope, Scopes, Settle, Stop, outside_its_scope,
 };
 use machines::unit::State;
 use support::{
-    GREETING, Harness, SessionPlan, fix_and_hand_off, fix_and_land, remote_head, run_check,
+    GREETING, Harness, SessionPlan, ask, fix_and_gate, fix_and_hand_off, fix_and_land, remote_head,
+    run_check,
 };
 use tracker::{Tracker, Unit};
 
@@ -258,11 +259,19 @@ fn a_candidate_outside_its_scope_is_handed_back_naming_the_files_the_scope_and_t
         panic!("{settled:?}");
     };
     assert_eq!(scope, "greet");
-    let greet = Scope::new("greet", [GREETING]).unwrap();
-    assert_eq!(why, &outside_its_scope(&greet, &["notes.txt", "src.rs"]));
+    let scopes = factory_scopes();
+    let greet = scopes.named("greet").unwrap();
     assert_eq!(
         why,
-        "changed files outside the scope greet: notes.txt, src.rs. The scope greet may change only greeting.txt. A change outside them belongs in a unit of the shared scope: undo it here, and if this unit really needs it, say so with `submit --outcome needs` so the shared change becomes a unit of its own"
+        &outside_its_scope(&scopes, greet, &["notes.txt", "src.rs"])
+    );
+    assert_eq!(
+        why,
+        "changed files outside the scope greet: notes.txt, src.rs. The scope greet may change only greeting.txt. A change to src.rs belongs in a unit of the shared scope, which this factory's program files: undo it here, and if this unit really needs it, end the session with `submit --outcome hands-back` and a report that names the shared change it needs, which hands the unit back to the program without asking the owner. notes.txt belongs to the scope notes: undo it here, since a change to another scope's files belongs in a unit of that scope"
+    );
+    assert!(
+        !why.contains("--outcome needs"),
+        "a shared change is the program's to file, not a question to the owner: {why}"
     );
     assert_eq!(settled.outcome_name(), "outside_scope");
     assert_eq!(
@@ -283,11 +292,22 @@ fn a_candidate_outside_its_scope_is_handed_back_naming_the_files_the_scope_and_t
 
 #[test]
 fn a_shared_unit_outside_the_shared_scope_is_told_no_scope_owns_the_change() {
-    let shared = Scope::shared(["src/**"]).unwrap();
+    let scopes = factory_scopes();
+    let shared = scopes.named(SHARED_SCOPE).unwrap();
     assert!(
-        outside_its_scope(&shared, &["README.md"]).ends_with(
+        outside_its_scope(&scopes, shared, &["README.md"]).ends_with(
             "A change outside them belongs to no scope of this factory: undo it, or if this unit really needs it, say so with `submit --outcome needs` so the owner can widen the shared scope"
         )
+    );
+}
+
+#[test]
+fn a_shared_unit_that_touched_a_unit_scopes_files_is_told_which_scope_owns_each() {
+    let scopes = factory_scopes();
+    let shared = scopes.named(SHARED_SCOPE).unwrap();
+    assert_eq!(
+        outside_its_scope(&scopes, shared, &[GREETING, "notes/todo.txt", "README.md"]),
+        "changed files outside the scope shared: greeting.txt, notes/todo.txt, README.md. The scope shared may change only src.rs, src/**. greeting.txt belongs to the scope greet; notes/todo.txt belongs to the scope notes: undo it here, since a change to another scope's files belongs in a unit of that scope. A change to README.md belongs to no scope of this factory: undo it, or if this unit really needs it, say so with `submit --outcome needs` so the owner can widen the shared scope"
     );
 }
 
@@ -329,10 +349,66 @@ fn a_claim_in_a_factory_with_scopes_may_not_land_and_is_pointed_to_hand_off() {
     let mut setup = harness.setup(&mut store, &harness.worker);
     setup.scopes = Some(factory_scopes());
     let settled = lane::run(&mut setup, fix_and_land, &claim);
-    let Err(stop @ Stop::Broken(Error::LandsThroughItsScope)) = &settled.ended else {
+    let Err(stop @ Stop::Broken(Error::LandsThroughItsScope { called: "cx.land" })) =
+        &settled.ended
+    else {
         panic!("{settled:?}");
     };
     assert!(stop.to_string().contains("call cx.hand_off"), "{stop}");
     assert!(matches!(settled.settle, Settle::Escalate { .. }));
+    assert_eq!(remote_head(&harness), before);
+}
+
+fn fix_and_land_by_pull_request(cx: &mut Cx<'_>, unit: &Unit) -> Result<Outcome, Stop> {
+    match fix_and_gate(cx, unit)? {
+        Ok((workspace, checked)) => cx.land_by_pull_request(
+            &workspace,
+            checked,
+            &PullRequest {
+                title: String::from("fix the greeting"),
+                body: String::from("Make the greeting say hello, world."),
+                merges: Merges::Factory,
+                method: MergeMethod::Squash,
+                fix: ask("Fix what the pull request needs."),
+                gate: Vec::new(),
+                rounds: 3,
+            },
+        ),
+        Err(outcome) => Ok(outcome),
+    }
+}
+
+#[test]
+fn a_claim_in_a_factory_with_scopes_may_not_land_by_pull_request_and_is_pointed_to_hand_off() {
+    let harness = Harness::new();
+    let before = remote_head(&harness);
+    let claim = claim_in(&harness, "greet");
+    harness.plan(SessionPlan::done("hello, world"));
+    let mut store = harness.store();
+    let mut setup = harness.setup(&mut store, &harness.worker);
+    setup.scopes = Some(factory_scopes());
+    let settled = lane::run(&mut setup, fix_and_land_by_pull_request, &claim);
+    let Err(
+        stop @ Stop::Broken(Error::LandsThroughItsScope {
+            called: "cx.land_by_pull_request",
+        }),
+    ) = &settled.ended
+    else {
+        panic!("{settled:?}");
+    };
+    assert!(
+        stop.to_string()
+            .contains("call cx.hand_off, not cx.land_by_pull_request"),
+        "{stop}"
+    );
+    assert!(matches!(settled.settle, Settle::Escalate { .. }));
+    let kinds: Vec<String> = steps_of(&harness, claim.unit.id.0)
+        .into_iter()
+        .map(|(kind, _)| kind)
+        .collect();
+    assert!(
+        !kinds.iter().any(|kind| kind.contains("pull_request")),
+        "{kinds:?}"
+    );
     assert_eq!(remote_head(&harness), before);
 }

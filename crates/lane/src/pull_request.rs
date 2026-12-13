@@ -460,6 +460,12 @@ impl Cx<'_> {
         checked: Checked,
         pull_request: &PullRequest,
     ) -> Result<Outcome, Stop> {
+        if self.scopes.is_some() && self.fence == crate::Fence::Claim {
+            return Err(Error::LandsThroughItsScope {
+                called: "cx.land_by_pull_request",
+            }
+            .into());
+        }
         let branch = self.pull_request_branch()?;
         let input = OpenInput {
             commit: checked.commit(),

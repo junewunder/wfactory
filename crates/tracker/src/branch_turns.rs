@@ -41,6 +41,7 @@ enum TurnChange {
     Asked { replaced: Option<TurnId> },
     GivenBack,
     RemovedAsDead,
+    RemovedAsLeftByAnEarlierLife,
 }
 
 const MAY_GO: &str =
@@ -156,6 +157,15 @@ fn changed(change: TurnChange, turn: &Turn) {
             candidate,
             "branch.turn_of_dead_lander_removed"
         ),
+        TurnChange::RemovedAsLeftByAnEarlierLife => tracing::warn!(
+            name: "branch.turn_of_earlier_life_removed",
+            turn = id,
+            branch,
+            lander,
+            unit,
+            candidate,
+            "branch.turn_of_earlier_life_removed"
+        ),
     }
 }
 
@@ -254,6 +264,23 @@ impl<'s> BranchTurns<'s> {
             changed(TurnChange::RemovedAsDead, turn);
         }
         Ok(removed)
+    }
+
+    pub fn remove_left_by_an_earlier_life(
+        &mut self,
+        branch: &str,
+        lander: Option<&str>,
+    ) -> Result<Option<Turn>, Error> {
+        let change = self.store.change()?;
+        let Some(left) = of_lander(change.sql(), branch, lander)? else {
+            return Ok(None);
+        };
+        change
+            .sql()
+            .execute("DELETE FROM branch_turn WHERE id = ?1", params![left.id.0])?;
+        change.commit()?;
+        changed(TurnChange::RemovedAsLeftByAnEarlierLife, &left);
+        Ok(Some(left))
     }
 
     pub fn on_branch(&self, branch: &str) -> Result<Vec<Turn>, Error> {

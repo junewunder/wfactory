@@ -113,9 +113,19 @@ fn land_as(harness: &Harness, of: &LanderOf, mode: Mode) -> Vec<LanderSettled> {
 }
 
 fn land_on(harness: &Harness, clock: &dyn Clock, of: &LanderOf, mode: Mode) -> Vec<LanderSettled> {
+    land_under(harness, clock, factory_scopes(), of, mode)
+}
+
+fn land_under(
+    harness: &Harness,
+    clock: &dyn Clock,
+    scopes: Scopes,
+    of: &LanderOf,
+    mode: Mode,
+) -> Vec<LanderSettled> {
     let mut store = harness.store();
     let mut setup = harness.setup_on(&mut store, &harness.worker, clock);
-    setup.scopes = Some(factory_scopes());
+    setup.scopes = Some(scopes);
     setup.settings.holder = of.holder();
     lane::land_queue(&mut setup, lane::serial, of, mode).unwrap()
 }
@@ -617,9 +627,12 @@ fn a_lander_killed_mid_landing_asks_for_a_turn_again_when_it_starts_and_finishes
     assert_eq!(left.len(), 1, "{left:?}");
     let (settled, capture) = captured(|| land_as(&harness, &zelda(), Mode::Once));
     assert_eq!(outcomes(&settled), [(zelda_unit, "landed")]);
+    let removed = capture.named("branch.turn_of_earlier_life_removed");
+    assert_eq!(removed.len(), 1, "{removed:?}");
+    assert_eq!(removed[0]["turn"], left[0].id.to_string());
     let asked = capture.named("branch.turn_asked");
     assert_eq!(asked.len(), 1, "{asked:?}");
-    assert_eq!(asked[0]["replaced"], left[0].id.to_string());
+    assert!(!asked[0].contains_key("replaced"), "{asked:?}");
     assert_eq!(starts_of(&harness, "check-zelda").len(), 1);
     assert!(turns(&harness).is_empty());
 }
@@ -773,4 +786,345 @@ fn a_program_landing_under_its_claim_walks_the_machine_alone_and_asks_for_no_tur
         ["waiting_alone", "rebasing", "checking", "pushing", "landed"]
     );
     assert!(capture.named("branch.turn_asked").is_empty());
+}
+
+#[test]
+fn a_ticket_left_by_an_earlier_life_of_a_lander_is_removed_when_it_starts_with_nothing_to_land_and_the_landing_behind_it_goes()
+ {
+    let harness = Harness::new();
+    passing_checks(&harness);
+    let zelda_unit = hand_off(&harness, "zelda", "zelda-a.txt");
+    let _shared_lives = lane::hold_lander(&harness.state_dir, BRANCH, Some("shared")).unwrap();
+    let left = ticket(&harness, "shared", true, zelda_unit);
+    let parts = Parts::of(&harness);
+    let shared_landed = Arc::new(Mutex::new(None));
+    {
+        let shared_landed = shared_landed.clone();
+        let sleeps = std::sync::atomic::AtomicU32::new(0);
+        harness
+            .clock
+            .on_sleep(move |_| match sleeps.fetch_add(1, Ordering::SeqCst) {
+                0 => {
+                    let settled = parts.land(&LanderOf::SharedScope);
+                    *shared_landed.lock().unwrap() = Some(settled.len());
+                }
+                100.. => panic!(
+                    "zelda still waits behind the shared lander's ticket from its earlier life"
+                ),
+                _ => {}
+            });
+    }
+    let (settled, capture) = captured(|| land_as(&harness, &zelda(), Mode::Once));
+    harness.clock.clear_on_sleep();
+    assert_eq!(outcomes(&settled), [(zelda_unit, "landed")]);
+    assert_eq!(
+        *shared_landed.lock().unwrap(),
+        Some(0),
+        "the shared lander started while zelda waited, with nothing to land"
+    );
+    let removed = capture.named("branch.turn_of_earlier_life_removed");
+    assert_eq!(removed.len(), 1, "{removed:?}");
+    assert_eq!(removed[0]["turn"], left.to_string());
+    assert_eq!(removed[0]["lander"], "shared");
+    assert!(
+        capture
+            .named("branch.turn_of_dead_lander_removed")
+            .is_empty()
+    );
+    assert!(turns(&harness).is_empty());
+}
+
+type RemoteAndTurns = (String, Vec<TurnId>);
+
+#[test]
+fn a_shared_landing_waits_for_both_unit_scopes_tickets_ahead_of_it() {
+    let harness = Harness::new();
+    passing_checks(&harness);
+    let zelda_unit = hand_off(&harness, "zelda", "zelda-a.txt");
+    let link_unit = hand_off(&harness, "link", "link-b.txt");
+    let shared_unit = hand_off(&harness, "shared", "src-a.txt");
+    let before = remote_head(&harness);
+    let _zelda_lives = lane::hold_lander(&harness.state_dir, BRANCH, Some("zelda")).unwrap();
+    let _link_lives = lane::hold_lander(&harness.state_dir, BRANCH, Some("link")).unwrap();
+    let zelda_ticket = ticket(&harness, "zelda", false, zelda_unit);
+    let link_ticket = ticket(&harness, "link", false, link_unit);
+    let parts = Parts::of(&harness);
+    let origin = harness.origin.clone();
+    let seen: Arc<Mutex<Vec<RemoteAndTurns>>> = Arc::new(Mutex::new(Vec::new()));
+    {
+        let seen = seen.clone();
+        harness.clock.on_sleep(move |_| {
+            let mut seen = seen.lock().unwrap();
+            let ahead = match seen.len() {
+                0 => zelda_ticket,
+                1 => link_ticket,
+                _ => return,
+            };
+            let mut store = parts.store();
+            let left: Vec<TurnId> = BranchTurns::new(&mut store)
+                .on_branch(BRANCH)
+                .unwrap()
+                .iter()
+                .map(|turn| turn.id)
+                .collect();
+            seen.push((support::git(&origin, &["rev-parse", "main"]), left));
+            assert!(BranchTurns::new(&mut store).give_back(ahead).unwrap());
+        });
+    }
+    let settled = land_as(&harness, &LanderOf::SharedScope, Mode::Once);
+    harness.clock.clear_on_sleep();
+    assert_eq!(outcomes(&settled), [(shared_unit, "landed")]);
+    let seen = seen.lock().unwrap();
+    assert_eq!(seen.len(), 2, "{seen:?}");
+    assert_eq!(seen[0].0, before);
+    assert_eq!(
+        seen[1].0, before,
+        "it still waited with only link's ticket ahead"
+    );
+    assert_eq!(&seen[0].1[..2], [zelda_ticket, link_ticket]);
+    assert_eq!(&seen[1].1[..1], [link_ticket]);
+    assert!(turns(&harness).is_empty());
+}
+
+fn scopes_without_checks() -> Scopes {
+    Scopes::new(
+        vec![
+            Scope::shared(["src-*"]).unwrap(),
+            Scope::new("zelda", ["zelda-*"]).unwrap(),
+            Scope::new("link", ["link-*"]).unwrap(),
+        ],
+        scope_by_title,
+    )
+    .unwrap()
+}
+
+fn work_in_scope_with_no_landing_checks(cx: &mut Cx<'_>, unit: &Unit) -> Result<Outcome, Stop> {
+    let workspace = cx.workspace()?;
+    let said = cx.session(&workspace, &ask(&unit.body))?;
+    let candidate = match outcome_of(said) {
+        Ok(outcome) => return Ok(outcome),
+        Err(Said::Done { candidate, .. }) => candidate,
+        Err(other) => unreachable!("{other:?}"),
+    };
+    let gate = cx.scope_gate()?;
+    match cx.check(&workspace, &candidate, &gate)? {
+        Verdict::Pass(checked) => Ok(Outcome::HandedOff(cx.hand_off(&workspace, checked, &[])?)),
+        other => Ok(Outcome::HandedBack {
+            why: format!("{other:?}"),
+        }),
+    }
+}
+
+fn hand_off_with_no_checks(harness: &Harness, scope: &str, file: &str) -> UnitId {
+    let id = Tracker::new(&mut harness.store())
+        .add(scope, "Write the file.", "unit", harness.clock.now())
+        .unwrap();
+    harness.plan(SessionPlan::writes(file, file));
+    let mut store = harness.store();
+    let mut setup = harness.setup(&mut store, &harness.worker);
+    setup.scopes = Some(scopes_without_checks());
+    let settled = lane::work(
+        &mut setup,
+        &Programs::new().with("unit", work_in_scope_with_no_landing_checks),
+        Mode::Once,
+    )
+    .unwrap();
+    assert_eq!(settled[0].outcome_name(), "handed_off", "{settled:?}");
+    id
+}
+
+fn land_without_checks(harness: &Harness, of: &LanderOf) -> Vec<LanderSettled> {
+    land_under(
+        harness,
+        &*harness.clock,
+        scopes_without_checks(),
+        of,
+        Mode::Once,
+    )
+}
+
+fn push_once_the_landing_has_rebased(harness: &Harness, file: &str) {
+    let racer = harness.dir.path().join("racer");
+    support::git(
+        harness.dir.path(),
+        &["clone", "-q", harness.origin.to_str().unwrap(), "racer"],
+    );
+    std::fs::write(racer.join(file), file).unwrap();
+    support::git(&racer, &["add", "-A"]);
+    support::git(&racer, &["commit", "-q", "-m", &format!("racer: {file}")]);
+    let marker = harness.dir.path().join("racer-pushed");
+    let hook = harness
+        .root
+        .join(".git")
+        .join("hooks")
+        .join("reference-transaction");
+    std::fs::create_dir_all(hook.parent().unwrap()).unwrap();
+    std::fs::write(
+        &hook,
+        format!(
+            "#!/bin/sh\n[ \"$1\" = committed ] || exit 0\n[ -e '{marker}' ] && exit 0\ntip=$(git rev-parse refs/remotes/origin/main)\ngrep -q \" $tip HEAD$\" || exit 0\n: > '{marker}'\nenv -u GIT_DIR -u GIT_WORK_TREE -u GIT_INDEX_FILE -u GIT_COMMON_DIR git -C '{racer}' push -q origin HEAD:main >&2\n",
+            marker = marker.display(),
+            racer = racer.display(),
+        ),
+    )
+    .unwrap();
+    let mut permissions = std::fs::metadata(&hook).unwrap().permissions();
+    std::os::unix::fs::PermissionsExt::set_mode(&mut permissions, 0o755);
+    std::fs::set_permissions(&hook, permissions).unwrap();
+}
+
+fn walked_events(capture: &support::Capture) -> Vec<String> {
+    capture
+        .named("landing.moved")
+        .iter()
+        .map(|fields| fields["event"].clone())
+        .collect()
+}
+
+#[test]
+fn a_unit_scope_with_no_landing_checks_lands_after_rebasing_around_another_unit_scopes_landing_and_a_lost_push()
+ {
+    let harness = Harness::new();
+    let zelda_unit = hand_off_with_no_checks(&harness, "zelda", "zelda-a.txt");
+    let link_unit = hand_off_with_no_checks(&harness, "link", "link-b.txt");
+    assert_eq!(
+        outcomes(&land_without_checks(&harness, &link())),
+        [(link_unit, "landed")]
+    );
+    push_once_the_landing_has_rebased(&harness, "link-c.txt");
+    let (settled, capture) = captured(|| land_without_checks(&harness, &zelda()));
+    assert_eq!(outcomes(&settled), [(zelda_unit, "landed")], "{settled:?}");
+    for file in ["zelda-a.txt", "link-b.txt", "link-c.txt"] {
+        assert_eq!(remote_file(&harness, file), file);
+    }
+    assert_eq!(
+        walked_events(&capture),
+        [
+            "unit_scope",
+            "branch_held",
+            "rebased_around_what_its_checks_read",
+            "moved",
+            "rebased_around_what_its_checks_read",
+            "pushed"
+        ]
+    );
+    assert_eq!(capture.named("land.checks_kept").len(), 2);
+}
+
+#[test]
+fn a_unit_scope_with_no_landing_checks_that_loses_its_push_to_shared_code_pushed_by_hand_is_put_back()
+ {
+    let harness = Harness::new();
+    let zelda_unit = hand_off_with_no_checks(&harness, "zelda", "zelda-a.txt");
+    push_elsewhere(&harness.origin, "link-by-hand.txt", "by hand");
+    push_once_the_landing_has_rebased(&harness, "src-by-hand.txt");
+    let (settled, capture) = captured(|| land_without_checks(&harness, &zelda()));
+    assert_eq!(
+        outcomes(&settled),
+        [(zelda_unit, "put_back")],
+        "{settled:?}"
+    );
+    assert_eq!(
+        settled[0].note(),
+        lane::MOVED_WITHOUT_LANDING_CHECK,
+        "{settled:?}"
+    );
+    assert_eq!(remote_file(&harness, "src-by-hand.txt"), "src-by-hand.txt");
+    assert_eq!(
+        walked_events(&capture),
+        [
+            "unit_scope",
+            "branch_held",
+            "rebased_around_what_its_checks_read",
+            "moved",
+            "rebased_onto_what_its_checks_read",
+            "no_verdict"
+        ]
+    );
+}
+
+fn as_if_written_at_version_23(harness: &Harness) {
+    harness
+        .sql()
+        .execute_batch(
+            "DROP TABLE branch_turn;
+             DROP TRIGGER scope_seat_is_never_given_back;
+             DROP TABLE scope_seat;
+             DROP TRIGGER candidate_keeps_its_scope;
+             ALTER TABLE candidate DROP COLUMN scope;
+             PRAGMA user_version = 23;",
+        )
+        .unwrap();
+    let version: i64 = harness
+        .sql()
+        .query_row("PRAGMA user_version", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(version, 23);
+}
+
+fn landing_killed_at_version_23(harness: &Harness) -> UnitId {
+    support::quiet_crashes();
+    harness.check_ends("check-greeting", vec![exited(0)]);
+    let id = handed_off_greeting(harness);
+    harness.check_ends("suite", vec![Observed::Running { pid: 7 }, exited(0)]);
+    let armed = AtomicBool::new(true);
+    harness.clock.on_sleep(move |_| {
+        if armed.swap(false, Ordering::SeqCst) {
+            std::panic::panic_any(support::CRASH);
+        }
+    });
+    let crashed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        land_only(harness, lane::serial)
+    }));
+    assert!(crashed.is_err(), "the lander was meant to be killed");
+    harness.clock.clear_on_sleep();
+    assert_eq!(unit(harness, id).state, State::Landing);
+    let steps: i64 = harness
+        .sql()
+        .query_row(
+            "SELECT count(*) FROM effect JOIN candidate ON candidate.unit = effect.unit
+             WHERE effect.unit = ?1 AND effect.seq >= candidate.steps_from",
+            [id.0],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert!(steps > 0, "the landing journaled its steps");
+    as_if_written_at_version_23(harness);
+    id
+}
+
+#[test]
+fn a_landing_in_a_store_at_version_23_resumes_and_finishes_after_the_migration() {
+    let harness = Harness::new();
+    let id = landing_killed_at_version_23(&harness);
+    let (settled, _) = land_only(&harness, lane::serial);
+    assert_eq!(outcomes(&settled), [(id, "landed")], "{settled:?}");
+    assert_eq!(unit(&harness, id).state, State::Done);
+    assert_eq!(remote_file(&harness, GREETING), "hello, world");
+    assert_eq!(
+        starts_of(&harness, "suite").len(),
+        1,
+        "the check was resumed"
+    );
+    assert_eq!(candidate_of(&harness, id).scope, None);
+    assert!(turns(&harness).is_empty());
+}
+
+#[test]
+fn a_landing_in_a_store_at_version_23_is_taken_by_the_shared_lander_once_the_factory_has_scopes() {
+    let harness = Harness::new();
+    passing_checks(&harness);
+    let id = landing_killed_at_version_23(&harness);
+    assert!(land_as(&harness, &zelda(), Mode::Once).is_empty());
+    let resumed = land_as(&harness, &LanderOf::SharedScope, Mode::Once);
+    assert_eq!(outcomes(&resumed), [(id, "put_back")], "{resumed:?}");
+    assert!(
+        matches!(resumed[0].ended, Err(Stop::Diverged { .. })),
+        "the landing's journal holds the checks of a factory with no scopes, so the shared lander puts it back and lands it afresh under every scope's checks: {resumed:?}"
+    );
+    let fresh = land_as(&harness, &LanderOf::SharedScope, Mode::Once);
+    assert_eq!(outcomes(&fresh), [(id, "landed")], "{fresh:?}");
+    assert_eq!(unit(&harness, id).state, State::Done);
+    assert_eq!(remote_file(&harness, GREETING), "hello, world");
+    assert!(turns(&harness).is_empty());
 }

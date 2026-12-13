@@ -42,20 +42,20 @@ impl Cx<'_> {
             }
             .into());
         }
-        let scope = match self.scope()? {
-            None => None,
-            Some(scope) => {
+        let scope = match (self.scopes, self.scope()?) {
+            (Some(scopes), Some(scope)) => {
                 let candidate = Candidate::of(checked.commit().to_owned());
                 let record = self.check_what_changed(workspace, &candidate, scope.may_change())?;
                 if record.judged != Judged::Pass {
                     let outside: Vec<&str> = record.outside.iter().map(String::as_str).collect();
                     return Err(Stop::OutsideScope {
                         scope: scope.name().to_owned(),
-                        why: outside_its_scope(scope, &outside),
+                        why: outside_its_scope(scopes, scope, &outside),
                     });
                 }
                 Some(scope.name().to_owned())
             }
+            _ => None,
         };
         StopAndWait {
             store: self.store,

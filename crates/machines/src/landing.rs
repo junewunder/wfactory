@@ -78,8 +78,8 @@ impl Machine for State {
     ];
 }
 
-pub fn after_rebase(touched_what_its_checks_read: bool, passed_this_landing: bool) -> Event {
-    if passed_this_landing && !touched_what_its_checks_read {
+pub fn after_rebase(touched_what_its_checks_read: bool, nothing_left_to_check: bool) -> Event {
+    if nothing_left_to_check && !touched_what_its_checks_read {
         Event::RebasedAroundWhatItsChecksRead
     } else {
         Event::RebasedOntoWhatItsChecksRead

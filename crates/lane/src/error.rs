@@ -98,9 +98,9 @@ pub enum Error {
     #[error("a landing moved against its machine: {0}")]
     LandingIllegal(machines::Illegal),
     #[error(
-        "a factory with scopes lands each unit through its scope's lander: call cx.hand_off, not cx.land, under a claim"
+        "a factory with scopes lands each unit through its scope's lander: call cx.hand_off, not {called}, under a claim"
     )]
-    LandsThroughItsScope,
+    LandsThroughItsScope { called: &'static str },
     #[error(
         "unit {unit} starts from commit {commit}, which is not in the checkout: fetch it, or drop the unit and add it again with a --from that resolves here"
     )]

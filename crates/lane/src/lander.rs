@@ -192,6 +192,8 @@ pub fn land_queue(
     let span = tracing::info_span!("lander", branch = setup.repo.branch, scope = of.scope());
     let _entered = span.enter();
     crate::old_spelling::refuse_work_under_the_old_spelling(setup)?;
+    tracker::BranchTurns::new(setup.store)
+        .remove_left_by_an_earlier_life(&setup.repo.branch, of.scope())?;
     let takes = of.takes(setup.scopes.as_ref());
     let mut settled = Vec::new();
     let mut branch = BranchWatch::of(setup, &takes)?;

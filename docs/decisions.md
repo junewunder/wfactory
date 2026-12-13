@@ -88,7 +88,7 @@ The work is rebased onto the remote branch, the landing checks run on that exact
 
 ## After a lost push, the checks run again only when the rebase brought in a file they read
 
-A landing's first rebase always runs its checks. A push that lost the race is rebased again, and that step records the files that came in. In a factory with scopes, the files of other unit scopes are the only ones known not to be read: a unit landing whose rebase brought in only those pushes without running its checks again. Anything else, a change pushed by hand to shared code included, runs them again, as the shared lander and a factory with no scopes always do. Rerunning every time would make unit landers side by side pay for each other. The cost is a landed commit with no check row of its own; the log names where they passed.
+A landing's first rebase runs its checks. A lost push is rebased again, recording the files that came in. With scopes, only other unit scopes' files that no landing check names in its reads are known unread: a unit landing whose rebase brought in only those pushes without rerunning. One with no checks counts its first rebase too, rather than being put back whenever the branch moved. Anything else, shared code pushed by hand included, reruns them, as always in the shared lander and a factory with no scopes. Rerunning every time would make unit landers side by side pay for each other. The cost: a landed commit with no check row; the log names where they passed.
 
 ## A lane stops only by being killed
 
@@ -680,7 +680,7 @@ A scope is a name, the files its units may change and the checks that cover them
 
 ## What a scope may change is refused at hand-off, not only at the gate
 
-A scope's promise is that its landing reads only its own files and shared code, so other scopes' landers can skip their checks. A program's gate can hold `cx.scope_gate()`, so the session hears in the same attempt, but a gate is the program's to leave out. So `cx.hand_off` itself checks what changed, as a journaled step, before it records the candidate, and a change outside is handed back saying it belongs in a unit of the shared scope. Under a claim in such a factory, `cx.land` is refused, since landing there would skip the check.
+A scope's promise is that its landing reads only its own files and shared code, so other scopes' landers can skip their checks. A program's gate can hold `cx.scope_gate()`, so the session hears in the same attempt, but a gate is the program's to leave out. So `cx.hand_off` itself checks what changed, as a journaled step, before it records the candidate, and a change outside is handed back saying it belongs in a unit of the shared scope. Under a claim in such a factory, `cx.land` and `cx.land_by_pull_request` are refused, since landing there would skip the check.
 
 ## The branch is shared through a first-come queue of tickets, not a bare read/write lock
 
@@ -688,7 +688,7 @@ Unit scopes' landers may land side by side, and the shared lander lands alone. A
 
 ## A ticket has no state of its own and is cleared through its lander's lock file
 
-Whether a ticket may go is read from the order alone, and once true it stays true until the ticket is removed, so a column saying so would be a second copy that could disagree. A file lock lets go when its process dies, and a row does not. So a ticket whose lander's lock file is free belongs to a dead lander and is removed by whoever waits behind it, and a lander that starts again asks anew, which removes its old ticket and puts it at the back.
+Whether a ticket may go is read from the order alone, and once true it stays true until the ticket is removed, so a column saying so would be a second copy that could disagree. A file lock lets go when its process dies, and a row does not. So a ticket whose lander's lock file is free belongs to a dead lander and is removed by whoever waits behind it, and a lander that starts removes its own, left by an earlier life that was killed or could not give it back, since none of its landings is under way yet.
 
 ## The shared lander takes candidates whose scope the factory no longer names
 

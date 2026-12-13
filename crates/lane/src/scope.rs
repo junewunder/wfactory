@@ -49,6 +49,13 @@ impl Scope {
         self.name == SHARED_SCOPE
     }
 
+    fn reads_by_its_key(&self, path: &str) -> bool {
+        self.checks
+            .iter()
+            .filter_map(|check| check.keyed.as_ref())
+            .any(|keyed| keyed.selects(path))
+    }
+
     fn run_checks(&self) -> impl Iterator<Item = Check> + '_ {
         self.checks.iter().cloned().map(Check::Run)
     }
@@ -150,9 +157,9 @@ impl Scopes {
         if landing.is_shared() {
             return !came_in.is_empty();
         }
-        came_in
-            .iter()
-            .any(|path| !self.only_another_unit_scope_reads(landing, path))
+        came_in.iter().any(|path| {
+            landing.reads_by_its_key(path) || !self.only_another_unit_scope_reads(landing, path)
+        })
     }
 
     fn only_another_unit_scope_reads(&self, landing: &Scope, path: &str) -> bool {
@@ -190,28 +197,68 @@ impl<'a> Cx<'a> {
     }
 }
 
-pub fn outside_its_scope(scope: &Scope, outside: &[&str]) -> String {
+const NO_SCOPE_OWNS_IT: &str = "belongs to no scope of this factory: undo it, or if this unit really needs it, say so with `submit --outcome needs` so the owner can widen the shared scope";
+
+pub fn outside_its_scope(scopes: &Scopes, scope: &Scope, outside: &[&str]) -> String {
     let patterns = scope.may_change.patterns().join(", ");
-    let belongs = if scope.is_shared() {
-        String::from(
-            "A change outside them belongs to no scope of this factory: undo it, or if this unit really needs it, say so with `submit --outcome needs` so the owner can widen the shared scope",
-        )
-    } else {
-        format!(
-            "A change outside them belongs in a unit of the {SHARED_SCOPE} scope: undo it here, and if this unit really needs it, say so with `submit --outcome needs` so the shared change becomes a unit of its own"
-        )
-    };
-    format!(
-        "changed files outside the scope {}: {}. The scope {} may change only {patterns}. {belongs}",
+    let mut shared_change = Vec::new();
+    let mut of_other_scopes = Vec::new();
+    let mut of_no_scope = Vec::new();
+    for path in outside {
+        let owners: Vec<&Scope> = scopes
+            .all()
+            .iter()
+            .filter(|owner| owner.name != scope.name && owner.may_change.allows(path))
+            .collect();
+        if owners.iter().any(|owner| owner.is_shared()) {
+            shared_change.push(*path);
+        } else if owners.is_empty() {
+            of_no_scope.push(*path);
+        } else {
+            let names: Vec<&str> = owners.iter().map(|owner| owner.name()).collect();
+            let scopes = if names.len() == 1 { "scope" } else { "scopes" };
+            of_other_scopes.push(format!(
+                "{path} belongs to the {scopes} {}",
+                names.join(" and ")
+            ));
+        }
+    }
+    let mut told = vec![format!(
+        "changed files outside the scope {}: {}. The scope {} may change only {patterns}",
         scope.name,
         outside.join(", "),
         scope.name,
-    )
+    )];
+    if !shared_change.is_empty() {
+        told.push(format!(
+            "A change to {} belongs in a unit of the {SHARED_SCOPE} scope, which this factory's program files: undo it here, and if this unit really needs it, end the session with `submit --outcome hands-back` and a report that names the shared change it needs, which hands the unit back to the program without asking the owner",
+            shared_change.join(", ")
+        ));
+    }
+    if !of_other_scopes.is_empty() {
+        told.push(format!(
+            "{}: undo it here, since a change to another scope's files belongs in a unit of that scope",
+            of_other_scopes.join("; ")
+        ));
+    }
+    if of_no_scope.len() == outside.len() {
+        told.push(format!("A change outside them {NO_SCOPE_OWNS_IT}"));
+    } else if !of_no_scope.is_empty() {
+        told.push(format!(
+            "A change to {} {NO_SCOPE_OWNS_IT}",
+            of_no_scope.join(", ")
+        ));
+    }
+    told.join(". ")
 }
 
 #[cfg(test)]
 mod tests {
+    use jiff::SignedDuration;
+
     use super::{Scope, Scopes};
+    use crate::check::RunCheck;
+    use crate::keyed::Keyed;
 
     fn unit_scope(_: &tracker::Unit) -> String {
         String::from("shared")
@@ -224,6 +271,17 @@ mod tests {
                 Scope::new("zelda", ["fighters/zelda/**"]).unwrap(),
                 Scope::new("link", ["fighters/link/**"]).unwrap(),
                 Scope::new("both", ["fighters/link/**", "fighters/both/**"]).unwrap(),
+                Scope::new("reader", ["fighters/reader/**"])
+                    .unwrap()
+                    .check(RunCheck {
+                        name: String::from("frames"),
+                        command: vec![String::from("check-frames")],
+                        time_limit: SignedDuration::from_mins(1),
+                        memory_max: None,
+                        memory_needed: None,
+                        slots: Vec::new(),
+                        keyed: Some(Keyed::reads(["fighters/link/frames/**"]).unwrap()),
+                    }),
             ],
             unit_scope,
         )
@@ -231,9 +289,10 @@ mod tests {
     }
 
     #[test]
-    fn checks_run_again_unless_every_file_is_only_another_unit_scopes() {
+    fn checks_run_again_unless_every_file_is_only_another_unit_scopes_and_read_by_no_key_of_its_checks()
+     {
         let scopes = forge();
-        let table: [(&str, &[&str], bool); 13] = [
+        let table: [(&str, &[&str], bool); 16] = [
             ("zelda", &[], false),
             ("zelda", &["fighters/link/up.json"], false),
             (
@@ -251,6 +310,13 @@ mod tests {
             ("shared", &["fighters/zelda/up.json"], true),
             ("shared", &[], false),
             ("gone", &["fighters/zelda/up.json"], true),
+            ("reader", &["fighters/link/up.json"], false),
+            ("reader", &["fighters/link/frames/up.json"], true),
+            (
+                "reader",
+                &["fighters/zelda/up.json", "fighters/link/frames/up.json"],
+                true,
+            ),
         ];
         for (landing, came_in, again) in table {
             let came_in: Vec<String> = came_in.iter().map(|path| String::from(*path)).collect();
