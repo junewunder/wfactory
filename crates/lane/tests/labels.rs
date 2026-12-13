@@ -283,6 +283,7 @@ fn a_claim_handed_back_for_its_labels_has_its_jobs_and_tree_tidied_in_the_same_p
         memory_needed: None,
         slots: Vec::new(),
         stop_timeout: std::time::Duration::from_secs(1),
+        time_limit: None,
         tag: Some(format!("t{plain}.a1.s1")),
     };
     std::fs::create_dir_all(&request.output_dir).unwrap();

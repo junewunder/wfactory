@@ -356,7 +356,7 @@ Nobody may come back for a job past its limit, so its own limit ends it and the 
 
 ## The stop time leaves a waited-on job running
 
-Stopping it would throw away hours of a score or a build to save nothing: a waiting unit holds no lane and runs no session, and its job has a limit of its own. `down` and the grace running out reach only the attempts lanes hold; the owner who wants a waited-on job gone stops it or parks its unit, and tidy then stops the jobs of an attempt no longer live. The cost: only lanes and landers tidy, so once the run has closed a waited-on job past its limit runs on until one starts again.
+Stopping it would throw away hours of a score or a build to save nothing: a waiting unit holds no lane and runs no session, and its job has a limit of its own. `down` and the grace running out reach only the attempts lanes hold; the owner who wants a waited-on job gone stops it or parks its unit. The limit goes to systemd as `RuntimeMaxSec`, so it holds once the run has closed and while a lane sits in a long session, and systemd's timeout reads back as stopped past its limit. systemd times it on the monotonic clock, which stops with the machine as wf's limits do.
 
 ## A started job builds in the folder kept for its lane, with no folder of its own
 

@@ -66,6 +66,7 @@ fn launch_for(harness: &Harness) -> impl Fn(Member, &Run) -> Request + use<> {
         memory_needed: None,
         slots: Vec::new(),
         stop_timeout: Duration::from_secs(1),
+        time_limit: None,
         tag: None,
     }
 }

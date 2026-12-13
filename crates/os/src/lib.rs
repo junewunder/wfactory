@@ -42,6 +42,7 @@ pub struct JobSpec {
     pub memory_needed: Option<u64>,
     pub slots: Vec<String>,
     pub stop_timeout: Duration,
+    pub time_limit: Option<Duration>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -59,6 +60,7 @@ pub struct End {
     pub ended_at: Option<jiff::Timestamp>,
     pub memory_peak: Option<u64>,
     pub cpu_ns: Option<u64>,
+    pub timed_out: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]

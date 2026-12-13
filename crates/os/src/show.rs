@@ -6,6 +6,8 @@ pub const HELD_PROPERTY: &str = "MemoryCurrent";
 
 pub const SHOWN_PROPERTIES: &str = "LoadState,ActiveState,SubState,Result,ExecMainStatus,ExecMainCode,MainPID,MemoryPeak,CPUUsageNSec,ExecMainExitTimestamp";
 
+pub const TIMED_OUT_RESULT: &str = "timeout";
+
 const CLD_EXITED: i64 = 1;
 const CLD_KILLED: i64 = 2;
 const CLD_DUMPED: i64 = 3;
@@ -140,6 +142,7 @@ fn ended(props: &Props<'_>) -> Result<Observed, String> {
         ended_at: props.timestamp("ExecMainExitTimestamp"),
         memory_peak: props.quantity("MemoryPeak"),
         cpu_ns: props.quantity("CPUUsageNSec"),
+        timed_out: result == TIMED_OUT_RESULT,
     }))
 }
 
@@ -284,6 +287,7 @@ CPUUsageNSec=31046000
                 ended_at: Some(jiff::Timestamp::new(1_796_697_147, 503_038_000).unwrap()),
                 memory_peak: Some(1_835_008),
                 cpu_ns: Some(4_072_000),
+                timed_out: false,
             })
         );
     }
@@ -328,6 +332,10 @@ CPUUsageNSec=31046000
             panic!("not ended");
         };
         assert_eq!(end.how, How::Signaled { signal: 6 });
+        assert!(
+            end.timed_out,
+            "systemd says timeout for a stop or a runtime limit alike"
+        );
     }
 
     #[test]

@@ -81,6 +81,7 @@ fn a_hanging_systemd_run_is_an_unreachable_start() {
         memory_needed: None,
         slots: Vec::new(),
         stop_timeout: Duration::from_secs(1),
+        time_limit: None,
     };
     let (refused, took) = timed(|| os.start(&spec));
     assert!(

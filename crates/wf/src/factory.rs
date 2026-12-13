@@ -1043,6 +1043,7 @@ impl Factory {
                 memory_needed: None,
                 slots: Vec::new(),
                 stop_timeout: lane::DEFAULT_STOP_TIMEOUT,
+                time_limit: None,
                 tag: None,
             }
         };

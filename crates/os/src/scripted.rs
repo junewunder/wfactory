@@ -350,6 +350,7 @@ mod tests {
             memory_needed: None,
             slots: Vec::new(),
             stop_timeout: Duration::from_secs(1),
+            time_limit: None,
         }
     }
 

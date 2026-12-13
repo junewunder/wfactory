@@ -168,6 +168,12 @@ pub fn start_args(spec: &JobSpec) -> Vec<OsString> {
         spec.stop_timeout.as_millis()
     )));
     property(OsString::from(STOP_TIMED_OUT_KILLS));
+    if let Some(limit) = spec.time_limit {
+        property(OsString::from(format!(
+            "RuntimeMaxSec={}ms",
+            limit.as_millis()
+        )));
+    }
     args.push(OsString::from("--expand-environment=no"));
     args.push(OsString::from("--"));
     args.extend(spec.command.iter().map(OsString::from));
@@ -382,6 +388,7 @@ mod tests {
             memory_needed: Some(1024),
             slots: vec![String::from("heavy"), String::from("gpu")],
             stop_timeout: Duration::from_millis(1500),
+            time_limit: Some(Duration::from_secs(90)),
         };
         let args: Vec<String> = start_args(&spec)
             .into_iter()
@@ -415,6 +422,8 @@ mod tests {
                 "TimeoutStopSec=1500ms",
                 "-p",
                 "WatchdogSignal=SIGKILL",
+                "-p",
+                "RuntimeMaxSec=90000ms",
                 "--expand-environment=no",
                 "--",
                 "sh",

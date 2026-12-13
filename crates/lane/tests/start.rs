@@ -255,6 +255,48 @@ fn a_started_job_past_its_limit_with_no_lane_watching_is_stopped_by_tidy_and_rea
 }
 
 #[test]
+fn a_started_job_carries_its_limit_to_the_os_which_stops_it_there_and_it_reads_as_timed_out() {
+    let harness = Harness::new();
+    let Observed::Ended(end) = exited(143) else {
+        unreachable!()
+    };
+    let stopped_at_its_limit = Observed::Ended(os::End {
+        timed_out: true,
+        ..end
+    });
+    harness.check_ends("score", vec![running(), stopped_at_its_limit]);
+    let unit = add(
+        &harness,
+        "starter",
+        &Plan {
+            jobs: vec![String::from("score")],
+            limit_mins: 5,
+            wait: true,
+        },
+    );
+    work(&harness, Mode::Once);
+    assert_eq!(state(&harness, unit), (State::Waiting, 1));
+    assert_eq!(
+        support::starts_of(&harness, "score")[0].time_limit,
+        Some(std::time::Duration::from_secs(300))
+    );
+    work(&harness, Mode::Once);
+    let job = job_named(&harness, "score");
+    assert!(
+        stop_notes(&harness, job.id).is_empty(),
+        "no lane stopped it: the OS did"
+    );
+    assert_eq!(job.state, machines::job::State::Stopped);
+    assert_eq!(state(&harness, unit), (State::Done, 1));
+    assert_eq!(
+        ran(&harness, unit)[0].as_ref().unwrap().how,
+        HowItRan::TimedOut {
+            limit: SignedDuration::from_mins(5)
+        }
+    );
+}
+
+#[test]
 fn two_started_jobs_run_at_once_and_a_wait_on_both_wakes_when_the_first_ends_and_the_other_is_stopped_before_the_unit_settles()
  {
     let harness = Harness::new();
@@ -369,6 +411,7 @@ fn a_waited_on_job_survives_down_and_the_grace_running_out_and_tidy_stops_it_onc
             memory_needed: None,
             slots: Vec::new(),
             stop_timeout: std::time::Duration::from_secs(1),
+            time_limit: None,
             tag: None,
         }
     };
