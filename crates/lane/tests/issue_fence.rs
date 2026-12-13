@@ -2438,3 +2438,39 @@ fn a_queued_issue_unit_whose_issue_closed_is_set_aside_not_looked_at_again() {
         "a parked unit is not looked at"
     );
 }
+
+#[test]
+fn a_push_landing_carries_no_claim_commit_onto_the_factory_branch() {
+    let harness = Harness::new();
+    let fake = FakeGh::new(&harness);
+    harness.plan(SessionPlan::done("hello, world"));
+    let before = support::remote_head(&harness);
+    let machine = Machine::first(&harness);
+    let programs = Programs::new().with(ISSUE_KIND, support::fix_and_check);
+    let (settled, capture) =
+        support::captured(|| machine.work(&harness, &fake.gh(), &[66], &programs, Mode::Once));
+    let Ok(Outcome::Landed(landed)) = &settled[0].ended else {
+        panic!("{settled:?}");
+    };
+    assert_eq!(landed.commit(), support::remote_head(&harness));
+    let landed_log = support::git(
+        &harness.origin,
+        &["log", "--format=%B", &format!("{before}..main")],
+    );
+    assert!(!landed_log.is_empty());
+    assert!(!landed_log.contains(lane::CLAIM_TRAILER), "{landed_log}");
+    assert_eq!(support::remote_file(&harness, GREETING), "hello, world");
+    assert_eq!(capture.named("land.claim_dropped").len(), 1);
+    let fence = tracker::fence_of(machine.store().sql(), machine.unit_under(66).unwrap().id)
+        .unwrap()
+        .unwrap();
+    assert!(
+        in_history(
+            &harness,
+            &fence.claim,
+            &remote_tip(&harness, &issue_branch(66)).unwrap()
+        ),
+        "the claim stays on the issue's branch"
+    );
+    assert_eq!(fake.pr_file(1, "state"), "CLOSED");
+}

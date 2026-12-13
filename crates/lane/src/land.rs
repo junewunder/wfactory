@@ -226,9 +226,27 @@ impl Cx<'_> {
             }
             return Err(failed(path, &args, &ran).into());
         }
-        let head = git.head(path)?;
+        let mut head = git.head(path)?;
+        if let Some(fence) = tracker::fence_of(self.store.sql(), self.unit.id)? {
+            let key = crate::fence::fence_key(&fence);
+            let without = crate::fence::without_claims(&git, path, &key, &upstream, &head)?;
+            if without != head {
+                git.run(path, &["reset", "-q", "--hard", &without])?;
+                tracing::info!(
+                    name: "land.claim_dropped",
+                    unit = self.unit.id.0,
+                    attempt = self.attempt,
+                    claim = fence.claim,
+                    from = head,
+                    head = without,
+                    "land.claim_dropped"
+                );
+                head = without;
+            }
+        }
+        let tree_of = |commit: &str| git.run(path, &["rev-parse", &format!("{commit}^{{tree}}")]);
         Ok(Rebased::Onto {
-            changed: head != from,
+            changed: tree_of(&head)? != tree_of(from)?,
             head,
             onto,
         })

@@ -556,7 +556,11 @@ The claim commit goes on top of the session's tree as it is, and the tree is swi
 
 ## A unit ends its draft: it lands through it, or closes it
 
-The draft is the pull request the unit lands through: landing marks it ready and gives it the program's title and body, keeping the `Closes` line. A unit that lands by a push, finishes without landing, is set aside, or is dropped by the owner closes its draft, if it still holds the branch, since a draft left open would hold the issue for good. Landing after the owner closed the draft mid-run sets the unit aside and opens nothing in its place. Closing is best effort after the unit is done, logged as `fence.not_closed` when GitHub refuses. A push landing carries the empty claim commit onto the factory's branch; a squash merge does not.
+The draft is the pull request the unit lands through: landing marks it ready and gives it the program's title and body, keeping the `Closes` line. A unit that lands by a push, finishes without landing, is set aside, or is dropped by the owner closes its draft, if it still holds the branch, since a draft left open would hold the issue for good. Landing after the owner closed the draft mid-run sets the unit aside and opens nothing in its place. Closing is best effort after the unit is done, logged as `fence.not_closed` when GitHub refuses.
+
+## A push landing leaves the claim commit on the issue's branch
+
+The empty claim commit says who held the issue, which the factory's branch has no use for, and a squash merge leaves it out. A push landing splices it out of what it pushes: each later commit keeps its tree, message, author and dates, and only its parent changes, so nothing is merged again and nothing can conflict. A landing whose tree did not change counts as unmoved, so dropping the claim needs no landing check.
 
 ## The look reads whether the issue is still open
 

@@ -88,6 +88,91 @@ fn first_claim_in_walk(
     }))
 }
 
+pub(crate) fn without_claims(
+    git: &Git,
+    dir: &Path,
+    key: &str,
+    upstream: &str,
+    head: &str,
+) -> Result<String, Error> {
+    let range = format!("{upstream}..{head}");
+    let shown = git.run(
+        dir,
+        &[
+            "log",
+            "--reverse",
+            "--topo-order",
+            "--date=raw",
+            "--format=%H%x00%T%x00%P%x00%an%x00%ae%x00%ad%x00%cn%x00%ce%x00%cd%x00%B%x1e",
+            &range,
+        ],
+    )?;
+    let trailer = format!("{CLAIM_TRAILER}: {key}");
+    let mut rewritten: std::collections::BTreeMap<String, String> =
+        std::collections::BTreeMap::new();
+    let mut tip = head.to_owned();
+    for record in shown.split('\u{1e}') {
+        let fields: Vec<&str> = record.trim_start().splitn(10, '\0').collect();
+        let [commit, tree, parents, an, ae, ad, cn, ce, cd, body] = fields[..] else {
+            continue;
+        };
+        let original: Vec<&str> = parents.split_whitespace().collect();
+        let parents: Vec<String> = original
+            .iter()
+            .copied()
+            .map(|parent| {
+                rewritten
+                    .get(parent)
+                    .cloned()
+                    .unwrap_or_else(|| parent.to_owned())
+            })
+            .collect();
+        let claims = body
+            .lines()
+            .any(|line| line.trim().eq_ignore_ascii_case(&trailer));
+        let first_tree = match parents.first() {
+            Some(parent) => Some(git.run(dir, &["rev-parse", &format!("{parent}^{{tree}}")])?),
+            None => None,
+        };
+        let made = if claims && parents.len() == 1 && first_tree.as_deref() == Some(tree) {
+            parents[0].clone()
+        } else {
+            if original
+                .iter()
+                .copied()
+                .eq(parents.iter().map(String::as_str))
+            {
+                commit.to_owned()
+            } else {
+                let mut args = vec!["commit-tree", tree];
+                for parent in &parents {
+                    args.extend(["-p", parent.as_str()]);
+                }
+                let message = body.trim_end();
+                args.extend(["-m", message]);
+                let env = [
+                    ("GIT_AUTHOR_NAME", an),
+                    ("GIT_AUTHOR_EMAIL", ae),
+                    ("GIT_AUTHOR_DATE", ad),
+                    ("GIT_COMMITTER_NAME", cn),
+                    ("GIT_COMMITTER_EMAIL", ce),
+                    ("GIT_COMMITTER_DATE", cd),
+                ];
+                let ran = git.ran_with(dir, &args, &env)?;
+                if ran.code != Some(0) {
+                    return Err(crate::git::failed(dir, &args, &ran).into());
+                }
+                ran.stdout.trim().to_owned()
+            }
+        };
+        if commit == head {
+            tip = made.clone();
+        }
+        rewritten.insert(commit.to_owned(), made);
+    }
+    Ok(tip)
+}
+
 fn claimed_in<'a>(line: &'a str, prefix: &str) -> Option<&'a str> {
     let head = line.get(..prefix.len())?;
     head.eq_ignore_ascii_case(prefix)
