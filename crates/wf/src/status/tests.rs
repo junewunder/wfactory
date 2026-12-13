@@ -16,7 +16,7 @@ use super::{NEWS_POLL, read_news, status, wait_for_news};
 use crate::usage::PausedLine;
 
 const TTL: SignedDuration = SignedDuration::from_hours(2);
-const WAIT: SignedDuration = SignedDuration::from_mins(1);
+const WAIT: SignedDuration = SignedDuration::from_mins(5);
 
 fn at(second: i64) -> Timestamp {
     Timestamp::from_second(1_800_000_000 + second).unwrap()
@@ -276,7 +276,7 @@ fn news_json_keeps_its_documented_shape() {
     Runs::new(&mut store)
         .leave_down(run.id, 1, "it died twice in ten minutes", at(6))
         .unwrap();
-    let shown = read_news(&store, Cursor::START, at(20), &BTreeMap::new()).unwrap();
+    let shown = read_news(&store, Cursor::START, at(200), &BTreeMap::new()).unwrap();
     assert!(shown.woke);
     snapshot("news", &serde_json::to_value(&shown).unwrap());
 }

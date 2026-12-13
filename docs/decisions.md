@@ -640,7 +640,7 @@ Its one item says how many units wait on it, counted up to the top. In wfactory 
 
 ## The news cursor carries a transition id, a question id and a time
 
-The design asked for a transition id alone. But questions, a run's end and a lane left down are written outside the transition table, and no transition follows a run's close, so with a transition id alone their news is told on every read or never. So the cursor also holds the newest question id, and a time: rows stamped with a time are told once they are ten seconds old. A stamp is taken before its write commits, and the keeper writes several with one stamp, so a cursor at the newest stamp seen would skip a row committed late. What also ends in a transition, such as a session the usage limit ended, is told at that transition.
+The design asked for a transition id alone. But questions, a run's end and a lane left down are written outside the transition table, and no transition follows a run's close, so a transition id alone tells their news every read or never. So the cursor also holds the newest question id, and a time: rows stamped with a time are told once two minutes old. A stamp is taken before its write commits, and the keeper stamps a lane left down before launching the other lanes, so a cursor at the newest stamp seen would skip a late row. What also ends in a transition, such as a session the usage limit ended, is told at that transition.
 
 ## Status leads with what needs the owner, down to who waits on it
 

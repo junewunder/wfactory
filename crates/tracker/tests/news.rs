@@ -377,7 +377,7 @@ fn every_kind_of_news_is_read_from_the_state_in_its_tier() {
     ask(&mut tracker, "which", "Which way?", 2003);
     let down = Runs::new(&mut store).down(true, at(2004)).unwrap();
     assert!(Runs::new(&mut store).close(&down, at(2005)).unwrap());
-    let told = news(store.sql(), Cursor::START, at(2100), USAGE).unwrap();
+    let told = news(store.sql(), Cursor::START, at(2200), USAGE).unwrap();
     let seen: Vec<(NewsKind, Tier)> = told
         .items
         .iter()
@@ -409,7 +409,7 @@ fn every_kind_of_news_is_read_from_the_state_in_its_tier() {
     assert_eq!(told.items[9].lane.as_deref(), Some("lane-2"));
     assert_eq!(told.items[11].run, Some(run.id));
     assert!(
-        kinds(&store, told.cursor, 2101).is_empty(),
+        kinds(&store, told.cursor, 2201).is_empty(),
         "news after the cursor it returned is empty"
     );
 }
@@ -591,7 +591,7 @@ fn news_read_in_two_windows_is_the_news_read_in_one() {
             .items
             .iter()
             .all(|item| item.kind != NewsKind::LaneLeftDown),
-        "a row only a second old is left for a later read, in case one written with an older time has not committed yet"
+        "a row younger than SETTLED_AFTER is left for a later read, in case one stamped earlier has not committed yet"
     );
     Runs::new(&mut store)
         .leave_down(run.id, 2, "it died twice", at(3))
@@ -602,8 +602,8 @@ fn news_read_in_two_windows_is_the_news_read_in_one() {
     tracker
         .escalate(second, claimed.attempt, "two", at(6))
         .unwrap();
-    let rest = news(store.sql(), split.cursor, at(40), USAGE).unwrap();
-    let whole = news(store.sql(), Cursor::START, at(40), USAGE).unwrap();
+    let rest = news(store.sql(), split.cursor, at(200), USAGE).unwrap();
+    let whole = news(store.sql(), Cursor::START, at(200), USAGE).unwrap();
     let told = |items: Vec<tracker::NewsItem>| {
         items
             .into_iter()
@@ -679,4 +679,36 @@ fn a_unit_reached_two_ways_is_counted_once_under_its_blocker() {
     add(&mut tracker, "top", &[On::Unit(left), On::Unit(right)], 2);
     let graph = WaitGraph::read(store.sql()).unwrap();
     assert_eq!(graph.count_above(Blocker::Unit(bottom)), 3);
+}
+
+#[test]
+fn a_put_back_reads_only_the_rebase_of_its_own_take() {
+    let db = Db::new();
+    let mut store = db.store();
+    let mut tracker = Tracker::new(&mut store);
+    let (waiting, candidate) = handed(&mut tracker, "wait out the break", 0);
+    let (fix, fix_candidate) = handed(&mut tracker, "fix the branch", 0);
+    tracker.take(at(1), None).unwrap().unwrap();
+    rebased_onto(&mut store, waiting, 1, "t1", 1);
+    Tracker::new(&mut store)
+        .put_back_on_broken_base(waiting, candidate, "t1", "broken at t1", at(1))
+        .unwrap();
+    let mut tracker = Tracker::new(&mut store);
+    tracker.take(at(2), None).unwrap().unwrap();
+    tracker.land(fix, fix_candidate, "t2", at(2)).unwrap();
+    tracker.take(at(3), Some("t2")).unwrap().unwrap();
+    tracker
+        .put_back(waiting, candidate, &json!({}), "the fetch failed", at(3))
+        .unwrap();
+    assert!(
+        tracker::broken_branch(store.sql()).unwrap().is_empty(),
+        "a put-back before its own rebase is not the old break again"
+    );
+    assert_eq!(
+        breaks(&store, Cursor::START, 30),
+        [
+            (NewsKind::BranchBroken, Some(String::from("t1"))),
+            (NewsKind::BranchMended, Some(String::from("t2"))),
+        ]
+    );
 }

@@ -14,7 +14,7 @@ use crate::waits::moving_without_the_owner;
 use crate::{Error, QuestionId, QuestionRef, UnitId};
 
 pub const LONG_WAIT: SignedDuration = SignedDuration::from_mins(30);
-pub const SETTLED_AFTER: SignedDuration = SignedDuration::from_secs(10);
+pub const SETTLED_AFTER: SignedDuration = SignedDuration::from_mins(2);
 pub const LANDER_SEAT: u32 = 0;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize)]
@@ -284,6 +284,9 @@ fn broken_put_backs(conn: &Connection) -> Result<Vec<PutBack>, Error> {
                   WHERE effect.unit = transition.subject AND effect.attempt = {ATTEMPT_OF_TRANSITION}
                     AND effect.kind = 'rebase' AND effect.result IS NOT NULL
                     AND json_extract(effect.result, '$.rebase') = 'onto' AND effect.ended_at <= transition.at
+                    AND effect.started_at >= coalesce((SELECT max(took.at) FROM transition AS took
+                      WHERE took.machine = ?1 AND took.subject = transition.subject AND took.event = ?3
+                        AND took.id < transition.id), 0)
                   ORDER BY effect.seq DESC LIMIT 1) AS onto
                FROM transition JOIN unit ON unit.id = transition.subject
                WHERE transition.machine = ?1 AND transition.event = ?2)
@@ -292,9 +295,14 @@ fn broken_put_backs(conn: &Connection) -> Result<Vec<PutBack>, Error> {
                  AND check_run.ended_at <= at)
              ORDER BY id"
         ))?
-        .query_map(params![State::NAME, Event::PutBack.to_string()], |row| {
-            Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?))
-        })?
+        .query_map(
+            params![
+                State::NAME,
+                Event::PutBack.to_string(),
+                Event::Take.to_string()
+            ],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?)),
+        )?
         .collect::<Result<_, _>>()?;
     rows.into_iter()
         .map(|(id, at, unit, title, onto)| {
@@ -313,7 +321,8 @@ fn landings(conn: &Connection) -> Result<Vec<Landing>, Error> {
     let landed_by_pull_request = format!(
         "SELECT json_extract(effect.input, '$.commit') FROM effect
          WHERE effect.unit = transition.subject AND effect.attempt = {ATTEMPT_OF_TRANSITION}
-           AND effect.kind = ?3 AND effect.result IS NOT NULL
+           AND effect.result IS NOT NULL
+           AND (effect.kind = ?3 OR (effect.kind = 'push' AND json_extract(effect.result, '$.push') = 'landed'))
          ORDER BY effect.id DESC LIMIT 1"
     );
     let rows: Vec<(i64, i64, String, i64, Option<String>)> = conn
@@ -361,14 +370,17 @@ fn landings(conn: &Connection) -> Result<Vec<Landing>, Error> {
 fn usage_limited(conn: &Connection, usage_limit_ended: &str) -> Result<Vec<i64>, Error> {
     Ok(conn
         .prepare(&format!(
-            "SELECT min(transition.id) FROM transition
+            "SELECT id FROM transition
+             WHERE machine = ?1 AND event IN ('release', 'put_back', 'expire', 'escalate')
+               AND substr(note, 1, length(?2)) = ?2
+             UNION
+             SELECT min(transition.id) FROM transition
              WHERE transition.machine = ?1 AND transition.event IN ('release', 'put_back', 'expire', 'escalate')
-               AND (substr(transition.note, 1, length(?2)) = ?2
-                 OR EXISTS (SELECT 1 FROM attempt_not_counted
-                   WHERE attempt_not_counted.unit = transition.subject
-                     AND attempt_not_counted.attempt = {ATTEMPT_OF_TRANSITION}
-                     AND substr(attempt_not_counted.why, 1, length(?2)) = ?2
-                     AND attempt_not_counted.at <= transition.at))
+               AND EXISTS (SELECT 1 FROM attempt_not_counted
+                 WHERE attempt_not_counted.unit = transition.subject
+                   AND attempt_not_counted.attempt = {ATTEMPT_OF_TRANSITION}
+                   AND substr(attempt_not_counted.why, 1, length(?2)) = ?2
+                   AND attempt_not_counted.at <= transition.at)
              GROUP BY transition.subject, {ATTEMPT_OF_TRANSITION}
              ORDER BY 1"
         ))?
