@@ -158,6 +158,8 @@ pub enum Error {
     SuspendedWithoutWaiting { on: String },
     #[error("a landing starts no job: start it before handing the candidate off")]
     LandingStartsNoJob,
+    #[error("only a landing has a tree to land: a lane's program works in cx.workspace()")]
+    NoLandingToWorkIn,
     #[error("this session's unit has moved on: nothing was recorded")]
     MovedOn,
     #[error("a review does not ask the owner: its verdict is pass or fix")]

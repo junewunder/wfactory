@@ -40,10 +40,7 @@ pub(crate) fn open_step(
     attempt: u32,
     effect: i64,
 ) -> Result<Submitter, Error> {
-    tracker::fence(change.sql(), unit, attempt).map_err(|error| match error {
-        tracker::Error::Stale { .. } | tracker::Error::NoSuchUnit(_) => Error::MovedOn,
-        other => Error::Tracker(other),
-    })?;
+    crate::tools::fence_step(change.sql(), unit, attempt)?;
     let open: Option<String> = change
         .sql()
         .query_row(
