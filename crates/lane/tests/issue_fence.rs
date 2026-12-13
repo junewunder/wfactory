@@ -2149,6 +2149,61 @@ fn local_work_that_conflicts_with_the_claims_branch_is_kept_in_history_only() {
 }
 
 #[test]
+fn a_fenced_unit_whose_kept_work_conflicted_lands_by_a_push_on_the_first_round() {
+    let harness = Harness::new();
+    let fake = FakeGh::new(&harness);
+    harness.plan(SessionPlan::done("hello, world"));
+    let handed = unfenced_unit_handed_back(&harness, 81);
+    let branch = harness.branch(handed.unit.id.0);
+    let pushed = commit_writing(&harness.root, "origin/main", "shared.txt", "pushed");
+    support::git(
+        &harness.root,
+        &[
+            "push",
+            "-q",
+            "origin",
+            &format!("{pushed}:refs/heads/{branch}"),
+        ],
+    );
+    let local = commit_writing(&harness.root, "origin/main", "shared.txt", "local");
+    support::git(&harness.root, &["branch", &branch, &local]);
+    harness.clock.advance(YOUNG_CLAIM * 2);
+    fake.now(harness.clock.now());
+    let machine = Machine::first(&harness);
+    let claim = machine
+        .take(&fake.gh(), 81, harness.clock.now(), None)
+        .unwrap()
+        .unwrap();
+    let mut store = machine.store();
+    let mut setup = harness.setup(&mut store, &harness.worker);
+    setup.repo = machine.repo();
+    setup.state_dir = machine.state_dir.clone();
+    setup.settings.gh = fake.gh();
+    let (settled, capture) =
+        support::captured(|| lane::run(&mut setup, support::fix_and_check, &claim));
+    let Ok(Outcome::Landed(landed)) = &settled.ended else {
+        panic!("{settled:?}");
+    };
+    assert_eq!(landed.commit(), support::remote_head(&harness));
+    assert_eq!(support::remote_file(&harness, "shared.txt"), "pushed");
+    assert_eq!(support::remote_file(&harness, GREETING), "hello, world");
+    assert!(
+        in_history(&harness, &local, &support::remote_head(&harness)),
+        "the kept work stays in the history it was kept in"
+    );
+    assert!(
+        !support::git(&harness.origin, &["log", "--format=%B", "main"])
+            .contains(lane::CLAIM_TRAILER)
+    );
+    let pushes: Vec<_> = support::effects(&harness)
+        .into_iter()
+        .filter(|row| row.2 == "push")
+        .collect();
+    assert_eq!(pushes.len(), 1, "{pushes:?}");
+    assert_eq!(capture.named("land.claim_dropped").len(), 1);
+}
+
+#[test]
 fn a_start_not_on_the_claims_branch_is_merged_into_the_workspace() {
     let harness = Harness::new();
     let fake = FakeGh::new(&harness);

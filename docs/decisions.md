@@ -570,6 +570,8 @@ The draft is the pull request the unit lands through: landing marks it ready and
 
 The empty claim commit says who held the issue, which the factory's branch has no use for, and a squash merge leaves it out. A push landing splices it out of what it pushes: each later commit keeps its tree, message, author and dates, and only its parent changes, so nothing is merged again and nothing can conflict. A landing whose tree did not change counts as unmoved, so dropping the claim needs no landing check.
 
+A fenced unit's landing is that splice, not a rebase. Its history can hold merges, such as local work kept in history only because it conflicted with the claim's branch, and a rebase flattens them and replays that work, refusing the landing every round though its tree was checked. When the factory's branch moved, only the commits along the first parents move onto it, each carrying its change against its first parent; a merge keeps its other parents and is not merged again, so `--rebase-merges` was passed over. A spliced commit is its original object with new tree and parent lines and its signature left out, so a message, an empty author name or any other byte comes through as it was.
+
 ## The look reads whether the issue is still open
 
 An issue listed open may be closed by the time it is taken, by the machine that just worked it. The look's one `gh issue view` reads the state with the closing pull requests, so such an issue is skipped, or refused to an owner's session with the fix, rather than worked again.

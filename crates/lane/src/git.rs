@@ -92,6 +92,30 @@ impl Git {
         }
     }
 
+    pub fn bytes(
+        &self,
+        dir: &Path,
+        args: &[&str],
+        input: Option<&[u8]>,
+    ) -> Result<Vec<u8>, ToolError> {
+        let env = [("GIT_TERMINAL_PROMPT", "0")];
+        let ran = ran_bytes(Path::new("git"), dir, args, self.limit, &env, input)?;
+        tracing::debug!(name: "git.run", args = args.join(" "), dir = %dir.display(), code = ran.code, "git.run");
+        if ran.code == Some(0) {
+            Ok(ran.stdout)
+        } else {
+            Err(failed(
+                dir,
+                args,
+                &Ran {
+                    code: ran.code,
+                    stdout: String::new(),
+                    stderr: String::from_utf8_lossy(&ran.stderr).into_owned(),
+                },
+            ))
+        }
+    }
+
     pub fn rebasing(&self, dir: &Path) -> Result<bool, ToolError> {
         for state in ["rebase-merge", "rebase-apply"] {
             let path = PathBuf::from(self.run(dir, &["rev-parse", "--git-path", state])?);
@@ -159,13 +183,39 @@ pub fn ran_with_limit(
     limit: Duration,
     env: &[(&str, &str)],
 ) -> Result<Ran, ToolError> {
+    let ran = ran_bytes(program, dir, args, limit, env, None)?;
+    Ok(Ran {
+        code: ran.code,
+        stdout: String::from_utf8_lossy(&ran.stdout).into_owned(),
+        stderr: String::from_utf8_lossy(&ran.stderr).into_owned(),
+    })
+}
+
+pub struct RanBytes {
+    pub code: Option<i32>,
+    pub stdout: Vec<u8>,
+    pub stderr: Vec<u8>,
+}
+
+fn ran_bytes(
+    program: &Path,
+    dir: &Path,
+    args: &[&str],
+    limit: Duration,
+    env: &[(&str, &str)],
+    input: Option<&[u8]>,
+) -> Result<RanBytes, ToolError> {
     let shown = args.join(" ");
     let name = program.display().to_string();
     let mut child = Command::new(program)
         .args(args)
         .current_dir(dir)
         .envs(env.iter().copied())
-        .stdin(Stdio::null())
+        .stdin(if input.is_some() {
+            Stdio::piped()
+        } else {
+            Stdio::null()
+        })
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
@@ -175,6 +225,13 @@ pub fn ran_with_limit(
             dir: dir.to_path_buf(),
             source,
         })?;
+    if let (Some(input), Some(mut pipe)) = (input, child.stdin.take()) {
+        let input = input.to_vec();
+        std::thread::spawn(move || {
+            use std::io::Write;
+            let _ = pipe.write_all(&input);
+        });
+    }
     let stdout = drain(child.stdout.take());
     let stderr = drain(child.stderr.take());
     let timed_out = || ToolError::TimedOut {
@@ -191,25 +248,25 @@ pub fn ran_with_limit(
             return Err(timed_out());
         }
     };
-    let collect = |receiver: mpsc::Receiver<String>| receiver.recv_timeout(limit);
-    Ok(Ran {
+    let collect = |receiver: mpsc::Receiver<Vec<u8>>| receiver.recv_timeout(limit);
+    Ok(RanBytes {
         code: status.code(),
         stdout: collect(stdout).map_err(|_| timed_out())?,
         stderr: collect(stderr).map_err(|_| timed_out())?,
     })
 }
 
-fn drain(pipe: Option<impl Read + Send + 'static>) -> mpsc::Receiver<String> {
+fn drain(pipe: Option<impl Read + Send + 'static>) -> mpsc::Receiver<Vec<u8>> {
     let (sender, receiver) = mpsc::channel();
     match pipe {
         None => {
-            let _ = sender.send(String::new());
+            let _ = sender.send(Vec::new());
         }
         Some(mut pipe) => {
             std::thread::spawn(move || {
                 let mut bytes = Vec::new();
                 let _ = pipe.read_to_end(&mut bytes);
-                let _ = sender.send(String::from_utf8_lossy(&bytes).into_owned());
+                let _ = sender.send(bytes);
             });
         }
     }

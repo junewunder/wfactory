@@ -88,89 +88,154 @@ fn first_claim_in_walk(
     }))
 }
 
-pub(crate) fn without_claims(
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Spliced {
+    Onto { tip: String, claims_dropped: usize },
+    Conflict,
+}
+
+pub(crate) fn splice(
     git: &Git,
     dir: &Path,
     key: &str,
-    upstream: &str,
+    onto: &str,
     head: &str,
-) -> Result<String, Error> {
-    let range = format!("{upstream}..{head}");
-    let shown = git.run(
-        dir,
-        &[
-            "log",
-            "--reverse",
-            "--topo-order",
-            "--date=raw",
-            "--format=%H%x00%T%x00%P%x00%an%x00%ae%x00%ad%x00%cn%x00%ce%x00%cd%x00%B%x1e",
-            &range,
-        ],
-    )?;
+) -> Result<Spliced, Error> {
+    let range = format!("{onto}..{head}");
+    let listed = git.run(dir, &["rev-list", "--reverse", "--topo-order", &range])?;
+    let first_parents = git.run(dir, &["rev-list", "--first-parent", &range])?;
+    let on_first_parents: std::collections::BTreeSet<&str> = first_parents.lines().collect();
+    let in_range: std::collections::BTreeSet<&str> = listed.lines().collect();
     let trailer = format!("{CLAIM_TRAILER}: {key}");
-    let mut rewritten: std::collections::BTreeMap<String, String> =
-        std::collections::BTreeMap::new();
-    let mut tip = head.to_owned();
-    for record in shown.split('\u{1e}') {
-        let fields: Vec<&str> = record.trim_start().splitn(10, '\0').collect();
-        let [commit, tree, parents, an, ae, ad, cn, ce, cd, body] = fields[..] else {
-            continue;
-        };
-        let original: Vec<&str> = parents.split_whitespace().collect();
-        let parents: Vec<String> = original
+    let tree_of = |commit: &str| git.run(dir, &["rev-parse", &format!("{commit}^{{tree}}")]);
+    let mut rewritten: std::collections::BTreeMap<&str, String> = std::collections::BTreeMap::new();
+    let mut claims_dropped = 0;
+    for commit in listed.lines() {
+        let raw = git.bytes(dir, &["cat-file", "commit", commit], None)?;
+        let object = CommitObject::parse(&raw);
+        let parents: Vec<String> = object
+            .parents
             .iter()
-            .copied()
-            .map(|parent| {
-                rewritten
-                    .get(parent)
-                    .cloned()
-                    .unwrap_or_else(|| parent.to_owned())
+            .enumerate()
+            .map(|(at, parent)| match rewritten.get(parent.as_str()) {
+                Some(made) => made.clone(),
+                None if at == 0
+                    && on_first_parents.contains(commit)
+                    && !in_range.contains(parent.as_str()) =>
+                {
+                    onto.to_owned()
+                }
+                None => parent.clone(),
             })
             .collect();
-        let claims = body
+        let claims = String::from_utf8_lossy(object.message)
             .lines()
             .any(|line| line.trim().eq_ignore_ascii_case(&trailer));
-        let first_tree = match parents.first() {
-            Some(parent) => Some(git.run(dir, &["rev-parse", &format!("{parent}^{{tree}}")])?),
-            None => None,
-        };
-        let made = if claims && parents.len() == 1 && first_tree.as_deref() == Some(tree) {
-            parents[0].clone()
-        } else {
-            if original
-                .iter()
-                .copied()
-                .eq(parents.iter().map(String::as_str))
+        let made = match (object.parents.first(), parents.first()) {
+            (Some(was), Some(now))
+                if claims && object.parents.len() == 1 && tree_of(was)? == object.tree =>
             {
-                commit.to_owned()
-            } else {
-                let mut args = vec!["commit-tree", tree];
-                for parent in &parents {
-                    args.extend(["-p", parent.as_str()]);
-                }
-                let message = body.trim_end();
-                args.extend(["-m", message]);
-                let env = [
-                    ("GIT_AUTHOR_NAME", an),
-                    ("GIT_AUTHOR_EMAIL", ae),
-                    ("GIT_AUTHOR_DATE", ad),
-                    ("GIT_COMMITTER_NAME", cn),
-                    ("GIT_COMMITTER_EMAIL", ce),
-                    ("GIT_COMMITTER_DATE", cd),
-                ];
-                let ran = git.ran_with(dir, &args, &env)?;
-                if ran.code != Some(0) {
-                    return Err(crate::git::failed(dir, &args, &ran).into());
-                }
-                ran.stdout.trim().to_owned()
+                claims_dropped += 1;
+                now.clone()
             }
+            _ if parents == object.parents => commit.to_owned(),
+            (Some(was), Some(now)) => {
+                let tree = if tree_of(was)? == tree_of(now)? {
+                    object.tree.clone()
+                } else {
+                    let base = format!("--merge-base={was}");
+                    let merged =
+                        git.ran(dir, &["merge-tree", "--write-tree", &base, now, commit])?;
+                    match merged.code {
+                        Some(0) => merged.stdout.lines().next().unwrap_or_default().to_owned(),
+                        Some(1) => return Ok(Spliced::Conflict),
+                        _ => {
+                            return Err(crate::git::failed(
+                                dir,
+                                &["merge-tree", "--write-tree", &base, now, commit],
+                                &merged,
+                            )
+                            .into());
+                        }
+                    }
+                };
+                let written = object.with(&tree, &parents);
+                git.bytes(
+                    dir,
+                    &["hash-object", "-t", "commit", "-w", "--stdin"],
+                    Some(&written),
+                )
+                .map(|out| String::from_utf8_lossy(&out).trim().to_owned())?
+            }
+            _ => commit.to_owned(),
         };
-        if commit == head {
-            tip = made.clone();
-        }
-        rewritten.insert(commit.to_owned(), made);
+        rewritten.insert(commit, made);
     }
-    Ok(tip)
+    let tip = rewritten
+        .get(head)
+        .cloned()
+        .unwrap_or_else(|| onto.to_owned());
+    Ok(Spliced::Onto {
+        tip,
+        claims_dropped,
+    })
+}
+
+struct CommitObject<'a> {
+    tree: String,
+    parents: Vec<String>,
+    kept_headers: Vec<&'a [u8]>,
+    message: &'a [u8],
+}
+
+impl<'a> CommitObject<'a> {
+    fn parse(raw: &'a [u8]) -> Self {
+        let split = raw
+            .windows(2)
+            .position(|pair| pair == b"\n\n")
+            .map_or((raw, &raw[raw.len()..]), |at| (&raw[..at], &raw[at + 2..]));
+        let (headers, message) = split;
+        let mut tree = String::new();
+        let mut parents = Vec::new();
+        let mut kept_headers: Vec<&[u8]> = Vec::new();
+        let mut signature = false;
+        for line in headers.split(|byte| *byte == b'\n') {
+            if line.starts_with(b" ") {
+                if !signature {
+                    kept_headers.push(line);
+                }
+                continue;
+            }
+            signature = line.starts_with(b"gpgsig ") || line.starts_with(b"gpgsig-sha256 ");
+            if let Some(oid) = line.strip_prefix(b"tree ") {
+                tree = String::from_utf8_lossy(oid).into_owned();
+            } else if let Some(oid) = line.strip_prefix(b"parent ") {
+                parents.push(String::from_utf8_lossy(oid).into_owned());
+            } else if !signature {
+                kept_headers.push(line);
+            }
+        }
+        Self {
+            tree,
+            parents,
+            kept_headers,
+            message,
+        }
+    }
+
+    fn with(&self, tree: &str, parents: &[String]) -> Vec<u8> {
+        let mut written = format!("tree {tree}\n").into_bytes();
+        for parent in parents {
+            written.extend(format!("parent {parent}\n").bytes());
+        }
+        for header in &self.kept_headers {
+            written.extend_from_slice(header);
+            written.push(b'\n');
+        }
+        written.push(b'\n');
+        written.extend_from_slice(self.message);
+        written
+    }
 }
 
 fn claimed_in<'a>(line: &'a str, prefix: &str) -> Option<&'a str> {
@@ -957,7 +1022,81 @@ impl Site<'_> {
 mod tests {
     use jiff::SignedDuration;
 
-    use super::age_in_words;
+    use std::path::Path;
+    use std::time::Duration;
+
+    use super::{CLAIM_TRAILER, Spliced, age_in_words, splice};
+    use crate::git::Git;
+
+    const GIT: Git = Git {
+        limit: Duration::from_secs(30),
+    };
+
+    fn object(dir: &Path, raw: &[u8]) -> String {
+        let out = GIT
+            .bytes(
+                dir,
+                &["hash-object", "-t", "commit", "-w", "--stdin"],
+                Some(raw),
+            )
+            .unwrap();
+        String::from_utf8(out).unwrap().trim().to_owned()
+    }
+
+    fn spliced_past_a_claim(author: &str, message: &[u8]) {
+        let dir = tempfile::tempdir().unwrap();
+        let dir = dir.path();
+        GIT.run(dir, &["init", "-q"]).unwrap();
+        let tree = GIT.run(dir, &["write-tree"]).unwrap();
+        let ident = format!("{author} <someone@localhost> 1700000000 +0000");
+        let base = object(
+            dir,
+            format!("tree {tree}\nauthor {ident}\ncommitter {ident}\n\nbase\n").as_bytes(),
+        );
+        let claim = object(
+            dir,
+            format!(
+                "tree {tree}\nparent {base}\nauthor {ident}\ncommitter {ident}\n\nclaim\n\n{CLAIM_TRAILER}: k\n"
+            )
+            .as_bytes(),
+        );
+        let mut raw = format!("tree {tree}\nparent {claim}\nauthor {ident}\ncommitter {ident}\n\n")
+            .into_bytes();
+        raw.extend_from_slice(message);
+        let work = object(dir, &raw);
+        let Spliced::Onto {
+            tip,
+            claims_dropped,
+        } = splice(&GIT, dir, "k", &base, &work).unwrap()
+        else {
+            panic!("no conflict to be had");
+        };
+        assert_eq!(claims_dropped, 1);
+        assert_eq!(
+            GIT.run(dir, &["rev-parse", &format!("{tip}^")]).unwrap(),
+            base
+        );
+        let landed = GIT.bytes(dir, &["cat-file", "commit", &tip], None).unwrap();
+        let mut expected =
+            format!("tree {tree}\nparent {base}\nauthor {ident}\ncommitter {ident}\n\n")
+                .into_bytes();
+        expected.extend_from_slice(message);
+        assert_eq!(
+            String::from_utf8_lossy(&landed),
+            String::from_utf8_lossy(&expected)
+        );
+        assert_eq!(landed, expected);
+    }
+
+    #[test]
+    fn a_commit_with_an_empty_author_name_is_spliced_past_a_claim() {
+        spliced_past_a_claim("", b"work\n");
+    }
+
+    #[test]
+    fn a_message_keeps_its_trailing_blank_lines_and_every_byte_when_spliced() {
+        spliced_past_a_claim("someone", b"work\x1e cut here?\n\nbody \xff\x1e\n\n\n");
+    }
 
     #[test]
     fn an_age_is_said_in_the_unit_a_person_would_use() {
