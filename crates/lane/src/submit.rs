@@ -51,16 +51,45 @@ impl ActedOn {
     }
 }
 
-pub(crate) fn mark_acted_on(
+pub(crate) struct ActedOnRow {
+    pub outcome: String,
+    pub report: String,
+    pub job: Option<i64>,
+}
+
+pub(crate) fn act_on_submission(
     sql: &rusqlite::Connection,
-    effect: i64,
+    (unit, attempt, effect): (UnitId, u32, i64),
     acted: ActedOn,
-) -> Result<(), rusqlite::Error> {
-    sql.execute(
-        "UPDATE submission SET acted_on = ?2 WHERE effect = ?1 AND acted_on IS NULL",
-        params![effect, acted.stored()],
-    )?;
-    Ok(())
+) -> Result<Option<ActedOnRow>, rusqlite::Error> {
+    let row: Option<(ActedOnRow, String)> = sql
+        .query_row(
+            "UPDATE submission SET acted_on = coalesce(acted_on, ?2) WHERE effect = ?1 RETURNING outcome, report, job, acted_on",
+            params![effect, acted.stored()],
+            |row| {
+                Ok((
+                    ActedOnRow {
+                        outcome: row.get(0)?,
+                        report: row.get(1)?,
+                        job: row.get(2)?,
+                    },
+                    row.get(3)?,
+                ))
+            },
+        )
+        .optional()?;
+    Ok(row.map(|(row, first_acted)| {
+        tracing::info!(
+            name: "submission.acted_on",
+            unit = unit.0,
+            attempt,
+            effect,
+            outcome = row.outcome,
+            acted = first_acted,
+            "submission.acted_on"
+        );
+        row
+    }))
 }
 
 fn refuse_once_acted_on(
@@ -82,6 +111,15 @@ fn refuse_once_acted_on(
         column: "submission.acted_on",
         value: acted.clone(),
     })?;
+    tracing::info!(
+        name: "submission.refused",
+        unit = unit.0,
+        attempt,
+        effect,
+        first,
+        acted = acted.stored(),
+        "submission.refused"
+    );
     Err(Error::SubmittedAlready {
         first,
         acted: acted.in_words(),

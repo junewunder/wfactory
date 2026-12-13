@@ -583,6 +583,7 @@ fn a_reviewers_calls_are_counted_apart_from_the_sessions_of_its_kind() {
         .collect();
     assert_eq!(kinds, [("fix", "session", 1, 2), ("fix", "review", 2, 6)]);
     let reviews = &all["kinds"][1];
+    assert_eq!(reviews.get("before_first_edit"), None);
     assert_eq!(
         shapes(&reviews["commands"]),
         [(String::from("git diff --stat"), 2, 2)],

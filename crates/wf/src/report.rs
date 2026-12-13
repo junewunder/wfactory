@@ -105,7 +105,8 @@ pub struct KindReport {
     pub calls: usize,
     pub calls_per_session: Spread,
     pub by_tool: Vec<ToolShare>,
-    pub before_first_edit: BeforeFirstEdit,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub before_first_edit: Option<BeforeFirstEdit>,
     pub commands: Vec<Recurring>,
     pub inline_scripts: Vec<Recurring>,
     pub reads: Vec<Recurring>,
@@ -373,11 +374,11 @@ fn kind_report(
                 .collect(),
         ),
         by_tool,
-        before_first_edit: BeforeFirstEdit {
+        before_first_edit: (step == Step::Session).then(|| BeforeFirstEdit {
             calls: spread(before_calls),
             share: spread(before_shares),
             sessions_without_an_edit: without_edit,
-        },
+        }),
         commands: commands.ranked(top),
         inline_scripts: scripts.ranked(top),
         reads: reads.ranked(top),
@@ -548,7 +549,6 @@ impl Render for ToolsReport {
 
 impl KindReport {
     fn human(&self) -> String {
-        let before = &self.before_first_edit;
         let mut tools = vec![vec![
             String::from("TOOL"),
             String::from("CALLS"),
@@ -572,7 +572,7 @@ impl KindReport {
             number(self.calls_per_session.median),
             number(self.calls_per_session.p90)
         )];
-        if self.step == Step::Session {
+        if let Some(before) = &self.before_first_edit {
             sections.push(format!(
                 "calls before the first edit: median {} ({} of the session), p90 {} ({}); sessions without an edit: {}",
                 number(before.calls.median),

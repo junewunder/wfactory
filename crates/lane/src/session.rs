@@ -757,7 +757,7 @@ impl Cx<'_> {
                 resumed,
             }),
         )?;
-        let submitted = self.submission(in_flight.effect)?;
+        let submitted = self.take_submission(in_flight.effect)?;
         let transcript = self.worker.read(&waited.job.spec.output);
         let now = self.clock.now();
         let ended_at = waited.job.ended_at.unwrap_or(now).min(now);
@@ -888,17 +888,13 @@ impl Cx<'_> {
         Ok(path)
     }
 
-    pub(crate) fn submission(&self, effect: i64) -> Result<Option<Submission>, Error> {
-        crate::submit::mark_acted_on(self.store.sql(), effect, crate::submit::ActedOn::Result)?;
-        let row: Option<(String, String, Option<i64>)> = self
-            .store
-            .sql()
-            .query_row(
-                "SELECT outcome, report, job FROM submission WHERE effect = ?1",
-                params![effect],
-                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
-            )
-            .optional()?;
+    pub(crate) fn take_submission(&self, effect: i64) -> Result<Option<Submission>, Error> {
+        let row = crate::submit::act_on_submission(
+            self.store.sql(),
+            (self.unit.id, self.attempt, effect),
+            crate::submit::ActedOn::Result,
+        )?
+        .map(|row| (row.outcome, row.report, row.job));
         row.map(|(outcome, report, job)| {
             Submitted::from_stored(&outcome)
                 .map(|outcome| Submission {

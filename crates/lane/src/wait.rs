@@ -253,9 +253,9 @@ impl Cx<'_> {
                         "it had submitted and kept running for {:#}",
                         self.settings.submit_grace
                     );
-                    crate::submit::mark_acted_on(
+                    crate::submit::act_on_submission(
                         self.store.sql(),
-                        watch.effect,
+                        (self.unit.id, self.attempt, watch.effect),
                         crate::submit::ActedOn::GraceStop,
                     )
                     .map_err(Error::from)?;
