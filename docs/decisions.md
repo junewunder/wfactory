@@ -106,6 +106,10 @@ Lanes and the lander tidy the same state directory side by side. A tidy that rea
 
 A tree tidy reads as a leftover can still be in use: a hand-off ends the claim while the lane still commits what its program left and removes its tree. And a lane's `unit-1-a1` and the lander's share one name in `.git/worktrees/`. So whatever adds, removes or commits in a work tree another process may touch holds `trees.lock` in the state directory, and removing a tree takes the held lock as an argument. Without it two lanes and a lander failed one run in two, and a tidy reading a half-removed tree as changed would commit the deletions to the unit's branch.
 
+## A step checks its claim under the trees lock before it changes its own tree
+
+A session's commit, a check's restore and a resumed landing's reset change a tree whose claim keeps tidy away, until a lapsed lease ends that claim mid-step. So each takes `trees.lock` and then checks under it that the claim (or the landing's candidate) still holds, stopping as a lost claim when it doesn't. Tidy ends no claim and removes only trees whose claim had ended before it took the lock, so a step that passed the check commits into a whole tree, and one that failed it leaves its work for tidy to commit as left work.
+
 ## A recall stops a landing only between steps
 
 The owner recalls a unit the lander is landing; the lander checks before each new step and stops it there, parked with its candidate kept, so unparking starts the next attempt from that work. A step already running finishes, because killing a rebase or a check halfway leaves nothing cleaner. The push is the one step that cannot be taken back: once it landed, the recall ends the unit done. A push found in flight after a crash is finished only if it already reached the remote.
@@ -341,6 +345,10 @@ Dropping work is the owner's call, unit by unit: a parent dropped by mistake mus
 ## A program that measures the tip asks for a tree at the tip
 
 A unit's work tree starts from its branch, which a later attempt finds again, so a measurement made in it reads the commit the first attempt started from. `cx.workspace_at_tip` makes a detached tree at the branch's tip as the step runs, keeping whatever an earlier tree left first, so a parent that measures after its children landed, and a measuring unit's second attempt, read the tip as it is then.
+
+## The toy files one measuring unit per tip
+
+The toy's measuring unit names the tip it was filed for, and the toy files none for a tip some measuring unit already named, whatever that unit ended in. A suite that can't run gives no verdict, and filing on "no verdict at the tip" alone filed a new unit every time the scheduled function ran.
 
 ## A program starts a job and comes back for it, and the job belongs to the unit
 
