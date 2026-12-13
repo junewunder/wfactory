@@ -652,7 +652,7 @@ Its one item says how many units wait on it, counted up to the top. In wfactory 
 
 ## The news cursor carries a transition id, a question id and a time
 
-The design asked for a transition id alone. But questions, a run's end and a lane left down are written outside the transition table, and no transition follows a run's close, so a transition id alone tells their news every read or never. So the cursor also holds the newest question id, and a time: rows stamped with a time are told once two minutes old. A stamp is taken before its write commits, and the keeper stamps a lane left down before launching the other lanes, so a cursor at the newest stamp seen would skip a late row. What also ends in a transition, such as a session the usage limit ended, is told at that transition.
+The design asked for a transition id alone. But questions, a run's end and a lane left down are written outside the transition table, and no transition follows a run's close, so a transition id alone tells their news every read or never. So the cursor also holds the newest question id, and a time: rows stamped with a time are told once five seconds old. Such a row is stamped inside the transaction that writes it; a stamp taken earlier would commit late, behind a cursor already past it. What also ends in a transition, such as a session the usage limit ended, is told at that transition.
 
 ## Status leads with what needs the owner, down to who waits on it
 
@@ -661,3 +661,7 @@ A parent keeps waiting while a child of its is stuck, so fixing the child is the
 ## A session or review the lander runs is fenced by the landing's candidate
 
 Chosen by the owner. A session's tools fenced it by its claim, so one run while landing could not submit, and a lander review could never give a verdict. Refusing `cx.session` and `cx.review` in a landing would have said so, but a review before landing is a check a factory wants. So a session's tools hold while the unit is claimed at that attempt or is landing that attempt's candidate, and work in the landing tree (`Cx::workspace_to_land`), which no lane's tidy removes. A recall ends them, as it ends the landing's new steps.
+
+## What a lane waits for is a row, opened and ended once, with no machine of its own
+
+A launch waiting for memory or a slot, and a lane paused for usage, lived only in the lane's loop and the log, where status and news cannot see. Each is a row opened once and ended once, as a run is, so it needs no machine. A lane ends its own rows when it stops and any left open when it starts, and the keeper ends a dead lane's, so status shows no wait of a lane the keeper knows is gone. An owner's session writes none: its server can be killed with no keeper to end the row. A pause whose end moves is a new row, and news tells each pause once, from its start.

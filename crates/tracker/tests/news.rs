@@ -371,12 +371,12 @@ fn every_kind_of_news_is_read_from_the_state_in_its_tier() {
         .release(waits, claimed.attempt, "the session ended", at(2001))
         .unwrap();
     Runs::new(&mut store)
-        .leave_down(run.id, 2, "it died twice in ten minutes", at(2002))
+        .leave_down(run.id, 2, "it died twice in ten minutes", || at(2002))
         .unwrap();
     let mut tracker = Tracker::new(&mut store);
     ask(&mut tracker, "which", "Which way?", 2003);
     let down = Runs::new(&mut store).down(true, at(2004)).unwrap();
-    assert!(Runs::new(&mut store).close(&down, at(2005)).unwrap());
+    assert!(Runs::new(&mut store).close(&down, || at(2005)).unwrap());
     let told = news(store.sql(), Cursor::START, at(2200), USAGE).unwrap();
     let seen: Vec<(NewsKind, Tier)> = told
         .items
@@ -583,7 +583,7 @@ fn news_read_in_two_windows_is_the_news_read_in_one() {
         .escalate(first, claimed.attempt, "one", at(2))
         .unwrap();
     Runs::new(&mut store)
-        .leave_down(run.id, 1, "it died twice", at(3))
+        .leave_down(run.id, 1, "it died twice", || at(3))
         .unwrap();
     let split = news(store.sql(), Cursor::START, at(4), USAGE).unwrap();
     assert!(
@@ -594,7 +594,7 @@ fn news_read_in_two_windows_is_the_news_read_in_one() {
         "a row younger than SETTLED_AFTER is left for a later read, in case one stamped earlier has not committed yet"
     );
     Runs::new(&mut store)
-        .leave_down(run.id, 2, "it died twice", at(3))
+        .leave_down(run.id, 2, "it died twice", || at(3))
         .unwrap();
     let mut tracker = Tracker::new(&mut store);
     let second = add(&mut tracker, "second", &[], 5);

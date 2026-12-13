@@ -1,6 +1,6 @@
 {
   "after": "0.0.0",
-  "cursor": "10.1.1800000080000",
+  "cursor": "10.1.1800000195000",
   "woke": true,
   "items": [
     {
@@ -60,6 +60,17 @@
       "run": 1,
       "lane": "lane-1",
       "says": "lane-1 is left down: it died twice in ten minutes"
+    },
+    {
+      "tier": "summary",
+      "kind": "usage_pause",
+      "at": "2027-01-15T08:00:07Z",
+      "lanes": [
+        "lane-1",
+        "lander"
+      ],
+      "until": "2027-01-15T08:10:00Z",
+      "says": "lane-1, lander pause for usage until 2027-01-15T08:10:00Z: 5% of the 5-hour window is left, under the 8% the lanes keep"
     }
   ]
 }

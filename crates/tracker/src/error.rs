@@ -234,6 +234,12 @@ pub enum Error {
         column: &'static str,
         value: String,
     },
+    #[error("lane wait {id}: column {column} holds {value:?}, which is not a valid value")]
+    CorruptLaneWait {
+        id: i64,
+        column: &'static str,
+        value: String,
+    },
     #[error(transparent)]
     Store(store::Error),
     #[error("the state database: {0}")]

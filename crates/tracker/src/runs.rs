@@ -311,9 +311,10 @@ impl<'store> Runs<'store> {
         run: RunId,
         lane: u32,
         why: &str,
-        now: Timestamp,
+        stamp: impl FnOnce() -> Timestamp,
     ) -> Result<(), Error> {
         let change = self.store.change()?;
+        let now = stamp();
         change.sql().execute(
             "INSERT INTO lane_left_down (run, lane, why, at) VALUES (?1, ?2, ?3, ?4)
              ON CONFLICT (run, lane) DO NOTHING",
@@ -324,8 +325,9 @@ impl<'store> Runs<'store> {
         Ok(())
     }
 
-    pub fn close(&mut self, seen: &Run, now: Timestamp) -> Result<bool, Error> {
+    pub fn close(&mut self, seen: &Run, stamp: impl FnOnce() -> Timestamp) -> Result<bool, Error> {
         let change = self.store.change()?;
+        let now = stamp();
         let closed = change.sql().execute(
             "UPDATE run SET ended_at = max(?2, started_at)
              WHERE id = ?1 AND ended_at IS NULL AND upped_at = ?3 AND lanes = ?4

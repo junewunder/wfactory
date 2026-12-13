@@ -8,6 +8,7 @@ mod children;
 mod error;
 mod fences;
 mod labels;
+mod lane_waits;
 mod needs;
 mod news;
 mod outside;
@@ -43,6 +44,9 @@ pub use crate::children::{
 };
 pub use crate::error::Error;
 pub use crate::fences::{Fence, FencePullRequest, NewFence, fence_of};
+pub use crate::lane_waits::{
+    LaneWait, LaneWaitId, LaneWaits, RoomWait, WaitsOn, open_lane_waits, pauses_started,
+};
 pub use crate::news::{
     BrokenAt, Cursor, LONG_WAIT, LandedUnit, News, NewsItem, NewsKind, SETTLED_AFTER, Tier,
     broken_branch, failing_checks, landed_since, last_run_start, news,

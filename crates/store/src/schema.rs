@@ -8,7 +8,7 @@ use crate::{BUSY_TIMEOUT, Error};
 
 const OPEN_RETRY: Duration = Duration::from_millis(20);
 
-pub const VERSION: i64 = 21;
+pub const VERSION: i64 = 22;
 
 pub const STORE_ID_KEY: &str = "store_id";
 
@@ -566,6 +566,42 @@ END;
 PRAGMA user_version = 21;
 ";
 
+const VERSION_22: &str = "
+CREATE TABLE lane_wait (
+  id INTEGER PRIMARY KEY,
+  holder TEXT NOT NULL CHECK (length(holder) > 0),
+  waits_on TEXT NOT NULL CHECK (waits_on IN ('room', 'usage')),
+  unit INTEGER REFERENCES unit(id),
+  attempt INTEGER CHECK (attempt > 0),
+  memory INTEGER CHECK (memory > 0),
+  slots TEXT NOT NULL DEFAULT '[]' CHECK (json_valid(slots) AND json_type(slots) = 'array'),
+  until INTEGER,
+  why TEXT NOT NULL CHECK (length(why) > 0),
+  started_at INTEGER NOT NULL,
+  ended_at INTEGER CHECK (ended_at IS NULL OR ended_at >= started_at),
+  CHECK ((waits_on = 'room') = (unit IS NOT NULL AND attempt IS NOT NULL)),
+  CHECK ((waits_on = 'usage') = (until IS NOT NULL)),
+  CHECK (waits_on = 'room' OR (memory IS NULL AND slots = '[]'))
+) STRICT;
+CREATE UNIQUE INDEX lane_wait_one_open ON lane_wait(holder, waits_on) WHERE ended_at IS NULL;
+CREATE INDEX lane_wait_by_start ON lane_wait(started_at);
+CREATE TRIGGER lane_wait_ends_once BEFORE UPDATE ON lane_wait
+WHEN OLD.ended_at IS NOT NULL
+BEGIN
+  SELECT RAISE(ABORT, 'an ended wait is never changed: a lane that waits again opens a new row');
+END;
+CREATE TRIGGER lane_wait_keeps_what_it_waits_for BEFORE UPDATE OF holder, waits_on, unit, attempt, until, started_at ON lane_wait
+BEGIN
+  SELECT RAISE(ABORT, 'a wait keeps who waits, on what, and since when: end it and open a new row for a different wait');
+END;
+CREATE TRIGGER lane_wait_usage_keeps_its_why BEFORE UPDATE OF why ON lane_wait
+WHEN OLD.waits_on = 'usage'
+BEGIN
+  SELECT RAISE(ABORT, 'news tells a usage pause from its row as written: end it and open a new row for a different pause');
+END;
+PRAGMA user_version = 22;
+";
+
 #[cfg(feature = "stores-before-the-unit-rename")]
 pub fn create_before_the_unit_rename(path: &Path, id: Uuid) -> Result<(), Error> {
     let mut conn = Connection::open(path)?;
@@ -607,10 +643,10 @@ fn open_once(path: &Path, id_if_new: Uuid) -> Result<(Connection, Uuid), Error> 
     Ok((conn, id))
 }
 
-const AFTER_VERSION_1: [&str; 20] = [
+const AFTER_VERSION_1: [&str; 21] = [
     VERSION_2, VERSION_3, VERSION_4, VERSION_5, VERSION_6, VERSION_7, VERSION_8, VERSION_9,
     VERSION_10, VERSION_11, VERSION_12, VERSION_13, VERSION_14, VERSION_15, VERSION_16, VERSION_17,
-    VERSION_18, VERSION_19, VERSION_20, VERSION_21,
+    VERSION_18, VERSION_19, VERSION_20, VERSION_21, VERSION_22,
 ];
 
 fn apply_from(tx: &rusqlite::Transaction<'_>, first: i64) -> Result<(), Error> {

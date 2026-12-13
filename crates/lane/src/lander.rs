@@ -7,7 +7,7 @@ use crate::land::{Landed, Refusal};
 use crate::review::Reviewed;
 use crate::session::{Candidate, SaidRecord};
 use crate::usage::{USAGE_LIMIT_ENDED, USAGE_RECHECK};
-use crate::work::{Mode, expire_lapsed, log_paused, tidy, usage_pause};
+use crate::work::{Mode, expire_lapsed, record_pause, tidy, usage_pause};
 use crate::workspace::{Workspace, hold_trees, remove_work_tree};
 use crate::{Cx, Error, Setup, Stop, base_tree, candidate_ref, landing_tree, unit_branch};
 
@@ -180,7 +180,7 @@ pub fn land_queue(
         let batch = if resumed.is_empty() {
             let now = setup.clock.now();
             if let Some(pause) = usage_pause(setup, now) {
-                log_paused(setup, Some(&pause));
+                record_pause(setup, Some(&pause));
                 let wake = pause
                     .until
                     .duration_since(now)
@@ -192,7 +192,7 @@ pub fn land_queue(
                     Mode::Once | Mode::UntilEmpty => return Ok(settled),
                 }
             }
-            log_paused(setup, None);
+            record_pause(setup, None);
             let tip = if Tracker::new(setup.store).broken_bases_waiting()?.is_empty() {
                 None
             } else {

@@ -8,13 +8,14 @@ use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Serialize, Serializer};
 
 use crate::blocked::{Blocker, WaitGraph};
+use crate::lane_waits::pauses_started;
 use crate::questions::load_question;
 use crate::runs::{LANE_HOLDER_PREFIX, RunId};
 use crate::waits::moving_without_the_owner;
 use crate::{Error, QuestionId, QuestionRef, UnitId};
 
 pub const LONG_WAIT: SignedDuration = SignedDuration::from_mins(30);
-pub const SETTLED_AFTER: SignedDuration = SignedDuration::from_mins(2);
+pub const SETTLED_AFTER: SignedDuration = SignedDuration::from_secs(5);
 pub const LANDER_SEAT: u32 = 0;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize)]
@@ -33,6 +34,7 @@ pub enum NewsKind {
     BranchMended,
     UsageLimit,
     LongWait,
+    UsagePause,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize)]
@@ -43,7 +45,7 @@ pub enum Tier {
 }
 
 impl NewsKind {
-    pub const ALL: [NewsKind; 13] = [
+    pub const ALL: [NewsKind; 14] = [
         NewsKind::QuestionAsked,
         NewsKind::UnitStuck,
         NewsKind::BranchBroken,
@@ -57,6 +59,7 @@ impl NewsKind {
         NewsKind::BranchMended,
         NewsKind::UsageLimit,
         NewsKind::LongWait,
+        NewsKind::UsagePause,
     ];
 
     pub fn tier(self) -> Tier {
@@ -73,7 +76,8 @@ impl NewsKind {
             | NewsKind::HandedBack
             | NewsKind::BranchMended
             | NewsKind::UsageLimit
-            | NewsKind::LongWait => Tier::Summary,
+            | NewsKind::LongWait
+            | NewsKind::UsagePause => Tier::Summary,
         }
     }
 
@@ -92,6 +96,7 @@ impl NewsKind {
             NewsKind::BranchMended => "branch_mended",
             NewsKind::UsageLimit => "usage_limit",
             NewsKind::LongWait => "long_wait",
+            NewsKind::UsagePause => "usage_pause",
         }
     }
 }
@@ -197,6 +202,10 @@ pub struct NewsItem {
     pub lane: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub commit: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub lanes: Option<Vec<String>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub until: Option<Timestamp>,
     pub says: String,
 }
 
@@ -212,6 +221,8 @@ impl NewsItem {
             run: None,
             lane: None,
             commit: None,
+            lanes: None,
+            until: None,
             says,
         }
     }
@@ -560,6 +571,7 @@ pub fn news(
         item.lane = Some(lane);
         items.push(item);
     }
+    items.extend(usage_pauses(conn, after, cursor)?);
     let ended: Vec<(i64, i64)> = conn
         .prepare("SELECT id, ended_at FROM run WHERE ended_at > ?1 AND ended_at <= ?2")?
         .query_map(params![after.at, cursor.at], |row| {
@@ -586,6 +598,43 @@ pub fn news(
         cursor,
         items,
     })
+}
+
+fn usage_pauses(conn: &Connection, after: Cursor, cursor: Cursor) -> Result<Vec<NewsItem>, Error> {
+    let mut pauses: Vec<(Timestamp, Timestamp, String, Vec<String>)> = Vec::new();
+    for pause in pauses_started(conn, after.at, cursor.at)? {
+        let Some(until) = pause.until else {
+            continue;
+        };
+        match pauses
+            .iter_mut()
+            .find(|(_, same_until, why, _)| *same_until == until && *why == pause.why)
+        {
+            Some((_, _, _, lanes)) => lanes.push(pause.holder),
+            None => pauses.push((pause.started_at, until, pause.why, vec![pause.holder])),
+        }
+    }
+    Ok(pauses
+        .into_iter()
+        .map(|(at, until, why, lanes)| {
+            let mut item = NewsItem::new(
+                NewsKind::UsagePause,
+                at,
+                paused_in_words(&lanes, until, &why),
+            );
+            item.lanes = Some(lanes);
+            item.until = Some(until);
+            item
+        })
+        .collect())
+}
+
+fn paused_in_words(lanes: &[String], until: Timestamp, why: &str) -> String {
+    format!(
+        "{} {} for usage until {until}: {why}",
+        lanes.join(", "),
+        if lanes.len() == 1 { "pauses" } else { "pause" }
+    )
 }
 
 fn long_waits(conn: &Connection, after: Cursor, cursor: Cursor) -> Result<Vec<NewsItem>, Error> {
