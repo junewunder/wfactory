@@ -572,7 +572,7 @@ The empty claim commit says who held the issue, which the factory's branch has n
 
 ## A fenced unit lands by a splice, not a rebase
 
-Its history can hold merges, such as local work kept only in history because it conflicted with the claim's branch. A rebase flattens them and replays that work, refusing the landing every round. When the factory's branch moved and the unit has not merged it since, the first-parent commits move onto it, each carrying its change against its first parent, or against the factory commit it merged. A merge keeps its other parents and is not merged again, which `--rebase-merges` would do. A spliced commit is its original object with new tree and parent lines and no signature, so its message and author come through byte for byte.
+Its history can hold merges, such as local work kept only in history because it conflicted with the claim's branch. A rebase flattens them and replays that work, refusing the landing every round. The splice instead attaches the factory's new tip once: at the unit's newest merge of the factory branch, or under its oldest commit. Each commit above takes its tree from merging itself with that tip, so what it already held of the factory is not counted as its own and no merge is done again, which `--rebase-merges` would do. A spliced commit is its original object with new tree and parent lines and no signature, so its message and author come through byte for byte.
 
 ## The look reads whether the issue is still open
 
