@@ -1,0 +1,7 @@
+stateDiagram-v2
+    [*] --> absent
+    absent --> building: claim
+    building --> published: publish
+    building --> absent: fail
+    building --> absent: builder_lost
+    published --> absent: prune
