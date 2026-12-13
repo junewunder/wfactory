@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use crate::{
     ADMISSION_WAIT, Admission, ForgetError, Gate, InstallError, Installed, JobName, JobSpec,
-    Lingering, Memory, Observed, Os, Promised, Service, StartError, Unreachable, sandbox_refusal,
+    Lingering, Memory, Observed, Os, Promised, Service, StartError, Unreachable, fence_refusal,
     systemd_unit_text,
 };
 
@@ -193,11 +193,11 @@ impl Os for Scripted {
         if let Some(error) = &script.start_error {
             return Err(error.clone());
         }
-        if let Some(sandbox) = &spec.sandbox
+        if spec.sandbox.is_some()
             && let Some(why) = script
                 .sandboxes_refused
                 .clone()
-                .or_else(|| sandbox_refusal(sandbox))
+                .or_else(|| fence_refusal(spec))
         {
             return Err(StartError::SandboxRefused {
                 name: spec.name.clone(),

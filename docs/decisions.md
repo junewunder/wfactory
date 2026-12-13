@@ -685,3 +685,15 @@ Cargo and make rebuild by path and time, so a new folder or new times each run w
 ## A keyed step runs inside a fence, and a machine without one gives no verdict
 
 A declaration is trusted only because the step sees nothing else: a tree under the checkout is reachable by any tool that searches the folders above it, and a home folder holds caches no key covers. So the home folder, the checkout and the state folder are hidden, with the tree and kept folder bound back writable, what the step `sees` read-only, a `/tmp` of its own and no network. The system outside the home folder is left as it is, by choice: the compilers and interpreters live there, and naming them all would cost each factory more than the gap. A machine that cannot fence gives no verdict, since an unfenced pass would be reused as a fenced one.
+
+## A fenced command gets only the passed environment, through `env -i`
+
+A user unit inherits its manager's whole environment, dozens of variables the key's digest never covered. So the command runs under `env -i` with exactly the passed variables, which is what the digest covers; listing the manager's variables to unset them would race a change to them. wf's promise variables stay on the unit, where `promised` reads them, and the command never sees them: a fenced job whose passed environment names one is refused. A program whose name holds `=` is refused too, since `env` would take it for a variable.
+
+## A fence hides the user's runtime folder and shared memory
+
+The runtime folder holds the user's service manager, session bus and agent sockets, and from those a job could start anything outside the fence; `/dev/shm` and System V IPC are shared state no key covers. So both folders are hidden like the home folder, and the job gets its own IPC namespace.
+
+## A fenced job that systemd left in wf's network runs nothing
+
+systemd 259 skips `PrivateNetwork` with only a notice when it cannot make a network namespace, even for a user unit, whose `PrivateUsers` would otherwise make one possible. So the command is started behind a `sh` guard that compares its network namespace with the one wf runs in and exits 225, a setup code, when they match. The guard is certain while wf and the user manager share a network namespace, as a lane started by that manager does; a wf run from inside another namespace would let a skipped one through. `PrivateIPC` is skipped the same way, unguarded.

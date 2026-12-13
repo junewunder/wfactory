@@ -425,6 +425,9 @@ PROBE=tree_write seen touch "$TREE/written.txt"
 PROBE=kept_write seen touch "$KEPT/written.txt"
 PROBE=network seen sh -c 'tail -n +3 /proc/net/dev | grep -v "^ *lo:" | grep -q .'
 PROBE=git_above seen git -C "$TREE" rev-parse --git-dir
+PROBE=runtime_read seen sh -c 'ls -A "$XDG_RUNTIME_DIR" | grep -q .'
+PROBE=manager seen systemctl --user show-environment
+PROBE=shared_memory seen sh -c 'ls -A /dev/shm | grep -q .'
 found=no
 d="$TREE"
 while [ "$d" != / ]; do
@@ -434,6 +437,22 @@ done
 echo "walk_up=$found"
 echo done=yes
 "#;
+
+struct SharedMemoryMark(std::path::PathBuf);
+
+impl SharedMemoryMark {
+    fn new() -> SharedMemoryMark {
+        let path = Path::new(os::SHARED_MEMORY).join(format!("wf-test-{}", random_hex()));
+        std::fs::write(&path, "outside").unwrap();
+        SharedMemoryMark(path)
+    }
+}
+
+impl Drop for SharedMemoryMark {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+    }
+}
 
 struct Layout {
     _held: Vec<tempfile::TempDir>,
@@ -504,6 +523,7 @@ fn probed(layout: &Layout, what: &str) -> BTreeMap<String, String> {
 
 fn probed_in(layout: &Layout, what: &str, fenced: bool) -> BTreeMap<String, String> {
     let unit = Unit::new(what);
+    let shared = SharedMemoryMark::new();
     let output = layout.state.join("jobs").join(format!("{}.out", unit.name));
     let env = BTreeMap::from([
         (
@@ -518,6 +538,14 @@ fn probed_in(layout: &Layout, what: &str, fenced: bool) -> BTreeMap<String, Stri
         (String::from("SEES"), layout.sees.display().to_string()),
         (String::from("TREE"), layout.tree().display().to_string()),
         (String::from("KEPT"), layout.kept().display().to_string()),
+        (
+            String::from("XDG_RUNTIME_DIR"),
+            os::runtime_dir().display().to_string(),
+        ),
+        (
+            String::from("DBUS_SESSION_BUS_ADDRESS"),
+            format!("unix:path={}/bus", os::runtime_dir().display()),
+        ),
     ]);
     let spec = JobSpec {
         dir: layout.tree(),
@@ -534,6 +562,7 @@ fn probed_in(layout: &Layout, what: &str, fenced: bool) -> BTreeMap<String, Stri
     let end = unit.ended();
     let said = std::fs::read_to_string(&output).unwrap_or_default();
     assert_eq!(end.how, How::Exited { code: 0 }, "{said}");
+    drop(shared);
     said.lines()
         .filter_map(|line| line.split_once('='))
         .map(|(probe, answer)| (probe.to_owned(), answer.to_owned()))
@@ -553,6 +582,9 @@ fn assert_fenced(layout: &Layout, what: &str) {
         ("network", "no"),
         ("git_above", "no"),
         ("walk_up", "no"),
+        ("runtime_read", "no"),
+        ("manager", "no"),
+        ("shared_memory", "no"),
         ("done", "yes"),
     ];
     for (probe, answer) in wanted {
@@ -593,6 +625,9 @@ fn the_same_probe_unfenced_reads_and_writes_all_a_fenced_one_cannot() {
         "sees_write",
         "git_above",
         "walk_up",
+        "runtime_read",
+        "manager",
+        "shared_memory",
     ] {
         assert_eq!(
             answers.get(probe).map(String::as_str),
@@ -618,4 +653,79 @@ fn a_fenced_job_systemd_cannot_set_up_ends_with_a_setup_exit_code() {
         panic!("not an exit");
     };
     assert!(os::SETUP_EXIT_CODES.contains(&code), "exit {code}");
+}
+
+fn environment_of(fenced: bool, what: &str) -> BTreeMap<String, String> {
+    let layout = laid_out(false, false);
+    let unit = Unit::new(what);
+    let output = layout.state.join("jobs").join(format!("{}.out", unit.name));
+    let spec = JobSpec {
+        dir: layout.tree(),
+        env: BTreeMap::from([
+            (String::from("PASSED"), String::from("a value with spaces")),
+            (String::from("PATH"), String::from("/usr/bin:/bin")),
+        ]),
+        output: output.clone(),
+        memory_needed: Some(1024),
+        slots: vec![String::from("heavy")],
+        sandbox: fenced.then(|| Sandbox {
+            hidden: vec![home(), layout.state.clone()],
+            writable: vec![layout.tree(), layout.kept()],
+            read_only: Vec::new(),
+        }),
+        ..unit.spec(&["env"])
+    };
+    unit.os.start(&spec).unwrap();
+    let end = unit.ended();
+    let said = std::fs::read_to_string(&output).unwrap_or_default();
+    assert_eq!(end.how, How::Exited { code: 0 }, "{said}");
+    said.lines()
+        .filter_map(|line| line.split_once('='))
+        .map(|(name, value)| (name.to_owned(), value.to_owned()))
+        .collect()
+}
+
+#[test]
+fn a_fenced_job_gets_exactly_the_passed_environment_and_nothing_the_user_manager_or_the_promise_sets()
+ {
+    let unfenced = environment_of(false, "env-open");
+    for set_by_systemd in ["INVOCATION_ID", "XDG_RUNTIME_DIR", "WF_SLOTS"] {
+        assert!(
+            unfenced.contains_key(set_by_systemd),
+            "{set_by_systemd} in {unfenced:?}"
+        );
+    }
+    let fenced = environment_of(true, "env-fenced");
+    assert_eq!(
+        fenced,
+        BTreeMap::from([
+            (String::from("PASSED"), String::from("a value with spaces")),
+            (String::from("PATH"), String::from("/usr/bin:/bin")),
+        ])
+    );
+}
+
+#[test]
+fn the_network_guard_refuses_to_run_a_command_in_the_network_namespace_wf_runs_in() {
+    let dir = tempfile::tempdir().unwrap();
+    let ran = dir.path().join("ran");
+    let host = os::Host::here().unwrap();
+    let guarded = |network: &str| {
+        std::process::Command::new("sh")
+            .args(["-c", os::OWN_NETWORK_GUARD, network, "touch"])
+            .arg(&ran)
+            .output()
+            .unwrap()
+    };
+    let refused = guarded(&host.network);
+    assert_eq!(refused.status.code(), Some(os::NO_OWN_NETWORK_EXIT));
+    assert!(os::SETUP_EXIT_CODES.contains(&os::NO_OWN_NETWORK_EXIT));
+    assert!(
+        String::from_utf8_lossy(&refused.stderr).contains("PrivateNetwork was skipped"),
+        "{refused:?}"
+    );
+    assert!(!ran.exists());
+    let allowed = guarded("net:[0]");
+    assert!(allowed.status.success(), "{allowed:?}");
+    assert!(ran.exists());
 }

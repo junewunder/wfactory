@@ -1,6 +1,7 @@
 #![deny(clippy::print_stdout, clippy::print_stderr)]
 
 mod awake;
+mod fence;
 mod memory;
 mod name;
 mod promised;
@@ -17,6 +18,10 @@ use std::time::Duration;
 use serde::{Deserialize, Serialize};
 
 pub use crate::awake::{AWAKE_WHAT, AWAKE_WHO, Awake, stay_awake};
+pub use crate::fence::{
+    Host, NO_OWN_NETWORK_EXIT, OWN_NETWORK_GUARD, SHARED_MEMORY, fence_refusal, fenced_command,
+    hidden_by_every_fence,
+};
 pub use crate::memory::{AVAILABLE_FIELD, MEMINFO, Memory, parse_meminfo};
 pub use crate::name::{BadName, JobName};
 pub use crate::promised::{
@@ -33,8 +38,7 @@ pub use crate::show::{
     parse_stop_timeout,
 };
 pub use crate::systemd::{
-    DEFAULT_LIMIT, SANDBOX_PROPERTIES, SETUP_EXIT_CODES, STOP_TIMED_OUT_KILLS, Systemd,
-    sandbox_refusal,
+    DEFAULT_LIMIT, SANDBOX_PROPERTIES, SETUP_EXIT_CODES, STOP_TIMED_OUT_KILLS, Systemd, start_args,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq)]
