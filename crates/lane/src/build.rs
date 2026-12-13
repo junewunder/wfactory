@@ -8,7 +8,7 @@ use tracker::{Tracker, UnitId};
 
 use crate::check::{Findings, Globs, Judged, fenced_verdict, output_tail, verdict_of};
 use crate::command::Run;
-use crate::entries::{Entries, EntryChange, Lock, change_entry, entry_of, used};
+use crate::entries::{Entries, EntryChange, Lock, change_entry, entry_of, state_of, used};
 use crate::journal::InFlight;
 use crate::keyed::{KeyOf, Keyed, Keying};
 use crate::session::Candidate;
@@ -90,11 +90,55 @@ impl From<&Build> for Run {
 }
 
 impl Build {
-    fn key_of(&self) -> KeyOf<'_> {
+    pub(crate) fn key_of(&self) -> KeyOf<'_> {
         KeyOf::Build {
             keeps: self.keeps.patterns(),
         }
     }
+}
+
+pub(crate) fn in_build_order<'a>(
+    root: Option<&'a Build>,
+    uses: &'a [Build],
+) -> Result<Vec<&'a Build>, Error> {
+    fn visit<'a>(
+        build: &'a Build,
+        path: &mut Vec<&'a str>,
+        order: &mut Vec<&'a Build>,
+    ) -> Result<(), Error> {
+        if path.contains(&build.name.as_str()) {
+            let mut cycle: Vec<&str> = path.clone();
+            cycle.push(&build.name);
+            return Err(Error::BuildUsesItself {
+                cycle: cycle.join(" uses "),
+            });
+        }
+        if let Some(seen) = order.iter().find(|seen| seen.name == build.name) {
+            if *seen == build {
+                return Ok(());
+            }
+            return Err(Error::TwoBuildsOfOneName {
+                name: build.name.clone(),
+            });
+        }
+        path.push(&build.name);
+        for used in build.keyed.used() {
+            visit(used, path, order)?;
+        }
+        path.pop();
+        order.push(build);
+        Ok(())
+    }
+    let mut order = Vec::new();
+    let mut path = Vec::new();
+    if let Some(root) = root {
+        visit(root, &mut path, &mut order)?;
+    } else {
+        for build in uses {
+            visit(build, &mut path, &mut order)?;
+        }
+    }
+    Ok(order)
 }
 
 #[derive(Serialize)]
@@ -111,6 +155,8 @@ struct BuildInput<'a> {
     #[serde(skip_serializing_if = "<[String]>::is_empty")]
     sees: &'a [String],
     keeps: &'a [String],
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    uses: Vec<String>,
     commit: &'a str,
 }
 
@@ -125,6 +171,7 @@ fn build_input<'a>(build: &'a Build, commit: &'a str) -> BuildInput<'a> {
         reads: build.keyed.patterns(),
         sees: build.keyed.seen(),
         keeps: build.keeps.patterns(),
+        uses: build.keyed.used_names(),
         commit,
     }
 }
@@ -213,7 +260,33 @@ struct Builder {
 
 impl Cx<'_> {
     pub fn build(&mut self, candidate: &Candidate, build: &Build) -> Result<Built, Stop> {
+        in_build_order(Some(build), build.keyed.used())?;
+        self.build_with_uses(candidate, build)
+    }
+
+    pub(crate) fn build_with_uses(
+        &mut self,
+        candidate: &Candidate,
+        build: &Build,
+    ) -> Result<Built, Stop> {
         let input = build_input(build, candidate.commit());
+        if !build.keyed.used().is_empty() {
+            let published = match self.next_step_is(BUILD_STEP, &input)? {
+                Some(recorded) => recorded,
+                None => {
+                    let key = self.build_key_at(build, candidate.commit())?;
+                    state_of(self.store.sql()?, &key)? == State::Published
+                }
+            };
+            if !published {
+                for used in build.keyed.used() {
+                    match self.build_with_uses(candidate, used)? {
+                        Built::There(_) => {}
+                        not_there => return Ok(not_there),
+                    }
+                }
+            }
+        }
         let record: BuildRecord = self.step(BUILD_STEP, &input, |cx, in_flight| {
             cx.run_build(candidate, build, in_flight)
         })?;
@@ -294,7 +367,16 @@ impl Cx<'_> {
         let alone = entries.lock(&key, Lock::Exclusive)?;
         entries.clear(&key)?;
         drop(alone);
-        let (job, dir) = self.launch_keyed(&keying, fenced, &Run::from(build), in_flight.seq)?;
+        let (job, dir) =
+            match self.launch_keyed(&keying, fenced, &Run::from(build), in_flight.seq)? {
+                Ok(launched) => launched,
+                Err(why) => {
+                    self.fail_key(&key, effect, &why)?;
+                    let record = BuildRecord::of(build, &key, Judged::NoVerdict { why });
+                    self.log_build(&record, 0);
+                    return Ok(record);
+                }
+            };
         tracing::info!(
             name: "build.started",
             unit = self.unit.id.0,

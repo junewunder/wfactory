@@ -56,6 +56,14 @@ pub enum Error {
         into.display()
     )]
     KeptPathTaken { path: String, into: PathBuf },
+    #[error(
+        "{cycle}: a build cannot use a build that uses it, so break the cycle or give the builds different names"
+    )]
+    BuildUsesItself { cycle: String },
+    #[error(
+        "two different builds named {name} are used by one step: give each build a name of its own, or use the same build in both places"
+    )]
+    TwoBuildsOfOneName { name: String },
     #[error("the pattern {pattern:?} of what a build keeps does not parse: {why}")]
     BadKeepsPattern { pattern: String, why: String },
     #[error(

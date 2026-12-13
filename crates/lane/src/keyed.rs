@@ -13,8 +13,10 @@ use rusqlite::{OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
+use crate::build::{Build, in_build_order};
 use crate::check::{CANNOT_FENCE, CheckRecord, Globs, Judged, RunCheck};
 use crate::command::Run;
+use crate::entries::{Holds, Paths, PlacedFile, take_entries};
 use crate::git::Git;
 use crate::journal::InFlight;
 use crate::session::Candidate;
@@ -72,6 +74,7 @@ impl Unreplaced {
 pub struct Keyed {
     reads: Globs,
     sees: Vec<String>,
+    uses: Vec<Build>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -80,6 +83,8 @@ struct KeyedPatterns {
     reads: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     sees: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    uses: Vec<Build>,
 }
 
 impl TryFrom<KeyedPatterns> for Keyed {
@@ -91,6 +96,8 @@ impl TryFrom<KeyedPatterns> for Keyed {
             seen_form(path)?;
         }
         keyed.sees = patterns.sees;
+        keyed.uses = patterns.uses;
+        in_build_order(None, &keyed.uses)?;
         Ok(keyed)
     }
 }
@@ -100,6 +107,7 @@ impl From<Keyed> for KeyedPatterns {
         KeyedPatterns {
             reads: keyed.reads.patterns().to_vec(),
             sees: keyed.sees,
+            uses: keyed.uses,
         }
     }
 }
@@ -148,7 +156,22 @@ impl Keyed {
                 why,
             })?,
             sees: Vec::new(),
+            uses: Vec::new(),
         })
+    }
+
+    pub fn uses(mut self, builds: impl IntoIterator<Item = Build>) -> Result<Keyed, Error> {
+        self.uses.extend(builds);
+        in_build_order(None, &self.uses)?;
+        Ok(self)
+    }
+
+    pub fn used(&self) -> &[Build] {
+        &self.uses
+    }
+
+    pub fn used_names(&self) -> Vec<String> {
+        self.uses.iter().map(|build| build.name.clone()).collect()
     }
 
     pub fn sees(
@@ -318,6 +341,14 @@ struct KeyInput<'a> {
     sees: &'a [String],
     #[serde(skip_serializing_if = "Option::is_none")]
     keeps: Option<&'a [String]>,
+    #[serde(skip_serializing_if = "<[UsedKey]>::is_empty")]
+    uses: &'a [UsedKey],
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct UsedKey {
+    pub(crate) name: String,
+    pub(crate) key: String,
 }
 
 fn key_of(
@@ -326,6 +357,7 @@ fn key_of(
     reads_tree: &str,
     env_sha256: &str,
     sees: &[String],
+    uses: &[UsedKey],
 ) -> Result<String, Error> {
     let (encoding, keeps) = match of {
         KeyOf::Check => (KEY_ENCODING, None),
@@ -340,6 +372,7 @@ fn key_of(
         env_sha256,
         sees,
         keeps,
+        uses,
     })?);
     Ok(hasher
         .finalize()
@@ -547,6 +580,40 @@ impl KeyedPlace {
         selected: &Selected,
         now: Timestamp,
     ) -> Result<PathBuf, Error> {
+        let tree = self.write_selected(git, at, selected)?;
+        self.give_times(&tree, selected, &[], now)?;
+        Ok(tree)
+    }
+
+    pub(crate) fn check_out_with(
+        &self,
+        git: &Unreplaced,
+        at: &Path,
+        selected: &Selected,
+        place: impl FnOnce(&Path, Paths<'_>) -> Result<Result<Vec<PlacedFile>, String>, Error>,
+        now: Timestamp,
+    ) -> Result<Result<PathBuf, String>, Error> {
+        let tree = self.write_selected(git, at, selected)?;
+        let mut held = Paths::new();
+        for entry in &selected.entries {
+            if let Ok(path) = std::str::from_utf8(&entry.raw_path) {
+                held.hold(path, Holds::Reads).ok();
+            }
+        }
+        let placed = match place(&tree, held)? {
+            Ok(placed) => placed,
+            Err(why) => return Ok(Err(why)),
+        };
+        self.give_times(&tree, selected, &placed, now)?;
+        Ok(Ok(tree))
+    }
+
+    fn write_selected(
+        &self,
+        git: &Unreplaced,
+        at: &Path,
+        selected: &Selected,
+    ) -> Result<PathBuf, Error> {
         let tree = self.tree();
         self.remove_tree()?;
         std::fs::create_dir_all(&tree).map_err(|source| Error::Io {
@@ -568,11 +635,16 @@ impl KeyedPlace {
         git.each_blob(at, &objects, |index, blob| {
             write_entry(&absolute, written[index], blob)
         })?;
-        self.give_times(&absolute, selected, now)?;
         Ok(absolute)
     }
 
-    fn give_times(&self, tree: &Path, selected: &Selected, now: Timestamp) -> Result<(), Error> {
+    fn give_times(
+        &self,
+        tree: &Path,
+        selected: &Selected,
+        placed: &[PlacedFile],
+        now: Timestamp,
+    ) -> Result<(), Error> {
         let path = beside(&self.kept, KEPT_TIMES);
         let lock_path = beside(&self.kept, KEPT_TIMES_LOCK);
         let io = |what, path: &Path| {
@@ -594,11 +666,26 @@ impl KeyedPlace {
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => BTreeMap::new(),
             Err(source) => return Err(io("read", &path)(source)),
         };
-        given.retain(|key, _| selected.in_commit.contains(key));
-        for entry in selected.entries.iter().filter(|entry| entry.is_dated()) {
-            let key = time_key(&entry.raw_path);
+        let placed_keys: BTreeSet<String> = placed
+            .iter()
+            .map(|file| time_key(file.path.as_bytes()))
+            .collect();
+        given.retain(|key, _| selected.in_commit.contains(key) || placed_keys.contains(key));
+        let dated = selected
+            .entries
+            .iter()
+            .filter(|entry| entry.is_dated())
+            .map(|entry| (entry.raw_path.as_slice(), entry.object.as_str()))
+            .chain(
+                placed
+                    .iter()
+                    .filter(|file| file.dated)
+                    .map(|file| (file.path.as_bytes(), file.key.as_str())),
+            );
+        for (raw_path, object) in dated {
+            let key = time_key(raw_path);
             let time = match given.get(&key) {
-                Some(before) if before.object == entry.object => before.time,
+                Some(before) if before.object == object => before.time,
                 Some(before) => now.max(
                     before
                         .time
@@ -610,11 +697,11 @@ impl KeyedPlace {
             given.insert(
                 key,
                 Given {
-                    object: entry.object.clone(),
+                    object: object.to_owned(),
                     time,
                 },
             );
-            let file = entry.in_tree(tree);
+            let file = tree.join(OsStr::from_bytes(raw_path));
             std::fs::File::open(&file)
                 .map_err(io("open", &file))?
                 .set_modified(system_time(time))
@@ -732,6 +819,7 @@ fn remove_file(path: &Path) -> Result<(), Error> {
 pub(crate) struct Keying {
     pub(crate) key: String,
     pub(crate) place: KeyedPlace,
+    pub(crate) uses: Vec<UsedKey>,
     selected: Selected,
 }
 
@@ -754,6 +842,7 @@ impl Keying {
             &self.selected.reads_tree,
             env_sha256,
             keyed.seen(),
+            &self.uses,
         )
     }
 }
@@ -772,6 +861,15 @@ impl Cx<'_> {
         keyed: &Keyed,
         commit: &str,
     ) -> Result<Keying, Error> {
+        let mut uses = Vec::new();
+        for build in keyed.used() {
+            uses.push(UsedKey {
+                name: build.name.clone(),
+                key: self
+                    .key_at(build.key_of(), &build.command, &build.keyed, commit)?
+                    .key,
+            });
+        }
         let place = KeyedPlace::of(self.state_dir, &self.settings.holder, &self.settings.holder);
         let selected = place.select_at(&Unreplaced(self.git()), &self.repo.root, commit, keyed)?;
         let key = key_of(
@@ -780,10 +878,12 @@ impl Cx<'_> {
             &selected.reads_tree,
             &jobs::env_sha256(self.passed_env),
             keyed.seen(),
+            &uses,
         )?;
         Ok(Keying {
             key,
             place,
+            uses,
             selected,
         })
     }
@@ -822,14 +922,29 @@ impl Cx<'_> {
         fenced: Fenced,
         run: &Run,
         seq: u32,
-    ) -> Result<(Job, PathBuf), Stop> {
+    ) -> Result<Result<(Job, PathBuf), String>, Stop> {
         self.wait_out_jobs_in(&fenced.tree, &fenced.kept)?;
-        let dir = keying.place.check_out(
+        let now = self.clock.now();
+        let uses: Vec<(&str, &str)> = keying
+            .uses
+            .iter()
+            .map(|used| (used.name.as_str(), used.key.as_str()))
+            .collect();
+        let store: &store::Store = self.store;
+        let state_dir = self.state_dir;
+        let dir = match keying.place.check_out_with(
             &Unreplaced(self.git()),
             &self.repo.root,
             &keying.selected,
-            self.clock.now(),
-        )?;
+            |tree, held| take_entries(store, state_dir, &uses, held, tree, now),
+            now,
+        )? {
+            Ok(dir) => dir,
+            Err(why) => {
+                keying.place.remove_tree()?;
+                return Ok(Err(why));
+            }
+        };
         std::fs::create_dir_all(&fenced.kept).map_err(|source| Error::Io {
             what: "create",
             path: fenced.kept.clone(),
@@ -848,7 +963,7 @@ impl Cx<'_> {
                 sandbox: Some(fenced.sandbox),
             },
         )?;
-        Ok((job, dir))
+        Ok(Ok((job, dir)))
     }
 
     pub(crate) fn run_keyed(
@@ -898,7 +1013,19 @@ impl Cx<'_> {
                     }
                 };
                 let (job, dir) =
-                    self.launch_keyed(&keying, fenced, &Run::from(check), in_flight.seq)?;
+                    match self.launch_keyed(&keying, fenced, &Run::from(check), in_flight.seq)? {
+                        Ok(launched) => launched,
+                        Err(why) => {
+                            let record = CheckRecord::of(
+                                check,
+                                tree,
+                                Judged::NoVerdict { why },
+                                Some(keying.key),
+                            );
+                            self.log_check(&check.name, &record, 0);
+                            return Ok(record);
+                        }
+                    };
                 tracing::info!(
                     name: "check.keyed",
                     unit = self.unit.id.0,
@@ -927,7 +1054,7 @@ impl Cx<'_> {
         self.record_of(check, tree, &waited, Some(key))
     }
 
-    fn passed_under(&self, key: &str) -> Result<Option<i64>, Error> {
+    pub(crate) fn passed_under(&self, key: &str) -> Result<Option<i64>, Error> {
         Ok(self
             .store
             .sql()?
@@ -1074,6 +1201,46 @@ mod tests {
         assert_eq!(files_under(&tree), vec![keyed_files.clone()]);
         assert_eq!(keyed_files, "a/x");
         assert_eq!(std::fs::read(tree.join("a/x")).unwrap(), b"inside");
+    }
+
+    #[test]
+    fn a_key_that_uses_no_build_hashes_exactly_what_it_hashed_before_builds_could_be_used() {
+        use sha2::{Digest, Sha256};
+        let hex = |bytes: &[u8]| -> String {
+            Sha256::digest(bytes)
+                .iter()
+                .map(|byte| format!("{byte:02x}"))
+                .collect()
+        };
+        let command = [String::from("make")];
+        let sees = [String::from("~/.cargo")];
+        let check = super::key_of(super::KeyOf::Check, &command, "t", "e", &sees, &[]).unwrap();
+        assert_eq!(
+            check,
+            hex(b"wf check key 2\n{\"command\":[\"make\"],\"reads_tree\":\"t\",\"env_sha256\":\"e\",\"sees\":[\"~/.cargo\"]}")
+        );
+        let keeps = [String::from("out/**")];
+        let build = super::key_of(
+            super::KeyOf::Build { keeps: &keeps },
+            &command,
+            "t",
+            "e",
+            &[],
+            &[],
+        )
+        .unwrap();
+        assert_eq!(
+            build,
+            hex(b"wf build key 1\n{\"command\":[\"make\"],\"reads_tree\":\"t\",\"env_sha256\":\"e\",\"sees\":[],\"keeps\":[\"out/**\"]}")
+        );
+        let used = [super::UsedKey {
+            name: String::from("out"),
+            key: build,
+        }];
+        assert_ne!(
+            super::key_of(super::KeyOf::Check, &command, "t", "e", &sees, &used).unwrap(),
+            check
+        );
     }
 
     #[test]

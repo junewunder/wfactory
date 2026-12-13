@@ -402,8 +402,22 @@ pub fn take_entry(
         return Ok(Taken::NotPublished);
     }
     let manifest = entries.manifest(key)?;
+    for kept in &manifest.kept {
+        if std::fs::symlink_metadata(into.join(&kept.path)).is_ok() {
+            return Err(Error::KeptPathTaken {
+                path: kept.path.clone(),
+                into: into.to_path_buf(),
+            });
+        }
+    }
+    copy_out(&entries, key, &manifest, into)?;
+    Ok(Taken::Files(
+        manifest.kept.iter().map(|kept| kept.path.clone()).collect(),
+    ))
+}
+
+fn copy_out(entries: &Entries, key: &str, manifest: &Manifest, into: &Path) -> Result<(), Error> {
     let files = entries.entry(key).join(FILES_DIR);
-    let mut taken = Vec::new();
     for kept in &manifest.kept {
         let to = inside(into, &kept.path)?;
         if std::fs::symlink_metadata(&to).is_ok() {
@@ -426,9 +440,124 @@ pub fn take_entry(
                 .map_err(io("set the mode of", &to))?;
             }
         }
-        taken.push(kept.path.clone());
     }
-    Ok(Taken::Files(taken))
+    Ok(())
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct PlacedFile {
+    pub(crate) path: String,
+    pub(crate) key: String,
+    pub(crate) dated: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Holds<'a> {
+    Reads,
+    Tracked,
+    Build(&'a str),
+}
+
+impl std::fmt::Display for Holds<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Holds::Reads => f.write_str("a file the step reads"),
+            Holds::Tracked => f.write_str("a file already in the work tree"),
+            Holds::Build(name) => write!(f, "a file the build {name} keeps"),
+        }
+    }
+}
+
+pub(crate) struct Paths<'a> {
+    files: std::collections::BTreeMap<String, Holds<'a>>,
+    folders: std::collections::BTreeMap<String, Holds<'a>>,
+}
+
+fn folders_of(path: &str) -> impl Iterator<Item = &str> {
+    path.char_indices()
+        .filter(|(_, letter)| *letter == '/')
+        .map(move |(at, _)| &path[..at])
+}
+
+impl<'a> Paths<'a> {
+    pub(crate) fn new() -> Paths<'a> {
+        Paths {
+            files: std::collections::BTreeMap::new(),
+            folders: std::collections::BTreeMap::new(),
+        }
+    }
+
+    pub(crate) fn hold(&mut self, path: &str, holds: Holds<'a>) -> Result<(), (String, Holds<'a>)> {
+        let clash = self
+            .files
+            .get(path)
+            .or_else(|| self.folders.get(path))
+            .copied()
+            .map(|by| (path.to_owned(), by))
+            .or_else(|| {
+                folders_of(path)
+                    .find_map(|folder| self.files.get(folder).map(|by| (folder.to_owned(), *by)))
+            });
+        if let Some(clash) = clash {
+            return Err(clash);
+        }
+        self.files.insert(path.to_owned(), holds);
+        for folder in folders_of(path) {
+            self.folders.entry(folder.to_owned()).or_insert(holds);
+        }
+        Ok(())
+    }
+}
+
+pub(crate) fn kept_path_taken(build: &str, path: &str, by: Holds<'_>, at: &str) -> String {
+    format!(
+        "the build {build} keeps {path}, and {at} is {by}: a build's kept files are placed at their own paths, so give them paths no file it is placed beside holds"
+    )
+}
+
+pub(crate) fn take_entries<'a>(
+    store: &Store,
+    state_dir: &Path,
+    uses: &[(&'a str, &'a str)],
+    mut held: Paths<'a>,
+    into: &Path,
+    now: Timestamp,
+) -> Result<Result<Vec<PlacedFile>, String>, Error> {
+    let entries = Entries::of(state_dir);
+    let mut reading = Vec::new();
+    let mut manifests = Vec::new();
+    for (name, key) in uses {
+        reading.push(entries.lock(key, Lock::Shared)?);
+        if used(store.sql()?, key, now)?.is_none() {
+            return Ok(Err(format!(
+                "the build {name} it uses is not published under its key {key}, so its files cannot be placed"
+            )));
+        }
+        let manifest = entries.manifest(key)?;
+        for kept in &manifest.kept {
+            if let Err((at, by)) = held.hold(&kept.path, Holds::Build(name)) {
+                return Ok(Err(kept_path_taken(name, &kept.path, by, &at)));
+            }
+        }
+        manifests.push(manifest);
+    }
+    let mut placed = Vec::new();
+    for ((name, key), manifest) in uses.iter().zip(&manifests) {
+        match copy_out(&entries, key, manifest, into) {
+            Ok(()) => {}
+            Err(Error::KeptPathTaken { path, .. } | Error::WritesOutsideTree { path, .. }) => {
+                return Ok(Err(kept_path_taken(name, &path, Holds::Tracked, &path)));
+            }
+            Err(other) => return Err(other),
+        }
+        placed.extend(manifest.kept.iter().map(|kept| PlacedFile {
+            path: kept.path.clone(),
+            key: (*key).to_owned(),
+            dated: kept.link.is_none(),
+        }));
+    }
+    drop(reading);
+    Ok(Ok(placed))
 }
 
 fn inside(into: &Path, path: &str) -> Result<PathBuf, Error> {

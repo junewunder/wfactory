@@ -16,6 +16,8 @@ struct AtBaseInput<'a> {
     reads: Option<&'a [String]>,
     #[serde(skip_serializing_if = "<[String]>::is_empty")]
     sees: &'a [String],
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    uses: Vec<String>,
     commit: &'a str,
 }
 
@@ -42,6 +44,7 @@ impl Cx<'_> {
             command: &run.command,
             reads: run.keyed.as_ref().map(Keyed::patterns),
             sees: run.keyed.as_ref().map_or(&[], Keyed::seen),
+            uses: run.keyed.as_ref().map_or_else(Vec::new, Keyed::used_names),
             commit: base,
         };
         let known: AtBase = self.step("at_base", &input, |cx, _| Ok(cx.verdict_at(run, base)?))?;
@@ -51,6 +54,14 @@ impl Cx<'_> {
                 exit: None,
                 why: String::new(),
             },
+            AtBase::Unknown
+                if run
+                    .keyed
+                    .as_ref()
+                    .is_some_and(|keyed| !keyed.used().is_empty()) =>
+            {
+                return Ok(Refusal::Failed(findings));
+            }
             AtBase::Unknown if let Some(keyed) = &run.keyed => {
                 self.check_in_own_tree(&Candidate::of(base.to_owned()), run, keyed)?
                     .judged

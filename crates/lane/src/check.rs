@@ -267,11 +267,17 @@ struct CheckInput<'a> {
     reads: Option<&'a [String]>,
     #[serde(skip_serializing_if = "<[String]>::is_empty")]
     sees: &'a [String],
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    uses: Vec<String>,
     commit: &'a str,
 }
 
 fn check_input<'a>(check: &'a RunCheck, commit: &'a str) -> CheckInput<'a> {
     CheckInput {
+        uses: check
+            .keyed
+            .as_ref()
+            .map_or_else(Vec::new, Keyed::used_names),
         name: &check.name,
         command: &check.command,
         time_limit: check.time_limit,
@@ -376,10 +382,74 @@ impl Cx<'_> {
         check: &RunCheck,
     ) -> Result<CheckRecord, Stop> {
         let input = check_input(check, candidate.commit());
+        if let Some(keyed) = &check.keyed
+            && !keyed.used().is_empty()
+        {
+            crate::build::in_build_order(None, keyed.used())?;
+            let reused = match self.next_step_is("check", &input)? {
+                Some(recorded) => recorded,
+                None => {
+                    let key = self
+                        .key_at(
+                            crate::keyed::KeyOf::Check,
+                            &check.command,
+                            keyed,
+                            candidate.commit(),
+                        )?
+                        .key;
+                    self.passed_under(&key)?.is_some()
+                }
+            };
+            if !reused {
+                for build in keyed.used() {
+                    if let Some(record) = self.used_failed(check, candidate, build)? {
+                        return Ok(record);
+                    }
+                }
+            }
+        }
         self.step("check", &input, |cx, in_flight| match &check.keyed {
             Some(keyed) => cx.run_keyed(candidate, check, keyed, in_flight),
             None => cx.run_check(workspace, candidate, check, in_flight),
         })
+    }
+
+    fn used_failed(
+        &mut self,
+        check: &RunCheck,
+        candidate: &Candidate,
+        build: &crate::build::Build,
+    ) -> Result<Option<CheckRecord>, Stop> {
+        let judged = match self.build_with_uses(candidate, build)? {
+            crate::build::Built::There(_) => return Ok(None),
+            crate::build::Built::Failed(findings) => {
+                let record = CheckRecord {
+                    output_tail: Some(findings.output_tail),
+                    ..CheckRecord::of(
+                        check,
+                        self.tree_of(candidate.commit())?,
+                        Judged::Fail {
+                            exit: findings.exit,
+                            why: format!(
+                                "the build {} it uses failed: {}",
+                                findings.check, findings.why
+                            ),
+                        },
+                        None,
+                    )
+                };
+                return Ok(Some(record));
+            }
+            crate::build::Built::NoVerdict { build, why } => Judged::NoVerdict {
+                why: format!("the build {build} it uses gave no verdict: {why}"),
+            },
+        };
+        Ok(Some(CheckRecord::of(
+            check,
+            self.tree_of(candidate.commit())?,
+            judged,
+            None,
+        )))
     }
 
     pub(crate) fn check_in_own_tree(
@@ -720,6 +790,7 @@ mod tests {
             slots: &[],
             reads: None,
             sees: &[],
+            uses: Vec::new(),
             commit: "abc",
         };
         assert_eq!(
