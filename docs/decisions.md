@@ -684,7 +684,7 @@ Cargo and make rebuild by path and time, so a new folder or new times each run w
 
 ## A keyed step runs inside a fence, and a machine without one gives no verdict
 
-A declaration is trusted only because the step sees nothing else: a tree under the checkout is reachable by any tool that searches the folders above it, and a home folder holds caches no key covers. So the home folder, the checkout and the state folder are hidden, with the tree and kept folder bound back writable, what the step `sees` read-only, a `/tmp` of its own and no network. The system outside the home folder is left as it is, by choice: the compilers and interpreters live there, and naming them all would cost each factory more than the gap. A machine that cannot fence gives no verdict, since an unfenced pass would be reused as a fenced one.
+A declaration is trusted only because the step sees nothing else: tools search the folders above a tree, and a home folder holds caches no key covers. So the home folder, every checkout, the state folder, the user's runtime folder and `/dev/shm` are hidden, with the tree and kept folder bound back writable, what the step `sees` read-only, its own `/tmp` and IPC, no network and only the passed environment. The system outside the home folder stays, by choice: the compilers live there. A machine that cannot fence gives no verdict, since an unfenced pass would be reused as a fenced one; so does a command that itself exits 200 to 245, systemd's setup codes.
 
 ## A fenced command gets only the passed environment, through `env -i`
 

@@ -815,6 +815,21 @@ fn a_fenced_job_that_systemd_could_not_set_up_gives_no_verdict_where_an_unfenced
 }
 
 #[test]
+fn a_fenced_command_that_itself_exits_in_the_setup_range_gets_no_verdict_and_is_told_why() {
+    let harness = Harness::new();
+    harness.check_ends("greeting-tests", vec![exited(240)]);
+    let verdict = checked(&harness, &[("notes.txt", "one")], &greeting_keyed());
+    let why = no_verdict_why(&verdict);
+    assert!(why.contains("240"), "{why}");
+    assert!(
+        why.contains("a fenced command that itself exits 200 to 245 gets no verdict too"),
+        "{why}"
+    );
+    checked(&harness, &[("notes.txt", "two")], &greeting_keyed());
+    assert_eq!(starts_of(&harness, "greeting-tests").len(), 2);
+}
+
+#[test]
 fn a_path_a_check_sees_is_bound_read_only_and_in_the_key_as_a_path() {
     let harness = Harness::new();
     passes(&harness, "greeting-tests");

@@ -217,7 +217,9 @@ pub fn fenced_verdict(ended: &Ended, judged: Judged) -> Judged {
     match ended {
         Ended::Exited { code } if os::SETUP_EXIT_CODES.contains(code) => Judged::NoVerdict {
             why: format!(
-                "{CANNOT_FENCE}: exit {code}, which systemd gives when it cannot set a job up"
+                "{CANNOT_FENCE}: exit {code}, which systemd gives when it cannot set a job up and wf's network guard gives when systemd skipped the job's own network; a fenced command that itself exits {} to {} gets no verdict too, since the two cannot be told apart, so make the command exit otherwise",
+                os::SETUP_EXIT_CODES.start(),
+                os::SETUP_EXIT_CODES.end()
             ),
         },
         _ => judged,
