@@ -204,7 +204,7 @@ impl<'a> Take<'a> {
 }
 
 fn queued_count(store: &Store) -> Result<u32, tracker::Error> {
-    let queued: i64 = store.sql().query_row(
+    let queued: i64 = store.sql()?.query_row(
         "SELECT count(*) FROM unit WHERE state = 'queued'",
         [],
         |row| row.get(0),

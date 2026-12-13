@@ -259,7 +259,7 @@ impl Cx<'_> {
                 .map_err(Error::from)?;
             if job.state.is_final() {
                 timed_out = timed_out
-                    || jobs::stopped_past_limit(self.store.sql(), id)
+                    || jobs::stopped_past_limit(self.store.sql()?, id)
                         .map_err(Error::from)?
                         .is_some();
                 if let Some(watch) = session {
@@ -306,7 +306,7 @@ impl Cx<'_> {
                         self.settings.submit_grace
                     );
                     crate::submit::act_on_submission(
-                        self.store.sql(),
+                        self.store.sql()?,
                         (self.unit.id, self.attempt, watch.effect),
                         crate::submit::ActedOn::GraceStop,
                     )
@@ -426,7 +426,7 @@ impl Cx<'_> {
     fn submitted_at(&self, effect: i64) -> Result<Option<jiff::Timestamp>, Error> {
         let at: Option<i64> = self
             .store
-            .sql()
+            .sql()?
             .query_row(
                 "SELECT at FROM submission WHERE effect = ?1",
                 params![effect],
@@ -444,7 +444,7 @@ impl Cx<'_> {
     }
 
     fn keep_lease(&mut self, now: jiff::Timestamp) -> Result<(), Stop> {
-        let unit = self.fenced(self.store.sql())?;
+        let unit = self.fenced(self.store.sql()?)?;
         if unit.state != machines::unit::State::Claimed {
             return Ok(());
         }

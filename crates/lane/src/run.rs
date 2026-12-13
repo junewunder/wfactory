@@ -182,7 +182,12 @@ pub fn run(setup: &mut Setup<'_>, program: Program, claim: &Claim) -> Settled {
     };
     let settle = match settle {
         Settle::Escalate { reason } => {
-            match tracker::not_counted(setup.store.sql(), unit.id, claim.attempt) {
+            let not_counted = setup
+                .store
+                .sql()
+                .map_err(tracker::Error::from)
+                .and_then(|conn| tracker::not_counted(conn, unit.id, claim.attempt));
+            match not_counted {
                 Ok(Some(why)) => Settle::Release {
                     reason: format!("{}; it would have said {reason}", Stop::CalledOff { why }),
                 },
@@ -218,7 +223,22 @@ pub fn run(setup: &mut Setup<'_>, program: Program, claim: &Claim) -> Settled {
         settle,
         wrote,
     };
-    if !settled.claim_lost() && kept.is_ok() && !matches!(settled.settle, Settle::Suspended { .. })
+    if let Err(error) = &settled.wrote
+        && !settled.claim_lost()
+    {
+        tracing::warn!(
+            name: "run.work_tree_kept",
+            unit = unit.id.0,
+            attempt = claim.attempt,
+            path = %work_tree(&setup.state_dir, unit.id, claim.attempt).display(),
+            why = %format!("the settle was not written, so the unit may still be claimed: {error}"),
+            "run.work_tree_kept"
+        );
+    }
+    if !settled.claim_lost()
+        && kept.is_ok()
+        && settled.wrote.is_ok()
+        && !matches!(settled.settle, Settle::Suspended { .. })
     {
         let git = Git {
             limit: setup.settings.git_limit,

@@ -205,7 +205,7 @@ impl Cx<'_> {
     fn find(&self, seq: u32) -> Result<Option<Row>, Error> {
         Ok(self
             .store
-            .sql()
+            .sql()?
             .query_row(
                 "SELECT id, kind, input, result FROM effect WHERE unit = ?1 AND attempt = ?2 AND seq = ?3",
                 params![self.unit.id.0, self.attempt, seq],

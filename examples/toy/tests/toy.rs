@@ -1146,3 +1146,104 @@ fn a_unit_that_starts_a_job_lets_its_lane_work_others_while_it_runs_and_finishes
         .collect();
     assert_eq!(states, ["done", "done", "done"]);
 }
+
+fn wait_until(what: &str, done: impl Fn() -> bool) {
+    for _ in 0..600 {
+        if done() {
+            return;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(200));
+    }
+    panic!("{what} did not happen within two minutes");
+}
+
+#[test]
+fn a_lane_whose_store_moved_mid_session_ends_with_75_and_leaves_the_session_and_its_tree_to_the_lane_after_it()
+ {
+    let toy = Toy::new(&RIGHT);
+    let started = toy.root.join("session-started");
+    let go = toy.root.join("go");
+    std::fs::rename(
+        toy.root.join("worker.sh"),
+        toy.root.join("worker-after-go.sh"),
+    )
+    .unwrap();
+    std::fs::write(
+        toy.root.join("worker.sh"),
+        format!(
+            "#!/bin/bash\nset -eu\ntouch \"{started}\"\nwhile [ ! -e \"{go}\" ]; do sleep 0.2; done\nexec \"{after}\"\n",
+            started = started.display(),
+            go = go.display(),
+            after = toy.root.join("worker-after-go.sh").display(),
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(
+        toy.root.join("worker.sh"),
+        std::fs::Permissions::from_mode(0o755),
+    )
+    .unwrap();
+    let lane = toy
+        .toy(&["lane", "--name", "t", "--until-empty"])
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    wait_until("the session starting", || started.exists());
+    let state = rusqlite::Connection::open(toy.repo.join(".wf").join("state.db")).unwrap();
+    let version: i64 = state
+        .pragma_query_value(None, "user_version", |row| row.get(0))
+        .unwrap();
+    let session: String = state
+        .query_row(
+            "SELECT name FROM job WHERE state IN ('launching', 'running')",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    state
+        .pragma_update(None, "user_version", version + 1)
+        .unwrap();
+    let ended = lane.wait_with_output().unwrap();
+    let said = String::from_utf8_lossy(&ended.stderr);
+    assert_eq!(ended.status.code(), Some(75), "{ended:?}");
+    assert!(
+        said.contains("store.moved")
+            && said.contains(&format!(
+                "moved to schema version {} under this process, whose build understands {version}",
+                version + 1
+            )),
+        "{said}"
+    );
+    let active = Command::new("systemctl")
+        .args(["--user", "is-active", &format!("{session}.service")])
+        .output()
+        .unwrap();
+    assert_eq!(
+        String::from_utf8_lossy(&active.stdout).trim(),
+        "active",
+        "the session's job runs on"
+    );
+    let tree = toy.repo.join(".wf").join("work").join("unit-1-a1");
+    assert!(tree.join("src").exists(), "{} was removed", tree.display());
+    assert_eq!(
+        state
+            .query_row("SELECT state FROM unit WHERE id = 1", [], |row| row
+                .get::<_, String>(0))
+            .unwrap(),
+        "claimed"
+    );
+    state.pragma_update(None, "user_version", version).unwrap();
+    assert_eq!(
+        toy.logged("store.moved").len(),
+        1,
+        "the line reached the log before the lane ended"
+    );
+    std::fs::write(&go, "").unwrap();
+    let printed = String::from_utf8(toy.lane().stdout).unwrap();
+    assert!(
+        printed.contains("unit 1 at attempt 1: handed_off"),
+        "the lane after it picks up the same attempt and its session: {printed}"
+    );
+    assert!(services_left(&toy).is_empty(), "{:?}", services_left(&toy));
+}

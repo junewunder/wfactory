@@ -69,7 +69,7 @@ fn a_room_wait_is_open_until_the_lane_ends_it_and_keeps_only_what_it_waits_for_n
             },
         )
         .unwrap();
-    let open = open_lane_waits(store.sql()).unwrap();
+    let open = open_lane_waits(store.sql().unwrap()).unwrap();
     assert_eq!(open.len(), 1);
     assert_eq!(
         (
@@ -92,7 +92,7 @@ fn a_room_wait_is_open_until_the_lane_ends_it_and_keeps_only_what_it_waits_for_n
             .end("lane-1", WaitsOn::Room, || at(5))
             .unwrap()
     );
-    assert!(open_lane_waits(store.sql()).unwrap().is_empty());
+    assert!(open_lane_waits(store.sql().unwrap()).unwrap().is_empty());
     assert!(
         !LaneWaits::new(&mut store)
             .end("lane-1", WaitsOn::Room, || at(6))
@@ -121,7 +121,7 @@ fn a_pause_is_one_row_until_its_end_moves() {
             .paused_for_usage("lane-1", at(900), LOW, || at(121))
             .unwrap()
     );
-    let open = open_lane_waits(store.sql()).unwrap();
+    let open = open_lane_waits(store.sql().unwrap()).unwrap();
     assert_eq!(open.len(), 1);
     assert_eq!(
         (open[0].until, open[0].started_at),
@@ -129,6 +129,7 @@ fn a_pause_is_one_row_until_its_end_moves() {
     );
     let all: i64 = store
         .sql()
+        .unwrap()
         .query_row("SELECT count(*) FROM lane_wait", [], |row| row.get(0))
         .unwrap();
     assert_eq!(all, 2);
@@ -149,7 +150,7 @@ fn a_lane_ends_every_wait_it_left_open_and_no_other_lanes() {
         .paused_for_usage("lane-2", at(600), LOW, || at(2))
         .unwrap();
     waits.end_all("lane-1", || at(3)).unwrap();
-    let open = open_lane_waits(store.sql()).unwrap();
+    let open = open_lane_waits(store.sql().unwrap()).unwrap();
     assert_eq!(open.len(), 1);
     assert_eq!(open[0].holder, "lane-2");
 }
@@ -161,7 +162,12 @@ fn an_ended_wait_and_what_a_wait_is_for_are_never_changed() {
         .paused_for_usage("lane-1", at(600), LOW, || at(1))
         .unwrap();
     let refused = |store: &Store, sql: &str| {
-        let error = store.sql().execute(sql, []).unwrap_err().to_string();
+        let error = store
+            .sql()
+            .unwrap()
+            .execute(sql, [])
+            .unwrap_err()
+            .to_string();
         assert!(error.contains("new row"), "{sql}: {error}");
     };
     refused(&store, "UPDATE lane_wait SET until = 0");
@@ -184,7 +190,7 @@ fn news_tells_a_pause_once_as_summary_news_with_every_lane_paused_alike() {
     waits
         .paused_for_usage("lane-3", at(900), LOW, || at(11))
         .unwrap();
-    let told = news(store.sql(), Cursor::START, at(20), USAGE).unwrap();
+    let told = news(store.sql().unwrap(), Cursor::START, at(20), USAGE).unwrap();
     let pauses: Vec<_> = told
         .items
         .iter()
@@ -204,7 +210,7 @@ fn news_tells_a_pause_once_as_summary_news_with_every_lane_paused_alike() {
     LaneWaits::new(&mut store)
         .end_all("lane-1", || at(30))
         .unwrap();
-    let again = news(store.sql(), told.cursor, at(40), USAGE).unwrap();
+    let again = news(store.sql().unwrap(), told.cursor, at(40), USAGE).unwrap();
     assert!(
         again
             .items
@@ -213,7 +219,7 @@ fn news_tells_a_pause_once_as_summary_news_with_every_lane_paused_alike() {
         "a pause is told at its start, once: {:?}",
         again.items
     );
-    let whole = news(store.sql(), Cursor::START, at(40), USAGE).unwrap();
+    let whole = news(store.sql().unwrap(), Cursor::START, at(40), USAGE).unwrap();
     assert_eq!(
         whole
             .items

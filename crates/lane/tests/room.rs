@@ -32,7 +32,7 @@ fn a_session_that_needs_more_than_is_left_waits_with_its_claim_kept_and_starts_w
         let store = store::Store::open(&db, uuid::Uuid::from_u128(support::STORE_ID)).unwrap();
         seen.lock()
             .unwrap()
-            .push(tracker::open_lane_waits(store.sql()).unwrap());
+            .push(tracker::open_lane_waits(store.sql().unwrap()).unwrap());
         if now >= room_at {
             os.set_available(gib(20));
         }
@@ -101,7 +101,9 @@ fn a_session_that_needs_more_than_is_left_waits_with_its_claim_kept_and_starts_w
         jobs[0].launched_at - SignedDuration::from_hours(2)
     );
     assert!(
-        tracker::open_lane_waits(store.sql()).unwrap().is_empty(),
+        tracker::open_lane_waits(store.sql().unwrap())
+            .unwrap()
+            .is_empty(),
         "finding room ends the wait"
     );
     assert_eq!(found[0]["job"], jobs[0].id.0.to_string());
@@ -209,6 +211,7 @@ fn a_session_that_takes_a_full_slot_waits_for_another_factorys_job_to_end_and_th
     assert_eq!(capture.named("job.found_room").len(), 1);
     let (memory, slots, ended): (Option<i64>, String, Option<i64>) = store
         .sql()
+        .unwrap()
         .query_row("SELECT memory, slots, ended_at FROM lane_wait", [], |row| {
             Ok((row.get(0)?, row.get(1)?, row.get(2)?))
         })

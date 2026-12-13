@@ -262,7 +262,7 @@ impl<'s> LaneWaits<'s> {
         why: &str,
         stamp: impl FnOnce() -> Timestamp,
     ) -> Result<bool, Error> {
-        if open_of(self.store.sql(), holder, WaitsOn::Usage)?
+        if open_of(self.store.sql()?, holder, WaitsOn::Usage)?
             .is_some_and(|earlier| earlier.until == Some(until))
         {
             return Ok(false);
@@ -303,7 +303,7 @@ impl<'s> LaneWaits<'s> {
         on: WaitsOn,
         stamp: impl FnOnce() -> Timestamp,
     ) -> Result<bool, Error> {
-        if open_of(self.store.sql(), holder, on)?.is_none() {
+        if open_of(self.store.sql()?, holder, on)?.is_none() {
             return Ok(false);
         }
         let change = self.store.change()?;

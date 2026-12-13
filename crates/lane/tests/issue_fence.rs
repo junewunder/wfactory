@@ -399,7 +399,7 @@ fn two_machines_taking_one_issue_at_once_leave_exactly_one_holder() {
         );
         let unit = winner.unit_under(number).unwrap();
         assert_eq!(unit.state, State::Claimed);
-        let fence = tracker::fence_of(winner.store().sql(), unit.id)
+        let fence = tracker::fence_of(winner.store().sql().unwrap(), unit.id)
             .unwrap()
             .unwrap();
         let tip = remote_tip(&harness, &fence.branch).unwrap();
@@ -643,7 +643,7 @@ fn a_branch_whose_pull_request_was_closed_is_taken_over_by_exactly_one_of_two_ta
     assert_eq!(held.len(), 1, "{took:?}");
     let winner = &machines[held[0]];
     let unit = winner.unit_under(8).unwrap();
-    let fence = tracker::fence_of(winner.store().sql(), unit.id)
+    let fence = tracker::fence_of(winner.store().sql().unwrap(), unit.id)
         .unwrap()
         .unwrap();
     let tip = remote_tip(&harness, &issue_branch(8)).unwrap();
@@ -690,7 +690,7 @@ fn a_young_claim_with_no_pull_request_yet_is_left_alone_and_an_old_one_is_taken_
         .take(&fake.gh(), 9, harness.clock.now(), None)
         .unwrap()
         .unwrap();
-    let fence = tracker::fence_of(machine.store().sql(), claim.unit.id)
+    let fence = tracker::fence_of(machine.store().sql().unwrap(), claim.unit.id)
         .unwrap()
         .unwrap();
     let tip = remote_tip(&harness, &issue_branch(9)).unwrap();
@@ -728,7 +728,7 @@ fn owners_take_keeps_earlier_work_under_the_claim(branch: Option<&str>, number: 
         .take(&fake.gh(), number, harness.clock.now(), Some(&tree))
         .unwrap()
         .unwrap();
-    let fence = tracker::fence_of(machine.store().sql(), claim.unit.id)
+    let fence = tracker::fence_of(machine.store().sql().unwrap(), claim.unit.id)
         .unwrap()
         .unwrap();
     let issue_branch = issue_branch(number);
@@ -1112,7 +1112,7 @@ fn assert_lost_to_elsewhere(
     );
     assert_eq!(machine.unit_under(number).unwrap().state, State::Dropped);
     let theirs = elsewhere.unit_under(number).unwrap();
-    let fence = tracker::fence_of(elsewhere.store().sql(), theirs.id)
+    let fence = tracker::fence_of(elsewhere.store().sql().unwrap(), theirs.id)
         .unwrap()
         .unwrap();
     assert_eq!(
@@ -1245,7 +1245,7 @@ fn a_resume_by_ancestry_racing_a_takeover_ends_with_exactly_one_holder() {
         let their_unit = elsewhere.unit_under(number);
         let their_fence = their_unit
             .as_ref()
-            .and_then(|unit| tracker::fence_of(elsewhere.store().sql(), unit.id).unwrap());
+            .and_then(|unit| tracker::fence_of(elsewhere.store().sql().unwrap(), unit.id).unwrap());
         let open: Vec<u64> = fake
             .on_branch(&branch)
             .into_iter()
@@ -1401,7 +1401,7 @@ fn a_unit_from_before_fences_takes_its_own_open_pull_request_again_under_a_new_c
         .unwrap();
     assert_eq!(claim.unit.id, handed.unit.id, "no second unit is made");
     assert_eq!(machine.units().len(), 1);
-    let fence = tracker::fence_of(machine.store().sql(), claim.unit.id)
+    let fence = tracker::fence_of(machine.store().sql().unwrap(), claim.unit.id)
         .unwrap()
         .unwrap();
     assert_eq!(remote_tip(&harness, &branch), Some(fence.claim.clone()));
@@ -1496,7 +1496,7 @@ fn a_fenced_units_local_work_not_on_its_new_start_is_kept_on_the_branch() {
         in_history(&harness, &local, &tip),
         "the local work is still on {branch}"
     );
-    let fence = tracker::fence_of(machine.store().sql(), claim.unit.id)
+    let fence = tracker::fence_of(machine.store().sql().unwrap(), claim.unit.id)
         .unwrap()
         .unwrap();
     assert!(in_history(&harness, &fence.claim, &tip));
@@ -1542,7 +1542,7 @@ fn a_unit_from_before_fences_that_starts_from_a_commit_is_claimed_on_top_of_it()
         in_history(&harness, &from, &tip),
         "the claim starts from {from}"
     );
-    let fence = tracker::fence_of(machine.store().sql(), id)
+    let fence = tracker::fence_of(machine.store().sql().unwrap(), id)
         .unwrap()
         .unwrap();
     assert_eq!(
@@ -1761,7 +1761,7 @@ fn a_resume_finding_an_open_pull_request_on_a_branch_taken_over_meanwhile_does_n
         "{settled:?}"
     );
     assert_eq!(machine.unit_under(45).unwrap().state, State::Dropped);
-    let fence = tracker::fence_of(machine.store().sql(), claim.unit.id)
+    let fence = tracker::fence_of(machine.store().sql().unwrap(), claim.unit.id)
         .unwrap()
         .unwrap();
     assert_eq!(
@@ -1935,7 +1935,7 @@ fn a_queued_unit_with_no_fence_taken_through_take_queued_is_fenced_first() {
         matches!(&settled[0].ended, Ok(Outcome::Finished { .. })),
         "{settled:?}"
     );
-    let fence = tracker::fence_of(machine.store().sql(), handed.unit.id)
+    let fence = tracker::fence_of(machine.store().sql().unwrap(), handed.unit.id)
         .unwrap()
         .expect("take.queued fences the unit before it runs");
     assert_eq!(fence.pull_request.unwrap().number, 1);
@@ -2081,7 +2081,7 @@ fn a_claim_pushed_again_in_a_takeover_carries_the_takeovers_date() {
         matches!(&settled.ended, Ok(Outcome::Finished { .. })),
         "{settled:?}"
     );
-    let fence = tracker::fence_of(machine.store().sql(), claim.unit.id)
+    let fence = tracker::fence_of(machine.store().sql().unwrap(), claim.unit.id)
         .unwrap()
         .unwrap();
     assert_ne!(fence.claim, first);
@@ -2241,7 +2241,7 @@ fn a_start_not_on_the_claims_branch_is_merged_into_the_workspace() {
         .take(&fake.gh(), 60, harness.clock.now(), None)
         .unwrap()
         .unwrap();
-    let fence = tracker::fence_of(machine.store().sql(), id)
+    let fence = tracker::fence_of(machine.store().sql().unwrap(), id)
         .unwrap()
         .unwrap();
     assert_eq!(
@@ -2517,9 +2517,12 @@ fn a_push_landing_carries_no_claim_commit_onto_the_factory_branch() {
     assert!(!landed_log.contains(lane::CLAIM_TRAILER), "{landed_log}");
     assert_eq!(support::remote_file(&harness, GREETING), "hello, world");
     assert_eq!(capture.named("land.claim_dropped").len(), 1);
-    let fence = tracker::fence_of(machine.store().sql(), machine.unit_under(66).unwrap().id)
-        .unwrap()
-        .unwrap();
+    let fence = tracker::fence_of(
+        machine.store().sql().unwrap(),
+        machine.unit_under(66).unwrap().id,
+    )
+    .unwrap()
+    .unwrap();
     assert!(
         in_history(
             &harness,

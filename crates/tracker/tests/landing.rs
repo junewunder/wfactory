@@ -136,7 +136,7 @@ fn take_gives_the_oldest_hand_off_first_and_numbers_its_steps_after_the_lanes() 
     let (second, _) = handed(&mut tracker, "b", 1);
     for seq in 0..3 {
         store
-            .sql()
+            .sql().unwrap()
             .execute(
                 "INSERT INTO effect (unit, attempt, seq, kind, input, started_at) VALUES (?1, 1, ?2, 'x', '{}', 0)",
                 rusqlite::params![first.0, seq],
@@ -367,12 +367,12 @@ fn the_previous_candidate_is_the_newest_one_from_a_lower_attempt() {
         .refuse(id, candidate, &json!({ "refusal": "conflict" }), "", at(2))
         .unwrap();
     let second = claim(&mut tracker, 3);
-    let previous = tracker::previous_candidate(store.sql(), id, second.attempt)
+    let previous = tracker::previous_candidate(store.sql().unwrap(), id, second.attempt)
         .unwrap()
         .unwrap();
     assert_eq!((previous.attempt, previous.commit.as_str()), (1, "a-1"));
     assert!(
-        tracker::previous_candidate(store.sql(), id, 1)
+        tracker::previous_candidate(store.sql().unwrap(), id, 1)
             .unwrap()
             .is_none()
     );

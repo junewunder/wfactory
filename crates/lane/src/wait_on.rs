@@ -47,15 +47,15 @@ impl Cx<'_> {
         }
         tracker::refuse_unregistered(&wait.on, &self.settings.probes).map_err(refused)?;
         let input = WaitInput {
-            on: tracker::resolve_wait(self.store.sql(), &wait.on).map_err(refused)?,
+            on: tracker::resolve_wait(self.store.sql()?, &wait.on).map_err(refused)?,
             wake_on_stalled: wait.wake_on_stalled,
             give_up_after: wait.give_up_after,
         };
         self.step(WAIT_STEP, &input, |cx, _| {
             let now = cx.clock.now();
-            tracker::refuse_wait_cycle(cx.store.sql(), cx.unit.id, &input.on).map_err(refused)?;
+            tracker::refuse_wait_cycle(cx.store.sql()?, cx.unit.id, &input.on).map_err(refused)?;
             cx.observe_waited_jobs(&input.on, now)?;
-            let waiting = tracker::wait_of(cx.store.sql(), cx.unit.id, now)
+            let waiting = tracker::wait_of(cx.store.sql()?, cx.unit.id, now)
                 .map_err(Error::from)?
                 .ok_or(Stop::ClaimLost)?;
             if waiting.over {

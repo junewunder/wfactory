@@ -700,7 +700,7 @@ impl Cx<'_> {
     ) -> Result<Opened, Stop> {
         let branch = self.pull_request_branch()?;
         let already = open_for(&self.settings.gh, &workspace.path, &branch)?;
-        let fence = tracker::fence_of(self.store.sql(), self.unit.id).map_err(Error::from)?;
+        let fence = tracker::fence_of(self.store.sql()?, self.unit.id).map_err(Error::from)?;
         if already.is_none()
             && let Some(fence) = &fence
             && let Some(recorded) = &fence.pull_request
@@ -775,7 +775,7 @@ impl Cx<'_> {
             git.run(path, &["merge", "--abort"])?;
         }
         let mirror = pr_ref(self.unit.id);
-        let fence = tracker::fence_of(self.store.sql(), self.unit.id)?;
+        let fence = tracker::fence_of(self.store.sql()?, self.unit.id)?;
         for _ in 0..PUSH_ROUNDS {
             let ours = git.head(path)?;
             let theirs = fetch_branch(&git, path, remote, &branch, &mirror)?;
@@ -836,7 +836,7 @@ impl Cx<'_> {
         }
         let mirror = pr_ref(self.unit.id);
         let theirs = fetch_branch(&git, path, remote, &branch, &mirror)?;
-        if let Some(fence) = tracker::fence_of(self.store.sql(), self.unit.id)? {
+        if let Some(fence) = tracker::fence_of(self.store.sql()?, self.unit.id)? {
             still_held(&git, path, &fence, theirs.as_deref())?;
         }
         if let Some(theirs) = theirs {
@@ -1044,7 +1044,7 @@ impl Cx<'_> {
         open: &Listed,
         pull_request: &PullRequest,
     ) -> Result<(), Error> {
-        let Some(fence) = tracker::fence_of(self.store.sql(), self.unit.id)? else {
+        let Some(fence) = tracker::fence_of(self.store.sql()?, self.unit.id)? else {
             return Ok(());
         };
         let gh = &self.settings.gh;
