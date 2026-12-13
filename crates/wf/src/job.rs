@@ -107,7 +107,7 @@ pub fn execute(
             Ok(ExitCode::SUCCESS)
         }
         JobCommand::Room => {
-            out.show(&RoomShown::from(jobs.room()?))?;
+            out.show(&RoomShown::from(jobs.room(now)?))?;
             Ok(ExitCode::SUCCESS)
         }
     }
@@ -383,9 +383,12 @@ impl Render for RoomShown {
                 String::from("JOB"),
                 String::from("ID"),
                 String::from("TAG"),
-                String::from("NEEDS"),
-                String::from("HOLDS"),
-                String::from("YET TO GROW INTO"),
+                String::from("DECLARED"),
+                String::from("IN USE"),
+                String::from("PEAK"),
+                String::from("EXPECTED"),
+                String::from("HELD BACK"),
+                String::from("WHY"),
             ]];
             for promise in &self.promised {
                 rows.push([
@@ -396,7 +399,12 @@ impl Render for RoomShown {
                     promise.tag.clone().unwrap_or_else(|| String::from("-")),
                     bytes_in_words(promise.needed),
                     memory_in_words(&promise.held),
+                    promise
+                        .peak
+                        .map_or_else(|| String::from("-"), bytes_in_words),
+                    bytes_in_words(promise.expected.bytes),
                     bytes_in_words(promise.yet_to_grow),
+                    promise.expected.basis.to_string(),
                 ]);
             }
             lines.push(table(&rows));
@@ -439,36 +447,52 @@ impl Render for RoomShown {
 
 #[cfg(test)]
 mod tests {
-    use jobs::{JobId, Promise, Room, Slot};
-    use os::{JobName, Memory};
+    use jiff::{SignedDuration, Timestamp};
+    use jobs::{DEFAULT_MEMORY_SETTLE, JobId, Promise, Room, Slot};
+    use os::{JobName, Memory, Promised};
 
     use super::RoomShown;
     use crate::output::Render;
 
     const GIB: u64 = 1 << 30;
+    const MIB: u64 = 1 << 20;
 
     #[test]
-    fn room_shows_each_running_need_with_what_it_holds_and_has_yet_to_grow_into_and_who_holds_each_slot()
-     {
-        let promise = |id: i64, tag: &str, needed: u64, held: Memory| {
-            let yet_to_grow = match held {
-                Memory::Known { bytes } => needed.saturating_sub(bytes),
-                Memory::Unknown { .. } => needed,
+    fn room_shows_each_running_need_with_what_it_holds_back_and_why_and_who_holds_each_slot() {
+        let launched = Timestamp::from_second(1_800_000_000).unwrap();
+        let now = launched + SignedDuration::from_mins(5);
+        let promise = |id: i64,
+                       tag: &str,
+                       needed: u64,
+                       held: Memory,
+                       seen: (Option<u64>, Option<u64>, Option<Timestamp>)| {
+            let (peak, earlier_peak, launched_at) = seen;
+            let service = Promised {
+                name: JobName::new(format!("wf-1-{id}")).unwrap(),
+                memory_needed: Some(needed),
+                slots: Vec::new(),
+                held,
+                peak,
+                earlier_peak,
+                launched_at,
             };
             Promise {
                 ours: (id != 9).then_some(JobId(id)),
-                name: JobName::new(format!("wf-1-{id}")).unwrap(),
                 tag: Some(tag.to_owned()),
-                needed,
-                held,
-                yet_to_grow,
+                ..Promise::of(&service, needed, now, DEFAULT_MEMORY_SETTLE)
             }
         };
         let room = Room {
             available: Memory::Known { bytes: 16 * GIB },
             reserve: 3 * GIB,
             promised: vec![
-                promise(4, "t1.a1.s3", 10 * GIB, Memory::Known { bytes: 4 * GIB }),
+                promise(
+                    4,
+                    "t1.a1.s3",
+                    10 * GIB,
+                    Memory::Known { bytes: GIB },
+                    (Some(2 * GIB), None, Some(launched)),
+                ),
                 promise(
                     7,
                     "t2.a1.s5",
@@ -476,8 +500,29 @@ mod tests {
                     Memory::Unknown {
                         why: String::from("not started"),
                     },
+                    (None, None, Some(launched)),
                 ),
-                promise(9, "t5.a2.s1", GIB, Memory::Known { bytes: GIB }),
+                promise(
+                    8,
+                    "t3.a1.s1",
+                    4 * GIB,
+                    Memory::Known { bytes: 100 * MIB },
+                    (None, Some(GIB), Some(now)),
+                ),
+                promise(
+                    9,
+                    "t5.a2.s1",
+                    GIB,
+                    Memory::Known { bytes: 200 * MIB },
+                    (None, None, Some(now - SignedDuration::from_secs(30))),
+                ),
+                promise(
+                    11,
+                    "t6.a1.s1",
+                    GIB,
+                    Memory::Known { bytes: 200 * MIB },
+                    (None, None, None),
+                ),
             ],
             slots: vec![
                 Slot {
@@ -497,12 +542,14 @@ mod tests {
             RoomShown::from(room).human(),
             "available: 16.0 GiB
 kept back for the rest of the machine: 3.0 GiB
-held for running jobs that named a need: 8.0 GiB
-JOB     ID                 TAG       NEEDS     HOLDS                  YET TO GROW INTO
-wf-1-4  4                  t1.a1.s3  10.0 GiB  4.0 GiB                6.0 GiB
-wf-1-7  7                  t2.a1.s5  2.0 GiB   unknown (not started)  2.0 GiB
-wf-1-9  another factory's  t5.a2.s1  1.0 GiB   1.0 GiB                0 MiB
-left to admit into: 5.0 GiB
+held for running jobs that named a need: 7.0 GiB
+JOB      ID                 TAG       DECLARED  IN USE                 PEAK     EXPECTED  HELD BACK  WHY
+wf-1-4   4                  t1.a1.s3  10.0 GiB  1.0 GiB                2.0 GiB  3.0 GiB   2.0 GiB    it has peaked at 2.0 GiB
+wf-1-7   7                  t2.a1.s5  2.0 GiB   unknown (not started)  -        2.0 GiB   2.0 GiB    its memory cannot be read, so its declared need: not started
+wf-1-8   8                  t3.a1.s1  4.0 GiB   100 MiB                100 MiB  1.5 GiB   1.4 GiB    earlier runs of its command peaked at 1.0 GiB
+wf-1-9   another factory's  t5.a2.s1  1.0 GiB   200 MiB                200 MiB  1.0 GiB   824 MiB    settling until 2027-01-15 08:06:30 UTC, so its declared need
+wf-1-11  11                 t6.a1.s1  1.0 GiB   200 MiB                200 MiB  1.0 GiB   824 MiB    started by a wf that records no launch time, so its declared need
+left to admit into: 5.9 GiB
 SLOT   CAPACITY           TAKEN BY
 heavy  2                  wf-1-4
 gpu    unset, admits all  -"

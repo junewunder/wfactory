@@ -7,7 +7,7 @@ use crate::git::Git;
 use crate::land::Refusal;
 use crate::work::work_tree_of;
 use crate::{
-    Cx, Error, PrepareTree, Stop, TREES_LOCK, WORK_DIR, base_tree, kept_dir, landing_tree,
+    Cx, Error, Fence, PrepareTree, Stop, TREES_LOCK, WORK_DIR, base_tree, kept_dir, landing_tree,
     unit_branch, work_tree,
 };
 use tracker::UnitId;
@@ -67,15 +67,16 @@ pub struct PreviousRefusal {
 impl Cx<'_> {
     pub(crate) fn hold_tree_while_claimed(&self) -> Result<TreesHeld, Stop> {
         let trees = hold_trees(self.state_dir)?;
-        self.fenced(self.store.sql())?;
+        self.fenced(self.store.sql()?)?;
         Ok(trees)
     }
 
     pub fn workspace(&mut self) -> Result<Workspace, Stop> {
+        self.refuse_in_a_landing(WORKSPACE_STEP)?;
         self.refuse_mixed_trees(WORKSPACE_STEP, TIP_STEP)?;
         let repo = self.repo;
         let from_candidate =
-            tracker::previous_candidate(self.store.sql(), self.unit.id, self.attempt)
+            tracker::previous_candidate(self.store.sql()?, self.unit.id, self.attempt)
                 .map_err(Error::from)?
                 .map(|candidate| FromCandidate {
                     id: candidate.id.0,
@@ -106,6 +107,7 @@ impl Cx<'_> {
     }
 
     pub fn workspace_at_tip(&mut self) -> Result<Workspace, Stop> {
+        self.refuse_in_a_landing(TIP_STEP)?;
         self.refuse_mixed_trees(TIP_STEP, WORKSPACE_STEP)?;
         let repo = self.repo;
         let input = TipInput {
@@ -131,10 +133,17 @@ impl Cx<'_> {
         })
     }
 
+    fn refuse_in_a_landing(&self, asked: &'static str) -> Result<(), Stop> {
+        if self.fence != Fence::Claim {
+            return Err(Stop::Broken(Error::LandingWorksInItsCandidate { asked }));
+        }
+        Ok(())
+    }
+
     fn refuse_mixed_trees(&self, asked: &'static str, made: &'static str) -> Result<(), Stop> {
         let found: bool = self
             .store
-            .sql()
+            .sql()?
             .query_row(
                 "SELECT EXISTS (SELECT 1 FROM effect WHERE unit = ?1 AND attempt = ?2 AND kind = ?3)",
                 rusqlite::params![self.unit.id.0, self.attempt, made],
@@ -154,7 +163,7 @@ impl Cx<'_> {
 
     pub fn previous_refusal(&self) -> Result<Option<PreviousRefusal>, Stop> {
         let Some(candidate) =
-            tracker::previous_candidate(self.store.sql(), self.unit.id, self.attempt)
+            tracker::previous_candidate(self.store.sql()?, self.unit.id, self.attempt)
                 .map_err(Error::from)?
         else {
             return Ok(None);
@@ -398,7 +407,7 @@ impl Cx<'_> {
                     .ran(root, &["rev-parse", "--verify", "--quiet", &local])?
                     .code
                     == Some(0);
-                let fenced = tracker::fence_of(self.store.sql(), self.unit.id)?;
+                let fenced = tracker::fence_of(self.store.sql()?, self.unit.id)?;
                 match starts_from {
                     _ if let Some(fence) = fenced => {
                         let mut start =

@@ -48,6 +48,8 @@ impl Unit {
             output: self.output(),
             memory_max: None,
             memory_needed: None,
+            memory_earlier_peak: None,
+            launched_at: jiff::Timestamp::UNIX_EPOCH,
             slots: Vec::new(),
             stop_timeout: Duration::from_secs(5),
             time_limit: None,

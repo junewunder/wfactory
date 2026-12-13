@@ -3,6 +3,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Condvar, Mutex, PoisonError};
 use std::time::Duration;
 
+use jiff::Timestamp;
 use serde::Serialize;
 
 use crate::{JobName, JobSpec, Memory, Unreachable};
@@ -10,7 +11,16 @@ use crate::{JobName, JobSpec, Memory, Unreachable};
 pub const JOB_PREFIX: &str = "wf-";
 pub const MEMORY_NEEDED_ENV: &str = "WF_MEMORY_NEEDED";
 pub const SLOTS_ENV: &str = "WF_SLOTS";
-pub const PROMISED_PROPERTIES: &str = "Id,ActiveState,SubState,Environment,MemoryCurrent";
+pub const MEMORY_EARLIER_PEAK_ENV: &str = "WF_MEMORY_EARLIER_PEAK";
+pub const LAUNCHED_AT_ENV: &str = "WF_LAUNCHED_AT";
+pub const PROMISE_ENV: [&str; 4] = [
+    MEMORY_NEEDED_ENV,
+    MEMORY_EARLIER_PEAK_ENV,
+    LAUNCHED_AT_ENV,
+    SLOTS_ENV,
+];
+pub const PROMISED_PROPERTIES: &str =
+    "Id,ActiveState,SubState,Environment,MemoryCurrent,MemoryPeak";
 pub const ADMISSION_LOCK: &str = "wf/admission.lock";
 pub const ADMISSION_WAIT: Duration = Duration::from_secs(60);
 const ADMISSION_POLL: Duration = Duration::from_millis(20);
@@ -21,6 +31,9 @@ pub struct Promised {
     pub memory_needed: Option<u64>,
     pub slots: Vec<String>,
     pub held: Memory,
+    pub peak: Option<u64>,
+    pub earlier_peak: Option<u64>,
+    pub launched_at: Option<Timestamp>,
 }
 
 impl JobSpec {
@@ -32,6 +45,13 @@ impl JobSpec {
         let mut env = Vec::new();
         if let Some(bytes) = self.memory_needed {
             env.push((MEMORY_NEEDED_ENV.to_owned(), bytes.to_string()));
+            if let Some(peak) = self.memory_earlier_peak {
+                env.push((MEMORY_EARLIER_PEAK_ENV.to_owned(), peak.to_string()));
+            }
+            env.push((
+                LAUNCHED_AT_ENV.to_owned(),
+                self.launched_at.as_millisecond().to_string(),
+            ));
         }
         if !self.slots.is_empty() {
             env.push((SLOTS_ENV.to_owned(), self.slots.join(",")));
@@ -75,6 +95,13 @@ pub fn parse_promised(text: &str) -> Vec<Promised> {
             if memory_needed.is_none() && slots.is_empty() {
                 return None;
             }
+            let earlier_peak = entry(MEMORY_EARLIER_PEAK_ENV).and_then(|text| text.parse().ok());
+            let launched_at = entry(LAUNCHED_AT_ENV)
+                .and_then(|text| text.parse().ok())
+                .and_then(|ms| Timestamp::from_millisecond(ms).ok());
+            let peak = get("MemoryPeak")
+                .and_then(|text| text.parse::<u64>().ok())
+                .filter(|bytes| *bytes != u64::MAX);
             let held = match get("MemoryCurrent").and_then(|text| text.parse::<u64>().ok()) {
                 Some(bytes) if bytes != u64::MAX => Memory::Known { bytes },
                 _ => Memory::Unknown {
@@ -89,6 +116,9 @@ pub fn parse_promised(text: &str) -> Vec<Promised> {
                 memory_needed,
                 slots,
                 held,
+                peak,
+                earlier_peak,
+                launched_at,
             })
         })
         .collect()
@@ -243,7 +273,8 @@ mod tests {
 ActiveState=active
 SubState=running
 MemoryCurrent=221184
-Environment=WF_MEMORY_NEEDED=123 \"K=v w\" WF_SLOTS=heavy,gpu
+MemoryPeak=524288
+Environment=WF_MEMORY_NEEDED=123 WF_MEMORY_EARLIER_PEAK=77 WF_LAUNCHED_AT=1800000000000 \"K=v w\" WF_SLOTS=heavy,gpu
 
 Id=wf-0a1b2c3d-2.service
 ActiveState=active
@@ -255,6 +286,7 @@ Id=wf-0a1b2c3d-3.service
 ActiveState=activating
 SubState=start
 MemoryCurrent=[not set]
+MemoryPeak=[not set]
 Environment=\"PATH=/usr/bin\" WF_SLOTS=heavy
 
 Id=wf-0a1b2c3d-4.service
@@ -271,7 +303,8 @@ Environment=WF_MEMORY_NEEDED=9
 ";
 
     #[test]
-    fn a_live_unit_that_carries_a_need_or_slots_is_a_promise_and_an_ended_one_is_not() {
+    fn a_live_unit_that_carries_a_need_or_slots_is_a_promise_with_its_peak_earlier_peak_and_launch_time_and_an_ended_one_is_not()
+     {
         let promised = parse_promised(SHOWN);
         assert_eq!(
             promised,
@@ -281,6 +314,9 @@ Environment=WF_MEMORY_NEEDED=9
                     memory_needed: Some(123),
                     slots: vec![String::from("heavy"), String::from("gpu")],
                     held: Memory::Known { bytes: 221_184 },
+                    peak: Some(524_288),
+                    earlier_peak: Some(77),
+                    launched_at: Some(jiff::Timestamp::from_second(1_800_000_000).unwrap()),
                 },
                 Promised {
                     name: JobName::new("wf-0a1b2c3d-3").unwrap(),
@@ -289,6 +325,9 @@ Environment=WF_MEMORY_NEEDED=9
                     held: Memory::Unknown {
                         why: String::from("systemctl show gave MemoryCurrent=[not set]")
                     },
+                    peak: None,
+                    earlier_peak: None,
+                    launched_at: None,
                 },
             ]
         );

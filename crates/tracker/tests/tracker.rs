@@ -241,7 +241,9 @@ fn a_lease_its_gone_lane_left_to_lapse_does_not_count_and_the_unit_goes_back() {
     let expired = tracker.expire(at(61), &|_| true).unwrap();
     assert_eq!(expired[0].state, State::Queued);
     assert_eq!(
-        tracker::not_counted(store.sql(), id, 1).unwrap().as_deref(),
+        tracker::not_counted(store.sql().unwrap(), id, 1)
+            .unwrap()
+            .as_deref(),
         Some(tracker::LANE_GONE)
     );
     let mut tracker = Tracker::new(&mut store).with_max_attempts(1);

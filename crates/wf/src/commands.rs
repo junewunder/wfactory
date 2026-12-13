@@ -1001,7 +1001,8 @@ fn draft_after_drop(
     note: &str,
     now: Timestamp,
 ) -> anyhow::Result<Option<DraftAfterDrop>> {
-    let Some(recorded) = tracker::fence_of(store.sql(), unit)?.and_then(|fence| fence.pull_request)
+    let Some(recorded) =
+        tracker::fence_of(store.sql()?, unit)?.and_then(|fence| fence.pull_request)
     else {
         return Ok(None);
     };

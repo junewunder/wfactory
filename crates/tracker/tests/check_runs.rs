@@ -42,7 +42,7 @@ impl Runs {
             format!(r#"{{"name":"{check}","command":["{command}", "arg"],"commit":"{commit}"}}"#);
         let result = format!(r#"{{"check":"{check}","tree":"t-{commit}","verdict":"{verdict}"}}"#);
         self.store
-            .sql()
+            .sql().unwrap()
             .execute(
                 "INSERT INTO effect (unit, attempt, seq, kind, input, started_at) VALUES (1, 1, ?1, 'check', ?2, 0)",
                 params![self.seq, input],
@@ -50,6 +50,7 @@ impl Runs {
             .unwrap();
         self.store
             .sql()
+            .unwrap()
             .execute(
                 "UPDATE effect SET result = ?1, ended_at = ?2 WHERE seq = ?3",
                 params![result, ended_at, self.seq],

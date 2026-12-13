@@ -1,6 +1,6 @@
 use std::path::{Path, PathBuf};
 
-use crate::promised::{MEMORY_NEEDED_ENV, SLOTS_ENV};
+use crate::promised::PROMISE_ENV;
 use crate::{JobSpec, Sandbox};
 
 pub const SHARED_MEMORY: &str = "/dev/shm";
@@ -94,7 +94,7 @@ pub fn fence_refusal(spec: &JobSpec) -> Option<String> {
     if let Some(why) = sandbox_path_refusal(sandbox) {
         return Some(why);
     }
-    if let Some(name) = [MEMORY_NEEDED_ENV, SLOTS_ENV]
+    if let Some(name) = PROMISE_ENV
         .into_iter()
         .find(|name| spec.env.contains_key(*name))
     {

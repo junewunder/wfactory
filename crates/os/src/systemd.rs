@@ -5,8 +5,8 @@ use std::time::Duration;
 use crate::fence::{Host, fence_refusal, fenced_command};
 use crate::memory::{MEMINFO, read_meminfo};
 use crate::promised::{
-    ADMISSION_LOCK, ADMISSION_WAIT, JOB_PREFIX, MEMORY_NEEDED_ENV, PROMISED_PROPERTIES, SLOTS_ENV,
-    parse_promised, runtime_dir,
+    ADMISSION_LOCK, ADMISSION_WAIT, JOB_PREFIX, PROMISE_ENV, PROMISED_PROPERTIES, parse_promised,
+    runtime_dir,
 };
 use crate::run::{Ran, RunError, run};
 use crate::show::{
@@ -230,9 +230,10 @@ pub fn start_args(spec: &JobSpec, host: &Host) -> Vec<OsString> {
         .collect();
     args.push(prefixed("--working-directory=", &spec.dir));
     let promise_env = spec.promise_env();
-    let own = spec.env.iter().filter(|(key, _)| {
-        spec.sandbox.is_none() && ![MEMORY_NEEDED_ENV, SLOTS_ENV].contains(&key.as_str())
-    });
+    let own = spec
+        .env
+        .iter()
+        .filter(|(key, _)| spec.sandbox.is_none() && !PROMISE_ENV.contains(&key.as_str()));
     for (key, value) in own.chain(promise_env.iter().map(|(key, value)| (key, value))) {
         args.push(OsString::from("-E"));
         args.push(OsString::from(format!("{key}={value}")));
@@ -513,10 +514,17 @@ mod tests {
             env: BTreeMap::from([
                 (String::from("K"), String::from("v w")),
                 (String::from("WF_SLOTS"), String::from("inherited")),
+                (String::from("WF_LAUNCHED_AT"), String::from("inherited")),
+                (
+                    String::from("WF_MEMORY_EARLIER_PEAK"),
+                    String::from("inherited"),
+                ),
             ]),
             output: PathBuf::from("/out/1.out"),
             memory_max: Some(512),
             memory_needed: Some(1024),
+            memory_earlier_peak: Some(300),
+            launched_at: jiff::Timestamp::from_millisecond(1_800_000_000_123).unwrap(),
             slots: vec![String::from("heavy"), String::from("gpu")],
             stop_timeout: Duration::from_millis(1500),
             time_limit: Some(Duration::from_secs(90)),
@@ -538,6 +546,10 @@ mod tests {
                 "K=v w",
                 "-E",
                 "WF_MEMORY_NEEDED=1024",
+                "-E",
+                "WF_MEMORY_EARLIER_PEAK=300",
+                "-E",
+                "WF_LAUNCHED_AT=1800000000123",
                 "-E",
                 "WF_SLOTS=heavy,gpu",
                 "-p",
@@ -575,9 +587,11 @@ mod tests {
             output: PathBuf::from("/state/jobs/2.out"),
             memory_max: None,
             memory_needed: Some(1024),
+            memory_earlier_peak: None,
             slots: vec![String::from("heavy")],
             stop_timeout: Duration::from_secs(1),
             time_limit: None,
+            launched_at: jiff::Timestamp::UNIX_EPOCH,
             sandbox: Some(Sandbox {
                 hidden: vec![PathBuf::from("/home/someone"), PathBuf::from("/state")],
                 writable: vec![PathBuf::from("/state/keyed/lane/tree")],
@@ -631,7 +645,14 @@ mod tests {
             .filter(|pair| pair[0] == "-E")
             .map(|pair| pair[1].as_str())
             .collect();
-        assert_eq!(set, ["WF_MEMORY_NEEDED=1024", "WF_SLOTS=heavy"]);
+        assert_eq!(
+            set,
+            [
+                "WF_MEMORY_NEEDED=1024",
+                "WF_LAUNCHED_AT=0",
+                "WF_SLOTS=heavy"
+            ]
+        );
         let command = &args[args.iter().position(|arg| arg == "--").unwrap() + 1..];
         assert_eq!(
             command,

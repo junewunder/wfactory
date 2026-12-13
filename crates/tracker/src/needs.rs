@@ -53,7 +53,7 @@ impl Tracker<'_> {
     }
 
     pub fn needs(&self, id: UnitId, now: Timestamp) -> Result<Vec<Need>, Error> {
-        let conn = self.store.sql();
+        let conn = self.store.sql()?;
         load(conn, id)?;
         read_needs(
             conn,
@@ -67,7 +67,7 @@ impl Tracker<'_> {
 
     pub fn all_needs(&self, now: Timestamp) -> Result<Vec<Need>, Error> {
         read_needs(
-            self.store.sql(),
+            self.store.sql()?,
             &format!("SELECT {NEED_COLUMNS} FROM {NEED_JOINS} ORDER BY need.unit, need.id"),
             [],
             now,
@@ -75,7 +75,7 @@ impl Tracker<'_> {
     }
 
     pub fn on_its_way(&self, now: Timestamp) -> Result<u32, Error> {
-        let moving = moving_without_the_owner(self.store.sql(), now)?;
+        let moving = moving_without_the_owner(self.store.sql()?, now)?;
         Ok(u32::try_from(moving.len()).unwrap_or(u32::MAX))
     }
 }

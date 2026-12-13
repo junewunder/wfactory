@@ -572,7 +572,7 @@ impl Cx<'_> {
     fn passed_before(&self, check: &RunCheck, candidate: &Candidate) -> Result<Option<i64>, Error> {
         let rows: Vec<(i64, String, String)> = self
             .store
-            .sql()
+            .sql()?
             .prepare(
                 "SELECT id, input, result FROM effect
                  WHERE unit = ?1 AND kind = 'check' AND result IS NOT NULL ORDER BY id",

@@ -5,7 +5,7 @@ use std::io::Read;
 use std::time::{Duration, Instant};
 
 use jiff::Timestamp;
-use jobs::{Error, Job, Jobs, NoRoom, Policy, Request};
+use jobs::{Basis, DEFAULT_MEMORY_SETTLE, Error, Job, Jobs, NoRoom, Policy, Request};
 use machines::Machine as _;
 use os::{JobName, Os, Systemd};
 use store::Store;
@@ -145,7 +145,7 @@ fn no_room(result: Result<Job, Error>) -> NoRoom {
 }
 
 #[test]
-fn a_second_stores_job_waits_for_the_first_stores_promise_on_the_same_machine() {
+fn a_second_stores_job_waits_for_the_first_stores_settling_promise_on_the_same_machine() {
     let mut machine = Machine::with_available(3 * GIB);
     let mut first = machine.store("first");
     let mut second = machine.store("second");
@@ -160,12 +160,23 @@ fn a_second_stores_job_waits_for_the_first_stores_promise_on_the_same_machine() 
         .unwrap_or_else(|| panic!("{} is not among {refused}", theirs.name));
     assert_eq!(promise.needed, 2 * GIB);
     assert_eq!(promise.ours, None);
+    assert_eq!(
+        promise.expected.basis,
+        Basis::Settling {
+            until: theirs.launched_at + DEFAULT_MEMORY_SETTLE
+        },
+        "the unit carries its launch time"
+    );
+    assert_eq!(
+        promise.yet_to_grow,
+        2 * GIB - promise.held.known().unwrap_or(0)
+    );
     Jobs::new(&mut first, &machine.os)
         .stop(theirs.id, "test", "the room is wanted", now())
         .unwrap();
     machine.until_ended(&mut first, &theirs);
     let ours = machine.launch(&mut second, &sleeper).unwrap();
-    let room = Jobs::new(&mut second, &machine.os).room().unwrap();
+    let room = Jobs::new(&mut second, &machine.os).room(now()).unwrap();
     let promised: Vec<&JobName> = room.promised.iter().map(|promise| &promise.name).collect();
     assert!(promised.contains(&&ours.name), "{promised:?}");
     assert!(!promised.contains(&&theirs.name), "{promised:?}");

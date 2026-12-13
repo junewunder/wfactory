@@ -200,7 +200,7 @@ impl Harness {
     }
 
     pub fn store_branch(&self, unit: i64) -> String {
-        let tag = tracker::branch_tag(self.store().sql()).unwrap();
+        let tag = tracker::branch_tag(self.store().sql().unwrap()).unwrap();
         tracker::branch_in_store(&tag, tracker::UnitId(unit))
     }
 

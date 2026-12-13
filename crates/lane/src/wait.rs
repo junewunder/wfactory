@@ -291,7 +291,7 @@ impl Cx<'_> {
                 .map_err(Error::from)?;
             if job.state.is_final() {
                 timed_out = timed_out
-                    || jobs::stopped_past_limit(self.store.sql(), id)
+                    || jobs::stopped_past_limit(self.store.sql()?, id)
                         .map_err(Error::from)?
                         .is_some();
                 if let Some(watch) = session {
@@ -338,7 +338,7 @@ impl Cx<'_> {
                         self.settings.submit_grace
                     );
                     crate::submit::act_on_submission(
-                        self.store.sql(),
+                        self.store.sql()?,
                         (self.unit.id, self.attempt, watch.effect),
                         crate::submit::ActedOn::GraceStop,
                     )
@@ -458,7 +458,7 @@ impl Cx<'_> {
     fn submitted_at(&self, effect: i64) -> Result<Option<jiff::Timestamp>, Error> {
         let at: Option<i64> = self
             .store
-            .sql()
+            .sql()?
             .query_row(
                 "SELECT at FROM submission WHERE effect = ?1",
                 params![effect],
@@ -476,7 +476,7 @@ impl Cx<'_> {
     }
 
     fn keep_lease(&mut self, now: jiff::Timestamp) -> Result<(), Stop> {
-        let unit = self.fenced(self.store.sql())?;
+        let unit = self.fenced(self.store.sql()?)?;
         if unit.state != machines::unit::State::Claimed {
             return Ok(());
         }
@@ -507,8 +507,10 @@ impl Cx<'_> {
 
 fn memory_it_waits_for(no_room: &NoRoom) -> Option<u64> {
     no_room
-        .needed
-        .filter(|needed| no_room.room.unseen.is_some() || !no_room.room.admits(*needed))
+        .expected
+        .as_ref()
+        .map(|expected| expected.bytes)
+        .filter(|expected| no_room.room.unseen.is_some() || !no_room.room.admits(*expected))
 }
 
 fn log_waits_for_room(cx: &Cx<'_>, request: &Request, no_room: &NoRoom, waited: SignedDuration) {
@@ -519,6 +521,7 @@ fn log_waits_for_room(cx: &Cx<'_>, request: &Request, no_room: &NoRoom, waited: 
         attempt = cx.attempt,
         tag = request.tag,
         needed = no_room.needed,
+        expected = no_room.expected.as_ref().map(|expected| expected.bytes),
         slots = no_room.slots.join(","),
         available = room.available.known(),
         reserve = room.reserve,

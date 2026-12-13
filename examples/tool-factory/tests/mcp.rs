@@ -326,6 +326,63 @@ fn a_submit_over_mcp_records_exactly_what_the_cli_submit_records() {
 }
 
 #[test]
+fn a_call_after_the_store_moved_is_refused_with_nothing_done_and_the_server_ends_to_be_started_again()
+ {
+    let session = Session::new();
+    let mut mcp = session.mcp(1);
+    let version: i64 = session
+        .sql()
+        .pragma_query_value(None, "user_version", |row| row.get(0))
+        .unwrap();
+    session
+        .sql()
+        .pragma_update(None, "user_version", version + 1)
+        .unwrap();
+    let (refused, text) = mcp.call(
+        "submit",
+        json!({"outcome": "hands_back", "report": "the network is down"}),
+    );
+    assert!(refused, "{text}");
+    assert!(
+        text.starts_with(
+            "Nothing was done: this factory moved to a newer build while this server ran"
+        ),
+        "{text}"
+    );
+    assert!(
+        text.ends_with("Make the same call again; the newer build answers it."),
+        "{text}"
+    );
+    let status = mcp.child.wait().unwrap();
+    assert_eq!(status.code(), Some(75), "{status:?}");
+    session
+        .sql()
+        .pragma_update(None, "user_version", version)
+        .unwrap();
+    assert_eq!(session.submission(1), None, "nothing was recorded");
+    let logged = factory(
+        &session.state_dir,
+        &["--json", "log", "--name", "store.moved"],
+    );
+    let logged: Value = serde_json::from_slice(&logged.stdout).unwrap();
+    assert_eq!(logged.as_array().map(Vec::len), Some(1), "{logged}");
+    let why = logged[0]["fields"]["why"].as_str().unwrap();
+    assert!(
+        why.contains(&format!(
+            "moved to schema version {} under this process, whose build understands {version}",
+            version + 1
+        )),
+        "{why}"
+    );
+    let mut again = session.mcp(1);
+    let (refused, text) = again.call(
+        "submit",
+        json!({"outcome": "hands_back", "report": "the network is down"}),
+    );
+    assert!(!refused, "the same call made again is answered: {text}");
+}
+
+#[test]
 fn a_malformed_submit_is_refused_with_its_shape_and_records_nothing() {
     let session = Session::new();
     let mut mcp = session.mcp(1);

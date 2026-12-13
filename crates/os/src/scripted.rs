@@ -55,6 +55,7 @@ struct Script {
     unreachable: Option<String>,
     available: Option<Memory>,
     held: BTreeMap<JobName, Memory>,
+    peaks: BTreeMap<JobName, u64>,
     started: BTreeMap<JobName, JobSpec>,
     hooks: Hooks,
     installed: BTreeMap<JobName, String>,
@@ -72,6 +73,7 @@ impl Default for Script {
             unreachable: None,
             available: None,
             held: BTreeMap::new(),
+            peaks: BTreeMap::new(),
             installed: BTreeMap::new(),
             lingering: None,
             started: BTreeMap::new(),
@@ -118,6 +120,10 @@ impl Scripted {
 
     pub fn set_held(&self, name: &JobName, memory: Memory) {
         self.script().held.insert(name.clone(), memory);
+    }
+
+    pub fn set_peak(&self, name: &JobName, bytes: u64) {
+        self.script().peaks.insert(name.clone(), bytes);
     }
 
     pub fn set_lingering(&self, lingering: Lingering) {
@@ -341,6 +347,9 @@ impl Os for Scripted {
                     .unwrap_or_else(|| Memory::Unknown {
                         why: format!("{NOT_SCRIPTED} what {} holds", spec.name),
                     }),
+                peak: script.peaks.get(&spec.name).copied(),
+                earlier_peak: spec.memory_needed.and(spec.memory_earlier_peak),
+                launched_at: spec.memory_needed.map(|_| spec.launched_at),
             })
             .collect())
     }
@@ -371,6 +380,8 @@ mod tests {
             output: PathBuf::from("/dev/null"),
             memory_max: None,
             memory_needed: None,
+            memory_earlier_peak: None,
+            launched_at: jiff::Timestamp::UNIX_EPOCH,
             slots: Vec::new(),
             stop_timeout: Duration::from_secs(1),
             time_limit: None,

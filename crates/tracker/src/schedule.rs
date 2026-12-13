@@ -140,12 +140,12 @@ impl<'store> Schedule<'store> {
     }
 
     pub fn row(&self, name: &str) -> Result<Option<ScheduleRow>, Error> {
-        row(self.store.sql(), name)
+        row(self.store.sql()?, name)
     }
 
     pub fn list(&self) -> Result<Vec<ScheduleRow>, Error> {
         self.store
-            .sql()
+            .sql()?
             .prepare(&format!("{SELECT_ROW} ORDER BY name"))?
             .query_map([], read_row)?
             .collect::<Result<Vec<_>, _>>()?

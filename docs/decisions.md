@@ -184,11 +184,15 @@ wfactory 1 copied each answer into a store of decisions, with scopes, expiry and
 
 ## A job that names the memory it needs waits for room before it starts
 
-In GBAA's first batch two sessions sat out their time limits in an outside runner waiting for 10 GB the laptop never had free, unseen by the harness. A need is a reservation checked at launch against available memory, less a reserve for the machine and what admitted jobs have yet to grow into, so two jobs are never promised the same memory. Waiting is not a job state: a waiter writes no row, so a crash leaves nothing to clean up, and its step in flight already says it. The cost: waiters are not queued in order, and `job list` omits them (the log and `job room` show them).
+In GBAA's first batch two sessions sat out their time limits in an outside runner waiting for 10 GB the laptop never had free, unseen by the harness. A need is checked at launch against available memory, less a reserve for the machine and what running jobs hold back. Waiting is not a job state: a waiter writes no row, so a crash leaves nothing to clean up, and its step in flight already says it. The cost: waiters are not queued in order, and `job list` omits them (the log and `job room` show them).
+
+## A running job holds its declared need only until it has shown its size
+
+A need is a guess made before the job runs. Held for the whole run, three jobs that declared 18 GB and used under 2 left 1 GB to admit into with 18 GB free. So a job holds its need for two minutes, then half again over its peak (at least 512 MiB more), never above the need. A command run before holds that over its earlier peak from the start, since what grows late is mostly a check run again; earlier peaks alone would miss commands typed once. The cost: two jobs can be promised the same memory, when a first run grows late past its headroom, or after five early failures; the reserve and `memory_max` absorb it.
 
 ## A promise is read from the running job, on every factory's jobs alike
 
-Two factories on one machine must not both be promised the last 10 GB. A job's need and slots travel on its systemd unit, and admission reads them from every wf service on the machine, whichever store started it. A shared ledger would be a second copy of "this job runs and needs this much", stale the moment a job dies; the running service ends its promise when it ends. A lock file in the user's runtime directory is held from reading the room to the start, so two admissions never overlap. A machine whose jobs cannot be listed admits nothing that promises. The cost: a job started before services carried promises holds none.
+Two factories on one machine must not both be promised the last 10 GB. A job's need and slots travel on its systemd unit with its launch time and earlier peak, and admission reads them from every wf service on the machine. A shared ledger would be a second copy, stale the moment a job dies; the running service ends its promise when it ends. A lock file in the user's runtime directory is held from reading the room to the start, so two admissions never overlap. A machine whose jobs cannot be listed admits nothing that promises. The cost: a unit from an older wf holds nothing, or its whole need when it lacks a launch time.
 
 ## A slot caps heavy jobs, set per machine
 
@@ -709,3 +713,19 @@ A lane starts from its checkout and a session from its work tree, and with a lin
 ## A path a keyed step sees may not show what the fence hides
 
 Where a bound path and a hidden one meet, the bind wins, so seeing `~/` showed the whole home folder. A seen path that is, holds or lies inside the state folder, a checkout, the user's runtime folder, shared memory or a shared temporary folder is refused by name, by a lane and by a session alike. Inside the home folder is allowed, as the reason `sees` exists, and so is the home folder itself when no checkout or state folder lies in it.
+
+## A process whose store moved under it ends at its next touch of it
+
+The schema version was checked once, at open, so after a new build migrated `state.db` every older lane, lander, keeper and server went on with old SQL. Now `change()` reads the version inside its transaction and `sql()` before handing out the connection, and on a mismatch the process logs both versions and exits 75, which the keeper's unit restarts and the keeper does not count as a death. An error would ask every handler between the store and `main` to be right about it; ending is the path a kill takes, which the crash tests cover. A test's store reports the move as an error instead. `process::exit` runs no destructors, so the log is flushed by a hook first.
+
+## A build with a migration cannot be taken back
+
+The older build refuses the store a newer one migrated. A build without one can be: its processes see the version they understand. The first build with the store's gate has none in the processes it replaces, so that once the lanes are stopped by hand before the install. An old process's log lines after the log's own schema moved are dropped, as any failed log write is.
+
+## A session's server answers a call before it ends for a moved store
+
+Before each `tools/call` the server asks the store whether it moved, and if so refuses that call, saying nothing was done and to make it again, then exits 75. Claude Code starts a stdio server again on the next call, by path, so that call reaches the new build: on 2.1.346 a server that exits after each answer was started fresh for each of three calls, and all three succeeded. An owner's server ended this way leaves its jobs running, as a kill does. The cost: the server that replaces it has a fresh id and cannot reach them, so they end at the limit in their tag (`stop_overrun`), and its answer says so.
+
+## A settle that was not written removes nothing
+
+`run()` removed the unit's work tree whenever the claim was not lost, even when the release or finish failed to write and the unit was still claimed, so a session still working in the tree lost it. The lander did the same with a landing's trees and refs while the candidate was still landing, and the landing that resumes it works in them. Both now remove only once the settle is written, whatever the store error was; tidy finds a tree left this way once the claim lapses.

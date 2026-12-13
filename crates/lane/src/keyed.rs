@@ -859,7 +859,7 @@ impl Cx<'_> {
     fn passed_under(&self, key: &str) -> Result<Option<i64>, Error> {
         Ok(self
             .store
-            .sql()
+            .sql()?
             .query_row(
                 "SELECT effect FROM check_run WHERE key = ?1 AND verdict = 'pass' ORDER BY effect LIMIT 1",
                 params![key],

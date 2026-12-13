@@ -127,7 +127,7 @@ fn break_the_branch(store: &mut Store, second: i64) -> UnitId {
         )
         .unwrap();
     tracker.take(at(second), None).unwrap().unwrap();
-    let sql = store.sql();
+    let sql = store.sql().unwrap();
     sql.execute(
         "INSERT INTO effect (unit, attempt, seq, kind, input, started_at)
          VALUES (?1, ?2, 99, 'rebase', '{}', ?3)",
@@ -186,7 +186,7 @@ fn wait_in_session(store: &mut Store, title: &str, on: Vec<On>, second: i64) -> 
     let id = add(store, title, &[], second);
     let claimed = claim(store, second);
     assert_eq!(claimed.unit.id, id);
-    let on = tracker::resolve_wait(store.sql(), &on).unwrap();
+    let on = tracker::resolve_wait(store.sql().unwrap(), &on).unwrap();
     let input = serde_json::to_string(&WaitInput {
         on,
         wake_on_stalled: false,
@@ -194,7 +194,7 @@ fn wait_in_session(store: &mut Store, title: &str, on: Vec<On>, second: i64) -> 
     })
     .unwrap();
     store
-        .sql()
+        .sql().unwrap()
         .execute(
             "INSERT INTO effect (unit, attempt, seq, kind, input, started_at) VALUES (?1, ?2, 0, 'wait', ?3, ?4)",
             rusqlite::params![claimed.unit.id.0, claimed.attempt, input, at(second).as_millisecond()],
@@ -329,7 +329,7 @@ fn waited(change: Change, tiers: &BTreeMap<NewsKind, Tier>) -> (super::NewsShown
     let mut store = db.store();
     up(&mut store, 0);
     holds_a_claim(&mut store, 1);
-    let after = Cursor::now(store.sql(), Cursor::START, at(20)).unwrap();
+    let after = Cursor::now(store.sql().unwrap(), Cursor::START, at(20)).unwrap();
     let clock = Arc::new(VirtualClock::new(at(20)));
     let path = db.path.clone();
     let changed = std::sync::Mutex::new(false);

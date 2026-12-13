@@ -233,7 +233,7 @@ pub fn tidy(setup: &mut Setup<'_>) -> Result<Tidied, Error> {
     let mut tidied = Tidied::default();
     let listed = Jobs::new(setup.store, setup.os).list(None)?;
     let open_sessions = open_sessions(setup.store)?;
-    let kept = kept_by_waits_anywhere(setup.store.sql())?;
+    let kept = kept_by_waits_anywhere(setup.store.sql()?)?;
     let mut jobs = Jobs::new(setup.store, setup.os);
     for job in listed {
         if job.state.is_final() || job.state == machines::job::State::Stopping {
@@ -406,7 +406,7 @@ pub fn tidy(setup: &mut Setup<'_>) -> Result<Tidied, Error> {
             &branches,
         ],
     )?;
-    let owners = tracker::branch_owners(setup.store.sql())?;
+    let owners = tracker::branch_owners(setup.store.sql()?)?;
     let porcelain = git.run(root, &["worktree", "list", "--porcelain"])?;
     for name in listed.lines() {
         let owner = match name.strip_prefix("refs/heads/") {
@@ -465,12 +465,12 @@ fn keeps_finished_work(
 }
 
 fn landed(store: &Store, unit: UnitId) -> Result<bool, Error> {
-    Ok(tracker::landed_commit(store.sql(), unit)?.is_some())
+    Ok(tracker::landed_commit(store.sql()?, unit)?.is_some())
 }
 
 fn open_sessions(store: &Store) -> Result<BTreeSet<i64>, Error> {
     Ok(store
-        .sql()
+        .sql()?
         .prepare("SELECT id FROM effect WHERE kind IN ('session', 'review') AND result IS NULL")?
         .query_map([], |row| row.get(0))?
         .collect::<Result<_, _>>()?)
@@ -835,7 +835,7 @@ pub fn expected_length(setup: &Setup<'_>, kind: &str) -> Result<SignedDuration, 
     if let Some(expected) = setup.settings.expects.get(kind) {
         return Ok(*expected);
     }
-    Ok(tracker::median_finished_attempt(setup.store.sql(), kind)?.unwrap_or(DEFAULT_EXPECTED))
+    Ok(tracker::median_finished_attempt(setup.store.sql()?, kind)?.unwrap_or(DEFAULT_EXPECTED))
 }
 
 fn too_long_kinds(
@@ -844,7 +844,7 @@ fn too_long_kinds(
     run: &tracker::Run,
     now: Timestamp,
 ) -> Result<Vec<String>, Error> {
-    let mut kinds: BTreeSet<String> = tracker::queued_kinds(setup.store.sql())?
+    let mut kinds: BTreeSet<String> = tracker::queued_kinds(setup.store.sql()?)?
         .into_iter()
         .collect();
     kinds.extend(programs.kinds().map(str::to_owned));

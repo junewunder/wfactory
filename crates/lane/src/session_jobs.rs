@@ -264,7 +264,7 @@ pub(crate) fn stop_session_jobs(
     note: &str,
     now: Timestamp,
 ) -> Result<(), Error> {
-    let kept = kept_by_waits(store.sql(), effect)?;
+    let kept = kept_by_waits(store.sql()?, effect)?;
     let mut jobs = Jobs::new(store, os);
     for (_, job) in live_session_jobs(&mut jobs, unit, attempt, effect, now)? {
         if Some(job.id) == kept {
@@ -379,14 +379,14 @@ impl SessionScope {
         unanswered: &mut Unanswered,
     ) -> Result<JobNow, Error> {
         let started =
-            started_by_session(runner.store.sql(), self.unit.id, self.attempt, self.effect)?;
+            started_by_session(runner.store.sql()?, self.unit.id, self.attempt, self.effect)?;
         if !started.contains(&id) {
             return Err(Error::NotStartedBySession {
                 job: id.0,
                 started: job_list(&started),
             });
         }
-        let found = jobs::load_job(runner.store.sql(), id)?;
+        let found = jobs::load_job(runner.store.sql()?, id)?;
         let Some(tag) = found.tag.as_deref().and_then(SessionJobTag::parse) else {
             return Err(Error::NotStartedBySession {
                 job: id.0,
