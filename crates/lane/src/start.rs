@@ -14,13 +14,14 @@ use crate::command::{HowItRan, Ran, Run};
 use crate::session_jobs::may_start_of;
 use crate::tools::past_its_limit;
 use crate::wait::Launch;
-use crate::work::{SessionJobTag, StepTag};
+use crate::work::{CheckRunTag, SessionJobTag, StepTag};
 use crate::workspace::Workspace;
 use crate::{Cx, Error, Fence, LANE_ACTOR, Stop};
 
 pub const START_STEP: &str = "start";
 pub const A_STARTED_JOB_RUNS_BESIDE_ITS_LANE: &str = "a started job runs in its unit's tree while its lane works on other units, so it may build in the folder kept for that lane beside the lane's next unit: give started jobs a slot where they must not run beside sessions or checks";
 pub const PROGRAM_ENDED: &str = "the program that started it ended";
+pub const STOPPED_WITH_ITS_RUN: &str = "the run of its unit stopped while it ran, so it is stopped before the work tree is kept and removed";
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Started {
@@ -185,27 +186,53 @@ pub(crate) struct StopAndWait<'s> {
 
 impl StopAndWait<'_> {
     pub(crate) fn started_jobs_of(&mut self, unit: UnitId, attempt: u32) -> Result<(), Error> {
-        let started = started_jobs(self.store, Some((unit, attempt)))?;
+        let started = started_jobs(self.store, Some((unit, attempt)))?
+            .into_iter()
+            .map(|job| job.job)
+            .collect();
+        self.stop_and_wait(unit, attempt, started, PROGRAM_ENDED)
+            .map(drop)
+    }
+
+    pub(crate) fn every_job_of(&mut self, unit: UnitId, attempt: u32) -> Result<(), Error> {
+        let live = jobs_of_attempt(self.store, unit, attempt)?;
+        let still = self.stop_and_wait(unit, attempt, live, STOPPED_WITH_ITS_RUN)?;
+        if still.is_empty() {
+            return Ok(());
+        }
+        Err(Error::StillRunning {
+            jobs: still.iter().map(|job| job.0).collect(),
+        })
+    }
+
+    fn stop_and_wait(
+        &mut self,
+        unit: UnitId,
+        attempt: u32,
+        live: Vec<JobId>,
+        why: &str,
+    ) -> Result<Vec<JobId>, Error> {
         let mut jobs = Jobs::new(self.store, self.os);
         let mut stopping = Vec::new();
-        for job in started {
+        for job in live {
             let now = self.clock.now();
-            let found = jobs.observe(job.job, now)?;
+            let found = jobs.observe(job, now)?;
             if found.state.is_final() {
                 continue;
             }
             if found.state != State::Stopping
-                && stopped_unless_moved_on(jobs.stop(job.job, LANE_ACTOR, PROGRAM_ENDED, now))?
+                && stopped_unless_moved_on(jobs.stop(job, LANE_ACTOR, why, now))?
             {
                 tracing::info!(
                     name: "job.stopped_with_its_program",
                     unit = unit.0,
                     attempt,
-                    job = job.job.0,
+                    job = job.0,
+                    why,
                     "job.stopped_with_its_program"
                 );
             }
-            stopping.push(job.job);
+            stopping.push(job);
         }
         let limit = SignedDuration::try_from(self.stop_timeout)
             .unwrap_or(SignedDuration::MAX)
@@ -222,7 +249,7 @@ impl StopAndWait<'_> {
             }
             stopping = left;
             if stopping.is_empty() {
-                return Ok(());
+                return Ok(stopping);
             }
             if waited.elapsed(self.clock) > limit {
                 tracing::warn!(
@@ -232,11 +259,30 @@ impl StopAndWait<'_> {
                     jobs = ?stopping,
                     "job.still_stopping"
                 );
-                return Ok(());
+                return Ok(stopping);
             }
             self.clock.sleep(self.poll);
         }
     }
+}
+
+fn jobs_of_attempt(store: &store::Store, unit: UnitId, attempt: u32) -> Result<Vec<JobId>, Error> {
+    let live: Vec<(i64, String)> = store
+        .sql()?
+        .prepare("SELECT id, tag FROM job WHERE ended_at IS NULL AND tag IS NOT NULL ORDER BY id")?
+        .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
+        .collect::<Result<_, _>>()?;
+    Ok(live
+        .into_iter()
+        .filter(|(_, tag)| {
+            StepTag::parse(tag)
+                .map(|step| (step.unit, step.attempt))
+                .or_else(|| CheckRunTag::parse(tag).map(|run| (run.unit, run.attempt)))
+                .or_else(|| SessionJobTag::parse(tag).map(|job| (job.unit, job.attempt)))
+                == Some((unit, attempt))
+        })
+        .map(|(id, _)| JobId(id))
+        .collect())
 }
 
 pub(crate) fn stop_started_jobs_past_their_limit(

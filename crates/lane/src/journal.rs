@@ -26,7 +26,19 @@ struct Row {
     kind: String,
     input: String,
     result: Option<String>,
+    build: Option<String>,
 }
+
+impl Row {
+    fn began_by(&self) -> String {
+        match self.build.as_deref().and_then(os::Build::parse) {
+            Some(build) => format!("build {build}"),
+            None => String::from(BUILD_NOT_NAMED),
+        }
+    }
+}
+
+pub const BUILD_NOT_NAMED: &str = "a build from before steps named the build that began them";
 
 impl Cx<'_> {
     pub(crate) fn step<T, F>(
@@ -128,7 +140,18 @@ impl Cx<'_> {
         refuse_unless_live(fence, change.sql(), unit, attempt)?;
         let effect = match in_flight {
             Some(effect) => effect,
-            None => insert_effect(change.sql(), unit, attempt, seq, kind, &input, now)?,
+            None => insert_effect(
+                change.sql(),
+                &Began {
+                    unit,
+                    attempt,
+                    seq,
+                    kind,
+                    build: &self.settings.build,
+                },
+                &input,
+                now,
+            )?,
         };
         tracing::info!(
             name: "step.started",
@@ -163,7 +186,7 @@ impl Cx<'_> {
     }
 
     fn recorded<T: DeserializeOwned>(
-        &self,
+        &mut self,
         seq: u32,
         kind: &str,
         input: &Value,
@@ -176,30 +199,82 @@ impl Cx<'_> {
             column: "input",
             value: row.input.clone(),
         })?;
-        if row.kind != kind || &recorded != input {
-            return Err(Stop::Diverged {
-                seq,
-                journal: format!("{} {}", row.kind, row.input),
-                program: format!("{kind} {input}"),
+        let this_build = row.build.as_deref() == Some(self.settings.build.hex());
+        let replays = row.kind == kind
+            && if this_build {
+                &recorded == input
+            } else {
+                asks_at_least(input, &recorded)
+            };
+        if !replays {
+            let journal = format!("{} {}", row.kind, row.input);
+            let program = format!("{kind} {input}");
+            return Err(if this_build {
+                Stop::Diverged {
+                    seq,
+                    journal,
+                    program,
+                }
+            } else {
+                self.handed_back_by_another_build(seq, &row, journal, program)?
             });
         }
-        let Some(result) = row.result else {
+        let Some(result) = row.result.as_deref() else {
             return Ok(Recorded::InFlight(row.id));
         };
-        let value = serde_json::from_str(&result).map_err(|_| Error::Corrupt {
-            effect: row.id,
-            column: "result",
-            value: result.clone(),
-        })?;
+        let value = match serde_json::from_str(result) {
+            Ok(value) => value,
+            Err(_) if this_build => {
+                return Err(Error::Corrupt {
+                    effect: row.id,
+                    column: "result",
+                    value: result.to_owned(),
+                }
+                .into());
+            }
+            Err(error) => {
+                let journal = format!("{} {} with the result {result}", row.kind, row.input);
+                let program = format!("a result it can read: {error}");
+                return Err(self.handed_back_by_another_build(seq, &row, journal, program)?);
+            }
+        };
         tracing::debug!(
             name: "step.replayed",
             unit = self.unit.id.0,
             attempt = self.attempt,
             seq,
             kind,
+            this_build,
             "step.replayed"
         );
         Ok(Recorded::Replayed(value))
+    }
+
+    fn handed_back_by_another_build(
+        &mut self,
+        seq: u32,
+        row: &Row,
+        journal: String,
+        program: String,
+    ) -> Result<Stop, Stop> {
+        let stop = Stop::FromAnotherBuild {
+            seq,
+            began_by: row.began_by(),
+            build: self.settings.build.clone(),
+            journal,
+            program,
+        };
+        if self.fence == crate::Fence::Claim {
+            tracker::Runs::new(self.store)
+                .do_not_count(
+                    self.unit.id,
+                    self.attempt,
+                    &stop.to_string(),
+                    self.clock.now(),
+                )
+                .map_err(Error::from)?;
+        }
+        Ok(stop)
     }
 
     fn find(&self, seq: u32) -> Result<Option<Row>, Error> {
@@ -207,7 +282,7 @@ impl Cx<'_> {
             .store
             .sql()?
             .query_row(
-                "SELECT id, kind, input, result FROM effect WHERE unit = ?1 AND attempt = ?2 AND seq = ?3",
+                "SELECT id, kind, input, result, build FROM effect WHERE unit = ?1 AND attempt = ?2 AND seq = ?3",
                 params![self.unit.id.0, self.attempt, seq],
                 |row| {
                     Ok(Row {
@@ -215,6 +290,7 @@ impl Cx<'_> {
                         kind: row.get(1)?,
                         input: row.get(2)?,
                         result: row.get(3)?,
+                        build: row.get(4)?,
                     })
                 },
             )
@@ -226,7 +302,18 @@ impl Cx<'_> {
         let (fence, unit, attempt) = (self.fence, self.unit.id, self.attempt);
         let change = self.store.change().map_err(Error::from)?;
         refuse_unless_live(fence, change.sql(), unit, attempt)?;
-        let id = insert_effect(change.sql(), unit, attempt, seq, kind, input, now)?;
+        let id = insert_effect(
+            change.sql(),
+            &Began {
+                unit,
+                attempt,
+                seq,
+                kind,
+                build: &self.settings.build,
+            },
+            input,
+            now,
+        )?;
         change.commit().map_err(Error::from)?;
         Ok(id)
     }
@@ -253,27 +340,51 @@ impl Cx<'_> {
     }
 }
 
-fn insert_effect(
-    conn: &rusqlite::Connection,
+struct Began<'a> {
     unit: tracker::UnitId,
     attempt: u32,
     seq: u32,
-    kind: &str,
+    kind: &'a str,
+    build: &'a os::Build,
+}
+
+fn insert_effect(
+    conn: &rusqlite::Connection,
+    began: &Began<'_>,
     input: &Value,
     now: Timestamp,
 ) -> Result<i64, Error> {
     conn.execute(
-        "INSERT INTO effect (unit, attempt, seq, kind, input, started_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+        "INSERT INTO effect (unit, attempt, seq, kind, input, started_at, build) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
         params![
-            unit.0,
-            attempt,
-            seq,
-            kind,
+            began.unit.0,
+            began.attempt,
+            began.seq,
+            began.kind,
             input.to_string(),
-            now.as_millisecond()
+            now.as_millisecond(),
+            began.build.hex()
         ],
     )?;
     Ok(conn.last_insert_rowid())
+}
+
+fn asks_at_least(program: &Value, journal: &Value) -> bool {
+    match (program, journal) {
+        (Value::Object(program), Value::Object(journal)) => journal.iter().all(|(key, asked)| {
+            program
+                .get(key)
+                .is_some_and(|asks| asks_at_least(asks, asked))
+        }),
+        (Value::Array(program), Value::Array(journal)) => {
+            program.len() == journal.len()
+                && program
+                    .iter()
+                    .zip(journal)
+                    .all(|(asks, asked)| asks_at_least(asks, asked))
+        }
+        (program, journal) => program == journal,
+    }
 }
 
 fn refuse_unless_live(
@@ -291,4 +402,41 @@ fn refuse_unless_live(
         return Err(Stop::CalledOff { why });
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::asks_at_least;
+
+    #[test]
+    fn a_program_may_ask_a_key_the_journal_lacks_at_any_depth() {
+        let journal = json!({"prompt": "fix it", "may_run": [{"name": "tests"}]});
+        let program = json!({
+            "prompt": "fix it",
+            "may_run": [{"name": "tests", "slots": ["gpu"]}],
+            "silent_after": 600
+        });
+        assert!(asks_at_least(&program, &journal));
+        assert!(
+            !asks_at_least(&journal, &program),
+            "a key the program dropped"
+        );
+    }
+
+    #[test]
+    fn a_changed_value_another_length_or_another_shape_does_not_replay() {
+        let journal = json!({"prompt": "fix it", "may_run": [{"name": "tests"}], "limit": 600});
+        for program in [
+            json!({"prompt": "fix it now", "may_run": [{"name": "tests"}], "limit": 600}),
+            json!({"prompt": "fix it", "may_run": [], "limit": 600}),
+            json!({"prompt": "fix it", "may_run": [{"name": "tests"}, {"name": "lint"}], "limit": 600}),
+            json!({"prompt": "fix it", "may_run": {"name": "tests"}, "limit": 600}),
+            json!({"prompt": "fix it", "may_run": [{"name": "tests"}], "limit": 600.5}),
+            json!({"prompt": "fix it", "may_run": [{"name": "tests"}], "limit": null}),
+        ] {
+            assert!(!asks_at_least(&program, &journal), "{program}");
+        }
+    }
 }

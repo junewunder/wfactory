@@ -64,7 +64,7 @@ Working a unit has no record of its own with its own state. "Who is working unit
 
 ## A program is ordinary Rust, replayed from its journal
 
-Chosen by the owner over a program built as a data tree. Each step writes a row before it starts and its result when it ends. After a crash the program runs again from the top: a finished step returns its recorded result, a step in flight is picked up where it was. The cost: no checker can read a program's worst case off its structure, and a program must take the same steps in the same order on every replay. A step whose kind or input differs from the journal stops the run.
+Chosen by the owner over a program built as a data tree. Each step writes a row before it starts and its result when it ends. After a crash the program runs again from the top: a finished step returns its recorded result, a step in flight is picked up where it was. The cost: no checker can read a program's worst case off its structure, and a program must take the same steps in the same order on every replay. A step whose kind or input differs from the journal stops the run, unless another build wrote the row (below).
 
 ## A step is a row, not a machine
 
@@ -685,3 +685,19 @@ Before each `tools/call` the server asks the store whether it moved, and if so r
 ## A settle that was not written removes nothing
 
 `run()` removed the unit's work tree whenever the claim was not lost, even when the release or finish failed to write and the unit was still claimed, so a session still working in the tree lost it. The lander did the same with a landing's trees and refs while the candidate was still landing, and the landing that resumes it works in them. Both now remove only once the settle is written, whatever the store error was; tidy finds a tree left this way once the claim lapses.
+
+## A build is the hash of the running image
+
+A step row names the build that began it, so a replay can tell the program's fault from a program that changed. The build is the SHA-256 of the file behind `/proc/self/exe`, which is the image that runs even after the file at its path was replaced; without `/proc`, the executable's path read once at start. It covers the harness, the factory's own code and every dependency, needs nothing from the factory's build script, and an identical rebuild is the same build. It is worked out once, by the processes that write steps, and shown by its first 12 digits. A row from before builds were named counts as another build.
+
+## A step from another build replays when the program asks at least what it asked
+
+Within one build the input must be equal, as before. Across builds every key the journal's input holds must be in the program's and match by the same rule, arrays in length and element by element, so a field added to a step's input does not disturb an attempt in flight: the step was begun under the old ask and its result stands. The cost: a field serialized only when set (`skip_serializing_if`) that an older build left out and a newer one sets reads as added, not as changed.
+
+## What another build cannot replay is handed back, not escalated
+
+A unit that waits meets many builds before it resumes. A row from another build whose kind differs, whose input does not match, or whose result this build cannot read stops the run with `Stop::FromAnotherBuild`. A claim's attempt is marked not counted and the unit released; a landing is put back without counting, and its next take starts a fresh run of steps. It cannot loop: the next attempt's rows are this build's. The costs: an attempt handed back runs its session again from the kept work; a build that changes a step every program takes hands back every unit in flight or waiting at once; an edited prompt is a changed input.
+
+## A run that stops ends every job of its attempt before its tree goes
+
+`run()` stopped only the jobs a program or session started, not the job of a step in flight, so a session whose step diverged went on in a tree being committed and removed until tidy found it. Now a run that ends with a stop, other than a wait, stops every job tagged with its attempt and waits for them before keeping the work; the lander does the same before it clears a landing's trees. A job that will not end leaves the tree for tidy. A run that ends with an outcome still stops only started jobs: its steps ended, and a handed-off attempt's tag is the lander's too.

@@ -1,6 +1,7 @@
 #![deny(clippy::print_stdout, clippy::print_stderr)]
 
 mod awake;
+mod build;
 mod memory;
 mod name;
 mod promised;
@@ -17,6 +18,7 @@ use std::time::Duration;
 use serde::Serialize;
 
 pub use crate::awake::{AWAKE_WHAT, AWAKE_WHO, Awake, stay_awake};
+pub use crate::build::{BUILD_HEX_DIGITS, BUILD_SHOWN_DIGITS, Build, BuildUnread, RUNNING_IMAGE};
 pub use crate::memory::{AVAILABLE_FIELD, MEMINFO, Memory, parse_meminfo};
 pub use crate::name::{BadName, JobName};
 pub use crate::promised::{

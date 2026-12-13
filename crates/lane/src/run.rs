@@ -76,9 +76,11 @@ pub fn settle_of(ended: &Result<Outcome, Stop>) -> Settle {
                 reason: stop.to_string(),
             }
         }
-        Err(stop @ (Stop::Broken(_) | Stop::CalledOff { .. })) => Settle::Release {
-            reason: stop.to_string(),
-        },
+        Err(stop @ (Stop::Broken(_) | Stop::CalledOff { .. } | Stop::FromAnotherBuild { .. })) => {
+            Settle::Release {
+                reason: stop.to_string(),
+            }
+        }
     }
 }
 
@@ -112,6 +114,7 @@ impl Settled {
             Err(Stop::ClaimLost) => "claim_lost",
             Err(Stop::Recalled) => "recalled",
             Err(Stop::Diverged { .. }) => "diverged",
+            Err(Stop::FromAnotherBuild { .. }) => "from_another_build",
             Err(Stop::NoProgram { .. }) => "no_program",
             Err(Stop::GatherFailed { .. }) => "gather_failed",
             Err(Stop::PrepareFailed { .. }) => "prepare_failed",
@@ -154,29 +157,41 @@ pub fn run(setup: &mut Setup<'_>, program: Program, claim: &Claim) -> Settled {
         Ok(Held::LetGo { why }) => Ok(Outcome::SetAside { note: why }),
         Err(error) => Err(Stop::Broken(error)),
     };
-    if !matches!(ended, Err(Stop::Suspended { .. })) {
-        let stopped = StopAndWait {
+    let stopped = match &ended {
+        Err(Stop::Suspended { .. }) => Ok(()),
+        Err(_) => StopAndWait {
             store: setup.store,
             os: setup.os,
             clock: setup.clock,
             poll: setup.settings.poll,
             stop_timeout: setup.settings.stop_timeout,
         }
-        .started_jobs_of(unit.id, claim.attempt);
-        if let Err(error) = stopped {
-            tracing::warn!(
-                name: "run.started_jobs_not_stopped",
-                unit = unit.id.0,
-                attempt = claim.attempt,
-                why = %error,
-                "run.started_jobs_not_stopped"
-            );
+        .every_job_of(unit.id, claim.attempt),
+        Ok(_) => {
+            let started = StopAndWait {
+                store: setup.store,
+                os: setup.os,
+                clock: setup.clock,
+                poll: setup.settings.poll,
+                stop_timeout: setup.settings.stop_timeout,
+            }
+            .started_jobs_of(unit.id, claim.attempt);
+            if let Err(error) = started {
+                tracing::warn!(
+                    name: "run.started_jobs_not_stopped",
+                    unit = unit.id.0,
+                    attempt = claim.attempt,
+                    why = %error,
+                    "run.started_jobs_not_stopped"
+                );
+            }
+            Ok(())
         }
-    }
-    let kept = keep_left_work(setup, claim, &ended);
-    let settle = match &kept {
-        Ok(()) => settle_of(&ended),
-        Err(error) => Settle::Release {
+    };
+    let kept = stopped.and_then(|()| keep_left_work(setup, claim, &ended));
+    let settle = match (&kept, settle_of(&ended)) {
+        (Ok(()), settle) | (Err(_), settle @ Settle::Nothing) => settle,
+        (Err(error), _) => Settle::Release {
             reason: format!("{LEFT_WORK_NOT_COMMITTED}: {error}"),
         },
     };
@@ -507,6 +522,21 @@ mod tests {
                 Settle::Escalate {
                     reason: text(
                         "the program diverged from its journal: step 1 diverged from the journal: the journal has session {}, the program asked for check {}",
+                    ),
+                },
+            ),
+            (
+                Err(Stop::FromAnotherBuild {
+                    seq: 1,
+                    began_by: text("build 000000000000"),
+                    build: os::Build::of(b"next"),
+                    journal: text("session {}"),
+                    program: text("check {}"),
+                }),
+                Settle::Release {
+                    reason: format!(
+                        "step 1 was begun by build 000000000000 and does not replay on build {}, so it is handed back without counting: the journal has session {{}}, this build asks for check {{}}",
+                        os::Build::of(b"next")
                     ),
                 },
             ),

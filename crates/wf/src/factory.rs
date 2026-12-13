@@ -481,7 +481,7 @@ impl Factory {
                     .session_tools
                     .then(|| vec![exe.clone(), String::from("mcp")]),
                 labels: args.labels(),
-                ..self.settings(&args.name, submit)
+                ..self.settings(&args.name, submit)?
             },
             passed_env: self.passed_env(),
             prepare: self.prepare,
@@ -666,7 +666,7 @@ impl Factory {
             Served::Lane(scope) => format!("mcp of unit {}", scope.unit.id),
             Served::Owner(owner) => format!("mcp of the owner's session {}", owner.scope.server),
         };
-        let settings = self.settings(&holder, Vec::new());
+        let settings = self.settings(&holder, Vec::new())?;
         let mut server = Server {
             factory: &self.name,
             session,
@@ -815,7 +815,9 @@ impl Factory {
             tools_command: self
                 .session_tools
                 .then(|| vec![exe.clone(), String::from("mcp")]),
-            ..self.settings(holder, vec![exe.clone(), String::from("submit")])
+            ..self
+                .settings(holder, vec![exe.clone(), String::from("submit")])
+                .map_err(|error| error.to_string())?
         };
         let passed_env = self.passed_env();
         let prepare = self.prepare;
@@ -928,8 +930,8 @@ impl Factory {
         }
     }
 
-    fn settings(&self, holder: &str, submit: Vec<String>) -> Settings {
-        Settings {
+    fn settings(&self, holder: &str, submit: Vec<String>) -> Result<Settings, os::BuildUnread> {
+        Ok(Settings {
             expects: self.expects.clone(),
             lease_ttl: self.lease,
             max_attempts: self.max_attempts,
@@ -941,8 +943,8 @@ impl Factory {
             pause_below: self.pause_below,
             probes: self.probe_names(),
             gh: self.gh.clone(),
-            ..Settings::new(holder, submit)
-        }
+            ..Settings::new(holder, submit, os::Build::running()?)
+        })
     }
 
     fn land(&self, args: &LanderArgs, state_dir: &Path, out: Output) -> anyhow::Result<ExitCode> {
@@ -961,7 +963,7 @@ impl Factory {
             worker: &*self.worker,
             repo: self.repo(root),
             state_dir: state_dir.to_path_buf(),
-            settings: self.settings(lane::LANDER_HOLDER, Vec::new()),
+            settings: self.settings(lane::LANDER_HOLDER, Vec::new())?,
             passed_env: self.passed_env(),
             prepare: self.prepare,
             watched: lane::Watched::default(),
@@ -1259,6 +1261,34 @@ mod tests {
     use super::Factory;
 
     #[test]
+    fn an_owners_session_whose_unit_another_build_handed_back_hears_why_at_its_next_call() {
+        let stop = || lane::Stop::FromAnotherBuild {
+            seq: 1,
+            began_by: format!("build {}", os::Build::of(b"before")),
+            build: os::Build::of(b"after"),
+            journal: String::from("session {}"),
+            program: String::from("session {\"prompt\":\"new\"}"),
+        };
+        let settled = lane::Settled {
+            unit: tracker::UnitId(4),
+            attempt: 2,
+            settle: lane::settle_of(&Err(stop())),
+            ended: Err(stop()),
+            wrote: Ok(None),
+        };
+        let line = crate::output::Render::human(&super::SettledLine::from(&settled));
+        assert_eq!(
+            line,
+            format!("unit 4 at attempt 2: from_another_build: {}", stop())
+        );
+        assert!(line.contains("handed back without counting"), "{line}");
+        assert!(
+            line.contains(&os::Build::of(b"after").to_string()),
+            "{line}"
+        );
+    }
+
+    #[test]
     fn a_factorys_env_reaches_its_jobs_beside_path_and_home() {
         let env = Factory::new("f").env("CARGO_BUILD_JOBS", "6").passed_env();
         assert_eq!(env["CARGO_BUILD_JOBS"], "6");
@@ -1270,6 +1300,7 @@ mod tests {
         assert_eq!(
             Factory::new("f")
                 .settings("lane", Vec::new())
+                .unwrap()
                 .memory_reserve,
             3 << 30
         );
@@ -1277,6 +1308,7 @@ mod tests {
             Factory::new("f")
                 .memory_reserve(1 << 30)
                 .settings("lane", Vec::new())
+                .unwrap()
                 .memory_reserve,
             1 << 30
         );

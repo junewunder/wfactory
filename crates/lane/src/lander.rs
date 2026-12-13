@@ -354,10 +354,25 @@ fn settle(
             .ok()
             .and_then(|conn| limit_ended_in_landing(conn, unit, attempt, candidate)),
     };
+    let stopped = match &ended {
+        Err(Stop::ClaimLost) | Ok(_) => Ok(()),
+        Err(_) => crate::start::StopAndWait {
+            store: setup.store,
+            os: setup.os,
+            clock: setup.clock,
+            poll: setup.settings.poll,
+            stop_timeout: setup.settings.stop_timeout,
+        }
+        .every_job_of(unit, attempt),
+    };
     let mut tracker = Tracker::new(setup.store)
         .with_max_refusals(setup.settings.max_refusals)
         .with_max_put_backs(setup.settings.max_put_backs);
     let wrote = match (&ended, &limit_ended) {
+        (Err(stop @ Stop::FromAnotherBuild { .. }), _) => tracker
+            .put_back_not_counted(unit, candidate, &stop.to_string(), now)
+            .map(Some)
+            .map_err(Error::from),
         (_, Some(words)) => tracker
             .put_back_not_counted(unit, candidate, &not_counted_for_usage(words), now)
             .map(Some)
@@ -413,10 +428,17 @@ fn settle(
         limit_ended,
         wrote,
     };
-    match (&settled.ended, &settled.wrote) {
-        (Err(Stop::ClaimLost), _) => {}
-        (_, Ok(_)) => clear_away(setup, &settled),
-        (_, Err(error)) => tracing::warn!(
+    match (&settled.ended, &settled.wrote, &stopped) {
+        (Err(Stop::ClaimLost), _, _) => {}
+        (_, Ok(_), Err(error)) => tracing::warn!(
+            name: "landing.work_tree_kept",
+            unit = unit.0,
+            path = %landing_tree(&setup.state_dir, unit, attempt).display(),
+            why = %error,
+            "landing.work_tree_kept"
+        ),
+        (_, Ok(_), Ok(())) => clear_away(setup, &settled),
+        (_, Err(error), _) => tracing::warn!(
             name: "landing.work_tree_kept",
             unit = unit.0,
             path = %landing_tree(&setup.state_dir, unit, attempt).display(),
