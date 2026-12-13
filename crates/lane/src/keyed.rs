@@ -29,6 +29,39 @@ const TIMES: &str = "times.json";
 const GITLINK: &str = "160000";
 const SYMLINK: &str = "120000";
 const EXECUTABLE: &str = "100755";
+pub const NO_REPLACE_OBJECTS: (&str, &str) = ("GIT_NO_REPLACE_OBJECTS", "1");
+
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Unreplaced(pub(crate) Git);
+
+impl Unreplaced {
+    fn bytes(
+        &self,
+        dir: &Path,
+        args: &[&str],
+        env: &[(&str, &str)],
+        input: Option<&[u8]>,
+    ) -> Result<Vec<u8>, Error> {
+        let mut env = env.to_vec();
+        env.push(NO_REPLACE_OBJECTS);
+        Ok(self.0.bytes_with(dir, args, &env, input)?)
+    }
+
+    fn line(&self, dir: &Path, args: &[&str]) -> Result<String, Error> {
+        Ok(String::from_utf8_lossy(&self.bytes(dir, args, &[], None)?)
+            .trim()
+            .to_owned())
+    }
+
+    fn each_blob(
+        &self,
+        dir: &Path,
+        objects: &[&str],
+        each: impl FnMut(usize, &mut dyn Read) -> Result<(), Error>,
+    ) -> Result<(), Error> {
+        self.0.each_blob(dir, &[NO_REPLACE_OBJECTS], objects, each)
+    }
+}
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(try_from = "KeyedPatterns", into = "KeyedPatterns")]
@@ -307,18 +340,23 @@ impl KeyedPlace {
 
     pub(crate) fn select_at(
         &self,
-        git: &Git,
+        git: &Unreplaced,
         root: &Path,
         commit: &str,
         keyed: &Keyed,
     ) -> Result<Selected, Error> {
-        let listing = git.bytes(root, &["ls-tree", "-r", "-z", "--full-tree", commit], None)?;
+        let listing = git.bytes(
+            root,
+            &["ls-tree", "-r", "-z", "--full-tree", commit],
+            &[],
+            None,
+        )?;
         self.selected(git, root, entries(&listing, 2), keyed)
     }
 
     pub(crate) fn select_as_it_stands(
         &self,
-        git: &Git,
+        git: &Unreplaced,
         work_tree: &Path,
         keyed: &Keyed,
     ) -> Result<Selected, Error> {
@@ -330,7 +368,7 @@ impl KeyedPlace {
             source,
         })?;
         remove_file(&seen)?;
-        let real = git.run(
+        let real = git.line(
             work_tree,
             &["rev-parse", "--path-format=absolute", "--git-path", "index"],
         )?;
@@ -343,43 +381,40 @@ impl KeyedPlace {
         }
         let shown = seen.to_string_lossy().into_owned();
         let env = [("GIT_INDEX_FILE", shown.as_str())];
-        git.bytes_with(work_tree, &["add", "-A"], &env, None)?;
-        let listing = git.bytes_with(work_tree, &["ls-files", "-s", "-z"], &env, None)?;
+        git.bytes(work_tree, &["add", "-A"], &env, None)?;
+        let listing = git.bytes(work_tree, &["ls-files", "-s", "-z"], &env, None)?;
         remove_file(&seen)?;
         self.selected(git, work_tree, entries(&listing, 1), keyed)
     }
 
     fn selected(
         &self,
-        git: &Git,
+        git: &Unreplaced,
         at: &Path,
         all: Vec<Entry>,
         keyed: &Keyed,
     ) -> Result<Selected, Error> {
         self.made()?;
         let in_commit = all.iter().map(|entry| time_key(&entry.raw_path)).collect();
-        let entries: Vec<Entry> = all
-            .into_iter()
-            .filter(|entry| keyed.selects(&entry.path))
-            .collect();
         let index = self.index()?;
         remove_file(Path::new(&index))?;
         let env = [("GIT_INDEX_FILE", index.as_str())];
         let mut listed = Vec::new();
-        for entry in &entries {
+        for entry in all.iter().filter(|entry| keyed.selects(&entry.path)) {
             listed.extend_from_slice(&entry.line);
             listed.push(0);
         }
-        git.bytes_with(
+        git.bytes(
             at,
             &["update-index", "-z", "--index-info"],
             &env,
             Some(&listed),
         )?;
-        let reads_tree =
-            String::from_utf8_lossy(&git.bytes_with(at, &["write-tree"], &env, None)?)
-                .trim()
-                .to_owned();
+        let indexed = git.bytes(at, &["ls-files", "-s", "-z"], &env, None)?;
+        let entries = entries(&indexed, 1);
+        let reads_tree = String::from_utf8_lossy(&git.bytes(at, &["write-tree"], &env, None)?)
+            .trim()
+            .to_owned();
         Ok(Selected {
             entries,
             in_commit,
@@ -389,7 +424,7 @@ impl KeyedPlace {
 
     pub(crate) fn check_out(
         &self,
-        git: &Git,
+        git: &Unreplaced,
         at: &Path,
         selected: &Selected,
         now: Timestamp,
@@ -497,9 +532,7 @@ fn write_entry(tree: &Path, entry: &Entry, blob: &mut dyn Read) -> Result<(), Er
         path: file.clone(),
         source,
     };
-    if let Some(parent) = file.parent() {
-        std::fs::create_dir_all(parent).map_err(|source| io("create", source))?;
-    }
+    folders_within(tree, entry)?;
     if entry.mode == SYMLINK {
         let mut target = Vec::new();
         blob.read_to_end(&mut target)
@@ -514,6 +547,46 @@ fn write_entry(tree: &Path, entry: &Entry, blob: &mut dyn Read) -> Result<(), Er
         .open(&file)
         .map_err(|source| io("create", source))?;
     std::io::copy(blob, &mut written).map_err(|source| io("write", source))?;
+    Ok(())
+}
+
+fn folders_within(tree: &Path, entry: &Entry) -> Result<(), Error> {
+    use std::path::Component;
+    let relative = Path::new(OsStr::from_bytes(&entry.raw_path));
+    let outside = |through: &Path| Error::WritesOutsideTree {
+        path: entry.path.clone(),
+        through: through.display().to_string(),
+    };
+    let parts: Vec<Component<'_>> = relative.components().collect();
+    if parts.is_empty()
+        || parts
+            .iter()
+            .any(|part| !matches!(part, Component::Normal(_)))
+    {
+        return Err(outside(relative));
+    }
+    let mut at = tree.to_path_buf();
+    for part in &parts[..parts.len() - 1] {
+        at.push(part);
+        match std::fs::symlink_metadata(&at) {
+            Ok(found) if found.file_type().is_dir() => {}
+            Ok(_) => return Err(outside(&at)),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                std::fs::create_dir(&at).map_err(|source| Error::Io {
+                    what: "create",
+                    path: at.clone(),
+                    source,
+                })?;
+            }
+            Err(source) => {
+                return Err(Error::Io {
+                    what: "look at",
+                    path: at.clone(),
+                    source,
+                });
+            }
+        }
+    }
     Ok(())
 }
 
@@ -547,7 +620,7 @@ impl Cx<'_> {
         commit: &str,
     ) -> Result<Keying, Error> {
         let place = KeyedPlace::of(self.state_dir, &self.settings.holder);
-        let selected = place.select_at(&self.git(), &self.repo.root, commit, keyed)?;
+        let selected = place.select_at(&Unreplaced(self.git()), &self.repo.root, commit, keyed)?;
         let key = key_of(
             &check.command,
             &selected.reads_tree,
@@ -634,7 +707,7 @@ impl Cx<'_> {
                 };
                 self.wait_out_jobs_in(&own_tree)?;
                 let dir = keying.place.check_out(
-                    &self.git(),
+                    &Unreplaced(self.git()),
                     &self.repo.root,
                     &keying.selected,
                     self.clock.now(),
@@ -695,5 +768,192 @@ impl Cx<'_> {
                 |row| row.get(0),
             )
             .optional()?)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::io::Write;
+    use std::path::Path;
+    use std::process::{Command, Stdio};
+
+    use jiff::Timestamp;
+
+    use super::{Entry, KeyedPlace, Unreplaced, write_entry};
+    use crate::git::Git;
+    use crate::{DEFAULT_GIT_LIMIT, Keyed};
+
+    fn git(dir: &Path, args: &[&str], input: &[u8]) -> String {
+        let mut child = Command::new("git")
+            .args(args)
+            .current_dir(dir)
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        child.stdin.take().unwrap().write_all(input).unwrap();
+        let out = child.wait_with_output().unwrap();
+        assert!(out.status.success(), "git {args:?}: {out:?}");
+        String::from_utf8(out.stdout).unwrap().trim().to_owned()
+    }
+
+    fn blob(dir: &Path, content: &[u8]) -> String {
+        git(dir, &["hash-object", "-w", "--stdin"], content)
+    }
+
+    fn commit_of(dir: &Path, tree: &str) -> String {
+        git(
+            dir,
+            &[
+                "-c",
+                "user.name=wf",
+                "-c",
+                "user.email=wf@localhost",
+                "commit-tree",
+                tree,
+                "-m",
+                "made by hand",
+            ],
+            b"",
+        )
+    }
+
+    fn files_under(dir: &Path) -> Vec<String> {
+        let mut found = Vec::new();
+        let mut left = vec![dir.to_path_buf()];
+        while let Some(at) = left.pop() {
+            for entry in std::fs::read_dir(&at).unwrap() {
+                let path = entry.unwrap().path();
+                let kind = std::fs::symlink_metadata(&path).unwrap().file_type();
+                if kind.is_dir() {
+                    left.push(path);
+                } else {
+                    found.push(
+                        path.strip_prefix(dir)
+                            .unwrap()
+                            .to_string_lossy()
+                            .into_owned(),
+                    );
+                }
+            }
+        }
+        found.sort();
+        found
+    }
+
+    struct Repo {
+        _held: tempfile::TempDir,
+        root: std::path::PathBuf,
+        state: std::path::PathBuf,
+    }
+
+    fn repo() -> Repo {
+        let held = tempfile::tempdir().unwrap();
+        let root = held.path().join("repo");
+        let state = held.path().join("state");
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::create_dir_all(&state).unwrap();
+        git(&root, &["init", "-q"], b"");
+        Repo {
+            _held: held,
+            root,
+            state,
+        }
+    }
+
+    fn unreplaced() -> Unreplaced {
+        Unreplaced(Git {
+            limit: DEFAULT_GIT_LIMIT,
+        })
+    }
+
+    #[test]
+    fn a_tree_holding_a_link_and_a_folder_of_one_name_writes_exactly_the_keyed_files_and_nothing_outside_the_tree()
+     {
+        let repo = repo();
+        let outside = repo.state.parent().unwrap().join("outside");
+        std::fs::create_dir_all(&outside).unwrap();
+        let inside = blob(&repo.root, b"inside");
+        let folder = git(
+            &repo.root,
+            &["mktree"],
+            format!("100644 blob {inside}\tx\n").as_bytes(),
+        );
+        let link = blob(&repo.root, outside.to_string_lossy().as_bytes());
+        let root = git(
+            &repo.root,
+            &["mktree"],
+            format!("120000 blob {link}\ta\n040000 tree {folder}\ta\n").as_bytes(),
+        );
+        let commit = commit_of(&repo.root, &root);
+        let place = KeyedPlace::of(&repo.state, "holder");
+        let keyed = Keyed::reads(["**"]).unwrap();
+        let selected = place
+            .select_at(&unreplaced(), &repo.root, &commit, &keyed)
+            .unwrap();
+        let keyed_files = git(
+            &repo.root,
+            &["ls-tree", "-r", "--name-only", &selected.reads_tree],
+            b"",
+        );
+        let tree = place
+            .check_out(&unreplaced(), &repo.root, &selected, Timestamp::UNIX_EPOCH)
+            .unwrap();
+        assert_eq!(files_under(&outside), Vec::<String>::new());
+        assert_eq!(files_under(&tree), vec![keyed_files.clone()]);
+        assert_eq!(keyed_files, "a/x");
+        assert_eq!(std::fs::read(tree.join("a/x")).unwrap(), b"inside");
+    }
+
+    #[test]
+    fn a_replaced_blob_is_keyed_and_written_as_the_commit_holds_it() {
+        let repo = repo();
+        let original = blob(&repo.root, b"original");
+        let replacement = blob(&repo.root, b"replacement");
+        let root = git(
+            &repo.root,
+            &["mktree"],
+            format!("100644 blob {original}\tf.txt\n").as_bytes(),
+        );
+        let commit = commit_of(&repo.root, &root);
+        git(&repo.root, &["replace", &original, &replacement], b"");
+        let place = KeyedPlace::of(&repo.state, "holder");
+        let keyed = Keyed::reads(["*.txt"]).unwrap();
+        let selected = place
+            .select_at(&unreplaced(), &repo.root, &commit, &keyed)
+            .unwrap();
+        assert_eq!(selected.reads_tree, root);
+        let tree = place
+            .check_out(&unreplaced(), &repo.root, &selected, Timestamp::UNIX_EPOCH)
+            .unwrap();
+        assert_eq!(std::fs::read(tree.join("f.txt")).unwrap(), b"original");
+    }
+
+    #[test]
+    fn a_file_is_never_written_through_a_link_or_a_path_that_leaves_the_tree() {
+        let held = tempfile::tempdir().unwrap();
+        let tree = held.path().join("tree");
+        let outside = held.path().join("outside");
+        std::fs::create_dir_all(&tree).unwrap();
+        std::fs::create_dir_all(&outside).unwrap();
+        std::os::unix::fs::symlink(&outside, tree.join("a")).unwrap();
+        for path in ["a/x", "../x", "b/../../x"] {
+            let entry = Entry {
+                line: Vec::new(),
+                raw_path: path.as_bytes().to_vec(),
+                path: path.to_owned(),
+                mode: String::from("100644"),
+                object: String::new(),
+            };
+            let refused = write_entry(&tree, &entry, &mut &b"written"[..]).unwrap_err();
+            assert!(
+                matches!(refused, crate::Error::WritesOutsideTree { .. }),
+                "{path}: {refused}"
+            );
+        }
+        assert_eq!(files_under(&outside), Vec::<String>::new());
+        assert!(!held.path().join("x").exists());
     }
 }

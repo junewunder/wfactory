@@ -697,3 +697,7 @@ The runtime folder holds the user's service manager, session bus and agent socke
 ## A fenced job that systemd left in wf's network runs nothing
 
 systemd 259 skips `PrivateNetwork` with only a notice when it cannot make a network namespace, even for a user unit, whose `PrivateUsers` would otherwise make one possible. So the command is started behind a `sh` guard that compares its network namespace with the one wf runs in and exits 225, a setup code, when they match. The guard is certain while wf and the user manager share a network namespace, as a lane started by that manager does; a wf run from inside another namespace would let a skipped one through. `PrivateIPC` is skipped the same way, unguarded.
+
+## A keyed tree is written from the index its key was made from, with replace refs off
+
+The key and the written files must be one set. A malformed commit can list a link and a folder of one name: the index keeps only one, and writing from the raw listing would make the link and write through it, outside the tree. So the files come from listing that index, a file is never written through anything but a real folder of the tree, and every git call of the keyed code sets `GIT_NO_REPLACE_OBJECTS`, since `cat-file` follows replace refs and `write-tree` does not.

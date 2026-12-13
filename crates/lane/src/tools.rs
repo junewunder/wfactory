@@ -15,7 +15,7 @@ use crate::check::{Judged, RunCheck, fenced_verdict, output_tail, verdict_of};
 use crate::clock::{Clock, Stopwatch};
 use crate::command::Run;
 use crate::git::Git;
-use crate::keyed::{Keyed, KeyedPlace, Walls, sandbox_of};
+use crate::keyed::{Keyed, KeyedPlace, Unreplaced, Walls, sandbox_of};
 use crate::review::ReviewStep;
 use crate::session::{Ask, WF_ATTEMPT, WF_STATE_DIR, WF_UNIT};
 use crate::submit::Submitter;
@@ -486,8 +486,9 @@ impl SessionScope {
             },
         )
         .map_err(|why| Error::CannotFence { why })?;
-        let selected = place.select_as_it_stands(&git, &self.workspace, keyed)?;
-        let tree = place.check_out(&git, &self.workspace, &selected, runner.clock.now())?;
+        let unreplaced = Unreplaced(git);
+        let selected = place.select_as_it_stands(&unreplaced, &self.workspace, keyed)?;
+        let tree = place.check_out(&unreplaced, &self.workspace, &selected, runner.clock.now())?;
         std::fs::create_dir_all(&kept).map_err(|source| Error::Io {
             what: "create",
             path: kept.clone(),

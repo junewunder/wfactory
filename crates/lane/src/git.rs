@@ -154,6 +154,7 @@ impl Git {
     pub fn each_blob<E: From<ToolError>>(
         &self,
         dir: &Path,
+        env: &[(&str, &str)],
         objects: &[&str],
         mut each: impl FnMut(usize, &mut dyn Read) -> Result<(), E>,
     ) -> Result<(), E> {
@@ -168,6 +169,7 @@ impl Git {
         let mut child = Command::new("git")
             .args(args)
             .current_dir(dir)
+            .envs(env.iter().copied())
             .env("GIT_TERMINAL_PROMPT", "0")
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())

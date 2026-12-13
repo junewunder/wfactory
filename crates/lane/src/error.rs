@@ -47,6 +47,10 @@ pub enum Error {
         at.display()
     )]
     SeenMissing { path: String, at: PathBuf },
+    #[error(
+        "the keyed tree would write {path:?} through {through}, which is not a folder of the tree: the commit's tree is malformed, so fix it with git fsck before the check can run"
+    )]
+    WritesOutsideTree { path: String, through: String },
     #[error("a keyed check cannot run inside the fence outside its tree: {why}")]
     CannotFence { why: String },
     #[error(
