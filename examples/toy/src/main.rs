@@ -1,15 +1,17 @@
 use std::process::ExitCode;
 
 use wf::{
-    Ask, Check, ClaudeCode, Cx, Factory, Findings, Judged, NewUnit, On, Outcome, PreviousRefusal,
-    QuestionRef, Refusal, ReviewAsk, Reviewed, Run, RunCheck, Said, Script, SignedDuration,
-    Standing, Stop, Unit, Verdict, Wait,
+    Ask, Candidate, Check, ClaudeCode, Cx, Factory, Findings, Judged, MayChange, NewUnit, On,
+    Outcome, PreviousRefusal, QuestionRef, Refusal, ReviewAsk, Reviewed, Run, RunCheck, Said,
+    Scope, Script, SignedDuration, Standing, Stands, Stop, Unit, Verdict, Wait, Workspace,
 };
 
 fn main() -> ExitCode {
     let factory = Factory::new("toy")
         .program("unit", solve)
         .program(toy::REVIEWED, solve_reviewed)
+        .program(toy::GATED_BY_TESTS, solve_gated_by_tests)
+        .program(toy::SHARED_CHANGE, change_shared_code)
         .program(toy::WAITS, wait_for_the_owner)
         .program(toy::STARTS, start_a_job_and_wait)
         .program(toy::SESSION_STARTS, a_session_starts_a_job)
@@ -21,6 +23,13 @@ fn main() -> ExitCode {
             SignedDuration::from_secs(30),
             toy::file_unwritten,
         );
+    let factory = match std::env::var(toy::SCOPES_ENV) {
+        Ok(on) => match with_scopes(factory) {
+            Ok(scoped) => scoped.env(toy::SCOPES_ENV, &on),
+            Err(why) => return scopes_refused(&why),
+        },
+        Err(_) => factory,
+    };
     match std::env::var("TOY_WORKER") {
         Ok(command) => factory.env("TOY_WORKER", &command).worker(Script {
             command: vec![command],
@@ -38,6 +47,40 @@ fn check(name: &str, command: &str) -> RunCheck {
         memory_max: None,
         memory_needed: None,
         slots: Vec::new(),
+    }
+}
+
+#[allow(clippy::print_stderr)]
+fn scopes_refused(why: &str) -> ExitCode {
+    eprintln!("error: the toy's scopes: {why}");
+    ExitCode::FAILURE
+}
+
+fn with_scopes(factory: Factory) -> Result<Factory, String> {
+    let compiles = RunCheck {
+        command: toy::compiles_command(),
+        ..check(toy::COMPILES_CHECK, "")
+    };
+    let mut factory = factory
+        .scope(
+            Scope::shared(toy::SHARED_PATTERNS)
+                .map_err(|error| error.to_string())?
+                .check(compiles),
+        )
+        .scope_of(toy::scope_of);
+    for function in &toy::FUNCTIONS {
+        let scope = Scope::new(function.name, [toy::function_file(function.name)])
+            .map_err(|error| error.to_string())?
+            .check(written_tests_of(function.name));
+        factory = factory.scope(scope);
+    }
+    Ok(factory)
+}
+
+fn written_tests_of(name: &str) -> RunCheck {
+    RunCheck {
+        command: vec![landing_tests_bin(), name.to_owned()],
+        ..check(&format!("{name} tests if written"), "")
     }
 }
 
@@ -133,28 +176,55 @@ fn solve_reviewed(cx: &mut Cx<'_>, unit: &Unit) -> Result<Outcome, Stop> {
     solve_with(cx, unit, Review::AfterTheGate)
 }
 
+fn solve_gated_by_tests(cx: &mut Cx<'_>, unit: &Unit) -> Result<Outcome, Stop> {
+    let toy::Payload { function: name } = unit.payload()?;
+    let gate = [Check::Run(function_tests(&name))];
+    solve_behind(cx, unit, Review::No, &gate)
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Review {
     No,
     AfterTheGate,
 }
 
-fn solve_with(cx: &mut Cx<'_>, unit: &Unit, review: Review) -> Result<Outcome, Stop> {
-    let toy::Payload { function: name } = unit.payload()?;
-    let name = &name;
-    let tests = check(
+fn function_tests(name: &str) -> RunCheck {
+    check(
         "tests",
         &format!("python3 -m unittest -q {}", toy::test_module(name)),
-    );
+    )
+}
+
+fn solve_with(cx: &mut Cx<'_>, unit: &Unit, review: Review) -> Result<Outcome, Stop> {
+    let toy::Payload { function: name } = unit.payload()?;
+    let tests = function_tests(&name);
+    let mut gate = cx.scope_gate()?;
+    if gate.is_empty() {
+        gate.push(Check::may_change([toy::function_file(&name)])?);
+    }
+    gate.push(Check::Run(tests));
+    solve_behind(cx, unit, review, &gate)
+}
+
+fn solve_behind(
+    cx: &mut Cx<'_>,
+    unit: &Unit,
+    review: Review,
+    gate: &[Check],
+) -> Result<Outcome, Stop> {
+    let toy::Payload { function: name } = unit.payload()?;
+    let name = &name;
+    let tests = function_tests(name);
     let may_run = vec![tests.clone()];
-    let gate = [
-        Check::may_change([format!("src/toy/{name}.py")])?,
-        Check::Run(tests),
-    ];
-    let suite = [Check::Run(RunCheck {
-        command: vec![landing_tests_bin()],
-        ..check("written tests", "")
-    })];
+    let scoped = !cx.scope_gate()?.is_empty();
+    let suite = if scoped {
+        Vec::new()
+    } else {
+        vec![Check::Run(RunCheck {
+            command: vec![landing_tests_bin()],
+            ..check("written tests", "")
+        })]
+    };
     let workspace = cx.workspace()?;
     let inputs = cx.gather(&workspace, "inputs.md", |workspace| {
         toy::inputs_for(name, &workspace.path)
@@ -213,7 +283,7 @@ fn solve_with(cx: &mut Cx<'_>, unit: &Unit, review: Review) -> Result<Outcome, S
         if review == Review::AfterTheGate {
             continues = Some(session);
         }
-        match cx.check(&workspace, &candidate, &gate)? {
+        match cx.check(&workspace, &candidate, gate)? {
             Verdict::Pass(checked) => {
                 if review == Review::AfterTheGate {
                     match cx.review(&workspace, &candidate, &review_ask(name, unit))? {
@@ -235,7 +305,21 @@ fn solve_with(cx: &mut Cx<'_>, unit: &Unit, review: Review) -> Result<Outcome, S
                     cx.hand_off(&workspace, checked, &suite)?,
                 ));
             }
-            Verdict::Fail(findings) => feedback = failed(&findings),
+            Verdict::Fail(findings) => {
+                let shared = if scoped {
+                    shared_part(&workspace, &candidate, gate, &findings)?
+                } else {
+                    Vec::new()
+                };
+                if shared.is_empty() {
+                    feedback = failed(&findings);
+                } else {
+                    match shared_change_landed(cx, name, &candidate, &shared)? {
+                        Ok(landed) => feedback = landed,
+                        Err(outcome) => return Ok(outcome),
+                    }
+                }
+            }
             Verdict::NoVerdict { check, why } => {
                 return Ok(Outcome::HandedBack {
                     why: format!("{check} gave no verdict: {why}"),
@@ -245,6 +329,149 @@ fn solve_with(cx: &mut Cx<'_>, unit: &Unit, review: Review) -> Result<Outcome, S
     }
     Ok(Outcome::Needs {
         question: format!("{rounds} rounds did not pass the checks and the review"),
+    })
+}
+
+fn shared_part(
+    workspace: &Workspace,
+    candidate: &Candidate,
+    gate: &[Check],
+    findings: &Findings,
+) -> Result<Vec<String>, Stop> {
+    let Some(own) = gate.iter().find_map(|check| match check {
+        Check::MayChange(own) => Some(own),
+        Check::Run(_) => None,
+    }) else {
+        return Ok(Vec::new());
+    };
+    if findings.check != Check::MayChange(own.clone()).name() {
+        return Ok(Vec::new());
+    }
+    let changed = toy::changed_between(&workspace.path, &workspace.base, candidate.commit())
+        .map_err(|error| Stop::GatherFailed {
+            name: String::from("the files the candidate changed"),
+            why: error.to_string(),
+        })?;
+    let shared = MayChange::new(toy::SHARED_PATTERNS)?;
+    let outside: Vec<String> = own
+        .outside(&changed)
+        .into_iter()
+        .map(String::from)
+        .collect();
+    if outside.iter().all(|path| shared.allows(path)) {
+        Ok(outside)
+    } else {
+        Ok(Vec::new())
+    }
+}
+
+fn shared_change_landed(
+    cx: &mut Cx<'_>,
+    name: &str,
+    candidate: &Candidate,
+    files: &[String],
+) -> Result<Result<String, Outcome>, Stop> {
+    let files = files.join(" ");
+    let commit = candidate.commit();
+    let child = cx.add_unit(
+        &format!("shared change of {commit}"),
+        &NewUnit {
+            title: &format!("Change the shared code {name} needs"),
+            body: &format!(
+                "The unit writing {name} changed shared code, which its scope may not change: {files}. Make that change here instead: bring those files over from its commit with `git checkout {commit} -- {files}`, and change nothing else."
+            ),
+            kind: toy::SHARED_CHANGE,
+            ..NewUnit::default()
+        },
+    )?;
+    let woke = cx.wait_on(Wait {
+        on: vec![On::Unit(child)],
+        wake_on_stalled: true,
+        give_up_after: None,
+    })?;
+    let landed = woke.things.iter().find_map(|thing| match &thing.stands {
+        Stands::Done {
+            landed: Some(commit),
+            ..
+        } => Some(commit.clone()),
+        _ => None,
+    });
+    Ok(match landed {
+        Some(commit) => Ok(format!(
+            "\n\nThis unit may change only src/toy/{name}.py, so its change to shared code became a unit of the shared scope. {} as {commit}. Bring this tree up to date with `git fetch -q origin && git rebase -q origin/main`, which leaves only your own change, and go on from there.",
+            toy::LANDED_ON_THE_TIP
+        )),
+        None => Err(Outcome::Needs {
+            question: format!(
+                "the shared change {name} needs did not land: {}",
+                woke.things
+                    .iter()
+                    .map(ToString::to_string)
+                    .collect::<Vec<_>>()
+                    .join("; ")
+            ),
+        }),
+    })
+}
+
+fn change_shared_code(cx: &mut Cx<'_>, unit: &Unit) -> Result<Outcome, Stop> {
+    let gate = cx.scope_gate()?;
+    if gate.is_empty() {
+        return Ok(Outcome::Cant {
+            why: format!(
+                "a shared change is landed by the shared scope's lander: run the toy with {} set",
+                toy::SCOPES_ENV
+            ),
+        });
+    }
+    let workspace = cx.workspace()?;
+    let mut feedback = String::new();
+    for _ in 0..3 {
+        let ask = Ask {
+            prompt: format!(
+                "Make this change to the shared code that every function in src/toy/ reads. Change only {}.\n\n{}{feedback}",
+                toy::SHARED_PATTERNS.join(", "),
+                unit.body
+            ),
+            time_limit: SignedDuration::from_mins(15),
+            memory_max: None,
+            memory_needed: None,
+            slots: Vec::new(),
+            may_run: Vec::new(),
+            may_start: Vec::new(),
+            read_first: Vec::new(),
+            worker: None,
+            continues: None,
+            silent_after: None,
+        };
+        let candidate = match cx.session_until_settled(&workspace, &ask, 2)? {
+            Said::Done { candidate, .. } => candidate,
+            Said::Cant { why, .. } => return Ok(Outcome::Cant { why }),
+            Said::Needs { question, .. } => return Ok(Outcome::Needs { question }),
+            Said::HandsBack { why, .. } | Said::Waits { report: why, .. } => {
+                return Ok(Outcome::HandedBack { why });
+            }
+            Said::Silent => {
+                return Ok(Outcome::HandedBack {
+                    why: String::from("the session ended without submitting"),
+                });
+            }
+            Said::Lost { how } => return Ok(Outcome::HandedBack { why: how }),
+        };
+        match cx.check(&workspace, &candidate, &gate)? {
+            Verdict::Pass(checked) => {
+                return Ok(Outcome::HandedOff(cx.hand_off(&workspace, checked, &[])?));
+            }
+            Verdict::Fail(findings) => feedback = failed(&findings),
+            Verdict::NoVerdict { check, why } => {
+                return Ok(Outcome::HandedBack {
+                    why: format!("{check} gave no verdict: {why}"),
+                });
+            }
+        }
+    }
+    Ok(Outcome::Needs {
+        question: String::from("3 rounds did not pass the shared scope's checks"),
     })
 }
 

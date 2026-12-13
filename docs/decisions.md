@@ -705,3 +705,7 @@ A landing's state changes only through the landing machine, logged with each mov
 ## A unit scope's lander runs only while its scope has work
 
 A factory with one scope per character would keep dozens of landers polling an empty queue all night. So the keeper starts a unit scope's lander only while its scope has a candidate on its way to the branch, with `--until-empty`, and the lander exits once its scope is quiet. An exit with nothing left is not a death, so it never counts toward leaving a lander down. The shared lander is kept as the one lander always was. What it costs: a scope's first landing waits up to one look of the keeper, a couple of seconds, for its lander to start.
+
+## A unit's change to shared code becomes a child in the shared scope, and the unit rebases onto it
+
+Chosen by the owner. A unit's candidate never carries shared code: its lander runs only its own scope's checks, on code every scope reads. The shared part becomes a child in the shared scope, landed under every scope's checks, and the unit waits on it. The toy files it when its gate refuses only files under the shared patterns, not on `submit --outcome needs`, which asks the owner. Once the child lands, the unit's next session rebases onto the tip, as after a conflict: no harness step brings a claimed tree to the tip, and the rebase drops the shared part the tip already holds.
