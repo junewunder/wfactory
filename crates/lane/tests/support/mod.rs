@@ -78,6 +78,8 @@ pub fn exited(code: i32) -> Observed {
     ended(How::Exited { code })
 }
 
+pub type Scoped = Arc<Mutex<Vec<Result<PathBuf, String>>>>;
+
 #[derive(Debug, Clone, Default)]
 pub struct SessionPlan {
     pub git_first: Vec<Vec<String>>,
@@ -92,6 +94,8 @@ pub struct SessionPlan {
     pub submits: Vec<(Submitted, String)>,
     pub then: Vec<Observed>,
     pub output: Option<String>,
+    pub recall_first: bool,
+    pub scoped: Option<Scoped>,
 }
 
 impl SessionPlan {
@@ -453,6 +457,21 @@ fn act(plan: &SessionPlan, spec: &JobSpec, acting: &Acting<'_>) {
         var("WF_ATTEMPT").parse().unwrap(),
         var("WF_EFFECT").parse().unwrap(),
     );
+    if plan.recall_first {
+        let mut store = Store::open(db, Uuid::from_u128(STORE_ID)).unwrap();
+        tracker::Tracker::new(&mut store)
+            .recall(session.0, "recalled while its reviewer read", now)
+            .unwrap();
+    }
+    if let Some(scoped) = &plan.scoped {
+        let store = Store::open(db, Uuid::from_u128(STORE_ID)).unwrap();
+        let scope = lane::session_scope(&store, acting.state_dir, session.0, session.1, session.2);
+        scoped.lock().unwrap().push(
+            scope
+                .map(|scope| scope.workspace)
+                .map_err(|error| error.to_string()),
+        );
+    }
     let started = if plan.starts.is_empty() {
         Vec::new()
     } else {
@@ -818,15 +837,19 @@ where
 }
 
 pub fn captured<T>(work: impl FnOnce() -> T) -> (T, Capture) {
+    let capture = Capture::default();
+    let value = captured_by(&capture, work);
+    (value, capture)
+}
+
+pub fn captured_by<T>(capture: &Capture, work: impl FnOnce() -> T) -> T {
     use tracing_subscriber::layer::SubscriberExt;
     static EVERY_CALLSITE_STAYS_INTERESTING: std::sync::Once = std::sync::Once::new();
     EVERY_CALLSITE_STAYS_INTERESTING.call_once(|| {
         let _ = tracing::subscriber::set_global_default(tracing_subscriber::Registry::default());
     });
-    let capture = Capture::default();
     let subscriber = tracing_subscriber::Registry::default().with(capture.clone());
-    let value = tracing::subscriber::with_default(subscriber, work);
-    (value, capture)
+    tracing::subscriber::with_default(subscriber, work)
 }
 
 pub fn landing_checks() -> Vec<Check> {

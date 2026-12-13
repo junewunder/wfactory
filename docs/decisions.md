@@ -645,3 +645,7 @@ The design asked for a transition id alone. But questions, a run's end and a lan
 ## Status leads with what needs the owner, down to who waits on it
 
 A parent keeps waiting while a child of its is stuck, so fixing the child is the only fix needed. That works only if someone sees the stuck child, and the reader is most often an overseeing agent, not the owner. So status puts open questions and stuck units first, each with why it waits and every unit waiting on it through needs and session waits, up to the top.
+
+## A session or review the lander runs is fenced by the landing's candidate
+
+Chosen by the owner. A session's tools fenced it by its claim, so one run while landing could not submit, and a lander review could never give a verdict. Refusing `cx.session` and `cx.review` in a landing would have said so, but a review before landing is a check a factory wants. So a session's tools hold while the unit is claimed at that attempt or is landing that attempt's candidate, and work in the landing tree (`Cx::workspace_to_land`), which no lane's tidy removes. A recall ends them, as it ends the landing's new steps.

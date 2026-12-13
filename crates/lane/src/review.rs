@@ -207,7 +207,9 @@ impl Cx<'_> {
         )?;
         let changed = self.reviewer_changed(dir, &step.commit, in_flight.seq)?;
         let reviewed = if let Some(changed) = changed {
+            let trees = self.hold_tree_while_claimed()?;
             git.restore(dir, &step.commit).map_err(Error::from)?;
+            drop(trees);
             Reviewed::NoVerdict {
                 why: format!(
                     "the reviewer changed the work tree, which a review only reads, so its changes were undone:\n{changed}"
