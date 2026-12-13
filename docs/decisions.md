@@ -48,7 +48,7 @@ Carried over from wfactory 1, where it made the macOS port a second implementati
 
 ## Forgetting a job's service waits until systemd has unloaded it
 
-`forget` asked for a stop without waiting, so a lane could return while a busy user manager still listed a finished job's service. Waiting in the one call that ends a service, rather than at a lane's exit, keeps every caller (the lane, the lander, `job sweep`) from leaving one behind. The stop blocks under the call's time limit and is followed by a few short looks while systemd unloads the service, so a stop that runs longer, or a manager that never unloads it, is reported in bounded time; the stop stays queued in systemd. A sweep logs that and goes on to the other services, and sweeps the stuck one on a later pass.
+`forget` asked for a stop without waiting, so a lane could return while a busy user manager still listed a finished job's service. Waiting in the one call that ends a service, rather than at a lane's exit, covers every caller: the lane, the lander, `job sweep`. The stop blocks under the call's time limit, then a few short looks wait while systemd unloads the service. A finished job's service has nothing left to stop, so this takes milliseconds. A service whose processes outlast the time limit is reported instead: its stop carries on in systemd, and the next sweep forgets it. A sweep logs a service it could not forget and goes on to the others.
 
 ## A job's row is written before the job is started
 
