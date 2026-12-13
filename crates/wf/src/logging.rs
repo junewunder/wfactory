@@ -90,11 +90,9 @@ pub struct LogGuard {
 static DATABASE: Mutex<Option<logdb::Guard>> = Mutex::new(None);
 
 fn flush_the_log() {
-    let database = DATABASE
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .take();
-    drop(database);
+    let mut held = DATABASE.lock().unwrap_or_else(PoisonError::into_inner);
+    drop(held.take());
+    drop(held);
 }
 
 impl Drop for LogGuard {

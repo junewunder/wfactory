@@ -137,6 +137,39 @@ fn the_lander_lands_a_handed_off_candidate_and_clears_its_ref_branch_and_work_tr
 }
 
 #[test]
+fn a_landing_whose_settle_was_not_written_keeps_its_trees_and_refs_for_the_landing_that_resumes_it()
+{
+    let harness = Harness::new();
+    harness.check_ends("suite", vec![exited(0)]);
+    let id = hand_off(&harness, SessionPlan::done("hello, world"));
+    harness
+        .sql()
+        .execute_batch(
+            "CREATE TRIGGER refuse_the_settle BEFORE UPDATE OF state ON unit WHEN NEW.state = 'done'
+             BEGIN SELECT RAISE(ABORT, 'this test refuses the settle'); END;",
+        )
+        .unwrap();
+    let settled = land(&harness, Mode::Once);
+    let not_written = settled[0].wrote.as_ref().unwrap_err().to_string();
+    assert!(
+        not_written.contains("this test refuses the settle"),
+        "{not_written}"
+    );
+    assert_eq!(unit(&harness, id).state, State::Landing);
+    assert!(lane::landing_tree(&harness.state_dir, id, 1).exists());
+    assert!(ref_of(&harness, &candidate_ref(id, 1)).is_some());
+    assert!(ref_of(&harness, &format!("refs/heads/{}", harness.branch(1))).is_some());
+    harness
+        .sql()
+        .execute_batch("DROP TRIGGER refuse_the_settle")
+        .unwrap();
+    let resumed = land(&harness, Mode::Once);
+    assert_eq!(resumed[0].outcome_name(), "landed", "{resumed:?}");
+    assert_eq!(unit(&harness, id).state, State::Done);
+    assert!(!lane::landing_tree(&harness.state_dir, id, 1).exists());
+}
+
+#[test]
 fn a_landing_check_is_told_the_state_dir_unit_and_attempt_it_checks() {
     let harness = Harness::new();
     harness.check_ends("suite", vec![exited(0)]);

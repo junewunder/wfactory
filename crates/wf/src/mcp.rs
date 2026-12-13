@@ -60,6 +60,23 @@ pub struct OwnerSession {
     pub scope: OwnerScope,
     pub instructions: String,
     pub taking: Option<Taking>,
+    pub started: Vec<StartedHere>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StartedHere {
+    pub run: String,
+    pub job: jobs::JobId,
+    pub unit: os::JobName,
+}
+
+impl StartedHere {
+    fn may_still_run(&self, os: &dyn Os) -> bool {
+        !matches!(
+            os.observe(&self.unit),
+            os::Observed::Absent | os::Observed::Ended(_)
+        )
+    }
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -201,10 +218,21 @@ pub enum Ended {
     StoreMoved(store::Moved),
 }
 
-pub fn store_moved_answer(moved: store::Moved) -> String {
-    format!(
+pub fn store_moved_answer(moved: store::Moved, left_running: &[&StartedHere]) -> String {
+    let mut answer = format!(
         "Nothing was done: this factory moved to a newer build while this server ran ({moved}). This server ends now. Make the same call again; the newer build answers it."
-    )
+    );
+    if !left_running.is_empty() {
+        let jobs: Vec<String> = left_running
+            .iter()
+            .map(|started| format!("{} (job {})", started.run, started.job))
+            .collect();
+        answer.push_str(&format!(
+            " The jobs this session started keep running: {}. The server answering next cannot reach them, so it cannot report on or stop them, and each ends at its time limit.",
+            jobs.join(", ")
+        ));
+    }
+    answer
 }
 
 fn is_tool_call(message: &Value) -> bool {
@@ -224,14 +252,14 @@ impl Server<'_> {
                 continue;
             }
             let reply = match serde_json::from_str::<Value>(&line) {
-                Ok(message) if is_tool_call(&message) => match self.store.moved()? {
-                    Some(moved) => {
+                Ok(message) if is_tool_call(&message) => match self.store.moved() {
+                    Ok(Some(moved)) => {
                         let id = message.get("id").cloned().unwrap_or(Value::Null);
                         let refused = json!({
                             "jsonrpc": "2.0",
                             "id": id,
                             "result": {
-                                "content": [{ "type": "text", "text": store_moved_answer(moved) }],
+                                "content": [{ "type": "text", "text": self.store_moved_answer(moved) }],
                                 "isError": true,
                             },
                         });
@@ -239,7 +267,7 @@ impl Server<'_> {
                         output.flush()?;
                         return Ok(Ended::StoreMoved(moved));
                     }
-                    None => self.handle(&message),
+                    Ok(None) | Err(_) => self.handle(&message),
                 },
                 Ok(message) => self.handle(&message),
                 Err(error) => Some(error_reply(
@@ -256,6 +284,18 @@ impl Server<'_> {
             }
         }
         Ok(Ended::InputClosed)
+    }
+
+    fn store_moved_answer(&self, moved: store::Moved) -> String {
+        let left_running: Vec<&StartedHere> = match &self.session {
+            Served::Owner(owner) => owner
+                .started
+                .iter()
+                .filter(|started| started.may_still_run(self.os))
+                .collect(),
+            Served::Lane(_) => Vec::new(),
+        };
+        store_moved_answer(moved, &left_running)
     }
 
     pub fn stop_jobs_left_by_owner_sessions(&mut self) {
@@ -906,14 +946,43 @@ impl Server<'_> {
             }
             Served::Owner(owner) => {
                 let scope = owner.scope.clone();
-                scope
-                    .start_job(&mut self.runner(), &args.name, DEFAULT_CHECK_WAIT)
-                    .map(|started| started.in_owner_words())
+                let started = scope.start_job(&mut self.runner(), &args.name, DEFAULT_CHECK_WAIT);
+                if let Ok(lane::JobStart::Started { name, job, .. }) = &started {
+                    self.remember_started(name, *job);
+                }
+                started.map(|started| started.in_owner_words())
             }
         };
         match answer {
             Ok(text) => Answer::ok(text),
             Err(error) => Answer::refused(error.to_string()),
+        }
+    }
+
+    fn remember_started(&mut self, run: &str, job: jobs::JobId) {
+        let loaded = self
+            .store
+            .sql()
+            .map_err(jobs::Error::from)
+            .and_then(|conn| jobs::load_job(conn, job));
+        let Served::Owner(owner) = &mut self.session else {
+            return;
+        };
+        match loaded {
+            Ok(loaded) if !owner.started.iter().any(|started| started.job == job) => {
+                owner.started.push(StartedHere {
+                    run: run.to_owned(),
+                    job,
+                    unit: loaded.name,
+                });
+            }
+            Ok(_) => {}
+            Err(error) => tracing::warn!(
+                name: "mcp.started_job_not_remembered",
+                job = job.0,
+                why = %error,
+                "mcp.started_job_not_remembered"
+            ),
         }
     }
 

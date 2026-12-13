@@ -912,6 +912,7 @@ impl Factory {
             scope,
             instructions,
             taking,
+            started: Vec::new(),
         })
     }
 

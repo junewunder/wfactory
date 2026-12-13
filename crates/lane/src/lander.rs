@@ -413,8 +413,16 @@ fn settle(
         limit_ended,
         wrote,
     };
-    if !matches!(settled.ended, Err(Stop::ClaimLost)) {
-        clear_away(setup, &settled);
+    match (&settled.ended, &settled.wrote) {
+        (Err(Stop::ClaimLost), _) => {}
+        (_, Ok(_)) => clear_away(setup, &settled),
+        (_, Err(error)) => tracing::warn!(
+            name: "landing.work_tree_kept",
+            unit = unit.0,
+            path = %landing_tree(&setup.state_dir, unit, attempt).display(),
+            why = %format!("the settle was not written, so the candidate may still be landing: {error}"),
+            "landing.work_tree_kept"
+        ),
     }
     tracing::info!(
         name: "landing.ended",

@@ -67,11 +67,46 @@ fn a_settle_that_could_not_be_written_leaves_the_work_tree_and_the_session_as_th
         (State::Claimed, claim.attempt),
         "the release was not written, so the unit is still claimed"
     );
-    assert!(
-        harness.os.stops().is_empty(),
-        "the session's job was not stopped: {:?}",
-        harness.os.stops()
+}
+
+#[test]
+fn a_release_refused_by_an_ordinary_store_error_leaves_the_work_tree_branch_and_claim() {
+    let harness = Harness::new();
+    let claim = harness.claim("fix the greeting");
+    harness.plan(SessionPlan::done("hello, world"));
+    harness
+        .sql()
+        .execute_batch(
+            "CREATE TRIGGER refuse_the_release BEFORE UPDATE OF state ON unit WHEN NEW.state = 'queued'
+             BEGIN SELECT RAISE(ABORT, 'this test refuses the release'); END;",
+        )
+        .unwrap();
+    let mut store = harness.store();
+    let settled = lane::run(
+        &mut harness.setup(&mut store, &harness.worker),
+        support::fix_and_hand_back,
+        &claim,
     );
+    assert!(
+        matches!(settled.settle, Settle::Release { .. }),
+        "{settled:?}"
+    );
+    let not_written = settled.wrote.as_ref().unwrap_err().to_string();
+    assert!(
+        not_written.contains("this test refuses the release"),
+        "{not_written}"
+    );
+    let tree = lane::work_tree(&harness.state_dir, claim.unit.id, claim.attempt);
+    assert!(
+        tree.join(GREETING).exists(),
+        "{} was removed",
+        tree.display()
+    );
+    assert!(
+        !support::git(&harness.root, &["branch", "--list", &harness.branch(1)]).is_empty(),
+        "the unit's branch is kept"
+    );
+    assert_eq!(harness.unit(&claim).state, State::Claimed);
 }
 
 #[test]

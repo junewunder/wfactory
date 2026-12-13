@@ -393,7 +393,8 @@ fn a_state_dir_given_to_an_owners_session_is_the_one_it_names() {
 }
 
 #[test]
-fn an_owners_session_whose_store_moved_refuses_the_call_ends_with_75_and_leaves_its_jobs_running() {
+fn an_owners_session_whose_store_moved_refuses_the_call_names_the_jobs_it_leaves_running_and_ends_with_75()
+ {
     let checkout = Checkout::new();
     let mut mcp = checkout.mcp();
     let slow = mcp.started_job("count_slowly");
@@ -410,13 +411,19 @@ fn an_owners_session_whose_store_moved_refuses_the_call_ends_with_75_and_leaves_
         text.starts_with("Nothing was done: this factory moved to a newer build"),
         "{text}"
     );
+    assert!(
+        text.ends_with(&format!(
+            "The jobs this session started keep running: count_slowly (job {slow}). The server answering next cannot reach them, so it cannot report on or stop them, and each ends at its time limit."
+        )),
+        "{text}"
+    );
     let status = mcp.child.wait().unwrap();
     assert_eq!(status.code(), Some(75), "{status:?}");
     state.pragma_update(None, "user_version", version).unwrap();
     let left = checkout.job_state(slow);
     assert!(
         left == "running" || left == "launching",
-        "the server that replaces it picks the job up, so it is left {left}"
+        "a server ended for a moved store does not stop its jobs, as a kill does not: {left}"
     );
 }
 
