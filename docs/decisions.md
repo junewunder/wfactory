@@ -589,3 +589,7 @@ A fenced unit's branch starts where its claim is. A local branch holding commits
 ## A take in a tree still holding another unit's claim is refused
 
 A tree that took one issue is left at that unit's tip, and a second take would carry the first unit's work into the second's pull request. A take is refused while the tree's history since the factory's branch holds a claim on another key, naming the command that puts the tree at the branch's tip. Work committed before any take is still kept under the claim.
+
+## A reviewer's tool calls are logged apart from a session's
+
+A review step logs its reviewer's calls as `review.tool`, with the fields of `session.tool`, inside the step's span, and `review.ended` carries the work tree, submit command and transcript totals `session.ended` does. `wf report tools` counts a reviewer as a session of its own but lists the reviews of a kind apart from its sessions: a reviewer only reads, so counted with them it would make every session look slower to its first edit.

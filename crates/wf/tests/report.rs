@@ -487,6 +487,7 @@ fn the_json_names_every_section_and_the_text_reads_as_a_report() {
         keys,
         [
             "kind",
+            "step",
             "sessions",
             "calls",
             "calls_per_session",
@@ -515,6 +516,96 @@ fn the_json_names_every_section_and_the_text_reads_as_a_report() {
     assert!(
         !text.contains("git status"),
         "--top 1 shows one per list: {text}"
+    );
+}
+
+#[test]
+fn a_reviewers_calls_are_counted_apart_from_the_sessions_of_its_kind() {
+    let temp = tempfile::tempdir().unwrap();
+    let state_dir = temp.path();
+    wf::add_unit(state_dir, "one", "", "fix").unwrap();
+    log_sessions(
+        state_dir,
+        &[Session {
+            unit: 1,
+            attempt: 1,
+            job: 10,
+            submit: WF_SUBMIT,
+            workspace: "/w/t1",
+            calls: vec![file("Edit", "/w/t1/src/lib.rs"), bash("cargo test")],
+        }],
+    );
+    let (layer, guard) = logdb::open(
+        &state_dir.join("log.db"),
+        String::from("fixture"),
+        |error| panic!("{error}"),
+    )
+    .unwrap();
+    let submit: Vec<String> = WF_SUBMIT.iter().map(|word| (*word).to_owned()).collect();
+    tracing::subscriber::with_default(tracing_subscriber::registry().with(layer), || {
+        for job in [11, 12] {
+            lane::log_review_ended(&lane::ReviewEnded {
+                unit: tracker::UnitId(1),
+                attempt: 1,
+                effect: job,
+                reviewed: &lane::Reviewed::Pass {
+                    report: String::from("right"),
+                },
+                session: None,
+                diffed_from: None,
+                reviewer: Some(lane::Reviewer {
+                    job: jobs::JobId(job),
+                    workspace: Path::new("/w/t1"),
+                    submit_command: &submit,
+                    transcript: &lane::parse_stream_json(&stream_json(&[
+                        file("Read", "/w/t1/src/lib.rs"),
+                        bash("git diff --stat"),
+                        bash("/usr/local/bin/wf submit --outcome pass --report right"),
+                    ])),
+                }),
+            });
+        }
+    });
+    drop(guard);
+    let all = report(state_dir, &[]);
+    let kinds: Vec<(&str, &str, u64, u64)> = all["kinds"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|kind| {
+            (
+                kind["kind"].as_str().unwrap(),
+                kind["step"].as_str().unwrap(),
+                kind["sessions"].as_u64().unwrap(),
+                kind["calls"].as_u64().unwrap(),
+            )
+        })
+        .collect();
+    assert_eq!(kinds, [("fix", "session", 1, 2), ("fix", "review", 2, 6)]);
+    let reviews = &all["kinds"][1];
+    assert_eq!(
+        shapes(&reviews["commands"]),
+        [(String::from("git diff --stat"), 2, 2)],
+        "the reviewer's submit is not a recurring command"
+    );
+    assert_eq!(
+        shapes(&reviews["reads"]),
+        [(String::from("src/lib.rs"), 2, 2)]
+    );
+    let output = Command::new(env!("CARGO_BIN_EXE_wf"))
+        .args(["report", "tools"])
+        .env("WF_STATE_DIR", state_dir)
+        .output()
+        .unwrap();
+    let text = String::from_utf8(output.stdout).unwrap();
+    assert!(
+        text.contains("reviews of kind fix: 2 reviews, 6 tool calls, per review median 3, p90 3"),
+        "{text}"
+    );
+    assert_eq!(
+        text.matches("calls before the first edit").count(),
+        1,
+        "a reviewer never edits, so only sessions get that line: {text}"
     );
 }
 
