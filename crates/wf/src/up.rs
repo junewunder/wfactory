@@ -5,13 +5,11 @@ use std::str::FromStr;
 use jiff::civil::{DateTime, Time};
 use jiff::tz::TimeZone;
 use jiff::{SignedDuration, Timestamp};
-use lane::{Keeper, Kept, Member};
-use machines::unit::State;
+use lane::{Keeper, Kept};
 use os::{Installed, JobName, Lingering, Os, Service};
 use serde::Serialize;
 use store::Store;
-use strum::IntoEnumIterator;
-use tracker::{Run, Runs, Tracker};
+use tracker::Run;
 
 use crate::output::Render;
 
@@ -189,7 +187,7 @@ impl Render for UpLine {
     }
 }
 
-fn describe(run: &Run) -> String {
+pub(crate) fn describe(run: &Run) -> String {
     let lanes = match run.lanes {
         1 => String::from("1 lane"),
         n => format!("{n} lanes"),
@@ -275,229 +273,6 @@ impl Render for DownLine {
             )
         }
     }
-}
-
-#[derive(Debug, Serialize)]
-pub struct LaneLine {
-    pub lane: String,
-    pub running: bool,
-    pub job: Option<String>,
-    pub unit: Option<i64>,
-    pub attempt: Option<u32>,
-    pub step: Option<String>,
-    pub since: Option<Timestamp>,
-    pub left_down: Option<String>,
-}
-
-#[derive(Debug, Serialize)]
-pub struct OwnersLine {
-    pub session: String,
-    pub unit: i64,
-    pub title: String,
-    pub attempt: u32,
-    pub step: Option<String>,
-    pub since: Option<Timestamp>,
-    pub held_until: Option<Timestamp>,
-}
-
-#[derive(Debug, Serialize)]
-pub struct Status {
-    pub run: Option<Run>,
-    pub lanes: Vec<LaneLine>,
-    pub lander: Option<LaneLine>,
-    pub owners: Vec<OwnersLine>,
-    pub counts: BTreeMap<String, u32>,
-}
-
-fn clock_time(at: Timestamp) -> String {
-    at.to_zoned_datetime(TimeZone::system())
-        .strftime("%H:%M:%S")
-        .to_string()
-}
-
-impl Render for Status {
-    fn human(&self) -> String {
-        let mut text = match &self.run {
-            Some(run) => format!("run {}: {}\n", run.id, describe(run)),
-            None => String::from("no run is open\n"),
-        };
-        for line in self.lanes.iter().chain(&self.lander) {
-            let state = if line.running { "running" } else { "down" };
-            text.push_str(&format!("  {}: {state}", line.lane));
-            if let (Some(unit), Some(attempt)) = (line.unit, line.attempt) {
-                text.push_str(&format!(", unit {unit} at attempt {attempt}"));
-            }
-            if let Some(step) = &line.step {
-                text.push_str(&format!(", {step}"));
-            }
-            if let Some(since) = line.since {
-                text.push_str(&format!(" since {}", clock_time(since)));
-            }
-            if let Some(why) = &line.left_down {
-                text.push_str(&format!(", left down: {why}"));
-            }
-            text.push('\n');
-        }
-        for line in &self.owners {
-            text.push_str(&format!(
-                "  the owner's session {}: unit {} ({}) at attempt {}",
-                line.session, line.unit, line.title, line.attempt
-            ));
-            if let Some(step) = &line.step {
-                text.push_str(&format!(", {step}"));
-            }
-            if let Some(since) = line.since {
-                text.push_str(&format!(" since {}", clock_time(since)));
-            }
-            if let Some(until) = line.held_until {
-                text.push_str(&format!(
-                    ", held until {}",
-                    until
-                        .to_zoned_datetime(TimeZone::system())
-                        .strftime("%Y-%m-%d %H:%M")
-                ));
-            }
-            text.push('\n');
-        }
-        let counts: Vec<String> = self
-            .counts
-            .iter()
-            .filter(|(_, count)| **count > 0)
-            .map(|(state, count)| format!("{count} {state}"))
-            .collect();
-        text.push_str(&format!(
-            "units: {}\n",
-            if counts.is_empty() {
-                String::from("none")
-            } else {
-                counts.join(", ")
-            }
-        ));
-        text
-    }
-}
-
-pub fn status(store: &mut Store, os: &dyn Os, now: Timestamp) -> anyhow::Result<Status> {
-    let run = Runs::new(store).open_run()?;
-    let mut counts: BTreeMap<String, u32> =
-        State::iter().map(|state| (state.to_string(), 0)).collect();
-    for unit in Tracker::new(store).list(None)? {
-        *counts.entry(unit.state.to_string()).or_default() += 1;
-    }
-    let mut owners = Vec::new();
-    for unit in Tracker::new(store).list(Some(State::Claimed))? {
-        let Some(holder) = unit
-            .holder
-            .clone()
-            .filter(|holder| lane::held_by_a_session(holder))
-        else {
-            continue;
-        };
-        let step = current_step(store, unit.id.0, unit.attempt)?;
-        owners.push(OwnersLine {
-            session: holder,
-            unit: unit.id.0,
-            title: unit.title.clone(),
-            attempt: unit.attempt,
-            since: step.as_ref().map(|(_, since)| *since),
-            step: step.map(|(kind, _)| kind),
-            held_until: unit.lease_until,
-        });
-    }
-    let Some(run) = run else {
-        return Ok(Status {
-            run: None,
-            lanes: Vec::new(),
-            lander: None,
-            owners,
-            counts,
-        });
-    };
-    let mut jobs = jobs::Jobs::new(store, os);
-    let prefix = lane::MemberTag::of_run(run.id);
-    let mut latest: BTreeMap<Member, jobs::Job> = BTreeMap::new();
-    for job in jobs.list(None)? {
-        if let Some(tag) = job.tag.as_deref().and_then(lane::MemberTag::parse)
-            && job
-                .tag
-                .as_deref()
-                .is_some_and(|tag| tag.starts_with(&prefix))
-        {
-            let job = if job.state.is_final() {
-                job
-            } else {
-                jobs.observe(job.id, now)?
-            };
-            latest.insert(tag.member, job);
-        }
-    }
-    let claimed = Tracker::new(store).list(Some(State::Claimed))?;
-    let mut members: Vec<Member> = (1..=run.lanes).map(Member::Lane).collect();
-    members.extend(
-        latest
-            .keys()
-            .copied()
-            .filter(|member| *member != Member::Lander),
-    );
-    members.sort_unstable();
-    members.dedup();
-    let line = |member: Member| -> anyhow::Result<LaneLine> {
-        let job = latest.get(&member);
-        let holder = member.to_string();
-        let held = claimed
-            .iter()
-            .find(|unit| unit.holder.as_deref() == Some(holder.as_str()));
-        let step = match held {
-            Some(unit) => current_step(store, unit.id.0, unit.attempt)?,
-            None => None,
-        };
-        Ok(LaneLine {
-            lane: holder,
-            running: job.is_some_and(|job| !job.state.is_final()),
-            job: job.map(|job| job.name.to_string()),
-            unit: held.map(|unit| unit.id.0),
-            attempt: held.map(|unit| unit.attempt),
-            since: step.as_ref().map(|(_, since)| *since),
-            step: step.map(|(kind, _)| kind),
-            left_down: run
-                .left_down
-                .get(&member.seat())
-                .map(|down| down.why.clone()),
-        })
-    };
-    let lanes = members
-        .into_iter()
-        .map(line)
-        .collect::<anyhow::Result<Vec<_>>>()?;
-    let lander = Some(line(Member::Lander)?);
-    Ok(Status {
-        run: Some(run),
-        lanes,
-        lander,
-        owners,
-        counts,
-    })
-}
-
-use machines::Machine;
-
-fn current_step(
-    store: &Store,
-    unit: i64,
-    attempt: u32,
-) -> anyhow::Result<Option<(String, Timestamp)>> {
-    let found: Option<(String, i64)> = store
-        .sql()
-        .prepare(
-            "SELECT kind, started_at FROM effect WHERE unit = ?1 AND attempt = ?2 ORDER BY seq DESC LIMIT 1",
-        )?
-        .query_map([unit, i64::from(attempt)], |row| Ok((row.get(0)?, row.get(1)?)))?
-        .next()
-        .transpose()?;
-    Ok(match found {
-        Some((kind, at)) => Some((kind, Timestamp::from_millisecond(at)?)),
-        None => None,
-    })
 }
 
 pub fn keep(

@@ -55,6 +55,7 @@ pub struct Factory {
     kinds: Vec<lane::LaneKind>,
     gh: lane::Gh,
     pull_requests_every: Option<SignedDuration>,
+    news_tiers: BTreeMap<tracker::NewsKind, tracker::Tier>,
 }
 
 impl Factory {
@@ -87,6 +88,7 @@ impl Factory {
             kinds: Vec::new(),
             gh: lane::Gh::default(),
             pull_requests_every: None,
+            news_tiers: BTreeMap::new(),
         }
     }
 
@@ -101,6 +103,11 @@ impl Factory {
 
     pub fn pause_below(mut self, percent_left: u32) -> Factory {
         self.pause_below = percent_left;
+        self
+    }
+
+    pub fn news_tier(mut self, kind: tracker::NewsKind, tier: tracker::Tier) -> Factory {
+        self.news_tiers.insert(kind, tier);
         self
     }
 
@@ -326,13 +333,49 @@ impl Factory {
                     self.down(args, state_dir, clock, out)
                 })
             }
-            FactoryCommand::Status => crate::run(&cli.global, "status", |state_dir, clock, out| {
-                std::fs::create_dir_all(state_dir)?;
-                let mut store = open_store(state_dir, clock())?;
-                let os = crate::up::systemd();
-                out.show(&crate::up::status(&mut store, &os, clock())?)?;
-                Ok(ExitCode::SUCCESS)
-            }),
+            FactoryCommand::Status(args) => {
+                crate::run(&cli.global, "status", |state_dir, clock, out| {
+                    std::fs::create_dir_all(state_dir)?;
+                    let now = clock();
+                    let mut store = open_store(state_dir, now)?;
+                    let os = crate::up::systemd();
+                    let since = args
+                        .since
+                        .map(|since| since.at(now, &jiff::tz::TimeZone::system()))
+                        .transpose()
+                        .map_err(anyhow::Error::msg)?;
+                    let usage = lane::usage_file()
+                        .and_then(|file| crate::usage::shown(&file, self.pause_below, now).paused);
+                    out.show(&crate::status::status(&mut store, &os, now, since, usage)?)?;
+                    Ok(ExitCode::SUCCESS)
+                })
+            }
+            FactoryCommand::News(args) => {
+                crate::run(&cli.global, "news", |state_dir, clock, out| {
+                    std::fs::create_dir_all(state_dir)?;
+                    let now = clock();
+                    let mut store = open_store(state_dir, now)?;
+                    let after = match args.after {
+                        Some(after) => after,
+                        None => match tracker::Runs::new(&mut store).open_run()? {
+                            Some(run) => tracker::Cursor::before(store.sql(), run.started_at)?,
+                            None => tracker::Cursor::START,
+                        },
+                    };
+                    let shown = match args.wait {
+                        Some(wait) => crate::status::wait_for_news(
+                            &store,
+                            after,
+                            wait,
+                            &SystemClock,
+                            &self.news_tiers,
+                        )?,
+                        None => crate::status::read_news(&store, after, now, &self.news_tiers)?,
+                    };
+                    out.show(&shown)?;
+                    Ok(ExitCode::SUCCESS)
+                })
+            }
             FactoryCommand::Usage => crate::run(&cli.global, "usage", |_, clock, out| {
                 let file = lane::usage_file().context(
                     "the usage file is under HOME, which is not set: set HOME or WF_USAGE_FILE",

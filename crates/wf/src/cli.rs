@@ -63,9 +63,15 @@ pub enum FactoryCommand {
     )]
     Down(DownArgs),
     #[command(
-        about = "Show the open run: each lane with the unit and step it is on and since when, the lander, and how many units are in each state"
+        about = "Show how the factory is doing: what waits on the owner, whether the branch is broken, what runs, what waits and on what, and what landed",
+        after_help = "In this order: open questions, each with every unit waiting on it up to the top; stuck units, each with why it is stuck and every unit waiting on it up to the top; the commit since which the branch is broken and the checks that fail there; the open run, each lane with the unit and step it is on and since when, the lander and the owner's sessions; queued units waiting on a need, units whose session waits and on what, and a pause for usage; the units landed since --since; and how many units are in each state. A job waiting for memory or a slot is not in the state, so it is not shown here; the log has it as job.waits_for_room.\n\nWith --json it prints one object with the fields needs_the_owner, broken_branch, run, lanes, lander, owner_sessions, waits, landed and counts."
     )]
-    Status,
+    Status(StatusArgs),
+    #[command(
+        about = "Show what happened since a cursor, in two tiers, and with --wait block until something wakes whoever reads it",
+        after_help = "Wake: a question asked (told once, with how many units wait on it), a unit stuck, the branch broken, a lane left down, the run ended, and every unit left waiting on the owner. Summary: units landed, finished, refused or handed back, the branch mended, a session the usage limit ended, and a wait over 30 minutes. A factory can move a kind to the other tier. News is read from the state, never the log, so the same cursor gives the same news.\n\nThe last line, or the cursor field with --json, is the cursor to pass to the next news --after. With --json it prints one object with the fields after, cursor, woke and items; each item has kind, tier, at and says, and unit, title, question, waiting, run, lane and commit where they apply."
+    )]
+    News(NewsArgs),
     #[command(
         about = "Show the plan's usage as this machine last read it, and whether lanes are paused for it",
         after_help = "Sessions report the share of the plan's 5-hour window and week they have used, and when each resets. Every factory on the machine keeps the newest reading of each window in one file, ~/.local/state/wf/usage.json (WF_USAGE_FILE sets another). A lane claims nothing while less of the 5-hour window is left than the factory's pause_below (8% unless set), and picks up at the reset; it reads the file again each minute, so a fresher reading from another factory's session can end the pause early. The week is shown, never acted on, unless the plan refuses sessions for it. A session the usage limit ended does not count as an attempt: its work is kept on the unit's branch and the unit goes back to the queue. When no reading says when the limit resets, lanes wait 30 minutes."
@@ -124,6 +130,25 @@ pub struct UpArgs {
     pub only: Vec<String>,
     #[arg(long, value_parser = crate::up::parse_grace, help = "How long sessions still running at the stop time get to finish before they are stopped, such as 20m or 0s; 20m for a new run, and an open run keeps its own unless its stop time has passed")]
     pub grace: Option<SignedDuration>,
+}
+
+#[derive(Debug, Args)]
+pub struct StatusArgs {
+    #[arg(long, value_parser = crate::status::parse_since, help = "Show what landed since this time: a date and time such as 2026-12-10T07:30, or a length such as 8h for that long ago; the open run's start, or the last run's, unless given")]
+    pub since: Option<crate::status::Since>,
+}
+
+#[derive(Debug, Args)]
+pub struct NewsArgs {
+    #[arg(long, value_parser = parse_cursor, help = "The cursor the last news printed; news since the open run's start, or since the beginning with no run open, unless given")]
+    pub after: Option<tracker::Cursor>,
+    #[arg(long, value_parser = crate::status::parse_wait, help = "Block up to this long, such as 30m, until something in the wake tier happens; return at once if something already has")]
+    pub wait: Option<SignedDuration>,
+}
+
+fn parse_cursor(text: &str) -> Result<tracker::Cursor, String> {
+    text.parse()
+        .map_err(|error: tracker::Error| error.to_string())
 }
 
 #[derive(Debug, Args)]

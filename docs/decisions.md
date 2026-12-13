@@ -601,3 +601,19 @@ A fenced unit's branch starts where its claim is. A local branch holding commits
 ## A take in a tree still holding another unit's claim is refused
 
 A tree that took one issue is left at that unit's tip, and a second take would carry the first unit's work into the second's pull request. A take is refused while the tree's history since the factory's branch holds a claim on another key, naming the command that puts the tree at the branch's tip. Work committed before any take is still kept under the claim.
+
+## News is read from the state, not the log
+
+`news` reads the transition table, questions, runs, lanes left down, attempts not counted and check verdicts. The log is for reading and can be deleted, and wfactory 1, which unparked units from log lines, parked a unit again when a merge dropped one. So news answers the same for the same cursor, and nothing the overseer acts on is lost with the log.
+
+## A question is told once, however many units wait on it
+
+Its one item says how many units wait on it, counted up to the top. In wfactory 1 (lesson 36) one question woke the overseer once per lane that met it.
+
+## The news cursor carries a transition id, a question id and a time
+
+The design asked for a transition id alone. But questions, a run's end, a lane left down and an attempt the usage limit ended are written outside the transition table, and nothing writes a transition after a run closes. With a transition id alone such news is told on every read, or held back until a transition that never comes. So the cursor is three numbers, each read in the same pass as the news: the newest transition id, the newest question id, and the newest time among those other rows. A row written with an older time after a read passed it is missed, which takes two writers' clocks disagreeing by more than a transaction.
+
+## Status leads with what needs the owner, down to who waits on it
+
+A parent keeps waiting while a child of its is stuck, so fixing the child is the only fix needed. That works only if someone sees the stuck child, and the reader is most often an overseeing agent, not the owner. So status puts open questions and stuck units first, each with why it waits and every unit waiting on it through needs and session waits, up to the top.

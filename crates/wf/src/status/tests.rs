@@ -1,0 +1,370 @@
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use jiff::{SignedDuration, Timestamp};
+use lane::{Clock, VirtualClock};
+use serde_json::json;
+use store::Store;
+use tracker::{
+    Cursor, HandOff, NewQuestion, NewUnit, NewsKind, On, Only, QuestionRef, Runs, StopTime, Tier,
+    Tracker, UnitId, Up, WaitInput,
+};
+use uuid::Uuid;
+
+use super::{NEWS_POLL, read_news, status, wait_for_news};
+use crate::usage::PausedLine;
+
+const TTL: SignedDuration = SignedDuration::from_hours(2);
+const WAIT: SignedDuration = SignedDuration::from_mins(1);
+
+fn at(second: i64) -> Timestamp {
+    Timestamp::from_second(1_800_000_000 + second).unwrap()
+}
+
+struct Db {
+    _dir: tempfile::TempDir,
+    path: PathBuf,
+}
+
+impl Db {
+    fn new() -> Db {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("state.db");
+        Db { _dir: dir, path }
+    }
+
+    fn store(&self) -> Store {
+        open(&self.path)
+    }
+}
+
+fn open(path: &Path) -> Store {
+    Store::open(path, Uuid::from_u128(1)).unwrap()
+}
+
+fn add(store: &mut Store, title: &str, needs: &[On], second: i64) -> UnitId {
+    Tracker::new(store)
+        .add_unit(
+            &NewUnit {
+                title,
+                body: "",
+                kind: "unit",
+                needs,
+                starts_from: None,
+                ..NewUnit::default()
+            },
+            at(second),
+        )
+        .unwrap()
+}
+
+fn claim(store: &mut Store, second: i64) -> tracker::Claim {
+    match Tracker::new(store)
+        .claim("lane-1", TTL, at(second))
+        .unwrap()
+    {
+        Ok(claim) => claim,
+        Err(wait) => panic!("nothing to claim: {wait}"),
+    }
+}
+
+fn ask(store: &mut Store, name: &str, title: &str, second: i64) -> On {
+    Tracker::new(store)
+        .add_question(
+            &NewQuestion {
+                title,
+                name: Some(name),
+                ..NewQuestion::default()
+            },
+            at(second),
+        )
+        .unwrap();
+    On::Question(QuestionRef::Name(name.to_owned()))
+}
+
+fn up(store: &mut Store, second: i64) -> tracker::Run {
+    Runs::new(store)
+        .up(
+            &Up {
+                lanes: Some(1),
+                until: StopTime::Keep,
+                only: Only::Keep,
+                kinds: None,
+                grace: None,
+            },
+            at(second),
+        )
+        .unwrap()
+        .run
+}
+
+fn stick(store: &mut Store, title: &str, second: i64) -> UnitId {
+    let id = add(store, title, &[], second);
+    let claimed = claim(store, second);
+    assert_eq!(claimed.unit.id, id);
+    Tracker::new(store)
+        .escalate(id, claimed.attempt, "the grammar is ambiguous", at(second))
+        .unwrap();
+    id
+}
+
+fn break_the_branch(store: &mut Store, second: i64) -> UnitId {
+    let id = add(store, "meet a broken branch", &[], second);
+    let claimed = claim(store, second);
+    assert_eq!(claimed.unit.id, id);
+    let mut tracker = Tracker::new(store);
+    let (_, candidate) = tracker
+        .hand_off(
+            id,
+            claimed.attempt,
+            &HandOff {
+                commit: String::from("c1"),
+                base: String::from("t0"),
+                checked: json!({ "commit": "c1", "checks": ["tests"] }),
+                checks: json!([{ "name": "tests" }]),
+            },
+            at(second),
+        )
+        .unwrap();
+    tracker.take(at(second), None).unwrap().unwrap();
+    let sql = store.sql();
+    sql.execute(
+        "INSERT INTO effect (unit, attempt, seq, kind, input, started_at)
+         VALUES (?1, ?2, 100, 'check', '{\"name\":\"tests\",\"commit\":\"t1\"}', ?3)",
+        rusqlite::params![id.0, claimed.attempt, at(second).as_millisecond()],
+    )
+    .unwrap();
+    sql.execute(
+        "UPDATE effect SET result = '{\"check\":\"tests\",\"verdict\":\"fail\"}', ended_at = started_at
+         WHERE unit = ?1 AND seq = 100",
+        rusqlite::params![id.0],
+    )
+    .unwrap();
+    Tracker::new(store)
+        .put_back_on_broken_base(id, candidate, "t1", "tests fails at t1 too", at(second))
+        .unwrap();
+    id
+}
+
+fn land(store: &mut Store, title: &str, second: i64) -> UnitId {
+    let id = add(store, title, &[], second);
+    let claimed = claim(store, second);
+    assert_eq!(claimed.unit.id, id);
+    let mut tracker = Tracker::new(store);
+    let (_, candidate) = tracker
+        .hand_off(
+            id,
+            claimed.attempt,
+            &HandOff {
+                commit: String::from("c2"),
+                base: String::from("t0"),
+                checked: json!({ "commit": "c2", "checks": ["tests"] }),
+                checks: json!([{ "name": "tests" }]),
+            },
+            at(second),
+        )
+        .unwrap();
+    let taken = tracker.take(at(second), None).unwrap().unwrap();
+    assert_eq!(taken.unit.id, id);
+    tracker.land(id, candidate, "abc123", at(second)).unwrap();
+    id
+}
+
+fn wait_in_session(store: &mut Store, title: &str, on: Vec<On>, second: i64) -> UnitId {
+    let id = add(store, title, &[], second);
+    let claimed = claim(store, second);
+    assert_eq!(claimed.unit.id, id);
+    let on = tracker::resolve_wait(store.sql(), &on).unwrap();
+    let input = serde_json::to_string(&WaitInput {
+        on,
+        wake_on_stalled: false,
+        give_up_after: None,
+    })
+    .unwrap();
+    store
+        .sql()
+        .execute(
+            "INSERT INTO effect (unit, attempt, seq, kind, input, started_at) VALUES (?1, ?2, 0, 'wait', ?3, ?4)",
+            rusqlite::params![claimed.unit.id.0, claimed.attempt, input, at(second).as_millisecond()],
+        )
+        .unwrap();
+    Tracker::new(store)
+        .suspend(claimed.unit.id, claimed.attempt, "waits", at(second))
+        .unwrap();
+    claimed.unit.id
+}
+
+fn holds_a_claim(store: &mut Store, second: i64) {
+    add(store, "keep a lane busy", &[], second);
+    claim(store, second);
+}
+
+fn snapshot(name: &str, value: &serde_json::Value) {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/snapshots")
+        .join(format!("{name}.json"));
+    let shown = format!("{}\n", serde_json::to_string_pretty(value).unwrap());
+    if std::env::var_os("WF_UPDATE_SNAPSHOTS").is_some() {
+        std::fs::write(&path, &shown).unwrap();
+    }
+    let held = std::fs::read_to_string(&path).unwrap_or_default();
+    assert!(
+        held == shown,
+        "the --json shape of {name} changed from {}; an overseeing agent parses it, so change it on purpose: rerun with WF_UPDATE_SNAPSHOTS=1 to write the new shape and review the diff\n{shown}",
+        path.display()
+    );
+}
+
+#[test]
+fn status_json_keeps_its_documented_shape() {
+    let db = Db::new();
+    let mut store = db.store();
+    up(&mut store, 0);
+    let key = ask(&mut store, "deploy-key", "Which deploy key?", 1);
+    add(&mut store, "deploy staging", std::slice::from_ref(&key), 2);
+    let stuck = stick(&mut store, "fix the parser", 3);
+    let needs = add(&mut store, "use the parser", &[On::Unit(stuck)], 4);
+    wait_in_session(&mut store, "ship the release", vec![On::Unit(needs)], 5);
+    break_the_branch(&mut store, 6);
+    land(&mut store, "land me", 7);
+    wait_in_session(
+        &mut store,
+        "deploy production",
+        vec![key, On::Time(at(3600))],
+        8,
+    );
+    let shown = status(
+        &mut store,
+        &os::Scripted::new(),
+        at(9),
+        None,
+        Some(PausedLine {
+            until: at(600),
+            why: String::from("5% of the 5-hour window is left, under the 8% the lanes keep"),
+        }),
+    )
+    .unwrap();
+    assert_eq!(shown.needs_the_owner.stuck[0].waiting, 2);
+    assert_eq!(shown.needs_the_owner.questions[0].waiting, 2);
+    assert_eq!(shown.broken_branch[0].failing, ["tests"]);
+    snapshot("status", &serde_json::to_value(&shown).unwrap());
+}
+
+#[test]
+fn news_json_keeps_its_documented_shape() {
+    let db = Db::new();
+    let mut store = db.store();
+    let run = up(&mut store, 0);
+    let key = ask(&mut store, "deploy-key", "Which deploy key?", 1);
+    add(&mut store, "deploy staging", &[key], 2);
+    stick(&mut store, "fix the parser", 3);
+    break_the_branch(&mut store, 4);
+    land(&mut store, "land me", 5);
+    Runs::new(&mut store)
+        .leave_down(run.id, 1, "it died twice in ten minutes", at(6))
+        .unwrap();
+    let shown = read_news(&store, Cursor::START, at(7), &BTreeMap::new()).unwrap();
+    assert!(shown.woke);
+    snapshot("news", &serde_json::to_value(&shown).unwrap());
+}
+
+type Change = fn(&mut Store);
+
+fn waited(change: Change, tiers: &BTreeMap<NewsKind, Tier>) -> (super::NewsShown, SignedDuration) {
+    let db = Db::new();
+    let mut store = db.store();
+    up(&mut store, 0);
+    holds_a_claim(&mut store, 1);
+    let after = Cursor::now(store.sql(), Cursor::START).unwrap();
+    let clock = Arc::new(VirtualClock::new(at(10)));
+    let path = db.path.clone();
+    let changed = std::sync::Mutex::new(false);
+    clock.on_sleep(move |_| {
+        let mut done = changed.lock().unwrap();
+        if !*done {
+            change(&mut open(&path));
+            *done = true;
+        }
+    });
+    let shown = wait_for_news(&store, after, WAIT, clock.as_ref(), tiers).unwrap();
+    (shown, clock.now().duration_since(at(10)))
+}
+
+#[test]
+fn each_wake_kind_ends_a_wait_at_the_next_look() {
+    let wakes: [(NewsKind, Change); 6] = [
+        (NewsKind::QuestionAsked, |store| {
+            ask(store, "which", "Which way?", 20);
+        }),
+        (NewsKind::UnitStuck, |store| {
+            stick(store, "fix the parser", 20);
+        }),
+        (NewsKind::BranchBroken, |store| {
+            break_the_branch(store, 20);
+        }),
+        (NewsKind::LaneLeftDown, |store| {
+            let run = Runs::new(store).open_run().unwrap().unwrap();
+            Runs::new(store)
+                .leave_down(run.id, 1, "it died twice", at(20))
+                .unwrap();
+        }),
+        (NewsKind::RunEnded, |store| {
+            let down = Runs::new(store).down(true, at(20)).unwrap();
+            assert!(Runs::new(store).close(&down, at(20)).unwrap());
+        }),
+        (NewsKind::AllWaitOnTheOwner, |store| {
+            let key = ask(store, "which", "Which way?", 20);
+            add(store, "deploy staging", &[key], 20);
+            let held = Tracker::new(store)
+                .list(Some(machines::unit::State::Claimed))
+                .unwrap();
+            Tracker::new(store)
+                .escalate(held[0].id, held[0].attempt, "needs the owner", at(20))
+                .unwrap();
+        }),
+    ];
+    for (kind, change) in wakes {
+        let (shown, took) = waited(change, &BTreeMap::new());
+        assert!(shown.woke, "{kind} did not wake: {:?}", shown.items);
+        assert!(
+            shown
+                .items
+                .iter()
+                .any(|item| item.item.kind == kind && item.tier == Tier::Wake),
+            "{kind} is not among {:?}",
+            shown.items
+        );
+        assert_eq!(took, NEWS_POLL, "{kind} woke the wait at the look after it");
+    }
+}
+
+fn finish_the_claimed_unit(store: &mut Store) {
+    add(store, "another unit", &[], 20);
+    let held = Tracker::new(store)
+        .list(Some(machines::unit::State::Claimed))
+        .unwrap();
+    Tracker::new(store)
+        .finish(held[0].id, held[0].attempt, "nothing to change", at(20))
+        .unwrap();
+}
+
+#[test]
+fn a_summary_kind_does_not_end_a_wait_unless_the_factory_moves_it_to_wake() {
+    let (shown, took) = waited(finish_the_claimed_unit, &BTreeMap::new());
+    assert!(!shown.woke, "{:?}", shown.items);
+    assert_eq!(took, WAIT, "the wait ran its whole length");
+    assert_eq!(
+        shown
+            .items
+            .iter()
+            .map(|item| (item.item.kind, item.tier))
+            .collect::<Vec<_>>(),
+        [(NewsKind::Finished, Tier::Summary)],
+        "the summary is still returned when the wait ends"
+    );
+    let tiers = BTreeMap::from([(NewsKind::Finished, Tier::Wake)]);
+    let (shown, took) = waited(finish_the_claimed_unit, &tiers);
+    assert!(shown.woke);
+    assert_eq!(took, NEWS_POLL);
+}
