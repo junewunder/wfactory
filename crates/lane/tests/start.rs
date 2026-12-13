@@ -280,6 +280,7 @@ fn a_started_job_carries_its_limit_to_the_os_which_stops_it_there_and_it_reads_a
         support::starts_of(&harness, "score")[0].time_limit,
         Some(std::time::Duration::from_secs(300))
     );
+    harness.clock.advance(SignedDuration::from_mins(5));
     work(&harness, Mode::Once);
     let job = job_named(&harness, "score");
     assert!(

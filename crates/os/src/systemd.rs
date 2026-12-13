@@ -7,11 +7,14 @@ use crate::promised::{
     ADMISSION_LOCK, ADMISSION_WAIT, JOB_PREFIX, MEMORY_NEEDED_ENV, PROMISED_PROPERTIES, SLOTS_ENV,
     parse_promised, runtime_dir,
 };
-use crate::run::{Ran, run};
-use crate::show::{HELD_PROPERTY, SHOWN_PROPERTIES, parse_held, parse_show};
+use crate::run::{Ran, RunError, run};
+use crate::show::{
+    HELD_PROPERTY, SHOWN_PROPERTIES, STOP_TIMEOUT_PROPERTY, parse_held, parse_show,
+    parse_stop_timeout,
+};
 use crate::{
-    Admission, InstallError, Installed, JobName, JobSpec, Lingering, Memory, Observed, Os,
-    Promised, Service, StartError, Unreachable, systemd_unit_text,
+    Admission, ForgetError, InstallError, Installed, JobName, JobSpec, Lingering, Memory, Observed,
+    Os, Promised, Service, StartError, Unreachable, systemd_unit_text,
 };
 
 pub const DEFAULT_LIMIT: Duration = Duration::from_secs(5);
@@ -114,10 +117,49 @@ impl Systemd {
     }
 
     fn systemctl(&self, args: &[&str], unit: &str) -> Result<Ran, Unreachable> {
+        self.systemctl_within(args, unit, self.limit)
+            .map_err(|error| Unreachable { why: error.why() })
+    }
+
+    fn systemctl_within(
+        &self,
+        args: &[&str],
+        unit: &str,
+        limit: Duration,
+    ) -> Result<Ran, RunError> {
         let mut all: Vec<OsString> = vec![OsString::from("--user")];
         all.extend(args.iter().map(OsString::from));
         all.push(OsString::from(unit));
-        run(&self.systemctl, &all, self.limit).map_err(|why| Unreachable { why })
+        run(&self.systemctl, &all, limit)
+    }
+
+    fn forget_call(
+        &self,
+        args: &[&str],
+        name: &JobName,
+        limit: Duration,
+    ) -> Result<(), ForgetError> {
+        let unit = name.systemd_unit();
+        let ran = self.systemctl_within(args, &unit, limit)?;
+        if ran.succeeded() || ran.stderr.contains(NOT_LOADED) {
+            Ok(())
+        } else {
+            Err(ForgetError::Failed {
+                why: refusal(&format!("systemctl {} {unit}", args.join(" ")), &ran),
+            })
+        }
+    }
+
+    fn stop_timeout_of(&self, name: &JobName) -> Result<Duration, ForgetError> {
+        let unit = name.systemd_unit();
+        let ran =
+            self.systemctl_within(&["show", "-p", STOP_TIMEOUT_PROPERTY], &unit, self.limit)?;
+        if !ran.succeeded() {
+            return Err(ForgetError::Failed {
+                why: refusal(&format!("systemctl show {unit}"), &ran),
+            });
+        }
+        Ok(parse_stop_timeout(&ran.stdout).unwrap_or(self.limit))
     }
 
     fn unit_call(&self, args: &[&str], name: &JobName) -> Result<(), Unreachable> {
@@ -132,13 +174,13 @@ impl Systemd {
         }
     }
 
-    fn until_unloaded(&self, name: &JobName) -> Result<(), Unreachable> {
+    fn until_unloaded(&self, name: &JobName) -> Result<(), ForgetError> {
         let unit = name.systemd_unit();
         let mut looks_left = UNLOAD_LOOKS;
         loop {
-            let ran = self.systemctl(&["show", "-p", "LoadState"], &unit)?;
+            let ran = self.systemctl_within(&["show", "-p", "LoadState"], &unit, self.limit)?;
             if !ran.succeeded() {
-                return Err(Unreachable {
+                return Err(ForgetError::Failed {
                     why: refusal(&format!("systemctl show {unit}"), &ran),
                 });
             }
@@ -146,7 +188,7 @@ impl Systemd {
                 return Ok(());
             }
             if looks_left == 0 {
-                return Err(Unreachable {
+                return Err(ForgetError::Failed {
                     why: format!(
                         "{unit} stopped but was still loaded after {UNLOAD_LOOKS} more looks {UNLOAD_POLL:?} apart: {}",
                         ran.stdout.trim()
@@ -222,7 +264,7 @@ impl Os for Systemd {
             return Err(StartError::EmptyCommand(spec.name.clone()));
         }
         let ran = run(&self.systemd_run, &start_args(spec), self.limit)
-            .map_err(|why| Unreachable { why })?;
+            .map_err(|error| Unreachable { why: error.why() })?;
         if ran.succeeded() {
             Ok(())
         } else {
@@ -253,9 +295,13 @@ impl Os for Systemd {
         self.unit_call(&["stop", "--no-block"], name)
     }
 
-    fn forget(&self, name: &JobName) -> Result<(), Unreachable> {
-        self.unit_call(&["stop"], name)?;
-        self.unit_call(&["reset-failed"], name)?;
+    fn forget(&self, name: &JobName, stop_timeout: Option<Duration>) -> Result<(), ForgetError> {
+        let stop_timeout = match stop_timeout {
+            Some(stop_timeout) => stop_timeout,
+            None => self.stop_timeout_of(name)?,
+        };
+        self.forget_call(&["stop"], name, stop_timeout.saturating_add(self.limit))?;
+        self.forget_call(&["reset-failed"], name, self.limit)?;
         self.until_unloaded(name)
     }
 

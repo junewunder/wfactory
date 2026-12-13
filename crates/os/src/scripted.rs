@@ -1,10 +1,11 @@
 use std::collections::{BTreeMap, VecDeque};
 use std::fmt::Debug;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::time::Duration;
 
 use crate::{
-    ADMISSION_WAIT, Admission, Gate, InstallError, Installed, JobName, JobSpec, Lingering, Memory,
-    Observed, Os, Promised, Service, StartError, Unreachable, systemd_unit_text,
+    ADMISSION_WAIT, Admission, ForgetError, Gate, InstallError, Installed, JobName, JobSpec,
+    Lingering, Memory, Observed, Os, Promised, Service, StartError, Unreachable, systemd_unit_text,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -12,7 +13,7 @@ pub enum Call {
     Start(JobSpec),
     Observe(JobName),
     Stop(JobName),
-    Forget(JobName),
+    Forget(JobName, Option<Duration>),
     Names(String),
     MemoryAvailable,
     MemoryHeld(JobName),
@@ -160,7 +161,7 @@ impl Scripted {
         self.calls()
             .into_iter()
             .filter_map(|call| match call {
-                Call::Forget(name) => Some(name),
+                Call::Forget(name, _) => Some(name),
                 _ => None,
             })
             .collect()
@@ -221,8 +222,10 @@ impl Os for Scripted {
         Ok(())
     }
 
-    fn forget(&self, name: &JobName) -> Result<(), Unreachable> {
-        let mut script = self.record(Call::Forget(name.clone()))?;
+    fn forget(&self, name: &JobName, stop_timeout: Option<Duration>) -> Result<(), ForgetError> {
+        let mut script = self
+            .record(Call::Forget(name.clone(), stop_timeout))
+            .map_err(|Unreachable { why }| ForgetError::NoAnswer { why })?;
         script.seen.remove(name);
         script.planned.remove(name);
         Ok(())
@@ -337,7 +340,7 @@ mod tests {
     use std::time::Duration;
 
     use super::{Call, Scripted};
-    use crate::{JobName, JobSpec, Memory, Observed, Os, StartError, Unreachable};
+    use crate::{ForgetError, JobName, JobSpec, Memory, Observed, Os, StartError, Unreachable};
 
     fn spec(name: &str) -> JobSpec {
         JobSpec {
@@ -365,7 +368,7 @@ mod tests {
         assert_eq!(os.names("wf-a-").unwrap(), vec![job.name.clone()]);
         assert!(os.names("wf-b-").unwrap().is_empty());
         os.stop(&job.name).unwrap();
-        os.forget(&job.name).unwrap();
+        os.forget(&job.name, None).unwrap();
         assert_eq!(os.observe(&job.name), Observed::Absent);
         assert_eq!(os.starts(), vec![job.clone()]);
         assert_eq!(os.stops(), vec![job.name.clone()]);
@@ -441,7 +444,12 @@ mod tests {
             why: String::from("jammed"),
         };
         assert_eq!(os.stop(&job.name), Err(jammed.clone()));
-        assert_eq!(os.forget(&job.name), Err(jammed.clone()));
+        assert_eq!(
+            os.forget(&job.name, None),
+            Err(ForgetError::NoAnswer {
+                why: String::from("jammed")
+            })
+        );
         assert_eq!(os.names("wf-"), Err(jammed.clone()));
         assert_eq!(os.start(&job), Err(StartError::Unreachable(jammed)));
         os.reachable();

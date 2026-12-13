@@ -10,8 +10,8 @@ use jiff::Timestamp;
 use jobs::{Ended, Error, Job, JobId, Jobs, NoRoom, Request};
 use machines::job::State;
 use os::{
-    Admission, Call, End, How, JobName, JobSpec, Memory, Observed, Os, Promised, Scripted,
-    StartError, Unreachable,
+    Admission, Call, End, ForgetError, How, JobName, JobSpec, Memory, Observed, Os, Promised,
+    Scripted, StartError, Unreachable,
 };
 use store::Store;
 use tracing::field::{Field, Visit};
@@ -240,6 +240,28 @@ fn a_job_with_a_limit_carries_it_to_the_os_and_the_os_stopping_it_there_reads_as
 }
 
 #[test]
+fn an_outside_stop_that_timed_out_before_the_limit_is_an_ordinary_exit_not_past_its_limit() {
+    let fixture = Fixture::new();
+    let mut store = fixture.store();
+    let request = Request {
+        time_limit: Some(jiff::SignedDuration::from_mins(5)),
+        ..fixture.request()
+    };
+    let mut jobs = Jobs::new(&mut store, &fixture.os);
+    let job = jobs.launch(&request, "owner", at(0)).unwrap();
+    fixture.os.set(&job.name, Observed::Running { pid: 1 });
+    jobs.observe(job.id, at(1)).unwrap();
+    fixture
+        .os
+        .set(&job.name, timed_out(How::Signaled { signal: 9 }, 60));
+    let done = jobs.observe(job.id, at(61)).unwrap();
+    assert_eq!(done.state, State::Exited);
+    assert_eq!(done.ending.unwrap().ended, Ended::Signaled { signal: 9 });
+    drop(jobs);
+    assert_eq!(jobs::stopped_past_limit(store.sql(), job.id).unwrap(), None);
+}
+
+#[test]
 fn a_timeout_on_a_job_with_no_limit_is_an_ordinary_exit() {
     let fixture = Fixture::new();
     let mut store = fixture.store();
@@ -281,6 +303,30 @@ fn a_start_the_os_refuses_is_lost_with_the_error() {
         ("launch_failed", "lost")
     );
     assert_eq!(fixture.os.forgets(), vec![job.name]);
+}
+
+#[test]
+fn a_launching_job_systemd_has_not_started_yet_is_left_launching_quietly_until_the_timeout() {
+    let fixture = Fixture::new();
+    let capture = Capture::default();
+    let subscriber = Registry::default().with(capture.clone());
+    every_callsite_stays_interesting();
+    let mut store = fixture.store();
+    let job = Jobs::new(&mut store, &fixture.os)
+        .launch(&fixture.request(), "keeper", at(0))
+        .unwrap();
+    fixture.os.set(&job.name, Observed::NotStarted);
+    tracing::subscriber::with_default(subscriber, || {
+        let mut sibling = Jobs::new(&mut store, &fixture.os);
+        for second in [0, 10, 30] {
+            assert_eq!(
+                sibling.observe(job.id, at(second)).unwrap().state,
+                State::Launching
+            );
+        }
+        assert_eq!(sibling.observe(job.id, at(31)).unwrap().state, State::Lost);
+    });
+    assert!(capture.named("job.unknown").is_empty());
 }
 
 #[test]
@@ -549,8 +595,8 @@ impl Os for CrashesOnStart {
         self.0.stop(name)
     }
 
-    fn forget(&self, name: &JobName) -> Result<(), Unreachable> {
-        self.0.forget(name)
+    fn forget(&self, name: &JobName, stop_timeout: Option<Duration>) -> Result<(), ForgetError> {
+        self.0.forget(name, stop_timeout)
     }
 
     fn names(&self, prefix: &str) -> Result<Vec<JobName>, Unreachable> {
@@ -958,8 +1004,8 @@ impl Os for SlowToRead {
         self.os.stop(name)
     }
 
-    fn forget(&self, name: &JobName) -> Result<(), Unreachable> {
-        self.os.forget(name)
+    fn forget(&self, name: &JobName, stop_timeout: Option<Duration>) -> Result<(), ForgetError> {
+        self.os.forget(name, stop_timeout)
     }
 
     fn names(&self, prefix: &str) -> Result<Vec<JobName>, Unreachable> {
@@ -1198,9 +1244,15 @@ fn a_slot_with_a_capacity_of_zero_says_so() {
     );
 }
 
+enum Stuck {
+    StillLoaded,
+    NoAnswer,
+}
+
 struct OneWontUnload {
     os: Scripted,
     stuck: JobName,
+    how: Stuck,
 }
 
 impl Os for OneWontUnload {
@@ -1216,13 +1268,18 @@ impl Os for OneWontUnload {
         self.os.stop(name)
     }
 
-    fn forget(&self, name: &JobName) -> Result<(), Unreachable> {
+    fn forget(&self, name: &JobName, stop_timeout: Option<Duration>) -> Result<(), ForgetError> {
         if *name == self.stuck {
-            return Err(Unreachable {
-                why: format!("{name} stopped but was still loaded"),
+            return Err(match self.how {
+                Stuck::StillLoaded => ForgetError::Failed {
+                    why: format!("{name} stopped but was still loaded"),
+                },
+                Stuck::NoAnswer => ForgetError::NoAnswer {
+                    why: format!("systemctl stop {name} gave no answer"),
+                },
             });
         }
-        self.os.forget(name)
+        self.os.forget(name, stop_timeout)
     }
 
     fn names(&self, prefix: &str) -> Result<Vec<JobName>, Unreachable> {
@@ -1254,6 +1311,7 @@ fn sweep_goes_on_past_a_service_that_will_not_unload() {
     let os = OneWontUnload {
         os: Scripted::new(),
         stuck: stuck.clone(),
+        how: Stuck::StillLoaded,
     };
     os.os.set(&stuck, Observed::Running { pid: 6 });
     os.os.set(&orphan, Observed::Running { pid: 7 });
@@ -1262,4 +1320,71 @@ fn sweep_goes_on_past_a_service_that_will_not_unload() {
     assert_eq!(jobs.sweep().unwrap(), vec![orphan]);
     assert_eq!(os.os.observe(&stuck), Observed::Running { pid: 6 });
     assert_eq!(os.os.names(PREFIX).unwrap(), vec![stuck]);
+}
+
+#[test]
+fn a_sweep_asks_a_manager_that_gave_no_answer_nothing_more() {
+    let fixture = Fixture::new();
+    let first = JobName::new(format!("{PREFIX}97")).unwrap();
+    let stuck = JobName::new(format!("{PREFIX}98")).unwrap();
+    let after = JobName::new(format!("{PREFIX}99")).unwrap();
+    let os = OneWontUnload {
+        os: Scripted::new(),
+        stuck: stuck.clone(),
+        how: Stuck::NoAnswer,
+    };
+    for (pid, name) in [(1, &first), (2, &stuck), (3, &after)] {
+        os.os.set(name, Observed::Running { pid });
+    }
+    let capture = Capture::default();
+    let subscriber = Registry::default().with(capture.clone());
+    every_callsite_stays_interesting();
+    let swept = tracing::subscriber::with_default(subscriber, || {
+        let mut store = fixture.store();
+        Jobs::new(&mut store, &os).sweep().unwrap()
+    });
+    assert_eq!(swept, vec![first.clone()]);
+    assert_eq!(os.os.forgets(), vec![first]);
+    assert_eq!(os.os.observe(&after), Observed::Running { pid: 3 });
+    let gave_up = capture.named("job.sweep_gave_up");
+    assert_eq!(gave_up.len(), 1);
+    assert_eq!(gave_up[0]["name"], stuck.as_str());
+    assert_eq!(gave_up[0]["not_looked_at"], "1");
+}
+
+#[test]
+fn forget_is_given_the_jobs_own_stop_timeout_and_an_orphan_none() {
+    let fixture = Fixture::new();
+    let mut store = fixture.store();
+    let mut jobs = Jobs::new(&mut store, &fixture.os);
+    let request = Request {
+        stop_timeout: Duration::from_secs(25),
+        ..fixture.request()
+    };
+    let done = jobs.launch(&request, "owner", at(0)).unwrap();
+    fixture
+        .os
+        .set(&done.name, ended(How::Exited { code: 0 }, 1));
+    jobs.observe(done.id, at(1)).unwrap();
+    fixture
+        .os
+        .set(&done.name, ended(How::Exited { code: 0 }, 1));
+    let orphan = JobName::new(format!("{PREFIX}99")).unwrap();
+    fixture.os.set(&orphan, Observed::Running { pid: 6 });
+    jobs.sweep().unwrap();
+    let forgets: Vec<Call> = fixture
+        .os
+        .calls()
+        .into_iter()
+        .filter(|call| matches!(call, Call::Forget(..)))
+        .collect();
+    let waited = Some(Duration::from_secs(25));
+    assert_eq!(
+        forgets,
+        vec![
+            Call::Forget(done.name.clone(), waited),
+            Call::Forget(done.name, waited),
+            Call::Forget(orphan, None),
+        ]
+    );
 }

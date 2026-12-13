@@ -161,7 +161,7 @@ eval "$WF_SUBMIT --outcome done --report 'wrote $name'"
             jobs.sort();
             files.extend(jobs);
         }
-        let mut text = format!("status: {}\n", self.status());
+        let mut text = format!("status: {}\n{}", self.status(), self.units());
         for file in files {
             let content = std::fs::read_to_string(&file).unwrap_or_default();
             let tail: Vec<&str> = content.lines().rev().take(15).collect();
@@ -172,6 +172,23 @@ eval "$WF_SUBMIT --outcome done --report 'wrote $name'"
             }
         }
         text
+    }
+
+    fn units(&self) -> String {
+        let tail = self.store_tail();
+        let shown = Command::new("systemctl")
+            .args([
+                "--user",
+                "show",
+                "-p",
+                "Id,LoadState,ActiveState,SubState,Result,MainPID,ExecMainCode,ExecMainStatus,NRestarts",
+                &format!("wf-keeper-{tail}.service"),
+                &format!("wf-{tail}-*.service"),
+            ])
+            .output()
+            .map(|output| String::from_utf8_lossy(&output.stdout).into_owned())
+            .unwrap_or_else(|error| format!("systemctl show failed: {error}\n"));
+        format!("--- systemd\n{shown}")
     }
 
     fn closed(&self) -> bool {

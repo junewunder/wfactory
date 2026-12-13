@@ -19,7 +19,30 @@ impl Ran {
     }
 }
 
-pub fn run(program: &Path, args: &[OsString], limit: Duration) -> Result<Ran, String> {
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RunError {
+    NoAnswer(String),
+    Failed(String),
+}
+
+impl RunError {
+    pub fn why(self) -> String {
+        match self {
+            RunError::NoAnswer(why) | RunError::Failed(why) => why,
+        }
+    }
+}
+
+impl From<RunError> for crate::ForgetError {
+    fn from(error: RunError) -> crate::ForgetError {
+        match error {
+            RunError::NoAnswer(why) => crate::ForgetError::NoAnswer { why },
+            RunError::Failed(why) => crate::ForgetError::Failed { why },
+        }
+    }
+}
+
+pub fn run(program: &Path, args: &[OsString], limit: Duration) -> Result<Ran, RunError> {
     let shown = || format!("{} {}", program.display(), shown_args(args));
     let mut child = Command::new(program)
         .args(args)
@@ -27,7 +50,7 @@ pub fn run(program: &Path, args: &[OsString], limit: Duration) -> Result<Ran, St
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
-        .map_err(|error| format!("cannot run {}: {error}", shown()))?;
+        .map_err(|error| RunError::Failed(format!("cannot run {}: {error}", shown())))?;
     let stdout = drain(child.stdout.take());
     let stderr = drain(child.stderr.take());
     let status = match child.wait_timeout(limit) {
@@ -35,18 +58,24 @@ pub fn run(program: &Path, args: &[OsString], limit: Duration) -> Result<Ran, St
         Ok(None) => {
             let _ = child.kill();
             let _ = child.wait();
-            return Err(format!("{} gave no answer within {limit:?}", shown()));
+            return Err(RunError::NoAnswer(format!(
+                "{} gave no answer within {limit:?}",
+                shown()
+            )));
         }
         Err(error) => {
             let _ = child.kill();
             let _ = child.wait();
-            return Err(format!("cannot wait for {}: {error}", shown()));
+            return Err(RunError::Failed(format!(
+                "cannot wait for {}: {error}",
+                shown()
+            )));
         }
     };
     let collect = |receiver: mpsc::Receiver<String>| {
-        receiver
-            .recv_timeout(limit)
-            .map_err(|_| format!("{} kept its output open past {limit:?}", shown()))
+        receiver.recv_timeout(limit).map_err(|_| {
+            RunError::Failed(format!("{} kept its output open past {limit:?}", shown()))
+        })
     };
     let ran = Ran {
         code: status.code(),

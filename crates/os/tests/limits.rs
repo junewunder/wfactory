@@ -5,7 +5,9 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use os::{Installed, JobName, JobSpec, Memory, Observed, Os, Service, StartError, Systemd};
+use os::{
+    ForgetError, Installed, JobName, JobSpec, Memory, Observed, Os, Service, StartError, Systemd,
+};
 
 const LIMIT: Duration = Duration::from_millis(300);
 
@@ -43,7 +45,22 @@ fn a_hanging_systemctl_is_unknown_within_the_limit_and_never_absent() {
     let (stopped, took) = timed(|| os.stop(&name()));
     assert!(stopped.is_err());
     assert!(took < Duration::from_secs(3), "{took:?}");
-    assert!(os.forget(&name()).is_err());
+    let (forgot, took) = timed(|| os.forget(&name(), None));
+    assert!(
+        matches!(forgot, Err(ForgetError::NoAnswer { .. })),
+        "{forgot:?}"
+    );
+    assert!(took < Duration::from_secs(3), "{took:?}");
+    let stop_timeout = Duration::from_secs(2);
+    let (forgot, took) = timed(|| os.forget(&name(), Some(stop_timeout)));
+    assert!(
+        matches!(forgot, Err(ForgetError::NoAnswer { .. })),
+        "{forgot:?}"
+    );
+    assert!(
+        took >= stop_timeout,
+        "forget waits out the job's own stop timeout, not just the call limit: {took:?}"
+    );
     assert!(os.names("wf-test-limits-").is_err());
     let (held, took) = timed(|| os.memory_held(&name()));
     assert!(matches!(held, Memory::Unknown { .. }), "{held:?}");
