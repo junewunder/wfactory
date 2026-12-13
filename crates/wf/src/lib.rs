@@ -33,6 +33,7 @@ pub use crate::schedule::{CommandFn, EveryFn, PROBES_FUNCTION};
 pub use anyhow;
 pub use clap;
 pub use jiff::{SignedDuration, Timestamp};
+pub use jobs::JobId;
 pub use lane::{
     Ask, Candidate, Check, Checked, ClaudeCode, Cx, Findings, GITHUB_KEY_PREFIX, Gathered, Gh,
     HandedOff, HowItRan, Issue, IssueRef, Issues, Judged, KEPT_DIR, Landed, Lander, LaneKind,
@@ -47,8 +48,9 @@ pub use serde_json::{Value, json};
 pub use tracker::ProbeFn;
 pub use tracker::Wait as TakeWait;
 pub use tracker::{
-    CheckVerdict, Child, Ensured, LabelFilter, LatestCheck, NewUnit, On, Outside, Parent,
-    PayloadMisfit, QuestionRef, Tracker, Unit, UnitId,
+    Answer, CandidateId, CheckVerdict, Child, Ensured, LabelFilter, LatestCheck, NewUnit, On,
+    Outside, Parent, PayloadMisfit, QuestionId, QuestionOption, QuestionRef, Reply, Tracker, Unit,
+    UnitId,
 };
 pub use tracker::{NewsKind, Tier};
 

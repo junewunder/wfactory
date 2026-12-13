@@ -1,6 +1,7 @@
 use wf::{
-    Ask, Check, Cx, Factory, MergeMethod, Merges, Outcome, PullRequest, RunCheck, Said,
-    SignedDuration, Stop, Unit, Verdict,
+    Answer, Ask, CandidateId, Check, Cx, Factory, JobId, MergeMethod, Merges, On, Outcome,
+    PullRequest, QuestionId, QuestionOption, Reply, RunCheck, Said, SignedDuration, Stop, Unit,
+    Verdict,
 };
 
 fn ask(prompt: &str) -> Ask {
@@ -58,7 +59,36 @@ fn lands_through_its_pull_request(cx: &mut Cx<'_>, unit: &Unit) -> Result<Outcom
     }
 }
 
+fn chosen(answer: &Answer) -> Option<(QuestionId, &QuestionOption)> {
+    match &answer.reply {
+        Reply::Answered {
+            option: Some(option),
+            ..
+        } => Some((answer.question, option)),
+        Reply::Answered { option: None, .. } | Reply::Withdrawn { .. } => None,
+    }
+}
+
+fn reads_its_answers(cx: &mut Cx<'_>, _unit: &Unit) -> Result<Outcome, Stop> {
+    let answers = cx.answers()?;
+    let picked = answers.iter().filter_map(chosen).count();
+    Ok(Outcome::Finished {
+        note: format!("{picked} answers picked an option"),
+    })
+}
+
+fn names_its_ids(candidate: CandidateId, job: JobId) -> (String, On) {
+    (format!("candidate {}", candidate.0), On::Job(job))
+}
+
 #[test]
 fn a_factory_built_on_wf_alone_can_land_through_a_pull_request() {
     let _factory = Factory::new("facade").program("issue", lands_through_its_pull_request);
+}
+
+#[test]
+fn a_factory_built_on_wf_alone_can_name_what_cx_hands_it() {
+    let _factory = Factory::new("facade").program("asks", reads_its_answers);
+    let (said, _) = names_its_ids(CandidateId(1), JobId(2));
+    assert_eq!(said, "candidate 1");
 }
