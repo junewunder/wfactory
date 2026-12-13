@@ -735,3 +735,35 @@ fn a_kept_link_to_another_kept_link_inside_the_tree_is_kept() {
         "built"
     );
 }
+
+#[test]
+fn the_only_other_lane_waiting_on_a_builder_whose_lane_was_killed_and_never_restarted_builds_the_key_itself_once_the_lease_lapses()
+ {
+    let harness = Harness::new();
+    builds_then(&harness, vec![Observed::Running { pid: 3 }]);
+    let first = unit(&harness, "first", "lane");
+    crash_after_launch(&harness, &first);
+    let first_job = starts_of(&harness, COMMAND)[0].name.clone();
+    harness.os.set(&first_job, exited(0));
+    builds_then(&harness, vec![exited(0)]);
+    let second = unit(&harness, "second", "other");
+    assert_eq!(
+        harness.unit(&first).state,
+        machines::unit::State::Claimed,
+        "the first lane's claim lapsed before the second lane waited"
+    );
+    let built = there(&built_as(&harness, &second, &*harness.clock, "other"));
+    assert!(!built.hit);
+    assert_eq!(starts_of(&harness, COMMAND).len(), 2);
+    assert_ne!(harness.unit(&first).state, machines::unit::State::Claimed);
+    let events: Vec<String> = harness
+        .sql()
+        .prepare("SELECT event FROM transition WHERE machine = 'entry' ORDER BY id")
+        .unwrap()
+        .query_map([], |row| row.get(0))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap();
+    assert_eq!(events, ["claim", "builder_lost", "claim", "publish"]);
+    assert!(whole(&harness, &built.key));
+}

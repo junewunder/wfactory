@@ -855,6 +855,14 @@ impl Cx<'_> {
                 return Ok(());
             }
         };
+        if job.as_ref().is_none_or(|job| job.state.is_final()) {
+            crate::work::expire_claims_of_gone_holders(
+                self.store,
+                self.state_dir,
+                self.settings.max_attempts,
+                now,
+            )?;
+        }
         let since = *waiting.since.get_or_insert(now);
         if waiting
             .logged
