@@ -7,8 +7,8 @@ use lane::{Clock, VirtualClock};
 use serde_json::json;
 use store::Store;
 use tracker::{
-    Cursor, HandOff, LaneWaits, NewQuestion, NewUnit, NewsKind, On, Only, QuestionRef, RoomWait,
-    Runs, StopTime, Tier, Tracker, UnitId, Up, WaitInput,
+    BuildWait, Cursor, HandOff, LaneWaits, NewQuestion, NewUnit, NewsKind, On, Only, QuestionRef,
+    RoomWait, Runs, StopTime, Tier, Tracker, UnitId, Up, WaitInput,
 };
 use uuid::Uuid;
 
@@ -291,6 +291,33 @@ fn status_json_keeps_its_documented_shape() {
     assert_eq!(shown.needs_the_owner.questions[0].waiting, 2);
     assert_eq!(shown.broken_branch[0].failing, ["tests"]);
     snapshot("status", &serde_json::to_value(&shown).unwrap());
+}
+
+#[test]
+fn a_lane_waiting_for_another_steps_build_is_shown_with_its_unit_and_why() {
+    let db = Db::new();
+    let mut store = db.store();
+    let building = add(&mut store, "use the build", &[], 1);
+    let claimed = claim(&mut store, 1);
+    LaneWaits::new(&mut store)
+        .waits_for_build(
+            "lane-1",
+            &BuildWait {
+                unit: building,
+                attempt: claimed.attempt,
+                why: String::from("the build out under key 0123456789ab is being built by job 4"),
+            },
+            || at(2),
+        )
+        .unwrap();
+    let shown = status(&mut store, &os::Scripted::new(), at(3), None).unwrap();
+    assert_eq!(shown.waits.builds.len(), 1);
+    let text = crate::output::Render::human(&shown);
+    assert!(
+        text.contains("lane-1 waits since")
+            && text.contains("\"use the build\" at attempt 1: the build out under key 0123456789ab is being built by job 4"),
+        "{text}"
+    );
 }
 
 #[test]

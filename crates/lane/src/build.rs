@@ -271,6 +271,7 @@ pub enum Placed {
 struct Waiting {
     since: Option<Timestamp>,
     logged: Option<Timestamp>,
+    row: Option<tracker::LaneWaitId>,
 }
 
 pub(crate) enum BuilderIs {
@@ -541,6 +542,7 @@ impl Cx<'_> {
                             built_by,
                             "build.hit"
                         );
+                        self.end_build_wait(&mut waiting);
                         return Ok(BuildRecord {
                             hit: true,
                             built_by: Some(built_by),
@@ -554,6 +556,7 @@ impl Cx<'_> {
                 }
                 _ => {
                     if let Err(why) = &fenced {
+                        self.end_build_wait(&mut waiting);
                         return Ok(self.no_fence(build, &key, why));
                     }
                     if self.claim_key(&key, effect)? {
@@ -562,6 +565,7 @@ impl Cx<'_> {
                 }
             }
         }
+        self.end_build_wait(&mut waiting);
         let fenced = match fenced {
             Ok(fenced) => fenced,
             Err(why) => {
@@ -836,12 +840,49 @@ impl Cx<'_> {
             );
             waiting.logged = Some(now);
         }
+        if waiting.row.is_none() && !crate::held_by_a_session(&self.settings.holder) {
+            let wait = tracker::BuildWait {
+                unit: self.unit.id,
+                attempt: self.attempt,
+                why: format!(
+                    "the build {} under key {} is being built by {}",
+                    build.name,
+                    &key[..12],
+                    crate::session_build::builder_job(job.as_ref().map(|job| job.id))
+                ),
+            };
+            let clock = self.clock;
+            match tracker::LaneWaits::new(self.store).waits_for_build(
+                &self.settings.holder,
+                &wait,
+                || clock.now(),
+            ) {
+                Ok(id) => waiting.row = Some(id),
+                Err(error) => {
+                    tracing::warn!(name: "lane.build_wait_not_recorded", holder = self.settings.holder, why = %error, "lane.build_wait_not_recorded");
+                }
+            }
+        }
         if self.recalling() {
             return Err(Stop::Recalled);
         }
         self.keep_lease(now)?;
         self.clock.sleep(self.settings.poll);
         Ok(())
+    }
+
+    fn end_build_wait(&mut self, waiting: &mut Waiting) {
+        if waiting.row.take().is_none() {
+            return;
+        }
+        let clock = self.clock;
+        if let Err(error) = tracker::LaneWaits::new(self.store).end(
+            &self.settings.holder,
+            tracker::WaitsOn::Build,
+            || clock.now(),
+        ) {
+            tracing::warn!(name: "lane.build_wait_not_ended", holder = self.settings.holder, why = %error, "lane.build_wait_not_ended");
+        }
     }
 
     fn log_build(&self, record: &BuildRecord, run_ms: i64) {

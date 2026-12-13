@@ -468,6 +468,52 @@ fn second_lane_while_the_first_builds(first_ends: FirstEnds) -> (Harness, Built,
     (harness, first_built, second_built)
 }
 
+fn open_waits(harness: &Harness) -> Vec<(String, tracker::WaitsOn, String)> {
+    tracker::open_lane_waits(harness.store().sql().unwrap())
+        .unwrap()
+        .into_iter()
+        .map(|wait| (wait.holder, wait.waits_on, wait.why))
+        .collect()
+}
+
+#[test]
+fn a_lane_that_waits_for_another_builder_shows_the_wait_until_it_has_the_entry() {
+    let harness = Harness::new();
+    builds_then(&harness, vec![Observed::Running { pid: 3 }]);
+    let first = unit(&harness, "first", "lane");
+    crash_after_launch(&harness, &first);
+    let second = unit(&harness, "second", "other");
+    let (slept_tx, slept_rx) = std::sync::mpsc::channel::<()>();
+    let (go_tx, go_rx) = std::sync::mpsc::channel::<()>();
+    let go_rx = Mutex::new(go_rx);
+    let second_clock = Arc::new(VirtualClock::new(harness.clock.now()));
+    second_clock.on_sleep(move |_| {
+        if slept_tx.send(()).is_ok() {
+            let _ = go_rx.lock().unwrap().recv();
+        }
+    });
+    let second_built = std::thread::scope(|scope| {
+        let waiting = scope.spawn(|| built_as(&harness, &second, &*second_clock, "other"));
+        slept_rx.recv().unwrap();
+        let waits = open_waits(&harness);
+        assert_eq!(waits.len(), 1, "{waits:?}");
+        let (holder, on, why) = &waits[0];
+        assert_eq!((holder.as_str(), *on), ("other", tracker::WaitsOn::Build));
+        assert!(
+            why.starts_with("the build out under key ") && why.contains("is being built by job"),
+            "{why}"
+        );
+        let first_job = starts_of(&harness, COMMAND)[0].name.clone();
+        harness.os.set(&first_job, exited(0));
+        built_on(&harness, &first, &*harness.clock);
+        drop(slept_rx);
+        drop(go_tx);
+        waiting.join().unwrap()
+    });
+    assert!(there(&second_built).hit);
+    assert_eq!(open_waits(&harness), Vec::new());
+}
+
 #[test]
 fn two_lanes_that_want_one_key_run_one_job_and_the_second_is_a_hit_once_the_first_publishes() {
     let (harness, first, second) = second_lane_while_the_first_builds(FirstEnds::Passing);

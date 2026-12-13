@@ -45,7 +45,7 @@ pub use crate::children::{
 pub use crate::error::Error;
 pub use crate::fences::{Fence, FencePullRequest, NewFence, fence_of};
 pub use crate::lane_waits::{
-    LaneWait, LaneWaitId, LaneWaits, RoomWait, WaitsOn, open_lane_waits, pauses_started,
+    BuildWait, LaneWait, LaneWaitId, LaneWaits, RoomWait, WaitsOn, open_lane_waits, pauses_started,
 };
 pub use crate::news::{
     BrokenAt, Cursor, LONG_WAIT, LandedUnit, News, NewsItem, NewsKind, SETTLED_AFTER, Tier,

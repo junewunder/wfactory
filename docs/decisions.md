@@ -769,3 +769,7 @@ A program places a base commit's outputs so a session starts warm, without build
 ## A session's `run_check` builds what its check uses and publishes it, with the session's step as builder
 
 A key is of content, so a build from uncommitted files is the gate's build once committed, saving the gate a run. The session's step claims the key as a lane's step would, so one builder per key holds between them; its job is found by a tag naming the key. A call whose budget ends mid-build answers as for a running check, and the next attaches. Whoever first sees the job ended, the session or a lane waiting on it, publishes its tree under the key's lock; a session that moves to other files first lets go of a key it no longer wants. Cost: a lane can wait out a session's step whose job never started.
+
+## A lane waiting for another step's build writes a wait row, as one waiting for room does
+
+A lane that waits on a key another step builds holds its claim and does nothing else, which status must show or the lane looks stuck. The row is a third kind of the lane's wait, opened at its first poll and ended when the lane has the entry or claims the key, so it needs no state of its own. Its reason names the build, the key's start and the job building it. A session that waits writes none, as for room.
