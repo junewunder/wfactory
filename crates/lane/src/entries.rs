@@ -480,10 +480,26 @@ fn same_as_stored(stored: &Path, kept: &KeptFile, at: &Path) -> bool {
         Some(target) => std::fs::read_link(at).is_ok_and(|found| found == Path::new(target)),
         None => {
             std::fs::symlink_metadata(at).is_ok_and(|meta| meta.file_type().is_file())
-                && std::fs::read(at)
-                    .ok()
-                    .zip(std::fs::read(stored).ok())
-                    .is_some_and(|(found, stored)| found == stored)
+                && same_bytes(stored, at).unwrap_or(false)
+        }
+    }
+}
+
+fn same_bytes(left: &Path, right: &Path) -> std::io::Result<bool> {
+    use std::io::Read;
+    let (mut left, mut right) = (File::open(left)?, File::open(right)?);
+    if left.metadata()?.len() != right.metadata()?.len() {
+        return Ok(false);
+    }
+    let (mut from_left, mut from_right) = ([0_u8; 64 * 1024], [0_u8; 64 * 1024]);
+    loop {
+        let read = left.read(&mut from_left)?;
+        if read == 0 {
+            return Ok(right.read(&mut from_right[..1])? == 0);
+        }
+        right.read_exact(&mut from_right[..read])?;
+        if from_left[..read] != from_right[..read] {
+            return Ok(false);
         }
     }
 }
@@ -762,4 +778,34 @@ pub(crate) fn prune(
         pruned.cleared.push(key);
     }
     Ok(pruned)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{KeptFile, same_as_stored};
+
+    #[test]
+    fn a_placed_file_is_the_stored_one_only_if_every_byte_matches_compared_a_chunk_at_a_time() {
+        let held = tempfile::tempdir().unwrap();
+        let stored = held.path().join("stored");
+        let large: Vec<u8> = (0..200_000_u32).map(|at| (at % 251) as u8).collect();
+        std::fs::write(&stored, &large).unwrap();
+        let kept = KeptFile {
+            path: String::from("out/lib.a"),
+            mode: Some(0o644),
+            link: None,
+        };
+        let at = held.path().join("placed");
+        std::fs::write(&at, &large).unwrap();
+        assert!(same_as_stored(&stored, &kept, &at));
+        let mut late = large.clone();
+        late[150_000] ^= 1;
+        std::fs::write(&at, &late).unwrap();
+        assert!(!same_as_stored(&stored, &kept, &at));
+        std::fs::write(&at, &large[..199_999]).unwrap();
+        assert!(!same_as_stored(&stored, &kept, &at));
+        std::fs::remove_file(&at).unwrap();
+        std::os::unix::fs::symlink(&stored, &at).unwrap();
+        assert!(!same_as_stored(&stored, &kept, &at));
+    }
 }
