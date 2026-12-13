@@ -12,6 +12,7 @@ mod output;
 mod owner_take;
 mod report;
 mod schedule;
+mod status;
 mod up;
 mod usage;
 
@@ -48,6 +49,7 @@ pub use tracker::{
     CheckVerdict, Child, Ensured, LabelFilter, LatestCheck, NewUnit, On, Outside, Parent,
     PayloadMisfit, QuestionRef, Tracker, Unit, UnitId,
 };
+pub use tracker::{NewsKind, Tier};
 
 pub fn plain_main() -> ExitCode {
     let cli = Cli::parse();

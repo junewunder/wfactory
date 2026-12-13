@@ -1,0 +1,65 @@
+{
+  "after": "0.0.0",
+  "cursor": "10.1.1800000080000",
+  "woke": true,
+  "items": [
+    {
+      "tier": "wake",
+      "kind": "question_asked",
+      "at": "2027-01-15T08:00:01Z",
+      "title": "Which deploy key?",
+      "question": "q:deploy-key",
+      "waiting": 1,
+      "says": "q:deploy-key \"Which deploy key?\" is asked, and 1 unit waits on it"
+    },
+    {
+      "tier": "wake",
+      "kind": "unit_stuck",
+      "at": "2027-01-15T08:00:03Z",
+      "unit": 2,
+      "title": "fix the parser",
+      "says": "the grammar is ambiguous"
+    },
+    {
+      "tier": "wake",
+      "kind": "branch_broken",
+      "at": "2027-01-15T08:00:04Z",
+      "unit": 3,
+      "title": "meet a broken branch",
+      "commit": "t1",
+      "says": "the branch is broken at t1: tests fails"
+    },
+    {
+      "tier": "summary",
+      "kind": "landed",
+      "at": "2027-01-15T08:00:05Z",
+      "unit": 4,
+      "title": "land me",
+      "commit": "abc123",
+      "says": "landed abc123"
+    },
+    {
+      "tier": "summary",
+      "kind": "branch_mended",
+      "at": "2027-01-15T08:00:05Z",
+      "unit": 4,
+      "title": "land me",
+      "commit": "abc123",
+      "says": "the branch passes again, broken since t1"
+    },
+    {
+      "tier": "wake",
+      "kind": "all_wait_on_the_owner",
+      "at": "2027-01-15T08:00:05Z",
+      "says": "every unit left waits on the owner: 3 units move only once the owner acts"
+    },
+    {
+      "tier": "wake",
+      "kind": "lane_left_down",
+      "at": "2027-01-15T08:00:06Z",
+      "run": 1,
+      "lane": "lane-1",
+      "says": "lane-1 is left down: it died twice in ten minutes"
+    }
+  ]
+}

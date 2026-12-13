@@ -1,0 +1,687 @@
+use std::collections::BTreeMap;
+use std::str::FromStr;
+
+use jiff::civil::DateTime;
+use jiff::tz::TimeZone;
+use jiff::{SignedDuration, Timestamp};
+use lane::{Clock, Member};
+use machines::Machine;
+use machines::unit::State;
+use os::Os;
+use serde::Serialize;
+use store::Store;
+use strum::IntoEnumIterator;
+use tracker::{
+    Above, Blocker, BrokenAt, Cursor, LandedUnit, NewsItem, NewsKind, Run, Runs, Tier, Tracker,
+    UnitId, WaitGraph,
+};
+
+use crate::output::Render;
+use crate::usage::PausedLine;
+
+pub const NEWS_POLL: SignedDuration = SignedDuration::from_secs(2);
+
+#[derive(Debug, Serialize)]
+pub struct AskedLine {
+    pub question: String,
+    pub title: String,
+    pub asked_at: Timestamp,
+    pub waiting: u32,
+    pub above: Vec<Above>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct StuckLine {
+    pub unit: UnitId,
+    pub title: String,
+    pub why: String,
+    pub since: Timestamp,
+    pub waiting: u32,
+    pub above: Vec<Above>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct NeedsTheOwner {
+    pub questions: Vec<AskedLine>,
+    pub stuck: Vec<StuckLine>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct LaneLine {
+    pub lane: String,
+    pub running: bool,
+    pub job: Option<String>,
+    pub unit: Option<i64>,
+    pub attempt: Option<u32>,
+    pub step: Option<String>,
+    pub since: Option<Timestamp>,
+    pub left_down: Option<String>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct OwnersLine {
+    pub session: String,
+    pub unit: i64,
+    pub title: String,
+    pub attempt: u32,
+    pub step: Option<String>,
+    pub since: Option<Timestamp>,
+    pub held_until: Option<Timestamp>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct NeedsLine {
+    pub unit: UnitId,
+    pub title: String,
+    pub on: Vec<String>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct WaitingLine {
+    pub unit: UnitId,
+    pub title: String,
+    pub since: Timestamp,
+    pub ready: bool,
+    pub only_the_owner_moves: bool,
+    pub on: Vec<String>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct Waits {
+    pub needs: Vec<NeedsLine>,
+    pub waiting: Vec<WaitingLine>,
+    pub usage: Option<PausedLine>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct LandedSince {
+    pub since: Timestamp,
+    pub units: Vec<LandedUnit>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct Status {
+    pub needs_the_owner: NeedsTheOwner,
+    pub broken_branch: Vec<BrokenAt>,
+    pub run: Option<Run>,
+    pub lanes: Vec<LaneLine>,
+    pub lander: Option<LaneLine>,
+    pub owner_sessions: Vec<OwnersLine>,
+    pub waits: Waits,
+    pub landed: Option<LandedSince>,
+    pub counts: BTreeMap<String, u32>,
+}
+
+fn clock_time(at: Timestamp) -> String {
+    at.to_zoned_datetime(TimeZone::system())
+        .strftime("%H:%M:%S")
+        .to_string()
+}
+
+fn units(count: u32) -> String {
+    match count {
+        1 => String::from("1 unit waits"),
+        n => format!("{n} units wait"),
+    }
+}
+
+fn above_lines(text: &mut String, above: &[Above]) {
+    for line in Above::lines(above, 2) {
+        text.push_str(&line);
+        text.push('\n');
+    }
+}
+
+impl Render for Status {
+    fn human(&self) -> String {
+        let owner = &self.needs_the_owner;
+        let mut text = if owner.questions.is_empty() && owner.stuck.is_empty() {
+            String::from("nothing waits on the owner\n")
+        } else {
+            String::from("waits on the owner:\n")
+        };
+        for asked in &owner.questions {
+            text.push_str(&format!(
+                "  {} {:?} is open since {}; {} on it\n",
+                asked.question,
+                asked.title,
+                clock_time(asked.asked_at),
+                units(asked.waiting)
+            ));
+            above_lines(&mut text, &asked.above);
+        }
+        for stuck in &owner.stuck {
+            text.push_str(&format!(
+                "  unit {} {:?} is stuck since {}: {}",
+                stuck.unit,
+                stuck.title,
+                clock_time(stuck.since),
+                stuck.why
+            ));
+            if stuck.waiting > 0 {
+                text.push_str(&format!("; {} on it", units(stuck.waiting)));
+            }
+            text.push('\n');
+            above_lines(&mut text, &stuck.above);
+        }
+        match self.broken_branch.first() {
+            None => text.push_str("the branch is not known to be broken\n"),
+            Some(first) => {
+                text.push_str(&format!(
+                    "the branch is broken since {} ({})",
+                    first.commit,
+                    clock_time(first.since)
+                ));
+                let failing: Vec<&str> = self
+                    .broken_branch
+                    .iter()
+                    .flat_map(|broken| broken.failing.iter().map(String::as_str))
+                    .collect();
+                if !failing.is_empty() {
+                    text.push_str(&format!(": {} fails", failing.join(", ")));
+                }
+                let later: Vec<&str> = self
+                    .broken_branch
+                    .iter()
+                    .skip(1)
+                    .map(|broken| broken.commit.as_str())
+                    .collect();
+                if !later.is_empty() {
+                    text.push_str(&format!(", and at {}", later.join(", ")));
+                }
+                text.push('\n');
+            }
+        }
+        match &self.run {
+            Some(run) => text.push_str(&format!("run {}: {}\n", run.id, crate::up::describe(run))),
+            None => text.push_str("no run is open\n"),
+        }
+        for line in self.lanes.iter().chain(&self.lander) {
+            let state = if line.running { "running" } else { "down" };
+            text.push_str(&format!("  {}: {state}", line.lane));
+            if let (Some(unit), Some(attempt)) = (line.unit, line.attempt) {
+                text.push_str(&format!(", unit {unit} at attempt {attempt}"));
+            }
+            if let Some(step) = &line.step {
+                text.push_str(&format!(", {step}"));
+            }
+            if let Some(since) = line.since {
+                text.push_str(&format!(" since {}", clock_time(since)));
+            }
+            if let Some(why) = &line.left_down {
+                text.push_str(&format!(", left down: {why}"));
+            }
+            text.push('\n');
+        }
+        for line in &self.owner_sessions {
+            text.push_str(&format!(
+                "  the owner's session {}: unit {} ({}) at attempt {}",
+                line.session, line.unit, line.title, line.attempt
+            ));
+            if let Some(step) = &line.step {
+                text.push_str(&format!(", {step}"));
+            }
+            if let Some(since) = line.since {
+                text.push_str(&format!(" since {}", clock_time(since)));
+            }
+            if let Some(until) = line.held_until {
+                text.push_str(&format!(
+                    ", held until {}",
+                    until
+                        .to_zoned_datetime(TimeZone::system())
+                        .strftime("%Y-%m-%d %H:%M")
+                ));
+            }
+            text.push('\n');
+        }
+        let waits = &self.waits;
+        if !waits.needs.is_empty() || !waits.waiting.is_empty() || waits.usage.is_some() {
+            text.push_str("waits:\n");
+        }
+        for line in &waits.needs {
+            text.push_str(&format!(
+                "  unit {} {:?} waits on {}\n",
+                line.unit,
+                line.title,
+                line.on.join(", ")
+            ));
+        }
+        for line in &waits.waiting {
+            let state = if line.ready {
+                String::from("is done waiting: a lane resumes it next")
+            } else if line.only_the_owner_moves {
+                format!("only the owner can move it: {}", line.on.join("; "))
+            } else {
+                format!(
+                    "waits since {} on {}",
+                    clock_time(line.since),
+                    line.on.join("; ")
+                )
+            };
+            text.push_str(&format!("  unit {} {:?} {state}\n", line.unit, line.title));
+        }
+        if let Some(paused) = &waits.usage {
+            text.push_str(&format!(
+                "  lanes claim nothing until {} for usage: {}\n",
+                clock_time(paused.until),
+                paused.why
+            ));
+        }
+        if let Some(landed) = &self.landed {
+            text.push_str(&format!(
+                "landed since {}: {}\n",
+                landed
+                    .since
+                    .to_zoned_datetime(TimeZone::system())
+                    .strftime("%Y-%m-%d %H:%M"),
+                landed.units.len()
+            ));
+            for unit in &landed.units {
+                text.push_str(&format!(
+                    "  unit {} {:?} at {}",
+                    unit.unit,
+                    unit.title,
+                    clock_time(unit.at)
+                ));
+                if let Some(commit) = &unit.commit {
+                    text.push_str(&format!(", {commit}"));
+                }
+                text.push('\n');
+            }
+        }
+        let counts: Vec<String> = self
+            .counts
+            .iter()
+            .filter(|(_, count)| **count > 0)
+            .map(|(state, count)| format!("{count} {state}"))
+            .collect();
+        text.push_str(&format!(
+            "units: {}\n",
+            if counts.is_empty() {
+                String::from("none")
+            } else {
+                counts.join(", ")
+            }
+        ));
+        text
+    }
+}
+
+fn needs_the_owner(store: &mut Store) -> anyhow::Result<NeedsTheOwner> {
+    let graph = WaitGraph::read(store.sql())?;
+    let questions = Tracker::new(store)
+        .questions()?
+        .into_iter()
+        .filter(|question| question.resolution.is_none())
+        .map(|question| {
+            let blocker = Blocker::Question(question.id);
+            AskedLine {
+                question: question.reference().to_string(),
+                title: question.title,
+                asked_at: question.created_at,
+                waiting: graph.count_above(blocker),
+                above: graph.above(blocker),
+            }
+        })
+        .collect();
+    let stuck = tracker::stuck_units(store.sql())?
+        .into_iter()
+        .map(|stuck| {
+            let blocker = Blocker::Unit(stuck.unit);
+            StuckLine {
+                unit: stuck.unit,
+                title: stuck.title,
+                why: stuck.why,
+                since: stuck.since,
+                waiting: graph.count_above(blocker),
+                above: graph.above(blocker),
+            }
+        })
+        .collect();
+    Ok(NeedsTheOwner { questions, stuck })
+}
+
+fn waits(store: &mut Store, now: Timestamp, usage: Option<PausedLine>) -> anyhow::Result<Waits> {
+    let tracker = Tracker::new(store);
+    let all = tracker.list(None)?;
+    let title = |id: UnitId| {
+        all.iter()
+            .find(|unit| unit.id == id)
+            .map(|unit| unit.title.clone())
+            .unwrap_or_default()
+    };
+    let mut needs: BTreeMap<UnitId, Vec<String>> = BTreeMap::new();
+    for need in tracker.all_needs(now)? {
+        let queued = all
+            .iter()
+            .any(|unit| unit.id == need.unit && unit.state == State::Queued);
+        if queued && !need.met {
+            needs
+                .entry(need.unit)
+                .or_default()
+                .push(need.on.to_string());
+        }
+    }
+    let waiting = tracker
+        .waits(now)?
+        .into_iter()
+        .map(|waiting| {
+            let owner = waiting.only_the_owner_moves();
+            let on = match &owner {
+                Some(left) => left.iter().map(|thing| thing.for_the_owner()).collect(),
+                None => waiting
+                    .things
+                    .iter()
+                    .filter(|thing| !thing.stands.ended())
+                    .map(ToString::to_string)
+                    .collect(),
+            };
+            WaitingLine {
+                unit: waiting.unit,
+                title: title(waiting.unit),
+                since: waiting.since,
+                ready: waiting.over,
+                only_the_owner_moves: owner.is_some(),
+                on,
+            }
+        })
+        .collect();
+    Ok(Waits {
+        needs: needs
+            .into_iter()
+            .map(|(unit, on)| NeedsLine {
+                unit,
+                title: title(unit),
+                on,
+            })
+            .collect(),
+        waiting,
+        usage,
+    })
+}
+
+pub fn status(
+    store: &mut Store,
+    os: &dyn Os,
+    now: Timestamp,
+    since: Option<Timestamp>,
+    usage: Option<PausedLine>,
+) -> anyhow::Result<Status> {
+    let needs_the_owner = needs_the_owner(store)?;
+    let broken_branch = tracker::broken_branch(store.sql())?;
+    let waits = waits(store, now, usage)?;
+    let run = Runs::new(store).open_run()?;
+    let since = match (since, &run) {
+        (Some(since), _) => Some(since),
+        (None, Some(run)) => Some(run.started_at),
+        (None, None) => tracker::last_run_start(store.sql())?,
+    };
+    let landed = since
+        .map(|since| -> anyhow::Result<LandedSince> {
+            Ok(LandedSince {
+                since,
+                units: tracker::landed_since(store.sql(), since)?,
+            })
+        })
+        .transpose()?;
+    let mut counts: BTreeMap<String, u32> =
+        State::iter().map(|state| (state.to_string(), 0)).collect();
+    for unit in Tracker::new(store).list(None)? {
+        *counts.entry(unit.state.to_string()).or_default() += 1;
+    }
+    let mut owner_sessions = Vec::new();
+    for unit in Tracker::new(store).list(Some(State::Claimed))? {
+        let Some(holder) = unit
+            .holder
+            .clone()
+            .filter(|holder| lane::held_by_a_session(holder))
+        else {
+            continue;
+        };
+        let step = current_step(store, unit.id.0, unit.attempt)?;
+        owner_sessions.push(OwnersLine {
+            session: holder,
+            unit: unit.id.0,
+            title: unit.title.clone(),
+            attempt: unit.attempt,
+            since: step.as_ref().map(|(_, since)| *since),
+            step: step.map(|(kind, _)| kind),
+            held_until: unit.lease_until,
+        });
+    }
+    let (lanes, lander) = match &run {
+        Some(run) => running(store, os, run, now)?,
+        None => (Vec::new(), None),
+    };
+    Ok(Status {
+        needs_the_owner,
+        broken_branch,
+        run,
+        lanes,
+        lander,
+        owner_sessions,
+        waits,
+        landed,
+        counts,
+    })
+}
+
+fn running(
+    store: &mut Store,
+    os: &dyn Os,
+    run: &Run,
+    now: Timestamp,
+) -> anyhow::Result<(Vec<LaneLine>, Option<LaneLine>)> {
+    let mut jobs = jobs::Jobs::new(store, os);
+    let prefix = lane::MemberTag::of_run(run.id);
+    let mut latest: BTreeMap<Member, jobs::Job> = BTreeMap::new();
+    for job in jobs.list(None)? {
+        if let Some(tag) = job.tag.as_deref().and_then(lane::MemberTag::parse)
+            && job
+                .tag
+                .as_deref()
+                .is_some_and(|tag| tag.starts_with(&prefix))
+        {
+            let job = if job.state.is_final() {
+                job
+            } else {
+                jobs.observe(job.id, now)?
+            };
+            latest.insert(tag.member, job);
+        }
+    }
+    let claimed = Tracker::new(store).list(Some(State::Claimed))?;
+    let mut members: Vec<Member> = (1..=run.lanes).map(Member::Lane).collect();
+    members.extend(
+        latest
+            .keys()
+            .copied()
+            .filter(|member| *member != Member::Lander),
+    );
+    members.sort_unstable();
+    members.dedup();
+    let line = |member: Member| -> anyhow::Result<LaneLine> {
+        let job = latest.get(&member);
+        let holder = member.to_string();
+        let held = claimed
+            .iter()
+            .find(|unit| unit.holder.as_deref() == Some(holder.as_str()));
+        let step = match held {
+            Some(unit) => current_step(store, unit.id.0, unit.attempt)?,
+            None => None,
+        };
+        Ok(LaneLine {
+            lane: holder,
+            running: job.is_some_and(|job| !job.state.is_final()),
+            job: job.map(|job| job.name.to_string()),
+            unit: held.map(|unit| unit.id.0),
+            attempt: held.map(|unit| unit.attempt),
+            since: step.as_ref().map(|(_, since)| *since),
+            step: step.map(|(kind, _)| kind),
+            left_down: run
+                .left_down
+                .get(&member.seat())
+                .map(|down| down.why.clone()),
+        })
+    };
+    let lanes = members
+        .into_iter()
+        .map(line)
+        .collect::<anyhow::Result<Vec<_>>>()?;
+    let lander = Some(line(Member::Lander)?);
+    Ok((lanes, lander))
+}
+
+fn current_step(
+    store: &Store,
+    unit: i64,
+    attempt: u32,
+) -> anyhow::Result<Option<(String, Timestamp)>> {
+    let found: Option<(String, i64)> = store
+        .sql()
+        .prepare(
+            "SELECT kind, started_at FROM effect WHERE unit = ?1 AND attempt = ?2 ORDER BY seq DESC LIMIT 1",
+        )?
+        .query_map([unit, i64::from(attempt)], |row| Ok((row.get(0)?, row.get(1)?)))?
+        .next()
+        .transpose()?;
+    Ok(match found {
+        Some((kind, at)) => Some((kind, Timestamp::from_millisecond(at)?)),
+        None => None,
+    })
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct TieredItem {
+    pub tier: Tier,
+    #[serde(flatten)]
+    pub item: NewsItem,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct NewsShown {
+    pub after: Cursor,
+    pub cursor: Cursor,
+    pub woke: bool,
+    pub items: Vec<TieredItem>,
+}
+
+impl Render for NewsShown {
+    fn human(&self) -> String {
+        let mut text = String::new();
+        for tier in [Tier::Wake, Tier::Summary] {
+            for tiered in self.items.iter().filter(|tiered| tiered.tier == tier) {
+                let item = &tiered.item;
+                let mark = match tier {
+                    Tier::Wake => "!",
+                    Tier::Summary => " ",
+                };
+                text.push_str(&format!("{mark} {} {}", clock_time(item.at), item.kind));
+                if let (Some(unit), Some(title)) = (item.unit, &item.title) {
+                    text.push_str(&format!(" unit {unit} {title:?}"));
+                }
+                text.push_str(&format!(": {}\n", item.says));
+            }
+        }
+        if self.items.is_empty() {
+            text.push_str("no news\n");
+        }
+        text.push_str(&format!("cursor: {}\n", self.cursor));
+        text
+    }
+}
+
+pub fn tier_of(tiers: &BTreeMap<NewsKind, Tier>, kind: NewsKind) -> Tier {
+    tiers.get(&kind).copied().unwrap_or_else(|| kind.tier())
+}
+
+pub fn read_news(
+    store: &Store,
+    after: Cursor,
+    now: Timestamp,
+    tiers: &BTreeMap<NewsKind, Tier>,
+) -> anyhow::Result<NewsShown> {
+    let news = tracker::news(store.sql(), after, now, lane::USAGE_LIMIT_ENDED)?;
+    let items: Vec<TieredItem> = news
+        .items
+        .into_iter()
+        .map(|item| TieredItem {
+            tier: tier_of(tiers, item.kind),
+            item,
+        })
+        .collect();
+    Ok(NewsShown {
+        after: news.after,
+        cursor: news.cursor,
+        woke: items.iter().any(|item| item.tier == Tier::Wake),
+        items,
+    })
+}
+
+pub fn wait_for_news(
+    store: &Store,
+    after: Cursor,
+    wait: SignedDuration,
+    clock: &dyn Clock,
+    tiers: &BTreeMap<NewsKind, Tier>,
+) -> anyhow::Result<NewsShown> {
+    let started = clock.now();
+    loop {
+        let now = clock.now();
+        let shown = read_news(store, after, now, tiers)?;
+        let left = wait.saturating_sub(now.duration_since(started));
+        if shown.woke || left <= SignedDuration::ZERO {
+            return Ok(shown);
+        }
+        clock.sleep(NEWS_POLL.min(left));
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Since {
+    Exactly(Timestamp),
+    On(DateTime),
+    Ago(SignedDuration),
+}
+
+pub fn parse_since(text: &str) -> Result<Since, String> {
+    if let Ok(instant) = Timestamp::from_str(text) {
+        return Ok(Since::Exactly(instant));
+    }
+    if let Ok(on) = DateTime::from_str(text) {
+        return Ok(Since::On(on));
+    }
+    match SignedDuration::from_str(text) {
+        Ok(ago) if ago > SignedDuration::ZERO => Ok(Since::Ago(ago)),
+        _ => Err(format!(
+            "{text:?} is not a time to show landings since: give a date and time such as 2026-12-10T07:30, or a length such as 8h"
+        )),
+    }
+}
+
+impl Since {
+    pub fn at(self, now: Timestamp, zone: &TimeZone) -> Result<Timestamp, String> {
+        let wrong =
+            |error: jiff::Error| format!("cannot place the time to show landings since: {error}");
+        match self {
+            Since::Exactly(instant) => Ok(instant),
+            Since::On(on) => Ok(on
+                .to_zoned_datetime(zone.clone())
+                .map_err(wrong)?
+                .timestamp()),
+            Since::Ago(ago) => now.checked_sub(ago).map_err(wrong),
+        }
+    }
+}
+
+pub fn parse_wait(text: &str) -> Result<SignedDuration, String> {
+    match SignedDuration::from_str(text) {
+        Ok(wait) if wait >= SignedDuration::ZERO => Ok(wait),
+        _ => Err(format!(
+            "{text:?} is not a time to wait: give a length such as 30m, or 0s to return at once"
+        )),
+    }
+}
+
+#[cfg(test)]
+mod tests;

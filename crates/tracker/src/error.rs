@@ -10,6 +10,16 @@ use crate::{
 pub enum Error {
     #[error("unit {0}: no such unit")]
     NoSuchUnit(UnitId),
+    #[error("{table}.{column} holds {value}, which is not a time")]
+    CorruptTime {
+        table: &'static str,
+        column: &'static str,
+        value: i64,
+    },
+    #[error(
+        "{0:?} is not a news cursor: pass back the cursor the last news printed, three numbers joined by dots such as 4812.7.1765500000000"
+    )]
+    NotACursor(String),
     #[error("a unit needs a title that is not empty")]
     EmptyTitle,
     #[error("a unit needs a kind that is not empty")]

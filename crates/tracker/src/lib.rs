@@ -1,6 +1,7 @@
 #![deny(clippy::print_stdout, clippy::print_stderr)]
 
 mod added;
+mod blocked;
 mod branches;
 mod checks;
 mod children;
@@ -8,6 +9,7 @@ mod error;
 mod fences;
 mod labels;
 mod needs;
+mod news;
 mod outside;
 mod probes;
 mod questions;
@@ -30,6 +32,7 @@ use crate::labels::set_labels;
 use crate::needs::{CLAIMABLE, WAITING_ON_BROKEN_BASE};
 use crate::waits::{moving_without_the_owner, waiting_taken};
 
+pub use crate::blocked::{Above, Blocker, StuckUnit, WaitGraph, WaitsBy, stuck_units};
 pub use crate::branches::{
     BRANCH_PREFIX, KEY_CLASHING_WITH_STORE_UNITS, STORE_UNIT_WORD, branch_from_key,
     branch_in_store, branch_of, branch_owners, branch_tag,
@@ -40,6 +43,10 @@ pub use crate::children::{
 };
 pub use crate::error::Error;
 pub use crate::fences::{Fence, FencePullRequest, NewFence, fence_of};
+pub use crate::news::{
+    BrokenAt, Cursor, LONG_WAIT, LandedUnit, News, NewsItem, NewsKind, SETTLED_AFTER, Tier,
+    broken_branch, failing_checks, landed_since, last_run_start, news,
+};
 pub use crate::outside::Outside;
 pub use crate::probes::{
     OWNER_PROBE_PREFIX, Probe, ProbeCheck, ProbeFn, ProbeRan, Probes, STILL_BEING_ASKED,

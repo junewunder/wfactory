@@ -1,0 +1,159 @@
+{
+  "needs_the_owner": {
+    "questions": [
+      {
+        "question": "q:deploy-key",
+        "title": "Which deploy key?",
+        "asked_at": "2027-01-15T08:00:01Z",
+        "waiting": 2,
+        "above": [
+          {
+            "unit": 1,
+            "title": "deploy staging",
+            "by": "need"
+          },
+          {
+            "unit": 7,
+            "title": "deploy production",
+            "by": "session"
+          }
+        ]
+      }
+    ],
+    "stuck": [
+      {
+        "unit": 2,
+        "title": "fix the parser",
+        "why": "the grammar is ambiguous",
+        "since": "2027-01-15T08:00:03Z",
+        "waiting": 2,
+        "above": [
+          {
+            "unit": 3,
+            "title": "use the parser",
+            "by": "need",
+            "above": [
+              {
+                "unit": 4,
+                "title": "ship the release",
+                "by": "session"
+              }
+            ]
+          }
+        ]
+      }
+    ]
+  },
+  "broken_branch": [
+    {
+      "commit": "t1",
+      "since": "2027-01-15T08:00:07Z",
+      "failing": [
+        "tests"
+      ]
+    }
+  ],
+  "run": {
+    "id": 1,
+    "started_at": "2027-01-15T08:00:00Z",
+    "upped_at": "2027-01-15T08:00:00Z",
+    "lanes": 1,
+    "only": [],
+    "kinds": [],
+    "until": null,
+    "grace": 1200000,
+    "ended_at": null,
+    "left_down": {}
+  },
+  "lanes": [
+    {
+      "lane": "lane-1",
+      "running": false,
+      "job": null,
+      "unit": null,
+      "attempt": null,
+      "step": null,
+      "since": null,
+      "left_down": null
+    }
+  ],
+  "lander": {
+    "lane": "lander",
+    "running": false,
+    "job": null,
+    "unit": null,
+    "attempt": null,
+    "step": null,
+    "since": null,
+    "left_down": null
+  },
+  "owner_sessions": [],
+  "waits": {
+    "needs": [
+      {
+        "unit": 1,
+        "title": "deploy staging",
+        "on": [
+          "\"Which deploy key?\" (q:deploy-key, open)"
+        ]
+      },
+      {
+        "unit": 3,
+        "title": "use the parser",
+        "on": [
+          "\"fix the parser\" (unit 2, stuck)"
+        ]
+      }
+    ],
+    "waiting": [
+      {
+        "unit": 4,
+        "title": "ship the release",
+        "since": "2027-01-15T08:00:05Z",
+        "ready": false,
+        "only_the_owner_moves": false,
+        "on": [
+          "unit 3 \"use the parser\": still going (queued)"
+        ]
+      },
+      {
+        "unit": 7,
+        "title": "deploy production",
+        "since": "2027-01-15T08:00:08Z",
+        "ready": false,
+        "only_the_owner_moves": false,
+        "on": [
+          "q:1 \"Which deploy key?\": still going (open)",
+          "after:2027-01-15T09:00:00Z \"the clock\": still going (until 2027-01-15T09:00:00Z)"
+        ]
+      }
+    ],
+    "usage": {
+      "until": "2027-01-15T08:10:00Z",
+      "why": "5% of the 5-hour window is left, under the 8% the lanes keep"
+    }
+  },
+  "landed": {
+    "since": "2027-01-15T08:00:00Z",
+    "units": [
+      {
+        "unit": 5,
+        "title": "land me",
+        "at": "2027-01-15T08:00:06Z",
+        "commit": "abc123"
+      }
+    ]
+  },
+  "counts": {
+    "claimed": 0,
+    "done": 1,
+    "dropped": 0,
+    "landing": 0,
+    "parked": 0,
+    "queued": 2,
+    "ready_to_land": 1,
+    "recalling": 0,
+    "stuck": 1,
+    "waiting": 2
+  }
+}

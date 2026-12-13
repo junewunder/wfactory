@@ -629,3 +629,19 @@ A review step logs its reviewer's calls as `review.tool`, with the fields of `se
 ## A session's submit is final once the lane has acted on it
 
 A session may submit again while the lane has not looked, and the new row replaces the old. Once the lane stops the session at the end of the submit grace, or reads the row as the step's result, it marks the row acted on, and a later submit is refused naming the first outcome. Otherwise the lane would act on one outcome while the step recorded another: a late `waits` naming a job the grace had already stopped, or an outcome that landed after the step read the row and was lost. A trigger keeps a marked row as it is.
+
+## News is read from the state, not the log
+
+`news` reads the transition table, questions, runs, lanes left down, attempts not counted and the lander's journal and check verdicts, and only rows that do not change once written, so reading again after the same cursor tells the same news unless the state moved. The log is for reading and can be deleted, and wfactory 1, which unparked units from log lines, parked a unit again when a merge dropped one.
+
+## A question is told once, however many units wait on it
+
+Its one item says how many units wait on it, counted up to the top. In wfactory 1 (lesson 36) one question woke the overseer once per lane that met it.
+
+## The news cursor carries a transition id, a question id and a time
+
+The design asked for a transition id alone. But questions, a run's end and a lane left down are written outside the transition table, and no transition follows a run's close, so a transition id alone tells their news every read or never. So the cursor also holds the newest question id, and a time: rows stamped with a time are told once two minutes old. A stamp is taken before its write commits, and the keeper stamps a lane left down before launching the other lanes, so a cursor at the newest stamp seen would skip a late row. What also ends in a transition, such as a session the usage limit ended, is told at that transition.
+
+## Status leads with what needs the owner, down to who waits on it
+
+A parent keeps waiting while a child of its is stuck, so fixing the child is the only fix needed. That works only if someone sees the stuck child, and the reader is most often an overseeing agent, not the owner. So status puts open questions and stuck units first, each with why it waits and every unit waiting on it through needs and session waits, up to the top.

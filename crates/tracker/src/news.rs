@@ -1,0 +1,723 @@
+use std::fmt::Display;
+use std::str::FromStr;
+
+use jiff::{SignedDuration, Timestamp};
+use machines::Machine;
+use machines::unit::{Event, State};
+use rusqlite::{Connection, OptionalExtension, params};
+use serde::{Serialize, Serializer};
+
+use crate::blocked::{Blocker, WaitGraph};
+use crate::questions::load_question;
+use crate::runs::{LANE_HOLDER_PREFIX, RunId};
+use crate::waits::moving_without_the_owner;
+use crate::{Error, QuestionId, QuestionRef, UnitId};
+
+pub const LONG_WAIT: SignedDuration = SignedDuration::from_mins(30);
+pub const SETTLED_AFTER: SignedDuration = SignedDuration::from_mins(2);
+pub const LANDER_SEAT: u32 = 0;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum NewsKind {
+    QuestionAsked,
+    UnitStuck,
+    BranchBroken,
+    LaneLeftDown,
+    RunEnded,
+    AllWaitOnTheOwner,
+    Landed,
+    Finished,
+    Refused,
+    HandedBack,
+    BranchMended,
+    UsageLimit,
+    LongWait,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Tier {
+    Wake,
+    Summary,
+}
+
+impl NewsKind {
+    pub const ALL: [NewsKind; 13] = [
+        NewsKind::QuestionAsked,
+        NewsKind::UnitStuck,
+        NewsKind::BranchBroken,
+        NewsKind::LaneLeftDown,
+        NewsKind::RunEnded,
+        NewsKind::AllWaitOnTheOwner,
+        NewsKind::Landed,
+        NewsKind::Finished,
+        NewsKind::Refused,
+        NewsKind::HandedBack,
+        NewsKind::BranchMended,
+        NewsKind::UsageLimit,
+        NewsKind::LongWait,
+    ];
+
+    pub fn tier(self) -> Tier {
+        match self {
+            NewsKind::QuestionAsked
+            | NewsKind::UnitStuck
+            | NewsKind::BranchBroken
+            | NewsKind::LaneLeftDown
+            | NewsKind::RunEnded
+            | NewsKind::AllWaitOnTheOwner => Tier::Wake,
+            NewsKind::Landed
+            | NewsKind::Finished
+            | NewsKind::Refused
+            | NewsKind::HandedBack
+            | NewsKind::BranchMended
+            | NewsKind::UsageLimit
+            | NewsKind::LongWait => Tier::Summary,
+        }
+    }
+
+    pub fn name(self) -> &'static str {
+        match self {
+            NewsKind::QuestionAsked => "question_asked",
+            NewsKind::UnitStuck => "unit_stuck",
+            NewsKind::BranchBroken => "branch_broken",
+            NewsKind::LaneLeftDown => "lane_left_down",
+            NewsKind::RunEnded => "run_ended",
+            NewsKind::AllWaitOnTheOwner => "all_wait_on_the_owner",
+            NewsKind::Landed => "landed",
+            NewsKind::Finished => "finished",
+            NewsKind::Refused => "refused",
+            NewsKind::HandedBack => "handed_back",
+            NewsKind::BranchMended => "branch_mended",
+            NewsKind::UsageLimit => "usage_limit",
+            NewsKind::LongWait => "long_wait",
+        }
+    }
+}
+
+impl Display for NewsKind {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.name())
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Cursor {
+    pub transition: i64,
+    pub question: i64,
+    pub at: i64,
+}
+
+impl Cursor {
+    pub const START: Cursor = Cursor {
+        transition: 0,
+        question: 0,
+        at: 0,
+    };
+
+    pub fn before(conn: &Connection, at: Timestamp) -> Result<Cursor, Error> {
+        let at = at.as_millisecond();
+        let max = |sql: &str| -> Result<i64, Error> {
+            Ok(conn
+                .query_row(sql, params![at], |row| row.get::<_, Option<i64>>(0))?
+                .unwrap_or(0))
+        };
+        Ok(Cursor {
+            transition: max("SELECT max(id) FROM transition WHERE at < ?1")?,
+            question: max("SELECT max(id) FROM question WHERE created_at < ?1")?,
+            at: at.saturating_sub(1),
+        })
+    }
+
+    pub fn now(conn: &Connection, after: Cursor, now: Timestamp) -> Result<Cursor, Error> {
+        let max = |sql: &str| -> Result<i64, Error> {
+            Ok(conn
+                .query_row(sql, [], |row| row.get::<_, Option<i64>>(0))?
+                .unwrap_or(0))
+        };
+        let settled = now
+            .checked_sub(SETTLED_AFTER)
+            .map_or(0, Timestamp::as_millisecond);
+        Ok(Cursor {
+            transition: max("SELECT max(id) FROM transition")?.max(after.transition),
+            question: max("SELECT max(id) FROM question")?.max(after.question),
+            at: settled.max(after.at),
+        })
+    }
+}
+
+impl Display for Cursor {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}.{}.{}", self.transition, self.question, self.at)
+    }
+}
+
+impl FromStr for Cursor {
+    type Err = Error;
+
+    fn from_str(text: &str) -> Result<Cursor, Error> {
+        let wrong = || Error::NotACursor(text.to_owned());
+        let parts: Vec<i64> = text
+            .split('.')
+            .map(|part| part.parse::<i64>().map_err(|_| wrong()))
+            .collect::<Result<_, _>>()?;
+        match parts.as_slice() {
+            [transition, question, at] if parts.iter().all(|part| *part >= 0) => Ok(Cursor {
+                transition: *transition,
+                question: *question,
+                at: *at,
+            }),
+            _ => Err(wrong()),
+        }
+    }
+}
+
+impl Serialize for Cursor {
+    fn serialize<S: Serializer>(&self, to: S) -> Result<S::Ok, S::Error> {
+        to.collect_str(self)
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct NewsItem {
+    pub kind: NewsKind,
+    pub at: Timestamp,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub unit: Option<UnitId>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub question: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub waiting: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub run: Option<RunId>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub lane: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub commit: Option<String>,
+    pub says: String,
+}
+
+impl NewsItem {
+    fn new(kind: NewsKind, at: Timestamp, says: String) -> NewsItem {
+        NewsItem {
+            kind,
+            at,
+            unit: None,
+            title: None,
+            question: None,
+            waiting: None,
+            run: None,
+            lane: None,
+            commit: None,
+            says,
+        }
+    }
+
+    fn of_unit(mut self, unit: UnitId, title: String) -> NewsItem {
+        self.unit = Some(unit);
+        self.title = Some(title);
+        self
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct News {
+    pub after: Cursor,
+    pub cursor: Cursor,
+    pub items: Vec<NewsItem>,
+}
+
+fn time(table: &'static str, column: &'static str, ms: i64) -> Result<Timestamp, Error> {
+    Timestamp::from_millisecond(ms).map_err(|_| Error::CorruptTime {
+        table,
+        column,
+        value: ms,
+    })
+}
+
+fn seat_name(seat: u32) -> String {
+    if seat == LANDER_SEAT {
+        String::from("lander")
+    } else {
+        format!("{LANE_HOLDER_PREFIX}{seat}")
+    }
+}
+
+struct Moved {
+    id: i64,
+    unit: UnitId,
+    title: String,
+    at: Timestamp,
+    event: String,
+    note: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct PutBack {
+    id: i64,
+    at: Timestamp,
+    unit: UnitId,
+    title: String,
+    onto: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Landing {
+    id: i64,
+    unit: UnitId,
+    title: String,
+    at: Timestamp,
+    commit: Option<String>,
+}
+
+const ATTEMPT_OF_TRANSITION: &str = "json_extract(transition.detail, '$.attempt')";
+
+fn broken_put_backs(conn: &Connection) -> Result<Vec<PutBack>, Error> {
+    let rows: Vec<(i64, i64, i64, String, String)> = conn
+        .prepare(&format!(
+            "SELECT id, at, unit, title, onto FROM (
+               SELECT transition.id, transition.at, transition.subject AS unit, unit.title,
+                 (SELECT json_extract(effect.result, '$.onto') FROM effect
+                  WHERE effect.unit = transition.subject AND effect.attempt = {ATTEMPT_OF_TRANSITION}
+                    AND effect.kind = 'rebase' AND effect.result IS NOT NULL
+                    AND json_extract(effect.result, '$.rebase') = 'onto' AND effect.ended_at <= transition.at
+                    AND effect.started_at >= coalesce((SELECT max(took.at) FROM transition AS took
+                      WHERE took.machine = ?1 AND took.subject = transition.subject AND took.event = ?3
+                        AND took.id < transition.id), 0)
+                  ORDER BY effect.seq DESC LIMIT 1) AS onto
+               FROM transition JOIN unit ON unit.id = transition.subject
+               WHERE transition.machine = ?1 AND transition.event = ?2)
+             WHERE onto IS NOT NULL AND EXISTS (
+               SELECT 1 FROM check_run WHERE check_run.commit_id = onto AND check_run.verdict = 'fail'
+                 AND check_run.ended_at <= at)
+             ORDER BY id"
+        ))?
+        .query_map(
+            params![
+                State::NAME,
+                Event::PutBack.to_string(),
+                Event::Take.to_string()
+            ],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?)),
+        )?
+        .collect::<Result<_, _>>()?;
+    rows.into_iter()
+        .map(|(id, at, unit, title, onto)| {
+            Ok(PutBack {
+                id,
+                at: time("transition", "at", at)?,
+                unit: UnitId(unit),
+                title,
+                onto,
+            })
+        })
+        .collect()
+}
+
+fn landings(conn: &Connection) -> Result<Vec<Landing>, Error> {
+    let landed_by_pull_request = format!(
+        "SELECT json_extract(effect.input, '$.commit') FROM effect
+         WHERE effect.unit = transition.subject AND effect.attempt = {ATTEMPT_OF_TRANSITION}
+           AND effect.result IS NOT NULL
+           AND (effect.kind = ?3 OR (effect.kind = 'push' AND json_extract(effect.result, '$.push') = 'landed'))
+         ORDER BY effect.id DESC LIMIT 1"
+    );
+    let rows: Vec<(i64, i64, String, i64, Option<String>)> = conn
+        .prepare(&format!(
+            "SELECT transition.id, transition.subject, unit.title, transition.at,
+               CASE WHEN transition.event = ?2 THEN candidate.landed ELSE ({landed_by_pull_request}) END
+             FROM transition JOIN unit ON unit.id = transition.subject
+             LEFT JOIN candidate ON candidate.id = json_extract(transition.detail, '$.candidate')
+             WHERE transition.machine = ?1
+               AND (transition.event = ?2
+                 OR (transition.event = ?4 AND EXISTS ({landed_by_pull_request})))
+             ORDER BY transition.id"
+        ))?
+        .query_map(
+            params![
+                State::NAME,
+                Event::Land.to_string(),
+                crate::PULL_REQUEST_LANDED_STEP,
+                Event::Finish.to_string()
+            ],
+            |row| {
+                Ok((
+                    row.get(0)?,
+                    row.get(1)?,
+                    row.get(2)?,
+                    row.get(3)?,
+                    row.get(4)?,
+                ))
+            },
+        )?
+        .collect::<Result<_, _>>()?;
+    rows.into_iter()
+        .map(|(id, unit, title, at, commit)| {
+            Ok(Landing {
+                id,
+                unit: UnitId(unit),
+                title,
+                at: time("transition", "at", at)?,
+                commit,
+            })
+        })
+        .collect()
+}
+
+fn usage_limited(conn: &Connection, usage_limit_ended: &str) -> Result<Vec<i64>, Error> {
+    Ok(conn
+        .prepare(&format!(
+            "SELECT id FROM transition
+             WHERE machine = ?1 AND event IN ('release', 'put_back', 'expire', 'escalate')
+               AND substr(note, 1, length(?2)) = ?2
+             UNION
+             SELECT min(transition.id) FROM transition
+             WHERE transition.machine = ?1 AND transition.event IN ('release', 'put_back', 'expire', 'escalate')
+               AND EXISTS (SELECT 1 FROM attempt_not_counted
+                 WHERE attempt_not_counted.unit = transition.subject
+                   AND attempt_not_counted.attempt = {ATTEMPT_OF_TRANSITION}
+                   AND substr(attempt_not_counted.why, 1, length(?2)) = ?2
+                   AND attempt_not_counted.at <= transition.at)
+             GROUP BY transition.subject, {ATTEMPT_OF_TRANSITION}
+             ORDER BY 1"
+        ))?
+        .query_map(params![State::NAME, usage_limit_ended], |row| row.get(0))?
+        .collect::<Result<_, _>>()?)
+}
+
+fn first_of_each_break(put_backs: &[PutBack]) -> Vec<&PutBack> {
+    let mut seen = std::collections::BTreeSet::new();
+    put_backs
+        .iter()
+        .filter(|put_back| seen.insert(put_back.onto.as_str()))
+        .collect()
+}
+
+pub fn news(
+    conn: &Connection,
+    after: Cursor,
+    now: Timestamp,
+    usage_limit_ended: &str,
+) -> Result<News, Error> {
+    let cursor = Cursor::now(conn, after, now)?;
+    let window = |id: i64| id > after.transition && id <= cursor.transition;
+    let mut items = Vec::new();
+    let graph = WaitGraph::read(conn)?;
+    let questions: Vec<i64> = conn
+        .prepare(
+            "SELECT id FROM question WHERE id > ?1 AND id <= ?2 AND resolved_at IS NULL ORDER BY id",
+        )?
+        .query_map(params![after.question, cursor.question], |row| row.get(0))?
+        .collect::<Result<_, _>>()?;
+    for id in questions {
+        let question = load_question(conn, &QuestionRef::Id(QuestionId(id)))?;
+        let waiting = graph.count_above(Blocker::Question(question.id));
+        let mut item = NewsItem::new(
+            NewsKind::QuestionAsked,
+            question.created_at,
+            format!(
+                "{} {:?} is asked, and {} on it",
+                question.reference(),
+                question.title,
+                if waiting == 1 {
+                    String::from("1 unit waits")
+                } else {
+                    format!("{waiting} units wait")
+                }
+            ),
+        );
+        item.question = Some(question.reference().to_string());
+        item.title = Some(question.title);
+        item.waiting = Some(waiting);
+        items.push(item);
+    }
+    let put_backs = broken_put_backs(conn)?;
+    for first in first_of_each_break(&put_backs) {
+        if !window(first.id) {
+            continue;
+        }
+        let failing = failing_checks(conn, &first.onto)?;
+        let mut item = NewsItem::new(
+            NewsKind::BranchBroken,
+            first.at,
+            if failing.is_empty() {
+                format!("the branch is broken at {}", first.onto)
+            } else {
+                format!(
+                    "the branch is broken at {}: {} fails",
+                    first.onto,
+                    failing.join(", ")
+                )
+            },
+        )
+        .of_unit(first.unit, first.title.clone());
+        item.commit = Some(first.onto.clone());
+        items.push(item);
+    }
+    let landed = landings(conn)?;
+    let mut previous = 0;
+    for landing in &landed {
+        if window(landing.id) {
+            let says = match &landing.commit {
+                Some(commit) => format!("landed {commit}"),
+                None => String::from("landed"),
+            };
+            let mut item = NewsItem::new(NewsKind::Landed, landing.at, says)
+                .of_unit(landing.unit, landing.title.clone());
+            item.commit.clone_from(&landing.commit);
+            items.push(item);
+            if let Some(broken) = put_backs
+                .iter()
+                .find(|put_back| put_back.id > previous && put_back.id < landing.id)
+            {
+                let mut item = NewsItem::new(
+                    NewsKind::BranchMended,
+                    landing.at,
+                    format!("the branch passes again, broken since {}", broken.onto),
+                )
+                .of_unit(landing.unit, landing.title.clone());
+                item.commit.clone_from(&landing.commit);
+                items.push(item);
+            }
+        }
+        previous = landing.id;
+    }
+    let limited = usage_limited(conn, usage_limit_ended)?;
+    let moved: Vec<Moved> = conn
+        .prepare(
+            "SELECT transition.id, transition.subject, unit.title, transition.at, transition.event, transition.note
+             FROM transition JOIN unit ON unit.id = transition.subject
+             WHERE transition.machine = ?1 AND transition.id > ?2 AND transition.id <= ?3
+               AND transition.event IN ('escalate', 'finish', 'refuse', 'release', 'put_back', 'expire')
+             ORDER BY transition.id",
+        )?
+        .query_map(
+            params![State::NAME, after.transition, cursor.transition],
+            |row| {
+                Ok((
+                    row.get::<_, i64>(0)?,
+                    row.get::<_, i64>(1)?,
+                    row.get::<_, String>(2)?,
+                    row.get::<_, i64>(3)?,
+                    row.get::<_, String>(4)?,
+                    row.get::<_, String>(5)?,
+                ))
+            },
+        )?
+        .map(|row| {
+            let (id, unit, title, at, event, note) = row?;
+            Ok(Moved {
+                id,
+                unit: UnitId(unit),
+                title,
+                at: time("transition", "at", at)?,
+                event,
+                note,
+            })
+        })
+        .collect::<Result<_, Error>>()?;
+    for moved in moved {
+        let usage = limited.contains(&moved.id);
+        let event = |event: Event| moved.event == event.to_string();
+        let mut kinds = Vec::new();
+        if usage {
+            kinds.push(NewsKind::UsageLimit);
+        }
+        if event(Event::Escalate) {
+            kinds.push(NewsKind::UnitStuck);
+        } else if event(Event::Refuse) {
+            kinds.push(NewsKind::Refused);
+        } else if event(Event::Release) && !usage {
+            kinds.push(NewsKind::HandedBack);
+        } else if event(Event::Finish) && !landed.iter().any(|landing| landing.id == moved.id) {
+            kinds.push(NewsKind::Finished);
+        }
+        for kind in kinds {
+            items.push(
+                NewsItem::new(kind, moved.at, moved.note.clone())
+                    .of_unit(moved.unit, moved.title.clone()),
+            );
+        }
+    }
+    items.extend(long_waits(conn, after, cursor)?);
+    let left_down: Vec<(i64, u32, String, i64)> = conn
+        .prepare("SELECT run, lane, why, at FROM lane_left_down WHERE at > ?1 AND at <= ?2")?
+        .query_map(params![after.at, cursor.at], |row| {
+            Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
+        })?
+        .collect::<Result<_, _>>()?;
+    for (run, seat, why, at) in left_down {
+        let lane = seat_name(seat);
+        let mut item = NewsItem::new(
+            NewsKind::LaneLeftDown,
+            time("lane_left_down", "at", at)?,
+            format!("{lane} is left down: {why}"),
+        );
+        item.run = Some(RunId(run));
+        item.lane = Some(lane);
+        items.push(item);
+    }
+    let ended: Vec<(i64, i64)> = conn
+        .prepare("SELECT id, ended_at FROM run WHERE ended_at > ?1 AND ended_at <= ?2")?
+        .query_map(params![after.at, cursor.at], |row| {
+            Ok((row.get(0)?, row.get(1)?))
+        })?
+        .collect::<Result<_, _>>()?;
+    for (run, at) in ended {
+        let mut item = NewsItem::new(
+            NewsKind::RunEnded,
+            time("run", "ended_at", at)?,
+            format!("run {run} ended"),
+        );
+        item.run = Some(RunId(run));
+        items.push(item);
+    }
+    if (cursor.transition > after.transition || cursor.question > after.question)
+        && let Some(item) = all_wait_on_the_owner(conn, cursor, now)?
+    {
+        items.push(item);
+    }
+    items.sort_by_key(|item| item.at);
+    Ok(News {
+        after,
+        cursor,
+        items,
+    })
+}
+
+fn long_waits(conn: &Connection, after: Cursor, cursor: Cursor) -> Result<Vec<NewsItem>, Error> {
+    let long = i64::try_from(LONG_WAIT.as_millis()).unwrap_or(i64::MAX);
+    let rows: Vec<(i64, String, i64)> = conn
+        .prepare(
+            "SELECT suspended.subject, unit.title, suspended.at FROM transition AS suspended
+             JOIN unit ON unit.id = suspended.subject
+             WHERE suspended.machine = ?1 AND suspended.event = ?2
+               AND suspended.at + ?3 > ?4 AND suspended.at + ?3 <= ?5
+               AND NOT EXISTS (SELECT 1 FROM transition AS next
+                 WHERE next.machine = ?1 AND next.subject = suspended.subject AND next.id > suspended.id
+                   AND next.at < suspended.at + ?3)
+             ORDER BY suspended.id",
+        )?
+        .query_map(
+            params![
+                State::NAME,
+                Event::Suspend.to_string(),
+                long,
+                after.at,
+                cursor.at
+            ],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        )?
+        .collect::<Result<_, _>>()?;
+    rows.into_iter()
+        .map(|(unit, title, at)| {
+            let since = time("transition", "at", at)?;
+            Ok(NewsItem::new(
+                NewsKind::LongWait,
+                since.saturating_add(LONG_WAIT).unwrap_or(since),
+                format!("its session has waited {LONG_WAIT:#} since {since}"),
+            )
+            .of_unit(UnitId(unit), title))
+        })
+        .collect()
+}
+
+fn all_wait_on_the_owner(
+    conn: &Connection,
+    cursor: Cursor,
+    now: Timestamp,
+) -> Result<Option<NewsItem>, Error> {
+    let open: u32 = conn.query_row(
+        "SELECT count(*) FROM unit WHERE state NOT IN ('done', 'dropped')",
+        [],
+        |row| row.get(0),
+    )?;
+    if open == 0 || !moving_without_the_owner(conn, now)?.is_empty() {
+        return Ok(None);
+    }
+    let at: Option<i64> = conn
+        .query_row(
+            "SELECT max(at) FROM (SELECT at FROM transition WHERE id = ?1 UNION ALL SELECT created_at FROM question WHERE id = ?2)",
+            params![cursor.transition, cursor.question],
+            |row| row.get(0),
+        )
+        .optional()?
+        .flatten();
+    Ok(Some(NewsItem::new(
+        NewsKind::AllWaitOnTheOwner,
+        at.map_or(Ok(now), |at| time("transition", "at", at))?,
+        format!(
+            "every unit left waits on the owner: {open} unit{} move only once the owner acts",
+            if open == 1 { "" } else { "s" }
+        ),
+    )))
+}
+
+pub fn failing_checks(conn: &Connection, commit: &str) -> Result<Vec<String>, Error> {
+    Ok(conn
+        .prepare(
+            "SELECT DISTINCT check_name FROM check_run WHERE commit_id = ?1 AND verdict = 'fail' ORDER BY check_name",
+        )?
+        .query_map(params![commit], |row| row.get(0))?
+        .collect::<Result<_, _>>()?)
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct LandedUnit {
+    pub unit: UnitId,
+    pub title: String,
+    pub at: Timestamp,
+    pub commit: Option<String>,
+}
+
+pub fn landed_since(conn: &Connection, since: Timestamp) -> Result<Vec<LandedUnit>, Error> {
+    Ok(landings(conn)?
+        .into_iter()
+        .filter(|landing| landing.at >= since)
+        .map(|landing| LandedUnit {
+            unit: landing.unit,
+            title: landing.title,
+            at: landing.at,
+            commit: landing.commit,
+        })
+        .collect())
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct BrokenAt {
+    pub commit: String,
+    pub since: Timestamp,
+    pub failing: Vec<String>,
+}
+
+pub fn broken_branch(conn: &Connection) -> Result<Vec<BrokenAt>, Error> {
+    let last_landing = landings(conn)?.last().map_or(0, |landing| landing.id);
+    let since_then: Vec<PutBack> = broken_put_backs(conn)?
+        .into_iter()
+        .filter(|put_back| put_back.id > last_landing)
+        .collect();
+    first_of_each_break(&since_then)
+        .into_iter()
+        .map(|first| {
+            Ok(BrokenAt {
+                failing: failing_checks(conn, &first.onto)?,
+                since: first.at,
+                commit: first.onto.clone(),
+            })
+        })
+        .collect()
+}
+
+pub fn last_run_start(conn: &Connection) -> Result<Option<Timestamp>, Error> {
+    conn.query_row(
+        "SELECT started_at FROM run ORDER BY id DESC LIMIT 1",
+        [],
+        |row| row.get::<_, i64>(0),
+    )
+    .optional()?
+    .map(|at| time("run", "started_at", at))
+    .transpose()
+}
