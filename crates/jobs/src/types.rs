@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use jiff::{SignedDuration, Timestamp};
 use machines::job::State;
-use os::{JobName, Memory};
+use os::{JobName, Memory, Promised};
 use serde::{Deserialize, Serialize, Serializer};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
@@ -129,18 +129,23 @@ pub struct Job {
 pub struct Policy {
     pub launch_timeout: SignedDuration,
     pub memory_reserve: u64,
+    pub memory_settle: SignedDuration,
     pub slots: BTreeMap<String, u32>,
     pub machine_file: Option<PathBuf>,
 }
 
 pub const DEFAULT_LAUNCH_TIMEOUT: SignedDuration = SignedDuration::from_secs(30);
 pub const DEFAULT_MEMORY_RESERVE: u64 = 3 << 30;
+pub const DEFAULT_MEMORY_SETTLE: SignedDuration = SignedDuration::from_mins(2);
+pub const HEADROOM_FLOOR: u64 = 512 << 20;
+pub const EARLIER_RUNS: usize = 5;
 
 impl Default for Policy {
     fn default() -> Policy {
         Policy {
             launch_timeout: DEFAULT_LAUNCH_TIMEOUT,
             memory_reserve: DEFAULT_MEMORY_RESERVE,
+            memory_settle: DEFAULT_MEMORY_SETTLE,
             slots: BTreeMap::new(),
             machine_file: None,
         }
@@ -158,27 +163,127 @@ pub fn bytes_in_words(bytes: u64) -> String {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(tag = "basis", rename_all = "snake_case")]
+pub enum Basis {
+    FirstRun,
+    Unread { why: String },
+    NoLaunchTime,
+    Settling { until: Timestamp },
+    EarlierRuns { peak: u64 },
+    Shown { peak: u64 },
+}
+
+impl Display for Basis {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Basis::FirstRun => write!(f, "no earlier run of its command, so its declared need"),
+            Basis::Unread { why } => {
+                write!(f, "its memory cannot be read, so its declared need: {why}")
+            }
+            Basis::NoLaunchTime => write!(
+                f,
+                "started by a wf that records no launch time, so its declared need"
+            ),
+            Basis::Settling { until } => write!(
+                f,
+                "settling until {}, so its declared need",
+                until.strftime("%Y-%m-%d %H:%M:%S UTC")
+            ),
+            Basis::EarlierRuns { peak } => write!(
+                f,
+                "earlier runs of its command peaked at {}",
+                bytes_in_words(*peak)
+            ),
+            Basis::Shown { peak } => write!(f, "it has peaked at {}", bytes_in_words(*peak)),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Expected {
+    pub bytes: u64,
+    #[serde(flatten)]
+    pub basis: Basis,
+}
+
+pub fn with_headroom(shown: u64) -> u64 {
+    shown.saturating_add((shown / 2).max(HEADROOM_FLOOR))
+}
+
+impl Expected {
+    pub fn incoming(needed: u64, earlier_peak: Option<u64>) -> Expected {
+        match earlier_peak {
+            None => Expected {
+                bytes: needed,
+                basis: Basis::FirstRun,
+            },
+            Some(peak) => Expected {
+                bytes: needed.min(with_headroom(peak)),
+                basis: Basis::EarlierRuns { peak },
+            },
+        }
+    }
+
+    pub fn running(
+        needed: u64,
+        service: &Promised,
+        now: Timestamp,
+        settle: SignedDuration,
+    ) -> Expected {
+        let declared = |basis| Expected {
+            bytes: needed,
+            basis,
+        };
+        let current = match &service.held {
+            Memory::Known { bytes } => *bytes,
+            Memory::Unknown { why } => return declared(Basis::Unread { why: why.clone() }),
+        };
+        let Some(launched_at) = service.launched_at else {
+            return declared(Basis::NoLaunchTime);
+        };
+        let until = launched_at.checked_add(settle).unwrap_or(Timestamp::MAX);
+        if service.earlier_peak.is_none() && now < until {
+            return declared(Basis::Settling { until });
+        }
+        let peak = service.peak.unwrap_or(current).max(current);
+        let (shown, basis) = match service.earlier_peak {
+            Some(earlier) if earlier > peak => (earlier, Basis::EarlierRuns { peak: earlier }),
+            _ => (peak, Basis::Shown { peak }),
+        };
+        Expected {
+            bytes: needed.min(with_headroom(shown)),
+            basis,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Promise {
     pub name: JobName,
     pub ours: Option<JobId>,
     pub tag: Option<String>,
     pub needed: u64,
     pub held: Memory,
+    pub peak: Option<u64>,
+    pub expected: Expected,
     pub yet_to_grow: u64,
 }
 
 impl Promise {
-    pub fn of(name: &JobName, needed: u64, held: Memory) -> Promise {
-        let yet_to_grow = match held {
-            Memory::Known { bytes } => needed.saturating_sub(bytes),
-            Memory::Unknown { .. } => needed,
+    pub fn of(service: &Promised, needed: u64, now: Timestamp, settle: SignedDuration) -> Promise {
+        let expected = Expected::running(needed, service, now, settle);
+        let yet_to_grow = match service.held {
+            Memory::Known { bytes } => expected.bytes.saturating_sub(bytes),
+            Memory::Unknown { .. } => expected.bytes,
         };
         Promise {
-            name: name.clone(),
+            name: service.name.clone(),
             ours: None,
             tag: None,
             needed,
-            held,
+            held: service.held.clone(),
+            peak: service.peak.or(service.held.known()),
+            expected,
             yet_to_grow,
         }
     }
@@ -259,6 +364,7 @@ impl Room {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct NoRoom {
     pub needed: Option<u64>,
+    pub expected: Option<Expected>,
     pub slots: Vec<String>,
     pub room: Room,
 }
@@ -272,16 +378,24 @@ impl Display for NoRoom {
                 "the jobs running on this machine cannot be read: {unseen}"
             ));
         }
-        if let Some(needed) = self.needed
-            && (room.unseen.is_none() && !room.admits(needed))
+        if let Some(expected) = &self.expected
+            && (room.unseen.is_none() && !room.admits(expected.bytes))
         {
             let available = match &room.available {
                 Memory::Known { bytes } => bytes_in_words(*bytes),
                 Memory::Unknown { why } => format!("unknown ({why})"),
             };
+            let wants = match self.needed {
+                Some(declared) if declared != expected.bytes => format!(
+                    "it declared {} and is expected to need {} free, as {}",
+                    bytes_in_words(declared),
+                    bytes_in_words(expected.bytes),
+                    expected.basis
+                ),
+                _ => format!("it needs {} free", bytes_in_words(expected.bytes)),
+            };
             reasons.push(format!(
-                "it needs {} free, and {} is left to admit into: {available} available, less {} kept back for the rest of the machine, less {} that running jobs have yet to grow into",
-                bytes_in_words(needed),
+                "{wants}, and {} is left to admit into: {available} available, less {} kept back for the rest of the machine, less {} that running jobs hold back (wf job room shows what each holds back and why)",
                 room.left()
                     .map_or_else(|| String::from("nothing"), bytes_in_words),
                 bytes_in_words(room.reserve),

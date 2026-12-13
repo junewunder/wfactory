@@ -475,8 +475,10 @@ impl Cx<'_> {
 
 fn memory_it_waits_for(no_room: &NoRoom) -> Option<u64> {
     no_room
-        .needed
-        .filter(|needed| no_room.room.unseen.is_some() || !no_room.room.admits(*needed))
+        .expected
+        .as_ref()
+        .map(|expected| expected.bytes)
+        .filter(|expected| no_room.room.unseen.is_some() || !no_room.room.admits(*expected))
 }
 
 fn log_waits_for_room(cx: &Cx<'_>, request: &Request, no_room: &NoRoom, waited: SignedDuration) {
@@ -487,6 +489,7 @@ fn log_waits_for_room(cx: &Cx<'_>, request: &Request, no_room: &NoRoom, waited: 
         attempt = cx.attempt,
         tag = request.tag,
         needed = no_room.needed,
+        expected = no_room.expected.as_ref().map(|expected| expected.bytes),
         slots = no_room.slots.join(","),
         available = room.available.known(),
         reserve = room.reserve,

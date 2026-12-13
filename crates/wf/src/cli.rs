@@ -777,7 +777,7 @@ pub enum JobCommand {
         env: Vec<(String, String)>,
         #[arg(long, value_parser = parse_size, help = "Kill the job past this much memory, such as 512M or 2G; no swap")]
         memory_max: Option<u64>,
-        #[arg(long, value_parser = parse_size, help = "Start the job only if this much memory is free, such as 10G, after the reserve and what running jobs that named a need have yet to grow into; refused otherwise, with the numbers")]
+        #[arg(long, value_parser = parse_size, help = "The most memory the job may need, such as 10G. It starts only if that much is free after the reserve and what running jobs that named a need still hold back, or, once earlier runs of the same command recorded a peak, the highest of the last five plus half again (at least 512M), never more than this; refused otherwise, with the numbers")]
         memory_needed: Option<u64>,
         #[arg(long = "slot", value_name = "SLOT", value_parser = parse_slot, help = "Start the job only while this slot has room on this machine, counted over every factory's jobs, such as heavy; repeat for more")]
         slots: Vec<String>,
@@ -832,8 +832,8 @@ pub enum JobCommand {
     )]
     Sweep,
     #[command(
-        about = "Show why a job that names the memory it needs or slots it takes waits: what is available, the reserve, what each running job on this machine holds and has yet to grow into, whichever factory started it, what is left to admit into, and who holds each slot",
-        after_help = "The reserve and the slots' capacities come from ~/.config/wf/machine.toml when it sets them, such as memory_reserve = \"4G\" and a [slots] table with heavy = 2; a slot with no capacity admits every job."
+        about = "Show why a job that names the memory it needs or slots it takes waits: what is available, the reserve, what each running job on this machine declared, uses, has peaked at, is expected to need and holds back, and why, whichever factory started it, what is left to admit into, and who holds each slot",
+        after_help = "The reserve and the slots' capacities come from ~/.config/wf/machine.toml when it sets them, such as memory_reserve = \"4G\" and a [slots] table with heavy = 2; a slot with no capacity admits every job. A running job holds back its declared need until it has shown its size: while it cannot be read, for its first two minutes when its command has no earlier run, and for its whole run when an older wf started it. After that it is expected to need its peak, or its command's earlier peak if higher, plus half again (at least 512M), never more than it declared."
     )]
     Room,
 }

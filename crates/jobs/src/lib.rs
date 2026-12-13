@@ -23,8 +23,9 @@ pub use crate::machine::{
     parse_size,
 };
 pub use crate::types::{
-    DEFAULT_LAUNCH_TIMEOUT, DEFAULT_MEMORY_RESERVE, Ended, Ending, Job, JobId, NoRoom, Policy,
-    Promise, Request, Room, Slot, StoredSpec, bytes_in_words,
+    Basis, DEFAULT_LAUNCH_TIMEOUT, DEFAULT_MEMORY_RESERVE, DEFAULT_MEMORY_SETTLE, EARLIER_RUNS,
+    Ended, Ending, Expected, HEADROOM_FLOOR, Job, JobId, NoRoom, Policy, Promise, Request, Room,
+    Slot, StoredSpec, bytes_in_words, with_headroom,
 };
 
 pub const JOBS_ACTOR: &str = "jobs";
@@ -40,6 +41,12 @@ pub fn name_prefix(store_id: &str) -> String {
     let hex: String = store_id.chars().filter(char::is_ascii_hexdigit).collect();
     let tail = hex.get(hex.len().saturating_sub(8)..).unwrap_or(&hex);
     format!("wf-{tail}-")
+}
+
+struct Admitted {
+    _admission: Option<Admission>,
+    earlier_peak: Option<u64>,
+    expected: Option<Expected>,
 }
 
 struct Outcome {
@@ -71,7 +78,7 @@ impl<'a> Jobs<'a> {
         &self.policy
     }
 
-    pub fn room(&self) -> Result<Room, Error> {
+    pub fn room(&self, now: Timestamp) -> Result<Room, Error> {
         let (services, unseen) = match self.os.promised() {
             Ok(services) => (services, None),
             Err(unreachable) => (Vec::new(), Some(unreachable.why)),
@@ -79,7 +86,7 @@ impl<'a> Jobs<'a> {
         let mut promised = Vec::new();
         for service in &services {
             if let Some(needed) = service.memory_needed {
-                let mut promise = Promise::of(&service.name, needed, service.held.clone());
+                let mut promise = Promise::of(service, needed, now, self.policy.memory_settle);
                 if let Some(job) = by_name(self.store.sql(), &service.name)? {
                     promise.ours = Some(job.id);
                     promise.tag = job.tag;
@@ -119,8 +126,8 @@ impl<'a> Jobs<'a> {
     }
 
     pub fn launch(&mut self, request: &Request, actor: &str, now: Timestamp) -> Result<Job, Error> {
-        let _admission = self.admit(request)?;
-        let (job, spec) = self.record(request, actor, now)?;
+        let admitted = self.admit(request, now)?;
+        let (job, spec) = self.record(request, &admitted, actor, now)?;
         match self.os.start(&spec) {
             Ok(()) => Ok(job),
             Err(error) => {
@@ -145,16 +152,28 @@ impl<'a> Jobs<'a> {
         }
     }
 
-    fn admit(&self, request: &Request) -> Result<Option<Admission>, Error> {
+    fn admit(&self, request: &Request, now: Timestamp) -> Result<Admitted, Error> {
         if let Some(bad) = request.slots.iter().find(|slot| !is_slot_name(slot)) {
             return Err(Error::BadSlot(bad.clone()));
         }
+        let earlier_peak = match request.memory_needed {
+            Some(_) => earlier_peak(self.store.sql(), &request.command)?,
+            None => None,
+        };
+        let expected = request
+            .memory_needed
+            .map(|needed| Expected::incoming(needed, earlier_peak));
         if request.memory_needed.is_none() && request.slots.is_empty() {
-            return Ok(None);
+            return Ok(Admitted {
+                _admission: None,
+                earlier_peak,
+                expected,
+            });
         }
         let refused = |room: Room| {
             Error::NoRoom(Box::new(NoRoom {
                 needed: request.memory_needed,
+                expected: expected.clone(),
                 slots: request.slots.clone(),
                 room,
             }))
@@ -173,16 +192,24 @@ impl<'a> Jobs<'a> {
                 }));
             }
         };
-        let room = self.room()?;
-        if room.refuses(request.memory_needed, &request.slots) {
+        let room = self.room(now)?;
+        if room.refuses(
+            expected.as_ref().map(|expected| expected.bytes),
+            &request.slots,
+        ) {
             return Err(refused(room));
         }
-        Ok(Some(admission))
+        Ok(Admitted {
+            _admission: Some(admission),
+            earlier_peak,
+            expected,
+        })
     }
 
     fn record(
         &mut self,
         request: &Request,
+        admitted: &Admitted,
         actor: &str,
         now: Timestamp,
     ) -> Result<(Job, JobSpec), Error> {
@@ -233,6 +260,11 @@ impl<'a> Jobs<'a> {
             actor,
             argv = format!("{:?}", request.command),
             memory_needed = request.memory_needed,
+            memory_expected = admitted.expected.as_ref().map(|expected| expected.bytes),
+            memory_basis = admitted
+                .expected
+                .as_ref()
+                .map(|expected| expected.basis.to_string()),
             slots = request.slots.join(","),
             "job.launched"
         );
@@ -244,7 +276,7 @@ impl<'a> Jobs<'a> {
             output,
             memory_max: request.memory_max,
             memory_needed: request.memory_needed,
-            memory_earlier_peak: None,
+            memory_earlier_peak: admitted.earlier_peak,
             launched_at: now,
             slots: request.slots.clone(),
             stop_timeout: request.stop_timeout,
@@ -599,6 +631,36 @@ fn holders(services: &[Promised], slot: &str) -> Vec<JobName> {
         .filter(|service| service.slots.iter().any(|held| held == slot))
         .map(|service| service.name.clone())
         .collect()
+}
+
+fn earlier_peak(conn: &Connection, command: &[String]) -> Result<Option<u64>, Error> {
+    let Some(program) = command.first() else {
+        return Ok(None);
+    };
+    let mut statement = conn.prepare(
+        "SELECT json_extract(spec, '$.command'), json_extract(ending, '$.memory_peak') FROM job
+         WHERE ending IS NOT NULL
+           AND json_extract(ending, '$.memory_peak') IS NOT NULL
+           AND json_extract(spec, '$.command[0]') = ?1
+           AND json_array_length(spec, '$.command') = ?2
+         ORDER BY ended_at DESC, id DESC",
+    )?;
+    let rows = statement.query_map(
+        params![program, i64::try_from(command.len()).unwrap_or(i64::MAX)],
+        |row| Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?)),
+    )?;
+    let mut peaks = Vec::new();
+    for row in rows {
+        let (argv, peak) = row?;
+        let same = serde_json::from_str::<Vec<String>>(&argv).is_ok_and(|argv| argv == command);
+        if same {
+            peaks.push(u64::try_from(peak).unwrap_or(0));
+            if peaks.len() == EARLIER_RUNS {
+                break;
+            }
+        }
+    }
+    Ok(peaks.into_iter().max())
 }
 
 fn by_name(conn: &Connection, name: &JobName) -> Result<Option<Job>, Error> {
