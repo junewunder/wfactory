@@ -738,7 +738,7 @@ fn take_next(
 
 static PAUSES_LOGGED: Mutex<BTreeMap<String, Timestamp>> = Mutex::new(BTreeMap::new());
 
-fn log_paused(setup: &Setup<'_>, pause: Option<&Pause>) {
+pub(crate) fn log_paused(setup: &Setup<'_>, pause: Option<&Pause>) {
     let key = format!("{}\n{}", setup.state_dir.display(), setup.settings.holder);
     let mut logged = PAUSES_LOGGED
         .lock()

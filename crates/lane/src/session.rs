@@ -642,12 +642,12 @@ impl Cx<'_> {
             Some((Submitted::Done, report, _)) => {
                 let git = self.git();
                 let message = format!("{}\n\n{report}", self.commit_subject());
+                let trees = self.hold_tree_while_claimed()?;
                 git.commit_all(&workspace.path, &message)
                     .map_err(Error::from)?;
-                SaidRecord::Done {
-                    commit: git.head(&workspace.path).map_err(Error::from)?,
-                    report,
-                }
+                let commit = git.head(&workspace.path).map_err(Error::from)?;
+                drop(trees);
+                SaidRecord::Done { commit, report }
             }
             Some((Submitted::Cant, why, _)) => SaidRecord::Cant { why },
             Some((Submitted::Needs, question, _)) => SaidRecord::Needs {
@@ -856,7 +856,7 @@ impl Cx<'_> {
         format!("unit {}: {}", self.unit.id, self.unit.title)
     }
 
-    fn keep_left_work(&self, workspace: &Workspace, ended: &str) -> Result<Option<String>, Error> {
+    fn keep_left_work(&self, workspace: &Workspace, ended: &str) -> Result<Option<String>, Stop> {
         let git = self.git();
         let message = left_work_message(
             self.unit.id,
@@ -864,8 +864,11 @@ impl Cx<'_> {
             self.attempt,
             &format!("whose session ended {ended}"),
         );
-        git.commit_all(&workspace.path, &message)?;
-        let head = git.head(&workspace.path)?;
+        let trees = self.hold_tree_while_claimed()?;
+        git.commit_all(&workspace.path, &message)
+            .map_err(Error::from)?;
+        let head = git.head(&workspace.path).map_err(Error::from)?;
+        drop(trees);
         Ok((head != workspace.head).then_some(head))
     }
 
