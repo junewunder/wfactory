@@ -484,8 +484,21 @@ impl Server<'_> {
             let listed: Vec<String> = checks
                 .iter()
                 .map(|check| {
+                    let builds = check
+                        .keyed
+                        .as_ref()
+                        .map(lane::Keyed::used_names)
+                        .unwrap_or_default();
+                    let uses = if builds.is_empty() {
+                        String::new()
+                    } else {
+                        format!(
+                            ", using the builds {}, which are built first where missing and kept for the gate",
+                            builds.join(", ")
+                        )
+                    };
                     format!(
-                        "{}: `{}`, limit {:#}",
+                        "{}: `{}`, limit {:#}{uses}",
                         check.name,
                         lane::shell_join(&check.command),
                         check.time_limit
