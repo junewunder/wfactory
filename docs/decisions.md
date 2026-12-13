@@ -701,3 +701,11 @@ systemd 259 skips `PrivateNetwork` with only a notice when it cannot make a netw
 ## A keyed tree is written from the index its key was made from, with replace refs off
 
 The key and the written files must be one set. A malformed commit can list a link and a folder of one name: the index keeps only one, and writing from the raw listing would make the link and write through it, outside the tree. So the files come from listing that index, a file is never written through anything but a real folder of the tree, and every git call of the keyed code sets `GIT_NO_REPLACE_OBJECTS`, since `cat-file` follows replace refs and `write-tree` does not.
+
+## The fence hides every checkout of the repo and the real place of each hidden folder
+
+A lane starts from its checkout and a session from its work tree, and with a linked worktree as the checkout each saw a different "checkout", leaving the other readable. So one function lists them for both: the work trees git knows, the common git folder and its parent. A folder reached through a link is hidden at the path given and at its real place, since hiding only the link leaves the real one in view.
+
+## A path a keyed step sees may not show what the fence hides
+
+Where a bound path and a hidden one meet, the bind wins, so seeing `~/` showed the whole home folder. A seen path that is, holds or lies inside the state folder, a checkout, the user's runtime folder, shared memory or a shared temporary folder is refused by name, by a lane and by a session alike. Inside the home folder is allowed, as the reason `sees` exists, and so is the home folder itself when no checkout or state folder lies in it.

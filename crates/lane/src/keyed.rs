@@ -30,6 +30,7 @@ pub const KEPT_TIMES_LOCK: &str = ".times.lock";
 const GITLINK: &str = "160000";
 const SYMLINK: &str = "120000";
 const EXECUTABLE: &str = "100755";
+pub const SHARED_TEMPORARY: [&str; 2] = ["/tmp", "/var/tmp"];
 pub const NO_REPLACE_OBJECTS: (&str, &str) = ("GIT_NO_REPLACE_OBJECTS", "1");
 
 #[derive(Debug, Clone, Copy)]
@@ -178,24 +179,85 @@ impl Keyed {
 
 pub(crate) struct Walls<'a> {
     pub(crate) state_dir: &'a Path,
-    pub(crate) checkout: &'a Path,
+    pub(crate) checkouts: &'a [PathBuf],
     pub(crate) tree: &'a Path,
     pub(crate) kept: &'a Path,
 }
 
+pub(crate) fn checkouts_of(git: &Git, dir: &Path) -> Result<Vec<PathBuf>, Error> {
+    let mut found = vec![dir.to_path_buf()];
+    let common = PathBuf::from(git.run(
+        dir,
+        &["rev-parse", "--path-format=absolute", "--git-common-dir"],
+    )?);
+    found.extend(common.parent().map(Path::to_path_buf));
+    found.push(common);
+    let listed = git.bytes(dir, &["worktree", "list", "--porcelain", "-z"], None)?;
+    found.extend(
+        listed
+            .split(|byte| *byte == 0)
+            .filter_map(|field| field.strip_prefix(b"worktree "))
+            .map(|path| PathBuf::from(OsStr::from_bytes(path))),
+    );
+    Ok(found.into_iter().filter(|path| path.is_dir()).collect())
+}
+
+fn both_forms(path: &Path) -> Result<Vec<PathBuf>, String> {
+    let given = std::path::absolute(path)
+        .map_err(|error| format!("cannot resolve {}: {error}", path.display()))?;
+    let mut forms = vec![given.clone()];
+    if let Ok(real) = std::fs::canonicalize(&given)
+        && real != given
+    {
+        forms.push(real);
+    }
+    Ok(forms)
+}
+
+fn overlap(seen: &Path, wall: &Path) -> Option<&'static str> {
+    if seen == wall {
+        Some("is")
+    } else if wall.starts_with(seen) {
+        Some("holds")
+    } else if seen.starts_with(wall) {
+        Some("lies inside")
+    } else {
+        None
+    }
+}
+
 pub(crate) fn sandbox_of(keyed: &Keyed, walls: &Walls<'_>) -> Result<Sandbox, String> {
     let home = home()?;
-    let absolute = |path: &Path| {
-        std::path::absolute(path)
-            .map_err(|error| format!("cannot resolve {}: {error}", path.display()))
-    };
-    let mut hidden = vec![home.clone()];
-    for path in [walls.checkout, walls.state_dir] {
-        let path = absolute(path)?;
-        if !hidden.contains(&path) {
-            hidden.push(path);
+    let state = both_forms(walls.state_dir)?;
+    let mut checkouts = Vec::new();
+    for checkout in walls.checkouts {
+        checkouts.extend(both_forms(checkout)?);
+    }
+    let mut every: Vec<PathBuf> = both_forms(&home)?;
+    every.extend(checkouts.iter().cloned());
+    every.extend(state.iter().cloned());
+    let mut hidden: Vec<PathBuf> = Vec::new();
+    for path in &every {
+        let covered = every
+            .iter()
+            .any(|other| other != path && path.starts_with(other));
+        if !covered && !hidden.contains(path) {
+            hidden.push(path.clone());
         }
     }
+    let mut walled: Vec<(PathBuf, &'static str)> = Vec::new();
+    walled.extend(state.into_iter().map(|path| (path, "the state folder")));
+    walled.extend(checkouts.into_iter().map(|path| (path, "the checkout")));
+    walled.extend(
+        os::hidden_by_every_fence()
+            .into_iter()
+            .map(|path| (path, "the user's runtime folder or shared memory")),
+    );
+    walled.extend(
+        SHARED_TEMPORARY
+            .iter()
+            .map(|path| (PathBuf::from(path), "a shared temporary folder")),
+    );
     let mut read_only = Vec::new();
     for path in keyed.seen() {
         if let Some(at) = missing_seen(path, &home) {
@@ -204,8 +266,23 @@ pub(crate) fn sandbox_of(keyed: &Keyed, walls: &Walls<'_>) -> Result<Sandbox, St
                 at.display()
             ));
         }
-        read_only.push(seen_at(path, &home));
+        let at = seen_at(path, &home);
+        for form in both_forms(&at)? {
+            for (wall, what) in &walled {
+                if let Some(how) = overlap(&form, wall) {
+                    return Err(format!(
+                        "the check sees {path}, which {how} {what} {}: the fence hides that, and a path the check sees would show it again, so name a folder apart from it",
+                        wall.display()
+                    ));
+                }
+            }
+        }
+        read_only.push(at);
     }
+    let absolute = |path: &Path| {
+        std::path::absolute(path)
+            .map_err(|error| format!("cannot resolve {}: {error}", path.display()))
+    };
     Ok(Sandbox {
         hidden,
         writable: vec![absolute(walls.tree)?, absolute(walls.kept)?],
@@ -702,9 +779,10 @@ impl Cx<'_> {
                 };
                 let own_tree = resolve(keying.place.tree())?;
                 let kept = resolve(keying.place.kept().to_path_buf())?;
+                let checkouts = checkouts_of(&self.git(), &self.repo.root)?;
                 let walls = Walls {
                     state_dir: self.state_dir,
-                    checkout: &self.repo.root,
+                    checkouts: &checkouts,
                     tree: &own_tree,
                     kept: &kept,
                 };
@@ -797,7 +875,7 @@ mod tests {
 
     use jiff::Timestamp;
 
-    use super::{Entry, KeyedPlace, Unreplaced, write_entry};
+    use super::{Entry, KeyedPlace, Unreplaced, Walls, checkouts_of, sandbox_of, write_entry};
     use crate::git::Git;
     use crate::{DEFAULT_GIT_LIMIT, Keyed};
 
@@ -973,5 +1051,113 @@ mod tests {
         }
         assert_eq!(files_under(&outside), Vec::<String>::new());
         assert!(!held.path().join("x").exists());
+    }
+
+    fn home() -> std::path::PathBuf {
+        std::path::PathBuf::from(std::env::var_os("HOME").unwrap())
+    }
+
+    fn git_limit() -> Git {
+        Git {
+            limit: DEFAULT_GIT_LIMIT,
+        }
+    }
+
+    #[test]
+    fn a_linked_worktree_and_its_main_checkout_are_both_hidden_whichever_one_the_fence_starts_from()
+    {
+        let repo = repo();
+        git(
+            &repo.root,
+            &[
+                "-c",
+                "user.name=wf",
+                "-c",
+                "user.email=wf@localhost",
+                "commit",
+                "-q",
+                "--allow-empty",
+                "-m",
+                "first",
+            ],
+            b"",
+        );
+        let linked = repo.state.parent().unwrap().join("linked");
+        git(
+            &repo.root,
+            &["worktree", "add", "-q", linked.to_str().unwrap()],
+            b"",
+        );
+        let real = |path: &Path| std::fs::canonicalize(path).unwrap();
+        for start in [&repo.root, &linked] {
+            let checkouts: Vec<_> = checkouts_of(&git_limit(), start)
+                .unwrap()
+                .iter()
+                .map(|path| real(path))
+                .collect();
+            for wanted in [&repo.root, &linked] {
+                assert!(
+                    checkouts.contains(&real(wanted)),
+                    "{} from {}: {checkouts:?}",
+                    wanted.display(),
+                    start.display()
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_state_folder_reached_through_a_link_is_hidden_at_its_real_place_too() {
+        let held = tempfile::tempdir().unwrap();
+        let real = held.path().join("real-state");
+        let checkout = held.path().join("checkout");
+        std::fs::create_dir_all(&real).unwrap();
+        std::fs::create_dir_all(&checkout).unwrap();
+        let link = held.path().join("state");
+        std::os::unix::fs::symlink(&real, &link).unwrap();
+        let sandbox = sandbox_of(
+            &Keyed::reads(["*"]).unwrap(),
+            &Walls {
+                state_dir: &link,
+                checkouts: std::slice::from_ref(&checkout),
+                tree: &link.join("tree"),
+                kept: &link.join("kept"),
+            },
+        )
+        .unwrap();
+        let real = std::fs::canonicalize(&real).unwrap();
+        assert!(sandbox.hidden.contains(&link), "{:?}", sandbox.hidden);
+        assert!(sandbox.hidden.contains(&real), "{:?}", sandbox.hidden);
+    }
+
+    #[test]
+    fn a_seen_path_that_is_holds_or_lies_inside_the_checkout_or_the_state_folder_is_refused_by_name()
+     {
+        let in_home = tempfile::tempdir_in(home()).unwrap();
+        let elsewhere = tempfile::tempdir().unwrap();
+        let checkout = in_home.path().join("checkout");
+        let state = elsewhere.path().join("state");
+        let inside = checkout.join("tools");
+        for dir in [&checkout, &state, &inside] {
+            std::fs::create_dir_all(dir).unwrap();
+        }
+        let walls = Walls {
+            state_dir: &state,
+            checkouts: std::slice::from_ref(&checkout),
+            tree: &state.join("tree"),
+            kept: &state.join("kept"),
+        };
+        let shown = |path: &Path| path.to_str().unwrap().to_owned();
+        for (seen, how) in [
+            (String::from("~/"), "holds the checkout"),
+            (shown(&checkout), "is the checkout"),
+            (shown(&inside), "lies inside the checkout"),
+            (shown(&state), "is the state folder"),
+            (String::from("/var/tmp"), "a shared temporary folder"),
+        ] {
+            let keyed = Keyed::reads(["*"]).unwrap().sees([seen.as_str()]).unwrap();
+            let why = sandbox_of(&keyed, &walls).unwrap_err();
+            assert!(why.contains(&seen) && why.contains(how), "{seen}: {why}");
+        }
     }
 }

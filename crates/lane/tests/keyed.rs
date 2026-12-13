@@ -818,12 +818,15 @@ fn a_fenced_job_that_systemd_could_not_set_up_gives_no_verdict_where_an_unfenced
 fn a_path_a_check_sees_is_bound_read_only_and_in_the_key_as_a_path() {
     let harness = Harness::new();
     passes(&harness, "greeting-tests");
+    let home = PathBuf::from(std::env::var_os("HOME").unwrap());
+    let tool = tempfile::tempdir_in(&home).unwrap();
+    let below_home = tool.path().strip_prefix(&home).unwrap().to_str().unwrap();
     let plain = greeting_keyed();
     let seeing = RunCheck {
         keyed: Some(
             Keyed::reads(["greeting.txt"])
                 .unwrap()
-                .sees(["/usr", "~/"])
+                .sees(["/usr", &format!("~/{below_home}")])
                 .unwrap(),
         ),
         ..greeting_keyed()
@@ -834,11 +837,30 @@ fn a_path_a_check_sees_is_bound_read_only_and_in_the_key_as_a_path() {
     assert_ne!(rows[0].key, rows[1].key);
     let starts = starts_of(&harness, "greeting-tests");
     assert_eq!(starts.len(), 2);
-    let home = PathBuf::from(std::env::var_os("HOME").unwrap());
     assert_eq!(
         starts[1].sandbox.as_ref().unwrap().read_only,
-        vec![PathBuf::from("/usr"), home]
+        vec![PathBuf::from("/usr"), tool.path().to_path_buf()]
     );
+}
+
+#[test]
+fn a_path_a_check_sees_inside_the_checkout_gives_no_verdict_naming_it_and_nothing_ran() {
+    let harness = Harness::new();
+    passes(&harness, "greeting-tests");
+    let inside = harness.root.join(".git");
+    let check = RunCheck {
+        keyed: Some(
+            Keyed::reads(["greeting.txt"])
+                .unwrap()
+                .sees([inside.to_str().unwrap()])
+                .unwrap(),
+        ),
+        ..greeting_keyed()
+    };
+    let why = no_verdict_why(&checked(&harness, &[("notes.txt", "one")], &check));
+    assert!(why.contains(inside.to_str().unwrap()), "{why}");
+    assert!(why.contains("lies inside the checkout"), "{why}");
+    assert!(starts_of(&harness, "greeting-tests").is_empty());
 }
 
 #[test]

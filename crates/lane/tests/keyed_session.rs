@@ -473,3 +473,49 @@ fn a_file_the_lane_gives_back_after_a_sessions_run_built_another_content_into_th
         "the session built {built}, the lane gave v1 back {given}"
     );
 }
+
+#[test]
+fn a_sessions_keyed_check_that_sees_the_state_folder_is_refused_by_name() {
+    let harness = Harness::new();
+    let state = std::path::absolute(&harness.state_dir).unwrap();
+    let keyed = Keyed::reads(["*.txt"])
+        .unwrap()
+        .sees([state.to_str().unwrap()])
+        .unwrap();
+    let check = RunCheck {
+        keyed: Some(keyed),
+        ..run_check("text", READS_TXT)
+    };
+    let session = open_session(&harness, vec![check]);
+    let mut store = harness.store();
+    let scope = scope(&harness, &store, &session);
+    let env = path_only();
+    let mut runner = CheckRunner {
+        store: &mut store,
+        os: &*harness.os,
+        clock: &*harness.clock,
+        state_dir: &harness.state_dir,
+        passed_env: &env,
+        memory_reserve: 0,
+        machine_file: None,
+        stop_timeout: std::time::Duration::from_secs(10),
+        poll: SignedDuration::from_secs(1),
+        room_poll: SignedDuration::from_secs(1),
+        prepare: None,
+    };
+    let refused = scope
+        .run_check(
+            &mut runner,
+            &RunAsk {
+                check: String::from("text"),
+                wait: SignedDuration::from_secs(1),
+                restart: false,
+            },
+            &mut Unanswered::new(),
+        )
+        .unwrap_err()
+        .to_string();
+    assert!(refused.contains(state.to_str().unwrap()), "{refused}");
+    assert!(refused.contains("the state folder"), "{refused}");
+    assert!(starts_of(&harness, READS_TXT).is_empty());
+}

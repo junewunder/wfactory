@@ -15,7 +15,9 @@ use crate::check::{Judged, RunCheck, fenced_verdict, output_tail, verdict_of};
 use crate::clock::{Clock, Stopwatch};
 use crate::command::Run;
 use crate::git::Git;
-use crate::keyed::{Keyed, KeyedPlace, Unreplaced, Walls, remove_place_tree, sandbox_of};
+use crate::keyed::{
+    Keyed, KeyedPlace, Unreplaced, Walls, checkouts_of, remove_place_tree, sandbox_of,
+};
 use crate::review::ReviewStep;
 use crate::session::{Ask, WF_ATTEMPT, WF_STATE_DIR, WF_UNIT};
 use crate::submit::Submitter;
@@ -478,7 +480,7 @@ impl SessionScope {
             keyed,
             &Walls {
                 state_dir: runner.state_dir,
-                checkout: &checkout,
+                checkouts: &checkouts_of(&git, &self.workspace)?,
                 tree: &tree,
                 kept: &kept,
             },
