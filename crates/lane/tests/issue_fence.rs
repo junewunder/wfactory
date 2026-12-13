@@ -13,7 +13,7 @@ use lane::{
 use machines::unit::State;
 use store::Store;
 use support::{GREETING, Harness, SessionPlan, ask, fix_and_gate, greeting_checks};
-use tracker::{Claim, LabelFilter, NewFence, Outside, Probes, Tracker, Unit, Wait};
+use tracker::{Claim, LabelFilter, NewFence, Outside, Tracker, Unit, Wait};
 use uuid::Uuid;
 
 const REPO: &str = "o/r";
@@ -784,11 +784,7 @@ fn lands_by_pull_request(cx: &mut Cx<'_>, unit: &Unit) -> Result<Outcome, Stop> 
 fn work_with_probes(harness: &Harness, fake: &FakeGh, programs: &Programs) -> Vec<Settled> {
     let probes = lane::pull_request_probes(&fake.gh(), &harness.root, EVERY);
     let clock = harness.clock.clone();
-    let run_probes = |store: &mut Store| {
-        Probes::new(store)
-            .run_due(&probes, &|| clock.now())
-            .unwrap();
-    };
+    let run_probes = |store: &mut Store| support::ask_probes(store, &probes, &|| clock.now());
     let mut store = harness.store();
     let mut setup = harness.setup(&mut store, &harness.worker);
     setup.settings.gh = fake.gh();

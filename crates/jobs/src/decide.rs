@@ -1,6 +1,6 @@
 use jiff::SignedDuration;
 use machines::job::{Event, State};
-use os::{How, Observed};
+use os::{End, How, Observed};
 
 use crate::Policy;
 
@@ -10,8 +10,9 @@ pub fn next_event(
     since_launch: SignedDuration,
     policy: &Policy,
 ) -> Option<Event> {
-    let ended = |how: &How| match how {
+    let ended = |end: &End| match end.how {
         How::OutOfMemory => Event::Oom,
+        _ if end.timed_out => Event::PastItsLimit,
         How::Exited { .. } | How::Signaled { .. } => Event::Exited,
     };
     match (state, observed) {
@@ -22,7 +23,7 @@ pub fn next_event(
             (since_launch > policy.launch_timeout).then_some(Event::LaunchTimedOut)
         }
         (State::Launching, Observed::Running { .. }) => Some(Event::Started),
-        (State::Launching | State::Running, Observed::Ended(end)) => Some(ended(&end.how)),
+        (State::Launching | State::Running, Observed::Ended(end)) => Some(ended(end)),
         (State::Running | State::Stopping, Observed::Running { .. } | Observed::Starting) => None,
         (State::Running, Observed::Absent) => Some(Event::Vanished),
         (State::Stopping, Observed::Absent | Observed::Ended(_)) => Some(Event::Gone),
@@ -55,13 +56,18 @@ mod tests {
     use super::next_event;
     use crate::Policy;
 
-    fn ended(how: How) -> Observed {
-        Observed::Ended(End {
+    fn end(how: How) -> End {
+        End {
             how,
             ended_at: None,
             memory_peak: None,
             cpu_ns: None,
-        })
+            timed_out: false,
+        }
+    }
+
+    fn ended(how: How) -> Observed {
+        Observed::Ended(end(how))
     }
 
     fn observations() -> Vec<(&'static str, Observed)> {
@@ -79,6 +85,13 @@ mod tests {
             ("failed", ended(How::Exited { code: 3 })),
             ("signaled", ended(How::Signaled { signal: 9 })),
             ("oom", ended(How::OutOfMemory)),
+            (
+                "past_limit",
+                Observed::Ended(End {
+                    timed_out: true,
+                    ..end(How::Signaled { signal: 15 })
+                }),
+            ),
         ]
     }
 
@@ -91,10 +104,13 @@ mod tests {
             (S::Launching, "absent" | "starting") => None,
             (S::Launching, "running") => Some(E::Started),
             (S::Launching | S::Running, "oom") => Some(E::Oom),
+            (S::Launching | S::Running, "past_limit") => Some(E::PastItsLimit),
             (S::Launching | S::Running, "exited" | "failed" | "signaled") => Some(E::Exited),
             (S::Running | S::Stopping, "running" | "starting") => None,
             (S::Running, "absent") => Some(E::Vanished),
-            (S::Stopping, "absent" | "exited" | "failed" | "signaled" | "oom") => Some(E::Gone),
+            (S::Stopping, "absent" | "exited" | "failed" | "signaled" | "oom" | "past_limit") => {
+                Some(E::Gone)
+            }
             _ => None,
         }
     }

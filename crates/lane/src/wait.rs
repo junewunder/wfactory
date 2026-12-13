@@ -120,6 +120,15 @@ impl Cx<'_> {
     }
 
     pub(crate) fn launch(&mut self, seq: u32, launch: Launch<'_>) -> Result<Job, Stop> {
+        self.launch_within(seq, launch, None)
+    }
+
+    pub(crate) fn launch_within(
+        &mut self,
+        seq: u32,
+        launch: Launch<'_>,
+        time_limit: Option<SignedDuration>,
+    ) -> Result<Job, Stop> {
         let output_dir = self.state_dir.join(JOBS_DIR);
         std::fs::create_dir_all(&output_dir).map_err(|source| Error::Io {
             what: "create",
@@ -137,6 +146,7 @@ impl Cx<'_> {
             memory_needed: launch.memory_needed,
             slots: launch.slots,
             stop_timeout: self.settings.stop_timeout,
+            time_limit,
             tag: Some(self.tag(seq)),
         };
         let mut first_refused: Option<Timestamp> = None;
@@ -253,6 +263,12 @@ impl Cx<'_> {
                         "it had submitted and kept running for {:#}",
                         self.settings.submit_grace
                     );
+                    crate::submit::act_on_submission(
+                        self.store.sql(),
+                        (self.unit.id, self.attempt, watch.effect),
+                        crate::submit::ActedOn::GraceStop,
+                    )
+                    .map_err(Error::from)?;
                     Jobs::new(self.store, self.os)
                         .stop(id, LANE_ACTOR, &note, now)
                         .map_err(Error::from)?;

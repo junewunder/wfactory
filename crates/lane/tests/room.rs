@@ -116,6 +116,7 @@ fn a_session_that_takes_a_full_slot_waits_for_another_factorys_job_to_end_and_th
                 memory_needed: None,
                 slots: vec![String::from("heavy")],
                 stop_timeout: std::time::Duration::from_secs(1),
+                time_limit: None,
                 tag: None,
             },
             "other factory",
@@ -134,6 +135,7 @@ fn a_session_that_takes_a_full_slot_waits_for_another_factorys_job_to_end_and_th
                     ended_at: None,
                     memory_peak: None,
                     cpu_ns: None,
+                    timed_out: false,
                 }),
             );
         }

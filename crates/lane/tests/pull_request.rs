@@ -9,8 +9,8 @@ use std::sync::atomic::AtomicU32;
 
 use jiff::SignedDuration;
 use lane::{
-    Clock, Cx, FIX_HEADING, Gh, MergeMethod, Merges, Mode, OWNER_PR_PROBE, Outcome, PR_PROBE,
-    Programs, PullRequest, Settled, Stop,
+    Between, Clock, Cx, FIX_HEADING, Gh, MergeMethod, Merges, Mode, OWNER_PR_PROBE, Outcome,
+    PR_PROBE, Programs, PullRequest, Settled, Stop,
 };
 use machines::unit::State;
 use store::Store;
@@ -193,7 +193,7 @@ impl<'h> Lane<'h> {
     }
 
     fn work(&self, mode: Mode) -> Vec<Settled> {
-        self.work_with(mode, self.harness.clock.as_ref(), &|_| {})
+        self.work_with(mode, self.harness.clock.as_ref(), &|_| Between::NothingDue)
             .unwrap()
     }
 
@@ -201,15 +201,13 @@ impl<'h> Lane<'h> {
         &self,
         mode: Mode,
         clock: &dyn Clock,
-        between: &dyn Fn(&mut Store),
+        between: &dyn Fn(&mut Store) -> Between,
     ) -> Result<Vec<Settled>, lane::Error> {
         let ticking = self.harness.clock.clone();
         let probes = &self.probes;
-        let run_probes = |store: &mut Store| {
-            between(store);
-            Probes::new(store)
-                .run_due(probes, &|| ticking.now())
-                .unwrap();
+        let run_probes = |store: &mut Store| match between(store) {
+            Between::NothingDue => support::ask_probes(store, probes, &|| ticking.now()),
+            ran => ran,
         };
         let mut store = self.harness.store();
         let mut setup = self
@@ -319,6 +317,64 @@ fn landed_by_the_owner(method: &str) {
 #[test]
 fn a_squash_merge_the_owner_made_while_no_lane_ran_ends_the_unit_landed_with_githubs_commit() {
     landed_by_the_owner("--squash");
+}
+
+#[test]
+fn a_lane_run_until_empty_asks_every_due_function_before_it_stops_on_the_owner() {
+    let harness = Harness::new();
+    let gh = FakeGh::new(&harness);
+    let lane = Lane::new(&harness, &gh);
+    let id = add(&harness, "owner");
+    harness.plan(SessionPlan::done("hello, world"));
+    lane.work(Mode::UntilEmpty);
+    assert_eq!(unit(&harness, id).state, State::Waiting);
+    gh.owner_merges(1, "--squash");
+    harness.clock.advance(EVERY);
+    let others_due = Cell::new(2);
+    let another_function_first = |_: &mut Store| match others_due.get() {
+        0 => Between::NothingDue,
+        left => {
+            others_due.set(left - 1);
+            Between::Ran(format!("other-{left}"))
+        }
+    };
+    let settled = lane
+        .work_with(
+            Mode::UntilEmpty,
+            harness.clock.as_ref(),
+            &another_function_first,
+        )
+        .unwrap();
+    assert!(
+        matches!(
+            settled.last().map(|one| &one.ended),
+            Some(Ok(Outcome::Landed(_)))
+        ),
+        "the probe runs after the other due functions, so the merge is read before the lane stops: {settled:?}"
+    );
+    assert_eq!(unit(&harness, id).state, State::Done);
+}
+
+#[test]
+fn a_lane_stops_asking_once_a_function_comes_round_again() {
+    let harness = Harness::new();
+    let gh = FakeGh::new(&harness);
+    let lane = Lane::new(&harness, &gh);
+    let id = add(&harness, "owner");
+    harness.plan(SessionPlan::done("hello, world"));
+    let asked = Cell::new(0);
+    let always_due = |_: &mut Store| {
+        asked.set(asked.get() + 1);
+        Between::Ran(String::from("always"))
+    };
+    lane.work_with(Mode::UntilEmpty, harness.clock.as_ref(), &always_due)
+        .unwrap();
+    assert_eq!(unit(&harness, id).state, State::Waiting);
+    assert_eq!(
+        asked.get(),
+        2,
+        "asked once, then once more to see it repeat"
+    );
 }
 
 #[test]
@@ -543,6 +599,7 @@ fn a_lane_run_until_empty_keeps_polling_a_factory_merged_pull_request() {
         if polls.get() == 3 {
             gh.checks_on_head(1, PASSED_TEST);
         }
+        Between::NothingDue
     };
     let settled = lane
         .work_with(
@@ -688,7 +745,7 @@ fn killed_between_any_two_steps_the_lane_replays_to_one_pull_request_and_one_mer
             at: Some(at),
         };
         let crashed = catch_unwind(AssertUnwindSafe(|| {
-            lane.work_with(Mode::UntilEmpty, &clock, &|_| {})
+            lane.work_with(Mode::UntilEmpty, &clock, &|_| Between::NothingDue)
         }))
         .is_err();
         if crashed {

@@ -172,6 +172,10 @@ pub enum Error {
         "waits names the job to wait on: submit it with that job's id, one of the jobs this session started"
     )]
     WaitsWithoutAJob,
+    #[error(
+        "this session already submitted {first}, and the lane {acted}: a second submit is refused and nothing was recorded, so stop now"
+    )]
+    SubmittedAlready { first: String, acted: &'static str },
     #[error("{outcome} is not how a {step} ends: submit one of {offered}")]
     NotThisStepsOutcome {
         outcome: &'static str,

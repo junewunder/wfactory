@@ -278,6 +278,7 @@ fn launch(harness: &Harness, tag: Option<&str>, behave: Vec<Observed>) -> JobId 
                 memory_needed: None,
                 slots: Vec::new(),
                 stop_timeout: Duration::from_secs(10),
+                time_limit: None,
                 tag: tag.map(str::to_owned),
             },
             "test",

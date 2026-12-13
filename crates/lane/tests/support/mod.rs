@@ -51,12 +51,26 @@ pub fn git(dir: &Path, args: &[&str]) -> String {
 
 pub type CheckBehaviour = Arc<dyn Fn(&JobSpec) -> Vec<Observed> + Send + Sync>;
 
+pub fn ask_probes(
+    store: &mut Store,
+    probes: &[tracker::Probe],
+    clock: &dyn Fn() -> Timestamp,
+) -> lane::Between {
+    let ran = tracker::Probes::new(store).run_due(probes, clock).unwrap();
+    if ran.is_empty() {
+        lane::Between::NothingDue
+    } else {
+        lane::Between::Ran(String::from("probes"))
+    }
+}
+
 pub fn ended(how: How) -> Observed {
     Observed::Ended(End {
         how,
         ended_at: None,
         memory_peak: None,
         cpu_ns: None,
+        timed_out: false,
     })
 }
 
@@ -766,10 +780,36 @@ impl Visit for FieldVisitor<'_> {
     }
 }
 
-impl<S: tracing::Subscriber> Layer<S> for Capture {
-    fn on_event(&self, event: &tracing::Event<'_>, _ctx: Context<'_, S>) {
+struct SpanFields(Fields);
+
+impl<S> Layer<S> for Capture
+where
+    S: tracing::Subscriber + for<'a> tracing_subscriber::registry::LookupSpan<'a>,
+{
+    fn on_new_span(
+        &self,
+        attrs: &tracing::span::Attributes<'_>,
+        id: &tracing::span::Id,
+        ctx: Context<'_, S>,
+    ) {
+        let mut fields = Fields::new();
+        attrs.record(&mut FieldVisitor(&mut fields));
+        if let Some(span) = ctx.span(id) {
+            span.extensions_mut().insert(SpanFields(fields));
+        }
+    }
+
+    fn on_event(&self, event: &tracing::Event<'_>, ctx: Context<'_, S>) {
         let mut fields = Fields::new();
         event.record(&mut FieldVisitor(&mut fields));
+        if let Some(span) = ctx.event_span(event) {
+            fields.insert(String::from("span"), span.name().to_owned());
+            if let Some(SpanFields(spanned)) = span.extensions().get::<SpanFields>() {
+                for (name, value) in spanned {
+                    fields.insert(format!("span.{name}"), value.clone());
+                }
+            }
+        }
         self.0
             .lock()
             .unwrap()

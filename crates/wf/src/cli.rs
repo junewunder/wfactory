@@ -54,7 +54,7 @@ pub enum FactoryCommand {
     Schedule(ScheduleCommand),
     #[command(
         about = "Start a run: lanes and a lander kept running by a service of their own until a stop time",
-        after_help = "Opens the run and starts the factory's keeper, a user service that starts lane-1 to lane-N and the lander, starts again any that die, and comes back after a reboot. A lane that dies twice within ten minutes of starting is left down, and status says why. Lanes stop claiming at the stop time, and claim no unit they are not expected to finish by it. Sessions still running then get the grace period, after which the keeper stops them: their work is kept on the unit's branch and the attempt does not count. On a run already open, up changes its lanes, stop time, labels or grace in place, and brings back lanes left down. Run it inside the factory's git checkout."
+        after_help = "Opens the run and starts the factory's keeper, a user service that starts lane-1 to lane-N and the lander, starts again any that die, and comes back after a reboot. A lane that dies twice within ten minutes of starting is left down, and status says why. Lanes stop claiming at the stop time, and claim no unit they are not expected to finish by it. Sessions still running then get the grace period, after which the keeper stops them: their work is kept on the unit's branch and the attempt does not count. On a run already open, up changes its lanes, stop time, labels or grace in place, keeps what it is not given, and brings back lanes left down. Once the open run's stop time has passed, as after down, up takes it back: the stop time goes and the grace is 20m again, unless --until or --grace says otherwise. Run it inside the factory's git checkout."
     )]
     Up(UpArgs),
     #[command(
@@ -113,16 +113,16 @@ pub struct UpArgs {
         help = "Run N lanes of this kind of lane, such as issues=1; repeat for more kinds; together they say how many lanes run and which kind each is"
     )]
     pub kind: Vec<(String, u32)>,
-    #[arg(long, value_parser = crate::up::parse_until, help = "When lanes stop claiming: a time of day such as 07:30, a date and time such as 2026-12-10T07:30, or a length such as 8h; with none the run lasts until down")]
+    #[arg(long, value_parser = crate::up::parse_until, help = "When lanes stop claiming: a time of day such as 07:30, a date and time such as 2026-12-10T07:30, a length such as 8h, or none for no stop time; a new run has none, an open run keeps its own unless it has passed")]
     pub until: Option<crate::up::Until>,
     #[arg(
         long,
         value_name = "LABEL",
-        value_parser = parse_label,
-        help = "Lanes take only units carrying this label; repeat to take units carrying any of them"
+        value_parser = parse_only_label,
+        help = "Lanes take only units carrying this label; repeat to take units carrying any of them; all takes units whatever their labels"
     )]
     pub only: Vec<String>,
-    #[arg(long, value_parser = crate::up::parse_grace, help = "How long sessions still running at the stop time get to finish before they are stopped, such as 20m or 0s; 20m unless set")]
+    #[arg(long, value_parser = crate::up::parse_grace, help = "How long sessions still running at the stop time get to finish before they are stopped, such as 20m or 0s; 20m for a new run, and an open run keeps its own unless its stop time has passed")]
     pub grace: Option<SignedDuration>,
 }
 
@@ -712,7 +712,7 @@ impl QuestionCommand {
 pub enum ReportCommand {
     #[command(
         about = "Per kind of unit: tool calls per session, calls by tool, calls before the first edit, and the commands, inline scripts and files that recur",
-        after_help = "Reads the session.tool events in log.db and each unit's kind from state.db. A session counts once it logged a tool call. A T3 Code thread that took a unit has its calls copied from T3 Code's store when it submits, so it counts as a lane's session does. The session's own submit, the command its prompt told it to end with or a call to the submit tool (mcp__wf__submit), counts in the totals by tool but not as a recurring command or a call before the first edit. An edit is a call to Edit, Write, MultiEdit or NotebookEdit, or a Bash call that writes a file in the work tree: a redirect with > or >> to a path other than /dev/null, tee, sed -i, perl -i, cp, mv or rm into it, git apply, patch, or an inline script that opens a file for writing (best effort). A command's shape is its program, its first plain word and its flags, with paths, numbers, quoted strings and other arguments as placeholders; commands joined by && or ; are counted apart, a pipeline as one. An inline script is code given to python, node, ruby, perl or php with -c or -e, or on stdin from a heredoc; it is grouped by its code with whitespace, comments and literals left out. Reads are the Read tool and cat, head, tail and sed -n on a file, relative to the session's work tree. A list shows only what was called more than once, most sessions first, then most calls: one session looping can call a thing many times, many sessions calling it is what a tool would save."
+        after_help = "Reads the session.tool and review.tool events in log.db and each unit's kind from state.db. A session counts once it logged a tool call. A review step's reviewer counts as a session of its own, listed apart as the reviews of its unit's kind, with no line on edits, since a reviewer only reads. A T3 Code thread that took a unit has its calls copied from T3 Code's store when it submits, so it counts as a lane's session does. The session's own submit, the command its prompt told it to end with or a call to the submit tool (mcp__wf__submit), counts in the totals by tool but not as a recurring command or a call before the first edit. An edit is a call to Edit, Write, MultiEdit or NotebookEdit, or a Bash call that writes a file in the work tree: a redirect with > or >> to a path other than /dev/null, tee, sed -i, perl -i, cp, mv or rm into it, git apply, patch, or an inline script that opens a file for writing (best effort). A command's shape is its program, its first plain word and its flags, with paths, numbers, quoted strings and other arguments as placeholders; commands joined by && or ; are counted apart, a pipeline as one. An inline script is code given to python, node, ruby, perl or php with -c or -e, or on stdin from a heredoc; it is grouped by its code with whitespace, comments and literals left out. Reads are the Read tool and cat, head, tail and sed -n on a file, relative to the session's work tree. A list shows only what was called more than once, most sessions first, then most calls: one session looping can call a thing many times, many sessions calling it is what a tool would save."
     )]
     Tools {
         #[arg(long, help = "Only units of this kind, such as unit or review")]
@@ -881,6 +881,14 @@ fn parse_label(text: &str) -> Result<String, String> {
     }
 }
 
+fn parse_only_label(text: &str) -> Result<String, String> {
+    if text == tracker::EVERY_LABEL {
+        Ok(text.to_owned())
+    } else {
+        parse_label(text)
+    }
+}
+
 fn parse_json(text: &str) -> Result<serde_json::Value, String> {
     serde_json::from_str(text).map_err(|error| {
         format!("{text:?} is not one JSON value: {error}; quote a string as '\"text\"'")
@@ -931,6 +939,43 @@ mod tests {
         assert!(super::parse_size("2GB").is_err());
         assert!(super::parse_size("lots").is_err());
         assert!(super::parse_size("99999999999T").is_err());
+    }
+
+    #[test]
+    fn up_takes_until_none_and_only_all_alone() {
+        use clap::Parser;
+
+        use super::{FactoryCli, FactoryCommand};
+        let up = |args: &[&str]| {
+            let cli = FactoryCli::try_parse_from(["toy", "up"].iter().chain(args)).unwrap();
+            let FactoryCommand::Up(up) = cli.command else {
+                panic!("{cli:?}");
+            };
+            up
+        };
+        let now = jiff::Timestamp::from_second(1_800_000_000).unwrap();
+        let zone = jiff::tz::TimeZone::UTC;
+        let cleared = up(&["--until", "none", "--only", "all"]);
+        assert_eq!(
+            cleared.until.unwrap().stop_time(now, &zone),
+            Ok(tracker::StopTime::Clear)
+        );
+        assert_eq!(crate::up::only(&cleared.only), Ok(tracker::Only::Every));
+        assert_eq!(
+            up(&["--until", "1h"]).until.unwrap().stop_time(now, &zone),
+            Ok(tracker::StopTime::At(now + SignedDuration::from_hours(1)))
+        );
+        assert_eq!(crate::up::only(&up(&[]).only), Ok(tracker::Only::Keep));
+        let mixed = crate::up::only(&up(&["--only", "all", "--only", "docs"]).only);
+        assert!(
+            mixed
+                .as_ref()
+                .is_err_and(|why| why.contains("give it alone")),
+            "{mixed:?}"
+        );
+        assert!(
+            FactoryCli::try_parse_from(["toy", "lane", "--name", "n", "--only", "all"]).is_err()
+        );
     }
 
     #[test]

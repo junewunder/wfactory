@@ -336,7 +336,7 @@ fn an_owners_session_starts_a_job_in_its_checkout_and_the_job_ends_with_the_sess
 }
 
 #[test]
-fn a_job_a_killed_owners_server_left_running_past_its_limit_is_stopped_by_the_next_one() {
+fn a_job_a_killed_owners_server_left_running_is_stopped_at_its_limit_without_it() {
     let checkout = Checkout::new();
     let mut first = checkout.mcp();
     let left = first.started_job("count_too_long");
@@ -346,9 +346,10 @@ fn a_job_a_killed_owners_server_left_running_past_its_limit_is_stopped_by_the_ne
     std::thread::sleep(Duration::from_secs(2));
     assert_ne!(checkout.job_state(left), "stopping");
     let _second = checkout.mcp();
-    wait_for("the job left running stopping", || {
-        checkout.job_state(left) == "stopping"
-    });
+    wait_for(
+        "the job left running stopped, by systemd or the next server",
+        || matches!(checkout.job_state(left).as_str(), "stopping" | "stopped"),
+    );
     let state = checkout.job_state(within);
     assert_ne!(state, "stopping");
     assert_ne!(state, "stopped");

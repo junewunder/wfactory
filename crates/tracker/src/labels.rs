@@ -14,7 +14,11 @@ impl Tracker<'_> {
                 LabelChange::Remove(name) => remove.push(name.clone()),
             }
         }
-        if let Some(name) = add.iter().chain(&remove).find(|name| !is_label_name(name)) {
+        if let Some(name) = add.iter().find(|name| !is_label_name(name)).or_else(|| {
+            remove
+                .iter()
+                .find(|name| !crate::types::is_plain_name(name))
+        }) {
             return Err(Error::BadLabelName(name.clone()));
         }
         let change = self.begin()?;
