@@ -234,6 +234,10 @@ A run is opened once and closed once, and its lanes and lander are jobs, which h
 
 The stop time, the number of lanes and the labels are read live, so `up` and `down` change a running fleet by writing one row. A lane past the stop time, or numbered above the run's lanes, stops claiming and exits once it holds nothing; the keeper never kills a lane to shrink the fleet, so no claim is left to wait out its lease. A lane does not claim a unit it is not expected to finish by the stop time: the factory's `expects` for that kind, else the median of its finished attempts, else 45 minutes.
 
+## `up` after the stop time takes `down` back
+
+`up` changes only what it is given, so on a run still open it could not undo a `down`: the passed stop time stayed, and after `down --now` so did a grace of zero. A stop time that has passed has done its work, so `up` on such a run clears it and puts the grace back to its default, unless `--until` or `--grace` is given; lanes and labels, which `down` does not touch, are kept. `--until none` and `--only all` clear a stop time or labels before the stop time, since a flag left out means keep it, so `all` is no label name.
+
 ## An attempt called off by the harness does not count
 
 At the stop time plus the grace period the keeper marks each attempt a lane still holds as not counted, then stops its jobs; the lane hands the unit back with its work committed, and the attempt starts no new step. A row per attempt, not a counter on the unit, keeps the reason and is written once. Attempts counted against the limit are the unit's attempt less these rows. Pausing for usage, or anything else stopping work through no fault of the unit, uses the same mark. The grace runs on a stopwatch from the stop time, so a suspend does not use it up; the stop time is a time of day, on the wall clock.
@@ -408,7 +412,7 @@ A subprocess with a time limit, faked in tests by a script holding the pull requ
 
 ## Who merges is the probe's name, and an `owner-` probe waits on the owner
 
-The probe is `pr` when the factory merges and `owner-pr` when the owner does. A probe only the owner can move is like an open question: a lane run until empty stops when only such waits are left, and `tracker list` shows them. The rule stays generic and needs no column, since what a unit waits on is still its wait step's input alone. A lane run until empty asks what is due once before it stops on the owner, so a merge made while no lane ran is read on the next run. The unit ends only on "merged": the factory's merge step counts one someone merged first as landed.
+The probe is `pr` when the factory merges and `owner-pr` when the owner does. A probe only the owner can move is like an open question: a lane run until empty stops when only such waits are left, and `tracker list` shows them. The rule stays generic and needs no column, since what a unit waits on is still its wait step's input alone. Before a lane run until empty stops on the owner, it runs what is due until nothing is, so a merge made while no lane ran is read on the next run. The unit ends only on "merged": the factory's merge step counts one someone merged first as landed.
 
 ## A pull request's conflict is merged, not rebased
 

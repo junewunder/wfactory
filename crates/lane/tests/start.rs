@@ -11,7 +11,7 @@ use os::Observed;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use support::{Harness, exited};
-use tracker::{NewUnit, Runs, Tracker, UnitId, Up};
+use tracker::{NewUnit, Runs, StopTime, Tracker, UnitId, Up};
 
 #[derive(Debug, Default, Serialize, Deserialize)]
 struct Plan {
@@ -338,7 +338,7 @@ fn a_waited_on_job_survives_down_and_the_grace_running_out_and_tidy_stops_it_onc
         .up(
             &Up {
                 lanes: Some(1),
-                until: Some(harness.clock.now() + SignedDuration::from_hours(1)),
+                until: StopTime::At(harness.clock.now() + SignedDuration::from_hours(1)),
                 grace: Some(SignedDuration::from_mins(20)),
                 ..Up::default()
             },

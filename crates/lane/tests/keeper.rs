@@ -11,7 +11,7 @@ use lane::{Clock, Cx, Keeper, Kept, Member, Mode, Outcome, Programs, Stop};
 use machines::unit::State;
 use os::{How, Observed};
 use support::{Harness, SessionPlan, ask, ended, exited, outcome_of};
-use tracker::{Run, RunId, Runs, Tracker, Unit, Up};
+use tracker::{Run, RunId, Runs, StopTime, Tracker, Unit, Up};
 
 const LANE: &str = "lane-1";
 
@@ -107,7 +107,7 @@ fn a_lane_is_not_given_a_unit_it_is_not_expected_to_finish_before_the_stop_time(
         &harness,
         Up {
             lanes: Some(1),
-            until: Some(harness.clock.now() + SignedDuration::from_mins(30)),
+            until: StopTime::At(harness.clock.now() + SignedDuration::from_mins(30)),
             ..Up::default()
         },
     );
@@ -178,7 +178,7 @@ fn stopped_at_grace_end(program: lane::Program) {
         &harness,
         Up {
             lanes: Some(1),
-            until: Some(until),
+            until: StopTime::At(until),
             grace: Some(grace),
             ..Up::default()
         },
@@ -309,7 +309,7 @@ fn more_lanes_start_more_and_past_the_stop_time_the_keeper_stops_the_lander_runs
         &harness,
         Up {
             lanes: Some(1),
-            until: Some(harness.clock.now() + SignedDuration::from_hours(1)),
+            until: StopTime::At(harness.clock.now() + SignedDuration::from_hours(1)),
             ..Up::default()
         },
     );
@@ -362,4 +362,41 @@ fn more_lanes_start_more_and_past_the_stop_time_the_keeper_stops_the_lander_runs
     for lane in ["lane-1", "lane-2", "lane-3"] {
         assert_eq!(member_jobs(&harness, lane).len(), 1, "{lane}");
     }
+}
+
+#[test]
+fn up_after_down_brings_the_lanes_back_and_the_run_stays_open() {
+    let harness = Harness::new();
+    members_run(&harness);
+    let run = open_run(
+        &harness,
+        Up {
+            lanes: Some(1),
+            ..Up::default()
+        },
+    );
+    let mut nothing = || Ok(());
+    keep_once(&harness, &mut nothing);
+    Runs::new(&mut harness.store())
+        .down(true, harness.clock.now())
+        .unwrap();
+    let lane = member_jobs(&harness, "lane-1").pop().unwrap();
+    harness.os.set(&lane.name, exited(0));
+    harness.clock.advance(SignedDuration::from_secs(5));
+    keep_once(&harness, &mut nothing);
+    assert_eq!(
+        member_jobs(&harness, "lane-1").len(),
+        1,
+        "past the stop time a lane that stopped claiming is not started again"
+    );
+    open_run(&harness, Up::default());
+    harness.clock.advance(SignedDuration::from_secs(5));
+    assert_eq!(keep_once(&harness, &mut nothing), Kept::Keeping(run.id));
+    assert_eq!(
+        member_jobs(&harness, "lane-1").len(),
+        2,
+        "up after down --now starts the lane again"
+    );
+    let open = Runs::new(&mut harness.store()).open_run().unwrap().unwrap();
+    assert_eq!((open.id, open.until), (run.id, None));
 }

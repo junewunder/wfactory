@@ -51,6 +51,19 @@ pub fn git(dir: &Path, args: &[&str]) -> String {
 
 pub type CheckBehaviour = Arc<dyn Fn(&JobSpec) -> Vec<Observed> + Send + Sync>;
 
+pub fn ask_probes(
+    store: &mut Store,
+    probes: &[tracker::Probe],
+    clock: &dyn Fn() -> Timestamp,
+) -> lane::Between {
+    let ran = tracker::Probes::new(store).run_due(probes, clock).unwrap();
+    if ran.is_empty() {
+        lane::Between::NothingDue
+    } else {
+        lane::Between::Ran(String::from("probes"))
+    }
+}
+
 pub fn ended(how: How) -> Observed {
     Observed::Ended(End {
         how,

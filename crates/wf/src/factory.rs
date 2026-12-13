@@ -402,15 +402,22 @@ impl Factory {
             root: &lane_root,
             holder: &args.name,
         };
-        let run_due_between_polls = |store: &mut store::Store| {
-            if let Err(error) =
-                crate::schedule::run_one_due(store, &self.scheduled, &lane_run, &clock_now, out)
-            {
+        let run_due_between_polls = |store: &mut store::Store| match crate::schedule::run_one_due(
+            store,
+            &self.scheduled,
+            &lane_run,
+            &clock_now,
+            out,
+        ) {
+            Ok(Some(name)) => lane::Between::Ran(name),
+            Ok(None) => lane::Between::NothingDue,
+            Err(error) => {
                 tracing::warn!(
                     name: "schedule.between_polls_failed",
                     error = %error,
                     "schedule.between_polls_failed"
                 );
+                lane::Between::NothingDue
             }
         };
         let mut setup = Setup {
@@ -458,7 +465,8 @@ impl Factory {
                 &lane_run,
                 &clock_now,
                 out,
-            )?;
+            )?
+            .is_some();
             setup.kind = Some(kind.clone());
             let settled = lane::work(&mut setup, &self.programs, Mode::Once)?;
             for one in &settled {
@@ -936,9 +944,11 @@ impl Factory {
         let mut store = open_store(&state_dir, now)?;
         let until = args
             .until
-            .map(|until| until.resolve(now, &jiff::tz::TimeZone::system()))
+            .map(|until| until.stop_time(now, &jiff::tz::TimeZone::system()))
             .transpose()
-            .map_err(anyhow::Error::msg)?;
+            .map_err(anyhow::Error::msg)?
+            .unwrap_or_default();
+        let only = crate::up::only(&args.only).map_err(anyhow::Error::msg)?;
         let mut kinds = Vec::new();
         for (name, lanes) in &args.kind {
             let kind = self.kind_named(Some(name))?;
@@ -954,7 +964,7 @@ impl Factory {
                 },
                 kinds: by_kind.then_some(kinds),
                 until,
-                only: (!args.only.is_empty()).then(|| args.only.clone()),
+                only,
                 grace: args.grace,
             },
             now,

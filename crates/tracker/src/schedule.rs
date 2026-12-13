@@ -155,7 +155,7 @@ impl<'store> Schedule<'store> {
 }
 
 pub fn is_schedule_name(name: &str) -> bool {
-    crate::is_label_name(name)
+    crate::types::is_plain_name(name)
 }
 
 const SELECT_ROW: &str =

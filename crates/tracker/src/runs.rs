@@ -117,13 +117,76 @@ pub fn lane_of_holder(holder: &str) -> Option<u32> {
     digits.parse().ok().filter(|lane| *lane > 0)
 }
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum StopTime {
+    #[default]
+    Keep,
+    At(Timestamp),
+    Clear,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub enum Only {
+    #[default]
+    Keep,
+    Labels(Vec<String>),
+    Every,
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Up {
     pub lanes: Option<u32>,
-    pub until: Option<Timestamp>,
-    pub only: Option<Vec<String>>,
+    pub until: StopTime,
+    pub only: Only,
     pub kinds: Option<Vec<String>>,
     pub grace: Option<SignedDuration>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Settings {
+    lanes: u32,
+    only: Vec<String>,
+    until: Option<Timestamp>,
+    grace: SignedDuration,
+    kinds: Vec<String>,
+}
+
+impl Up {
+    fn settings(&self, open: Option<&Run>, now: Timestamp) -> Result<Settings, Error> {
+        let undoes_down = open.is_some_and(|run| run.past_until(now));
+        let until = match (self.until, open) {
+            (StopTime::At(until), _) => Some(until),
+            (StopTime::Clear, _) | (StopTime::Keep, None) => None,
+            (StopTime::Keep, Some(run)) => run.until.filter(|_| !undoes_down),
+        };
+        let grace = match (self.grace, open) {
+            (Some(grace), _) => grace,
+            (None, Some(run)) if !undoes_down => run.grace,
+            (None, _) => DEFAULT_GRACE,
+        };
+        let only = match (&self.only, open) {
+            (Only::Labels(only), _) => only.clone(),
+            (Only::Every, _) | (Only::Keep, None) => Vec::new(),
+            (Only::Keep, Some(run)) => run.only.clone(),
+        };
+        let lanes = match (self.lanes, open) {
+            (Some(lanes), _) => lanes,
+            (None, Some(run)) => run.lanes,
+            (None, None) => return Err(Error::FirstUpNeedsLanes),
+        };
+        let kinds = match (&self.kinds, open) {
+            (Some(kinds), _) => kinds.clone(),
+            (None, Some(run)) => run.kinds.clone(),
+            (None, None) => Vec::new(),
+        };
+        Ok(Settings {
+            lanes,
+            only,
+            until,
+            grace,
+            kinds,
+        })
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -150,45 +213,41 @@ impl<'store> Runs<'store> {
     }
 
     pub fn up(&mut self, up: &Up, now: Timestamp) -> Result<Opened, Error> {
-        for label in up.only.iter().flatten() {
-            if !crate::is_label_name(label) {
-                return Err(Error::BadLabelName(label.clone()));
-            }
+        if let Only::Labels(only) = &up.only
+            && let Some(label) = only.iter().find(|label| !crate::is_label_name(label))
+        {
+            return Err(Error::BadLabelName(label.clone()));
         }
         let change = self.store.change()?;
         let found = open_run(change.sql())?;
-        let only = up
-            .only
-            .as_ref()
-            .map(|only| serde_json::json!(only).to_string());
-        let until = up.until.map(Timestamp::as_millisecond);
-        let grace = up.grace.map(grace_millis);
-        let kinds = up
-            .kinds
-            .as_ref()
-            .map(|kinds| serde_json::json!(kinds).to_string());
+        let undid_down = found.as_ref().is_some_and(|run| run.past_until(now));
+        let settings = up.settings(found.as_ref(), now)?;
+        let only = serde_json::json!(settings.only).to_string();
+        let until = settings.until.map(Timestamp::as_millisecond);
+        let grace = grace_millis(settings.grace);
+        let kinds = serde_json::json!(settings.kinds).to_string();
         let (id, new) = match found {
             None => {
-                let lanes = up.lanes.ok_or(Error::FirstUpNeedsLanes)?;
                 change.sql().execute(
-                    "INSERT INTO run (started_at, upped_at, lanes, only_labels, until, grace_ms, lane_kinds) VALUES (?1, ?1, ?2, ?3, ?4, ?5, ?6)",
-                    params![
-                        now.as_millisecond(),
-                        lanes,
-                        only.unwrap_or_else(|| String::from("[]")),
-                        until,
-                        grace.unwrap_or_else(|| grace_millis(DEFAULT_GRACE)),
-                        kinds.unwrap_or_else(|| String::from("[]")),
-                    ],
+                    "INSERT INTO run (started_at, upped_at, lanes, only_labels, until, grace_ms, lane_kinds)
+                     VALUES (?1, ?1, ?2, ?3, ?4, ?5, ?6)",
+                    params![now.as_millisecond(), settings.lanes, only, until, grace, kinds],
                 )?;
                 (RunId(change.sql().last_insert_rowid()), true)
             }
             Some(run) => {
                 change.sql().execute(
-                    "UPDATE run SET lanes = coalesce(?2, lanes), only_labels = coalesce(?3, only_labels),
-                       until = coalesce(?4, until), grace_ms = coalesce(?5, grace_ms),
-                       upped_at = max(?6, started_at), lane_kinds = coalesce(?7, lane_kinds) WHERE id = ?1",
-                    params![run.id.0, up.lanes, only, until, grace, now.as_millisecond(), kinds],
+                    "UPDATE run SET upped_at = max(?2, started_at), lanes = ?3, only_labels = ?4,
+                       until = ?5, grace_ms = ?6, lane_kinds = ?7 WHERE id = ?1",
+                    params![
+                        run.id.0,
+                        now.as_millisecond(),
+                        settings.lanes,
+                        only,
+                        until,
+                        grace,
+                        kinds
+                    ],
                 )?;
                 change.sql().execute(
                     "DELETE FROM lane_left_down WHERE run = ?1",
@@ -220,6 +279,7 @@ impl<'store> Runs<'store> {
                 grace_ms = grace_millis(run.grace),
                 only = ?run.only,
                 kinds = ?run.kinds,
+                undid_down,
                 "run.changed"
             );
         }

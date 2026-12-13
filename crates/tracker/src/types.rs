@@ -134,9 +134,14 @@ impl std::str::FromStr for LabelChange {
     }
 }
 
-pub const LABEL_NAME_RULE: &str = "a label name is lowercase letters, digits and dashes, starting with a letter or digit, such as gpu or mage";
+pub const LABEL_NAME_RULE: &str = "a label name is lowercase letters, digits and dashes, starting with a letter or digit, such as gpu or mage, and is not all, which up --only all uses for every label";
+pub const EVERY_LABEL: &str = "all";
 
 pub fn is_label_name(name: &str) -> bool {
+    is_plain_name(name) && name != EVERY_LABEL
+}
+
+pub(crate) fn is_plain_name(name: &str) -> bool {
     is_lowercase_name(name) && !name.starts_with('-')
 }
 
@@ -399,7 +404,7 @@ const PROBE_SHAPE: &str =
 const TIME_SHAPE: &str = "a time is written after:<time with its offset>, such as after:2026-12-10T02:00:00Z or after:2026-12-10T02:00:00+01:00";
 
 pub fn is_probe_name(name: &str) -> bool {
-    is_label_name(name)
+    is_plain_name(name)
 }
 
 fn probe_from(text: &str) -> Result<On, String> {

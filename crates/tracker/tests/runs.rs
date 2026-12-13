@@ -3,7 +3,7 @@
 use jiff::{SignedDuration, Timestamp};
 use machines::unit::State;
 use store::Store;
-use tracker::{Error, Runs, StopsClaiming, Tracker, Up, Wait};
+use tracker::{Error, Only, Runs, StopTime, StopsClaiming, Tracker, Up, Wait};
 use uuid::Uuid;
 
 const TTL: SignedDuration = SignedDuration::from_mins(30);
@@ -30,7 +30,7 @@ fn up_opens_one_run_and_on_an_open_run_changes_it_in_place() {
         .up(
             &Up {
                 lanes: Some(2),
-                until: Some(at(60)),
+                until: StopTime::At(at(60)),
                 ..Up::default()
             },
             at(0),
@@ -45,7 +45,7 @@ fn up_opens_one_run_and_on_an_open_run_changes_it_in_place() {
         .up(
             &Up {
                 lanes: Some(3),
-                only: Some(vec![String::from("docs")]),
+                only: Only::Labels(vec![String::from("docs")]),
                 ..Up::default()
             },
             at(10),
@@ -117,7 +117,11 @@ fn down_brings_the_stop_time_to_now_and_now_skips_the_grace_and_a_closed_run_sta
         !runs.close(&now, at(32)).unwrap(),
         "a run changed since the keeper read it stays open"
     );
-    assert_eq!(changed.lanes, 2);
+    assert_eq!(
+        (changed.lanes, changed.until, changed.grace),
+        (2, None, tracker::DEFAULT_GRACE),
+        "up after down --now takes the down back"
+    );
     assert!(runs.close(&changed, at(32)).unwrap());
     assert!(!runs.close(&changed, at(33)).unwrap());
     assert_eq!(runs.open_run().unwrap(), None);
@@ -133,6 +137,144 @@ fn down_brings_the_stop_time_to_now_and_now_skips_the_grace_and_a_closed_run_sta
         .unwrap();
     assert!(next.new);
     assert_ne!(next.run.id, run.id);
+}
+
+fn open_with(runs: &mut Runs<'_>, up: Up) -> tracker::Run {
+    runs.up(&up, at(0)).unwrap().run
+}
+
+#[test]
+fn up_after_down_clears_the_passed_stop_time_and_keeps_what_down_did_not_touch() {
+    let (_dir, mut store) = store();
+    let mut runs = Runs::new(&mut store);
+    let grace = SignedDuration::from_mins(5);
+    open_with(
+        &mut runs,
+        Up {
+            lanes: Some(1),
+            until: StopTime::At(at(60)),
+            only: Only::Labels(vec![String::from("docs")]),
+            grace: Some(grace),
+            ..Up::default()
+        },
+    );
+    runs.down(false, at(10)).unwrap();
+    let up = runs
+        .up(
+            &Up {
+                lanes: Some(2),
+                ..Up::default()
+            },
+            at(11),
+        )
+        .unwrap()
+        .run;
+    assert_eq!(
+        (up.lanes, up.until, up.grace, up.only.clone()),
+        (2, None, tracker::DEFAULT_GRACE, vec![String::from("docs")]),
+        "the stop time down set goes, the grace is the default again and the labels stay"
+    );
+    assert_eq!(up.stops_claiming(1, at(11)), None);
+}
+
+#[test]
+fn up_after_down_now_restores_the_grace_unless_up_gives_one_and_takes_a_new_stop_time() {
+    let (_dir, mut store) = store();
+    let mut runs = Runs::new(&mut store);
+    open_with(
+        &mut runs,
+        Up {
+            lanes: Some(1),
+            ..Up::default()
+        },
+    );
+    let down = runs.down(true, at(10)).unwrap();
+    assert_eq!(down.grace, SignedDuration::ZERO);
+    let given = SignedDuration::from_mins(7);
+    let up = runs
+        .up(
+            &Up {
+                until: StopTime::At(at(90)),
+                grace: Some(given),
+                ..Up::default()
+            },
+            at(11),
+        )
+        .unwrap()
+        .run;
+    assert_eq!((up.lanes, up.until, up.grace), (1, Some(at(90)), given));
+    runs.down(true, at(20)).unwrap();
+    let bare = runs.up(&Up::default(), at(21)).unwrap().run;
+    assert_eq!(
+        (bare.until, bare.grace),
+        (None, tracker::DEFAULT_GRACE),
+        "a bare up undoes down --now too"
+    );
+}
+
+#[test]
+fn up_before_the_stop_time_keeps_it_and_the_grace_unless_told_and_clears_them_when_told() {
+    let (_dir, mut store) = store();
+    let mut runs = Runs::new(&mut store);
+    let grace = SignedDuration::from_mins(5);
+    open_with(
+        &mut runs,
+        Up {
+            lanes: Some(1),
+            until: StopTime::At(at(60)),
+            only: Only::Labels(vec![String::from("docs")]),
+            grace: Some(grace),
+            ..Up::default()
+        },
+    );
+    let kept = runs
+        .up(
+            &Up {
+                lanes: Some(3),
+                ..Up::default()
+            },
+            at(10),
+        )
+        .unwrap()
+        .run;
+    assert_eq!(
+        (kept.until, kept.grace, kept.only.clone()),
+        (Some(at(60)), grace, vec![String::from("docs")])
+    );
+    let cleared = runs
+        .up(
+            &Up {
+                until: StopTime::Clear,
+                only: Only::Every,
+                ..Up::default()
+            },
+            at(11),
+        )
+        .unwrap()
+        .run;
+    assert_eq!(
+        (cleared.lanes, cleared.until, cleared.grace, cleared.only),
+        (3, None, grace, Vec::<String>::new())
+    );
+}
+
+#[test]
+fn all_is_no_label_name_because_up_only_all_means_every_label() {
+    let (_dir, mut store) = store();
+    assert!(!tracker::is_label_name(tracker::EVERY_LABEL));
+    assert!(tracker::is_probe_name(tracker::EVERY_LABEL));
+    assert!(tracker::is_schedule_name(tracker::EVERY_LABEL));
+    assert!(matches!(
+        Runs::new(&mut store).up(
+            &Up {
+                lanes: Some(1),
+                only: Only::Labels(vec![String::from("all")]),
+                ..Up::default()
+            },
+            at(0),
+        ),
+        Err(Error::BadLabelName(_))
+    ));
 }
 
 #[test]
