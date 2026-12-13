@@ -818,15 +818,19 @@ where
 }
 
 pub fn captured<T>(work: impl FnOnce() -> T) -> (T, Capture) {
+    let capture = Capture::default();
+    let value = captured_by(&capture, work);
+    (value, capture)
+}
+
+pub fn captured_by<T>(capture: &Capture, work: impl FnOnce() -> T) -> T {
     use tracing_subscriber::layer::SubscriberExt;
     static EVERY_CALLSITE_STAYS_INTERESTING: std::sync::Once = std::sync::Once::new();
     EVERY_CALLSITE_STAYS_INTERESTING.call_once(|| {
         let _ = tracing::subscriber::set_global_default(tracing_subscriber::Registry::default());
     });
-    let capture = Capture::default();
     let subscriber = tracing_subscriber::Registry::default().with(capture.clone());
-    let value = tracing::subscriber::with_default(subscriber, work);
-    (value, capture)
+    tracing::subscriber::with_default(subscriber, work)
 }
 
 pub fn landing_checks() -> Vec<Check> {
