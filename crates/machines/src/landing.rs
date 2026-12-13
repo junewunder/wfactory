@@ -34,6 +34,7 @@ pub enum Event {
     Moved,
     KeptMoving,
     Recall,
+    Lost,
     Broke,
 }
 
@@ -49,23 +50,30 @@ impl Machine for State {
         (S::Taken, E::SharedScope, S::WaitingAlone),
         (S::WaitingBesideOtherScopes, E::BranchHeld, S::Rebasing),
         (S::WaitingBesideOtherScopes, E::Recall, S::Stopped),
+        (S::WaitingBesideOtherScopes, E::Lost, S::Stopped),
+        (S::WaitingBesideOtherScopes, E::Broke, S::PutBack),
         (S::WaitingAlone, E::BranchHeld, S::Rebasing),
         (S::WaitingAlone, E::Recall, S::Stopped),
+        (S::WaitingAlone, E::Lost, S::Stopped),
+        (S::WaitingAlone, E::Broke, S::PutBack),
         (S::Rebasing, E::Conflict, S::Refused),
         (S::Rebasing, E::RebasedOntoWhatItsChecksRead, S::Checking),
         (S::Rebasing, E::RebasedAroundWhatItsChecksRead, S::Pushing),
         (S::Rebasing, E::Recall, S::Stopped),
+        (S::Rebasing, E::Lost, S::Stopped),
         (S::Rebasing, E::Broke, S::PutBack),
         (S::Checking, E::Passed, S::Pushing),
         (S::Checking, E::Failed, S::Refused),
         (S::Checking, E::FailsAtTheTipToo, S::PutBack),
         (S::Checking, E::NoVerdict, S::PutBack),
         (S::Checking, E::Recall, S::Stopped),
+        (S::Checking, E::Lost, S::Stopped),
         (S::Checking, E::Broke, S::PutBack),
         (S::Pushing, E::Pushed, S::Landed),
         (S::Pushing, E::Moved, S::Rebasing),
         (S::Pushing, E::KeptMoving, S::PutBack),
         (S::Pushing, E::Recall, S::Stopped),
+        (S::Pushing, E::Lost, S::Stopped),
         (S::Pushing, E::Broke, S::PutBack),
     ];
 }
@@ -153,5 +161,26 @@ mod tests {
     #[test]
     fn a_push_that_landed_is_never_stopped() {
         assert_eq!(State::Landed.on(Event::Recall), None);
+        assert_eq!(State::Landed.on(Event::Lost), None);
+    }
+
+    #[test]
+    fn a_landing_whose_unit_is_no_longer_its_own_stops_wherever_it_was() {
+        for state in [
+            State::WaitingBesideOtherScopes,
+            State::WaitingAlone,
+            State::Rebasing,
+            State::Checking,
+            State::Pushing,
+        ] {
+            assert_eq!(state.on(Event::Lost), Some(State::Stopped), "{state}");
+        }
+    }
+
+    #[test]
+    fn a_landing_that_breaks_while_it_waits_for_the_branch_is_put_back() {
+        for state in [State::WaitingBesideOtherScopes, State::WaitingAlone] {
+            assert_eq!(state.on(Event::Broke), Some(State::PutBack), "{state}");
+        }
     }
 }

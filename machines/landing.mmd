@@ -4,23 +4,30 @@ stateDiagram-v2
     taken --> waiting_alone: shared_scope
     waiting_beside_other_scopes --> rebasing: branch_held
     waiting_beside_other_scopes --> stopped: recall
+    waiting_beside_other_scopes --> stopped: lost
+    waiting_beside_other_scopes --> put_back: broke
     waiting_alone --> rebasing: branch_held
     waiting_alone --> stopped: recall
+    waiting_alone --> stopped: lost
+    waiting_alone --> put_back: broke
     rebasing --> refused: conflict
     rebasing --> checking: rebased_onto_what_its_checks_read
     rebasing --> pushing: rebased_around_what_its_checks_read
     rebasing --> stopped: recall
+    rebasing --> stopped: lost
     rebasing --> put_back: broke
     checking --> pushing: passed
     checking --> refused: failed
     checking --> put_back: fails_at_the_tip_too
     checking --> put_back: no_verdict
     checking --> stopped: recall
+    checking --> stopped: lost
     checking --> put_back: broke
     pushing --> landed: pushed
     pushing --> rebasing: moved
     pushing --> put_back: kept_moving
     pushing --> stopped: recall
+    pushing --> stopped: lost
     pushing --> put_back: broke
     landed --> [*]
     refused --> [*]
