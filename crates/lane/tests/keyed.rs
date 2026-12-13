@@ -683,3 +683,76 @@ fn a_keyed_check_makes_no_tree_while_a_job_that_ran_in_the_holders_tree_has_not_
         "the check started before the job left in its tree had ended"
     );
 }
+
+fn push_from(origin: &Path, change: impl FnOnce(&Path)) {
+    let other = origin.with_file_name("links");
+    if other.exists() {
+        support::git(&other, &["pull", "-q", "--rebase"]);
+    } else {
+        support::git(
+            origin.parent().unwrap(),
+            &["clone", "-q", origin.to_str().unwrap(), "links"],
+        );
+    }
+    change(&other);
+    support::git(&other, &["commit", "-q", "-m", "links"]);
+    support::git(&other, &["push", "-q", "origin", "main"]);
+}
+
+fn gitlink(at: &Path, commit: &str) {
+    support::git(
+        at,
+        &[
+            "update-index",
+            "--add",
+            "--cacheinfo",
+            &format!("160000,{commit},sub"),
+        ],
+    );
+}
+
+fn link(at: &Path, target: &str) {
+    let _ = std::fs::remove_file(at.join("link.txt"));
+    std::os::unix::fs::symlink(target, at.join("link.txt")).unwrap();
+    support::git(at, &["add", "link.txt"]);
+}
+
+#[test]
+fn a_symlink_is_written_as_a_link_and_a_submodule_is_not_written_and_both_are_in_the_key() {
+    let harness = Harness::new();
+    let first = support::git(&harness.origin, &["rev-parse", "main"]);
+    push_from(&harness.origin, |at| {
+        link(at, "greeting.txt");
+        gitlink(at, &first);
+    });
+    let seen: Seen<(Option<PathBuf>, bool)> = Arc::default();
+    let kept = seen.clone();
+    harness.check_does("links", move |spec: &JobSpec| {
+        kept.lock().unwrap().push((
+            std::fs::read_link(spec.dir.join("link.txt")).ok(),
+            std::fs::symlink_metadata(spec.dir.join("sub")).is_ok(),
+        ));
+        vec![exited(0)]
+    });
+    let check = keyed("links", "links", &["*.txt", "sub"]);
+    checked(&harness, &[("notes.md", "one")], &check);
+    let second = support::git(&harness.origin, &["rev-parse", "main"]);
+    push_from(&harness.origin, |at| gitlink(at, &second));
+    checked(&harness, &[("notes.md", "one")], &check);
+    push_from(&harness.origin, |at| link(at, "missing.txt"));
+    checked(&harness, &[("notes.md", "one")], &check);
+    let seen = seen.lock().unwrap();
+    assert_eq!(
+        seen[0],
+        (Some(PathBuf::from("greeting.txt")), false),
+        "{seen:?}"
+    );
+    let keys: Vec<Option<String>> = check_rows(&harness)
+        .into_iter()
+        .map(|row| row.key)
+        .collect();
+    assert_eq!(keys.len(), 3);
+    assert_ne!(keys[0], keys[1], "the submodule's commit is in the key");
+    assert_ne!(keys[1], keys[2], "the link's target is in the key");
+    assert_eq!(starts_of(&harness, "links").len(), 3);
+}
