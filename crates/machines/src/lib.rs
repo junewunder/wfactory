@@ -1,6 +1,7 @@
 #![deny(clippy::print_stdout, clippy::print_stderr)]
 
 pub mod job;
+pub mod landing;
 pub mod unit;
 
 use std::fmt::{Debug, Display};
@@ -74,6 +75,7 @@ pub fn diagrams() -> Vec<(&'static str, String)> {
     vec![
         (unit::State::NAME, mermaid::<unit::State>()),
         (job::State::NAME, mermaid::<job::State>()),
+        (landing::State::NAME, mermaid::<landing::State>()),
     ]
 }
 
@@ -82,7 +84,7 @@ mod tests {
     use std::collections::BTreeSet;
     use std::str::FromStr;
 
-    use super::{Illegal, Machine, diagrams, job, mermaid, step, unit};
+    use super::{Illegal, Machine, diagrams, job, landing, mermaid, step, unit};
 
     fn assert_the_table_is_sound<M: Machine + FromStr>() {
         let mut pairs = BTreeSet::new();
@@ -123,6 +125,7 @@ mod tests {
     fn every_machine_has_one_row_per_pair_and_reaches_every_state() {
         assert_the_table_is_sound::<unit::State>();
         assert_the_table_is_sound::<job::State>();
+        assert_the_table_is_sound::<landing::State>();
     }
 
     #[test]
@@ -174,6 +177,9 @@ mod tests {
     #[test]
     fn diagrams_lists_every_machine_by_name() {
         let names: Vec<&str> = diagrams().into_iter().map(|(name, _)| name).collect();
-        assert_eq!(names, vec![unit::State::NAME, job::State::NAME]);
+        assert_eq!(
+            names,
+            vec![unit::State::NAME, job::State::NAME, landing::State::NAME]
+        );
     }
 }
