@@ -36,6 +36,10 @@ pub enum Error {
     },
     #[error("the pattern {pattern:?} of what a unit may change does not parse: {why}")]
     BadPattern { pattern: String, why: String },
+    #[error("the pattern {pattern:?} of what a check reads does not parse: {why}")]
+    BadReadPattern { pattern: String, why: String },
+    #[error("preparing the check's tree {} failed: {why}", tree.display())]
+    PrepareFailed { tree: PathBuf, why: String },
     #[error(
         "unit {unit} starts from commit {commit}, which is not in the checkout: fetch it, or drop the unit and add it again with a --from that resolves here"
     )]

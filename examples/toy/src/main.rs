@@ -1,9 +1,9 @@
 use std::process::ExitCode;
 
 use wf::{
-    Ask, Check, ClaudeCode, Cx, Factory, Findings, Judged, NewUnit, On, Outcome, PreviousRefusal,
-    QuestionRef, Refusal, ReviewAsk, Reviewed, Run, RunCheck, Said, Script, SignedDuration,
-    Standing, Stop, Unit, Verdict, Wait,
+    Ask, Check, ClaudeCode, Cx, Factory, Findings, Judged, Keyed, NewUnit, On, Outcome,
+    PreviousRefusal, QuestionRef, Refusal, ReviewAsk, Reviewed, Run, RunCheck, Said, Script,
+    SignedDuration, Standing, Stop, Unit, Verdict, Wait,
 };
 
 fn main() -> ExitCode {
@@ -38,6 +38,7 @@ fn check(name: &str, command: &str) -> RunCheck {
         memory_max: None,
         memory_needed: None,
         slots: Vec::new(),
+        keyed: None,
     }
 }
 
@@ -142,10 +143,13 @@ enum Review {
 fn solve_with(cx: &mut Cx<'_>, unit: &Unit, review: Review) -> Result<Outcome, Stop> {
     let toy::Payload { function: name } = unit.payload()?;
     let name = &name;
-    let tests = check(
-        "tests",
-        &format!("python3 -m unittest -q {}", toy::test_module(name)),
-    );
+    let tests = RunCheck {
+        keyed: Some(Keyed::reads(toy::reads_of(name))?),
+        ..check(
+            "tests",
+            &format!("python3 -m unittest -q {}", toy::test_module(name)),
+        )
+    };
     let may_run = vec![tests.clone()];
     let gate = [
         Check::may_change([format!("src/toy/{name}.py")])?,

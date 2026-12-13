@@ -28,6 +28,7 @@ fn shell_check(name: &str, script: &str, limit: SignedDuration) -> RunCheck {
         memory_max: None,
         memory_needed: None,
         slots: Vec::new(),
+        keyed: None,
     }
 }
 

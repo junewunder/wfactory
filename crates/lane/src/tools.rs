@@ -14,11 +14,15 @@ use tracker::{Unit, UnitId};
 use crate::check::{Judged, RunCheck, output_tail, verdict_of};
 use crate::clock::{Clock, Stopwatch};
 use crate::command::Run;
+use crate::git::Git;
+use crate::keyed::{Keyed, KeyedPlace, fence_env};
 use crate::review::ReviewStep;
 use crate::session::{Ask, WF_ATTEMPT, WF_STATE_DIR, WF_UNIT};
 use crate::submit::Submitter;
 use crate::work::CheckRunTag;
-use crate::{Error, JOBS_DIR, work_tree};
+use crate::{
+    DEFAULT_GIT_LIMIT, Error, JOBS_DIR, LANDER_HOLDER, Prepare, PrepareTree, kept_dir, work_tree,
+};
 
 pub const TOOLS_SERVER: &str = "wf";
 pub const SUBMIT_TOOL: &str = "submit";
@@ -132,6 +136,7 @@ pub struct CheckRunner<'a> {
     pub stop_timeout: Duration,
     pub poll: SignedDuration,
     pub room_poll: SignedDuration,
+    pub prepare: Option<Prepare>,
 }
 
 impl CheckRunner<'_> {
@@ -355,7 +360,17 @@ impl SessionScope {
                     check: index,
                     run: last_run + 1,
                 };
-                match self.start_run(runner, &Run::from(check), tag.to_string(), budget)? {
+                let own_tree = match &check.keyed {
+                    Some(keyed) => Some(self.keyed_tree(runner, &tag, keyed)?),
+                    None => None,
+                };
+                match self.start_run(
+                    runner,
+                    &Run::from(check),
+                    tag.to_string(),
+                    budget,
+                    own_tree.as_deref(),
+                )? {
                     Ok(job) => job,
                     Err(no_room) => {
                         return Ok(self.answered(
@@ -420,12 +435,53 @@ impl SessionScope {
         Ok(())
     }
 
+    fn keyed_tree(
+        &self,
+        runner: &CheckRunner<'_>,
+        tag: &CheckRunTag,
+        keyed: &Keyed,
+    ) -> Result<PathBuf, Error> {
+        let git = Git {
+            limit: DEFAULT_GIT_LIMIT,
+        };
+        let place = session_place(runner.state_dir, tag);
+        let selected = place.select_as_it_stands(&git, &self.workspace, keyed)?;
+        let tree = place.check_out(&git, &self.workspace, &selected, runner.clock.now())?;
+        let Some(prepare) = runner.prepare else {
+            return Ok(tree);
+        };
+        let failed = |why: String| Error::PrepareFailed {
+            tree: tree.clone(),
+            why,
+        };
+        let common = git.run(
+            &self.workspace,
+            &["rev-parse", "--path-format=absolute", "--git-common-dir"],
+        )?;
+        let checkout = Path::new(&common)
+            .parent()
+            .map_or_else(|| PathBuf::from(&common), Path::to_path_buf);
+        let holder = self.unit.holder.as_deref().unwrap_or(LANDER_HOLDER);
+        let kept = std::path::absolute(kept_dir(runner.state_dir, holder))
+            .map_err(|error| failed(error.to_string()))?;
+        std::fs::create_dir_all(&kept)
+            .map_err(|error| failed(format!("cannot create {}: {error}", kept.display())))?;
+        prepare(&PrepareTree {
+            checkout: &checkout,
+            tree: &tree,
+            kept: &kept,
+        })
+        .map_err(failed)?;
+        Ok(tree)
+    }
+
     pub(crate) fn start_run(
         &self,
         runner: &mut CheckRunner<'_>,
         run: &Run,
         tag: String,
         budget: Budget,
+        own_tree: Option<&Path>,
     ) -> Result<Result<Job, Box<NoRoom>>, Error> {
         let output_dir = runner.state_dir.join(JOBS_DIR);
         std::fs::create_dir_all(&output_dir).map_err(|source| Error::Io {
@@ -434,17 +490,20 @@ impl SessionScope {
             source,
         })?;
         let mut env = runner.passed_env.clone();
-        env.extend([
-            (
-                String::from(WF_STATE_DIR),
-                runner.state_dir.to_string_lossy().into_owned(),
-            ),
-            (String::from(WF_UNIT), self.unit.id.to_string()),
-            (String::from(WF_ATTEMPT), self.attempt.to_string()),
-        ]);
+        match own_tree {
+            Some(_) => env.extend(fence_env(runner.state_dir)?),
+            None => env.extend([
+                (
+                    String::from(WF_STATE_DIR),
+                    runner.state_dir.to_string_lossy().into_owned(),
+                ),
+                (String::from(WF_UNIT), self.unit.id.to_string()),
+                (String::from(WF_ATTEMPT), self.attempt.to_string()),
+            ]),
+        }
         let request = Request {
             command: run.command.clone(),
-            dir: self.workspace.clone(),
+            dir: own_tree.map_or_else(|| self.workspace.clone(), Path::to_path_buf),
             env,
             output_dir,
             memory_max: run.memory_max,
@@ -516,8 +575,24 @@ fn follow(
     }
 }
 
+fn session_place(state_dir: &Path, tag: &CheckRunTag) -> KeyedPlace {
+    KeyedPlace::of(
+        state_dir,
+        &format!(
+            "session-t{}.a{}.e{}.c{}",
+            tag.unit, tag.attempt, tag.effect, tag.check
+        ),
+    )
+}
+
 fn ended(runner: &mut CheckRunner<'_>, check: &RunCheck, job: &Job) -> Result<CheckRun, Error> {
     let (ending, stopped_past_limit) = ended_job(job, runner.store)?;
+    if check.keyed.is_some()
+        && let Some(tag) = job.tag.as_deref().and_then(CheckRunTag::parse)
+        && let Err(error) = session_place(runner.state_dir, &tag).remove_tree()
+    {
+        tracing::warn!(name: "check.tree_kept", unit = tag.unit.0, attempt = tag.attempt, effect = tag.effect, why = %error, "check.tree_kept");
+    }
     Ok(CheckRun::Ended {
         check: check.name.clone(),
         job: job.id,

@@ -80,6 +80,7 @@ fn run(
         stop_timeout: Duration::from_secs(10),
         poll: SignedDuration::from_secs(10),
         room_poll: SignedDuration::from_secs(15),
+        prepare: None,
     };
     scope.run_check(&mut runner, ask, unanswered)
 }

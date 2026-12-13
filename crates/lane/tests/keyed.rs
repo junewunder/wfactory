@@ -1,0 +1,580 @@
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
+mod support;
+
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+
+use jiff::SignedDuration;
+use lane::{Check, Cx, Keyed, Outcome, RunCheck, Said, Verdict};
+use os::JobSpec;
+use support::{Harness, SessionPlan, exited, run_check, starts_of};
+use tracker::Unit;
+
+const READS_TXT: &str = "reads-txt";
+
+type Seen<T> = Arc<Mutex<Vec<T>>>;
+
+type RanIn = (PathBuf, Vec<String>, bool, BTreeMap<String, String>);
+
+fn keyed(name: &str, command: &str, reads: &[&str]) -> RunCheck {
+    RunCheck {
+        keyed: Some(Keyed::reads(reads.iter().copied()).unwrap()),
+        ..run_check(name, command)
+    }
+}
+
+fn files_in(dir: &Path) -> Vec<String> {
+    let mut found = Vec::new();
+    let mut left = vec![dir.to_path_buf()];
+    while let Some(at) = left.pop() {
+        for entry in std::fs::read_dir(&at).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                left.push(path);
+            } else {
+                found.push(
+                    path.strip_prefix(dir)
+                        .unwrap()
+                        .to_string_lossy()
+                        .into_owned(),
+                );
+            }
+        }
+    }
+    found.sort();
+    found
+}
+
+fn checked_with(
+    harness: &Harness,
+    writes: &[(&str, &str)],
+    check: &RunCheck,
+    env: &BTreeMap<String, String>,
+) -> Verdict {
+    let claim = harness.claim("write a file");
+    harness.plan(SessionPlan {
+        writes: writes
+            .iter()
+            .map(|(file, content)| ((*file).to_owned(), (*content).to_owned()))
+            .collect(),
+        ..SessionPlan::writes("unused.txt", "")
+    });
+    let mut store = harness.store();
+    let mut setup = harness.setup(&mut store, &harness.worker);
+    setup.passed_env = env.clone();
+    let mut cx = Cx::new(&mut setup, &claim);
+    let workspace = cx.workspace().unwrap();
+    let Said::Done { candidate, .. } = cx.session(&workspace, &support::ask("write it")).unwrap()
+    else {
+        panic!("not done");
+    };
+    cx.check(&workspace, &candidate, &[Check::Run(check.clone())])
+        .unwrap()
+}
+
+fn checked(harness: &Harness, writes: &[(&str, &str)], check: &RunCheck) -> Verdict {
+    checked_with(harness, writes, check, &path_only())
+}
+
+fn path_only() -> BTreeMap<String, String> {
+    BTreeMap::from([(String::from("PATH"), String::from("/usr/bin"))])
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Row {
+    unit: i64,
+    effect: i64,
+    key: Option<String>,
+    verdict: String,
+    reused_from: Option<i64>,
+}
+
+fn check_rows(harness: &Harness) -> Vec<Row> {
+    harness
+        .sql()
+        .prepare("SELECT unit, effect, key, verdict, reused_from FROM check_run ORDER BY effect")
+        .unwrap()
+        .query_map([], |row| {
+            Ok(Row {
+                unit: row.get(0)?,
+                effect: row.get(1)?,
+                key: row.get(2)?,
+                verdict: row.get(3)?,
+                reused_from: row.get(4)?,
+            })
+        })
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap()
+}
+
+fn passes(harness: &Harness, command: &str) {
+    harness.check_does(command, |_| vec![exited(0)]);
+}
+
+#[test]
+fn two_commits_that_differ_only_in_a_file_the_check_does_not_read_have_one_key() {
+    let harness = Harness::new();
+    passes(&harness, "greeting-tests");
+    let check = keyed("greeting", "greeting-tests", &["greeting.txt"]);
+    checked(&harness, &[("notes.txt", "one")], &check);
+    checked(&harness, &[("notes.txt", "two")], &check);
+    let rows = check_rows(&harness);
+    assert_eq!(rows.len(), 2);
+    assert!(rows[0].key.is_some());
+    assert_eq!(rows[0].key, rows[1].key);
+}
+
+#[test]
+fn a_change_to_a_file_it_reads_to_its_command_or_to_the_passed_environment_changes_the_key() {
+    let harness = Harness::new();
+    passes(&harness, "greeting-tests");
+    passes(&harness, "greeting-tests --all");
+    let check = keyed("greeting", "greeting-tests", &["greeting.txt"]);
+    checked(&harness, &[("notes.txt", "one")], &check);
+    checked(&harness, &[("greeting.txt", "hello, world")], &check);
+    checked(
+        &harness,
+        &[("notes.txt", "one")],
+        &keyed("greeting", "greeting-tests --all", &["greeting.txt"]),
+    );
+    let mut env = path_only();
+    env.insert(String::from("LANG"), String::from("C.UTF-8"));
+    checked_with(&harness, &[("notes.txt", "one")], &check, &env);
+    let keys: Vec<Option<String>> = check_rows(&harness)
+        .into_iter()
+        .map(|row| row.key)
+        .collect();
+    assert_eq!(keys.len(), 4);
+    for (at, key) in keys.iter().enumerate() {
+        assert!(key.is_some());
+        for other in &keys[at + 1..] {
+            assert_ne!(key, other, "{keys:?}");
+        }
+    }
+    assert_eq!(starts_of(&harness, "greeting-tests").len(), 4);
+}
+
+#[test]
+fn a_keyed_check_that_reads_a_file_it_did_not_name_fails_in_a_tree_of_exactly_the_selected_files() {
+    let harness = Harness::new();
+    support::git(&harness.state_dir, &["init", "-q"]);
+    let seen: Seen<RanIn> = Arc::default();
+    let kept = seen.clone();
+    harness.check_does("reads-notes", move |spec: &JobSpec| {
+        let in_a_repo = std::process::Command::new("git")
+            .args(["rev-parse", "--git-dir"])
+            .current_dir(&spec.dir)
+            .env_clear()
+            .envs(&spec.env)
+            .output()
+            .unwrap()
+            .status
+            .success();
+        kept.lock().unwrap().push((
+            spec.dir.clone(),
+            files_in(&spec.dir),
+            in_a_repo,
+            spec.env.clone(),
+        ));
+        if spec.dir.join("notes.txt").exists() {
+            vec![exited(0)]
+        } else {
+            vec![exited(1)]
+        }
+    });
+    let verdict = checked(
+        &harness,
+        &[("notes.txt", "read me"), ("other.txt", "not read")],
+        &keyed("greeting", "reads-notes", &["greeting.txt", "*.md"]),
+    );
+    assert!(matches!(verdict, Verdict::Fail(_)), "{verdict:?}");
+    let seen = seen.lock().unwrap();
+    let (dir, files, in_a_repo, env) = &seen[0];
+    assert_eq!(files, &[String::from("greeting.txt")]);
+    assert!(
+        !in_a_repo,
+        "git found a repository above the tree {}",
+        dir.display()
+    );
+    assert!(dir.starts_with(harness.state_dir.join(lane::KEYED_DIR)));
+    assert!(!dir.exists(), "the tree is removed after the run");
+    assert_eq!(env.get("PATH").map(String::as_str), Some("/usr/bin"));
+    for variable in [lane::WF_UNIT, lane::WF_ATTEMPT, lane::WF_STATE_DIR] {
+        assert!(
+            !env.contains_key(variable),
+            "{variable} reached a keyed check"
+        );
+    }
+    let workspace_tree = lane::work_tree(&harness.state_dir, tracker::UnitId(1), 1);
+    assert!(support::git(&workspace_tree, &["status", "--porcelain"]).is_empty());
+}
+
+#[test]
+fn a_second_unit_whose_check_has_the_same_key_runs_nothing_and_its_step_names_the_step_it_reused() {
+    let harness = Harness::new();
+    passes(&harness, "greeting-tests");
+    let check = keyed("greeting", "greeting-tests", &["greeting.txt"]);
+    let first = checked(&harness, &[("notes.txt", "one")], &check);
+    let (second, capture) =
+        support::captured(|| checked(&harness, &[("notes.txt", "two")], &check));
+    assert!(matches!(first, Verdict::Pass(_)), "{first:?}");
+    assert!(matches!(second, Verdict::Pass(_)), "{second:?}");
+    assert_eq!(starts_of(&harness, "greeting-tests").len(), 1);
+    let rows = check_rows(&harness);
+    assert_eq!(
+        (rows[1].unit, rows[1].reused_from, &rows[1].key),
+        (2, Some(rows[0].effect), &rows[0].key)
+    );
+    assert_eq!(capture.named("check.reused").len(), 1);
+}
+
+#[test]
+fn a_fail_is_run_again_and_no_verdict_is_run_again() {
+    let harness = Harness::new();
+    harness.check_does("flaky", |_| vec![exited(1)]);
+    harness.check_does("missing-tool", |_| vec![exited(127)]);
+    for command in ["flaky", "missing-tool"] {
+        let check = keyed(command, command, &["greeting.txt"]);
+        checked(&harness, &[("notes.txt", "one")], &check);
+        checked(&harness, &[("notes.txt", "two")], &check);
+        assert_eq!(starts_of(&harness, command).len(), 2, "{command}");
+    }
+    assert!(
+        check_rows(&harness)
+            .iter()
+            .all(|row| row.reused_from.is_none())
+    );
+}
+
+#[test]
+fn two_runs_by_one_holder_give_an_unchanged_file_the_same_path_and_time_and_a_changed_file_a_newer_time()
+ {
+    let harness = Harness::new();
+    let seen: Seen<(PathBuf, jiff::Timestamp, jiff::Timestamp)> = Arc::default();
+    let kept = seen.clone();
+    harness.check_does(READS_TXT, move |spec: &JobSpec| {
+        let time = |file: &str| {
+            jiff::Timestamp::try_from(
+                std::fs::metadata(spec.dir.join(file))
+                    .unwrap()
+                    .modified()
+                    .unwrap(),
+            )
+            .unwrap()
+        };
+        kept.lock()
+            .unwrap()
+            .push((spec.dir.clone(), time("greeting.txt"), time("notes.txt")));
+        vec![exited(0)]
+    });
+    let check = keyed("text", READS_TXT, &["*.txt"]);
+    checked(&harness, &[("notes.txt", "one")], &check);
+    harness.clock.advance(SignedDuration::from_hours(1));
+    checked(&harness, &[("notes.txt", "two")], &check);
+    let seen = seen.lock().unwrap();
+    assert_eq!(seen.len(), 2);
+    let ((first_dir, first_greeting, first_notes), (second_dir, second_greeting, second_notes)) =
+        (&seen[0], &seen[1]);
+    assert_eq!(first_dir, second_dir);
+    assert_eq!(first_greeting, second_greeting);
+    assert!(
+        second_notes > first_notes,
+        "{first_notes} then {second_notes}"
+    );
+}
+
+#[test]
+fn a_check_with_no_keyed_writes_the_input_it_wrote_before_this_change() {
+    let harness = Harness::new();
+    checked(
+        &harness,
+        &[("greeting.txt", "hello, world")],
+        &run_check("greeting", "check-greeting"),
+    );
+    let (input, commit): (String, String) = harness
+        .sql()
+        .query_row(
+            "SELECT input, json_extract(input, '$.commit') FROM effect WHERE kind = 'check'",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .unwrap();
+    assert_eq!(
+        input,
+        format!(
+            r#"{{"name":"greeting","command":["check-greeting"],"time_limit":"PT5M","memory_max":null,"commit":"{commit}"}}"#
+        )
+    );
+    let check: RunCheck = serde_json::from_str(
+        r#"{"name":"greeting","command":["check-greeting"],"time_limit":"PT5M","memory_max":null}"#,
+    )
+    .unwrap();
+    assert_eq!(check.keyed, None);
+}
+
+fn greeting_keyed() -> RunCheck {
+    keyed("greeting", "greeting-tests", &["greeting.txt"])
+}
+
+fn fix_gate_and_land_keyed(cx: &mut Cx<'_>, unit: &Unit) -> Result<Outcome, lane::Stop> {
+    let gate = [Check::Run(greeting_keyed())];
+    match support::fix_and_gate_with(cx, unit, &gate)? {
+        Ok((workspace, checked)) => Ok(support::outcome_of_land(
+            cx.land(&workspace, checked, &gate)?,
+        )),
+        Err(outcome) => Ok(outcome),
+    }
+}
+
+#[test]
+fn a_landing_after_a_rebase_that_moved_only_unread_files_does_not_run_the_landing_check() {
+    let harness = Harness::new();
+    passes(&harness, "greeting-tests");
+    let claim = harness.claim("fix the greeting");
+    harness.plan(SessionPlan::done("hello, world"));
+    support::push_elsewhere(&harness.origin, "notes.txt", "moved the branch");
+    let mut store = harness.store();
+    let settled = lane::run(
+        &mut harness.setup(&mut store, &harness.worker),
+        fix_gate_and_land_keyed,
+        &claim,
+    );
+    assert!(
+        matches!(settled.ended, Ok(Outcome::Landed(_))),
+        "{settled:?}"
+    );
+    assert_eq!(starts_of(&harness, "greeting-tests").len(), 1);
+    assert_eq!(
+        support::remote_file(&harness, "notes.txt"),
+        "moved the branch"
+    );
+    let rows = check_rows(&harness);
+    assert_eq!(rows.len(), 2);
+    assert_eq!(rows[1].reused_from, Some(rows[0].effect));
+}
+
+fn other_txt_keyed() -> RunCheck {
+    keyed("other", "other-ok", &["other.txt"])
+}
+
+fn every_txt_keyed() -> RunCheck {
+    keyed("every", "other-ok", &["*.txt"])
+}
+
+fn fix_and_land_with(
+    cx: &mut Cx<'_>,
+    unit: &Unit,
+    landing: RunCheck,
+) -> Result<Outcome, lane::Stop> {
+    match support::fix_and_gate(cx, unit)? {
+        Ok((workspace, checked)) => Ok(support::outcome_of_land(cx.land(
+            &workspace,
+            checked,
+            &[Check::Run(landing)],
+        )?)),
+        Err(outcome) => Ok(outcome),
+    }
+}
+
+fn fix_and_land_reading_other(cx: &mut Cx<'_>, unit: &Unit) -> Result<Outcome, lane::Stop> {
+    fix_and_land_with(cx, unit, other_txt_keyed())
+}
+
+fn fix_and_land_reading_every_txt(cx: &mut Cx<'_>, unit: &Unit) -> Result<Outcome, lane::Stop> {
+    fix_and_land_with(cx, unit, every_txt_keyed())
+}
+
+fn landed_onto_a_broken_other(harness: &Harness, program: lane::Program) -> Outcome {
+    harness.check_does("other-ok", |spec: &JobSpec| {
+        match std::fs::read_to_string(spec.dir.join("other.txt")) {
+            Ok(other) if other == "broken" => vec![exited(1)],
+            _ => vec![exited(0)],
+        }
+    });
+    let claim = harness.claim("fix the greeting");
+    harness.plan(SessionPlan::done("hello, world"));
+    support::push_elsewhere(&harness.origin, "other.txt", "broken");
+    let mut store = harness.store();
+    let settled = lane::run(
+        &mut harness.setup(&mut store, &harness.worker),
+        program,
+        &claim,
+    );
+    settled.ended.unwrap()
+}
+
+fn branch_broken(outcome: &Outcome) -> bool {
+    matches!(outcome, Outcome::HandedBack { why } if why.contains("BranchBroken"))
+}
+
+#[test]
+fn a_failed_keyed_landing_check_whose_key_at_the_branch_is_the_same_is_not_run_there_again() {
+    let harness = Harness::new();
+    let outcome = landed_onto_a_broken_other(&harness, fix_and_land_reading_other);
+    assert!(branch_broken(&outcome), "{outcome:?}");
+    assert_eq!(starts_of(&harness, "other-ok").len(), 1);
+}
+
+#[test]
+fn a_failed_keyed_landing_check_is_run_at_the_branch_in_a_tree_of_its_own_under_the_key_there() {
+    let harness = Harness::new();
+    let outcome = landed_onto_a_broken_other(&harness, fix_and_land_reading_every_txt);
+    assert!(branch_broken(&outcome), "{outcome:?}");
+    let runs = starts_of(&harness, "other-ok");
+    assert_eq!(runs.len(), 2);
+    assert!(runs.iter().all(|spec| {
+        spec.dir
+            .starts_with(harness.state_dir.join(lane::KEYED_DIR))
+    }));
+    assert!(!harness.state_dir.join(lane::BASE_DIR).exists());
+    let keys: Vec<Option<String>> = check_rows(&harness)
+        .into_iter()
+        .filter(|row| row.verdict == "fail")
+        .map(|row| row.key)
+        .collect();
+    assert_eq!(keys.len(), 2);
+    assert_ne!(keys[0], keys[1]);
+}
+
+fn marks_the_tree(tree: &lane::PrepareTree<'_>) -> Result<(), String> {
+    std::fs::write(
+        tree.tree.join("prepared.mark"),
+        tree.kept.to_string_lossy().as_bytes(),
+    )
+    .map_err(|error| error.to_string())
+}
+
+#[test]
+fn prepare_runs_on_a_keyed_checks_tree_with_the_holders_kept_folder() {
+    let harness = Harness::new();
+    let seen: Arc<Mutex<Option<String>>> = Arc::default();
+    let kept = seen.clone();
+    harness.check_does("greeting-tests", move |spec: &JobSpec| {
+        *kept.lock().unwrap() = std::fs::read_to_string(spec.dir.join("prepared.mark")).ok();
+        vec![exited(0)]
+    });
+    let claim = harness.claim("fix the greeting");
+    harness.plan(SessionPlan::done("hello, world"));
+    let mut store = harness.store();
+    let mut setup = harness.setup(&mut store, &harness.worker);
+    setup.prepare = Some(marks_the_tree);
+    let mut cx = Cx::new(&mut setup, &claim);
+    let workspace = cx.workspace().unwrap();
+    let Said::Done { candidate, .. } = cx.session(&workspace, &support::ask("fix")).unwrap() else {
+        panic!("not done");
+    };
+    let verdict = cx
+        .check(&workspace, &candidate, &[Check::Run(greeting_keyed())])
+        .unwrap();
+    assert!(matches!(verdict, Verdict::Pass(_)), "{verdict:?}");
+    let kept_dir = std::path::absolute(lane::kept_dir(&harness.state_dir, "lane")).unwrap();
+    assert_eq!(
+        seen.lock().unwrap().clone(),
+        Some(kept_dir.to_string_lossy().into_owned())
+    );
+}
+
+#[test]
+fn a_sessions_keyed_check_runs_in_a_tree_of_its_work_tree_as_it_stands_and_writes_no_step() {
+    let harness = Harness::new();
+    let seen: Seen<(PathBuf, Vec<String>, String)> = Arc::default();
+    let kept = seen.clone();
+    harness.check_does(READS_TXT, move |spec: &JobSpec| {
+        kept.lock().unwrap().push((
+            spec.dir.clone(),
+            files_in(&spec.dir),
+            std::fs::read_to_string(spec.dir.join("greeting.txt")).unwrap(),
+        ));
+        vec![exited(0)]
+    });
+    let claim = harness.claim("fix the greeting");
+    let mut store = harness.store();
+    let workspace = {
+        let mut setup = harness.setup(&mut store, &harness.worker);
+        let mut cx = Cx::new(&mut setup, &claim);
+        cx.workspace().unwrap()
+    };
+    std::fs::write(workspace.path.join("greeting.txt"), "not committed").unwrap();
+    std::fs::write(workspace.path.join("new.txt"), "untracked").unwrap();
+    std::fs::write(workspace.path.join(".gitignore"), "ignored.txt\n").unwrap();
+    std::fs::write(workspace.path.join("ignored.txt"), "ignored").unwrap();
+    let ask = lane::Ask {
+        may_run: vec![keyed("text", READS_TXT, &["*.txt"])],
+        ..support::ask("fix it")
+    };
+    let sql = harness.sql();
+    sql.execute(
+        "INSERT INTO effect (unit, attempt, seq, kind, input, started_at)
+         SELECT ?1, ?2, COALESCE(MAX(seq) + 1, 0), 'session', ?3, 0 FROM effect WHERE unit = ?1 AND attempt = ?2",
+        rusqlite::params![claim.unit.id.0, claim.attempt, serde_json::to_string(&ask).unwrap()],
+    )
+    .unwrap();
+    let effect = sql.last_insert_rowid();
+    let steps_before: i64 = sql
+        .query_row("SELECT count(*) FROM effect", [], |row| row.get(0))
+        .unwrap();
+    let scope = lane::session_scope(
+        &store,
+        &harness.state_dir,
+        claim.unit.id,
+        claim.attempt,
+        effect,
+    )
+    .unwrap();
+    let env = path_only();
+    let mut runner = lane::CheckRunner {
+        store: &mut store,
+        os: &*harness.os,
+        clock: &*harness.clock,
+        state_dir: &harness.state_dir,
+        passed_env: &env,
+        memory_reserve: 0,
+        machine_file: None,
+        stop_timeout: std::time::Duration::from_secs(10),
+        poll: SignedDuration::from_secs(1),
+        room_poll: SignedDuration::from_secs(1),
+        prepare: None,
+    };
+    let answer = scope
+        .run_check(
+            &mut runner,
+            &lane::RunAsk {
+                check: String::from("text"),
+                wait: SignedDuration::from_secs(60),
+                restart: false,
+            },
+            &mut lane::Unanswered::new(),
+        )
+        .unwrap();
+    assert!(
+        matches!(
+            answer,
+            lane::CheckRun::Ended {
+                judged: lane::Judged::Pass,
+                ..
+            }
+        ),
+        "{answer:?}"
+    );
+    let seen = seen.lock().unwrap();
+    let (dir, files, greeting) = &seen[0];
+    assert_eq!(
+        files,
+        &[String::from("greeting.txt"), String::from("new.txt")]
+    );
+    assert_eq!(greeting, "not committed");
+    assert!(dir.starts_with(harness.state_dir.join(lane::KEYED_DIR)));
+    assert!(
+        !dir.exists(),
+        "the tree is removed once the run is answered"
+    );
+    let spec = &starts_of(&harness, READS_TXT)[0];
+    assert!(!spec.env.contains_key(lane::WF_UNIT));
+    let steps_after: i64 = sql
+        .query_row("SELECT count(*) FROM effect", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(steps_after, steps_before);
+}

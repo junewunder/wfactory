@@ -682,6 +682,7 @@ impl Factory {
             poll: settings.poll,
             room_poll: settings.room_poll,
             unanswered: lane::Unanswered::new(),
+            prepare: self.prepare,
         };
         let Served::Owner(owner) = &server.session else {
             server.serve(std::io::stdin().lines(), std::io::stdout().lock())?;

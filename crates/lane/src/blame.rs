@@ -2,6 +2,7 @@ use serde::{Deserialize, Serialize};
 use tracker::{CheckVerdict, Tracker};
 
 use crate::check::{Check, Findings, Judged, RunCheck};
+use crate::keyed::Keyed;
 use crate::land::Refusal;
 use crate::session::Candidate;
 use crate::workspace::{hold_trees, remove_work_tree};
@@ -11,6 +12,8 @@ use crate::{Cx, Error, Stop};
 struct AtBaseInput<'a> {
     check: &'a str,
     command: &'a [String],
+    #[serde(skip_serializing_if = "Option::is_none")]
+    reads: Option<&'a [String]>,
     commit: &'a str,
 }
 
@@ -35,6 +38,7 @@ impl Cx<'_> {
         let input = AtBaseInput {
             check: &run.name,
             command: &run.command,
+            reads: run.keyed.as_ref().map(Keyed::patterns),
             commit: base,
         };
         let known: AtBase = self.step("at_base", &input, |cx, _| Ok(cx.verdict_at(run, base)?))?;
@@ -44,6 +48,10 @@ impl Cx<'_> {
                 exit: None,
                 why: String::new(),
             },
+            AtBase::Unknown if let Some(keyed) = &run.keyed => {
+                self.check_in_own_tree(&Candidate::of(base.to_owned()), run, keyed)?
+                    .judged
+            }
             AtBase::Unknown => {
                 let workspace = self.base_workspace(base)?;
                 let judged = self
@@ -69,7 +77,13 @@ impl Cx<'_> {
     }
 
     fn verdict_at(&mut self, run: &RunCheck, commit: &str) -> Result<AtBase, Error> {
-        let verdict = Tracker::new(&mut *self.store).verdict_at(&run.name, &run.command, commit)?;
+        let verdict = match &run.keyed {
+            Some(keyed) => {
+                let key = self.key_at(run, keyed, commit)?.key;
+                Tracker::new(&mut *self.store).verdict_under(&key)?
+            }
+            None => Tracker::new(&mut *self.store).verdict_at(&run.name, &run.command, commit)?,
+        };
         Ok(match verdict {
             Some(CheckVerdict::Pass) => AtBase::Pass,
             Some(CheckVerdict::Fail) => AtBase::Fail,

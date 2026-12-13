@@ -1,0 +1,497 @@
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+use std::time::SystemTime;
+
+use jiff::{SignedDuration, Timestamp};
+use rusqlite::{OptionalExtension, params};
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+
+use crate::check::{CheckRecord, Globs, Judged, RunCheck};
+use crate::git::Git;
+use crate::journal::InFlight;
+use crate::session::Candidate;
+use crate::wait::Launch;
+use crate::{Cx, Error, Stop};
+
+pub const KEYED_DIR: &str = "keyed";
+pub const KEYED_TREE: &str = "tree";
+pub const KEY_ENCODING: &str = "wf check key 1";
+pub const GIT_CEILING_DIRECTORIES: &str = "GIT_CEILING_DIRECTORIES";
+const INDEX: &str = "index";
+const SEEN_INDEX: &str = "seen.index";
+const TIMES: &str = "times.json";
+const GITLINK: &str = "160000";
+const SYMLINK: &str = "120000";
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(try_from = "KeyedPatterns", into = "KeyedPatterns")]
+pub struct Keyed {
+    reads: Globs,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct KeyedPatterns {
+    reads: Vec<String>,
+}
+
+impl TryFrom<KeyedPatterns> for Keyed {
+    type Error = Error;
+
+    fn try_from(patterns: KeyedPatterns) -> Result<Keyed, Error> {
+        Keyed::reads(patterns.reads)
+    }
+}
+
+impl From<Keyed> for KeyedPatterns {
+    fn from(keyed: Keyed) -> KeyedPatterns {
+        KeyedPatterns {
+            reads: keyed.reads.patterns().to_vec(),
+        }
+    }
+}
+
+impl Keyed {
+    pub fn reads(patterns: impl IntoIterator<Item = impl Into<String>>) -> Result<Keyed, Error> {
+        Ok(Keyed {
+            reads: Globs::new(patterns, |pattern, why| Error::BadReadPattern {
+                pattern,
+                why,
+            })?,
+        })
+    }
+
+    pub fn patterns(&self) -> &[String] {
+        self.reads.patterns()
+    }
+
+    pub fn selects(&self, path: &str) -> bool {
+        self.reads.matches(path)
+    }
+}
+
+#[derive(Serialize)]
+struct KeyInput<'a> {
+    command: &'a [String],
+    reads_tree: &'a str,
+    env: &'a BTreeMap<String, String>,
+}
+
+fn key_of(
+    command: &[String],
+    reads_tree: &str,
+    env: &BTreeMap<String, String>,
+) -> Result<String, Error> {
+    let mut hasher = Sha256::new();
+    hasher.update(KEY_ENCODING.as_bytes());
+    hasher.update(b"\n");
+    hasher.update(serde_json::to_vec(&KeyInput {
+        command,
+        reads_tree,
+        env,
+    })?);
+    Ok(hasher
+        .finalize()
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect())
+}
+
+pub(crate) fn fence_env(state_dir: &Path) -> Result<BTreeMap<String, String>, Error> {
+    let ceiling = state_dir.join(KEYED_DIR);
+    let ceiling = std::path::absolute(&ceiling).map_err(|source| Error::Io {
+        what: "resolve",
+        path: ceiling.clone(),
+        source,
+    })?;
+    Ok(BTreeMap::from([(
+        String::from(GIT_CEILING_DIRECTORIES),
+        ceiling.to_string_lossy().into_owned(),
+    )]))
+}
+
+#[derive(Debug, Clone)]
+struct Entry {
+    line: Vec<u8>,
+    raw_path: Vec<u8>,
+    path: String,
+    mode: String,
+    object: String,
+}
+
+impl Entry {
+    fn is_written(&self) -> bool {
+        self.mode != GITLINK
+    }
+}
+
+fn entries(listing: &[u8], object_at: usize, keyed: &Keyed) -> Vec<Entry> {
+    listing
+        .split(|byte| *byte == 0)
+        .filter_map(|line| {
+            let tab = line.iter().position(|byte| *byte == b'\t')?;
+            let meta = String::from_utf8_lossy(&line[..tab]).into_owned();
+            let fields: Vec<&str> = meta.split(' ').collect();
+            let raw_path = line[tab + 1..].to_vec();
+            Some(Entry {
+                path: String::from_utf8_lossy(&raw_path).into_owned(),
+                raw_path,
+                line: line.to_vec(),
+                mode: (*fields.first()?).to_owned(),
+                object: (*fields.get(object_at)?).to_owned(),
+            })
+        })
+        .filter(|entry| keyed.selects(&entry.path))
+        .collect()
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct Selected {
+    entries: Vec<Entry>,
+    pub(crate) reads_tree: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct Given {
+    object: String,
+    time: Timestamp,
+}
+
+pub(crate) struct KeyedPlace {
+    dir: PathBuf,
+}
+
+impl KeyedPlace {
+    pub(crate) fn of(state_dir: &Path, holder: &str) -> KeyedPlace {
+        KeyedPlace {
+            dir: state_dir.join(KEYED_DIR).join(holder),
+        }
+    }
+
+    pub(crate) fn tree(&self) -> PathBuf {
+        self.dir.join(KEYED_TREE)
+    }
+
+    fn made(&self) -> Result<(), Error> {
+        std::fs::create_dir_all(&self.dir).map_err(|source| Error::Io {
+            what: "create",
+            path: self.dir.clone(),
+            source,
+        })
+    }
+
+    fn index(&self) -> Result<String, Error> {
+        let index = self.dir.join(INDEX);
+        let index = std::path::absolute(&index).map_err(|source| Error::Io {
+            what: "resolve",
+            path: index.clone(),
+            source,
+        })?;
+        Ok(index.to_string_lossy().into_owned())
+    }
+
+    pub(crate) fn select_at(
+        &self,
+        git: &Git,
+        root: &Path,
+        commit: &str,
+        keyed: &Keyed,
+    ) -> Result<Selected, Error> {
+        let listing = git.bytes(root, &["ls-tree", "-r", "-z", "--full-tree", commit], None)?;
+        self.selected(git, root, entries(&listing, 2, keyed))
+    }
+
+    pub(crate) fn select_as_it_stands(
+        &self,
+        git: &Git,
+        work_tree: &Path,
+        keyed: &Keyed,
+    ) -> Result<Selected, Error> {
+        self.made()?;
+        let seen = self.dir.join(SEEN_INDEX);
+        let seen = std::path::absolute(&seen).map_err(|source| Error::Io {
+            what: "resolve",
+            path: seen.clone(),
+            source,
+        })?;
+        remove_file(&seen)?;
+        let real = git.run(
+            work_tree,
+            &["rev-parse", "--path-format=absolute", "--git-path", "index"],
+        )?;
+        if Path::new(&real).exists() {
+            std::fs::copy(&real, &seen).map_err(|source| Error::Io {
+                what: "copy",
+                path: PathBuf::from(&real),
+                source,
+            })?;
+        }
+        let shown = seen.to_string_lossy().into_owned();
+        let env = [("GIT_INDEX_FILE", shown.as_str())];
+        git.bytes_with(work_tree, &["add", "-A"], &env, None)?;
+        let listing = git.bytes_with(work_tree, &["ls-files", "-s", "-z"], &env, None)?;
+        remove_file(&seen)?;
+        self.selected(git, work_tree, entries(&listing, 1, keyed))
+    }
+
+    fn selected(&self, git: &Git, at: &Path, entries: Vec<Entry>) -> Result<Selected, Error> {
+        self.made()?;
+        let index = self.index()?;
+        remove_file(Path::new(&index))?;
+        let env = [("GIT_INDEX_FILE", index.as_str())];
+        let mut listed = Vec::new();
+        for entry in &entries {
+            listed.extend_from_slice(&entry.line);
+            listed.push(0);
+        }
+        git.bytes_with(
+            at,
+            &["update-index", "-z", "--index-info"],
+            &env,
+            Some(&listed),
+        )?;
+        let reads_tree =
+            String::from_utf8_lossy(&git.bytes_with(at, &["write-tree"], &env, None)?)
+                .trim()
+                .to_owned();
+        Ok(Selected {
+            entries,
+            reads_tree,
+        })
+    }
+
+    pub(crate) fn check_out(
+        &self,
+        git: &Git,
+        at: &Path,
+        selected: &Selected,
+        now: Timestamp,
+    ) -> Result<PathBuf, Error> {
+        let tree = self.tree();
+        self.remove_tree()?;
+        std::fs::create_dir_all(&tree).map_err(|source| Error::Io {
+            what: "create",
+            path: tree.clone(),
+            source,
+        })?;
+        let absolute = std::path::absolute(&tree).map_err(|source| Error::Io {
+            what: "resolve",
+            path: tree.clone(),
+            source,
+        })?;
+        let index = self.index()?;
+        let prefix = format!("--prefix={}/", absolute.to_string_lossy());
+        let mut paths = Vec::new();
+        for entry in selected.entries.iter().filter(|entry| entry.is_written()) {
+            paths.extend_from_slice(&entry.raw_path);
+            paths.push(0);
+        }
+        git.bytes_with(
+            at,
+            &["checkout-index", "-z", "--stdin", &prefix],
+            &[("GIT_INDEX_FILE", index.as_str())],
+            Some(&paths),
+        )?;
+        self.give_times(&absolute, &selected.entries, now)?;
+        Ok(absolute)
+    }
+
+    fn give_times(&self, tree: &Path, entries: &[Entry], now: Timestamp) -> Result<(), Error> {
+        let path = self.dir.join(TIMES);
+        let mut given: BTreeMap<String, Given> = match std::fs::read(&path) {
+            Ok(bytes) => serde_json::from_slice(&bytes).unwrap_or_default(),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => BTreeMap::new(),
+            Err(source) => {
+                return Err(Error::Io {
+                    what: "read",
+                    path,
+                    source,
+                });
+            }
+        };
+        for entry in entries
+            .iter()
+            .filter(|entry| entry.is_written() && entry.mode != SYMLINK)
+        {
+            let time = match given.get(&entry.path) {
+                Some(before) if before.object == entry.object => before.time,
+                Some(before) => now.max(
+                    before
+                        .time
+                        .checked_add(SignedDuration::from_secs(1))
+                        .unwrap_or(now),
+                ),
+                None => now,
+            };
+            given.insert(
+                entry.path.clone(),
+                Given {
+                    object: entry.object.clone(),
+                    time,
+                },
+            );
+            let file = tree.join(&entry.path);
+            let io = |what, source| Error::Io {
+                what,
+                path: file.clone(),
+                source,
+            };
+            std::fs::File::open(&file)
+                .map_err(|source| io("open", source))?
+                .set_modified(system_time(time))
+                .map_err(|source| io("date", source))?;
+        }
+        let written = self.dir.join(format!("{TIMES}.new"));
+        std::fs::write(&written, serde_json::to_vec(&given)?).map_err(|source| Error::Io {
+            what: "write",
+            path: written.clone(),
+            source,
+        })?;
+        std::fs::rename(&written, &path).map_err(|source| Error::Io {
+            what: "replace",
+            path,
+            source,
+        })
+    }
+
+    pub(crate) fn remove_tree(&self) -> Result<(), Error> {
+        let tree = self.tree();
+        match std::fs::remove_dir_all(&tree) {
+            Ok(()) => Ok(()),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            Err(source) => Err(Error::Io {
+                what: "remove",
+                path: tree,
+                source,
+            }),
+        }
+    }
+}
+
+fn system_time(time: Timestamp) -> SystemTime {
+    SystemTime::UNIX_EPOCH + std::time::Duration::try_from(time.as_duration()).unwrap_or_default()
+}
+
+fn remove_file(path: &Path) -> Result<(), Error> {
+    match std::fs::remove_file(path) {
+        Ok(()) => Ok(()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(source) => Err(Error::Io {
+            what: "remove",
+            path: path.to_path_buf(),
+            source,
+        }),
+    }
+}
+
+pub(crate) struct Keying {
+    pub(crate) key: String,
+    place: KeyedPlace,
+    selected: Selected,
+}
+
+impl Cx<'_> {
+    pub(crate) fn key_at(
+        &self,
+        check: &RunCheck,
+        keyed: &Keyed,
+        commit: &str,
+    ) -> Result<Keying, Error> {
+        let place = KeyedPlace::of(self.state_dir, &self.settings.holder);
+        let selected = place.select_at(&self.git(), &self.repo.root, commit, keyed)?;
+        let mut env = self.passed_env.clone();
+        env.extend(fence_env(self.state_dir)?);
+        let key = key_of(&check.command, &selected.reads_tree, &env)?;
+        Ok(Keying {
+            key,
+            place,
+            selected,
+        })
+    }
+
+    pub(crate) fn run_keyed(
+        &mut self,
+        candidate: &Candidate,
+        check: &RunCheck,
+        keyed: &Keyed,
+        in_flight: InFlight,
+    ) -> Result<CheckRecord, Stop> {
+        let keying = self.key_at(check, keyed, candidate.commit())?;
+        let tree = self.tree_of(candidate.commit())?;
+        let job = match self.found_by_tag(in_flight.seq)? {
+            Some(job) => job,
+            None => {
+                if let Some(effect) = self.passed_under(&keying.key)? {
+                    tracing::info!(
+                        name: "check.reused",
+                        unit = self.unit.id.0,
+                        attempt = self.attempt,
+                        check = check.name,
+                        commit = candidate.commit(),
+                        key = keying.key,
+                        from_effect = effect,
+                        "check.reused"
+                    );
+                    return Ok(CheckRecord {
+                        reused_from: Some(effect),
+                        ..CheckRecord::of(check, tree, Judged::Pass, Some(keying.key))
+                    });
+                }
+                let dir = keying.place.check_out(
+                    &self.git(),
+                    &self.repo.root,
+                    &keying.selected,
+                    self.clock.now(),
+                )?;
+                self.prepare_tree(&dir)?;
+                tracing::info!(
+                    name: "check.keyed",
+                    unit = self.unit.id.0,
+                    attempt = self.attempt,
+                    check = check.name,
+                    commit = candidate.commit(),
+                    key = keying.key,
+                    reads_tree = keying.selected.reads_tree,
+                    tree = %dir.display(),
+                    "check.keyed"
+                );
+                self.launch(
+                    in_flight.seq,
+                    Launch {
+                        command: check.command.clone(),
+                        dir: &dir,
+                        env: fence_env(self.state_dir)?,
+                        memory_max: check.memory_max,
+                        memory_needed: check.memory_needed,
+                        slots: check.slots.clone(),
+                    },
+                )?
+            }
+        };
+        let waited = self.wait(job.id, check.time_limit, None)?;
+        if let Err(error) = keying.place.remove_tree() {
+            tracing::warn!(
+                name: "check.tree_kept",
+                unit = self.unit.id.0,
+                attempt = self.attempt,
+                check = check.name,
+                why = %error,
+                "check.tree_kept"
+            );
+        }
+        self.record_of(check, tree, &waited, Some(keying.key))
+    }
+
+    fn passed_under(&self, key: &str) -> Result<Option<i64>, Error> {
+        Ok(self
+            .store
+            .sql()
+            .query_row(
+                "SELECT effect FROM check_run WHERE key = ?1 AND verdict = 'pass' ORDER BY effect LIMIT 1",
+                params![key],
+                |row| row.get(0),
+            )
+            .optional()?)
+    }
+}

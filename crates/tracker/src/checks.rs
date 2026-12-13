@@ -55,17 +55,22 @@ impl Tracker<'_> {
                 |row| Ok((row.get(0)?, row.get(1)?)),
             )
             .optional()?;
-        found
-            .map(|(effect, verdict)| match verdict.as_str() {
-                "pass" => Ok(CheckVerdict::Pass),
-                "fail" => Ok(CheckVerdict::Fail),
-                _ => Err(Error::CorruptCheckRun {
-                    effect,
-                    column: "verdict",
-                    value: verdict,
-                }),
-            })
-            .transpose()
+        found.map(verdict_of_row).transpose()
+    }
+
+    pub fn verdict_under(&self, key: &str) -> Result<Option<CheckVerdict>, Error> {
+        let found: Option<(i64, String)> = self
+            .store
+            .sql()
+            .query_row(
+                "SELECT effect, verdict FROM check_run
+                 WHERE key = ?1 AND verdict IN ('pass', 'fail')
+                 ORDER BY ended_at DESC, effect DESC LIMIT 1",
+                rusqlite::params![key],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .optional()?;
+        found.map(verdict_of_row).transpose()
     }
 
     pub fn latest_checks<'c>(
@@ -143,5 +148,17 @@ impl Tracker<'_> {
             }
         }
         Ok(found.into_values().collect())
+    }
+}
+
+fn verdict_of_row((effect, verdict): (i64, String)) -> Result<CheckVerdict, Error> {
+    match verdict.as_str() {
+        "pass" => Ok(CheckVerdict::Pass),
+        "fail" => Ok(CheckVerdict::Fail),
+        _ => Err(Error::CorruptCheckRun {
+            effect,
+            column: "verdict",
+            value: verdict,
+        }),
     }
 }

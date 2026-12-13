@@ -98,7 +98,18 @@ impl Git {
         args: &[&str],
         input: Option<&[u8]>,
     ) -> Result<Vec<u8>, ToolError> {
-        let env = [("GIT_TERMINAL_PROMPT", "0")];
+        self.bytes_with(dir, args, &[], input)
+    }
+
+    pub fn bytes_with(
+        &self,
+        dir: &Path,
+        args: &[&str],
+        env: &[(&str, &str)],
+        input: Option<&[u8]>,
+    ) -> Result<Vec<u8>, ToolError> {
+        let mut env = env.to_vec();
+        env.push(("GIT_TERMINAL_PROMPT", "0"));
         let ran = ran_bytes(Path::new("git"), dir, args, self.limit, &env, input)?;
         tracing::debug!(name: "git.run", args = args.join(" "), dir = %dir.display(), code = ran.code, "git.run");
         if ran.code == Some(0) {
