@@ -236,7 +236,7 @@ fn a_job_with_a_limit_carries_it_to_the_os_and_the_os_stopping_it_there_reads_as
     );
     drop(jobs);
     assert_eq!(
-        jobs::stopped_past_limit(store.sql(), job.id).unwrap(),
+        jobs::stopped_past_limit(store.sql().unwrap(), job.id).unwrap(),
         Some(limit)
     );
 }
@@ -260,7 +260,10 @@ fn an_outside_stop_that_timed_out_before_the_limit_is_an_ordinary_exit_not_past_
     assert_eq!(done.state, State::Exited);
     assert_eq!(done.ending.unwrap().ended, Ended::Signaled { signal: 9 });
     drop(jobs);
-    assert_eq!(jobs::stopped_past_limit(store.sql(), job.id).unwrap(), None);
+    assert_eq!(
+        jobs::stopped_past_limit(store.sql().unwrap(), job.id).unwrap(),
+        None
+    );
 }
 
 #[test]
@@ -278,7 +281,10 @@ fn a_timeout_on_a_job_with_no_limit_is_an_ordinary_exit() {
     let done = jobs.observe(job.id, at(3)).unwrap();
     assert_eq!(done.state, State::Exited);
     drop(jobs);
-    assert_eq!(jobs::stopped_past_limit(store.sql(), job.id).unwrap(), None);
+    assert_eq!(
+        jobs::stopped_past_limit(store.sql().unwrap(), job.id).unwrap(),
+        None
+    );
 }
 
 #[test]

@@ -3,7 +3,9 @@
 mod error;
 mod schema;
 
+use std::io::Write;
 use std::path::Path;
+use std::sync::OnceLock;
 use std::time::Duration;
 
 use jiff::Timestamp;
@@ -25,6 +27,67 @@ pub const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
 pub struct Store {
     conn: Connection,
     id: Uuid,
+    when_moved: WhenMoved,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum WhenMoved {
+    EndTheProcess,
+    ReportAnError,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Moved {
+    pub found: i64,
+    pub understood: i64,
+}
+
+impl std::fmt::Display for Moved {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "the state database moved to schema version {} under this process, whose build understands {}: a newer build is in use and picks up what this process held",
+            self.found, self.understood
+        )
+    }
+}
+
+pub const MOVED_EXIT: u8 = os::LOOK_AGAIN_EXIT;
+
+static BEFORE_ENDING: OnceLock<fn()> = OnceLock::new();
+
+pub fn before_a_moved_store_ends(hook: fn()) {
+    let _ = BEFORE_ENDING.set(hook);
+}
+
+impl Moved {
+    pub fn log_the_end(self) {
+        let why = format!(
+            "{self}; this process ends with status {MOVED_EXIT} and is started again from the installed build"
+        );
+        tracing::error!(
+            name: "store.moved",
+            found = self.found,
+            understood = self.understood,
+            why,
+            "store.moved"
+        );
+        if !tracing::dispatcher::has_been_set() {
+            let _ = writeln!(std::io::stderr(), "store.moved: {why}");
+        }
+    }
+}
+
+fn end_the_process(moved: Moved) -> ! {
+    moved.log_the_end();
+    if let Some(hook) = BEFORE_ENDING.get() {
+        hook();
+    }
+    std::process::exit(i32::from(MOVED_EXIT))
+}
+
+fn version_of(conn: &Connection) -> Result<i64, Error> {
+    Ok(conn.pragma_query_value(None, "user_version", |row| row.get(0))?)
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -61,28 +124,52 @@ pub struct Change<'store> {
 impl Store {
     pub fn open(path: &Path, id_if_new: Uuid) -> Result<Store, Error> {
         let (conn, id) = schema::open(path, id_if_new)?;
-        Ok(Store { conn, id })
+        Ok(Store {
+            conn,
+            id,
+            when_moved: WhenMoved::EndTheProcess,
+        })
+    }
+
+    pub fn reporting_moves(self) -> Store {
+        Store {
+            when_moved: WhenMoved::ReportAnError,
+            ..self
+        }
     }
 
     pub fn id(&self) -> Uuid {
         self.id
     }
 
-    pub fn sql(&self) -> &Connection {
-        &self.conn
+    pub fn moved(&self) -> Result<Option<Moved>, Error> {
+        moved_in(&self.conn)
+    }
+
+    pub fn sql(&self) -> Result<&Connection, Error> {
+        match self.moved()? {
+            None => Ok(&self.conn),
+            Some(moved) => Err(on_move(self.when_moved, moved)),
+        }
     }
 
     pub fn change(&mut self) -> Result<Change<'_>, Error> {
+        let when_moved = self.when_moved;
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        if let Some(moved) = moved_in(&tx)? {
+            drop(tx);
+            return Err(on_move(when_moved, moved));
+        }
         Ok(Change {
-            tx: self
-                .conn
-                .transaction_with_behavior(TransactionBehavior::Immediate)?,
+            tx,
             recorded: Vec::new(),
         })
     }
 
     pub fn transitions(&self, machine: &str, subject: i64) -> Result<Vec<Transition>, Error> {
-        self.conn
+        self.sql()?
             .prepare(
                 "SELECT id, machine, subject, at, from_state, event, to_state, actor, note, detail
                  FROM transition WHERE machine = ?1 AND subject = ?2 ORDER BY id",
@@ -92,6 +179,21 @@ impl Store {
             .into_iter()
             .map(TransitionRow::into_transition)
             .collect()
+    }
+}
+
+fn moved_in(conn: &Connection) -> Result<Option<Moved>, Error> {
+    let found = version_of(conn)?;
+    Ok((found != schema::VERSION).then_some(Moved {
+        found,
+        understood: schema::VERSION,
+    }))
+}
+
+fn on_move(when_moved: WhenMoved, moved: Moved) -> Error {
+    match when_moved {
+        WhenMoved::EndTheProcess => end_the_process(moved),
+        WhenMoved::ReportAnError => Error::Moved(moved),
     }
 }
 

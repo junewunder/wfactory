@@ -62,7 +62,9 @@ fn a_fenced_claim_records_its_claim_commit_with_the_unit_in_the_same_transaction
             .claim_outside_fenced("lane-1", TTL, at(0), &issue(5), &fence(5, CLAIM))
             .unwrap(),
     );
-    let held = fence_of(store.sql(), claim.unit.id).unwrap().unwrap();
+    let held = fence_of(store.sql().unwrap(), claim.unit.id)
+        .unwrap()
+        .unwrap();
     assert_eq!(held.branch, "wf/github-owner-repo-5");
     assert_eq!(held.claim, CLAIM);
     assert_eq!(held.issue, 5);
@@ -70,7 +72,9 @@ fn a_fenced_claim_records_its_claim_commit_with_the_unit_in_the_same_transaction
     Tracker::new(&mut store)
         .fence_opened(claim.unit.id, claim.attempt, &opened(9))
         .unwrap();
-    let held = fence_of(store.sql(), claim.unit.id).unwrap().unwrap();
+    let held = fence_of(store.sql().unwrap(), claim.unit.id)
+        .unwrap()
+        .unwrap();
     assert_eq!(held.pull_request, Some(opened(9)));
 }
 
@@ -91,7 +95,9 @@ fn a_unit_taken_again_keeps_the_claim_commit_its_branch_was_pushed_with() {
             .unwrap(),
     );
     assert_eq!(again.unit.id, first.unit.id);
-    let held = fence_of(store.sql(), again.unit.id).unwrap().unwrap();
+    let held = fence_of(store.sql().unwrap(), again.unit.id)
+        .unwrap()
+        .unwrap();
     assert_eq!(held.claim, CLAIM);
     Tracker::new(&mut store)
         .fence_opened(
@@ -105,6 +111,7 @@ fn a_unit_taken_again_keeps_the_claim_commit_its_branch_was_pushed_with() {
         .unwrap();
     let refused = store
         .sql()
+        .unwrap()
         .execute(
             "UPDATE fence SET claim = ?1 WHERE unit = ?2",
             rusqlite::params![LATER_CLAIM, again.unit.id.0],
@@ -125,10 +132,13 @@ fn a_takeover_before_the_draft_opens_dates_the_claim_again_and_never_its_issue()
     Tracker::new(&mut store)
         .fence_reclaimed(claim.unit.id, claim.attempt, LATER_CLAIM)
         .unwrap();
-    let held = fence_of(store.sql(), claim.unit.id).unwrap().unwrap();
+    let held = fence_of(store.sql().unwrap(), claim.unit.id)
+        .unwrap()
+        .unwrap();
     assert_eq!(held.claim, LATER_CLAIM);
     let refused = store
         .sql()
+        .unwrap()
         .execute(
             "UPDATE fence SET issue = 7 WHERE unit = ?1",
             rusqlite::params![claim.unit.id.0],
@@ -186,7 +196,9 @@ fn setting_a_fenced_unit_aside_forgets_its_pull_request_so_unparking_opens_one_a
     Tracker::new(&mut store)
         .set_aside(claim.unit.id, claim.attempt, "the owner closed it", at(1))
         .unwrap();
-    let held = fence_of(store.sql(), claim.unit.id).unwrap().unwrap();
+    let held = fence_of(store.sql().unwrap(), claim.unit.id)
+        .unwrap()
+        .unwrap();
     assert_eq!(held.pull_request, None);
     assert_eq!(held.claim, CLAIM);
 }

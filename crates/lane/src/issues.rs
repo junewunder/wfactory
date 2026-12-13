@@ -302,7 +302,9 @@ impl Issues {
             None => None,
         };
         let existing_fence = match &existing {
-            Some(unit) => tracker::fence_of(take.store.sql(), unit.id)?,
+            Some(unit) => {
+                tracker::fence_of(take.store.sql().map_err(tracker::Error::from)?, unit.id)?
+            }
             None => None,
         };
         let branch = match &existing {

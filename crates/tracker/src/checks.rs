@@ -44,7 +44,7 @@ impl Tracker<'_> {
         let command = serde_json::Value::from(command.to_vec()).to_string();
         let found: Option<(i64, String)> = self
             .store
-            .sql()
+            .sql()?
             .query_row(
                 "SELECT check_run.effect, check_run.verdict FROM check_run JOIN effect ON effect.id = check_run.effect
                  WHERE check_run.check_name = ?1 AND check_run.commit_id = ?3
@@ -72,7 +72,7 @@ impl Tracker<'_> {
         &self,
         newest_first: impl IntoIterator<Item = &'c str>,
     ) -> Result<Vec<LatestCheck>, Error> {
-        let mut statement = self.store.sql().prepare(
+        let mut statement = self.store.sql()?.prepare(
             "SELECT effect, check_name, commit_id, tree_id, verdict, unit, attempt, ended_at FROM check_run
              WHERE verdict IN ('pass', 'fail') AND check_name IS NOT NULL AND commit_id IS NOT NULL
              ORDER BY ended_at DESC, effect DESC",

@@ -724,14 +724,14 @@ impl Tracker<'_> {
     }
 
     pub fn wait_of(&self, id: UnitId, now: Timestamp) -> Result<Option<Waiting>, Error> {
-        let unit = load(self.store.sql(), id)?;
+        let unit = load(self.store.sql()?, id)?;
         if unit.state != State::Waiting {
             return Ok(None);
         }
-        wait_of(self.store.sql(), id, now)
+        wait_of(self.store.sql()?, id, now)
     }
 
     pub fn waits(&self, now: Timestamp) -> Result<Vec<Waiting>, Error> {
-        waiting_taken(self.store.sql(), "[]", "[]", now)
+        waiting_taken(self.store.sql()?, "[]", "[]", now)
     }
 }

@@ -75,7 +75,7 @@ pub fn session_scope(
     effect: i64,
 ) -> Result<SessionScope, Error> {
     let found: Option<(String, String)> = store
-        .sql()
+        .sql()?
         .query_row(
             "SELECT kind, input FROM effect WHERE id = ?1 AND unit = ?2 AND attempt = ?3 AND kind IN ('session', 'review') AND result IS NULL",
             params![effect, unit.0, attempt],
@@ -95,7 +95,7 @@ pub fn session_scope(
             .map_err(|_| corrupt())?
             .as_ask(),
     };
-    let unit = fence_step(store.sql(), unit, attempt)?;
+    let unit = fence_step(store.sql()?, unit, attempt)?;
     let workspace = match unit.state {
         machines::unit::State::Landing => crate::landing_tree(state_dir, unit.id, attempt),
         _ => work_tree(state_dir, unit.id, attempt),
@@ -408,7 +408,7 @@ impl SessionScope {
 
     pub(crate) fn still_open(&self, store: &Store) -> Result<(), Error> {
         let open: Option<i64> = store
-            .sql()
+            .sql()?
             .query_row(
                 "SELECT id FROM effect WHERE id = ?1 AND kind IN ('session', 'review') AND result IS NULL",
                 params![self.effect],
@@ -416,7 +416,7 @@ impl SessionScope {
             )
             .optional()?;
         open.ok_or(Error::MovedOn)?;
-        fence_step(store.sql(), self.unit.id, self.attempt)?;
+        fence_step(store.sql()?, self.unit.id, self.attempt)?;
         Ok(())
     }
 
@@ -530,7 +530,7 @@ fn ended(runner: &mut CheckRunner<'_>, check: &RunCheck, job: &Job) -> Result<Ch
 }
 
 pub(crate) fn ended_job(job: &Job, store: &Store) -> Result<(Ended, bool), Error> {
-    let stopped_past_limit = jobs::stopped_past_limit(store.sql(), job.id)?.is_some();
+    let stopped_past_limit = jobs::stopped_past_limit(store.sql()?, job.id)?.is_some();
     let ending = job.ending.as_ref().map_or_else(
         || Ended::Lost {
             why: String::from("no ending recorded"),

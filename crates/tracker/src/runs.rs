@@ -205,11 +205,11 @@ impl<'store> Runs<'store> {
     }
 
     pub fn open_run(&self) -> Result<Option<Run>, Error> {
-        open_run(self.store.sql())
+        open_run(self.store.sql()?)
     }
 
     pub fn get(&self, id: RunId) -> Result<Run, Error> {
-        load(self.store.sql(), id)?.ok_or(Error::NoSuchRun(id))
+        load(self.store.sql()?, id)?.ok_or(Error::NoSuchRun(id))
     }
 
     pub fn up(&mut self, up: &Up, now: Timestamp) -> Result<Opened, Error> {

@@ -202,7 +202,7 @@ impl Cx<'_> {
             "session.handed"
         );
         let submission = loop {
-            self.fenced(self.store.sql())?;
+            self.fenced(self.store.sql()?)?;
             if let Some(submission) = self.take_submission(in_flight.effect)? {
                 break submission;
             }
@@ -256,7 +256,7 @@ impl Cx<'_> {
         let Some(thread) = &taken.ids.thread else {
             return Ok(None);
         };
-        let (started, submitted): (i64, i64) = self.store.sql().query_row(
+        let (started, submitted): (i64, i64) = self.store.sql()?.query_row(
             "SELECT effect.started_at, submission.at FROM effect JOIN submission ON submission.effect = effect.id WHERE effect.id = ?1",
             [effect],
             |row| Ok((row.get(0)?, row.get(1)?)),
@@ -428,7 +428,7 @@ impl Cx<'_> {
     fn last_done_commit(&self) -> Result<Option<String>, Error> {
         let results: Vec<String> = self
             .store
-            .sql()
+            .sql()?
             .prepare(
                 "SELECT result FROM effect WHERE unit = ?1 AND attempt = ?2 AND kind = 'session' AND result IS NOT NULL ORDER BY seq DESC",
             )?
@@ -447,7 +447,7 @@ impl Cx<'_> {
 
 pub fn unit_with_key(store: &Store, key: &str) -> Result<Option<UnitId>, Error> {
     Ok(store
-        .sql()
+        .sql()?
         .query_row(
             "SELECT id FROM unit WHERE key = ?1 AND state != 'dropped' ORDER BY id DESC LIMIT 1",
             [key],
@@ -458,7 +458,7 @@ pub fn unit_with_key(store: &Store, key: &str) -> Result<Option<UnitId>, Error> 
 
 pub fn step_in_flight(store: &Store, unit: UnitId, attempt: u32) -> Result<Option<String>, Error> {
     Ok(store
-        .sql()
+        .sql()?
         .query_row(
             "SELECT kind FROM effect WHERE unit = ?1 AND attempt = ?2 AND result IS NULL ORDER BY seq DESC LIMIT 1",
             rusqlite::params![unit.0, attempt],
@@ -469,7 +469,7 @@ pub fn step_in_flight(store: &Store, unit: UnitId, attempt: u32) -> Result<Optio
 
 fn open_unit_on_branch(store: &Store, unit: UnitId, branch: &str) -> Result<Option<UnitId>, Error> {
     Ok(store
-        .sql()
+        .sql()?
         .query_row(
             "SELECT effect.unit FROM effect JOIN unit ON unit.id = effect.unit
              WHERE effect.kind = 'workspace' AND effect.unit != ?1

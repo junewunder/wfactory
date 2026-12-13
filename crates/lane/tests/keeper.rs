@@ -228,12 +228,15 @@ fn stopped_at_grace_end(program: lane::Program) {
     );
     let store = harness.store();
     assert_eq!(
-        tracker::not_counted(store.sql(), unit, 1)
+        tracker::not_counted(store.sql().unwrap(), unit, 1)
             .unwrap()
             .as_deref(),
         Some(lane::STOPPED_AT_STOP_TIME)
     );
-    assert_eq!(tracker::counted_attempts(store.sql(), unit, 1).unwrap(), 0);
+    assert_eq!(
+        tracker::counted_attempts(store.sql().unwrap(), unit, 1).unwrap(),
+        0
+    );
     assert_eq!(
         support::git(
             &harness.root,
@@ -281,7 +284,7 @@ fn a_killed_lane_is_started_again_and_one_killed_twice_quickly_is_left_down_unti
             .set(&lane.name, ended(How::Signaled { signal: 9 }));
         harness.clock.advance(SignedDuration::from_mins(3));
         keep_once(&harness, &mut nothing);
-        let open: Vec<String> = tracker::open_lane_waits(harness.store().sql())
+        let open: Vec<String> = tracker::open_lane_waits(harness.store().sql().unwrap())
             .unwrap()
             .into_iter()
             .map(|wait| wait.holder)
@@ -374,7 +377,7 @@ fn more_lanes_start_more_and_past_the_stop_time_the_keeper_stops_the_lander_runs
         "a lane past the run's lanes that stopped is not started again"
     );
     assert!(
-        tracker::open_lane_waits(harness.store().sql())
+        tracker::open_lane_waits(harness.store().sql().unwrap())
             .unwrap()
             .is_empty(),
         "the keeper ends the waits of a lane past the run's lanes once it is gone"

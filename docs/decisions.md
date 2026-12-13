@@ -669,3 +669,11 @@ Chosen by the owner. A session's tools fenced it by its claim, so one run while 
 ## What a lane waits for is a row, opened and ended once, with no machine of its own
 
 A launch waiting for memory or a slot, and a lane paused for usage, lived only in the lane's loop and the log, where status and news cannot see. Each is a row opened once and ended once, as a run is, so it needs no machine. A lane ends its own rows when it stops and any left open when it starts, and the keeper ends a dead lane's, so status shows no wait of a lane the keeper knows is gone. An owner's session writes none: its server can be killed with no keeper to end the row. A pause whose end moves is a new row, and news tells each pause once, from its start.
+
+## A process whose store moved under it ends at its next touch of it
+
+The schema version was checked once, at open, so after a new build migrated `state.db` every older lane, lander, keeper and server went on with old SQL. Now `change()` reads the version inside its transaction and `sql()` before handing out the connection, and on a mismatch the process logs both versions and exits 75, which the keeper's unit restarts and the keeper does not count as a death. An error would ask every handler between the store and `main` to be right about it; ending is the path a kill takes, which the crash tests cover. A test's store reports the move as an error instead. `process::exit` runs no destructors, so the log is flushed by a hook first.
+
+## A build with a migration cannot be taken back
+
+The older build refuses the store a newer one migrated. A build without one can be: its processes see the version they understand. The first build with the store's gate has none in the processes it replaces, so that once the lanes are stopped by hand before the install. An old process's log lines after the log's own schema moved are dropped, as any failed log write is.

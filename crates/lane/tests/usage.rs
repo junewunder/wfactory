@@ -148,6 +148,7 @@ fn a_reading_under_the_share_left_pauses_the_claim_until_the_reset() {
     let pauses: Vec<(String, i64, i64, Option<i64>)> = harness
         .store()
         .sql()
+        .unwrap()
         .prepare(
             "SELECT holder, until, started_at, ended_at FROM lane_wait WHERE waits_on = 'usage'",
         )
@@ -224,8 +225,13 @@ fn a_session_the_limit_ended_is_lost_with_its_work_on_the_branch_and_does_not_co
         "on its last attempt, and its program would have given up"
     );
     let store = harness.store();
-    assert_eq!(tracker::counted_attempts(store.sql(), unit, 1).unwrap(), 0);
-    let why = tracker::not_counted(store.sql(), unit, 1).unwrap().unwrap();
+    assert_eq!(
+        tracker::counted_attempts(store.sql().unwrap(), unit, 1).unwrap(),
+        0
+    );
+    let why = tracker::not_counted(store.sql().unwrap(), unit, 1)
+        .unwrap()
+        .unwrap();
     assert!(why.contains("You've hit your limit"), "{why}");
     assert_eq!(
         support::git(
@@ -267,7 +273,10 @@ fn three_sessions_the_limit_ended_within_a_second_do_not_make_a_unit_stuck() {
     let (found, _) = Tracker::new(&mut harness.store()).show(unit).unwrap();
     assert_eq!((found.state, found.attempt), (State::Done, 4));
     let store = harness.store();
-    assert_eq!(tracker::counted_attempts(store.sql(), unit, 4).unwrap(), 1);
+    assert_eq!(
+        tracker::counted_attempts(store.sql().unwrap(), unit, 4).unwrap(),
+        1
+    );
 }
 
 #[test]
@@ -285,7 +294,10 @@ fn three_real_failures_still_make_a_unit_stuck() {
     let (found, _) = Tracker::new(&mut harness.store()).show(unit).unwrap();
     assert_eq!((found.state, found.attempt), (State::Stuck, 3));
     let store = harness.store();
-    assert_eq!(tracker::counted_attempts(store.sql(), unit, 3).unwrap(), 3);
+    assert_eq!(
+        tracker::counted_attempts(store.sql().unwrap(), unit, 3).unwrap(),
+        3
+    );
 }
 
 #[test]
@@ -431,7 +443,7 @@ fn a_lander_paused_by_a_limit_its_session_hit_leaves_the_candidate_waiting() {
     let paused = logs.named("lane.paused_for_usage");
     assert_eq!(paused.len(), 1, "{paused:?}");
     assert_eq!(paused[0]["holder"], lane::LANDER_HOLDER);
-    let open = tracker::open_lane_waits(harness.store().sql()).unwrap();
+    let open = tracker::open_lane_waits(harness.store().sql().unwrap()).unwrap();
     assert_eq!(
         open.len(),
         1,
@@ -450,7 +462,7 @@ fn a_lander_paused_by_a_limit_its_session_hit_leaves_the_candidate_waiting() {
     setup.settings.holder = String::from(lane::LANDER_HOLDER);
     lane::end_waits_left_open(&mut setup).unwrap();
     assert!(
-        tracker::open_lane_waits(setup.store.sql())
+        tracker::open_lane_waits(setup.store.sql().unwrap())
             .unwrap()
             .is_empty(),
         "a lander that stops ends its pause"

@@ -364,7 +364,7 @@ impl Factory {
                     let after = match args.after {
                         Some(after) => after,
                         None => match tracker::Runs::new(&mut store).open_run()? {
-                            Some(run) => tracker::Cursor::before(store.sql(), run.started_at)?,
+                            Some(run) => tracker::Cursor::before(store.sql()?, run.started_at)?,
                             None => tracker::Cursor::START,
                         },
                     };

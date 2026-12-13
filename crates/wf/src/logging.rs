@@ -1,6 +1,7 @@
 use std::io::IsTerminal;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::{Mutex, PoisonError};
 
 use anyhow::Context;
 use tracing_subscriber::filter::LevelFilter;
@@ -83,7 +84,23 @@ pub fn log_path(state_dir: &Path) -> PathBuf {
 
 #[must_use = "dropping the guard flushes the log before the command has run"]
 pub struct LogGuard {
-    _database: Option<logdb::Guard>,
+    _flushes_on_drop: (),
+}
+
+static DATABASE: Mutex<Option<logdb::Guard>> = Mutex::new(None);
+
+fn flush_the_log() {
+    let database = DATABASE
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .take();
+    drop(database);
+}
+
+impl Drop for LogGuard {
+    fn drop(&mut self) {
+        flush_the_log();
+    }
 }
 
 pub fn init(state_dir: &Path, verbosity: Verbosity, invocation: &str) -> anyhow::Result<LogGuard> {
@@ -111,8 +128,10 @@ pub fn init(state_dir: &Path, verbosity: Verbosity, invocation: &str) -> anyhow:
         .try_init()
         .context("cannot install the log subscriber")?;
 
+    *DATABASE.lock().unwrap_or_else(PoisonError::into_inner) = database;
+    store::before_a_moved_store_ends(flush_the_log);
     Ok(LogGuard {
-        _database: database,
+        _flushes_on_drop: (),
     })
 }
 

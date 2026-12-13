@@ -182,7 +182,12 @@ pub fn run(setup: &mut Setup<'_>, program: Program, claim: &Claim) -> Settled {
     };
     let settle = match settle {
         Settle::Escalate { reason } => {
-            match tracker::not_counted(setup.store.sql(), unit.id, claim.attempt) {
+            let not_counted = setup
+                .store
+                .sql()
+                .map_err(tracker::Error::from)
+                .and_then(|conn| tracker::not_counted(conn, unit.id, claim.attempt));
+            match not_counted {
                 Ok(Some(why)) => Settle::Release {
                     reason: format!("{}; it would have said {reason}", Stop::CalledOff { why }),
                 },

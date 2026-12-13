@@ -341,7 +341,7 @@ impl Drafts {
         why: &str,
         now: Timestamp,
     ) -> Result<Option<FencePullRequest>, Error> {
-        let Some(fence) = tracker::fence_of(store.sql(), unit)? else {
+        let Some(fence) = tracker::fence_of(store.sql()?, unit)? else {
             return Ok(None);
         };
         let site = Site {
@@ -983,7 +983,7 @@ impl Site<'_> {
 
     pub(crate) fn hold(&self, store: &mut Store, claim: &Claim) -> Result<Held, Error> {
         let unit = &claim.unit;
-        let Some(fence) = tracker::fence_of(store.sql(), unit.id)? else {
+        let Some(fence) = tracker::fence_of(store.sql()?, unit.id)? else {
             return Ok(Held::Held);
         };
         let key = fence_key(&fence);

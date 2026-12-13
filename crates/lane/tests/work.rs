@@ -519,6 +519,7 @@ fn a_lane_that_slept_past_its_lease_keeps_its_claim_and_its_session_and_lands() 
         let mut store = store::Store::open(db, uuid::Uuid::from_u128(support::STORE_ID)).unwrap();
         let session: i64 = store
             .sql()
+            .unwrap()
             .query_row("SELECT id FROM effect WHERE kind = 'session'", [], |row| {
                 row.get(0)
             })

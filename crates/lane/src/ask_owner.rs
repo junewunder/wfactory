@@ -107,7 +107,7 @@ pub fn ask_owner(
 }
 
 pub fn past_answers(store: &Store, words: &str) -> Result<Vec<Question>, Error> {
-    Ok(tracker::past_answers(store.sql(), words)?)
+    Ok(tracker::past_answers(store.sql()?, words)?)
 }
 
 pub const ANSWERS_HEARD: &str = "You asked the owner, and the owner has answered. The work tree is as the last session left it: carry on from there with these answers.";

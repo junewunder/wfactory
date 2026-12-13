@@ -230,7 +230,7 @@ impl<'store> Probes<'store> {
     }
 
     pub fn wanted(&self) -> Result<Vec<(String, String)>, Error> {
-        let conn = self.store.sql();
+        let conn = self.store.sql()?;
         let mut wanted: BTreeSet<(String, String)> = conn
             .prepare(
                 "SELECT DISTINCT probe.name, probe.arg FROM need
@@ -272,7 +272,7 @@ impl<'store> Probes<'store> {
         let mut ran = Vec::new();
         let mut wanted = Vec::new();
         for (name, arg) in self.wanted()? {
-            let before = probed(self.store.sql(), &name, &arg)?;
+            let before = probed(self.store.sql()?, &name, &arg)?;
             wanted.push((last_asked(&before), name, arg, before));
         }
         wanted.sort_by(|one, other| (one.0, &one.1, &one.2).cmp(&(other.0, &other.1, &other.2)));
