@@ -304,6 +304,43 @@ fn a_restarted_keyed_run_check_makes_no_tree_while_the_run_it_stopped_has_not_en
 }
 
 #[test]
+fn a_sessions_second_keyed_check_waits_until_its_first_no_longer_writes_their_kept_folder() {
+    let harness = Harness::new();
+    harness.check_ends("slow", vec![Observed::Running { pid: 7 }]);
+    harness.check_ends(READS_TXT, vec![exited(0)]);
+    let session = open_session(
+        &harness,
+        vec![
+            keyed("slow", "slow", &["*.txt"]),
+            keyed("text", READS_TXT, &["*.txt"]),
+        ],
+    );
+    let mut unanswered = Unanswered::new();
+    let quick = |check| Asked {
+        wait: SignedDuration::ZERO,
+        ..Asked::of(check)
+    };
+    let first = run(&harness, &session, &quick("slow"), &mut unanswered);
+    let CheckRun::Running { job: slow_job, .. } = first else {
+        panic!("{first:?}");
+    };
+    std::fs::write(session.workspace.join("greeting.txt"), "edited between").unwrap();
+    let waiting = run(&harness, &session, &quick("text"), &mut unanswered);
+    assert!(
+        matches!(&waiting, CheckRun::WaitingForKept { job, .. } if *job == slow_job),
+        "{waiting:?}"
+    );
+    assert!(waiting.in_words().contains("kept folder"), "{waiting:?}");
+    assert!(starts_of(&harness, READS_TXT).is_empty());
+    harness
+        .os
+        .set(&starts_of(&harness, "slow")[0].name, exited(143));
+    let after = run(&harness, &session, &Asked::of("text"), &mut unanswered);
+    assert!(passed(&after), "{after:?}");
+    assert_eq!(starts_of(&harness, READS_TXT).len(), 1);
+}
+
+#[test]
 fn a_sessions_keyed_folders_go_once_its_session_is_over_and_no_run_of_it_is_left() {
     let harness = Harness::new();
     harness.check_ends(READS_TXT, vec![exited(0)]);

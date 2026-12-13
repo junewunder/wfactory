@@ -228,6 +228,14 @@ fn overlap(seen: &Path, wall: &Path) -> Option<&'static str> {
     }
 }
 
+pub(crate) fn writes_into(spec: &jobs::StoredSpec, tree: &Path, kept: &Path) -> bool {
+    spec.dir == tree
+        || spec
+            .sandbox
+            .as_ref()
+            .is_some_and(|sandbox| sandbox.writable.iter().any(|path| path == kept))
+}
+
 pub(crate) fn sandbox_of(keyed: &Keyed, walls: &Walls<'_>) -> Result<Sandbox, String> {
     let home = home()?;
     let state = both_forms(walls.state_dir)?;
@@ -803,7 +811,7 @@ impl Cx<'_> {
                         return Ok(record);
                     }
                 };
-                self.wait_out_jobs_in(&own_tree)?;
+                self.wait_out_jobs_in(&own_tree, &kept)?;
                 let dir = keying.place.check_out(
                     &Unreplaced(self.git()),
                     &self.repo.root,
