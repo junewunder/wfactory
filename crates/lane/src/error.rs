@@ -160,6 +160,10 @@ pub enum Error {
     LandingStartsNoJob,
     #[error("only a landing has a tree to land: a lane's program works in cx.workspace()")]
     NoLandingToWorkIn,
+    #[error(
+        "a landing works in the candidate it lands: call cx.workspace_to_land(), not cx.{asked}(), which builds a claim's tree"
+    )]
+    LandingWorksInItsCandidate { asked: &'static str },
     #[error("this session's unit has moved on: nothing was recorded")]
     MovedOn,
     #[error("a review does not ask the owner: its verdict is pass or fix")]
