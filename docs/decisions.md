@@ -677,3 +677,7 @@ The schema version was checked once, at open, so after a new build migrated `sta
 ## A build with a migration cannot be taken back
 
 The older build refuses the store a newer one migrated. A build without one can be: its processes see the version they understand. The first build with the store's gate has none in the processes it replaces, so that once the lanes are stopped by hand before the install. An old process's log lines after the log's own schema moved are dropped, as any failed log write is.
+
+## A settle that was not written removes nothing
+
+`run()` removed the unit's work tree whenever the claim was not lost, even when the release or finish failed to write and the unit was still claimed, so a session still working in the tree lost it. The tree and the branch are now removed only once the settle is written, whatever the store error was; tidy finds a tree left this way.

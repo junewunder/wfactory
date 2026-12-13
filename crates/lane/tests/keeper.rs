@@ -322,6 +322,40 @@ fn a_killed_lane_is_started_again_and_one_killed_twice_quickly_is_left_down_unti
 }
 
 #[test]
+fn a_member_that_ended_for_a_moved_store_is_started_again_each_time_and_never_left_down() {
+    let harness = Harness::new();
+    members_run(&harness);
+    let run = open_run(
+        &harness,
+        Up {
+            lanes: Some(1),
+            ..Up::default()
+        },
+    );
+    let mut nothing = || Ok(());
+    keep_once(&harness, &mut nothing);
+    for ended in 1..=3 {
+        for member in ["lane-1", "lander"] {
+            let job = member_jobs(&harness, member).pop().unwrap();
+            harness
+                .os
+                .set(&job.name, exited(i32::from(os::LOOK_AGAIN_EXIT)));
+        }
+        harness.clock.advance(SignedDuration::from_mins(1));
+        keep_once(&harness, &mut nothing);
+        for member in ["lane-1", "lander"] {
+            assert_eq!(
+                member_jobs(&harness, member).len(),
+                ended + 1,
+                "{member} is started again after ending for a moved store {ended} times within minutes"
+            );
+        }
+    }
+    let run = Runs::new(&mut harness.store()).get(run.id).unwrap();
+    assert!(run.left_down.is_empty(), "{:?}", run.left_down);
+}
+
+#[test]
 fn more_lanes_start_more_and_past_the_stop_time_the_keeper_stops_the_lander_runs_on_down_and_closes()
  {
     let harness = Harness::new();
