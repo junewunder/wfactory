@@ -93,6 +93,16 @@ fn a_unit_taken_again_keeps_the_claim_commit_its_branch_was_pushed_with() {
     assert_eq!(again.unit.id, first.unit.id);
     let held = fence_of(store.sql(), again.unit.id).unwrap().unwrap();
     assert_eq!(held.claim, CLAIM);
+    Tracker::new(&mut store)
+        .fence_opened(
+            again.unit.id,
+            again.attempt,
+            &FencePullRequest {
+                number: 3,
+                url: String::from("https://github.test/owner/repo/pull/3"),
+            },
+        )
+        .unwrap();
     let refused = store
         .sql()
         .execute(
@@ -102,6 +112,30 @@ fn a_unit_taken_again_keeps_the_claim_commit_its_branch_was_pushed_with() {
         .unwrap_err()
         .to_string();
     assert!(refused.contains("keeps the claim commit"), "{refused}");
+}
+
+#[test]
+fn a_takeover_before_the_draft_opens_dates_the_claim_again_and_never_its_issue() {
+    let (_dir, mut store) = store();
+    let claim = claimed(
+        Tracker::new(&mut store)
+            .claim_outside_fenced("lane-1", TTL, at(0), &issue(6), &fence(6, CLAIM))
+            .unwrap(),
+    );
+    Tracker::new(&mut store)
+        .fence_reclaimed(claim.unit.id, claim.attempt, LATER_CLAIM)
+        .unwrap();
+    let held = fence_of(store.sql(), claim.unit.id).unwrap().unwrap();
+    assert_eq!(held.claim, LATER_CLAIM);
+    let refused = store
+        .sql()
+        .execute(
+            "UPDATE fence SET issue = 7 WHERE unit = ?1",
+            rusqlite::params![claim.unit.id.0],
+        )
+        .unwrap_err()
+        .to_string();
+    assert!(refused.contains("keeps the issue"), "{refused}");
 }
 
 #[test]

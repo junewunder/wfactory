@@ -66,6 +66,116 @@ pub fn issue_key(repo: &str, number: u64) -> String {
     format!("{GITHUB_KEY_PREFIX}{repo}#{number}")
 }
 
+pub fn issue_of_key(key: &str) -> Option<IssueRef> {
+    let (repo, number) = key.strip_prefix(GITHUB_KEY_PREFIX)?.rsplit_once('#')?;
+    Some(IssueRef {
+        repo: repo.to_owned(),
+        number: number.parse().ok()?,
+    })
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum AtTake {
+    Escalate,
+    SetAside,
+}
+
+fn settle_at_take(
+    take: &mut Take<'_>,
+    candidate: &Outside,
+    how: AtTake,
+    why_for: impl FnOnce(tracker::UnitId) -> String,
+) -> Result<Option<Took>, TakeFailed> {
+    let (holder, ttl, now) = (take.holder, take.ttl, take.now);
+    let claim =
+        match take
+            .tracker()
+            .claim_outside(holder, ttl, now, std::slice::from_ref(candidate))?
+        {
+            Ok(claim) => claim,
+            Err(Wait::Empty) => return Ok(None),
+            Err(wait) => return Ok(Some(Took::Nothing(wait))),
+        };
+    let (id, attempt) = (claim.unit.id, claim.attempt);
+    let why = why_for(id);
+    if how == AtTake::SetAside {
+        let drafts = crate::fence::Drafts {
+            gh: take.gh.clone(),
+            repo: take.repo.clone(),
+            git_limit: take.git_limit,
+        };
+        match drafts.close(take.store, id, &why, now) {
+            Ok(Some(closed)) => tracing::info!(
+                name: "fence.closed",
+                unit = id.0,
+                attempt,
+                number = closed.number,
+                url = closed.url,
+                "fence.closed"
+            ),
+            Ok(None) => {}
+            Err(error) => tracing::warn!(
+                name: "fence.not_closed",
+                unit = id.0,
+                attempt,
+                why = %error,
+                "fence.not_closed"
+            ),
+        }
+    }
+    let mut tracker = Tracker::new(take.store);
+    match how {
+        AtTake::Escalate => tracker.escalate(id, attempt, &why, now)?,
+        AtTake::SetAside => tracker.set_aside(id, attempt, &why, now)?,
+    };
+    tracing::info!(
+        name: "issue.settled_at_take",
+        unit = id.0,
+        attempt,
+        key = candidate.key,
+        how = ?how,
+        why,
+        "issue.settled_at_take"
+    );
+    if take.by_key() {
+        Err(why.into())
+    } else {
+        Ok(None)
+    }
+}
+
+pub(crate) fn take_queued_issue(
+    take: &mut Take<'_>,
+    unit: &tracker::Unit,
+) -> Result<Option<Took>, TakeFailed> {
+    let Some(key) = unit.key.as_deref() else {
+        return Ok(None);
+    };
+    let at: Option<IssueRef> = serde_json::from_value(unit.payload.clone())
+        .ok()
+        .or_else(|| issue_of_key(key));
+    let Some(at) = at else {
+        let candidate = Outside {
+            labels: unit.labels.clone(),
+            ..Outside::new(key, &unit.title, &unit.kind)
+        };
+        return settle_at_take(take, &candidate, AtTake::Escalate, |id| {
+            format!(
+                "unit {id} is keyed {key}, which names no GitHub issue as {GITHUB_KEY_PREFIX}owner/repo#number, so it cannot be fenced: drop it, or add it again under the issue's key"
+            )
+        });
+    };
+    let candidate = Outside {
+        body: unit.body.clone(),
+        labels: unit.labels.clone(),
+        payload: Some(serde_json::json!(at)),
+        priority: unit.priority,
+        ..Outside::new(key, &unit.title, &unit.kind)
+    };
+    let issues = Issues::new(take.gh, &take.repo.root, &at.repo);
+    issues.take_one(take, &candidate)
+}
+
 #[derive(Debug, Clone)]
 pub struct Issues {
     gh: Gh,
@@ -164,7 +274,7 @@ impl Issues {
         Ok(Took::Nothing(Wait::Empty))
     }
 
-    fn take_one(
+    pub(crate) fn take_one(
         &self,
         take: &mut Take<'_>,
         candidate: &Outside,
@@ -173,6 +283,7 @@ impl Issues {
             .payload
             .clone()
             .and_then(|payload| serde_json::from_value(payload).ok())
+            .or_else(|| issue_of_key(&candidate.key))
             .ok_or_else(|| {
                 format!(
                     "the candidate {} carries no issue: Issues::take_first takes the Outside that Issues::outside makes, which names the issue in its payload",
@@ -206,6 +317,13 @@ impl Issues {
         let looked = site.look(&at.repo, at.number)?;
         if looked.closed {
             tracing::info!(name: "issue.closed_before_take", key, holder = take.holder, "issue.closed_before_take");
+            if existing.is_some() {
+                return settle_at_take(take, candidate, AtTake::SetAside, |_| {
+                    format!(
+                        "{key} was closed before the unit was taken again: reopen it on GitHub and unpark the unit to work it"
+                    )
+                });
+            }
             return if take.by_key() {
                 Err(format!(
                     "{key} is closed, so there is nothing to take: reopen it on GitHub first"
@@ -269,6 +387,9 @@ impl Issues {
                     tip
                 }
                 None => match (&unit.starts_from, take.tree()) {
+                    (Some(from), None) if !site.has_commit(from)? => {
+                        return self.escalate_missing_start(take, candidate, from);
+                    }
                     (Some(from), None) => from.clone(),
                     _ => site.base(key)?,
                 },
@@ -335,6 +456,21 @@ impl Issues {
                 Err(error.into())
             }
         }
+    }
+
+    fn escalate_missing_start(
+        &self,
+        take: &mut Take<'_>,
+        candidate: &Outside,
+        from: &str,
+    ) -> Result<Option<Took>, TakeFailed> {
+        settle_at_take(take, candidate, AtTake::Escalate, |id| {
+            Error::StartMissing {
+                unit: id,
+                commit: from.to_owned(),
+            }
+            .to_string()
+        })
     }
 
     pub fn view_step(&self, number: u64) -> Run {

@@ -112,7 +112,20 @@ fn true_ends_exited_0_and_stays_until_forgotten() {
     assert!(end.cpu_ns.is_some(), "{end:?}");
     assert_eq!(unit.observe(), Observed::Ended(end));
     unit.os.forget(&unit.name).unwrap();
-    unit.until(|seen| *seen == Observed::Absent);
+    assert_eq!(unit.observe(), Observed::Absent);
+}
+
+#[test]
+fn a_forgotten_job_that_takes_a_second_to_stop_is_gone_when_forget_returns() {
+    let unit = Unit::new("slowstop");
+    unit.start(&[
+        "sh",
+        "-c",
+        "trap 'sleep 1; exit 0' TERM; echo trapped; while :; do sleep 0.1; done",
+    ]);
+    until_output(&unit, "trapped");
+    unit.os.forget(&unit.name).unwrap();
+    assert_eq!(unit.observe(), Observed::Absent);
 }
 
 #[test]

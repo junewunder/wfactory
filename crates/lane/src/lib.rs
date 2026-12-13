@@ -66,7 +66,7 @@ pub use crate::clock::{Clock, OnSleep, Stopwatch, VirtualClock};
 pub use crate::command::{HowItRan, Ran, Run};
 pub use crate::error::Error;
 pub use crate::fence::{
-    CLAIM_BY_TRAILER, CLAIM_TRAILER, Closing, FENCE_ROUNDS, Held, Looked, YOUNG_CLAIM,
+    CLAIM_BY_TRAILER, CLAIM_TRAILER, Closing, Drafts, FENCE_ROUNDS, Held, Looked, YOUNG_CLAIM,
     age_in_words, closes_line, held_elsewhere,
 };
 pub use crate::gather::{
@@ -98,7 +98,8 @@ pub use crate::pull_request::{
 };
 pub use crate::review::{
     DIFF_IN_PROMPT_MAX, NOT_AT_THE_CANDIDATE, REVIEW_DIFF, REVIEW_FOOTER, REVIEW_TOOLS_FOOTER,
-    REVIEWS_DIR, ReviewAsk, Reviewed, change_section, review_prompt,
+    REVIEWS_DIR, ReviewAsk, ReviewEnded, Reviewed, Reviewer, change_section, log_review_ended,
+    review_prompt,
 };
 pub use crate::run::{LEFT_WORK_NOT_COMMITTED, Settle, Settled, run, settle_of};
 pub use crate::script::Script;
@@ -308,6 +309,8 @@ pub enum Stop {
     ChildRefused { key: String, why: String },
     #[error("{why}")]
     FenceLost { why: String },
+    #[error("{why}")]
+    FenceLetGo { why: String },
     #[error(transparent)]
     Broken(Error),
 }
@@ -322,6 +325,7 @@ impl From<Error> for Stop {
     fn from(error: Error) -> Stop {
         match error {
             Error::FenceLost { why } => Stop::FenceLost { why },
+            Error::FenceLetGo { why } => Stop::FenceLetGo { why },
             error => Stop::Broken(error),
         }
     }

@@ -46,6 +46,10 @@ One crate opens `state.db` and holds its whole schema, so the list of facts the 
 
 Carried over from wfactory 1, where it made the macOS port a second implementation. The harness says what it wants in its own words (start a job under a name, ask about it, stop it) and systemd sits behind that. Every call has a time limit, and an answer that did not come is `Unknown`, never "not running".
 
+## Forgetting a job's service waits until systemd has unloaded it
+
+`forget` asked for a stop without waiting, so a lane could return while a busy user manager still listed a finished job's service. Waiting in the one call that ends a service, rather than at a lane's exit, covers every caller: the lane, the lander, `job sweep`. The stop blocks under the call's time limit, then a few short looks wait while systemd unloads the service. A finished job's service has nothing left to stop, so this takes milliseconds. A service whose processes outlast the time limit is reported instead: its stop carries on in systemd, and the next sweep forgets it. A sweep logs a service it could not forget and goes on to the others.
+
 ## A job's row is written before the job is started
 
 A crash between the two leaves a row with no process, which times out as lost. The other order leaves a process nobody knows about. The job's name carries the store's id and the row's id, so a later run or a second factory on the machine never finds it by mistake, and a job the OS has that no row accounts for can be stopped.
@@ -550,13 +554,21 @@ A `+` on the refspec forces the push whatever the lease says, so two takers of a
 
 Closing the draft leaves the branch, so a branch with no open pull request is taken over by a push leased on the tip that was read, which fences two takers the same way. A holder between its push and its draft has no pull request either, so a claim younger than `YOUNG_CLAIM` (15 minutes) that never had one is left alone. The gap is normally seconds; 15 minutes covers a restart after a crash there without holding a dead claim long. Past it a takeover is still safe: the crashed holder finds its claim no longer the newest and drops its unit. "Never had one" compares GitHub's times with the taker's clock, which ordinary drift does not upset.
 
+## A takeover dates its claim again
+
+A claim pushed again in a takeover kept the date of its take, so it had no young-claim grace before its draft opened. It is made again at the takeover, with the same parent and message, and recorded before the push. The store lets a fence's claim change only while it has no pull request.
+
 ## An owner's session is switched onto the unit's branch, and comes off it when it lets go
 
 The claim commit goes on top of the session's tree as it is, and the tree is switched onto the unit's branch tracking the remote's, keeping earlier commits under the claim commit; a `t3/` branch never reaches the remote. A tree on the factory's branch with unpushed commits is refused, as before. Git lets one work tree hold a branch, so when the session lets go of the unit, however it ends, its tree is detached at the same commit, changing no file, and a lane's tree can take the branch. A lane finding another tree on the branch, say from a dead server, detaches it the same way: only its own trees are its to remove.
 
 ## A unit ends its draft: it lands through it, or closes it
 
-The draft is the pull request the unit lands through: landing marks it ready and gives it the program's title and body, keeping the `Closes` line. A unit that lands by a push or finishes without landing closes its draft, if it still holds the branch, since a draft left open would hold the issue for good. Closing is best effort after the unit is done, logged as `fence.not_closed` when GitHub refuses. A push landing carries the empty claim commit onto the factory's branch; a squash merge does not.
+The draft is the pull request the unit lands through: landing marks it ready and gives it the program's title and body, keeping the `Closes` line. A unit that lands by a push, finishes without landing, is set aside, or is dropped by the owner closes its draft, if it still holds the branch, since a draft left open would hold the issue for good. Landing after the owner closed the draft mid-run sets the unit aside and opens nothing in its place. Closing is best effort after the unit is done, logged as `fence.not_closed` when GitHub refuses.
+
+## A push landing leaves the claim commit on the issue's branch
+
+The empty claim commit says who held the issue, which the factory's branch has no use for, and a squash merge leaves it out. A push landing splices it out of what it pushes: each later commit keeps its tree, message, author and dates, and only its parent changes, so nothing is merged again and nothing can conflict. A landing whose tree did not change counts as unmoved, so dropping the claim needs no landing check.
 
 ## The look reads whether the issue is still open
 
@@ -570,6 +582,10 @@ The take, the fence a run holds and the pull request probes all ask GitHub, and 
 
 Settled with the owner. A unit claimed from an outside tracker is named from its key, which every machine shares: `wf/` and the key, lowercased, each run of characters outside `A-Za-z0-9._-` made one dash, trimmed so git takes it. Any other unit is `wf/unit-<tag>-N`, the tag made once per store: numbers, and other keys (a child's, an ensured one's), are unique only within one store. The name is written as the unit is added and read wherever a branch is used; a lint refuses names built elsewhere. A key named `unit-…` gets `key-` in front. Keys that differ only in case or punctuation (`a-b/c`, `a/b-c`) share a branch and read as held: the safe way to be wrong.
 
+## A unit pushes only its own name, and claims match without case
+
+A unit worked in an owner's tree on another branch pushes under its own name, never the tree's: nothing pushes one name under another. `Wf-Claim` trailers are matched without case, as branch names are, so a key spelled in other case sees the claim already on its branch.
+
 ## A store's branch tag is six hex digits
 
 Short enough to read in a branch list, and two stores collide only by chance: among ten stores of one factory, about three in a million. The tag is random, not cut from the store's id, whose leading digits are a time.
@@ -580,7 +596,11 @@ Their branches, work trees and open pull requests already carry that name, and r
 
 ## An issue's unit with no fence gets one when it is taken again
 
-A unit from before fences, or added by `ensure`, has no claim yet. When `take_first` takes it again, its own open pull request (from its branch, closing its issue, with no claim on it) counts as its own, and the claim goes on top of the branch's tip, leased on it. A branch with any other open pull request is someone else's work, so the unit is passed over or refused, never dropped. Taken back by `queued` instead, such a unit runs unfenced as before.
+A unit from before fences, or added by `ensure`, has no claim yet. When `take_first` takes it again, its own open pull request (from its branch, closing its issue, with no claim on it) counts as its own, and the claim goes on top of the branch's tip, leased on it. A branch with any other open pull request is someone else's work, so the unit is passed over or refused, never dropped. Taken back by `queued`, such a unit goes through the same take and is fenced before it runs, or passed over. One that cannot be fenced is escalated, and one whose issue closed is set aside, so neither holds up the queue.
+
+## The newest claim is the one furthest down the history
+
+Commit dates come from each machine's clock, so claims are read by the history's shape: first along the branch's first parents, where a takeover and a claim built on another land, then, if none is there, everywhere in topological order. A merge keeping work left on an older claim puts that claim on its second parent, where it does not outrank the unit's own.
 
 ## Holding a branch is having the newest claim in its history
 
@@ -596,11 +616,19 @@ A take whose push loses adds and drops a unit, so a lane polling a held issue di
 
 ## A unit's local work its new start lacks is merged in
 
-A fenced unit's branch starts where its claim is. A local branch holding commits that start lacks, such as a handed-back attempt's unpushed work, is merged into it with a commit that says so, since the harness never deletes work it has not committed; one that conflicts is kept in the history only. A unit's `starts_from` is merged in the same way, and a unit from before fences is claimed on top of it.
+A fenced unit's branch starts where its claim is. A local branch holding commits that start lacks, such as a handed-back attempt's unpushed work, is merged into it with a commit that says so, since the harness never deletes work it has not committed; one that conflicts is kept in the history only. A unit's `starts_from` is merged in the same way, and a unit from before fences is claimed on top of it. A `starts_from` missing from the checkout escalates that one unit at the take, naming the fix, and the take goes on to later candidates, as it did at run time before.
 
 ## A take in a tree still holding another unit's claim is refused
 
 A tree that took one issue is left at that unit's tip, and a second take would carry the first unit's work into the second's pull request. A take is refused while the tree's history since the factory's branch holds a claim on another key, naming the command that puts the tree at the branch's tip. Work committed before any take is still kept under the claim.
+
+## A reviewer's tool calls are logged apart from a session's
+
+A review step logs its reviewer's calls as `review.tool`, with the fields of `session.tool`, inside the step's span, and `review.ended` carries the work tree, submit command and transcript totals `session.ended` does. `wf report tools` counts a reviewer as a session of its own but lists the reviews of a kind apart from its sessions: a reviewer only reads, so counted with them it would make every session look slower to its first edit.
+
+## A session's submit is final once the lane has acted on it
+
+A session may submit again while the lane has not looked, and the new row replaces the old. Once the lane stops the session at the end of the submit grace, or reads the row as the step's result, it marks the row acted on, and a later submit is refused naming the first outcome. Otherwise the lane would act on one outcome while the step recorded another: a late `waits` naming a job the grace had already stopped, or an outcome that landed after the step read the row and was lost. A trigger keeps a marked row as it is.
 
 ## News is read from the state, not the log
 

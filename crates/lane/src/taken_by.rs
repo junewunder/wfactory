@@ -203,7 +203,7 @@ impl Cx<'_> {
         );
         let submission = loop {
             self.fenced(self.store.sql())?;
-            if let Some(submission) = self.submission(in_flight.effect)? {
+            if let Some(submission) = self.take_submission(in_flight.effect)? {
                 break submission;
             }
             self.clock.sleep(self.settings.poll);

@@ -54,6 +54,9 @@ pub fn settle_of(ended: &Result<Outcome, Stop>) -> Settle {
         Err(Stop::FenceLost { why }) => Settle::Drop {
             note: format!("dropped: {why}"),
         },
+        Err(Stop::FenceLetGo { why }) => Settle::SetAside {
+            note: format!("set aside: {why}"),
+        },
         Err(Stop::Suspended { on }) => Settle::Suspended { on: on.clone() },
         Err(stop @ Stop::Diverged { .. }) => Settle::Escalate {
             reason: format!("{DIVERGED}: {stop}"),
@@ -119,6 +122,7 @@ impl Settled {
             Err(Stop::WaitRefused { .. }) => "wait_refused",
             Err(Stop::ChildRefused { .. }) => "child_refused",
             Err(Stop::FenceLost { .. }) => "fence_lost",
+            Err(Stop::FenceLetGo { .. }) => "fence_let_go",
         }
     }
 }
@@ -187,6 +191,9 @@ pub fn run(setup: &mut Setup<'_>, program: Program, claim: &Claim) -> Settled {
         }
         settle => settle,
     };
+    if let Settle::SetAside { note } = &settle {
+        close_fence_pull_request(setup, unit.id, claim.attempt, note);
+    }
     let now = setup.clock.now();
     let mut tracker = Tracker::new(setup.store).with_max_attempts(setup.settings.max_attempts);
     let wrote = match &settle {
@@ -317,24 +324,24 @@ fn hold_fence(setup: &mut Setup<'_>, claim: &Claim) -> Result<Held, Error> {
 }
 
 pub(crate) fn close_fence_pull_request(setup: &Setup<'_>, unit: UnitId, attempt: u32, how: &str) {
-    let closed = tracker::fence_of(setup.store.sql(), unit)
-        .map_err(Error::from)
-        .and_then(|fence| match fence {
-            Some(fence) => fence_site(&setup.settings, &setup.repo, None, setup.clock.now())
-                .close_pull_request(
-                    &crate::fence::fence_key(&fence),
-                    &fence,
-                    &format!("wf unit {unit} ended without this pull request: {how}"),
-                )
-                .map(|closed| closed.then_some(fence)),
-            None => Ok(None),
-        });
+    let drafts = crate::fence::Drafts {
+        gh: setup.settings.gh.clone(),
+        repo: setup.repo.clone(),
+        git_limit: setup.settings.git_limit,
+    };
+    let closed = drafts.close(
+        setup.store,
+        unit,
+        &format!("wf unit {unit} ended without this pull request: {how}"),
+        setup.clock.now(),
+    );
     match closed {
-        Ok(Some(fence)) => tracing::info!(
+        Ok(Some(closed)) => tracing::info!(
             name: "fence.closed",
             unit = unit.0,
             attempt,
-            branch = fence.branch,
+            number = closed.number,
+            url = closed.url,
             "fence.closed"
         ),
         Ok(None) => {}

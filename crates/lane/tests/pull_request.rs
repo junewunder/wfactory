@@ -893,7 +893,7 @@ fn a_merge_github_queues_is_waited_for_until_github_makes_it() {
 }
 
 #[test]
-fn an_owners_session_opens_the_pull_request_from_its_branch_and_a_lane_lands_it_once_that_tree_is_gone()
+fn an_owners_session_on_another_branch_pushes_the_units_own_name_and_a_lane_lands_it_once_that_tree_is_gone()
  {
     let harness = Harness::new();
     let gh = FakeGh::new(&harness);
@@ -928,17 +928,12 @@ fn an_owners_session_opens_the_pull_request_from_its_branch_and_a_lane_lands_it_
         .filter(|call| call.starts_with("pr create"))
         .collect();
     assert_eq!(creates.len(), 1, "{creates:?}");
-    assert!(
-        creates[0].contains(&format!("--head {}", support::SESSION_BRANCH)),
-        "{creates:?}"
-    );
+    let own = harness.store_branch(1);
+    assert!(creates[0].contains(&format!("--head {own}")), "{creates:?}");
     assert_eq!(
         support::git(
             &harness.origin,
-            &[
-                "rev-parse",
-                &format!("refs/heads/{}", support::SESSION_BRANCH)
-            ]
+            &["rev-parse", &format!("refs/heads/{own}")]
         ),
         session_head
     );
@@ -948,14 +943,14 @@ fn an_owners_session_opens_the_pull_request_from_its_branch_and_a_lane_lands_it_
                 "rev-parse",
                 "--verify",
                 "--quiet",
-                &format!("refs/heads/{}", harness.store_branch(1))
+                &format!("refs/heads/{}", support::SESSION_BRANCH)
             ])
             .current_dir(&harness.origin)
             .output()
             .unwrap()
             .stdout
             .is_empty(),
-        "no branch of unit 1 was pushed"
+        "the session's own branch name was never pushed"
     );
     support::git(
         &harness.root,
@@ -979,21 +974,13 @@ fn an_owners_session_opens_the_pull_request_from_its_branch_and_a_lane_lands_it_
     assert_eq!(fix.len(), 1, "only the lane's fix session was launched");
     assert_eq!(fix[0].dir, lane::work_tree(&harness.state_dir, id, 1));
     assert_eq!(
-        support::git(
-            &harness.origin,
-            &["show", &format!("{}:notes.txt", support::SESSION_BRANCH)]
-        ),
+        support::git(&harness.origin, &["show", &format!("{own}:notes.txt")]),
         "fixed"
     );
     assert_eq!(
         support::git(
             &harness.origin,
-            &[
-                "merge-base",
-                "--is-ancestor",
-                &session_head,
-                support::SESSION_BRANCH
-            ]
+            &["merge-base", "--is-ancestor", &session_head, &own]
         ),
         ""
     );
