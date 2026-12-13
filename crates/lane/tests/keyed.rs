@@ -632,6 +632,7 @@ fn a_keyed_check_makes_no_tree_while_a_job_that_ran_in_the_holders_tree_has_not_
     let left = jobs::Jobs::new(&mut harness.store(), &*harness.os)
         .launch(
             &jobs::Request {
+                sandbox: None,
                 command: vec![String::from("left-running")],
                 dir: tree.clone(),
                 env: BTreeMap::new(),

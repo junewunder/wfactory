@@ -5,7 +5,8 @@ use std::time::Duration;
 
 use crate::{
     ADMISSION_WAIT, Admission, ForgetError, Gate, InstallError, Installed, JobName, JobSpec,
-    Lingering, Memory, Observed, Os, Promised, Service, StartError, Unreachable, systemd_unit_text,
+    Lingering, Memory, Observed, Os, Promised, Service, StartError, Unreachable, sandbox_refusal,
+    systemd_unit_text,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -50,6 +51,7 @@ struct Script {
     seen: BTreeMap<JobName, Observed>,
     planned: BTreeMap<JobName, VecDeque<Observed>>,
     start_error: Option<StartError>,
+    sandboxes_refused: Option<String>,
     unreachable: Option<String>,
     available: Option<Memory>,
     held: BTreeMap<JobName, Memory>,
@@ -66,6 +68,7 @@ impl Default for Script {
             seen: BTreeMap::new(),
             planned: BTreeMap::new(),
             start_error: None,
+            sandboxes_refused: None,
             unreachable: None,
             available: None,
             held: BTreeMap::new(),
@@ -123,6 +126,10 @@ impl Scripted {
 
     pub fn fail_start(&self, error: StartError) {
         self.script().start_error = Some(error);
+    }
+
+    pub fn refuse_sandboxes(&self, why: &str) {
+        self.script().sandboxes_refused = Some(why.to_owned());
     }
 
     pub fn unreachable(&self, why: &str) {
@@ -185,6 +192,17 @@ impl Os for Scripted {
         }
         if let Some(error) = &script.start_error {
             return Err(error.clone());
+        }
+        if let Some(sandbox) = &spec.sandbox
+            && let Some(why) = script
+                .sandboxes_refused
+                .clone()
+                .or_else(|| sandbox_refusal(sandbox))
+        {
+            return Err(StartError::SandboxRefused {
+                name: spec.name.clone(),
+                message: why,
+            });
         }
         script
             .seen
@@ -340,7 +358,9 @@ mod tests {
     use std::time::Duration;
 
     use super::{Call, Scripted};
-    use crate::{ForgetError, JobName, JobSpec, Memory, Observed, Os, StartError, Unreachable};
+    use crate::{
+        ForgetError, JobName, JobSpec, Memory, Observed, Os, Sandbox, StartError, Unreachable,
+    };
 
     fn spec(name: &str) -> JobSpec {
         JobSpec {
@@ -354,6 +374,7 @@ mod tests {
             slots: Vec::new(),
             stop_timeout: Duration::from_secs(1),
             time_limit: None,
+            sandbox: None,
         }
     }
 
@@ -454,5 +475,29 @@ mod tests {
         assert_eq!(os.start(&job), Err(StartError::Unreachable(jammed)));
         os.reachable();
         assert!(os.names("wf-").unwrap().is_empty());
+    }
+
+    #[test]
+    fn it_can_refuse_a_sandboxed_start_and_still_start_one_without() {
+        let os = Scripted::new();
+        os.refuse_sandboxes("no user namespaces");
+        let fenced = JobSpec {
+            sandbox: Some(Sandbox {
+                hidden: vec![PathBuf::from("/home/someone")],
+                writable: Vec::new(),
+                read_only: Vec::new(),
+            }),
+            ..spec("wf-a-1")
+        };
+        assert_eq!(
+            os.start(&fenced),
+            Err(StartError::SandboxRefused {
+                name: fenced.name.clone(),
+                message: String::from("no user namespaces"),
+            })
+        );
+        assert_eq!(os.observe(&fenced.name), Observed::Absent);
+        os.start(&spec("wf-a-2")).unwrap();
+        assert_eq!(os.starts().len(), 2);
     }
 }

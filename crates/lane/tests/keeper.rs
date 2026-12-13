@@ -58,6 +58,7 @@ fn lane_setup<'a>(
 fn launch_for(harness: &Harness) -> impl Fn(Member, &Run) -> Request + use<> {
     let (dir, output_dir) = (harness.root.clone(), harness.state_dir.join(lane::JOBS_DIR));
     move |member, _run| Request {
+        sandbox: None,
         command: vec![String::from("member"), member.to_string()],
         dir: dir.clone(),
         env: Default::default(),

@@ -57,6 +57,7 @@ pub fn execute(
                 None => std::env::current_dir().context("cannot read the current directory")?,
             };
             let request = Request {
+                sandbox: None,
                 command: command.clone(),
                 dir,
                 env: job_env(env),

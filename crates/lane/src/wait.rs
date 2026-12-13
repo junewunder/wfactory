@@ -168,6 +168,7 @@ impl Cx<'_> {
         let mut env = self.passed_env.clone();
         env.extend(launch.env);
         let request = Request {
+            sandbox: None,
             command: launch.command,
             dir: launch.dir.to_path_buf(),
             env,

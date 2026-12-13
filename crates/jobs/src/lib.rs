@@ -24,7 +24,7 @@ pub use crate::machine::{
 };
 pub use crate::types::{
     DEFAULT_LAUNCH_TIMEOUT, DEFAULT_MEMORY_RESERVE, Ended, Ending, Job, JobId, NoRoom, Policy,
-    Promise, Request, Room, Slot, StoredSpec, bytes_in_words,
+    Promise, Request, Room, Slot, StoredSpec, bytes_in_words, env_sha256,
 };
 
 pub const JOBS_ACTOR: &str = "jobs";
@@ -217,6 +217,8 @@ impl<'a> Jobs<'a> {
                 .unwrap_or(SignedDuration::MAX),
             time_limit: request.time_limit,
             env_names: request.env.keys().cloned().collect(),
+            sandbox: request.sandbox.clone(),
+            env_sha256: request.sandbox.as_ref().map(|_| env_sha256(&request.env)),
         };
         change.sql().execute(
             "UPDATE job SET name = ?1, spec = ?2 WHERE id = ?3",
@@ -234,6 +236,7 @@ impl<'a> Jobs<'a> {
             argv = format!("{:?}", request.command),
             memory_needed = request.memory_needed,
             slots = request.slots.join(","),
+            fenced = request.sandbox.is_some(),
             "job.launched"
         );
         let spec = JobSpec {
@@ -249,6 +252,7 @@ impl<'a> Jobs<'a> {
             time_limit: request
                 .time_limit
                 .and_then(|limit| std::time::Duration::try_from(limit).ok()),
+            sandbox: request.sandbox.clone(),
         };
         Ok((job, spec))
     }

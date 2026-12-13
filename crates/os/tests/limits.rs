@@ -89,6 +89,7 @@ fn a_hanging_systemd_run_is_an_unreachable_start() {
     let hang = script(dir.path(), "systemd-run", "exec sleep 60");
     let os = Systemd::new().with_systemd_run(&hang).with_limit(LIMIT);
     let spec = JobSpec {
+        sandbox: None,
         name: name(),
         command: vec![String::from("true")],
         dir: dir.path().to_path_buf(),

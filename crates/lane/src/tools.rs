@@ -511,6 +511,7 @@ impl SessionScope {
             ]),
         }
         let request = Request {
+            sandbox: None,
             command: run.command.clone(),
             dir: own_tree.map_or_else(|| self.workspace.clone(), Path::to_path_buf),
             env,

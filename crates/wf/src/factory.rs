@@ -1101,6 +1101,7 @@ impl Factory {
                 lane::Member::Lander => command.push(String::from("lander")),
             }
             jobs::Request {
+                sandbox: None,
                 command,
                 dir: root.clone(),
                 env: passed_env.clone(),

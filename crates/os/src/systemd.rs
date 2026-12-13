@@ -14,7 +14,7 @@ use crate::show::{
 };
 use crate::{
     Admission, ForgetError, InstallError, Installed, JobName, JobSpec, Lingering, Memory, Observed,
-    Os, Promised, Service, StartError, Unreachable, systemd_unit_text,
+    Os, Promised, Sandbox, Service, StartError, Unreachable, systemd_unit_text,
 };
 
 pub const DEFAULT_LIMIT: Duration = Duration::from_secs(5);
@@ -26,6 +26,11 @@ const UNLOAD_POLL: Duration = Duration::from_millis(50);
 const UNLOAD_LOOKS: u32 = 10;
 
 pub const STOP_TIMED_OUT_KILLS: &str = "WatchdogSignal=SIGKILL";
+
+pub const SANDBOX_PROPERTIES: [&str; 3] =
+    ["PrivateUsers=yes", "PrivateTmp=yes", "PrivateNetwork=yes"];
+
+pub const SETUP_EXIT_CODES: std::ops::RangeInclusive<i32> = 200..=245;
 
 #[derive(Debug, Clone)]
 pub struct Systemd {
@@ -209,6 +214,33 @@ fn refusal(what: &str, ran: &Ran) -> String {
     format!("{what} failed with {code}: {}", ran.stderr.trim())
 }
 
+pub fn sandbox_refusal(sandbox: &Sandbox) -> Option<String> {
+    let taken = |path: &Path| {
+        path.is_absolute()
+            && path.to_str().is_some_and(|shown| {
+                !shown
+                    .chars()
+                    .any(|c| c == '"' || c == '\\' || c == ':' || c.is_control())
+            })
+    };
+    sandbox
+        .hidden
+        .iter()
+        .chain(&sandbox.writable)
+        .chain(&sandbox.read_only)
+        .find(|path| !taken(path))
+        .map(|path| {
+            format!(
+                "{} is not a path systemd takes in a sandbox property: it must be absolute UTF-8, with no quote, backslash, colon or control character",
+                path.display()
+            )
+        })
+}
+
+fn quoted(path: &Path) -> String {
+    format!("\"{}\"", path.to_string_lossy())
+}
+
 pub fn start_args(spec: &JobSpec) -> Vec<OsString> {
     let mut args: Vec<OsString> = ["--user", "--unit", spec.name.as_str(), "--quiet"]
         .into_iter()
@@ -246,6 +278,26 @@ pub fn start_args(spec: &JobSpec) -> Vec<OsString> {
             limit.as_millis()
         )));
     }
+    if let Some(sandbox) = &spec.sandbox {
+        for fixed in SANDBOX_PROPERTIES {
+            property(OsString::from(fixed));
+        }
+        for path in &sandbox.hidden {
+            property(OsString::from(format!(
+                "TemporaryFileSystem={}",
+                quoted(path)
+            )));
+        }
+        for path in &sandbox.writable {
+            property(OsString::from(format!("BindPaths={}", quoted(path))));
+        }
+        for path in &sandbox.read_only {
+            property(OsString::from(format!(
+                "BindReadOnlyPaths={}",
+                quoted(path)
+            )));
+        }
+    }
     args.push(OsString::from("--expand-environment=no"));
     args.push(OsString::from("--"));
     args.extend(spec.command.iter().map(OsString::from));
@@ -263,10 +315,21 @@ impl Os for Systemd {
         if spec.command.is_empty() {
             return Err(StartError::EmptyCommand(spec.name.clone()));
         }
+        if let Some(why) = spec.sandbox.as_ref().and_then(sandbox_refusal) {
+            return Err(StartError::SandboxRefused {
+                name: spec.name.clone(),
+                message: why,
+            });
+        }
         let ran = run(&self.systemd_run, &start_args(spec), self.limit)
             .map_err(|error| Unreachable { why: error.why() })?;
         if ran.succeeded() {
             Ok(())
+        } else if spec.sandbox.is_some() {
+            Err(StartError::SandboxRefused {
+                name: spec.name.clone(),
+                message: refusal("systemd-run", &ran),
+            })
         } else {
             Err(StartError::Refused {
                 name: spec.name.clone(),
@@ -443,8 +506,8 @@ mod tests {
     use std::path::PathBuf;
     use std::time::Duration;
 
-    use super::start_args;
-    use crate::{JobName, JobSpec};
+    use super::{sandbox_refusal, start_args};
+    use crate::{JobName, JobSpec, Sandbox};
 
     #[test]
     fn start_keeps_the_result_caps_memory_carries_its_promise_and_passes_dollars_through() {
@@ -466,6 +529,7 @@ mod tests {
             slots: vec![String::from("heavy"), String::from("gpu")],
             stop_timeout: Duration::from_millis(1500),
             time_limit: Some(Duration::from_secs(90)),
+            sandbox: None,
         };
         let args: Vec<String> = start_args(&spec)
             .into_iter()
@@ -509,5 +573,63 @@ mod tests {
             ]
         );
         assert!(!args.contains(&String::from("--collect")));
+    }
+
+    #[test]
+    fn a_sandboxed_start_hides_and_binds_its_paths_quoted_and_has_no_network_or_shared_tmp() {
+        let spec = JobSpec {
+            name: JobName::new("wf-2").unwrap(),
+            command: vec![String::from("make")],
+            dir: PathBuf::from("/state/keyed/lane/tree"),
+            env: BTreeMap::new(),
+            output: PathBuf::from("/state/jobs/2.out"),
+            memory_max: None,
+            memory_needed: None,
+            slots: Vec::new(),
+            stop_timeout: Duration::from_secs(1),
+            time_limit: None,
+            sandbox: Some(Sandbox {
+                hidden: vec![PathBuf::from("/home/someone"), PathBuf::from("/state")],
+                writable: vec![PathBuf::from("/state/keyed/lane/tree")],
+                read_only: vec![PathBuf::from("/home/someone/a tool")],
+            }),
+        };
+        let args: Vec<String> = start_args(&spec)
+            .into_iter()
+            .map(|arg| arg.into_string().unwrap())
+            .collect();
+        let properties: Vec<&str> = args
+            .windows(2)
+            .filter(|pair| pair[0] == "-p")
+            .map(|pair| pair[1].as_str())
+            .collect();
+        for wanted in [
+            "PrivateUsers=yes",
+            "PrivateTmp=yes",
+            "PrivateNetwork=yes",
+            "TemporaryFileSystem=\"/home/someone\"",
+            "TemporaryFileSystem=\"/state\"",
+            "BindPaths=\"/state/keyed/lane/tree\"",
+            "BindReadOnlyPaths=\"/home/someone/a tool\"",
+        ] {
+            assert!(properties.contains(&wanted), "{wanted} in {properties:?}");
+        }
+    }
+
+    #[test]
+    fn a_sandbox_path_systemd_cannot_take_is_refused_by_name() {
+        let sandbox = Sandbox {
+            hidden: vec![PathBuf::from("/home/someone")],
+            writable: vec![PathBuf::from("/state/a:b")],
+            read_only: Vec::new(),
+        };
+        let why = sandbox_refusal(&sandbox).unwrap();
+        assert!(why.contains("/state/a:b"), "{why}");
+        let relative = Sandbox {
+            hidden: vec![PathBuf::from("home")],
+            writable: Vec::new(),
+            read_only: Vec::new(),
+        };
+        assert!(sandbox_refusal(&relative).is_some());
     }
 }

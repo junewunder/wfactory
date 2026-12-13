@@ -545,6 +545,7 @@ fn a_session_stopped_after_it_submitted_has_its_runs_stopped_with_it() {
 fn sleeper(harness: &Harness, tag: &str, dir: &std::path::Path) -> Job {
     let mut store = harness.store();
     let request = Request {
+        sandbox: None,
         command: vec![String::from("sleeper")],
         dir: dir.to_path_buf(),
         env: BTreeMap::new(),

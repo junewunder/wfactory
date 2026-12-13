@@ -404,6 +404,7 @@ fn a_waited_on_job_survives_down_and_the_grace_running_out_and_tidy_stops_it_onc
     let launch = {
         let (dir, output_dir) = (harness.root.clone(), harness.state_dir.join(lane::JOBS_DIR));
         move |member: lane::Member, _: &tracker::Run| jobs::Request {
+            sandbox: None,
             command: vec![String::from("member"), member.to_string()],
             dir: dir.clone(),
             env: Default::default(),
