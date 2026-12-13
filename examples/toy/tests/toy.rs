@@ -1325,6 +1325,19 @@ fn a_check_that_uses_a_build_finds_its_files_inside_the_fence_and_the_next_units
         0,
         "the reused pass built nothing"
     );
+    let repo = toy.repo.to_string_lossy().into_owned();
+    assert!(
+        toy.logged("job.launched")
+            .iter()
+            .all(|logged| logged["fields"]["argv"]
+                .as_str()
+                .is_some_and(|argv| !argv.contains(&repo))),
+        "a command, and so a key, names the checkout"
+    );
+    assert!(
+        toy.repo.join(".wf").join("keyed").is_dir(),
+        "the check's tree lay below the repo, where its walk up would find the store outside the fence"
+    );
     let store = toy::store_of(&toy.repo).join("entries");
     let entries: Vec<_> = std::fs::read_dir(&store).unwrap().collect();
     assert_eq!(

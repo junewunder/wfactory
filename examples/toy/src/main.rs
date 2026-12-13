@@ -273,18 +273,15 @@ fn listing_build() -> Result<Build, Stop> {
 }
 
 fn listing_check() -> Result<RunCheck, Stop> {
-    let store = std::env::current_dir()
-        .map(|dir| toy::store_of(&dir))
-        .map_err(|error| Stop::GatherFailed {
-            name: String::from(toy::LISTING),
-            why: error.to_string(),
-        })?;
     Ok(RunCheck {
         command: vec![
             String::from("sh"),
             String::from("-c"),
-            format!("grep -q test_ {} && ! test -e \"$0\"", toy::LISTING_FILE),
-            store.to_string_lossy().into_owned(),
+            format!(
+                "grep -q test_ {} && d=\"$PWD\" && while [ \"$d\" != / ]; do d=$(dirname \"$d\"); ! test -e \"$d/{}\" || exit 1; done",
+                toy::LISTING_FILE,
+                toy::STORE_IN_REPO
+            ),
         ],
         keyed: Some(Keyed::reads(["tests/*.py"])?.uses([listing_build()?])?),
         ..check(toy::LISTING, "")
