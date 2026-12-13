@@ -372,7 +372,7 @@ pub fn file_unwritten(hand: &mut wf::Hand<'_>) -> Result<(), String> {
         return Ok(());
     }
     if unwritten.is_empty() {
-        file_measuring(hand, now)?;
+        file_measuring(hand, &units, now)?;
     }
     for name in unwritten {
         let key = format!("toy/{name}");
@@ -417,6 +417,7 @@ pub fn file_unwritten(hand: &mut wf::Hand<'_>) -> Result<(), String> {
 
 pub const MEASURING: &str = "measure";
 pub const MEASURING_KEY: &str = "toy/measure";
+pub const MEASURING_TIP: &str = "tip";
 pub const SUITE_CHECK: &str = "suite";
 
 pub fn suite_command() -> Vec<String> {
@@ -425,13 +426,25 @@ pub fn suite_command() -> Vec<String> {
         .to_vec()
 }
 
-fn file_measuring(hand: &mut wf::Hand<'_>, now: wf::Timestamp) -> Result<(), String> {
+fn file_measuring(
+    hand: &mut wf::Hand<'_>,
+    units: &[wf::Unit],
+    now: wf::Timestamp,
+) -> Result<(), String> {
     let at = hand
         .checks_at(REMOTE_BRANCH)
         .map_err(|error| format!("{error:#}"))?;
     if at.at_this_commit(SUITE_CHECK).is_some() {
         return Ok(());
     }
+    let filed_for_this_tip = units.iter().any(|unit| {
+        unit.kind == MEASURING
+            && unit.payload.get(MEASURING_TIP).and_then(wf::Value::as_str) == Some(&at.commit)
+    });
+    if filed_for_this_tip {
+        return Ok(());
+    }
+    let payload = wf::json!({ MEASURING_TIP: at.commit });
     hand.tracker()
         .ensure(
             MEASURING_KEY,
@@ -439,6 +452,7 @@ fn file_measuring(hand: &mut wf::Hand<'_>, now: wf::Timestamp) -> Result<(), Str
                 title: "Measure the whole suite on main",
                 body: "Every function is written: run the whole suite on the tip of main, which has no verdict of it yet.",
                 kind: MEASURING,
+                payload: Some(&payload),
                 ..wf::NewUnit::default()
             },
             now,

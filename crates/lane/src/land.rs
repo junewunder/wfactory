@@ -124,6 +124,9 @@ impl Cx<'_> {
             };
             rounds += 1;
             let rebased: Rebased = self.step("rebase", &input, |cx, in_flight| {
+                if in_flight.resuming {
+                    cx.undo_rebase(workspace, &from)?;
+                }
                 Ok(cx.rebase(workspace, &from, in_flight.resuming)?)
             })?;
             let (head, onto, changed) = match rebased {
@@ -182,15 +185,23 @@ impl Cx<'_> {
         Ok(ended)
     }
 
+    fn undo_rebase(&self, workspace: &Workspace, from: &str) -> Result<(), Stop> {
+        let git = self.git();
+        let path = &workspace.path;
+        let trees = self.hold_tree_while_claimed()?;
+        if git.rebasing(path).map_err(Error::from)? {
+            git.run(path, &["rebase", "--abort"]).map_err(Error::from)?;
+        }
+        git.run(path, &["reset", "-q", "--hard", from])
+            .map_err(Error::from)?;
+        drop(trees);
+        Ok(())
+    }
+
     fn rebase(&self, workspace: &Workspace, from: &str, resuming: bool) -> Result<Rebased, Error> {
         let git = self.git();
         let path = &workspace.path;
-        if resuming {
-            if git.rebasing(path)? {
-                git.run(path, &["rebase", "--abort"])?;
-            }
-            git.run(path, &["reset", "-q", "--hard", from])?;
-        } else {
+        if !resuming {
             let head = git.head(path)?;
             let clean = git.is_clean(path)?;
             if head != from || !clean {

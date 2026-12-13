@@ -65,6 +65,12 @@ pub struct PreviousRefusal {
 }
 
 impl Cx<'_> {
+    pub(crate) fn hold_tree_while_claimed(&self) -> Result<TreesHeld, Stop> {
+        let trees = hold_trees(self.state_dir)?;
+        self.fenced(self.store.sql())?;
+        Ok(trees)
+    }
+
     pub fn workspace(&mut self) -> Result<Workspace, Stop> {
         self.refuse_mixed_trees(WORKSPACE_STEP, TIP_STEP)?;
         let repo = self.repo;
