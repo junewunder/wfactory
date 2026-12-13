@@ -178,6 +178,20 @@ impl Tracker<'_> {
         Ok(())
     }
 
+    pub fn fence_reclaimed(&mut self, id: UnitId, attempt: u32, claim: &str) -> Result<(), Error> {
+        let change = self.begin()?;
+        fenced(change.sql(), id, attempt)?;
+        let changed = change.sql().execute(
+            "UPDATE fence SET claim = ?1 WHERE unit = ?2",
+            params![claim, id.0],
+        )?;
+        if changed == 0 {
+            return Err(Error::NoFence { id });
+        }
+        change.commit()?;
+        Ok(())
+    }
+
     pub fn lose(
         &mut self,
         id: UnitId,

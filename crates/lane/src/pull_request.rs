@@ -10,7 +10,7 @@ use crate::fence::closes_line;
 use crate::git::{AUTHOR, Ran, ToolError, failed_running, ran_with_limit};
 use crate::session::{Ask, Said};
 use crate::wait_on::Wait;
-use crate::workspace::{DETACHED, Workspace};
+use crate::workspace::Workspace;
 use crate::{Cx, Error, Landed, Outcome, Stop, unit_branch};
 
 pub const PR_PROBE: &str = "pr";
@@ -460,7 +460,7 @@ impl Cx<'_> {
         checked: Checked,
         pull_request: &PullRequest,
     ) -> Result<Outcome, Stop> {
-        let branch = self.pull_request_branch(workspace)?;
+        let branch = self.pull_request_branch()?;
         let input = OpenInput {
             commit: checked.commit(),
             branch: &branch,
@@ -698,8 +698,19 @@ impl Cx<'_> {
         pull_request: &PullRequest,
         resuming: bool,
     ) -> Result<Opened, Stop> {
-        let branch = self.pull_request_branch(workspace)?;
+        let branch = self.pull_request_branch()?;
         let already = open_for(&self.settings.gh, &workspace.path, &branch)?;
+        let fence = tracker::fence_of(self.store.sql(), self.unit.id).map_err(Error::from)?;
+        if already.is_none()
+            && let Some(fence) = &fence
+            && let Some(recorded) = &fence.pull_request
+        {
+            self.still_held_remotely(&workspace.path, &branch, fence)?;
+            return Err(Error::FenceLetGo {
+                why: crate::fence::draft_closed(&crate::fence::fence_key(fence), recorded, true),
+            }
+            .into());
+        }
         let (head, redo) = match self.push_branch(workspace, resuming, already.is_some())? {
             Pushed::To { head } => (head, None),
             Pushed::Conflicts { ours } => (
@@ -731,11 +742,15 @@ impl Cx<'_> {
                     ],
                 )
                 .map_err(Error::from)?;
-                open_for(gh, dir, &branch)?.ok_or_else(|| Error::GhAnswer {
+                let open = open_for(gh, dir, &branch)?.ok_or_else(|| Error::GhAnswer {
                     asked: format!("pr list --head {branch}"),
                     answer: String::from("[]"),
                     why: String::from("no open pull request right after gh pr create made one"),
-                })?
+                })?;
+                if let Some(fence) = &fence {
+                    self.still_held_remotely(dir, &branch, fence)?;
+                }
+                open
             }
         };
         Ok(Opened {
@@ -755,7 +770,7 @@ impl Cx<'_> {
         let git = self.git();
         let path = &workspace.path;
         let remote = self.repo.remote.as_str();
-        let branch = self.pull_request_branch(workspace)?;
+        let branch = self.pull_request_branch()?;
         if resuming && merging(&git, path)? {
             git.run(path, &["merge", "--abort"])?;
         }
@@ -815,7 +830,7 @@ impl Cx<'_> {
         let git = self.git();
         let path = &workspace.path;
         let remote = self.repo.remote.as_str();
-        let branch = self.pull_request_branch(workspace)?;
+        let branch = self.pull_request_branch()?;
         if merging(&git, path)? {
             git.run(path, &["merge", "--abort"])?;
         }
@@ -1008,12 +1023,19 @@ pub(crate) fn open_for(gh: &Gh, dir: &Path, branch: &str) -> Result<Option<Liste
 pub const PR_REFS: &str = "refs/wf/pr/";
 
 impl Cx<'_> {
-    fn pull_request_branch(&self, workspace: &Workspace) -> Result<String, Error> {
-        Ok(if workspace.branch == DETACHED {
-            unit_branch(self.store, self.unit.id)?
-        } else {
-            workspace.branch.clone()
-        })
+    fn still_held_remotely(
+        &self,
+        dir: &Path,
+        branch: &str,
+        fence: &tracker::Fence,
+    ) -> Result<(), Error> {
+        let git = self.git();
+        let tip = fetch_branch(&git, dir, &self.repo.remote, branch, &pr_ref(self.unit.id))?;
+        still_held(&git, dir, fence, tip.as_deref())
+    }
+
+    fn pull_request_branch(&self) -> Result<String, Error> {
+        unit_branch(self.store, self.unit.id)
     }
 
     fn ready_for_review(

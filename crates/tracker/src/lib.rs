@@ -90,6 +90,7 @@ pub struct Tracker<'store> {
     queue_cap: u32,
     labels: LabelFilter,
     too_long: Vec<String>,
+    fenced_keys: Option<String>,
 }
 
 struct Hold {
@@ -113,7 +114,30 @@ impl<'store> Tracker<'store> {
             queue_cap: DEFAULT_QUEUE_CAP,
             labels: LabelFilter::default(),
             too_long: Vec::new(),
+            fenced_keys: None,
         }
+    }
+
+    pub fn with_fenced_keys(mut self, prefix: &str) -> Tracker<'store> {
+        self.fenced_keys = Some(prefix.to_owned());
+        self
+    }
+
+    pub fn queued_unfenced(&self, prefix: &str, now: Timestamp) -> Result<Vec<Unit>, Error> {
+        let (only, not) = label_params(&self.labels);
+        let too_long = json!(self.too_long).to_string();
+        let rows: Vec<UnitRow> = self
+            .store
+            .sql()
+            .prepare(&format!(
+                "SELECT {UNIT_COLUMNS} FROM unit WHERE {CLAIMABLE} AND {TAKEN} AND {FITS} AND {UNFENCED_UNDER} ORDER BY {QUEUE_ORDER}"
+            ))?
+            .query_map(
+                named_params! {":only": only, ":not": not, ":too_long": too_long, ":now": now.as_millisecond(), ":fenced": prefix},
+                UnitRow::read,
+            )?
+            .collect::<Result<_, _>>()?;
+        rows.into_iter().map(UnitRow::into_unit).collect()
     }
 
     pub fn with_too_long(mut self, kinds: Vec<String>) -> Tracker<'store> {
@@ -240,14 +264,15 @@ impl<'store> Tracker<'store> {
         let (only, not) = label_params(&self.labels);
         let too_long = json!(self.too_long).to_string();
         let fit_rule_applies = !self.too_long.is_empty();
+        let fenced = self.fenced_keys.clone();
         let mut change = self.begin()?;
         let next: Option<i64> = change
             .sql()
             .query_row(
                 &format!(
-                    "SELECT id FROM unit WHERE {CLAIMABLE} AND {TAKEN} AND {FITS} ORDER BY {QUEUE_ORDER} LIMIT 1"
+                    "SELECT id FROM unit WHERE {CLAIMABLE} AND {TAKEN} AND {FITS} AND (:fenced IS NULL OR NOT {UNFENCED_UNDER}) ORDER BY {QUEUE_ORDER} LIMIT 1"
                 ),
-                named_params! {":only": only, ":not": not, ":too_long": too_long, ":now": now.as_millisecond()},
+                named_params! {":only": only, ":not": not, ":too_long": too_long, ":now": now.as_millisecond(), ":fenced": fenced},
                 |row| row.get(0),
             )
             .optional()?;
@@ -818,6 +843,8 @@ pub(crate) const TAKEN: &str = "(json_array_length(:only) = 0 OR id IN (SELECT u
 const FITS: &str = "kind NOT IN (SELECT value FROM json_each(:too_long))";
 
 const QUEUE_ORDER: &str = "priority DESC, id";
+
+const UNFENCED_UNDER: &str = "(key IS NOT NULL AND substr(key, 1, length(:fenced)) = :fenced AND id NOT IN (SELECT unit FROM fence))";
 
 pub const PULL_REQUEST_STEP: &str = "pull_request";
 pub const PULL_REQUEST_LANDED_STEP: &str = "pull_request_landed";

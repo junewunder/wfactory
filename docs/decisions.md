@@ -526,13 +526,17 @@ A `+` on the refspec forces the push whatever the lease says, so two takers of a
 
 Closing the draft leaves the branch, so a branch with no open pull request is taken over by a push leased on the tip that was read, which fences two takers the same way. A holder between its push and its draft has no pull request either, so a claim younger than `YOUNG_CLAIM` (15 minutes) that never had one is left alone. The gap is normally seconds; 15 minutes covers a restart after a crash there without holding a dead claim long. Past it a takeover is still safe: the crashed holder finds its claim no longer the newest and drops its unit. "Never had one" compares GitHub's times with the taker's clock, which ordinary drift does not upset.
 
+## A takeover dates its claim again
+
+A claim pushed again in a takeover kept the date of its take, so it had no young-claim grace before its draft opened. It is made again at the takeover, with the same parent and message, and recorded before the push. The store lets a fence's claim change only while it has no pull request.
+
 ## An owner's session is switched onto the unit's branch, and comes off it when it lets go
 
 The claim commit goes on top of the session's tree as it is, and the tree is switched onto the unit's branch tracking the remote's, keeping earlier commits under the claim commit; a `t3/` branch never reaches the remote. A tree on the factory's branch with unpushed commits is refused, as before. Git lets one work tree hold a branch, so when the session lets go of the unit, however it ends, its tree is detached at the same commit, changing no file, and a lane's tree can take the branch. A lane finding another tree on the branch, say from a dead server, detaches it the same way: only its own trees are its to remove.
 
 ## A unit ends its draft: it lands through it, or closes it
 
-The draft is the pull request the unit lands through: landing marks it ready and gives it the program's title and body, keeping the `Closes` line. A unit that lands by a push or finishes without landing closes its draft, if it still holds the branch, since a draft left open would hold the issue for good. Closing is best effort after the unit is done, logged as `fence.not_closed` when GitHub refuses. A push landing carries the empty claim commit onto the factory's branch; a squash merge does not.
+The draft is the pull request the unit lands through: landing marks it ready and gives it the program's title and body, keeping the `Closes` line. A unit that lands by a push, finishes without landing, is set aside, or is dropped by the owner closes its draft, if it still holds the branch, since a draft left open would hold the issue for good. Landing after the owner closed the draft mid-run sets the unit aside and opens nothing in its place. Closing is best effort after the unit is done, logged as `fence.not_closed` when GitHub refuses. A push landing carries the empty claim commit onto the factory's branch; a squash merge does not.
 
 ## The look reads whether the issue is still open
 
@@ -546,6 +550,10 @@ The take, the fence a run holds and the pull request probes all ask GitHub, and 
 
 Settled with the owner. A unit claimed from an outside tracker is named from its key, which every machine shares: `wf/` and the key, lowercased, each run of characters outside `A-Za-z0-9._-` made one dash, trimmed so git takes it. Any other unit is `wf/unit-<tag>-N`, the tag made once per store: numbers, and other keys (a child's, an ensured one's), are unique only within one store. The name is written as the unit is added and read wherever a branch is used; a lint refuses names built elsewhere. A key named `unit-…` gets `key-` in front. Keys that differ only in case or punctuation (`a-b/c`, `a/b-c`) share a branch and read as held: the safe way to be wrong.
 
+## A unit pushes only its own name, and claims match without case
+
+A unit worked in an owner's tree on another branch pushes under its own name, never the tree's: nothing pushes one name under another. `Wf-Claim` trailers are matched without case, as branch names are, so a key spelled in other case sees the claim already on its branch.
+
 ## A store's branch tag is six hex digits
 
 Short enough to read in a branch list, and two stores collide only by chance: among ten stores of one factory, about three in a million. The tag is random, not cut from the store's id, whose leading digits are a time.
@@ -556,7 +564,11 @@ Their branches, work trees and open pull requests already carry that name, and r
 
 ## An issue's unit with no fence gets one when it is taken again
 
-A unit from before fences, or added by `ensure`, has no claim yet. When `take_first` takes it again, its own open pull request (from its branch, closing its issue, with no claim on it) counts as its own, and the claim goes on top of the branch's tip, leased on it. A branch with any other open pull request is someone else's work, so the unit is passed over or refused, never dropped. Taken back by `queued` instead, such a unit runs unfenced as before.
+A unit from before fences, or added by `ensure`, has no claim yet. When `take_first` takes it again, its own open pull request (from its branch, closing its issue, with no claim on it) counts as its own, and the claim goes on top of the branch's tip, leased on it. A branch with any other open pull request is someone else's work, so the unit is passed over or refused, never dropped. Taken back by `queued`, such a unit goes through the same take first and is fenced before it runs, or passed over; the store's queue never hands out an issue's unit with no fence.
+
+## The newest claim is the one furthest down the history
+
+Claims are read in topological order: commit dates come from each machine's clock, and a merge of a branch dated ahead would otherwise rank an older claim first.
 
 ## Holding a branch is having the newest claim in its history
 
@@ -572,7 +584,7 @@ A take whose push loses adds and drops a unit, so a lane polling a held issue di
 
 ## A unit's local work its new start lacks is merged in
 
-A fenced unit's branch starts where its claim is. A local branch holding commits that start lacks, such as a handed-back attempt's unpushed work, is merged into it with a commit that says so, since the harness never deletes work it has not committed; one that conflicts is kept in the history only. A unit's `starts_from` is merged in the same way, and a unit from before fences is claimed on top of it.
+A fenced unit's branch starts where its claim is. A local branch holding commits that start lacks, such as a handed-back attempt's unpushed work, is merged into it with a commit that says so, since the harness never deletes work it has not committed; one that conflicts is kept in the history only. A unit's `starts_from` is merged in the same way, and a unit from before fences is claimed on top of it. A `starts_from` missing from the checkout escalates that one unit at the take, naming the fix, and the take goes on to later candidates, as it did at run time before.
 
 ## A take in a tree still holding another unit's claim is refused
 

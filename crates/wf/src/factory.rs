@@ -291,13 +291,21 @@ impl Factory {
             FactoryCommand::Wf(command) => {
                 crate::run(&cli.global, command.name(), |state_dir, clock, out| {
                     let tracked = format!("{}/{}", self.remote, self.branch);
+                    let drafts = crate::logging::main_checkout().map(|root| lane::Drafts {
+                        gh: self.gh.clone(),
+                        repo: self.repo(root),
+                        git_limit: lane::DEFAULT_GIT_LIMIT,
+                    });
                     crate::commands::execute(
                         command,
                         state_dir,
                         clock,
                         self.memory_reserve,
-                        Some(&tracked),
-                        Some(&self.probe_names()),
+                        &crate::commands::FactoryKnows {
+                            branch: Some(&tracked),
+                            probes: Some(&self.probe_names()),
+                            drafts: drafts.as_ref(),
+                        },
                         out,
                     )
                 })

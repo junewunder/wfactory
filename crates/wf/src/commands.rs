@@ -18,15 +18,26 @@ use crate::output::{Output, Render};
 
 pub const DATABASE_FILE: &str = "state.db";
 
+#[derive(Debug, Clone, Copy, Default)]
+pub struct FactoryKnows<'a> {
+    pub branch: Option<&'a str>,
+    pub probes: Option<&'a [String]>,
+    pub drafts: Option<&'a lane::Drafts>,
+}
+
 pub fn execute(
     command: &Command,
     state_dir: &Path,
     clock: &dyn Fn() -> Timestamp,
     memory_reserve: u64,
-    factory_branch: Option<&str>,
-    probes: Option<&[String]>,
+    factory: &FactoryKnows<'_>,
     out: Output,
 ) -> anyhow::Result<ExitCode> {
+    let FactoryKnows {
+        branch: factory_branch,
+        probes,
+        drafts,
+    } = *factory;
     let now = clock();
     let shown = match command {
         Command::Job(job) => {
@@ -101,7 +112,7 @@ pub fn execute(
         Command::StateDir => out.show(&StateDir {
             state_dir: state_dir.to_path_buf(),
         }),
-        Command::Tracker(command) => execute_tracker(command, state_dir, now, probes, out),
+        Command::Tracker(command) => execute_tracker(command, state_dir, now, probes, drafts, out),
         Command::Submit {
             outcome,
             report,
@@ -162,6 +173,7 @@ fn execute_tracker(
     state_dir: &Path,
     now: Timestamp,
     probes: Option<&[String]>,
+    drafts: Option<&lane::Drafts>,
     out: Output,
 ) -> anyhow::Result<()> {
     match command {
@@ -380,10 +392,16 @@ fn execute_tracker(
                 tracker.unpark(UnitId(*id), note, now)
             })?))
         }
-        TrackerCommand::Drop { id, note } => out.show(&tracker(state_dir, now, |tracker| {
-            let unit = tracker.drop_unit(UnitId(*id), note, now)?;
-            LeftOpen::of(tracker, unit)
-        })?),
+        TrackerCommand::Drop { id, note } => {
+            let mut store = open_store(state_dir, now)?;
+            let mut left = {
+                let mut tracker = Tracker::new(&mut store);
+                let unit = tracker.drop_unit(UnitId(*id), note, now)?;
+                LeftOpen::of(&tracker, unit)?
+            };
+            left.draft = draft_after_drop(&store, drafts, UnitId(*id), note, now)?;
+            out.show(&left)
+        }
     }
 }
 
@@ -963,6 +981,45 @@ struct LeftOpen {
     #[serde(flatten)]
     unit: Unit,
     open_children: Vec<Child>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    draft: Option<DraftAfterDrop>,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(tag = "draft", rename_all = "snake_case")]
+enum DraftAfterDrop {
+    Closed { url: String },
+    LeftOpen { url: String, why: String },
+}
+
+pub const PLAIN_WF_CLOSES_NO_DRAFTS: &str = "plain wf knows no factory's GitHub, so it cannot close the draft: close it by hand, or drop units with the factory's own command, which closes it";
+
+fn draft_after_drop(
+    store: &Store,
+    drafts: Option<&lane::Drafts>,
+    unit: UnitId,
+    note: &str,
+    now: Timestamp,
+) -> anyhow::Result<Option<DraftAfterDrop>> {
+    let Some(recorded) = tracker::fence_of(store.sql(), unit)?.and_then(|fence| fence.pull_request)
+    else {
+        return Ok(None);
+    };
+    let Some(drafts) = drafts else {
+        return Ok(Some(DraftAfterDrop::LeftOpen {
+            url: recorded.url,
+            why: String::from(PLAIN_WF_CLOSES_NO_DRAFTS),
+        }));
+    };
+    let why = format!("the owner dropped wf unit {unit}, which held this issue: {note}");
+    Ok(match drafts.close(store, unit, &why, now) {
+        Ok(Some(closed)) => Some(DraftAfterDrop::Closed { url: closed.url }),
+        Ok(None) => None,
+        Err(error) => Some(DraftAfterDrop::LeftOpen {
+            url: recorded.url,
+            why: format!("closing it failed ({error}): close it by hand to let the issue go"),
+        }),
+    })
 }
 
 impl LeftOpen {
@@ -975,6 +1032,7 @@ impl LeftOpen {
         Ok(LeftOpen {
             unit,
             open_children,
+            draft: None,
         })
     }
 }
@@ -982,6 +1040,17 @@ impl LeftOpen {
 impl Render for LeftOpen {
     fn human(&self) -> String {
         let mut lines = vec![describe(&self.unit)];
+        match &self.draft {
+            Some(DraftAfterDrop::Closed { url }) => {
+                lines.push(format!("closed its draft pull request {url}"));
+            }
+            Some(DraftAfterDrop::LeftOpen { url, why }) => {
+                lines.push(format!(
+                    "its draft pull request {url} may still be open: {why}"
+                ));
+            }
+            None => {}
+        }
         lines.push(match self.open_children.len() {
             0 => return lines.join("\n"),
             1 => String::from("1 child is still open, left as it is:"),

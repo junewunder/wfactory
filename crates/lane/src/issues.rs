@@ -66,6 +66,42 @@ pub fn issue_key(repo: &str, number: u64) -> String {
     format!("{GITHUB_KEY_PREFIX}{repo}#{number}")
 }
 
+pub fn issue_of_key(key: &str) -> Option<IssueRef> {
+    let (repo, number) = key.strip_prefix(GITHUB_KEY_PREFIX)?.rsplit_once('#')?;
+    Some(IssueRef {
+        repo: repo.to_owned(),
+        number: number.parse().ok()?,
+    })
+}
+
+pub(crate) fn take_queued_issue(
+    take: &mut Take<'_>,
+    unit: &tracker::Unit,
+) -> Result<Option<Took>, TakeFailed> {
+    let Some(key) = unit.key.as_deref() else {
+        return Ok(None);
+    };
+    let at: Option<IssueRef> = serde_json::from_value(unit.payload.clone())
+        .ok()
+        .or_else(|| issue_of_key(key));
+    let Some(at) = at else {
+        return Err(format!(
+            "unit {} is keyed {key}, which names no GitHub issue as {GITHUB_KEY_PREFIX}owner/repo#number, so it cannot be fenced: drop it",
+            unit.id
+        )
+        .into());
+    };
+    let candidate = Outside {
+        body: unit.body.clone(),
+        labels: unit.labels.clone(),
+        payload: Some(serde_json::json!(at)),
+        priority: unit.priority,
+        ..Outside::new(key, &unit.title, &unit.kind)
+    };
+    let issues = Issues::new(take.gh, &take.repo.root, &at.repo);
+    issues.take_one(take, &candidate)
+}
+
 #[derive(Debug, Clone)]
 pub struct Issues {
     gh: Gh,
@@ -164,7 +200,7 @@ impl Issues {
         Ok(Took::Nothing(Wait::Empty))
     }
 
-    fn take_one(
+    pub(crate) fn take_one(
         &self,
         take: &mut Take<'_>,
         candidate: &Outside,
@@ -173,6 +209,7 @@ impl Issues {
             .payload
             .clone()
             .and_then(|payload| serde_json::from_value(payload).ok())
+            .or_else(|| issue_of_key(&candidate.key))
             .ok_or_else(|| {
                 format!(
                     "the candidate {} carries no issue: Issues::take_first takes the Outside that Issues::outside makes, which names the issue in its payload",
@@ -269,6 +306,9 @@ impl Issues {
                     tip
                 }
                 None => match (&unit.starts_from, take.tree()) {
+                    (Some(from), None) if !site.has_commit(from)? => {
+                        return self.escalate_missing_start(take, candidate, from);
+                    }
                     (Some(from), None) => from.clone(),
                     _ => site.base(key)?,
                 },
@@ -334,6 +374,44 @@ impl Issues {
                 Tracker::new(take.store).let_go(id, attempt, &why, now)?;
                 Err(error.into())
             }
+        }
+    }
+
+    fn escalate_missing_start(
+        &self,
+        take: &mut Take<'_>,
+        candidate: &Outside,
+        from: &str,
+    ) -> Result<Option<Took>, TakeFailed> {
+        let (holder, ttl, now) = (take.holder, take.ttl, take.now);
+        let claim =
+            match take
+                .tracker()
+                .claim_outside(holder, ttl, now, std::slice::from_ref(candidate))?
+            {
+                Ok(claim) => claim,
+                Err(Wait::Empty) => return Ok(None),
+                Err(wait) => return Ok(Some(Took::Nothing(wait))),
+            };
+        let (id, attempt) = (claim.unit.id, claim.attempt);
+        let why = Error::StartMissing {
+            unit: id,
+            commit: from.to_owned(),
+        }
+        .to_string();
+        Tracker::new(take.store).escalate(id, attempt, &why, now)?;
+        tracing::info!(
+            name: "issue.start_missing",
+            unit = id.0,
+            attempt,
+            key = candidate.key,
+            commit = from,
+            "issue.start_missing"
+        );
+        if take.by_key() {
+            Err(why.into())
+        } else {
+            Ok(None)
         }
     }
 

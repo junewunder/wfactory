@@ -51,7 +51,9 @@ pub(crate) fn newest_claim(
         dir,
         &[
             "log",
+            "--topo-order",
             "--fixed-strings",
+            "--regexp-ignore-case",
             &grep,
             "--format=%H%x00%ct%x00%B%x1e",
             tip,
@@ -63,12 +65,19 @@ pub(crate) fn newest_claim(
         let seconds: i64 = fields.next()?.trim().parse().ok()?;
         let body = fields.next()?;
         body.lines()
-            .any(|line| line.trim() == trailer)
+            .any(|line| line.trim().eq_ignore_ascii_case(&trailer))
             .then(|| ClaimSeen {
                 commit: commit.to_owned(),
                 at: Timestamp::from_second(seconds).unwrap_or(Timestamp::UNIX_EPOCH),
             })
     }))
+}
+
+fn claimed_in<'a>(line: &'a str, prefix: &str) -> Option<&'a str> {
+    let head = line.get(..prefix.len())?;
+    head.eq_ignore_ascii_case(prefix)
+        .then(|| line.get(prefix.len()..))
+        .flatten()
 }
 
 pub(crate) fn holds_at(
@@ -96,6 +105,50 @@ pub(crate) fn not_held(key: &str, branch: &str, tip: Option<&str>) -> String {
         None => format!(
             "{branch} is gone from the remote, so this unit no longer holds {key}: the unit is dropped with nothing pushed"
         ),
+    }
+}
+
+pub(crate) fn draft_closed(key: &str, recorded: &FencePullRequest, landing: bool) -> String {
+    let landing = if landing {
+        ", so landing opens no pull request in its place"
+    } else {
+        ""
+    };
+    format!(
+        "pull request {}, which held {key}, was closed, and closing it lets the issue go{landing}: unpark the unit to take the issue again",
+        recorded.url
+    )
+}
+
+#[derive(Debug, Clone)]
+pub struct Drafts {
+    pub gh: Gh,
+    pub repo: Repo,
+    pub git_limit: std::time::Duration,
+}
+
+impl Drafts {
+    pub fn close(
+        &self,
+        store: &Store,
+        unit: tracker::UnitId,
+        why: &str,
+        now: Timestamp,
+    ) -> Result<Option<FencePullRequest>, Error> {
+        let Some(fence) = tracker::fence_of(store.sql(), unit)? else {
+            return Ok(None);
+        };
+        let site = Site {
+            git: Git {
+                limit: self.git_limit,
+            },
+            gh: &self.gh,
+            repo: &self.repo,
+            tree: None,
+            now,
+        };
+        let closed = site.close_pull_request(&fence_key(&fence), &fence, why)?;
+        Ok(fence.pull_request.filter(|_| closed))
     }
 }
 
@@ -332,8 +385,8 @@ impl Site<'_> {
             };
             let other = body
                 .lines()
-                .filter_map(|line| line.trim().strip_prefix(&prefix))
-                .find(|claimed| *claimed != key);
+                .filter_map(|line| claimed_in(line.trim(), &prefix))
+                .find(|claimed| !claimed.eq_ignore_ascii_case(key));
             if let Some(other) = other {
                 return Err(Error::TreeHoldsAnotherClaim {
                     tree: tree.to_path_buf(),
@@ -370,6 +423,11 @@ impl Site<'_> {
             return Err(crate::git::failed(self.dir(), &args, &ran).into());
         }
         Ok(ran.stdout.trim().to_owned())
+    }
+
+    pub(crate) fn has_commit(&self, commit: &str) -> Result<bool, Error> {
+        let object = format!("{commit}^{{commit}}");
+        Ok(self.git.ran(self.dir(), &["cat-file", "-e", &object])?.code == Some(0))
     }
 
     fn remote_tip(&self, branch: &str) -> Result<Option<String>, Error> {
@@ -506,8 +564,14 @@ impl Site<'_> {
         Ok(ran.code == Some(0))
     }
 
-    pub(crate) fn push_fence(&self, key: &str, fence: &Fence) -> Result<Held, Error> {
-        let branch = &fence.branch;
+    pub(crate) fn push_fence(
+        &self,
+        store: &mut Store,
+        attempt: u32,
+        key: &str,
+        fence: &mut Fence,
+    ) -> Result<Held, Error> {
+        let branch = &fence.branch.clone();
         for _ in 0..FENCE_ROUNDS {
             let Some(tip) = self.remote_tip(branch)? else {
                 if self.push(&fence.claim, branch, None)? {
@@ -553,6 +617,19 @@ impl Site<'_> {
                     why: young_claim(key, branch, age),
                 });
             }
+            let redated = self.redated(&fence.claim)?;
+            if redated != fence.claim {
+                Tracker::new(store).fence_reclaimed(fence.unit, attempt, &redated)?;
+                tracing::info!(
+                    name: "fence.claim_redated",
+                    unit = fence.unit.0,
+                    branch,
+                    was = fence.claim,
+                    claim = redated,
+                    "fence.claim_redated"
+                );
+                fence.claim = redated;
+            }
             if self.push(&fence.claim, branch, Some(&tip))? {
                 self.fetch_tip(branch)?;
                 tracing::info!(
@@ -570,6 +647,30 @@ impl Site<'_> {
             branch: branch.clone(),
             rounds: FENCE_ROUNDS,
         })
+    }
+
+    fn redated(&self, claim: &str) -> Result<String, Error> {
+        let shown = self
+            .git
+            .run(self.dir(), &["log", "-1", "--format=%P%x00%B", claim])?;
+        let (parents, message) = shown.split_once('\0').unwrap_or((shown.as_str(), ""));
+        let date = format!("@{} +0000", self.now.as_second());
+        let tree = format!("{claim}^{{tree}}");
+        let mut args: Vec<&str> = AUTHOR.to_vec();
+        args.extend(["commit-tree", &tree]);
+        for parent in parents.split_whitespace() {
+            args.extend(["-p", parent]);
+        }
+        args.extend(["-m", message.trim()]);
+        let env = [
+            ("GIT_AUTHOR_DATE", date.as_str()),
+            ("GIT_COMMITTER_DATE", date.as_str()),
+        ];
+        let ran = self.git.ran_with(self.dir(), &args, &env)?;
+        if ran.code != Some(0) {
+            return Err(crate::git::failed(self.dir(), &args, &ran).into());
+        }
+        Ok(ran.stdout.trim().to_owned())
     }
 
     pub(crate) fn open_draft(
@@ -698,10 +799,7 @@ impl Site<'_> {
             }
             if viewed.state.eq_ignore_ascii_case("CLOSED") {
                 return Ok(Held::LetGo {
-                    why: format!(
-                        "pull request {}, which held {key}, was closed, and closing it lets the issue go",
-                        recorded.url
-                    ),
+                    why: draft_closed(&key, recorded, false),
                 });
             }
             self.switch_tree(&fence)?;
@@ -718,7 +816,8 @@ impl Site<'_> {
                 why: held_elsewhere(&key, closing, self.now),
             });
         }
-        match self.push_fence(&key, &fence)? {
+        let mut fence = fence;
+        match self.push_fence(store, claim.attempt, &key, &mut fence)? {
             Held::Held => {}
             lost => return Ok(lost),
         }

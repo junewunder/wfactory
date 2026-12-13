@@ -60,8 +60,7 @@ pub fn plain_main() -> ExitCode {
                 state_dir,
                 clock,
                 jobs::DEFAULT_MEMORY_RESERVE,
-                None,
-                None,
+                &commands::FactoryKnows::default(),
                 out,
             )
         },
