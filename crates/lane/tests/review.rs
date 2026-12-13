@@ -457,3 +457,74 @@ fn a_diff_too_long_for_the_prompt_is_handed_to_the_reviewer_as_a_file() {
     let handed = std::fs::read_to_string(workspace.path.join(".wf-gathered/review.diff")).unwrap();
     assert!(handed.contains("+a line of the long file"));
 }
+
+const REVIEWER_OUTPUT: &str = r#"{"type":"assistant","message":{"content":[{"type":"tool_use","name":"Read","input":{"file_path":"greeting.txt"}},{"type":"tool_use","name":"Bash","input":{"command":"git log -1"}},{"type":"tool_use","name":"Bash","input":{"command":"wf submit --outcome pass --report right"}}]}}
+{"type":"result","subtype":"success","duration_ms":900,"num_turns":2,"total_cost_usd":0.125}
+"#;
+
+#[test]
+fn a_reviewers_tool_calls_are_logged_like_a_sessions_under_the_review_step() {
+    let harness = Harness::new();
+    let claim = harness.claim("fix the greeting");
+    harness.plan(SessionPlan::done("hello, world"));
+    harness.plan(SessionPlan {
+        output: Some(String::from(REVIEWER_OUTPUT)),
+        ..SessionPlan::says(Submitted::Pass, "right")
+    });
+    let mut store = harness.store();
+    let mut setup = harness.setup(&mut store, &harness.worker);
+    let mut cx = Cx::new(&mut setup, &claim);
+    let (reviewed, capture) = captured(|| {
+        let workspace = cx.workspace().unwrap();
+        let Said::Done { candidate, .. } = cx.session(&workspace, &ask("fix it")).unwrap() else {
+            panic!("not done");
+        };
+        cx.review(&workspace, &candidate, &review_ask()).unwrap()
+    });
+    assert!(matches!(reviewed, Reviewed::Pass { .. }), "{reviewed:?}");
+    let session_tools = capture.named("session.tool");
+    let review_tools = capture.named("review.tool");
+    assert_eq!(
+        review_tools
+            .iter()
+            .map(|call| (
+                call["n"].as_str(),
+                call["tool"].as_str(),
+                call["input"].as_str()
+            ))
+            .collect::<Vec<_>>(),
+        [
+            ("0", "Read", r#"{"file_path":"greeting.txt"}"#),
+            ("1", "Bash", "git log -1"),
+            ("2", "Bash", "wf submit --outcome pass --report right"),
+        ]
+    );
+    let fields = |call: &support::Fields| -> Vec<String> {
+        call.keys()
+            .filter(|name| !name.starts_with("span"))
+            .cloned()
+            .collect()
+    };
+    assert_eq!(
+        fields(&review_tools[0]),
+        fields(&session_tools[0]),
+        "a reviewer's call carries the fields a session's does"
+    );
+    let ended = capture.named("review.ended");
+    assert_eq!(ended.len(), 1);
+    for call in &review_tools {
+        assert_eq!(call["job"], ended[0]["job"]);
+        assert_eq!(call["span"], "step");
+        assert_eq!(call["span.kind"], "review");
+        assert_eq!(call["span.unit"], call["unit"]);
+    }
+    assert_ne!(review_tools[0]["job"], session_tools[0]["job"]);
+    assert_eq!(ended[0]["tool_calls"], "3");
+    assert_eq!(ended[0]["turns"], "2");
+    assert_eq!(ended[0]["cost_micro_usd"], "125000");
+    assert_eq!(ended[0]["submit"], "/opt/wf/bin/wf submit");
+    assert_eq!(
+        ended[0]["workspace"],
+        capture.named("session.ended")[0]["workspace"]
+    );
+}

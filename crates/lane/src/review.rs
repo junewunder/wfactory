@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::gather::{GATHERED_DIR, Gathered, read_first_section, write_gathered};
 use crate::session::{
-    Ask, Candidate, DEFAULT_SILENT_AFTER, Worked, WorkerAsk, WorkerChoice, shell_join,
+    Ask, Candidate, DEFAULT_SILENT_AFTER, Transcript, Worked, WorkerAsk, WorkerChoice, shell_join,
 };
 use crate::submit::Submitted;
 use crate::tools::{SUBMIT_TOOL, served_name};
@@ -158,7 +158,7 @@ impl Cx<'_> {
                 diffed_from: None,
                 session: None,
             };
-            self.log_review(&record, in_flight.effect);
+            self.log_review(&record, in_flight.effect, None);
             return Ok(record);
         }
         let diffed_from = self.own_changes_start(&workspace.base, &step.commit)?;
@@ -251,7 +251,17 @@ impl Cx<'_> {
             diffed_from: Some(diffed_from),
             session: Some(worked.session.id().to_owned()),
         };
-        self.log_review(&record, in_flight.effect);
+        let transcript = self.worker.read(&worked.waited.job.spec.output);
+        self.log_review(
+            &record,
+            in_flight.effect,
+            Some(Reviewer {
+                job: worked.waited.job.id,
+                workspace: &worked.waited.job.spec.dir,
+                submit_command: &self.settings.submit_command,
+                transcript: &transcript,
+            }),
+        );
         Ok(record)
     }
 
@@ -290,17 +300,71 @@ impl Cx<'_> {
         Ok(Some(changed))
     }
 
-    fn log_review(&self, record: &ReviewRecord, effect: i64) {
-        tracing::info!(
-            name: "review.ended",
-            unit = self.unit.id.0,
-            attempt = self.attempt,
+    fn log_review(&self, record: &ReviewRecord, effect: i64, reviewer: Option<Reviewer<'_>>) {
+        log_review_ended(&ReviewEnded {
+            unit: self.unit.id,
+            attempt: self.attempt,
             effect,
-            reviewed = record.reviewed.name(),
-            job = record.job,
-            session = record.session.as_deref(),
-            diffed_from = record.diffed_from,
-            "review.ended"
+            reviewed: &record.reviewed,
+            session: record.session.as_deref(),
+            diffed_from: record.diffed_from.as_deref(),
+            reviewer,
+        });
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct Reviewer<'a> {
+    pub job: jobs::JobId,
+    pub workspace: &'a Path,
+    pub submit_command: &'a [String],
+    pub transcript: &'a Transcript,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct ReviewEnded<'a> {
+    pub unit: tracker::UnitId,
+    pub attempt: u32,
+    pub effect: i64,
+    pub reviewed: &'a Reviewed,
+    pub session: Option<&'a str>,
+    pub diffed_from: Option<&'a str>,
+    pub reviewer: Option<Reviewer<'a>>,
+}
+
+pub fn log_review_ended(ended: &ReviewEnded<'_>) {
+    let reviewer = ended.reviewer;
+    let transcript = reviewer.map(|reviewer| reviewer.transcript);
+    tracing::info!(
+        name: "review.ended",
+        unit = ended.unit.0,
+        attempt = ended.attempt,
+        effect = ended.effect,
+        reviewed = ended.reviewed.name(),
+        job = reviewer.map(|reviewer| reviewer.job.0),
+        session = ended.session,
+        diffed_from = ended.diffed_from,
+        workspace = reviewer.map(|reviewer| reviewer.workspace.display().to_string()),
+        submit = reviewer.map(|reviewer| shell_join(reviewer.submit_command)),
+        cost_micro_usd = transcript.and_then(|transcript| transcript.cost_micro_usd),
+        turns = transcript.and_then(|transcript| transcript.turns),
+        duration_ms = transcript.and_then(|transcript| transcript.duration_ms),
+        tool_calls = transcript.map(|transcript| transcript.tools.len()),
+        "review.ended"
+    );
+    let Some(reviewer) = reviewer else {
+        return;
+    };
+    for (n, tool) in reviewer.transcript.tools.iter().enumerate() {
+        tracing::debug!(
+            name: "review.tool",
+            unit = ended.unit.0,
+            attempt = ended.attempt,
+            job = reviewer.job.0,
+            n,
+            tool = tool.name,
+            input = tool.input,
+            "review.tool"
         );
     }
 }

@@ -29,9 +29,33 @@ struct Session {
     run: usize,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Step {
+    Session,
+    Review,
+}
+
+impl Step {
+    pub fn tool_event(self) -> &'static str {
+        match self {
+            Step::Session => TOOL_EVENT,
+            Step::Review => REVIEW_TOOL_EVENT,
+        }
+    }
+
+    pub fn ended_event(self) -> &'static str {
+        match self {
+            Step::Session => SESSION_EVENT,
+            Step::Review => REVIEW_EVENT,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LoggedCall {
     pub session: SessionKey,
+    pub step: Step,
     pub n: i64,
     pub tool: String,
     pub input: String,
@@ -76,11 +100,13 @@ pub struct Recurring {
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct KindReport {
     pub kind: String,
+    pub step: Step,
     pub sessions: usize,
     pub calls: usize,
     pub calls_per_session: Spread,
     pub by_tool: Vec<ToolShare>,
-    pub before_first_edit: BeforeFirstEdit,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub before_first_edit: Option<BeforeFirstEdit>,
     pub commands: Vec<Recurring>,
     pub inline_scripts: Vec<Recurring>,
     pub reads: Vec<Recurring>,
@@ -184,6 +210,8 @@ fn relative(path: &str, workspace: Option<&Path>) -> String {
         .unwrap_or(stripped)
 }
 
+type SessionCalls<'a> = (Session, Vec<&'a LoggedCall>);
+
 pub fn tools_report(sources: &Sources, kind: Option<&str>, top: usize) -> ToolsReport {
     let mut sessions: BTreeMap<Session, Vec<&LoggedCall>> = BTreeMap::new();
     let mut last: HashMap<SessionKey, (usize, i64)> = HashMap::new();
@@ -202,7 +230,7 @@ pub fn tools_report(sources: &Sources, kind: Option<&str>, top: usize) -> ToolsR
             .or_default()
             .push(call);
     }
-    let mut by_kind: BTreeMap<String, Vec<(Session, Vec<&LoggedCall>)>> = BTreeMap::new();
+    let mut by_kind: BTreeMap<(String, Step), Vec<SessionCalls<'_>>> = BTreeMap::new();
     for (session, calls) in sessions {
         let session_kind = sources
             .kinds
@@ -212,22 +240,24 @@ pub fn tools_report(sources: &Sources, kind: Option<&str>, top: usize) -> ToolsR
         if kind.is_some_and(|wanted| wanted != session_kind) {
             continue;
         }
+        let step = calls.first().map_or(Step::Session, |call| call.step);
         by_kind
-            .entry(session_kind)
+            .entry((session_kind, step))
             .or_default()
             .push((session, calls));
     }
     ToolsReport {
         kinds: by_kind
             .into_iter()
-            .map(|(kind, sessions)| kind_report(kind, &sessions, sources, top))
+            .map(|((kind, step), sessions)| kind_report(kind, step, &sessions, sources, top))
             .collect(),
     }
 }
 
 fn kind_report(
     kind: String,
-    sessions: &[(Session, Vec<&LoggedCall>)],
+    step: Step,
+    sessions: &[SessionCalls<'_>],
     sources: &Sources,
     top: usize,
 ) -> KindReport {
@@ -334,6 +364,7 @@ fn kind_report(
     by_tool.sort_by(|a, b| b.calls.cmp(&a.calls).then(a.tool.cmp(&b.tool)));
     KindReport {
         kind,
+        step,
         sessions: sessions.len(),
         calls,
         calls_per_session: spread(
@@ -343,11 +374,11 @@ fn kind_report(
                 .collect(),
         ),
         by_tool,
-        before_first_edit: BeforeFirstEdit {
+        before_first_edit: (step == Step::Session).then(|| BeforeFirstEdit {
             calls: spread(before_calls),
             share: spread(before_shares),
             sessions_without_an_edit: without_edit,
-        },
+        }),
         commands: commands.ranked(top),
         inline_scripts: scripts.ranked(top),
         reads: reads.ranked(top),
@@ -356,6 +387,8 @@ fn kind_report(
 
 pub const TOOL_EVENT: &str = "session.tool";
 pub const SESSION_EVENT: &str = "session.ended";
+pub const REVIEW_TOOL_EVENT: &str = "review.tool";
+pub const REVIEW_EVENT: &str = "review.ended";
 
 fn integer(fields: &Value, name: &str) -> Option<i64> {
     match &fields[name] {
@@ -395,41 +428,45 @@ pub fn load(
         limit: u32::MAX,
         ..logdb::Filter::default()
     };
-    let calls: Vec<LoggedCall> = reader
-        .events(&named(TOOL_EVENT, since_micros))?
-        .into_iter()
-        .filter_map(|row| {
-            Some(LoggedCall {
-                session: session_of(&row.fields)?,
-                n: integer(&row.fields, "n")?,
-                tool: text(&row.fields, "tool"),
-                input: text(&row.fields, "input"),
-            })
-        })
-        .collect();
-    let mut workspaces: HashMap<SessionKey, PathBuf> = calls
-        .iter()
-        .filter_map(|call| {
-            let attempt = u32::try_from(call.session.attempt).ok()?;
-            Some((
-                call.session,
-                lane::work_tree(state_dir, tracker::UnitId(call.session.unit), attempt),
-            ))
-        })
-        .collect();
+    let mut calls: Vec<LoggedCall> = Vec::new();
+    let mut workspaces: HashMap<SessionKey, PathBuf> = HashMap::new();
     let mut submit_commands = HashMap::new();
-    for row in reader.events(&named(SESSION_EVENT, None))? {
-        let Some(session) = session_of(&row.fields) else {
+    for step in [Step::Session, Step::Review] {
+        calls.extend(
+            reader
+                .events(&named(step.tool_event(), since_micros))?
+                .into_iter()
+                .filter_map(|row| {
+                    Some(LoggedCall {
+                        session: session_of(&row.fields)?,
+                        step,
+                        n: integer(&row.fields, "n")?,
+                        tool: text(&row.fields, "tool"),
+                        input: text(&row.fields, "input"),
+                    })
+                }),
+        );
+        for row in reader.events(&named(step.ended_event(), None))? {
+            let Some(session) = session_of(&row.fields) else {
+                continue;
+            };
+            let workspace = text(&row.fields, "workspace");
+            if !workspace.is_empty() {
+                workspaces.insert(session, PathBuf::from(workspace));
+            }
+            let submit = text(&row.fields, "submit");
+            if !submit.is_empty() {
+                submit_commands.insert(session, submit);
+            }
+        }
+    }
+    for call in &calls {
+        let Ok(attempt) = u32::try_from(call.session.attempt) else {
             continue;
         };
-        let workspace = text(&row.fields, "workspace");
-        if !workspace.is_empty() {
-            workspaces.insert(session, PathBuf::from(workspace));
-        }
-        let submit = text(&row.fields, "submit");
-        if !submit.is_empty() {
-            submit_commands.insert(session, submit);
-        }
+        workspaces.entry(call.session).or_insert_with(|| {
+            lane::work_tree(state_dir, tracker::UnitId(call.session.unit), attempt)
+        });
     }
     let kinds = if state_attached {
         reader
@@ -512,7 +549,6 @@ impl Render for ToolsReport {
 
 impl KindReport {
     fn human(&self) -> String {
-        let before = &self.before_first_edit;
         let mut tools = vec![vec![
             String::from("TOOL"),
             String::from("CALLS"),
@@ -525,23 +561,28 @@ impl KindReport {
                 percent(tool.share),
             ]);
         }
-        [
-            format!(
-                "kind {}: {} sessions, {} tool calls, per session median {}, p90 {}",
-                self.kind,
-                self.sessions,
-                self.calls,
-                number(self.calls_per_session.median),
-                number(self.calls_per_session.p90)
-            ),
-            format!(
+        let (named, who) = match self.step {
+            Step::Session => (format!("kind {}", self.kind), "session"),
+            Step::Review => (format!("reviews of kind {}", self.kind), "review"),
+        };
+        let mut sections = vec![format!(
+            "{named}: {} {who}s, {} tool calls, per {who} median {}, p90 {}",
+            self.sessions,
+            self.calls,
+            number(self.calls_per_session.median),
+            number(self.calls_per_session.p90)
+        )];
+        if let Some(before) = &self.before_first_edit {
+            sections.push(format!(
                 "calls before the first edit: median {} ({} of the session), p90 {} ({}); sessions without an edit: {}",
                 number(before.calls.median),
                 percent(before.share.median),
                 number(before.calls.p90),
                 percent(before.share.p90),
                 before.sessions_without_an_edit
-            ),
+            ));
+        }
+        sections.extend([
             table(&tools),
             recurring_table("recurring commands", "SHAPE", &self.commands, true),
             recurring_table(
@@ -551,8 +592,8 @@ impl KindReport {
                 true,
             ),
             recurring_table("recurring reads", "PATH", &self.reads, false),
-        ]
-        .join("\n\n")
+        ]);
+        sections.join("\n\n")
     }
 }
 

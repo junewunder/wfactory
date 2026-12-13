@@ -98,7 +98,8 @@ pub use crate::pull_request::{
 };
 pub use crate::review::{
     DIFF_IN_PROMPT_MAX, NOT_AT_THE_CANDIDATE, REVIEW_DIFF, REVIEW_FOOTER, REVIEW_TOOLS_FOOTER,
-    REVIEWS_DIR, ReviewAsk, Reviewed, change_section, review_prompt,
+    REVIEWS_DIR, ReviewAsk, ReviewEnded, Reviewed, Reviewer, change_section, log_review_ended,
+    review_prompt,
 };
 pub use crate::run::{LEFT_WORK_NOT_COMMITTED, Settle, Settled, run, settle_of};
 pub use crate::script::Script;

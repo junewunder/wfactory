@@ -263,6 +263,12 @@ impl Cx<'_> {
                         "it had submitted and kept running for {:#}",
                         self.settings.submit_grace
                     );
+                    crate::submit::act_on_submission(
+                        self.store.sql(),
+                        (self.unit.id, self.attempt, watch.effect),
+                        crate::submit::ActedOn::GraceStop,
+                    )
+                    .map_err(Error::from)?;
                     Jobs::new(self.store, self.os)
                         .stop(id, LANE_ACTOR, &note, now)
                         .map_err(Error::from)?;
