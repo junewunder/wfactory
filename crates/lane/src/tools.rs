@@ -361,7 +361,16 @@ impl SessionScope {
                     run: last_run + 1,
                 };
                 let own_tree = match &check.keyed {
-                    Some(keyed) => Some(self.keyed_tree(runner, &tag, keyed)?),
+                    Some(keyed) => {
+                        if let Some(still) = runs_not_ended(runner, &prefix, budget)? {
+                            let answer = running(runner, check, &still, unanswered)?;
+                            let answer = self.answered(answer, unanswered);
+                            unanswered.open.remove(&still.id);
+                            unanswered.ran.remove(&still.id);
+                            return Ok(answer);
+                        }
+                        Some(self.keyed_tree(runner, &tag, keyed)?)
+                    }
                     None => None,
                 };
                 match self.start_run(
@@ -562,27 +571,76 @@ fn follow(
         }
         let left = budget.left(clock);
         if left.is_zero() {
-            return Ok(CheckRun::Running {
-                check: check.name.clone(),
-                job: job.id,
-                since: job.launched_at,
-                ran,
-                time_limit: check.time_limit,
-                output_tail: output_tail(&job.spec.output)?,
-            });
+            return running(runner, check, &job, unanswered);
         }
         runner.clock.sleep(runner.poll.min(left));
     }
 }
 
+fn running(
+    runner: &CheckRunner<'_>,
+    check: &RunCheck,
+    job: &Job,
+    unanswered: &mut Unanswered,
+) -> Result<CheckRun, Error> {
+    let clock = runner.clock;
+    let ran = unanswered
+        .ran
+        .entry(job.id)
+        .or_insert_with(|| Stopwatch::since(clock, job.launched_at))
+        .elapsed(clock);
+    Ok(CheckRun::Running {
+        check: check.name.clone(),
+        job: job.id,
+        since: job.launched_at,
+        ran,
+        time_limit: check.time_limit,
+        output_tail: output_tail(&job.spec.output)?,
+    })
+}
+
+fn runs_not_ended(
+    runner: &mut CheckRunner<'_>,
+    prefix: &str,
+    budget: Budget,
+) -> Result<Option<Job>, Error> {
+    loop {
+        let mut not_ended = None;
+        for job in runner.jobs().tagged_from(prefix)? {
+            if job.state.is_final() {
+                continue;
+            }
+            let now = runner.clock.now();
+            let job = runner.jobs().observe(job.id, now)?;
+            if !job.state.is_final() {
+                not_ended = Some(job);
+            }
+        }
+        let Some(job) = not_ended else {
+            return Ok(None);
+        };
+        let left = budget.left(runner.clock);
+        if left.is_zero() {
+            return Ok(Some(job));
+        }
+        runner.clock.sleep(runner.poll.min(left));
+    }
+}
+
+pub(crate) const SESSION_PLACE: &str = "session-";
+
 fn session_place(state_dir: &Path, tag: &CheckRunTag) -> KeyedPlace {
     KeyedPlace::of(
         state_dir,
         &format!(
-            "session-t{}.a{}.e{}.c{}",
-            tag.unit, tag.attempt, tag.effect, tag.check
+            "{SESSION_PLACE}{}",
+            CheckRunTag::of_check(tag.unit, tag.attempt, tag.effect, tag.check)
         ),
     )
+}
+
+pub(crate) fn session_place_of(name: &str) -> Option<CheckRunTag> {
+    CheckRunTag::parse(&format!("{}0", name.strip_prefix(SESSION_PLACE)?))
 }
 
 fn ended(runner: &mut CheckRunner<'_>, check: &RunCheck, job: &Job) -> Result<CheckRun, Error> {

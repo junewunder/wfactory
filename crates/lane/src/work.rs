@@ -10,13 +10,14 @@ use store::Store;
 use tracker::{Claim, LaneWaits, Resume, Tracker, Unit, UnitId, Wait, WaitsOn};
 
 use crate::git::Git;
+use crate::keyed::KEYED_DIR;
 use crate::lander::delete_ref;
 use crate::run::{Settled, run};
 use crate::session::left_work_message;
 use crate::session_jobs::kept_by_waits_anywhere;
 use crate::start::{stop_started_jobs_past_their_limit, stopped_unless_moved_on};
 use crate::take::{LaneKind, Take, TakeFailed, Took};
-use crate::tools::SESSION_ENDED;
+use crate::tools::{SESSION_ENDED, session_place_of};
 use crate::usage::{Pause, USAGE_RECHECK, read_usage};
 use crate::workspace::{hold_trees, holders, is_work_tree_root, remove_work_tree};
 use crate::{
@@ -301,6 +302,35 @@ pub fn tidy(setup: &mut Setup<'_>) -> Result<Tidied, Error> {
                 .or_else(|| SessionJobTag::parse(tag).map(|job| (job.unit, job.attempt)))
         })
         .collect();
+    let running_in_places: BTreeSet<String> = jobs
+        .list(None)?
+        .into_iter()
+        .filter(|job| !job.state.is_final())
+        .filter_map(|job| CheckRunTag::parse(job.tag.as_deref()?))
+        .map(|run| CheckRunTag::of_check(run.unit, run.attempt, run.effect, run.check))
+        .collect();
+    drop(jobs);
+    for (run, path) in session_places(&setup.state_dir)? {
+        let prefix = CheckRunTag::of_check(run.unit, run.attempt, run.effect, run.check);
+        let open = live(&units, run.unit, run.attempt) && open_sessions.contains(&run.effect);
+        if open || running_in_places.contains(&prefix) {
+            continue;
+        }
+        std::fs::remove_dir_all(&path).map_err(|source| Error::Io {
+            what: "remove",
+            path: path.clone(),
+            source,
+        })?;
+        tracing::info!(
+            name: "tidy.removed",
+            unit = run.unit.0,
+            attempt = run.attempt,
+            effect = run.effect,
+            path = %path.display(),
+            "tidy.removed"
+        );
+        tidied.removed.push(path);
+    }
     let git = Git {
         limit: setup.settings.git_limit,
     };
@@ -444,6 +474,34 @@ fn open_sessions(store: &Store) -> Result<BTreeSet<i64>, Error> {
         .prepare("SELECT id FROM effect WHERE kind IN ('session', 'review') AND result IS NULL")?
         .query_map([], |row| row.get(0))?
         .collect::<Result<_, _>>()?)
+}
+
+fn session_places(state_dir: &Path) -> Result<Vec<(CheckRunTag, PathBuf)>, Error> {
+    let dir = state_dir.join(KEYED_DIR);
+    let entries = match std::fs::read_dir(&dir) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(source) => {
+            return Err(Error::Io {
+                what: "read",
+                path: dir,
+                source,
+            });
+        }
+    };
+    let mut found = Vec::new();
+    for entry in entries {
+        let entry = entry.map_err(|source| Error::Io {
+            what: "read",
+            path: dir.clone(),
+            source,
+        })?;
+        if let Some(run) = entry.file_name().to_str().and_then(session_place_of) {
+            found.push((run, entry.path()));
+        }
+    }
+    found.sort_by(|left, right| left.1.cmp(&right.1));
+    Ok(found)
 }
 
 fn trees_in(dir: &Path) -> Result<Vec<(UnitId, u32, PathBuf)>, Error> {

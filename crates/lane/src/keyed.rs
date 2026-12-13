@@ -493,6 +493,13 @@ impl Cx<'_> {
                         ..CheckRecord::of(check, tree, Judged::Pass, Some(keying.key))
                     });
                 }
+                let own_tree =
+                    std::path::absolute(keying.place.tree()).map_err(|source| Error::Io {
+                        what: "resolve",
+                        path: keying.place.tree(),
+                        source,
+                    })?;
+                self.wait_out_jobs_in(&own_tree)?;
                 let dir = keying.place.check_out(
                     &self.git(),
                     &self.repo.root,

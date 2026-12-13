@@ -1,0 +1,347 @@
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
+mod support;
+
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+
+use jiff::SignedDuration;
+use lane::{CheckRun, CheckRunner, Cx, Judged, Keyed, RunAsk, RunCheck, SessionScope, Unanswered};
+use os::{JobSpec, Observed};
+use store::Store;
+use support::{Harness, exited, run_check, starts_of};
+use tracker::Claim;
+
+const READS_TXT: &str = "reads-txt";
+
+type Seen<T> = Arc<Mutex<Vec<T>>>;
+
+fn keyed(name: &str, command: &str, reads: &[&str]) -> RunCheck {
+    RunCheck {
+        keyed: Some(Keyed::reads(reads.iter().copied()).unwrap()),
+        ..run_check(name, command)
+    }
+}
+
+fn files_in(dir: &Path) -> Vec<String> {
+    let mut found = Vec::new();
+    let mut left = vec![dir.to_path_buf()];
+    while let Some(at) = left.pop() {
+        for entry in std::fs::read_dir(&at).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                left.push(path);
+            } else {
+                found.push(
+                    path.strip_prefix(dir)
+                        .unwrap()
+                        .to_string_lossy()
+                        .into_owned(),
+                );
+            }
+        }
+    }
+    found.sort();
+    found
+}
+
+fn path_only() -> BTreeMap<String, String> {
+    BTreeMap::from([(String::from("PATH"), String::from("/usr/bin"))])
+}
+
+struct Session {
+    claim: Claim,
+    workspace: PathBuf,
+    effect: i64,
+}
+
+fn open_session(harness: &Harness, may_run: Vec<RunCheck>) -> Session {
+    let claim = harness.claim("fix the greeting");
+    let mut store = harness.store();
+    let workspace = {
+        let mut setup = harness.setup(&mut store, &harness.worker);
+        let mut cx = Cx::new(&mut setup, &claim);
+        cx.workspace().unwrap().path
+    };
+    let ask = lane::Ask {
+        may_run,
+        ..support::ask("fix it")
+    };
+    let sql = harness.sql();
+    sql.execute(
+        "INSERT INTO effect (unit, attempt, seq, kind, input, started_at)
+         SELECT ?1, ?2, COALESCE(MAX(seq) + 1, 0), 'session', ?3, 0 FROM effect WHERE unit = ?1 AND attempt = ?2",
+        rusqlite::params![claim.unit.id.0, claim.attempt, serde_json::to_string(&ask).unwrap()],
+    )
+    .unwrap();
+    Session {
+        claim,
+        workspace,
+        effect: sql.last_insert_rowid(),
+    }
+}
+
+fn end_session(harness: &Harness, session: &Session) {
+    harness
+        .sql()
+        .execute(
+            "UPDATE effect SET result = '{}', ended_at = 0 WHERE id = ?1",
+            [session.effect],
+        )
+        .unwrap();
+}
+
+fn scope(harness: &Harness, store: &Store, session: &Session) -> SessionScope {
+    lane::session_scope(
+        store,
+        &harness.state_dir,
+        session.claim.unit.id,
+        session.claim.attempt,
+        session.effect,
+    )
+    .unwrap()
+}
+
+struct Asked<'a> {
+    check: &'a str,
+    wait: SignedDuration,
+    restart: bool,
+    prepare: Option<lane::Prepare>,
+}
+
+impl Asked<'_> {
+    fn of(check: &str) -> Asked<'_> {
+        Asked {
+            check,
+            wait: SignedDuration::from_secs(60),
+            restart: false,
+            prepare: None,
+        }
+    }
+}
+
+fn run(
+    harness: &Harness,
+    session: &Session,
+    asked: &Asked<'_>,
+    unanswered: &mut Unanswered,
+) -> CheckRun {
+    let mut store = harness.store();
+    let scope = scope(harness, &store, session);
+    let env = path_only();
+    let mut runner = CheckRunner {
+        store: &mut store,
+        os: &*harness.os,
+        clock: &*harness.clock,
+        state_dir: &harness.state_dir,
+        passed_env: &env,
+        memory_reserve: 0,
+        machine_file: None,
+        stop_timeout: std::time::Duration::from_secs(10),
+        poll: SignedDuration::from_secs(1),
+        room_poll: SignedDuration::from_secs(1),
+        prepare: asked.prepare,
+    };
+    scope
+        .run_check(
+            &mut runner,
+            &RunAsk {
+                check: String::from(asked.check),
+                wait: asked.wait,
+                restart: asked.restart,
+            },
+            unanswered,
+        )
+        .unwrap()
+}
+
+fn passed(answer: &CheckRun) -> bool {
+    matches!(
+        answer,
+        CheckRun::Ended {
+            judged: Judged::Pass,
+            ..
+        }
+    )
+}
+
+fn session_places(harness: &Harness) -> Vec<String> {
+    let Ok(entries) = std::fs::read_dir(harness.state_dir.join(lane::KEYED_DIR)) else {
+        return Vec::new();
+    };
+    let mut names: Vec<String> = entries
+        .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+        .filter(|name| name.starts_with("session-"))
+        .collect();
+    names.sort();
+    names
+}
+
+#[test]
+fn a_sessions_keyed_check_runs_in_a_tree_of_its_work_tree_as_it_stands_and_writes_no_step() {
+    let harness = Harness::new();
+    let seen: Seen<(PathBuf, Vec<String>, String)> = Arc::default();
+    let kept = seen.clone();
+    harness.check_does(READS_TXT, move |spec: &JobSpec| {
+        kept.lock().unwrap().push((
+            spec.dir.clone(),
+            files_in(&spec.dir),
+            std::fs::read_to_string(spec.dir.join("greeting.txt")).unwrap(),
+        ));
+        vec![exited(0)]
+    });
+    let session = open_session(&harness, vec![keyed("text", READS_TXT, &["*.txt"])]);
+    std::fs::write(session.workspace.join("greeting.txt"), "not committed").unwrap();
+    std::fs::write(session.workspace.join("new.txt"), "untracked").unwrap();
+    std::fs::write(session.workspace.join(".gitignore"), "ignored.txt\n").unwrap();
+    std::fs::write(session.workspace.join("ignored.txt"), "ignored").unwrap();
+    let steps = || -> i64 {
+        harness
+            .sql()
+            .query_row("SELECT count(*) FROM effect", [], |row| row.get(0))
+            .unwrap()
+    };
+    let steps_before = steps();
+    let answer = run(
+        &harness,
+        &session,
+        &Asked::of("text"),
+        &mut Unanswered::new(),
+    );
+    assert!(passed(&answer), "{answer:?}");
+    let seen = seen.lock().unwrap();
+    let (dir, files, greeting) = &seen[0];
+    assert_eq!(
+        files,
+        &[String::from("greeting.txt"), String::from("new.txt")]
+    );
+    assert_eq!(greeting, "not committed");
+    assert!(dir.starts_with(harness.state_dir.join(lane::KEYED_DIR)));
+    assert!(
+        !dir.exists(),
+        "the tree is removed once the run is answered"
+    );
+    let spec = &starts_of(&harness, READS_TXT)[0];
+    assert!(!spec.env.contains_key(lane::WF_UNIT));
+    assert_eq!(steps(), steps_before);
+}
+
+fn marks_the_tree(tree: &lane::PrepareTree<'_>) -> Result<(), String> {
+    std::fs::write(
+        tree.tree.join("prepared.mark"),
+        tree.kept.to_string_lossy().as_bytes(),
+    )
+    .map_err(|error| error.to_string())
+}
+
+#[test]
+fn prepare_runs_on_a_sessions_keyed_tree_with_the_holders_kept_folder() {
+    let harness = Harness::new();
+    let seen: Seen<Option<String>> = Arc::default();
+    let kept = seen.clone();
+    harness.check_does(READS_TXT, move |spec: &JobSpec| {
+        kept.lock()
+            .unwrap()
+            .push(std::fs::read_to_string(spec.dir.join("prepared.mark")).ok());
+        vec![exited(0)]
+    });
+    let session = open_session(&harness, vec![keyed("text", READS_TXT, &["*.txt"])]);
+    let asked = Asked {
+        prepare: Some(marks_the_tree),
+        ..Asked::of("text")
+    };
+    let answer = run(&harness, &session, &asked, &mut Unanswered::new());
+    assert!(passed(&answer), "{answer:?}");
+    let kept_dir = std::path::absolute(lane::kept_dir(&harness.state_dir, "lane")).unwrap();
+    assert_eq!(
+        seen.lock().unwrap().clone(),
+        vec![Some(kept_dir.to_string_lossy().into_owned())]
+    );
+}
+
+#[test]
+fn a_restarted_keyed_run_check_makes_no_tree_while_the_run_it_stopped_has_not_ended() {
+    let harness = Harness::new();
+    harness.check_ends("slow", vec![Observed::Running { pid: 7 }]);
+    let session = open_session(&harness, vec![keyed("slow", "slow", &["*.txt"])]);
+    let mut unanswered = Unanswered::new();
+    let quick = Asked {
+        wait: SignedDuration::ZERO,
+        ..Asked::of("slow")
+    };
+    let first = run(&harness, &session, &quick, &mut unanswered);
+    let CheckRun::Running { job: first_job, .. } = first else {
+        panic!("{first:?}");
+    };
+    let tree = starts_of(&harness, "slow")[0].dir.clone();
+    std::fs::write(tree.join("still-here.mark"), "").unwrap();
+    let restart = Asked {
+        wait: SignedDuration::from_secs(5),
+        restart: true,
+        ..Asked::of("slow")
+    };
+    let answer = run(&harness, &session, &restart, &mut unanswered);
+    assert!(
+        matches!(answer, CheckRun::Running { job, .. } if job == first_job),
+        "{answer:?}"
+    );
+    assert_eq!(starts_of(&harness, "slow").len(), 1);
+    assert!(tree.join("still-here.mark").exists());
+    let again = run(&harness, &session, &quick, &mut Unanswered::new());
+    assert!(matches!(again, CheckRun::Running { job, .. } if job == first_job));
+    assert_eq!(starts_of(&harness, "slow").len(), 1);
+    harness
+        .os
+        .set(&starts_of(&harness, "slow")[0].name, exited(143));
+    let after = run(&harness, &session, &quick, &mut unanswered);
+    assert!(
+        matches!(after, CheckRun::Running { job, .. } if job != first_job),
+        "{after:?}"
+    );
+    assert_eq!(starts_of(&harness, "slow").len(), 2);
+    assert!(!tree.join("still-here.mark").exists());
+}
+
+#[test]
+fn a_sessions_keyed_folders_go_once_its_session_is_over_and_no_run_of_it_is_left() {
+    let harness = Harness::new();
+    harness.check_ends(READS_TXT, vec![exited(0)]);
+    harness.check_ends("slow", vec![Observed::Running { pid: 7 }]);
+    let session = open_session(
+        &harness,
+        vec![
+            keyed("text", READS_TXT, &["*.txt"]),
+            keyed("slow", "slow", &["*.txt"]),
+        ],
+    );
+    let mut unanswered = Unanswered::new();
+    assert!(passed(&run(
+        &harness,
+        &session,
+        &Asked::of("text"),
+        &mut unanswered
+    )));
+    let slow = Asked {
+        wait: SignedDuration::ZERO,
+        ..Asked::of("slow")
+    };
+    run(&harness, &session, &slow, &mut unanswered);
+    assert_eq!(session_places(&harness).len(), 2);
+    let tidy = || {
+        let mut store = harness.store();
+        lane::tidy(&mut harness.setup(&mut store, &harness.worker)).unwrap()
+    };
+    tidy();
+    assert_eq!(session_places(&harness).len(), 2, "the session is open");
+    end_session(&harness, &session);
+    tidy();
+    let left = session_places(&harness);
+    assert_eq!(left.len(), 1, "{left:?}");
+    assert!(left[0].ends_with(".c1.r"), "{left:?}");
+    harness
+        .os
+        .set(&starts_of(&harness, "slow")[0].name, exited(143));
+    tidy();
+    assert_eq!(session_places(&harness), Vec::<String>::new());
+}

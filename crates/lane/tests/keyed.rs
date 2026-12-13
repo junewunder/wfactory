@@ -477,108 +477,6 @@ fn prepare_runs_on_a_keyed_checks_tree_with_the_holders_kept_folder() {
     );
 }
 
-#[test]
-fn a_sessions_keyed_check_runs_in_a_tree_of_its_work_tree_as_it_stands_and_writes_no_step() {
-    let harness = Harness::new();
-    let seen: Seen<(PathBuf, Vec<String>, String)> = Arc::default();
-    let kept = seen.clone();
-    harness.check_does(READS_TXT, move |spec: &JobSpec| {
-        kept.lock().unwrap().push((
-            spec.dir.clone(),
-            files_in(&spec.dir),
-            std::fs::read_to_string(spec.dir.join("greeting.txt")).unwrap(),
-        ));
-        vec![exited(0)]
-    });
-    let claim = harness.claim("fix the greeting");
-    let mut store = harness.store();
-    let workspace = {
-        let mut setup = harness.setup(&mut store, &harness.worker);
-        let mut cx = Cx::new(&mut setup, &claim);
-        cx.workspace().unwrap()
-    };
-    std::fs::write(workspace.path.join("greeting.txt"), "not committed").unwrap();
-    std::fs::write(workspace.path.join("new.txt"), "untracked").unwrap();
-    std::fs::write(workspace.path.join(".gitignore"), "ignored.txt\n").unwrap();
-    std::fs::write(workspace.path.join("ignored.txt"), "ignored").unwrap();
-    let ask = lane::Ask {
-        may_run: vec![keyed("text", READS_TXT, &["*.txt"])],
-        ..support::ask("fix it")
-    };
-    let sql = harness.sql();
-    sql.execute(
-        "INSERT INTO effect (unit, attempt, seq, kind, input, started_at)
-         SELECT ?1, ?2, COALESCE(MAX(seq) + 1, 0), 'session', ?3, 0 FROM effect WHERE unit = ?1 AND attempt = ?2",
-        rusqlite::params![claim.unit.id.0, claim.attempt, serde_json::to_string(&ask).unwrap()],
-    )
-    .unwrap();
-    let effect = sql.last_insert_rowid();
-    let steps_before: i64 = sql
-        .query_row("SELECT count(*) FROM effect", [], |row| row.get(0))
-        .unwrap();
-    let scope = lane::session_scope(
-        &store,
-        &harness.state_dir,
-        claim.unit.id,
-        claim.attempt,
-        effect,
-    )
-    .unwrap();
-    let env = path_only();
-    let mut runner = lane::CheckRunner {
-        store: &mut store,
-        os: &*harness.os,
-        clock: &*harness.clock,
-        state_dir: &harness.state_dir,
-        passed_env: &env,
-        memory_reserve: 0,
-        machine_file: None,
-        stop_timeout: std::time::Duration::from_secs(10),
-        poll: SignedDuration::from_secs(1),
-        room_poll: SignedDuration::from_secs(1),
-        prepare: None,
-    };
-    let answer = scope
-        .run_check(
-            &mut runner,
-            &lane::RunAsk {
-                check: String::from("text"),
-                wait: SignedDuration::from_secs(60),
-                restart: false,
-            },
-            &mut lane::Unanswered::new(),
-        )
-        .unwrap();
-    assert!(
-        matches!(
-            answer,
-            lane::CheckRun::Ended {
-                judged: lane::Judged::Pass,
-                ..
-            }
-        ),
-        "{answer:?}"
-    );
-    let seen = seen.lock().unwrap();
-    let (dir, files, greeting) = &seen[0];
-    assert_eq!(
-        files,
-        &[String::from("greeting.txt"), String::from("new.txt")]
-    );
-    assert_eq!(greeting, "not committed");
-    assert!(dir.starts_with(harness.state_dir.join(lane::KEYED_DIR)));
-    assert!(
-        !dir.exists(),
-        "the tree is removed once the run is answered"
-    );
-    let spec = &starts_of(&harness, READS_TXT)[0];
-    assert!(!spec.env.contains_key(lane::WF_UNIT));
-    let steps_after: i64 = sql
-        .query_row("SELECT count(*) FROM effect", [], |row| row.get(0))
-        .unwrap();
-    assert_eq!(steps_after, steps_before);
-}
-
 fn time_of(path: &Path) -> jiff::Timestamp {
     jiff::Timestamp::try_from(std::fs::symlink_metadata(path).unwrap().modified().unwrap()).unwrap()
 }
@@ -715,4 +613,73 @@ fn a_file_another_check_of_the_holder_selects_keeps_its_time_across_a_run_that_d
     assert_eq!(seen.len(), 2);
     assert_eq!(seen[0], seen[1]);
     assert_eq!(starts_of(&harness, "greeting-only").len(), 1);
+}
+
+#[test]
+fn a_keyed_check_makes_no_tree_while_a_job_that_ran_in_the_holders_tree_has_not_ended() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let harness = Harness::new();
+    harness.check_ends("left-running", vec![os::Observed::Running { pid: 9 }]);
+    let tree = std::path::absolute(
+        harness
+            .state_dir
+            .join(lane::KEYED_DIR)
+            .join("lane")
+            .join(lane::KEYED_TREE),
+    )
+    .unwrap();
+    std::fs::create_dir_all(&tree).unwrap();
+    let left = jobs::Jobs::new(&mut harness.store(), &*harness.os)
+        .launch(
+            &jobs::Request {
+                command: vec![String::from("left-running")],
+                dir: tree.clone(),
+                env: BTreeMap::new(),
+                output_dir: harness.state_dir.join(lane::JOBS_DIR),
+                memory_max: None,
+                memory_needed: None,
+                slots: Vec::new(),
+                stop_timeout: std::time::Duration::from_secs(10),
+                time_limit: None,
+                tag: None,
+            },
+            "test",
+            lane::Clock::now(&*harness.clock),
+        )
+        .unwrap();
+    let ended = Arc::new(AtomicBool::new(false));
+    let sleeps = Arc::new(std::sync::atomic::AtomicU32::new(0));
+    let (os, name, marked) = (harness.os.clone(), left.name.clone(), ended.clone());
+    let session_done = Arc::new(AtomicBool::new(false));
+    let done = session_done.clone();
+    harness.clock.on_sleep(move |_| {
+        if done.load(Ordering::SeqCst) && sleeps.fetch_add(1, Ordering::SeqCst) == 3 {
+            marked.store(true, Ordering::SeqCst);
+            os.set(&name, exited(143));
+        }
+    });
+    let seen_ended = Arc::new(AtomicBool::new(false));
+    let (seen, marked) = (seen_ended.clone(), ended.clone());
+    harness.check_does("greeting-tests", move |_| {
+        seen.store(marked.load(Ordering::SeqCst), Ordering::SeqCst);
+        vec![exited(0)]
+    });
+    let claim = harness.claim("fix the greeting");
+    harness.plan(SessionPlan::done("hello, world"));
+    let mut store = harness.store();
+    let mut setup = harness.setup(&mut store, &harness.worker);
+    let mut cx = Cx::new(&mut setup, &claim);
+    let workspace = cx.workspace().unwrap();
+    let Said::Done { candidate, .. } = cx.session(&workspace, &support::ask("fix")).unwrap() else {
+        panic!("not done");
+    };
+    session_done.store(true, Ordering::SeqCst);
+    let verdict = cx
+        .check(&workspace, &candidate, &[Check::Run(greeting_keyed())])
+        .unwrap();
+    assert!(matches!(verdict, Verdict::Pass(_)), "{verdict:?}");
+    assert!(
+        seen_ended.load(Ordering::SeqCst),
+        "the check started before the job left in its tree had ended"
+    );
 }
