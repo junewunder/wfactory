@@ -308,7 +308,7 @@ A results table beside the step rows would be a second copy of each verdict. The
 
 ## A failed landing check is asked of the branch before the work is refused
 
-A refusal is the lander's verdict on good work and must never be spent on a fault in the branch (wfactory 1, lesson 45). So the lander reads that check, by name and command, at the tip the candidate was rebased onto, running it there when no verdict exists. Passing there, the work is refused. Failing there, the candidate is put back marked with that tip, counted nowhere, not even toward the queue cap, so the fix is still claimed; it waits until the tip moves. The mark is a column, not a state: whether the tip moved is read from the remote. Both answers are journaled, so a crash replays to the same decision.
+A refusal is the lander's verdict on good work and must never be spent on a fault in the branch (wfactory 1, lesson 45). So the lander reads that check at the tip the candidate was rebased onto, by name and command or by key, running it there, builds first, when no verdict exists. Passing there, the work is refused. Failing there, the candidate is put back marked with that tip, counted nowhere, not even toward the queue cap, so the fix is still claimed; it waits until the tip moves. The mark is a column, not a state: whether the tip moved is read from the remote. Both answers are journaled, so a crash replays to the same decision.
 
 ## A unit of work has jobs; systemd's unit is a service
 
@@ -752,15 +752,11 @@ Entries pile up as commits move on, and one no step has built or taken for a whi
 
 ## A step that uses builds takes each missing one first as a step of its own, unless a pass under its key is reused
 
-A check's key holds the names and keys of its builds, so a pass is found with nothing built, and a reused pass builds nothing. Otherwise each used build is a `"build"` step, a hit included, before the check's own, and one that fails or gives no verdict is the check's verdict, named. Whether a replay builds or reuses is read from its journal, never asked again, because a pass or an entry another lane wrote since would change the steps taken. A cycle, or two builds of one name, is refused when the `Keyed` is made and when it runs.
+A check's key holds the names and keys of its builds, so a pass is found with nothing built, and a reused pass builds nothing. Otherwise each used build is a `"build"` step, a hit included, before the check's own, and one that fails or gives no verdict is the check's verdict, named, journaled as its check step under its key so check runs show it. Whether a replay builds or reuses is read from its journal, never asked again, because a pass or an entry another lane wrote since would change the steps taken. A cycle, or two builds of one name, is refused when the `Keyed` is made and when it runs.
 
 ## A used build's files are copied in beside the selected files, and a path both hold is refused
 
 Only the builds a step names are placed: a build's own inputs are what it was keyed on, not what the step reads. Copies land after the selected files and before `prepare`, so `prepare` sees the tree the command sees. A kept path that a selected file or another build's kept file holds gives no verdict and names both, since overwriting either would run on inputs the key does not describe. Placed files take their times from the kept folder's record with the build's key standing for their content, so they keep a time while the key does.
-
-## The lander asks about a check that uses builds at the branch's tip by key alone
-
-At the tip the question is whether the branch already fails. A pass or fail under the key answers it; with neither, the lander blames the work rather than build there, since building at a tip only to answer that would cost a landing a build of its own. Cost: a branch broken in a way no unit ran yet is reported as the work's failure.
 
 ## `cx.place` copies a built entry into a work tree, and refuses a path git tracks or a file holds
 

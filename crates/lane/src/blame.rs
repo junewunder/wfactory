@@ -54,14 +54,6 @@ impl Cx<'_> {
                 exit: None,
                 why: String::new(),
             },
-            AtBase::Unknown
-                if run
-                    .keyed
-                    .as_ref()
-                    .is_some_and(|keyed| !keyed.used().is_empty()) =>
-            {
-                return Ok(Refusal::Failed(findings));
-            }
             AtBase::Unknown if let Some(keyed) = &run.keyed => {
                 self.check_in_own_tree(&Candidate::of(base.to_owned()), run, keyed)?
                     .judged

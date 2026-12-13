@@ -691,3 +691,177 @@ fn built_with(harness: &Harness, claim: &Claim, build: &Build) -> Built {
     };
     cx.build(&candidate, build).unwrap()
 }
+
+const MAKE_OTHER: &str = "make-other";
+const LAND_CHECK: &str = "land-check";
+
+fn other_build() -> Build {
+    Build {
+        name: String::from("other"),
+        command: vec![String::from(MAKE_OTHER)],
+        keyed: Keyed::reads(["other.txt"]).unwrap(),
+        ..out_build()
+    }
+}
+
+fn landing_uses_other() -> RunCheck {
+    RunCheck {
+        keyed: Some(
+            Keyed::reads(["greeting.txt"])
+                .unwrap()
+                .uses([other_build()])
+                .unwrap(),
+        ),
+        ..support::run_check("uses other", LAND_CHECK)
+    }
+}
+
+fn other_builds_unless_broken(harness: &Harness) {
+    harness.check_does(MAKE_OTHER, |spec: &JobSpec| {
+        if std::fs::read_to_string(spec.dir.join("other.txt")).is_ok_and(|other| other == "broken")
+        {
+            vec![exited(1)]
+        } else {
+            writes_out(&spec.dir, "built");
+            vec![exited(0)]
+        }
+    });
+}
+
+fn landed_on(harness: &Harness, claim: &Claim, clock: &dyn Clock) -> lane::Outcome {
+    let unit = harness.unit(claim);
+    let mut store = harness.store();
+    let mut setup = harness.setup_on(&mut store, &harness.worker, clock);
+    setup.passed_env = support::path_only();
+    let mut cx = Cx::new(&mut setup, claim);
+    match support::fix_and_gate(&mut cx, &unit).unwrap() {
+        Ok((workspace, checked)) => support::outcome_of_land(
+            cx.land(&workspace, checked, &[Check::Run(landing_uses_other())])
+                .unwrap(),
+        ),
+        Err(outcome) => outcome,
+    }
+}
+
+fn landing_onto(harness: &Harness, other: &str) -> Claim {
+    let claim = harness.claim("fix the greeting");
+    harness.plan(SessionPlan::done("hello, world"));
+    support::push_elsewhere(&harness.origin, "other.txt", other);
+    claim
+}
+
+fn handed_back_as(outcome: &lane::Outcome, refusal: &str) -> bool {
+    matches!(outcome, lane::Outcome::HandedBack { why } if why.starts_with(refusal))
+}
+
+#[test]
+fn a_tip_broken_only_through_a_build_a_landing_check_uses_is_the_branchs_fault_not_a_refusal() {
+    let harness = Harness::new();
+    other_builds_unless_broken(&harness);
+    harness.check_ends(LAND_CHECK, vec![exited(0)]);
+    let claim = landing_onto(&harness, "broken");
+    let outcome = landed_on(&harness, &claim, &*harness.clock);
+    assert!(handed_back_as(&outcome, "BranchBroken"), "{outcome:?}");
+    assert_eq!(
+        starts_of(&harness, MAKE_OTHER).len(),
+        2,
+        "the build was not taken at the tip"
+    );
+    assert!(starts_of(&harness, LAND_CHECK).is_empty());
+}
+
+#[test]
+fn a_tip_where_a_landing_check_passes_with_its_builds_refuses_the_work() {
+    let harness = Harness::new();
+    other_builds_unless_broken(&harness);
+    harness.check_does(LAND_CHECK, |spec: &JobSpec| match std::fs::read_to_string(
+        spec.dir.join("greeting.txt"),
+    )
+    .as_deref()
+    {
+        Ok("hello, world") => vec![exited(1)],
+        _ => vec![exited(0)],
+    });
+    let claim = landing_onto(&harness, "fine");
+    let outcome = landed_on(&harness, &claim, &*harness.clock);
+    assert!(handed_back_as(&outcome, "Failed"), "{outcome:?}");
+    assert_eq!(starts_of(&harness, LAND_CHECK).len(), 2);
+    assert_eq!(
+        starts_of(&harness, MAKE_OTHER).len(),
+        1,
+        "the tip's build is the work's, so it is a hit"
+    );
+}
+
+#[test]
+fn a_lander_killed_at_any_point_of_asking_the_tip_through_a_build_replays_to_the_same_decision() {
+    quiet_crashes();
+    let world = || {
+        let harness = Harness::new();
+        other_builds_unless_broken(&harness);
+        harness.check_ends(LAND_CHECK, vec![exited(0)]);
+        let claim = landing_onto(&harness, "broken");
+        (harness, claim)
+    };
+    let mut crashes = 0;
+    for at in 0.. {
+        let (harness, claim) = world();
+        let clock = PanicAt {
+            inner: harness.clock.clone(),
+            calls: AtomicU32::new(0),
+            at: Some(at),
+        };
+        let crashed = catch_unwind(AssertUnwindSafe(|| landed_on(&harness, &claim, &clock)));
+        if crashed.is_ok() {
+            break;
+        }
+        crashes += 1;
+        let outcome = landed_on(&harness, &claim, &*harness.clock);
+        assert!(
+            handed_back_as(&outcome, "BranchBroken"),
+            "killed at call {at}: {outcome:?}"
+        );
+        assert_eq!(
+            starts_of(&harness, MAKE_OTHER).len(),
+            2,
+            "killed at call {at}"
+        );
+    }
+    assert!(crashes > 0);
+}
+
+#[test]
+fn a_check_whose_build_failed_shows_in_the_check_runs_failing_at_that_commit_under_its_key_and_is_run_again()
+ {
+    let harness = Harness::new();
+    harness.check_ends(MAKE, vec![exited(2)]);
+    harness.check_ends(USE, vec![exited(0)]);
+    let first = unit(&harness, "first");
+    assert!(matches!(checked(&harness, &first), Verdict::Fail(_)));
+    assert_eq!(
+        kinds_of(&harness, &first),
+        ["workspace", "session", "build", "check"]
+    );
+    let runs: Vec<(String, String, Option<String>, String)> = harness
+        .sql()
+        .prepare(
+            "SELECT check_name, verdict, key, json_extract(effect.result, '$.why')
+             FROM check_run JOIN effect ON effect.id = check_run.effect",
+        )
+        .unwrap()
+        .query_map([], |row| {
+            Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
+        })
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap();
+    assert_eq!(runs.len(), 1, "{runs:?}");
+    let (check, verdict, key, why) = &runs[0];
+    assert_eq!((check.as_str(), verdict.as_str()), ("uses out", "fail"));
+    assert!(key.is_some(), "the failing check has no key");
+    assert!(why.contains("the build out it uses failed"), "{why}");
+    let second = unit(&harness, "second");
+    assert!(matches!(checked(&harness, &second), Verdict::Fail(_)));
+    assert_eq!(starts_of(&harness, MAKE).len(), 2, "a fail was reused");
+    assert!(starts_of(&harness, USE).is_empty());
+}
