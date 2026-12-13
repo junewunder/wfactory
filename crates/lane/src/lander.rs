@@ -102,7 +102,15 @@ pub struct LanderSettled {
 }
 
 impl LanderSettled {
+    pub fn recalled_while_settling(&self) -> bool {
+        !matches!(self.ended, Ok(Ok(_)) | Err(Stop::Recalled))
+            && matches!(&self.wrote, Ok(Some(unit)) if unit.state == machines::unit::State::Parked)
+    }
+
     pub fn outcome_name(&self) -> &'static str {
+        if self.recalled_while_settling() {
+            return "stopped";
+        }
         match &self.ended {
             Ok(Ok(_)) => "landed",
             Ok(Err(Refusal::BranchBroken { .. })) => "branch_broken",
@@ -115,10 +123,15 @@ impl LanderSettled {
     }
 
     pub fn note(&self) -> String {
-        match &self.ended {
+        let ended = match &self.ended {
             Ok(Ok(landed)) => format!("landed {}", landed.commit()),
             Ok(Err(refusal)) => refusal.describe(),
             Err(stop) => stop.to_string(),
+        };
+        if self.recalled_while_settling() {
+            tracker::recalled_while_settling(&ended)
+        } else {
+            ended
         }
     }
 }

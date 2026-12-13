@@ -565,6 +565,10 @@ impl<'store> Tracker<'store> {
         let max_refusals = self.max_refusals;
         let mut change = self.begin()?;
         let unit = fence_candidate(change.sql(), id, candidate)?;
+        if let Some(stopped) = stop_if_recalled(&mut change, &unit, note, now)? {
+            change.commit()?;
+            return Ok(stopped);
+        }
         let refusals = unit.refusals.saturating_add(1);
         change.sql().execute(
             "UPDATE candidate SET refusal = ?1 WHERE id = ?2",
@@ -598,7 +602,11 @@ impl<'store> Tracker<'store> {
     ) -> Result<Unit, Error> {
         let max_put_backs = self.max_put_backs;
         let mut change = self.begin()?;
-        fence_candidate(change.sql(), id, candidate)?;
+        let unit = fence_candidate(change.sql(), id, candidate)?;
+        if let Some(stopped) = stop_if_recalled(&mut change, &unit, note, now)? {
+            change.commit()?;
+            return Ok(stopped);
+        }
         let put_backs = load_candidate(change.sql(), candidate)?
             .put_backs
             .saturating_add(1);
@@ -637,7 +645,11 @@ impl<'store> Tracker<'store> {
         now: Timestamp,
     ) -> Result<Unit, Error> {
         let mut change = self.begin()?;
-        fence_candidate(change.sql(), id, candidate)?;
+        let unit = fence_candidate(change.sql(), id, candidate)?;
+        if let Some(stopped) = stop_if_recalled(&mut change, &unit, note, now)? {
+            change.commit()?;
+            return Ok(stopped);
+        }
         change.sql().execute(
             "UPDATE candidate SET broken_base = ?1 WHERE id = ?2",
             params![base, candidate.0],
@@ -970,6 +982,31 @@ fn fenced(tx: &Connection, id: UnitId, attempt: u32) -> Result<(Unit, String), E
             state: unit.state,
         }),
     }
+}
+
+pub fn recalled_while_settling(ended: &str) -> String {
+    format!("recalled before the landing settled, which then ended: {ended}")
+}
+
+fn stop_if_recalled(
+    change: &mut Change<'_>,
+    unit: &Unit,
+    ended: &str,
+    now: Timestamp,
+) -> Result<Option<Unit>, Error> {
+    if unit.state != State::Recalling {
+        return Ok(None);
+    }
+    apply(
+        change,
+        unit.id,
+        Event::Stop,
+        LANDER_ACTOR,
+        &recalled_while_settling(ended),
+        now,
+        Keeps::Nothing,
+    )
+    .map(Some)
 }
 
 fn apply(
