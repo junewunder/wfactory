@@ -365,6 +365,42 @@ impl<'store> Runs<'store> {
         }
         Ok(written)
     }
+
+    pub fn hand_back_for_another_build(
+        &mut self,
+        unit: UnitId,
+        attempt: u32,
+        why: &str,
+        build: &str,
+        now: Timestamp,
+    ) -> Result<bool, Error> {
+        let change = self.store.change()?;
+        let written = change.sql().execute(
+            "INSERT INTO attempt_not_counted (unit, attempt, why, at, build) VALUES (?1, ?2, ?3, ?4, ?5)
+             ON CONFLICT (unit, attempt) DO NOTHING",
+            params![unit.0, attempt, why, now.as_millisecond(), build],
+        )? == 1;
+        change.commit()?;
+        if written {
+            log_not_counted(unit, attempt, why);
+        }
+        Ok(written)
+    }
+}
+
+pub fn handed_back_by(
+    conn: &Connection,
+    unit: UnitId,
+    attempt: u32,
+) -> Result<Option<String>, Error> {
+    Ok(conn
+        .query_row(
+            "SELECT build FROM attempt_not_counted WHERE unit = ?1 AND attempt = ?2",
+            params![unit.0, attempt],
+            |row| row.get(0),
+        )
+        .optional()?
+        .flatten())
 }
 
 pub(crate) fn mark_not_counted(

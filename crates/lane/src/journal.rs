@@ -40,6 +40,27 @@ impl Row {
 
 pub const BUILD_NOT_NAMED: &str = "a build from before steps named the build that began them";
 
+#[derive(Debug, Clone)]
+pub(crate) struct HandedBack {
+    seq: u32,
+    began_by: String,
+    build: os::Build,
+    journal: String,
+    program: String,
+}
+
+impl HandedBack {
+    pub(crate) fn stop(&self) -> Stop {
+        Stop::FromAnotherBuild {
+            seq: self.seq,
+            began_by: self.began_by.clone(),
+            build: self.build.clone(),
+            journal: self.journal.clone(),
+            program: self.program.clone(),
+        }
+    }
+}
+
 impl Cx<'_> {
     pub(crate) fn step<T, F>(
         &mut self,
@@ -53,6 +74,9 @@ impl Cx<'_> {
     {
         if let Some(on) = &self.suspended {
             return Err(Stop::Suspended { on: on.clone() });
+        }
+        if let Some(back) = &self.handed_back {
+            return Err(back.stop());
         }
         let seq = self.next_seq;
         self.next_seq += 1;
@@ -118,6 +142,9 @@ impl Cx<'_> {
         if let Some(on) = &self.suspended {
             return Err(Stop::Suspended { on: on.clone() });
         }
+        if let Some(back) = &self.handed_back {
+            return Err(back.stop());
+        }
         let seq = self.next_seq;
         self.next_seq += 1;
         let input = serde_json::to_value(input).map_err(Error::from)?;
@@ -147,7 +174,7 @@ impl Cx<'_> {
                     attempt,
                     seq,
                     kind,
-                    build: &self.settings.build,
+                    build: &self.settings.build.build().map_err(Error::from)?,
                 },
                 &input,
                 now,
@@ -199,7 +226,8 @@ impl Cx<'_> {
             column: "input",
             value: row.input.clone(),
         })?;
-        let this_build = row.build.as_deref() == Some(self.settings.build.hex());
+        let build = self.settings.build.build().map_err(Error::from)?;
+        let this_build = row.build.as_deref() == Some(build.hex());
         if row.kind != kind || &recorded != input {
             let journal = format!("{} {}", row.kind, row.input);
             let program = format!("{kind} {input}");
@@ -210,7 +238,7 @@ impl Cx<'_> {
                     program,
                 }
             } else {
-                self.handed_back_by_another_build(seq, &row, journal, program)?
+                self.handed_back_by_another_build(seq, &row, build, journal, program)
             });
         }
         let Some(result) = row.result.as_deref() else {
@@ -229,7 +257,7 @@ impl Cx<'_> {
             Err(error) => {
                 let journal = format!("{} {} with the result {result}", row.kind, row.input);
                 let program = format!("a result it can read: {error}");
-                return Err(self.handed_back_by_another_build(seq, &row, journal, program)?);
+                return Err(self.handed_back_by_another_build(seq, &row, build, journal, program));
             }
         };
         tracing::debug!(
@@ -248,27 +276,20 @@ impl Cx<'_> {
         &mut self,
         seq: u32,
         row: &Row,
+        build: os::Build,
         journal: String,
         program: String,
-    ) -> Result<Stop, Stop> {
-        let stop = Stop::FromAnotherBuild {
+    ) -> Stop {
+        let back = HandedBack {
             seq,
             began_by: row.began_by(),
-            build: self.settings.build.clone(),
+            build,
             journal,
             program,
         };
-        if self.fence == crate::Fence::Claim {
-            tracker::Runs::new(self.store)
-                .do_not_count(
-                    self.unit.id,
-                    self.attempt,
-                    &stop.to_string(),
-                    self.clock.now(),
-                )
-                .map_err(Error::from)?;
-        }
-        Ok(stop)
+        let stop = back.stop();
+        self.handed_back = Some(back);
+        stop
     }
 
     fn find(&self, seq: u32) -> Result<Option<Row>, Error> {
@@ -303,7 +324,7 @@ impl Cx<'_> {
                 attempt,
                 seq,
                 kind,
-                build: &self.settings.build,
+                build: &self.settings.build.build().map_err(Error::from)?,
             },
             input,
             now,
@@ -361,6 +382,35 @@ fn insert_effect(
         ],
     )?;
     Ok(conn.last_insert_rowid())
+}
+
+pub(crate) fn read_journaled<T: DeserializeOwned>(
+    effect: i64,
+    column: &'static str,
+    text: &str,
+    began_by: Option<&str>,
+    this: &os::ThisBuild,
+) -> Result<Option<T>, Error> {
+    let error = match serde_json::from_str(text) {
+        Ok(value) => return Ok(Some(value)),
+        Err(error) => error,
+    };
+    if began_by == Some(this.build()?.hex()) {
+        return Err(Error::Corrupt {
+            effect,
+            column,
+            value: text.to_owned(),
+        });
+    }
+    tracing::warn!(
+        name: "step.unread_from_another_build",
+        effect,
+        column,
+        began_by,
+        why = %error,
+        "step.unread_from_another_build"
+    );
+    Ok(None)
 }
 
 fn refuse_unless_live(

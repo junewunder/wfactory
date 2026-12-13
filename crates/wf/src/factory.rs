@@ -481,7 +481,8 @@ impl Factory {
                     .session_tools
                     .then(|| vec![exe.clone(), String::from("mcp")]),
                 labels: args.labels(),
-                ..self.settings(&args.name, submit)?
+                build: os::Build::running()?.into(),
+                ..self.settings(&args.name, submit)
             },
             passed_env: self.passed_env(),
             prepare: self.prepare,
@@ -666,7 +667,7 @@ impl Factory {
             Served::Lane(scope) => format!("mcp of unit {}", scope.unit.id),
             Served::Owner(owner) => format!("mcp of the owner's session {}", owner.scope.server),
         };
-        let settings = self.settings(&holder, Vec::new())?;
+        let settings = self.settings(&holder, Vec::new());
         let mut server = Server {
             factory: &self.name,
             session,
@@ -815,9 +816,10 @@ impl Factory {
             tools_command: self
                 .session_tools
                 .then(|| vec![exe.clone(), String::from("mcp")]),
-            ..self
-                .settings(holder, vec![exe.clone(), String::from("submit")])
+            build: os::Build::running()
                 .map_err(|error| error.to_string())?
+                .into(),
+            ..self.settings(holder, vec![exe.clone(), String::from("submit")])
         };
         let passed_env = self.passed_env();
         let prepare = self.prepare;
@@ -930,8 +932,8 @@ impl Factory {
         }
     }
 
-    fn settings(&self, holder: &str, submit: Vec<String>) -> Result<Settings, os::BuildUnread> {
-        Ok(Settings {
+    fn settings(&self, holder: &str, submit: Vec<String>) -> Settings {
+        Settings {
             expects: self.expects.clone(),
             lease_ttl: self.lease,
             max_attempts: self.max_attempts,
@@ -943,8 +945,8 @@ impl Factory {
             pause_below: self.pause_below,
             probes: self.probe_names(),
             gh: self.gh.clone(),
-            ..Settings::new(holder, submit, os::Build::running()?)
-        })
+            ..Settings::new(holder, submit, os::ThisBuild::Running)
+        }
     }
 
     fn land(&self, args: &LanderArgs, state_dir: &Path, out: Output) -> anyhow::Result<ExitCode> {
@@ -963,7 +965,10 @@ impl Factory {
             worker: &*self.worker,
             repo: self.repo(root),
             state_dir: state_dir.to_path_buf(),
-            settings: self.settings(lane::LANDER_HOLDER, Vec::new())?,
+            settings: Settings {
+                build: os::Build::running()?.into(),
+                ..self.settings(lane::LANDER_HOLDER, Vec::new())
+            },
             passed_env: self.passed_env(),
             prepare: self.prepare,
             watched: lane::Watched::default(),
@@ -1300,7 +1305,6 @@ mod tests {
         assert_eq!(
             Factory::new("f")
                 .settings("lane", Vec::new())
-                .unwrap()
                 .memory_reserve,
             3 << 30
         );
@@ -1308,7 +1312,6 @@ mod tests {
             Factory::new("f")
                 .memory_reserve(1 << 30)
                 .settings("lane", Vec::new())
-                .unwrap()
                 .memory_reserve,
             1 << 30
         );

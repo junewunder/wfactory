@@ -83,7 +83,11 @@ impl Desk<'_, '_> {
         );
         let _entered = span.enter();
         let mut cx = Cx::landing(self.setup, entry);
-        work(&mut cx)
+        let ended = work(&mut cx);
+        match cx.handed_back.take() {
+            Some(back) => Err(back.stop()),
+            None => ended,
+        }
     }
 }
 
@@ -177,7 +181,7 @@ pub fn land_queue(
         expire_lapsed(setup)?;
         tidy(setup)?;
         let resumed = Tracker::new(setup.store).landing()?;
-        let batch = if resumed.is_empty() {
+        let (batch, fresh) = if resumed.is_empty() {
             let now = setup.clock.now();
             if let Some(pause) = usage_pause(setup, now) {
                 record_pause(setup, Some(&pause));
@@ -200,7 +204,7 @@ pub fn land_queue(
             };
             let now = setup.clock.now();
             match Tracker::new(setup.store).take(now, tip.as_deref())? {
-                Some(taken) => vec![taken],
+                Some(taken) => (vec![taken], true),
                 None => {
                     match mode {
                         Mode::Once => return Ok(settled),
@@ -212,9 +216,9 @@ pub fn land_queue(
                 }
             }
         } else {
-            resumed
+            (resumed, false)
         };
-        settled.extend(land_batch(setup, lander, batch, &mut branch));
+        settled.extend(land_batch(setup, lander, batch, fresh, &mut branch));
         if mode == Mode::Once {
             return Ok(settled);
         }
@@ -303,6 +307,7 @@ fn land_batch(
     setup: &mut Setup<'_>,
     lander: Lander,
     batch: Vec<Taken>,
+    fresh: bool,
     branch: &mut BranchWatch,
 ) -> Vec<LanderSettled> {
     let mut entries = Vec::new();
@@ -310,6 +315,27 @@ fn land_batch(
     for taken in batch {
         let (unit, attempt, candidate) =
             (taken.unit.id, taken.candidate.attempt, taken.candidate.id);
+        if fresh {
+            let left_running = crate::start::StopAndWait {
+                store: setup.store,
+                os: setup.os,
+                clock: setup.clock,
+                poll: setup.settings.poll,
+                stop_timeout: setup.settings.stop_timeout,
+                build: &setup.settings.build,
+            }
+            .every_job_of(unit, attempt);
+            if let Err(error) = left_running {
+                settled.push(settle(
+                    setup,
+                    unit,
+                    attempt,
+                    candidate,
+                    Err(Stop::Broken(error)),
+                ));
+                continue;
+            }
+        }
         match Entry::of(taken) {
             Ok(entry) => entries.push(entry),
             Err(error) => settled.push(settle(
@@ -362,6 +388,7 @@ fn settle(
             clock: setup.clock,
             poll: setup.settings.poll,
             stop_timeout: setup.settings.stop_timeout,
+            build: &setup.settings.build,
         }
         .every_job_of(unit, attempt),
     };

@@ -102,7 +102,9 @@ pub use crate::review::{
     REVIEWS_DIR, ReviewAsk, ReviewEnded, Reviewed, Reviewer, change_section, log_review_ended,
     review_prompt,
 };
-pub use crate::run::{DIVERGED, LEFT_WORK_NOT_COMMITTED, Settle, Settled, run, settle_of};
+pub use crate::run::{
+    DIVERGED, LEFT_WORK_NOT_COMMITTED, Settle, Settled, run, settle_of, two_builds_at_work,
+};
 pub use crate::script::Script;
 pub use crate::session::{
     Ask, Candidate, FOOTER, PROMPTS_DIR, PreviousAttempt, Said, SessionEnded, SessionEnv,
@@ -200,14 +202,14 @@ pub struct Settings {
     pub pause_below: u32,
     pub probes: Vec<String>,
     pub gh: Gh,
-    pub build: os::Build,
+    pub build: os::ThisBuild,
 }
 
 impl Settings {
     pub fn new(
         holder: impl Into<String>,
         submit_command: Vec<String>,
-        build: os::Build,
+        build: impl Into<os::ThisBuild>,
     ) -> Settings {
         Settings {
             holder: holder.into(),
@@ -232,7 +234,7 @@ impl Settings {
             pause_below: DEFAULT_PAUSE_BELOW,
             probes: Vec::new(),
             gh: Gh::default(),
-            build,
+            build: build.into(),
         }
     }
 }
@@ -381,6 +383,7 @@ pub struct Cx<'a> {
     next_seq: u32,
     fence: Fence,
     suspended: Option<String>,
+    handed_back: Option<crate::journal::HandedBack>,
 }
 
 impl<'a> Cx<'a> {
@@ -401,6 +404,7 @@ impl<'a> Cx<'a> {
             next_seq: 0,
             fence: Fence::Claim,
             suspended: None,
+            handed_back: None,
         }
     }
 
@@ -421,6 +425,7 @@ impl<'a> Cx<'a> {
             next_seq: entry.steps_from,
             fence: Fence::Candidate(entry.candidate),
             suspended: None,
+            handed_back: None,
         }
     }
 

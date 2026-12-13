@@ -69,6 +69,27 @@ impl Build {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ThisBuild {
+    Running,
+    Given(Build),
+}
+
+impl ThisBuild {
+    pub fn build(&self) -> Result<Build, BuildUnread> {
+        match self {
+            ThisBuild::Running => Build::running(),
+            ThisBuild::Given(build) => Ok(build.clone()),
+        }
+    }
+}
+
+impl From<Build> for ThisBuild {
+    fn from(build: Build) -> ThisBuild {
+        ThisBuild::Given(build)
+    }
+}
+
 impl std::fmt::Display for Build {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(&self.hex[..BUILD_SHOWN_DIGITS])

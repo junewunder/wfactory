@@ -110,7 +110,11 @@ struct StartedJob {
     time_limit: SignedDuration,
 }
 
-fn started_jobs(store: &store::Store, of: Option<(UnitId, u32)>) -> Result<Vec<StartedJob>, Error> {
+fn started_jobs(
+    store: &store::Store,
+    of: Option<(UnitId, u32)>,
+    this: &os::ThisBuild,
+) -> Result<Vec<StartedJob>, Error> {
     let live: Vec<(i64, String)> = store
         .sql()?
         .prepare("SELECT id, tag FROM job WHERE ended_at IS NULL AND tag IS NOT NULL ORDER BY id")?
@@ -122,7 +126,7 @@ fn started_jobs(store: &store::Store, of: Option<(UnitId, u32)>) -> Result<Vec<S
             if of.is_some_and(|of| of != (of_session.unit, of_session.attempt)) {
                 continue;
             }
-            let Some(run) = may_start_of(store.sql()?, of_session.effect)?
+            let Some(run) = may_start_of(store.sql()?, of_session.effect, this)?
                 .into_iter()
                 .nth(of_session.offered)
             else {
@@ -142,22 +146,27 @@ fn started_jobs(store: &store::Store, of: Option<(UnitId, u32)>) -> Result<Vec<S
         if of.is_some_and(|of| of != (step.unit, step.attempt)) {
             continue;
         }
-        let input: Option<(i64, String)> = store
+        let input: Option<(i64, String, Option<String>)> = store
             .sql()?
             .query_row(
-                "SELECT id, input FROM effect WHERE unit = ?1 AND attempt = ?2 AND seq = ?3 AND kind = ?4",
+                "SELECT id, input, build FROM effect WHERE unit = ?1 AND attempt = ?2 AND seq = ?3 AND kind = ?4",
                 params![step.unit.0, step.attempt, step.seq, START_STEP],
-                |row| Ok((row.get(0)?, row.get(1)?)),
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
             )
             .optional()?;
-        let Some((effect, input)) = input else {
+        let Some((effect, input, began_by)) = input else {
             continue;
         };
-        let run: Run = serde_json::from_str(&input).map_err(|_| Error::Corrupt {
+        let Some(run) = crate::journal::read_journaled::<Run>(
             effect,
-            column: "input",
-            value: input.clone(),
-        })?;
+            "input",
+            &input,
+            began_by.as_deref(),
+            this,
+        )?
+        else {
+            continue;
+        };
         found.push(StartedJob {
             unit: step.unit,
             attempt: step.attempt,
@@ -182,11 +191,12 @@ pub(crate) struct StopAndWait<'s> {
     pub clock: &'s dyn Clock,
     pub poll: SignedDuration,
     pub stop_timeout: std::time::Duration,
+    pub build: &'s os::ThisBuild,
 }
 
 impl StopAndWait<'_> {
     pub(crate) fn started_jobs_of(&mut self, unit: UnitId, attempt: u32) -> Result<(), Error> {
-        let started = started_jobs(self.store, Some((unit, attempt)))?
+        let started = started_jobs(self.store, Some((unit, attempt)), self.build)?
             .into_iter()
             .map(|job| job.job)
             .collect();
@@ -290,9 +300,10 @@ pub(crate) fn stop_started_jobs_past_their_limit(
     os: &dyn os::Os,
     clock: &dyn Clock,
     watched: &mut Watched,
+    this: &os::ThisBuild,
     now: Timestamp,
 ) -> Result<Vec<JobId>, Error> {
-    let started = started_jobs(store, None)?;
+    let started = started_jobs(store, None, this)?;
     let live: Vec<JobId> = started.iter().map(|job| job.job).collect();
     watched.started.retain(|id, _| live.contains(id));
     let mut jobs = Jobs::new(store, os);

@@ -46,3 +46,12 @@ tracing-subscriber = "0.3.23"
 uuid = { version = "1.29.3", features = ["v7"] }
 wait-timeout = "0.2.1"
 wf = { path = "crates/wf" }
+
+[profile.dev.package.sha2]
+opt-level = 3
+
+[profile.dev.package.digest]
+opt-level = 3
+
+[profile.dev.package.block-buffer]
+opt-level = 3

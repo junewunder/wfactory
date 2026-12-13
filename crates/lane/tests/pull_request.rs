@@ -223,7 +223,7 @@ impl<'h> Lane<'h> {
         if let Some(cap) = self.queue_cap {
             setup.settings.queue_cap = cap;
         }
-        setup.settings.build = self.build.clone();
+        setup.settings.build = self.build.clone().into();
         setup.between_polls = Some(&run_probes);
         lane::work(
             &mut setup,

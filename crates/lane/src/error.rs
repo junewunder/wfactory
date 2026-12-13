@@ -12,6 +12,8 @@ pub enum Error {
     Tracker(#[from] tracker::Error),
     #[error(transparent)]
     Store(#[from] store::Error),
+    #[error(transparent)]
+    BuildUnread(#[from] os::BuildUnread),
     #[error("the state database: {0}")]
     Sqlite(#[from] rusqlite::Error),
     #[error("cannot write a step's record as JSON: {0}")]

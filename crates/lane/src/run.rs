@@ -145,12 +145,13 @@ pub fn run(setup: &mut Setup<'_>, program: Program, claim: &Claim) -> Settled {
         Ok(Held::Held) => {
             let mut cx = Cx::new(setup, claim);
             let ended = program(&mut cx, unit);
-            match (cx.suspended.take(), ended) {
-                (Some(on), _) => Err(Stop::Suspended { on }),
-                (None, Err(Stop::Suspended { on })) => {
+            match (cx.handed_back.take(), cx.suspended.take(), ended) {
+                (Some(back), _, _) => Err(back.stop()),
+                (None, Some(on), _) => Err(Stop::Suspended { on }),
+                (None, None, Err(Stop::Suspended { on })) => {
                     Err(Stop::Broken(Error::SuspendedWithoutWaiting { on }))
                 }
-                (None, ended) => ended,
+                (None, None, ended) => ended,
             }
         }
         Ok(Held::Lost { why }) => Err(Stop::FenceLost { why }),
@@ -165,6 +166,7 @@ pub fn run(setup: &mut Setup<'_>, program: Program, claim: &Claim) -> Settled {
             clock: setup.clock,
             poll: setup.settings.poll,
             stop_timeout: setup.settings.stop_timeout,
+            build: &setup.settings.build,
         }
         .every_job_of(unit.id, claim.attempt),
         Ok(_) => {
@@ -174,6 +176,7 @@ pub fn run(setup: &mut Setup<'_>, program: Program, claim: &Claim) -> Settled {
                 clock: setup.clock,
                 poll: setup.settings.poll,
                 stop_timeout: setup.settings.stop_timeout,
+                build: &setup.settings.build,
             }
             .started_jobs_of(unit.id, claim.attempt);
             if let Err(error) = started {
@@ -188,12 +191,34 @@ pub fn run(setup: &mut Setup<'_>, program: Program, claim: &Claim) -> Settled {
             Ok(())
         }
     };
-    let kept = stopped.and_then(|()| keep_left_work(setup, claim, &ended));
-    let settle = match (&kept, settle_of(&ended)) {
-        (Ok(()), settle) | (Err(_), settle @ Settle::Nothing) => settle,
-        (Err(error), _) => Settle::Release {
+    if let Err(error) = &stopped {
+        tracing::warn!(
+            name: "run.work_tree_kept",
+            unit = unit.id.0,
+            attempt = claim.attempt,
+            path = %work_tree(&setup.state_dir, unit.id, claim.attempt).display(),
+            why = %error,
+            "run.work_tree_kept"
+        );
+    }
+    let kept = match &stopped {
+        Ok(()) => keep_left_work(setup, claim, &ended),
+        Err(_) => Ok(()),
+    };
+    let settle = match &kept {
+        Ok(()) => settle_of(&ended),
+        Err(error) => Settle::Release {
             reason: format!("{LEFT_WORK_NOT_COMMITTED}: {error}"),
         },
+    };
+    let settle = match (&ended, settle) {
+        (
+            Err(Stop::FromAnotherBuild {
+                build, began_by, ..
+            }),
+            Settle::Release { reason },
+        ) => hand_back_for_another_build(setup, claim, build, began_by, reason),
+        (_, settle) => settle,
     };
     let settle = match settle {
         Settle::Escalate { reason } => {
@@ -251,6 +276,7 @@ pub fn run(setup: &mut Setup<'_>, program: Program, claim: &Claim) -> Settled {
         );
     }
     if !settled.claim_lost()
+        && stopped.is_ok()
         && kept.is_ok()
         && settled.wrote.is_ok()
         && !matches!(settled.settle, Settle::Suspended { .. })
@@ -334,6 +360,58 @@ pub fn run(setup: &mut Setup<'_>, program: Program, claim: &Claim) -> Settled {
         "run.ended"
     );
     settled
+}
+
+fn hand_back_for_another_build(
+    setup: &mut Setup<'_>,
+    claim: &Claim,
+    build: &os::Build,
+    began_by: &str,
+    reason: String,
+) -> Settle {
+    let (unit, attempt) = (claim.unit.id, claim.attempt);
+    let before = attempt.saturating_sub(1);
+    let handed_back_before = setup
+        .store
+        .sql()
+        .map_err(tracker::Error::from)
+        .and_then(|conn| tracker::handed_back_by(conn, unit, before));
+    if let Ok(Some(earlier)) = &handed_back_before
+        && earlier == build.hex()
+    {
+        return Settle::Escalate {
+            reason: two_builds_at_work(unit, before, attempt, build, began_by),
+        };
+    }
+    let marked = tracker::Runs::new(setup.store).hand_back_for_another_build(
+        unit,
+        attempt,
+        &reason,
+        build.hex(),
+        setup.clock.now(),
+    );
+    if let Err(error) = marked {
+        tracing::warn!(
+            name: "run.not_marked_not_counted",
+            unit = unit.0,
+            attempt,
+            why = %error,
+            "run.not_marked_not_counted"
+        );
+    }
+    Settle::Release { reason }
+}
+
+pub fn two_builds_at_work(
+    unit: UnitId,
+    before: u32,
+    attempt: u32,
+    build: &os::Build,
+    began_by: &str,
+) -> String {
+    format!(
+        "build {build} handed unit {unit} back at attempt {before} for another build's journal, and attempt {attempt} came back to it with steps begun by {began_by}: lanes on two builds are working this store. Start every lane from one build, then requeue the unit"
+    )
 }
 
 pub(crate) fn fence_site<'a>(

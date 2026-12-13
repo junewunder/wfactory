@@ -609,6 +609,12 @@ CREATE TRIGGER effect_keeps_its_build BEFORE UPDATE OF build ON effect
 BEGIN
   SELECT RAISE(ABORT, 'a step keeps the build that began it: a later build replays it against that build, and a row is never rewritten');
 END;
+ALTER TABLE attempt_not_counted ADD COLUMN build TEXT
+  CHECK (build IS NULL OR (length(build) = 64 AND build NOT GLOB '*[^0-9a-f]*'));
+CREATE TRIGGER attempt_not_counted_keeps_its_build BEFORE UPDATE OF build ON attempt_not_counted
+BEGIN
+  SELECT RAISE(ABORT, 'an attempt handed back for another build''s journal keeps the build that handed it back: the next hand-back reads it to tell a mixed fleet');
+END;
 PRAGMA user_version = 23;
 ";
 
@@ -1887,5 +1893,21 @@ mod tests {
             [],
         )
         .unwrap();
+        conn.execute(
+            "INSERT INTO attempt_not_counted (unit, attempt, why, at, build) VALUES (1, 1, 'another build', 5, ?1)",
+            params![build],
+        )
+        .unwrap();
+        assert!(
+            refused(&conn, "UPDATE attempt_not_counted SET build = NULL")
+                .contains("keeps the build that handed it back")
+        );
+        assert!(
+            refused(
+                &conn,
+                "INSERT INTO attempt_not_counted (unit, attempt, why, at, build) VALUES (1, 2, 'x', 5, 'ab')"
+            )
+            .contains("CHECK")
+        );
     }
 }

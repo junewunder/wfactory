@@ -284,6 +284,7 @@ pub fn tidy(setup: &mut Setup<'_>) -> Result<Tidied, Error> {
         setup.os,
         setup.clock,
         &mut setup.watched,
+        &setup.settings.build,
         now,
     )?);
     let mut jobs = Jobs::new(setup.store, setup.os);

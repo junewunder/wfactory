@@ -578,27 +578,29 @@ impl Cx<'_> {
     }
 
     pub fn previous_attempt(&self) -> Result<Option<PreviousAttempt>, Stop> {
-        let latest: Option<(i64, u32, String)> = self
+        let latest: Option<(i64, u32, String, Option<String>)> = self
             .store
             .sql()?
             .query_row(
-                "SELECT id, attempt, result FROM effect
+                "SELECT id, attempt, result, build FROM effect
                  WHERE unit = ?1 AND attempt < ?2 AND kind = 'session' AND result IS NOT NULL
                  ORDER BY attempt DESC, seq DESC LIMIT 1",
                 params![self.unit.id.0, self.attempt],
-                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
             )
             .optional()
             .map_err(Error::from)?;
-        let Some((effect, attempt, result)) = latest else {
+        let Some((effect, attempt, result, began_by)) = latest else {
             return Ok(None);
         };
-        let record: SessionRecord = serde_json::from_str(&result).map_err(|_| Error::Corrupt {
+        let record: Option<SessionRecord> = crate::journal::read_journaled(
             effect,
-            column: "result",
-            value: result.clone(),
-        })?;
-        Ok(Some(PreviousAttempt::of(attempt, record)))
+            "result",
+            &result,
+            began_by.as_deref(),
+            &self.settings.build,
+        )?;
+        Ok(record.map(|record| PreviousAttempt::of(attempt, record)))
     }
 
     fn run_session(
