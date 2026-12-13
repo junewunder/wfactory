@@ -410,7 +410,7 @@ fn settle(
 }
 
 pub fn not_counted_for_usage(words: &str) -> String {
-    format!("put back with nothing counted, because {USAGE_LIMIT_ENDED} while it landed: {words}")
+    format!("{USAGE_LIMIT_ENDED} while it landed, so nothing is counted: {words}")
 }
 
 fn limit_ended_in_landing(
