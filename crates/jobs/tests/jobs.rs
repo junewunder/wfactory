@@ -1197,3 +1197,69 @@ fn a_slot_with_a_capacity_of_zero_says_so() {
         "no room: the slot heavy has a capacity of 0 on this machine, so it admits nothing"
     );
 }
+
+struct OneWontUnload {
+    os: Scripted,
+    stuck: JobName,
+}
+
+impl Os for OneWontUnload {
+    fn start(&self, spec: &JobSpec) -> Result<(), StartError> {
+        self.os.start(spec)
+    }
+
+    fn observe(&self, name: &JobName) -> Observed {
+        self.os.observe(name)
+    }
+
+    fn stop(&self, name: &JobName) -> Result<(), Unreachable> {
+        self.os.stop(name)
+    }
+
+    fn forget(&self, name: &JobName) -> Result<(), Unreachable> {
+        if *name == self.stuck {
+            return Err(Unreachable {
+                why: format!("{name} stopped but was still loaded"),
+            });
+        }
+        self.os.forget(name)
+    }
+
+    fn names(&self, prefix: &str) -> Result<Vec<JobName>, Unreachable> {
+        self.os.names(prefix)
+    }
+
+    fn memory_available(&self) -> Memory {
+        self.os.memory_available()
+    }
+
+    fn memory_held(&self, name: &JobName) -> Memory {
+        self.os.memory_held(name)
+    }
+
+    fn promised(&self) -> Result<Vec<Promised>, Unreachable> {
+        self.os.promised()
+    }
+
+    fn admission(&self) -> Result<Admission, Unreachable> {
+        self.os.admission()
+    }
+}
+
+#[test]
+fn sweep_goes_on_past_a_service_that_will_not_unload() {
+    let fixture = Fixture::new();
+    let stuck = JobName::new(format!("{PREFIX}98")).unwrap();
+    let orphan = JobName::new(format!("{PREFIX}99")).unwrap();
+    let os = OneWontUnload {
+        os: Scripted::new(),
+        stuck: stuck.clone(),
+    };
+    os.os.set(&stuck, Observed::Running { pid: 6 });
+    os.os.set(&orphan, Observed::Running { pid: 7 });
+    let mut store = fixture.store();
+    let mut jobs = Jobs::new(&mut store, &os);
+    assert_eq!(jobs.sweep().unwrap(), vec![orphan]);
+    assert_eq!(os.os.observe(&stuck), Observed::Running { pid: 6 });
+    assert_eq!(os.os.names(PREFIX).unwrap(), vec![stuck]);
+}

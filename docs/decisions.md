@@ -46,6 +46,10 @@ One crate opens `state.db` and holds its whole schema, so the list of facts the 
 
 Carried over from wfactory 1, where it made the macOS port a second implementation. The harness says what it wants in its own words (start a job under a name, ask about it, stop it) and systemd sits behind that. Every call has a time limit, and an answer that did not come is `Unknown`, never "not running".
 
+## Forgetting a job's service waits until systemd has unloaded it
+
+`forget` asked for a stop without waiting, so a lane could return while a busy user manager still listed a finished job's service. Waiting in the one call that ends a service, rather than at a lane's exit, covers every caller: the lane, the lander, `job sweep`. The stop blocks under the call's time limit, then a few short looks wait while systemd unloads the service. A finished job's service has nothing left to stop, so this takes milliseconds. A service whose processes outlast the time limit is reported instead: its stop carries on in systemd, and the next sweep forgets it. A sweep logs a service it could not forget and goes on to the others.
+
 ## A job's row is written before the job is started
 
 A crash between the two leaves a row with no process, which times out as lost. The other order leaves a process nobody knows about. The job's name carries the store's id and the row's id, so a later run or a second factory on the machine never finds it by mistake, and a job the OS has that no row accounts for can be stopped.
