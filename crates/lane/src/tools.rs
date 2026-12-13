@@ -96,9 +96,13 @@ pub fn session_scope(
             .as_ask(),
     };
     let unit = fence_step(store.sql(), unit, attempt)?;
+    let workspace = match unit.state {
+        machines::unit::State::Landing => crate::landing_tree(state_dir, unit.id, attempt),
+        _ => work_tree(state_dir, unit.id, attempt),
+    };
     Ok(SessionScope {
         submitter,
-        workspace: work_tree(state_dir, unit.id, attempt),
+        workspace,
         unit,
         attempt,
         effect,

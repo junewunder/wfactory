@@ -648,4 +648,4 @@ A parent keeps waiting while a child of its is stuck, so fixing the child is the
 
 ## A session or review the lander runs is fenced by the landing's candidate
 
-Chosen by the owner. A session's tools fenced it by its claim, so one run while landing could not submit, and a lander review could never give a verdict. Refusing `cx.session` and `cx.review` in a landing would have said so, but a review before landing is a check a factory wants. So a session's tools hold while the unit is claimed at that attempt or is landing that attempt's candidate, the same fence the landing's own steps hold.
+Chosen by the owner. A session's tools fenced it by its claim, so one run while landing could not submit, and a lander review could never give a verdict. Refusing `cx.session` and `cx.review` in a landing would have said so, but a review before landing is a check a factory wants. So a session's tools hold while the unit is claimed at that attempt or is landing that attempt's candidate, and work in the landing tree (`Cx::workspace_to_land`), which no lane's tidy removes. A recall ends them, as it ends the landing's new steps.

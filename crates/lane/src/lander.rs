@@ -8,7 +8,7 @@ use crate::review::Reviewed;
 use crate::session::{Candidate, SaidRecord};
 use crate::usage::{USAGE_LIMIT_ENDED, USAGE_RECHECK};
 use crate::work::{Mode, expire_lapsed, log_paused, tidy, usage_pause};
-use crate::workspace::{hold_trees, remove_work_tree};
+use crate::workspace::{Workspace, hold_trees, remove_work_tree};
 use crate::{Cx, Error, Setup, Stop, base_tree, candidate_ref, landing_tree, unit_branch};
 
 pub const LANDER_HOLDER: &str = tracker::LANDER_ACTOR;
@@ -87,12 +87,18 @@ impl Desk<'_, '_> {
     }
 }
 
+impl Cx<'_> {
+    pub fn workspace_to_land(&mut self, entry: &Entry) -> Result<Workspace, Stop> {
+        self.landing_workspace(&entry.commit)
+    }
+}
+
 pub fn serial(desk: &mut Desk<'_, '_>, entries: &[Entry]) -> Vec<Landing> {
     entries
         .iter()
         .map(|entry| {
             desk.land(entry, |cx| {
-                let workspace = cx.landing_workspace(&entry.commit)?;
+                let workspace = cx.workspace_to_land(entry)?;
                 cx.land(&workspace, entry.checked.clone(), &entry.checks)
             })
         })

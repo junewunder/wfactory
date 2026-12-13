@@ -939,7 +939,7 @@ fn reviews_then_lands(
         .iter()
         .map(|entry| {
             desk.land(entry, |cx| {
-                let workspace = cx.workspace()?;
+                let workspace = cx.workspace_to_land(entry)?;
                 let ask = lane::ReviewAsk {
                     prompt: String::from("Review the greeting change before it lands."),
                     read_first: Vec::new(),
@@ -1006,4 +1006,29 @@ fn a_lander_review_that_asks_for_fixes_sends_the_unit_back_with_its_findings() {
     };
     assert_eq!(findings.why, REVIEW_FINDINGS);
     assert_eq!(remote_head(&harness), before);
+}
+
+#[test]
+fn a_lander_review_of_a_second_attempt_reads_that_attempts_candidate_in_the_landing_tree() {
+    let harness = Harness::new();
+    harness.check_ends("suite", vec![exited(0)]);
+    let id = hand_off(&harness, SessionPlan::done("hello, world"));
+    harness.plan(SessionPlan::says(lane::Submitted::Fix, REVIEW_FINDINGS));
+    assert_eq!(land_after_review(&harness)[0].outcome_name(), "refused");
+    harness.plan(SessionPlan::writes("NOTES", "capital H asked for"));
+    let settled = work(&harness, Mode::Once, lane_settings);
+    assert_eq!(settled[0].outcome_name(), "handed_off", "{settled:?}");
+    let second = candidate(&harness, id).commit;
+    harness.plan(SessionPlan::says(
+        lane::Submitted::Pass,
+        "the greeting is right",
+    ));
+    let settled = land_after_review(&harness);
+    assert_eq!(settled[0].outcome_name(), "landed", "{settled:?}");
+    let landed = unit(&harness, id);
+    assert_eq!((landed.state, landed.attempt), (State::Done, 2));
+    assert_eq!(remote_file(&harness, "NOTES"), "capital H asked for");
+    let reviewer = starts_of(&harness, "claude").pop().unwrap();
+    assert_eq!(reviewer.dir, lane::landing_tree(&harness.state_dir, id, 2));
+    assert!(support::prompt_of(&reviewer).contains(&second));
 }
