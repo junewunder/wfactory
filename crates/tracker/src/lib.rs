@@ -44,8 +44,8 @@ pub use crate::children::{
 pub use crate::error::Error;
 pub use crate::fences::{Fence, FencePullRequest, NewFence, fence_of};
 pub use crate::news::{
-    BrokenAt, Cursor, LONG_WAIT, LandedUnit, News, NewsItem, NewsKind, Tier, broken_branch,
-    failing_checks, landed_since, last_run_start, news,
+    BrokenAt, Cursor, LONG_WAIT, LandedUnit, News, NewsItem, NewsKind, SETTLED_AFTER, Tier,
+    broken_branch, failing_checks, landed_since, last_run_start, news,
 };
 pub use crate::outside::Outside;
 pub use crate::probes::{

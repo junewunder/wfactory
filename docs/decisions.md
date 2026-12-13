@@ -632,7 +632,7 @@ A session may submit again while the lane has not looked, and the new row replac
 
 ## News is read from the state, not the log
 
-`news` reads the transition table, questions, runs, lanes left down, attempts not counted and check verdicts. The log is for reading and can be deleted, and wfactory 1, which unparked units from log lines, parked a unit again when a merge dropped one. So news answers the same for the same cursor, and nothing the overseer acts on is lost with the log.
+`news` reads the transition table, questions, runs, lanes left down, attempts not counted and the lander's journal and check verdicts, and only rows that do not change once written, so reading again after the same cursor tells the same news unless the state moved. The log is for reading and can be deleted, and wfactory 1, which unparked units from log lines, parked a unit again when a merge dropped one.
 
 ## A question is told once, however many units wait on it
 
@@ -640,7 +640,7 @@ Its one item says how many units wait on it, counted up to the top. In wfactory 
 
 ## The news cursor carries a transition id, a question id and a time
 
-The design asked for a transition id alone. But questions, a run's end, a lane left down and an attempt the usage limit ended are written outside the transition table, and nothing writes a transition after a run closes. With a transition id alone such news is told on every read, or held back until a transition that never comes. So the cursor is three numbers, each read in the same pass as the news: the newest transition id, the newest question id, and the newest time among those other rows. A row written with an older time after a read passed it is missed, which takes two writers' clocks disagreeing by more than a transaction.
+The design asked for a transition id alone. But questions, a run's end and a lane left down are written outside the transition table, and no transition follows a run's close, so with a transition id alone their news is told on every read or never. So the cursor also holds the newest question id, and a time: rows stamped with a time are told once they are ten seconds old. A stamp is taken before its write commits, and the keeper writes several with one stamp, so a cursor at the newest stamp seen would skip a row committed late. What also ends in a transition, such as a session the usage limit ended, is told at that transition.
 
 ## Status leads with what needs the owner, down to who waits on it
 

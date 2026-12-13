@@ -131,6 +131,18 @@ fn break_the_branch(store: &mut Store, second: i64) -> UnitId {
     let sql = store.sql();
     sql.execute(
         "INSERT INTO effect (unit, attempt, seq, kind, input, started_at)
+         VALUES (?1, ?2, 99, 'rebase', '{}', ?3)",
+        rusqlite::params![id.0, claimed.attempt, at(second).as_millisecond()],
+    )
+    .unwrap();
+    sql.execute(
+        "UPDATE effect SET result = '{\"rebase\":\"onto\",\"head\":\"h\",\"onto\":\"t1\",\"changed\":true}', ended_at = started_at
+         WHERE unit = ?1 AND seq = 99",
+        rusqlite::params![id.0],
+    )
+    .unwrap();
+    sql.execute(
+        "INSERT INTO effect (unit, attempt, seq, kind, input, started_at)
          VALUES (?1, ?2, 100, 'check', '{\"name\":\"tests\",\"commit\":\"t1\"}', ?3)",
         rusqlite::params![id.0, claimed.attempt, at(second).as_millisecond()],
     )
@@ -226,8 +238,8 @@ fn status_json_keeps_its_documented_shape() {
     let stuck = stick(&mut store, "fix the parser", 3);
     let needs = add(&mut store, "use the parser", &[On::Unit(stuck)], 4);
     wait_in_session(&mut store, "ship the release", vec![On::Unit(needs)], 5);
-    break_the_branch(&mut store, 6);
-    land(&mut store, "land me", 7);
+    land(&mut store, "land me", 6);
+    break_the_branch(&mut store, 7);
     wait_in_session(
         &mut store,
         "deploy production",
@@ -264,7 +276,7 @@ fn news_json_keeps_its_documented_shape() {
     Runs::new(&mut store)
         .leave_down(run.id, 1, "it died twice in ten minutes", at(6))
         .unwrap();
-    let shown = read_news(&store, Cursor::START, at(7), &BTreeMap::new()).unwrap();
+    let shown = read_news(&store, Cursor::START, at(20), &BTreeMap::new()).unwrap();
     assert!(shown.woke);
     snapshot("news", &serde_json::to_value(&shown).unwrap());
 }
@@ -276,8 +288,8 @@ fn waited(change: Change, tiers: &BTreeMap<NewsKind, Tier>) -> (super::NewsShown
     let mut store = db.store();
     up(&mut store, 0);
     holds_a_claim(&mut store, 1);
-    let after = Cursor::now(store.sql(), Cursor::START).unwrap();
-    let clock = Arc::new(VirtualClock::new(at(10)));
+    let after = Cursor::now(store.sql(), Cursor::START, at(20)).unwrap();
+    let clock = Arc::new(VirtualClock::new(at(20)));
     let path = db.path.clone();
     let changed = std::sync::Mutex::new(false);
     clock.on_sleep(move |_| {
@@ -288,7 +300,7 @@ fn waited(change: Change, tiers: &BTreeMap<NewsKind, Tier>) -> (super::NewsShown
         }
     });
     let shown = wait_for_news(&store, after, WAIT, clock.as_ref(), tiers).unwrap();
-    (shown, clock.now().duration_since(at(10)))
+    (shown, clock.now().duration_since(at(20)))
 }
 
 #[test]
@@ -335,7 +347,10 @@ fn each_wake_kind_ends_a_wait_at_the_next_look() {
             "{kind} is not among {:?}",
             shown.items
         );
-        assert_eq!(took, NEWS_POLL, "{kind} woke the wait at the look after it");
+        assert!(
+            took <= tracker::SETTLED_AFTER + NEWS_POLL,
+            "{kind} woke the wait only after {took:#}"
+        );
     }
 }
 
