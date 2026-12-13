@@ -51,7 +51,7 @@ fn room_wait(unit: UnitId, attempt: u32) -> RoomWait {
 }
 
 #[test]
-fn a_room_wait_is_open_until_the_lane_ends_it_and_keeps_only_its_latest_why() {
+fn a_room_wait_is_open_until_the_lane_ends_it_and_keeps_only_what_it_waits_for_now() {
     let (_dir, mut store) = store();
     let (unit, attempt) = claimed_unit(&mut store);
     let mut waits = LaneWaits::new(&mut store);
@@ -59,7 +59,15 @@ fn a_room_wait_is_open_until_the_lane_ends_it_and_keeps_only_its_latest_why() {
         .waits_for_room("lane-1", &room_wait(unit, attempt), || at(1))
         .unwrap();
     waits
-        .still_waits_for_room(id, "no room: the slot heavy is full")
+        .still_waits_for_room(
+            id,
+            &RoomWait {
+                memory: None,
+                slots: vec![String::from("heavy")],
+                why: String::from("no room: the slot heavy is full"),
+                ..room_wait(unit, attempt)
+            },
+        )
         .unwrap();
     let open = open_lane_waits(store.sql()).unwrap();
     assert_eq!(open.len(), 1);
@@ -70,7 +78,12 @@ fn a_room_wait_is_open_until_the_lane_ends_it_and_keeps_only_its_latest_why() {
             open[0].attempt,
             open[0].memory
         ),
-        (WaitsOn::Room, Some(unit), Some(attempt), Some(10 << 30))
+        (WaitsOn::Room, Some(unit), Some(attempt), None)
+    );
+    assert_eq!(
+        open[0].slots,
+        ["heavy"],
+        "a wait says what it waits for now"
     );
     assert_eq!(open[0].why, "no room: the slot heavy is full");
     assert_eq!(open[0].started_at, at(1));

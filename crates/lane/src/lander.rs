@@ -164,7 +164,7 @@ pub fn land_queue(
         let batch = if resumed.is_empty() {
             let now = setup.clock.now();
             if let Some(pause) = usage_pause(setup, now) {
-                record_pause(setup, Some(&pause))?;
+                record_pause(setup, Some(&pause));
                 let wake = pause
                     .until
                     .duration_since(now)
@@ -176,7 +176,7 @@ pub fn land_queue(
                     Mode::Once | Mode::UntilEmpty => return Ok(settled),
                 }
             }
-            record_pause(setup, None)?;
+            record_pause(setup, None);
             let tip = if Tracker::new(setup.store).broken_bases_waiting()?.is_empty() {
                 None
             } else {

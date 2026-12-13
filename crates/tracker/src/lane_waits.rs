@@ -238,11 +238,18 @@ impl<'s> LaneWaits<'s> {
         Ok(id)
     }
 
-    pub fn still_waits_for_room(&mut self, id: LaneWaitId, why: &str) -> Result<(), Error> {
+    pub fn still_waits_for_room(&mut self, id: LaneWaitId, wait: &RoomWait) -> Result<(), Error> {
         let change = self.store.change()?;
         change.sql().execute(
-            "UPDATE lane_wait SET why = ?2 WHERE id = ?1 AND ended_at IS NULL AND why != ?2",
-            params![id.0, why],
+            "UPDATE lane_wait SET memory = ?2, slots = ?3, why = ?4
+             WHERE id = ?1 AND ended_at IS NULL AND (memory IS NOT ?2 OR slots != ?3 OR why != ?4)",
+            params![
+                id.0,
+                wait.memory
+                    .map(|bytes| i64::try_from(bytes).unwrap_or(i64::MAX)),
+                serde_json::json!(wait.slots).to_string(),
+                wait.why
+            ],
         )?;
         change.commit()?;
         Ok(())
@@ -255,6 +262,11 @@ impl<'s> LaneWaits<'s> {
         why: &str,
         stamp: impl FnOnce() -> Timestamp,
     ) -> Result<bool, Error> {
+        if open_of(self.store.sql(), holder, WaitsOn::Usage)?
+            .is_some_and(|earlier| earlier.until == Some(until))
+        {
+            return Ok(false);
+        }
         let change = self.store.change()?;
         let earlier = open_of(change.sql(), holder, WaitsOn::Usage)?;
         if earlier

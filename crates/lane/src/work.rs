@@ -544,7 +544,7 @@ pub fn work(setup: &mut Setup<'_>, programs: &Programs, mode: Mode) -> Result<Ve
             return Ok(settled);
         }
         if let Some(pause) = usage_pause(setup, now) {
-            record_pause(setup, Some(&pause))?;
+            record_pause(setup, Some(&pause));
             let wake = pause
                 .until
                 .duration_since(now)
@@ -556,7 +556,7 @@ pub fn work(setup: &mut Setup<'_>, programs: &Programs, mode: Mode) -> Result<Ve
                 Mode::Once | Mode::UntilEmpty => return Ok(settled),
             }
         }
-        record_pause(setup, None)?;
+        record_pause(setup, None);
         let resumed = Tracker::new(setup.store)
             .with_labels(setup.settings.labels.clone())
             .resume(&setup.settings.holder, setup.settings.lease_ttl, now)?;
@@ -735,20 +735,22 @@ fn take_next(
     }
 }
 
-pub(crate) fn record_pause(setup: &mut Setup<'_>, pause: Option<&Pause>) -> Result<(), Error> {
+pub(crate) fn record_pause(setup: &mut Setup<'_>, pause: Option<&Pause>) {
     let clock = setup.clock;
     let mut waits = LaneWaits::new(setup.store);
-    match pause {
-        Some(pause) => {
-            waits.paused_for_usage(&setup.settings.holder, pause.until, &pause.why, || {
+    let recorded = match pause {
+        Some(pause) => waits
+            .paused_for_usage(&setup.settings.holder, pause.until, &pause.why, || {
                 clock.now()
-            })?;
-        }
-        None => {
-            waits.end(&setup.settings.holder, WaitsOn::Usage, || clock.now())?;
-        }
+            })
+            .map(|_| ()),
+        None => waits
+            .end(&setup.settings.holder, WaitsOn::Usage, || clock.now())
+            .map(|_| ()),
+    };
+    if let Err(error) = recorded {
+        tracing::warn!(name: "lane.pause_not_recorded", holder = setup.settings.holder, why = %error, "lane.pause_not_recorded");
     }
-    Ok(())
 }
 
 pub fn end_waits_left_open(setup: &mut Setup<'_>) -> Result<(), Error> {

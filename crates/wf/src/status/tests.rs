@@ -389,7 +389,7 @@ fn each_wake_kind_ends_a_wait_at_the_next_look() {
             shown.items
         );
         assert!(
-            took <= tracker::SETTLED_AFTER + NEWS_POLL,
+            took <= tracker::SETTLED_AFTER + NEWS_POLL && took <= SignedDuration::from_secs(10),
             "{kind} woke the wait only after {took:#}"
         );
     }

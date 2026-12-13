@@ -181,9 +181,7 @@ impl Cx<'_> {
                     if logged_at.is_none_or(|logged| now.duration_since(logged) >= ROOM_LOG_EVERY) {
                         log_waits_for_room(self, &request, &no_room, now.duration_since(since));
                         logged_at = Some(now);
-                        if let Err(error) = self.record_room_wait(&mut row, &no_room) {
-                            break Err(error);
-                        }
+                        self.record_room_wait(&mut row, &no_room);
                     }
                     if let Err(stop) = self.keep_lease(now) {
                         break Err(stop);
@@ -195,42 +193,42 @@ impl Cx<'_> {
         };
         if row.is_some() {
             let clock = self.clock;
-            LaneWaits::new(self.store)
-                .end(&self.settings.holder, WaitsOn::Room, || clock.now())
-                .map_err(Error::from)?;
+            if let Err(error) =
+                LaneWaits::new(self.store).end(&self.settings.holder, WaitsOn::Room, || clock.now())
+            {
+                tracing::warn!(name: "lane.room_wait_not_ended", holder = self.settings.holder, why = %error, "lane.room_wait_not_ended");
+            }
         }
         launched
     }
 
-    fn record_room_wait(
-        &mut self,
-        row: &mut Option<LaneWaitId>,
-        no_room: &NoRoom,
-    ) -> Result<(), Stop> {
-        let why = no_room.to_string();
-        let mut waits = LaneWaits::new(self.store);
-        match row {
-            Some(id) => waits.still_waits_for_room(*id, &why),
-            None => {
-                let clock = self.clock;
-                let wait = RoomWait {
-                    unit: self.unit.id,
-                    attempt: self.attempt,
-                    memory: memory_it_waits_for(no_room),
-                    slots: no_room
-                        .room
-                        .full_slots(&no_room.slots)
-                        .into_iter()
-                        .map(|slot| slot.name)
-                        .collect(),
-                    why,
-                };
-                waits
-                    .waits_for_room(&self.settings.holder, &wait, || clock.now())
-                    .map(|id| *row = Some(id))
-            }
+    fn record_room_wait(&mut self, row: &mut Option<LaneWaitId>, no_room: &NoRoom) {
+        if crate::held_by_a_session(&self.settings.holder) {
+            return;
         }
-        .map_err(|error| Error::from(error).into())
+        let wait = RoomWait {
+            unit: self.unit.id,
+            attempt: self.attempt,
+            memory: memory_it_waits_for(no_room),
+            slots: no_room
+                .room
+                .full_slots(&no_room.slots)
+                .into_iter()
+                .map(|slot| slot.name)
+                .collect(),
+            why: no_room.to_string(),
+        };
+        let clock = self.clock;
+        let mut waits = LaneWaits::new(self.store);
+        let recorded = match row {
+            Some(id) => waits.still_waits_for_room(*id, &wait),
+            None => waits
+                .waits_for_room(&self.settings.holder, &wait, || clock.now())
+                .map(|id| *row = Some(id)),
+        };
+        if let Err(error) = recorded {
+            tracing::warn!(name: "lane.room_wait_not_recorded", holder = self.settings.holder, why = %error, "lane.room_wait_not_recorded");
+        }
     }
 
     pub(crate) fn policy(&self) -> Policy {

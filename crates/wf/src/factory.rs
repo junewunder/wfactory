@@ -494,43 +494,48 @@ impl Factory {
         setup.settings.run = run;
         let mut kind = self.kind_named(args.kind.as_deref())?;
         lane::end_waits_left_open(&mut setup)?;
-        let stopped = loop {
-            if let Some(run) = run {
-                let found = tracker::Runs::new(setup.store).get(run)?;
-                setup.settings.labels = tracker::LabelFilter {
-                    only: found.only.clone(),
-                    not: args.not.clone(),
-                };
-                let seat = tracker::lane_of_holder(&args.name).unwrap_or(u32::MAX);
-                kind = self.kind_named(found.kind_of(seat).or(args.kind.as_deref()))?;
-                if lane::stops_claiming(&args.name, &found, clock.now()).is_some()
-                    && Tracker::new(setup.store).held_by(&args.name)?.is_empty()
-                {
-                    break ExitCode::SUCCESS;
+        let mut serve = || -> anyhow::Result<ExitCode> {
+            loop {
+                if let Some(run) = run {
+                    let found = tracker::Runs::new(setup.store).get(run)?;
+                    setup.settings.labels = tracker::LabelFilter {
+                        only: found.only.clone(),
+                        not: args.not.clone(),
+                    };
+                    let seat = tracker::lane_of_holder(&args.name).unwrap_or(u32::MAX);
+                    kind = self.kind_named(found.kind_of(seat).or(args.kind.as_deref()))?;
+                    if lane::stops_claiming(&args.name, &found, clock.now()).is_some()
+                        && Tracker::new(setup.store).held_by(&args.name)?.is_empty()
+                    {
+                        return Ok(ExitCode::SUCCESS);
+                    }
+                }
+                let ran_scheduled = crate::schedule::run_one_due(
+                    setup.store,
+                    &self.scheduled,
+                    &lane_run,
+                    &clock_now,
+                    out,
+                )?
+                .is_some();
+                setup.kind = Some(kind.clone());
+                let settled = lane::work(&mut setup, &self.programs, Mode::Once)?;
+                for one in &settled {
+                    out.show(&SettledLine::from(one))?;
+                }
+                if args.once || (settled.is_empty() && !ran_scheduled && args.until_empty) {
+                    return Ok(ExitCode::SUCCESS);
+                }
+                if settled.is_empty() && !ran_scheduled {
+                    clock.sleep(args.idle);
                 }
             }
-            let ran_scheduled = crate::schedule::run_one_due(
-                setup.store,
-                &self.scheduled,
-                &lane_run,
-                &clock_now,
-                out,
-            )?
-            .is_some();
-            setup.kind = Some(kind.clone());
-            let settled = lane::work(&mut setup, &self.programs, Mode::Once)?;
-            for one in &settled {
-                out.show(&SettledLine::from(one))?;
-            }
-            if args.once || (settled.is_empty() && !ran_scheduled && args.until_empty) {
-                break ExitCode::SUCCESS;
-            }
-            if settled.is_empty() && !ran_scheduled {
-                clock.sleep(args.idle);
-            }
         };
-        lane::end_waits_left_open(&mut setup)?;
-        Ok(stopped)
+        let stopped = serve();
+        let ended = lane::end_waits_left_open(&mut setup);
+        let code = stopped?;
+        ended?;
+        Ok(code)
     }
 
     fn own_command(
@@ -957,23 +962,28 @@ impl Factory {
             taken_by: None,
         };
         lane::end_waits_left_open(&mut setup)?;
-        let stopped = loop {
-            let settled = lane::land_queue(&mut setup, self.lander, Mode::Once)?;
-            for one in &settled {
-                out.show(&LandingLine::from(one))?;
-            }
-            if args.once {
-                break ExitCode::SUCCESS;
-            }
-            if settled.is_empty() {
-                if args.until_empty && lane::nothing_on_its_way(setup.store, clock.now())? {
-                    break ExitCode::SUCCESS;
+        let mut serve = || -> anyhow::Result<ExitCode> {
+            loop {
+                let settled = lane::land_queue(&mut setup, self.lander, Mode::Once)?;
+                for one in &settled {
+                    out.show(&LandingLine::from(one))?;
                 }
-                clock.sleep(args.idle);
+                if args.once {
+                    return Ok(ExitCode::SUCCESS);
+                }
+                if settled.is_empty() {
+                    if args.until_empty && lane::nothing_on_its_way(setup.store, clock.now())? {
+                        return Ok(ExitCode::SUCCESS);
+                    }
+                    clock.sleep(args.idle);
+                }
             }
         };
-        lane::end_waits_left_open(&mut setup)?;
-        Ok(stopped)
+        let stopped = serve();
+        let ended = lane::end_waits_left_open(&mut setup);
+        let code = stopped?;
+        ended?;
+        Ok(code)
     }
 }
 

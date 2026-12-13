@@ -191,6 +191,12 @@ impl<'a> Keeper<'a> {
         let _entered = span.enter();
         let now = self.clock.now();
         let mut seen = self.members(&run, now)?;
+        for (member, found) in &seen {
+            if !found.alive() {
+                let clock = self.clock;
+                LaneWaits::new(self.store).end_all(&member.to_string(), || clock.now())?;
+            }
+        }
         let held = self.held_by_lanes()?;
         let past_grace = self.past_grace(&run);
         if past_grace {
@@ -343,12 +349,7 @@ impl<'a> Keeper<'a> {
         now: Timestamp,
     ) -> Result<(), Error> {
         let found = seen.entry(member).or_default();
-        if found.alive() {
-            return Ok(());
-        }
-        let clock = self.clock;
-        LaneWaits::new(self.store).end_all(&member.to_string(), || clock.now())?;
-        if !wanted {
+        if !wanted || found.alive() {
             return Ok(());
         }
         let deaths = found.fast_deaths(run.upped_at);
