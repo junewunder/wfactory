@@ -645,11 +645,9 @@ impl Cx<'_> {
                 let trees = self.hold_tree_while_claimed()?;
                 git.commit_all(&workspace.path, &message)
                     .map_err(Error::from)?;
+                let commit = git.head(&workspace.path).map_err(Error::from)?;
                 drop(trees);
-                SaidRecord::Done {
-                    commit: git.head(&workspace.path).map_err(Error::from)?,
-                    report,
-                }
+                SaidRecord::Done { commit, report }
             }
             Some((Submitted::Cant, why, _)) => SaidRecord::Cant { why },
             Some((Submitted::Needs, question, _)) => SaidRecord::Needs {
@@ -869,8 +867,8 @@ impl Cx<'_> {
         let trees = self.hold_tree_while_claimed()?;
         git.commit_all(&workspace.path, &message)
             .map_err(Error::from)?;
-        drop(trees);
         let head = git.head(&workspace.path).map_err(Error::from)?;
+        drop(trees);
         Ok((head != workspace.head).then_some(head))
     }
 

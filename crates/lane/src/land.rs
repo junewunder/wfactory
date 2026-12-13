@@ -188,10 +188,10 @@ impl Cx<'_> {
     fn undo_rebase(&self, workspace: &Workspace, from: &str) -> Result<(), Stop> {
         let git = self.git();
         let path = &workspace.path;
+        let trees = self.hold_tree_while_claimed()?;
         if git.rebasing(path).map_err(Error::from)? {
             git.run(path, &["rebase", "--abort"]).map_err(Error::from)?;
         }
-        let trees = self.hold_tree_while_claimed()?;
         git.run(path, &["reset", "-q", "--hard", from])
             .map_err(Error::from)?;
         drop(trees);

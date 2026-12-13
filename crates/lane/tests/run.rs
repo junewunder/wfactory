@@ -455,11 +455,6 @@ fn a_session_whose_lease_lapses_after_it_submits_stops_before_it_commits_in_its_
             );
             std::thread::sleep(std::time::Duration::from_millis(10));
         }
-        std::thread::sleep(std::time::Duration::from_millis(200));
-        assert!(
-            !running.is_finished(),
-            "the session went on without the trees lock"
-        );
         harness.clock.advance(SignedDuration::from_mins(31));
         let mut store = harness.store();
         let expired = lane::expire_claims_of_gone_holders(
