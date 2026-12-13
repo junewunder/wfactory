@@ -578,3 +578,141 @@ fn a_sessions_keyed_check_runs_in_a_tree_of_its_work_tree_as_it_stands_and_write
         .unwrap();
     assert_eq!(steps_after, steps_before);
 }
+
+fn time_of(path: &Path) -> jiff::Timestamp {
+    jiff::Timestamp::try_from(std::fs::symlink_metadata(path).unwrap().modified().unwrap()).unwrap()
+}
+
+#[test]
+fn an_attribute_or_line_ending_setting_in_the_checkout_does_not_change_the_bytes_in_the_tree() {
+    let harness = Harness::new();
+    std::fs::write(harness.root.join(".gitattributes"), "*.txt text eol=crlf\n").unwrap();
+    std::fs::write(
+        harness.root.join(".git/info/attributes"),
+        "*.txt text eol=crlf\n",
+    )
+    .unwrap();
+    support::git(&harness.root, &["config", "core.autocrlf", "true"]);
+    let seen: Seen<Vec<u8>> = Arc::default();
+    let kept = seen.clone();
+    harness.check_does(READS_TXT, move |spec: &JobSpec| {
+        kept.lock()
+            .unwrap()
+            .push(std::fs::read(spec.dir.join("lines.txt")).unwrap());
+        vec![exited(0)]
+    });
+    checked(
+        &harness,
+        &[("lines.txt", "one\ntwo\n")],
+        &keyed("text", READS_TXT, &["*.txt"]),
+    );
+    assert_eq!(seen.lock().unwrap()[0], b"one\ntwo\n");
+}
+
+fn push_raw_name(origin: &Path, name: &[u8], content: &[u8]) {
+    use std::os::unix::ffi::OsStrExt;
+    let other = origin.with_file_name("raw-names");
+    support::git(
+        origin.parent().unwrap(),
+        &["clone", "-q", origin.to_str().unwrap(), "raw-names"],
+    );
+    std::fs::write(other.join(std::ffi::OsStr::from_bytes(name)), content).unwrap();
+    support::git(&other, &["add", "-A"]);
+    support::git(&other, &["commit", "-q", "-m", "a name that is not UTF-8"]);
+    support::git(&other, &["push", "-q", "origin", "main"]);
+}
+
+#[test]
+fn a_file_whose_name_is_not_utf_8_is_written_under_its_own_name() {
+    use std::os::unix::ffi::OsStrExt;
+    let harness = Harness::new();
+    let name: &[u8] = b"caf\xe9.txt";
+    push_raw_name(&harness.origin, name, b"raw");
+    let seen: Seen<Option<Vec<u8>>> = Arc::default();
+    let kept = seen.clone();
+    harness.check_does(READS_TXT, move |spec: &JobSpec| {
+        kept.lock()
+            .unwrap()
+            .push(std::fs::read(spec.dir.join(std::ffi::OsStr::from_bytes(name))).ok());
+        vec![exited(0)]
+    });
+    let verdict = checked(
+        &harness,
+        &[("notes.txt", "one")],
+        &keyed("text", READS_TXT, &["*.txt"]),
+    );
+    assert!(matches!(verdict, Verdict::Pass(_)), "{verdict:?}");
+    assert_eq!(seen.lock().unwrap()[0], Some(b"raw".to_vec()));
+}
+
+fn times_seen(
+    harness: &Harness,
+    command: &str,
+    file: &'static str,
+) -> Seen<Option<jiff::Timestamp>> {
+    let seen: Seen<Option<jiff::Timestamp>> = Arc::default();
+    let kept = seen.clone();
+    harness.check_does(command, move |spec: &JobSpec| {
+        let path = spec.dir.join(file);
+        kept.lock()
+            .unwrap()
+            .push(path.exists().then(|| time_of(&path)));
+        vec![exited(0)]
+    });
+    seen
+}
+
+#[test]
+fn a_file_gone_from_the_commit_and_back_gets_a_newer_time() {
+    let harness = Harness::new();
+    let seen = times_seen(&harness, READS_TXT, "back.txt");
+    let check = keyed("text", READS_TXT, &["*.txt"]);
+    checked(
+        &harness,
+        &[("back.txt", "same"), ("notes.txt", "one")],
+        &check,
+    );
+    harness.clock.advance(SignedDuration::from_mins(10));
+    checked(&harness, &[("notes.txt", "two")], &check);
+    harness.clock.advance(SignedDuration::from_mins(10));
+    checked(
+        &harness,
+        &[("back.txt", "same"), ("notes.txt", "three")],
+        &check,
+    );
+    let seen = seen.lock().unwrap();
+    assert_eq!(seen.len(), 3);
+    assert_eq!(seen[1], None, "{seen:?}");
+    assert!(seen[2].unwrap() > seen[0].unwrap(), "{seen:?}");
+}
+
+#[test]
+fn a_file_another_check_of_the_holder_selects_keeps_its_time_across_a_run_that_does_not_select_it()
+{
+    let harness = Harness::new();
+    let seen = times_seen(&harness, READS_TXT, "shared.txt");
+    passes(&harness, "greeting-only");
+    let every = keyed("text", READS_TXT, &["*.txt"]);
+    let greeting = keyed("greeting", "greeting-only", &["greeting.txt"]);
+    checked(
+        &harness,
+        &[("shared.txt", "same"), ("notes.txt", "one")],
+        &every,
+    );
+    harness.clock.advance(SignedDuration::from_mins(10));
+    checked(
+        &harness,
+        &[("shared.txt", "same"), ("notes.txt", "two")],
+        &greeting,
+    );
+    harness.clock.advance(SignedDuration::from_mins(10));
+    checked(
+        &harness,
+        &[("shared.txt", "same"), ("notes.txt", "three")],
+        &every,
+    );
+    let seen = seen.lock().unwrap();
+    assert_eq!(seen.len(), 2);
+    assert_eq!(seen[0], seen[1]);
+    assert_eq!(starts_of(&harness, "greeting-only").len(), 1);
+}

@@ -1,4 +1,8 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
+use std::ffi::OsStr;
+use std::io::Read;
+use std::os::unix::ffi::OsStrExt;
+use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
@@ -23,6 +27,7 @@ const SEEN_INDEX: &str = "seen.index";
 const TIMES: &str = "times.json";
 const GITLINK: &str = "160000";
 const SYMLINK: &str = "120000";
+const EXECUTABLE: &str = "100755";
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(try_from = "KeyedPatterns", into = "KeyedPatterns")]
@@ -124,9 +129,25 @@ impl Entry {
     fn is_written(&self) -> bool {
         self.mode != GITLINK
     }
+
+    fn is_dated(&self) -> bool {
+        self.is_written() && self.mode != SYMLINK
+    }
+
+    fn is_executable(&self) -> bool {
+        self.mode == EXECUTABLE
+    }
+
+    fn in_tree(&self, tree: &Path) -> PathBuf {
+        tree.join(OsStr::from_bytes(&self.raw_path))
+    }
 }
 
-fn entries(listing: &[u8], object_at: usize, keyed: &Keyed) -> Vec<Entry> {
+fn time_key(raw_path: &[u8]) -> String {
+    raw_path.iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
+fn entries(listing: &[u8], object_at: usize) -> Vec<Entry> {
     listing
         .split(|byte| *byte == 0)
         .filter_map(|line| {
@@ -142,13 +163,13 @@ fn entries(listing: &[u8], object_at: usize, keyed: &Keyed) -> Vec<Entry> {
                 object: (*fields.get(object_at)?).to_owned(),
             })
         })
-        .filter(|entry| keyed.selects(&entry.path))
         .collect()
 }
 
 #[derive(Debug, Clone)]
 pub(crate) struct Selected {
     entries: Vec<Entry>,
+    in_commit: BTreeSet<String>,
     pub(crate) reads_tree: String,
 }
 
@@ -199,7 +220,7 @@ impl KeyedPlace {
         keyed: &Keyed,
     ) -> Result<Selected, Error> {
         let listing = git.bytes(root, &["ls-tree", "-r", "-z", "--full-tree", commit], None)?;
-        self.selected(git, root, entries(&listing, 2, keyed))
+        self.selected(git, root, entries(&listing, 2), keyed)
     }
 
     pub(crate) fn select_as_it_stands(
@@ -232,11 +253,22 @@ impl KeyedPlace {
         git.bytes_with(work_tree, &["add", "-A"], &env, None)?;
         let listing = git.bytes_with(work_tree, &["ls-files", "-s", "-z"], &env, None)?;
         remove_file(&seen)?;
-        self.selected(git, work_tree, entries(&listing, 1, keyed))
+        self.selected(git, work_tree, entries(&listing, 1), keyed)
     }
 
-    fn selected(&self, git: &Git, at: &Path, entries: Vec<Entry>) -> Result<Selected, Error> {
+    fn selected(
+        &self,
+        git: &Git,
+        at: &Path,
+        all: Vec<Entry>,
+        keyed: &Keyed,
+    ) -> Result<Selected, Error> {
         self.made()?;
+        let in_commit = all.iter().map(|entry| time_key(&entry.raw_path)).collect();
+        let entries: Vec<Entry> = all
+            .into_iter()
+            .filter(|entry| keyed.selects(&entry.path))
+            .collect();
         let index = self.index()?;
         remove_file(Path::new(&index))?;
         let env = [("GIT_INDEX_FILE", index.as_str())];
@@ -257,6 +289,7 @@ impl KeyedPlace {
                 .to_owned();
         Ok(Selected {
             entries,
+            in_commit,
             reads_tree,
         })
     }
@@ -280,24 +313,20 @@ impl KeyedPlace {
             path: tree.clone(),
             source,
         })?;
-        let index = self.index()?;
-        let prefix = format!("--prefix={}/", absolute.to_string_lossy());
-        let mut paths = Vec::new();
-        for entry in selected.entries.iter().filter(|entry| entry.is_written()) {
-            paths.extend_from_slice(&entry.raw_path);
-            paths.push(0);
-        }
-        git.bytes_with(
-            at,
-            &["checkout-index", "-z", "--stdin", &prefix],
-            &[("GIT_INDEX_FILE", index.as_str())],
-            Some(&paths),
-        )?;
-        self.give_times(&absolute, &selected.entries, now)?;
+        let written: Vec<&Entry> = selected
+            .entries
+            .iter()
+            .filter(|entry| entry.is_written())
+            .collect();
+        let objects: Vec<&str> = written.iter().map(|entry| entry.object.as_str()).collect();
+        git.each_blob(at, &objects, |index, blob| {
+            write_entry(&absolute, written[index], blob)
+        })?;
+        self.give_times(&absolute, selected, now)?;
         Ok(absolute)
     }
 
-    fn give_times(&self, tree: &Path, entries: &[Entry], now: Timestamp) -> Result<(), Error> {
+    fn give_times(&self, tree: &Path, selected: &Selected, now: Timestamp) -> Result<(), Error> {
         let path = self.dir.join(TIMES);
         let mut given: BTreeMap<String, Given> = match std::fs::read(&path) {
             Ok(bytes) => serde_json::from_slice(&bytes).unwrap_or_default(),
@@ -310,11 +339,10 @@ impl KeyedPlace {
                 });
             }
         };
-        for entry in entries
-            .iter()
-            .filter(|entry| entry.is_written() && entry.mode != SYMLINK)
-        {
-            let time = match given.get(&entry.path) {
+        given.retain(|key, _| selected.in_commit.contains(key));
+        for entry in selected.entries.iter().filter(|entry| entry.is_dated()) {
+            let key = time_key(&entry.raw_path);
+            let time = match given.get(&key) {
                 Some(before) if before.object == entry.object => before.time,
                 Some(before) => now.max(
                     before
@@ -325,13 +353,13 @@ impl KeyedPlace {
                 None => now,
             };
             given.insert(
-                entry.path.clone(),
+                key,
                 Given {
                     object: entry.object.clone(),
                     time,
                 },
             );
-            let file = tree.join(&entry.path);
+            let file = entry.in_tree(tree);
             let io = |what, source| Error::Io {
                 what,
                 path: file.clone(),
@@ -367,6 +395,33 @@ impl KeyedPlace {
             }),
         }
     }
+}
+
+fn write_entry(tree: &Path, entry: &Entry, blob: &mut dyn Read) -> Result<(), Error> {
+    let file = entry.in_tree(tree);
+    let io = |what, source| Error::Io {
+        what,
+        path: file.clone(),
+        source,
+    };
+    if let Some(parent) = file.parent() {
+        std::fs::create_dir_all(parent).map_err(|source| io("create", source))?;
+    }
+    if entry.mode == SYMLINK {
+        let mut target = Vec::new();
+        blob.read_to_end(&mut target)
+            .map_err(|source| io("read the link of", source))?;
+        return std::os::unix::fs::symlink(OsStr::from_bytes(&target), &file)
+            .map_err(|source| io("link", source));
+    }
+    let mut written = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(if entry.is_executable() { 0o777 } else { 0o666 })
+        .open(&file)
+        .map_err(|source| io("create", source))?;
+    std::io::copy(blob, &mut written).map_err(|source| io("write", source))?;
+    Ok(())
 }
 
 fn system_time(time: Timestamp) -> SystemTime {
