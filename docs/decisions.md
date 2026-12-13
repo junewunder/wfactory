@@ -184,11 +184,11 @@ wfactory 1 copied each answer into a store of decisions, with scopes, expiry and
 
 ## A job that names the memory it needs waits for room before it starts
 
-In GBAA's first batch two sessions sat out their time limits in an outside runner waiting for 10 GB the laptop never had free, unseen by the harness. A need is a reservation checked at launch against available memory, less a reserve for the machine and what admitted jobs have yet to grow into, so two jobs are never promised the same memory. Waiting is not a job state: a waiter writes no row, so a crash leaves nothing to clean up, and its step in flight already says it. The cost: waiters are not queued in order, and `job list` omits them (the log and `job room` show them).
+Sessions once waited unseen for 10 GB that was never free. Launch checks a need against available memory, less a reserve and what running jobs hold back. A need is guessed before the job runs: three jobs once declared 18 GB, used under 2. So a job holds its need until it shows its size, two minutes in, or at once when its command has an earlier peak: then the higher peak plus half, at least 512 MiB, capped at the need. The cost: two jobs can be promised the same memory, when a first run grows late past that headroom, or after five early failures; the reserve and `memory_max` absorb it. Waiters are not queued in order.
 
 ## A promise is read from the running job, on every factory's jobs alike
 
-Two factories on one machine must not both be promised the last 10 GB. A job's need and slots travel on its systemd unit, and admission reads them from every wf service on the machine, whichever store started it. A shared ledger would be a second copy of "this job runs and needs this much", stale the moment a job dies; the running service ends its promise when it ends. A lock file in the user's runtime directory is held from reading the room to the start, so two admissions never overlap. A machine whose jobs cannot be listed admits nothing that promises. The cost: a job started before services carried promises holds none.
+Two factories on one machine must not both be promised the last 10 GB. A job's need and slots travel on its systemd unit with its launch time and earlier peak, and admission reads them from every wf service on the machine. A shared ledger would be a second copy, stale the moment a job dies; the running service ends its promise when it ends. A lock file in the user's runtime directory is held from reading the room to the start, so two admissions never overlap. A machine whose jobs cannot be listed admits nothing that promises. The cost: a unit from an older wf holds nothing, or its whole need when it lacks a launch time.
 
 ## A slot caps heavy jobs, set per machine
 
