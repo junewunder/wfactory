@@ -81,6 +81,7 @@ pub const OWNER_ACTOR: &str = "owner";
 pub const LEASE_EXPIRED: &str = "lease expired";
 pub const LANE_GONE: &str =
     "its lane was gone before the attempt ended, which says nothing about the work";
+pub const MAX_LAPSED_IN_A_ROW: usize = 3;
 
 pub struct Tracker<'store> {
     store: &'store mut Store,
@@ -190,6 +191,7 @@ impl<'store> Tracker<'store> {
             .collect::<Result<_, _>>()?;
         let mut expired = Vec::new();
         let mut gone_attempts = Vec::new();
+        let mut forgotten = Vec::new();
         for (id, attempt, holder) in lapsed {
             if !holder.as_deref().is_none_or(gone) {
                 tracing::info!(
@@ -212,7 +214,7 @@ impl<'store> Tracker<'store> {
                 Event::Escalate => Event::Escalate,
                 _ => Event::Expire,
             };
-            expired.push(apply(
+            let unit = apply(
                 &mut change,
                 id,
                 event,
@@ -220,11 +222,33 @@ impl<'store> Tracker<'store> {
                 LEASE_EXPIRED,
                 now,
                 Keeps::Nothing,
-            )?);
+            )?;
+            let lapsed_leases = lapsed_in_a_row(change.sql(), id, attempt)?;
+            if unit.state == State::Queued && lapsed_leases.len() >= MAX_LAPSED_IN_A_ROW {
+                forgotten.push((
+                    id,
+                    attempt,
+                    crate::fences::forget_fence_pull_request(change.sql(), id)?,
+                ));
+                expired.push(apply(
+                    &mut change,
+                    id,
+                    Event::Park,
+                    TRACKER_ACTOR,
+                    &parked_after_lapses(&lapsed_leases),
+                    now,
+                    Keeps::Nothing,
+                )?);
+            } else {
+                expired.push(unit);
+            }
         }
         change.commit()?;
         for (id, attempt) in gone_attempts {
             runs::log_not_counted(id, attempt, LANE_GONE);
+        }
+        for (id, attempt, forgotten) in forgotten {
+            crate::fences::log_forgotten(id, attempt, forgotten.as_ref());
         }
         Ok(expired)
     }
@@ -588,6 +612,31 @@ impl<'store> Tracker<'store> {
             now,
             Keeps::Nothing,
         )?;
+        change.commit()?;
+        Ok(unit)
+    }
+
+    pub fn put_back_not_counted(
+        &mut self,
+        id: UnitId,
+        candidate: CandidateId,
+        note: &str,
+        now: Timestamp,
+    ) -> Result<Unit, Error> {
+        let mut change = self.begin()?;
+        let unit = fence_candidate(change.sql(), id, candidate)?;
+        let unit = match stop_if_recalled(&mut change, &unit, note, now)? {
+            Some(stopped) => stopped,
+            None => apply(
+                &mut change,
+                id,
+                Event::PutBack,
+                LANDER_ACTOR,
+                note,
+                now,
+                Keeps::Nothing,
+            )?,
+        };
         change.commit()?;
         Ok(unit)
     }
@@ -982,6 +1031,64 @@ fn fenced(tx: &Connection, id: UnitId, attempt: u32) -> Result<(Unit, String), E
             state: unit.state,
         }),
     }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LapsedLease {
+    pub attempt: u32,
+    pub holder: Option<String>,
+}
+
+pub fn lapsed_in_a_row(
+    conn: &Connection,
+    id: UnitId,
+    attempt: u32,
+) -> Result<Vec<LapsedLease>, Error> {
+    let owner_moved_it: i64 = conn.query_row(
+        "SELECT coalesce(max(json_extract(detail, '$.attempt')), 0) FROM transition
+         WHERE machine = 'unit' AND subject = ?1 AND event IN ('unpark', 'requeue')",
+        params![id.0],
+        |row| row.get(0),
+    )?;
+    let since = u32::try_from(owner_moved_it).unwrap_or(0);
+    let mut lapsed = Vec::new();
+    for earlier in (since.saturating_add(1)..=attempt).rev() {
+        match not_counted(conn, id, earlier)?.as_deref() {
+            Some(LANE_GONE) => {
+                let holder = conn
+                    .query_row(
+                        "SELECT actor FROM transition WHERE machine = 'unit' AND subject = ?1
+                         AND event = 'claim' AND json_extract(detail, '$.attempt') = ?2",
+                        params![id.0, earlier],
+                        |row| row.get(0),
+                    )
+                    .optional()?;
+                lapsed.push(LapsedLease {
+                    attempt: earlier,
+                    holder,
+                });
+            }
+            Some(_) => {}
+            None => break,
+        }
+    }
+    lapsed.reverse();
+    Ok(lapsed)
+}
+
+pub fn parked_after_lapses(lapsed: &[LapsedLease]) -> String {
+    let leases: Vec<String> = lapsed
+        .iter()
+        .map(|lease| match &lease.holder {
+            Some(holder) => format!("attempt {} held by {holder}", lease.attempt),
+            None => format!("attempt {}", lease.attempt),
+        })
+        .collect();
+    format!(
+        "parked after {} attempts in a row whose leases lapsed with their lane gone, and no judged attempt between them ({}): something in the work may be ending its lane each time, so look at it before unparking",
+        lapsed.len(),
+        leases.join(", ")
+    )
 }
 
 pub fn recalled_while_settling(ended: &str) -> String {

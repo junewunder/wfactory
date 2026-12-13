@@ -565,7 +565,10 @@ fn assert_parked_with_its_work(harness: &Harness, id: UnitId, settled: &[LanderS
     );
     assert_eq!(*events(harness, id).last().unwrap(), Event::Stop);
     let kept = candidate(harness, id);
-    assert_eq!((&kept.refusal, &kept.landed, kept.put_backs), (&None, &None, 0));
+    assert_eq!(
+        (&kept.refusal, &kept.landed, kept.put_backs),
+        (&None, &None, 0)
+    );
     assert_eq!(ref_of(harness, &candidate_ref(id, 1)), Some(kept.commit));
     assert!(!lane::landing_tree(&harness.state_dir, id, 1).exists());
 }
@@ -582,7 +585,9 @@ fn a_recall_during_the_last_step_of_a_refused_landing_parks_the_unit_with_its_wo
     );
     assert_parked_with_its_work(&harness, id, &settled);
     assert!(
-        settled[0].note().starts_with("recalled before the landing settled"),
+        settled[0]
+            .note()
+            .starts_with("recalled before the landing settled"),
         "{}",
         settled[0].note()
     );
