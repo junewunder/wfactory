@@ -98,6 +98,31 @@ fn settle_at_take(
         };
     let (id, attempt) = (claim.unit.id, claim.attempt);
     let why = why_for(id);
+    if how == AtTake::SetAside {
+        let drafts = crate::fence::Drafts {
+            gh: take.gh.clone(),
+            repo: take.repo.clone(),
+            git_limit: take.git_limit,
+        };
+        match drafts.close(take.store, id, &why, now) {
+            Ok(Some(closed)) => tracing::info!(
+                name: "fence.closed",
+                unit = id.0,
+                attempt,
+                number = closed.number,
+                url = closed.url,
+                "fence.closed"
+            ),
+            Ok(None) => {}
+            Err(error) => tracing::warn!(
+                name: "fence.not_closed",
+                unit = id.0,
+                attempt,
+                why = %error,
+                "fence.not_closed"
+            ),
+        }
+    }
     let mut tracker = Tracker::new(take.store);
     match how {
         AtTake::Escalate => tracker.escalate(id, attempt, &why, now)?,

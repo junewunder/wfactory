@@ -230,7 +230,7 @@ impl Cx<'_> {
         if let Some(fence) = tracker::fence_of(self.store.sql(), self.unit.id)? {
             let key = crate::fence::fence_key(&fence);
             let without = crate::fence::without_claims(&git, path, &key, &upstream, &head)?;
-            if without != head {
+            if without != head && without != onto {
                 git.run(path, &["reset", "-q", "--hard", &without])?;
                 tracing::info!(
                     name: "land.claim_dropped",

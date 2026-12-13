@@ -2280,6 +2280,11 @@ fn a_push_landing_refused_because_the_factory_branch_moved_lands_on_the_next_rou
         support::remote_file(&harness, "other.txt"),
         "moved meanwhile"
     );
+    assert!(
+        !support::git(&harness.origin, &["log", "--format=%B", "main"])
+            .contains(lane::CLAIM_TRAILER),
+        "the claim rebased onto the moved branch is found by its trailer and left out"
+    );
     let pushes: Vec<_> = support::effects(&harness)
         .into_iter()
         .filter(|row| row.2 == "push")
@@ -2472,5 +2477,35 @@ fn a_push_landing_carries_no_claim_commit_onto_the_factory_branch() {
         ),
         "the claim stays on the issue's branch"
     );
+    assert_eq!(fake.pr_file(1, "state"), "CLOSED");
+}
+
+#[test]
+fn a_fenced_unit_whose_issue_closed_while_it_waited_in_the_queue_is_set_aside_and_closes_its_draft()
+{
+    let harness = Harness::new();
+    let fake = FakeGh::new(&harness);
+    let machine = Machine::first(&harness);
+    let claim = machine
+        .take(&fake.gh(), 67, harness.clock.now(), None)
+        .unwrap()
+        .unwrap();
+    Tracker::new(&mut machine.store())
+        .release(
+            claim.unit.id,
+            claim.attempt,
+            "handed back",
+            harness.clock.now(),
+        )
+        .unwrap();
+    std::fs::write(fake.state.join("closed_issues"), "67\n").unwrap();
+    let mut store = machine.store();
+    let mut setup = harness.setup(&mut store, &harness.worker);
+    setup.settings.gh = fake.gh();
+    setup.kind = Some(first_only_kind(&fake.gh(), &[67]));
+    let settled = lane::work(&mut setup, &just_works(), Mode::Once).unwrap();
+    drop(setup);
+    assert!(settled.is_empty(), "{settled:?}");
+    assert_eq!(machine.unit_under(67).unwrap().state, State::Parked);
     assert_eq!(fake.pr_file(1, "state"), "CLOSED");
 }
