@@ -58,6 +58,7 @@ pub use crate::ask_owner::{
 };
 pub use crate::build::{
     BUILD_STEP, BUILDER_LOST, Build, Built, BuiltEntry, CAME_BACK_UNDER_ANOTHER_KEY, Keeps,
+    PLACE_STEP, Placed,
 };
 pub use crate::check::{
     Check, Checked, Findings, Judged, MAY_CHANGE_CHECK, MayChange, NO_CHECKS, NOT_AT_CANDIDATE,

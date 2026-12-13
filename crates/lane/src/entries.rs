@@ -416,10 +416,36 @@ pub fn take_entry(
     ))
 }
 
+fn same_as_stored(stored: &Path, kept: &KeptFile, at: &Path) -> bool {
+    match &kept.link {
+        Some(target) => std::fs::read_link(at).is_ok_and(|found| found == Path::new(target)),
+        None => {
+            std::fs::symlink_metadata(at).is_ok_and(|meta| meta.file_type().is_file())
+                && std::fs::read(at)
+                    .ok()
+                    .zip(std::fs::read(stored).ok())
+                    .is_some_and(|(found, stored)| found == stored)
+        }
+    }
+}
+
 fn copy_out(entries: &Entries, key: &str, manifest: &Manifest, into: &Path) -> Result<(), Error> {
+    copy_out_resuming(entries, key, manifest, into, false)
+}
+
+fn copy_out_resuming(
+    entries: &Entries,
+    key: &str,
+    manifest: &Manifest,
+    into: &Path,
+    resuming: bool,
+) -> Result<(), Error> {
     let files = entries.entry(key).join(FILES_DIR);
     for kept in &manifest.kept {
         let to = inside(into, &kept.path)?;
+        if resuming && same_as_stored(&files.join(&kept.path), kept, &to) {
+            continue;
+        }
         if std::fs::symlink_metadata(&to).is_ok() {
             return Err(Error::KeptPathTaken {
                 path: kept.path.clone(),
@@ -455,6 +481,7 @@ pub(crate) struct PlacedFile {
 pub(crate) enum Holds<'a> {
     Reads,
     Tracked,
+    Present,
     Build(&'a str),
 }
 
@@ -462,7 +489,8 @@ impl std::fmt::Display for Holds<'_> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Holds::Reads => f.write_str("a file the step reads"),
-            Holds::Tracked => f.write_str("a file already in the work tree"),
+            Holds::Tracked => f.write_str("a file git tracks there"),
+            Holds::Present => f.write_str("already present there"),
             Holds::Build(name) => write!(f, "a file the build {name} keeps"),
         }
     }
@@ -519,9 +547,21 @@ pub(crate) fn take_entries<'a>(
     store: &Store,
     state_dir: &Path,
     uses: &[(&'a str, &'a str)],
+    held: Paths<'a>,
+    into: &Path,
+    now: Timestamp,
+) -> Result<Result<Vec<PlacedFile>, String>, Error> {
+    take_entries_resuming(store, state_dir, uses, held, into, now, false)
+}
+
+pub(crate) fn take_entries_resuming<'a>(
+    store: &Store,
+    state_dir: &Path,
+    uses: &[(&'a str, &'a str)],
     mut held: Paths<'a>,
     into: &Path,
     now: Timestamp,
+    resuming: bool,
 ) -> Result<Result<Vec<PlacedFile>, String>, Error> {
     let entries = Entries::of(state_dir);
     let mut reading = Vec::new();
@@ -534,19 +574,30 @@ pub(crate) fn take_entries<'a>(
             )));
         }
         let manifest = entries.manifest(key)?;
+        let stored = entries.entry(key).join(FILES_DIR);
         for kept in &manifest.kept {
             if let Err((at, by)) = held.hold(&kept.path, Holds::Build(name)) {
                 return Ok(Err(kept_path_taken(name, &kept.path, by, &at)));
+            }
+            let at = into.join(&kept.path);
+            let present = std::fs::symlink_metadata(&at).is_ok();
+            if present && !(resuming && same_as_stored(&stored.join(&kept.path), kept, &at)) {
+                return Ok(Err(kept_path_taken(
+                    name,
+                    &kept.path,
+                    Holds::Present,
+                    &kept.path,
+                )));
             }
         }
         manifests.push(manifest);
     }
     let mut placed = Vec::new();
     for ((name, key), manifest) in uses.iter().zip(&manifests) {
-        match copy_out(&entries, key, manifest, into) {
+        match copy_out_resuming(&entries, key, manifest, into, resuming) {
             Ok(()) => {}
             Err(Error::KeptPathTaken { path, .. } | Error::WritesOutsideTree { path, .. }) => {
-                return Ok(Err(kept_path_taken(name, &path, Holds::Tracked, &path)));
+                return Ok(Err(kept_path_taken(name, &path, Holds::Present, &path)));
             }
             Err(other) => return Err(other),
         }

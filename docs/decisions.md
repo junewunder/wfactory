@@ -761,3 +761,7 @@ Only the builds a step names are placed: a build's own inputs are what it was ke
 ## The lander asks about a check that uses builds at the branch's tip by key alone
 
 At the tip the question is whether the branch already fails. A pass or fail under the key answers it; with neither, the lander blames the work rather than build there, since building at a tip only to answer that would cost a landing a build of its own. Cost: a branch broken in a way no unit ran yet is reported as the work's failure.
+
+## `cx.place` copies a built entry into a work tree, and refuses a path git tracks or a file holds
+
+A program places a base commit's outputs so a session starts warm, without building them itself. The copies are a step of their own, so a replay neither copies twice nor reports a refusal its first run did not give: a file identical to the stored one counts as placed when the step resumes. A tracked or present path is refused, named, rather than overwritten, because what is there is the work's or the session's. Placed paths should be ignored by git, or a session that commits all it changed carries them into its candidate.

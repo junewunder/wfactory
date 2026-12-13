@@ -587,3 +587,107 @@ fn a_lane_killed_at_any_point_of_a_check_that_uses_a_build_runs_each_command_onc
         );
     }
 }
+
+fn flat_build(harness: &Harness) -> Build {
+    harness.check_does("make-flat", |spec: &JobSpec| {
+        std::fs::write(spec.dir.join("flat.a"), "built").unwrap();
+        vec![exited(0)]
+    });
+    Build {
+        name: String::from("flat"),
+        command: vec![String::from("make-flat")],
+        keeps: Keeps::new(["*.a"]).unwrap(),
+        ..out_build()
+    }
+}
+
+fn built_and_placed(
+    harness: &Harness,
+    claim: &Claim,
+    build: &Build,
+    before: impl FnOnce(&Path),
+) -> (lane::Placed, std::path::PathBuf) {
+    let mut store = harness.store();
+    let mut setup = harness.setup(&mut store, &harness.worker);
+    let mut cx = Cx::new(&mut setup, claim);
+    let workspace = cx.workspace().unwrap();
+    let Said::Done { candidate, .. } = cx.session(&workspace, &support::ask("write it")).unwrap()
+    else {
+        panic!("not done");
+    };
+    let Built::There(built) = cx.build(&candidate, build).unwrap() else {
+        panic!("not built");
+    };
+    before(&workspace.path);
+    (cx.place(&workspace, &built).unwrap(), workspace.path)
+}
+
+#[test]
+fn place_copies_a_built_entry_into_the_work_tree_and_refuses_a_path_that_is_taken() {
+    use std::os::unix::fs::MetadataExt;
+    let harness = Harness::new();
+    let flat = flat_build(&harness);
+    let first = unit(&harness, "first");
+    let (placed, work_tree) = built_and_placed(&harness, &first, &flat, |_| {});
+    assert_eq!(
+        placed,
+        lane::Placed::Files {
+            files: vec![String::from("flat.a")]
+        }
+    );
+    let copy = work_tree.join("flat.a");
+    assert_eq!(std::fs::read_to_string(&copy).unwrap(), "built");
+    let Built::There(built) = built_with(&harness, &first, &flat) else {
+        panic!("not built");
+    };
+    let stored = lane::Entries::of(&harness.state_dir)
+        .entry(&built.key)
+        .join(lane::FILES_DIR)
+        .join("flat.a");
+    assert_ne!(
+        std::fs::metadata(&copy).unwrap().ino(),
+        std::fs::metadata(&stored).unwrap().ino(),
+        "placed as a link into the store"
+    );
+    let tracked = unit_writing(
+        &harness,
+        "tracked",
+        &[("greeting.txt", "hello, world"), ("flat.a", "tracked")],
+    );
+    let (placed, work_tree) = built_and_placed(&harness, &tracked, &flat, |_| {});
+    let lane::Placed::Refused { why } = placed else {
+        panic!("{placed:?}");
+    };
+    assert!(
+        why.contains("the build flat keeps flat.a") && why.contains("a file git tracks there"),
+        "{why}"
+    );
+    assert_eq!(
+        std::fs::read_to_string(work_tree.join("flat.a")).unwrap(),
+        "tracked"
+    );
+    let present = unit(&harness, "present");
+    let (placed, work_tree) = built_and_placed(&harness, &present, &flat, |work_tree| {
+        std::fs::write(work_tree.join("flat.a"), "mine").unwrap();
+    });
+    let lane::Placed::Refused { why } = placed else {
+        panic!("{placed:?}");
+    };
+    assert!(why.contains("already present there"), "{why}");
+    assert_eq!(
+        std::fs::read_to_string(work_tree.join("flat.a")).unwrap(),
+        "mine"
+    );
+}
+
+fn built_with(harness: &Harness, claim: &Claim, build: &Build) -> Built {
+    let mut store = harness.store();
+    let mut setup = harness.setup(&mut store, &harness.worker);
+    let mut cx = Cx::new(&mut setup, claim);
+    let workspace = cx.workspace().unwrap();
+    let Said::Done { candidate, .. } = cx.session(&workspace, &support::ask("write it")).unwrap()
+    else {
+        panic!("not done");
+    };
+    cx.build(&candidate, build).unwrap()
+}

@@ -8,14 +8,19 @@ use tracker::{Tracker, UnitId};
 
 use crate::check::{Findings, Globs, Judged, fenced_verdict, output_tail, verdict_of};
 use crate::command::Run;
-use crate::entries::{Entries, EntryChange, Lock, change_entry, entry_of, state_of, used};
+use crate::entries::{
+    Entries, EntryChange, Holds, Lock, Paths, change_entry, entry_of, state_of,
+    take_entries_resuming, used,
+};
 use crate::journal::InFlight;
 use crate::keyed::{KeyOf, Keyed, Keying};
 use crate::session::Candidate;
 use crate::wait::run_ms;
+use crate::workspace::Workspace;
 use crate::{Cx, Error, ROOM_LOG_EVERY, Stop};
 
 pub const BUILD_STEP: &str = "build";
+pub const PLACE_STEP: &str = "place";
 pub const BUILDER_LOST: &str =
     "its job ended without the entry published, and its step will not come back to publish it";
 pub const CAME_BACK_UNDER_ANOTHER_KEY: &str =
@@ -245,6 +250,19 @@ impl From<BuildRecord> for Built {
     }
 }
 
+#[derive(Serialize)]
+struct PlaceInput<'a> {
+    build: &'a str,
+    key: &'a str,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "placed", rename_all = "snake_case")]
+pub enum Placed {
+    Files { files: Vec<String> },
+    Refused { why: String },
+}
+
 #[derive(Default)]
 struct Waiting {
     since: Option<Timestamp>,
@@ -291,6 +309,53 @@ impl Cx<'_> {
             cx.run_build(candidate, build, in_flight)
         })?;
         Ok(Built::from(record))
+    }
+
+    pub fn place(&mut self, workspace: &Workspace, built: &BuiltEntry) -> Result<Placed, Stop> {
+        let input = PlaceInput {
+            build: &built.build,
+            key: &built.key,
+        };
+        self.step(PLACE_STEP, &input, |cx, in_flight| {
+            let tracked = cx
+                .git()
+                .bytes(&workspace.path, &["ls-files", "-z"], None)
+                .map_err(Error::from)?;
+            let tracked: Vec<String> = tracked
+                .split(|byte| *byte == 0)
+                .filter(|path| !path.is_empty())
+                .map(|path| String::from_utf8_lossy(path).into_owned())
+                .collect();
+            let mut held = Paths::new();
+            for path in &tracked {
+                held.hold(path, Holds::Tracked).ok();
+            }
+            let placed = take_entries_resuming(
+                cx.store,
+                cx.state_dir,
+                &[(built.build.as_str(), built.key.as_str())],
+                held,
+                &workspace.path,
+                cx.clock.now(),
+                in_flight.resuming,
+            )?;
+            let placed = match placed {
+                Ok(files) => Placed::Files {
+                    files: files.into_iter().map(|file| file.path).collect(),
+                },
+                Err(why) => Placed::Refused { why },
+            };
+            tracing::info!(
+                name: "build.placed",
+                unit = cx.unit.id.0,
+                attempt = cx.attempt,
+                build = built.build,
+                key = built.key,
+                placed = matches!(placed, Placed::Files { .. }),
+                "build.placed"
+            );
+            Ok(placed)
+        })
     }
 
     pub fn build_key_at(&self, build: &Build, commit: &str) -> Result<String, Stop> {
