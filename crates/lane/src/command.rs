@@ -217,7 +217,9 @@ mod tests {
         };
         assert_eq!(
             serde_json::to_string(&run).unwrap_or_default(),
-            r#"{"name":"publish","command":["./publish.sh"],"time_limit":"PT5M","memory_max":null}"#
+            r#"{"name":"publish","command":["./publish.sh"],"time_limit":"PT5M","memory_max":null}"#,
+            "{}",
+            crate::journal::INPUT_PINNED
         );
     }
 }

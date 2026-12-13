@@ -200,13 +200,7 @@ impl Cx<'_> {
             value: row.input.clone(),
         })?;
         let this_build = row.build.as_deref() == Some(self.settings.build.hex());
-        let replays = row.kind == kind
-            && if this_build {
-                &recorded == input
-            } else {
-                asks_at_least(input, &recorded)
-            };
-        if !replays {
+        if row.kind != kind || &recorded != input {
             let journal = format!("{} {}", row.kind, row.input);
             let program = format!("{kind} {input}");
             return Err(if this_build {
@@ -369,24 +363,6 @@ fn insert_effect(
     Ok(conn.last_insert_rowid())
 }
 
-fn asks_at_least(program: &Value, journal: &Value) -> bool {
-    match (program, journal) {
-        (Value::Object(program), Value::Object(journal)) => journal.iter().all(|(key, asked)| {
-            program
-                .get(key)
-                .is_some_and(|asks| asks_at_least(asks, asked))
-        }),
-        (Value::Array(program), Value::Array(journal)) => {
-            program.len() == journal.len()
-                && program
-                    .iter()
-                    .zip(journal)
-                    .all(|(asks, asked)| asks_at_least(asks, asked))
-        }
-        (program, journal) => program == journal,
-    }
-}
-
 fn refuse_unless_live(
     fence: crate::Fence,
     conn: &rusqlite::Connection,
@@ -405,38 +381,49 @@ fn refuse_unless_live(
 }
 
 #[cfg(test)]
+pub(crate) const INPUT_PINNED: &str = "a long step's journaled input changed for an ask with nothing optional set, so at the next rollout every attempt in flight at this step is handed back by the build after it: leave a new field out when it has its default, with skip_serializing_if, so those attempts replay; or, if the change is meant, update the pinned text and know that the rollout hands back what is in flight";
+
+#[cfg(test)]
 mod tests {
-    use serde_json::json;
+    use jiff::SignedDuration;
 
-    use super::asks_at_least;
+    use super::INPUT_PINNED;
+    use crate::review::ReviewStep;
+    use crate::{Ask, ReviewAsk};
 
     #[test]
-    fn a_program_may_ask_a_key_the_journal_lacks_at_any_depth() {
-        let journal = json!({"prompt": "fix it", "may_run": [{"name": "tests"}]});
-        let program = json!({
-            "prompt": "fix it",
-            "may_run": [{"name": "tests", "slots": ["gpu"]}],
-            "silent_after": 600
-        });
-        assert!(asks_at_least(&program, &journal));
-        assert!(
-            !asks_at_least(&journal, &program),
-            "a key the program dropped"
+    fn a_session_and_a_review_with_nothing_optional_set_are_journaled_as_pinned() {
+        let session = Ask {
+            prompt: String::from("fix it"),
+            time_limit: SignedDuration::from_mins(10),
+            memory_max: None,
+            memory_needed: None,
+            slots: Vec::new(),
+            may_run: Vec::new(),
+            may_start: Vec::new(),
+            read_first: Vec::new(),
+            worker: None,
+            continues: None,
+            silent_after: None,
+        };
+        assert_eq!(
+            serde_json::to_string(&session).unwrap(),
+            r#"{"prompt":"fix it","time_limit":"PT10M","memory_max":null,"may_run":[]}"#,
+            "{INPUT_PINNED}"
         );
-    }
-
-    #[test]
-    fn a_changed_value_another_length_or_another_shape_does_not_replay() {
-        let journal = json!({"prompt": "fix it", "may_run": [{"name": "tests"}], "limit": 600});
-        for program in [
-            json!({"prompt": "fix it now", "may_run": [{"name": "tests"}], "limit": 600}),
-            json!({"prompt": "fix it", "may_run": [], "limit": 600}),
-            json!({"prompt": "fix it", "may_run": [{"name": "tests"}, {"name": "lint"}], "limit": 600}),
-            json!({"prompt": "fix it", "may_run": {"name": "tests"}, "limit": 600}),
-            json!({"prompt": "fix it", "may_run": [{"name": "tests"}], "limit": 600.5}),
-            json!({"prompt": "fix it", "may_run": [{"name": "tests"}], "limit": null}),
-        ] {
-            assert!(!asks_at_least(&program, &journal), "{program}");
-        }
+        let review = ReviewStep {
+            ask: ReviewAsk {
+                prompt: String::from("read it"),
+                read_first: Vec::new(),
+                time_limit: SignedDuration::from_mins(10),
+                worker: None,
+            },
+            commit: String::from("abc"),
+        };
+        assert_eq!(
+            serde_json::to_string(&review).unwrap(),
+            r#"{"prompt":"read it","time_limit":"PT10M","commit":"abc"}"#,
+            "{INPUT_PINNED}"
+        );
     }
 }

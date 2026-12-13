@@ -64,7 +64,7 @@ Working a unit has no record of its own with its own state. "Who is working unit
 
 ## A program is ordinary Rust, replayed from its journal
 
-Chosen by the owner over a program built as a data tree. Each step writes a row before it starts and its result when it ends. After a crash the program runs again from the top: a finished step returns its recorded result, a step in flight is picked up where it was. The cost: no checker can read a program's worst case off its structure, and a program must take the same steps in the same order on every replay. A step whose kind or input differs from the journal stops the run, unless another build wrote the row (below).
+Chosen by the owner over a program built as a data tree. Each step writes a row before it starts and its result when it ends. After a crash the program runs again from the top: a finished step returns its recorded result, a step in flight is picked up where it was. The cost: no checker can read a program's worst case off its structure, and a program must take the same steps in the same order on every replay. A step whose kind or input differs from the journal stops the run.
 
 ## A step is a row, not a machine
 
@@ -690,9 +690,9 @@ Before each `tools/call` the server asks the store whether it moved, and if so r
 
 A step row names the build that began it, so a replay can tell the program's fault from a program that changed. The build is the SHA-256 of the file behind `/proc/self/exe`, which is the image that runs even after the file at its path was replaced; without `/proc`, the executable's path read once at start. It covers the harness, the factory's own code and every dependency, needs nothing from the factory's build script, and an identical rebuild is the same build. It is worked out once, by the processes that write steps, and shown by its first 12 digits. A row from before builds were named counts as another build.
 
-## A step from another build replays when the program asks at least what it asked
+## A step's input is compared for equality, and a new field is left out at its default
 
-Within one build the input must be equal, as before. Across builds every key the journal's input holds must be in the program's and match by the same rule, arrays in length and element by element, so a field added to a step's input does not disturb an attempt in flight: the step was begun under the old ask and its result stands. The cost: a field serialized only when set (`skip_serializing_if`) that an older build left out and a newer one sets reads as added, not as changed.
+Within a build and across builds alike. A subset rule, letting a newer build ask for keys the journal lacks, was tried and dropped: with `skip_serializing_if` an absent key means "the default", not "the older build had no such field", so it could not tell an added field from a changed value. Leaving a new field out when it has its default keeps the journaled JSON byte for byte, so an attempt in flight replays; a program that sets it has changed its ask and is handed back. Tests pin the journaled input of the long steps (session, review, check, a started job or run) for an ask with nothing optional set, and their message names this.
 
 ## What another build cannot replay is handed back, not escalated
 

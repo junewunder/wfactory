@@ -624,7 +624,9 @@ mod tests {
         };
         assert_eq!(
             serde_json::to_string(&input).unwrap(),
-            r#"{"name":"tests","command":["cargo","test"],"time_limit":"PT5M","memory_max":null,"commit":"abc"}"#
+            r#"{"name":"tests","command":["cargo","test"],"time_limit":"PT5M","memory_max":null,"commit":"abc"}"#,
+            "{}",
+            crate::journal::INPUT_PINNED
         );
     }
 

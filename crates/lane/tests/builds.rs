@@ -16,21 +16,69 @@ use support::{
 };
 use tracker::{Claim, Tracker, Unit};
 
-const SILENT_AFTER: SignedDuration = SignedDuration::from_mins(20);
-
 fn session_then_crash(cx: &mut Cx<'_>, unit: &Unit) -> Result<Outcome, Stop> {
     let workspace = cx.workspace()?;
     cx.session(&workspace, &ask(&unit.body))?;
     std::panic::panic_any(CRASH);
 }
 
-fn fix_with_a_field_added(cx: &mut Cx<'_>, unit: &Unit) -> Result<Outcome, Stop> {
+const LEFT_OUT_AT_THEIR_DEFAULT: [&str; 7] = [
+    "memory_needed",
+    "slots",
+    "may_start",
+    "read_first",
+    "worker",
+    "continues",
+    "silent_after",
+];
+
+fn ask_naming_every_field(body: &str) -> lane::Ask {
+    lane::Ask {
+        prompt: body.to_owned(),
+        time_limit: SignedDuration::from_mins(10),
+        memory_max: None,
+        may_run: vec![support::run_check("tests", "cargo test")],
+        memory_needed: None,
+        slots: Vec::new(),
+        may_start: Vec::new(),
+        read_first: Vec::new(),
+        worker: None,
+        continues: None,
+        silent_after: None,
+    }
+}
+
+fn fix_with_fields_at_their_default(cx: &mut Cx<'_>, unit: &Unit) -> Result<Outcome, Stop> {
+    let workspace = cx.workspace()?;
+    land_what_was_said(cx, &workspace, &ask_naming_every_field(&unit.body))
+}
+
+fn fix_continuing_an_earlier_session(cx: &mut Cx<'_>, unit: &Unit) -> Result<Outcome, Stop> {
     let workspace = cx.workspace()?;
     let asked = lane::Ask {
-        silent_after: Some(SILENT_AFTER),
+        continues: Some(serde_json::from_str(r#"{"id": "an-earlier-session"}"#).unwrap()),
         ..ask(&unit.body)
     };
     land_what_was_said(cx, &workspace, &asked)
+}
+
+fn session_input(harness: &Harness) -> serde_json::Value {
+    let input: String = harness
+        .sql()
+        .query_row(
+            "SELECT input FROM effect WHERE kind = 'session'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    serde_json::from_str(&input).unwrap()
+}
+
+fn assert_left_out(harness: &Harness) {
+    let input = session_input(harness);
+    for field in LEFT_OUT_AT_THEIR_DEFAULT {
+        assert!(input.get(field).is_none(), "{field} in {input}");
+    }
 }
 
 fn fix_with_another_prompt(cx: &mut Cx<'_>, unit: &Unit) -> Result<Outcome, Stop> {
@@ -140,12 +188,18 @@ fn a_step_names_the_build_that_began_it() {
 }
 
 #[test]
-fn a_field_added_across_builds_replays_a_finished_step() {
+fn fields_left_out_at_their_default_replay_a_finished_step_across_builds() {
     let harness = Harness::new();
     let claim = harness.claim("fix the greeting");
     harness.plan(SessionPlan::done("hello, world"));
     crashes(&harness, session_then_crash, &claim);
-    let settled = run_on(&harness, next_build(), fix_with_a_field_added, &claim);
+    assert_left_out(&harness);
+    let settled = run_on(
+        &harness,
+        next_build(),
+        fix_with_fields_at_their_default,
+        &claim,
+    );
     assert!(
         matches!(settled.ended, Ok(Outcome::Landed(_))),
         "{settled:?}"
@@ -162,12 +216,18 @@ fn a_field_added_across_builds_replays_a_finished_step() {
 }
 
 #[test]
-fn a_field_added_across_builds_replays_a_step_in_flight_and_waits_on_its_job() {
+fn fields_left_out_at_their_default_replay_a_step_in_flight_across_builds_and_wait_on_its_job() {
     let harness = Harness::new();
     let claim = harness.claim("fix the greeting");
     let session = crash_while_the_session_runs(&harness, &claim);
+    assert_left_out(&harness);
     ends_after_three_sleeps(&harness, &session);
-    let settled = run_on(&harness, next_build(), fix_with_a_field_added, &claim);
+    let settled = run_on(
+        &harness,
+        next_build(),
+        fix_with_fields_at_their_default,
+        &claim,
+    );
     assert!(
         matches!(settled.ended, Ok(Outcome::Landed(_))),
         "{settled:?}"
@@ -184,7 +244,7 @@ fn the_same_change_within_one_build_diverges_and_escalates_once_its_session_is_s
     harness
         .os
         .on_stop(|_| Some(support::ended(os::How::Signaled { signal: 15 })));
-    let settled = run_on(&harness, first_build(), fix_with_a_field_added, &claim);
+    let settled = run_on(&harness, first_build(), fix_with_another_prompt, &claim);
     assert!(
         matches!(settled.ended, Err(Stop::Diverged { seq: 1, .. })),
         "{settled:?}"
@@ -196,6 +256,28 @@ fn the_same_change_within_one_build_diverges_and_escalates_once_its_session_is_s
     assert_eq!(harness.unit(&claim).state, State::Stuck);
     assert_eq!(not_counted(&harness, &claim), None);
     assert_eq!(harness.os.stops(), vec![session]);
+}
+
+#[test]
+fn a_field_set_across_builds_that_the_journal_left_out_is_handed_back_uncounted() {
+    let harness = Harness::new();
+    let claim = harness.claim("fix the greeting");
+    harness.plan(SessionPlan::done("hello, world"));
+    crashes(&harness, session_then_crash, &claim);
+    assert!(session_input(&harness).get("continues").is_none());
+    let settled = run_on(
+        &harness,
+        next_build(),
+        fix_continuing_an_earlier_session,
+        &claim,
+    );
+    let Err(stop @ Stop::FromAnotherBuild { seq: 1, .. }) = &settled.ended else {
+        panic!("{settled:?}");
+    };
+    assert!(stop.to_string().contains("an-earlier-session"), "{stop}");
+    assert_eq!(harness.unit(&claim).state, State::Queued);
+    assert_eq!(not_counted(&harness, &claim), Some(stop.to_string()));
+    assert_eq!(starts_of(&harness, "claude").len(), 1);
 }
 
 #[test]
