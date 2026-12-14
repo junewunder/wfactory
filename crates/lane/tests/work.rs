@@ -905,7 +905,7 @@ fn a_session_server_refuses_a_step_another_build_began_that_it_would_read_withou
         "{refused}"
     );
     assert!(
-        refused.to_string().contains("end this session"),
+        refused.to_string().contains("End this session"),
         "{refused}"
     );
     let effect = begun_by(&support::first_build(), &asked);

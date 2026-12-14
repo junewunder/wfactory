@@ -29,7 +29,7 @@ pub enum Error {
     )]
     StillRunning { jobs: Vec<i64> },
     #[error(
-        "step {effect} was begun by {began_by}, and this server is wf build {build}, which {why}: a session's tools are served only by a wf build that reads its step as written, so end this session; its lane hands the attempt back"
+        "step {effect} was begun by {began_by}, and this server is wf build {build}, which {why}: a session's tools are served only by a wf build that reads its step as written, so this server does not start. End this session, start every lane and session from one wf build, then requeue the unit"
     )]
     StepFromAnotherBuild {
         effect: i64,

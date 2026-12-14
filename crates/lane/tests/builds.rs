@@ -1091,3 +1091,53 @@ fn a_lander_that_swallows_the_hand_back_is_still_put_back_uncounted_and_writes_n
     assert_eq!(unit.state, State::ReadyToLand);
     assert_eq!(unit.refusals, 0);
 }
+
+fn waits_on_the_next_unit(cx: &mut Cx<'_>, unit: &Unit) -> Result<Outcome, Stop> {
+    cx.wait_on(lane::Wait::on([tracker::On::Unit(tracker::UnitId(
+        unit.id.0 + 1,
+    ))]))?;
+    Ok(Outcome::Finished {
+        note: String::from("waited"),
+    })
+}
+
+#[test]
+fn a_lane_resumes_a_unit_whose_wait_another_build_wrote_unread_and_hands_it_back_uncounted() {
+    let harness = Harness::new();
+    Tracker::new(&mut harness.store())
+        .add("waits", "", "unit", harness.clock.now())
+        .unwrap();
+    let claim = harness.claim_next("lane");
+    Tracker::new(&mut harness.store())
+        .add("waited on", "", "parked", harness.clock.now())
+        .unwrap();
+    harness
+        .sql()
+        .execute(
+            "INSERT INTO effect (unit, attempt, seq, kind, input, started_at, build) VALUES (?1, ?2, 0, 'wait', ?3, 0, ?4)",
+            rusqlite::params![
+                claim.unit.id.0,
+                claim.attempt,
+                r#"{"on": [{"a shape": "this build does not read"}]}"#,
+                next_build().hex()
+            ],
+        )
+        .unwrap();
+    Tracker::new(&mut harness.store())
+        .suspend(claim.unit.id, claim.attempt, "waits", harness.clock.now())
+        .unwrap();
+    let mut store = harness.store();
+    store.tell_build(&first_build()).unwrap();
+    let settled = lane::work(
+        &mut harness.setup(&mut store, &harness.worker),
+        &lane::Programs::new().with("unit", waits_on_the_next_unit),
+        Mode::Once,
+    )
+    .unwrap();
+    assert_eq!(settled.len(), 1, "{settled:?}");
+    let Err(stop @ Stop::FromAnotherBuild { seq: 0, .. }) = &settled[0].ended else {
+        panic!("{settled:?}");
+    };
+    assert_eq!(harness.unit(&claim).state, State::Queued);
+    assert_eq!(not_counted(&harness, &claim), Some(stop.to_string()));
+}

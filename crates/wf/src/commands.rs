@@ -1301,3 +1301,16 @@ impl Render for QueryRows {
         table(&rows)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn every_store_wf_opens_is_told_the_running_build_so_rows_of_another_build_are_skipped() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = super::open_store(dir.path(), crate::now()).unwrap();
+        assert_eq!(
+            store::told_build(store.sql().unwrap()).unwrap().as_deref(),
+            Some(os::Build::running().unwrap().hex())
+        );
+    }
+}
