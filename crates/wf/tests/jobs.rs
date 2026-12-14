@@ -213,7 +213,9 @@ fn a_job_that_needs_more_than_the_machine_has_is_refused_with_the_numbers_and_le
         "{room}"
     );
     assert!(
-        human.contains("waiting: this store's commands refused since they last started"),
+        human.contains(
+            "waiting: this store's commands refused in the last five minutes and not started since"
+        ),
         "{human}"
     );
 }

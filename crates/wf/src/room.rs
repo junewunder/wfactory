@@ -13,6 +13,7 @@ use crate::output::Render;
 
 pub const REFUSED_EVENT: &str = "job.refused";
 pub const LAUNCHED_EVENT: &str = "job.launched";
+pub const STILL_WAITING: SignedDuration = SignedDuration::from_mins(5);
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Waiting {
@@ -23,7 +24,14 @@ pub struct Waiting {
     pub why: String,
 }
 
-pub fn waiting_in_log(state_dir: &Path) -> Result<Vec<Waiting>, String> {
+pub fn still_waiting(waiting: Vec<Waiting>, now: Timestamp) -> Vec<Waiting> {
+    waiting
+        .into_iter()
+        .filter(|seen| now.duration_since(seen.last_refused) <= STILL_WAITING)
+        .collect()
+}
+
+pub fn waiting_in_log(state_dir: &Path, now: Timestamp) -> Result<Vec<Waiting>, String> {
     let log = log_path(state_dir);
     if !log.exists() {
         return Ok(Vec::new());
@@ -71,7 +79,7 @@ pub fn waiting_in_log(state_dir: &Path) -> Result<Vec<Waiting>, String> {
     }
     let mut waiting: Vec<Waiting> = waiting.into_values().collect();
     waiting.sort_by_key(|seen| seen.first_refused);
-    Ok(waiting)
+    Ok(still_waiting(waiting, now))
 }
 
 #[derive(Debug, Serialize)]
@@ -252,7 +260,7 @@ impl Render for RoomShown {
         }
         if !self.waiting.is_empty() {
             lines.push(String::from(
-                "waiting: this store's commands refused since they last started",
+                "waiting: this store's commands refused in the last five minutes and not started since",
             ));
             let mut rows = vec![[
                 String::from("COMMAND"),
@@ -310,7 +318,7 @@ mod tests {
     use jobs::{DEFAULT_MEMORY_SETTLE, JobId, Promise, Room, Slot};
     use os::{Cores, JobName, Memory, Promised};
 
-    use super::{RoomShown, Waiting};
+    use super::{RoomShown, STILL_WAITING, Waiting, still_waiting};
     use crate::output::Render;
 
     const GIB: u64 = 1 << 30;
@@ -423,12 +431,34 @@ wf-1-11  11                 t6.a1.s1  1.0 GiB   200 MiB                200 MiB  
 one margin for any running job outgrowing what it has shown: 1.0 GiB, half the 2.0 GiB that wf-1-4 has shown, the most any running job has shown
 left to admit into: 6.4 GiB
 cores: 24, one-minute load 10.5, about 13 idle; wf admits by memory alone and promises nothing about cores, so no memory left to admit into does not mean the machine is in use
-waiting: this store's commands refused since they last started
+waiting: this store's commands refused in the last five minutes and not started since
 COMMAND            REFUSED SINCE            FOR  REFUSALS  WAITS FOR
 ["fan", "part-7"]  2027-01-15 07:53:00 UTC  12m  25        it needs 4.0 GiB free, and 2.5 GiB is left to admit into
 SLOT   CAPACITY           TAKEN BY
 heavy  2                  wf-1-4
 gpu    unset, admits all  -"#
         );
+    }
+
+    #[test]
+    fn a_command_refused_once_and_never_asked_for_again_stops_showing_as_waiting() {
+        let now = Timestamp::from_second(1_800_000_000).unwrap();
+        let refused = |argv: &str, last: SignedDuration| Waiting {
+            argv: argv.to_owned(),
+            first_refused: now - SignedDuration::from_hours(3),
+            last_refused: now - last,
+            refusals: 2,
+            why: String::from("it needs 4.0 GiB free"),
+        };
+        let kept = still_waiting(
+            vec![
+                refused("asked again a moment ago", SignedDuration::from_secs(15)),
+                refused("asked at the edge", STILL_WAITING),
+                refused("given up on", STILL_WAITING + SignedDuration::from_secs(1)),
+            ],
+            now,
+        );
+        let argvs: Vec<&str> = kept.iter().map(|seen| seen.argv.as_str()).collect();
+        assert_eq!(argvs, ["asked again a moment ago", "asked at the edge"]);
     }
 }

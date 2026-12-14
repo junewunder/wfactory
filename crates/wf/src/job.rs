@@ -112,7 +112,7 @@ pub fn execute(
             out.show(&RoomShown::new(
                 room,
                 os.cores(),
-                waiting_in_log(state_dir),
+                waiting_in_log(state_dir, now),
                 now,
             ))?;
             Ok(ExitCode::SUCCESS)
