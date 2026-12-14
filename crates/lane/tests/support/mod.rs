@@ -414,6 +414,7 @@ pub fn started_jobs(
         poll: SignedDuration::from_secs(1),
         room_poll: SignedDuration::from_secs(1),
         prepare: None,
+        max_attempts: tracker::DEFAULT_MAX_ATTEMPTS,
     };
     names
         .iter()

@@ -12,7 +12,7 @@ use jiff::{SignedDuration, Timestamp};
 use lane::{Build, Built, Check, Clock, Cx, Keeps, Keyed, RunCheck, Said, Verdict};
 use os::{JobSpec, Observed};
 use support::{Harness, PanicAt, SessionPlan, exited, quiet_crashes, starts_of};
-use tracker::Claim;
+use tracker::{Claim, Tracker};
 
 const MAKE: &str = "make-out";
 const USE: &str = "use-out";
@@ -970,4 +970,268 @@ fn a_check_resumed_after_launch_whose_job_holds_no_digest_of_its_environment_giv
     assert_eq!(check, "uses out");
     assert!(why.contains("holds no digest of the environment"), "{why}");
     assert_eq!(starts_of(&harness, USE).len(), 1);
+}
+
+#[test]
+fn a_check_whose_build_failed_after_the_lane_was_killed_is_recorded_under_the_keys_its_builds_ran_with_though_the_environment_changed()
+ {
+    quiet_crashes();
+    let mut with_lang = support::path_only();
+    with_lang.insert(String::from("LANG"), String::from("C.UTF-8"));
+    let world = || {
+        let harness = Harness::new();
+        builds(&harness, vec![Observed::Running { pid: 3 }, exited(1)]);
+        let claim = unit(&harness, "first");
+        (harness, claim)
+    };
+    let key_with = |env: &std::collections::BTreeMap<String, String>| {
+        let (harness, claim) = world();
+        assert!(matches!(
+            checked_with_env(&harness, &claim, env),
+            Verdict::Fail(_)
+        ));
+        keys_of_checks(&harness)
+    };
+    let ran_with = key_with(&support::path_only());
+    assert_ne!(ran_with, key_with(&with_lang));
+    let (harness, claim) = world();
+    let os = harness.os.clone();
+    let armed = Arc::new(std::sync::atomic::AtomicBool::new(true));
+    let disarm = armed.clone();
+    harness.clock.on_sleep(move |_| {
+        let launched = os
+            .starts()
+            .iter()
+            .any(|spec| spec.command.first().map(String::as_str) == Some(MAKE));
+        if launched && disarm.swap(false, Ordering::SeqCst) {
+            std::panic::panic_any(support::CRASH);
+        }
+    });
+    let crashed = catch_unwind(AssertUnwindSafe(|| {
+        checked_with_env(&harness, &claim, &support::path_only())
+    }));
+    assert!(crashed.is_err());
+    assert!(!armed.load(Ordering::SeqCst));
+    let verdict = checked_with_env(&harness, &claim, &with_lang);
+    assert!(matches!(verdict, Verdict::Fail(_)), "{verdict:?}");
+    assert_eq!(starts_of(&harness, MAKE).len(), 1);
+    assert!(starts_of(&harness, USE).is_empty());
+    assert_eq!(keys_of_checks(&harness), ran_with);
+}
+
+fn fix_and_hand_off_using_other(
+    cx: &mut Cx<'_>,
+    unit: &tracker::Unit,
+) -> Result<lane::Outcome, lane::Stop> {
+    match support::fix_and_gate(cx, unit)? {
+        Ok((workspace, checked)) => Ok(lane::Outcome::HandedOff(cx.hand_off(
+            &workspace,
+            checked,
+            &[Check::Run(landing_uses_other())],
+        )?)),
+        Err(outcome) => Ok(outcome),
+    }
+}
+
+fn landed_by_the_lander(harness: &Harness, clock: &dyn Clock) -> Vec<lane::LanderSettled> {
+    let mut store = harness.store();
+    let mut setup = harness.setup_on(&mut store, &harness.worker, clock);
+    setup.settings.holder = String::from(lane::LANDER_HOLDER);
+    lane::land_queue(
+        &mut setup,
+        lane::serial,
+        &lane::LanderOf::Branch,
+        lane::Mode::Once,
+    )
+    .unwrap()
+}
+
+#[test]
+fn a_lane_waiting_on_a_build_a_killed_lander_ran_at_the_tip_publishes_what_its_job_wrote_once_the_job_ends()
+ {
+    quiet_crashes();
+    let harness = Harness::new();
+    let made = Arc::new(AtomicU32::new(0));
+    let counted = made.clone();
+    harness.check_does(MAKE_OTHER, move |spec: &JobSpec| {
+        if counted.fetch_add(1, Ordering::SeqCst) == 0 {
+            return vec![exited(1)];
+        }
+        writes_out(&spec.dir, "built");
+        vec![Observed::Running { pid: 5 }]
+    });
+    harness.check_ends(LAND_CHECK, vec![exited(0)]);
+    Tracker::new(&mut harness.store())
+        .add(
+            "fix the greeting",
+            "Make the greeting say hello, world.",
+            "unit",
+            harness.clock.now(),
+        )
+        .unwrap();
+    harness.plan(SessionPlan::done("hello, world"));
+    let mut store = harness.store();
+    let mut setup = harness.setup(&mut store, &harness.worker);
+    let settled = lane::work(
+        &mut setup,
+        &lane::Programs::new().with("unit", fix_and_hand_off_using_other),
+        lane::Mode::Once,
+    )
+    .unwrap();
+    drop(setup);
+    drop(store);
+    assert_eq!(settled[0].outcome_name(), "handed_off", "{settled:?}");
+    support::push_elsewhere(&harness.origin, "other.txt", "broken");
+    let lander_clock = lane::VirtualClock::new(harness.clock.now());
+    let os = harness.os.clone();
+    lander_clock.on_sleep(move |_| {
+        if starts_of_os(&os, MAKE_OTHER) >= 2 {
+            std::panic::panic_any(support::CRASH);
+        }
+    });
+    let crashed = catch_unwind(AssertUnwindSafe(|| {
+        landed_by_the_lander(&harness, &lander_clock)
+    }));
+    assert!(crashed.is_err(), "the lander was not killed: {crashed:?}");
+    assert_eq!(starts_of(&harness, MAKE_OTHER).len(), 2);
+    let tip_job = starts_of(&harness, MAKE_OTHER)[1].name.clone();
+    harness.os.set(&tip_job, exited(0));
+    let lane_clock = lane::VirtualClock::new(harness.clock.now());
+    let slept = Arc::new(AtomicU32::new(0));
+    let sleeps = slept.clone();
+    lane_clock.on_sleep(move |_| {
+        assert!(
+            sleeps.fetch_add(1, Ordering::SeqCst) < 100,
+            "the lane waits on a build whose lander was killed"
+        );
+    });
+    let second = harness.claim("check the other build");
+    harness.plan(SessionPlan::done("hello, world"));
+    let verdict = checked_on(&harness, &second, &lane_clock, &landing_uses_other());
+    assert!(matches!(verdict, Verdict::Pass(_)), "{verdict:?}");
+    assert_eq!(starts_of(&harness, MAKE_OTHER).len(), 2, "built twice");
+    let resumed = landed_by_the_lander(&harness, &*harness.clock);
+    assert_eq!(resumed.len(), 1, "{resumed:?}");
+    assert_eq!(resumed[0].outcome_name(), "refused", "{resumed:?}");
+    assert_eq!(starts_of(&harness, MAKE_OTHER).len(), 2, "built twice");
+}
+
+fn starts_of_os(os: &os::Scripted, program: &str) -> usize {
+    os.starts()
+        .iter()
+        .filter(|spec| spec.command.first().map(String::as_str) == Some(program))
+        .count()
+}
+
+fn landing_needs_a_gib() -> RunCheck {
+    RunCheck {
+        keyed: Some(
+            Keyed::reads(["greeting.txt"])
+                .unwrap()
+                .uses([Build {
+                    memory_needed: Some(1 << 30),
+                    ..other_build()
+                }])
+                .unwrap(),
+        ),
+        ..support::run_check("uses other", LAND_CHECK)
+    }
+}
+
+fn hand_off_needing_a_gib(
+    cx: &mut Cx<'_>,
+    unit: &tracker::Unit,
+) -> Result<lane::Outcome, lane::Stop> {
+    match support::fix_and_gate(cx, unit)? {
+        Ok((workspace, checked)) => Ok(lane::Outcome::HandedOff(cx.hand_off(
+            &workspace,
+            checked,
+            &[Check::Run(landing_needs_a_gib())],
+        )?)),
+        Err(outcome) => Ok(outcome),
+    }
+}
+
+#[test]
+fn a_lane_waiting_on_a_key_a_killed_lander_claimed_and_never_launched_builds_it_itself() {
+    quiet_crashes();
+    let harness = Harness::new();
+    let gib = 1u64 << 30;
+    harness
+        .os
+        .set_available(os::Memory::Known { bytes: 100 * gib });
+    let made = Arc::new(AtomicU32::new(0));
+    let counted = made.clone();
+    let os = harness.os.clone();
+    harness.check_does(MAKE_OTHER, move |spec: &JobSpec| {
+        if counted.fetch_add(1, Ordering::SeqCst) == 0 {
+            os.set_available(os::Memory::Known { bytes: 0 });
+            return vec![exited(1)];
+        }
+        writes_out(&spec.dir, "built");
+        vec![exited(0)]
+    });
+    harness.check_ends(LAND_CHECK, vec![exited(0)]);
+    Tracker::new(&mut harness.store())
+        .add(
+            "fix the greeting",
+            "Make the greeting say hello, world.",
+            "unit",
+            harness.clock.now(),
+        )
+        .unwrap();
+    harness.plan(SessionPlan::done("hello, world"));
+    let mut store = harness.store();
+    let mut setup = harness.setup(&mut store, &harness.worker);
+    let settled = lane::work(
+        &mut setup,
+        &lane::Programs::new().with("unit", hand_off_needing_a_gib),
+        lane::Mode::Once,
+    )
+    .unwrap();
+    drop(setup);
+    drop(store);
+    assert_eq!(settled[0].outcome_name(), "handed_off", "{settled:?}");
+    support::push_elsewhere(&harness.origin, "other.txt", "broken");
+    let lander_clock = lane::VirtualClock::new(harness.clock.now());
+    let db = harness.db.clone();
+    lander_clock.on_sleep(move |_| {
+        let building: i64 = rusqlite::Connection::open(&db)
+            .unwrap()
+            .query_row(
+                "SELECT count(*) FROM build_entry WHERE state = 'building'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        if building > 0 {
+            std::panic::panic_any(support::CRASH);
+        }
+    });
+    let crashed = catch_unwind(AssertUnwindSafe(|| {
+        landed_by_the_lander(&harness, &lander_clock)
+    }));
+    assert!(crashed.is_err(), "the lander was not killed: {crashed:?}");
+    assert_eq!(starts_of(&harness, MAKE_OTHER).len(), 1);
+    harness
+        .os
+        .set_available(os::Memory::Known { bytes: 100 * gib });
+    let lane_clock = lane::VirtualClock::new(harness.clock.now());
+    let slept = Arc::new(AtomicU32::new(0));
+    let sleeps = slept.clone();
+    lane_clock.on_sleep(move |_| {
+        assert!(
+            sleeps.fetch_add(1, Ordering::SeqCst) < 100,
+            "the lane waits on a key whose lander was killed before it launched"
+        );
+    });
+    let second = harness.claim("check the other build");
+    harness.plan(SessionPlan::done("hello, world"));
+    let verdict = checked_on(&harness, &second, &lane_clock, &landing_needs_a_gib());
+    assert!(matches!(verdict, Verdict::Pass(_)), "{verdict:?}");
+    assert_eq!(starts_of(&harness, MAKE_OTHER).len(), 2);
+    let resumed = landed_by_the_lander(&harness, &*harness.clock);
+    assert_eq!(resumed.len(), 1, "{resumed:?}");
+    assert_eq!(resumed[0].outcome_name(), "refused", "{resumed:?}");
+    assert_eq!(starts_of(&harness, MAKE_OTHER).len(), 2, "built twice");
 }
