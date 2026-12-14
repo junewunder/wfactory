@@ -14,6 +14,7 @@ use crate::output::Render;
 pub const REFUSED_EVENT: &str = "job.refused";
 pub const LAUNCHED_EVENT: &str = "job.launched";
 pub const STILL_WAITING: SignedDuration = SignedDuration::from_mins(5);
+pub const WAIT_LOOKED_BACK: SignedDuration = SignedDuration::from_hours(24);
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Waiting {
@@ -38,13 +39,26 @@ pub fn waiting_in_log(state_dir: &Path, now: Timestamp) -> Result<Vec<Waiting>, 
     }
     let unread = |error: logdb::Error| format!("cannot read the log at {}: {error}", log.display());
     let reader = logdb::Reader::open(&log, None).map_err(unread)?;
-    let named = |name: &str| logdb::Filter {
+    let named_since = |name: &str, age: SignedDuration| logdb::Filter {
         name: Some(name.to_owned()),
+        since_micros: Some(now.as_microsecond().saturating_sub(age.as_micros() as i64)),
         limit: u32::MAX,
         ..logdb::Filter::default()
     };
-    let mut events = reader.events(&named(REFUSED_EVENT)).map_err(unread)?;
-    events.extend(reader.events(&named(LAUNCHED_EVENT)).map_err(unread)?);
+    let lately = reader
+        .events(&named_since(REFUSED_EVENT, STILL_WAITING))
+        .map_err(unread)?;
+    if lately.is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut events = reader
+        .events(&named_since(REFUSED_EVENT, WAIT_LOOKED_BACK))
+        .map_err(unread)?;
+    events.extend(
+        reader
+            .events(&named_since(LAUNCHED_EVENT, WAIT_LOOKED_BACK))
+            .map_err(unread)?,
+    );
     events.sort_by_key(|event| (event.at_micros, event.id));
     let mut waiting: BTreeMap<String, Waiting> = BTreeMap::new();
     for event in events {

@@ -516,6 +516,10 @@ fn memory_it_waits_for(no_room: &NoRoom) -> Option<u64> {
 
 fn log_waits_for_room(cx: &Cx<'_>, request: &Request, no_room: &NoRoom, waited: SignedDuration) {
     let room = &no_room.room;
+    let margin = no_room
+        .expected
+        .as_ref()
+        .map_or(0, |expected| expected.margin);
     tracing::info!(
         name: "job.waits_for_room",
         unit = cx.unit.id.0,
@@ -527,7 +531,8 @@ fn log_waits_for_room(cx: &Cx<'_>, request: &Request, no_room: &NoRoom, waited: 
         available = room.available.known(),
         reserve = room.reserve,
         held_for_others = room.held_for_others(),
-        left = room.left(),
+        margin = room.margin().max(margin),
+        left = room.left_with(margin),
         waited_ms = waited.as_millis(),
         why = %no_room,
         "job.waits_for_room"
