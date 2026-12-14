@@ -971,3 +971,50 @@ fn a_check_resumed_after_launch_whose_job_holds_no_digest_of_its_environment_giv
     assert!(why.contains("holds no digest of the environment"), "{why}");
     assert_eq!(starts_of(&harness, USE).len(), 1);
 }
+
+#[test]
+fn a_check_whose_build_failed_after_the_lane_was_killed_is_recorded_under_the_keys_its_builds_ran_with_though_the_environment_changed()
+ {
+    quiet_crashes();
+    let mut with_lang = support::path_only();
+    with_lang.insert(String::from("LANG"), String::from("C.UTF-8"));
+    let world = || {
+        let harness = Harness::new();
+        builds(&harness, vec![Observed::Running { pid: 3 }, exited(1)]);
+        let claim = unit(&harness, "first");
+        (harness, claim)
+    };
+    let key_with = |env: &std::collections::BTreeMap<String, String>| {
+        let (harness, claim) = world();
+        assert!(matches!(
+            checked_with_env(&harness, &claim, env),
+            Verdict::Fail(_)
+        ));
+        keys_of_checks(&harness)
+    };
+    let ran_with = key_with(&support::path_only());
+    assert_ne!(ran_with, key_with(&with_lang));
+    let (harness, claim) = world();
+    let os = harness.os.clone();
+    let armed = Arc::new(std::sync::atomic::AtomicBool::new(true));
+    let disarm = armed.clone();
+    harness.clock.on_sleep(move |_| {
+        let launched = os
+            .starts()
+            .iter()
+            .any(|spec| spec.command.first().map(String::as_str) == Some(MAKE));
+        if launched && disarm.swap(false, Ordering::SeqCst) {
+            std::panic::panic_any(support::CRASH);
+        }
+    });
+    let crashed = catch_unwind(AssertUnwindSafe(|| {
+        checked_with_env(&harness, &claim, &support::path_only())
+    }));
+    assert!(crashed.is_err());
+    assert!(!armed.load(Ordering::SeqCst));
+    let verdict = checked_with_env(&harness, &claim, &with_lang);
+    assert!(matches!(verdict, Verdict::Fail(_)), "{verdict:?}");
+    assert_eq!(starts_of(&harness, MAKE).len(), 1);
+    assert!(starts_of(&harness, USE).is_empty());
+    assert_eq!(keys_of_checks(&harness), ran_with);
+}

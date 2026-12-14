@@ -202,6 +202,10 @@ pub(crate) struct BuildRecord {
 }
 
 impl BuildRecord {
+    pub(crate) fn job(&self) -> Option<i64> {
+        self.job
+    }
+
     fn of(build: &Build, key: &str, judged: Judged) -> BuildRecord {
         BuildRecord {
             build: build.name.clone(),
@@ -455,14 +459,14 @@ fn assembled(
 impl Cx<'_> {
     pub fn build(&mut self, candidate: &Candidate, build: &Build) -> Result<Built, Stop> {
         in_build_order(Some(build), build.keyed.used())?;
-        self.build_with_uses(candidate, build)
+        Ok(Built::from(self.build_with_uses(candidate, build)?))
     }
 
     pub(crate) fn build_with_uses(
         &mut self,
         candidate: &Candidate,
         build: &Build,
-    ) -> Result<Built, Stop> {
+    ) -> Result<BuildRecord, Stop> {
         let input = build_input(build, candidate.commit());
         if !build.keyed.used().is_empty() {
             let published = match self.next_step_is(BUILD_STEP, &input)? {
@@ -474,17 +478,16 @@ impl Cx<'_> {
             };
             if !published {
                 for used in build.keyed.used() {
-                    match self.build_with_uses(candidate, used)? {
-                        Built::There(_) => {}
-                        not_there => return Ok(not_there),
+                    let record = self.build_with_uses(candidate, used)?;
+                    if record.judged != Judged::Pass {
+                        return Ok(record);
                     }
                 }
             }
         }
-        let record: BuildRecord = self.step(BUILD_STEP, &input, |cx, in_flight| {
+        self.step(BUILD_STEP, &input, |cx, in_flight| {
             cx.run_build(candidate, build, in_flight)
-        })?;
-        Ok(Built::from(record))
+        })
     }
 
     pub fn place(&mut self, workspace: &Workspace, built: &BuiltEntry) -> Result<Placed, Stop> {
