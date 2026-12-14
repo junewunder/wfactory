@@ -44,9 +44,14 @@ pub enum FactoryCommand {
     Lander(LanderArgs),
     #[command(
         about = "Serve a session's tools over MCP on stdin and stdout: a lane's session gets its unit's, a session the owner started gets the factory's ground rules, the tools that need no unit, and take, which claims a unit for the session and runs its program there",
-        after_help = "Not run by hand. A lane's session starts it from its --mcp-config with WF_UNIT, WF_ATTEMPT, WF_EFFECT and WF_STATE_DIR set, and gets that one unit's submit, checks, inputs and jobs. Started with none of the first three set, it serves a session the owner started in the repo: wf's ground rules and the factory's in its instructions, past_answers, the factory's jobs and its tools that need no unit. Started with only some, it refuses.\n\nTo give your own sessions in the repo these, add the server to the repo's .mcp.json under the name wf, so its tools are named mcp__wf__<tool> as in a lane's session:\n\n  { \"mcpServers\": { \"wf\": { \"command\": \"<this factory's command>\", \"args\": [\"mcp\"] } } }\n\nThe command is your own: the factory's binary on the PATH, or a recipe that builds it and then runs it with mcp. wf does not write the file, which may hold other servers. Claude Code and T3 Code start the server when a session starts, in the repo; a session started before the file changed does not see the change."
+        after_help = "Not run by hand, except with --install. A lane's session starts it from its --mcp-config with WF_UNIT, WF_ATTEMPT, WF_EFFECT and WF_STATE_DIR set, and gets that one unit's submit, checks, inputs and jobs. Started with none of the first three set, it serves a session the owner started in the repo: wf's ground rules and the factory's in its instructions, past_answers, the factory's jobs and its tools that need no unit. Started with only some, it refuses.\n\nWith --install it serves nothing: it adds the server to the .mcp.json at the top of the checkout it runs in, under the name wf, so the tools are named mcp__wf__<tool> as in a lane's session. The entry runs cargo run on the factory's manifest, relative to the repo's top, so the file names no path of this machine and a session runs the checkout it was started in. It changes only the wf entry, keeps the other servers and the order of keys, and writes the file back indented by two spaces; if the entry is already the one it would write, it changes nothing and says so. Commit the file. Claude Code and T3 Code start the server when a session starts in the repo, and the first session in a checkout with no release build waits for cargo to build it, which may outlast the client's wait for the server: run the factory's status there once to build it first. A session started before the file changed does not see the change. status says, and a lane says when it starts, when the file has no such entry or another one."
     )]
     Mcp(McpArgs),
+    #[command(
+        about = "Put the factory's command on the PATH: a shim at ~/.local/bin/<factory> that builds and runs the factory from the checkout you run it in",
+        after_help = "The shim runs cargo run --release on the factory's manifest at the top of the git checkout you stand in, main or any worktree, so it runs that checkout's factory and is never stale; the first run in a checkout builds it. Outside a checkout of the factory's repo it fails and says so. install refuses to replace a file at that path that is not this factory's shim, and says when ~/.local/bin is not on the PATH. The factory says how it is built with .built_from(manifest, binary); its name is the command's. Run up from the main checkout: the lanes keep running the build up ran from, and a worktree's build would go with the worktree."
+    )]
+    Install,
     #[command(
         subcommand,
         about = "The factory's scheduled functions: list them with when each last ran, or run one now"
@@ -64,7 +69,7 @@ pub enum FactoryCommand {
     Down(DownArgs),
     #[command(
         about = "Show how the factory is doing: what waits on the owner, whether the branch is broken, what runs, what waits and on what, and what landed",
-        after_help = "In this order: open questions, each with every unit waiting on it up to the top; stuck units, each with why it is stuck and every unit waiting on it up to the top; the commit since which the branch is broken and the checks that fail there; the open run, each lane with the unit and step it is on and since when, the lander and the owner's sessions; queued units waiting on a need, units whose session waits and on what, each lane waiting for memory or a slot to start a job and since when, and each lane paused for usage and until when; the units landed since --since; and how many units are in each state. A lane ends its waits when it stops, and the keeper ends those of a lane that died; a lane run by hand and killed keeps showing its wait until it starts again. A pause is the lanes', so with no lane running nothing is paused; wf usage says what the plan has left.\n\nWith --json it prints one object with the fields needs_the_owner, broken_branch, run, lanes, lander, owner_sessions, waits, landed and counts."
+        after_help = "In this order: open questions, each with every unit waiting on it up to the top; stuck units, each with why it is stuck and every unit waiting on it up to the top; the commit since which the branch is broken and the checks that fail there; the open run, each lane with the unit and step it is on and since when, the lander and the owner's sessions; queued units waiting on a need, units whose session waits and on what, each lane waiting for memory or a slot to start a job and since when, and each lane paused for usage and until when; the units landed since --since; and how many units are in each state. A lane ends its waits when it stops, and the keeper ends those of a lane that died; a lane run by hand and killed keeps showing its wait until it starts again. A pause is the lanes', so with no lane running nothing is paused; wf usage says what the plan has left.\n\nWhen the repo's .mcp.json has no wf server, or one other than mcp --install writes, the first line says so.\n\nWith --json it prints one object with the fields mcp_json, on_another_build, needs_the_owner, broken_branch, run, lanes, lander, owner_sessions, waits, landed and counts."
     )]
     Status(StatusArgs),
     #[command(
@@ -162,6 +167,11 @@ pub struct DownArgs {
 
 #[derive(Debug, Args)]
 pub struct McpArgs {
+    #[arg(
+        long,
+        help = "Add or update the wf server in the .mcp.json at the top of this checkout, instead of serving"
+    )]
+    pub install: bool,
     #[arg(long, env = "WF_UNIT", hide = true)]
     pub unit: Option<i64>,
     #[arg(long, env = "WF_ATTEMPT", hide = true)]

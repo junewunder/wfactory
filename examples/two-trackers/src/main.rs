@@ -13,6 +13,7 @@ use wf::{
 fn main() -> ExitCode {
     let repo = std::env::var(REPO_VAR).unwrap_or_else(|_| String::from("owner/repo"));
     let mut factory = Factory::new("two-trackers")
+        .built_from("examples/two-trackers/Cargo.toml", env!("CARGO_BIN_NAME"))
         .gh(gh())
         .lane(QUEUE_LANE, |take| {
             take.queued(&LabelFilter::not([GITHUB_LABEL]))

@@ -5,6 +5,7 @@ mod cli;
 mod commands;
 mod factory;
 mod hand;
+mod install;
 mod job;
 mod logging;
 mod mcp;

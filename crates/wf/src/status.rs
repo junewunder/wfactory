@@ -189,6 +189,7 @@ pub struct OnAnotherBuild {
 
 #[derive(Debug, Serialize)]
 pub struct Status {
+    pub mcp_json: Option<crate::install::McpJsonDrift>,
     pub on_another_build: Option<OnAnotherBuild>,
     pub needs_the_owner: NeedsTheOwner,
     pub broken_branch: Vec<BrokenAt>,
@@ -228,13 +229,18 @@ fn above_lines(text: &mut String, above: &[Above]) {
 impl Render for Status {
     fn human(&self) -> String {
         let owner = &self.needs_the_owner;
-        let mut text = match &self.on_another_build {
+        let mut text = self
+            .mcp_json
+            .as_ref()
+            .map(|drift| format!("{}\n", drift.line()))
+            .unwrap_or_default();
+        text.push_str(&match &self.on_another_build {
             Some(another) => format!(
                 "the installed wf build {} is not the run's: lanes and lander still run wf build {}; up moves them onto it, and sessions keep running\n",
                 another.installed, another.run
             ),
             None => String::new(),
-        };
+        });
         text.push_str(if owner.questions.is_empty() && owner.stuck.is_empty() {
             "nothing waits on the owner\n"
         } else {
@@ -674,6 +680,7 @@ pub fn status(
         })
         .collect();
     Ok(Status {
+        mcp_json: None,
         on_another_build,
         needs_the_owner,
         broken_branch,

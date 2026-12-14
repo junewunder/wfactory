@@ -341,7 +341,7 @@ fn status_json_keeps_its_documented_shape() {
     }
     let landing = ready_to_land(&mut store, "land the release", None, 9);
     ask_turn(&mut store, None, landing, 9);
-    let shown = status(
+    let mut shown = status(
         &mut store,
         &os::Scripted::new(),
         at(9),
@@ -350,11 +350,19 @@ fn status_json_keeps_its_documented_shape() {
         Some(&os::Build::of(b"next")),
     )
     .unwrap();
+    shown.mcp_json = Some(crate::install::McpJsonDrift {
+        found: crate::install::Found::NoEntry,
+        run: String::from("toy mcp --install"),
+    });
     assert_eq!(
         shown.waits.usage.as_ref().map(|usage| usage.until),
         Some(at(600))
     );
     let text = crate::output::Render::human(&shown);
+    assert!(
+        text.starts_with("the repo's .mcp.json has no wf server, so sessions you start here may not get wf's tools: run `toy mcp --install`\n"),
+        "{text}"
+    );
     assert!(
         text.contains("lane-1 waits since")
             && text.contains("for 10.0 GiB of memory and the slot heavy to start unit"),

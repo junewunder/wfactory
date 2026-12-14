@@ -60,6 +60,7 @@ pub struct Factory {
     scopes: Vec<lane::Scope>,
     scope_of: Option<lane::ScopeOf>,
     scoped: Option<lane::Scopes>,
+    built_from: Option<(String, String)>,
 }
 
 impl Factory {
@@ -97,7 +98,26 @@ impl Factory {
             scopes: Vec::new(),
             scope_of: None,
             scoped: None,
+            built_from: None,
         }
+    }
+
+    pub fn built_from(mut self, manifest: &str, bin: &str) -> Factory {
+        self.built_from = Some((manifest.to_owned(), bin.to_owned()));
+        self
+    }
+
+    fn install(&self) -> anyhow::Result<crate::install::Install> {
+        let Some((manifest, bin)) = &self.built_from else {
+            anyhow::bail!(
+                "the factory does not say how it is built: add .built_from(manifest, env!(\"CARGO_BIN_NAME\")) with its Cargo.toml relative to the repo's top, such as .built_from(\"factory/Cargo.toml\", env!(\"CARGO_BIN_NAME\"))"
+            );
+        };
+        crate::install::Install::new(&self.name, manifest, bin)
+    }
+
+    fn mcp_json_drift(&self, top: Option<&Path>) -> Option<crate::install::McpJsonDrift> {
+        self.install().ok()?.mcp_json_drift(top?)
     }
 
     pub fn scope(mut self, scope: lane::Scope) -> Factory {
@@ -365,8 +385,29 @@ impl Factory {
             FactoryCommand::Lane(args) => crate::run(&cli.global, "lane", |state_dir, _, out| {
                 self.work_lane(args, state_dir, out)
             }),
+            FactoryCommand::Mcp(args) if args.install => {
+                crate::run(&cli.global, "mcp", |_, _, out| {
+                    let top = crate::logging::git_toplevel()
+                        .context("mcp --install writes the .mcp.json of the checkout it runs in, and this directory is not in one")?;
+                    out.show(&self.install()?.write_mcp_json(&top)?)?;
+                    Ok(ExitCode::SUCCESS)
+                })
+            }
             FactoryCommand::Mcp(args) => crate::run(&cli.global, "mcp", |state_dir, _, _| {
                 self.mcp(args, state_dir)
+            }),
+            FactoryCommand::Install => crate::run(&cli.global, "install", |_, _, out| {
+                let home = std::env::var_os("HOME")
+                    .map(std::path::PathBuf::from)
+                    .filter(|home| home.is_absolute())
+                    .context("install writes ~/.local/bin, and HOME is not set")?;
+                let path_var = std::env::var("PATH").ok();
+                out.show(
+                    &self
+                        .install()?
+                        .install_shim(&home.join(".local").join("bin"), path_var.as_deref())?,
+                )?;
+                Ok(ExitCode::SUCCESS)
             }),
             FactoryCommand::Schedule(command) => {
                 crate::run(&cli.global, "schedule", |state_dir, clock, out| {
@@ -397,7 +438,7 @@ impl Factory {
                         .map(|since| since.at(now, &jiff::tz::TimeZone::system()))
                         .transpose()
                         .map_err(anyhow::Error::msg)?;
-                    out.show(&crate::status::status(
+                    let mut shown = crate::status::status(
                         &mut store,
                         &os,
                         now,
@@ -407,7 +448,9 @@ impl Factory {
                             scopes: self.scoped.as_ref(),
                         },
                         os::Build::running().ok().as_ref(),
-                    )?)?;
+                    )?;
+                    shown.mcp_json = self.mcp_json_drift(crate::logging::git_toplevel().as_deref());
+                    out.show(&shown)?;
                     Ok(ExitCode::SUCCESS)
                 })
             }
@@ -491,6 +534,9 @@ impl Factory {
             "a lane works the main git checkout of the directory it runs in, even from one of its worktrees, and this directory is not in one",
         )?;
         check_tool_names(&self.tools).map_err(anyhow::Error::msg)?;
+        if let Some(drift) = self.mcp_json_drift(Some(&root)) {
+            out.show(&drift)?;
+        }
         let exe = Factory::exe()?;
         let submit = vec![exe.clone(), String::from("submit")];
         let os = Systemd::new();
@@ -1081,6 +1127,13 @@ impl Factory {
         let root = crate::logging::main_checkout().context(
             "up keeps lanes working the main git checkout of the directory it runs in, even from one of its worktrees, and this directory is not in one",
         )?;
+        let exe = os::executable()?;
+        let exe = exe.canonicalize().unwrap_or(exe);
+        if let Some(top) = crate::logging::git_toplevel()
+            && let Some(refused) = crate::install::a_worktrees_build(&exe, &top, &root)
+        {
+            anyhow::bail!(refused);
+        }
         std::fs::create_dir_all(state_dir)?;
         let state_dir = std::path::absolute(state_dir)?;
         let now = clock();
@@ -1361,6 +1414,18 @@ impl Render for SettledLine {
 #[cfg(test)]
 mod tests {
     use super::{Factory, member_arguments};
+
+    #[test]
+    fn a_factory_that_does_not_say_how_it_is_built_is_told_to_add_built_from() {
+        let refused = Factory::new("x").install().unwrap_err().to_string();
+        assert!(refused.contains("add .built_from(manifest"), "{refused}");
+        let install = Factory::new("x")
+            .built_from("f/Cargo.toml", "x-factory")
+            .install()
+            .unwrap();
+        assert_eq!(install.bin, "x-factory");
+        assert!(Factory::new("x").mcp_json_drift(None).is_none());
+    }
 
     #[test]
     fn the_keeper_starts_the_one_lander_bare_the_shared_one_with_its_scope_and_a_unit_scopes_until_its_scope_is_empty()
