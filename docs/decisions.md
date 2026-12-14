@@ -92,7 +92,7 @@ The branch is shared with the owner, who may push to it. A rebase needs a force 
 
 ## An owner's session is told only what wf promises, from the binary
 
-The guidance comes in `instructions`, so it matches the installed version and nothing is generated into `AGENTS.md`, which people edit by hand. wf's lines say only what it promises: leave the lanes' work trees, the state directory and `refs/wf/` alone, start a heavy command as a job, and find the factory's commands under `--help`. The factory's `ground_rules` follow. Every session in the repo pays for them, so they stay few. No status and no open questions are pushed: an agent told of every open question brings each one up.
+The guidance comes in `instructions`, so it matches the installed version and nothing is generated into `AGENTS.md`, which people edit by hand. wf's lines say only what it promises: leave the lanes' work trees, the state directory and `refs/wf/` alone, start a heavy command as a job, and find the factory's commands under `--help`. One line is advice: a refusal while memory is free is a fault to fix then. The factory's `ground_rules` follow. Every session in the repo pays for them, so they stay few. No status and no open questions are pushed: an agent told of every open question brings each one up.
 
 ## A GitHub issue is claimed by creating its branch, and the draft pull request is the sign
 
@@ -105,3 +105,7 @@ The older wf build refuses the store a newer one migrated. A wf build without on
 ## wf's messages call the binary a wf build, and a kept build is the only build they name
 
 Since steps named the binary that began them and lanes began keeping builds, "build" meant both in what wf says to a person: "another build" could be the binary or a kept output. Chosen by the owner: the kept build keeps the plain word, because a factory's author declares and names it, and the binary is always "wf build" in status, `up`, the keeper's reasons, tool answers, hand-backs and errors. A message about a kept build names it, "the build out", so neither reading is left to guess. Identifiers, columns and log event names keep `build` for both.
+
+## A running job holds what it has shown, and all running jobs share one margin
+
+A declared need says little: in one factory's store most jobs declared a copied 2 GB, the mean peak was 0.07 GB, and a need lowered by hand to end a wait fell below the peak. So a job that has shown its size is counted at it, either side of its declaration. Half again over every job's peak at once kept a fan-out waiting on a mostly idle machine, though a job outgrew its earlier peak by half in 14 of 1,819 runs, so the room keeps one margin. Given up: two settled jobs outgrowing what they have shown at once, by more than that margin, find the reserve. `OOMScoreAdjust=500` makes a job, which can run again, die first.

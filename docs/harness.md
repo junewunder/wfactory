@@ -1,6 +1,6 @@
 # What wf does, and how to start a harness with it
 
-For an agent asked to set up a wfactory harness in a repo, add to one, or work inside one. Commands and flags are in `<factory> --help`, and the API is `crates/wf/src/lib.rs` with the factories under `examples/` as worked uses. This page holds what those cannot say: the model, what wf promises, when it is worth it, where to begin, and where a session a person started still gets less than one a lane started.
+For an agent asked to set up a wfactory harness in a repo, add to one, or work inside one. Commands and flags are in `<factory> --help`, and the API is `crates/wf/src/lib.rs` with the factories under `examples/` as worked uses. This page holds what those cannot say: the model, what wf promises, when it is worth it, where to begin, how to start many jobs, and where a session a person started still gets less than one a lane started.
 
 ## The model
 
@@ -65,6 +65,15 @@ The harness serves sessions before it runs any. Steps 1 and 2 need no lanes and 
 5. **Say where work comes from.** Keep wf's queue, or name a kind of lane whose take function lists the owner's tracker (`Take::claim_first`, or `Issues::take_first` for GitHub issues). Done when a take claims the item the owner expects.
 6. **Start lanes.** `up` with one lane, then read `status` and `news --wait` until the first units land unattended. Add lanes once the queue outruns one.
 7. **Mine again.** `report tools` on the factory's own log names the next tools, and each correction to a session becomes a check.
+
+## Starting many jobs
+
+- Run one before many: one run gives its peak, its time and whether it ends at all (`<factory> job show`).
+- Name the need from a peak you measured, or guess and say so. Never copy the cap or another command's number. wf replaces it with what the job shows after the settle time.
+- wf fills memory, not cores. After a fan-out has run past its settle time, read `<factory> job room`: idle cores with nothing waiting mean wider or more jobs are yours to start.
+- A job refused while memory is available is a fault to fix then, not a status to report.
+- Work every job repeats is one job of its own, whose result the others read.
+- wf counts one machine.
 
 ## Where an owner's session gets less
 

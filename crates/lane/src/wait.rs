@@ -510,24 +510,29 @@ fn memory_it_waits_for(no_room: &NoRoom) -> Option<u64> {
     no_room
         .expected
         .as_ref()
-        .map(|expected| expected.bytes)
-        .filter(|expected| no_room.room.unseen.is_some() || !no_room.room.admits(*expected))
+        .filter(|expected| no_room.room.unseen.is_some() || !no_room.room.admits(expected))
+        .map(|expected| expected.size)
 }
 
 fn log_waits_for_room(cx: &Cx<'_>, request: &Request, no_room: &NoRoom, waited: SignedDuration) {
     let room = &no_room.room;
+    let margin = no_room
+        .expected
+        .as_ref()
+        .map_or(0, |expected| expected.margin);
     tracing::info!(
         name: "job.waits_for_room",
         unit = cx.unit.id.0,
         attempt = cx.attempt,
         tag = request.tag,
         needed = no_room.needed,
-        expected = no_room.expected.as_ref().map(|expected| expected.bytes),
+        expected = no_room.expected.as_ref().map(|expected| expected.size),
         slots = no_room.slots.join(","),
         available = room.available.known(),
         reserve = room.reserve,
         held_for_others = room.held_for_others(),
-        left = room.left(),
+        margin = room.margin().max(margin),
+        left = room.left_with(margin),
         waited_ms = waited.as_millis(),
         why = %no_room,
         "job.waits_for_room"

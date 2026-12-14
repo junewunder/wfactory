@@ -5,7 +5,7 @@ use std::io::Read;
 use std::path::Path;
 use std::time::{Duration, Instant};
 
-use os::{End, How, JobName, JobSpec, Memory, Observed, Os, Sandbox, Systemd};
+use os::{Cores, End, How, JobName, JobSpec, Memory, Observed, Os, Sandbox, Systemd};
 
 const DEADLINE: Duration = Duration::from_secs(15);
 const POLL: Duration = Duration::from_millis(100);
@@ -310,6 +310,29 @@ fn the_machine_has_some_memory_available() {
         .with_meminfo("/nonexistent/meminfo")
         .memory_available();
     assert!(matches!(missing, Memory::Unknown { .. }), "{missing:?}");
+}
+
+#[test]
+fn the_machine_has_cores_and_a_one_minute_load_and_an_unreadable_load_is_unknown() {
+    let cores = Systemd::new().cores();
+    assert!(
+        matches!(cores, Cores::Known { count, load_one_minute } if count > 0 && load_one_minute >= 0.0),
+        "{cores:?}"
+    );
+    let missing = Systemd::new().with_loadavg("/nonexistent/loadavg").cores();
+    assert!(matches!(missing, Cores::Unknown { .. }), "{missing:?}");
+}
+
+#[test]
+fn a_running_job_has_an_oom_score_adjust_of_500_so_the_kernel_kills_it_first() {
+    let unit = Unit::new("oomscore");
+    unit.start(&["sleep", "30"]);
+    let pid = match unit.until(|seen| matches!(seen, Observed::Running { .. })) {
+        Observed::Running { pid } => pid,
+        other => panic!("{other:?}"),
+    };
+    let adjust = std::fs::read_to_string(format!("/proc/{pid}/oom_score_adj")).unwrap();
+    assert_eq!(adjust.trim(), "500");
 }
 
 fn still_running(pid: &str) -> bool {

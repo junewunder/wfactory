@@ -328,6 +328,7 @@ pub enum Command {
     },
     #[command(
         about = "Run commands detached under systemd and follow them to their end",
+        after_help = "Starting many jobs:\n- Run one before many: one run gives its peak, its time and whether it ends at all (wf job show).\n- Name the need from a peak you measured, or guess and say so. Never copy the cap or another command's number. wf replaces it with what the job shows after the settle time.\n- wf fills memory, not cores. After a fan-out has run past its settle time, read wf job room: idle cores with nothing waiting mean wider or more jobs are yours to start.\n- A job refused while memory is available is a fault to fix then, not a status to report.\n- Work every job repeats is one job of its own, whose result the others read.\n- wf counts one machine.",
         subcommand
     )]
     Job(JobCommand),
@@ -792,7 +793,7 @@ pub enum JobCommand {
         env: Vec<(String, String)>,
         #[arg(long, value_parser = parse_size, help = "Kill the job past this much memory, such as 512M or 2G; no swap")]
         memory_max: Option<u64>,
-        #[arg(long, value_parser = parse_size, help = "The most memory the job may need, such as 10G. It starts only if that much is free after the reserve and what running jobs that named a need still hold back, or, once earlier runs of the same command recorded a peak, the highest of the last five plus half again (at least 512M), never more than this; refused otherwise, with the numbers")]
+        #[arg(long, value_parser = parse_size, help = "The memory the job will reach, such as 2G: a peak you measured, or a guess you say is one, never the cap or another command's number. A first run starts only if that much is free after the reserve, what running jobs hold back and the one margin; once earlier runs of the same command recorded a peak, it is counted at the highest of the last five instead, and a running job at what it has shown after its first two minutes, above or below this. Refused otherwise, with the numbers")]
         memory_needed: Option<u64>,
         #[arg(long = "slot", value_name = "SLOT", value_parser = parse_slot, help = "Start the job only while this slot has room on this machine, counted over every factory's jobs, such as heavy; repeat for more")]
         slots: Vec<String>,
@@ -847,8 +848,8 @@ pub enum JobCommand {
     )]
     Sweep,
     #[command(
-        about = "Show why a job that names the memory it needs or slots it takes waits: what is available, the reserve, what each running job on this machine declared, uses, has peaked at, is expected to need and holds back, and why, whichever factory started it, what is left to admit into, and who holds each slot",
-        after_help = "The reserve and the slots' capacities come from ~/.config/wf/machine.toml when it sets them, such as memory_reserve = \"4G\" and a [slots] table with heavy = 2; a slot with no capacity admits every job. A running job holds back its declared need until it has shown its size: while it cannot be read, for its first two minutes when its command has no earlier run, and for its whole run when an older wf started it. After that it is expected to need its peak, or its command's earlier peak if higher, plus half again (at least 512M), never more than it declared."
+        about = "Show why a job that names the memory it needs or slots it takes waits: what is available, the reserve, what each running job on this machine declared, uses, has peaked at, is counted on and holds back, and why, whichever factory started it, the one margin, what is left to admit into, the cores and their load, this store's commands waiting for room, and who holds each slot",
+        after_help = "The reserve and the slots' capacities come from ~/.config/wf/machine.toml when it sets them, such as memory_reserve = \"4G\" and a [slots] table with heavy = 2; a slot with no capacity admits every job. A running job holds back its declared need until it has shown its size: while it cannot be read, for its first two minutes when its command has no earlier run, and for its whole run when an older wf started it. After that it is counted at its peak, or its command's earlier peak if higher, above or below what it declared, and holds back that less what it uses. Beside them the room keeps one margin for any of them outgrowing what it has shown: half the most any has shown, at least 512M. A command waits from its first refusal after it last started, is forgotten five minutes after its last, and is shown as waiting for a day at most. wf admits by memory alone: the cores and their load are shown, never counted."
     )]
     Room,
 }

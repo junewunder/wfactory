@@ -1285,6 +1285,10 @@ pub fn owner_instructions(rules: &OwnerRules<'_>) -> String {
         ),
         heavy,
         format!(
+            "Jobs fill memory, not cores: once a fan-out is past its settle time, idle cores with nothing waiting in `{} job room` mean wider or more jobs are yours to start, and a job refused while memory is available is a fault to fix then, not a status to report.",
+            rules.command
+        ),
+        format!(
             "The factory's own commands: run `{} --help`.",
             rules.command
         ),
@@ -1496,6 +1500,7 @@ mod tests {
                 "This is the repo of the wfactory factory plain, in a session its owner started.",
                 "Lanes may be working right now, each in a work tree of its own: leave those, the state directory /repo/.wf and the git refs under refs/wf/ alone.",
                 "A heavy command run here takes memory and slots the lanes count on, and this factory names none to start as a job: ask the owner before one.",
+                "Jobs fill memory, not cores: once a fan-out is past its settle time, idle cores with nothing waiting in `plain job room` mean wider or more jobs are yours to start, and a job refused while memory is available is a fault to fix then, not a status to report.",
                 "The factory's own commands: run `plain --help`.",
             ]
         );

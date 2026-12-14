@@ -158,7 +158,7 @@ pub struct Policy {
 pub const DEFAULT_LAUNCH_TIMEOUT: SignedDuration = SignedDuration::from_secs(30);
 pub const DEFAULT_MEMORY_RESERVE: u64 = 3 << 30;
 pub const DEFAULT_MEMORY_SETTLE: SignedDuration = SignedDuration::from_mins(2);
-pub const HEADROOM_FLOOR: u64 = 512 << 20;
+pub const MARGIN_FLOOR: u64 = 512 << 20;
 pub const EARLIER_RUNS: usize = 5;
 
 impl Default for Policy {
@@ -222,26 +222,37 @@ impl Display for Basis {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Expected {
-    pub bytes: u64,
+    pub size: u64,
+    pub margin: u64,
     #[serde(flatten)]
     pub basis: Basis,
 }
 
-pub fn with_headroom(shown: u64) -> u64 {
-    shown.saturating_add((shown / 2).max(HEADROOM_FLOOR))
+pub fn margin_for(shown: u64) -> u64 {
+    (shown / 2).max(MARGIN_FLOOR)
 }
 
 impl Expected {
+    fn declared(needed: u64, basis: Basis) -> Expected {
+        Expected {
+            size: needed,
+            margin: 0,
+            basis,
+        }
+    }
+
+    fn shown(shown: u64, basis: Basis) -> Expected {
+        Expected {
+            size: shown,
+            margin: margin_for(shown),
+            basis,
+        }
+    }
+
     pub fn incoming(needed: u64, earlier_peak: Option<u64>) -> Expected {
         match earlier_peak {
-            None => Expected {
-                bytes: needed,
-                basis: Basis::FirstRun,
-            },
-            Some(peak) => Expected {
-                bytes: needed.min(with_headroom(peak)),
-                basis: Basis::EarlierRuns { peak },
-            },
+            None => Expected::declared(needed, Basis::FirstRun),
+            Some(peak) => Expected::shown(peak, Basis::EarlierRuns { peak }),
         }
     }
 
@@ -251,29 +262,25 @@ impl Expected {
         now: Timestamp,
         settle: SignedDuration,
     ) -> Expected {
-        let declared = |basis| Expected {
-            bytes: needed,
-            basis,
-        };
         let current = match &service.held {
             Memory::Known { bytes } => *bytes,
-            Memory::Unknown { why } => return declared(Basis::Unread { why: why.clone() }),
+            Memory::Unknown { why } => {
+                return Expected::declared(needed, Basis::Unread { why: why.clone() });
+            }
         };
         let Some(launched_at) = service.launched_at else {
-            return declared(Basis::NoLaunchTime);
+            return Expected::declared(needed, Basis::NoLaunchTime);
         };
         let until = launched_at.checked_add(settle).unwrap_or(Timestamp::MAX);
         if service.earlier_peak.is_none() && now < until {
-            return declared(Basis::Settling { until });
+            return Expected::declared(needed, Basis::Settling { until });
         }
         let peak = service.peak.unwrap_or(current).max(current);
-        let (shown, basis) = match service.earlier_peak {
-            Some(earlier) if earlier > peak => (earlier, Basis::EarlierRuns { peak: earlier }),
-            _ => (peak, Basis::Shown { peak }),
-        };
-        Expected {
-            bytes: needed.min(with_headroom(shown)),
-            basis,
+        match service.earlier_peak {
+            Some(earlier) if earlier > peak => {
+                Expected::shown(earlier, Basis::EarlierRuns { peak: earlier })
+            }
+            _ => Expected::shown(peak, Basis::Shown { peak }),
         }
     }
 }
@@ -287,15 +294,15 @@ pub struct Promise {
     pub held: Memory,
     pub peak: Option<u64>,
     pub expected: Expected,
-    pub yet_to_grow: u64,
+    pub held_back: u64,
 }
 
 impl Promise {
     pub fn of(service: &Promised, needed: u64, now: Timestamp, settle: SignedDuration) -> Promise {
         let expected = Expected::running(needed, service, now, settle);
-        let yet_to_grow = match service.held {
-            Memory::Known { bytes } => expected.bytes.saturating_sub(bytes),
-            Memory::Unknown { .. } => expected.bytes,
+        let held_back = match service.held {
+            Memory::Known { bytes } => expected.size.saturating_sub(bytes),
+            Memory::Unknown { .. } => expected.size,
         };
         Promise {
             name: service.name.clone(),
@@ -305,7 +312,7 @@ impl Promise {
             held: service.held.clone(),
             peak: service.peak.or(service.held.known()),
             expected,
-            yet_to_grow,
+            held_back,
         }
     }
 }
@@ -337,10 +344,26 @@ impl Room {
     pub fn held_for_others(&self) -> u64 {
         self.promised
             .iter()
-            .fold(0, |sum, promise| sum.saturating_add(promise.yet_to_grow))
+            .fold(0, |sum, promise| sum.saturating_add(promise.held_back))
+    }
+
+    pub fn margin_asked_by(&self) -> Option<&Promise> {
+        self.promised
+            .iter()
+            .filter(|promise| promise.expected.margin > 0)
+            .max_by_key(|promise| promise.expected.margin)
+    }
+
+    pub fn margin(&self) -> u64 {
+        self.margin_asked_by()
+            .map_or(0, |promise| promise.expected.margin)
     }
 
     pub fn left(&self) -> Option<u64> {
+        self.left_with(0)
+    }
+
+    pub fn left_with(&self, incoming_margin: u64) -> Option<u64> {
         if self.unseen.is_some() {
             return None;
         }
@@ -348,11 +371,13 @@ impl Room {
             available
                 .saturating_sub(self.reserve)
                 .saturating_sub(self.held_for_others())
+                .saturating_sub(self.margin().max(incoming_margin))
         })
     }
 
-    pub fn admits(&self, needed: u64) -> bool {
-        self.left().is_some_and(|left| left >= needed)
+    pub fn admits(&self, incoming: &Expected) -> bool {
+        self.left_with(incoming.margin)
+            .is_some_and(|left| left >= incoming.size)
     }
 
     pub fn slot(&self, name: &str) -> Slot {
@@ -375,9 +400,9 @@ impl Room {
             .collect()
     }
 
-    pub fn refuses(&self, needed: Option<u64>, slots: &[String]) -> bool {
+    pub fn refuses(&self, incoming: Option<&Expected>, slots: &[String]) -> bool {
         self.unseen.is_some()
-            || needed.is_some_and(|needed| !self.admits(needed))
+            || incoming.is_some_and(|incoming| !self.admits(incoming))
             || !self.full_slots(slots).is_empty()
     }
 }
@@ -400,27 +425,28 @@ impl Display for NoRoom {
             ));
         }
         if let Some(expected) = &self.expected
-            && (room.unseen.is_none() && !room.admits(expected.bytes))
+            && (room.unseen.is_none() && !room.admits(expected))
         {
             let available = match &room.available {
                 Memory::Known { bytes } => bytes_in_words(*bytes),
                 Memory::Unknown { why } => format!("unknown ({why})"),
             };
             let wants = match self.needed {
-                Some(declared) if declared != expected.bytes => format!(
-                    "it declared {} and is expected to need {} free, as {}",
+                Some(declared) if declared != expected.size => format!(
+                    "it declared {} and needs {} free, as {}",
                     bytes_in_words(declared),
-                    bytes_in_words(expected.bytes),
+                    bytes_in_words(expected.size),
                     expected.basis
                 ),
-                _ => format!("it needs {} free", bytes_in_words(expected.bytes)),
+                _ => format!("it needs {} free", bytes_in_words(expected.size)),
             };
             reasons.push(format!(
-                "{wants}, and {} is left to admit into: {available} available, less {} kept back for the rest of the machine, less {} that running jobs hold back (wf job room shows what each holds back and why)",
-                room.left()
+                "{wants}, and {} is left to admit into: {available} available, less {} kept back for the rest of the machine, less {} that running jobs hold back, less {} kept as the one margin for any job outgrowing what it has shown (wf job room shows what each holds back and why)",
+                room.left_with(expected.margin)
                     .map_or_else(|| String::from("nothing"), bytes_in_words),
                 bytes_in_words(room.reserve),
-                bytes_in_words(room.held_for_others())
+                bytes_in_words(room.held_for_others()),
+                bytes_in_words(room.margin().max(expected.margin))
             ));
         }
         for slot in room.full_slots(&self.slots) {

@@ -8,12 +8,13 @@ use std::time::Duration;
 
 use jiff::Timestamp;
 use jobs::{
-    Basis, DEFAULT_MEMORY_SETTLE, Ended, Error, Job, JobId, Jobs, NoRoom, Promise, Request,
+    Basis, DEFAULT_MEMORY_SETTLE, Ended, Error, Job, JobId, Jobs, NoRoom, Promise, Request, Room,
+    bytes_in_words, margin_for,
 };
 use machines::job::State;
 use os::{
-    Admission, Call, End, ForgetError, How, JobName, JobSpec, Memory, Observed, Os, Promised,
-    Scripted, StartError, Unreachable,
+    Admission, Call, Cores, End, ForgetError, How, JobName, JobSpec, Memory, Observed, Os,
+    Promised, Scripted, StartError, Unreachable,
 };
 use store::Store;
 use tracing::field::{Field, Visit};
@@ -658,6 +659,10 @@ impl Os for CrashesOnStart {
         self.0.memory_available()
     }
 
+    fn cores(&self) -> Cores {
+        self.0.cores()
+    }
+
     fn memory_held(&self, name: &JobName) -> Memory {
         self.0.memory_held(name)
     }
@@ -869,7 +874,7 @@ fn a_job_that_names_its_need_starts_only_when_that_much_is_left_and_otherwise_wr
     assert_eq!(refused.room.left(), Some(9 * GIB));
     assert_eq!(
         refused.to_string(),
-        "no room: it needs 10.0 GiB free, and 9.0 GiB is left to admit into: 12.0 GiB available, less 3.0 GiB kept back for the rest of the machine, less 0 MiB that running jobs hold back (wf job room shows what each holds back and why)"
+        "no room: it needs 10.0 GiB free, and 9.0 GiB is left to admit into: 12.0 GiB available, less 3.0 GiB kept back for the rest of the machine, less 0 MiB that running jobs hold back, less 0 MiB kept as the one margin for any job outgrowing what it has shown (wf job room shows what each holds back and why)"
     );
     assert_eq!(fixture.count("SELECT count(*) FROM job"), 0);
     assert!(fixture.os.starts().is_empty());
@@ -880,7 +885,7 @@ fn a_job_that_names_its_need_starts_only_when_that_much_is_left_and_otherwise_wr
 }
 
 #[test]
-fn what_running_jobs_have_yet_to_grow_into_is_held_for_them() {
+fn what_running_jobs_have_held_back_into_is_held_for_them() {
     let fixture = Fixture::new();
     let mut store = fixture.store();
     let mut jobs = Jobs::new(&mut store, &fixture.os);
@@ -913,7 +918,7 @@ fn peaked(bytes: u64, second: i64) -> Observed {
 }
 
 #[test]
-fn a_settled_job_using_500_mib_of_a_7_gib_need_leaves_the_rest_to_admit_into() {
+fn a_settled_job_using_500_mib_of_a_7_gib_need_leaves_all_but_the_one_margin_to_admit_into() {
     let fixture = Fixture::new();
     let mut store = fixture.store();
     let mut jobs = Jobs::new(&mut store, &fixture.os);
@@ -926,9 +931,11 @@ fn a_settled_job_using_500_mib_of_a_7_gib_need_leaves_the_rest_to_admit_into() {
     fixture.os.set_peak(&first.name, 500 * MIB);
     let room = jobs.room(at(200)).unwrap();
     let promise = &room.promised[0];
-    assert_eq!(promise.expected.bytes, 1012 * MIB);
+    assert_eq!(promise.expected.size, 500 * MIB);
+    assert_eq!(promise.expected.margin, 512 * MIB);
     assert_eq!(promise.expected.basis, Basis::Shown { peak: 500 * MIB });
-    assert_eq!(promise.yet_to_grow, 512 * MIB);
+    assert_eq!(promise.held_back, 0);
+    assert_eq!(room.margin(), 512 * MIB);
     assert_eq!(room.left(), Some(7 * GIB - 512 * MIB));
     jobs.launch(&fixture.needing(6), "lane", at(200)).unwrap();
 }
@@ -953,7 +960,9 @@ fn a_settling_job_holds_its_whole_need() {
             until: at(0) + DEFAULT_MEMORY_SETTLE
         }
     );
-    assert_eq!(promise.yet_to_grow, 7 * GIB - 500 * MIB);
+    assert_eq!(promise.held_back, 7 * GIB - 500 * MIB);
+    assert_eq!(promise.expected.margin, 0);
+    assert_eq!(refused.room.margin(), 0);
     jobs.launch(&fixture.needing(6), "lane", at(120)).unwrap();
 }
 
@@ -990,15 +999,58 @@ fn a_command_with_an_earlier_peak_holds_that_from_launch_and_is_admitted_against
     let room = jobs.room(at(201)).unwrap();
     let promise = &room.promised[0];
     assert_eq!(promise.expected.basis, Basis::EarlierRuns { peak: GIB });
-    assert_eq!(promise.expected.bytes, GIB + 512 * MIB);
-    assert_eq!(promise.yet_to_grow, GIB + 312 * MIB);
+    assert_eq!(promise.expected.size, GIB);
+    assert_eq!(promise.expected.margin, 512 * MIB);
+    assert_eq!(promise.held_back, GIB - 200 * MIB);
     let refused = no_room(jobs.launch(&fixture.needing(6), "lane", at(202)));
     assert!(
         refused.to_string().starts_with(
-            "no room: it declared 6.0 GiB and is expected to need 1.5 GiB free, as earlier runs of its command peaked at 1.0 GiB, and 712 MiB is left to admit into"
+            "no room: it declared 6.0 GiB and needs 1.0 GiB free, as earlier runs of its command peaked at 1.0 GiB, and 712 MiB is left to admit into: 5.0 GiB available, less 3.0 GiB kept back for the rest of the machine, less 824 MiB that running jobs hold back, less 512 MiB kept as the one margin"
         ),
         "{refused}"
     );
+}
+
+#[test]
+fn every_refusal_is_logged_where_it_is_decided_with_the_numbers_it_was_decided_on() {
+    let fixture = Fixture::new();
+    let capture = Capture::default();
+    let subscriber = Registry::default().with(capture.clone());
+    every_callsite_stays_interesting();
+    let refused = tracing::subscriber::with_default(subscriber, || {
+        let mut store = fixture.store();
+        let mut jobs = Jobs::new(&mut store, &fixture.os);
+        fixture.os.set_available(gib(10));
+        let first = jobs.launch(&fixture.needing(2), "lane", at(0)).unwrap();
+        fixture.os.set(&first.name, Observed::Running { pid: 4 });
+        fixture.os.set_held(&first.name, gib(1));
+        fixture.os.set_peak(&first.name, 2 * GIB);
+        let request = Request {
+            command: vec![String::from("make"), String::from("big")],
+            tag: Some(String::from("t1.a1.s2")),
+            slots: vec![String::from("heavy")],
+            ..fixture.needing(6)
+        };
+        no_room(jobs.launch(&request, "lane", at(300)))
+    });
+    let logged = capture.named("job.refused");
+    assert_eq!(logged.len(), 1, "{logged:?}");
+    let fields = &logged[0];
+    assert_eq!(fields["argv"], r#"["make", "big"]"#);
+    assert_eq!(fields["tag"], "t1.a1.s2");
+    assert_eq!(fields["memory_needed"], (6 * GIB).to_string());
+    assert_eq!(fields["memory_size"], (6 * GIB).to_string());
+    assert_eq!(
+        fields["memory_basis"],
+        "no earlier run of its command, so its declared need"
+    );
+    assert_eq!(fields["available"], (10 * GIB).to_string());
+    assert_eq!(fields["reserve"], (3 * GIB).to_string());
+    assert_eq!(fields["held_back"], GIB.to_string());
+    assert_eq!(fields["margin"], GIB.to_string());
+    assert_eq!(fields["left"], (5 * GIB).to_string());
+    assert_eq!(fields["slots"], "heavy");
+    assert_eq!(fields["why"], refused.to_string());
 }
 
 #[test]
@@ -1014,7 +1066,7 @@ fn a_unit_with_no_launch_time_holds_its_whole_need() {
     };
     let promise = Promise::of(&service, 7 * GIB, at(3600), DEFAULT_MEMORY_SETTLE);
     assert_eq!(promise.expected.basis, Basis::NoLaunchTime);
-    assert_eq!(promise.yet_to_grow, 7 * GIB - 500 * MIB);
+    assert_eq!(promise.held_back, 7 * GIB - 500 * MIB);
 }
 
 #[test]
@@ -1031,7 +1083,7 @@ fn an_unstarted_job_holds_its_whole_need() {
         "{:?}",
         promise.expected
     );
-    assert_eq!(promise.yet_to_grow, 7 * GIB);
+    assert_eq!(promise.held_back, 7 * GIB);
 }
 
 #[test]
@@ -1049,8 +1101,142 @@ fn a_late_peak_is_never_forgotten_when_current_use_falls() {
     let room = jobs.room(at(600)).unwrap();
     let promise = &room.promised[0];
     assert_eq!(promise.peak, Some(3 * GIB));
-    assert_eq!(promise.expected.bytes, 4 * GIB + 512 * MIB);
-    assert_eq!(promise.yet_to_grow, 4 * GIB + 512 * MIB - 500 * MIB);
+    assert_eq!(promise.expected.size, 3 * GIB);
+    assert_eq!(promise.expected.margin, 3 * GIB / 2);
+    assert_eq!(promise.held_back, 3 * GIB - 500 * MIB);
+}
+
+#[test]
+fn a_settled_job_that_declared_less_than_it_has_shown_holds_what_it_has_shown() {
+    let fixture = Fixture::new();
+    let mut store = fixture.store();
+    let mut jobs = Jobs::new(&mut store, &fixture.os);
+    fixture.os.set_available(gib(20));
+    let job = jobs.launch(&fixture.needing(1), "lane", at(0)).unwrap();
+    fixture.os.set(&job.name, Observed::Running { pid: 4 });
+    fixture
+        .os
+        .set_held(&job.name, Memory::Known { bytes: IN_USE });
+    fixture.os.set_peak(&job.name, PEAK);
+    let room = jobs.room(at(200)).unwrap();
+    let promise = &room.promised[0];
+    assert_eq!(promise.needed, GIB);
+    assert_eq!(promise.expected.size, PEAK);
+    assert_eq!(promise.expected.basis, Basis::Shown { peak: PEAK });
+    assert_eq!(promise.held_back, PEAK - IN_USE);
+    assert!(promise.held_back > GIB, "{promise:?}");
+}
+
+const PEAK: u64 = 1843 * MIB;
+const IN_USE: u64 = 737 * MIB;
+
+fn settled(id: u32) -> Promise {
+    let service = Promised {
+        name: JobName::new(format!("wf-0bad0001-{id}")).unwrap(),
+        memory_needed: Some(4 * GIB),
+        slots: Vec::new(),
+        held: Memory::Known { bytes: IN_USE },
+        peak: Some(PEAK),
+        earlier_peak: None,
+        launched_at: Some(at(0)),
+    };
+    Promise::of(&service, 4 * GIB, at(3600), DEFAULT_MEMORY_SETTLE)
+}
+
+#[test]
+fn six_settled_jobs_hold_one_margin_between_them_not_one_each() {
+    let room = Room {
+        available: Memory::Known { bytes: 18 * GIB },
+        reserve: 3 * GIB,
+        promised: (1..=6).map(settled).collect(),
+        slots: Vec::new(),
+        unseen: None,
+    };
+    assert_eq!(room.held_for_others(), 6 * (PEAK - IN_USE));
+    assert_eq!(room.margin(), margin_for(PEAK));
+    assert_eq!(room.margin(), PEAK / 2);
+    assert_eq!(
+        room.left(),
+        Some(18 * GIB - 3 * GIB - 6 * (PEAK - IN_USE) - PEAK / 2)
+    );
+}
+
+#[test]
+fn the_incidents_room_admits_a_4_gib_first_run_beside_six_settled_jobs_that_declared_4_gib() {
+    let fixture = Fixture::new();
+    let mut store = fixture.store();
+    let mut jobs = Jobs::new(&mut store, &fixture.os);
+    let available = 18125 * MIB;
+    fixture.os.set_available(Memory::Known { bytes: available });
+    let fan = |n: u32| Request {
+        command: vec![String::from("fan"), format!("part-{n}")],
+        ..fixture.needing(4)
+    };
+    for n in 0..6 {
+        let second = i64::from(n) * 200;
+        let job = jobs.launch(&fan(n), "lane", at(second)).unwrap();
+        fixture.os.set(&job.name, Observed::Running { pid: 4 });
+        fixture
+            .os
+            .set_held(&job.name, Memory::Known { bytes: IN_USE });
+        fixture.os.set_peak(&job.name, PEAK);
+    }
+    let room = jobs.room(at(1400)).unwrap();
+    assert_eq!(room.promised.len(), 6);
+    let left = available - 3 * GIB - 6 * (PEAK - IN_USE) - PEAK / 2;
+    assert_eq!(room.left(), Some(left));
+    assert!(left > 7 * GIB, "{}", bytes_in_words(left));
+    jobs.launch(&fan(6), "lane", at(1400)).unwrap();
+}
+
+#[test]
+fn ten_jobs_that_each_peak_at_1_8_gib_fit_a_machine_with_19_3_gib_for_jobs() {
+    let fixture = Fixture::new();
+    let mut store = fixture.store();
+    let mut jobs = Jobs::new(&mut store, &fixture.os);
+    fixture.os.set_available(gib(30));
+    let earlier = jobs.launch(&fixture.needing(4), "lane", at(0)).unwrap();
+    fixture.os.set(&earlier.name, peaked(PEAK, 5));
+    jobs.observe(earlier.id, at(5)).unwrap();
+    fixture.os.set_available(Memory::Known {
+        bytes: 3 * GIB + 19763 * MIB,
+    });
+    for second in 10..20 {
+        let job = jobs
+            .launch(&fixture.needing(4), "lane", at(second))
+            .unwrap_or_else(|error| panic!("job {} of ten: {error}", second - 9));
+        fixture.os.set(&job.name, Observed::Running { pid: 4 });
+        fixture.os.set_held(&job.name, Memory::Known { bytes: 0 });
+    }
+    no_room(jobs.launch(&fixture.needing(4), "lane", at(20)));
+}
+
+#[test]
+fn an_incoming_job_whose_earlier_peak_is_above_its_declared_need_is_counted_at_the_peak() {
+    let fixture = Fixture::new();
+    let mut store = fixture.store();
+    let mut jobs = Jobs::new(&mut store, &fixture.os);
+    fixture.os.set_available(gib(30));
+    let earlier = jobs.launch(&fixture.needing(1), "lane", at(0)).unwrap();
+    fixture.os.set(&earlier.name, peaked(3 * GIB, 5));
+    jobs.observe(earlier.id, at(5)).unwrap();
+    fixture.os.set_available(Memory::Known {
+        bytes: 3 * GIB + 4 * GIB,
+    });
+    let refused = no_room(jobs.launch(&fixture.needing(1), "lane", at(10)));
+    let expected = refused.expected.clone().unwrap();
+    assert_eq!(expected.size, 3 * GIB);
+    assert_eq!(expected.margin, 3 * GIB / 2);
+    assert!(
+        refused
+            .to_string()
+            .starts_with("no room: it declared 1.0 GiB and needs 3.0 GiB free, as earlier runs of its command peaked at 3.0 GiB, and 2.5 GiB is left to admit into"),
+        "{refused}"
+    );
+    fixture.os.set_available(Memory::Known {
+        bytes: 3 * GIB + 4 * GIB + GIB / 2,
+    });
+    jobs.launch(&fixture.needing(1), "lane", at(11)).unwrap();
 }
 
 #[test]
@@ -1163,7 +1349,7 @@ fn a_job_from_another_store_with_a_promise_counts_against_the_room() {
     let promise = &refused.room.promised[0];
     assert_eq!(promise.name, theirs.name);
     assert_eq!(promise.ours, None, "another store's job is not ours");
-    assert_eq!(promise.yet_to_grow, 9 * GIB);
+    assert_eq!(promise.held_back, 9 * GIB);
     assert_eq!(refused.room.left(), Some(4 * GIB));
     assert_eq!(fixture.count("SELECT count(*) FROM job"), 0);
     jobs.launch(&fixture.needing(4), "lane", at(2)).unwrap();
@@ -1226,6 +1412,10 @@ impl Os for SlowToRead {
         std::thread::sleep(Duration::from_millis(150));
         *self.reading.lock().unwrap() -= 1;
         self.os.memory_available()
+    }
+
+    fn cores(&self) -> Cores {
+        self.os.cores()
     }
 
     fn memory_held(&self, name: &JobName) -> Memory {
@@ -1492,6 +1682,10 @@ impl Os for OneWontUnload {
 
     fn memory_available(&self) -> Memory {
         self.os.memory_available()
+    }
+
+    fn cores(&self) -> Cores {
+        self.os.cores()
     }
 
     fn memory_held(&self, name: &JobName) -> Memory {

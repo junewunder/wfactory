@@ -2,6 +2,7 @@ use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use crate::cores::{Cores, LOADAVG, read_cores};
 use crate::fence::{Host, fence_refusal, fenced_command};
 use crate::memory::{MEMINFO, read_meminfo};
 use crate::promised::{
@@ -42,12 +43,15 @@ pub struct Systemd {
     systemctl: PathBuf,
     systemd_run: PathBuf,
     meminfo: PathBuf,
+    loadavg: PathBuf,
     admission_lock: PathBuf,
     promised_prefix: String,
     limit: Duration,
     unit_dir: Option<PathBuf>,
     linger_dir: PathBuf,
 }
+
+pub const OOM_SCORE_ADJUST: &str = "OOMScoreAdjust=500";
 
 pub const LINGER_DIR: &str = "/var/lib/systemd/linger";
 
@@ -57,6 +61,7 @@ impl Default for Systemd {
             systemctl: PathBuf::from("systemctl"),
             systemd_run: PathBuf::from("systemd-run"),
             meminfo: PathBuf::from(MEMINFO),
+            loadavg: PathBuf::from(LOADAVG),
             admission_lock: runtime_dir().join(ADMISSION_LOCK),
             promised_prefix: JOB_PREFIX.to_owned(),
             limit: DEFAULT_LIMIT,
@@ -83,6 +88,11 @@ impl Systemd {
 
     pub fn with_meminfo(mut self, path: impl Into<PathBuf>) -> Systemd {
         self.meminfo = path.into();
+        self
+    }
+
+    pub fn with_loadavg(mut self, path: impl Into<PathBuf>) -> Systemd {
+        self.loadavg = path.into();
         self
     }
 
@@ -245,6 +255,7 @@ pub fn start_args(spec: &JobSpec, host: &Host) -> Vec<OsString> {
     property(prefixed("StandardOutput=append:", &spec.output));
     property(prefixed("StandardError=append:", &spec.output));
     property(OsString::from("RemainAfterExit=yes"));
+    property(OsString::from(OOM_SCORE_ADJUST));
     if let Some(bytes) = spec.memory_max {
         property(OsString::from(format!("MemoryMax={bytes}")));
         property(OsString::from("MemorySwapMax=0"));
@@ -383,6 +394,10 @@ impl Os for Systemd {
 
     fn memory_available(&self) -> Memory {
         read_meminfo(&self.meminfo, self.limit)
+    }
+
+    fn cores(&self) -> Cores {
+        read_cores(&self.loadavg, self.limit)
     }
 
     fn memory_held(&self, name: &JobName) -> Memory {
@@ -559,6 +574,8 @@ mod tests {
                 "-p",
                 "RemainAfterExit=yes",
                 "-p",
+                "OOMScoreAdjust=500",
+                "-p",
                 "MemoryMax=512",
                 "-p",
                 "MemorySwapMax=0",
@@ -604,6 +621,26 @@ mod tests {
         Host {
             network: String::from("net:[1]"),
             hidden: vec![PathBuf::from("/run/user/1"), PathBuf::from("/dev/shm")],
+        }
+    }
+
+    #[test]
+    fn every_job_unit_fenced_or_not_carries_oom_score_adjust_500_so_a_machine_that_runs_out_kills_a_job_first()
+     {
+        let unfenced = JobSpec {
+            sandbox: None,
+            ..fenced_spec()
+        };
+        for (spec, host) in [(fenced_spec(), host()), (unfenced, Host::unfenced())] {
+            let args: Vec<String> = start_args(&spec, &host)
+                .into_iter()
+                .map(|arg| arg.into_string().unwrap())
+                .collect();
+            assert!(
+                args.windows(2)
+                    .any(|pair| pair[0] == "-p" && pair[1] == "OOMScoreAdjust=500"),
+                "{args:?}"
+            );
         }
     }
 
