@@ -12,6 +12,7 @@ mod mcp;
 mod output;
 mod owner_take;
 mod report;
+mod room;
 mod schedule;
 mod status;
 mod up;

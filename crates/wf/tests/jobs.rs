@@ -200,4 +200,42 @@ fn a_job_that_needs_more_than_the_machine_has_is_refused_with_the_numbers_and_le
         "{human}"
     );
     assert!(human.contains("left to admit into: "), "{human}");
+    assert!(human.contains("\ncores: "), "{human}");
+    let waiting = room["waiting"].as_array().unwrap();
+    assert_eq!(waiting.len(), 1, "{room}");
+    assert_eq!(waiting[0]["argv"], r#"["sleep", "30"]"#);
+    assert_eq!(waiting[0]["refusals"], 1);
+    assert!(
+        waiting[0]["why"]
+            .as_str()
+            .unwrap()
+            .starts_with("it needs 1022976.0 GiB free"),
+        "{room}"
+    );
+    assert!(
+        human.contains("waiting: this store's commands refused since they last started"),
+        "{human}"
+    );
+}
+
+#[test]
+fn a_command_that_starts_after_its_refusals_no_longer_waits() {
+    let mut factory = Factory::new();
+    let refused = factory.run(&[
+        "job",
+        "start",
+        "--memory-needed",
+        "999T",
+        "--",
+        "sleep",
+        "30",
+    ]);
+    assert_eq!(refused.status.code(), Some(1), "{refused:?}");
+    let room = json(&factory.run(&["--json", "job", "room"]));
+    assert_eq!(room["waiting"].as_array().unwrap().len(), 1, "{room}");
+    factory.start(&["sleep", "30"]);
+    let room = json(&factory.run(&["--json", "job", "room"]));
+    assert_eq!(room["waiting"], Value::Array(Vec::new()), "{room}");
+    let human = String::from_utf8(factory.run(&["job", "room"]).stdout).unwrap();
+    assert!(!human.contains("waiting"), "{human}");
 }
