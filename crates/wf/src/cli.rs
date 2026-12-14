@@ -328,7 +328,7 @@ pub enum Command {
     },
     #[command(
         about = "Run commands detached under systemd and follow them to their end",
-        after_help = "Starting many jobs:\n- Run one before many: one run gives its peak, its time and whether it ends at all (wf job show).\n- Name the need from a peak you measured, or guess and say so. Never copy the cap or another command's number. wf replaces it with what the job shows after the settle time.\n- wf fills memory, not cores. After a fan-out has run past its settle time, read wf job room: idle cores with nothing waiting mean wider or more jobs are yours to start.\n- A job refused while memory is available is a fault to fix then, not a status to report.\n- Work every job repeats is one job of its own, whose result the others read.\n- wf counts one machine.",
+        after_help = "Starting many jobs:\n- Run one before many: one run gives its peak, its time and whether it ends at all (wf job show).\n- Name the need from a peak you measured, or guess and say so. Never copy the cap or another command's number. wf replaces it with what the job shows after the settle time.\n- wf fills memory, not cores. After a fan-out has run past its settle time, read wf job room: idle cores with nothing waiting mean wider or more jobs are yours to start.\n- Let wf wait: job start --wait 8h starts each job as soon as it has room. Never write a loop around start, or a default need for one.\n- A job refused or waiting while memory is available is a fault to fix then, not a status to report.\n- Work every job repeats is one job of its own, whose result the others read.\n- wf counts one machine.",
         subcommand
     )]
     Job(JobCommand),
@@ -781,7 +781,7 @@ impl ReportCommand {
 pub enum JobCommand {
     #[command(
         about = "Start a command as a detached job and print its id and name",
-        after_help = "Its stdout and stderr go to jobs/<id>.out in the state directory. PATH and HOME are passed from this shell unless --env sets them; no other variable of this shell is, and the job also sees the systemd user manager's own environment."
+        after_help = "Its stdout and stderr go to jobs/<id>.out in the state directory. PATH and HOME are passed from this shell unless --env sets them; no other variable of this shell is, and the job also sees the systemd user manager's own environment.\n\nRefused for room it exits 1 with the numbers and starts nothing. With --wait it waits in wf: job room lists it from its first refusal, and the log holds when the wait began, a beat every ten minutes, and how it ended with how long it took (job.waits_for_room, job.found_room, job.left_without_room). Ctrl-C, SIGTERM or SIGHUP while it waits ends the wait with nothing started and exits 128 plus the signal, unless the signal was ignored when wf started, as SIGHUP is under nohup. A signal that arrives once the job is admitted is too late: the job starts and is printed."
     )]
     Start {
         #[arg(
@@ -799,6 +799,10 @@ pub enum JobCommand {
         slots: Vec<String>,
         #[arg(long, default_value = "10s", value_parser = parse_duration, help = "How long a stopped job has to exit before it is killed")]
         stop_timeout: SignedDuration,
+        #[arg(long, value_name = "DURATION", value_parser = parse_duration, help = "Wait this long for room, such as 30m or 8h, when the job is refused for memory or a slot, in place of exiting: wf says why once on stderr and again when what it waits for changes, asks again every --poll, and starts the job as soon as it is admitted. Past it the job is refused as it is without --wait")]
+        wait: Option<SignedDuration>,
+        #[arg(long, default_value = "15s", requires = "wait", value_parser = parse_room_poll, help = "With --wait, how long to sleep between asks, from 100ms to 1m")]
+        poll: SignedDuration,
         #[arg(
             last = true,
             required = true,
@@ -849,7 +853,7 @@ pub enum JobCommand {
     Sweep,
     #[command(
         about = "Show why a job that names the memory it needs or slots it takes waits: what is available, the reserve, what each running job on this machine declared, uses, has peaked at, is counted on and holds back, and why, whichever factory started it, the one margin, what is left to admit into, the cores and their load, this store's commands waiting for room, and who holds each slot",
-        after_help = "The reserve and the slots' capacities come from ~/.config/wf/machine.toml when it sets them, such as memory_reserve = \"4G\" and a [slots] table with heavy = 2; a slot with no capacity admits every job. A running job holds back its declared need until it has shown its size: while it cannot be read, for its first two minutes when its command has no earlier run, and for its whole run when an older wf started it. After that it is counted at its peak, or its command's earlier peak if higher, above or below what it declared, and holds back that less what it uses. Beside them the room keeps one margin for any of them outgrowing what it has shown: half the most any has shown, at least 512M. A command waits from its first refusal after it last started, is forgotten five minutes after its last, and is shown as waiting for a day at most. wf admits by memory alone: the cores and their load are shown, never counted."
+        after_help = "The reserve and the slots' capacities come from ~/.config/wf/machine.toml when it sets them, such as memory_reserve = \"4G\" and a [slots] table with heavy = 2; a slot with no capacity admits every job. A running job holds back its declared need until it has shown its size: while it cannot be read, for its first two minutes when its command has no earlier run, and for its whole run when an older wf started it. After that it is counted at its peak, or its command's earlier peak if higher, above or below what it declared, and holds back that less what it uses. Beside them the room keeps one margin for any of them outgrowing what it has shown: half the most any has shown, at least 512M. A command wf is waiting to admit, for a lane, a session's tool or job start --wait, is listed from its first refusal until it starts or its caller leaves; two waits for one command are two rows. A refusal whose caller did not wait is listed apart for five minutes, by command, directory and tag, until that command starts. wf admits by memory alone: the cores and their load are shown, never counted."
     )]
     Room,
 }
@@ -944,6 +948,24 @@ fn parse_state(text: &str) -> Result<State, String> {
             states.join(", ")
         )
     })
+}
+
+pub const MIN_ROOM_POLL: SignedDuration = SignedDuration::from_millis(100);
+
+pub fn parse_room_poll(text: &str) -> Result<SignedDuration, String> {
+    let poll = parse_duration(text)?;
+    if poll > jobs::MAX_ROOM_POLL {
+        return Err(format!(
+            "{text:?} is more than {:#}: a wait that asks less often is lost from job room between its beats",
+            jobs::MAX_ROOM_POLL
+        ));
+    }
+    if poll < MIN_ROOM_POLL {
+        return Err(format!(
+            "{text:?} is less than {MIN_ROOM_POLL:#}: every ask reads each running job from systemd"
+        ));
+    }
+    Ok(poll)
 }
 
 pub fn parse_duration(text: &str) -> Result<SignedDuration, String> {

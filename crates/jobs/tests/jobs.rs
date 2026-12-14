@@ -8,10 +8,13 @@ use std::time::Duration;
 
 use jiff::Timestamp;
 use jobs::{
-    Basis, DEFAULT_MEMORY_SETTLE, Ended, Error, Job, JobId, Jobs, NoRoom, Promise, Request, Room,
-    bytes_in_words, margin_for,
+    Basis, CALLER_STOPPED_ASKING, DEFAULT_MEMORY_SETTLE, DEFAULT_ROOM_POLL, Ended, Error,
+    FOUND_ROOM_EVENT, Job, JobId, Jobs, LAUNCHED_EVENT, LEFT_WITHOUT_ROOM_EVENT, MAX_ROOM_POLL,
+    NoRoom, Promise, REFUSED_EVENT, ROOM_LOG_EVERY, Request, Room, WAIT_HEARD_WITHIN,
+    WAITS_FOR_ROOM_EVENT, WaitForRoom, bytes_in_words, margin_for,
 };
 use machines::job::State;
+use machines::room_wait;
 use os::{
     Admission, Call, Cores, End, ForgetError, How, JobName, JobSpec, Memory, Observed, Os,
     Promised, Scripted, StartError, Unreachable,
@@ -744,6 +747,8 @@ fn every_callsite_stays_interesting() {
     });
 }
 
+const LEVEL: &str = "level of the event";
+
 #[derive(Clone, Default)]
 struct Capture(Arc<Mutex<Vec<(String, Fields)>>>);
 
@@ -769,11 +774,26 @@ impl Visit for FieldVisitor<'_> {
     fn record_str(&mut self, field: &Field, value: &str) {
         self.0.insert(field.name().to_owned(), value.to_owned());
     }
+
+    fn record_i128(&mut self, field: &Field, value: i128) {
+        self.0.insert(
+            field.name().to_owned(),
+            format!("{value} as an i128, which the log keeps as text: log an i64"),
+        );
+    }
+
+    fn record_u128(&mut self, field: &Field, value: u128) {
+        self.0.insert(
+            field.name().to_owned(),
+            format!("{value} as a u128, which the log keeps as text: log a u64"),
+        );
+    }
 }
 
 impl<S: tracing::Subscriber> Layer<S> for Capture {
     fn on_event(&self, event: &tracing::Event<'_>, _ctx: Context<'_, S>) {
         let mut fields = Fields::new();
+        fields.insert(String::from(LEVEL), event.metadata().level().to_string());
         event.record(&mut FieldVisitor(&mut fields));
         self.0
             .lock()
@@ -918,26 +938,35 @@ fn peaked(bytes: u64, second: i64) -> Observed {
 }
 
 #[test]
-fn a_settled_job_using_500_mib_of_a_7_gib_need_leaves_all_but_the_one_margin_to_admit_into() {
+fn two_settled_jobs_each_using_500_mib_of_a_7_gib_need_leave_all_but_one_margin_to_admit_into() {
     let fixture = Fixture::new();
     let mut store = fixture.store();
     let mut jobs = Jobs::new(&mut store, &fixture.os);
+    fixture.os.set_available(gib(20));
+    for _ in 0..2 {
+        let job = jobs.launch(&fixture.needing(7), "lane", at(0)).unwrap();
+        fixture.os.set(&job.name, Observed::Running { pid: 4 });
+        fixture
+            .os
+            .set_held(&job.name, Memory::Known { bytes: 500 * MIB });
+        fixture.os.set_peak(&job.name, 500 * MIB);
+    }
     fixture.os.set_available(gib(10));
-    let first = jobs.launch(&fixture.needing(7), "lane", at(0)).unwrap();
-    fixture.os.set(&first.name, Observed::Running { pid: 4 });
-    fixture
-        .os
-        .set_held(&first.name, Memory::Known { bytes: 500 * MIB });
-    fixture.os.set_peak(&first.name, 500 * MIB);
     let room = jobs.room(at(200)).unwrap();
-    let promise = &room.promised[0];
-    assert_eq!(promise.expected.size, 500 * MIB);
-    assert_eq!(promise.expected.margin, 512 * MIB);
-    assert_eq!(promise.expected.basis, Basis::Shown { peak: 500 * MIB });
-    assert_eq!(promise.held_back, 0);
+    for promise in &room.promised {
+        assert_eq!(promise.expected.size, 500 * MIB);
+        assert_eq!(promise.expected.margin, 512 * MIB);
+        assert_eq!(promise.expected.basis, Basis::Shown { peak: 500 * MIB });
+        assert_eq!(promise.held_back, 0);
+    }
     assert_eq!(room.margin(), 512 * MIB);
     assert_eq!(room.left(), Some(7 * GIB - 512 * MIB));
-    jobs.launch(&fixture.needing(6), "lane", at(200)).unwrap();
+    let a_margin_each_would_leave = 7 * GIB - 2 * 512 * MIB;
+    let first_run = Request {
+        memory_needed: Some(a_margin_each_would_leave + 256 * MIB),
+        ..fixture.request()
+    };
+    jobs.launch(&first_run, "lane", at(200)).unwrap();
 }
 
 #[test]
@@ -1037,6 +1066,7 @@ fn every_refusal_is_logged_where_it_is_decided_with_the_numbers_it_was_decided_o
     assert_eq!(logged.len(), 1, "{logged:?}");
     let fields = &logged[0];
     assert_eq!(fields["argv"], r#"["make", "big"]"#);
+    assert_eq!(fields["dir"], "/work");
     assert_eq!(fields["tag"], "t1.a1.s2");
     assert_eq!(fields["memory_needed"], (6 * GIB).to_string());
     assert_eq!(fields["memory_size"], (6 * GIB).to_string());
@@ -1053,6 +1083,376 @@ fn every_refusal_is_logged_where_it_is_decided_with_the_numbers_it_was_decided_o
     assert_eq!(fields["why"], refused.to_string());
 }
 
+fn captured<T>(work: impl FnOnce() -> T) -> (T, Capture) {
+    let capture = Capture::default();
+    let subscriber = Registry::default().with(capture.clone());
+    every_callsite_stays_interesting();
+    let value = tracing::subscriber::with_default(subscriber, work);
+    (value, capture)
+}
+
+#[test]
+fn a_wait_is_logged_when_it_begins_every_ten_minutes_while_it_lasts_and_when_it_finds_room_never_once_a_poll()
+ {
+    let fixture = Fixture::new();
+    fixture.os.set_available(gib(5));
+    let (job, capture) = captured(|| {
+        let mut store = fixture.store();
+        let mut jobs = Jobs::new(&mut store, &fixture.os);
+        let request = Request {
+            tag: Some(String::from("t1.a1.s2")),
+            ..fixture.needing(6)
+        };
+        let mut wait = WaitForRoom::new();
+        let polls = 25 * 60 / 15;
+        for poll in 0..polls {
+            no_room(jobs.launch_or_wait(&request, "owner", &mut wait, at(poll * 15)));
+        }
+        assert_eq!(wait.state(), room_wait::State::Waiting);
+        assert_eq!(wait.began(), Some(at(0)));
+        assert_eq!(wait.logged_at(), Some(at(1200)));
+        fixture.os.set_available(gib(9));
+        let job = jobs
+            .launch_or_wait(&request, "owner", &mut wait, at(polls * 15))
+            .unwrap();
+        assert_eq!(wait.state(), room_wait::State::Admitted);
+        job
+    });
+    assert!(capture.named(REFUSED_EVENT).is_empty());
+    let waits = capture.named(WAITS_FOR_ROOM_EVENT);
+    let waited: Vec<&str> = waits
+        .iter()
+        .map(|beat| beat["waited_ms"].as_str())
+        .collect();
+    assert_eq!(waited, ["0", "600000", "1200000"]);
+    let levels: Vec<&str> = waits.iter().map(|beat| beat[LEVEL].as_str()).collect();
+    assert_eq!(
+        levels,
+        ["INFO", "DEBUG", "DEBUG"],
+        "it says why once, and its steady beat stays in the log"
+    );
+    let first = &waits[0];
+    assert_eq!(first["argv"], r#"["make", "check"]"#);
+    assert_eq!(first["dir"], "/work");
+    assert_eq!(first["tag"], "t1.a1.s2");
+    assert_eq!(first["pid"], std::process::id().to_string());
+    assert_eq!(first["memory_needed"], (6 * GIB).to_string());
+    assert_eq!(first["memory_size"], (6 * GIB).to_string());
+    assert_eq!(first["available"], (5 * GIB).to_string());
+    assert_eq!(first["reserve"], (3 * GIB).to_string());
+    assert_eq!(first["left"], (2 * GIB).to_string());
+    assert!(first["why"].starts_with("no room: it needs 6.0 GiB free"));
+    assert!(waits.iter().all(|beat| beat["wait"] == first["wait"]));
+    let found = capture.named(FOUND_ROOM_EVENT);
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert_eq!(found[0]["wait"], first["wait"]);
+    assert_eq!(found[0]["id"], job.id.0.to_string());
+    assert_eq!(found[0]["waited_ms"], "1500000");
+    assert_eq!(found[0]["waited_for"], "6.0 GiB of memory");
+    assert!(capture.named(LEFT_WITHOUT_ROOM_EVENT).is_empty());
+}
+
+#[test]
+fn a_wait_says_why_again_when_what_it_lacks_changes_and_only_then() {
+    let fixture = Fixture::new();
+    fixture.os.set_available(gib(20));
+    let ((), capture) = captured(|| {
+        let mut store = fixture.store();
+        let mut jobs = Jobs::new(&mut store, &fixture.os).with_policy(heavy_slots(1));
+        let heavy = Request {
+            slots: vec![String::from("heavy")],
+            ..fixture.needing(1)
+        };
+        let first = jobs.launch(&heavy, "lane", at(0)).unwrap();
+        fixture.os.set(&first.name, Observed::Running { pid: 4 });
+        fixture.os.set_held(&first.name, gib(1));
+        let mut wait = WaitForRoom::new();
+        for second in [10, 25, 40] {
+            no_room(jobs.launch_or_wait(&heavy, "owner", &mut wait, at(second)));
+        }
+        fixture.os.set_available(gib(3));
+        for second in [55, 70] {
+            no_room(jobs.launch_or_wait(&heavy, "owner", &mut wait, at(second)));
+        }
+        assert_eq!(
+            wait.lacks().unwrap().to_string(),
+            "1.0 GiB of memory, the slot heavy"
+        );
+        wait.leave("done here", at(71));
+    });
+    let waits = capture.named(WAITS_FOR_ROOM_EVENT);
+    let said: Vec<(&str, &str)> = waits
+        .iter()
+        .map(|beat| (beat[LEVEL].as_str(), beat["waited_ms"].as_str()))
+        .collect();
+    assert_eq!(said, [("INFO", "0"), ("INFO", "45000")]);
+    assert!(waits[0]["why"].starts_with("no room: the slot heavy is full"));
+    assert!(
+        waits[1]["why"].starts_with("no room: it needs 1.0 GiB free"),
+        "{:?}",
+        waits[1]
+    );
+}
+
+#[test]
+fn a_wait_whose_lack_comes_and_goes_says_each_lack_once_not_once_a_flap() {
+    let fixture = Fixture::new();
+    fixture.os.set_available(gib(20));
+    let ((), capture) = captured(|| {
+        let mut store = fixture.store();
+        let mut jobs = Jobs::new(&mut store, &fixture.os).with_policy(heavy_slots(1));
+        let heavy = Request {
+            slots: vec![String::from("heavy")],
+            ..fixture.needing(1)
+        };
+        let first = jobs.launch(&heavy, "lane", at(0)).unwrap();
+        fixture.os.set(&first.name, Observed::Running { pid: 4 });
+        fixture.os.set_held(&first.name, gib(1));
+        let mut wait = WaitForRoom::new();
+        for (ask, available) in (1..).zip([20, 3, 20, 3, 20, 3]) {
+            fixture.os.set_available(gib(available));
+            no_room(jobs.launch_or_wait(&heavy, "owner", &mut wait, at(ask * 15)));
+        }
+        wait.leave("done here", at(100));
+    });
+    let waits = capture.named(WAITS_FOR_ROOM_EVENT);
+    let said: Vec<&str> = waits
+        .iter()
+        .map(|beat| beat["waited_ms"].as_str())
+        .collect();
+    assert_eq!(said, ["0", "15000"], "{waits:?}");
+}
+
+#[test]
+fn a_wait_withdrawn_while_it_asked_is_left_and_the_job_it_was_admitted_for_is_never_recorded() {
+    let fixture = Fixture::new();
+    fixture.os.set_available(gib(5));
+    let (error, capture) = captured(|| {
+        let mut store = fixture.store();
+        let mut jobs = Jobs::new(&mut store, &fixture.os);
+        let asked_to_stop = std::cell::Cell::new(false);
+        let withdrawn = || {
+            asked_to_stop
+                .get()
+                .then(|| String::from("interrupted by signal 15"))
+        };
+        let mut wait = WaitForRoom::unless(&withdrawn);
+        no_room(jobs.launch_or_wait(&fixture.needing(6), "owner", &mut wait, at(0)));
+        fixture.os.set_available(gib(20));
+        asked_to_stop.set(true);
+        let error = jobs
+            .launch_or_wait(&fixture.needing(6), "owner", &mut wait, at(15))
+            .unwrap_err();
+        assert_eq!(wait.state(), room_wait::State::Left);
+        error
+    });
+    assert!(
+        matches!(&error, Error::Withdrawn(why) if why == "interrupted by signal 15"),
+        "{error:?}"
+    );
+    assert_eq!(fixture.count("SELECT count(*) FROM job"), 0);
+    assert!(fixture.os.starts().is_empty());
+    assert!(capture.named(LAUNCHED_EVENT).is_empty());
+    assert!(capture.named(FOUND_ROOM_EVENT).is_empty());
+    let left = capture.named(LEFT_WITHOUT_ROOM_EVENT);
+    assert_eq!(left.len(), 1, "{left:?}");
+    assert_eq!(left[0]["why"], "interrupted by signal 15");
+    assert_eq!(left[0]["waited_ms"], "15000");
+}
+
+#[test]
+fn a_wait_that_found_room_for_a_start_the_os_then_refuses_still_ended_by_finding_room() {
+    let fixture = Fixture::new();
+    fixture.os.set_available(gib(5));
+    let (job, capture) = captured(|| {
+        let mut store = fixture.store();
+        let mut jobs = Jobs::new(&mut store, &fixture.os);
+        let mut wait = WaitForRoom::new();
+        no_room(jobs.launch_or_wait(&fixture.needing(6), "owner", &mut wait, at(0)));
+        fixture.os.set_available(gib(20));
+        fixture.os.fail_start(StartError::Refused {
+            name: JobName::new(format!("{PREFIX}1")).unwrap(),
+            message: String::from("no such directory"),
+        });
+        let job = jobs
+            .launch_or_wait(&fixture.needing(6), "owner", &mut wait, at(15))
+            .unwrap();
+        assert_eq!(wait.state(), room_wait::State::Admitted);
+        job
+    });
+    assert_eq!(job.state, State::Lost);
+    let found = capture.named(FOUND_ROOM_EVENT);
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert_eq!(found[0]["id"], job.id.0.to_string());
+    assert!(capture.named(LEFT_WITHOUT_ROOM_EVENT).is_empty());
+}
+
+#[test]
+fn job_room_hears_a_wait_for_one_beat_and_two_of_the_longest_polls() {
+    assert_eq!(WAIT_HEARD_WITHIN, ROOM_LOG_EVERY + MAX_ROOM_POLL * 2);
+    assert!(DEFAULT_ROOM_POLL <= MAX_ROOM_POLL);
+}
+
+#[test]
+fn two_waits_in_one_process_are_told_apart() {
+    let fixture = Fixture::new();
+    fixture.os.set_available(gib(5));
+    let ((), capture) = captured(|| {
+        let mut store = fixture.store();
+        let mut jobs = Jobs::new(&mut store, &fixture.os);
+        let (mut one, mut other) = (WaitForRoom::new(), WaitForRoom::new());
+        no_room(jobs.launch_or_wait(&fixture.needing(6), "owner", &mut one, at(0)));
+        no_room(jobs.launch_or_wait(&fixture.needing(6), "owner", &mut other, at(0)));
+        one.leave("done here", at(1));
+        other.leave("done here", at(1));
+    });
+    let waits = capture.named(WAITS_FOR_ROOM_EVENT);
+    assert_eq!(waits.len(), 2);
+    assert_ne!(waits[0]["wait"], waits[1]["wait"]);
+}
+
+#[test]
+fn a_wait_that_is_left_is_logged_once_with_why_and_how_long_and_then_hears_nothing_more() {
+    let fixture = Fixture::new();
+    fixture.os.set_available(gib(5));
+    let (refused, capture) = captured(|| {
+        let mut store = fixture.store();
+        let mut jobs = Jobs::new(&mut store, &fixture.os);
+        let request = Request {
+            slots: vec![String::from("heavy")],
+            ..fixture.needing(6)
+        };
+        let mut wait = WaitForRoom::new();
+        no_room(jobs.launch_or_wait(&request, "owner", &mut wait, at(0)));
+        no_room(jobs.launch_or_wait(&request, "owner", &mut wait, at(15)));
+        wait.leave("no room within 20s", at(20));
+        wait.leave("again", at(21));
+        assert_eq!(wait.state(), room_wait::State::Left);
+        fixture.os.set_available(gib(20));
+        jobs.launch_or_wait(&request, "owner", &mut wait, at(30))
+    });
+    assert!(
+        matches!(&refused, Err(Error::Illegal(illegal)) if illegal.to_string() == "room_wait: cannot refused while left"),
+        "{refused:?}"
+    );
+    assert_eq!(fixture.count("SELECT count(*) FROM job"), 0);
+    assert_eq!(capture.named(WAITS_FOR_ROOM_EVENT).len(), 1);
+    let left = capture.named(LEFT_WITHOUT_ROOM_EVENT);
+    assert_eq!(left.len(), 1, "{left:?}");
+    assert_eq!(
+        left[0]["wait"],
+        capture.named(WAITS_FOR_ROOM_EVENT)[0]["wait"]
+    );
+    assert_eq!(left[0]["why"], "no room within 20s");
+    assert_eq!(left[0]["waited_ms"], "20000");
+    assert_eq!(left[0]["waited_for"], "6.0 GiB of memory");
+    assert!(capture.named(FOUND_ROOM_EVENT).is_empty());
+}
+
+#[test]
+fn a_wait_dropped_while_it_waits_is_logged_as_left_at_its_last_refusal() {
+    let fixture = Fixture::new();
+    fixture.os.set_available(gib(5));
+    let ((), capture) = captured(|| {
+        let mut store = fixture.store();
+        let mut jobs = Jobs::new(&mut store, &fixture.os);
+        let mut wait = WaitForRoom::new();
+        no_room(jobs.launch_or_wait(&fixture.needing(6), "owner", &mut wait, at(0)));
+        no_room(jobs.launch_or_wait(&fixture.needing(6), "owner", &mut wait, at(45)));
+    });
+    let left = capture.named(LEFT_WITHOUT_ROOM_EVENT);
+    assert_eq!(left.len(), 1, "{left:?}");
+    assert_eq!(left[0]["why"], CALLER_STOPPED_ASKING);
+    assert_eq!(left[0]["waited_ms"], "45000");
+}
+
+#[test]
+fn a_wait_admitted_into_a_tag_that_is_taken_is_left_with_that_error_not_left_waiting() {
+    let fixture = Fixture::new();
+    fixture.os.set_available(gib(5));
+    let (error, capture) = captured(|| {
+        let mut store = fixture.store();
+        let mut jobs = Jobs::new(&mut store, &fixture.os);
+        let tagged = |gib| Request {
+            tag: Some(String::from("t1.a1.s2")),
+            ..fixture.needing(gib)
+        };
+        let mut wait = WaitForRoom::new();
+        no_room(jobs.launch_or_wait(&tagged(6), "owner", &mut wait, at(0)));
+        jobs.launch(&tagged(1), "owner", at(1)).unwrap();
+        fixture.os.set_available(gib(20));
+        let error = jobs
+            .launch_or_wait(&tagged(6), "owner", &mut wait, at(15))
+            .unwrap_err();
+        assert_eq!(wait.state(), room_wait::State::Left);
+        error
+    });
+    assert!(matches!(error, Error::TagTaken { .. }), "{error:?}");
+    let left = capture.named(LEFT_WITHOUT_ROOM_EVENT);
+    assert_eq!(left.len(), 1, "{left:?}");
+    assert_eq!(left[0]["why"], error.to_string());
+    assert!(capture.named(FOUND_ROOM_EVENT).is_empty());
+}
+
+#[test]
+fn a_job_admitted_at_once_through_a_wait_logs_no_wait_at_all() {
+    let fixture = Fixture::new();
+    fixture.os.set_available(gib(20));
+    let ((), capture) = captured(|| {
+        let mut store = fixture.store();
+        let mut jobs = Jobs::new(&mut store, &fixture.os);
+        let mut wait = WaitForRoom::new();
+        jobs.launch_or_wait(&fixture.needing(6), "owner", &mut wait, at(0))
+            .unwrap();
+        assert_eq!(wait.began(), None);
+    });
+    for event in [
+        WAITS_FOR_ROOM_EVENT,
+        FOUND_ROOM_EVENT,
+        LEFT_WITHOUT_ROOM_EVENT,
+        REFUSED_EVENT,
+    ] {
+        assert!(capture.named(event).is_empty(), "{event}");
+    }
+    assert_eq!(capture.named(LAUNCHED_EVENT).len(), 1);
+    assert_eq!(capture.named(LAUNCHED_EVENT)[0]["dir"], "/work");
+}
+
+#[test]
+fn what_a_refusal_lacks_names_the_memory_the_full_slots_and_an_unreadable_machine() {
+    let fixture = Fixture::new();
+    let mut store = fixture.store();
+    let mut jobs = Jobs::new(&mut store, &fixture.os).with_policy(heavy_slots(1));
+    fixture.os.set_available(gib(20));
+    let heavy = Request {
+        slots: vec![String::from("heavy")],
+        ..fixture.needing(1)
+    };
+    let first = jobs.launch(&heavy, "lane", at(0)).unwrap();
+    fixture.os.set(&first.name, Observed::Running { pid: 4 });
+    let slot_only = no_room(jobs.launch(&heavy, "lane", at(1))).lacks();
+    assert_eq!(slot_only.memory, None);
+    assert_eq!(slot_only.to_string(), "the slot heavy");
+    let both = no_room(jobs.launch(
+        &Request {
+            slots: vec![String::from("heavy")],
+            ..fixture.needing(30)
+        },
+        "lane",
+        at(2),
+    ))
+    .lacks();
+    assert_eq!(both.to_string(), "30.0 GiB of memory, the slot heavy");
+    assert_ne!(both, slot_only);
+    fixture.os.unreachable("jammed");
+    let unseen = no_room(jobs.launch(&fixture.needing(1), "lane", at(3))).lacks();
+    assert!(unseen.unseen);
+    assert_eq!(
+        unseen.to_string(),
+        "a reading of the jobs running on this machine, 1.0 GiB of memory"
+    );
+}
+
 #[test]
 fn a_unit_with_no_launch_time_holds_its_whole_need() {
     let service = Promised {
@@ -1066,7 +1466,21 @@ fn a_unit_with_no_launch_time_holds_its_whole_need() {
     };
     let promise = Promise::of(&service, 7 * GIB, at(3600), DEFAULT_MEMORY_SETTLE);
     assert_eq!(promise.expected.basis, Basis::NoLaunchTime);
+    assert_eq!(promise.expected.size, 7 * GIB);
     assert_eq!(promise.held_back, 7 * GIB - 500 * MIB);
+    assert_eq!(
+        promise.expected.margin, 0,
+        "a job counted at its declared need asks for no margin over it"
+    );
+    let room = Room {
+        available: gib(20),
+        reserve: 3 * GIB,
+        promised: vec![promise],
+        slots: Vec::new(),
+        unseen: None,
+    };
+    assert_eq!(room.margin(), 0);
+    assert_eq!(room.left(), Some(17 * GIB - (7 * GIB - 500 * MIB)));
 }
 
 #[test]
@@ -1083,7 +1497,15 @@ fn an_unstarted_job_holds_its_whole_need() {
         "{:?}",
         promise.expected
     );
+    assert_eq!(promise.expected.size, 7 * GIB);
     assert_eq!(promise.held_back, 7 * GIB);
+    assert_eq!(
+        promise.expected.margin, 0,
+        "a job counted at its declared need asks for no margin over it"
+    );
+    assert_eq!(room.margin(), 0);
+    assert_eq!(room.left(), Some(10 * GIB));
+    jobs.launch(&fixture.needing(10), "lane", at(3600)).unwrap();
 }
 
 #[test]

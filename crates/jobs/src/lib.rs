@@ -4,6 +4,7 @@ mod decide;
 mod error;
 mod machine;
 mod types;
+mod wait;
 
 use std::path::PathBuf;
 use std::str::FromStr;
@@ -26,6 +27,11 @@ pub use crate::types::{
     Basis, DEFAULT_LAUNCH_TIMEOUT, DEFAULT_MEMORY_RESERVE, DEFAULT_MEMORY_SETTLE, EARLIER_RUNS,
     Ended, Ending, Expected, Job, JobId, MARGIN_FLOOR, NoRoom, Policy, Promise, Request, Room,
     Slot, StoredSpec, bytes_in_words, env_sha256, margin_for,
+};
+pub use crate::wait::{
+    CALLER_STOPPED_ASKING, DEFAULT_ROOM_POLL, FOUND_ROOM_EVENT, LAUNCHED_EVENT,
+    LEFT_WITHOUT_ROOM_EVENT, Lacks, MAX_ROOM_POLL, REFUSED_EVENT, ROOM_LOG_EVERY,
+    WAIT_HEARD_WITHIN, WAITS_FOR_ROOM_EVENT, WaitForRoom,
 };
 
 pub const JOBS_ACTOR: &str = "jobs";
@@ -126,8 +132,44 @@ impl<'a> Jobs<'a> {
     }
 
     pub fn launch(&mut self, request: &Request, actor: &str, now: Timestamp) -> Result<Job, Error> {
-        let admitted = self.admit(request, now)?;
-        let (job, spec) = self.record(request, &admitted, actor, now)?;
+        self.launch_heard_by(request, actor, None, now)
+    }
+
+    pub fn launch_or_wait(
+        &mut self,
+        request: &Request,
+        actor: &str,
+        wait: &mut WaitForRoom<'_>,
+        now: Timestamp,
+    ) -> Result<Job, Error> {
+        wait.still_asks()?;
+        self.launch_heard_by(request, actor, Some(wait), now)
+    }
+
+    fn launch_heard_by(
+        &mut self,
+        request: &Request,
+        actor: &str,
+        mut wait: Option<&mut WaitForRoom<'_>>,
+        now: Timestamp,
+    ) -> Result<Job, Error> {
+        let admitted = match self.admit(request, now) {
+            Ok(admitted) => admitted,
+            Err(error) => return Err(turned_away(request, wait, error, now)),
+        };
+        if let Some(wait) = wait.as_deref_mut()
+            && let Some(why) = wait.withdrawn()
+        {
+            wait.leave(&why, now);
+            return Err(Error::Withdrawn(why));
+        }
+        let (job, spec) = match self.record(request, &admitted, actor, now) {
+            Ok(recorded) => recorded,
+            Err(error) => return Err(turned_away(request, wait, error, now)),
+        };
+        if let Some(wait) = wait {
+            wait.admitted(&job, now)?;
+        }
         match self.os.start(&spec) {
             Ok(()) => Ok(job),
             Err(error) => {
@@ -171,14 +213,12 @@ impl<'a> Jobs<'a> {
             });
         }
         let refused = |room: Room| {
-            let no_room = NoRoom {
+            Error::NoRoom(Box::new(NoRoom {
                 needed: request.memory_needed,
                 expected: expected.clone(),
                 slots: request.slots.clone(),
                 room,
-            };
-            log_refused(request, &no_room);
-            Error::NoRoom(Box::new(no_room))
+            }))
         };
         let admission = match self.os.admission() {
             Ok(admission) => admission,
@@ -260,6 +300,7 @@ impl<'a> Jobs<'a> {
             tag = request.tag,
             actor,
             argv = format!("{:?}", request.command),
+            dir = %request.dir.display(),
             memory_needed = request.memory_needed,
             memory_size = admitted.expected.as_ref().map(|expected| expected.size),
             memory_margin = admitted.expected.as_ref().map(|expected| expected.margin),
@@ -569,6 +610,25 @@ impl<'a> Jobs<'a> {
     }
 }
 
+fn turned_away(
+    request: &Request,
+    wait: Option<&mut WaitForRoom<'_>>,
+    error: Error,
+    now: Timestamp,
+) -> Error {
+    match (&error, wait) {
+        (Error::NoRoom(no_room), Some(wait)) => {
+            if let Err(illegal) = wait.refused(request, no_room, now) {
+                return illegal.into();
+            }
+        }
+        (Error::NoRoom(no_room), None) => log_refused(request, no_room),
+        (other, Some(wait)) => wait.leave(&other.to_string(), now),
+        (_, None) => {}
+    }
+    error
+}
+
 fn log_refused(request: &Request, no_room: &NoRoom) {
     let room = &no_room.room;
     let incoming_margin = no_room
@@ -579,6 +639,7 @@ fn log_refused(request: &Request, no_room: &NoRoom) {
         name: "job.refused",
         machine = State::NAME,
         argv = format!("{:?}", request.command),
+        dir = %request.dir.display(),
         tag = request.tag,
         memory_needed = request.memory_needed,
         memory_size = no_room.expected.as_ref().map(|expected| expected.size),

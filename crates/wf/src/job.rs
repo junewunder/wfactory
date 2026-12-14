@@ -1,10 +1,12 @@
+use std::cell::Cell;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
+use std::sync::mpsc::{Receiver, RecvTimeoutError};
 
 use anyhow::Context;
 use jiff::{SignedDuration, Timestamp};
-use jobs::{Job, JobId, Jobs, Policy, Request};
+use jobs::{Job, JobId, Jobs, Policy, Request, WaitForRoom};
 use machines::Machine;
 use os::{JobName, Os, Systemd};
 use serde::Serialize;
@@ -13,7 +15,7 @@ use store::Transition;
 use crate::cli::JobCommand;
 use crate::commands::{open_store, table};
 use crate::output::{Output, Render};
-use crate::room::{RoomShown, waiting_in_log};
+use crate::room::{RoomShown, process_runs, queue_in_log};
 
 pub const JOBS_DIR: &str = "jobs";
 pub const OWNER_ACTOR: &str = "owner";
@@ -47,6 +49,8 @@ pub fn execute(
             memory_needed,
             slots,
             stop_timeout,
+            wait,
+            poll,
             command,
         } => {
             let output_dir = state_dir.join(JOBS_DIR);
@@ -70,7 +74,20 @@ pub fn execute(
                 time_limit: None,
                 tag: None,
             };
-            let job = jobs.launch(&request, OWNER_ACTOR, now)?;
+            let job = match wait {
+                None => jobs.launch(&request, OWNER_ACTOR, now)?,
+                Some(patience) => {
+                    let asking = Asking {
+                        patience: *patience,
+                        poll: *poll,
+                        ended_by: &ending_signals()?,
+                    };
+                    match start_when_room(&mut jobs, &request, &asking, now, clock)? {
+                        Ok(job) => job,
+                        Err(signal) => return Ok(ended_by_signal(signal)),
+                    }
+                }
+            };
             out.show(&Launched {
                 id: job.id,
                 name: job.name.clone(),
@@ -112,10 +129,120 @@ pub fn execute(
             out.show(&RoomShown::new(
                 room,
                 os.cores(),
-                waiting_in_log(state_dir, now),
+                queue_in_log(state_dir, &process_runs, now),
                 now,
             ))?;
             Ok(ExitCode::SUCCESS)
+        }
+    }
+}
+
+pub struct Asking<'a> {
+    pub patience: SignedDuration,
+    pub poll: SignedDuration,
+    pub ended_by: &'a Receiver<i32>,
+}
+
+pub const SIGNALS_IGNORED_FIELD: &str = "SigIgn:";
+pub const OWN_STATUS: &str = "/proc/self/status";
+
+pub fn signals_ignored(status: &str) -> u64 {
+    status
+        .lines()
+        .find_map(|line| line.strip_prefix(SIGNALS_IGNORED_FIELD))
+        .and_then(|mask| u64::from_str_radix(mask.trim(), 16).ok())
+        .unwrap_or(0)
+}
+
+pub fn not_ignored(signals: &[i32], ignored: u64) -> Vec<i32> {
+    signals
+        .iter()
+        .copied()
+        .filter(|signal| {
+            u32::try_from(signal - 1)
+                .ok()
+                .and_then(|bit| 1u64.checked_shl(bit))
+                .is_none_or(|bit| ignored & bit == 0)
+        })
+        .collect()
+}
+
+pub fn ending_signals() -> anyhow::Result<Receiver<i32>> {
+    use signal_hook::consts::{SIGHUP, SIGINT, SIGTERM};
+    let ignored = signals_ignored(&std::fs::read_to_string(OWN_STATUS).unwrap_or_default());
+    let mut signals =
+        signal_hook::iterator::Signals::new(not_ignored(&[SIGTERM, SIGINT, SIGHUP], ignored))
+            .context("cannot watch for the signals that end a wait for room")?;
+    let (sent, ended_by) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        for signal in signals.forever() {
+            if sent.send(signal).is_err() {
+                return;
+            }
+        }
+    });
+    Ok(ended_by)
+}
+
+pub fn ended_by_signal(signal: i32) -> ExitCode {
+    ExitCode::from(u8::try_from(128 + signal).unwrap_or(u8::MAX))
+}
+
+pub fn no_room_within_wait(patience: SignedDuration) -> String {
+    format!("no room within the {patience:#} of --wait")
+}
+
+pub fn interrupted_by(signal: i32) -> String {
+    format!("interrupted by signal {signal}")
+}
+
+pub fn start_when_room(
+    jobs: &mut Jobs<'_>,
+    request: &Request,
+    asking: &Asking<'_>,
+    began: Timestamp,
+    clock: &dyn Fn() -> Timestamp,
+) -> anyhow::Result<Result<Job, i32>> {
+    let caught = Cell::new(None);
+    let withdrawn = || {
+        let signal = asking.ended_by.try_recv().ok()?;
+        caught.set(Some(signal));
+        Some(interrupted_by(signal))
+    };
+    let mut wait = WaitForRoom::unless(&withdrawn);
+    let mut now = began;
+    loop {
+        let no_room = match jobs.launch_or_wait(request, OWNER_ACTOR, &mut wait, now) {
+            Ok(job) => return Ok(Ok(job)),
+            Err(jobs::Error::NoRoom(no_room)) => no_room,
+            Err(withdrawn @ jobs::Error::Withdrawn(_)) => {
+                return match caught.get() {
+                    Some(signal) => Ok(Err(signal)),
+                    None => Err(withdrawn.into()),
+                };
+            }
+            Err(other) => return Err(other.into()),
+        };
+        let left = asking.patience.saturating_sub(now.duration_since(began));
+        if left <= SignedDuration::ZERO {
+            wait.leave(&no_room_within_wait(asking.patience), now);
+            return Err(jobs::Error::NoRoom(no_room).into());
+        }
+        let ended = asking
+            .ended_by
+            .recv_timeout(asking.poll.min(left).unsigned_abs());
+        now = clock();
+        match ended {
+            Ok(signal) => {
+                wait.leave(&interrupted_by(signal), now);
+                return Ok(Err(signal));
+            }
+            Err(RecvTimeoutError::Timeout) => {}
+            Err(RecvTimeoutError::Disconnected) => {
+                let why = "the watch for signals that end a wait for room stopped";
+                wait.leave(why, now);
+                anyhow::bail!(why);
+            }
         }
     }
 }
@@ -328,5 +455,36 @@ impl Render for Swept {
                 .collect::<Vec<_>>()
                 .join("\n")
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use signal_hook::consts::{SIGHUP, SIGINT, SIGTERM};
+
+    use super::{not_ignored, signals_ignored};
+
+    const UNDER_NOHUP: &str = "Name:\twf\nSigBlk:\t0000000000000000\nSigIgn:\t0000000000000001\nSigCgt:\t0000000000004002\n";
+
+    #[test]
+    fn the_signals_a_process_ignores_are_read_from_its_status() {
+        assert_eq!(signals_ignored(UNDER_NOHUP), 1);
+        assert_eq!(signals_ignored("SigIgn:\t0000000000004003\n"), 0x4003);
+        assert_eq!(signals_ignored("Name:\twf\n"), 0);
+        assert_eq!(signals_ignored("SigIgn:\tnot hex\n"), 0);
+    }
+
+    #[test]
+    fn a_wait_under_nohup_is_not_ended_by_a_hangup_and_still_is_by_the_rest() {
+        let asked = [SIGTERM, SIGINT, SIGHUP];
+        assert_eq!(
+            not_ignored(&asked, signals_ignored(UNDER_NOHUP)),
+            [SIGTERM, SIGINT]
+        );
+        assert_eq!(not_ignored(&asked, 0), asked);
+        assert_eq!(
+            not_ignored(&asked, signals_ignored("SigIgn:\t0000000000000003\n")),
+            [SIGTERM]
+        );
     }
 }

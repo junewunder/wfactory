@@ -201,43 +201,328 @@ fn a_job_that_needs_more_than_the_machine_has_is_refused_with_the_numbers_and_le
     );
     assert!(human.contains("left to admit into: "), "{human}");
     assert!(human.contains("\ncores: "), "{human}");
-    let waiting = room["waiting"].as_array().unwrap();
-    assert_eq!(waiting.len(), 1, "{room}");
-    assert_eq!(waiting[0]["argv"], r#"["sleep", "30"]"#);
-    assert_eq!(waiting[0]["refusals"], 1);
+    assert_eq!(room["waiting"], Value::Array(Vec::new()), "{room}");
+    let refused = room["refused"].as_array().unwrap();
+    assert_eq!(refused.len(), 1, "{room}");
+    assert_eq!(refused[0]["argv"], r#"["sleep", "30"]"#);
+    assert_eq!(
+        refused[0]["dir"],
+        std::env::current_dir().unwrap().display().to_string()
+    );
+    assert_eq!(refused[0]["refusals"], 1);
     assert!(
-        waiting[0]["why"]
+        refused[0]["why"]
             .as_str()
             .unwrap()
             .starts_with("it needs 1022976.0 GiB free"),
         "{room}"
     );
     assert!(
-        human.contains(
-            "waiting: this store's commands refused in the last five minutes and not started since"
-        ),
+        human.contains("refused: this store's commands refused in the last five minutes and not started since, whose caller did not wait"),
         "{human}"
     );
+    assert!(!human.contains("waiting: "), "{human}");
 }
 
 #[test]
-fn a_command_that_starts_after_its_refusals_no_longer_waits() {
+fn a_refused_command_is_listed_until_it_starts_in_the_same_directory() {
     let mut factory = Factory::new();
-    let refused = factory.run(&[
-        "job",
-        "start",
-        "--memory-needed",
-        "999T",
-        "--",
-        "sleep",
-        "30",
-    ]);
-    assert_eq!(refused.status.code(), Some(1), "{refused:?}");
+    let elsewhere = tempfile::tempdir().unwrap();
+    let refuse_in = |factory: &Factory, dir: &Path| {
+        let refused = factory.run(&[
+            "job",
+            "start",
+            "--dir",
+            dir.to_str().unwrap(),
+            "--memory-needed",
+            "999T",
+            "--",
+            "sleep",
+            "30",
+        ]);
+        assert_eq!(refused.status.code(), Some(1), "{refused:?}");
+    };
+    let here = std::env::current_dir().unwrap();
+    refuse_in(&factory, &here);
+    refuse_in(&factory, elsewhere.path());
     let room = json(&factory.run(&["--json", "job", "room"]));
-    assert_eq!(room["waiting"].as_array().unwrap().len(), 1, "{room}");
+    assert_eq!(room["refused"].as_array().unwrap().len(), 2, "{room}");
     factory.start(&["sleep", "30"]);
     let room = json(&factory.run(&["--json", "job", "room"]));
+    let refused = room["refused"].as_array().unwrap();
+    assert_eq!(refused.len(), 1, "{room}");
+    assert_eq!(refused[0]["dir"], elsewhere.path().display().to_string());
+}
+
+fn logged(factory: &Factory, name: &str) -> Vec<Value> {
+    let log = Connection::open(factory.state_dir().join("log.db")).unwrap();
+    let mut statement = log
+        .prepare("SELECT fields FROM event WHERE name = ?1 ORDER BY id")
+        .unwrap();
+    statement
+        .query_map([name], |row| row.get::<_, String>(0))
+        .unwrap()
+        .map(|fields| serde_json::from_str(&fields.unwrap()).unwrap())
+        .collect()
+}
+
+fn until<T>(what: &str, mut look: impl FnMut() -> Option<T>) -> T {
+    for _ in 0..300 {
+        if let Some(seen) = look() {
+            return seen;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    panic!("gave up waiting for {what}");
+}
+
+const TOO_MUCH: [&str; 2] = ["--memory-needed", "999T"];
+
+#[test]
+fn a_start_that_waits_past_its_wait_is_refused_as_without_it_and_logs_one_wait_never_a_refusal_per_ask()
+ {
+    let factory = Factory::new();
+    let mut args = vec!["job", "start", "--wait", "2s", "--poll", "200ms"];
+    args.extend(TOO_MUCH);
+    args.extend(["--", "sleep", "30"]);
+    let refused = factory.run(&args);
+    assert_eq!(refused.status.code(), Some(1), "{refused:?}");
+    let said = String::from_utf8(refused.stderr).unwrap();
+    assert!(
+        said.contains("error: no room: it needs 1022976.0 GiB free, and "),
+        "{said}"
+    );
+    assert_eq!(
+        said.matches("job.waits_for_room").count(),
+        1,
+        "it says why once: {said}"
+    );
+    assert!(refused.stdout.is_empty(), "{:?}", refused.stdout);
+    assert!(logged(&factory, "job.refused").is_empty());
+    let waits = logged(&factory, "job.waits_for_room");
+    assert_eq!(waits.len(), 1, "{waits:?}");
+    let left = logged(&factory, "job.left_without_room");
+    assert_eq!(left.len(), 1, "{left:?}");
+    assert_eq!(left[0]["wait"], waits[0]["wait"]);
+    assert_eq!(left[0]["why"], "no room within the 2s of --wait");
+    assert!(left[0]["waited_ms"].as_i64().unwrap() >= 2000, "{left:?}");
+    let listed = json(&factory.run(&["--json", "job", "list"]));
+    assert_eq!(listed, Value::Array(Vec::new()));
+    let room = json(&factory.run(&["--json", "job", "room"]));
     assert_eq!(room["waiting"], Value::Array(Vec::new()), "{room}");
+    assert_eq!(room["refused"], Value::Array(Vec::new()), "{room}");
+}
+
+#[test]
+fn a_start_that_waits_is_listed_while_it_waits_and_a_sigterm_ends_it_leaving_nothing_behind() {
+    let factory = Factory::new();
+    let elsewhere = tempfile::tempdir().unwrap();
+    let waiting_in = |dir: &Path| {
+        Command::new(env!("CARGO_BIN_EXE_wf"))
+            .args(["job", "start", "--wait", "5m", "--poll", "200ms", "--dir"])
+            .arg(dir)
+            .args(TOO_MUCH)
+            .args(["--", "sleep", "30"])
+            .env("WF_STATE_DIR", factory.state_dir())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .unwrap()
+    };
+    let here = std::env::current_dir().unwrap();
+    let mut one = waiting_in(&here);
+    let other = waiting_in(elsewhere.path());
+    let room = until("both waits to be listed", || {
+        let room = json(&factory.run(&["--json", "job", "room"]));
+        (room["waiting"].as_array().unwrap().len() == 2).then_some(room)
+    });
+    let waiting = room["waiting"].as_array().unwrap();
+    let of = |pid: u32| {
+        waiting
+            .iter()
+            .find(|seen| seen["pid"] == pid)
+            .unwrap_or_else(|| panic!("no wait of pid {pid}: {room}"))
+    };
+    assert_eq!(of(one.id())["dir"], here.display().to_string());
+    assert_eq!(
+        of(other.id())["dir"],
+        elsewhere.path().display().to_string()
+    );
+    assert_eq!(of(one.id())["argv"], r#"["sleep", "30"]"#);
+    assert!(
+        of(one.id())["why"]
+            .as_str()
+            .unwrap()
+            .starts_with("it needs 1022976.0 GiB free"),
+        "{room}"
+    );
+    assert_eq!(room["refused"], Value::Array(Vec::new()), "{room}");
     let human = String::from_utf8(factory.run(&["job", "room"]).stdout).unwrap();
-    assert!(!human.contains("waiting"), "{human}");
+    assert!(
+        human.contains("waiting: this store's commands that wf is waiting to admit"),
+        "{human}"
+    );
+
+    let killed = Command::new("kill")
+        .args(["-TERM", &one.id().to_string()])
+        .status()
+        .unwrap();
+    assert!(killed.success());
+    let ended = one.wait().unwrap();
+    assert_eq!(ended.code(), Some(128 + 15), "{ended:?}");
+    let left = logged(&factory, "job.left_without_room");
+    assert_eq!(left.len(), 1, "{left:?}");
+    assert_eq!(left[0]["why"], "interrupted by signal 15");
+    let room = json(&factory.run(&["--json", "job", "room"]));
+    let still: Vec<&Value> = room["waiting"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|seen| &seen["pid"])
+        .collect();
+    assert_eq!(still, [&Value::from(other.id())], "{room}");
+
+    let other_pid = other.id();
+    let killed = Command::new("kill")
+        .args(["-KILL", &other_pid.to_string()])
+        .status()
+        .unwrap();
+    assert!(killed.success());
+    other.wait_with_output().unwrap();
+    let room = json(&factory.run(&["--json", "job", "room"]));
+    assert_eq!(
+        room["waiting"],
+        Value::Array(Vec::new()),
+        "a wait whose process was killed outright is gone with it: {room}"
+    );
+    assert_eq!(logged(&factory, "job.left_without_room").len(), 1);
+    assert!(logged(&factory, "job.refused").is_empty());
+    let listed = json(&factory.run(&["--json", "job", "list"]));
+    assert_eq!(listed, Value::Array(Vec::new()));
+}
+
+#[test]
+fn a_start_that_waits_for_a_full_slot_starts_when_the_slot_frees_and_logs_how_long_it_waited() {
+    let mut factory = Factory::new();
+    let config = tempfile::tempdir().unwrap();
+    let slot = format!("wf-test-{}", std::process::id());
+    std::fs::create_dir_all(config.path().join("wf")).unwrap();
+    std::fs::write(
+        config.path().join("wf").join("machine.toml"),
+        format!("[slots]\n{slot} = 1\n"),
+    )
+    .unwrap();
+    let state_dir = factory.state_dir().to_path_buf();
+    let run = |args: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_wf"))
+            .args(args)
+            .env("WF_STATE_DIR", &state_dir)
+            .env("XDG_CONFIG_HOME", config.path())
+            .output()
+            .unwrap()
+    };
+    let first = run(&[
+        "--json", "job", "start", "--slot", &slot, "--", "sleep", "6",
+    ]);
+    assert!(first.status.success(), "{first:?}");
+    factory
+        .started
+        .push(json(&first)["id"].as_i64().unwrap().to_string());
+    let waited = run(&[
+        "--json", "job", "start", "--wait", "1m", "--poll", "200ms", "--slot", &slot, "--",
+        "sleep", "30",
+    ]);
+    assert!(waited.status.success(), "{waited:?}");
+    let said = String::from_utf8(waited.stderr.clone()).unwrap();
+    assert!(
+        said.contains(&format!("the slot {slot} is full: 1 of 1 taken")),
+        "{said}"
+    );
+    assert_eq!(said.matches("job.waits_for_room").count(), 1, "{said}");
+    let started = json(&waited);
+    let second = started["id"].as_i64().unwrap();
+    factory.started.push(second.to_string());
+    assert_eq!(started["state"], "launching");
+    let found = logged(&factory, "job.found_room");
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert_eq!(found[0]["id"], second);
+    assert_eq!(found[0]["waited_for"], format!("the slot {slot}"));
+    assert!(found[0]["waited_ms"].as_i64().unwrap() > 0, "{found:?}");
+    assert_eq!(
+        found[0]["wait"],
+        logged(&factory, "job.waits_for_room")[0]["wait"]
+    );
+    assert!(logged(&factory, "job.refused").is_empty());
+    assert!(logged(&factory, "job.left_without_room").is_empty());
+    let room = json(&run(&["--json", "job", "room"]));
+    assert_eq!(room["waiting"], Value::Array(Vec::new()), "{room}");
+}
+
+#[test]
+fn poll_is_refused_without_wait_past_a_minute_and_under_a_tenth_of_a_second() {
+    let factory = Factory::new();
+    let alone = factory.run(&["job", "start", "--poll", "1s", "--", "true"]);
+    assert_eq!(alone.status.code(), Some(2), "{alone:?}");
+    let slow = factory.run(&["job", "start", "--wait", "1h", "--poll", "2m", "--", "true"]);
+    assert_eq!(slow.status.code(), Some(2), "{slow:?}");
+    let said = String::from_utf8(slow.stderr).unwrap();
+    assert!(
+        said.contains(
+            "is more than 1m: a wait that asks less often is lost from job room between its beats"
+        ),
+        "{said}"
+    );
+    let fast = factory.run(&[
+        "job", "start", "--wait", "1h", "--poll", "1ms", "--", "true",
+    ]);
+    assert_eq!(fast.status.code(), Some(2), "{fast:?}");
+    let said = String::from_utf8(fast.stderr).unwrap();
+    assert!(
+        said.contains("is less than 100ms: every ask reads each running job from systemd"),
+        "{said}"
+    );
+    let listed = json(&factory.run(&["--json", "job", "list"]));
+    assert_eq!(listed, Value::Array(Vec::new()));
+}
+
+#[test]
+fn a_start_that_waits_under_nohup_outlives_a_hangup_and_is_still_ended_by_a_sigterm() {
+    let factory = Factory::new();
+    let mut waiting = Command::new("nohup")
+        .arg(env!("CARGO_BIN_EXE_wf"))
+        .args(["job", "start", "--wait", "5m", "--poll", "200ms"])
+        .args(TOO_MUCH)
+        .args(["--", "sleep", "30"])
+        .env("WF_STATE_DIR", factory.state_dir())
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    let listed = || {
+        json(&factory.run(&["--json", "job", "room"]))["waiting"]
+            .as_array()
+            .unwrap()
+            .len()
+    };
+    until("the wait to be listed", || (listed() == 1).then_some(()));
+    let signal = |name: &str, to: u32| {
+        let sent = Command::new("kill")
+            .args([name, &to.to_string()])
+            .status()
+            .unwrap();
+        assert!(sent.success());
+    };
+    signal("-HUP", waiting.id());
+    std::thread::sleep(std::time::Duration::from_secs(1));
+    assert_eq!(waiting.try_wait().unwrap(), None, "a hangup ended it");
+    assert_eq!(listed(), 1);
+    assert!(logged(&factory, "job.left_without_room").is_empty());
+    signal("-TERM", waiting.id());
+    let ended = waiting.wait().unwrap();
+    assert_eq!(ended.code(), Some(128 + 15), "{ended:?}");
+    assert_eq!(listed(), 0);
+    let left = logged(&factory, "job.left_without_room");
+    assert_eq!(left.len(), 1, "{left:?}");
+    assert_eq!(left[0]["why"], "interrupted by signal 15");
 }

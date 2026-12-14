@@ -1,0 +1,10 @@
+stateDiagram-v2
+    [*] --> asking
+    asking --> waiting: refused
+    asking --> admitted: admitted
+    asking --> left: left
+    waiting --> waiting: refused
+    waiting --> admitted: admitted
+    waiting --> left: left
+    admitted --> [*]
+    left --> [*]

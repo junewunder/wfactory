@@ -109,3 +109,7 @@ Since steps named the binary that began them and lanes began keeping builds, "bu
 ## A running job holds what it has shown, and all running jobs share one margin
 
 A declared need says little: in one factory's store most jobs declared a copied 2 GB, the mean peak was 0.07 GB, and a need lowered by hand to end a wait fell below the peak. So a job that has shown its size is counted at it, either side of its declaration. Half again over every job's peak at once kept a fan-out waiting on a mostly idle machine, though a job outgrew its earlier peak by half in 14 of 1,819 runs, so the room keeps one margin. Given up: two settled jobs outgrowing what they have shown at once, by more than that margin, find the reserve. `OOMScoreAdjust=500` makes a job, which can run again, die first.
+
+## wf owns the wait for room, and logs it when it begins, on a slow beat and when it ends
+
+`job start` refused and exited, so one factory wrote a shell loop around it that asked every 15 seconds with a default need of its own. With every refusal logged, each ask of that loop, a lane or a session's tool wrote a row: five commands waiting 33 minutes wrote 621, a third of that store's log meanwhile, where 20 say as much. So every caller steps one wait, which says why when it begins and when what it lacks changes, beats every ten minutes, and says how it ended. Given up: a waiter killed outright writes no ending, so `job room` drops it by its process.

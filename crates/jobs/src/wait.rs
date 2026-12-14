@@ -1,0 +1,298 @@
+use std::fmt::Display;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+use jiff::{SignedDuration, Timestamp};
+use machines::room_wait::{Event, State};
+use machines::{Illegal, Machine, step};
+use serde::Serialize;
+
+use crate::{Job, NoRoom, Request, bytes_in_words};
+
+pub const DEFAULT_ROOM_POLL: SignedDuration = SignedDuration::from_secs(15);
+pub const MAX_ROOM_POLL: SignedDuration = SignedDuration::from_mins(1);
+pub const ROOM_LOG_EVERY: SignedDuration = SignedDuration::from_mins(10);
+pub const WAIT_HEARD_WITHIN: SignedDuration = SignedDuration::from_mins(12);
+pub const REFUSED_EVENT: &str = "job.refused";
+pub const LAUNCHED_EVENT: &str = "job.launched";
+pub const WAITS_FOR_ROOM_EVENT: &str = "job.waits_for_room";
+pub const FOUND_ROOM_EVENT: &str = "job.found_room";
+pub const LEFT_WITHOUT_ROOM_EVENT: &str = "job.left_without_room";
+pub const CALLER_STOPPED_ASKING: &str = "its caller stopped asking";
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Lacks {
+    pub unseen: bool,
+    pub memory: Option<u64>,
+    pub slots: Vec<String>,
+}
+
+impl NoRoom {
+    pub fn lacks(&self) -> Lacks {
+        Lacks {
+            unseen: self.room.unseen.is_some(),
+            memory: self
+                .expected
+                .as_ref()
+                .filter(|expected| !self.room.admits(expected))
+                .map(|expected| expected.size),
+            slots: self
+                .room
+                .full_slots(&self.slots)
+                .into_iter()
+                .map(|slot| slot.name)
+                .collect(),
+        }
+    }
+}
+
+impl Display for Lacks {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let mut lacks: Vec<String> = Vec::new();
+        if self.unseen {
+            lacks.push(String::from(
+                "a reading of the jobs running on this machine",
+            ));
+        }
+        if let Some(memory) = self.memory {
+            lacks.push(format!("{} of memory", bytes_in_words(memory)));
+        }
+        lacks.extend(self.slots.iter().map(|slot| format!("the slot {slot}")));
+        write!(f, "{}", lacks.join(", "))
+    }
+}
+
+static WAITS_BEGUN: AtomicU64 = AtomicU64::new(0);
+
+pub struct WaitForRoom<'w> {
+    state: State,
+    id: String,
+    argv: String,
+    dir: String,
+    tag: Option<String>,
+    began: Option<Timestamp>,
+    heard: Option<Timestamp>,
+    logged: Option<Timestamp>,
+    lacks: Option<Lacks>,
+    said: Vec<Lacks>,
+    withdrawn: &'w dyn Fn() -> Option<String>,
+}
+
+fn never_withdrawn() -> Option<String> {
+    None
+}
+
+struct Said<'s> {
+    wait: &'s WaitForRoom<'s>,
+    request: &'s Request,
+    no_room: &'s NoRoom,
+    waited_ms: i64,
+}
+
+macro_rules! waits_for_room {
+    ($level:expr, $said:expr) => {{
+        let said = &$said;
+        let room = &said.no_room.room;
+        let expected = said.no_room.expected.as_ref();
+        let incoming_margin = expected.map_or(0, |expected| expected.margin);
+        tracing::event!(
+            name: "job.waits_for_room",
+            $level,
+            machine = State::NAME,
+            wait = said.wait.id,
+            pid = std::process::id(),
+            argv = said.wait.argv,
+            dir = said.wait.dir,
+            tag = said.wait.tag,
+            memory_needed = said.request.memory_needed,
+            memory_size = expected.map(|expected| expected.size),
+            memory_basis = expected.map(|expected| expected.basis.to_string()),
+            available = room.available.known(),
+            reserve = room.reserve,
+            held_back = room.held_for_others(),
+            margin = room.margin().max(incoming_margin),
+            left = room.left_with(incoming_margin),
+            slots = said.request.slots.join(","),
+            waited_ms = said.waited_ms,
+            why = %said.no_room,
+            "job.waits_for_room"
+        )
+    }};
+}
+
+enum Heard<'h> {
+    Refused {
+        request: &'h Request,
+        no_room: &'h NoRoom,
+    },
+    Admitted {
+        job: &'h Job,
+    },
+    Left {
+        why: &'h str,
+    },
+}
+
+impl Default for WaitForRoom<'static> {
+    fn default() -> WaitForRoom<'static> {
+        WaitForRoom::new()
+    }
+}
+
+impl WaitForRoom<'static> {
+    pub fn new() -> WaitForRoom<'static> {
+        WaitForRoom::unless(&never_withdrawn)
+    }
+}
+
+impl<'w> WaitForRoom<'w> {
+    pub fn unless(withdrawn: &'w dyn Fn() -> Option<String>) -> WaitForRoom<'w> {
+        WaitForRoom {
+            state: State::INITIAL,
+            id: String::new(),
+            argv: String::new(),
+            dir: String::new(),
+            tag: None,
+            began: None,
+            heard: None,
+            logged: None,
+            lacks: None,
+            said: Vec::new(),
+            withdrawn,
+        }
+    }
+
+    pub(crate) fn withdrawn(&self) -> Option<String> {
+        (self.withdrawn)()
+    }
+
+    pub fn state(&self) -> State {
+        self.state
+    }
+
+    pub fn began(&self) -> Option<Timestamp> {
+        self.began
+    }
+
+    pub fn logged_at(&self) -> Option<Timestamp> {
+        self.logged
+    }
+
+    pub fn lacks(&self) -> Option<&Lacks> {
+        self.lacks.as_ref()
+    }
+
+    pub fn leave(&mut self, why: &str, now: Timestamp) {
+        if !self.state.is_final() {
+            let _ = self.hear(Heard::Left { why }, now);
+        }
+    }
+
+    pub(crate) fn still_asks(&self) -> Result<(), Illegal> {
+        step(self.state, Event::Refused).map(|_| ())
+    }
+
+    pub(crate) fn refused(
+        &mut self,
+        request: &Request,
+        no_room: &NoRoom,
+        now: Timestamp,
+    ) -> Result<(), Illegal> {
+        self.hear(Heard::Refused { request, no_room }, now)
+    }
+
+    pub(crate) fn admitted(&mut self, job: &Job, now: Timestamp) -> Result<(), Illegal> {
+        self.hear(Heard::Admitted { job }, now)
+    }
+
+    fn hear(&mut self, heard: Heard<'_>, now: Timestamp) -> Result<(), Illegal> {
+        let event = match heard {
+            Heard::Refused { .. } => Event::Refused,
+            Heard::Admitted { .. } => Event::Admitted,
+            Heard::Left { .. } => Event::Left,
+        };
+        let from = self.state;
+        self.state = step(from, event)?;
+        let waited_ms = self.began.map_or(0, |began| {
+            i64::try_from(now.duration_since(began).as_millis()).unwrap_or(i64::MAX)
+        });
+        let waited_for = self
+            .lacks
+            .as_ref()
+            .map(ToString::to_string)
+            .unwrap_or_default();
+        match heard {
+            Heard::Refused { request, no_room } => {
+                if from == State::Asking {
+                    self.id = format!(
+                        "{}-{}-{}",
+                        std::process::id(),
+                        now.as_millisecond(),
+                        WAITS_BEGUN.fetch_add(1, Ordering::Relaxed)
+                    );
+                    self.argv = format!("{:?}", request.command);
+                    self.dir = request.dir.display().to_string();
+                    self.tag.clone_from(&request.tag);
+                    self.began = Some(now);
+                }
+                self.heard = Some(now);
+                let lacks = no_room.lacks();
+                let said = Said {
+                    wait: self,
+                    request,
+                    no_room,
+                    waited_ms,
+                };
+                if !self.said.contains(&lacks) {
+                    waits_for_room!(tracing::Level::INFO, said);
+                    self.logged = Some(now);
+                    self.said.push(lacks.clone());
+                } else if self
+                    .logged
+                    .is_none_or(|logged| now.duration_since(logged) >= ROOM_LOG_EVERY)
+                {
+                    waits_for_room!(tracing::Level::DEBUG, said);
+                    self.logged = Some(now);
+                }
+                self.lacks = Some(lacks);
+            }
+            Heard::Admitted { job } if from == State::Waiting => {
+                tracing::info!(
+                    name: "job.found_room",
+                    machine = machines::job::State::NAME,
+                    id = job.id.0,
+                    wait = self.id,
+                    argv = self.argv,
+                    dir = self.dir,
+                    tag = self.tag,
+                    waited_ms,
+                    waited_for,
+                    "job.found_room"
+                );
+            }
+            Heard::Left { why } if from == State::Waiting => {
+                tracing::info!(
+                    name: "job.left_without_room",
+                    machine = State::NAME,
+                    wait = self.id,
+                    argv = self.argv,
+                    dir = self.dir,
+                    tag = self.tag,
+                    waited_ms,
+                    waited_for,
+                    why,
+                    "job.left_without_room"
+                );
+            }
+            Heard::Admitted { .. } | Heard::Left { .. } => {}
+        }
+        Ok(())
+    }
+}
+
+impl Drop for WaitForRoom<'_> {
+    fn drop(&mut self) {
+        if let Some(heard) = self.heard {
+            self.leave(CALLER_STOPPED_ASKING, heard);
+        }
+    }
+}
