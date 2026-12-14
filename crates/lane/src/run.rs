@@ -227,10 +227,7 @@ pub fn run(setup: &mut Setup<'_>, program: Program, claim: &Claim) -> Settled {
             }),
             Settle::Release { reason },
         ) => hand_back_for_another_build(setup, claim, build, began_by, reason),
-        (_, settle) => settle,
-    };
-    let settle = match settle {
-        Settle::Escalate { reason } => {
+        (_, Settle::Escalate { reason }) => {
             let not_counted = setup
                 .store
                 .sql()
@@ -243,7 +240,7 @@ pub fn run(setup: &mut Setup<'_>, program: Program, claim: &Claim) -> Settled {
                 _ => Settle::Escalate { reason },
             }
         }
-        settle => settle,
+        (_, settle) => settle,
     };
     if let Settle::SetAside { note } = &settle {
         close_fence_pull_request(setup, unit.id, claim.attempt, note);

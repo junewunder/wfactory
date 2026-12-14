@@ -22,6 +22,7 @@ mod schedule;
 mod scope_seats;
 mod take_unit;
 mod types;
+mod wait_input;
 mod waits;
 
 use std::str::FromStr;
@@ -87,8 +88,8 @@ pub use crate::types::{
     is_label_name, is_option_key, is_probe_name, is_question_name,
 };
 pub use crate::waits::{
-    Resume, StalledIn, Standing, Stands, WAIT_STEP, WaitInput, Waiting, Woke, landed_commit,
-    refuse_wait_cycle, resolve_wait, wait_of,
+    Resume, StalledIn, Standing, Stands, UNREAD_WAIT, WAIT_STEP, WaitInput, Waiting, Woke,
+    landed_commit, refuse_wait_cycle, resolve_wait, wait_of,
 };
 
 pub const DEFAULT_MAX_ATTEMPTS: u32 = 3;

@@ -672,6 +672,41 @@ fn waits_then_is_handed_back(harness: &Harness, began: Build, resumed: Build) ->
 }
 
 #[test]
+fn two_builds_at_work_escalate_even_when_the_attempt_is_already_not_counted_for_another_reason() {
+    let harness = Harness::new();
+    Tracker::new(&mut harness.store())
+        .add(
+            "fix the greeting",
+            "Make the greeting say hello, world.",
+            "unit",
+            harness.clock.now(),
+        )
+        .unwrap();
+    let first = waits_then_is_handed_back(&harness, first_build(), next_build());
+    assert!(matches!(first.settle, Settle::Release { .. }), "{first:?}");
+    let claim = harness.claim_next("lane");
+    harness.plan(SessionPlan::done("hello, world"));
+    crashes_on(&harness, first_build(), session_then_crash, &claim);
+    tracker::Runs::new(&mut harness.store())
+        .do_not_count(
+            claim.unit.id,
+            claim.attempt,
+            "the run's stop time came",
+            harness.clock.now(),
+        )
+        .unwrap();
+    let again = run_on(&harness, next_build(), fix_with_another_prompt, &claim);
+    let Settle::Escalate { reason } = &again.settle else {
+        panic!("{again:?}");
+    };
+    assert!(
+        reason.contains("Start every lane from one wf build"),
+        "{reason}"
+    );
+    assert_eq!(harness.unit(&claim).state, State::Stuck);
+}
+
+#[test]
 fn a_build_that_handed_a_unit_back_and_meets_it_again_from_another_build_escalates_naming_both() {
     let harness = Harness::new();
     Tracker::new(&mut harness.store())
