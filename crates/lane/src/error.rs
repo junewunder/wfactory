@@ -61,12 +61,27 @@ pub enum Error {
         "the keyed tree would write {path:?} through {through}, which is not a folder of the tree: the commit's tree is malformed, so fix it with git fsck before the check can run"
     )]
     WritesOutsideTree { path: String, through: String },
+    #[error(
+        "a build's kept file {path} would be written over a file already at that path in {}: a build keeps only files its tree did not already hold there",
+        into.display()
+    )]
+    KeptPathTaken { path: String, into: PathBuf },
+    #[error(
+        "{cycle}: a build cannot use a build that uses it, so break the cycle or give the builds different names"
+    )]
+    BuildUsesItself { cycle: String },
+    #[error(
+        "two different builds named {name} are used by one step: give each build a name of its own, or use the same build in both places"
+    )]
+    TwoBuildsOfOneName { name: String },
+    #[error("the pattern {pattern:?} of what a build keeps does not parse: {why}")]
+    BadKeepsPattern { pattern: String, why: String },
+    #[error(
+        "a build that keeps no pattern keeps nothing: give it at least one pattern of the files it keeps"
+    )]
+    KeepsNothing,
     #[error("a keyed check cannot run inside the fence outside its tree: {why}")]
     CannotFence { why: String },
-    #[error(
-        "job {job} ran a keyed check but holds no digest of its environment, so the check's key cannot be told: drop the unit's attempt and run it again"
-    )]
-    NoEnvDigest { job: jobs::JobId },
     #[error("preparing the check's tree {} failed: {why}", tree.display())]
     PrepareFailed { tree: PathBuf, why: String },
     #[error(

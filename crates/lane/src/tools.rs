@@ -14,15 +14,17 @@ use tracker::{Unit, UnitId};
 use crate::check::{Judged, RunCheck, fenced_verdict, output_tail, verdict_of};
 use crate::clock::{Clock, Stopwatch};
 use crate::command::Run;
+use crate::entries::take_entries;
 use crate::git::Git;
 use crate::keyed::{
-    Keyed, KeyedPlace, Unreplaced, Walls, checkouts_of, remove_place_tree, sandbox_of,
+    Keyed, KeyedPlace, Unreplaced, Walls, checkouts_of, remove_place_tree, sandbox_of, writes_into,
 };
 use crate::review::ReviewStep;
 use crate::session::{Ask, WF_ATTEMPT, WF_STATE_DIR, WF_UNIT};
+use crate::session_build::Ready;
 use crate::submit::Submitter;
 use crate::work::CheckRunTag;
-use crate::{DEFAULT_GIT_LIMIT, Error, JOBS_DIR, LANDER_HOLDER, Prepare, PrepareTree, work_tree};
+use crate::{DEFAULT_GIT_LIMIT, Error, JOBS_DIR, LANDER_HOLDER, Prepare, work_tree};
 
 pub const TOOLS_SERVER: &str = "wf";
 pub const SUBMIT_TOOL: &str = "submit";
@@ -62,8 +64,8 @@ pub fn past_its_limit(time_limit: SignedDuration) -> String {
 }
 
 pub(crate) struct OwnTree {
-    tree: PathBuf,
-    sandbox: os::Sandbox,
+    pub(crate) tree: PathBuf,
+    pub(crate) sandbox: os::Sandbox,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -145,7 +147,7 @@ pub struct CheckRunner<'a> {
 }
 
 impl CheckRunner<'_> {
-    fn jobs(&mut self) -> Jobs<'_> {
+    pub(crate) fn jobs(&mut self) -> Jobs<'_> {
         Jobs::new(self.store, self.os)
     }
 
@@ -220,6 +222,29 @@ pub enum CheckRun {
         check: String,
         no_room: Box<NoRoom>,
     },
+    WaitingForKept {
+        check: String,
+        job: JobId,
+        kept: PathBuf,
+    },
+    Building {
+        check: String,
+        build: String,
+        job: JobId,
+        since: Timestamp,
+        ran: SignedDuration,
+        time_limit: SignedDuration,
+        output_tail: String,
+    },
+    WaitingForBuild {
+        check: String,
+        build: String,
+        job: Option<JobId>,
+    },
+    NotRun {
+        check: String,
+        why: String,
+    },
 }
 
 fn whole_seconds(duration: SignedDuration) -> SignedDuration {
@@ -260,6 +285,29 @@ impl CheckRun {
             CheckRun::WaitingForRoom { check, no_room } => format!(
                 "the check {check} has not started: it waits for memory, {no_room}. Call run_check with the same check to keep waiting. A check that is also in the gate is run there after you submit, where waiting costs this session nothing."
             ),
+            CheckRun::WaitingForKept { check, job, kept } => format!(
+                "the check {check} has not started: job {job} still writes its kept folder {}, and files are dated against that folder only once no run is writing it. Call run_check with the same check to keep waiting.",
+                kept.display()
+            ),
+            CheckRun::Building {
+                check,
+                build,
+                since,
+                ran,
+                time_limit,
+                output_tail,
+                ..
+            } => format!(
+                "the check {check} has not started: the build {build} it uses is still running: it started at {since}, {:#} ago, and is stopped at its limit of {time_limit:#}. Call run_check with the same check to keep waiting for this build; do not poll it with sleep in Bash. Its output so far ends:\n{output_tail}",
+                whole_seconds(*ran)
+            ),
+            CheckRun::WaitingForBuild { check, build, job } => format!(
+                "the check {check} has not started: the build {build} it uses is being built by {} for another step, and one key is built once. Call run_check with the same check to keep waiting.",
+                crate::session_build::builder_job(*job)
+            ),
+            CheckRun::NotRun { check, why } => {
+                format!("the check {check} gave no verdict and did not run: {why}")
+            }
         }
     }
 
@@ -270,8 +318,11 @@ impl CheckRun {
                 Judged::Fail { .. } => "fail",
                 Judged::NoVerdict { .. } => "no_verdict",
             },
-            CheckRun::Running { .. } => "running",
+            CheckRun::Running { .. } | CheckRun::Building { .. } => "running",
             CheckRun::WaitingForRoom { .. } => "waiting_for_room",
+            CheckRun::WaitingForKept { .. } => "waiting_for_kept",
+            CheckRun::WaitingForBuild { .. } => "waiting_for_build",
+            CheckRun::NotRun { .. } => "no_verdict",
         }
     }
 }
@@ -365,16 +416,48 @@ impl SessionScope {
                     check: index,
                     run: last_run + 1,
                 };
+                let placed = match self.builds_for(runner, check, budget)? {
+                    Ready::Placed(placed) => placed,
+                    Ready::Answer(answer) => return Ok(self.answered(answer, unanswered)),
+                };
                 let own_tree = match &check.keyed {
                     Some(keyed) => {
-                        if let Some(still) = runs_not_ended(runner, &prefix, budget)? {
-                            let answer = running(runner, check, &still, unanswered)?;
+                        let place = self.keyed_place(runner, &tag);
+                        let tree = resolve(place.tree())?;
+                        let kept = resolve(place.kept().to_path_buf())?;
+                        if let Some(still) =
+                            runs_not_ended(runner, &prefix, (&tree, &kept), budget)?
+                        {
+                            let ours = still
+                                .tag
+                                .as_deref()
+                                .is_some_and(|tag| tag.starts_with(&prefix));
+                            let answer = if ours {
+                                running(runner, check, &still, unanswered)?
+                            } else {
+                                CheckRun::WaitingForKept {
+                                    check: check.name.clone(),
+                                    job: still.id,
+                                    kept,
+                                }
+                            };
                             let answer = self.answered(answer, unanswered);
                             unanswered.open.remove(&still.id);
                             unanswered.ran.remove(&still.id);
                             return Ok(answer);
                         }
-                        Some(self.keyed_tree(runner, &tag, keyed)?)
+                        match self.keyed_tree(runner, &place, keyed, &placed, &tag.to_string())? {
+                            Ok(own) => Some(own),
+                            Err(why) => {
+                                return Ok(self.answered(
+                                    CheckRun::NotRun {
+                                        check: check.name.clone(),
+                                        why,
+                                    },
+                                    unanswered,
+                                ));
+                            }
+                        }
                     }
                     None => None,
                 };
@@ -411,16 +494,29 @@ impl SessionScope {
                 unanswered.open.remove(job);
                 unanswered.ran.remove(job);
             }
-            CheckRun::WaitingForRoom { .. } => {}
+            CheckRun::WaitingForRoom { .. }
+            | CheckRun::WaitingForKept { .. }
+            | CheckRun::Building { .. }
+            | CheckRun::WaitingForBuild { .. }
+            | CheckRun::NotRun { .. } => {}
         }
         let job = match &answer {
-            CheckRun::Ended { job, .. } | CheckRun::Running { job, .. } => Some(job.0),
-            CheckRun::WaitingForRoom { .. } => None,
+            CheckRun::Ended { job, .. }
+            | CheckRun::Running { job, .. }
+            | CheckRun::Building { job, .. } => Some(job.0),
+            CheckRun::WaitingForBuild { job, .. } => job.map(|job| job.0),
+            CheckRun::WaitingForRoom { .. }
+            | CheckRun::WaitingForKept { .. }
+            | CheckRun::NotRun { .. } => None,
         };
         let check = match &answer {
             CheckRun::Ended { check, .. }
             | CheckRun::Running { check, .. }
-            | CheckRun::WaitingForRoom { check, .. } => check.clone(),
+            | CheckRun::WaitingForRoom { check, .. }
+            | CheckRun::WaitingForKept { check, .. }
+            | CheckRun::Building { check, .. }
+            | CheckRun::WaitingForBuild { check, .. }
+            | CheckRun::NotRun { check, .. } => check.clone(),
         };
         tracing::info!(
             name: "check.tried",
@@ -449,31 +545,22 @@ impl SessionScope {
         Ok(())
     }
 
+    fn keyed_place(&self, runner: &CheckRunner<'_>, tag: &CheckRunTag) -> KeyedPlace {
+        let holder = self.unit.holder.as_deref().unwrap_or(LANDER_HOLDER);
+        KeyedPlace::of(runner.state_dir, &session_place_name(tag), holder)
+    }
+
     fn keyed_tree(
         &self,
         runner: &CheckRunner<'_>,
-        tag: &CheckRunTag,
+        place: &KeyedPlace,
         keyed: &Keyed,
-    ) -> Result<OwnTree, Error> {
+        placed: &[(String, String)],
+        made_for: &str,
+    ) -> Result<Result<OwnTree, String>, Error> {
         let git = Git {
             limit: DEFAULT_GIT_LIMIT,
         };
-        let holder = self.unit.holder.as_deref().unwrap_or(LANDER_HOLDER);
-        let place = KeyedPlace::of(runner.state_dir, &session_place_name(tag), holder);
-        let resolve = |path: PathBuf| {
-            std::path::absolute(&path).map_err(|source| Error::Io {
-                what: "resolve",
-                path,
-                source,
-            })
-        };
-        let common = git.run(
-            &self.workspace,
-            &["rev-parse", "--path-format=absolute", "--git-common-dir"],
-        )?;
-        let checkout = Path::new(&common)
-            .parent()
-            .map_or_else(|| PathBuf::from(&common), Path::to_path_buf);
         let kept = resolve(place.kept().to_path_buf())?;
         let tree = resolve(place.tree())?;
         let sandbox = sandbox_of(
@@ -488,24 +575,29 @@ impl SessionScope {
         .map_err(|why| Error::CannotFence { why })?;
         let unreplaced = Unreplaced(git);
         let selected = place.select_as_it_stands(&unreplaced, &self.workspace, keyed)?;
-        let tree = place.check_out(&unreplaced, &self.workspace, &selected, runner.clock.now())?;
-        std::fs::create_dir_all(&kept).map_err(|source| Error::Io {
-            what: "create",
-            path: kept.clone(),
-            source,
-        })?;
-        if let Some(prepare) = runner.prepare {
-            prepare(&PrepareTree {
-                checkout: &checkout,
-                tree: &tree,
-                kept: &kept,
-            })
-            .map_err(|why| Error::PrepareFailed {
-                tree: tree.clone(),
-                why,
-            })?;
-        }
-        Ok(OwnTree { tree, sandbox })
+        let now = runner.clock.now();
+        let uses: Vec<(&str, &str)> = placed
+            .iter()
+            .map(|(name, key)| (name.as_str(), key.as_str()))
+            .collect();
+        let store: &Store = runner.store;
+        let state_dir = runner.state_dir;
+        let tree = match place.check_out_with(
+            &unreplaced,
+            &self.workspace,
+            &selected,
+            made_for,
+            |tree, held| take_entries(store, state_dir, &uses, held, tree, now),
+            now,
+        )? {
+            Ok(tree) => tree,
+            Err(why) => {
+                place.remove_tree()?;
+                return Ok(Err(why));
+            }
+        };
+        self.prepared(runner, &tree, &kept)?;
+        Ok(Ok(OwnTree { tree, sandbox }))
     }
 
     pub(crate) fn start_run(
@@ -627,15 +719,28 @@ fn running(
     })
 }
 
-fn runs_not_ended(
+pub(crate) fn resolve(path: PathBuf) -> Result<PathBuf, Error> {
+    std::path::absolute(&path).map_err(|source| Error::Io {
+        what: "resolve",
+        path,
+        source,
+    })
+}
+
+pub(crate) fn runs_not_ended(
     runner: &mut CheckRunner<'_>,
     prefix: &str,
+    (tree, kept): (&Path, &Path),
     budget: Budget,
 ) -> Result<Option<Job>, Error> {
     loop {
         let mut not_ended = None;
-        for job in runner.jobs().tagged_from(prefix)? {
-            if job.state.is_final() {
+        for job in runner.jobs().list(None)? {
+            let ours = job
+                .tag
+                .as_deref()
+                .is_some_and(|tag| tag.starts_with(prefix));
+            if job.state.is_final() || !(ours || writes_into(&job.spec, tree, kept)) {
                 continue;
             }
             let now = runner.clock.now();

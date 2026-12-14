@@ -51,7 +51,7 @@ pub use crate::error::Error;
 pub use crate::fences::{Fence, FencePullRequest, NewFence, fence_of};
 pub use crate::lander_takes::{LanderTakes, scopes_to_land};
 pub use crate::lane_waits::{
-    LaneWait, LaneWaitId, LaneWaits, RoomWait, WaitsOn, open_lane_waits, pauses_started,
+    BuildWait, LaneWait, LaneWaitId, LaneWaits, RoomWait, WaitsOn, open_lane_waits, pauses_started,
 };
 pub use crate::news::{
     BrokenAt, Cursor, LANDER_SEAT, LONG_WAIT, LandedUnit, News, NewsItem, NewsKind, SETTLED_AFTER,

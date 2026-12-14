@@ -10,6 +10,7 @@ use crate::{Error, UnitId};
 pub enum WaitsOn {
     Room,
     Usage,
+    Build,
 }
 
 impl WaitsOn {
@@ -17,6 +18,7 @@ impl WaitsOn {
         match self {
             WaitsOn::Room => "room",
             WaitsOn::Usage => "usage",
+            WaitsOn::Build => "build",
         }
     }
 
@@ -24,6 +26,7 @@ impl WaitsOn {
         match text {
             "room" => Some(WaitsOn::Room),
             "usage" => Some(WaitsOn::Usage),
+            "build" => Some(WaitsOn::Build),
             _ => None,
         }
     }
@@ -46,6 +49,13 @@ pub struct LaneWait {
     pub why: String,
     pub started_at: Timestamp,
     pub ended_at: Option<Timestamp>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BuildWait {
+    pub unit: UnitId,
+    pub attempt: u32,
+    pub why: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -177,6 +187,15 @@ fn log_ended(wait: &LaneWait, at: Timestamp) {
             paused_ms = at.duration_since(wait.started_at).as_millis(),
             "lane.resumed_after_usage"
         ),
+        WaitsOn::Build => tracing::info!(
+            name: "lane.build_wait_ended",
+            holder = wait.holder,
+            wait = wait.id.0,
+            unit = wait.unit.map(|unit| unit.0),
+            attempt = wait.attempt,
+            waited_ms = at.duration_since(wait.started_at).as_millis(),
+            "lane.build_wait_ended"
+        ),
         WaitsOn::Room => tracing::info!(
             name: "lane.room_wait_ended",
             holder = wait.holder,
@@ -234,6 +253,46 @@ impl<'s> LaneWaits<'s> {
             slots = wait.slots.join(","),
             why = wait.why,
             "lane.room_wait_started"
+        );
+        Ok(id)
+    }
+
+    pub fn waits_for_build(
+        &mut self,
+        holder: &str,
+        wait: &BuildWait,
+        stamp: impl FnOnce() -> Timestamp,
+    ) -> Result<LaneWaitId, Error> {
+        let change = self.store.change()?;
+        let at = stamp();
+        let earlier = open_of(change.sql(), holder, WaitsOn::Build)?;
+        if let Some(earlier) = &earlier {
+            end_in(change.sql(), earlier, at)?;
+        }
+        change.sql().execute(
+            "INSERT INTO lane_wait (holder, waits_on, unit, attempt, why, started_at)
+             VALUES (?1, 'build', ?2, ?3, ?4, ?5)",
+            params![
+                holder,
+                wait.unit.0,
+                wait.attempt,
+                wait.why,
+                at.as_millisecond()
+            ],
+        )?;
+        let id = LaneWaitId(change.sql().last_insert_rowid());
+        change.commit()?;
+        if let Some(earlier) = &earlier {
+            log_ended(earlier, at);
+        }
+        tracing::info!(
+            name: "lane.build_wait_started",
+            holder,
+            wait = id.0,
+            unit = wait.unit.0,
+            attempt = wait.attempt,
+            why = wait.why,
+            "lane.build_wait_started"
         );
         Ok(id)
     }
@@ -318,7 +377,7 @@ impl<'s> LaneWaits<'s> {
     }
 
     pub fn end_all(&mut self, holder: &str, stamp: impl Fn() -> Timestamp) -> Result<(), Error> {
-        for on in [WaitsOn::Room, WaitsOn::Usage] {
+        for on in [WaitsOn::Room, WaitsOn::Usage, WaitsOn::Build] {
             self.end(holder, on, &stamp)?;
         }
         Ok(())

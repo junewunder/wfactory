@@ -212,6 +212,23 @@ impl Cx<'_> {
         Ok(result)
     }
 
+    pub(crate) fn next_step_is(
+        &self,
+        kind: &str,
+        input: &impl Serialize,
+    ) -> Result<Option<bool>, Stop> {
+        let Some(row) = self.find(self.next_seq)? else {
+            return Ok(None);
+        };
+        let input = serde_json::to_value(input).map_err(Error::from)?;
+        let recorded: Value = serde_json::from_str(&row.input).map_err(|_| Error::Corrupt {
+            effect: row.id,
+            column: "input",
+            value: row.input.clone(),
+        })?;
+        Ok(Some(row.kind == kind && recorded == input))
+    }
+
     fn recorded<T: DeserializeOwned>(
         &mut self,
         seq: u32,

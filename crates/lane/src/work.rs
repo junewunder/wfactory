@@ -14,6 +14,7 @@ use crate::keyed::KEYED_DIR;
 use crate::lander::delete_ref;
 use crate::run::{Settled, run};
 use crate::session::left_work_message;
+use crate::session_build::{SessionBuildTag, session_build_place_of};
 use crate::session_jobs::kept_by_waits_anywhere;
 use crate::start::{stop_started_jobs_past_their_limit, stopped_unless_moved_on};
 use crate::take::{LaneKind, Take, TakeFailed, Took};
@@ -69,6 +70,7 @@ pub struct Tidied {
     pub stopped: Vec<JobId>,
     pub removed: Vec<PathBuf>,
     pub deleted_refs: Vec<String>,
+    pub builds: crate::entries::Pruned,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -220,6 +222,10 @@ fn live(units: &[Unit], unit: UnitId, attempt: u32) -> bool {
         })
 }
 
+pub(crate) fn step_may_come_back(units: &[Unit], unit: UnitId, attempt: u32) -> bool {
+    live(units, unit, attempt) || being_landed(units, unit, attempt)
+}
+
 fn being_landed(units: &[Unit], unit: UnitId, attempt: u32) -> bool {
     newer_than_known(units, unit, attempt)
         || units.iter().any(|found| {
@@ -252,6 +258,14 @@ pub fn tidy(setup: &mut Setup<'_>) -> Result<Tidied, Error> {
                 (run.unit, run.attempt, CLAIM_NOT_LIVE)
             } else if !open_sessions.contains(&run.effect) {
                 (run.unit, run.attempt, SESSION_ENDED)
+            } else {
+                continue;
+            }
+        } else if let Some(built) = tag.and_then(SessionBuildTag::parse) {
+            if !live(&units, built.unit, built.attempt) {
+                (built.unit, built.attempt, CLAIM_NOT_LIVE)
+            } else if !open_sessions.contains(&built.effect) {
+                (built.unit, built.attempt, SESSION_ENDED)
             } else {
                 continue;
             }
@@ -301,22 +315,48 @@ pub fn tidy(setup: &mut Setup<'_>) -> Result<Tidied, Error> {
                 .map(|step| (step.unit, step.attempt))
                 .or_else(|| CheckRunTag::parse(tag).map(|run| (run.unit, run.attempt)))
                 .or_else(|| SessionJobTag::parse(tag).map(|job| (job.unit, job.attempt)))
+                .or_else(|| SessionBuildTag::parse(tag).map(|built| (built.unit, built.attempt)))
         })
         .collect();
     let running_in_places: BTreeSet<String> = jobs
         .list(None)?
         .into_iter()
         .filter(|job| !job.state.is_final())
-        .filter_map(|job| CheckRunTag::parse(job.tag.as_deref()?))
-        .map(|run| CheckRunTag::of_check(run.unit, run.attempt, run.effect, run.check))
+        .filter_map(|job| {
+            let tag = job.tag.as_deref()?;
+            CheckRunTag::parse(tag)
+                .map(|run| CheckRunTag::of_check(run.unit, run.attempt, run.effect, run.check))
+                .or_else(|| {
+                    SessionBuildTag::parse(tag).map(|built| {
+                        SessionBuildTag::of_session(built.unit, built.attempt, built.effect)
+                    })
+                })
+        })
         .collect();
     drop(jobs);
     for (run, path) in session_places(&setup.state_dir)? {
-        let prefix = CheckRunTag::of_check(run.unit, run.attempt, run.effect, run.check);
+        let prefix = match &run {
+            Place::Check(run) => {
+                CheckRunTag::of_check(run.unit, run.attempt, run.effect, run.check)
+            }
+            Place::Builds(unit, attempt, effect) => {
+                SessionBuildTag::of_session(*unit, *attempt, *effect)
+            }
+        };
+        let (unit, attempt, effect) = run.session();
+        let run = SessionOf {
+            unit,
+            attempt,
+            effect,
+        };
         let open = live(&units, run.unit, run.attempt) && open_sessions.contains(&run.effect);
         if open || running_in_places.contains(&prefix) {
             continue;
         }
+        let _alone = crate::keyed::hold_tree(
+            &path.join(crate::keyed::KEYED_TREE),
+            crate::keyed::TreeLock::Exclusive,
+        )?;
         std::fs::remove_dir_all(&path).map_err(|source| Error::Io {
             what: "remove",
             path: path.clone(),
@@ -430,6 +470,12 @@ pub fn tidy(setup: &mut Setup<'_>) -> Result<Tidied, Error> {
         tracing::info!(name: "tidy.deleted_ref", unit = unit.0, git_ref = name, "tidy.deleted_ref");
         tidied.deleted_refs.push(name.to_owned());
     }
+    tidied.builds = crate::entries::prune(
+        setup.store,
+        &setup.state_dir,
+        setup.settings.builds_kept_unused,
+        now,
+    )?;
     Ok(tidied)
 }
 
@@ -477,7 +523,27 @@ fn open_sessions(store: &Store) -> Result<BTreeSet<i64>, Error> {
         .collect::<Result<_, _>>()?)
 }
 
-fn session_places(state_dir: &Path) -> Result<Vec<(CheckRunTag, PathBuf)>, Error> {
+enum Place {
+    Check(CheckRunTag),
+    Builds(UnitId, u32, i64),
+}
+
+impl Place {
+    fn session(&self) -> (UnitId, u32, i64) {
+        match self {
+            Place::Check(run) => (run.unit, run.attempt, run.effect),
+            Place::Builds(unit, attempt, effect) => (*unit, *attempt, *effect),
+        }
+    }
+}
+
+struct SessionOf {
+    unit: UnitId,
+    attempt: u32,
+    effect: i64,
+}
+
+fn session_places(state_dir: &Path) -> Result<Vec<(Place, PathBuf)>, Error> {
     let dir = state_dir.join(KEYED_DIR);
     let entries = match std::fs::read_dir(&dir) {
         Ok(entries) => entries,
@@ -497,8 +563,14 @@ fn session_places(state_dir: &Path) -> Result<Vec<(CheckRunTag, PathBuf)>, Error
             path: dir.clone(),
             source,
         })?;
-        if let Some(run) = entry.file_name().to_str().and_then(session_place_of) {
-            found.push((run, entry.path()));
+        let name = entry.file_name();
+        let Some(name) = name.to_str() else {
+            continue;
+        };
+        if let Some(run) = session_place_of(name) {
+            found.push((Place::Check(run), entry.path()));
+        } else if let Some((unit, attempt, effect)) = session_build_place_of(name) {
+            found.push((Place::Builds(unit, attempt, effect), entry.path()));
         }
     }
     found.sort_by(|left, right| left.1.cmp(&right.1));

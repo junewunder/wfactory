@@ -11,6 +11,7 @@ use tracker::{On, Stands, UnitId, Woke};
 
 use crate::clock::{Clock, Stopwatch};
 use crate::command::{HowItRan, Ran, Run};
+use crate::session_build::SessionBuildTag;
 use crate::session_jobs::may_start_of;
 use crate::tools::past_its_limit;
 use crate::wait::Launch;
@@ -290,6 +291,7 @@ fn jobs_of_attempt(store: &store::Store, unit: UnitId, attempt: u32) -> Result<V
                 .map(|step| (step.unit, step.attempt))
                 .or_else(|| CheckRunTag::parse(tag).map(|run| (run.unit, run.attempt)))
                 .or_else(|| SessionJobTag::parse(tag).map(|job| (job.unit, job.attempt)))
+                .or_else(|| SessionBuildTag::parse(tag).map(|built| (built.unit, built.attempt)))
                 == Some((unit, attempt))
         })
         .map(|(id, _)| JobId(id))

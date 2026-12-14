@@ -698,6 +698,81 @@ fn a_keyed_check_makes_no_tree_while_a_job_that_ran_in_the_holders_tree_has_not_
     );
 }
 
+#[test]
+fn a_keyed_check_gives_no_times_while_a_job_that_writes_the_holders_kept_folder_from_another_tree_has_not_ended()
+ {
+    use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+    let harness = Harness::new();
+    harness.check_ends("left-running", vec![os::Observed::Running { pid: 9 }]);
+    let elsewhere = std::path::absolute(harness.state_dir.join(lane::KEYED_DIR).join("other"))
+        .unwrap()
+        .join(lane::KEYED_TREE);
+    let kept = std::path::absolute(lane::kept_dir(&harness.state_dir, "lane")).unwrap();
+    std::fs::create_dir_all(&elsewhere).unwrap();
+    let left = jobs::Jobs::new(&mut harness.store(), &*harness.os)
+        .launch(
+            &jobs::Request {
+                sandbox: Some(os::Sandbox {
+                    hidden: Vec::new(),
+                    writable: vec![elsewhere.clone(), kept],
+                    read_only: Vec::new(),
+                }),
+                command: vec![String::from("left-running")],
+                dir: elsewhere,
+                env: BTreeMap::new(),
+                output_dir: harness.state_dir.join(lane::JOBS_DIR),
+                memory_max: None,
+                memory_needed: None,
+                slots: Vec::new(),
+                stop_timeout: std::time::Duration::from_secs(10),
+                time_limit: None,
+                tag: None,
+            },
+            "test",
+            lane::Clock::now(&*harness.clock),
+        )
+        .unwrap();
+    let ended = Arc::new(AtomicBool::new(false));
+    let sleeps = Arc::new(AtomicU32::new(0));
+    let session_done = Arc::new(AtomicBool::new(false));
+    let (os, name, marked, done) = (
+        harness.os.clone(),
+        left.name.clone(),
+        ended.clone(),
+        session_done.clone(),
+    );
+    harness.clock.on_sleep(move |_| {
+        if done.load(Ordering::SeqCst) && sleeps.fetch_add(1, Ordering::SeqCst) == 3 {
+            marked.store(true, Ordering::SeqCst);
+            os.set(&name, exited(143));
+        }
+    });
+    let seen_ended = Arc::new(AtomicBool::new(false));
+    let (seen, marked) = (seen_ended.clone(), ended.clone());
+    harness.check_does("greeting-tests", move |_| {
+        seen.store(marked.load(Ordering::SeqCst), Ordering::SeqCst);
+        vec![exited(0)]
+    });
+    let claim = harness.claim("fix the greeting");
+    harness.plan(SessionPlan::done("hello, world"));
+    let mut store = harness.store();
+    let mut setup = harness.setup(&mut store, &harness.worker);
+    let mut cx = Cx::new(&mut setup, &claim);
+    let workspace = cx.workspace().unwrap();
+    let Said::Done { candidate, .. } = cx.session(&workspace, &support::ask("fix")).unwrap() else {
+        panic!("not done");
+    };
+    session_done.store(true, Ordering::SeqCst);
+    let verdict = cx
+        .check(&workspace, &candidate, &[Check::Run(greeting_keyed())])
+        .unwrap();
+    assert!(matches!(verdict, Verdict::Pass(_)), "{verdict:?}");
+    assert!(
+        seen_ended.load(Ordering::SeqCst),
+        "the check was given times while a job writing its kept folder ran"
+    );
+}
+
 fn push_from(origin: &Path, change: impl FnOnce(&Path)) {
     let other = origin.with_file_name("links");
     if other.exists() {

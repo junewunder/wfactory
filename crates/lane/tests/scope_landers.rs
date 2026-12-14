@@ -1047,7 +1047,8 @@ fn as_if_written_at_version_24(harness: &Harness) {
     harness
         .sql()
         .execute_batch(
-            "ALTER TABLE run DROP COLUMN build_at;
+            "DROP TABLE build_entry;
+             ALTER TABLE run DROP COLUMN build_at;
              ALTER TABLE run DROP COLUMN build;
              DROP TABLE branch_turn;
              DROP TRIGGER scope_seat_is_never_given_back;
@@ -1129,4 +1130,231 @@ fn a_landing_in_a_store_at_version_24_is_taken_by_the_shared_lander_once_the_fac
     assert_eq!(unit(&harness, id).state, State::Done);
     assert_eq!(remote_file(&harness, GREETING), "hello, world");
     assert!(turns(&harness).is_empty());
+}
+
+fn scope_build(scope: &str) -> lane::Build {
+    lane::Build {
+        name: format!("{scope}-out"),
+        command: vec![format!("make-{scope}")],
+        time_limit: jiff::SignedDuration::from_mins(5),
+        memory_max: None,
+        memory_needed: None,
+        slots: Vec::new(),
+        keyed: lane::Keyed::reads([format!("{scope}-*")]).unwrap(),
+        keeps: lane::Keeps::new(["out/**"]).unwrap(),
+    }
+}
+
+fn keyed_scope(scope: &str) -> Scope {
+    Scope::new(scope, [format!("{scope}-*")])
+        .unwrap()
+        .check(lane::RunCheck {
+            keyed: Some(
+                lane::Keyed::reads([format!("{scope}-*")])
+                    .unwrap()
+                    .uses([scope_build(scope)])
+                    .unwrap(),
+            ),
+            ..run_check(scope, &format!("check-{scope}"))
+        })
+}
+
+fn keyed_scopes() -> Scopes {
+    Scopes::new(
+        vec![
+            Scope::shared(["src-*"]).unwrap(),
+            keyed_scope("zelda"),
+            keyed_scope("link"),
+        ],
+        scope_by_title,
+    )
+    .unwrap()
+}
+
+fn hand_off_ungated(cx: &mut Cx<'_>, unit: &Unit) -> Result<Outcome, Stop> {
+    let workspace = cx.workspace()?;
+    let said = cx.session(&workspace, &ask(&unit.body))?;
+    let candidate = match outcome_of(said) {
+        Ok(outcome) => return Ok(outcome),
+        Err(Said::Done { candidate, .. }) => candidate,
+        Err(other) => unreachable!("{other:?}"),
+    };
+    match cx.check(&workspace, &candidate, &[check("own", "own-check")])? {
+        Verdict::Pass(checked) => Ok(Outcome::HandedOff(cx.hand_off(&workspace, checked, &[])?)),
+        other => Ok(Outcome::HandedBack {
+            why: format!("{other:?}"),
+        }),
+    }
+}
+
+fn hand_off_keyed(harness: &Harness, scope: &str, file: &str) -> UnitId {
+    let id = Tracker::new(&mut harness.store())
+        .add(scope, "Write the file.", "unit", harness.clock.now())
+        .unwrap();
+    harness.plan(SessionPlan::writes(file, file));
+    let mut store = harness.store();
+    let mut setup = harness.setup(&mut store, &harness.worker);
+    setup.scopes = Some(keyed_scopes());
+    let settled = lane::work(
+        &mut setup,
+        &Programs::new().with("unit", hand_off_ungated),
+        Mode::Once,
+    )
+    .unwrap();
+    assert_eq!(settled[0].outcome_name(), "handed_off", "{settled:?}");
+    id
+}
+
+type Seen = Arc<Mutex<Vec<(String, PathBuf, Vec<PathBuf>, Option<String>)>>>;
+
+fn keyed_jobs_seen(harness: &Harness, scope: &'static str, seen: &Seen) {
+    let made = seen.clone();
+    harness.check_does(&format!("make-{scope}"), move |spec| {
+        std::fs::create_dir_all(spec.dir.join("out")).unwrap();
+        std::fs::write(spec.dir.join("out/lib.a"), scope).unwrap();
+        made.lock().unwrap().push((
+            spec.command.join(" "),
+            spec.dir.clone(),
+            spec.sandbox.clone().unwrap().writable,
+            None,
+        ));
+        vec![exited(0)]
+    });
+    let checked = seen.clone();
+    let first = Arc::new(AtomicBool::new(true));
+    harness.check_does(&format!("check-{scope}"), move |spec| {
+        let library = std::fs::read_to_string(spec.dir.join("out/lib.a")).ok();
+        checked.lock().unwrap().push((
+            spec.command.join(" "),
+            spec.dir.clone(),
+            spec.sandbox.clone().unwrap().writable,
+            library,
+        ));
+        if scope == "zelda" && first.swap(false, Ordering::SeqCst) {
+            vec![Observed::Running { pid: 7 }, exited(0)]
+        } else {
+            vec![exited(0)]
+        }
+    });
+}
+
+#[test]
+fn two_unit_scopes_landers_run_their_keyed_checks_and_builds_side_by_side_each_in_its_own_tree_and_kept_folder()
+ {
+    let harness = Harness::new();
+    let seen: Seen = Arc::default();
+    harness.check_ends("own-check", vec![exited(0)]);
+    keyed_jobs_seen(&harness, "zelda", &seen);
+    keyed_jobs_seen(&harness, "link", &seen);
+    let zelda_unit = hand_off_keyed(&harness, "zelda", "zelda-a.txt");
+    let link_unit = hand_off_keyed(&harness, "link", "link-b.txt");
+    assert!(seen.lock().unwrap().is_empty(), "the gate ran nothing");
+    let parts = Parts::of(&harness);
+    let armed = AtomicBool::new(true);
+    let link_landed = Arc::new(Mutex::new(Vec::new()));
+    let seen_inside: Seen = Arc::default();
+    {
+        let link_landed = link_landed.clone();
+        let seen = seen.clone();
+        let seen_inside = seen_inside.clone();
+        harness.clock.on_sleep(move |_| {
+            if armed.swap(false, Ordering::SeqCst) {
+                let mut store = parts.store();
+                let worker = lane::Script {
+                    command: Vec::new(),
+                };
+                let of = link();
+                let mut setup = lane::Setup {
+                    store: &mut store,
+                    os: &*parts.os,
+                    clock: &*parts.clock,
+                    worker: &worker,
+                    repo: lane::Repo::new(&parts.root),
+                    state_dir: parts.state_dir.clone(),
+                    settings: lane::Settings::new(of.holder(), Vec::new(), support::first_build()),
+                    passed_env: Default::default(),
+                    prepare: None,
+                    watched: lane::Watched::default(),
+                    between_polls: None,
+                    kind: None,
+                    taken_by: None,
+                    scopes: Some(keyed_scopes()),
+                };
+                let before = seen.lock().unwrap().len();
+                let settled = lane::land_queue(&mut setup, lane::serial, &of, Mode::Once).unwrap();
+                seen_inside
+                    .lock()
+                    .unwrap()
+                    .extend(seen.lock().unwrap()[before..].iter().cloned());
+                link_landed
+                    .lock()
+                    .unwrap()
+                    .extend(settled.iter().map(|one| (one.unit, one.outcome_name())));
+            }
+        });
+    }
+    let settled = land_under(
+        &harness,
+        &*harness.clock,
+        keyed_scopes(),
+        &zelda(),
+        Mode::Once,
+    );
+    harness.clock.clear_on_sleep();
+    assert_eq!(outcomes(&settled), [(zelda_unit, "landed")]);
+    assert_eq!(*link_landed.lock().unwrap(), [(link_unit, "landed")]);
+    assert_eq!(remote_file(&harness, "zelda-a.txt"), "zelda-a.txt");
+    assert_eq!(remote_file(&harness, "link-b.txt"), "link-b.txt");
+    let inside: Vec<String> = seen_inside
+        .lock()
+        .unwrap()
+        .iter()
+        .map(|(command, ..)| command.clone())
+        .collect();
+    assert_eq!(
+        inside,
+        ["make-link", "check-link"],
+        "link's lander built and checked while zelda's check still ran"
+    );
+    let keyed = harness.state_dir.join(lane::KEYED_DIR);
+    let kept = harness.state_dir.join(lane::KEPT_DIR);
+    let seen = seen.lock().unwrap();
+    let commands: Vec<&str> = seen.iter().map(|(command, ..)| command.as_str()).collect();
+    assert_eq!(
+        commands,
+        ["make-zelda", "check-zelda", "make-link", "check-link"],
+        "{commands:?}"
+    );
+    for (command, dir, writable, library) in seen.iter() {
+        let holder = if command.ends_with("zelda") {
+            "lander.zelda"
+        } else {
+            "lander.link"
+        };
+        let other = if holder == "lander.zelda" {
+            "lander.link"
+        } else {
+            "lander.zelda"
+        };
+        assert!(
+            dir.starts_with(keyed.join(holder)),
+            "{command} ran in {}",
+            dir.display()
+        );
+        assert!(
+            writable
+                .iter()
+                .any(|path| path
+                    .ends_with(kept.strip_prefix(&harness.state_dir).unwrap().join(holder))),
+            "{command} may write {writable:?}"
+        );
+        assert!(
+            !writable.iter().any(|path| path.ends_with(other)),
+            "{command} may write {writable:?}"
+        );
+        if command.starts_with("check-") {
+            let scope = holder.strip_prefix("lander.").unwrap();
+            assert_eq!(library.as_deref(), Some(scope), "{command}");
+        }
+    }
 }

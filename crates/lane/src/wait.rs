@@ -120,13 +120,13 @@ impl Cx<'_> {
             .map_err(Error::from)?)
     }
 
-    pub(crate) fn wait_out_jobs_in(&mut self, dir: &Path) -> Result<(), Stop> {
+    pub(crate) fn wait_out_jobs_in(&mut self, dir: &Path, kept: &Path) -> Result<(), Stop> {
         loop {
             let now = self.clock.now();
             let mut jobs = Jobs::new(self.store, self.os);
             let mut not_ended = Vec::new();
             for job in jobs.list(None).map_err(Error::from)? {
-                if job.state.is_final() || job.spec.dir != dir {
+                if job.state.is_final() || !crate::keyed::writes_into(&job.spec, dir, kept) {
                     continue;
                 }
                 let job = jobs.observe(job.id, now).map_err(Error::from)?;
@@ -142,6 +142,7 @@ impl Cx<'_> {
                 unit = self.unit.id.0,
                 attempt = self.attempt,
                 tree = %dir.display(),
+                kept = %kept.display(),
                 jobs = format!("{not_ended:?}"),
                 "check.tree_in_use"
             );
@@ -475,7 +476,7 @@ impl Cx<'_> {
         .transpose()
     }
 
-    fn keep_lease(&mut self, now: jiff::Timestamp) -> Result<(), Stop> {
+    pub(crate) fn keep_lease(&mut self, now: jiff::Timestamp) -> Result<(), Stop> {
         let unit = self.fenced(self.store.sql()?)?;
         if unit.state != machines::unit::State::Claimed {
             return Ok(());

@@ -147,6 +147,16 @@ impl RoomLine {
 }
 
 #[derive(Debug, Serialize)]
+pub struct BuildLine {
+    pub lane: String,
+    pub unit: UnitId,
+    pub title: String,
+    pub attempt: u32,
+    pub why: String,
+    pub since: Timestamp,
+}
+
+#[derive(Debug, Serialize)]
 pub struct PausedLane {
     pub lane: String,
     pub until: Timestamp,
@@ -160,6 +170,8 @@ pub struct Waits {
     pub waiting: Vec<WaitingLine>,
     pub usage: Option<PausedLine>,
     pub room: Vec<RoomLine>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub builds: Vec<BuildLine>,
     pub paused: Vec<PausedLane>,
 }
 
@@ -338,6 +350,7 @@ impl Render for Status {
         if !waits.needs.is_empty()
             || !waits.waiting.is_empty()
             || !waits.room.is_empty()
+            || !waits.builds.is_empty()
             || !waits.paused.is_empty()
         {
             text.push_str("waits:\n");
@@ -370,6 +383,17 @@ impl Render for Status {
                 line.lane,
                 clock_time(line.since),
                 line.on(),
+                line.unit,
+                line.title,
+                line.attempt,
+                line.why
+            ));
+        }
+        for line in &waits.builds {
+            text.push_str(&format!(
+                "  {} waits since {} in unit {} {:?} at attempt {}: {}\n",
+                line.lane,
+                clock_time(line.since),
                 line.unit,
                 line.title,
                 line.attempt,
@@ -514,6 +538,7 @@ fn waits(store: &mut Store, now: Timestamp) -> anyhow::Result<Waits> {
         })
         .collect();
     let mut room = Vec::new();
+    let mut builds = Vec::new();
     let mut paused = Vec::new();
     for wait in tracker::open_lane_waits(store.sql()?)? {
         match (wait.waits_on, wait.unit, wait.attempt, wait.until) {
@@ -524,6 +549,14 @@ fn waits(store: &mut Store, now: Timestamp) -> anyhow::Result<Waits> {
                 attempt,
                 memory: wait.memory,
                 slots: wait.slots,
+                why: wait.why,
+                since: wait.started_at,
+            }),
+            (WaitsOn::Build, Some(unit), Some(attempt), _) => builds.push(BuildLine {
+                lane: wait.holder,
+                unit,
+                title: title(unit),
+                attempt,
                 why: wait.why,
                 since: wait.started_at,
             }),
@@ -555,6 +588,7 @@ fn waits(store: &mut Store, now: Timestamp) -> anyhow::Result<Waits> {
         waiting,
         usage,
         room,
+        builds,
         paused,
     })
 }

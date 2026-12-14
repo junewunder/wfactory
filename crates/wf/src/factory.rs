@@ -56,6 +56,7 @@ pub struct Factory {
     gh: lane::Gh,
     pull_requests_every: Option<SignedDuration>,
     news_tiers: BTreeMap<tracker::NewsKind, tracker::Tier>,
+    builds_kept_unused: SignedDuration,
     scopes: Vec<lane::Scope>,
     scope_of: Option<lane::ScopeOf>,
     scoped: Option<lane::Scopes>,
@@ -92,6 +93,7 @@ impl Factory {
             gh: lane::Gh::default(),
             pull_requests_every: None,
             news_tiers: BTreeMap::new(),
+            builds_kept_unused: lane::DEFAULT_BUILDS_KEPT_UNUSED,
             scopes: Vec::new(),
             scope_of: None,
             scoped: None,
@@ -129,6 +131,11 @@ impl Factory {
         take: impl Fn(&mut lane::Take<'_>) -> Result<lane::Took, lane::TakeFailed> + 'static,
     ) -> Factory {
         self.kinds.push(lane::LaneKind::new(name, take));
+        self
+    }
+
+    pub fn builds_kept_unused(mut self, unused_for: SignedDuration) -> Factory {
+        self.builds_kept_unused = unused_for;
         self
     }
 
@@ -996,6 +1003,7 @@ impl Factory {
             pause_below: self.pause_below,
             probes: self.probe_names(),
             gh: self.gh.clone(),
+            builds_kept_unused: self.builds_kept_unused,
             ..Settings::new(holder, submit, os::ThisBuild::Running)
         }
     }

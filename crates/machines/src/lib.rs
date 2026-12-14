@@ -1,5 +1,6 @@
 #![deny(clippy::print_stdout, clippy::print_stderr)]
 
+pub mod entry;
 pub mod job;
 pub mod landing;
 pub mod unit;
@@ -75,6 +76,7 @@ pub fn diagrams() -> Vec<(&'static str, String)> {
     vec![
         (unit::State::NAME, mermaid::<unit::State>()),
         (job::State::NAME, mermaid::<job::State>()),
+        (entry::State::NAME, mermaid::<entry::State>()),
         (landing::State::NAME, mermaid::<landing::State>()),
     ]
 }
@@ -84,7 +86,7 @@ mod tests {
     use std::collections::BTreeSet;
     use std::str::FromStr;
 
-    use super::{Illegal, Machine, diagrams, job, landing, mermaid, step, unit};
+    use super::{Illegal, Machine, diagrams, entry, job, landing, mermaid, step, unit};
 
     fn assert_the_table_is_sound<M: Machine + FromStr>() {
         let mut pairs = BTreeSet::new();
@@ -125,6 +127,7 @@ mod tests {
     fn every_machine_has_one_row_per_pair_and_reaches_every_state() {
         assert_the_table_is_sound::<unit::State>();
         assert_the_table_is_sound::<job::State>();
+        assert_the_table_is_sound::<entry::State>();
         assert_the_table_is_sound::<landing::State>();
     }
 
@@ -166,6 +169,14 @@ mod tests {
     }
 
     #[test]
+    fn the_entry_diagram_is_the_one_the_design_settled() {
+        assert_eq!(
+            mermaid::<entry::State>(),
+            "stateDiagram-v2\n    [*] --> absent\n    absent --> building: claim\n    building --> published: publish\n    building --> absent: fail\n    building --> absent: builder_lost\n    published --> absent: prune\n"
+        );
+    }
+
+    #[test]
     fn a_state_with_no_way_out_is_final() {
         assert!(job::State::Exited.is_final());
         assert!(job::State::Lost.is_final());
@@ -179,7 +190,12 @@ mod tests {
         let names: Vec<&str> = diagrams().into_iter().map(|(name, _)| name).collect();
         assert_eq!(
             names,
-            vec![unit::State::NAME, job::State::NAME, landing::State::NAME]
+            vec![
+                unit::State::NAME,
+                job::State::NAME,
+                entry::State::NAME,
+                landing::State::NAME
+            ]
         );
     }
 }

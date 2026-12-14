@@ -312,7 +312,7 @@ A results table beside the step rows would be a second copy of each verdict. The
 
 ## A failed landing check is asked of the branch before the work is refused
 
-A refusal is the lander's verdict on good work and must never be spent on a fault in the branch (wfactory 1, lesson 45). So the lander reads that check, by name and command, at the tip the candidate was rebased onto, running it there when no verdict exists. Passing there, the work is refused. Failing there, the candidate is put back marked with that tip, counted nowhere, not even toward the queue cap, so the fix is still claimed; it waits until the tip moves. The mark is a column, not a state: whether the tip moved is read from the remote. Both answers are journaled, so a crash replays to the same decision.
+A refusal is the lander's verdict on good work and must never be spent on a fault in the branch (wfactory 1, lesson 45). So the lander reads that check at the tip the candidate was rebased onto, by name and command or by key, running it there, builds first, when no verdict exists. Passing there, the work is refused. Failing there, the candidate is put back marked with that tip, counted nowhere, not even toward the queue cap, so the fix is still claimed; it waits until the tip moves. The mark is a column, not a state: whether the tip moved is read from the remote. Both answers are journaled, so a crash replays to the same decision.
 
 ## A unit of work has jobs; systemd's unit is a service
 
@@ -712,7 +712,7 @@ Chosen by the owner. A unit's candidate never carries shared code: its lander ru
 
 ## A check that names what it reads is keyed by those files, and runs in a tree that holds only them
 
-Factories that cached their own checks went stale whenever a step read something its key missed. So the step sees only what it declares, in a tree made fresh for each run outside the unit's work tree, and an undeclared read fails on the first run instead of going stale later. The key covers the command, the selected files and the environment, so a commit alone gives it. Files get their blobs' own bytes, because the checkout's attributes and filters are not in the key. The job keeps a digest of its environment, so a resumed step keys what really ran and the store holds no value. Cost: a factory widens `reads` by those failures.
+Factories that cached their own checks went stale whenever a step read something its key missed. So the step sees only what it declares, in a tree made fresh for each run outside the unit's work tree, and an undeclared read fails on the first run instead of going stale later. The key covers the command, the selected files and the environment, so a commit alone gives it. Files get their blobs' own bytes, because the checkout's attributes and filters are not in the key. The job keeps a digest of its environment, so a resumed step keys what really ran, its builds included, and the store holds no value. Cost: a factory widens `reads` by those failures.
 
 ## A keyed check is told nothing of the unit, and a pass under its key is reused by any unit
 
@@ -720,7 +720,7 @@ A verdict that could read which unit asked is not a function of its key, so a ke
 
 ## A keyed tree keeps its path per holder, and a file keeps its time while its content does
 
-Cargo and make rebuild by path and time, so a new folder or new times each run would make every keyed build start cold. Unchanged content gets its time back; changed content, or a file that left the commit and came back, gets a newer one, so nothing built from the old file or without it is taken for fresh. The times belong to the kept folder, since that is where a build's output lives: every tree handed one kept folder draws from one record under a file lock, so a file a session rebuilt is not given back its old time, unless their runs overlap. Cost: two holders build the same tree at two paths.
+Cargo and make rebuild by path and time, so a new folder or new times would make every keyed build start cold. Unchanged content gets its time back; changed content, or a file that left the commit and came back, gets a newer one, so nothing built from the old file or without it is taken for fresh. The times belong to the kept folder, where a build's output lives, one record for every tree handed it. No times are given while an unfinished job can write the folder, lest an overlapping run build newer content under an old time: a lane waits, a session asks again. Cost: two holders build one tree at two paths.
 
 ## What `prepare` links into a keyed tree is the factory's word, outside the key
 
@@ -809,3 +809,51 @@ On Linux, `current_exe()` after the file was replaced ends in ` (deleted)`, and 
 ## Status leads with a run on another build than the installed one
 
 Between an install and the keeper moving the fleet, lanes and lander run the build before, which nothing else shows. `status` compares its own build, the installed one, with the run's, and leads with it, as with what needs the owner. A run that names no build is about to get one from its keeper, so it gets no line, and neither does a status that cannot read its own build.
+
+## A build's key is a check's key and its `keeps`, under an encoding tag of its own
+
+A build is keyed like a keyed check so a commit alone gives its key and no output bytes enter it: an exporter that writes different bytes each run cannot make anything after it run again. `keeps` is in the key because two builds of one command that keep different files are different entries. The tag differs so a build's key never equals a check's and a pass is never read as an entry. The names and keys of used builds join as one more field, left out when empty, so adding them moves no key that exists.
+
+## A build entry's state is a row per key, changed only through the entry machine
+
+Two lanes must not both claim a key, and a claim is a test and a write that one store transaction makes atomic; read from the folder and the job, it would need a lock and a second copy of who builds. So `build_entry` holds the state and the builder's step, and the transition table logs each change. The folder holds only content: an entry is put together beside the store and moved into place by one rename inside the transaction that publishes it, under the key's lock, so a folder in place is whole. One left by a builder that died first is cleared by whoever claims next.
+
+## A step waits for another's build as a lane waits for room, and a builder is lost only when its step cannot come back
+
+A lane that wants a key being built polls, renewing its claim, stops on a recall or a lost claim, and never stops the builder's job. The builder is lost once its job has ended or never started and its step cannot resume: it has a result, or its attempt is no longer claimed, waiting or landing. A builder whose lane died is waited for until its lease lapses, because its replay publishes or fails; the waiter runs the lanes' expiry, since nothing else would. A landing has no lease, so a landing's build is waited for until its scope's lander is back. A builder that returns to a key taken over has lost its claim.
+
+## A build keeps copies, read-only, of what it wrote inside its tree
+
+The spike that hard-linked entries had most stages write through into the store, so entries are copied in and out with `std::fs::copy`, whose `copy_file_range` btrfs and XFS serve by sharing extents, a reflink, and other filesystems by copying. Stored files are read-only and their modes are kept in a manifest. The tree is walked without following links, so what `prepare` linked to the kept folder is never kept: that folder is the factory's word and outside the key. A build that keeps nothing fails and says why, since an empty entry would be reused as an empty output. The store lives in the state folder, which the fence hides.
+
+## A kept link must name another kept file, inside the tree
+
+A link is stored with its target as written and placed the same way, so a link that is absolute or climbs out of the tree, once placed, reads whatever lies there in the consumer's tree or on the machine, which can change after the entry was published. Only a relative target that resolves to another kept path is the entry's own; anything else fails the build by name. A target that names a folder and then climbs out of it is refused too, since that folder may be a link in the consumer's tree.
+
+## An entry unused for 14 days is pruned by tidy, never while a step copies from it
+
+Entries pile up as commits move on, and one no step has built or taken for a while is unlikely to be wanted. Fourteen days covers a branch left over a holiday; `Factory::builds_kept_unused` changes it. A step copying out holds the key's lock shared and tidy tries it exclusively, so a copy in progress is skipped, never waited on or cut short, and pruned at a later tidy.
+
+## A step that uses builds takes each missing one first as a step of its own, unless a pass under its key is reused
+
+A check's key holds the names and keys of its builds, so a pass is found with nothing built, and a reused pass builds nothing. Otherwise each used build is a `"build"` step, a hit included, before the check's own, and one that fails or gives no verdict is the check's verdict, named, journaled as its check step under its key so check runs show it. Whether a replay builds or reuses is read from its journal, never asked again, because a pass or an entry another lane wrote since would change the steps taken. A cycle, or two builds of one name, is refused when the `Keyed` is made and when it runs.
+
+## A used build's files are copied in beside the selected files, and a path both hold is refused
+
+Only the builds a step names are placed: a build's own inputs are what it was keyed on, not what the step reads. Copies land after the selected files and before `prepare`, so `prepare` sees the tree the command sees. A kept path that a selected file or another build's kept file holds gives no verdict and names both, since overwriting either would run on inputs the key does not describe. Placed files take their times from the kept folder's record with the build's key standing for their content, so they keep a time while the key does.
+
+## `cx.place` copies a built entry into a work tree, and refuses a path git tracks or a file holds
+
+A program places a base commit's outputs so a session starts warm, without building them itself. The copies are a step of their own, so a replay neither copies twice nor reports a refusal its first run did not give: a file identical to the stored one counts as placed when the step resumes. A tracked or present path is refused, named, rather than overwritten, because what is there is the work's or the session's. Placed paths should be ignored by git, or a session that commits all it changed carries them into its candidate.
+
+## A session's `run_check` builds what its check uses and publishes it, with the session's step as builder
+
+A key is of content, so a build from uncommitted files is the gate's build once committed. The session's step claims the key as a lane's step would, so one builder per key holds between them; its job, found by a tag naming the key, stops with its attempt's other jobs. A call whose budget ends mid-build answers as for a running check, and the next attaches. Whoever first sees the job ended, the session or a lane waiting on it, publishes its tree under the key's lock; a session that moves to other files first lets go of a key it no longer wants. Cost: a lane can wait out a session's step whose job never started.
+
+## An entry is put together only from a tree still marked as made for the run that built it
+
+A holder's tree is made again for each run, so a build whose job ended can find its tree holding another run's files, perhaps mid-build, by the time anyone publishes it. Ordering the runs cannot rule that out across lanes, sessions and crashes, so beside the tree, where the job cannot write, wf records the tag of the job it was made for, and a publisher checks it under the tree's lock: a mismatch fails the entry. A session also settles its ended builds before it makes its tree again, so the usual case publishes rather than fails.
+
+## A lane waiting for another step's build writes a wait row, as one waiting for room does
+
+A lane that waits on a key another step builds holds its claim and does nothing else, which status must show or the lane looks stuck. The row is a third kind of the lane's wait, opened at its first poll and ended when the lane has the entry or claims the key, so it needs no state of its own. Its reason names the build, the key's start and the job building it. A session that waits writes none, as for room.

@@ -8,7 +8,7 @@ use crate::{BUSY_TIMEOUT, Error};
 
 const OPEN_RETRY: Duration = Duration::from_millis(20);
 
-pub const VERSION: i64 = 27;
+pub const VERSION: i64 = 29;
 
 pub const STORE_ID_KEY: &str = "store_id";
 
@@ -689,6 +689,64 @@ ALTER TABLE run ADD COLUMN build_at INTEGER
 PRAGMA user_version = 27;
 ";
 
+const VERSION_28: &str = "
+CREATE TABLE build_entry (
+  id INTEGER PRIMARY KEY,
+  key TEXT NOT NULL UNIQUE CHECK (length(key) = 64),
+  state TEXT NOT NULL CHECK (state IN ('absent', 'building', 'published')),
+  builder INTEGER REFERENCES effect(id),
+  used_at INTEGER,
+  CHECK ((state = 'absent') = (builder IS NULL)),
+  CHECK ((state = 'published') = (used_at IS NOT NULL))
+) STRICT;
+CREATE INDEX build_entry_by_use ON build_entry(state, used_at);
+CREATE INDEX build_entry_by_builder ON build_entry(builder) WHERE builder IS NOT NULL;
+CREATE TRIGGER build_entry_keeps_its_key BEFORE UPDATE OF key ON build_entry
+BEGIN
+  SELECT RAISE(ABORT, 'a build entry keeps its key: a different key is a different entry');
+END;
+PRAGMA user_version = 28;
+";
+
+const VERSION_29: &str = "
+CREATE TABLE lane_wait_with_builds (
+  id INTEGER PRIMARY KEY,
+  holder TEXT NOT NULL CHECK (length(holder) > 0),
+  waits_on TEXT NOT NULL CHECK (waits_on IN ('room', 'usage', 'build')),
+  unit INTEGER REFERENCES unit(id),
+  attempt INTEGER CHECK (attempt > 0),
+  memory INTEGER CHECK (memory > 0),
+  slots TEXT NOT NULL DEFAULT '[]' CHECK (json_valid(slots) AND json_type(slots) = 'array'),
+  until INTEGER,
+  why TEXT NOT NULL CHECK (length(why) > 0),
+  started_at INTEGER NOT NULL,
+  ended_at INTEGER CHECK (ended_at IS NULL OR ended_at >= started_at),
+  CHECK ((waits_on IN ('room', 'build')) = (unit IS NOT NULL AND attempt IS NOT NULL)),
+  CHECK ((waits_on = 'usage') = (until IS NOT NULL)),
+  CHECK (waits_on = 'room' OR (memory IS NULL AND slots = '[]'))
+) STRICT;
+INSERT INTO lane_wait_with_builds SELECT * FROM lane_wait;
+DROP TABLE lane_wait;
+ALTER TABLE lane_wait_with_builds RENAME TO lane_wait;
+CREATE UNIQUE INDEX lane_wait_one_open ON lane_wait(holder, waits_on) WHERE ended_at IS NULL;
+CREATE INDEX lane_wait_by_start ON lane_wait(started_at);
+CREATE TRIGGER lane_wait_ends_once BEFORE UPDATE ON lane_wait
+WHEN OLD.ended_at IS NOT NULL
+BEGIN
+  SELECT RAISE(ABORT, 'an ended wait is never changed: a lane that waits again opens a new row');
+END;
+CREATE TRIGGER lane_wait_keeps_what_it_waits_for BEFORE UPDATE OF holder, waits_on, unit, attempt, until, started_at ON lane_wait
+BEGIN
+  SELECT RAISE(ABORT, 'a wait keeps who waits, on what, and since when: end it and open a new row for a different wait');
+END;
+CREATE TRIGGER lane_wait_usage_keeps_its_why BEFORE UPDATE OF why ON lane_wait
+WHEN OLD.waits_on = 'usage'
+BEGIN
+  SELECT RAISE(ABORT, 'news tells a usage pause from its row as written: end it and open a new row for a different pause');
+END;
+PRAGMA user_version = 29;
+";
+
 #[cfg(feature = "stores-before-the-unit-rename")]
 pub fn create_before_the_unit_rename(path: &Path, id: Uuid) -> Result<(), Error> {
     let mut conn = Connection::open(path)?;
@@ -730,11 +788,11 @@ fn open_once(path: &Path, id_if_new: Uuid) -> Result<(Connection, Uuid), Error> 
     Ok((conn, id))
 }
 
-const AFTER_VERSION_1: [&str; 26] = [
+const AFTER_VERSION_1: [&str; 28] = [
     VERSION_2, VERSION_3, VERSION_4, VERSION_5, VERSION_6, VERSION_7, VERSION_8, VERSION_9,
     VERSION_10, VERSION_11, VERSION_12, VERSION_13, VERSION_14, VERSION_15, VERSION_16, VERSION_17,
     VERSION_18, VERSION_19, VERSION_20, VERSION_21, VERSION_22, VERSION_23, VERSION_24, VERSION_25,
-    VERSION_26, VERSION_27,
+    VERSION_26, VERSION_27, VERSION_28, VERSION_29,
 ];
 
 fn apply_from(tx: &rusqlite::Transaction<'_>, first: i64) -> Result<(), Error> {
@@ -2230,5 +2288,119 @@ mod tests {
             refused(&conn, &format!("UPDATE run SET build = '{build}'")).contains("start another"),
             "a closed run keeps the build it ended on"
         );
+    }
+
+    #[test]
+    fn a_file_at_version_28_keeps_its_lane_waits_and_gains_a_wait_for_a_build_that_names_its_unit()
+    {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("state.db");
+        let old = Connection::open(&path).unwrap();
+        old.execute_batch(VERSION_1).unwrap();
+        for version in &super::AFTER_VERSION_1[..27] {
+            old.execute_batch(version).unwrap();
+        }
+        old.execute(
+            "INSERT INTO meta (key, value) VALUES (?1, ?2)",
+            params![STORE_ID_KEY, Uuid::from_u128(7).to_string()],
+        )
+        .unwrap();
+        old.execute_batch(
+            "INSERT INTO unit (title, state, created_at) VALUES ('first', 'queued', 0);
+             INSERT INTO lane_wait (holder, waits_on, unit, attempt, memory, why, started_at)
+               VALUES ('lane', 'room', 1, 1, 5, 'no room', 3);",
+        )
+        .unwrap();
+        drop(old);
+        let (conn, _) = open(&path, Uuid::from_u128(8)).unwrap();
+        let kept: (String, i64, String) = conn
+            .query_row(
+                "SELECT waits_on, memory, why FROM lane_wait WHERE id = 1",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            )
+            .unwrap();
+        assert_eq!(kept, (String::from("room"), 5, String::from("no room")));
+        conn.execute(
+            "INSERT INTO lane_wait (holder, waits_on, unit, attempt, why, started_at)
+             VALUES ('lane', 'build', 1, 1, 'waits for the build out', 4)",
+            [],
+        )
+        .unwrap();
+        for refused in [
+            "INSERT INTO lane_wait (holder, waits_on, why, started_at) VALUES ('other', 'build', 'no unit', 4)",
+            "INSERT INTO lane_wait (holder, waits_on, unit, attempt, memory, why, started_at) VALUES ('other', 'build', 1, 1, 5, 'memory', 4)",
+            "INSERT INTO lane_wait (holder, waits_on, unit, attempt, why, started_at) VALUES ('lane', 'build', 1, 1, 'twice', 4)",
+            "UPDATE lane_wait SET ended_at = 2 WHERE id = 1",
+        ] {
+            assert!(conn.execute(refused, []).is_err(), "{refused}");
+        }
+    }
+
+    #[test]
+    fn a_file_at_version_27_gains_one_build_entry_per_key_that_is_absent_until_built() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("state.db");
+        let old = Connection::open(&path).unwrap();
+        old.execute_batch(VERSION_1).unwrap();
+        for version in &super::AFTER_VERSION_1[..26] {
+            old.execute_batch(version).unwrap();
+        }
+        old.execute(
+            "INSERT INTO meta (key, value) VALUES (?1, ?2)",
+            params![STORE_ID_KEY, Uuid::from_u128(7).to_string()],
+        )
+        .unwrap();
+        old.execute_batch(
+            "INSERT INTO unit (title, state, created_at) VALUES ('first', 'queued', 0);
+             INSERT INTO effect (unit, attempt, seq, kind, input, started_at) VALUES (1, 1, 0, 'build', '{}', 0);",
+        )
+        .unwrap();
+        drop(old);
+        let (conn, _) = open(&path, Uuid::from_u128(8)).unwrap();
+        let key = "a".repeat(64);
+        conn.execute(
+            "INSERT INTO build_entry (key, state, builder) VALUES (?1, 'building', 1)",
+            params![key],
+        )
+        .unwrap();
+        for (refused, why) in [
+            (
+                "INSERT INTO build_entry (key, state) VALUES ('short', 'absent')",
+                "a key is a sha-256 in hex",
+            ),
+            (
+                "UPDATE build_entry SET state = 'absent'",
+                "an absent entry has no builder",
+            ),
+            (
+                "UPDATE build_entry SET state = 'published'",
+                "a published entry was last used at a time",
+            ),
+            (
+                "INSERT INTO build_entry (key, state, builder) VALUES (?1, 'building', 1)",
+                "one row per key",
+            ),
+            (
+                "UPDATE build_entry SET key = replace(key, 'a', 'c')",
+                "an entry keeps its key",
+            ),
+        ] {
+            let written = if refused.contains("?1") {
+                conn.execute(refused, params![key])
+            } else {
+                conn.execute(refused, [])
+            };
+            assert!(written.is_err(), "{why}: {refused}");
+        }
+        conn.execute(
+            "UPDATE build_entry SET state = 'published', used_at = 5",
+            [],
+        )
+        .unwrap();
+        let units: i64 = conn
+            .query_row("SELECT count(*) FROM unit", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(units, 1);
     }
 }
