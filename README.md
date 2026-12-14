@@ -1,15 +1,21 @@
 # wfactory
 
-wfactory is a framework for giving a repo its own agent harness: one Rust
-program, built on the `wf` crate, that the coding-agent sessions in that
-repo work through. It holds the work to do, starts Claude Code sessions on
-it, hands each session its tools, and lets work land only once a check you
-trust has passed, whatever the session said about it.
+wfactory is a harness framework so you can let your agents improve
+themselves. It's called a factory to be cute. `wf` means well-formed.
 
-It's called a factory to be cute. `wf` is for well-formed, and the w is
-for wunder.
+A repo's harness is one Rust program, built on the `wf` crate, that the
+coding-agent sessions in that repo work through. It holds the work to do,
+starts Claude Code sessions on it, hands each session its tools, and lets
+work land only once a check you trust has passed, whatever the session said
+about it.
 
 ## The idea
+
+**The harness improves from its own log.** Every tool call a lane's session
+makes is logged, and `report tools` ranks the commands, inline scripts and
+file reads that recur across sessions. Each of those is a tool, an input or
+a check the factory could have handed the session, so it becomes one, in
+the factory's Rust, and the next sessions start with it.
 
 **A session is a step in a program.** Each kind of work has a program, a
 Rust function in the repo's factory. Asking an agent is one call in it,
@@ -88,6 +94,9 @@ Point an agent at [`docs/harness.md`](docs/harness.md). It says what wf
 does and promises, and the order to build a harness in: read what sessions
 in the repo already spend their calls on, put those tools where the
 sessions are, name the checks, work a few units by hand, then start lanes.
+It also says [when a harness is worth
+it](docs/harness.md#when-a-harness-is-worth-it): scripts piling up, merges
+getting slower, changes costing more tokens than they used to.
 
 A factory lives in the repo it works, and says how it is built: its
 Cargo manifest, relative to the repo's top, and its binary. Its name is

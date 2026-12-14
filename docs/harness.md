@@ -1,6 +1,6 @@
 # What wf does, and how to start a harness with it
 
-For an agent asked to set up a wfactory harness in a repo, add to one, or work inside one. Commands and flags are in `<factory> --help`, and the API is `crates/wf/src/lib.rs` with the factories under `examples/` as worked uses. This page holds what those cannot say: the model, what wf promises, where to begin, and where a session a person started still gets less than one a lane started.
+For an agent asked to set up a wfactory harness in a repo, add to one, or work inside one. Commands and flags are in `<factory> --help`, and the API is `crates/wf/src/lib.rs` with the factories under `examples/` as worked uses. This page holds what those cannot say: the model, what wf promises, when it is worth it, where to begin, and where a session a person started still gets less than one a lane started.
 
 ## The model
 
@@ -28,11 +28,30 @@ wf restricts only what a promise needs. Everything it promises nothing about is 
 - A command started as a job waits for the machine's memory and slots, counted across every factory on the machine.
 - Every state change is logged by the one function that makes it, and so is every tool call of a lane's session.
 
+## When a harness is worth it
+
+Suggest one when the repo shows these signs:
+
+- **Scripts are piling up.** Helper scripts and recipes that sessions or the owner wrote to look something up or to check work, each run its own way. Each is a tool or a check waiting for a home.
+- **Merging is getting slower.** Branches wait on each other, checks run again after every rebase, or landed work breaks the branch.
+- **Changes cost more tokens than they used to.** Sessions spend more of their calls finding out what is true before the first edit. In wfactory 1's transcripts that was a median 38% of a session's calls.
+- **The same correction keeps being given**, to one session after another.
+- **Sessions say done on work that is not.**
+- **Sessions get in each other's way**: two work one issue, or their builds take the machine's memory together.
+
+What it costs: a Rust crate in the repo that the repo then owns, a Rust toolchain wherever it is built, and Linux with a systemd user session. Steps 1 and 2 below are the small part, one crate that serves tools, and a repo can stop there. Programs, checks and lanes are code to maintain, and a check that fails good work will hold the lanes up. Leave it out where no command can judge the work, or where there are too few sessions for anything to recur.
+
 ## Starting a harness
 
 The harness serves sessions before it runs any. Steps 1 and 2 need no lanes and no units: they improve the sessions the owner already runs.
 
-1. **Mine.** Rank what past sessions in the repo spend their calls on: the commands, inline scripts and file reads that recur, and how many calls come before the first edit. Rank by distinct sessions, then by calls, since one looping session inflates a count. Before a factory exists the source is the agent's own transcripts (Claude Code keeps them under `~/.claude/projects/`), read by hand; once it runs, `<factory> report tools` reads the factory's log. Done when every recurring item is listed with its session count.
+1. **Mine.** Rank what past sessions in the repo spend their calls on: the commands, inline scripts and file reads that recur, and how many calls come before the first edit. Once a factory runs, `<factory> report tools` reads this from its log. Before that, read the agent's own transcripts with a throwaway script:
+   - Claude Code keeps one JSONL file per session under `~/.claude/projects/`, in a folder named after the directory the session ran in, with each `/` and `.` written as `-`. A worktree of the repo has a folder of its own.
+   - A tool call is an item of `type` `tool_use` in the `message.content` of a line whose `type` is `assistant`. Its `name` is the tool and its `input` the arguments: `command` for Bash, `file_path` for Read.
+   - Count per session: Bash commands by shape (the program, its first plain word and its flags, with paths and literals as placeholders), inline scripts (`python -c`, a heredoc), files read, and the calls before the first Edit or Write.
+   - Rank each list by distinct sessions, then by calls: one looping session inflates a count, and many sessions needing the same thing is what a tool saves.
+
+   Done when every item that recurs across sessions is listed with its session count.
 2. **Put each one where sessions meet it.** Create the factory crate, run its `install` and `mcp --install` so every session in the repo starts its server, and give each mined item a home:
    - a lookup → a tool (`Factory::tool`), `ToolFn::Anywhere` when it needs no unit, so an owner's session has it too;
    - something every session of a kind reads first → `cx.gather` and `Ask::read_first`;
@@ -53,7 +72,7 @@ An owner's session should get what a lane's does. Today it does not, in these wa
 
 - **No checks without a unit.** `run_check` works only after `take`. A session making a change outside any unit can run the factory's commands only as owner jobs, which give output but no verdict and reuse no earlier pass.
 - **Its calls mostly go unlogged.** A lane's session has every tool call logged as it runs. An owner's has them copied only when it is a T3 Code thread that took a unit, at submit. A plain Claude Code session, and any session that took no unit, leaves nothing for `report tools`.
-- **Nothing mines transcripts.** Step 1 above has no command before a factory has a log of its own.
+- **Mining is by hand at first.** Before a factory has a log of its own, step 1 is a script the agent writes each time.
 - **No waits.** A lane's session can submit `waits` on a job and be continued when it ends. An owner's jobs stop at its submit or its end, and are out of reach once its server is replaced.
 - **No limits or pauses.** A lane's session has a time limit, is stopped after long silence, and is held back when the plan's usage runs low. An owner's has none of these.
 
