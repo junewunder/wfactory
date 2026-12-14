@@ -106,3 +106,46 @@ fn a_session_that_cannot_do_the_unit_leaves_its_tree_alone() {
         "?? scratch.txt"
     );
 }
+
+fn ended(handover: &lane::Handover, how: &str) {
+    handover.set(Handing::Ended {
+        unit: tracker::UnitId(1),
+        attempt: 1,
+        how: how.to_owned(),
+        heard: false,
+    });
+}
+
+#[test]
+fn a_units_ending_is_heard_once_whether_it_came_before_or_while_the_session_asked() {
+    let wait = std::time::Duration::from_secs(60);
+    let before = lane::Handover::new();
+    ended(&before, "handed back");
+    assert_eq!(before.unheard_ending(wait).as_deref(), Some("handed back"));
+    assert_eq!(before.unheard_ending(wait), None);
+    let during = std::sync::Arc::new(lane::Handover::new());
+    during.set(Handing::Running {
+        unit: tracker::UnitId(1),
+        attempt: 1,
+    });
+    let program = {
+        let during = during.clone();
+        std::thread::spawn(move || ended(&during, "handed back"))
+    };
+    assert_eq!(during.unheard_ending(wait).as_deref(), Some("handed back"));
+    program.join().unwrap();
+    assert_eq!(during.unheard_ending(wait), None);
+    let heard_by_progress = lane::Handover::new();
+    ended(&heard_by_progress, "landed");
+    assert_eq!(
+        heard_by_progress
+            .hear_ending(tracker::UnitId(1), 1)
+            .as_deref(),
+        Some("landed")
+    );
+    assert_eq!(heard_by_progress.unheard_ending(wait), None);
+    assert_eq!(
+        lane::Handover::new().unheard_ending(std::time::Duration::ZERO),
+        None
+    );
+}

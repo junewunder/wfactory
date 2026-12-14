@@ -971,6 +971,7 @@ impl Factory {
                             "{}. This session holds no unit now: call take with a unit to work another.",
                             SettledLine::from(&settled).human()
                         ),
+                        heard: false,
                     });
                 }
             })
