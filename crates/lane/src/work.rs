@@ -18,7 +18,7 @@ use crate::session::left_work_message;
 use crate::session_build::{SessionBuildTag, session_build_place_of};
 use crate::session_jobs::kept_by_waits_anywhere;
 use crate::start::{stop_started_jobs_past_their_limit, stopped_unless_moved_on};
-use crate::take::{LaneKind, Take, TakeFailed, Took};
+use crate::take::{LaneKind, Take, TakeFailed, Took, queued_count};
 use crate::tools::{SESSION_ENDED, session_place_of};
 use crate::usage::{Pause, USAGE_RECHECK, read_usage};
 use crate::workspace::{hold_trees, holders, is_work_tree_root, remove_work_tree};
@@ -642,6 +642,7 @@ pub fn work(setup: &mut Setup<'_>, programs: &Programs, mode: Mode) -> Result<Ve
     let mut asked_before_stopping = false;
     let mut worked_when_asked = 0;
     let mut passed_over = PassedOver::default();
+    let mut quiet_until: Option<Timestamp> = None;
     loop {
         if settled.len() != worked_when_asked {
             asked_before_stopping = false;
@@ -721,18 +722,30 @@ pub fn work(setup: &mut Setup<'_>, programs: &Programs, mode: Mode) -> Result<Ve
             Some(run) => too_long_kinds(setup, programs, run, now)?,
             None => Vec::new(),
         };
-        let (claimed, held_elsewhere_until) = take_next(setup, too_long, now, &mut passed_over)?;
-        let idle_for = |idle: SignedDuration| match held_elsewhere_until {
-            Some(until) => {
-                tracing::info!(
+        let claimed = match quiet_until.filter(|until| *until > now) {
+            Some(until) if queued_count(setup.store)? == 0 => {
+                tracing::debug!(
                     name: "lane.every_listed_issue_held_elsewhere",
                     holder = setup.settings.holder,
                     until = %until,
                     "lane.every_listed_issue_held_elsewhere"
                 );
-                until.duration_since(now).max(idle)
+                Err(Wait::Empty)
             }
-            None => idle,
+            _ => {
+                let (claimed, held_elsewhere_until) =
+                    take_next(setup, too_long, now, &mut passed_over)?;
+                if let Some(until) = held_elsewhere_until {
+                    tracing::info!(
+                        name: "lane.every_listed_issue_held_elsewhere",
+                        holder = setup.settings.holder,
+                        until = %until,
+                        "lane.every_listed_issue_held_elsewhere"
+                    );
+                }
+                quiet_until = held_elsewhere_until;
+                claimed
+            }
         };
         match (claimed, mode) {
             (Ok(claim), Mode::Once) => {
@@ -741,7 +754,7 @@ pub fn work(setup: &mut Setup<'_>, programs: &Programs, mode: Mode) -> Result<Ve
             }
             (Ok(claim), _) => settled.push(work_one(setup, programs, &claim)),
             (Err(Wait::Empty), Mode::Once | Mode::UntilEmpty) => return Ok(settled),
-            (Err(Wait::Empty), Mode::Forever { idle }) => setup.clock.sleep(idle_for(idle)),
+            (Err(Wait::Empty), Mode::Forever { idle }) => setup.clock.sleep(idle),
             (Err(Wait::QueueFull), Mode::Forever { idle }) => {
                 tracing::info!(name: "lane.queue_full", holder = setup.settings.holder, "lane.queue_full");
                 poll_after(setup, idle);
@@ -799,7 +812,7 @@ pub fn work(setup: &mut Setup<'_>, programs: &Programs, mode: Mode) -> Result<Ve
                     queued,
                     "lane.only_other_labels"
                 );
-                setup.clock.sleep(idle_for(idle));
+                setup.clock.sleep(idle);
             }
             (Err(wait @ Wait::Waiting { moving: 0, .. }), Mode::Once | Mode::UntilEmpty) => {
                 tracing::info!(
@@ -820,7 +833,7 @@ pub fn work(setup: &mut Setup<'_>, programs: &Programs, mode: Mode) -> Result<Ve
             }
             (Err(wait @ Wait::NothingFits { .. }), Mode::Forever { idle }) => {
                 tracing::info!(name: "lane.nothing_fits", holder = setup.settings.holder, waits = %wait, "lane.nothing_fits");
-                setup.clock.sleep(idle_for(idle));
+                setup.clock.sleep(idle);
             }
             (Err(wait @ Wait::NothingFits { .. }), Mode::Once | Mode::UntilEmpty) => {
                 tracing::info!(name: "lane.nothing_fits", holder = setup.settings.holder, waits = %wait, "lane.nothing_fits");
@@ -867,7 +880,10 @@ fn take_next(
     let span = tracing::info_span!("take", kind = kind.name(), holder = setup.settings.holder);
     let _entered = span.enter();
     let took = kind.take(&mut take);
-    let held_elsewhere_until = take.listed().every_one_held_elsewhere_until();
+    let held_elsewhere_until = match &took {
+        Ok(Took::Nothing(_)) => take.listed().every_one_held_elsewhere_until(),
+        _ => None,
+    };
     let claimed = match took {
         Ok(Took::Claimed(claim)) => Ok(*claim),
         Ok(Took::Nothing(wait)) => Err(wait),

@@ -92,8 +92,7 @@ pub use crate::git::ToolError;
 pub use crate::hand_off::HandedOff;
 pub use crate::issues::{
     Assignee, GITHUB_KEY_PREFIX, HELD_ELSEWHERE_RELOOK, ISSUE_COMMAND_LIMIT, ISSUE_FIELDS,
-    ISSUE_LIST_LIMIT, Issue, IssueLabel, IssueRef, Issues, Listed, PassedOver, issue_in_output,
-    issue_key, parse_issue,
+    ISSUE_LIST_LIMIT, Issue, IssueLabel, IssueRef, Issues, issue_in_output, issue_key, parse_issue,
 };
 pub use crate::journal::BUILD_NOT_NAMED;
 pub use crate::keeper::{

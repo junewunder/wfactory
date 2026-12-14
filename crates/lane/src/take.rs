@@ -117,7 +117,7 @@ impl<'a> Take<'a> {
     }
 
     pub(crate) fn passed_over_as_held_elsewhere(&mut self, key: &str) -> Option<Timestamp> {
-        if self.only_key.is_some() {
+        if self.by_key() {
             return None;
         }
         let now = self.now;
@@ -126,7 +126,7 @@ impl<'a> Take<'a> {
             .map(|passed_over| passed_over.held_elsewhere(key, now))
     }
 
-    pub fn listed(&self) -> Listed {
+    pub(crate) fn listed(&self) -> Listed {
         self.listed
     }
 
@@ -176,6 +176,7 @@ impl<'a> Take<'a> {
             .into_iter()
             .filter(|candidate| self.only_key.is_none_or(|key| candidate.key == key))
             .collect();
+        self.listed.other += u32::try_from(candidates.len()).unwrap_or(u32::MAX);
         let (holder, ttl, now) = (self.holder, self.ttl, self.now);
         self.tracker()
             .claim_outside(holder, ttl, now, &candidates)
@@ -228,7 +229,7 @@ impl<'a> Take<'a> {
     }
 }
 
-fn queued_count(store: &Store) -> Result<u32, tracker::Error> {
+pub(crate) fn queued_count(store: &Store) -> Result<u32, tracker::Error> {
     let queued: i64 = store.sql()?.query_row(
         "SELECT count(*) FROM unit WHERE state = 'queued'",
         [],

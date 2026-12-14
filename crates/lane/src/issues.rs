@@ -18,12 +18,12 @@ pub const ISSUE_COMMAND_LIMIT: SignedDuration = SignedDuration::from_secs(120);
 pub const HELD_ELSEWHERE_RELOOK: SignedDuration = SignedDuration::from_mins(5);
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct PassedOver {
+pub(crate) struct PassedOver {
     held_elsewhere_until: BTreeMap<String, Timestamp>,
 }
 
 impl PassedOver {
-    pub fn held_elsewhere_until(&self, key: &str, now: Timestamp) -> Option<Timestamp> {
+    pub(crate) fn held_elsewhere_until(&self, key: &str, now: Timestamp) -> Option<Timestamp> {
         self.held_elsewhere_until
             .get(key)
             .copied()
@@ -38,14 +38,14 @@ impl PassedOver {
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub struct Listed {
-    pub held_elsewhere: u32,
-    pub other: u32,
-    pub first_relook: Option<Timestamp>,
+pub(crate) struct Listed {
+    pub(crate) held_elsewhere: u32,
+    pub(crate) other: u32,
+    pub(crate) first_relook: Option<Timestamp>,
 }
 
 impl Listed {
-    pub fn every_one_held_elsewhere_until(&self) -> Option<Timestamp> {
+    pub(crate) fn every_one_held_elsewhere_until(&self) -> Option<Timestamp> {
         (self.held_elsewhere > 0 && self.other == 0)
             .then_some(self.first_relook)
             .flatten()
