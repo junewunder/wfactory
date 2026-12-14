@@ -37,7 +37,11 @@ fn the_shim_runs_cargo_on_the_manifest_of_the_checkout_it_is_run_in() {
     let dir = tempfile::tempdir().unwrap();
     let bin = dir.path().join("bin");
     std::fs::create_dir_all(&bin).unwrap();
-    std::fs::write(bin.join("cargo"), "#!/bin/sh\nprintf '%s\\n' \"$@\"\n").unwrap();
+    std::fs::write(
+        bin.join("cargo"),
+        "#!/bin/sh\nprintf '%s\\n' \"$@\" \"built from $WF_BUILT_FROM\"\n",
+    )
+    .unwrap();
     super::set_executable(&bin.join("cargo")).unwrap();
     let installed = gbaa().install_shim(&bin, None).unwrap();
     assert!(installed.changed);
@@ -60,7 +64,8 @@ fn the_shim_runs_cargo_on_the_manifest_of_the_checkout_it_is_run_in() {
     assert_eq!(
         String::from_utf8(ran.stdout).unwrap(),
         format!(
-            "run\n-q\n--release\n--manifest-path\n{}/harness/Cargo.toml\n--bin\ngbaa-factory\n--\nlane\n--name\na b\n",
+            "run\n-q\n--release\n--manifest-path\n{}/harness/Cargo.toml\n--bin\ngbaa-factory\n--\nlane\n--name\na b\nbuilt from {}\n",
+            top.display(),
             top.display()
         )
     );
@@ -254,12 +259,35 @@ fn a_directory_on_the_path_by_another_spelling_counts_as_on_it() {
 }
 
 #[test]
-fn up_refuses_a_build_from_a_worktree_but_not_from_main_or_elsewhere() {
+fn up_refuses_a_build_the_shim_made_in_a_worktree_wherever_its_target_directory_is() {
+    let main = Path::new("/repo");
+    let tree = Path::new("/trees/t1");
+    let shared = Path::new("/home/x/.cache/target/release/gbaa-factory");
+    let refused = a_worktrees_build(shared, Some(tree), Some(tree), main).unwrap();
+    assert!(
+        refused.contains("built from the checkout /trees/t1, not the main checkout /repo")
+            && refused.contains("run up from the main checkout /repo"),
+        "{refused}"
+    );
+    assert!(a_worktrees_build(shared, Some(tree), Some(main), main).is_some());
+    assert_eq!(
+        a_worktrees_build(shared, Some(main), Some(main), main),
+        None
+    );
+    assert_eq!(
+        a_worktrees_build(shared, Some(main), Some(tree), main),
+        None
+    );
+}
+
+#[test]
+fn up_run_without_the_shim_refuses_a_build_under_a_worktree_but_not_from_main_or_elsewhere() {
     let main = Path::new("/repo");
     let tree = Path::new("/trees/t1");
     let refused = a_worktrees_build(
         Path::new("/trees/t1/target/release/gbaa-factory"),
-        tree,
+        None,
+        Some(tree),
         main,
     )
     .unwrap();
@@ -268,11 +296,25 @@ fn up_refuses_a_build_from_a_worktree_but_not_from_main_or_elsewhere() {
         "{refused}"
     );
     assert_eq!(
-        a_worktrees_build(Path::new("/repo/target/release/gbaa-factory"), main, main),
+        a_worktrees_build(
+            Path::new("/repo/target/release/gbaa-factory"),
+            None,
+            Some(main),
+            main
+        ),
         None
     );
     assert_eq!(
-        a_worktrees_build(Path::new("/home/x/.cargo/bin/gbaa-factory"), tree, main),
+        a_worktrees_build(
+            Path::new("/home/x/.cargo/bin/gbaa-factory"),
+            None,
+            Some(tree),
+            main
+        ),
+        None
+    );
+    assert_eq!(
+        a_worktrees_build(Path::new("/trees/t1/target/gbaa"), None, None, main),
         None
     );
 }

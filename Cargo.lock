@@ -1242,6 +1242,7 @@ dependencies = [
  "store",
  "strum",
  "tempfile",
+ "thiserror",
  "tracing",
  "tracing-subscriber",
  "tracker",

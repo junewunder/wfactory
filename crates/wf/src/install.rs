@@ -72,6 +72,7 @@ impl Install {
              echo \"{name}: run it inside a checkout of the factory's repo, main or a worktree: $top has no {manifest}\" >&2\n  \
              exit 1\n\
              }}\n\
+             export {BUILT_FROM_ENV}=\"$top\"\n\
              exec cargo run -q --release --manifest-path \"$top/{manifest}\" --bin {bin} -- \"$@\"\n"
         )
     }
@@ -226,15 +227,28 @@ impl Install {
     }
 }
 
-pub fn a_worktrees_build(exe: &Path, top: &Path, main: &Path) -> Option<String> {
-    (top != main && exe.starts_with(top)).then(|| {
+pub const BUILT_FROM_ENV: &str = "WF_BUILT_FROM";
+
+pub fn a_worktrees_build(
+    exe: &Path,
+    built_from: Option<&Path>,
+    top: Option<&Path>,
+    main: &Path,
+) -> Option<String> {
+    let refusal = |checkout: &Path| {
         format!(
-            "{} was built in the worktree {}, and the lanes would keep running that build after the worktree is gone: run up from the main checkout {}, where the factory's command builds main's factory",
+            "{} was built from the checkout {}, not the main checkout {}, and the lanes would keep running that build after the worktree is gone: run up from the main checkout {}, where the factory's command builds main's factory",
             exe.display(),
-            top.display(),
+            checkout.display(),
+            main.display(),
             main.display()
         )
-    })
+    };
+    match (built_from, top) {
+        (Some(checkout), _) if !same_dir(checkout, main) => Some(refusal(checkout)),
+        (None, Some(top)) if !same_dir(top, main) && exe.starts_with(top) => Some(refusal(top)),
+        _ => None,
+    }
 }
 
 fn same_dir(entry: &Path, dir: &Path) -> bool {
