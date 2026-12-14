@@ -928,12 +928,7 @@ impl Cx<'_> {
             let wait = tracker::BuildWait {
                 unit: self.unit.id,
                 attempt: self.attempt,
-                why: format!(
-                    "the build {} under key {} is being built by {}",
-                    build.name,
-                    &key[..12],
-                    crate::session_build::builder_job(job.as_ref().map(|job| job.id))
-                ),
+                why: waits_for_builder(&build.name, key, job.as_ref().map(|job| job.id)),
             };
             let clock = self.clock;
             match tracker::LaneWaits::new(self.store).waits_for_build(
@@ -987,6 +982,14 @@ impl Cx<'_> {
             "build.ended"
         );
     }
+}
+
+pub fn waits_for_builder(build: &str, key: &str, job: Option<jobs::JobId>) -> String {
+    format!(
+        "the build {build} under key {} is being built by {}",
+        &key[..12],
+        crate::session_build::builder_job(job)
+    )
 }
 
 fn nothing_kept(build: &Build) -> Judged {

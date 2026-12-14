@@ -419,7 +419,7 @@ pub fn two_builds_at_work(
     began_by: &str,
 ) -> String {
     format!(
-        "build {build} handed unit {unit} back at attempt {before} for another build's journal, and attempt {attempt} came back to it with steps begun by {began_by}: lanes on two builds are working this store. Start every lane from one build, then requeue the unit"
+        "wf build {build} handed unit {unit} back at attempt {before} for another wf build's journal, and attempt {attempt} came back to it with steps begun by {began_by}: lanes on two wf builds are working this store. Start every lane from one wf build, then requeue the unit"
     )
 }
 
@@ -634,14 +634,14 @@ mod tests {
             (
                 Err(Stop::FromAnotherBuild {
                     seq: 1,
-                    began_by: text("build 000000000000"),
+                    began_by: text("wf build 000000000000"),
                     build: os::Build::of(b"next"),
                     journal: text("session {}"),
                     program: text("check {}"),
                 }),
                 Settle::Release {
                     reason: format!(
-                        "step 1 was begun by build 000000000000 and does not replay on build {}, so it is handed back without counting: the journal has session {{}}, this build asks for check {{}}",
+                        "step 1 was begun by wf build 000000000000 and does not replay on wf build {}, so it is handed back without counting: the journal has session {{}}, this wf build asks for check {{}}",
                         os::Build::of(b"next")
                     ),
                 },

@@ -2039,7 +2039,7 @@ mod tests {
         assert_eq!(
             kept,
             (1, None),
-            "a step from before builds were named names none"
+            "a step from before wf builds were named names none"
         );
         let build = "ab".repeat(32);
         conn.execute(
@@ -2261,7 +2261,7 @@ mod tests {
         assert_eq!(
             kept,
             (2, None, None),
-            "a run from before builds were named names none, so the first keeper moves everything once"
+            "a run from before wf builds were named names none, so the first keeper moves everything once"
         );
         let build = "ab".repeat(32);
         for malformed in [
@@ -2286,7 +2286,7 @@ mod tests {
         conn.execute("UPDATE run SET ended_at = 13", []).unwrap();
         assert!(
             refused(&conn, &format!("UPDATE run SET build = '{build}'")).contains("start another"),
-            "a closed run keeps the build it ended on"
+            "a closed run keeps the wf build it ended on"
         );
     }
 

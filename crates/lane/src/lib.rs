@@ -61,7 +61,7 @@ pub use crate::ask_owner::{
 };
 pub use crate::build::{
     BUILD_STEP, BUILDER_LOST, Build, Built, BuiltEntry, CAME_BACK_UNDER_ANOTHER_KEY, Keeps,
-    PLACE_STEP, Placed, TREE_REMADE,
+    PLACE_STEP, Placed, TREE_REMADE, waits_for_builder,
 };
 pub use crate::check::{
     Check, Checked, Findings, Judged, MAY_CHANGE_CHECK, MayChange, NO_CHECKS, NOT_AT_CANDIDATE,
@@ -324,7 +324,7 @@ pub enum Stop {
         program: String,
     },
     #[error(
-        "step {seq} was begun by {began_by} and does not replay on build {build}, so it is handed back without counting: the journal has {journal}, this build asks for {program}"
+        "step {seq} was begun by {began_by} and does not replay on wf build {build}, so it is handed back without counting: the journal has {journal}, this wf build asks for {program}"
     )]
     FromAnotherBuild {
         seq: u32,

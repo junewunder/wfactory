@@ -745,7 +745,7 @@ mod tests {
 
     use crate::{On, QuestionId, QuestionRef, UnitId};
 
-    const WAIT_INPUT_PINNED: &str = "the wait step's journaled input changed shape, and a waiting unit's row is read by every lane's resume before any replay, so a row this build cannot read stops resume for every lane until it is gone: keep old rows readable, with a serde alias for a renamed field and a default for a new one, and leave a new field out at its default with skip_serializing_if";
+    const WAIT_INPUT_PINNED: &str = "the wait step's journaled input changed shape, and a waiting unit's row is read by every lane's resume before any replay, so a row this wf build cannot read stops resume for every lane until it is gone: keep old rows readable, with a serde alias for a renamed field and a default for a new one, and leave a new field out at its default with skip_serializing_if";
 
     #[test]
     fn a_wait_on_one_of_each_thing_is_journaled_as_pinned_and_read_back() {

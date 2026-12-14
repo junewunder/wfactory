@@ -1444,7 +1444,7 @@ mod tests {
     fn an_owners_session_whose_unit_another_build_handed_back_hears_why_at_its_next_call() {
         let stop = || lane::Stop::FromAnotherBuild {
             seq: 1,
-            began_by: format!("build {}", os::Build::of(b"before")),
+            began_by: format!("wf build {}", os::Build::of(b"before")),
             build: os::Build::of(b"after"),
             journal: String::from("session {}"),
             program: String::from("session {\"prompt\":\"new\"}"),

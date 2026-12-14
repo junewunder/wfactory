@@ -513,7 +513,7 @@ fn up_from_a_newly_installed_build_moves_a_lane_and_its_session_runs_on_as_the_s
     let kept = Kept::installed(&["slugify"]);
     let first = kept.json(&["up", "--lanes", "1"]);
     until(&kept, "the session starts", || kept.started("slugify"));
-    until(&kept, "the keeper names its build on the run", || {
+    until(&kept, "the keeper names its wf build on the run", || {
         kept.run_build() == first["build"]
     });
     let held = kept.lane("lane-1");
@@ -526,7 +526,7 @@ fn up_from_a_newly_installed_build_moves_a_lane_and_its_session_runs_on_as_the_s
     assert_ne!(apart["installed"], first["build"], "{apart}");
     let human = String::from_utf8(kept.toy(&["status"]).output().unwrap().stdout).unwrap();
     assert!(
-        human.starts_with("the installed build ") && human.contains("up moves them onto it"),
+        human.starts_with("the installed wf build ") && human.contains("up moves them onto it"),
         "{human}"
     );
     let moved = kept.json(&["up", "--lanes", "1"]);
@@ -537,12 +537,12 @@ fn up_from_a_newly_installed_build_moves_a_lane_and_its_session_runs_on_as_the_s
     );
     until(
         &kept,
-        "the keeper moves the run onto the installed build",
+        "the keeper moves the run onto the installed wf build",
         || kept.run_build() == apart["installed"],
     );
     until(
         &kept,
-        "lane-1 is started again from the installed build",
+        "lane-1 is started again from the installed wf build",
         || {
             let line = kept.lane("lane-1");
             running(&line) && job_of(&line) != job_of(&held)
@@ -578,7 +578,7 @@ fn a_lane_that_dies_after_an_install_ends_its_keeper_and_the_keeper_after_it_mov
     let kept = Kept::installed(&["slugify"]);
     let first = kept.json(&["up", "--lanes", "1"]);
     until(&kept, "the session starts", || kept.started("slugify"));
-    until(&kept, "the keeper names its build on the run", || {
+    until(&kept, "the keeper names its wf build on the run", || {
         kept.run_build() == first["build"]
     });
     let held = kept.lane("lane-1");
@@ -601,7 +601,7 @@ fn a_lane_that_dies_after_an_install_ends_its_keeper_and_the_keeper_after_it_mov
     assert_eq!(
         kept.sql("SELECT count(*) FROM job WHERE tag LIKE 'run%.m1.n%'"),
         2,
-        "the keeper on the old build started nothing"
+        "the keeper on the old wf build started nothing"
     );
     kept.release();
     until(&kept, "the unit lands", || kept.unit(1)["state"] == "done");

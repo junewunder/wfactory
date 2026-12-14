@@ -408,7 +408,7 @@ fn an_owners_session_whose_store_moved_refuses_the_call_names_the_jobs_it_leaves
     let (refused, text) = mcp.call("job", json!({"id": slow, "wait_seconds": 0}));
     assert!(refused, "{text}");
     assert!(
-        text.starts_with("Nothing was done: this factory moved to a newer build"),
+        text.starts_with("Nothing was done: this factory moved to a newer wf build"),
         "{text}"
     );
     assert!(

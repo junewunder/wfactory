@@ -1235,7 +1235,7 @@ fn a_lane_whose_store_moved_mid_session_ends_with_75_and_leaves_the_session_and_
     assert!(
         said.contains("store.moved")
             && said.contains(&format!(
-                "moved to schema version {} under this process, whose build understands {version}",
+                "moved to schema version {} under this process, whose wf build understands {version}",
                 version + 1
             )),
         "{said}"

@@ -731,7 +731,7 @@ fn an_owners_session_whose_unit_another_build_began_hears_at_its_next_take_that_
         "{picked_up}"
     );
     assert!(
-        picked_up.contains(&format!("was begun by build {}", &older[..12])),
+        picked_up.contains(&format!("was begun by wf build {}", &older[..12])),
         "{picked_up}"
     );
     assert!(

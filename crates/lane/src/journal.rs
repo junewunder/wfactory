@@ -32,13 +32,13 @@ struct Row {
 impl Row {
     fn began_by(&self) -> String {
         match self.build.as_deref().and_then(os::Build::parse) {
-            Some(build) => format!("build {build}"),
+            Some(build) => format!("wf build {build}"),
             None => String::from(BUILD_NOT_NAMED),
         }
     }
 }
 
-pub const BUILD_NOT_NAMED: &str = "a build from before steps named the build that began them";
+pub const BUILD_NOT_NAMED: &str = "a wf build from before steps named the wf build that began them";
 
 #[derive(Debug, Clone)]
 pub(crate) struct HandedBack {
@@ -448,7 +448,7 @@ fn refuse_unless_live(
 }
 
 #[cfg(test)]
-pub(crate) const INPUT_PINNED: &str = "a long step's journaled input changed for an ask with nothing optional set, so at the next rollout every attempt in flight at this step is handed back by the build after it: leave a new field out when it has its default, with skip_serializing_if, so those attempts replay; or, if the change is meant, update the pinned text and know that the rollout hands back what is in flight";
+pub(crate) const INPUT_PINNED: &str = "a long step's journaled input changed for an ask with nothing optional set, so at the next rollout every attempt in flight at this step is handed back by the wf build after it: leave a new field out when it has its default, with skip_serializing_if, so those attempts replay; or, if the change is meant, update the pinned text and know that the rollout hands back what is in flight";
 
 #[cfg(test)]
 mod tests {

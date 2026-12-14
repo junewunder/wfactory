@@ -46,7 +46,7 @@ impl std::fmt::Display for Moved {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(
             f,
-            "the state database moved to schema version {} under this process, whose build understands {}: a newer build is in use and picks up what this process held",
+            "the state database moved to schema version {} under this process, whose wf build understands {}: a newer wf build is in use and picks up what this process held",
             self.found, self.understood
         )
     }
@@ -63,7 +63,7 @@ pub fn before_a_moved_store_ends(hook: fn()) {
 impl Moved {
     pub fn log_the_end(self) {
         let why = format!(
-            "{self}; this process ends with status {MOVED_EXIT} and is started again from the installed build"
+            "{self}; this process ends with status {MOVED_EXIT} and is started again from the installed wf build"
         );
         tracing::error!(
             name: "store.moved",

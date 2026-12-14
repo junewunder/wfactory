@@ -472,13 +472,13 @@ fn status_leads_with_the_installed_build_while_the_run_is_on_another() {
     };
     assert!(
         !shown(&mut store, Some(&first)).0,
-        "with no run, no fleet runs a build"
+        "with no run, no fleet runs a wf build"
     );
     let run = up(&mut store, 0);
     let (apart, text) = shown(&mut store, Some(&first));
     assert!(
         !apart && text.starts_with("nothing waits on the owner"),
-        "a run that names no build is about to get one from its keeper, and may have no lane running: {text}"
+        "a run that names no wf build is about to get one from its keeper, and may have no lane running: {text}"
     );
     let run = Runs::new(&mut store)
         .move_to_build(&run, &first, || at(1))
@@ -487,7 +487,7 @@ fn status_leads_with_the_installed_build_while_the_run_is_on_another() {
     assert!(apart);
     assert!(
         text.starts_with(&format!(
-            "the installed build {next} is not the run's: lanes and lander still run build {first}; up moves them onto it, and sessions keep running\n"
+            "the installed wf build {next} is not the run's: lanes and lander still run wf build {first}; up moves them onto it, and sessions keep running\n"
         )),
         "{text}"
     );
@@ -495,12 +495,12 @@ fn status_leads_with_the_installed_build_while_the_run_is_on_another() {
     let (apart, text) = shown(&mut store, None);
     assert!(
         !apart && text.starts_with("nothing waits on the owner"),
-        "a status that cannot read its own build leaves the line out: {text}"
+        "a status that cannot read its own wf build leaves the line out: {text}"
     );
     let (apart, text) = shown(&mut store, Some(&first));
     assert!(
         !apart && text.starts_with("nothing waits on the owner"),
-        "the run's own build: {text}"
+        "the run's own wf build: {text}"
     );
     Runs::new(&mut store)
         .move_to_build(&run, &next, || at(2))
@@ -544,6 +544,61 @@ fn a_lane_waiting_for_another_steps_build_is_shown_with_its_unit_and_why() {
             && text.contains("\"use the build\" at attempt 1: the build out under key 0123456789ab is being built by job 4"),
         "{text}"
     );
+}
+
+#[test]
+fn status_calls_the_binary_a_wf_build_and_names_a_kept_build() {
+    let db = Db::new();
+    let mut store = db.store();
+    let (first, next) = (os::Build::of(b"first"), os::Build::of(b"next"));
+    let run = up(&mut store, 0);
+    Runs::new(&mut store)
+        .move_to_build(&run, &first, || at(1))
+        .unwrap();
+    let building = add(&mut store, "use the kept output", &[], 1);
+    let claimed = claim(&mut store, 1);
+    let key = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+    LaneWaits::new(&mut store)
+        .waits_for_build(
+            "lane-1",
+            &BuildWait {
+                unit: building,
+                attempt: claimed.attempt,
+                why: lane::waits_for_builder("out", key, Some(jobs::JobId(4))),
+            },
+            || at(2),
+        )
+        .unwrap();
+    let shown = status(
+        &mut store,
+        &os::Scripted::new(),
+        at(3),
+        None,
+        &NO_SCOPES,
+        Some(&next),
+    )
+    .unwrap();
+    let text = crate::output::Render::human(&shown);
+    let binary = format!(
+        "the installed wf build {next} is not the run's: lanes and lander still run wf build {first};"
+    );
+    let kept = "\"use the kept output\" at attempt 1: the build out under key 0123456789ab is being built by job 4";
+    assert!(
+        text.starts_with(&binary),
+        "the installed binary is a wf build in status, so it is never read as a kept build: say \"wf build\" where a message means the binary, in\n{text}"
+    );
+    assert!(
+        text.contains(kept),
+        "a kept build is named in status, so it is never read as the binary: say \"the build <name>\" where a message means a kept build, in\n{text}"
+    );
+    for line in text.lines() {
+        assert!(
+            !line.contains(" build ")
+                || line.contains("wf build")
+                || line.contains("the build out"),
+            "every build status speaks of is a wf build or a named kept build: {line:?}"
+        );
+    }
 }
 
 #[test]

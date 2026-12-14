@@ -756,59 +756,59 @@ Where a bound path and a hidden one meet, the bind wins, so seeing `~/` showed t
 
 ## A process whose store moved under it ends at its next touch of it
 
-The schema version was checked once, at open, so after a new build migrated `state.db` every older lane, lander, keeper and server went on with old SQL. Now `change()` reads the version inside its transaction and `sql()` before handing out the connection, and on a mismatch the process logs both versions and exits 75, which the keeper's unit restarts and the keeper does not count as a death. An error would ask every handler between the store and `main` to be right about it; ending is the path a kill takes, which the crash tests cover. A test's store reports the move as an error instead. `process::exit` runs no destructors, so the log is flushed by a hook first.
+The schema version was checked once, at open, so after a new wf build migrated `state.db` every older lane, lander, keeper and server went on with old SQL. Now `change()` reads the version inside its transaction and `sql()` before handing out the connection, and on a mismatch the process logs both versions and exits 75, which the keeper's unit restarts and the keeper does not count as a death. An error would ask every handler between the store and `main` to be right about it; ending is the path a kill takes, which the crash tests cover. A test's store reports the move as an error instead. `process::exit` runs no destructors, so the log is flushed by a hook first.
 
-## A build with a migration cannot be taken back
+## A wf build with a migration cannot be taken back
 
-The older build refuses the store a newer one migrated. A build without one can be: its processes see the version they understand. The first build with the store's gate has none in the processes it replaces, so that once the lanes are stopped by hand before the install. An old process's log lines after the log's own schema moved are dropped, as any failed log write is.
+The older wf build refuses the store a newer one migrated. A wf build without one can be: its processes see the version they understand. The first wf build with the store's gate has none in the processes it replaces, so that once the lanes are stopped by hand before the install. An old process's log lines after the log's own schema moved are dropped, as any failed log write is.
 
 ## A session's server answers a call before it ends for a moved store
 
-Before each `tools/call` the server asks the store whether it moved, and if so refuses that call, saying nothing was done and to make it again, then exits 75. Claude Code starts a stdio server again on the next call, by path, so that call reaches the new build: on 2.1.346 a server that exits after each answer was started fresh for each of three calls, and all three succeeded. An owner's server ended this way leaves its jobs running, as a kill does. The cost: the server that replaces it has a fresh id and cannot reach them, so they end at the limit in their tag (`stop_overrun`), and its answer says so.
+Before each `tools/call` the server asks the store whether it moved, and if so refuses that call, saying nothing was done and to make it again, then exits 75. Claude Code starts a stdio server again on the next call, by path, so that call reaches the new wf build: on 2.1.346 a server that exits after each answer was started fresh for each of three calls, and all three succeeded. An owner's server ended this way leaves its jobs running, as a kill does. The cost: the server that replaces it has a fresh id and cannot reach them, so they end at the limit in their tag (`stop_overrun`), and its answer says so.
 
 ## A settle that was not written removes nothing
 
 `run()` removed the unit's work tree whenever the claim was not lost, even when the release or finish failed to write and the unit was still claimed, so a session still working in the tree lost it. The lander did the same with a landing's trees and refs while the candidate was still landing, and the landing that resumes it works in them. Both now remove only once the settle is written, whatever the store error was; tidy finds a tree left this way once the claim lapses.
 
-## A build is the hash of the running image
+## A wf build is the hash of the running image
 
-A step row names the build that began it, so a replay can tell the program's fault from a program that changed. The build is the SHA-256 of the file behind `/proc/self/exe`, which is the image that runs even after the file at its path was replaced; without `/proc`, the executable's path read once. It covers the harness, the factory's own code and every dependency, and an identical rebuild is the same build. A keeper, lane, lander, owner's server, `up` and `status` work it out once; a session's server never does. It is shown by its first 12 digits. A row from before builds were named counts as another build.
+A step row names the wf build that began it, so a replay can tell the program's fault from a program that changed. The wf build is the SHA-256 of the file behind `/proc/self/exe`, which is the image that runs even after the file at its path was replaced; without `/proc`, the executable's path read once. It covers the harness, the factory's own code and every dependency, and an identical rebuild is the same wf build. A keeper, lane, lander, owner's server, `up` and `status` work it out once; a session's server never does. It is shown by its first 12 digits. A row from before wf builds were named counts as another wf build.
 
 ## A step's input is compared for equality, and a new field is left out at its default
 
-Within a build and across builds alike. A subset rule, letting a newer build ask for keys the journal lacks, was dropped: with `skip_serializing_if` an absent key means "the default", so it could not tell an added field from a changed value. A new field left out at its default keeps the journaled JSON byte for byte, so an attempt in flight replays; a program that sets it is handed back. Tests pin the long steps' input (session, review, check, job or run) and a wait's: every lane's resume reads a waiting row before any replay, so one it cannot read stops resume until it is readable. Other changed inputs hand back the attempts at that step.
+Within a wf build and across wf builds alike. A subset rule, letting a newer wf build ask for keys the journal lacks, was dropped: with `skip_serializing_if` an absent key means "the default", so it could not tell an added field from a changed value. A new field left out at its default keeps the journaled JSON byte for byte, so an attempt in flight replays; a program that sets it is handed back. Tests pin the long steps' input (session, review, check, job or run) and a wait's: every lane's resume reads a waiting row before any replay, so one it cannot read stops resume until it is readable. Other changed inputs hand back the attempts at that step.
 
-## What another build cannot replay is handed back, not escalated
+## What another wf build cannot replay is handed back, not escalated
 
-A unit that waits meets many builds before it resumes. A row from another build whose kind differs, whose input does not match, or whose result this build cannot read ends the run with `Stop::FromAnotherBuild`, whatever the program does with it. At the settle the attempt is marked not counted, naming the build that handed it back, and the unit released; a landing is put back uncounted and its next take starts a fresh run of steps. The costs: an attempt handed back runs its session again from the kept work; a build that changes a step every program takes hands back every unit in flight or waiting at once; an edited prompt is a changed input.
+A waiting unit meets many wf builds before it resumes. A row from another wf build whose kind differs, whose input does not match, or whose result this wf build cannot read ends the run with `Stop::FromAnotherBuild`, whatever the program does. At the settle the attempt is marked not counted, naming the wf build that handed it back, and the unit released; a landing is put back uncounted and its next take starts a fresh run of steps. The costs: an attempt handed back runs its session again from the kept work; a wf build that changes a step every program takes hands back every unit in flight or waiting at once; an edited prompt is a changed input.
 
-## A build that meets a unit it handed back escalates it
+## A wf build that meets a unit it handed back escalates it
 
-With one build in charge a hand-back cannot repeat: the next attempt's rows are that build's. With lanes on two builds it can, for ever, a session each round. So a build about to hand back an attempt whose previous attempt it handed back itself escalates instead, naming both builds: another build wrote the newer attempt, which only a mixed fleet does. Two rollouts in a row hand back through different builds and are left alone. A landing cannot bounce: one lander holds a branch, a put-back's next landing is that lander's own rows, and it never replays a lane's.
+With one wf build in charge a hand-back cannot repeat: the next attempt's rows are that wf build's. With lanes on two wf builds it can, for ever, a session each round. So a wf build about to hand back an attempt whose previous attempt it handed back itself escalates instead, naming both: another wf build wrote the newer attempt, which only a mixed fleet does. Two rollouts in a row hand back through different wf builds and are left alone. A landing cannot bounce: one lander holds a branch, a put-back's next landing is that lander's own rows, and it never replays a lane's.
 
 ## A run that stops ends every job of its attempt before its tree goes
 
 `run()` stopped only jobs a program or session started, not the job of a step in flight, so a diverged session went on in a tree being committed and removed. Now a run ending in a stop other than a wait stops every job tagged with its attempt and waits; the lander does so before clearing a landing's trees and before a fresh take lands in that tree. A job that will not end changes nothing about the settle and leaves the tree; a released unit's next attempt may take that tree while the job still runs, a known gap. A run that ends with an outcome stops only started jobs: a handed-off attempt's tag is the lander's too.
 
-## A run names the build in charge, and its keeper writes it
+## A run names the wf build in charge, and its keeper writes it
 
-Every start of the fleet goes through the keeper. So a keeper that finds another build on its run, or none, writes its own and the time (`run.build`, `run.build_at`), stops each lane and lander launched before then, and starts each again. A stop is not a death, and quick deaths count from the later of the last `up` and the move. The lane that comes back holds the same name and replays what the old one held, so sessions run on. A run from before this names no build, so its first keeper moves everything once. The cost: a keeper started again after an install, by a crash, reboot or lane death, moves the fleet without `up`.
+Every start of the fleet goes through the keeper. So a keeper that finds another wf build on its run, or none, writes its own and the time (`run.build`, `run.build_at`), stops each lane and lander launched before then, and starts each again. A stop is not a death, and quick deaths count from the later of the last `up` and the move. The lane that comes back holds the same name and replays what the old one held, so sessions run on. A run from before this names no wf build, so its first keeper moves everything once. The cost: a keeper started again after an install, by a crash, reboot or lane death, moves the fleet without `up`.
 
-## `up` restarts the keeper when its build is not the run's
+## `up` restarts the keeper when its wf build is not the run's
 
-Installing a build replaces the file at the path the keeper's unit names, so the unit's text does not change, and restarting only on changed text left the keeper on its old build. `up` compares its own build with the run's and restarts the keeper when they differ; from the run's build it restarts nothing. The cost: a new build whose lanes die at start is left down after two deaths, as any lane is, and the sessions run on to their limits, watched by nobody.
+Installing a wf build replaces the file at the path the keeper's unit names, so the unit's text does not change, and restarting only on changed text left the keeper on its old wf build. `up` compares its own wf build with the run's and restarts the keeper when they differ; from the run's wf build it restarts nothing. The cost: a new wf build whose lanes die at start is left down after two deaths, as any lane is, and the sessions run on to their limits, watched by nobody.
 
-## A keeper never starts a member from another build than its own
+## A keeper never starts a member from another wf build than its own
 
-Before starting a lane or the lander the keeper hashes the file it would start. If that is not its build, another file was installed and no `up` followed, and starting it would put two builds to work on one store. The keeper ends with 75 instead; the one systemd starts in its place is the installed build, and moves the fleet. So a lane that dies after an install moves the fleet. A file installed between the hash and the start runs unhashed, until the next start or `up` corrects it. A file it cannot read leaves that member down, saying why, and the round goes on. Lanes started by hand are the owner's to keep on one build.
+Before starting a lane or the lander the keeper hashes the file it would start. If that is not its wf build, another file was installed and no `up` followed, and starting it would put two wf builds on one store. The keeper ends with 75 instead; the one systemd starts in its place is the installed wf build, and moves the fleet. So a lane that dies after an install moves the fleet. A file installed between the hash and the start runs unhashed, until the next start or `up` corrects it. A file it cannot read leaves that member down, saying why. Lanes started by hand are the owner's to keep on one wf build.
 
 ## The executable's path is read once, at the process's start
 
 On Linux, `current_exe()` after the file was replaced ends in ` (deleted)`, and an owner's session server asked at each take, so a take after an install named a `submit` that was gone. `os::executable()` reads the path once, as a command begins, and clippy refuses `current_exe` anywhere else.
 
-## Status leads with a run on another build than the installed one
+## Status leads with a run on another wf build than the installed one
 
-Between an install and the keeper moving the fleet, lanes and lander run the build before, which nothing else shows. `status` compares its own build, the installed one, with the run's, and leads with it, as with what needs the owner. A run that names no build is about to get one from its keeper, so it gets no line, and neither does a status that cannot read its own build.
+Between an install and the keeper moving the fleet, lanes and lander run the wf build before, which nothing else shows. `status` compares its own wf build, the installed one, with the run's, and leads with it, as with what needs the owner. A run that names no wf build is about to get one from its keeper, so it gets no line, and neither does a status that cannot read its own wf build.
 
 ## A build's key is a check's key and its `keeps`, under an encoding tag of its own
 
@@ -857,3 +857,7 @@ A holder's tree is made again for each run, so a build whose job ended can find 
 ## A lane waiting for another step's build writes a wait row, as one waiting for room does
 
 A lane that waits on a key another step builds holds its claim and does nothing else, which status must show or the lane looks stuck. The row is a third kind of the lane's wait, opened at its first poll and ended when the lane has the entry or claims the key, so it needs no state of its own. Its reason names the build, the key's start and the job building it. A session that waits writes none, as for room.
+
+## wf's messages call the binary a wf build, and a kept build is the only build they name
+
+Since steps named the binary that began them and lanes began keeping builds, "build" meant both in what wf says to a person: "another build" could be the binary or a kept output. Chosen by the owner: the kept build keeps the plain word, because a factory's author declares and names it, and the binary is always "wf build" in status, `up`, the keeper's reasons, tool answers, hand-backs and errors. A message about a kept build names it, "the build out", so neither reading is left to guess. Identifiers, columns and log event names keep `build` for both.
