@@ -13,8 +13,8 @@ use jobs::{
 };
 use machines::job::State;
 use os::{
-    Admission, Call, End, ForgetError, How, JobName, JobSpec, Memory, Observed, Os, Promised,
-    Scripted, StartError, Unreachable,
+    Admission, Call, Cores, End, ForgetError, How, JobName, JobSpec, Memory, Observed, Os,
+    Promised, Scripted, StartError, Unreachable,
 };
 use store::Store;
 use tracing::field::{Field, Visit};
@@ -657,6 +657,10 @@ impl Os for CrashesOnStart {
 
     fn memory_available(&self) -> Memory {
         self.0.memory_available()
+    }
+
+    fn cores(&self) -> Cores {
+        self.0.cores()
     }
 
     fn memory_held(&self, name: &JobName) -> Memory {
@@ -1410,6 +1414,10 @@ impl Os for SlowToRead {
         self.os.memory_available()
     }
 
+    fn cores(&self) -> Cores {
+        self.os.cores()
+    }
+
     fn memory_held(&self, name: &JobName) -> Memory {
         self.os.memory_held(name)
     }
@@ -1674,6 +1682,10 @@ impl Os for OneWontUnload {
 
     fn memory_available(&self) -> Memory {
         self.os.memory_available()
+    }
+
+    fn cores(&self) -> Cores {
+        self.os.cores()
     }
 
     fn memory_held(&self, name: &JobName) -> Memory {

@@ -2,6 +2,7 @@
 
 mod awake;
 mod build;
+mod cores;
 mod executable;
 mod fence;
 mod memory;
@@ -23,6 +24,7 @@ pub use crate::awake::{AWAKE_WHAT, AWAKE_WHO, Awake, stay_awake};
 pub use crate::build::{
     BUILD_HEX_DIGITS, BUILD_SHOWN_DIGITS, Build, BuildUnread, RUNNING_IMAGE, ThisBuild,
 };
+pub use crate::cores::{Cores, LOADAVG, parse_loadavg, read_cores};
 pub use crate::executable::{ExecutableUnknown, executable, read_executable_at_start};
 pub use crate::fence::{
     Host, NO_OWN_NETWORK_EXIT, OWN_NETWORK_GUARD, SHARED_MEMORY, fence_refusal, fenced_command,
@@ -45,7 +47,8 @@ pub use crate::show::{
     parse_stop_timeout,
 };
 pub use crate::systemd::{
-    DEFAULT_LIMIT, SANDBOX_PROPERTIES, SETUP_EXIT_CODES, STOP_TIMED_OUT_KILLS, Systemd, start_args,
+    DEFAULT_LIMIT, OOM_SCORE_ADJUST, SANDBOX_PROPERTIES, SETUP_EXIT_CODES, STOP_TIMED_OUT_KILLS,
+    Systemd, start_args,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -134,6 +137,7 @@ pub trait Os {
     fn forget(&self, name: &JobName, stop_timeout: Option<Duration>) -> Result<(), ForgetError>;
     fn names(&self, prefix: &str) -> Result<Vec<JobName>, Unreachable>;
     fn memory_available(&self) -> Memory;
+    fn cores(&self) -> Cores;
     fn memory_held(&self, name: &JobName) -> Memory;
     fn promised(&self) -> Result<Vec<Promised>, Unreachable>;
     fn admission(&self) -> Result<Admission, Unreachable>;

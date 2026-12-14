@@ -4,7 +4,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use crate::{
-    ADMISSION_WAIT, Admission, ForgetError, Gate, InstallError, Installed, JobName, JobSpec,
+    ADMISSION_WAIT, Admission, Cores, ForgetError, Gate, InstallError, Installed, JobName, JobSpec,
     Lingering, Memory, Observed, Os, Promised, Service, StartError, Unreachable, fence_refusal,
     systemd_unit_text,
 };
@@ -17,6 +17,7 @@ pub enum Call {
     Forget(JobName, Option<Duration>),
     Names(String),
     MemoryAvailable,
+    Cores,
     MemoryHeld(JobName),
     InstallService(Service),
     StartService { name: JobName, restart: bool },
@@ -54,6 +55,7 @@ struct Script {
     sandboxes_refused: Option<String>,
     unreachable: Option<String>,
     available: Option<Memory>,
+    cores: Option<Cores>,
     held: BTreeMap<JobName, Memory>,
     peaks: BTreeMap<JobName, u64>,
     started: BTreeMap<JobName, JobSpec>,
@@ -72,6 +74,7 @@ impl Default for Script {
             sandboxes_refused: None,
             unreachable: None,
             available: None,
+            cores: None,
             held: BTreeMap::new(),
             peaks: BTreeMap::new(),
             installed: BTreeMap::new(),
@@ -116,6 +119,10 @@ impl Scripted {
 
     pub fn set_available(&self, memory: Memory) {
         self.script().available = Some(memory);
+    }
+
+    pub fn set_cores(&self, cores: Cores) {
+        self.script().cores = Some(cores);
     }
 
     pub fn set_held(&self, name: &JobName, memory: Memory) {
@@ -276,6 +283,15 @@ impl Os for Scripted {
         }
     }
 
+    fn cores(&self) -> Cores {
+        match self.record(Call::Cores) {
+            Err(Unreachable { why }) => Cores::Unknown { why },
+            Ok(script) => script.cores.clone().unwrap_or_else(|| Cores::Unknown {
+                why: format!("{NOT_SCRIPTED} how many cores there are or how busy they are"),
+            }),
+        }
+    }
+
     fn install_service(&self, service: &Service) -> Result<Installed, InstallError> {
         let mut script = self.record(Call::InstallService(service.clone()))?;
         if service.command.is_empty() {
@@ -368,7 +384,8 @@ mod tests {
 
     use super::{Call, Scripted};
     use crate::{
-        ForgetError, JobName, JobSpec, Memory, Observed, Os, Sandbox, StartError, Unreachable,
+        Cores, ForgetError, JobName, JobSpec, Memory, Observed, Os, Sandbox, StartError,
+        Unreachable,
     };
 
     fn spec(name: &str) -> JobSpec {
@@ -458,6 +475,20 @@ mod tests {
         os.unreachable("jammed");
         assert!(matches!(os.memory_available(), Memory::Unknown { why } if why == "jammed"));
         assert!(matches!(os.memory_held(&job.name), Memory::Unknown { why } if why == "jammed"));
+    }
+
+    #[test]
+    fn cores_are_unknown_until_scripted_and_while_unreachable() {
+        let os = Scripted::new();
+        assert!(matches!(os.cores(), Cores::Unknown { .. }));
+        let busy = Cores::Known {
+            count: 24,
+            load_one_minute: 10.5,
+        };
+        os.set_cores(busy.clone());
+        assert_eq!(os.cores(), busy);
+        os.unreachable("jammed");
+        assert!(matches!(os.cores(), Cores::Unknown { why } if why == "jammed"));
     }
 
     #[test]
