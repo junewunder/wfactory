@@ -288,6 +288,7 @@ pub(crate) enum BuilderIs {
 pub(crate) fn builder_of(
     store: &mut Store,
     os: &dyn Os,
+    state_dir: &std::path::Path,
     key: &str,
     builder: i64,
     now: Timestamp,
@@ -332,13 +333,31 @@ pub(crate) fn builder_of(
         _ => {}
     }
     let units = Tracker::new(store).list(None)?;
-    Ok(
-        if open && crate::work::step_may_come_back(&units, unit, attempt) {
-            BuilderIs::Working(job)
-        } else {
-            BuilderIs::Lost
-        },
-    )
+    if !open || !crate::work::step_may_come_back(&units, unit, attempt) {
+        return Ok(BuilderIs::Lost);
+    }
+    if crate::work::live(&units, unit, attempt) || !landers_turn_left(store, state_dir, unit)? {
+        return Ok(BuilderIs::Working(job));
+    }
+    Ok(match job {
+        Some(job) => BuilderIs::Ended(job),
+        None => BuilderIs::Lost,
+    })
+}
+
+fn landers_turn_left(
+    store: &Store,
+    state_dir: &std::path::Path,
+    unit: UnitId,
+) -> Result<bool, Error> {
+    let turns: Vec<(String, Option<String>)> = store
+        .sql()?
+        .prepare("SELECT branch, lander FROM branch_turn WHERE unit = ?1")?
+        .query_map(params![unit.0], |row| Ok((row.get(0)?, row.get(1)?)))?
+        .collect::<Result<_, _>>()?;
+    Ok(turns.iter().all(|(branch, lander)| {
+        crate::lander_of::lander_seems_gone(state_dir, branch, lander.as_deref())
+    }))
 }
 
 pub(crate) struct Finishing<'a> {
@@ -881,7 +900,7 @@ impl Cx<'_> {
         waiting: &mut Waiting,
     ) -> Result<(), Stop> {
         let now = self.clock.now();
-        let job = match builder_of(self.store, self.os, key, builder, now)? {
+        let job = match builder_of(self.store, self.os, self.state_dir, key, builder, now)? {
             BuilderIs::Working(job) => job,
             BuilderIs::Ended(job) => {
                 finish_entry(

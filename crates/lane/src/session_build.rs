@@ -299,7 +299,14 @@ impl SessionScope {
                     }
                 }
                 Some((State::Building, Some(builder))) => {
-                    match builder_of(runner.store, runner.os, &key, builder, now)? {
+                    match builder_of(
+                        runner.store,
+                        runner.os,
+                        runner.state_dir,
+                        &key,
+                        builder,
+                        now,
+                    )? {
                         BuilderIs::Working(job) => {
                             if job.as_ref().is_none_or(|job| job.state.is_final()) {
                                 crate::work::expire_claims_of_gone_holders(
