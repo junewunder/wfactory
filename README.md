@@ -67,6 +67,29 @@ its own beside a shared one, and `toy up` starts a function's lander
 only while it has something to land. Every command has `--help`. Why each part is built the
 way it is lives in [`docs/decisions.md`](docs/decisions.md).
 
+## Your own factory
+
+A factory lives in the repo it works, and says where its Cargo manifest
+is, relative to the repo's top:
+
+```rust
+Factory::new("myfactory").manifest("factory/Cargo.toml")
+```
+
+Then, once, from a checkout of the repo:
+
+```bash
+cargo run --release --manifest-path factory/Cargo.toml -- install
+myfactory mcp --install   # writes the wf server into .mcp.json; commit it
+```
+
+`install` puts a shim at `~/.local/bin/myfactory` that builds and runs
+the factory from whichever checkout you stand in, main or a worktree, so
+it is never stale. `mcp --install` gives the sessions you start in the
+repo wf's tools, and `myfactory status` says when `.mcp.json` lacks them.
+The toy above is the exception: it works a repo of its own seeding, so it
+is installed with `cargo install`.
+
 ## License
 
 [MIT](LICENSE)

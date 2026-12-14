@@ -60,6 +60,7 @@ pub struct Factory {
     scopes: Vec<lane::Scope>,
     scope_of: Option<lane::ScopeOf>,
     scoped: Option<lane::Scopes>,
+    manifest: Option<String>,
 }
 
 impl Factory {
@@ -97,7 +98,31 @@ impl Factory {
             scopes: Vec::new(),
             scope_of: None,
             scoped: None,
+            manifest: None,
         }
+    }
+
+    pub fn manifest(mut self, relative_to_the_repo: &str) -> Factory {
+        self.manifest = Some(relative_to_the_repo.to_owned());
+        self
+    }
+
+    fn install(&self) -> anyhow::Result<crate::install::Install> {
+        let Some(manifest) = &self.manifest else {
+            anyhow::bail!(
+                "the factory does not say how it is built: add .manifest(path) with its Cargo.toml relative to the repo's top, such as .manifest(\"factory/Cargo.toml\")"
+            );
+        };
+        let exe = os::executable()?;
+        let bin = exe
+            .file_name()
+            .map(|name| name.to_string_lossy().into_owned())
+            .context("the factory's executable has no file name")?;
+        crate::install::Install::new(&self.name, manifest, &bin)
+    }
+
+    fn mcp_json_drift(&self, top: Option<&Path>) -> Option<crate::install::McpJsonDrift> {
+        self.install().ok()?.mcp_json_drift(top?)
     }
 
     pub fn scope(mut self, scope: lane::Scope) -> Factory {
@@ -365,8 +390,29 @@ impl Factory {
             FactoryCommand::Lane(args) => crate::run(&cli.global, "lane", |state_dir, _, out| {
                 self.work_lane(args, state_dir, out)
             }),
+            FactoryCommand::Mcp(args) if args.install => {
+                crate::run(&cli.global, "mcp", |_, _, out| {
+                    let top = crate::logging::git_toplevel()
+                        .context("mcp --install writes the .mcp.json of the checkout it runs in, and this directory is not in one")?;
+                    out.show(&self.install()?.write_mcp_json(&top)?)?;
+                    Ok(ExitCode::SUCCESS)
+                })
+            }
             FactoryCommand::Mcp(args) => crate::run(&cli.global, "mcp", |state_dir, _, _| {
                 self.mcp(args, state_dir)
+            }),
+            FactoryCommand::Install => crate::run(&cli.global, "install", |_, _, out| {
+                let home = std::env::var_os("HOME")
+                    .map(std::path::PathBuf::from)
+                    .filter(|home| home.is_absolute())
+                    .context("install writes ~/.local/bin, and HOME is not set")?;
+                let path_var = std::env::var("PATH").ok();
+                out.show(
+                    &self
+                        .install()?
+                        .install_shim(&home.join(".local").join("bin"), path_var.as_deref())?,
+                )?;
+                Ok(ExitCode::SUCCESS)
             }),
             FactoryCommand::Schedule(command) => {
                 crate::run(&cli.global, "schedule", |state_dir, clock, out| {
@@ -397,7 +443,7 @@ impl Factory {
                         .map(|since| since.at(now, &jiff::tz::TimeZone::system()))
                         .transpose()
                         .map_err(anyhow::Error::msg)?;
-                    out.show(&crate::status::status(
+                    let mut shown = crate::status::status(
                         &mut store,
                         &os,
                         now,
@@ -407,7 +453,9 @@ impl Factory {
                             scopes: self.scoped.as_ref(),
                         },
                         os::Build::running().ok().as_ref(),
-                    )?)?;
+                    )?;
+                    shown.mcp_json = self.mcp_json_drift(crate::logging::git_toplevel().as_deref());
+                    out.show(&shown)?;
                     Ok(ExitCode::SUCCESS)
                 })
             }
@@ -491,6 +539,9 @@ impl Factory {
             "a lane works the main git checkout of the directory it runs in, even from one of its worktrees, and this directory is not in one",
         )?;
         check_tool_names(&self.tools).map_err(anyhow::Error::msg)?;
+        if let Some(drift) = self.mcp_json_drift(Some(&root)) {
+            out.show(&drift)?;
+        }
         let exe = Factory::exe()?;
         let submit = vec![exe.clone(), String::from("submit")];
         let os = Systemd::new();

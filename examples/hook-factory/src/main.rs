@@ -9,6 +9,7 @@ pub const MISSING: &str = "the planner's data is missing";
 
 fn main() -> ExitCode {
     let factory = Factory::new("hook-factory")
+        .manifest("examples/hook-factory/Cargo.toml")
         .program("unit", works_nothing)
         .command(
             Command::new("count")

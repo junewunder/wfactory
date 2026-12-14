@@ -9,6 +9,7 @@ use wf::{
 
 fn main() -> ExitCode {
     let factory = Factory::new("toy")
+        .manifest("examples/toy/Cargo.toml")
         .program("unit", solve)
         .program(toy::REVIEWED, solve_reviewed)
         .program(toy::GATED_BY_TESTS, solve_gated_by_tests)

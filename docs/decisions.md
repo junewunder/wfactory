@@ -506,9 +506,9 @@ With no tracker trait (see the planner entry above), `Issues` speaks GitHub's te
 
 The owner often works in a git worktree outside the main checkout, as T3 Code makes one per thread. A state directory at that worktree's top would be a new, empty store, so a command run there would see no units and no answers. `git rev-parse --git-common-dir` names the main checkout's `.git` from any of its worktrees, so the default is `.wf` beside it. The lanes, the lander and the keeper work that main checkout too, since they work its store: started from a worktree, one working the worktree would have put another branch in the factory's queue.
 
-## A session the owner started gets the server, through the repo's `.mcp.json`
+## A session the owner started gets the server, through the `.mcp.json` wf writes
 
-What a lane's session gets, an owner's session in the repo gets too, where it makes sense. Headless Claude Code and a new T3 Code thread start a project `.mcp.json` server with no prompt, its `instructions` reach the session, and its tools arrive deferred, so a long list costs nothing until searched. With none of `WF_UNIT`, `WF_ATTEMPT` and `WF_EFFECT` set, the server serves the owner. With only some it refuses and names the missing, so a lane's session that lost one fails loudly. wf does not write the file: the command is the factory's own layout and the file may hold other servers. It is named `wf`, so the tools have a lane's names and the name limit holds.
+What a lane's session gets, an owner's session in the repo gets too, where it makes sense. Headless Claude Code and a new T3 Code thread start a project `.mcp.json` server with no prompt, and its tools arrive deferred. With none of `WF_UNIT`, `WF_ATTEMPT` and `WF_EFFECT` set, the server serves the owner; with only some it refuses. Left to each factory, the file went unwritten or ran a recipe of its own, so `mcp --install` writes the `wf` entry, and `status` says when it is missing or differs. The entry and the `install` shim both `cargo run` the factory's manifest from the checkout they run in, so nothing goes stale and no machine's path is committed.
 
 ## An owner's session is told only what wf promises, from the binary
 
