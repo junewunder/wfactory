@@ -112,12 +112,21 @@ pub fn fence_refusal(spec: &JobSpec) -> Option<String> {
             "the environment passed to a fenced job names {name:?}, which env -i cannot set: a name is not empty and holds no ="
         ));
     }
-    match spec.command_in_dir().first() {
-        Some(program) if program.as_encoded_bytes().contains(&b'=') => Some(format!(
-            "a fenced job's program {} holds a =, so env -i would take it for a variable; name the program by a path without one",
-            program.display()
+    let given = spec.command.first()?;
+    let launched = spec.command_in_dir().into_iter().next()?;
+    match (
+        given.contains('='),
+        launched.as_encoded_bytes().contains(&b'='),
+    ) {
+        (true, _) => Some(format!(
+            "a fenced job's program {given} holds a =, so env -i would take it for a variable; name the program by a path without one"
         )),
-        _ => None,
+        (false, true) => Some(format!(
+            "a fenced job's program {given} is found in its directory {}, which holds a =, so env -i would take {} for a variable; run the job from a directory without one or name the program by an absolute path",
+            spec.dir.display(),
+            launched.display()
+        )),
+        (false, false) => None,
     }
 }
 

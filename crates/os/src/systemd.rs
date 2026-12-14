@@ -774,6 +774,16 @@ mod tests {
         };
         let why = fence_refusal(&equals).unwrap();
         assert!(why.contains("a=b"), "{why}");
+        let found_in_equals = JobSpec {
+            command: vec![String::from("scripts/check.sh")],
+            dir: PathBuf::from("/state/a=b/tree"),
+            ..fenced_spec()
+        };
+        let why = fence_refusal(&found_in_equals).unwrap();
+        assert!(
+            why.contains("directory /state/a=b/tree") && why.contains("absolute path"),
+            "{why}"
+        );
         assert_eq!(fence_refusal(&fenced_spec()), None);
         let unfenced = JobSpec {
             sandbox: None,
