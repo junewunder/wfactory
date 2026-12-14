@@ -11,7 +11,7 @@ use tracker::{Tracker, UnitId};
 use crate::check::{Findings, Globs, Judged, fenced_verdict, output_tail, verdict_of};
 use crate::command::Run;
 use crate::entries::{
-    Entries, EntryChange, Holds, Lock, Paths, change_entry, entry_of, state_of,
+    Entries, EntryChange, Holds, Lock, Paths, change_entry, entry_of, last_claimed_at, state_of,
     take_entries_resuming, used,
 };
 use crate::journal::InFlight;
@@ -309,13 +309,16 @@ pub(crate) fn builder_of(
     };
     let unit = UnitId(unit);
     let session = Submitter::of_kind(&kind).is_some();
-    let mut jobs = Jobs::new(store, os);
     let listed = if session {
-        jobs.tagged_from(&SessionBuildTag::of_key(unit, attempt, builder, key))?
+        let claimed_at = last_claimed_at(store.sql()?, key)?;
+        Jobs::new(store, os)
+            .tagged_from(&SessionBuildTag::of_key(unit, attempt, builder, key))?
             .pop()
+            .filter(|job| claimed_at.is_none_or(|claimed| job.launched_at >= claimed))
     } else {
-        jobs.by_tag(&format!("t{unit}.a{attempt}.s{seq}"))?
+        Jobs::new(store, os).by_tag(&format!("t{unit}.a{attempt}.s{seq}"))?
     };
+    let mut jobs = Jobs::new(store, os);
     let job = listed
         .map(|listed| jobs.observe(listed.id, now))
         .transpose()?;

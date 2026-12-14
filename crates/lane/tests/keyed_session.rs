@@ -971,3 +971,158 @@ fn a_sessions_build_still_running_when_its_run_stops_is_stopped_with_the_other_j
     );
     assert_eq!(harness.os.stops(), vec![job]);
 }
+
+const GIB: u64 = 1 << 30;
+
+fn needs_a_gib() -> RunCheck {
+    let build = lane::Build {
+        memory_needed: Some(GIB),
+        ..out_build()
+    };
+    RunCheck {
+        keyed: Some(Keyed::reads(["notes.txt"]).unwrap().uses([build]).unwrap()),
+        ..run_check("uses out", USE)
+    }
+}
+
+struct ClaimedAgain {
+    session: Session,
+    key: String,
+}
+
+fn claimed_again_with_no_room(harness: &Harness) -> ClaimedAgain {
+    builds_the_greeting(harness);
+    harness
+        .os
+        .set_available(os::Memory::Known { bytes: 100 * GIB });
+    let session = open_session(harness, vec![needs_a_gib()]);
+    std::fs::write(session.workspace.join("greeting.txt"), "hello, world").unwrap();
+    std::fs::write(session.workspace.join("notes.txt"), "notes").unwrap();
+    let at_once = Asked {
+        wait: SignedDuration::ZERO,
+        ..Asked::of("uses out")
+    };
+    let answer = run(harness, &session, &at_once, &mut Unanswered::new());
+    assert!(matches!(answer, CheckRun::Building { .. }), "{answer:?}");
+    let key = entries_in_claim_order(harness)[0].0.clone();
+    let first_job = starts_of(harness, MAKE)[0].name.clone();
+    harness.os.set(&first_job, exited(0));
+    std::fs::write(session.workspace.join("greeting.txt"), "hello, other").unwrap();
+    *ends_the_first_builds(harness, &harness.clock)
+        .lock()
+        .unwrap() = usize::MAX;
+    run(
+        harness,
+        &session,
+        &Asked::of("uses out"),
+        &mut Unanswered::new(),
+    );
+    harness.clock.clear_on_sleep();
+    let states: Vec<String> = entries_in_claim_order(harness)
+        .into_iter()
+        .map(|(_, state, _)| state)
+        .collect();
+    assert_eq!(states, ["absent", "published"]);
+    std::fs::write(session.workspace.join("greeting.txt"), "hello, world").unwrap();
+    harness.os.set_available(os::Memory::Known { bytes: 0 });
+    let answer = run(harness, &session, &at_once, &mut Unanswered::new());
+    assert!(
+        matches!(answer, CheckRun::WaitingForRoom { .. }),
+        "{answer:?}"
+    );
+    assert_eq!(starts_of(harness, MAKE).len(), 2);
+    assert_eq!(
+        builder_of_key(harness, &key),
+        Some(session.effect),
+        "the session did not claim its first key again"
+    );
+    ClaimedAgain { session, key }
+}
+
+fn builder_of_key(harness: &Harness, key: &str) -> Option<i64> {
+    harness
+        .sql()
+        .query_row(
+            "SELECT builder FROM build_entry WHERE key = ?1 AND state = 'building'",
+            [key],
+            |row| row.get(0),
+        )
+        .ok()
+}
+
+fn session_tree(harness: &Harness) -> PathBuf {
+    let places: Vec<String> = session_places(harness)
+        .into_iter()
+        .filter(|name| name.starts_with("session-build-"))
+        .collect();
+    assert_eq!(places.len(), 1, "{places:?}");
+    harness
+        .state_dir
+        .join(lane::KEYED_DIR)
+        .join(&places[0])
+        .join(lane::KEYED_TREE)
+}
+
+#[test]
+fn a_session_build_whose_tree_was_made_again_for_its_next_run_before_its_job_started_publishes_nothing()
+ {
+    let harness = Harness::new();
+    let again = claimed_again_with_no_room(&harness);
+    let tree = session_tree(&harness);
+    std::fs::create_dir_all(tree.join("out")).unwrap();
+    std::fs::write(tree.join("out/lib.a"), "another run's").unwrap();
+    let at_once = Asked {
+        wait: SignedDuration::ZERO,
+        ..Asked::of("uses out")
+    };
+    let answer = run(&harness, &again.session, &at_once, &mut Unanswered::new());
+    assert!(
+        matches!(answer, CheckRun::WaitingForRoom { .. }),
+        "{answer:?}"
+    );
+    let found = entries_in_claim_order(&harness);
+    assert_eq!(found[0].0, again.key);
+    assert_ne!(found[0].1, "published", "{found:?}");
+    holds_its_own_content_or_nothing(&harness, &again.key);
+}
+
+#[test]
+fn a_lane_waiting_on_a_key_a_session_claimed_again_waits_for_its_new_job_and_never_judges_its_old_one()
+ {
+    let harness = Harness::new();
+    let again = claimed_again_with_no_room(&harness);
+    support::quiet_crashes();
+    let db = harness.db.clone();
+    let lane_clock = lane::VirtualClock::new(harness.clock.now());
+    lane_clock.on_sleep(move |_| {
+        let building: i64 = rusqlite::Connection::open(&db)
+            .unwrap()
+            .query_row(
+                "SELECT count(*) FROM effect WHERE kind = 'build'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        if building > 0 {
+            std::panic::panic_any(support::CRASH);
+        }
+    });
+    let waited = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        lane_checked_with(&harness, &needs_a_gib(), &lane_clock)
+    }));
+    assert!(waited.is_err(), "the lane did not wait: {waited:?}");
+    assert_eq!(
+        builder_of_key(&harness, &again.key),
+        Some(again.session.effect),
+        "the lane took the session's fresh claim on its key away"
+    );
+    let notes: Vec<String> = harness
+        .sql()
+        .prepare("SELECT event FROM transition WHERE machine = 'entry' ORDER BY id")
+        .unwrap()
+        .query_map([], |row| row.get(0))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap();
+    assert_eq!(notes.last().map(String::as_str), Some("claim"), "{notes:?}");
+}
