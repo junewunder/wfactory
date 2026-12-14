@@ -786,7 +786,7 @@ pub enum JobCommand {
     Start {
         #[arg(
             long,
-            help = "Working directory of the job; defaults to the current directory"
+            help = "Working directory of the job, where a program named by a relative path such as scripts/check.sh is found; defaults to the current directory"
         )]
         dir: Option<PathBuf>,
         #[arg(long = "env", value_name = "K=V", value_parser = parse_env, help = "Set a variable for the job; repeat for more")]
