@@ -168,7 +168,7 @@ fn a_second_stores_job_waits_for_the_first_stores_settling_promise_on_the_same_m
         "the unit carries its launch time"
     );
     assert_eq!(
-        promise.yet_to_grow,
+        promise.held_back,
         2 * GIB - promise.held.known().unwrap_or(0)
     );
     Jobs::new(&mut first, &machine.os)

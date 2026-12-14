@@ -183,12 +183,20 @@ fn a_job_that_needs_more_than_the_machine_has_is_refused_with_the_numbers_and_le
     assert_eq!(room["available"]["memory"], "known", "{room}");
     assert!(room["available"]["bytes"].as_u64().unwrap() > 0, "{room}");
     assert_eq!(room["reserve"], 3u64 << 30);
-    assert_eq!(room["promised"], Value::Array(Vec::new()));
-    assert_eq!(room["held_for_others"], 0);
+    let promised = room["promised"].as_array().unwrap();
+    assert!(
+        promised.iter().all(|promise| promise["ours"].is_null()),
+        "only other stores' jobs run on this machine: {room}"
+    );
+    let held_back: u64 = promised
+        .iter()
+        .map(|promise| promise["held_back"].as_u64().unwrap())
+        .sum();
+    assert_eq!(room["held_for_others"], held_back);
     let human = String::from_utf8(factory.run(&["job", "room"]).stdout).unwrap();
     assert!(human.starts_with("available: "), "{human}");
     assert!(
-        human.contains("kept back for the rest of the machine: 3.0 GiB\nno running job named the memory it needs"),
+        human.contains("kept back for the rest of the machine: 3.0 GiB\n"),
         "{human}"
     );
     assert!(human.contains("left to admit into: "), "{human}");

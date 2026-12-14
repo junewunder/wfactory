@@ -402,8 +402,8 @@ impl Render for RoomShown {
                     promise
                         .peak
                         .map_or_else(|| String::from("-"), bytes_in_words),
-                    bytes_in_words(promise.expected.bytes),
-                    bytes_in_words(promise.yet_to_grow),
+                    bytes_in_words(promise.expected.size),
+                    bytes_in_words(promise.held_back),
                     promise.expected.basis.to_string(),
                 ]);
             }
@@ -542,14 +542,14 @@ mod tests {
             RoomShown::from(room).human(),
             "available: 16.0 GiB
 kept back for the rest of the machine: 3.0 GiB
-held for running jobs that named a need: 7.0 GiB
+held for running jobs that named a need: 5.5 GiB
 JOB      ID                 TAG       DECLARED  IN USE                 PEAK     EXPECTED  HELD BACK  WHY
-wf-1-4   4                  t1.a1.s3  10.0 GiB  1.0 GiB                2.0 GiB  3.0 GiB   2.0 GiB    it has peaked at 2.0 GiB
+wf-1-4   4                  t1.a1.s3  10.0 GiB  1.0 GiB                2.0 GiB  2.0 GiB   1.0 GiB    it has peaked at 2.0 GiB
 wf-1-7   7                  t2.a1.s5  2.0 GiB   unknown (not started)  -        2.0 GiB   2.0 GiB    its memory cannot be read, so its declared need: not started
-wf-1-8   8                  t3.a1.s1  4.0 GiB   100 MiB                100 MiB  1.5 GiB   1.4 GiB    earlier runs of its command peaked at 1.0 GiB
+wf-1-8   8                  t3.a1.s1  4.0 GiB   100 MiB                100 MiB  1.0 GiB   924 MiB    earlier runs of its command peaked at 1.0 GiB
 wf-1-9   another factory's  t5.a2.s1  1.0 GiB   200 MiB                200 MiB  1.0 GiB   824 MiB    settling until 2027-01-15 08:06:30 UTC, so its declared need
 wf-1-11  11                 t6.a1.s1  1.0 GiB   200 MiB                200 MiB  1.0 GiB   824 MiB    started by a wf that records no launch time, so its declared need
-left to admit into: 5.9 GiB
+left to admit into: 6.4 GiB
 SLOT   CAPACITY           TAKEN BY
 heavy  2                  wf-1-4
 gpu    unset, admits all  -"

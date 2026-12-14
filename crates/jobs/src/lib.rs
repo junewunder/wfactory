@@ -24,8 +24,8 @@ pub use crate::machine::{
 };
 pub use crate::types::{
     Basis, DEFAULT_LAUNCH_TIMEOUT, DEFAULT_MEMORY_RESERVE, DEFAULT_MEMORY_SETTLE, EARLIER_RUNS,
-    Ended, Ending, Expected, HEADROOM_FLOOR, Job, JobId, NoRoom, Policy, Promise, Request, Room,
-    Slot, StoredSpec, bytes_in_words, env_sha256, with_headroom,
+    Ended, Ending, Expected, Job, JobId, MARGIN_FLOOR, NoRoom, Policy, Promise, Request, Room,
+    Slot, StoredSpec, bytes_in_words, env_sha256, margin_for,
 };
 
 pub const JOBS_ACTOR: &str = "jobs";
@@ -193,10 +193,7 @@ impl<'a> Jobs<'a> {
             }
         };
         let room = self.room(now)?;
-        if room.refuses(
-            expected.as_ref().map(|expected| expected.bytes),
-            &request.slots,
-        ) {
+        if room.refuses(expected.as_ref(), &request.slots) {
             return Err(refused(room));
         }
         Ok(Admitted {
@@ -262,7 +259,8 @@ impl<'a> Jobs<'a> {
             actor,
             argv = format!("{:?}", request.command),
             memory_needed = request.memory_needed,
-            memory_expected = admitted.expected.as_ref().map(|expected| expected.bytes),
+            memory_size = admitted.expected.as_ref().map(|expected| expected.size),
+            memory_margin = admitted.expected.as_ref().map(|expected| expected.margin),
             memory_basis = admitted
                 .expected
                 .as_ref()
