@@ -391,6 +391,16 @@ pub fn tidy(setup: &mut Setup<'_>) -> Result<Tidied, Error> {
     }
     stale.sort();
     for (unit, attempt, path, in_work_dir) in stale {
+        if unfinished.contains(&(unit, attempt)) {
+            tracing::info!(
+                name: "tidy.left_for_later",
+                unit = unit.0,
+                attempt,
+                path = %path.display(),
+                "tidy.left_for_later"
+            );
+            continue;
+        }
         let found = units.iter().find(|found| found.id == unit);
         let unfinished_unit =
             found.is_some_and(|found| !matches!(found.state, State::Done | State::Dropped));
@@ -399,16 +409,6 @@ pub fn tidy(setup: &mut Setup<'_>) -> Result<Tidied, Error> {
             && is_work_tree_root(&git, &path)
             && !git.is_clean(&path)?
         {
-            if unfinished.contains(&(unit, attempt)) {
-                tracing::info!(
-                    name: "tidy.left_for_later",
-                    unit = unit.0,
-                    attempt,
-                    path = %path.display(),
-                    "tidy.left_for_later"
-                );
-                continue;
-            }
             let title = found.map_or("", |found| found.title.as_str());
             let message = left_work_message(unit, title, attempt, "whose claim ended");
             git.commit_all(&path, &message)?;
@@ -777,6 +777,14 @@ pub fn work(setup: &mut Setup<'_>, programs: &Programs, mode: Mode) -> Result<Ve
                 tracing::info!(name: "lane.blocked", holder = setup.settings.holder, in_flight, "lane.blocked");
                 poll_after(setup, setup.settings.poll);
             }
+            (Err(wait @ Wait::LeftRunning { .. }), mode) => {
+                tracing::info!(name: "lane.left_running", holder = setup.settings.holder, waits = %wait, "lane.left_running");
+                let wait = match mode {
+                    Mode::Forever { idle } => idle,
+                    Mode::Once | Mode::UntilEmpty => setup.settings.poll,
+                };
+                poll_after(setup, wait);
+            }
             (Err(Wait::OnlyOtherLabels { queued }), Mode::Forever { idle }) => {
                 tracing::info!(
                     name: "lane.only_other_labels",
@@ -1140,7 +1148,54 @@ mod tests {
     use machines::unit::State;
     use tracker::{Unit, UnitId};
 
-    use super::{CheckRunTag, StepTag, being_landed, live, work_tree_of};
+    use super::{CheckRunTag, SessionJobTag, StepTag, being_landed, live, work_tree_of};
+
+    #[test]
+    fn a_job_under_any_tag_of_an_attempt_holds_its_unit_back_while_it_is_not_final() {
+        use machines::Machine;
+        use strum::IntoEnumIterator;
+        let dir = tempfile::tempdir().unwrap();
+        let mut store =
+            store::Store::open(&dir.path().join("state.db"), uuid::Uuid::from_u128(1)).unwrap();
+        let mut tracker = tracker::Tracker::new(&mut store);
+        let at = Timestamp::UNIX_EPOCH;
+        let unit = tracker.add("held", "", "unit", at).unwrap();
+        let claim = tracker
+            .claim("lane", jiff::SignedDuration::from_mins(1), at)
+            .unwrap()
+            .unwrap();
+        tracker.release(unit, claim.attempt, "", at).unwrap();
+        let tags = [
+            crate::step_tag(unit, claim.attempt, 4),
+            CheckRunTag::of_check(unit, claim.attempt, 9, 0) + "1",
+            SessionJobTag::of_offered(unit, claim.attempt, 9, 0) + "1",
+            crate::session_build::SessionBuildTag::of_key(unit, claim.attempt, 9, "k") + "1",
+        ];
+        let mut id = 0;
+        for tag in &tags {
+            for state in machines::job::State::iter() {
+                id += 1;
+                store.sql().unwrap().execute("DELETE FROM job", []).unwrap();
+                store
+                    .sql()
+                    .unwrap()
+                    .execute(
+                        "INSERT INTO job (id, name, tag, state, spec, launched_at) VALUES (?1, ?2, ?3, ?4, '{}', 0)",
+                        rusqlite::params![id, format!("job-{id}"), tag, state.to_string()],
+                    )
+                    .unwrap();
+                let held = !tracker::Tracker::new(&mut store)
+                    .left_running()
+                    .unwrap()
+                    .is_empty();
+                assert_eq!(
+                    held,
+                    !state.is_final(),
+                    "a job tagged {tag} in state {state}: the claim rule in tracker's needs.rs reads a job as live by its state and its tag's prefix t<unit>.a<attempt>., so a new tag or job state must keep to both"
+                );
+            }
+        }
+    }
 
     fn known(state: State, attempt: u32) -> Vec<Unit> {
         vec![Unit {
