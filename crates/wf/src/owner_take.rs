@@ -179,6 +179,10 @@ impl Server<'_> {
         }
     }
 
+    fn handover(&self) -> Option<Arc<Handover>> {
+        self.taking().map(|taking| taking.handover.clone())
+    }
+
     pub(crate) fn hold(&mut self) -> Result<Option<Claim>, String> {
         let Some(taking) = self.taking() else {
             return Ok(None);
@@ -318,7 +322,13 @@ impl Server<'_> {
                 claim.unit.id, claim.unit.title
             )),
             (Some(claim), _) => Answer::ok(self.progress(&claim, wait, None)),
-            (None, None) => Answer::refused(self.no_unit_words()),
+            (None, None) => match self
+                .handover()
+                .map(|handover| handover.unheard_ending(std_duration(wait)))
+            {
+                Some(Some(how)) => Answer::ok(how),
+                Some(None) | None => Answer::refused(self.no_unit_words()),
+            },
             (None, Some(named)) => match self.take_named(&named) {
                 Ok(claim) => {
                     tracing::info!(
@@ -443,7 +453,12 @@ impl Server<'_> {
                     claim.unit.id, claim.unit.title, claim.attempt, prompted.prompt
                 )
             }
-            Handing::Ended { unit, attempt, how } if (unit, attempt) == target => how,
+            Handing::Ended {
+                unit, attempt, how, ..
+            } if (unit, attempt) == target => {
+                taking.handover.hear_ending(unit, attempt);
+                how
+            }
             _ => {
                 let step = lane::step_in_flight(&self.store, claim.unit.id, claim.attempt)
                     .ok()

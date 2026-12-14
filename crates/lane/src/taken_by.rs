@@ -82,6 +82,7 @@ pub enum Handing {
         unit: UnitId,
         attempt: u32,
         how: String,
+        heard: bool,
     },
 }
 
@@ -115,6 +116,49 @@ impl Handover {
             .wait_timeout_while(now, at_most, |handing| still(handing))
             .unwrap_or_else(PoisonError::into_inner);
         now.clone()
+    }
+
+    pub fn hear_ending(&self, unit: UnitId, attempt: u32) -> Option<String> {
+        let mut now = self.now.lock().unwrap_or_else(PoisonError::into_inner);
+        Self::heard(&mut now, (unit, attempt))
+    }
+
+    pub fn unheard_ending(&self, at_most: Duration) -> Option<String> {
+        let now = self.now.lock().unwrap_or_else(PoisonError::into_inner);
+        let target = match &*now {
+            Handing::Running { unit, attempt }
+            | Handing::Ended {
+                unit,
+                attempt,
+                heard: false,
+                ..
+            } => (*unit, *attempt),
+            Handing::Ended { heard: true, .. } | Handing::Prompt(_) | Handing::Nothing => {
+                return None;
+            }
+        };
+        let (mut now, _) = self
+            .changed
+            .wait_timeout_while(now, at_most, |handing| {
+                matches!(handing, Handing::Running { unit, attempt } if (*unit, *attempt) == target)
+            })
+            .unwrap_or_else(PoisonError::into_inner);
+        Self::heard(&mut now, target)
+    }
+
+    fn heard(now: &mut Handing, target: (UnitId, u32)) -> Option<String> {
+        match now {
+            Handing::Ended {
+                unit,
+                attempt,
+                how,
+                heard,
+            } if (*unit, *attempt) == target && !*heard => {
+                *heard = true;
+                Some(how.clone())
+            }
+            _ => None,
+        }
     }
 }
 
