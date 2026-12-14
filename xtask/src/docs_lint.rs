@@ -1,6 +1,12 @@
 use std::path::{Path, PathBuf};
 
-pub const ALLOWED: [&str; 4] = ["AGENTS.md", "CLAUDE.md", "README.md", "docs/decisions.md"];
+pub const ALLOWED: [&str; 5] = [
+    "AGENTS.md",
+    "CLAUDE.md",
+    "README.md",
+    "docs/decisions.md",
+    "docs/harness.md",
+];
 pub const AGENTS_MAX_WORDS: usize = 250;
 pub const DECISION_MAX_WORDS: usize = 120;
 
@@ -41,7 +47,7 @@ pub fn decisions_over_limit(decisions: &str) -> Vec<String> {
 
 pub fn message(path: &Path) -> String {
     format!(
-        "{}: docs hold only what has no other source. Put a reason in docs/decisions.md; let code, --help, a diagram or the log say the rest.",
+        "{}: docs hold only what has no other source. Put a reason in docs/decisions.md and what an agent starting a harness needs in docs/harness.md; let code, --help, a diagram or the log say the rest.",
         path.display()
     )
 }
@@ -99,12 +105,13 @@ mod tests {
     }
 
     #[test]
-    fn only_the_four_docs_pass() {
+    fn only_the_five_docs_pass() {
         let root = Path::new("/w");
         let files: Vec<PathBuf> = [
             "/w/AGENTS.md",
             "/w/CLAUDE.md",
             "/w/docs/decisions.md",
+            "/w/docs/harness.md",
             "/w/README.md",
             "/w/crates/wf/AGENTS.md",
         ]

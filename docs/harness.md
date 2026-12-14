@@ -1,0 +1,60 @@
+# What wf does, and how to start a harness with it
+
+For an agent asked to set up a wfactory harness in a repo, add to one, or work inside one. Commands and flags are in `<factory> --help`, and the API is `crates/wf/src/lib.rs` with the factories under `examples/` as worked uses. This page holds what those cannot say: the model, what wf promises, where to begin, and where a session a person started still gets less than one a lane started.
+
+## The model
+
+wf is a framework for a repo's own harness. The repo gets one Rust program, its **factory**, built on the `wf` crate, and that binary is the harness: it holds the work, starts sessions on it, serves every session's tools and shows what is going on. The person the factory works for is its **owner**.
+
+- **Unit**: one piece of work, with a kind, a title and body, and a JSON payload the factory reads typed.
+- **Tracker**: where units come from. wf's own queue, GitHub issues through the `Issues` library, or anything the factory can list. A **kind of lane** is a name and a take function that says what a lane works next, so one factory can work several trackers.
+- **Program**: the Rust function that works one kind of unit. A **session** is a step in it, as running a command or a check is: the program decides what the session is asked, what it is handed to read, which checks and jobs it may run, and what happens to what it hands in. Each step is journaled, so a killed program replays to where it stopped.
+- **Check**: a command whose exit status judges the work. A session's word never does.
+- **Lane**: a process that takes one unit at a time and runs its program in a git work tree of its own. A **lander** takes what lanes hand off, rebases it, runs the landing checks on that commit and pushes it. A unit can land through a GitHub pull request instead.
+- **Job**: any detached process the harness starts and finds again by name: a session, a check, a build.
+
+A session reaches the harness in one of two ways, through the same server, `<factory> mcp`:
+
+- A **lane's session** is headless Claude Code that a lane started as a step of a unit's program.
+- An **owner's session** is one a person opened in the repo. It gets the factory's ground rules and tools, and can `take` a unit, which runs that unit's program inside the session's server.
+
+## What wf promises
+
+wf restricts only what a promise needs. Everything it promises nothing about is the factory's own Rust.
+
+- A unit is worked only inside a claim, by one holder at a time. For a GitHub issue that holds across machines.
+- Only checked work lands, on the commit the checks ran on.
+- A crash loses nothing: programs replay from the journal, and a work tree is committed to its unit's branch before it is removed.
+- A command started as a job waits for the machine's memory and slots, counted across every factory on the machine.
+- Every state change is logged by the one function that makes it, and so is every tool call of a lane's session.
+
+## Starting a harness
+
+The harness serves sessions before it runs any. Steps 1 and 2 need no lanes and no units: they improve the sessions the owner already runs.
+
+1. **Mine.** Rank what past sessions in the repo spend their calls on: the commands, inline scripts and file reads that recur, and how many calls come before the first edit. Rank by distinct sessions, then by calls, since one looping session inflates a count. Before a factory exists the source is the agent's own transcripts (Claude Code keeps them under `~/.claude/projects/`), read by hand; once it runs, `<factory> report tools` reads the factory's log. Done when every recurring item is listed with its session count.
+2. **Put each one where sessions meet it.** Create the factory crate, run its `install` and `mcp --install` so every session in the repo starts its server, and give each mined item a home:
+   - a lookup → a tool (`Factory::tool`), `ToolFn::Anywhere` when it needs no unit, so an owner's session has it too;
+   - something every session of a kind reads first → `cx.gather` and `Ask::read_first`;
+   - a command that judges work → a `RunCheck`, in the program's gate and in `Ask::may_run`;
+   - a heavy command → a `Run`, in `Ask::may_start` for a lane's session and `Factory::owner_job` for an owner's;
+   - a rule sessions keep rediscovering → a check, or a line of `Factory::ground_rules` when no check can hold it. Every session pays for ground rules, so keep them few.
+
+   Done when a new session in the repo lists the tools, and each mined item has a home or a written reason for having none.
+3. **Name the checks.** Decide with the owner which commands say a unit is done. Done when each check runs from a clean work tree and fails on work known to be wrong.
+4. **Write one kind's program and work it by hand.** Add a few units and `take` each in an owner's session, so the program, its gate and its landing run before any lane does. Done when units have landed this way with no fix to the factory between them.
+5. **Say where work comes from.** Keep wf's queue, or name a kind of lane whose take function lists the owner's tracker (`Take::claim_first`, or `Issues::take_first` for GitHub issues). Done when a take claims the item the owner expects.
+6. **Start lanes.** `up` with one lane, then read `status` and `news --wait` until the first units land unattended. Add lanes once the queue outruns one.
+7. **Mine again.** `report tools` on the factory's own log names the next tools, and each correction to a session becomes a check.
+
+## Where an owner's session gets less
+
+An owner's session should get what a lane's does. Today it does not, in these ways:
+
+- **No checks without a unit.** `run_check` works only after `take`. A session making a change outside any unit can run the factory's commands only as owner jobs, which give output but no verdict and reuse no earlier pass.
+- **Its calls mostly go unlogged.** A lane's session has every tool call logged as it runs. An owner's has them copied only when it is a T3 Code thread that took a unit, at submit. A plain Claude Code session, and any session that took no unit, leaves nothing for `report tools`.
+- **Nothing mines transcripts.** Step 1 above has no command before a factory has a log of its own.
+- **No waits.** A lane's session can submit `waits` on a job and be continued when it ends. An owner's jobs stop at its submit or its end, and are out of reach once its server is replaced.
+- **No limits or pauses.** A lane's session has a time limit, is stopped after long silence, and is held back when the plan's usage runs low. An owner's has none of these.
+
+By design, not a shortfall: an owner's session has no `ask_owner` (the owner is there), works in its own checkout instead of a lane's work tree, and keeps its own permissions and other MCP servers.

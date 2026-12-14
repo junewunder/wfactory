@@ -1,41 +1,134 @@
 # wfactory
 
-wfactory runs a software factory: a queue of similar units of work that
-Claude Code sessions work through unattended, where a check you trust, not
-the session, decides when a unit is done. Porting a library is one example:
-each function is a unit, and its tests passing is the check.
+wfactory is a framework for giving a repo its own agent harness: one Rust
+program, built on the `wf` crate, that the coding-agent sessions in that
+repo work through. It holds the work to do, starts Claude Code sessions on
+it, hands each session its tools, and lets work land only once a check you
+trust has passed, whatever the session said about it.
 
-A factory is a Rust program of its own, built on the `wf` crate. It says
-what kinds of units it has and, for each kind, a program: what a session is
-asked, which checks judge the result, and what the unit waits on. The
-harness holds the queue in SQLite and runs lanes (each works one unit at a
-time, in its own work tree) and a lander, which rebases each finished unit,
-runs its landing checks again and pushes it or lands it through a pull
-request. A factory may also split its files into scopes, one of them
-shared: a unit may change only its scope's files, each scope lands
-through a lander of its own that runs only its scope's checks, and a
-change to shared code becomes a unit of the shared scope, landed under
-every scope's checks. A unit and a job each change state only through
-their own state machine, so a crash at any point resumes where it
-stopped.
+It's called a factory to be cute. `wf` is for well-formed, and the w is
+for wunder.
+
+## The idea
+
+**A session is a step in a program.** Each kind of work has a program, a
+Rust function in the repo's factory. Asking an agent is one call in it,
+beside running a check, waiting on a build, asking you a question and
+landing the result. This one, cut down from
+[`examples/tool-factory`](examples/tool-factory/src/main.rs), asks a
+session, checks what it handed in, and asks again with the failure until
+the check passes:
+
+```rust
+fn write_notes(cx: &mut Cx<'_>, unit: &Unit) -> Result<Outcome, Stop> {
+    let gate = [Check::Run(says_done())];
+    let workspace = cx.workspace()?;
+    let mut feedback = String::new();
+    for _ in 0..NOTES_ROUNDS {
+        let ask = Ask {
+            prompt: format!("Write the word done into notes.txt.\n\n{}{feedback}", unit.body),
+            may_run: vec![says_done()],
+            // the time limit, the jobs it may start, the inputs to read first…
+        };
+        let candidate = match cx.session_until_settled(&workspace, &ask, 2)? {
+            Said::Done { candidate, .. } => candidate,
+            Said::Cant { why, .. } => return Ok(Outcome::Cant { why }),
+            // it needs the owner, hands back, went silent…
+        };
+        match cx.check(&workspace, &candidate, &gate)? {
+            Verdict::Pass(checked) => {
+                return Ok(match cx.land(&workspace, checked, &[])? {
+                    Ok(landed) => Outcome::Landed(landed),
+                    Err(refusal) => Outcome::HandedBack { why: format!("{refusal:?}") },
+                });
+            }
+            Verdict::Fail(findings) => {
+                feedback = format!("\n\nThe check {} failed ({}).", findings.check, findings.why);
+            }
+            // a check that gave no verdict hands the unit back
+        }
+    }
+    Ok(Outcome::Cant { why: format!("{NOTES_ROUNDS} rounds did not pass") })
+}
+```
+
+Every step is written to a journal in SQLite before it runs, so a program
+killed at any point replays to where it stopped. Landing takes a `Checked`,
+and only a passed check makes one, so a program that lands unchecked work
+does not compile.
+
+**Lanes work through the units.** A unit is one piece of work. A lane is a
+process that takes one unit at a time and runs its program in a git work
+tree of its own. A lander takes what the lanes hand off, rebases it, runs
+the landing checks on that exact commit and pushes it; a unit can land
+through a GitHub pull request instead.
+
+**Any tracker.** Units come from wf's own queue, from GitHub issues, or
+from anything the factory can list: a kind of lane is a name and a function
+that says what to take next. wf's part is the claim, so that no two lanes
+work one item, and no two machines work one GitHub issue.
+
+**The same tools for the sessions you start.** The factory serves its tools
+over MCP, to a session a lane started and to one you opened in the repo
+yourself. Yours gets the factory's ground rules and tools, heavy commands
+as jobs that wait their turn for the machine's memory, and `take`, which
+claims a unit for your session and runs its program there, so the same
+checks and landing hold for work you drive by hand. It does not get
+everything a lane's session does yet:
+[what is missing](docs/harness.md#where-an-owners-session-gets-less) is
+listed.
+
+**wf restricts only where it makes a promise.** It fixes what a promise
+needs, such as work running only inside a claim. The rest is the factory's
+own Rust.
+
+## Start a harness
+
+Point an agent at [`docs/harness.md`](docs/harness.md). It says what wf
+does and promises, and the order to build a harness in: read what sessions
+in the repo already spend their calls on, put those tools where the
+sessions are, name the checks, work a few units by hand, then start lanes.
+
+A factory lives in the repo it works, and says how it is built: its
+Cargo manifest, relative to the repo's top, and its binary. Its name is
+its command's:
+
+```rust
+Factory::new("myfactory").built_from("harness/Cargo.toml", env!("CARGO_BIN_NAME"))
+```
+
+Then, once, from a checkout of the repo:
+
+```bash
+cargo run --release --manifest-path harness/Cargo.toml -- install
+myfactory mcp --install   # writes the wf server into .mcp.json; commit it
+```
+
+`install` puts a shim at `~/.local/bin/myfactory` that builds and runs
+the factory from whichever checkout you stand in, main or a worktree, so
+it is never stale. `mcp --install` gives the sessions you start in the
+repo wf's tools, and `myfactory status` says when `.mcp.json` lacks them.
+The toy below is the exception: it works a repo of its own seeding, so it
+is installed with `cargo install`.
+
+## Status
+
+Early, and Linux only: it needs a systemd user session. Lanes, landers,
+scopes (parts of the repo that each land under their own checks), review
+sessions, questions to the owner, jobs and child units a unit waits on,
+landing through pull requests, GitHub issues as a tracker, usage pauses and
+`up`/`down` with a stop time all work. Not built yet: lanes on a second
+machine and a status per scope. The open issues whose titles start "wf2:"
+are the list.
 
 This is wfactory 2, written from scratch. wfactory 1, a Claude Code skill
 in TypeScript, is retired and kept at the tag
 [`wfactory-1`](https://github.com/junewunder/wfactory/tree/wfactory-1).
 
-## Status
-
-Early. Lanes, the lander, scopes with a lander each, checks, review
-sessions, questions to the owner, jobs a unit waits on, child units,
-usage pauses, and `up`/`down` with a stop time all work. Still to come:
-a status that says what needs the owner, lanes on a second machine, and
-a status per scope on `main`; macOS is not planned yet. The open issues
-whose titles start "wf2:" are the list.
-
 ## Build and check
 
-It needs Linux with a systemd user session, a recent stable Rust (edition
-2024), and Claude Code on the `PATH` for real sessions.
+It needs a recent stable Rust (edition 2024), and Claude Code on the `PATH`
+for real sessions.
 
 ```bash
 cargo build
@@ -66,30 +159,6 @@ service instead. With `TOY_SCOPES=1` set, each function is a scope of
 its own beside a shared one, and `toy up` starts a function's lander
 only while it has something to land. Every command has `--help`. Why each part is built the
 way it is lives in [`docs/decisions.md`](docs/decisions.md).
-
-## Your own factory
-
-A factory lives in the repo it works, and says how it is built: its
-Cargo manifest, relative to the repo's top, and its binary. Its name is
-its command's:
-
-```rust
-Factory::new("myfactory").built_from("factory/Cargo.toml", env!("CARGO_BIN_NAME"))
-```
-
-Then, once, from a checkout of the repo:
-
-```bash
-cargo run --release --manifest-path factory/Cargo.toml -- install
-myfactory mcp --install   # writes the wf server into .mcp.json; commit it
-```
-
-`install` puts a shim at `~/.local/bin/myfactory` that builds and runs
-the factory from whichever checkout you stand in, main or a worktree, so
-it is never stale. `mcp --install` gives the sessions you start in the
-repo wf's tools, and `myfactory status` says when `.mcp.json` lacks them.
-The toy above is the exception: it works a repo of its own seeding, so it
-is installed with `cargo install`.
 
 ## License
 
