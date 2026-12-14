@@ -1,3 +1,4 @@
+use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
 use crate::promised::PROMISE_ENV;
@@ -111,29 +112,42 @@ pub fn fence_refusal(spec: &JobSpec) -> Option<String> {
             "the environment passed to a fenced job names {name:?}, which env -i cannot set: a name is not empty and holds no ="
         ));
     }
-    match spec.command.first() {
-        Some(program) if program.contains('=') => Some(format!(
-            "a fenced job's program {program} holds a =, so env -i would take it for a variable; name the program by a path without one"
+    let given = spec.command.first()?;
+    let launched = spec.command_in_dir().into_iter().next()?;
+    match (
+        given.contains('='),
+        launched.as_encoded_bytes().contains(&b'='),
+    ) {
+        (true, _) => Some(format!(
+            "a fenced job's program {given} holds a =, so env -i would take it for a variable; name the program by a path without one"
         )),
-        _ => None,
+        (false, true) => Some(format!(
+            "a fenced job's program {given} is found in its directory {}, which holds a =, so env -i would take {} for a variable; run the job from a directory without one or name the program by an absolute path",
+            spec.dir.display(),
+            launched.display()
+        )),
+        (false, false) => None,
     }
 }
 
-pub fn fenced_command(spec: &JobSpec, host: &Host) -> Vec<String> {
-    let mut command = vec![
-        String::from("sh"),
-        String::from("-c"),
-        String::from(OWN_NETWORK_GUARD),
-        host.network.clone(),
-        String::from("env"),
-        String::from("-i"),
-        String::from("--"),
-    ];
+pub fn fenced_command(spec: &JobSpec, host: &Host) -> Vec<OsString> {
+    let mut command: Vec<OsString> = [
+        "sh",
+        "-c",
+        OWN_NETWORK_GUARD,
+        host.network.as_str(),
+        "env",
+        "-i",
+        "--",
+    ]
+    .into_iter()
+    .map(OsString::from)
+    .collect();
     command.extend(
         spec.env
             .iter()
-            .map(|(name, value)| format!("{name}={value}")),
+            .map(|(name, value)| OsString::from(format!("{name}={value}"))),
     );
-    command.extend(spec.command.iter().cloned());
+    command.extend(spec.command_in_dir());
     command
 }
