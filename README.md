@@ -1,7 +1,7 @@
 # wfactory
 
 wfactory is a harness framework so you can let your agents improve
-themselves. It's called a factory to be cute. `wf` means well-formed.
+themselves.
 
 A repo's harness is one Rust program, built on the `wf` crate, that the
 coding-agent sessions in that repo work through. It holds the work to do,
