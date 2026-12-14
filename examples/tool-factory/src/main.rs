@@ -14,7 +14,7 @@ pub const NOTES_ROUNDS: usize = 3;
 
 fn main() -> ExitCode {
     Factory::new("tool-factory")
-        .manifest("examples/tool-factory/Cargo.toml")
+        .built_from("examples/tool-factory/Cargo.toml", env!("CARGO_BIN_NAME"))
         .program("unit", works_nothing)
         .program(NOTES, write_notes)
         .ground_rules(GROUND_RULES)

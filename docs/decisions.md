@@ -508,7 +508,7 @@ The owner often works in a git worktree outside the main checkout, as T3 Code ma
 
 ## A session the owner started gets the server, through the `.mcp.json` wf writes
 
-What a lane's session gets, an owner's session in the repo gets too, where it makes sense. Headless Claude Code and a new T3 Code thread start a project `.mcp.json` server with no prompt, and its tools arrive deferred. With none of `WF_UNIT`, `WF_ATTEMPT` and `WF_EFFECT` set, the server serves the owner; with only some it refuses. Left to each factory, the file went unwritten or ran a recipe of its own, so `mcp --install` writes the `wf` entry, and `status` says when it is missing or differs. The entry and the `install` shim both `cargo run` the factory's manifest from the checkout they run in, so nothing goes stale and no machine's path is committed.
+An owner's session in the repo gets what a lane's session gets, where it makes sense. Headless Claude Code and a new T3 Code thread start a project `.mcp.json` server with no prompt. With none of `WF_UNIT`, `WF_ATTEMPT` and `WF_EFFECT` set, the server serves the owner; with only some it refuses. Left to each factory, the file went unwritten, so `mcp --install` writes the `wf` entry, and `status` says when it is missing or differs. The entry and the `install` shim both `cargo run` the factory's manifest from the checkout they run in, so nothing goes stale and no machine's path is committed. It is named `wf`, so tools keep a lane's names within the name limit.
 
 ## An owner's session is told only what wf promises, from the binary
 

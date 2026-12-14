@@ -69,11 +69,12 @@ way it is lives in [`docs/decisions.md`](docs/decisions.md).
 
 ## Your own factory
 
-A factory lives in the repo it works, and says where its Cargo manifest
-is, relative to the repo's top:
+A factory lives in the repo it works, and says how it is built: its
+Cargo manifest, relative to the repo's top, and its binary. Its name is
+its command's:
 
 ```rust
-Factory::new("myfactory").manifest("factory/Cargo.toml")
+Factory::new("myfactory").built_from("factory/Cargo.toml", env!("CARGO_BIN_NAME"))
 ```
 
 Then, once, from a checkout of the repo:

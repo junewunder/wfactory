@@ -60,7 +60,7 @@ pub struct Factory {
     scopes: Vec<lane::Scope>,
     scope_of: Option<lane::ScopeOf>,
     scoped: Option<lane::Scopes>,
-    manifest: Option<String>,
+    built_from: Option<(String, String)>,
 }
 
 impl Factory {
@@ -98,27 +98,22 @@ impl Factory {
             scopes: Vec::new(),
             scope_of: None,
             scoped: None,
-            manifest: None,
+            built_from: None,
         }
     }
 
-    pub fn manifest(mut self, relative_to_the_repo: &str) -> Factory {
-        self.manifest = Some(relative_to_the_repo.to_owned());
+    pub fn built_from(mut self, manifest: &str, bin: &str) -> Factory {
+        self.built_from = Some((manifest.to_owned(), bin.to_owned()));
         self
     }
 
     fn install(&self) -> anyhow::Result<crate::install::Install> {
-        let Some(manifest) = &self.manifest else {
+        let Some((manifest, bin)) = &self.built_from else {
             anyhow::bail!(
-                "the factory does not say how it is built: add .manifest(path) with its Cargo.toml relative to the repo's top, such as .manifest(\"factory/Cargo.toml\")"
+                "the factory does not say how it is built: add .built_from(manifest, env!(\"CARGO_BIN_NAME\")) with its Cargo.toml relative to the repo's top, such as .built_from(\"factory/Cargo.toml\", env!(\"CARGO_BIN_NAME\"))"
             );
         };
-        let exe = os::executable()?;
-        let bin = exe
-            .file_name()
-            .map(|name| name.to_string_lossy().into_owned())
-            .context("the factory's executable has no file name")?;
-        crate::install::Install::new(&self.name, manifest, &bin)
+        crate::install::Install::new(&self.name, manifest, bin)
     }
 
     fn mcp_json_drift(&self, top: Option<&Path>) -> Option<crate::install::McpJsonDrift> {
@@ -1132,6 +1127,12 @@ impl Factory {
         let root = crate::logging::main_checkout().context(
             "up keeps lanes working the main git checkout of the directory it runs in, even from one of its worktrees, and this directory is not in one",
         )?;
+        if let Some(top) = crate::logging::git_toplevel()
+            && let Some(refused) =
+                crate::install::a_worktrees_build(&os::executable()?, &top, &root)
+        {
+            anyhow::bail!(refused);
+        }
         std::fs::create_dir_all(state_dir)?;
         let state_dir = std::path::absolute(state_dir)?;
         let now = clock();
@@ -1412,6 +1413,18 @@ impl Render for SettledLine {
 #[cfg(test)]
 mod tests {
     use super::{Factory, member_arguments};
+
+    #[test]
+    fn a_factory_that_does_not_say_how_it_is_built_is_told_to_add_built_from() {
+        let refused = Factory::new("x").install().unwrap_err().to_string();
+        assert!(refused.contains("add .built_from(manifest"), "{refused}");
+        let install = Factory::new("x")
+            .built_from("f/Cargo.toml", "x-factory")
+            .install()
+            .unwrap();
+        assert_eq!(install.bin, "x-factory");
+        assert!(Factory::new("x").mcp_json_drift(None).is_none());
+    }
 
     #[test]
     fn the_keeper_starts_the_one_lander_bare_the_shared_one_with_its_scope_and_a_unit_scopes_until_its_scope_is_empty()

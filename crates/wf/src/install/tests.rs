@@ -3,7 +3,7 @@ use std::process::Command;
 
 use serde_json::{Value, json};
 
-use super::{Found, Install, MCP_JSON, Written};
+use super::{Found, Install, MCP_JSON, Written, a_worktrees_build};
 
 fn gbaa() -> Install {
     Install::new("gbaa", "factory2/Cargo.toml", "gbaa-factory").unwrap()
@@ -222,4 +222,57 @@ fn outside_the_factorys_repo_nothing_is_reported_and_mcp_install_refuses() {
         "{refused}"
     );
     assert!(!dir.path().join(MCP_JSON).exists());
+}
+
+#[test]
+fn mcp_install_leaves_a_file_whose_servers_are_not_an_object() {
+    let dir = tempfile::tempdir().unwrap();
+    repo_with_manifest(dir.path());
+    for held in ["[]", r#"{"mcpServers": []}"#] {
+        std::fs::write(dir.path().join(MCP_JSON), held).unwrap();
+        let refused = gbaa().write_mcp_json(dir.path()).unwrap_err();
+        assert!(
+            refused.to_string().contains("mcp --install leaves it"),
+            "{refused}"
+        );
+        assert_eq!(
+            std::fs::read_to_string(dir.path().join(MCP_JSON)).unwrap(),
+            held
+        );
+    }
+    assert!(!dir.path().join(".mcp.json.wf-install").exists());
+}
+
+#[test]
+fn a_directory_on_the_path_by_another_spelling_counts_as_on_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let real = dir.path().join("real");
+    std::fs::create_dir_all(&real).unwrap();
+    std::os::unix::fs::symlink(&real, dir.path().join("link")).unwrap();
+    let var = dir.path().join("link").display().to_string();
+    assert!(gbaa().install_shim(&real, Some(&var)).unwrap().on_path);
+}
+
+#[test]
+fn up_refuses_a_build_from_a_worktree_but_not_from_main_or_elsewhere() {
+    let main = Path::new("/repo");
+    let tree = Path::new("/trees/t1");
+    let refused = a_worktrees_build(
+        Path::new("/trees/t1/target/release/gbaa-factory"),
+        tree,
+        main,
+    )
+    .unwrap();
+    assert!(
+        refused.contains("run up from the main checkout /repo"),
+        "{refused}"
+    );
+    assert_eq!(
+        a_worktrees_build(Path::new("/repo/target/release/gbaa-factory"), main, main),
+        None
+    );
+    assert_eq!(
+        a_worktrees_build(Path::new("/home/x/.cargo/bin/gbaa-factory"), tree, main),
+        None
+    );
 }

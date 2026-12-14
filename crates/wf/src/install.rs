@@ -108,15 +108,10 @@ impl Install {
         if wrote {
             std::fs::create_dir_all(dir)
                 .with_context(|| format!("cannot make {}", dir.display()))?;
-            let fresh = dir.join(format!(".{}.wf-install", self.name));
-            std::fs::write(&fresh, &shim)
-                .with_context(|| format!("cannot write {}", fresh.display()))?;
-            set_executable(&fresh)?;
-            std::fs::rename(&fresh, &path)
-                .with_context(|| format!("cannot move the shim to {}", path.display()))?;
+            replace(&path, &shim, true)?;
         }
-        let on_path =
-            path_var.is_some_and(|var| std::env::split_paths(var).any(|entry| entry == dir));
+        let on_path = path_var
+            .is_some_and(|var| std::env::split_paths(var).any(|entry| same_dir(&entry, dir)));
         Ok(ShimInstalled {
             path,
             changed: wrote,
@@ -202,8 +197,7 @@ impl Install {
             servers.insert(String::from(MCP_SERVER), entry);
             let mut text = serde_json::to_string_pretty(&file)?;
             text.push('\n');
-            std::fs::write(&path, text)
-                .with_context(|| format!("cannot write {}", path.display()))?;
+            replace(&path, &text, false)?;
         }
         Ok(McpInstalled { path, done })
     }
@@ -211,7 +205,8 @@ impl Install {
     pub fn mcp_json_drift(&self, top: &Path) -> Option<McpJsonDrift> {
         self.checks_repo(top).ok()?;
         let found = match std::fs::read_to_string(top.join(MCP_JSON)) {
-            Err(_) => Found::NoFile,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Found::NoFile,
+            Err(_) => Found::Unreadable,
             Ok(text) => match serde_json::from_str::<Value>(&text) {
                 Err(_) => Found::NotJson,
                 Ok(file) => match file
@@ -229,6 +224,50 @@ impl Install {
             run: format!("{} mcp --install", self.name),
         })
     }
+}
+
+pub fn a_worktrees_build(exe: &Path, top: &Path, main: &Path) -> Option<String> {
+    (top != main && exe.starts_with(top)).then(|| {
+        format!(
+            "{} was built in the worktree {}, and the lanes would keep running that build after the worktree is gone: run up from the main checkout {}, where the factory's command builds main's factory",
+            exe.display(),
+            top.display(),
+            main.display()
+        )
+    })
+}
+
+fn same_dir(entry: &Path, dir: &Path) -> bool {
+    entry == dir
+        || matches!(
+            (entry.canonicalize(), dir.canonicalize()),
+            (Ok(entry), Ok(dir)) if entry == dir
+        )
+}
+
+fn replace(path: &Path, text: &str, executable: bool) -> anyhow::Result<()> {
+    let name = path
+        .file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let fresh = path.with_file_name(format!(".{name}.wf-install"));
+    let written = std::fs::write(&fresh, text)
+        .with_context(|| format!("cannot write {}", fresh.display()))
+        .and_then(|()| {
+            if executable {
+                set_executable(&fresh)
+            } else {
+                Ok(())
+            }
+        })
+        .and_then(|()| {
+            std::fs::rename(&fresh, path)
+                .with_context(|| format!("cannot move the new file to {}", path.display()))
+        });
+    if written.is_err() {
+        let _ = std::fs::remove_file(&fresh);
+    }
+    written
 }
 
 #[cfg(unix)]
@@ -308,6 +347,7 @@ impl Render for McpInstalled {
 pub enum Found {
     NoFile,
     NotJson,
+    Unreadable,
     NoEntry,
     Differs,
 }
@@ -323,6 +363,7 @@ impl McpJsonDrift {
         let what = match self.found {
             Found::NoFile => format!("the repo has no {MCP_JSON}"),
             Found::NotJson => format!("the repo's {MCP_JSON} is not JSON"),
+            Found::Unreadable => format!("the repo's {MCP_JSON} cannot be read"),
             Found::NoEntry => format!("the repo's {MCP_JSON} has no {MCP_SERVER} server"),
             Found::Differs => format!(
                 "the repo's {MCP_JSON} has a {MCP_SERVER} server other than the one install writes"

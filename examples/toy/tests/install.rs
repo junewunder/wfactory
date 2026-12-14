@@ -121,3 +121,27 @@ fn status_outside_the_factorys_repo_says_nothing_of_mcp_json() {
         said(&refused)
     );
 }
+
+#[test]
+fn a_lane_in_the_factorys_repo_says_once_at_its_start_that_mcp_json_lacks_wf() {
+    let home = tempfile::tempdir().unwrap();
+    let seeded = toy::seed(&home.path().join("world"), &[]).unwrap();
+    std::fs::create_dir_all(seeded.repo.join("examples/toy")).unwrap();
+    std::fs::write(seeded.repo.join("examples/toy/Cargo.toml"), "").unwrap();
+    let lane = Command::new("timeout")
+        .args(["--kill-after=10", "120", env!("CARGO_BIN_EXE_toy")])
+        .args(["lane", "--name", "t", "--until-empty"])
+        .current_dir(&seeded.repo)
+        .env_remove("WF_STATE_DIR")
+        .env("WF_USAGE_FILE", home.path().join("usage.json"))
+        .env("TOY_WORKER", "/bin/false")
+        .output()
+        .unwrap();
+    assert!(lane.status.success(), "{}", said(&lane));
+    let told = said(&lane);
+    assert_eq!(
+        told.matches("the repo has no .mcp.json, so sessions you start here may not get wf's tools: run `toy mcp --install`").count(),
+        1,
+        "{told}"
+    );
+}
