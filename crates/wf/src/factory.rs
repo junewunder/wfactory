@@ -783,6 +783,7 @@ impl Factory {
             stop_timeout: settings.stop_timeout,
             poll: settings.poll,
             room_poll: settings.room_poll,
+            max_attempts: settings.max_attempts,
             unanswered: lane::Unanswered::new(),
             prepare: self.prepare,
         };

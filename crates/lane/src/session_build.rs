@@ -301,6 +301,14 @@ impl SessionScope {
                 Some((State::Building, Some(builder))) => {
                     match builder_of(runner.store, runner.os, &key, builder, now)? {
                         BuilderIs::Working(job) => {
+                            if job.as_ref().is_none_or(|job| job.state.is_final()) {
+                                crate::work::expire_claims_of_gone_holders(
+                                    runner.store,
+                                    runner.state_dir,
+                                    runner.max_attempts,
+                                    now,
+                                )?;
+                            }
                             let left = building.budget.left(runner.clock);
                             if left.is_zero() {
                                 return Ok(Got::Answer(CheckRun::WaitingForBuild {

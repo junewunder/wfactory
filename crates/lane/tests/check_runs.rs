@@ -81,6 +81,7 @@ fn run(
         poll: SignedDuration::from_secs(10),
         room_poll: SignedDuration::from_secs(15),
         prepare: None,
+        max_attempts: tracker::DEFAULT_MAX_ATTEMPTS,
     };
     scope.run_check(&mut runner, ask, unanswered)
 }

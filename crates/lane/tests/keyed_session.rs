@@ -144,6 +144,7 @@ fn run(
         poll: SignedDuration::from_secs(1),
         room_poll: SignedDuration::from_secs(1),
         prepare: asked.prepare,
+        max_attempts: tracker::DEFAULT_MAX_ATTEMPTS,
     };
     scope
         .run_check(
@@ -433,6 +434,7 @@ fn a_sessions_keyed_check_that_sees_a_missing_path_is_refused_by_name() {
         poll: SignedDuration::from_secs(1),
         room_poll: SignedDuration::from_secs(1),
         prepare: None,
+        max_attempts: tracker::DEFAULT_MAX_ATTEMPTS,
     };
     let refused = scope
         .run_check(
@@ -541,6 +543,7 @@ fn a_sessions_keyed_check_that_sees_the_state_folder_is_refused_by_name() {
         poll: SignedDuration::from_secs(1),
         room_poll: SignedDuration::from_secs(1),
         prepare: None,
+        max_attempts: tracker::DEFAULT_MAX_ATTEMPTS,
     };
     let refused = scope
         .run_check(
@@ -1196,4 +1199,62 @@ fn a_waiter_that_is_no_longer_the_builder_once_it_holds_the_key_reads_nothing_of
     std::fs::set_permissions(&unreadable, std::fs::Permissions::from_mode(0o644)).unwrap();
     assert!(matches!(verdict, lane::Verdict::Pass(_)), "{verdict:?}");
     assert_eq!(starts_of(&harness, MAKE).len(), 2);
+}
+
+#[test]
+fn a_session_waiting_on_a_lane_build_whose_lane_was_killed_expires_the_lapsed_claim_and_builds_the_key_itself()
+ {
+    let harness = Harness::new();
+    builds(&harness, vec![Observed::Running { pid: 3 }]);
+    passes_if_it_finds_the_build(&harness);
+    support::quiet_crashes();
+    let os = harness.os.clone();
+    let lane_clock = Arc::new(lane::VirtualClock::new(harness.clock.now()));
+    lane_clock.on_sleep(move |_| {
+        if os
+            .starts()
+            .iter()
+            .any(|spec| spec.command.first().map(String::as_str) == Some(MAKE))
+        {
+            std::panic::panic_any(support::CRASH);
+        }
+    });
+    let crashed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        lane_checked_with(&harness, &uses_out(), &*lane_clock)
+    }));
+    assert!(crashed.is_err(), "the lane was not killed: {crashed:?}");
+    let lane_job = starts_of(&harness, MAKE)[0].name.clone();
+    harness.os.set(&lane_job, exited(0));
+    builds(&harness, vec![exited(0)]);
+    let session = session_with_the_greeting(&harness);
+    harness
+        .clock
+        .advance(support::TTL + SignedDuration::from_mins(1));
+    harness
+        .sql()
+        .execute(
+            "UPDATE unit SET lease_until = ?1 WHERE id = ?2",
+            rusqlite::params![
+                (harness.clock.now() + support::TTL).as_millisecond(),
+                session.claim.unit.id.0
+            ],
+        )
+        .unwrap();
+    let answer = run(
+        &harness,
+        &session,
+        &Asked::of("uses out"),
+        &mut Unanswered::new(),
+    );
+    assert!(passed(&answer), "{answer:?}");
+    assert_eq!(starts_of(&harness, MAKE).len(), 2);
+    let lane_unit: String = harness
+        .sql()
+        .query_row(
+            "SELECT state FROM unit WHERE id != ?1",
+            [session.claim.unit.id.0],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_ne!(lane_unit, "claimed");
 }
