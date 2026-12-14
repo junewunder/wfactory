@@ -242,11 +242,12 @@ fn execute_tracker(
             })?))
         }
         TrackerCommand::List { state, labels } => {
-            let (units, needs, waits) = tracker(state_dir, now, |tracker| {
+            let (units, needs, waits, left_running) = tracker(state_dir, now, |tracker| {
                 Ok((
                     tracker.list_labelled(*state, labels)?,
                     tracker.all_needs(now)?,
                     tracker.waits(now)?,
+                    tracker.left_running()?,
                 ))
             })?;
             out.show(&UnitTable(
@@ -258,6 +259,10 @@ fn execute_tracker(
                             .iter()
                             .find(|waiting| waiting.unit == unit.id)
                             .map(ListedWait::of),
+                        left_running: left_running
+                            .iter()
+                            .find(|left| left.unit == unit.id)
+                            .cloned(),
                         unit,
                     })
                     .collect(),
@@ -836,6 +841,8 @@ struct Listed {
     waits_on: Vec<Needed>,
     #[serde(skip_serializing_if = "Option::is_none")]
     waiting: Option<ListedWait>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    left_running: Option<tracker::LeftRunning>,
 }
 
 #[derive(Debug, Serialize)]
@@ -924,6 +931,7 @@ impl Render for UnitTable {
                     .map(|needed| format!("    waits on {needed}")),
             );
             shown.extend(listed.waiting.as_ref().map(ListedWait::line));
+            shown.extend(listed.left_running.as_ref().map(tracker::LeftRunning::line));
         }
         shown.join("\n")
     }
