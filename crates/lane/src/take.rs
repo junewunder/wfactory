@@ -8,7 +8,7 @@ use tracker::{Claim, LabelFilter, Outside, Tracker, Wait};
 
 use crate::fence::Site;
 use crate::git::Git;
-use crate::issues::{GITHUB_KEY_PREFIX, take_queued_issue};
+use crate::issues::{GITHUB_KEY_PREFIX, Listed, PassedOver, take_queued_issue};
 use crate::{Gh, Repo};
 
 pub const QUEUE_KIND: &str = "queue";
@@ -102,9 +102,34 @@ pub struct Take<'a> {
     pub(crate) tree: Option<&'a Path>,
     pub(crate) gh: &'a Gh,
     pub(crate) only_key: Option<&'a str>,
+    pub(crate) passed_over: Option<&'a mut PassedOver>,
+    pub(crate) listed: Listed,
 }
 
 impl<'a> Take<'a> {
+    pub(crate) fn held_elsewhere_until(&self, key: &str) -> Option<Timestamp> {
+        if self.by_key() {
+            return None;
+        }
+        self.passed_over
+            .as_deref()
+            .and_then(|passed_over| passed_over.held_elsewhere_until(key, self.now))
+    }
+
+    pub(crate) fn passed_over_as_held_elsewhere(&mut self, key: &str) -> Option<Timestamp> {
+        if self.by_key() {
+            return None;
+        }
+        let now = self.now;
+        self.passed_over
+            .as_deref_mut()
+            .map(|passed_over| passed_over.held_elsewhere(key, now))
+    }
+
+    pub(crate) fn listed(&self) -> Listed {
+        self.listed
+    }
+
     pub fn queued(&mut self, kind: &LabelFilter) -> Result<Took, TakeFailed> {
         if self.only_key.is_some() {
             return Ok(Took::Nothing(Wait::Empty));
@@ -151,6 +176,7 @@ impl<'a> Take<'a> {
             .into_iter()
             .filter(|candidate| self.only_key.is_none_or(|key| candidate.key == key))
             .collect();
+        self.listed.other += u32::try_from(candidates.len()).unwrap_or(u32::MAX);
         let (holder, ttl, now) = (self.holder, self.ttl, self.now);
         self.tracker()
             .claim_outside(holder, ttl, now, &candidates)
@@ -203,6 +229,15 @@ impl<'a> Take<'a> {
     }
 }
 
+pub(crate) fn queued_units(store: &Store) -> Result<Vec<i64>, tracker::Error> {
+    let sql = store.sql()?;
+    let mut statement = sql.prepare("SELECT id FROM unit WHERE state = 'queued' ORDER BY id")?;
+    let ids = statement
+        .query_map([], |row| row.get(0))?
+        .collect::<Result<Vec<i64>, _>>()?;
+    Ok(ids)
+}
+
 fn queued_count(store: &Store) -> Result<u32, tracker::Error> {
     let queued: i64 = store.sql()?.query_row(
         "SELECT count(*) FROM unit WHERE state = 'queued'",
@@ -245,6 +280,8 @@ pub fn take_by_key(
             tree: by_key.tree,
             gh: by_key.gh,
             only_key: Some(by_key.key),
+            passed_over: None,
+            listed: Listed::default(),
         };
         if let Took::Claimed(claim) = kind.take(&mut take)? {
             return Ok(Some(*claim));
