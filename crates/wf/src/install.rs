@@ -197,7 +197,7 @@ impl Install {
             servers.insert(String::from(MCP_SERVER), entry);
             let mut text = serde_json::to_string_pretty(&file)?;
             text.push('\n');
-            replace(&path, &text, false)?;
+            replace(&path.canonicalize().unwrap_or(path.clone()), &text, false)?;
         }
         Ok(McpInstalled { path, done })
     }

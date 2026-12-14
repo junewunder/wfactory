@@ -1127,9 +1127,10 @@ impl Factory {
         let root = crate::logging::main_checkout().context(
             "up keeps lanes working the main git checkout of the directory it runs in, even from one of its worktrees, and this directory is not in one",
         )?;
+        let exe = os::executable()?;
+        let exe = exe.canonicalize().unwrap_or(exe);
         if let Some(top) = crate::logging::git_toplevel()
-            && let Some(refused) =
-                crate::install::a_worktrees_build(&os::executable()?, &top, &root)
+            && let Some(refused) = crate::install::a_worktrees_build(&exe, &top, &root)
         {
             anyhow::bail!(refused);
         }

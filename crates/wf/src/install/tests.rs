@@ -276,3 +276,19 @@ fn up_refuses_a_build_from_a_worktree_but_not_from_main_or_elsewhere() {
         None
     );
 }
+
+#[test]
+fn mcp_install_writes_through_a_linked_mcp_json() {
+    let dir = tempfile::tempdir().unwrap();
+    repo_with_manifest(dir.path());
+    let kept = dir.path().join("kept.json");
+    std::fs::write(&kept, "{}").unwrap();
+    std::os::unix::fs::symlink(&kept, dir.path().join(MCP_JSON)).unwrap();
+    gbaa().write_mcp_json(dir.path()).unwrap();
+    assert!(dir.path().join(MCP_JSON).is_symlink());
+    assert!(
+        std::fs::read_to_string(&kept)
+            .unwrap()
+            .contains("gbaa-factory")
+    );
+}
