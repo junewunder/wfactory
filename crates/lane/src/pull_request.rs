@@ -354,12 +354,48 @@ pub fn ask_github(
     dir: &Path,
     arg: &str,
     merges: Merges,
-) -> Result<Option<String>, String> {
+) -> Result<tracker::Probing, String> {
     let (number, head) = parse_pr_arg(arg)?;
     let viewed = gh.view(dir, number).map_err(|error| error.to_string())?;
-    pr_said(&viewed, head, merges)?
-        .map(|said| serde_json::to_string(&said).map_err(|error| error.to_string()))
-        .transpose()
+    match pr_said(&viewed, head, merges)? {
+        Some(said) => serde_json::to_string(&said)
+            .map(|detail| tracker::Probing::Met { detail })
+            .map_err(|error| error.to_string()),
+        None => Ok(tracker::Probing::NotYet {
+            why: not_yet(&viewed, number, merges),
+        }),
+    }
+}
+
+pub fn not_yet(viewed: &Viewed, number: u64, merges: Merges) -> String {
+    if merges == Merges::Owner {
+        return format!("pull request #{number} waits for the owner to merge or close it");
+    }
+    if viewed.status_check_rollup.is_empty() {
+        return format!(
+            "no check has reported on pull request #{number}; the factory merges once one passes"
+        );
+    }
+    let running: Vec<String> = viewed
+        .status_check_rollup
+        .iter()
+        .filter(|check| check.standing() == Standing::Pending)
+        .map(CheckState::named)
+        .collect();
+    if !running.is_empty() {
+        return format!(
+            "checks still running on pull request #{number}: {}; the factory merges once all pass",
+            running.join(", ")
+        );
+    }
+    format!(
+        "GitHub has not said pull request #{number} merges cleanly yet (mergeable: {}); the factory merges once it does",
+        if viewed.mergeable.is_empty() {
+            "unknown"
+        } else {
+            viewed.mergeable.as_str()
+        }
+    )
 }
 
 pub fn pull_request_probes(gh: &Gh, dir: &Path, every: SignedDuration) -> Vec<Probe> {
@@ -442,6 +478,11 @@ struct Synced {
     conflicted: Vec<String>,
 }
 
+enum Gated {
+    Fails(String),
+    NoVerdict(Outcome),
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "pushed", rename_all = "snake_case")]
 enum Pushed {
@@ -492,7 +533,18 @@ impl Cx<'_> {
             .redo
             .as_ref()
             .map(|ours| format!("{PUSH_CONFLICT_FINDINGS} {ours}."));
+        let mut ungated =
+            (opened.redo.is_none() && opened.head != checked.commit()).then(|| opened.head.clone());
         loop {
+            if findings.is_none()
+                && let Some(pushed) = ungated.take().filter(|pushed| *pushed == head)
+            {
+                match self.gate_pushed(workspace, &pushed, &pull_request.gate)? {
+                    Ok(()) => {}
+                    Err(Gated::Fails(found)) => findings = Some(found),
+                    Err(Gated::NoVerdict(outcome)) => return Ok(outcome),
+                }
+            }
             let said = match findings.take() {
                 Some(found) => Fix::Findings(found),
                 None => match self.wait_on_pull_request(&opened, &head, merges)? {
@@ -563,6 +615,7 @@ impl Cx<'_> {
                         });
                     }
                     head = self.push_fix(workspace, &opened, &synced.head, &mut findings)?;
+                    ungated = Some(head.clone());
                     merges = pull_request.merges;
                     continue;
                 }
@@ -625,8 +678,40 @@ impl Cx<'_> {
                 });
             }
             head = self.push_fix(workspace, &opened, checked.commit(), &mut findings)?;
+            ungated = (head != checked.commit()).then(|| head.clone());
             merges = pull_request.merges;
         }
+    }
+
+    fn gate_pushed(
+        &mut self,
+        workspace: &Workspace,
+        pushed: &str,
+        gate: &[Check],
+    ) -> Result<Result<(), Gated>, Stop> {
+        if gate.is_empty() {
+            return Ok(Ok(()));
+        }
+        tracing::info!(
+            name: "pull_request.gating_pushed_head",
+            unit = self.unit.id.0,
+            attempt = self.attempt,
+            head = pushed,
+            "pull_request.gating_pushed_head"
+        );
+        let candidate = crate::session::Candidate::of(pushed.to_owned());
+        Ok(match self.check(workspace, &candidate, gate)? {
+            Verdict::Pass(_) => Ok(()),
+            Verdict::Fail(failed) => Err(Gated::Fails(format!(
+                "The head the harness pushed, {pushed}, fails the check {} ({}):\n{}",
+                failed.check, failed.why, failed.output_tail
+            ))),
+            Verdict::NoVerdict { check, why } => Err(Gated::NoVerdict(Outcome::HandedBack {
+                why: format!(
+                    "the check {check} gave no verdict on the head the harness pushed, {pushed}: {why}"
+                ),
+            })),
+        })
     }
 
     fn wait_on_pull_request(

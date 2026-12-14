@@ -193,7 +193,12 @@ impl Factory {
         self
     }
 
-    pub fn probe(mut self, name: &str, every: SignedDuration, check: tracker::ProbeFn) -> Factory {
+    pub fn probe<Said: Into<tracker::Probing> + 'static>(
+        mut self,
+        name: &str,
+        every: SignedDuration,
+        check: fn(&str) -> Result<Said, String>,
+    ) -> Factory {
         self.probes.push(tracker::Probe::new(name, every, check));
         self
     }

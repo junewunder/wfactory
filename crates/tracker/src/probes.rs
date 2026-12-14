@@ -11,7 +11,22 @@ use crate::{Error, On, Probed, UnitId, WAIT_STEP, WaitInput};
 
 pub type ProbeFn = fn(&str) -> Result<Option<String>, String>;
 
-pub type ProbeCheck = Arc<dyn Fn(&str) -> Result<Option<String>, String> + Send + Sync>;
+pub type ProbeCheck = Arc<dyn Fn(&str) -> Result<Probing, String> + Send + Sync>;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Probing {
+    Met { detail: String },
+    NotYet { why: String },
+}
+
+impl From<Option<String>> for Probing {
+    fn from(said: Option<String>) -> Probing {
+        match said {
+            Some(detail) => Probing::Met { detail },
+            None => Probing::NotYet { why: String::new() },
+        }
+    }
+}
 
 #[derive(Clone)]
 pub struct Probe {
@@ -21,15 +36,15 @@ pub struct Probe {
 }
 
 impl Probe {
-    pub fn new(
+    pub fn new<Said: Into<Probing>>(
         name: &str,
         every: SignedDuration,
-        check: impl Fn(&str) -> Result<Option<String>, String> + Send + Sync + 'static,
+        check: impl Fn(&str) -> Result<Said, String> + Send + Sync + 'static,
     ) -> Probe {
         Probe {
             name: name.to_owned(),
             every,
-            check: Arc::new(check),
+            check: Arc::new(move |arg| check(arg).map(Into::into)),
         }
     }
 }
@@ -83,6 +98,7 @@ pub(crate) struct ProbeColumns {
     error: Option<String>,
     met_at: Option<i64>,
     detail: Option<String>,
+    why: Option<String>,
 }
 
 impl ProbeColumns {
@@ -94,6 +110,7 @@ impl ProbeColumns {
             error: row.get(first + 3)?,
             met_at: row.get(first + 4)?,
             detail: row.get(first + 5)?,
+            why: row.get(first + 6)?,
         })
     }
 
@@ -107,6 +124,7 @@ impl ProbeColumns {
                 value: ms.to_string(),
             })
         };
+        let why = self.why;
         let probed = match (self.met_at, self.detail, self.checked_at, self.error) {
             (Some(met_at), detail, _, _) => Probed::Met {
                 met_at: time("met_at", met_at)?,
@@ -118,6 +136,7 @@ impl ProbeColumns {
             },
             (None, _, Some(checked_at), None) => Probed::NotYet {
                 checked_at: time("checked_at", checked_at)?,
+                why: why.unwrap_or_default(),
             },
             (None, _, None, _) => Probed::NotYetChecked,
         };
@@ -125,7 +144,7 @@ impl ProbeColumns {
     }
 }
 
-const PROBE_COLUMNS: &str = "name, arg, checked_at, error, met_at, detail";
+const PROBE_COLUMNS: &str = "name, arg, checked_at, error, met_at, detail, why";
 
 pub(crate) fn probe_row(conn: &Connection, name: &str, arg: &str) -> Result<i64, Error> {
     conn.execute(
@@ -157,7 +176,7 @@ fn due(probed: &Probed, every: SignedDuration, now: Timestamp) -> bool {
     match probed {
         Probed::Met { .. } => false,
         Probed::NotYetChecked => true,
-        Probed::NotYet { checked_at } | Probed::CouldNotTell { checked_at, .. } => checked_at
+        Probed::NotYet { checked_at, .. } | Probed::CouldNotTell { checked_at, .. } => checked_at
             .checked_add(every)
             .is_ok_and(|due_at| due_at <= now),
     }
@@ -167,7 +186,7 @@ pub const STILL_BEING_ASKED: &str = "it was still being asked when the run that 
 
 fn last_asked(probed: &Probed) -> Option<Timestamp> {
     match probed {
-        Probed::NotYet { checked_at } | Probed::CouldNotTell { checked_at, .. } => {
+        Probed::NotYet { checked_at, .. } | Probed::CouldNotTell { checked_at, .. } => {
             Some(*checked_at)
         }
         Probed::Met { met_at, .. } => Some(*met_at),
@@ -178,7 +197,7 @@ fn last_asked(probed: &Probed) -> Option<Timestamp> {
 fn mark_asking(conn: &Connection, name: &str, arg: &str, now: Timestamp) -> Result<(), Error> {
     conn.execute(
         "INSERT INTO probe (name, arg, checked_at, error) VALUES (?1, ?2, ?3, ?4)
-         ON CONFLICT (name, arg) DO UPDATE SET checked_at = excluded.checked_at, error = excluded.error
+         ON CONFLICT (name, arg) DO UPDATE SET checked_at = excluded.checked_at, error = excluded.error, why = NULL
          WHERE probe.met_at IS NULL",
         params![name, arg, now.as_millisecond(), STILL_BEING_ASKED],
     )?;
@@ -189,28 +208,31 @@ fn record(
     conn: &Connection,
     name: &str,
     arg: &str,
-    said: Result<Option<String>, String>,
+    said: Result<Probing, String>,
     now: Timestamp,
 ) -> Result<Probed, Error> {
     let at = now.as_millisecond();
-    let (met_at, detail, error) = match said {
-        Ok(Some(detail)) => (Some(at), Some(detail), None),
-        Ok(None) => (None, None, None),
-        Err(error) if error.is_empty() => (None, None, Some(String::from("it said nothing"))),
-        Err(error) => (None, None, Some(error)),
+    let (met_at, detail, error, why) = match said {
+        Ok(Probing::Met { detail }) => (Some(at), Some(detail), None, None),
+        Ok(Probing::NotYet { why }) => (None, None, None, Some(why).filter(|why| !why.is_empty())),
+        Err(error) if error.is_empty() => (None, None, Some(String::from("it said nothing")), None),
+        Err(error) => (None, None, Some(error), None),
     };
     conn.execute(
-        "INSERT INTO probe (name, arg, checked_at, error, met_at, detail) VALUES (?1, ?2, ?3, ?4, ?5, ?6)
-         ON CONFLICT (name, arg) DO UPDATE SET checked_at = excluded.checked_at, error = excluded.error, met_at = excluded.met_at, detail = excluded.detail
+        "INSERT INTO probe (name, arg, checked_at, error, met_at, detail, why) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
+         ON CONFLICT (name, arg) DO UPDATE SET checked_at = excluded.checked_at, error = excluded.error, met_at = excluded.met_at, detail = excluded.detail, why = excluded.why
          WHERE probe.met_at IS NULL",
-        params![name, arg, at, error, met_at, detail],
+        params![name, arg, at, error, met_at, detail, why],
     )?;
     let probed = probed(conn, name, arg)?;
     match &probed {
         Probed::Met { detail, .. } => {
             tracing::info!(name: "probe.met", probe = name, arg, detail, "probe.met");
         }
-        Probed::NotYet { .. } | Probed::NotYetChecked => {
+        Probed::NotYet { why, .. } => {
+            tracing::info!(name: "probe.not_yet", probe = name, arg, why, "probe.not_yet");
+        }
+        Probed::NotYetChecked => {
             tracing::info!(name: "probe.not_yet", probe = name, arg, "probe.not_yet");
         }
         Probed::CouldNotTell { error, .. } => {

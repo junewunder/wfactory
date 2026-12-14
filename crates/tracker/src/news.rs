@@ -673,12 +673,26 @@ fn long_waits(conn: &Connection, after: Cursor, cursor: Cursor) -> Result<Vec<Ne
     rows.into_iter()
         .map(|(unit, title, at)| {
             let since = time("transition", "at", at)?;
-            Ok(NewsItem::new(
-                NewsKind::LongWait,
-                since.saturating_add(LONG_WAIT).unwrap_or(since),
-                format!("its session has waited {LONG_WAIT:#} since {since}"),
-            )
-            .of_unit(UnitId(unit), title))
+            let long_at = since.saturating_add(LONG_WAIT).unwrap_or(since);
+            let going: Vec<String> = crate::waits::wait_of(conn, UnitId(unit), long_at)?
+                .map(|waiting| {
+                    waiting
+                        .things
+                        .iter()
+                        .filter(|thing| !thing.stands.ended())
+                        .map(ToString::to_string)
+                        .collect()
+                })
+                .unwrap_or_default();
+            let says = if going.is_empty() {
+                format!("its session has waited {LONG_WAIT:#} since {since}")
+            } else {
+                format!(
+                    "its session has waited {LONG_WAIT:#} since {since} on {}",
+                    going.join("; ")
+                )
+            };
+            Ok(NewsItem::new(NewsKind::LongWait, long_at, says).of_unit(UnitId(unit), title))
         })
         .collect()
 }

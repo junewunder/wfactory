@@ -309,3 +309,41 @@ fn a_probe_being_asked_says_so_and_the_least_recently_asked_goes_first() {
         "the answer replaces the note that it was being asked: {needs:?}"
     );
 }
+
+static REASONED_ASKED: AtomicU32 = AtomicU32::new(0);
+
+fn says_why_then_met(_: &str) -> Result<tracker::Probing, String> {
+    Ok(match REASONED_ASKED.fetch_add(1, Ordering::SeqCst) {
+        0 => tracker::Probing::NotYet {
+            why: String::from("the release is still building"),
+        },
+        _ => tracker::Probing::Met {
+            detail: String::from("released"),
+        },
+    })
+}
+
+#[test]
+fn a_probe_that_says_why_it_is_not_met_keeps_the_why_until_it_is_met() {
+    let db = Db::new();
+    let probes = vec![Probe::new("released", EVERY, says_why_then_met)];
+    add(&db, "ship it", &[probe("released", "v2")]);
+    let first = run_at(&db, &probes, at(1));
+    assert!(
+        matches!(&first[0].probed, Probed::NotYet { why, .. } if why == "the release is still building"),
+        "{first:?}"
+    );
+    assert!(
+        first[0]
+            .probed
+            .to_string()
+            .ends_with(": the release is still building"),
+        "{}",
+        first[0].probed
+    );
+    let second = run_at(&db, &probes, at(1) + EVERY);
+    assert!(
+        matches!(&second[0].probed, Probed::Met { detail, .. } if detail == "released"),
+        "{second:?}"
+    );
+}

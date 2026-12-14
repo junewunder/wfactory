@@ -559,6 +559,8 @@ pub enum Probed {
     NotYetChecked,
     NotYet {
         checked_at: Timestamp,
+        #[serde(skip_serializing_if = "String::is_empty")]
+        why: String,
     },
     CouldNotTell {
         checked_at: Timestamp,
@@ -580,7 +582,12 @@ impl Display for Probed {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Probed::NotYetChecked => write!(f, "not checked yet"),
-            Probed::NotYet { checked_at } => write!(f, "not met when checked at {checked_at}"),
+            Probed::NotYet { checked_at, why } if why.is_empty() => {
+                write!(f, "not met when checked at {checked_at}")
+            }
+            Probed::NotYet { checked_at, why } => {
+                write!(f, "not met when checked at {checked_at}: {why}")
+            }
             Probed::CouldNotTell { checked_at, error } => {
                 write!(f, "could not tell when checked at {checked_at}: {error}")
             }

@@ -149,6 +149,40 @@ fn lands_by_pull_request(cx: &mut Cx<'_>, unit: &Unit, merges: Merges) -> Result
     }
 }
 
+const NO_BREAKS: &str = "no-breaks";
+const BREAKS: &str = "breaks.txt";
+
+fn factory_merges_gated_for_breaks(cx: &mut Cx<'_>, unit: &Unit) -> Result<Outcome, Stop> {
+    match fix_and_gate(cx, unit)? {
+        Ok((workspace, checked)) => {
+            let mut gate = support::greeting_checks();
+            gate.push(support::check(NO_BREAKS, NO_BREAKS));
+            cx.land_by_pull_request(
+                &workspace,
+                checked,
+                &PullRequest {
+                    gate,
+                    ..pull_request(Merges::Factory)
+                },
+            )
+        }
+        Err(outcome) => Ok(outcome),
+    }
+}
+
+fn gated(harness: &Harness, check: &str) -> Vec<String> {
+    harness
+        .sql()
+        .prepare("SELECT input FROM effect WHERE kind = 'check' ORDER BY id")
+        .unwrap()
+        .query_map([], |row| row.get::<_, String>(0))
+        .unwrap()
+        .map(|input| serde_json::from_str::<serde_json::Value>(&input.unwrap()).unwrap())
+        .filter(|input| input["name"] == check)
+        .map(|input| input["commit"].as_str().unwrap().to_owned())
+        .collect()
+}
+
 fn owner_merges(cx: &mut Cx<'_>, unit: &Unit) -> Result<Outcome, Stop> {
     lands_by_pull_request(cx, unit, Merges::Owner)
 }
@@ -229,7 +263,8 @@ impl<'h> Lane<'h> {
             &mut setup,
             &Programs::new()
                 .with("owner", self.owner_program)
-                .with("factory", factory_merges),
+                .with("factory", factory_merges)
+                .with("factory-gated", factory_merges_gated_for_breaks),
             mode,
         )
     }
@@ -1085,4 +1120,173 @@ fn a_unit_waiting_on_its_pull_request_handed_back_by_another_build_keeps_that_pu
         "{settled:?}"
     );
     assert_eq!(unit(&harness, id).state, State::Done);
+}
+
+fn says_conflicting(gh: &FakeGh, number: u32) {
+    std::fs::write(gh.pr(number).join("mergeable"), "CONFLICTING").unwrap();
+}
+
+fn no_breaks_check(harness: &Harness, gh: &FakeGh) {
+    let mergeable = gh.pr(1).join("mergeable");
+    harness.check_does(NO_BREAKS, move |spec| {
+        let _ = std::fs::remove_file(&mergeable);
+        let broken = std::fs::read_to_string(spec.dir.join(BREAKS)).unwrap_or_default() == "broken";
+        std::fs::write(
+            &spec.output,
+            if broken {
+                "breaks.txt is broken\n"
+            } else {
+                "ok\n"
+            },
+        )
+        .unwrap();
+        vec![support::exited(i32::from(broken))]
+    });
+}
+
+#[test]
+fn a_conflict_the_branch_merges_cleanly_is_gated_on_the_head_the_harness_pushed() {
+    let harness = Harness::new();
+    let gh = FakeGh::new(&harness);
+    let lane = Lane::new(&harness, &gh);
+    let id = add(&harness, "factory-gated");
+    no_breaks_check(&harness, &gh);
+    harness.plan(SessionPlan::done("hello, world"));
+    let settled = lane.work(Mode::Once);
+    assert!(
+        matches!(settled[0].ended, Err(Stop::Suspended { .. })),
+        "{settled:?}"
+    );
+    let opened = gh.head();
+    support::push_elsewhere(&harness.origin, "other.txt", "from main");
+    says_conflicting(&gh, 1);
+    harness.clock.advance(EVERY);
+    lane.work(Mode::Once);
+    let head = gh.head();
+    assert_ne!(head, opened);
+    assert_eq!(
+        support::git(&harness.origin, &["show", &format!("{head}:other.txt")]),
+        "from main"
+    );
+    assert_eq!(gated(&harness, NO_BREAKS), vec![head.clone()]);
+    assert_eq!(
+        waits_on(&harness, id),
+        vec![format!("probe:{PR_PROBE}:1@{head}")]
+    );
+}
+
+#[test]
+fn a_head_the_harness_pushed_that_fails_the_gate_runs_a_fix_session_with_the_failure() {
+    let harness = Harness::new();
+    let gh = FakeGh::new(&harness);
+    let lane = Lane::new(&harness, &gh);
+    let id = add(&harness, "factory-gated");
+    no_breaks_check(&harness, &gh);
+    harness.plan(SessionPlan::done("hello, world"));
+    lane.work(Mode::Once);
+    support::push_elsewhere(&harness.origin, BREAKS, "broken");
+    says_conflicting(&gh, 1);
+    harness.plan(SessionPlan::writes(BREAKS, "fixed"));
+    harness.clock.advance(EVERY);
+    lane.work(Mode::Once);
+    let prompt = prompt_of(starts_of(&harness, "claude").last().unwrap());
+    assert!(prompt.contains("The head the harness pushed"), "{prompt}");
+    assert!(prompt.contains("breaks.txt is broken"), "{prompt}");
+    let head = gh.head();
+    assert_eq!(
+        support::git(&harness.origin, &["show", &format!("{head}:{BREAKS}")]),
+        "fixed"
+    );
+    assert_eq!(gated(&harness, NO_BREAKS).last(), Some(&head));
+    assert_eq!(
+        waits_on(&harness, id),
+        vec![format!("probe:{PR_PROBE}:1@{head}")]
+    );
+}
+
+#[test]
+fn a_merge_of_commits_pushed_to_the_branch_during_a_fix_is_gated_before_the_unit_waits_on_it() {
+    let harness = Harness::new();
+    let gh = FakeGh::new(&harness);
+    let lane = Lane::new(&harness, &gh);
+    let id = add(&harness, "factory-gated");
+    harness.plan(SessionPlan::done("hello, world"));
+    lane.work(Mode::Once);
+    let owners = harness.dir.path().join("owners");
+    support::git(
+        harness.dir.path(),
+        &[
+            "clone",
+            "-q",
+            "-b",
+            &gh.branch,
+            harness.origin.to_str().unwrap(),
+            "owners",
+        ],
+    );
+    std::fs::write(owners.join("owner.txt"), "the owner's touch").unwrap();
+    support::git(&owners, &["add", "-A"]);
+    support::git(&owners, &["commit", "-q", "-m", "the owner's commit"]);
+    let branch = gh.branch.clone();
+    let push = std::sync::Mutex::new(Some(owners));
+    harness.check_does(NO_BREAKS, move |spec| {
+        if let Some(owners) = push.lock().unwrap().take() {
+            support::git(&owners, &["push", "-q", "origin", &branch]);
+        }
+        std::fs::write(&spec.output, "ok\n").unwrap();
+        vec![support::exited(0)]
+    });
+    gh.checks_on_head(1, FAILED_TEST);
+    harness.plan(SessionPlan::writes("notes.txt", "fixed"));
+    harness.clock.advance(EVERY);
+    lane.work(Mode::Once);
+    let head = gh.head();
+    assert_eq!(
+        support::git(&harness.origin, &["show", &format!("{head}:owner.txt")]),
+        "the owner's touch"
+    );
+    assert_eq!(
+        support::git(&harness.origin, &["show", &format!("{head}:notes.txt")]),
+        "fixed"
+    );
+    let gated = gated(&harness, NO_BREAKS);
+    assert_eq!(gated.len(), 2, "{gated:?}");
+    assert_eq!(gated.last(), Some(&head), "the merge was gated");
+    assert_eq!(
+        waits_on(&harness, id),
+        vec![format!("probe:{PR_PROBE}:1@{head}")]
+    );
+}
+
+#[test]
+fn a_factory_merged_pull_request_no_check_reported_on_says_so_beside_its_wait() {
+    let harness = Harness::new();
+    let gh = FakeGh::new(&harness);
+    let lane = Lane::new(&harness, &gh);
+    let id = add(&harness, "factory");
+    harness.plan(SessionPlan::done("hello, world"));
+    lane.work(Mode::Once);
+    lane.ask_github();
+    let waiting = tracker::wait_of(&harness.sql(), id, harness.clock.now())
+        .unwrap()
+        .unwrap();
+    let shown = waiting.things[0].to_string();
+    assert!(
+        shown.contains(
+            "no check has reported on pull request #1; the factory merges once one passes"
+        ),
+        "{shown}"
+    );
+    gh.checks_on_head(1, RUNNING_TEST);
+    harness.clock.advance(EVERY);
+    lane.ask_github();
+    let shown = tracker::wait_of(&harness.sql(), id, harness.clock.now())
+        .unwrap()
+        .unwrap()
+        .things[0]
+        .to_string();
+    assert!(
+        shown.contains("checks still running on pull request #1: test"),
+        "{shown}"
+    );
 }
