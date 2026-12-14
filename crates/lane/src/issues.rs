@@ -314,6 +314,7 @@ impl Issues {
                 continue;
             }
             if let Some(took) = self.take_one(take, candidate)? {
+                take.listed.other += 1;
                 return Ok(took);
             }
             match take.held_elsewhere_until(&candidate.key) {

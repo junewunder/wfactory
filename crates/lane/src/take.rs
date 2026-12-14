@@ -229,7 +229,16 @@ impl<'a> Take<'a> {
     }
 }
 
-pub(crate) fn queued_count(store: &Store) -> Result<u32, tracker::Error> {
+pub(crate) fn queued_units(store: &Store) -> Result<Vec<i64>, tracker::Error> {
+    let sql = store.sql()?;
+    let mut statement = sql.prepare("SELECT id FROM unit WHERE state = 'queued' ORDER BY id")?;
+    let ids = statement
+        .query_map([], |row| row.get(0))?
+        .collect::<Result<Vec<i64>, _>>()?;
+    Ok(ids)
+}
+
+fn queued_count(store: &Store) -> Result<u32, tracker::Error> {
     let queued: i64 = store.sql()?.query_row(
         "SELECT count(*) FROM unit WHERE state = 'queued'",
         [],

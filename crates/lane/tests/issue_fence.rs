@@ -2601,6 +2601,16 @@ fn idle_for(
     stretch: SignedDuration,
     on_sleep: impl Fn(SignedDuration) + Send + Sync + 'static,
 ) {
+    idle_capped(harness, fake, stretch, u32::MAX, on_sleep);
+}
+
+fn idle_capped(
+    harness: &Harness,
+    fake: &FakeGh,
+    stretch: SignedDuration,
+    queue_cap: u32,
+    on_sleep: impl Fn(SignedDuration) + Send + Sync + 'static,
+) {
     let started = harness.clock.now();
     harness.clock.on_sleep(move |now| {
         let since = now.duration_since(started);
@@ -2619,6 +2629,7 @@ fn idle_for(
         setup.state_dir = machine.state_dir.clone();
         setup.settings.gh = gh.clone();
         setup.kind = Some(listing_kind(&gh));
+        setup.settings.queue_cap = queue_cap;
         lane::work(&mut setup, &just_works(), Mode::Forever { idle: IDLE })
     }));
     harness.clock.clear_on_sleep();
@@ -2713,4 +2724,19 @@ fn a_lane_idling_beside_an_issue_held_elsewhere_looks_at_it_once_in_the_minute()
         fake.called("issue list")
     );
     assert_eq!(fake.called("issue view 1"), 1);
+}
+
+#[test]
+fn a_lane_with_a_full_queue_keeps_looking_at_a_takeable_issue_listed_after_one_held_elsewhere() {
+    let harness = Harness::new();
+    let fake = FakeGh::new(&harness);
+    hand_run_pull_request(&harness, &fake, 1);
+    list_on_github(&fake, &[1, 2]);
+    idle_capped(&harness, &fake, SignedDuration::from_mins(1), 0, |_| {});
+    assert_eq!(fake.called("issue view 1"), 1);
+    assert!(
+        fake.called("issue view 2") >= 10,
+        "issue 2 waits on the queue, not on another machine: {}",
+        fake.called("issue view 2")
+    );
 }

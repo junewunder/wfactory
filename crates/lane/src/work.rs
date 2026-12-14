@@ -18,7 +18,7 @@ use crate::session::left_work_message;
 use crate::session_build::{SessionBuildTag, session_build_place_of};
 use crate::session_jobs::kept_by_waits_anywhere;
 use crate::start::{stop_started_jobs_past_their_limit, stopped_unless_moved_on};
-use crate::take::{LaneKind, Take, TakeFailed, Took, queued_count};
+use crate::take::{LaneKind, Take, TakeFailed, Took, queued_units};
 use crate::tools::{SESSION_ENDED, session_place_of};
 use crate::usage::{Pause, USAGE_RECHECK, read_usage};
 use crate::workspace::{hold_trees, holders, is_work_tree_root, remove_work_tree};
@@ -642,7 +642,7 @@ pub fn work(setup: &mut Setup<'_>, programs: &Programs, mode: Mode) -> Result<Ve
     let mut asked_before_stopping = false;
     let mut worked_when_asked = 0;
     let mut passed_over = PassedOver::default();
-    let mut quiet_until: Option<Timestamp> = None;
+    let mut quiet: Option<(Timestamp, Vec<i64>)> = None;
     loop {
         if settled.len() != worked_when_asked {
             asked_before_stopping = false;
@@ -722,8 +722,9 @@ pub fn work(setup: &mut Setup<'_>, programs: &Programs, mode: Mode) -> Result<Ve
             Some(run) => too_long_kinds(setup, programs, run, now)?,
             None => Vec::new(),
         };
-        let claimed = match quiet_until.filter(|until| *until > now) {
-            Some(until) if queued_count(setup.store)? == 0 => {
+        let queued = queued_units(setup.store)?;
+        let claimed = match quiet.as_ref().filter(|(until, _)| *until > now) {
+            Some((until, quiet_queued)) if *quiet_queued == queued => {
                 tracing::debug!(
                     name: "lane.every_listed_issue_held_elsewhere",
                     holder = setup.settings.holder,
@@ -743,7 +744,7 @@ pub fn work(setup: &mut Setup<'_>, programs: &Programs, mode: Mode) -> Result<Ve
                         "lane.every_listed_issue_held_elsewhere"
                     );
                 }
-                quiet_until = held_elsewhere_until;
+                quiet = held_elsewhere_until.map(|until| (until, queued));
                 claimed
             }
         };
@@ -881,7 +882,7 @@ fn take_next(
     let _entered = span.enter();
     let took = kind.take(&mut take);
     let held_elsewhere_until = match &took {
-        Ok(Took::Nothing(_)) => take.listed().every_one_held_elsewhere_until(),
+        Ok(Took::Nothing(Wait::Empty)) => take.listed().every_one_held_elsewhere_until(),
         _ => None,
     };
     let claimed = match took {
