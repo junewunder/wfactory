@@ -87,6 +87,9 @@ case "$command" in
 "pr ready")
     rm -f "$S/pr/$(number_of "$1")/draft"
     ;;
+"issue list")
+    or_empty "$S/issues"
+    ;;
 "issue view")
     issue="$1"
     shift

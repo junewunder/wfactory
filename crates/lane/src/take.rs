@@ -8,7 +8,7 @@ use tracker::{Claim, LabelFilter, Outside, Tracker, Wait};
 
 use crate::fence::Site;
 use crate::git::Git;
-use crate::issues::{GITHUB_KEY_PREFIX, take_queued_issue};
+use crate::issues::{GITHUB_KEY_PREFIX, Listed, PassedOver, take_queued_issue};
 use crate::{Gh, Repo};
 
 pub const QUEUE_KIND: &str = "queue";
@@ -102,9 +102,34 @@ pub struct Take<'a> {
     pub(crate) tree: Option<&'a Path>,
     pub(crate) gh: &'a Gh,
     pub(crate) only_key: Option<&'a str>,
+    pub(crate) passed_over: Option<&'a mut PassedOver>,
+    pub(crate) listed: Listed,
 }
 
 impl<'a> Take<'a> {
+    pub(crate) fn held_elsewhere_until(&self, key: &str) -> Option<Timestamp> {
+        if self.by_key() {
+            return None;
+        }
+        self.passed_over
+            .as_deref()
+            .and_then(|passed_over| passed_over.held_elsewhere_until(key, self.now))
+    }
+
+    pub(crate) fn passed_over_as_held_elsewhere(&mut self, key: &str) -> Option<Timestamp> {
+        if self.only_key.is_some() {
+            return None;
+        }
+        let now = self.now;
+        self.passed_over
+            .as_deref_mut()
+            .map(|passed_over| passed_over.held_elsewhere(key, now))
+    }
+
+    pub fn listed(&self) -> Listed {
+        self.listed
+    }
+
     pub fn queued(&mut self, kind: &LabelFilter) -> Result<Took, TakeFailed> {
         if self.only_key.is_some() {
             return Ok(Took::Nothing(Wait::Empty));
@@ -245,6 +270,8 @@ pub fn take_by_key(
             tree: by_key.tree,
             gh: by_key.gh,
             only_key: Some(by_key.key),
+            passed_over: None,
+            listed: Listed::default(),
         };
         if let Took::Claimed(claim) = kind.take(&mut take)? {
             return Ok(Some(*claim));

@@ -1,6 +1,7 @@
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-use jiff::SignedDuration;
+use jiff::{SignedDuration, Timestamp};
 use machines::unit::State;
 use serde::{Deserialize, Serialize};
 use tracker::{NewFence, Outside, Tracker, Wait};
@@ -14,6 +15,47 @@ pub const GITHUB_KEY_PREFIX: &str = "github:";
 pub const ISSUE_FIELDS: &str = "number,title,body,state,url,labels,assignees";
 pub const ISSUE_LIST_LIMIT: u32 = 100;
 pub const ISSUE_COMMAND_LIMIT: SignedDuration = SignedDuration::from_secs(120);
+pub const HELD_ELSEWHERE_RELOOK: SignedDuration = SignedDuration::from_mins(5);
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct PassedOver {
+    held_elsewhere_until: BTreeMap<String, Timestamp>,
+}
+
+impl PassedOver {
+    pub fn held_elsewhere_until(&self, key: &str, now: Timestamp) -> Option<Timestamp> {
+        self.held_elsewhere_until
+            .get(key)
+            .copied()
+            .filter(|until| *until > now)
+    }
+
+    pub(crate) fn held_elsewhere(&mut self, key: &str, now: Timestamp) -> Timestamp {
+        let until = now.saturating_add(HELD_ELSEWHERE_RELOOK).unwrap_or(now);
+        self.held_elsewhere_until.insert(key.to_owned(), until);
+        until
+    }
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Listed {
+    pub held_elsewhere: u32,
+    pub other: u32,
+    pub first_relook: Option<Timestamp>,
+}
+
+impl Listed {
+    pub fn every_one_held_elsewhere_until(&self) -> Option<Timestamp> {
+        (self.held_elsewhere > 0 && self.other == 0)
+            .then_some(self.first_relook)
+            .flatten()
+    }
+
+    fn held_until(&mut self, until: Timestamp) {
+        self.held_elsewhere += 1;
+        self.first_relook = Some(self.first_relook.map_or(until, |first| first.min(until)));
+    }
+}
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
 pub struct Issue {
@@ -267,8 +309,16 @@ impl Issues {
             .filter(|candidate| take.only_key.is_none_or(|key| candidate.key == key))
             .collect();
         for candidate in &candidates {
+            if let Some(until) = take.held_elsewhere_until(&candidate.key) {
+                take.listed.held_until(until);
+                continue;
+            }
             if let Some(took) = self.take_one(take, candidate)? {
                 return Ok(took);
+            }
+            match take.held_elsewhere_until(&candidate.key) {
+                Some(until) => take.listed.held_until(until),
+                None => take.listed.other += 1,
             }
         }
         Ok(Took::Nothing(Wait::Empty))
@@ -291,6 +341,16 @@ impl Issues {
                 )
             })?;
         let key = candidate.key.as_str();
+        if let Some(until) = take.held_elsewhere_until(key) {
+            tracing::debug!(
+                name: "issue.held_elsewhere_looked_at_recently",
+                key,
+                until = %until,
+                holder = take.holder,
+                "issue.held_elsewhere_looked_at_recently"
+            );
+            return Ok(None);
+        }
         let existing = match crate::unit_with_key(take.store, key)? {
             Some(id) => {
                 let (unit, _) = Tracker::new(take.store).show(id)?;
@@ -348,6 +408,7 @@ impl Issues {
             .find(|closing| existing.is_none() || closing.head != branch);
         if let Some(closing) = elsewhere {
             let why = held_elsewhere(key, &closing, take.now);
+            let relook = take.passed_over_as_held_elsewhere(key);
             tracing::info!(
                 name: "issue.held_elsewhere",
                 key,
@@ -355,6 +416,7 @@ impl Issues {
                 url = closing.url,
                 head = closing.head,
                 holder = take.holder,
+                relook = ?relook,
                 "issue.held_elsewhere"
             );
             return if take.by_key() {
@@ -368,12 +430,14 @@ impl Issues {
             closing: own_closing,
         };
         if let Some(why) = site.branch_held_elsewhere(key, &branch, &ours)? {
+            let relook = take.passed_over_as_held_elsewhere(key);
             tracing::info!(
                 name: "issue.branch_held_elsewhere",
                 key,
                 branch,
                 why,
                 holder = take.holder,
+                relook = ?relook,
                 "issue.branch_held_elsewhere"
             );
             return if take.by_key() {
