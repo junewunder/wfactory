@@ -1,3 +1,4 @@
+use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
 use crate::promised::PROMISE_ENV;
@@ -111,29 +112,33 @@ pub fn fence_refusal(spec: &JobSpec) -> Option<String> {
             "the environment passed to a fenced job names {name:?}, which env -i cannot set: a name is not empty and holds no ="
         ));
     }
-    match spec.command.first() {
-        Some(program) if program.contains('=') => Some(format!(
-            "a fenced job's program {program} holds a =, so env -i would take it for a variable; name the program by a path without one"
+    match spec.command_in_dir().first() {
+        Some(program) if program.as_encoded_bytes().contains(&b'=') => Some(format!(
+            "a fenced job's program {} holds a =, so env -i would take it for a variable; name the program by a path without one",
+            program.display()
         )),
         _ => None,
     }
 }
 
-pub fn fenced_command(spec: &JobSpec, host: &Host) -> Vec<String> {
-    let mut command = vec![
-        String::from("sh"),
-        String::from("-c"),
-        String::from(OWN_NETWORK_GUARD),
-        host.network.clone(),
-        String::from("env"),
-        String::from("-i"),
-        String::from("--"),
-    ];
+pub fn fenced_command(spec: &JobSpec, host: &Host) -> Vec<OsString> {
+    let mut command: Vec<OsString> = [
+        "sh",
+        "-c",
+        OWN_NETWORK_GUARD,
+        host.network.as_str(),
+        "env",
+        "-i",
+        "--",
+    ]
+    .into_iter()
+    .map(OsString::from)
+    .collect();
     command.extend(
         spec.env
             .iter()
-            .map(|(name, value)| format!("{name}={value}")),
+            .map(|(name, value)| OsString::from(format!("{name}={value}"))),
     );
-    command.extend(spec.command.iter().cloned());
+    command.extend(spec.command_in_dir());
     command
 }

@@ -301,8 +301,8 @@ pub fn start_args(spec: &JobSpec, host: &Host) -> Vec<OsString> {
     args.push(OsString::from("--expand-environment=no"));
     args.push(OsString::from("--"));
     match spec.sandbox {
-        Some(_) => args.extend(fenced_command(spec, host).into_iter().map(OsString::from)),
-        None => args.extend(spec.command.iter().map(OsString::from)),
+        Some(_) => args.extend(fenced_command(spec, host)),
+        None => args.extend(spec.command_in_dir()),
     }
     args
 }
@@ -713,6 +713,50 @@ mod tests {
                 "all",
             ]
         );
+    }
+
+    #[test]
+    fn a_program_named_by_a_relative_path_is_found_in_the_job_directory_fenced_or_not_and_a_bare_or_absolute_one_is_left_as_given()
+     {
+        let after_dashes = |spec: &JobSpec, host: &Host| -> Vec<String> {
+            let args: Vec<String> = start_args(spec, host)
+                .into_iter()
+                .map(|arg| arg.into_string().unwrap())
+                .collect();
+            let last = args.len() - spec.command.len();
+            args[last..].to_vec()
+        };
+        for (given, launched) in [
+            (
+                vec!["scripts/build-lock", "cargo", "build"],
+                vec![
+                    "/state/keyed/lane/tree/scripts/build-lock",
+                    "cargo",
+                    "build",
+                ],
+            ),
+            (
+                vec!["./check.sh", "--all"],
+                vec!["/state/keyed/lane/tree/./check.sh", "--all"],
+            ),
+            (
+                vec!["sh", "-c", "targets/x/check.sh"],
+                vec!["sh", "-c", "targets/x/check.sh"],
+            ),
+            (vec!["/usr/bin/make", "all"], vec!["/usr/bin/make", "all"]),
+            (vec!["make", "sub/dir"], vec!["make", "sub/dir"]),
+        ] {
+            let fenced = JobSpec {
+                command: given.iter().map(|word| (*word).to_owned()).collect(),
+                ..fenced_spec()
+            };
+            let unfenced = JobSpec {
+                sandbox: None,
+                ..fenced.clone()
+            };
+            assert_eq!(after_dashes(&unfenced, &Host::unfenced()), launched);
+            assert_eq!(after_dashes(&fenced, &host()), launched);
+        }
     }
 
     #[test]
