@@ -21,6 +21,7 @@ serde_json.workspace = true
 signal-hook.workspace = true
 store.workspace = true
 strum.workspace = true
+thiserror.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true
 tracker.workspace = true

@@ -33,10 +33,13 @@ pub fn resolve_state_dir(flag_or_env: Option<&Path>) -> anyhow::Result<PathBuf> 
     let dir = match flag_or_env {
         Some(dir) => dir.to_path_buf(),
         None => match main_checkout() {
-            Some(top) => top.join(STATE_DIR_NAME),
-            None => std::env::current_dir()
+            Ok(top) => top.join(STATE_DIR_NAME),
+            Err(NoMainCheckout::NotInCheckout) => std::env::current_dir()
                 .context("cannot read the current directory")?
                 .join(STATE_DIR_NAME),
+            Err(unrecorded) => {
+                return Err(unrecorded).context("cannot find the state directory, which defaults to .wf at the top of the main checkout: pass --state-dir to name it");
+            }
         },
     };
     std::fs::create_dir_all(&dir)
@@ -44,21 +47,95 @@ pub fn resolve_state_dir(flag_or_env: Option<&Path>) -> anyhow::Result<PathBuf> 
     Ok(dir)
 }
 
-pub fn main_checkout() -> Option<PathBuf> {
-    let output = Command::new("git")
-        .args(["rev-parse", "--path-format=absolute", "--git-common-dir"])
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum NoMainCheckout {
+    #[error("this directory is not in a git checkout")]
+    NotInCheckout,
+    #[error(
+        "this is a linked worktree of {}, and git does not record where that repository's main checkout is, as after git init --separate-git-dir or in a bare repository: run it from the main checkout",
+        store.display()
+    )]
+    Unrecorded { store: PathBuf },
+}
+
+pub fn main_checkout() -> Result<PathBuf, NoMainCheckout> {
+    main_checkout_of(Path::new("."))
+}
+
+fn main_checkout_of(dir: &Path) -> Result<PathBuf, NoMainCheckout> {
+    let asked = git_lines(
+        dir,
+        &[
+            "rev-parse",
+            "--path-format=absolute",
+            "--git-dir",
+            "--git-common-dir",
+            "--show-toplevel",
+        ],
+    )
+    .ok_or(NoMainCheckout::NotInCheckout)?;
+    let [own, common, top] = asked.as_slice() else {
+        return Err(NoMainCheckout::NotInCheckout);
+    };
+    if own == common {
+        return Ok(PathBuf::from(top));
+    }
+    let store = PathBuf::from(common);
+    Command::new("git")
+        .args(["worktree", "list", "--porcelain", "-z"])
+        .current_dir(dir)
         .output()
         .ok()
-        .filter(|output| output.status.success());
-    let common = output
-        .and_then(|output| String::from_utf8(output.stdout).ok())
-        .map(|common| PathBuf::from(common.trim()));
-    match common {
-        Some(common) if common.file_name().is_some_and(|name| name == ".git") => {
-            common.parent().map(Path::to_path_buf)
-        }
-        _ => git_toplevel(),
-    }
+        .filter(|output| output.status.success())
+        .and_then(|listed| first_worktree(&listed.stdout))
+        .filter(|main| *main != store && holds_its_files(main))
+        .ok_or(NoMainCheckout::Unrecorded { store })
+}
+
+fn holds_its_files(checkout: &Path) -> bool {
+    let Some(tracked) = Command::new("git")
+        .args(["ls-files", "-z"])
+        .current_dir(checkout)
+        .output()
+        .ok()
+        .filter(|output| output.status.success())
+    else {
+        return false;
+    };
+    let mut paths = tracked
+        .stdout
+        .split(|byte| *byte == 0)
+        .filter(|path| !path.is_empty())
+        .peekable();
+    paths.peek().is_none()
+        || paths.any(|path| {
+            use std::os::unix::ffi::OsStrExt;
+            checkout
+                .join(std::ffi::OsStr::from_bytes(path))
+                .symlink_metadata()
+                .is_ok()
+        })
+}
+
+fn first_worktree(porcelain: &[u8]) -> Option<PathBuf> {
+    use std::os::unix::ffi::OsStrExt;
+    let mut fields = porcelain.split(|byte| *byte == 0);
+    let path = fields.next()?.strip_prefix(b"worktree ")?;
+    let bare = fields
+        .take_while(|field| !field.is_empty())
+        .any(|field| field == b"bare");
+    (!bare).then(|| PathBuf::from(std::ffi::OsStr::from_bytes(path)))
+}
+
+fn git_lines(dir: &Path, args: &[&str]) -> Option<Vec<String>> {
+    let output = Command::new("git")
+        .args(args)
+        .current_dir(dir)
+        .output()
+        .ok()
+        .filter(|output| output.status.success())?;
+    let text = String::from_utf8(output.stdout).ok()?;
+    Some(text.lines().map(str::to_owned).collect())
 }
 
 pub fn git_toplevel() -> Option<PathBuf> {
@@ -155,5 +232,180 @@ mod tests {
         let resolved = super::resolve_state_dir(Some(&wanted)).unwrap();
         assert_eq!(resolved, wanted);
         assert!(wanted.is_dir());
+    }
+
+    fn git(dir: &std::path::Path, args: &[&str]) {
+        let ran = std::process::Command::new("git")
+            .args([
+                "-c",
+                "user.name=test",
+                "-c",
+                "user.email=test@localhost",
+                "-c",
+                "commit.gpgsign=false",
+            ])
+            .args(args)
+            .current_dir(dir)
+            .output()
+            .unwrap();
+        assert!(ran.status.success(), "git {args:?}: {ran:?}");
+    }
+
+    #[test]
+    fn with_a_separate_git_dir_the_main_checkout_finds_itself_and_a_linked_worktree_says_git_does_not_record_it()
+     {
+        let temp = tempfile::tempdir().unwrap();
+        let temp = temp.path().canonicalize().unwrap();
+        let main = temp.join("main");
+        let store = temp.join("store").join("main.git");
+        let tree = temp.join("tree");
+        std::fs::create_dir_all(main.join("sub")).unwrap();
+        std::fs::create_dir_all(temp.join("store")).unwrap();
+        git(
+            &main,
+            &["init", "-q", "--separate-git-dir", store.to_str().unwrap()],
+        );
+        git(&main, &["commit", "-q", "--allow-empty", "-m", "first"]);
+        git(
+            &main,
+            &[
+                "worktree",
+                "add",
+                "-q",
+                "-b",
+                "side",
+                tree.to_str().unwrap(),
+            ],
+        );
+        for from in [&main, &main.join("sub")] {
+            assert_eq!(super::main_checkout_of(from), Ok(main.clone()), "{from:?}");
+        }
+        let unrecorded = super::main_checkout_of(&tree).unwrap_err();
+        assert_eq!(
+            unrecorded,
+            super::NoMainCheckout::Unrecorded {
+                store: store.clone()
+            }
+        );
+        assert!(
+            unrecorded
+                .to_string()
+                .ends_with("run it from the main checkout"),
+            "{unrecorded}"
+        );
+        assert_eq!(
+            super::main_checkout_of(&temp),
+            Err(super::NoMainCheckout::NotInCheckout)
+        );
+    }
+
+    #[test]
+    fn the_main_checkout_is_found_from_itself_a_subdirectory_and_a_linked_worktree() {
+        let temp = tempfile::tempdir().unwrap();
+        let temp = temp.path().canonicalize().unwrap();
+        let main = temp.join("main");
+        let tree = temp.join("tree");
+        std::fs::create_dir_all(main.join("sub")).unwrap();
+        git(&main, &["init", "-q"]);
+        git(&main, &["commit", "-q", "--allow-empty", "-m", "first"]);
+        git(
+            &main,
+            &[
+                "worktree",
+                "add",
+                "-q",
+                "-b",
+                "side",
+                tree.to_str().unwrap(),
+            ],
+        );
+        for from in [&main, &main.join("sub"), &tree] {
+            assert_eq!(super::main_checkout_of(from), Ok(main.clone()), "{from:?}");
+        }
+    }
+
+    #[test]
+    fn a_separate_store_named_dot_git_is_not_taken_for_the_main_checkout_git_names_after_it() {
+        let temp = tempfile::tempdir().unwrap();
+        let temp = temp.path().canonicalize().unwrap();
+        let main = temp.join("main");
+        let store = temp.join("store").join(".git");
+        let tree = temp.join("tree");
+        std::fs::create_dir_all(&main).unwrap();
+        std::fs::create_dir_all(temp.join("store")).unwrap();
+        std::fs::write(main.join("tracked"), "x").unwrap();
+        git(
+            &main,
+            &["init", "-q", "--separate-git-dir", store.to_str().unwrap()],
+        );
+        git(&main, &["add", "tracked"]);
+        git(&main, &["commit", "-q", "-m", "first"]);
+        git(
+            &main,
+            &[
+                "worktree",
+                "add",
+                "-q",
+                "-b",
+                "side",
+                tree.to_str().unwrap(),
+            ],
+        );
+        assert_eq!(super::main_checkout_of(&main), Ok(main.clone()));
+        assert_eq!(
+            super::main_checkout_of(&tree),
+            Err(super::NoMainCheckout::Unrecorded { store })
+        );
+    }
+
+    #[test]
+    fn a_linked_worktree_of_a_bare_repository_has_no_main_checkout() {
+        let temp = tempfile::tempdir().unwrap();
+        let temp = temp.path().canonicalize().unwrap();
+        let seed = temp.join("seed");
+        let bare = temp.join("bare.git");
+        let tree = temp.join("tree");
+        std::fs::create_dir_all(&seed).unwrap();
+        git(&seed, &["init", "-q"]);
+        git(&seed, &["commit", "-q", "--allow-empty", "-m", "first"]);
+        git(
+            &temp,
+            &[
+                "clone",
+                "-q",
+                "--bare",
+                seed.to_str().unwrap(),
+                bare.to_str().unwrap(),
+            ],
+        );
+        git(
+            &bare,
+            &[
+                "worktree",
+                "add",
+                "-q",
+                "-b",
+                "side",
+                tree.to_str().unwrap(),
+            ],
+        );
+        assert_eq!(
+            super::main_checkout_of(&tree),
+            Err(super::NoMainCheckout::Unrecorded { store: bare })
+        );
+    }
+
+    #[test]
+    fn a_bare_repository_has_no_main_checkout_in_its_worktree_list() {
+        assert_eq!(
+            super::first_worktree(b"worktree /store/x.git\0bare\0\0worktree /trees/a\0HEAD 1\0branch refs/heads/a\0\0"),
+            None
+        );
+        assert_eq!(
+            super::first_worktree(
+                b"worktree /repo\0HEAD 1\0branch refs/heads/main\0\0worktree /trees/a\0bare\0\0"
+            ),
+            Some(std::path::PathBuf::from("/repo"))
+        );
     }
 }
