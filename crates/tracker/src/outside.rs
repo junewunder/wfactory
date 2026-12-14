@@ -54,6 +54,7 @@ enum Found {
     New,
     Again { id: UnitId, kind: String },
     Taken,
+    LeftRunning(crate::LeftRunning),
 }
 
 impl Tracker<'_> {
@@ -93,12 +94,22 @@ impl Tracker<'_> {
         let mut chosen = None;
         for candidate in candidates {
             let found = found_under(change.sql(), &candidate.key, now)?;
-            if matches!(found, Found::Taken) {
-                continue;
-            }
             let kind = match &found {
+                Found::Taken => continue,
+                Found::LeftRunning(left) => {
+                    tracing::info!(
+                        name: "unit.left_running",
+                        machine = State::NAME,
+                        id = left.unit.0,
+                        key = candidate.key,
+                        attempt = left.attempt,
+                        job = left.job.0,
+                        "unit.left_running"
+                    );
+                    continue;
+                }
                 Found::Again { kind, .. } => kind,
-                Found::New | Found::Taken => &candidate.kind,
+                Found::New => &candidate.kind,
             };
             if too_long.contains(kind) {
                 wont_fit = wont_fit.saturating_add(1);
@@ -108,7 +119,7 @@ impl Tracker<'_> {
                 candidate,
                 match found {
                     Found::Again { id, .. } => Some(id),
-                    Found::New | Found::Taken => None,
+                    Found::New | Found::Taken | Found::LeftRunning(_) => None,
                 },
             ));
             break;
@@ -193,7 +204,10 @@ fn found_under(conn: &Connection, key: &str, now: Timestamp) -> Result<Found, Er
             id: UnitId(id),
             kind,
         },
-        Some((_, _, false)) => Found::Taken,
+        Some((id, _, false)) => match crate::left_running::left_running_of(conn, UnitId(id))? {
+            Some(left) => Found::LeftRunning(left),
+            None => Found::Taken,
+        },
     })
 }
 

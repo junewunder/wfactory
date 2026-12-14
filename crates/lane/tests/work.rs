@@ -737,9 +737,64 @@ fn a_job_that_will_not_stop_keeps_its_tree_and_its_unit_until_it_ends() {
         "{refused:?}"
     );
     let job = Jobs::new(&mut store, &*harness.os).list(None).unwrap()[0].clone();
+    let os = harness.os.clone();
+    harness
+        .clock
+        .on_sleep(move |_| os.set(&job.name, exited(0)));
+    let (settled, capture) = support::captured(|| {
+        lane::work(
+            &mut harness.setup(&mut store, &harness.worker),
+            &Programs::new().with("unit", finished),
+            Mode::UntilEmpty,
+        )
+        .unwrap()
+    });
+    harness.clock.clear_on_sleep();
+    assert_eq!(capture.named("lane.left_running").len(), 1);
+    assert_eq!(settled.len(), 1);
+    assert!(
+        matches!(settled[0].ended, Ok(Outcome::Finished { .. })),
+        "{settled:?}"
+    );
+    assert_eq!(harness.unit(&first).attempt, 2);
+    assert!(!tree.exists(), "tidy removed the tree once its job ended");
+}
+
+fn finished(_cx: &mut Cx<'_>, _unit: &Unit) -> Result<Outcome, Stop> {
+    Ok(Outcome::Finished {
+        note: String::from("the job ended"),
+    })
+}
+
+#[test]
+fn tidy_keeps_a_landing_tree_while_a_job_of_its_attempt_runs() {
+    let harness = Harness::new();
+    harness.check_ends("sleeper", vec![Observed::Running { pid: 9 }]);
+    add(&harness, "a", "unit");
+    let mut store = harness.store();
+    let claim = harness.claim_next("lane");
+    Tracker::new(&mut store)
+        .release(claim.unit.id, claim.attempt, "", harness.clock.now())
+        .unwrap();
+    let tree = lane::landing_tree(&harness.state_dir, claim.unit.id, claim.attempt);
+    std::fs::create_dir_all(tree.parent().unwrap()).unwrap();
+    support::git(
+        &harness.root,
+        &[
+            "worktree",
+            "add",
+            "-q",
+            "--detach",
+            tree.to_str().unwrap(),
+            "HEAD",
+        ],
+    );
+    sleeper(&harness, &mut store, "t1.a1.s2", &tree);
+    let tidied = lane::tidy(&mut harness.setup(&mut store, &harness.worker)).unwrap();
+    assert!(tidied.removed.is_empty(), "{tidied:?}");
+    assert!(tree.is_dir());
+    let job = Jobs::new(&mut store, &*harness.os).list(None).unwrap()[0].clone();
     harness.os.set(&job.name, exited(0));
     let tidied = lane::tidy(&mut harness.setup(&mut store, &harness.worker)).unwrap();
     assert_eq!(tidied.removed, vec![tree.clone()]);
-    let second = harness.claim_next("lane");
-    assert_eq!((second.unit.id, second.attempt), (first.unit.id, 2));
 }
