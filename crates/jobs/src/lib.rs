@@ -30,8 +30,8 @@ pub use crate::types::{
 };
 pub use crate::wait::{
     CALLER_STOPPED_ASKING, DEFAULT_ROOM_POLL, FOUND_ROOM_EVENT, LAUNCHED_EVENT,
-    LEFT_WITHOUT_ROOM_EVENT, Lacks, REFUSED_EVENT, ROOM_LOG_EVERY, WAITS_FOR_ROOM_EVENT,
-    WaitForRoom,
+    LEFT_WITHOUT_ROOM_EVENT, Lacks, MAX_ROOM_POLL, REFUSED_EVENT, ROOM_LOG_EVERY,
+    WAIT_HEARD_WITHIN, WAITS_FOR_ROOM_EVENT, WaitForRoom,
 };
 
 pub const JOBS_ACTOR: &str = "jobs";
@@ -139,7 +139,7 @@ impl<'a> Jobs<'a> {
         &mut self,
         request: &Request,
         actor: &str,
-        wait: &mut WaitForRoom,
+        wait: &mut WaitForRoom<'_>,
         now: Timestamp,
     ) -> Result<Job, Error> {
         wait.still_asks()?;
@@ -150,13 +150,19 @@ impl<'a> Jobs<'a> {
         &mut self,
         request: &Request,
         actor: &str,
-        wait: Option<&mut WaitForRoom>,
+        mut wait: Option<&mut WaitForRoom<'_>>,
         now: Timestamp,
     ) -> Result<Job, Error> {
         let admitted = match self.admit(request, now) {
             Ok(admitted) => admitted,
             Err(error) => return Err(turned_away(request, wait, error, now)),
         };
+        if let Some(wait) = wait.as_deref_mut()
+            && let Some(why) = wait.withdrawn()
+        {
+            wait.leave(&why, now);
+            return Err(Error::Withdrawn(why));
+        }
         let (job, spec) = match self.record(request, &admitted, actor, now) {
             Ok(recorded) => recorded,
             Err(error) => return Err(turned_away(request, wait, error, now)),
@@ -606,7 +612,7 @@ impl<'a> Jobs<'a> {
 
 fn turned_away(
     request: &Request,
-    wait: Option<&mut WaitForRoom>,
+    wait: Option<&mut WaitForRoom<'_>>,
     error: Error,
     now: Timestamp,
 ) -> Error {

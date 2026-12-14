@@ -10,6 +10,8 @@ pub enum Error {
     TagTaken { tag: String, job: JobId },
     #[error("{0}")]
     NoRoom(Box<NoRoom>),
+    #[error("admitted and not started, as its caller had withdrawn: {0}")]
+    Withdrawn(String),
     #[error("{0:?} {SLOT_NAME_RULE}")]
     BadSlot(String),
     #[error(transparent)]

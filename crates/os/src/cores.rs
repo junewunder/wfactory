@@ -37,7 +37,7 @@ pub fn parse_online(text: &str) -> Result<usize, String> {
         if last < first {
             return Err(not_a_list());
         }
-        count = count.saturating_add(last - first + 1);
+        count = count.saturating_add((last - first).saturating_add(1));
     }
     Ok(count)
 }
@@ -114,13 +114,16 @@ mod tests {
 
     #[test]
     fn the_count_is_the_machines_as_the_load_is_whatever_cores_this_process_may_run_on() {
-        let (_dir, online, loadavg) = files("0-199\n", "150.25 2.10 1.07 4/1234 99887\n");
         let may_run_on = std::thread::available_parallelism().unwrap().get();
-        assert!(may_run_on < 200, "this machine has {may_run_on} cores");
+        let machine_has = may_run_on + 100;
+        let (_dir, online, loadavg) = files(
+            &format!("0-{}\n", machine_has - 1),
+            "150.25 2.10 1.07 4/1234 99887\n",
+        );
         assert_eq!(
             read_cores(&online, &loadavg, Duration::from_secs(5)),
             Cores::Known {
-                count: 200,
+                count: machine_has,
                 load_one_minute: 150.25
             }
         );

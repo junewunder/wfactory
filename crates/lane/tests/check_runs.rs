@@ -354,6 +354,39 @@ fn a_check_that_needs_more_memory_than_is_left_answers_that_it_waits_for_room_an
 }
 
 #[test]
+fn a_check_asked_for_with_no_wait_is_refused_once_and_is_no_wait_for_room() {
+    let harness = Harness::new();
+    let claim = harness.claim("fix the greeting");
+    harness.os.set_available(Memory::Known { bytes: 5 * GIB });
+    let ask = asked(vec![RunCheck {
+        memory_needed: Some(10 * GIB),
+        ..check("build", "big-build", SignedDuration::from_mins(30))
+    }]);
+    let effect = open_session(&harness, &claim, &ask);
+    let (answer, capture) = captured(|| {
+        run(
+            &harness,
+            &claim,
+            effect,
+            &wait("build", 0),
+            &mut Unanswered::new(),
+        )
+        .unwrap()
+    });
+    assert!(
+        answer
+            .in_words()
+            .starts_with("the check build has not started: it waits for memory"),
+        "{}",
+        answer.in_words()
+    );
+    assert_eq!(capture.named(jobs::REFUSED_EVENT).len(), 1);
+    assert!(capture.named(jobs::WAITS_FOR_ROOM_EVENT).is_empty());
+    assert!(capture.named(jobs::LEFT_WITHOUT_ROOM_EVENT).is_empty());
+    assert!(runs(&harness).is_empty());
+}
+
+#[test]
 fn a_run_past_its_limit_during_a_call_is_stopped_and_fails_as_past_its_limit() {
     let harness = Harness::new();
     let claim = harness.claim("fix the greeting");

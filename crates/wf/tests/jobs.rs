@@ -422,7 +422,7 @@ fn a_start_that_waits_for_a_full_slot_starts_when_the_slot_frees_and_logs_how_lo
             .unwrap()
     };
     let first = run(&[
-        "--json", "job", "start", "--slot", &slot, "--", "sleep", "2",
+        "--json", "job", "start", "--slot", &slot, "--", "sleep", "6",
     ]);
     assert!(first.status.success(), "{first:?}");
     factory
@@ -459,7 +459,7 @@ fn a_start_that_waits_for_a_full_slot_starts_when_the_slot_frees_and_logs_how_lo
 }
 
 #[test]
-fn poll_is_refused_without_wait_and_past_a_minute() {
+fn poll_is_refused_without_wait_past_a_minute_and_under_a_tenth_of_a_second() {
     let factory = Factory::new();
     let alone = factory.run(&["job", "start", "--poll", "1s", "--", "true"]);
     assert_eq!(alone.status.code(), Some(2), "{alone:?}");
@@ -472,6 +472,57 @@ fn poll_is_refused_without_wait_and_past_a_minute() {
         ),
         "{said}"
     );
+    let fast = factory.run(&[
+        "job", "start", "--wait", "1h", "--poll", "1ms", "--", "true",
+    ]);
+    assert_eq!(fast.status.code(), Some(2), "{fast:?}");
+    let said = String::from_utf8(fast.stderr).unwrap();
+    assert!(
+        said.contains("is less than 100ms: every ask reads each running job from systemd"),
+        "{said}"
+    );
     let listed = json(&factory.run(&["--json", "job", "list"]));
     assert_eq!(listed, Value::Array(Vec::new()));
+}
+
+#[test]
+fn a_start_that_waits_under_nohup_outlives_a_hangup_and_is_still_ended_by_a_sigterm() {
+    let factory = Factory::new();
+    let mut waiting = Command::new("nohup")
+        .arg(env!("CARGO_BIN_EXE_wf"))
+        .args(["job", "start", "--wait", "5m", "--poll", "200ms"])
+        .args(TOO_MUCH)
+        .args(["--", "sleep", "30"])
+        .env("WF_STATE_DIR", factory.state_dir())
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    let listed = || {
+        json(&factory.run(&["--json", "job", "room"]))["waiting"]
+            .as_array()
+            .unwrap()
+            .len()
+    };
+    until("the wait to be listed", || (listed() == 1).then_some(()));
+    let signal = |name: &str, to: u32| {
+        let sent = Command::new("kill")
+            .args([name, &to.to_string()])
+            .status()
+            .unwrap();
+        assert!(sent.success());
+    };
+    signal("-HUP", waiting.id());
+    std::thread::sleep(std::time::Duration::from_secs(1));
+    assert_eq!(waiting.try_wait().unwrap(), None, "a hangup ended it");
+    assert_eq!(listed(), 1);
+    assert!(logged(&factory, "job.left_without_room").is_empty());
+    signal("-TERM", waiting.id());
+    let ended = waiting.wait().unwrap();
+    assert_eq!(ended.code(), Some(128 + 15), "{ended:?}");
+    assert_eq!(listed(), 0);
+    let left = logged(&factory, "job.left_without_room");
+    assert_eq!(left.len(), 1, "{left:?}");
+    assert_eq!(left[0]["why"], "interrupted by signal 15");
 }

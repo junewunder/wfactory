@@ -781,7 +781,7 @@ impl ReportCommand {
 pub enum JobCommand {
     #[command(
         about = "Start a command as a detached job and print its id and name",
-        after_help = "Its stdout and stderr go to jobs/<id>.out in the state directory. PATH and HOME are passed from this shell unless --env sets them; no other variable of this shell is, and the job also sees the systemd user manager's own environment.\n\nRefused for room it exits 1 with the numbers and starts nothing. With --wait it waits in wf: job room lists it from its first refusal, and the log holds when the wait began, a beat every ten minutes, and how it ended with how long it took (job.waits_for_room, job.found_room, job.left_without_room). Ctrl-C, SIGTERM or SIGHUP while it waits ends the wait with nothing started and exits 128 plus the signal."
+        after_help = "Its stdout and stderr go to jobs/<id>.out in the state directory. PATH and HOME are passed from this shell unless --env sets them; no other variable of this shell is, and the job also sees the systemd user manager's own environment.\n\nRefused for room it exits 1 with the numbers and starts nothing. With --wait it waits in wf: job room lists it from its first refusal, and the log holds when the wait began, a beat every ten minutes, and how it ended with how long it took (job.waits_for_room, job.found_room, job.left_without_room). Ctrl-C, SIGTERM or SIGHUP while it waits ends the wait with nothing started and exits 128 plus the signal, unless the signal was ignored when wf started, as SIGHUP is under nohup. A signal that arrives once the job is admitted is too late: the job starts and is printed."
     )]
     Start {
         #[arg(
@@ -801,7 +801,7 @@ pub enum JobCommand {
         stop_timeout: SignedDuration,
         #[arg(long, value_name = "DURATION", value_parser = parse_duration, help = "Wait this long for room, such as 30m or 8h, when the job is refused for memory or a slot, in place of exiting: wf says why once on stderr and again when what it waits for changes, asks again every --poll, and starts the job as soon as it is admitted. Past it the job is refused as it is without --wait")]
         wait: Option<SignedDuration>,
-        #[arg(long, default_value = "15s", requires = "wait", value_parser = parse_room_poll, help = "With --wait, how long to sleep between asks, 1m at most")]
+        #[arg(long, default_value = "15s", requires = "wait", value_parser = parse_room_poll, help = "With --wait, how long to sleep between asks, from 100ms to 1m")]
         poll: SignedDuration,
         #[arg(
             last = true,
@@ -950,13 +950,19 @@ fn parse_state(text: &str) -> Result<State, String> {
     })
 }
 
-pub const MAX_ROOM_POLL: SignedDuration = SignedDuration::from_mins(1);
+pub const MIN_ROOM_POLL: SignedDuration = SignedDuration::from_millis(100);
 
 pub fn parse_room_poll(text: &str) -> Result<SignedDuration, String> {
     let poll = parse_duration(text)?;
-    if poll > MAX_ROOM_POLL {
+    if poll > jobs::MAX_ROOM_POLL {
         return Err(format!(
-            "{text:?} is more than {MAX_ROOM_POLL:#}: a wait that asks less often is lost from job room between its beats"
+            "{text:?} is more than {:#}: a wait that asks less often is lost from job room between its beats",
+            jobs::MAX_ROOM_POLL
+        ));
+    }
+    if poll < MIN_ROOM_POLL {
+        return Err(format!(
+            "{text:?} is less than {MIN_ROOM_POLL:#}: every ask reads each running job from systemd"
         ));
     }
     Ok(poll)

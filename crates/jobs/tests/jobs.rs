@@ -8,9 +8,10 @@ use std::time::Duration;
 
 use jiff::Timestamp;
 use jobs::{
-    Basis, CALLER_STOPPED_ASKING, DEFAULT_MEMORY_SETTLE, Ended, Error, FOUND_ROOM_EVENT, Job,
-    JobId, Jobs, LAUNCHED_EVENT, LEFT_WITHOUT_ROOM_EVENT, NoRoom, Promise, REFUSED_EVENT, Request,
-    Room, WAITS_FOR_ROOM_EVENT, WaitForRoom, bytes_in_words, margin_for,
+    Basis, CALLER_STOPPED_ASKING, DEFAULT_MEMORY_SETTLE, DEFAULT_ROOM_POLL, Ended, Error,
+    FOUND_ROOM_EVENT, Job, JobId, Jobs, LAUNCHED_EVENT, LEFT_WITHOUT_ROOM_EVENT, MAX_ROOM_POLL,
+    NoRoom, Promise, REFUSED_EVENT, ROOM_LOG_EVERY, Request, Room, WAIT_HEARD_WITHIN,
+    WAITS_FOR_ROOM_EVENT, WaitForRoom, bytes_in_words, margin_for,
 };
 use machines::job::State;
 use machines::room_wait;
@@ -1191,6 +1192,105 @@ fn a_wait_says_why_again_when_what_it_lacks_changes_and_only_then() {
         "{:?}",
         waits[1]
     );
+}
+
+#[test]
+fn a_wait_whose_lack_comes_and_goes_says_each_lack_once_not_once_a_flap() {
+    let fixture = Fixture::new();
+    fixture.os.set_available(gib(20));
+    let ((), capture) = captured(|| {
+        let mut store = fixture.store();
+        let mut jobs = Jobs::new(&mut store, &fixture.os).with_policy(heavy_slots(1));
+        let heavy = Request {
+            slots: vec![String::from("heavy")],
+            ..fixture.needing(1)
+        };
+        let first = jobs.launch(&heavy, "lane", at(0)).unwrap();
+        fixture.os.set(&first.name, Observed::Running { pid: 4 });
+        fixture.os.set_held(&first.name, gib(1));
+        let mut wait = WaitForRoom::new();
+        for (ask, available) in (1..).zip([20, 3, 20, 3, 20, 3]) {
+            fixture.os.set_available(gib(available));
+            no_room(jobs.launch_or_wait(&heavy, "owner", &mut wait, at(ask * 15)));
+        }
+        wait.leave("done here", at(100));
+    });
+    let waits = capture.named(WAITS_FOR_ROOM_EVENT);
+    let said: Vec<&str> = waits
+        .iter()
+        .map(|beat| beat["waited_ms"].as_str())
+        .collect();
+    assert_eq!(said, ["0", "15000"], "{waits:?}");
+}
+
+#[test]
+fn a_wait_withdrawn_while_it_asked_is_left_and_the_job_it_was_admitted_for_is_never_recorded() {
+    let fixture = Fixture::new();
+    fixture.os.set_available(gib(5));
+    let (error, capture) = captured(|| {
+        let mut store = fixture.store();
+        let mut jobs = Jobs::new(&mut store, &fixture.os);
+        let asked_to_stop = std::cell::Cell::new(false);
+        let withdrawn = || {
+            asked_to_stop
+                .get()
+                .then(|| String::from("interrupted by signal 15"))
+        };
+        let mut wait = WaitForRoom::unless(&withdrawn);
+        no_room(jobs.launch_or_wait(&fixture.needing(6), "owner", &mut wait, at(0)));
+        fixture.os.set_available(gib(20));
+        asked_to_stop.set(true);
+        let error = jobs
+            .launch_or_wait(&fixture.needing(6), "owner", &mut wait, at(15))
+            .unwrap_err();
+        assert_eq!(wait.state(), room_wait::State::Left);
+        error
+    });
+    assert!(
+        matches!(&error, Error::Withdrawn(why) if why == "interrupted by signal 15"),
+        "{error:?}"
+    );
+    assert_eq!(fixture.count("SELECT count(*) FROM job"), 0);
+    assert!(fixture.os.starts().is_empty());
+    assert!(capture.named(LAUNCHED_EVENT).is_empty());
+    assert!(capture.named(FOUND_ROOM_EVENT).is_empty());
+    let left = capture.named(LEFT_WITHOUT_ROOM_EVENT);
+    assert_eq!(left.len(), 1, "{left:?}");
+    assert_eq!(left[0]["why"], "interrupted by signal 15");
+    assert_eq!(left[0]["waited_ms"], "15000");
+}
+
+#[test]
+fn a_wait_that_found_room_for_a_start_the_os_then_refuses_still_ended_by_finding_room() {
+    let fixture = Fixture::new();
+    fixture.os.set_available(gib(5));
+    let (job, capture) = captured(|| {
+        let mut store = fixture.store();
+        let mut jobs = Jobs::new(&mut store, &fixture.os);
+        let mut wait = WaitForRoom::new();
+        no_room(jobs.launch_or_wait(&fixture.needing(6), "owner", &mut wait, at(0)));
+        fixture.os.set_available(gib(20));
+        fixture.os.fail_start(StartError::Refused {
+            name: JobName::new(format!("{PREFIX}1")).unwrap(),
+            message: String::from("no such directory"),
+        });
+        let job = jobs
+            .launch_or_wait(&fixture.needing(6), "owner", &mut wait, at(15))
+            .unwrap();
+        assert_eq!(wait.state(), room_wait::State::Admitted);
+        job
+    });
+    assert_eq!(job.state, State::Lost);
+    let found = capture.named(FOUND_ROOM_EVENT);
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert_eq!(found[0]["id"], job.id.0.to_string());
+    assert!(capture.named(LEFT_WITHOUT_ROOM_EVENT).is_empty());
+}
+
+#[test]
+fn job_room_hears_a_wait_for_one_beat_and_two_of_the_longest_polls() {
+    assert_eq!(WAIT_HEARD_WITHIN, ROOM_LOG_EVERY + MAX_ROOM_POLL * 2);
+    assert!(DEFAULT_ROOM_POLL <= MAX_ROOM_POLL);
 }
 
 #[test]

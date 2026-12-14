@@ -5,7 +5,7 @@ use std::path::Path;
 
 use jiff::SignedDuration;
 use jiff::Timestamp;
-use jobs::{Job, JobId, Jobs, NoRoom, Policy, Request, WaitForRoom};
+use jobs::{Job, JobId, Jobs, MAX_ROOM_POLL, NoRoom, Policy, Request, WaitForRoom};
 use machines::Machine;
 use machines::job::State;
 use rusqlite::{OptionalExtension, params};
@@ -38,8 +38,6 @@ pub(crate) struct Watch<'w> {
     pub silent_after: SignedDuration,
     pub resumed: bool,
 }
-
-pub const LEASE_LOST: &str = "the claim on its unit was lost";
 
 pub struct Waited {
     pub job: Job,
@@ -199,10 +197,10 @@ impl Cx<'_> {
                         self.record_room_wait(&mut row, &no_room);
                     }
                     if let Err(stop) = self.keep_lease(now) {
-                        wait.leave(LEASE_LOST, self.clock.now());
+                        wait.leave(&stop.to_string(), self.clock.now());
                         break Err(stop);
                     }
-                    self.clock.sleep(self.settings.room_poll);
+                    self.clock.sleep(self.settings.room_poll.min(MAX_ROOM_POLL));
                 }
                 Err(other) => break Err(Error::from(other).into()),
             }
@@ -342,7 +340,7 @@ impl Cx<'_> {
                 }
             }
             if let Err(stop) = self.keep_lease(now) {
-                self.stop_job(id, LEASE_LOST);
+                self.stop_job(id, "the claim on its unit was lost");
                 return Err(stop);
             }
             self.clock.sleep(self.settings.poll);

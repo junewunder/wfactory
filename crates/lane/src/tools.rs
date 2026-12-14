@@ -3,7 +3,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use jiff::{SignedDuration, Timestamp};
-use jobs::{Ended, Job, JobId, Jobs, NoRoom, Policy, Request, WaitForRoom};
+use jobs::{Ended, Job, JobId, Jobs, MAX_ROOM_POLL, NoRoom, Policy, Request, WaitForRoom};
 use machines::Machine;
 use machines::job::State;
 use os::Os;
@@ -166,6 +166,15 @@ impl CheckRunner<'_> {
         budget: Budget,
         still_wanted: impl Fn(&Store) -> Result<(), Error>,
     ) -> Result<Result<Job, Box<NoRoom>>, Error> {
+        if budget.of.is_zero() {
+            still_wanted(self.store)?;
+            let now = self.clock.now();
+            return match self.admitting().launch(request, SESSION_ACTOR, now) {
+                Ok(job) => Ok(Ok(job)),
+                Err(jobs::Error::NoRoom(no_room)) => Ok(Err(no_room)),
+                Err(other) => Err(other.into()),
+            };
+        }
         let mut wait = WaitForRoom::new();
         loop {
             let now = self.clock.now();
@@ -184,7 +193,8 @@ impl CheckRunner<'_> {
                         wait.leave(&no_room_within(budget.of), self.clock.now());
                         return Ok(Err(no_room));
                     }
-                    self.clock.sleep(self.room_poll.min(left));
+                    self.clock
+                        .sleep(self.room_poll.min(MAX_ROOM_POLL).min(left));
                 }
                 Err(other) => return Err(other.into()),
             }

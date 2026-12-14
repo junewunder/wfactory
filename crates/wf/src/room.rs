@@ -4,7 +4,7 @@ use std::path::Path;
 use jiff::{SignedDuration, Timestamp};
 use jobs::{
     FOUND_ROOM_EVENT, LAUNCHED_EVENT, LEFT_WITHOUT_ROOM_EVENT, MARGIN_FLOOR, Promise,
-    REFUSED_EVENT, ROOM_LOG_EVERY, Room, Slot, WAITS_FOR_ROOM_EVENT, bytes_in_words,
+    REFUSED_EVENT, Room, Slot, WAIT_HEARD_WITHIN, WAITS_FOR_ROOM_EVENT, bytes_in_words,
 };
 use os::{Cores, JobName, Memory};
 use serde::Serialize;
@@ -15,7 +15,6 @@ use crate::logging::log_path;
 use crate::output::Render;
 
 pub const REFUSED_WITHIN: SignedDuration = SignedDuration::from_mins(5);
-pub const BEAT_SLACK: SignedDuration = SignedDuration::from_mins(2);
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Waiting {
@@ -71,11 +70,10 @@ pub fn queue_in_log(
         events.sort_by_key(|event| (event.at_micros, event.id));
         Ok(events)
     };
-    let heard_within = ROOM_LOG_EVERY + BEAT_SLACK;
-    let mut over = named_within(FOUND_ROOM_EVENT, heard_within).map_err(unread)?;
-    over.extend(named_within(LEFT_WITHOUT_ROOM_EVENT, heard_within).map_err(unread)?);
+    let mut over = named_within(FOUND_ROOM_EVENT, WAIT_HEARD_WITHIN).map_err(unread)?;
+    over.extend(named_within(LEFT_WITHOUT_ROOM_EVENT, WAIT_HEARD_WITHIN).map_err(unread)?);
     let waiting = waiting_among(
-        &named_within(WAITS_FOR_ROOM_EVENT, heard_within).map_err(unread)?,
+        &named_within(WAITS_FOR_ROOM_EVENT, WAIT_HEARD_WITHIN).map_err(unread)?,
         &over,
         process_runs,
     );
@@ -119,6 +117,9 @@ pub fn waiting_among(
     let mut waiting: BTreeMap<&str, Waiting> = BTreeMap::new();
     for beat in beats {
         let wait = text(beat, "wait");
+        if wait.is_empty() {
+            continue;
+        }
         let waited_ms = beat
             .fields
             .get("waited_ms")
@@ -250,8 +251,7 @@ impl RoomShown {
     }
 }
 
-pub const WAITING_HEADING: &str =
-    "waiting: this store's commands that wf is waiting to admit, each from its first refusal";
+pub const WAITING_HEADING: &str = "waiting: this store's commands that wf is waiting to admit, each from its first refusal, with what it last said it waits for";
 pub const REFUSED_HEADING: &str = "refused: this store's commands refused in the last five minutes and not started since, whose caller did not wait (wf job start --wait waits for room itself)";
 
 fn margin_in_words(room: &Room) -> String {
@@ -399,6 +399,7 @@ impl Render for RoomShown {
                 String::from("TAG"),
                 String::from("WAITING SINCE"),
                 String::from("FOR"),
+                String::from("SAID"),
                 String::from("WAITS FOR"),
             ]];
             for waiting in &self.waiting {
@@ -408,6 +409,10 @@ impl Render for RoomShown {
                     or_dash(&waiting.tag),
                     waiting.since.strftime("%Y-%m-%d %H:%M:%S UTC").to_string(),
                     since_in_words(self.now.duration_since(waiting.since)),
+                    format!(
+                        "{} ago",
+                        since_in_words(self.now.duration_since(waiting.last_heard))
+                    ),
                     waiting.why.clone(),
                 ]);
             }
@@ -602,9 +607,9 @@ wf-1-11  11                 t6.a1.s1  1.0 GiB   200 MiB                200 MiB  
 one margin for any running job outgrowing what it has shown: 1.0 GiB, half the 2.0 GiB that wf-1-4 has shown, the most any running job has shown
 left to admit into: 6.4 GiB, for a command whose own margin is within the 1.0 GiB above: a first run asks for none, a command run before for half its earlier peak and at least 512 MiB, and what a larger one asks over the 1.0 GiB comes out of this
 cores: 24, one-minute load 10.5, about 13 idle; wf admits by memory alone and promises nothing about cores, so no memory left to admit into does not mean the machine is in use
-waiting: this store's commands that wf is waiting to admit, each from its first refusal
-COMMAND            DIR      TAG  WAITING SINCE            FOR  WAITS FOR
-["fan", "part-7"]  /work/a  -    2027-01-15 07:53:00 UTC  12m  it needs 4.0 GiB free, and 2.5 GiB is left to admit into
+waiting: this store's commands that wf is waiting to admit, each from its first refusal, with what it last said it waits for
+COMMAND            DIR      TAG  WAITING SINCE            FOR  SAID    WAITS FOR
+["fan", "part-7"]  /work/a  -    2027-01-15 07:53:00 UTC  12m  2m ago  it needs 4.0 GiB free, and 2.5 GiB is left to admit into
 refused: this store's commands refused in the last five minutes and not started since, whose caller did not wait (wf job start --wait waits for room itself)
 COMMAND            DIR      TAG       REFUSALS  LAST     WHY
 ["fan", "part-9"]  /work/b  t9.a1.s1  15        20s ago  it needs 4.0 GiB free, and 2.5 GiB is left to admit into
@@ -686,6 +691,17 @@ gpu    unset, admits all  -"#
             logged(5, 21, jobs::LEFT_WITHOUT_ROOM_EVENT, json!({ "wait": "c" })),
         ];
         assert_eq!(waits(&waiting_among(&beats, &over, &|_| true)), ["b"]);
+    }
+
+    #[test]
+    fn a_row_from_a_build_that_named_no_wait_is_no_row_of_the_list() {
+        let unnamed = logged(
+            1,
+            0,
+            jobs::WAITS_FOR_ROOM_EVENT,
+            json!({ "unit": 4, "needed": 1, "waited_ms": "0", "why": "no room: full" }),
+        );
+        assert!(waiting_among(&[unnamed], &[], &|_| true).is_empty());
     }
 
     #[test]

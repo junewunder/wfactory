@@ -1,3 +1,4 @@
+use std::cell::Cell;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -142,10 +143,36 @@ pub struct Asking<'a> {
     pub ended_by: &'a Receiver<i32>,
 }
 
+pub const SIGNALS_IGNORED_FIELD: &str = "SigIgn:";
+pub const OWN_STATUS: &str = "/proc/self/status";
+
+pub fn signals_ignored(status: &str) -> u64 {
+    status
+        .lines()
+        .find_map(|line| line.strip_prefix(SIGNALS_IGNORED_FIELD))
+        .and_then(|mask| u64::from_str_radix(mask.trim(), 16).ok())
+        .unwrap_or(0)
+}
+
+pub fn not_ignored(signals: &[i32], ignored: u64) -> Vec<i32> {
+    signals
+        .iter()
+        .copied()
+        .filter(|signal| {
+            u32::try_from(signal - 1)
+                .ok()
+                .and_then(|bit| 1u64.checked_shl(bit))
+                .is_none_or(|bit| ignored & bit == 0)
+        })
+        .collect()
+}
+
 pub fn ending_signals() -> anyhow::Result<Receiver<i32>> {
     use signal_hook::consts::{SIGHUP, SIGINT, SIGTERM};
-    let mut signals = signal_hook::iterator::Signals::new([SIGTERM, SIGINT, SIGHUP])
-        .context("cannot watch for the signals that end a wait for room")?;
+    let ignored = signals_ignored(&std::fs::read_to_string(OWN_STATUS).unwrap_or_default());
+    let mut signals =
+        signal_hook::iterator::Signals::new(not_ignored(&[SIGTERM, SIGINT, SIGHUP], ignored))
+            .context("cannot watch for the signals that end a wait for room")?;
     let (sent, ended_by) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
         for signal in signals.forever() {
@@ -176,12 +203,24 @@ pub fn start_when_room(
     began: Timestamp,
     clock: &dyn Fn() -> Timestamp,
 ) -> anyhow::Result<Result<Job, i32>> {
-    let mut wait = WaitForRoom::new();
+    let caught = Cell::new(None);
+    let withdrawn = || {
+        let signal = asking.ended_by.try_recv().ok()?;
+        caught.set(Some(signal));
+        Some(interrupted_by(signal))
+    };
+    let mut wait = WaitForRoom::unless(&withdrawn);
     let mut now = began;
     loop {
         let no_room = match jobs.launch_or_wait(request, OWNER_ACTOR, &mut wait, now) {
             Ok(job) => return Ok(Ok(job)),
             Err(jobs::Error::NoRoom(no_room)) => no_room,
+            Err(withdrawn @ jobs::Error::Withdrawn(_)) => {
+                return match caught.get() {
+                    Some(signal) => Ok(Err(signal)),
+                    None => Err(withdrawn.into()),
+                };
+            }
             Err(other) => return Err(other.into()),
         };
         let left = asking.patience.saturating_sub(now.duration_since(began));
@@ -416,5 +455,36 @@ impl Render for Swept {
                 .collect::<Vec<_>>()
                 .join("\n")
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use signal_hook::consts::{SIGHUP, SIGINT, SIGTERM};
+
+    use super::{not_ignored, signals_ignored};
+
+    const UNDER_NOHUP: &str = "Name:\twf\nSigBlk:\t0000000000000000\nSigIgn:\t0000000000000001\nSigCgt:\t0000000000004002\n";
+
+    #[test]
+    fn the_signals_a_process_ignores_are_read_from_its_status() {
+        assert_eq!(signals_ignored(UNDER_NOHUP), 1);
+        assert_eq!(signals_ignored("SigIgn:\t0000000000004003\n"), 0x4003);
+        assert_eq!(signals_ignored("Name:\twf\n"), 0);
+        assert_eq!(signals_ignored("SigIgn:\tnot hex\n"), 0);
+    }
+
+    #[test]
+    fn a_wait_under_nohup_is_not_ended_by_a_hangup_and_still_is_by_the_rest() {
+        let asked = [SIGTERM, SIGINT, SIGHUP];
+        assert_eq!(
+            not_ignored(&asked, signals_ignored(UNDER_NOHUP)),
+            [SIGTERM, SIGINT]
+        );
+        assert_eq!(not_ignored(&asked, 0), asked);
+        assert_eq!(
+            not_ignored(&asked, signals_ignored("SigIgn:\t0000000000000003\n")),
+            [SIGTERM]
+        );
     }
 }

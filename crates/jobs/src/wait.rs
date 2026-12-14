@@ -9,7 +9,9 @@ use serde::Serialize;
 use crate::{Job, NoRoom, Request, bytes_in_words};
 
 pub const DEFAULT_ROOM_POLL: SignedDuration = SignedDuration::from_secs(15);
+pub const MAX_ROOM_POLL: SignedDuration = SignedDuration::from_mins(1);
 pub const ROOM_LOG_EVERY: SignedDuration = SignedDuration::from_mins(10);
+pub const WAIT_HEARD_WITHIN: SignedDuration = SignedDuration::from_mins(12);
 pub const REFUSED_EVENT: &str = "job.refused";
 pub const LAUNCHED_EVENT: &str = "job.launched";
 pub const WAITS_FOR_ROOM_EVENT: &str = "job.waits_for_room";
@@ -61,8 +63,7 @@ impl Display for Lacks {
 
 static WAITS_BEGUN: AtomicU64 = AtomicU64::new(0);
 
-#[derive(Debug)]
-pub struct WaitForRoom {
+pub struct WaitForRoom<'w> {
     state: State,
     id: String,
     argv: String,
@@ -72,10 +73,16 @@ pub struct WaitForRoom {
     heard: Option<Timestamp>,
     logged: Option<Timestamp>,
     lacks: Option<Lacks>,
+    said: Vec<Lacks>,
+    withdrawn: &'w dyn Fn() -> Option<String>,
+}
+
+fn never_withdrawn() -> Option<String> {
+    None
 }
 
 struct Said<'s> {
-    wait: &'s WaitForRoom,
+    wait: &'s WaitForRoom<'s>,
     request: &'s Request,
     no_room: &'s NoRoom,
     waited_ms: i64,
@@ -90,7 +97,7 @@ macro_rules! waits_for_room {
         tracing::event!(
             name: "job.waits_for_room",
             $level,
-            machine = machines::job::State::NAME,
+            machine = State::NAME,
             wait = said.wait.id,
             pid = std::process::id(),
             argv = said.wait.argv,
@@ -125,14 +132,20 @@ enum Heard<'h> {
     },
 }
 
-impl Default for WaitForRoom {
-    fn default() -> WaitForRoom {
+impl Default for WaitForRoom<'static> {
+    fn default() -> WaitForRoom<'static> {
         WaitForRoom::new()
     }
 }
 
-impl WaitForRoom {
-    pub fn new() -> WaitForRoom {
+impl WaitForRoom<'static> {
+    pub fn new() -> WaitForRoom<'static> {
+        WaitForRoom::unless(&never_withdrawn)
+    }
+}
+
+impl<'w> WaitForRoom<'w> {
+    pub fn unless(withdrawn: &'w dyn Fn() -> Option<String>) -> WaitForRoom<'w> {
         WaitForRoom {
             state: State::INITIAL,
             id: String::new(),
@@ -143,7 +156,13 @@ impl WaitForRoom {
             heard: None,
             logged: None,
             lacks: None,
+            said: Vec::new(),
+            withdrawn,
         }
+    }
+
+    pub(crate) fn withdrawn(&self) -> Option<String> {
+        (self.withdrawn)()
     }
 
     pub fn state(&self) -> State {
@@ -216,16 +235,17 @@ impl WaitForRoom {
                     self.began = Some(now);
                 }
                 self.heard = Some(now);
-                let lacks = Some(no_room.lacks());
+                let lacks = no_room.lacks();
                 let said = Said {
                     wait: self,
                     request,
                     no_room,
                     waited_ms,
                 };
-                if self.lacks != lacks {
+                if !self.said.contains(&lacks) {
                     waits_for_room!(tracing::Level::INFO, said);
                     self.logged = Some(now);
+                    self.said.push(lacks.clone());
                 } else if self
                     .logged
                     .is_none_or(|logged| now.duration_since(logged) >= ROOM_LOG_EVERY)
@@ -233,7 +253,7 @@ impl WaitForRoom {
                     waits_for_room!(tracing::Level::DEBUG, said);
                     self.logged = Some(now);
                 }
-                self.lacks = lacks;
+                self.lacks = Some(lacks);
             }
             Heard::Admitted { job } if from == State::Waiting => {
                 tracing::info!(
@@ -252,7 +272,7 @@ impl WaitForRoom {
             Heard::Left { why } if from == State::Waiting => {
                 tracing::info!(
                     name: "job.left_without_room",
-                    machine = machines::job::State::NAME,
+                    machine = State::NAME,
                     wait = self.id,
                     argv = self.argv,
                     dir = self.dir,
@@ -269,7 +289,7 @@ impl WaitForRoom {
     }
 }
 
-impl Drop for WaitForRoom {
+impl Drop for WaitForRoom<'_> {
     fn drop(&mut self) {
         if let Some(heard) = self.heard {
             self.leave(CALLER_STOPPED_ASKING, heard);
