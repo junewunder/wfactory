@@ -3,9 +3,21 @@ use std::io::Read;
 use std::path::Path;
 use std::process::{Command, Stdio};
 use std::sync::mpsc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use wait_timeout::ChildExt;
+
+#[expect(
+    clippy::disallowed_methods,
+    reason = "how long a call to the OS took is measured around the call, on the monotonic clock"
+)]
+pub fn call_began() -> Instant {
+    Instant::now()
+}
+
+pub const SLOW_READ: Duration = Duration::from_secs(1);
+
+pub const READ_VERBS: [&str; 2] = ["show", "list-units"];
 
 pub struct Ran {
     pub code: Option<i32>,
@@ -43,6 +55,35 @@ impl From<RunError> for crate::ForgetError {
 }
 
 pub fn run(program: &Path, args: &[OsString], limit: Duration) -> Result<Ran, RunError> {
+    let began = call_began();
+    let ran = run_within(program, args, limit);
+    let took = began.elapsed();
+    let command = || format!("{} {}", program.display(), shown_args(args));
+    let took_ms = u64::try_from(took.as_millis()).unwrap_or(u64::MAX);
+    match &ran {
+        Err(error) => tracing::warn!(
+            name: "os.run",
+            command = command(),
+            took_ms,
+            failed = error.clone().why(),
+            "os.run"
+        ),
+        Ok(done) if !reads_only(args) || !done.succeeded() || took >= SLOW_READ => {
+            tracing::debug!(name: "os.run", command = command(), code = done.code, took_ms, "os.run");
+        }
+        Ok(_) => {}
+    }
+    ran
+}
+
+pub fn reads_only(args: &[OsString]) -> bool {
+    args.iter()
+        .map(|arg| arg.to_string_lossy())
+        .find(|arg| !arg.starts_with('-'))
+        .is_some_and(|verb| READ_VERBS.contains(&verb.as_ref()))
+}
+
+fn run_within(program: &Path, args: &[OsString], limit: Duration) -> Result<Ran, RunError> {
     let shown = || format!("{} {}", program.display(), shown_args(args));
     let mut child = Command::new(program)
         .args(args)
@@ -77,13 +118,11 @@ pub fn run(program: &Path, args: &[OsString], limit: Duration) -> Result<Ran, Ru
             RunError::Failed(format!("{} kept its output open past {limit:?}", shown()))
         })
     };
-    let ran = Ran {
+    Ok(Ran {
         code: status.code(),
         stdout: collect(stdout)?,
         stderr: collect(stderr)?,
-    };
-    tracing::debug!(name: "os.run", command = shown(), code = ran.code, "os.run");
-    Ok(ran)
+    })
 }
 
 fn drain(pipe: Option<impl Read + Send + 'static>) -> mpsc::Receiver<String> {
@@ -108,4 +147,111 @@ fn shown_args(args: &[OsString]) -> String {
         .map(|arg| arg.to_string_lossy().into_owned())
         .collect::<Vec<_>>()
         .join(" ")
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used)]
+
+    use std::ffi::OsString;
+    use std::os::unix::fs::PermissionsExt;
+    use std::path::PathBuf;
+    use std::sync::{Arc, Mutex};
+    use std::time::Duration;
+
+    use tracing::field::{Field, Visit};
+    use tracing_subscriber::layer::{Context, SubscriberExt};
+    use tracing_subscriber::{Layer, Registry};
+
+    use super::{SLOW_READ, reads_only, run};
+
+    #[derive(Clone, Default)]
+    struct Logged(Arc<Mutex<Vec<String>>>);
+
+    struct Fields(Vec<String>);
+
+    impl Visit for Fields {
+        fn record_debug(&mut self, field: &Field, value: &dyn std::fmt::Debug) {
+            self.0.push(format!("{}={value:?}", field.name()));
+        }
+    }
+
+    impl<S: tracing::Subscriber> Layer<S> for Logged {
+        fn on_event(&self, event: &tracing::Event<'_>, _: Context<'_, S>) {
+            let mut fields = Fields(Vec::new());
+            event.record(&mut fields);
+            self.0.lock().unwrap().push(format!(
+                "{} {}",
+                event.metadata().name(),
+                fields.0.join(" ")
+            ));
+        }
+    }
+
+    fn logged_running(script: &str, args: &[&str]) -> Vec<String> {
+        let dir = tempfile::tempdir().unwrap();
+        let program: PathBuf = dir.path().join("systemctl");
+        std::fs::write(&program, format!("#!/bin/sh\n{script}\n")).unwrap();
+        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let args: Vec<OsString> = args.iter().map(OsString::from).collect();
+        let logged = Logged::default();
+        let subscriber = Registry::default().with(logged.clone());
+        tracing::subscriber::with_default(subscriber, || {
+            let _ = run(&program, &args, Duration::from_secs(5));
+        });
+        logged.0.lock().unwrap().clone()
+    }
+
+    const SHOW: [&str; 4] = ["--user", "show", "-p", "MainPID"];
+
+    #[test]
+    fn a_read_that_answers_quickly_writes_no_row() {
+        assert_eq!(logged_running("exit 0", &SHOW), Vec::<String>::new());
+    }
+
+    #[test]
+    fn a_read_that_fails_writes_its_row_with_its_code() {
+        let rows = logged_running("exit 1", &SHOW);
+        assert_eq!(rows.len(), 1, "{rows:?}");
+        assert!(rows[0].contains("code=1"), "{rows:?}");
+    }
+
+    #[test]
+    fn a_read_slower_than_a_slow_read_writes_its_row_with_how_long_it_took() {
+        let rows = logged_running(&format!("sleep {}.2", SLOW_READ.as_secs()), &SHOW);
+        assert_eq!(rows.len(), 1, "{rows:?}");
+        assert!(rows[0].contains("took_ms=1"), "{rows:?}");
+    }
+
+    #[test]
+    fn a_read_that_gives_no_answer_writes_why() {
+        let dir = tempfile::tempdir().unwrap();
+        let program = dir.path().join("systemctl");
+        std::fs::write(&program, "#!/bin/sh\nsleep 5\n").unwrap();
+        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let logged = Logged::default();
+        let subscriber = Registry::default().with(logged.clone());
+        let args: Vec<OsString> = SHOW.iter().map(OsString::from).collect();
+        tracing::subscriber::with_default(subscriber, || {
+            let _ = run(&program, &args, Duration::from_millis(100));
+        });
+        let rows = logged.0.lock().unwrap().clone();
+        assert_eq!(rows.len(), 1, "{rows:?}");
+        assert!(rows[0].contains("gave no answer"), "{rows:?}");
+    }
+
+    #[test]
+    fn a_command_that_changes_something_writes_its_row_even_when_it_succeeds() {
+        let rows = logged_running("exit 0", &["--user", "stop", "--no-block", "wf-x.service"]);
+        assert_eq!(rows.len(), 1, "{rows:?}");
+    }
+
+    #[test]
+    fn only_show_and_list_units_are_reads() {
+        let args = |words: &[&str]| words.iter().map(OsString::from).collect::<Vec<_>>();
+        assert!(reads_only(&args(&["--user", "show", "-p", "X", "u"])));
+        assert!(reads_only(&args(&["--user", "list-units", "--all", "u"])));
+        assert!(!reads_only(&args(&["--user", "reset-failed", "u"])));
+        assert!(!reads_only(&args(&["--user", "daemon-reload"])));
+    }
 }

@@ -2,12 +2,15 @@
 
 mod decide;
 mod error;
+mod follow;
 mod machine;
 mod types;
 mod wait;
 
+use std::cell::Cell;
 use std::path::PathBuf;
 use std::str::FromStr;
+use std::time::Duration;
 
 use jiff::{SignedDuration, Timestamp};
 use machines::job::{Event, State};
@@ -19,6 +22,7 @@ use store::{Store, Transition};
 
 pub use crate::decide::next_event;
 pub use crate::error::Error;
+pub use crate::follow::{FOLLOWED_EVENT, MEMORY_MINUTE_SECONDS, Reads, SEEN_EVENT, memory_minute};
 pub use crate::machine::{
     BadMachineFile, MACHINE_FILE, MachineLimits, SLOT_NAME_RULE, is_slot_name, machine_file,
     parse_size,
@@ -41,6 +45,7 @@ pub struct Jobs<'a> {
     os: &'a dyn Os,
     policy: Policy,
     prefix: String,
+    room_read: Cell<Option<Duration>>,
 }
 
 pub fn name_prefix(store_id: &str) -> String {
@@ -68,6 +73,7 @@ impl<'a> Jobs<'a> {
             os,
             policy: Policy::default(),
             prefix,
+            room_read: Cell::new(None),
         }
     }
 
@@ -85,7 +91,10 @@ impl<'a> Jobs<'a> {
     }
 
     pub fn room(&self, now: Timestamp) -> Result<Room, Error> {
-        let (services, unseen) = match self.os.promised() {
+        let began = os::call_began();
+        let promised = self.os.promised();
+        self.room_read.set(Some(began.elapsed()));
+        let (services, unseen) = match promised {
             Ok(services) => (services, None),
             Err(unreachable) => (Vec::new(), Some(unreachable.why)),
         };
@@ -153,7 +162,12 @@ impl<'a> Jobs<'a> {
         mut wait: Option<&mut WaitForRoom<'_>>,
         now: Timestamp,
     ) -> Result<Job, Error> {
-        let admitted = match self.admit(request, now) {
+        self.room_read.set(None);
+        let admitted = self.admit(request, now);
+        if let Some(wait) = wait.as_deref_mut() {
+            wait.read(self.room_read.take());
+        }
+        let admitted = match admitted {
             Ok(admitted) => admitted,
             Err(error) => return Err(turned_away(request, wait, error, now)),
         };
@@ -335,9 +349,20 @@ impl<'a> Jobs<'a> {
     pub fn observe(&mut self, id: JobId, now: Timestamp) -> Result<Job, Error> {
         let job = load_job(self.store.sql()?, id)?;
         if job.state.is_final() {
+            follow::finished(self.store.sql()?, &job);
             return Ok(job);
         }
+        let began = os::call_began();
         let observed = self.os.observe(&job.name);
+        follow::read(self.store.sql()?, &job, &observed, began.elapsed(), now)?;
+        let job = self.follow_on(job, observed, now)?;
+        if job.state.is_final() {
+            follow::finished(self.store.sql()?, &job);
+        }
+        Ok(job)
+    }
+
+    fn follow_on(&mut self, job: Job, observed: Observed, now: Timestamp) -> Result<Job, Error> {
         let since_launch = now.duration_since(job.launched_at);
         match next_event(job.state, &observed, since_launch, &self.policy) {
             None => {

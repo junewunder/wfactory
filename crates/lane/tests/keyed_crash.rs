@@ -48,8 +48,14 @@ fn world() -> (Harness, Claim) {
     harness.check_ends(
         COMMAND,
         vec![
-            Observed::Running { pid: 3 },
-            Observed::Running { pid: 3 },
+            Observed::Running {
+                pid: 3,
+                memory_in_use: None,
+            },
+            Observed::Running {
+                pid: 3,
+                memory_in_use: None,
+            },
             exited(0),
         ],
     );

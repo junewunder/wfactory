@@ -113,3 +113,11 @@ A declared need says little: in one factory's store most jobs declared a copied 
 ## wf owns the wait for room, and logs it when it begins, on a slow beat and when it ends
 
 `job start` refused and exited, so one factory wrote a shell loop around it that asked every 15 seconds with a default need of its own. With every refusal logged, each ask of that loop, a lane or a session's tool wrote a row: five commands waiting 33 minutes wrote 621, a third of that store's log meanwhile, where 20 say as much. So every caller steps one wait, which says why when it begins and when what it lacks changes, beats every ten minutes, and says how it ended. Given up: a waiter killed outright writes no ending, so `job room` drops it by its process.
+
+## A read of systemd is logged when it fails, is slow or changes, and following counts the rest
+
+Every `systemctl` call was a row. In one factory's 94 hours, 39,581 of 64,641 rows were reads that succeeded, 33,302 of them a follower asking after one job every second; none failed or was slow. Replayed, this rule leaves at most 8,259 of them, the log halves, and a night's wait for room writes its 49 wait rows, not about 1,900. A stalled service manager still shows a read over a second with how long it took, a read with no answer as a warning with why, `job.unknown`, and each followed job's and wait's read count and slowest read. Given up: a stall under a second, and the count of a follower killed before its job ends.
+
+## A followed job keeps the most memory it used each minute
+
+The store kept only each job's final peak, so whether a fan-out's jobs peak together could not be replayed. The read that follows a job now asks for `MemoryCurrent` too and keeps each minute's most. A job nothing follows keeps nothing. Admission is unchanged until a replayed fan-out calls for a change.

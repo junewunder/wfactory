@@ -70,7 +70,10 @@ fn a_crash_while_the_job_runs_waits_on_that_job_and_starts_none() {
     let harness = Harness::new();
     let claim = harness.claim("fix the greeting");
     harness.plan(SessionPlan {
-        then: vec![Observed::Running { pid: 5 }],
+        then: vec![Observed::Running {
+            pid: 5,
+            memory_in_use: None,
+        }],
         ..SessionPlan::done("hello, world")
     });
     panic_on_first_sleep(&harness);
@@ -97,7 +100,10 @@ fn a_job_that_ended_while_nobody_watched_is_read_on_resume() {
     let harness = Harness::new();
     let claim = harness.claim("fix the greeting");
     harness.plan(SessionPlan {
-        then: vec![Observed::Running { pid: 5 }],
+        then: vec![Observed::Running {
+            pid: 5,
+            memory_in_use: None,
+        }],
         ..SessionPlan::done("hello, world")
     });
     panic_on_first_sleep(&harness);

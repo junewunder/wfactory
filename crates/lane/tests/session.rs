@@ -112,7 +112,13 @@ fn a_session_that_ends_any_other_way_without_submitting_is_lost_and_says_how() {
         (vec![ended(How::OutOfMemory)], "out of memory"),
         (vec![exited(3)], "exit code 3"),
         (
-            vec![Observed::Running { pid: 4 }, Observed::Absent],
+            vec![
+                Observed::Running {
+                    pid: 4,
+                    memory_in_use: None,
+                },
+                Observed::Absent,
+            ],
             "lost: vanished",
         ),
     ];
@@ -129,7 +135,10 @@ fn a_session_that_ends_any_other_way_without_submitting_is_lost_and_says_how() {
 
 #[test]
 fn a_session_past_its_time_limit_is_stopped_once_and_lost() {
-    let (said, harness) = said(SessionPlan::ends(vec![Observed::Running { pid: 4 }]));
+    let (said, harness) = said(SessionPlan::ends(vec![Observed::Running {
+        pid: 4,
+        memory_in_use: None,
+    }]));
     assert_eq!(
         said,
         Said::Lost {
@@ -235,7 +244,10 @@ fn submits_then(then: Vec<Observed>) -> (Said, Harness) {
 #[test]
 fn a_session_that_submitted_and_keeps_running_is_stopped_after_the_grace_and_says_what_it_submitted()
  {
-    let (said, harness) = submits_then(vec![Observed::Running { pid: 4 }]);
+    let (said, harness) = submits_then(vec![Observed::Running {
+        pid: 4,
+        memory_in_use: None,
+    }]);
     let Said::Done {
         candidate, report, ..
     } = said
@@ -270,8 +282,14 @@ fn a_session_that_submitted_and_keeps_running_is_stopped_after_the_grace_and_say
 #[test]
 fn a_session_that_exits_by_itself_within_the_grace_after_submitting_is_never_asked_to_stop() {
     let (said, harness) = submits_then(vec![
-        Observed::Running { pid: 4 },
-        Observed::Running { pid: 4 },
+        Observed::Running {
+            pid: 4,
+            memory_in_use: None,
+        },
+        Observed::Running {
+            pid: 4,
+            memory_in_use: None,
+        },
         exited(0),
     ]);
     assert!(matches!(said, Said::Done { .. }), "{said:?}");

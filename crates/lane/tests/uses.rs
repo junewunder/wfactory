@@ -489,16 +489,28 @@ fn a_lane_killed_at_any_point_of_a_check_that_uses_a_build_runs_each_command_onc
         builds(
             &harness,
             vec![
-                Observed::Running { pid: 3 },
-                Observed::Running { pid: 3 },
+                Observed::Running {
+                    pid: 3,
+                    memory_in_use: None,
+                },
+                Observed::Running {
+                    pid: 3,
+                    memory_in_use: None,
+                },
                 exited(0),
             ],
         );
         harness.check_ends(
             USE,
             vec![
-                Observed::Running { pid: 4 },
-                Observed::Running { pid: 4 },
+                Observed::Running {
+                    pid: 4,
+                    memory_in_use: None,
+                },
+                Observed::Running {
+                    pid: 4,
+                    memory_in_use: None,
+                },
                 exited(0),
             ],
         );
@@ -893,7 +905,16 @@ fn a_check_that_uses_a_build_resumed_after_launch_is_recorded_under_the_keys_its
     let world = || {
         let harness = Harness::new();
         builds(&harness, vec![exited(0)]);
-        harness.check_ends(USE, vec![Observed::Running { pid: 4 }, exited(0)]);
+        harness.check_ends(
+            USE,
+            vec![
+                Observed::Running {
+                    pid: 4,
+                    memory_in_use: None,
+                },
+                exited(0),
+            ],
+        );
         let claim = unit(&harness, "first");
         (harness, claim)
     };
@@ -938,7 +959,16 @@ fn a_check_resumed_after_launch_whose_job_holds_no_digest_of_its_environment_giv
     quiet_crashes();
     let harness = Harness::new();
     builds(&harness, vec![exited(0)]);
-    harness.check_ends(USE, vec![Observed::Running { pid: 4 }, exited(0)]);
+    harness.check_ends(
+        USE,
+        vec![
+            Observed::Running {
+                pid: 4,
+                memory_in_use: None,
+            },
+            exited(0),
+        ],
+    );
     let claim = unit(&harness, "first");
     let os = harness.os.clone();
     harness.clock.on_sleep(move |_| {

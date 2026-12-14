@@ -165,7 +165,7 @@ fn sleep_runs_with_a_pid_until_stopped() {
     spec.memory_max = Some(64 * 1024 * 1024);
     unit.os.start(&spec).unwrap();
     let running = unit.until(|seen| matches!(seen, Observed::Running { .. }));
-    assert!(matches!(running, Observed::Running { pid } if pid > 0));
+    assert!(matches!(running, Observed::Running { pid, .. } if pid > 0));
     unit.os.stop(&unit.name).unwrap();
     let after = unit.until(|seen| {
         !matches!(
@@ -332,7 +332,7 @@ fn a_running_job_has_an_oom_score_adjust_of_500_so_the_kernel_kills_it_first() {
     let unit = Unit::new("oomscore");
     unit.start(&["sleep", "30"]);
     let pid = match unit.until(|seen| matches!(seen, Observed::Running { .. })) {
-        Observed::Running { pid } => pid,
+        Observed::Running { pid, .. } => pid,
         other => panic!("{other:?}"),
     };
     let adjust = std::fs::read_to_string(format!("/proc/{pid}/oom_score_adj")).unwrap();

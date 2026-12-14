@@ -40,7 +40,7 @@ pub fn seen(observed: &Observed) -> String {
         Observed::Absent => String::from("not found"),
         Observed::NotStarted => String::from("loaded and not started yet"),
         Observed::Starting => String::from("starting"),
-        Observed::Running { pid } => format!("running as pid {pid}"),
+        Observed::Running { pid, .. } => format!("running as pid {pid}"),
         Observed::Ended(end) => match end.how {
             How::Exited { code } => format!("exit code {code}"),
             How::Signaled { signal } => format!("signal {signal}"),
@@ -85,7 +85,13 @@ mod tests {
             ("absent", Observed::Absent),
             ("not_started", Observed::NotStarted),
             ("starting", Observed::Starting),
-            ("running", Observed::Running { pid: 7 }),
+            (
+                "running",
+                Observed::Running {
+                    pid: 7,
+                    memory_in_use: None,
+                },
+            ),
             ("exited", ended(How::Exited { code: 0 })),
             ("failed", ended(How::Exited { code: 3 })),
             ("signaled", ended(How::Signaled { signal: 9 })),

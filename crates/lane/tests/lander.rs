@@ -320,8 +320,14 @@ fn a_lanes_tidy_leaves_the_landers_running_check_and_work_tree_alone() {
     harness.check_ends(
         "suite",
         vec![
-            Observed::Running { pid: 7 },
-            Observed::Running { pid: 7 },
+            Observed::Running {
+                pid: 7,
+                memory_in_use: None,
+            },
+            Observed::Running {
+                pid: 7,
+                memory_in_use: None,
+            },
             exited(0),
         ],
     );

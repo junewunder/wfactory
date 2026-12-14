@@ -9,10 +9,12 @@ use std::time::Duration;
 use jiff::Timestamp;
 use jobs::{
     Basis, CALLER_STOPPED_ASKING, DEFAULT_MEMORY_SETTLE, DEFAULT_ROOM_POLL, Ended, Error,
-    FOUND_ROOM_EVENT, Job, JobId, Jobs, LAUNCHED_EVENT, LEFT_WITHOUT_ROOM_EVENT, MAX_ROOM_POLL,
-    NoRoom, Promise, REFUSED_EVENT, ROOM_LOG_EVERY, Request, Room, WAIT_HEARD_WITHIN,
-    WAITS_FOR_ROOM_EVENT, WaitForRoom, bytes_in_words, margin_for,
+    FOLLOWED_EVENT, FOUND_ROOM_EVENT, Job, JobId, Jobs, LAUNCHED_EVENT, LEFT_WITHOUT_ROOM_EVENT,
+    MAX_ROOM_POLL, NoRoom, Promise, REFUSED_EVENT, ROOM_LOG_EVERY, Request, Room, SEEN_EVENT,
+    WAIT_HEARD_WITHIN, WAITS_FOR_ROOM_EVENT, WaitForRoom, bytes_in_words, margin_for,
+    memory_minute,
 };
+use machines::Machine;
 use machines::job::State;
 use machines::room_wait;
 use os::{
@@ -133,7 +135,13 @@ fn the_happy_path_runs_launching_running_exited_and_forgets_once() {
         fixture.dir.path().join("jobs").join("1.out")
     );
 
-    fixture.os.set(&job.name, Observed::Running { pid: 42 });
+    fixture.os.set(
+        &job.name,
+        Observed::Running {
+            pid: 42,
+            memory_in_use: None,
+        },
+    );
     assert_eq!(jobs.observe(job.id, at(1)).unwrap().state, State::Running);
     assert_eq!(jobs.observe(job.id, at(2)).unwrap().state, State::Running);
     fixture.os.set(&job.name, ended(How::Exited { code: 0 }, 5));
@@ -185,7 +193,13 @@ fn a_signal_is_exited_with_the_signal_in_its_ending() {
     let mut store = fixture.store();
     let mut jobs = Jobs::new(&mut store, &fixture.os);
     let job = jobs.launch(&fixture.request(), "owner", at(0)).unwrap();
-    fixture.os.set(&job.name, Observed::Running { pid: 1 });
+    fixture.os.set(
+        &job.name,
+        Observed::Running {
+            pid: 1,
+            memory_in_use: None,
+        },
+    );
     jobs.observe(job.id, at(1)).unwrap();
     fixture
         .os
@@ -222,7 +236,13 @@ fn a_job_with_a_limit_carries_it_to_the_os_and_the_os_stopping_it_there_reads_as
         Some(Duration::from_secs(300))
     );
     assert_eq!(job.spec.time_limit, Some(limit));
-    fixture.os.set(&job.name, Observed::Running { pid: 1 });
+    fixture.os.set(
+        &job.name,
+        Observed::Running {
+            pid: 1,
+            memory_in_use: None,
+        },
+    );
     jobs.observe(job.id, at(1)).unwrap();
     fixture
         .os
@@ -256,7 +276,13 @@ fn an_outside_stop_that_timed_out_before_the_limit_is_an_ordinary_exit_not_past_
     };
     let mut jobs = Jobs::new(&mut store, &fixture.os);
     let job = jobs.launch(&request, "owner", at(0)).unwrap();
-    fixture.os.set(&job.name, Observed::Running { pid: 1 });
+    fixture.os.set(
+        &job.name,
+        Observed::Running {
+            pid: 1,
+            memory_in_use: None,
+        },
+    );
     jobs.observe(job.id, at(1)).unwrap();
     fixture
         .os
@@ -278,7 +304,13 @@ fn a_timeout_on_a_job_with_no_limit_is_an_ordinary_exit() {
     let mut jobs = Jobs::new(&mut store, &fixture.os);
     let job = jobs.launch(&fixture.request(), "owner", at(0)).unwrap();
     assert_eq!(fixture.os.starts()[0].time_limit, None);
-    fixture.os.set(&job.name, Observed::Running { pid: 1 });
+    fixture.os.set(
+        &job.name,
+        Observed::Running {
+            pid: 1,
+            memory_in_use: None,
+        },
+    );
     jobs.observe(job.id, at(1)).unwrap();
     fixture
         .os
@@ -396,8 +428,20 @@ fn unknown_in_each_live_state_changes_nothing_and_writes_no_transition() {
         let launching = jobs.launch(&fixture.request(), "owner", at(0)).unwrap();
         let running = jobs.launch(&fixture.request(), "owner", at(0)).unwrap();
         let stopping = jobs.launch(&fixture.request(), "owner", at(0)).unwrap();
-        fixture.os.set(&running.name, Observed::Running { pid: 2 });
-        fixture.os.set(&stopping.name, Observed::Running { pid: 3 });
+        fixture.os.set(
+            &running.name,
+            Observed::Running {
+                pid: 2,
+                memory_in_use: None,
+            },
+        );
+        fixture.os.set(
+            &stopping.name,
+            Observed::Running {
+                pid: 3,
+                memory_in_use: None,
+            },
+        );
         jobs.observe(running.id, at(1)).unwrap();
         jobs.observe(stopping.id, at(1)).unwrap();
         jobs.stop(stopping.id, "owner", "", at(1)).unwrap();
@@ -429,7 +473,13 @@ fn absent_while_running_is_vanished_and_lost() {
     let mut store = fixture.store();
     let mut jobs = Jobs::new(&mut store, &fixture.os);
     let job = jobs.launch(&fixture.request(), "owner", at(0)).unwrap();
-    fixture.os.set(&job.name, Observed::Running { pid: 5 });
+    fixture.os.set(
+        &job.name,
+        Observed::Running {
+            pid: 5,
+            memory_in_use: None,
+        },
+    );
     jobs.observe(job.id, at(1)).unwrap();
     fixture.os.set(&job.name, Observed::Absent);
     let lost = jobs.observe(job.id, at(2)).unwrap();
@@ -450,7 +500,13 @@ fn out_of_memory_is_killed() {
     let mut store = fixture.store();
     let mut jobs = Jobs::new(&mut store, &fixture.os);
     let job = jobs.launch(&fixture.request(), "owner", at(0)).unwrap();
-    fixture.os.set(&job.name, Observed::Running { pid: 5 });
+    fixture.os.set(
+        &job.name,
+        Observed::Running {
+            pid: 5,
+            memory_in_use: None,
+        },
+    );
     jobs.observe(job.id, at(1)).unwrap();
     fixture.os.set(&job.name, ended(How::OutOfMemory, 4));
     let killed = jobs.observe(job.id, at(5)).unwrap();
@@ -468,7 +524,13 @@ fn stop_asks_again_while_the_job_is_there_and_ends_stopped_when_it_is_gone() {
     let mut store = fixture.store();
     let mut jobs = Jobs::new(&mut store, &fixture.os);
     let job = jobs.launch(&fixture.request(), "owner", at(0)).unwrap();
-    fixture.os.set(&job.name, Observed::Running { pid: 5 });
+    fixture.os.set(
+        &job.name,
+        Observed::Running {
+            pid: 5,
+            memory_in_use: None,
+        },
+    );
     jobs.observe(job.id, at(1)).unwrap();
     let stopping = jobs.stop(job.id, "owner", "not needed", at(2)).unwrap();
     assert_eq!(stopping.state, State::Stopping);
@@ -495,7 +557,13 @@ fn a_stop_the_os_cannot_hear_is_asked_again_on_the_next_observe() {
     let mut store = fixture.store();
     let mut jobs = Jobs::new(&mut store, &fixture.os);
     let job = jobs.launch(&fixture.request(), "owner", at(0)).unwrap();
-    fixture.os.set(&job.name, Observed::Running { pid: 5 });
+    fixture.os.set(
+        &job.name,
+        Observed::Running {
+            pid: 5,
+            memory_in_use: None,
+        },
+    );
     jobs.observe(job.id, at(1)).unwrap();
     fixture.os.unreachable("bus jammed");
     let stopping = jobs.stop(job.id, "owner", "", at(2)).unwrap();
@@ -539,7 +607,13 @@ fn sweep_forgets_orphans_and_final_leftovers_and_never_a_live_job() {
     let mut jobs = Jobs::new(&mut store, &fixture.os);
     let live = jobs.launch(&fixture.request(), "owner", at(0)).unwrap();
     let done = jobs.launch(&fixture.request(), "owner", at(0)).unwrap();
-    fixture.os.set(&live.name, Observed::Running { pid: 5 });
+    fixture.os.set(
+        &live.name,
+        Observed::Running {
+            pid: 5,
+            memory_in_use: None,
+        },
+    );
     fixture
         .os
         .set(&done.name, ended(How::Exited { code: 0 }, 1));
@@ -549,15 +623,33 @@ fn sweep_forgets_orphans_and_final_leftovers_and_never_a_live_job() {
         .set(&done.name, ended(How::Exited { code: 0 }, 1));
     let orphan = JobName::new(format!("{PREFIX}99")).unwrap();
     let elsewhere = JobName::new("wf-0badf00d-1").unwrap();
-    fixture.os.set(&orphan, Observed::Running { pid: 6 });
-    fixture.os.set(&elsewhere, Observed::Running { pid: 7 });
+    fixture.os.set(
+        &orphan,
+        Observed::Running {
+            pid: 6,
+            memory_in_use: None,
+        },
+    );
+    fixture.os.set(
+        &elsewhere,
+        Observed::Running {
+            pid: 7,
+            memory_in_use: None,
+        },
+    );
     let forgets_before = fixture.os.forgets().len();
     let swept: BTreeSet<JobName> = jobs.sweep().unwrap().into_iter().collect();
     assert_eq!(swept, BTreeSet::from([orphan.clone(), done.name.clone()]));
     let forgotten = fixture.os.forgets()[forgets_before..].to_vec();
     assert!(!forgotten.contains(&live.name));
     assert!(!forgotten.contains(&elsewhere));
-    assert_eq!(fixture.os.observe(&live.name), Observed::Running { pid: 5 });
+    assert_eq!(
+        fixture.os.observe(&live.name),
+        Observed::Running {
+            pid: 5,
+            memory_in_use: None
+        }
+    );
     assert_eq!(jobs.sweep().unwrap(), Vec::<JobName>::new());
     fixture.os.unreachable("jammed");
     assert!(matches!(
@@ -711,7 +803,13 @@ fn reaching_a_final_state_logs_one_job_ended_with_its_numbers() {
         let mut store = fixture.store();
         let mut jobs = Jobs::new(&mut store, &fixture.os);
         let job = jobs.launch(&fixture.request(), "owner", at(0)).unwrap();
-        fixture.os.set(&job.name, Observed::Running { pid: 5 });
+        fixture.os.set(
+            &job.name,
+            Observed::Running {
+                pid: 5,
+                memory_in_use: None,
+            },
+        );
         jobs.observe(job.id, at(1)).unwrap();
         fixture.os.set(&job.name, ended(How::Exited { code: 3 }, 7));
         jobs.observe(job.id, at(8)).unwrap();
@@ -911,7 +1009,13 @@ fn what_running_jobs_have_held_back_into_is_held_for_them() {
     let mut jobs = Jobs::new(&mut store, &fixture.os);
     fixture.os.set_available(gib(16));
     let first = jobs.launch(&fixture.needing(8), "lane", at(0)).unwrap();
-    fixture.os.set(&first.name, Observed::Running { pid: 4 });
+    fixture.os.set(
+        &first.name,
+        Observed::Running {
+            pid: 4,
+            memory_in_use: None,
+        },
+    );
     jobs.observe(first.id, at(1)).unwrap();
     fixture.os.set_held(&first.name, gib(2));
     let refused = no_room(jobs.launch(&fixture.needing(8), "lane", at(2)));
@@ -945,7 +1049,13 @@ fn two_settled_jobs_each_using_500_mib_of_a_7_gib_need_leave_all_but_one_margin_
     fixture.os.set_available(gib(20));
     for _ in 0..2 {
         let job = jobs.launch(&fixture.needing(7), "lane", at(0)).unwrap();
-        fixture.os.set(&job.name, Observed::Running { pid: 4 });
+        fixture.os.set(
+            &job.name,
+            Observed::Running {
+                pid: 4,
+                memory_in_use: None,
+            },
+        );
         fixture
             .os
             .set_held(&job.name, Memory::Known { bytes: 500 * MIB });
@@ -976,7 +1086,13 @@ fn a_settling_job_holds_its_whole_need() {
     let mut jobs = Jobs::new(&mut store, &fixture.os);
     fixture.os.set_available(gib(10));
     let first = jobs.launch(&fixture.needing(7), "lane", at(0)).unwrap();
-    fixture.os.set(&first.name, Observed::Running { pid: 4 });
+    fixture.os.set(
+        &first.name,
+        Observed::Running {
+            pid: 4,
+            memory_in_use: None,
+        },
+    );
     fixture
         .os
         .set_held(&first.name, Memory::Known { bytes: 500 * MIB });
@@ -1021,7 +1137,13 @@ fn a_command_with_an_earlier_peak_holds_that_from_launch_and_is_admitted_against
     let started = fixture.os.starts();
     assert_eq!(started.last().unwrap().memory_earlier_peak, Some(GIB));
     assert_eq!(ours.spec.memory_needed, Some(6 * GIB));
-    fixture.os.set(&ours.name, Observed::Running { pid: 4 });
+    fixture.os.set(
+        &ours.name,
+        Observed::Running {
+            pid: 4,
+            memory_in_use: None,
+        },
+    );
     fixture
         .os
         .set_held(&ours.name, Memory::Known { bytes: 200 * MIB });
@@ -1051,7 +1173,13 @@ fn every_refusal_is_logged_where_it_is_decided_with_the_numbers_it_was_decided_o
         let mut jobs = Jobs::new(&mut store, &fixture.os);
         fixture.os.set_available(gib(10));
         let first = jobs.launch(&fixture.needing(2), "lane", at(0)).unwrap();
-        fixture.os.set(&first.name, Observed::Running { pid: 4 });
+        fixture.os.set(
+            &first.name,
+            Observed::Running {
+                pid: 4,
+                memory_in_use: None,
+            },
+        );
         fixture.os.set_held(&first.name, gib(1));
         fixture.os.set_peak(&first.name, 2 * GIB);
         let request = Request {
@@ -1164,7 +1292,13 @@ fn a_wait_says_why_again_when_what_it_lacks_changes_and_only_then() {
             ..fixture.needing(1)
         };
         let first = jobs.launch(&heavy, "lane", at(0)).unwrap();
-        fixture.os.set(&first.name, Observed::Running { pid: 4 });
+        fixture.os.set(
+            &first.name,
+            Observed::Running {
+                pid: 4,
+                memory_in_use: None,
+            },
+        );
         fixture.os.set_held(&first.name, gib(1));
         let mut wait = WaitForRoom::new();
         for second in [10, 25, 40] {
@@ -1206,7 +1340,13 @@ fn a_wait_whose_lack_comes_and_goes_says_each_lack_once_not_once_a_flap() {
             ..fixture.needing(1)
         };
         let first = jobs.launch(&heavy, "lane", at(0)).unwrap();
-        fixture.os.set(&first.name, Observed::Running { pid: 4 });
+        fixture.os.set(
+            &first.name,
+            Observed::Running {
+                pid: 4,
+                memory_in_use: None,
+            },
+        );
         fixture.os.set_held(&first.name, gib(1));
         let mut wait = WaitForRoom::new();
         for (ask, available) in (1..).zip([20, 3, 20, 3, 20, 3]) {
@@ -1429,7 +1569,13 @@ fn what_a_refusal_lacks_names_the_memory_the_full_slots_and_an_unreadable_machin
         ..fixture.needing(1)
     };
     let first = jobs.launch(&heavy, "lane", at(0)).unwrap();
-    fixture.os.set(&first.name, Observed::Running { pid: 4 });
+    fixture.os.set(
+        &first.name,
+        Observed::Running {
+            pid: 4,
+            memory_in_use: None,
+        },
+    );
     let slot_only = no_room(jobs.launch(&heavy, "lane", at(1))).lacks();
     assert_eq!(slot_only.memory, None);
     assert_eq!(slot_only.to_string(), "the slot heavy");
@@ -1515,7 +1661,13 @@ fn a_late_peak_is_never_forgotten_when_current_use_falls() {
     let mut jobs = Jobs::new(&mut store, &fixture.os);
     fixture.os.set_available(gib(20));
     let first = jobs.launch(&fixture.needing(7), "lane", at(0)).unwrap();
-    fixture.os.set(&first.name, Observed::Running { pid: 4 });
+    fixture.os.set(
+        &first.name,
+        Observed::Running {
+            pid: 4,
+            memory_in_use: None,
+        },
+    );
     fixture
         .os
         .set_held(&first.name, Memory::Known { bytes: 500 * MIB });
@@ -1535,7 +1687,13 @@ fn a_settled_job_that_declared_less_than_it_has_shown_holds_what_it_has_shown() 
     let mut jobs = Jobs::new(&mut store, &fixture.os);
     fixture.os.set_available(gib(20));
     let job = jobs.launch(&fixture.needing(1), "lane", at(0)).unwrap();
-    fixture.os.set(&job.name, Observed::Running { pid: 4 });
+    fixture.os.set(
+        &job.name,
+        Observed::Running {
+            pid: 4,
+            memory_in_use: None,
+        },
+    );
     fixture
         .os
         .set_held(&job.name, Memory::Known { bytes: IN_USE });
@@ -1597,7 +1755,13 @@ fn the_incidents_room_admits_a_4_gib_first_run_beside_six_settled_jobs_that_decl
     for n in 0..6 {
         let second = i64::from(n) * 200;
         let job = jobs.launch(&fan(n), "lane", at(second)).unwrap();
-        fixture.os.set(&job.name, Observed::Running { pid: 4 });
+        fixture.os.set(
+            &job.name,
+            Observed::Running {
+                pid: 4,
+                memory_in_use: None,
+            },
+        );
         fixture
             .os
             .set_held(&job.name, Memory::Known { bytes: IN_USE });
@@ -1627,7 +1791,13 @@ fn ten_jobs_that_each_peak_at_1_8_gib_fit_a_machine_with_19_3_gib_for_jobs() {
         let job = jobs
             .launch(&fixture.needing(4), "lane", at(second))
             .unwrap_or_else(|error| panic!("job {} of ten: {error}", second - 9));
-        fixture.os.set(&job.name, Observed::Running { pid: 4 });
+        fixture.os.set(
+            &job.name,
+            Observed::Running {
+                pid: 4,
+                memory_in_use: None,
+            },
+        );
         fixture.os.set_held(&job.name, Memory::Known { bytes: 0 });
     }
     no_room(jobs.launch(&fixture.needing(4), "lane", at(20)));
@@ -1691,7 +1861,13 @@ fn unknown_availability_admits_nothing_and_an_unknown_holding_holds_the_whole_ne
     );
     fixture.os.set_available(gib(20));
     let first = jobs.launch(&fixture.needing(8), "lane", at(1)).unwrap();
-    fixture.os.set(&first.name, Observed::Running { pid: 4 });
+    fixture.os.set(
+        &first.name,
+        Observed::Running {
+            pid: 4,
+            memory_in_use: None,
+        },
+    );
     let refused = no_room(jobs.launch(&fixture.needing(10), "lane", at(2)));
     assert!(matches!(
         refused.room.promised[0].held,
@@ -2133,12 +2309,30 @@ fn sweep_goes_on_past_a_service_that_will_not_unload() {
         stuck: stuck.clone(),
         how: Stuck::StillLoaded,
     };
-    os.os.set(&stuck, Observed::Running { pid: 6 });
-    os.os.set(&orphan, Observed::Running { pid: 7 });
+    os.os.set(
+        &stuck,
+        Observed::Running {
+            pid: 6,
+            memory_in_use: None,
+        },
+    );
+    os.os.set(
+        &orphan,
+        Observed::Running {
+            pid: 7,
+            memory_in_use: None,
+        },
+    );
     let mut store = fixture.store();
     let mut jobs = Jobs::new(&mut store, &os);
     assert_eq!(jobs.sweep().unwrap(), vec![orphan]);
-    assert_eq!(os.os.observe(&stuck), Observed::Running { pid: 6 });
+    assert_eq!(
+        os.os.observe(&stuck),
+        Observed::Running {
+            pid: 6,
+            memory_in_use: None
+        }
+    );
     assert_eq!(os.os.names(PREFIX).unwrap(), vec![stuck]);
 }
 
@@ -2154,7 +2348,13 @@ fn a_sweep_asks_a_manager_that_gave_no_answer_nothing_more() {
         how: Stuck::NoAnswer,
     };
     for (pid, name) in [(1, &first), (2, &stuck), (3, &after)] {
-        os.os.set(name, Observed::Running { pid });
+        os.os.set(
+            name,
+            Observed::Running {
+                pid,
+                memory_in_use: None,
+            },
+        );
     }
     let capture = Capture::default();
     let subscriber = Registry::default().with(capture.clone());
@@ -2165,7 +2365,13 @@ fn a_sweep_asks_a_manager_that_gave_no_answer_nothing_more() {
     });
     assert_eq!(swept, vec![first.clone()]);
     assert_eq!(os.os.forgets(), vec![first]);
-    assert_eq!(os.os.observe(&after), Observed::Running { pid: 3 });
+    assert_eq!(
+        os.os.observe(&after),
+        Observed::Running {
+            pid: 3,
+            memory_in_use: None
+        }
+    );
     let gave_up = capture.named("job.sweep_gave_up");
     assert_eq!(gave_up.len(), 1);
     assert_eq!(gave_up[0]["name"], stuck.as_str());
@@ -2190,7 +2396,13 @@ fn forget_is_given_the_jobs_own_stop_timeout_and_an_orphan_none() {
         .os
         .set(&done.name, ended(How::Exited { code: 0 }, 1));
     let orphan = JobName::new(format!("{PREFIX}99")).unwrap();
-    fixture.os.set(&orphan, Observed::Running { pid: 6 });
+    fixture.os.set(
+        &orphan,
+        Observed::Running {
+            pid: 6,
+            memory_in_use: None,
+        },
+    );
     jobs.sweep().unwrap();
     let forgets: Vec<Call> = fixture
         .os
@@ -2207,4 +2419,89 @@ fn forget_is_given_the_jobs_own_stop_timeout_and_an_orphan_none() {
             Call::Forget(orphan, None),
         ]
     );
+}
+
+fn rows_following_for(reads: i64) -> (usize, Capture, Fixture) {
+    let fixture = Fixture::new();
+    let ((), capture) = captured(|| {
+        let mut store = fixture.store();
+        let mut jobs = Jobs::new(&mut store, &fixture.os);
+        let job = jobs.launch(&fixture.request(), "owner", at(0)).unwrap();
+        for read in 0..reads {
+            let memory_in_use = u64::try_from(read % 600).unwrap() * MIB;
+            fixture.os.set(
+                &job.name,
+                Observed::Running {
+                    pid: 42,
+                    memory_in_use: Some(memory_in_use),
+                },
+            );
+            jobs.observe(job.id, at(read / 2)).unwrap();
+        }
+        fixture
+            .os
+            .set(&job.name, ended(How::Exited { code: 0 }, reads));
+        assert!(jobs.observe(job.id, at(reads)).unwrap().state.is_final());
+        jobs.observe(job.id, at(reads + 1)).unwrap();
+    });
+    let rows = capture.0.lock().unwrap().len();
+    (rows, capture, fixture)
+}
+
+#[test]
+fn a_job_followed_for_hours_writes_as_many_rows_as_one_followed_for_seconds() {
+    let (briefly, _, _) = rows_following_for(10);
+    let (for_hours, capture, _) = rows_following_for(4 * 60 * 60 * 2);
+    assert_eq!(for_hours, briefly, "{:?}", capture.0.lock().unwrap());
+    assert_eq!(capture.named(SEEN_EVENT).len(), 2);
+    let followed = capture.named(FOLLOWED_EVENT);
+    assert_eq!(followed.len(), 1, "{followed:?}");
+    assert_eq!(followed[0]["reads"], (4 * 60 * 60 * 2 + 1).to_string());
+    assert!(followed[0].contains_key("slowest_ms"), "{followed:?}");
+    assert_eq!(followed[0]["state"], "exited");
+}
+
+#[test]
+fn a_followed_job_keeps_the_most_memory_it_used_in_each_minute() {
+    let (_, _, fixture) = rows_following_for(4 * 60 * 2);
+    assert_eq!(
+        fixture.count("SELECT count(*) FROM job_memory WHERE job = 1"),
+        4
+    );
+    let first_minute = memory_minute(at(0));
+    let kept = |minute: i64| {
+        fixture.count(&format!(
+            "SELECT most FROM job_memory WHERE job = 1 AND minute = {}",
+            first_minute + minute
+        ))
+    };
+    assert_eq!(kept(0), i64::try_from(119 * MIB).unwrap());
+    assert_eq!(kept(1), i64::try_from(239 * MIB).unwrap());
+    assert_eq!(kept(3), i64::try_from(479 * MIB).unwrap());
+}
+
+#[test]
+fn a_command_waiting_for_room_all_night_writes_rows_by_the_ten_minutes_never_by_the_ask() {
+    let fixture = Fixture::new();
+    fixture.os.set_available(gib(5));
+    let night = 8 * 60 * 60 / 15;
+    let (_, capture) = captured(|| {
+        let mut store = fixture.store();
+        let mut jobs = Jobs::new(&mut store, &fixture.os);
+        let mut wait = WaitForRoom::new();
+        for poll in 0..night {
+            no_room(jobs.launch_or_wait(&fixture.needing(6), "owner", &mut wait, at(poll * 15)));
+        }
+        fixture.os.set_available(gib(20));
+        jobs.launch_or_wait(&fixture.needing(6), "owner", &mut wait, at(night * 15))
+            .unwrap();
+        assert_eq!(wait.reads().count, u64::try_from(night + 1).unwrap());
+    });
+    let rows = capture.0.lock().unwrap().len();
+    let ten_minutes = 8 * 6;
+    assert!(rows <= ten_minutes + 4, "{rows} rows for {night} asks");
+    let found = capture.named(FOUND_ROOM_EVENT);
+    assert_eq!(found.len(), 1);
+    assert_eq!(found[0]["reads"], (night + 1).to_string());
+    assert!(found[0].contains_key("slowest_ms"), "{found:?}");
 }

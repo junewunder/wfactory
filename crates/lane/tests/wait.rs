@@ -497,9 +497,18 @@ fn job_wait(behave: Vec<Observed>) -> (Harness, UnitId, support::Capture) {
 #[test]
 fn a_wait_on_a_job_wakes_when_it_exits_and_the_lane_stays_until_then() {
     let (harness, waiting, logs) = job_wait(vec![
-        Observed::Running { pid: 7 },
-        Observed::Running { pid: 7 },
-        Observed::Running { pid: 7 },
+        Observed::Running {
+            pid: 7,
+            memory_in_use: None,
+        },
+        Observed::Running {
+            pid: 7,
+            memory_in_use: None,
+        },
+        Observed::Running {
+            pid: 7,
+            memory_in_use: None,
+        },
         exited(3),
     ]);
     assert!(!logs.named("lane.waiting").is_empty());
@@ -514,8 +523,14 @@ fn a_wait_on_a_job_wakes_when_it_exits_and_the_lane_stays_until_then() {
 #[test]
 fn a_wait_on_a_job_wakes_however_it_ended() {
     let (harness, waiting, _) = job_wait(vec![
-        Observed::Running { pid: 7 },
-        Observed::Running { pid: 7 },
+        Observed::Running {
+            pid: 7,
+            memory_in_use: None,
+        },
+        Observed::Running {
+            pid: 7,
+            memory_in_use: None,
+        },
         ended(How::OutOfMemory),
     ]);
     let woke = &finished(&harness, waiting)["woke"];
@@ -776,7 +791,10 @@ fn tidy_keeps_a_waiting_units_tree_and_jobs_until_it_is_parked_then_keeps_its_wo
     let job = launch(
         &harness,
         Some("t1.a1.s9"),
-        vec![Observed::Running { pid: 7 }],
+        vec![Observed::Running {
+            pid: 7,
+            memory_in_use: None,
+        }],
     );
     let waiting = add(
         &harness,
@@ -906,7 +924,10 @@ fn dropping_a_waiting_unit_stops_nothing_itself_and_tidy_then_stops_its_jobs() {
     let job = launch(
         &harness,
         Some("t1.a1.s9"),
-        vec![Observed::Running { pid: 7 }],
+        vec![Observed::Running {
+            pid: 7,
+            memory_in_use: None,
+        }],
     );
     let waiting = add(
         &harness,

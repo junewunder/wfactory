@@ -263,7 +263,13 @@ fn a_payload_that_does_not_fit_escalates_the_unit_with_the_field_named() {
 #[test]
 fn a_claim_handed_back_for_its_labels_has_its_jobs_and_tree_tidied_in_the_same_pass() {
     let harness = Harness::new();
-    harness.check_ends("sleeper", vec![os::Observed::Running { pid: 9 }]);
+    harness.check_ends(
+        "sleeper",
+        vec![os::Observed::Running {
+            pid: 9,
+            memory_in_use: None,
+        }],
+    );
     let plain = add(&harness, "plain", &[]);
     let claim = Tracker::new(&mut harness.store())
         .claim("lane", TTL, harness.clock.now())

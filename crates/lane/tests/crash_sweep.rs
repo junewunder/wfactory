@@ -406,7 +406,13 @@ fn sessionless_world() -> Harness {
         .unwrap();
     harness.check_does("build", |spec| {
         std::fs::write(spec.dir.join(BUILT), "built\n").unwrap();
-        vec![os::Observed::Running { pid: 7 }, exited(0)]
+        vec![
+            os::Observed::Running {
+                pid: 7,
+                memory_in_use: None,
+            },
+            exited(0),
+        ]
     });
     harness
 }
@@ -528,7 +534,13 @@ fn waiting_world() -> Harness {
     tracker.add("fold the copies", "", "unit", now).unwrap();
     harness.check_does("build", |spec| {
         std::fs::write(spec.dir.join(BUILT), "built\n").unwrap();
-        vec![os::Observed::Running { pid: 7 }, exited(0)]
+        vec![
+            os::Observed::Running {
+                pid: 7,
+                memory_in_use: None,
+            },
+            exited(0),
+        ]
     });
     harness
 }
@@ -719,7 +731,13 @@ fn family_world() -> Harness {
         .unwrap();
     harness.check_does("build", |spec| {
         std::fs::write(spec.dir.join(BUILT), "built\n").unwrap();
-        vec![os::Observed::Running { pid: 7 }, exited(0)]
+        vec![
+            os::Observed::Running {
+                pid: 7,
+                memory_in_use: None,
+            },
+            exited(0),
+        ]
     });
     harness
 }
@@ -888,9 +906,18 @@ fn starting_world() -> Harness {
     harness.check_ends(
         "score",
         vec![
-            os::Observed::Running { pid: 7 },
-            os::Observed::Running { pid: 7 },
-            os::Observed::Running { pid: 7 },
+            os::Observed::Running {
+                pid: 7,
+                memory_in_use: None,
+            },
+            os::Observed::Running {
+                pid: 7,
+                memory_in_use: None,
+            },
+            os::Observed::Running {
+                pid: 7,
+                memory_in_use: None,
+            },
             exited(0),
         ],
     );

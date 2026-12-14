@@ -6,7 +6,7 @@ use machines::room_wait::{Event, State};
 use machines::{Illegal, Machine, step};
 use serde::Serialize;
 
-use crate::{Job, NoRoom, Request, bytes_in_words};
+use crate::{Job, NoRoom, Reads, Request, bytes_in_words};
 
 pub const DEFAULT_ROOM_POLL: SignedDuration = SignedDuration::from_secs(15);
 pub const MAX_ROOM_POLL: SignedDuration = SignedDuration::from_mins(1);
@@ -74,6 +74,7 @@ pub struct WaitForRoom<'w> {
     logged: Option<Timestamp>,
     lacks: Option<Lacks>,
     said: Vec<Lacks>,
+    reads: Reads,
     withdrawn: &'w dyn Fn() -> Option<String>,
 }
 
@@ -157,6 +158,7 @@ impl<'w> WaitForRoom<'w> {
             logged: None,
             lacks: None,
             said: Vec::new(),
+            reads: Reads::default(),
             withdrawn,
         }
     }
@@ -179,6 +181,16 @@ impl<'w> WaitForRoom<'w> {
 
     pub fn lacks(&self) -> Option<&Lacks> {
         self.lacks.as_ref()
+    }
+
+    pub fn reads(&self) -> Reads {
+        self.reads
+    }
+
+    pub(crate) fn read(&mut self, took: Option<std::time::Duration>) {
+        if let Some(took) = took {
+            self.reads.add(took);
+        }
     }
 
     pub fn leave(&mut self, why: &str, now: Timestamp) {
@@ -266,6 +278,8 @@ impl<'w> WaitForRoom<'w> {
                     tag = self.tag,
                     waited_ms,
                     waited_for,
+                    reads = self.reads.count,
+                    slowest_ms = self.reads.slowest_ms(),
                     "job.found_room"
                 );
             }
@@ -280,6 +294,8 @@ impl<'w> WaitForRoom<'w> {
                     waited_ms,
                     waited_for,
                     why,
+                    reads = self.reads.count,
+                    slowest_ms = self.reads.slowest_ms(),
                     "job.left_without_room"
                 );
             }

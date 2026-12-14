@@ -632,7 +632,13 @@ fn a_file_another_check_of_the_holder_selects_keeps_its_time_across_a_run_that_d
 fn a_keyed_check_makes_no_tree_while_a_job_that_ran_in_the_holders_tree_has_not_ended() {
     use std::sync::atomic::{AtomicBool, Ordering};
     let harness = Harness::new();
-    harness.check_ends("left-running", vec![os::Observed::Running { pid: 9 }]);
+    harness.check_ends(
+        "left-running",
+        vec![os::Observed::Running {
+            pid: 9,
+            memory_in_use: None,
+        }],
+    );
     let tree = std::path::absolute(
         harness
             .state_dir
@@ -703,7 +709,13 @@ fn a_keyed_check_gives_no_times_while_a_job_that_writes_the_holders_kept_folder_
  {
     use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
     let harness = Harness::new();
-    harness.check_ends("left-running", vec![os::Observed::Running { pid: 9 }]);
+    harness.check_ends(
+        "left-running",
+        vec![os::Observed::Running {
+            pid: 9,
+            memory_in_use: None,
+        }],
+    );
     let elsewhere = std::path::absolute(harness.state_dir.join(lane::KEYED_DIR).join("other"))
         .unwrap()
         .join(lane::KEYED_TREE);

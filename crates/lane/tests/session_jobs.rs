@@ -140,8 +140,20 @@ fn starts_and_waits() -> SessionPlan {
 fn a_session_starts_a_job_and_submits_waits_and_its_unit_waits_while_the_lane_works_another() {
     let harness = Harness::new();
     harness.os.on_stop(|_| Some(Observed::Absent));
-    harness.check_ends("build", vec![Observed::Running { pid: 11 }]);
-    harness.check_ends("lint", vec![Observed::Running { pid: 12 }]);
+    harness.check_ends(
+        "build",
+        vec![Observed::Running {
+            pid: 11,
+            memory_in_use: None,
+        }],
+    );
+    harness.check_ends(
+        "lint",
+        vec![Observed::Running {
+            pid: 12,
+            memory_in_use: None,
+        }],
+    );
     let built = add(&harness, "build the thing", "builder");
     let other = add(&harness, "sweep the yard", "finisher");
     harness.plan(starts_and_waits());
@@ -233,8 +245,20 @@ fn a_session_starts_a_job_and_submits_waits_and_its_unit_waits_while_the_lane_wo
 fn a_waited_on_job_past_its_limit_is_stopped_by_tidy_and_the_next_session_hears_it_timed_out() {
     let harness = Harness::new();
     harness.os.on_stop(|_| Some(Observed::Absent));
-    harness.check_ends("build", vec![Observed::Running { pid: 11 }]);
-    harness.check_ends("lint", vec![Observed::Running { pid: 12 }]);
+    harness.check_ends(
+        "build",
+        vec![Observed::Running {
+            pid: 11,
+            memory_in_use: None,
+        }],
+    );
+    harness.check_ends(
+        "lint",
+        vec![Observed::Running {
+            pid: 12,
+            memory_in_use: None,
+        }],
+    );
     let built = add(&harness, "build the thing", "builder");
     harness.plan(starts_and_waits());
     harness.plan(SessionPlan::says(Submitted::HandsBack, "too slow"));
@@ -285,8 +309,20 @@ fn start(harness: &Harness, claim: &Claim, effect: i64, names: &[&str]) -> Vec<J
 #[test]
 fn waits_naming_a_job_the_session_did_not_start_is_refused_with_the_ids_it_did_start() {
     let harness = Harness::new();
-    harness.check_ends("build", vec![Observed::Running { pid: 11 }]);
-    harness.check_ends("lint", vec![Observed::Running { pid: 12 }]);
+    harness.check_ends(
+        "build",
+        vec![Observed::Running {
+            pid: 11,
+            memory_in_use: None,
+        }],
+    );
+    harness.check_ends(
+        "lint",
+        vec![Observed::Running {
+            pid: 12,
+            memory_in_use: None,
+        }],
+    );
     let claim = harness.claim("build the thing");
     let effect = open_session(&harness, &claim, &jobs_ask());
     let other = open_session(&harness, &claim, &jobs_ask());
@@ -351,8 +387,20 @@ fn waits_naming_a_job_the_session_did_not_start_is_refused_with_the_ids_it_did_s
 fn tidy_keeps_the_job_an_ended_session_waits_on_and_stops_its_others() {
     let harness = Harness::new();
     harness.os.on_stop(|_| Some(Observed::Absent));
-    harness.check_ends("build", vec![Observed::Running { pid: 11 }]);
-    harness.check_ends("lint", vec![Observed::Running { pid: 12 }]);
+    harness.check_ends(
+        "build",
+        vec![Observed::Running {
+            pid: 11,
+            memory_in_use: None,
+        }],
+    );
+    harness.check_ends(
+        "lint",
+        vec![Observed::Running {
+            pid: 12,
+            memory_in_use: None,
+        }],
+    );
     let claim = harness.claim("build the thing");
     let effect = open_session(&harness, &claim, &jobs_ask());
     let started = start(&harness, &claim, effect, &["build", "lint"]);
@@ -387,7 +435,13 @@ fn tidy_keeps_the_job_an_ended_session_waits_on_and_stops_its_others() {
 #[test]
 fn a_job_of_that_name_still_running_is_not_started_again() {
     let harness = Harness::new();
-    harness.check_ends("build", vec![Observed::Running { pid: 11 }]);
+    harness.check_ends(
+        "build",
+        vec![Observed::Running {
+            pid: 11,
+            memory_in_use: None,
+        }],
+    );
     let claim = harness.claim("build the thing");
     let effect = open_session(&harness, &claim, &jobs_ask());
     let first = start(&harness, &claim, effect, &["build"]);
@@ -400,8 +454,20 @@ fn a_job_of_that_name_still_running_is_not_started_again() {
 fn a_job_a_session_waits_on_is_stopped_when_its_program_ends_without_waiting() {
     let harness = Harness::new();
     harness.os.on_stop(|_| Some(Observed::Absent));
-    harness.check_ends("build", vec![Observed::Running { pid: 11 }]);
-    harness.check_ends("lint", vec![Observed::Running { pid: 12 }]);
+    harness.check_ends(
+        "build",
+        vec![Observed::Running {
+            pid: 11,
+            memory_in_use: None,
+        }],
+    );
+    harness.check_ends(
+        "lint",
+        vec![Observed::Running {
+            pid: 12,
+            memory_in_use: None,
+        }],
+    );
     let unit = add(&harness, "build the thing", "does-not-wait");
     harness.plan(starts_and_waits());
     work_once(&harness);
@@ -414,8 +480,20 @@ fn a_job_a_session_waits_on_is_stopped_when_its_program_ends_without_waiting() {
 fn a_session_after_an_answer_starts_cold_and_still_hears_how_the_earlier_job_ended() {
     let harness = Harness::new();
     harness.os.on_stop(|_| Some(Observed::Absent));
-    harness.check_ends("build", vec![Observed::Running { pid: 11 }]);
-    harness.check_ends("lint", vec![Observed::Running { pid: 12 }]);
+    harness.check_ends(
+        "build",
+        vec![Observed::Running {
+            pid: 11,
+            memory_in_use: None,
+        }],
+    );
+    harness.check_ends(
+        "lint",
+        vec![Observed::Running {
+            pid: 12,
+            memory_in_use: None,
+        }],
+    );
     let built = add(&harness, "build the thing", "builder");
     harness.plan(starts_and_waits());
     harness.plan(SessionPlan {
@@ -469,11 +547,20 @@ fn a_session_after_an_answer_starts_cold_and_still_hears_how_the_earlier_job_end
 fn a_job_past_its_limit_while_its_session_still_runs_is_stopped_by_the_lane() {
     let harness = Harness::new();
     harness.os.on_stop(|_| Some(Observed::Absent));
-    harness.check_ends("build", vec![Observed::Running { pid: 11 }]);
+    harness.check_ends(
+        "build",
+        vec![Observed::Running {
+            pid: 11,
+            memory_in_use: None,
+        }],
+    );
     let unit = add(&harness, "build the thing", "slow-builder");
     harness.plan(SessionPlan {
         starts: vec![String::from("build")],
-        then: vec![Observed::Running { pid: 4 }],
+        then: vec![Observed::Running {
+            pid: 4,
+            memory_in_use: None,
+        }],
         ..SessionPlan::default()
     });
     work_once(&harness);

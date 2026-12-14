@@ -130,7 +130,10 @@ fn crashes_on(harness: &Harness, build: Build, program: Program, claim: &Claim) 
 
 fn crash_while_the_session_runs(harness: &Harness, claim: &Claim) -> os::JobName {
     harness.plan(SessionPlan {
-        then: vec![Observed::Running { pid: 5 }],
+        then: vec![Observed::Running {
+            pid: 5,
+            memory_in_use: None,
+        }],
         ..SessionPlan::done("hello, world")
     });
     let armed = AtomicBool::new(true);
@@ -542,7 +545,13 @@ fn a_landing_from_another_build_is_put_back_uncounted_and_lands_on_the_next_take
 #[test]
 fn a_check_running_in_a_landing_from_another_build_is_stopped_before_the_landing_tree_goes() {
     let harness = Harness::new();
-    harness.check_ends("suite", vec![Observed::Running { pid: 7 }]);
+    harness.check_ends(
+        "suite",
+        vec![Observed::Running {
+            pid: 7,
+            memory_in_use: None,
+        }],
+    );
     let claim = harness.claim("fix the greeting");
     harness.plan(SessionPlan::done("hello, world"));
     let settled = run_on(&harness, first_build(), fix_and_hand_off, &claim);
@@ -856,7 +865,13 @@ fn a_job_that_will_not_end_leaves_the_tree_and_not_the_settle_the_stop_chose() {
 fn a_landing_taken_again_while_a_check_of_its_last_landing_still_runs_waits_for_it_and_starts_none_beside_it()
  {
     let harness = Harness::new();
-    harness.check_ends("suite", vec![Observed::Running { pid: 7 }]);
+    harness.check_ends(
+        "suite",
+        vec![Observed::Running {
+            pid: 7,
+            memory_in_use: None,
+        }],
+    );
     let claim = harness.claim("fix the greeting");
     harness.plan(SessionPlan::done("hello, world"));
     let settled = run_on(&harness, first_build(), fix_and_hand_off, &claim);

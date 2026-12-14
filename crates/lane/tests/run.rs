@@ -20,7 +20,10 @@ fn a_settle_that_could_not_be_written_leaves_the_work_tree_and_the_session_as_th
     let harness = Harness::new();
     let claim = harness.claim("fix the greeting");
     harness.plan(SessionPlan {
-        then: vec![Observed::Running { pid: 5 }],
+        then: vec![Observed::Running {
+            pid: 5,
+            memory_in_use: None,
+        }],
         ..SessionPlan::done("hello, world")
     });
     let db = harness.db.clone();
@@ -429,7 +432,10 @@ fn a_program_whose_second_step_differs_from_the_journal_diverges_and_is_escalate
 fn a_claim_taken_while_its_session_runs_stops_the_job_and_writes_nothing() {
     let harness = Harness::new();
     let claim = harness.claim("fix the greeting");
-    harness.plan(SessionPlan::ends(vec![os::Observed::Running { pid: 7 }]));
+    harness.plan(SessionPlan::ends(vec![os::Observed::Running {
+        pid: 7,
+        memory_in_use: None,
+    }]));
     harness.os.on_stop(|_| Some(os::Observed::Absent));
     let stolen = Arc::new(AtomicBool::new(false));
     let clock = Arc::downgrade(&harness.clock);
@@ -517,7 +523,13 @@ fn a_claim_lost_between_steps_stops_the_next_step_before_it_writes() {
 fn a_session_longer_than_half_the_lease_renews_it_and_keeps_the_claim() {
     let harness = Harness::new();
     let claim = harness.claim("fix the greeting");
-    let mut running = vec![os::Observed::Running { pid: 7 }; 20];
+    let mut running = vec![
+        os::Observed::Running {
+            pid: 7,
+            memory_in_use: None
+        };
+        20
+    ];
     running.push(exited(0));
     harness.plan(SessionPlan {
         then: running,
