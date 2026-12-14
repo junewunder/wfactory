@@ -1008,6 +1008,48 @@ fn a_command_with_an_earlier_peak_holds_that_from_launch_and_is_admitted_against
 }
 
 #[test]
+fn every_refusal_is_logged_where_it_is_decided_with_the_numbers_it_was_decided_on() {
+    let fixture = Fixture::new();
+    let capture = Capture::default();
+    let subscriber = Registry::default().with(capture.clone());
+    every_callsite_stays_interesting();
+    let refused = tracing::subscriber::with_default(subscriber, || {
+        let mut store = fixture.store();
+        let mut jobs = Jobs::new(&mut store, &fixture.os);
+        fixture.os.set_available(gib(10));
+        let first = jobs.launch(&fixture.needing(2), "lane", at(0)).unwrap();
+        fixture.os.set(&first.name, Observed::Running { pid: 4 });
+        fixture.os.set_held(&first.name, gib(1));
+        fixture.os.set_peak(&first.name, 2 * GIB);
+        let request = Request {
+            command: vec![String::from("make"), String::from("big")],
+            tag: Some(String::from("t1.a1.s2")),
+            slots: vec![String::from("heavy")],
+            ..fixture.needing(6)
+        };
+        no_room(jobs.launch(&request, "lane", at(300)))
+    });
+    let logged = capture.named("job.refused");
+    assert_eq!(logged.len(), 1, "{logged:?}");
+    let fields = &logged[0];
+    assert_eq!(fields["argv"], r#"["make", "big"]"#);
+    assert_eq!(fields["tag"], "t1.a1.s2");
+    assert_eq!(fields["memory_needed"], (6 * GIB).to_string());
+    assert_eq!(fields["memory_size"], (6 * GIB).to_string());
+    assert_eq!(
+        fields["memory_basis"],
+        "no earlier run of its command, so its declared need"
+    );
+    assert_eq!(fields["available"], (10 * GIB).to_string());
+    assert_eq!(fields["reserve"], (3 * GIB).to_string());
+    assert_eq!(fields["held_back"], GIB.to_string());
+    assert_eq!(fields["margin"], GIB.to_string());
+    assert_eq!(fields["left"], (5 * GIB).to_string());
+    assert_eq!(fields["slots"], "heavy");
+    assert_eq!(fields["why"], refused.to_string());
+}
+
+#[test]
 fn a_unit_with_no_launch_time_holds_its_whole_need() {
     let service = Promised {
         name: JobName::new("wf-0bad0001-1").unwrap(),
