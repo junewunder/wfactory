@@ -214,7 +214,7 @@ fn newer_than_known(units: &[Unit], unit: UnitId, attempt: u32) -> bool {
         .is_none_or(|found| found.attempt < attempt)
 }
 
-fn live(units: &[Unit], unit: UnitId, attempt: u32) -> bool {
+pub(crate) fn live(units: &[Unit], unit: UnitId, attempt: u32) -> bool {
     newer_than_known(units, unit, attempt)
         || units.iter().any(|found| {
             found.id == unit

@@ -144,6 +144,7 @@ pub struct CheckRunner<'a> {
     pub poll: SignedDuration,
     pub room_poll: SignedDuration,
     pub prepare: Option<Prepare>,
+    pub max_attempts: u32,
 }
 
 impl CheckRunner<'_> {
