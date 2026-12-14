@@ -38,7 +38,7 @@ pub fn resolve_state_dir(flag_or_env: Option<&Path>) -> anyhow::Result<PathBuf> 
                 .context("cannot read the current directory")?
                 .join(STATE_DIR_NAME),
             Err(unrecorded) => {
-                return Err(unrecorded).context("cannot find the state directory, which defaults to .wf at the top of the main checkout");
+                return Err(unrecorded).context("cannot find the state directory, which defaults to .wf at the top of the main checkout: pass --state-dir to name it");
             }
         },
     };
@@ -52,7 +52,7 @@ pub enum NoMainCheckout {
     #[error("this directory is not in a git checkout")]
     NotInCheckout,
     #[error(
-        "this is a linked worktree of {}, and git does not record where that repository's main checkout is, as after git init --separate-git-dir or in a bare repository: run it from the main checkout, or pass --state-dir",
+        "this is a linked worktree of {}, and git does not record where that repository's main checkout is, as after git init --separate-git-dir or in a bare repository: run it from the main checkout",
         store.display()
     )]
     Unrecorded { store: PathBuf },
@@ -62,7 +62,7 @@ pub fn main_checkout() -> Result<PathBuf, NoMainCheckout> {
     main_checkout_of(Path::new("."))
 }
 
-pub fn main_checkout_of(dir: &Path) -> Result<PathBuf, NoMainCheckout> {
+fn main_checkout_of(dir: &Path) -> Result<PathBuf, NoMainCheckout> {
     let asked = git_lines(
         dir,
         &[
@@ -88,11 +88,36 @@ pub fn main_checkout_of(dir: &Path) -> Result<PathBuf, NoMainCheckout> {
         .ok()
         .filter(|output| output.status.success())
         .and_then(|listed| first_worktree(&listed.stdout))
-        .filter(|main| *main != store)
+        .filter(|main| *main != store && holds_its_files(main))
         .ok_or(NoMainCheckout::Unrecorded { store })
 }
 
-pub fn first_worktree(porcelain: &[u8]) -> Option<PathBuf> {
+fn holds_its_files(checkout: &Path) -> bool {
+    let Some(tracked) = Command::new("git")
+        .args(["ls-files", "-z"])
+        .current_dir(checkout)
+        .output()
+        .ok()
+        .filter(|output| output.status.success())
+    else {
+        return false;
+    };
+    let mut paths = tracked
+        .stdout
+        .split(|byte| *byte == 0)
+        .filter(|path| !path.is_empty())
+        .peekable();
+    paths.peek().is_none()
+        || paths.any(|path| {
+            use std::os::unix::ffi::OsStrExt;
+            checkout
+                .join(std::ffi::OsStr::from_bytes(path))
+                .symlink_metadata()
+                .is_ok()
+        })
+}
+
+fn first_worktree(porcelain: &[u8]) -> Option<PathBuf> {
     use std::os::unix::ffi::OsStrExt;
     let mut fields = porcelain.split(|byte| *byte == 0);
     let path = fields.next()?.strip_prefix(b"worktree ")?;
@@ -265,7 +290,7 @@ mod tests {
         assert!(
             unrecorded
                 .to_string()
-                .contains("run it from the main checkout, or pass --state-dir"),
+                .ends_with("run it from the main checkout"),
             "{unrecorded}"
         );
         assert_eq!(
@@ -297,6 +322,77 @@ mod tests {
         for from in [&main, &main.join("sub"), &tree] {
             assert_eq!(super::main_checkout_of(from), Ok(main.clone()), "{from:?}");
         }
+    }
+
+    #[test]
+    fn a_separate_store_named_dot_git_is_not_taken_for_the_main_checkout_git_names_after_it() {
+        let temp = tempfile::tempdir().unwrap();
+        let temp = temp.path().canonicalize().unwrap();
+        let main = temp.join("main");
+        let store = temp.join("store").join(".git");
+        let tree = temp.join("tree");
+        std::fs::create_dir_all(&main).unwrap();
+        std::fs::create_dir_all(temp.join("store")).unwrap();
+        std::fs::write(main.join("tracked"), "x").unwrap();
+        git(
+            &main,
+            &["init", "-q", "--separate-git-dir", store.to_str().unwrap()],
+        );
+        git(&main, &["add", "tracked"]);
+        git(&main, &["commit", "-q", "-m", "first"]);
+        git(
+            &main,
+            &[
+                "worktree",
+                "add",
+                "-q",
+                "-b",
+                "side",
+                tree.to_str().unwrap(),
+            ],
+        );
+        assert_eq!(super::main_checkout_of(&main), Ok(main.clone()));
+        assert_eq!(
+            super::main_checkout_of(&tree),
+            Err(super::NoMainCheckout::Unrecorded { store })
+        );
+    }
+
+    #[test]
+    fn a_linked_worktree_of_a_bare_repository_has_no_main_checkout() {
+        let temp = tempfile::tempdir().unwrap();
+        let temp = temp.path().canonicalize().unwrap();
+        let seed = temp.join("seed");
+        let bare = temp.join("bare.git");
+        let tree = temp.join("tree");
+        std::fs::create_dir_all(&seed).unwrap();
+        git(&seed, &["init", "-q"]);
+        git(&seed, &["commit", "-q", "--allow-empty", "-m", "first"]);
+        git(
+            &temp,
+            &[
+                "clone",
+                "-q",
+                "--bare",
+                seed.to_str().unwrap(),
+                bare.to_str().unwrap(),
+            ],
+        );
+        git(
+            &bare,
+            &[
+                "worktree",
+                "add",
+                "-q",
+                "-b",
+                "side",
+                tree.to_str().unwrap(),
+            ],
+        );
+        assert_eq!(
+            super::main_checkout_of(&tree),
+            Err(super::NoMainCheckout::Unrecorded { store: bare })
+        );
     }
 
     #[test]

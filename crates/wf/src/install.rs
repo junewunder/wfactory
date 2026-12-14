@@ -244,11 +244,9 @@ pub fn a_worktrees_build(
             main.display()
         )
     };
-    match (built_from, top) {
-        (Some(checkout), _) if !same_dir(checkout, main) => Some(refusal(checkout)),
-        (None, Some(top)) if !same_dir(top, main) && exe.starts_with(top) => Some(refusal(top)),
-        _ => None,
-    }
+    let shim_says = built_from.filter(|checkout| !same_dir(checkout, main));
+    let under_a_worktree = top.filter(|top| !same_dir(top, main) && exe.starts_with(top));
+    shim_says.or(under_a_worktree).map(refusal)
 }
 
 fn same_dir(entry: &Path, dir: &Path) -> bool {

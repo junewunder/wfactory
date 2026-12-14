@@ -259,7 +259,8 @@ fn a_directory_on_the_path_by_another_spelling_counts_as_on_it() {
 }
 
 #[test]
-fn up_refuses_a_build_the_shim_made_in_a_worktree_wherever_its_target_directory_is() {
+fn up_refuses_a_build_the_shim_made_in_a_worktree_wherever_its_target_directory_is_and_one_under_a_worktree_whatever_it_inherited()
+ {
     let main = Path::new("/repo");
     let tree = Path::new("/trees/t1");
     let shared = Path::new("/home/x/.cache/target/release/gbaa-factory");
@@ -277,6 +278,17 @@ fn up_refuses_a_build_the_shim_made_in_a_worktree_wherever_its_target_directory_
     assert_eq!(
         a_worktrees_build(shared, Some(main), Some(tree), main),
         None
+    );
+    let inherited = a_worktrees_build(
+        Path::new("/trees/t1/target/release/gbaa-factory"),
+        Some(main),
+        Some(tree),
+        main,
+    )
+    .unwrap();
+    assert!(
+        inherited.contains("built from the checkout /trees/t1"),
+        "{inherited}"
     );
 }
 
