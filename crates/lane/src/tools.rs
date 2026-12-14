@@ -298,7 +298,7 @@ impl CheckRun {
                 output_tail,
                 ..
             } => format!(
-                "the check {check} has not started: the build {build} it uses is still running: it started at {since}, {:#} ago, and is stopped at its limit of {time_limit:#}. Call run_check with the same check to keep waiting for this build; do not poll it with sleep in Bash. Its output so far ends:\n{output_tail}",
+                "the check {check} has not started: the build {build} it uses is still running: it started at {since}, {:#} ago, and is stopped at its limit of {time_limit:#}. Call run_check with the same check to keep waiting for the build {build}; do not poll it with sleep in Bash. Its output so far ends:\n{output_tail}",
                 whole_seconds(*ran)
             ),
             CheckRun::WaitingForBuild { check, build, job } => format!(

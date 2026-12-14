@@ -14,7 +14,7 @@ pub struct Build {
 }
 
 #[derive(Debug, Clone, thiserror::Error)]
-#[error("cannot read {} to learn which build is running: {why}", path.display())]
+#[error("cannot read {} to learn which wf build is running: {why}", path.display())]
 pub struct BuildUnread {
     pub path: PathBuf,
     pub why: String,

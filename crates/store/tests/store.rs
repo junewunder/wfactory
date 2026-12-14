@@ -161,9 +161,9 @@ fn a_store_reporting_moves_refuses_both_doors_once_its_version_moved_and_opens_t
     let said = Error::Moved(MOVED).to_string();
     assert!(
         said.contains(&format!(
-            "moved to schema version {} under this process, whose build understands {}",
+            "moved to schema version {} under this process, whose wf build understands {}",
             MOVED.found, MOVED.understood
-        )) && said.contains("a newer build is in use and picks up what this process held"),
+        )) && said.contains("a newer wf build is in use and picks up what this process held"),
         "{said}"
     );
     db.move_to(store::SCHEMA_VERSION);
@@ -222,7 +222,7 @@ fn a_store_whose_version_moved_ends_the_process_at_either_door_with_status_75_an
         assert_eq!(store::MOVED_EXIT, os::LOOK_AGAIN_EXIT);
         assert!(
             said.contains(&format!(
-                "{MOVED}; this process ends with status 75 and is started again from the installed build"
+                "{MOVED}; this process ends with status 75 and is started again from the installed wf build"
             )),
             "{door}: {said}"
         );

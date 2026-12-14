@@ -230,7 +230,7 @@ impl Render for Status {
         let owner = &self.needs_the_owner;
         let mut text = match &self.on_another_build {
             Some(another) => format!(
-                "the installed build {} is not the run's: lanes and lander still run build {}; up moves them onto it, and sessions keep running\n",
+                "the installed wf build {} is not the run's: lanes and lander still run wf build {}; up moves them onto it, and sessions keep running\n",
                 another.installed, another.run
             ),
             None => String::new(),

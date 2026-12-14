@@ -345,12 +345,12 @@ fn a_call_after_the_store_moved_is_refused_with_nothing_done_and_the_server_ends
     assert!(refused, "{text}");
     assert!(
         text.starts_with(
-            "Nothing was done: this factory moved to a newer build while this server ran"
+            "Nothing was done: this factory moved to a newer wf build while this server ran"
         ),
         "{text}"
     );
     assert!(
-        text.ends_with("Make the same call again; the newer build answers it."),
+        text.ends_with("Make the same call again; the newer wf build answers it."),
         "{text}"
     );
     let status = mcp.child.wait().unwrap();
@@ -369,7 +369,7 @@ fn a_call_after_the_store_moved_is_refused_with_nothing_done_and_the_server_ends
     let why = logged[0]["fields"]["why"].as_str().unwrap();
     assert!(
         why.contains(&format!(
-            "moved to schema version {} under this process, whose build understands {version}",
+            "moved to schema version {} under this process, whose wf build understands {version}",
             version + 1
         )),
         "{why}"

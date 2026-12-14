@@ -300,11 +300,11 @@ fn a_changed_value_across_builds_is_handed_back_uncounted_at_the_last_allowed_at
     };
     let said = stop.to_string();
     assert!(
-        said.contains(&format!("begun by build {}", first_build())),
+        said.contains(&format!("begun by wf build {}", first_build())),
         "{said}"
     );
     assert!(
-        said.contains(&format!("on build {}", next_build())),
+        said.contains(&format!("on wf build {}", next_build())),
         "{said}"
     );
     assert!(said.contains("Say it warmly."), "{said}");
@@ -696,11 +696,11 @@ fn a_build_that_handed_a_unit_back_and_meets_it_again_from_another_build_escalat
             1,
             2,
             &next_build(),
-            &format!("build {}", first_build())
+            &format!("wf build {}", first_build())
         )
     );
     assert!(
-        reason.contains("Start every lane from one build"),
+        reason.contains("Start every lane from one wf build"),
         "{reason}"
     );
     assert_eq!(

@@ -569,12 +569,12 @@ fn a_keeper_on_another_build_than_the_runs_writes_its_own_and_starts_every_membe
     assert_eq!(
         (started(&harness), stopped(&harness)),
         (vec![1, 1, 1], 0),
-        "a keeper on the run's build restarts nothing"
+        "a keeper on the run's wf build restarts nothing"
     );
     assert_eq!(
         Runs::new(&mut harness.store()).get(run.id).unwrap().build,
         on_first.build,
-        "and keeps the time the build took charge"
+        "and keeps the time the wf build took charge"
     );
     for moved in 1..=2 {
         let (to, from) = if moved == 1 {
@@ -592,7 +592,7 @@ fn a_keeper_on_another_build_than_the_runs_writes_its_own_and_starts_every_membe
                 build: to.clone(),
                 since: moved_at
             }),
-            "the keeper on {to} writes its build over {from}'s"
+            "the keeper on {to} writes its wf build over {from}'s"
         );
         assert_eq!(stopped(&harness), 3 * moved, "every member is stopped");
         for member in MEMBERS {
@@ -638,7 +638,7 @@ fn a_keeper_on_another_build_than_the_runs_writes_its_own_and_starts_every_membe
         assert_eq!(
             (started(&harness), stopped(&harness)),
             (vec![moved + 1, moved + 1, moved + 1], 3 * moved),
-            "a member started on the run's build is not moved again"
+            "a member started on the run's wf build is not moved again"
         );
     }
     let run = Runs::new(&mut harness.store()).get(run.id).unwrap();
@@ -685,7 +685,7 @@ fn a_keeper_about_to_start_a_member_from_a_file_of_another_build_starts_nothing_
     assert_eq!(
         started(&harness),
         [1, 1, 1],
-        "nothing is started from a build the keeper is not"
+        "nothing is started from a wf build the keeper is not"
     );
     assert_eq!(stopped(&harness), 0);
     harness.clock.advance(SignedDuration::from_secs(5));
@@ -693,19 +693,19 @@ fn a_keeper_about_to_start_a_member_from_a_file_of_another_build_starts_nothing_
     assert_eq!(
         started(&harness),
         [2, 1, 1],
-        "the keeper on the installed build starts the dead lane"
+        "the keeper on the installed wf build starts the dead lane"
     );
     assert_eq!(
         stopped(&harness),
         2,
-        "and moves the lane and lander still on the old build"
+        "and moves the lane and lander still on the old wf build"
     );
     harness.clock.advance(SignedDuration::from_secs(2));
     keep_on(&harness, &next, &next);
     assert_eq!(
         (started(&harness), stopped(&harness)),
         (vec![2, 1, 1], 2),
-        "the lane started in the round the run moved is on its build and is not moved"
+        "the lane started in the round the run moved is on its wf build and is not moved"
     );
 }
 
@@ -742,7 +742,7 @@ fn a_file_unread_at_the_stop_time(lander_alive: bool) {
     let run = Runs::new(&mut harness.store()).get(run.id).unwrap();
     let why = &run.left_down[&1].why;
     assert!(
-        why.contains("cannot read member to learn its build (No such file or directory")
+        why.contains("cannot read member to learn its wf build (No such file or directory")
             && why.contains("Install the factory, then run up again"),
         "{why}"
     );
@@ -806,7 +806,7 @@ fn deaths_before_the_run_moved_to_a_build_do_not_count_against_it() {
     assert_eq!(
         member_jobs(&harness, "lane-1").len(),
         3,
-        "two quick deaths on the build before do not leave the lane down on the one after"
+        "two quick deaths on the wf build before do not leave the lane down on the one after"
     );
     kill_lane(&harness);
     keep_on(&harness, &next, &next);

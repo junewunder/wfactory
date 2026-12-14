@@ -439,7 +439,7 @@ impl<'a> Keeper<'a> {
             return Ok(());
         };
         let why = format!(
-            "it was started before the run moved to build {} at {since}, so it is started again from that build; its sessions keep running",
+            "it was started before the run moved to wf build {} at {since}, so it is started again from that wf build; its sessions keep running",
             self.build
         );
         for (member, found) in seen.iter_mut() {
@@ -526,7 +526,7 @@ impl<'a> Keeper<'a> {
             Ok(installed) => installed,
             Err(unread) => {
                 let why = format!(
-                    "{member} was not started because the keeper cannot read {} to learn its build ({}). Install the factory, then run up again to bring it back",
+                    "{member} was not started because the keeper cannot read {} to learn its wf build ({}). Install the factory, then run up again to bring it back",
                     file.display(),
                     unread.why
                 );
@@ -543,7 +543,7 @@ impl<'a> Keeper<'a> {
                 file = %file.display(),
                 installed = %installed,
                 build = %self.build,
-                "keeper.another_build_installed: the file it would start is build {installed} and this keeper is build {}, so it starts nothing and ends, and the keeper started in its place moves the run onto the installed build",
+                "keeper.another_build_installed: the file it would start is wf build {installed} and this keeper is wf build {}, so it starts nothing and ends, and the keeper started in its place moves the run onto the installed wf build",
                 self.build
             );
             return Ok(ControlFlow::Break(Kept::AnotherBuildInstalled {

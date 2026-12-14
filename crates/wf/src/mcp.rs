@@ -221,7 +221,7 @@ pub enum Ended {
 
 pub fn store_moved_answer(moved: store::Moved, left_running: &[&StartedHere]) -> String {
     let mut answer = format!(
-        "Nothing was done: this factory moved to a newer build while this server ran ({moved}). This server ends now. Make the same call again; the newer build answers it."
+        "Nothing was done: this factory moved to a newer wf build while this server ran ({moved}). This server ends now. Make the same call again; the newer wf build answers it."
     );
     if !left_running.is_empty() {
         let jobs: Vec<String> = left_running

@@ -198,7 +198,7 @@ pub struct UpLine {
 impl Render for UpLine {
     fn human(&self) -> String {
         let mut text = format!(
-            "{} run {}: {}, kept by {} on build {}",
+            "{} run {}: {}, kept by {} on wf build {}",
             if self.new { "opened" } else { "changed" },
             self.run.id,
             describe(&self.run, &self.unit_scopes),
@@ -207,7 +207,7 @@ impl Render for UpLine {
         );
         if self.moves {
             text.push_str(&format!(
-                "\nthe keeper starts again on build {} and moves the lanes and lander onto it from {}; sessions keep running",
+                "\nthe keeper starts again on wf build {} and moves the lanes and lander onto it from {}; sessions keep running",
                 self.build,
                 shown_build(self.run.build.as_ref().map(|run| &run.build))
             ));
@@ -221,8 +221,8 @@ impl Render for UpLine {
 
 fn shown_build(build: Option<&os::Build>) -> String {
     build.map_or_else(
-        || String::from("a build from before runs named theirs"),
-        |build| format!("build {build}"),
+        || String::from("a wf build from before runs named theirs"),
+        |build| format!("wf build {build}"),
     )
 }
 
@@ -396,7 +396,7 @@ mod tests {
                 installed: Installed::New,
                 restarted: true
             },
-            "a run no keeper has named a build for is moved by the keeper up starts"
+            "a run no keeper has named a wf build for is moved by the keeper up starts"
         );
         let run = Runs::new(&mut store)
             .move_to_build(&run, &first, || at)
@@ -407,7 +407,7 @@ mod tests {
                 installed: Installed::Unchanged,
                 restarted: false
             },
-            "up from the run's build restarts nothing"
+            "up from the run's wf build restarts nothing"
         );
         assert_eq!(
             start_keeper(&os, &service, &run, &next).unwrap(),
@@ -415,7 +415,7 @@ mod tests {
                 installed: Installed::Unchanged,
                 restarted: true
             },
-            "up from another build restarts the keeper though its unit is unchanged"
+            "up from another wf build restarts the keeper though its unit is unchanged"
         );
         assert_eq!(restarts(&os), [true, false, true]);
     }
