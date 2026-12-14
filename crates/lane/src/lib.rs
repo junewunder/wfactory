@@ -497,8 +497,12 @@ impl<'a> Cx<'a> {
     }
 
     fn tag(&self, seq: u32) -> String {
-        format!("t{}.a{}.s{seq}", self.unit.id, self.attempt)
+        step_tag(self.unit.id, self.attempt, seq)
     }
+}
+
+pub(crate) fn step_tag(unit: UnitId, attempt: u32, seq: u32) -> String {
+    format!("t{unit}.a{attempt}.s{seq}")
 }
 
 pub fn work_tree(state_dir: &std::path::Path, unit: UnitId, attempt: u32) -> PathBuf {

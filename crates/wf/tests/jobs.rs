@@ -526,3 +526,52 @@ fn a_start_that_waits_under_nohup_outlives_a_hangup_and_is_still_ended_by_a_sigt
     assert_eq!(left.len(), 1, "{left:?}");
     assert_eq!(left[0]["why"], "interrupted by signal 15");
 }
+
+fn check_script(dir: &Path, says: &str) {
+    use std::os::unix::fs::PermissionsExt;
+    let scripts = dir.join("scripts");
+    std::fs::create_dir_all(&scripts).unwrap();
+    let script = scripts.join("check.sh");
+    std::fs::write(&script, format!("#!/bin/sh\necho \"{says} $*\"\n")).unwrap();
+    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+}
+
+#[test]
+fn a_command_named_by_a_relative_path_runs_the_work_trees_copy_not_the_launch_directorys() {
+    let mut factory = Factory::new();
+    let launch = tempfile::tempdir().unwrap();
+    let tree = tempfile::tempdir().unwrap();
+    check_script(launch.path(), "launch directory's copy");
+    check_script(tree.path(), "work tree's copy");
+    for (command, said) in [
+        (
+            vec!["scripts/check.sh", "cargo", "build"],
+            "work tree's copy cargo build\n",
+        ),
+        (
+            vec!["sh", "-c", "scripts/check.sh --all"],
+            "work tree's copy --all\n",
+        ),
+    ] {
+        let started = Command::new(env!("CARGO_BIN_EXE_wf"))
+            .args(["--json", "job", "start", "--dir"])
+            .arg(tree.path())
+            .arg("--")
+            .args(&command)
+            .env("WF_STATE_DIR", factory.state_dir())
+            .current_dir(launch.path())
+            .output()
+            .unwrap();
+        assert!(started.status.success(), "{started:?}");
+        let id = json(&started)["id"].as_i64().unwrap().to_string();
+        factory.started.push(id.clone());
+        let (code, waited) = factory.wait(&id);
+        assert_eq!(code, Some(0), "{command:?}: {waited}");
+        let output = factory.state_dir().join("jobs").join(format!("{id}.out"));
+        assert_eq!(
+            std::fs::read_to_string(&output).unwrap(),
+            said,
+            "{command:?}"
+        );
+    }
+}
