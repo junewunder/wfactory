@@ -10,6 +10,7 @@ use store::Store;
 use tracker::{Claim, LaneWaits, Resume, Tracker, Unit, UnitId, Wait, WaitsOn};
 
 use crate::git::Git;
+use crate::issues::{Listed, PassedOver};
 use crate::keyed::KEYED_DIR;
 use crate::lander::delete_ref;
 use crate::run::{Settled, run};
@@ -17,7 +18,7 @@ use crate::session::left_work_message;
 use crate::session_build::{SessionBuildTag, session_build_place_of};
 use crate::session_jobs::kept_by_waits_anywhere;
 use crate::start::{stop_started_jobs_past_their_limit, stopped_unless_moved_on};
-use crate::take::{LaneKind, Take, TakeFailed, Took};
+use crate::take::{LaneKind, Take, TakeFailed, Took, queued_units};
 use crate::tools::{SESSION_ENDED, session_place_of};
 use crate::usage::{Pause, USAGE_RECHECK, read_usage};
 use crate::workspace::{hold_trees, holders, is_work_tree_root, remove_work_tree};
@@ -213,7 +214,7 @@ fn newer_than_known(units: &[Unit], unit: UnitId, attempt: u32) -> bool {
         .is_none_or(|found| found.attempt < attempt)
 }
 
-fn live(units: &[Unit], unit: UnitId, attempt: u32) -> bool {
+pub(crate) fn live(units: &[Unit], unit: UnitId, attempt: u32) -> bool {
     newer_than_known(units, unit, attempt)
         || units.iter().any(|found| {
             found.id == unit
@@ -640,6 +641,8 @@ pub fn work(setup: &mut Setup<'_>, programs: &Programs, mode: Mode) -> Result<Ve
     let mut settled = Vec::new();
     let mut asked_before_stopping = false;
     let mut worked_when_asked = 0;
+    let mut passed_over = PassedOver::default();
+    let mut quiet: Option<(Timestamp, Vec<i64>)> = None;
     loop {
         if settled.len() != worked_when_asked {
             asked_before_stopping = false;
@@ -719,7 +722,32 @@ pub fn work(setup: &mut Setup<'_>, programs: &Programs, mode: Mode) -> Result<Ve
             Some(run) => too_long_kinds(setup, programs, run, now)?,
             None => Vec::new(),
         };
-        let claimed = take_next(setup, too_long, now)?;
+        let queued = queued_units(setup.store)?;
+        let claimed = match quiet.as_ref().filter(|(until, _)| *until > now) {
+            Some((until, quiet_queued)) if *quiet_queued == queued => {
+                tracing::debug!(
+                    name: "lane.every_listed_issue_held_elsewhere",
+                    holder = setup.settings.holder,
+                    until = %until,
+                    "lane.every_listed_issue_held_elsewhere"
+                );
+                Err(Wait::Empty)
+            }
+            _ => {
+                let (claimed, held_elsewhere_until) =
+                    take_next(setup, too_long, now, &mut passed_over)?;
+                if let Some(until) = held_elsewhere_until {
+                    tracing::info!(
+                        name: "lane.every_listed_issue_held_elsewhere",
+                        holder = setup.settings.holder,
+                        until = %until,
+                        "lane.every_listed_issue_held_elsewhere"
+                    );
+                }
+                quiet = held_elsewhere_until.map(|until| (until, queued));
+                claimed
+            }
+        };
         match (claimed, mode) {
             (Ok(claim), Mode::Once) => {
                 settled.push(work_one(setup, programs, &claim));
@@ -838,7 +866,8 @@ fn take_next(
     setup: &mut Setup<'_>,
     too_long: Vec<String>,
     now: Timestamp,
-) -> Result<Result<Claim, Wait>, Error> {
+    passed_over: &mut PassedOver,
+) -> Result<(Result<Claim, Wait>, Option<Timestamp>), Error> {
     let kind = setup.kind.clone().unwrap_or_else(LaneKind::queue);
     let mut take = Take {
         store: setup.store,
@@ -854,13 +883,20 @@ fn take_next(
         tree: None,
         gh: &setup.settings.gh,
         only_key: None,
+        passed_over: Some(passed_over),
+        listed: Listed::default(),
     };
     let span = tracing::info_span!("take", kind = kind.name(), holder = setup.settings.holder);
     let _entered = span.enter();
-    match kind.take(&mut take) {
-        Ok(Took::Claimed(claim)) => Ok(Ok(*claim)),
-        Ok(Took::Nothing(wait)) => Ok(Err(wait)),
-        Err(TakeFailed::Store(error)) => Err(Error::Tracker(error)),
+    let took = kind.take(&mut take);
+    let held_elsewhere_until = match &took {
+        Ok(Took::Nothing(Wait::Empty)) => take.listed().every_one_held_elsewhere_until(),
+        _ => None,
+    };
+    let claimed = match took {
+        Ok(Took::Claimed(claim)) => Ok(*claim),
+        Ok(Took::Nothing(wait)) => Err(wait),
+        Err(TakeFailed::Store(error)) => return Err(Error::Tracker(error)),
         Err(TakeFailed::Tracker(error)) => {
             tracing::warn!(
                 name: "lane.take_failed",
@@ -869,9 +905,10 @@ fn take_next(
                 error,
                 "lane.take_failed"
             );
-            Ok(Err(Wait::Empty))
+            return Ok((Err(Wait::Empty), None));
         }
-    }
+    };
+    Ok((claimed, held_elsewhere_until))
 }
 
 pub(crate) fn record_pause(setup: &mut Setup<'_>, pause: Option<&Pause>) {
