@@ -2,7 +2,7 @@ use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use crate::cores::{Cores, LOADAVG, read_cores};
+use crate::cores::{Cores, LOADAVG, ONLINE, read_cores};
 use crate::fence::{Host, fence_refusal, fenced_command};
 use crate::memory::{MEMINFO, read_meminfo};
 use crate::promised::{
@@ -44,6 +44,7 @@ pub struct Systemd {
     systemd_run: PathBuf,
     meminfo: PathBuf,
     loadavg: PathBuf,
+    cores_online: PathBuf,
     admission_lock: PathBuf,
     promised_prefix: String,
     limit: Duration,
@@ -62,6 +63,7 @@ impl Default for Systemd {
             systemd_run: PathBuf::from("systemd-run"),
             meminfo: PathBuf::from(MEMINFO),
             loadavg: PathBuf::from(LOADAVG),
+            cores_online: PathBuf::from(ONLINE),
             admission_lock: runtime_dir().join(ADMISSION_LOCK),
             promised_prefix: JOB_PREFIX.to_owned(),
             limit: DEFAULT_LIMIT,
@@ -93,6 +95,11 @@ impl Systemd {
 
     pub fn with_loadavg(mut self, path: impl Into<PathBuf>) -> Systemd {
         self.loadavg = path.into();
+        self
+    }
+
+    pub fn with_cores_online(mut self, path: impl Into<PathBuf>) -> Systemd {
+        self.cores_online = path.into();
         self
     }
 
@@ -397,7 +404,7 @@ impl Os for Systemd {
     }
 
     fn cores(&self) -> Cores {
-        read_cores(&self.loadavg, self.limit)
+        read_cores(&self.cores_online, &self.loadavg, self.limit)
     }
 
     fn memory_held(&self, name: &JobName) -> Memory {

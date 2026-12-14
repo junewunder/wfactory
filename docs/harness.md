@@ -71,7 +71,8 @@ The harness serves sessions before it runs any. Steps 1 and 2 need no lanes and 
 - Run one before many: one run gives its peak, its time and whether it ends at all (`<factory> job show`).
 - Name the need from a peak you measured, or guess and say so. Never copy the cap or another command's number. wf replaces it with what the job shows after the settle time.
 - wf fills memory, not cores. After a fan-out has run past its settle time, read `<factory> job room`: idle cores with nothing waiting mean wider or more jobs are yours to start.
-- A job refused while memory is available is a fault to fix then, not a status to report.
+- Let wf wait: `<factory> job start --wait 8h` starts each job as soon as it has room. Never write a loop around `start`, or a default need for one.
+- A job refused or waiting while memory is available is a fault to fix then, not a status to report.
 - Work every job repeats is one job of its own, whose result the others read.
 - wf counts one machine.
 

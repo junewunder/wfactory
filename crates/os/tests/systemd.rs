@@ -321,6 +321,10 @@ fn the_machine_has_cores_and_a_one_minute_load_and_an_unreadable_load_is_unknown
     );
     let missing = Systemd::new().with_loadavg("/nonexistent/loadavg").cores();
     assert!(matches!(missing, Cores::Unknown { .. }), "{missing:?}");
+    let missing = Systemd::new()
+        .with_cores_online("/nonexistent/online")
+        .cores();
+    assert!(matches!(missing, Cores::Unknown { .. }), "{missing:?}");
 }
 
 #[test]

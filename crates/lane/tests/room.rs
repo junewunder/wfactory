@@ -64,7 +64,12 @@ fn a_session_that_needs_more_than_is_left_waits_with_its_claim_kept_and_starts_w
     );
     let waits = capture.named("job.waits_for_room");
     assert_eq!(waits.len(), 12, "once at first, then every ten minutes");
-    assert_eq!(waits[0]["needed"], (10 * GIB).to_string());
+    assert!(
+        capture.named(jobs::REFUSED_EVENT).is_empty(),
+        "a step that waits two hours logs its wait, never a refusal each minute"
+    );
+    assert!(waits.iter().all(|beat| beat["wait"] == waits[0]["wait"]));
+    assert_eq!(waits[0]["memory_needed"], (10 * GIB).to_string());
     assert_eq!(waits[0]["available"], (5 * GIB).to_string());
     assert_eq!(waits[0]["reserve"], (3 * GIB).to_string());
     assert_eq!(waits[0]["left"], (2 * GIB).to_string());
@@ -73,6 +78,8 @@ fn a_session_that_needs_more_than_is_left_waits_with_its_claim_kept_and_starts_w
     let found = capture.named("job.found_room");
     assert_eq!(found.len(), 1);
     assert_eq!(found[0]["waited_ms"], "7200000");
+    assert_eq!(found[0]["wait"], waits[0]["wait"]);
+    assert_eq!(found[0]["waited_for"], "10.0 GiB of memory");
     let seen_waiting = seen_waiting.lock().unwrap();
     let waiting = &seen_waiting[0];
     assert_eq!(
@@ -106,7 +113,7 @@ fn a_session_that_needs_more_than_is_left_waits_with_its_claim_kept_and_starts_w
             .is_empty(),
         "finding room ends the wait"
     );
-    assert_eq!(found[0]["job"], jobs[0].id.0.to_string());
+    assert_eq!(found[0]["id"], jobs[0].id.0.to_string());
 }
 
 #[test]

@@ -222,7 +222,7 @@ fn an_owners_session_is_told_wfs_ground_rules_then_the_factorys() {
             ),
             "Start a heavy command with start_job rather than in Bash, so the machine's memory and slots hold for everyone: count_notes, count_slowly, count_too_long.",
             &format!(
-                "Jobs fill memory, not cores: once a fan-out is past its settle time, idle cores with nothing waiting in `{FACTORY} job room` mean wider or more jobs are yours to start, and a job refused while memory is available is a fault to fix then, not a status to report."
+                "Jobs fill memory, not cores: once a fan-out is past its settle time, idle cores with nothing waiting in `{FACTORY} job room` mean wider or more jobs are yours to start, and a job refused or waiting while memory is available is a fault to fix then, not a status to report. `{FACTORY} job start --wait 8h` waits for room itself: never write a loop around start."
             ),
             &format!("The factory's own commands: run `{FACTORY} --help`."),
             "This session cannot take one of the factory's units: neither T3CODE_THREAD_ID nor CLAUDE_CODE_SESSION_ID is set where its server runs.",

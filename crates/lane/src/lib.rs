@@ -150,7 +150,8 @@ pub use crate::tools::{
     ASK_OWNER_TOOL, CheckRun, CheckRunner, DEFAULT_CHECK_WAIT, HARNESS_TOOLS, JOB_TOOL,
     MAX_CHECK_WAIT, PAST_ANSWERS_TOOL, READ_INPUTS_TOOL, RESTARTED, RUN_CHECK_TOOL, RunAsk,
     SESSION_ACTOR, SESSION_ENDED, SESSION_SUBMITTED, START_JOB_TOOL, SUBMIT_TOOL, SessionScope,
-    TOOLS_SERVER, Unanswered, all_served_tools, past_its_limit, served_name, session_scope,
+    TOOLS_SERVER, Unanswered, all_served_tools, no_room_within, past_its_limit, served_name,
+    session_scope,
 };
 pub use crate::usage::{
     DEFAULT_PAUSE_BELOW, LIMIT_WAIT, LimitHit, Pause, RateLimits, Reading, USAGE_FILE,
@@ -178,8 +179,7 @@ pub const DEFAULT_STOP_TIMEOUT: Duration = Duration::from_secs(10);
 pub const DEFAULT_SUBMIT_GRACE: SignedDuration = SignedDuration::from_secs(60);
 pub const DEFAULT_GIT_LIMIT: Duration = Duration::from_secs(120);
 pub const DEFAULT_EXPECTED: SignedDuration = SignedDuration::from_mins(45);
-pub const DEFAULT_ROOM_POLL: SignedDuration = SignedDuration::from_secs(15);
-pub const ROOM_LOG_EVERY: SignedDuration = SignedDuration::from_mins(10);
+pub use jobs::{DEFAULT_ROOM_POLL, ROOM_LOG_EVERY};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Repo {

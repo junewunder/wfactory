@@ -3,7 +3,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use jiff::{SignedDuration, Timestamp};
-use jobs::{Ended, Job, JobId, Jobs, NoRoom, Policy, Request};
+use jobs::{Ended, Job, JobId, Jobs, NoRoom, Policy, Request, WaitForRoom};
 use machines::Machine;
 use machines::job::State;
 use os::Os;
@@ -159,6 +159,41 @@ impl CheckRunner<'_> {
         };
         Jobs::new(self.store, self.os).with_policy(policy)
     }
+
+    pub(crate) fn launch_within(
+        &mut self,
+        request: &Request,
+        budget: Budget,
+        still_wanted: impl Fn(&Store) -> Result<(), Error>,
+    ) -> Result<Result<Job, Box<NoRoom>>, Error> {
+        let mut wait = WaitForRoom::new();
+        loop {
+            let now = self.clock.now();
+            if let Err(error) = still_wanted(self.store) {
+                wait.leave(&error.to_string(), now);
+                return Err(error);
+            }
+            match self
+                .admitting()
+                .launch_or_wait(request, SESSION_ACTOR, &mut wait, now)
+            {
+                Ok(job) => return Ok(Ok(job)),
+                Err(jobs::Error::NoRoom(no_room)) => {
+                    let left = budget.left(self.clock);
+                    if left.is_zero() {
+                        wait.leave(&no_room_within(budget.of), self.clock.now());
+                        return Ok(Err(no_room));
+                    }
+                    self.clock.sleep(self.room_poll.min(left));
+                }
+                Err(other) => return Err(other.into()),
+            }
+        }
+    }
+}
+
+pub fn no_room_within(patience: SignedDuration) -> String {
+    format!("no room within the {patience:#} its caller waits")
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -642,22 +677,7 @@ impl SessionScope {
             time_limit: Some(run.time_limit),
             tag: Some(tag),
         };
-        loop {
-            self.still_open(runner.store)?;
-            let now = runner.clock.now();
-            match runner.admitting().launch(&request, SESSION_ACTOR, now) {
-                Ok(job) => return Ok(Ok(job)),
-                Err(jobs::Error::NoRoom(no_room)) if budget.left(runner.clock).is_zero() => {
-                    return Ok(Err(no_room));
-                }
-                Err(jobs::Error::NoRoom(_)) => {
-                    runner
-                        .clock
-                        .sleep(runner.room_poll.min(budget.left(runner.clock)));
-                }
-                Err(other) => return Err(other.into()),
-            }
-        }
+        runner.launch_within(&request, budget, |store| self.still_open(store))
     }
 }
 

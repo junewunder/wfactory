@@ -5,7 +5,7 @@ use std::path::Path;
 
 use jiff::SignedDuration;
 use jiff::Timestamp;
-use jobs::{Job, JobId, Jobs, NoRoom, Policy, Request};
+use jobs::{Job, JobId, Jobs, NoRoom, Policy, Request, WaitForRoom};
 use machines::Machine;
 use machines::job::State;
 use rusqlite::{OptionalExtension, params};
@@ -18,7 +18,7 @@ use crate::session::Worker;
 use crate::session_jobs::{live_session_jobs, stop_session_jobs};
 use crate::tools::{SESSION_ENDED, SESSION_SUBMITTED, live_check_runs, past_its_limit};
 use crate::usage::{RateLimits, take_reading};
-use crate::{Cx, Error, JOBS_DIR, LANE_ACTOR, ROOM_LOG_EVERY, Stop};
+use crate::{Cx, Error, JOBS_DIR, LANE_ACTOR, Stop};
 
 pub struct Launch<'r> {
     pub command: Vec<String>,
@@ -38,6 +38,8 @@ pub(crate) struct Watch<'w> {
     pub silent_after: SignedDuration,
     pub resumed: bool,
 }
+
+pub const LEASE_LOST: &str = "the claim on its unit was lost";
 
 pub struct Waited {
     pub job: Job,
@@ -182,41 +184,22 @@ impl Cx<'_> {
             time_limit,
             tag: Some(self.tag(seq)),
         };
-        let mut first_refused: Option<Timestamp> = None;
-        let mut logged_at: Option<Timestamp> = None;
+        let mut wait = WaitForRoom::new();
         let mut row: Option<LaneWaitId> = None;
         let launched = loop {
             let now = self.clock.now();
             let policy = self.policy();
-            match Jobs::new(self.store, self.os).with_policy(policy).launch(
-                &request,
-                &self.settings.holder,
-                now,
-            ) {
-                Ok(job) => {
-                    if let Some(since) = first_refused {
-                        tracing::info!(
-                            name: "job.found_room",
-                            unit = self.unit.id.0,
-                            attempt = self.attempt,
-                            tag = request.tag,
-                            job = job.id.0,
-                            needed = request.memory_needed,
-                            slots = request.slots.join(","),
-                            waited_ms = now.duration_since(since).as_millis(),
-                            "job.found_room"
-                        );
-                    }
-                    break Ok(job);
-                }
+            match Jobs::new(self.store, self.os)
+                .with_policy(policy)
+                .launch_or_wait(&request, &self.settings.holder, &mut wait, now)
+            {
+                Ok(job) => break Ok(job),
                 Err(jobs::Error::NoRoom(no_room)) => {
-                    let since = *first_refused.get_or_insert(now);
-                    if logged_at.is_none_or(|logged| now.duration_since(logged) >= ROOM_LOG_EVERY) {
-                        log_waits_for_room(self, &request, &no_room, now.duration_since(since));
-                        logged_at = Some(now);
+                    if wait.logged_at() == Some(now) {
                         self.record_room_wait(&mut row, &no_room);
                     }
                     if let Err(stop) = self.keep_lease(now) {
+                        wait.leave(LEASE_LOST, self.clock.now());
                         break Err(stop);
                     }
                     self.clock.sleep(self.settings.room_poll);
@@ -239,16 +222,12 @@ impl Cx<'_> {
         if crate::held_by_a_session(&self.settings.holder) {
             return;
         }
+        let lacks = no_room.lacks();
         let wait = RoomWait {
             unit: self.unit.id,
             attempt: self.attempt,
-            memory: memory_it_waits_for(no_room),
-            slots: no_room
-                .room
-                .full_slots(&no_room.slots)
-                .into_iter()
-                .map(|slot| slot.name)
-                .collect(),
+            memory: lacks.memory,
+            slots: lacks.slots,
             why: no_room.to_string(),
         };
         let clock = self.clock;
@@ -363,7 +342,7 @@ impl Cx<'_> {
                 }
             }
             if let Err(stop) = self.keep_lease(now) {
-                self.stop_job(id, "the claim on its unit was lost");
+                self.stop_job(id, LEASE_LOST);
                 return Err(stop);
             }
             self.clock.sleep(self.settings.poll);
@@ -504,39 +483,6 @@ impl Cx<'_> {
             );
         }
     }
-}
-
-fn memory_it_waits_for(no_room: &NoRoom) -> Option<u64> {
-    no_room
-        .expected
-        .as_ref()
-        .filter(|expected| no_room.room.unseen.is_some() || !no_room.room.admits(expected))
-        .map(|expected| expected.size)
-}
-
-fn log_waits_for_room(cx: &Cx<'_>, request: &Request, no_room: &NoRoom, waited: SignedDuration) {
-    let room = &no_room.room;
-    let margin = no_room
-        .expected
-        .as_ref()
-        .map_or(0, |expected| expected.margin);
-    tracing::info!(
-        name: "job.waits_for_room",
-        unit = cx.unit.id.0,
-        attempt = cx.attempt,
-        tag = request.tag,
-        needed = no_room.needed,
-        expected = no_room.expected.as_ref().map(|expected| expected.size),
-        slots = no_room.slots.join(","),
-        available = room.available.known(),
-        reserve = room.reserve,
-        held_for_others = room.held_for_others(),
-        margin = room.margin().max(margin),
-        left = room.left_with(margin),
-        waited_ms = waited.as_millis(),
-        why = %no_room,
-        "job.waits_for_room"
-    );
 }
 
 pub fn ended_in_words(waited: &Waited, time_limit: SignedDuration) -> String {

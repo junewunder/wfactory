@@ -2,7 +2,10 @@ use std::collections::BTreeMap;
 use std::path::Path;
 
 use jiff::{SignedDuration, Timestamp};
-use jobs::{MARGIN_FLOOR, Promise, Room, Slot, bytes_in_words};
+use jobs::{
+    FOUND_ROOM_EVENT, LAUNCHED_EVENT, LEFT_WITHOUT_ROOM_EVENT, MARGIN_FLOOR, Promise,
+    REFUSED_EVENT, ROOM_LOG_EVERY, Room, Slot, WAITS_FOR_ROOM_EVENT, bytes_in_words,
+};
 use os::{Cores, JobName, Memory};
 use serde::Serialize;
 use serde_json::Value;
@@ -11,89 +14,187 @@ use crate::commands::table;
 use crate::logging::log_path;
 use crate::output::Render;
 
-pub const REFUSED_EVENT: &str = "job.refused";
-pub const LAUNCHED_EVENT: &str = "job.launched";
-pub const STILL_WAITING: SignedDuration = SignedDuration::from_mins(5);
-pub const WAIT_LOOKED_BACK: SignedDuration = SignedDuration::from_hours(24);
+pub const REFUSED_WITHIN: SignedDuration = SignedDuration::from_mins(5);
+pub const BEAT_SLACK: SignedDuration = SignedDuration::from_mins(2);
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Waiting {
+    pub wait: String,
     pub argv: String,
+    pub dir: String,
+    pub tag: Option<String>,
+    pub since: Timestamp,
+    pub last_heard: Timestamp,
+    pub pid: Option<u32>,
+    pub why: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Refused {
+    pub argv: String,
+    pub dir: String,
+    pub tag: Option<String>,
     pub first_refused: Timestamp,
     pub last_refused: Timestamp,
     pub refusals: u32,
     pub why: String,
 }
 
-pub fn still_waiting(waiting: Vec<Waiting>, now: Timestamp) -> Vec<Waiting> {
-    waiting
-        .into_iter()
-        .filter(|seen| now.duration_since(seen.last_refused) <= STILL_WAITING)
-        .collect()
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Queue {
+    pub waiting: Vec<Waiting>,
+    pub refused: Vec<Refused>,
 }
 
-pub fn waiting_in_log(state_dir: &Path, now: Timestamp) -> Result<Vec<Waiting>, String> {
+pub fn process_runs(pid: u32) -> bool {
+    Path::new("/proc").join(pid.to_string()).exists()
+}
+
+pub fn queue_in_log(
+    state_dir: &Path,
+    process_runs: &dyn Fn(u32) -> bool,
+    now: Timestamp,
+) -> Result<Queue, String> {
     let log = log_path(state_dir);
     if !log.exists() {
-        return Ok(Vec::new());
+        return Ok(Queue::default());
     }
     let unread = |error: logdb::Error| format!("cannot read the log at {}: {error}", log.display());
     let reader = logdb::Reader::open(&log, None).map_err(unread)?;
-    let named_since = |name: &str, age: SignedDuration| logdb::Filter {
-        name: Some(name.to_owned()),
-        since_micros: Some(now.as_microsecond().saturating_sub(age.as_micros() as i64)),
-        limit: u32::MAX,
-        ..logdb::Filter::default()
+    let named_within = |name: &str, age: SignedDuration| {
+        let mut events = reader.events(&logdb::Filter {
+            name: Some(name.to_owned()),
+            since_micros: Some(now.as_microsecond().saturating_sub(age.as_micros() as i64)),
+            limit: u32::MAX,
+            ..logdb::Filter::default()
+        })?;
+        events.sort_by_key(|event| (event.at_micros, event.id));
+        Ok(events)
     };
-    let lately = reader
-        .events(&named_since(REFUSED_EVENT, STILL_WAITING))
-        .map_err(unread)?;
-    if lately.is_empty() {
-        return Ok(Vec::new());
-    }
-    let mut events = reader
-        .events(&named_since(REFUSED_EVENT, WAIT_LOOKED_BACK))
-        .map_err(unread)?;
-    events.extend(
-        reader
-            .events(&named_since(LAUNCHED_EVENT, WAIT_LOOKED_BACK))
-            .map_err(unread)?,
+    let heard_within = ROOM_LOG_EVERY + BEAT_SLACK;
+    let mut over = named_within(FOUND_ROOM_EVENT, heard_within).map_err(unread)?;
+    over.extend(named_within(LEFT_WITHOUT_ROOM_EVENT, heard_within).map_err(unread)?);
+    let waiting = waiting_among(
+        &named_within(WAITS_FOR_ROOM_EVENT, heard_within).map_err(unread)?,
+        &over,
+        process_runs,
     );
-    events.sort_by_key(|event| (event.at_micros, event.id));
-    let mut waiting: BTreeMap<String, Waiting> = BTreeMap::new();
-    for event in events {
-        let Some(argv) = event.fields.get("argv").and_then(Value::as_str) else {
-            continue;
-        };
-        if event.name == LAUNCHED_EVENT {
-            waiting.remove(argv);
+    let refused = refused_among(
+        &named_within(REFUSED_EVENT, REFUSED_WITHIN).map_err(unread)?,
+        &named_within(LAUNCHED_EVENT, REFUSED_WITHIN).map_err(unread)?,
+    );
+    Ok(Queue { waiting, refused })
+}
+
+fn text<'e>(event: &'e logdb::EventRow, field: &str) -> &'e str {
+    event
+        .fields
+        .get(field)
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+}
+
+fn at(event: &logdb::EventRow) -> Timestamp {
+    Timestamp::from_microsecond(event.at_micros).unwrap_or(Timestamp::UNIX_EPOCH)
+}
+
+fn why(event: &logdb::EventRow) -> String {
+    let why = text(event, "why");
+    why.strip_prefix("no room: ").unwrap_or(why).to_owned()
+}
+
+fn tag(event: &logdb::EventRow) -> Option<String> {
+    event
+        .fields
+        .get("tag")
+        .and_then(Value::as_str)
+        .map(str::to_owned)
+}
+
+pub fn waiting_among(
+    beats: &[logdb::EventRow],
+    over: &[logdb::EventRow],
+    process_runs: &dyn Fn(u32) -> bool,
+) -> Vec<Waiting> {
+    let mut waiting: BTreeMap<&str, Waiting> = BTreeMap::new();
+    for beat in beats {
+        let wait = text(beat, "wait");
+        let waited_ms = beat
+            .fields
+            .get("waited_ms")
+            .and_then(Value::as_i64)
+            .unwrap_or(0);
+        waiting.insert(
+            wait,
+            Waiting {
+                wait: wait.to_owned(),
+                argv: text(beat, "argv").to_owned(),
+                dir: text(beat, "dir").to_owned(),
+                tag: tag(beat),
+                since: at(beat) - SignedDuration::from_millis(waited_ms),
+                last_heard: at(beat),
+                pid: beat
+                    .fields
+                    .get("pid")
+                    .and_then(Value::as_u64)
+                    .and_then(|pid| u32::try_from(pid).ok()),
+                why: why(beat),
+            },
+        );
+    }
+    for ended in over {
+        waiting.remove(text(ended, "wait"));
+    }
+    let mut waiting: Vec<Waiting> = waiting
+        .into_values()
+        .filter(|waiting| waiting.pid.is_none_or(process_runs))
+        .collect();
+    waiting.sort_by(|a, b| (a.since, &a.wait).cmp(&(b.since, &b.wait)));
+    waiting
+}
+
+pub fn refused_among(refusals: &[logdb::EventRow], launches: &[logdb::EventRow]) -> Vec<Refused> {
+    let asked = |event: &logdb::EventRow| {
+        (
+            text(event, "argv").to_owned(),
+            text(event, "dir").to_owned(),
+            tag(event),
+        )
+    };
+    let mut events: Vec<(&logdb::EventRow, bool)> = refusals
+        .iter()
+        .map(|refusal| (refusal, false))
+        .chain(launches.iter().map(|launch| (launch, true)))
+        .collect();
+    events.sort_by_key(|(event, _)| (event.at_micros, event.id));
+    let mut refused: BTreeMap<(String, String, Option<String>), Refused> = BTreeMap::new();
+    for (event, launched) in events {
+        let key = asked(event);
+        if launched {
+            refused.remove(&key);
             continue;
         }
-        let at = Timestamp::from_microsecond(event.at_micros).unwrap_or(Timestamp::UNIX_EPOCH);
-        let why = event
-            .fields
-            .get("why")
-            .and_then(Value::as_str)
-            .unwrap_or_default();
-        let why = why.strip_prefix("no room: ").unwrap_or(why).to_owned();
-        waiting
-            .entry(argv.to_owned())
+        let (argv, dir, tag) = key.clone();
+        refused
+            .entry(key)
             .and_modify(|seen| {
-                seen.last_refused = at;
+                seen.last_refused = at(event);
                 seen.refusals += 1;
-                seen.why.clone_from(&why);
+                seen.why = why(event);
             })
-            .or_insert_with(|| Waiting {
-                argv: argv.to_owned(),
-                first_refused: at,
-                last_refused: at,
+            .or_insert_with(|| Refused {
+                argv,
+                dir,
+                tag,
+                first_refused: at(event),
+                last_refused: at(event),
                 refusals: 1,
-                why: why.clone(),
+                why: why(event),
             });
     }
-    let mut waiting: Vec<Waiting> = waiting.into_values().collect();
-    waiting.sort_by_key(|seen| seen.first_refused);
-    Ok(still_waiting(waiting, now))
+    let mut refused: Vec<Refused> = refused.into_values().collect();
+    refused.sort_by(|a, b| (a.first_refused, &a.argv).cmp(&(b.first_refused, &b.argv)));
+    refused
 }
 
 #[derive(Debug, Serialize)]
@@ -109,6 +210,7 @@ pub struct RoomShown {
     slots: Vec<Slot>,
     unseen: Option<String>,
     waiting: Vec<Waiting>,
+    refused: Vec<Refused>,
     #[serde(skip_serializing_if = "Option::is_none")]
     waiting_unread: Option<String>,
     #[serde(skip)]
@@ -121,12 +223,12 @@ impl RoomShown {
     pub fn new(
         room: Room,
         cores: Cores,
-        waiting: Result<Vec<Waiting>, String>,
+        queue: Result<Queue, String>,
         now: Timestamp,
     ) -> RoomShown {
-        let (waiting, waiting_unread) = match waiting {
-            Ok(waiting) => (waiting, None),
-            Err(why) => (Vec::new(), Some(why)),
+        let (queue, waiting_unread) = match queue {
+            Ok(queue) => (queue, None),
+            Err(why) => (Queue::default(), Some(why)),
         };
         RoomShown {
             held_for_others: room.held_for_others(),
@@ -140,12 +242,17 @@ impl RoomShown {
             cores,
             slots: room.slots,
             unseen: room.unseen,
-            waiting,
+            waiting: queue.waiting,
+            refused: queue.refused,
             waiting_unread,
             now,
         }
     }
 }
+
+pub const WAITING_HEADING: &str =
+    "waiting: this store's commands that wf is waiting to admit, each from its first refusal";
+pub const REFUSED_HEADING: &str = "refused: this store's commands refused in the last five minutes and not started since, whose caller did not wait (wf job start --wait waits for room itself)";
 
 fn margin_in_words(room: &Room) -> String {
     let Some(promise) = room.margin_asked_by() else {
@@ -172,6 +279,23 @@ fn margin_in_words(room: &Room) -> String {
         "one margin for any running job outgrowing what it has shown: {}, {why}",
         bytes_in_words(margin)
     )
+}
+
+fn left_in_words(left: Option<u64>, margin: u64) -> String {
+    let floor = bytes_in_words(MARGIN_FLOOR);
+    match left {
+        None => String::from("left to admit into: nothing, while the available memory is unknown"),
+        Some(left) if margin == 0 => format!(
+            "left to admit into: {}, for a first run, which asks for no margin; a command run before asks for half its earlier peak and at least {floor}, and that comes out of this",
+            bytes_in_words(left)
+        ),
+        Some(left) => format!(
+            "left to admit into: {}, for a command whose own margin is within the {} above: a first run asks for none, a command run before for half its earlier peak and at least {floor}, and what a larger one asks over the {} comes out of this",
+            bytes_in_words(left),
+            bytes_in_words(margin),
+            bytes_in_words(margin)
+        ),
+    }
 }
 
 fn memory_in_words(memory: &Memory) -> String {
@@ -261,38 +385,55 @@ impl Render for RoomShown {
             lines.push(table(&rows));
         }
         lines.push(self.margin_line.clone());
-        lines.push(format!(
-            "left to admit into: {}",
-            self.left.map_or_else(
-                || String::from("nothing, while the available memory is unknown"),
-                bytes_in_words
-            )
-        ));
+        lines.push(left_in_words(self.left, self.margin));
         lines.push(cores_in_words(&self.cores));
         if let Some(why) = &self.waiting_unread {
             lines.push(format!("which commands wait for room is unknown: {why}"));
         }
+        let or_dash = |tag: &Option<String>| tag.clone().unwrap_or_else(|| String::from("-"));
         if !self.waiting.is_empty() {
-            lines.push(String::from(
-                "waiting: this store's commands refused in the last five minutes and not started since",
-            ));
+            lines.push(String::from(WAITING_HEADING));
             let mut rows = vec![[
                 String::from("COMMAND"),
-                String::from("REFUSED SINCE"),
+                String::from("DIR"),
+                String::from("TAG"),
+                String::from("WAITING SINCE"),
                 String::from("FOR"),
-                String::from("REFUSALS"),
                 String::from("WAITS FOR"),
             ]];
             for waiting in &self.waiting {
                 rows.push([
                     waiting.argv.clone(),
-                    waiting
-                        .first_refused
-                        .strftime("%Y-%m-%d %H:%M:%S UTC")
-                        .to_string(),
-                    since_in_words(self.now.duration_since(waiting.first_refused)),
-                    waiting.refusals.to_string(),
+                    waiting.dir.clone(),
+                    or_dash(&waiting.tag),
+                    waiting.since.strftime("%Y-%m-%d %H:%M:%S UTC").to_string(),
+                    since_in_words(self.now.duration_since(waiting.since)),
                     waiting.why.clone(),
+                ]);
+            }
+            lines.push(table(&rows));
+        }
+        if !self.refused.is_empty() {
+            lines.push(String::from(REFUSED_HEADING));
+            let mut rows = vec![[
+                String::from("COMMAND"),
+                String::from("DIR"),
+                String::from("TAG"),
+                String::from("REFUSALS"),
+                String::from("LAST"),
+                String::from("WHY"),
+            ]];
+            for refused in &self.refused {
+                rows.push([
+                    refused.argv.clone(),
+                    refused.dir.clone(),
+                    or_dash(&refused.tag),
+                    refused.refusals.to_string(),
+                    format!(
+                        "{} ago",
+                        since_in_words(self.now.duration_since(refused.last_refused))
+                    ),
+                    refused.why.clone(),
                 ]);
             }
             lines.push(table(&rows));
@@ -332,7 +473,9 @@ mod tests {
     use jobs::{DEFAULT_MEMORY_SETTLE, JobId, Promise, Room, Slot};
     use os::{Cores, JobName, Memory, Promised};
 
-    use super::{RoomShown, STILL_WAITING, Waiting, still_waiting};
+    use serde_json::json;
+
+    use super::{Queue, Refused, RoomShown, Waiting, refused_among, waiting_among};
     use crate::output::Render;
 
     const GIB: u64 = 1 << 30;
@@ -424,15 +567,29 @@ mod tests {
             count: 24,
             load_one_minute: 10.5,
         };
-        let waiting = vec![Waiting {
-            argv: String::from(r#"["fan", "part-7"]"#),
-            first_refused: now - SignedDuration::from_mins(12),
-            last_refused: now - SignedDuration::from_secs(20),
-            refusals: 25,
-            why: String::from("it needs 4.0 GiB free, and 2.5 GiB is left to admit into"),
-        }];
+        let queue = Queue {
+            waiting: vec![Waiting {
+                wait: String::from("4242-1800000000000-0"),
+                argv: String::from(r#"["fan", "part-7"]"#),
+                dir: String::from("/work/a"),
+                tag: None,
+                since: now - SignedDuration::from_mins(12),
+                last_heard: now - SignedDuration::from_mins(2),
+                pid: Some(4242),
+                why: String::from("it needs 4.0 GiB free, and 2.5 GiB is left to admit into"),
+            }],
+            refused: vec![Refused {
+                argv: String::from(r#"["fan", "part-9"]"#),
+                dir: String::from("/work/b"),
+                tag: Some(String::from("t9.a1.s1")),
+                first_refused: now - SignedDuration::from_mins(4),
+                last_refused: now - SignedDuration::from_secs(20),
+                refusals: 15,
+                why: String::from("it needs 4.0 GiB free, and 2.5 GiB is left to admit into"),
+            }],
+        };
         assert_eq!(
-            RoomShown::new(room, cores, Ok(waiting), now).human(),
+            RoomShown::new(room, cores, Ok(queue), now).human(),
             r#"available: 16.0 GiB
 kept back for the rest of the machine: 3.0 GiB
 held back for running jobs that named a need: 5.5 GiB
@@ -443,36 +600,131 @@ wf-1-8   8                  t3.a1.s1  4.0 GiB   100 MiB                100 MiB  
 wf-1-9   another factory's  t5.a2.s1  1.0 GiB   200 MiB                200 MiB  1.0 GiB     824 MiB    settling until 2027-01-15 08:06:30 UTC, so its declared need
 wf-1-11  11                 t6.a1.s1  1.0 GiB   200 MiB                200 MiB  1.0 GiB     824 MiB    started by a wf that records no launch time, so its declared need
 one margin for any running job outgrowing what it has shown: 1.0 GiB, half the 2.0 GiB that wf-1-4 has shown, the most any running job has shown
-left to admit into: 6.4 GiB
+left to admit into: 6.4 GiB, for a command whose own margin is within the 1.0 GiB above: a first run asks for none, a command run before for half its earlier peak and at least 512 MiB, and what a larger one asks over the 1.0 GiB comes out of this
 cores: 24, one-minute load 10.5, about 13 idle; wf admits by memory alone and promises nothing about cores, so no memory left to admit into does not mean the machine is in use
-waiting: this store's commands refused in the last five minutes and not started since
-COMMAND            REFUSED SINCE            FOR  REFUSALS  WAITS FOR
-["fan", "part-7"]  2027-01-15 07:53:00 UTC  12m  25        it needs 4.0 GiB free, and 2.5 GiB is left to admit into
+waiting: this store's commands that wf is waiting to admit, each from its first refusal
+COMMAND            DIR      TAG  WAITING SINCE            FOR  WAITS FOR
+["fan", "part-7"]  /work/a  -    2027-01-15 07:53:00 UTC  12m  it needs 4.0 GiB free, and 2.5 GiB is left to admit into
+refused: this store's commands refused in the last five minutes and not started since, whose caller did not wait (wf job start --wait waits for room itself)
+COMMAND            DIR      TAG       REFUSALS  LAST     WHY
+["fan", "part-9"]  /work/b  t9.a1.s1  15        20s ago  it needs 4.0 GiB free, and 2.5 GiB is left to admit into
 SLOT   CAPACITY           TAKEN BY
 heavy  2                  wf-1-4
 gpu    unset, admits all  -"#
         );
     }
 
+    fn logged(id: i64, second: i64, name: &str, fields: serde_json::Value) -> logdb::EventRow {
+        logdb::EventRow {
+            id,
+            at_micros: (1_800_000_000 + second) * 1_000_000,
+            level: String::from("INFO"),
+            target: String::from("jobs"),
+            name: name.to_owned(),
+            span: None,
+            invocation: String::from("one"),
+            fields,
+        }
+    }
+
+    fn beat(id: i64, second: i64, wait: &str, dir: &str, waited_ms: i64) -> logdb::EventRow {
+        logged(
+            id,
+            second,
+            jobs::WAITS_FOR_ROOM_EVENT,
+            json!({
+                "wait": wait,
+                "pid": 7,
+                "argv": r#"["fan", "part"]"#,
+                "dir": dir,
+                "waited_ms": waited_ms,
+                "why": "no room: it needs 4.0 GiB free",
+            }),
+        )
+    }
+
+    fn waits(waiting: &[Waiting]) -> Vec<&str> {
+        waiting.iter().map(|seen| seen.wait.as_str()).collect()
+    }
+
     #[test]
-    fn a_command_refused_once_and_never_asked_for_again_stops_showing_as_waiting() {
-        let now = Timestamp::from_second(1_800_000_000).unwrap();
-        let refused = |argv: &str, last: SignedDuration| Waiting {
-            argv: argv.to_owned(),
-            first_refused: now - SignedDuration::from_hours(3),
-            last_refused: now - last,
-            refusals: 2,
-            why: String::from("it needs 4.0 GiB free"),
-        };
-        let kept = still_waiting(
-            vec![
-                refused("asked again a moment ago", SignedDuration::from_secs(15)),
-                refused("asked at the edge", STILL_WAITING),
-                refused("given up on", STILL_WAITING + SignedDuration::from_secs(1)),
-            ],
-            now,
+    fn two_waits_for_one_command_are_two_rows_each_from_its_own_first_refusal() {
+        let beats = [
+            beat(1, 0, "a", "/work/a", 0),
+            beat(2, 30, "b", "/work/b", 0),
+            beat(3, 600, "a", "/work/a", 600_000),
+        ];
+        let waiting = waiting_among(&beats, &[], &|_| true);
+        assert_eq!(waits(&waiting), ["a", "b"]);
+        assert_eq!(
+            waiting[0].since,
+            Timestamp::from_second(1_800_000_000).unwrap()
         );
-        let argvs: Vec<&str> = kept.iter().map(|seen| seen.argv.as_str()).collect();
-        assert_eq!(argvs, ["asked again a moment ago", "asked at the edge"]);
+        assert_eq!(
+            waiting[0].last_heard,
+            Timestamp::from_second(1_800_000_600).unwrap()
+        );
+        assert_eq!(waiting[0].dir, "/work/a");
+        assert_eq!(waiting[1].dir, "/work/b");
+        assert_eq!(waiting[0].why, "it needs 4.0 GiB free");
+    }
+
+    #[test]
+    fn a_wait_that_found_room_or_left_is_gone_and_one_for_the_same_command_still_waits() {
+        let beats = [
+            beat(1, 0, "a", "/work", 0),
+            beat(2, 1, "b", "/work", 0),
+            beat(3, 2, "c", "/work", 0),
+        ];
+        let over = [
+            logged(
+                4,
+                20,
+                jobs::FOUND_ROOM_EVENT,
+                json!({ "wait": "a", "id": 3 }),
+            ),
+            logged(5, 21, jobs::LEFT_WITHOUT_ROOM_EVENT, json!({ "wait": "c" })),
+        ];
+        assert_eq!(waits(&waiting_among(&beats, &over, &|_| true)), ["b"]);
+    }
+
+    #[test]
+    fn a_wait_whose_process_is_gone_no_longer_waits() {
+        let beats = [beat(1, 0, "a", "/work", 0)];
+        assert_eq!(waits(&waiting_among(&beats, &[], &|pid| pid == 7)), ["a"]);
+        assert!(waiting_among(&beats, &[], &|_| false).is_empty());
+    }
+
+    fn refusal(id: i64, second: i64, dir: &str, tag: Option<&str>) -> logdb::EventRow {
+        logged(
+            id,
+            second,
+            jobs::REFUSED_EVENT,
+            json!({ "argv": r#"["fan", "part"]"#, "dir": dir, "tag": tag, "why": "no room: full" }),
+        )
+    }
+
+    #[test]
+    fn refusals_are_told_apart_by_command_dir_and_tag_and_cleared_only_by_a_start_of_the_same() {
+        let refusals = [
+            refusal(1, 0, "/work/a", None),
+            refusal(2, 15, "/work/a", None),
+            refusal(3, 16, "/work/b", None),
+            refusal(4, 17, "/work/a", Some("t1")),
+            refusal(6, 40, "/work/b", None),
+        ];
+        let launches = [logged(
+            5,
+            30,
+            jobs::LAUNCHED_EVENT,
+            json!({ "argv": r#"["fan", "part"]"#, "dir": "/work/a", "id": 9 }),
+        )];
+        let refused = refused_among(&refusals, &launches);
+        let seen: Vec<(&str, Option<&str>, u32)> = refused
+            .iter()
+            .map(|seen| (seen.dir.as_str(), seen.tag.as_deref(), seen.refusals))
+            .collect();
+        assert_eq!(seen, [("/work/b", None, 2), ("/work/a", Some("t1"), 1)]);
+        assert_eq!(refused[0].why, "full");
     }
 }

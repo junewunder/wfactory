@@ -193,21 +193,7 @@ impl OwnerScope {
             time_limit: Some(run.time_limit),
             tag: Some(tag),
         };
-        loop {
-            let now = runner.clock.now();
-            match runner.admitting().launch(&request, SESSION_ACTOR, now) {
-                Ok(job) => return Ok(Ok(job)),
-                Err(jobs::Error::NoRoom(no_room)) if budget.left(runner.clock).is_zero() => {
-                    return Ok(Err(no_room));
-                }
-                Err(jobs::Error::NoRoom(_)) => {
-                    runner
-                        .clock
-                        .sleep(runner.room_poll.min(budget.left(runner.clock)));
-                }
-                Err(other) => return Err(other.into()),
-            }
-        }
+        runner.launch_within(&request, budget, |_| Ok(()))
     }
 
     fn started(&self, runner: &mut CheckRunner<'_>) -> Result<Vec<(OwnerJobTag, Job)>, Error> {
