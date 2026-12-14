@@ -234,6 +234,9 @@ pub enum Wait {
     NothingFits {
         queued: u32,
     },
+    LeftRunning {
+        waits: Vec<String>,
+    },
     Waiting {
         moving: u32,
         on_the_owner: Vec<String>,
@@ -298,6 +301,11 @@ impl Display for Wait {
             Wait::Waiting { moving, .. } => write!(
                 f,
                 "nothing this lane takes is queued: {moving} waiting units wait on work that can still end without the owner"
+            ),
+            Wait::LeftRunning { waits } => write!(
+                f,
+                "a queued unit this lane takes waits for a job its last attempt left running, and is claimed once the job ends, at its limit at the latest: {}",
+                waits.join("; ")
             ),
             Wait::NothingFits { queued } => write!(
                 f,
