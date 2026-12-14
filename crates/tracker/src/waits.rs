@@ -8,7 +8,7 @@ use machines::unit::{Event, State};
 use rusqlite::{Connection, OptionalExtension, named_params, params};
 use serde::{Deserialize, Serialize};
 
-use crate::needs::{CLAIMABLE, IN_FLIGHT, WAITING_ON_BROKEN_BASE};
+use crate::needs::{IN_FLIGHT, NEEDS_MET, WAITING_ON_BROKEN_BASE};
 use crate::probes::OWNER_PROBE;
 use crate::questions::load_question;
 use crate::{
@@ -562,7 +562,7 @@ pub(crate) fn moving_without_the_owner(
     let at = now.as_millisecond();
     let mut moving: BTreeSet<UnitId> = ids(
         &format!(
-            "SELECT id FROM unit WHERE (({CLAIMABLE}) OR {IN_FLIGHT}) AND NOT {WAITING_ON_BROKEN_BASE}
+            "SELECT id FROM unit WHERE (({NEEDS_MET}) OR {IN_FLIGHT}) AND NOT {WAITING_ON_BROKEN_BASE}
              UNION SELECT id FROM unit WHERE state = 'queued' AND id IN (SELECT unit FROM need WHERE after > :now OR on_probe IN (SELECT id FROM probe WHERE met_at IS NULL AND NOT {OWNER_PROBE}))
                AND id NOT IN (SELECT unit FROM unmet_need WHERE on_probe IS NULL)"
         ),

@@ -435,6 +435,7 @@ fn a_claim_taken_while_its_session_runs_stops_the_job_and_writes_nothing() {
     let clock = Arc::downgrade(&harness.clock);
     let db = harness.db.clone();
     let state_dir = harness.state_dir.clone();
+    let os = harness.os.clone();
     let once = stolen.clone();
     harness.clock.on_sleep(move |_| {
         if once.swap(true, Ordering::SeqCst) {
@@ -450,6 +451,13 @@ fn a_claim_taken_while_its_session_runs_stops_the_job_and_writes_nothing() {
             clock.now(),
         )
         .unwrap();
+        let mut jobs = jobs::Jobs::new(&mut store, &*os);
+        for job in jobs.list(None).unwrap() {
+            jobs.stop(job.id, "thief", lane::CLAIM_NOT_LIVE, clock.now())
+                .unwrap();
+        }
+        jobs.observe_all(clock.now()).unwrap();
+        drop(jobs);
         Tracker::new(&mut store)
             .claim("thief", support::TTL, clock.now())
             .unwrap()

@@ -11,6 +11,7 @@ mod fences;
 mod labels;
 mod lander_takes;
 mod lane_waits;
+mod left_running;
 mod needs;
 mod news;
 mod outside;
@@ -53,6 +54,7 @@ pub use crate::lander_takes::{LanderTakes, scopes_to_land};
 pub use crate::lane_waits::{
     BuildWait, LaneWait, LaneWaitId, LaneWaits, RoomWait, WaitsOn, open_lane_waits, pauses_started,
 };
+pub use crate::left_running::LeftRunning;
 pub use crate::news::{
     BrokenAt, Cursor, LANDER_SEAT, LONG_WAIT, LandedUnit, News, NewsItem, NewsKind, SETTLED_AFTER,
     Tier, broken_branch, failing_checks, landed_since, last_run_start, news,
@@ -1014,6 +1016,12 @@ fn blocked_or_empty(
         }
         return Ok(Wait::OnlyOtherLabels {
             queued: u32::try_from(queued).unwrap_or(u32::MAX),
+        });
+    }
+    let left_running = crate::left_running::left_running_taken(conn, only, not, now)?;
+    if !left_running.is_empty() {
+        return Ok(Wait::LeftRunning {
+            waits: left_running.iter().map(ToString::to_string).collect(),
         });
     }
     let claimable: i64 = conn.query_row(

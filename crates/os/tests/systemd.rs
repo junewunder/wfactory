@@ -789,3 +789,32 @@ fn the_network_guard_refuses_to_run_a_command_in_the_network_namespace_wf_runs_i
     );
     assert!(!ran.exists());
 }
+
+#[test]
+fn a_fenced_job_named_by_a_relative_path_runs_the_script_in_its_own_tree() {
+    use std::os::unix::fs::PermissionsExt;
+    let layout = laid_out(false, false);
+    let unit = Unit::new("fence-relative");
+    let scripts = layout.tree().join("scripts");
+    std::fs::create_dir_all(&scripts).unwrap();
+    let script = scripts.join("where.sh");
+    std::fs::write(&script, "#!/bin/sh\necho \"$0 $*\"\n").unwrap();
+    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let output = layout.state.join("jobs").join(format!("{}.out", unit.name));
+    let spec = JobSpec {
+        dir: layout.tree(),
+        env: BTreeMap::from([(String::from("PATH"), String::from("/usr/bin:/bin"))]),
+        output: output.clone(),
+        sandbox: Some(Sandbox {
+            hidden: vec![home(), layout.state.clone()],
+            writable: vec![layout.tree(), layout.kept()],
+            read_only: Vec::new(),
+        }),
+        ..unit.spec(&["scripts/where.sh", "--all"])
+    };
+    unit.os.start(&spec).unwrap();
+    let end = unit.ended();
+    let said = std::fs::read_to_string(&output).unwrap_or_default();
+    assert_eq!(end.how, How::Exited { code: 0 }, "{said}");
+    assert_eq!(said, format!("{} --all\n", script.display()));
+}

@@ -80,7 +80,23 @@ impl Tracker<'_> {
     }
 }
 
-pub(crate) const CLAIMABLE: &str = "state = 'queued' AND id NOT IN (SELECT unit FROM unmet_need) AND id NOT IN (SELECT unit FROM need WHERE after > :now)";
+macro_rules! needs_met {
+    () => {
+        "state = 'queued' AND id NOT IN (SELECT unit FROM unmet_need) AND id NOT IN (SELECT unit FROM need WHERE after > :now)"
+    };
+}
+
+macro_rules! left_running {
+    () => {
+        "EXISTS (SELECT 1 FROM job WHERE job.state IN ('launching', 'running', 'stopping') AND job.tag LIKE 't' || unit.id || '.a' || unit.attempt || '.%')"
+    };
+}
+
+pub(crate) const NEEDS_MET: &str = needs_met!();
+
+pub(crate) const LEFT_RUNNING: &str = left_running!();
+
+pub(crate) const CLAIMABLE: &str = concat!(needs_met!(), " AND NOT ", left_running!());
 
 pub(crate) const IN_FLIGHT: &str = "state IN ('claimed', 'ready_to_land', 'landing', 'recalling')";
 

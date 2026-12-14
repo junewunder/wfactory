@@ -364,6 +364,9 @@ impl Server<'_> {
         let holder = taking.holder.clone().unwrap_or_default();
         let lease = taking.lease;
         let now = self.clock.now();
+        jobs::Jobs::new(&mut self.store, self.os)
+            .observe_all(now)
+            .map_err(|error| error.to_string())?;
         let id = match named {
             Named::Id(id) => *id,
             Named::Key(key) => {
