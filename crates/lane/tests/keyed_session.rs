@@ -1126,3 +1126,74 @@ fn a_lane_waiting_on_a_key_a_session_claimed_again_waits_for_its_new_job_and_nev
         .unwrap();
     assert_eq!(notes.last().map(String::as_str), Some("claim"), "{notes:?}");
 }
+
+fn tree_held_by_another(tree: &Path) -> bool {
+    let lock = std::fs::File::options()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(tree.parent().unwrap().join(lane::TREE_LOCK))
+        .unwrap();
+    match lock.try_lock() {
+        Ok(()) => false,
+        Err(std::fs::TryLockError::WouldBlock) => true,
+        Err(std::fs::TryLockError::Error(error)) => panic!("{error}"),
+    }
+}
+
+#[test]
+fn a_waiter_that_is_no_longer_the_builder_once_it_holds_the_key_reads_nothing_of_the_builders_tree()
+{
+    use std::os::unix::fs::PermissionsExt;
+    let harness = Harness::new();
+    builds(&harness, vec![Observed::Running { pid: 3 }]);
+    passes_if_it_finds_the_build(&harness);
+    let session = session_with_the_greeting(&harness);
+    let asked = Asked {
+        wait: SignedDuration::ZERO,
+        ..Asked::of("uses out")
+    };
+    let answer = run(&harness, &session, &asked, &mut Unanswered::new());
+    assert!(matches!(answer, CheckRun::Building { .. }), "{answer:?}");
+    let made = starts_of(&harness, MAKE)[0].clone();
+    let unreadable = made.dir.join("out/lib.a");
+    std::fs::set_permissions(&unreadable, std::fs::Permissions::from_mode(0o000)).unwrap();
+    builds(&harness, vec![exited(0)]);
+    let key = entries_in_claim_order(&harness)[0].0.clone();
+    let locks = harness
+        .state_dir
+        .join(lane::BUILDS_DIR)
+        .join(lane::LOCKS_DIR);
+    std::fs::create_dir_all(&locks).unwrap();
+    let key_lock = std::fs::File::options()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(locks.join(&key))
+        .unwrap();
+    key_lock.lock().unwrap();
+    let db = harness.db.clone();
+    let tree = made.dir.clone();
+    let taker = std::thread::spawn(move || {
+        while !tree_held_by_another(&tree) {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        rusqlite::Connection::open(&db)
+            .unwrap()
+            .execute(
+                "UPDATE build_entry SET state = 'absent', builder = NULL WHERE key = ?1",
+                [&key],
+            )
+            .unwrap();
+        drop(key_lock);
+    });
+    let os = harness.os.clone();
+    let lane_clock = Arc::new(lane::VirtualClock::new(harness.clock.now()));
+    let job = made.name.clone();
+    lane_clock.on_sleep(move |_| os.set(&job, exited(0)));
+    let verdict = lane_checked_with(&harness, &uses_out(), &*lane_clock);
+    taker.join().unwrap();
+    std::fs::set_permissions(&unreadable, std::fs::Permissions::from_mode(0o644)).unwrap();
+    assert!(matches!(verdict, lane::Verdict::Pass(_)), "{verdict:?}");
+    assert_eq!(starts_of(&harness, MAKE).len(), 2);
+}

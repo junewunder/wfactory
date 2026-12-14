@@ -372,14 +372,15 @@ pub(crate) fn finish_entry(
     let entries = Entries::of(state_dir);
     let tree = hold_tree(&job.spec.dir, TreeLock::Shared)?;
     let alone = entries.lock(key, Lock::Exclusive)?;
+    if !building_by(store.sql()?, key, builder)? {
+        return Ok(ran);
+    }
     let judged = match &ran {
         Judged::Pass => assembled(&entries, key, job, &build.keeps.globs)?,
         judged => judged.clone(),
     };
     let mut change = store.change()?;
-    let ours = entry_of(change.sql(), key)?
-        .is_some_and(|row| row.state == State::Building && row.builder == Some(builder));
-    if !ours {
+    if !building_by(change.sql(), key, builder)? {
         drop(change);
         entries.unassembled(key)?;
         return Ok(ran);
@@ -418,6 +419,11 @@ pub(crate) fn finish_entry(
         "build.finished_for"
     );
     Ok(judged)
+}
+
+fn building_by(conn: &rusqlite::Connection, key: &str, builder: i64) -> Result<bool, Error> {
+    Ok(entry_of(conn, key)?
+        .is_some_and(|row| row.state == State::Building && row.builder == Some(builder)))
 }
 
 fn assembled(
