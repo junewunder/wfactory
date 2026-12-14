@@ -2,6 +2,7 @@
 
 pub mod entry;
 pub mod job;
+pub mod landing;
 pub mod unit;
 
 use std::fmt::{Debug, Display};
@@ -76,6 +77,7 @@ pub fn diagrams() -> Vec<(&'static str, String)> {
         (unit::State::NAME, mermaid::<unit::State>()),
         (job::State::NAME, mermaid::<job::State>()),
         (entry::State::NAME, mermaid::<entry::State>()),
+        (landing::State::NAME, mermaid::<landing::State>()),
     ]
 }
 
@@ -84,7 +86,7 @@ mod tests {
     use std::collections::BTreeSet;
     use std::str::FromStr;
 
-    use super::{Illegal, Machine, diagrams, entry, job, mermaid, step, unit};
+    use super::{Illegal, Machine, diagrams, entry, job, landing, mermaid, step, unit};
 
     fn assert_the_table_is_sound<M: Machine + FromStr>() {
         let mut pairs = BTreeSet::new();
@@ -126,6 +128,7 @@ mod tests {
         assert_the_table_is_sound::<unit::State>();
         assert_the_table_is_sound::<job::State>();
         assert_the_table_is_sound::<entry::State>();
+        assert_the_table_is_sound::<landing::State>();
     }
 
     #[test]
@@ -187,7 +190,12 @@ mod tests {
         let names: Vec<&str> = diagrams().into_iter().map(|(name, _)| name).collect();
         assert_eq!(
             names,
-            vec![unit::State::NAME, job::State::NAME, entry::State::NAME]
+            vec![
+                unit::State::NAME,
+                job::State::NAME,
+                entry::State::NAME,
+                landing::State::NAME
+            ]
         );
     }
 }

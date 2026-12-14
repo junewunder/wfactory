@@ -145,7 +145,13 @@ fn work(harness: &Harness, clock: &dyn lane::Clock, lands: Lands) -> Result<usiz
     }
     let mut setup = harness.setup_on(&mut store, &harness.worker, clock);
     setup.settings.holder = String::from(lane::LANDER_HOLDER);
-    let landed = lane::land_queue(&mut setup, lane::serial, Mode::UntilEmpty)?.len();
+    let landed = lane::land_queue(
+        &mut setup,
+        lane::serial,
+        &lane::LanderOf::Branch,
+        Mode::UntilEmpty,
+    )?
+    .len();
     Ok(worked + landed)
 }
 

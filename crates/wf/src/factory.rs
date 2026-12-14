@@ -57,6 +57,9 @@ pub struct Factory {
     pull_requests_every: Option<SignedDuration>,
     news_tiers: BTreeMap<tracker::NewsKind, tracker::Tier>,
     builds_kept_unused: SignedDuration,
+    scopes: Vec<lane::Scope>,
+    scope_of: Option<lane::ScopeOf>,
+    scoped: Option<lane::Scopes>,
 }
 
 impl Factory {
@@ -91,6 +94,34 @@ impl Factory {
             pull_requests_every: None,
             news_tiers: BTreeMap::new(),
             builds_kept_unused: lane::DEFAULT_BUILDS_KEPT_UNUSED,
+            scopes: Vec::new(),
+            scope_of: None,
+            scoped: None,
+        }
+    }
+
+    pub fn scope(mut self, scope: lane::Scope) -> Factory {
+        self.scopes.push(scope);
+        self
+    }
+
+    pub fn scope_of(mut self, scope_of: lane::ScopeOf) -> Factory {
+        self.scope_of = Some(scope_of);
+        self
+    }
+
+    fn checked_scopes(&self) -> Result<Option<lane::Scopes>, String> {
+        match (self.scopes.is_empty(), self.scope_of) {
+            (true, None) => Ok(None),
+            (false, None) => Err(String::from(
+                "the factory defines scopes but no scope_of: add .scope_of(fn) naming each unit's scope, since the harness never guesses one",
+            )),
+            (true, Some(_)) => Err(String::from(
+                "the factory sets scope_of but defines no scope: add .scope(Scope::shared(patterns)) and a .scope(Scope::new(name, patterns)) per unit scope, or drop scope_of",
+            )),
+            (false, Some(scope_of)) => lane::Scopes::new(self.scopes.clone(), scope_of)
+                .map(Some)
+                .map_err(|refused| refused.to_string()),
         }
     }
 
@@ -271,6 +302,13 @@ impl Factory {
             output::error(&anyhow::anyhow!(clash));
             return ExitCode::FAILURE;
         }
+        match self.checked_scopes() {
+            Ok(scoped) => self.scoped = scoped,
+            Err(refused) => {
+                output::error(&anyhow::anyhow!(refused));
+                return ExitCode::FAILURE;
+            }
+        }
         self.probes = self.all_probes();
         self.pull_requests_every = None;
         if let Err(clash) = crate::schedule::check_probes(&self.probes, &self.scheduled) {
@@ -359,7 +397,17 @@ impl Factory {
                         .map(|since| since.at(now, &jiff::tz::TimeZone::system()))
                         .transpose()
                         .map_err(anyhow::Error::msg)?;
-                    out.show(&crate::status::status(&mut store, &os, now, since)?)?;
+                    out.show(&crate::status::status(
+                        &mut store,
+                        &os,
+                        now,
+                        since,
+                        &crate::status::Landers {
+                            branch: &self.branch,
+                            scopes: self.scoped.as_ref(),
+                        },
+                        os::Build::running().ok().as_ref(),
+                    )?)?;
                     Ok(ExitCode::SUCCESS)
                 })
             }
@@ -443,8 +491,7 @@ impl Factory {
             "a lane works the main git checkout of the directory it runs in, even from one of its worktrees, and this directory is not in one",
         )?;
         check_tool_names(&self.tools).map_err(anyhow::Error::msg)?;
-        let exe = std::env::current_exe().context("cannot find this executable's path")?;
-        let exe = exe.to_string_lossy().into_owned();
+        let exe = Factory::exe()?;
         let submit = vec![exe.clone(), String::from("submit")];
         let os = Systemd::new();
         let clock = SystemClock;
@@ -488,6 +535,7 @@ impl Factory {
                     .session_tools
                     .then(|| vec![exe.clone(), String::from("mcp")]),
                 labels: args.labels(),
+                build: os::Build::running()?.into(),
                 ..self.settings(&args.name, submit)
             },
             passed_env: self.passed_env(),
@@ -496,6 +544,7 @@ impl Factory {
             between_polls: Some(&run_due_between_polls),
             kind: None,
             taken_by: None,
+            scopes: self.scoped.clone(),
         };
         let run = args.run.map(tracker::RunId);
         setup.settings.run = run;
@@ -804,8 +853,8 @@ impl Factory {
             }
             Err(error) => return Err(error.to_string()),
         };
-        let exe = std::env::current_exe()
-            .map_err(|error| format!("cannot find this executable's path: {error}"))?
+        let exe = os::executable()
+            .map_err(|error| error.to_string())?
             .to_string_lossy()
             .into_owned();
         let taken_by = lane::TakenBy {
@@ -823,10 +872,14 @@ impl Factory {
             tools_command: self
                 .session_tools
                 .then(|| vec![exe.clone(), String::from("mcp")]),
+            build: os::Build::running()
+                .map_err(|error| error.to_string())?
+                .into(),
             ..self.settings(holder, vec![exe.clone(), String::from("submit")])
         };
         let passed_env = self.passed_env();
         let prepare = self.prepare;
+        let scopes = self.scoped.clone();
         let (send, claims) = std::sync::mpsc::channel::<tracker::Claim>();
         std::thread::Builder::new()
             .name(String::from("owners-program"))
@@ -862,6 +915,7 @@ impl Factory {
                         between_polls: None,
                         kind: None,
                         taken_by: Some(taken_by.clone()),
+                        scopes: scopes.clone(),
                     };
                     let settled = lane::work_one(&mut setup, &programs, &claim);
                     handover.set(lane::Handing::Ended {
@@ -950,13 +1004,17 @@ impl Factory {
             probes: self.probe_names(),
             gh: self.gh.clone(),
             builds_kept_unused: self.builds_kept_unused,
-            ..Settings::new(holder, submit)
+            ..Settings::new(holder, submit, os::ThisBuild::Running)
         }
     }
 
     fn land(&self, args: &LanderArgs, state_dir: &Path, out: Output) -> anyhow::Result<ExitCode> {
-        let _lander = lane::hold_lander(state_dir, &self.branch)?;
-        let _awake = awake(&format!("the lander of {} is landing", self.branch));
+        let of = lane::LanderOf::chosen(self.scoped.as_ref(), args.scope.as_deref())?;
+        let _lander = lane::hold_lander(state_dir, &self.branch, of.scope())?;
+        let _awake = awake(&match of.scope() {
+            None => format!("the lander of {} is landing", self.branch),
+            Some(scope) => format!("the lander of scope {scope} on {} is landing", self.branch),
+        });
         let root = crate::logging::main_checkout().context(
             "a lander works the main git checkout of the directory it runs in, even from one of its worktrees, and this directory is not in one",
         )?;
@@ -970,18 +1028,22 @@ impl Factory {
             worker: &*self.worker,
             repo: self.repo(root),
             state_dir: state_dir.to_path_buf(),
-            settings: self.settings(lane::LANDER_HOLDER, Vec::new()),
+            settings: Settings {
+                build: os::Build::running()?.into(),
+                ..self.settings(&of.holder(), Vec::new())
+            },
             passed_env: self.passed_env(),
             prepare: self.prepare,
             watched: lane::Watched::default(),
             between_polls: None,
             kind: None,
             taken_by: None,
+            scopes: self.scoped.clone(),
         };
         lane::end_waits_left_open(&mut setup)?;
         let mut serve = || -> anyhow::Result<ExitCode> {
             loop {
-                let settled = lane::land_queue(&mut setup, self.lander, Mode::Once)?;
+                let settled = lane::land_queue(&mut setup, self.lander, &of, Mode::Once)?;
                 for one in &settled {
                     out.show(&LandingLine::from(one))?;
                 }
@@ -989,7 +1051,7 @@ impl Factory {
                     return Ok(ExitCode::SUCCESS);
                 }
                 if settled.is_empty() {
-                    if args.until_empty && lane::nothing_on_its_way(setup.store, clock.now())? {
+                    if args.until_empty && of.is_quiet(setup.store, clock.now())? {
                         return Ok(ExitCode::SUCCESS);
                     }
                     clock.sleep(args.idle);
@@ -1006,8 +1068,7 @@ impl Factory {
 
 impl Factory {
     fn exe() -> anyhow::Result<String> {
-        let exe = std::env::current_exe().context("cannot find this executable's path")?;
-        Ok(exe.to_string_lossy().into_owned())
+        Ok(os::executable()?.to_string_lossy().into_owned())
     }
 
     fn up(
@@ -1061,15 +1122,19 @@ impl Factory {
             root: &root,
             env: self.passed_env(),
         };
-        let installed = os.install_service(&keeper.service(name.clone()))?;
-        os.start_service(&name, installed == os::Installed::Changed)?;
+        let build = os::Build::running()?;
+        let started =
+            crate::up::start_keeper(&os, &keeper.service(name.clone()), &opened.run, &build)?;
         let lingering = crate::up::lingering(&os);
         out.show(&crate::up::UpLine {
+            moves: !opened.new && !opened.run.on_build(&build),
             run: opened.run,
             new: opened.new,
             keeper: name.to_string(),
-            installed: crate::up::installed_name(installed),
+            installed: crate::up::installed_name(started.installed),
             lingering,
+            build,
+            unit_scopes: self.unit_scopes(),
         })?;
         Ok(ExitCode::SUCCESS)
     }
@@ -1093,6 +1158,13 @@ impl Factory {
         Ok(ExitCode::SUCCESS)
     }
 
+    fn unit_scopes(&self) -> Vec<String> {
+        self.scoped
+            .as_ref()
+            .map(lane::Scopes::unit_scope_names)
+            .unwrap_or_default()
+    }
+
     fn keep(&self, state_dir: &Path, out: Output) -> anyhow::Result<ExitCode> {
         let _held = lane::hold_keeper(state_dir)?;
         let root = crate::logging::main_checkout().context(
@@ -1104,18 +1176,10 @@ impl Factory {
         let mut store = open_store(state_dir, clock.now())?;
         let passed_env = self.passed_env();
         let state = state_dir.to_string_lossy().into_owned();
+        let scoped = self.scoped.is_some();
         let launch = |member: lane::Member, run: &tracker::Run| {
             let mut command = vec![exe.clone(), String::from("--state-dir"), state.clone()];
-            match member {
-                lane::Member::Lane(lane) => command.extend([
-                    String::from("lane"),
-                    String::from("--name"),
-                    tracker::lane_holder(lane),
-                    String::from("--run"),
-                    run.id.to_string(),
-                ]),
-                lane::Member::Lander => command.push(String::from("lander")),
-            }
+            command.extend(member_arguments(member, scoped, run));
             jobs::Request {
                 sandbox: None,
                 command,
@@ -1145,13 +1209,43 @@ impl Factory {
             };
             hook(&mut hand)
         };
-        let mut keeper = lane::Keeper::new(&mut store, &os, &clock, &launch);
+        let file_build = |file: &Path| os::Build::of_file(file);
+        let mut keeper = lane::Keeper::new(
+            &mut store,
+            &os,
+            &clock,
+            &launch,
+            os::Build::running()?,
+            &file_build,
+        )
+        .with_scopes(self.scoped.as_ref());
         let kept = crate::up::keep(&mut keeper, &mut run_on_down)?;
         tracing::info!(name: "keeper.ended", kept = ?kept, "keeper.ended");
-        Ok(match kept {
-            lane::Kept::Closed(_) => ExitCode::from(os::LOOK_AGAIN_EXIT),
-            _ => ExitCode::SUCCESS,
-        })
+        Ok(ExitCode::from(crate::up::keeper_exit(&kept)))
+    }
+}
+
+fn member_arguments(member: lane::Member, scoped: bool, run: &tracker::Run) -> Vec<String> {
+    match member {
+        lane::Member::Lane(lane) => vec![
+            String::from("lane"),
+            String::from("--name"),
+            tracker::lane_holder(lane),
+            String::from("--run"),
+            run.id.to_string(),
+        ],
+        lane::Member::Lander if scoped => vec![
+            String::from("lander"),
+            String::from("--scope"),
+            String::from(lane::SHARED_SCOPE),
+        ],
+        lane::Member::Lander => vec![String::from("lander")],
+        lane::Member::ScopeLander { scope, .. } => vec![
+            String::from("lander"),
+            String::from("--scope"),
+            scope,
+            String::from("--until-empty"),
+        ],
     }
 }
 
@@ -1266,7 +1360,113 @@ impl Render for SettledLine {
 
 #[cfg(test)]
 mod tests {
-    use super::Factory;
+    use super::{Factory, member_arguments};
+
+    #[test]
+    fn the_keeper_starts_the_one_lander_bare_the_shared_one_with_its_scope_and_a_unit_scopes_until_its_scope_is_empty()
+     {
+        let dir = tempfile::tempdir().unwrap();
+        let mut store =
+            store::Store::open(&dir.path().join("state.db"), uuid::Uuid::from_u128(1)).unwrap();
+        let run = tracker::Runs::new(&mut store)
+            .up(
+                &tracker::Up {
+                    lanes: Some(2),
+                    ..tracker::Up::default()
+                },
+                jiff::Timestamp::UNIX_EPOCH,
+            )
+            .unwrap()
+            .run;
+        let zelda = lane::Member::ScopeLander {
+            seat: tracker::SCOPE_SEATS_FROM,
+            scope: String::from("zelda"),
+        };
+        for (member, scoped, arguments) in [
+            (lane::Member::Lander, false, vec!["lander"]),
+            (
+                lane::Member::Lander,
+                true,
+                vec!["lander", "--scope", "shared"],
+            ),
+            (
+                zelda,
+                true,
+                vec!["lander", "--scope", "zelda", "--until-empty"],
+            ),
+            (
+                lane::Member::Lane(2),
+                true,
+                vec!["lane", "--name", "lane-2", "--run", "1"],
+            ),
+        ] {
+            assert_eq!(member_arguments(member, scoped, &run), arguments);
+        }
+    }
+
+    fn shared_only(_: &tracker::Unit) -> String {
+        String::from(lane::SHARED_SCOPE)
+    }
+
+    #[test]
+    fn scopes_without_scope_of_or_scope_of_without_scopes_refuse_to_start_and_name_the_fix() {
+        let shared = || lane::Scope::shared(["src/**"]).unwrap();
+        let refused = Factory::new("f")
+            .scope(shared())
+            .checked_scopes()
+            .unwrap_err();
+        assert!(refused.contains("add .scope_of(fn)"), "{refused}");
+        let refused = Factory::new("f")
+            .scope_of(shared_only)
+            .checked_scopes()
+            .unwrap_err();
+        assert!(
+            refused.contains("add .scope(Scope::shared(patterns))"),
+            "{refused}"
+        );
+        let refused = Factory::new("f")
+            .scope(lane::Scope::new("zelda", ["fighters/zelda/**"]).unwrap())
+            .scope_of(shared_only)
+            .checked_scopes()
+            .unwrap_err();
+        assert!(refused.contains("none named \"shared\""), "{refused}");
+        assert!(Factory::new("f").checked_scopes().unwrap().is_none());
+        let scoped = Factory::new("f")
+            .scope(shared())
+            .scope_of(shared_only)
+            .checked_scopes()
+            .unwrap()
+            .unwrap();
+        assert_eq!(scoped.names(), [lane::SHARED_SCOPE]);
+    }
+
+    #[test]
+    fn an_owners_session_whose_unit_another_build_handed_back_hears_why_at_its_next_call() {
+        let stop = || lane::Stop::FromAnotherBuild {
+            seq: 1,
+            began_by: format!("build {}", os::Build::of(b"before")),
+            build: os::Build::of(b"after"),
+            journal: String::from("session {}"),
+            program: String::from("session {\"prompt\":\"new\"}"),
+        };
+        let settled = lane::Settled {
+            unit: tracker::UnitId(4),
+            attempt: 2,
+            settle: lane::settle_of(&Err(stop())),
+            ended: Err(stop()),
+            wrote: Ok(None),
+        };
+        let line = crate::output::Render::human(&super::SettledLine::from(&settled));
+        assert_eq!(
+            line,
+            format!("unit 4 at attempt 2: from_another_build: {}", stop())
+        );
+        assert!(line.contains("handed back without counting"), "{line}");
+        assert!(
+            line.contains(&os::Build::of(b"after").to_string()),
+            "{line}"
+        );
+    }
 
     #[test]
     fn a_factorys_env_reaches_its_jobs_beside_path_and_home() {

@@ -162,6 +162,27 @@ pub fn systemd() -> os::Systemd {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct KeeperStarted {
+    pub installed: Installed,
+    pub restarted: bool,
+}
+
+pub fn start_keeper(
+    os: &dyn Os,
+    service: &Service,
+    run: &Run,
+    build: &os::Build,
+) -> anyhow::Result<KeeperStarted> {
+    let installed = os.install_service(service)?;
+    let restarted = installed == Installed::Changed || !run.on_build(build);
+    os.start_service(&service.name, restarted)?;
+    Ok(KeeperStarted {
+        installed,
+        restarted,
+    })
+}
+
 #[derive(Debug, Serialize)]
 pub struct UpLine {
     pub run: Run,
@@ -169,17 +190,28 @@ pub struct UpLine {
     pub keeper: String,
     pub installed: &'static str,
     pub lingering: Option<bool>,
+    pub build: os::Build,
+    pub moves: bool,
+    pub unit_scopes: Vec<String>,
 }
 
 impl Render for UpLine {
     fn human(&self) -> String {
         let mut text = format!(
-            "{} run {}: {}, kept by {}",
+            "{} run {}: {}, kept by {} on build {}",
             if self.new { "opened" } else { "changed" },
             self.run.id,
-            describe(&self.run),
-            self.keeper
+            describe(&self.run, &self.unit_scopes),
+            self.keeper,
+            self.build
         );
+        if self.moves {
+            text.push_str(&format!(
+                "\nthe keeper starts again on build {} and moves the lanes and lander onto it from {}; sessions keep running",
+                self.build,
+                shown_build(self.run.build.as_ref().map(|run| &run.build))
+            ));
+        }
         if self.lingering == Some(false) {
             text.push_str("\nwarning: lingering is off for this user, so after a reboot nothing starts until you log in: loginctl enable-linger turns it on");
         }
@@ -187,7 +219,14 @@ impl Render for UpLine {
     }
 }
 
-pub(crate) fn describe(run: &Run) -> String {
+fn shown_build(build: Option<&os::Build>) -> String {
+    build.map_or_else(
+        || String::from("a build from before runs named theirs"),
+        |build| format!("build {build}"),
+    )
+}
+
+pub(crate) fn describe(run: &Run, unit_scopes: &[String]) -> String {
     let lanes = match run.lanes {
         1 => String::from("1 lane"),
         n => format!("{n} lanes"),
@@ -210,7 +249,15 @@ pub(crate) fn describe(run: &Run) -> String {
     } else {
         format!(", only {}", run.only.join(", "))
     };
-    format!("{lanes} and a lander {until} (grace {:#}){only}", run.grace)
+    let landers = if unit_scopes.is_empty() {
+        String::from(" and a lander")
+    } else {
+        format!(
+            ", the shared lander and the lander of each scope with something to land ({})",
+            unit_scopes.join(", ")
+        )
+    };
+    format!("{lanes}{landers} {until} (grace {:#}){only}", run.grace)
 }
 
 fn kinds_in_words(run: &Run) -> Option<String> {
@@ -275,6 +322,13 @@ impl Render for DownLine {
     }
 }
 
+pub fn keeper_exit(kept: &Kept) -> u8 {
+    match kept {
+        Kept::Closed(_) | Kept::AnotherBuildInstalled { .. } => os::LOOK_AGAIN_EXIT,
+        Kept::NoRun | Kept::Keeping(_) => 0,
+    }
+}
+
 pub fn keep(
     keeper: &mut Keeper<'_>,
     on_down: &mut dyn FnMut() -> Result<(), String>,
@@ -288,5 +342,93 @@ pub fn keep(
             }
         }
         keeper.clock().sleep(KEEP_EVERY);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::Path;
+
+    use os::{Call, Installed, Scripted};
+    use tracker::{RunId, Runs, Up};
+
+    use super::{KeeperService, KeeperStarted, Kept, keeper_exit, keeper_name, start_keeper};
+
+    fn restarts(os: &Scripted) -> Vec<bool> {
+        os.calls()
+            .into_iter()
+            .filter_map(|call| match call {
+                Call::StartService { restart, .. } => Some(restart),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn up_from_another_build_than_the_runs_restarts_the_keeper_and_from_the_runs_build_does_not() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut store =
+            store::Store::open(&dir.path().join("state.db"), uuid::Uuid::from_u128(1)).unwrap();
+        let at = jiff::Timestamp::from_second(1_800_000_000).unwrap();
+        let (first, next) = (os::Build::of(b"first"), os::Build::of(b"next"));
+        let run = Runs::new(&mut store)
+            .up(
+                &Up {
+                    lanes: Some(1),
+                    ..Up::default()
+                },
+                at,
+            )
+            .unwrap()
+            .run;
+        let os = Scripted::new();
+        let service = KeeperService {
+            factory: "toy",
+            exe: "/bin/toy",
+            state_dir: Path::new("/state"),
+            root: Path::new("/repo"),
+            env: Default::default(),
+        }
+        .service(keeper_name(&store).unwrap());
+        assert_eq!(
+            start_keeper(&os, &service, &run, &first).unwrap(),
+            KeeperStarted {
+                installed: Installed::New,
+                restarted: true
+            },
+            "a run no keeper has named a build for is moved by the keeper up starts"
+        );
+        let run = Runs::new(&mut store)
+            .move_to_build(&run, &first, || at)
+            .unwrap();
+        assert_eq!(
+            start_keeper(&os, &service, &run, &first).unwrap(),
+            KeeperStarted {
+                installed: Installed::Unchanged,
+                restarted: false
+            },
+            "up from the run's build restarts nothing"
+        );
+        assert_eq!(
+            start_keeper(&os, &service, &run, &next).unwrap(),
+            KeeperStarted {
+                installed: Installed::Unchanged,
+                restarted: true
+            },
+            "up from another build restarts the keeper though its unit is unchanged"
+        );
+        assert_eq!(restarts(&os), [true, false, true]);
+    }
+
+    #[test]
+    fn a_keeper_that_finds_another_build_installed_ends_with_75_so_its_unit_starts_it_again() {
+        let installed = Kept::AnotherBuildInstalled {
+            run: RunId(1),
+            file: std::path::PathBuf::from("/bin/toy"),
+            installed: os::Build::of(b"next"),
+        };
+        assert_eq!(keeper_exit(&installed), os::LOOK_AGAIN_EXIT);
+        assert_eq!(keeper_exit(&Kept::Closed(RunId(1))), os::LOOK_AGAIN_EXIT);
+        assert_eq!(keeper_exit(&Kept::NoRun), 0);
     }
 }

@@ -86,6 +86,10 @@ The session's Claude Code starts `<factory> mcp`, which reads the same variables
 
 The work is rebased onto the remote branch, the landing checks run on that exact commit, and the commit is pushed to the remote branch. The remote refuses a push that is not a fast-forward, so a tree nobody checked cannot land even when something else moved the branch in between: the round is run again. Moving a local `main` instead would leave the owner's own checkout showing files it no longer has. With one lane this needs no lock. A second lane needs one, so the expensive check runs once per landing.
 
+## After a lost push, the checks run again only when the rebase brought in a file they read
+
+A landing's first rebase runs its checks. A lost push is rebased again, recording the files that came in. With scopes, only other unit scopes' files that no landing check names in its reads are known unread: a unit landing whose rebase brought in only those pushes without rerunning. One with no checks counts its first rebase too, rather than being put back whenever the branch moved. Anything else, shared code pushed by hand included, reruns them, as always in the shared lander and a factory with no scopes. Rerunning every time would make unit landers side by side pay for each other. The cost: a landed commit with no check row; the log names where they passed.
+
 ## A lane stops only by being killed
 
 There is no graceful shutdown to get wrong. Sessions and checks are jobs of their own, so they keep running while the lane is down, and a lane that starts again replays its claim from the journal and picks them up. The recovery path is the ordinary path, run on every restart and by the crash tests at every step.
@@ -134,9 +138,9 @@ Chosen by the owner. A refused or recalled candidate was checked work, so the ne
 
 In GBAA's first batch two sessions handed back with the code written, and the next attempts started from nothing, because the harness removed their work trees. A session that ends any way but done has its tree committed to the unit's branch, as does a tree that tidy or a new attempt removes after its claim ended, once no job of that attempt runs in it. The next attempt starts from that branch when there is no earlier candidate, and `cx.previous_attempt` tells the program how the last one ended. The cost: the landed history keeps those commits.
 
-## A lander is its own process, one per branch
+## A lander is its own process, one per branch and scope
 
-`<factory> lander` runs beside the lanes and holds a file lock named after the branch it lands on, as a lane holds one named after itself. A second lander on the same branch would race the first for the push and run each landing check twice, which is what the lander exists to stop. Being its own process, it is killed and restarted like a lane and resumes the landing it was in.
+`<factory> lander` runs beside the lanes and holds a file lock named after the branch it lands on, and in a factory with scopes after its `--scope` too, as a lane holds one named after itself. A second lander on the same branch would race the first for the push and run each landing check twice, which is what the lander exists to stop. Being its own process, it is killed and restarted like a lane and resumes the landing it was in.
 
 ## What a unit may change is checked at the gate, from where it meets the remote
 
@@ -670,6 +674,42 @@ Chosen by the owner. A session's tools fenced it by its claim, so one run while 
 
 A launch waiting for memory or a slot, and a lane paused for usage, lived only in the lane's loop and the log, where status and news cannot see. Each is a row opened once and ended once, as a run is, so it needs no machine. A lane ends its own rows when it stops and any left open when it starts, and the keeper ends a dead lane's, so status shows no wait of a lane the keeper knows is gone. An owner's session writes none: its server can be killed with no keeper to end the row. A pause whose end moves is a new row, and news tells each pause once, from its start.
 
+## Scopes are the factory's, and the harness never guesses one
+
+A scope is a name, the files its units may change and the checks that cover them, and one is `shared`. In one factory scopes follow folders; in another, crates and what depends on them. So the factory defines them and names each unit's with `scope_of`, and wf only asks. A name no scope has stops the unit and lists the scopes, rather than falling back to `shared`: a guessed scope would land under checks nobody chose. A factory that defines none has one scope and works as before, so the journals of its running units replay.
+
+## What a scope may change is refused at hand-off, not only at the gate
+
+A scope's promise is that its landing reads only its own files and shared code, so other scopes' landers can skip their checks. A program's gate can hold `cx.scope_gate()`, so the session hears in the same attempt, but a gate is the program's to leave out. So `cx.hand_off` itself checks what changed, as a journaled step, before it records the candidate, and a change outside is handed back saying it belongs in a unit of the shared scope. Under a claim in such a factory, `cx.land` and `cx.land_by_pull_request` are refused, since landing there would skip the check.
+
+## The branch is shared through a first-come queue of tickets, not a bare read/write lock
+
+Unit scopes' landers may land side by side, and the shared lander lands alone. A read/write lock on a file would hold that, but it keeps no order: unit landings that overlap could keep the shared lander waiting forever, and a steady stream of shared landings could do the same to the units. So each lander asks for a ticket, and tickets go in the order asked: a unit scope's once no ticket alone is ahead of it, one alone once nothing is ahead of it. A ticket that arrives behind one alone waits for it, so neither side starves the other.
+
+## A ticket has no state of its own and is cleared through its lander's lock file
+
+Whether a ticket may go is read from the order alone, and once true it stays true until the ticket is removed, so a column saying so would be a second copy that could disagree. A file lock lets go when its process dies, and a row does not. So a ticket whose lander's lock file is free belongs to a dead lander and is removed by whoever waits behind it, and a lander that starts removes its own, left by an earlier life that was killed or could not give it back, since none of its landings is under way yet.
+
+## The shared lander takes candidates whose scope the factory no longer names
+
+A candidate records the scope it was checked under, and a factory may rename or drop a scope while candidates of it wait. No lander would take them, and they would wait forever. So the shared lander takes candidates of the shared scope, those with no scope, and those whose scope the factory no longer names, and lands them under its checks, which are every scope's. Refusing them would throw away work that passed its checks, for a change the owner made.
+
+## Each scope has its own lander, and a landing holds its turn from its first rebase to its end
+
+One lander for every scope would land them one at a time, and a unit's landing would wait behind checks it does not need. So each scope's lander takes only its own candidates and runs its scope's checks, then those the program handed off; the shared lander runs every scope's. A landing asks for its turn when it reaches `cx.land` and gives it back however the landing ends, so a review before landing does not hold the branch. A program landing under its claim asks for none: a factory with no scopes has nobody to share the branch with.
+
+## A landing's machine state is kept in memory and walked again on restart
+
+A landing's state changes only through the landing machine, logged with each move. A column would be a second copy of what the journal already holds: every rebase, check and push is a step. So a lander that starts again walks the machine from `taken`, asks for its turn anew, and the journal replays the steps it took, landing where it was.
+
+## A unit scope's lander runs only while its scope has work
+
+A factory with one scope per character would keep dozens of landers polling an empty queue all night. So the keeper starts a unit scope's lander only while its scope has a candidate on its way to the branch, with `--until-empty`, and the lander exits once its scope is quiet. An exit with nothing left is not a death, so it never counts toward leaving a lander down. The shared lander is kept as the one lander always was. What it costs: a scope's first landing waits up to one look of the keeper, a couple of seconds, for its lander to start.
+
+## A unit's change to shared code becomes a child in the shared scope, and the unit rebases onto it
+
+Chosen by the owner. A unit's candidate never carries shared code: its lander runs only its own scope's checks, on code every scope reads. The shared part becomes a child in the shared scope, landed under every scope's checks, and the unit waits on it. The toy files it when its gate refuses only files under the shared patterns, not on `submit --outcome needs`, which asks the owner. Once the child lands, the unit's next session rebases onto the tip, as after a conflict: no harness step brings a claimed tree to the tip, and the rebase drops the shared part the tip already holds.
+
 ## A check that names what it reads is keyed by those files, and runs in a tree that holds only them
 
 Factories that cached their own checks went stale whenever a step read something its key missed. So the step sees only what it declares, in a tree made fresh for each run outside the unit's work tree, and an undeclared read fails on the first run instead of going stale later. The key covers the command, the selected files and the environment, so a commit alone gives it. Files get their blobs' own bytes, because the checkout's attributes and filters are not in the key. The job keeps a digest of its environment, so a resumed step keys what really ran, its builds included, and the store holds no value. Cost: a factory widens `reads` by those failures.
@@ -730,6 +770,46 @@ Before each `tools/call` the server asks the store whether it moved, and if so r
 
 `run()` removed the unit's work tree whenever the claim was not lost, even when the release or finish failed to write and the unit was still claimed, so a session still working in the tree lost it. The lander did the same with a landing's trees and refs while the candidate was still landing, and the landing that resumes it works in them. Both now remove only once the settle is written, whatever the store error was; tidy finds a tree left this way once the claim lapses.
 
+## A build is the hash of the running image
+
+A step row names the build that began it, so a replay can tell the program's fault from a program that changed. The build is the SHA-256 of the file behind `/proc/self/exe`, which is the image that runs even after the file at its path was replaced; without `/proc`, the executable's path read once. It covers the harness, the factory's own code and every dependency, and an identical rebuild is the same build. A keeper, lane, lander, owner's server, `up` and `status` work it out once; a session's server never does. It is shown by its first 12 digits. A row from before builds were named counts as another build.
+
+## A step's input is compared for equality, and a new field is left out at its default
+
+Within a build and across builds alike. A subset rule, letting a newer build ask for keys the journal lacks, was dropped: with `skip_serializing_if` an absent key means "the default", so it could not tell an added field from a changed value. A new field left out at its default keeps the journaled JSON byte for byte, so an attempt in flight replays; a program that sets it is handed back. Tests pin the long steps' input (session, review, check, job or run) and a wait's: every lane's resume reads a waiting row before any replay, so one it cannot read stops resume until it is readable. Other changed inputs hand back the attempts at that step.
+
+## What another build cannot replay is handed back, not escalated
+
+A unit that waits meets many builds before it resumes. A row from another build whose kind differs, whose input does not match, or whose result this build cannot read ends the run with `Stop::FromAnotherBuild`, whatever the program does with it. At the settle the attempt is marked not counted, naming the build that handed it back, and the unit released; a landing is put back uncounted and its next take starts a fresh run of steps. The costs: an attempt handed back runs its session again from the kept work; a build that changes a step every program takes hands back every unit in flight or waiting at once; an edited prompt is a changed input.
+
+## A build that meets a unit it handed back escalates it
+
+With one build in charge a hand-back cannot repeat: the next attempt's rows are that build's. With lanes on two builds it can, for ever, a session each round. So a build about to hand back an attempt whose previous attempt it handed back itself escalates instead, naming both builds: another build wrote the newer attempt, which only a mixed fleet does. Two rollouts in a row hand back through different builds and are left alone. A landing cannot bounce: one lander holds a branch, a put-back's next landing is that lander's own rows, and it never replays a lane's.
+
+## A run that stops ends every job of its attempt before its tree goes
+
+`run()` stopped only jobs a program or session started, not the job of a step in flight, so a diverged session went on in a tree being committed and removed. Now a run ending in a stop other than a wait stops every job tagged with its attempt and waits; the lander does so before clearing a landing's trees and before a fresh take lands in that tree. A job that will not end changes nothing about the settle and leaves the tree; a released unit's next attempt may take that tree while the job still runs, a known gap. A run that ends with an outcome stops only started jobs: a handed-off attempt's tag is the lander's too.
+
+## A run names the build in charge, and its keeper writes it
+
+Every start of the fleet goes through the keeper. So a keeper that finds another build on its run, or none, writes its own and the time (`run.build`, `run.build_at`), stops each lane and lander launched before then, and starts each again. A stop is not a death, and quick deaths count from the later of the last `up` and the move. The lane that comes back holds the same name and replays what the old one held, so sessions run on. A run from before this names no build, so its first keeper moves everything once. The cost: a keeper started again after an install, by a crash, reboot or lane death, moves the fleet without `up`.
+
+## `up` restarts the keeper when its build is not the run's
+
+Installing a build replaces the file at the path the keeper's unit names, so the unit's text does not change, and restarting only on changed text left the keeper on its old build. `up` compares its own build with the run's and restarts the keeper when they differ; from the run's build it restarts nothing. The cost: a new build whose lanes die at start is left down after two deaths, as any lane is, and the sessions run on to their limits, watched by nobody.
+
+## A keeper never starts a member from another build than its own
+
+Before starting a lane or the lander the keeper hashes the file it would start. If that is not its build, another file was installed and no `up` followed, and starting it would put two builds to work on one store. The keeper ends with 75 instead; the one systemd starts in its place is the installed build, and moves the fleet. So a lane that dies after an install moves the fleet. A file installed between the hash and the start runs unhashed, until the next start or `up` corrects it. A file it cannot read leaves that member down, saying why, and the round goes on. Lanes started by hand are the owner's to keep on one build.
+
+## The executable's path is read once, at the process's start
+
+On Linux, `current_exe()` after the file was replaced ends in ` (deleted)`, and an owner's session server asked at each take, so a take after an install named a `submit` that was gone. `os::executable()` reads the path once, as a command begins, and clippy refuses `current_exe` anywhere else.
+
+## Status leads with a run on another build than the installed one
+
+Between an install and the keeper moving the fleet, lanes and lander run the build before, which nothing else shows. `status` compares its own build, the installed one, with the run's, and leads with it, as with what needs the owner. A run that names no build is about to get one from its keeper, so it gets no line, and neither does a status that cannot read its own build.
+
 ## A build's key is a check's key and its `keeps`, under an encoding tag of its own
 
 A build is keyed like a keyed check so a commit alone gives its key and no output bytes enter it: an exporter that writes different bytes each run cannot make anything after it run again. `keeps` is in the key because two builds of one command that keep different files are different entries. The tag differs so a build's key never equals a check's and a pass is never read as an entry. The names and keys of used builds join as one more field, left out when empty, so adding them moves no key that exists.
@@ -740,7 +820,7 @@ Two lanes must not both claim a key, and a claim is a test and a write that one 
 
 ## A step waits for another's build as a lane waits for room, and a builder is lost only when its step cannot come back
 
-A lane that wants a key being built polls, renewing its claim, stops on a recall or a lost claim, and never stops the builder's job. The builder is lost once its job has ended or never started and its step cannot resume: it has a result, or its attempt is no longer claimed, waiting or landing. A builder whose lane died is waited for until its lease lapses, because its replay publishes or fails; the waiter runs the lanes' expiry, since nothing else would. A landing has no lease, so the lander's build is waited for until the lander is back. A builder that returns to a key taken over has lost its claim.
+A lane that wants a key being built polls, renewing its claim, stops on a recall or a lost claim, and never stops the builder's job. The builder is lost once its job has ended or never started and its step cannot resume: it has a result, or its attempt is no longer claimed, waiting or landing. A builder whose lane died is waited for until its lease lapses, because its replay publishes or fails; the waiter runs the lanes' expiry, since nothing else would. A landing has no lease, so a landing's build is waited for until its scope's lander is back. A builder that returns to a key taken over has lost its claim.
 
 ## A build keeps copies, read-only, of what it wrote inside its tree
 
@@ -768,7 +848,7 @@ A program places a base commit's outputs so a session starts warm, without build
 
 ## A session's `run_check` builds what its check uses and publishes it, with the session's step as builder
 
-A key is of content, so a build from uncommitted files is the gate's build once committed, saving the gate a run. The session's step claims the key as a lane's step would, so one builder per key holds between them; its job is found by a tag naming the key. A call whose budget ends mid-build answers as for a running check, and the next attaches. Whoever first sees the job ended, the session or a lane waiting on it, publishes its tree under the key's lock; a session that moves to other files first lets go of a key it no longer wants. Cost: a lane can wait out a session's step whose job never started.
+A key is of content, so a build from uncommitted files is the gate's build once committed. The session's step claims the key as a lane's step would, so one builder per key holds between them; its job, found by a tag naming the key, stops with its attempt's other jobs. A call whose budget ends mid-build answers as for a running check, and the next attaches. Whoever first sees the job ended, the session or a lane waiting on it, publishes its tree under the key's lock; a session that moves to other files first lets go of a key it no longer wants. Cost: a lane can wait out a session's step whose job never started.
 
 ## An entry is put together only from a tree still marked as made for the run that built it
 

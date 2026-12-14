@@ -701,3 +701,52 @@ fn a_t3_thread_with_no_store_to_read_leaves_a_warning_and_its_unit_lands() {
     let tools: Value = serde_json::from_slice(&tools.stdout).unwrap();
     assert_eq!(tools["kinds"], json!([]), "{tools}");
 }
+
+#[test]
+fn an_owners_session_whose_unit_another_build_began_hears_at_its_next_take_that_it_was_handed_back_uncounted()
+ {
+    let factory = Factory::new();
+    let id = factory.add_notes();
+    let tree = factory.session_checkout("session");
+    let mut mcp = mcp_in(&tree, Some(SESSION));
+    let asked = mcp.answered("take", json!({"unit": id, "wait_seconds": 60}));
+    assert!(asked.contains("Write the word done"), "{asked}");
+    mcp.kill();
+    let db = rusqlite::Connection::open(factory.root.join(".wf").join("state.db")).unwrap();
+    let older = "0".repeat(64);
+    db.execute_batch("DROP TRIGGER effect_keeps_its_build;")
+        .unwrap();
+    let changed = db
+        .execute(
+            "UPDATE effect SET build = ?1, input = json_set(input, '$.prompt', 'what an older build asked') WHERE kind = 'session'",
+            [&older],
+        )
+        .unwrap();
+    assert_eq!(changed, 1);
+    drop(db);
+    let mut mcp = mcp_in(&tree, Some(SESSION));
+    let picked_up = mcp.answered("take", json!({"wait_seconds": 60}));
+    assert!(
+        picked_up.contains(&format!("unit {id} at attempt 1: from_another_build")),
+        "{picked_up}"
+    );
+    assert!(
+        picked_up.contains(&format!("was begun by build {}", &older[..12])),
+        "{picked_up}"
+    );
+    assert!(
+        picked_up.contains("handed back without counting"),
+        "{picked_up}"
+    );
+    assert!(
+        picked_up.contains("This session holds no unit now"),
+        "{picked_up}"
+    );
+    assert_eq!(factory.unit(id)["state"], "queued");
+    let not_counted = factory.not_counted(id);
+    assert_eq!(not_counted.len(), 1, "{not_counted:?}");
+    assert!(
+        not_counted[0].1.contains("what an older build asked"),
+        "{not_counted:?}"
+    );
+}

@@ -60,7 +60,7 @@ fn land_with(
         holder: String::from(lane::LANDER_HOLDER),
         ..setup.settings
     });
-    lane::land_queue(&mut setup, lane::serial, mode).unwrap()
+    lane::land_queue(&mut setup, lane::serial, &lane::LanderOf::Branch, mode).unwrap()
 }
 
 fn land(harness: &Harness, mode: Mode) -> Vec<LanderSettled> {
@@ -294,9 +294,15 @@ fn the_lander_resumes_a_unit_already_landing_before_taking_a_waiting_one() {
         let mut store = harness.store();
         let mut tracker = Tracker::new(&mut store);
         let now = harness.clock.now();
-        let taken = tracker.take(now, None).unwrap().unwrap();
+        let taken = tracker
+            .take(now, None, &tracker::LanderTakes::Every)
+            .unwrap()
+            .unwrap();
         assert_eq!(taken.unit.id, first);
-        tracker.take(now, None).unwrap().unwrap();
+        tracker
+            .take(now, None, &tracker::LanderTakes::Every)
+            .unwrap()
+            .unwrap();
         tracker
             .put_back(first, taken.candidate.id, &serde_json::json!({}), "", now)
             .unwrap();
@@ -345,13 +351,14 @@ fn a_lanes_tidy_leaves_the_landers_running_check_and_work_tree_alone() {
                 worker: &worker,
                 repo: lane::Repo::new(&root),
                 state_dir: state_dir.clone(),
-                settings: Settings::new("other-lane", Vec::new()),
+                settings: Settings::new("other-lane", Vec::new(), support::first_build()),
                 passed_env: Default::default(),
                 prepare: None,
                 watched: lane::Watched::default(),
                 between_polls: None,
                 kind: None,
                 taken_by: None,
+                scopes: None,
             };
             tidied.lock().unwrap().push(lane::tidy(&mut setup).unwrap());
             busy.store(false, Ordering::SeqCst);
@@ -404,15 +411,23 @@ fn a_lane_facing_a_full_queue_waits_until_the_lander_makes_room() {
                 worker: &worker,
                 repo: lane::Repo::new(&root),
                 state_dir: state_dir.clone(),
-                settings: Settings::new(lane::LANDER_HOLDER, Vec::new()),
+                settings: Settings::new(lane::LANDER_HOLDER, Vec::new(), support::first_build()),
                 passed_env: Default::default(),
                 prepare: None,
                 watched: lane::Watched::default(),
                 between_polls: None,
                 kind: None,
                 taken_by: None,
+                scopes: None,
             };
-            for one in lane::land_queue(&mut setup, lane::serial, Mode::Once).unwrap() {
+            for one in lane::land_queue(
+                &mut setup,
+                lane::serial,
+                &lane::LanderOf::Branch,
+                Mode::Once,
+            )
+            .unwrap()
+            {
                 landed.lock().unwrap().push(one.unit);
             }
             busy.store(false, Ordering::SeqCst);
@@ -442,7 +457,13 @@ fn land_on(harness: &Harness, clock: &dyn Clock) -> Vec<LanderSettled> {
     let mut store = harness.store();
     let mut setup = harness.setup_on(&mut store, &harness.worker, clock);
     setup.settings.holder = String::from(lane::LANDER_HOLDER);
-    lane::land_queue(&mut setup, lane::serial, Mode::Once).unwrap()
+    lane::land_queue(
+        &mut setup,
+        lane::serial,
+        &lane::LanderOf::Branch,
+        Mode::Once,
+    )
+    .unwrap()
 }
 
 fn push_row(harness: &Harness) -> Option<bool> {
@@ -773,14 +794,20 @@ fn tidy_deletes_the_refs_and_branches_of_finished_units_and_keeps_a_parked_ones_
 #[test]
 fn one_lander_runs_per_branch() {
     let dir = tempfile::tempdir().unwrap();
-    let held = lane::hold_lander(dir.path(), "release/1.0").unwrap();
-    let refused = lane::hold_lander(dir.path(), "release/1.0").unwrap_err();
+    let held = lane::hold_lander(dir.path(), "release/1.0", None).unwrap();
+    let refused = lane::hold_lander(dir.path(), "release/1.0", None).unwrap_err();
     assert_eq!(
         refused.to_string(),
         "a lander for branch release/1.0 is already running here"
     );
-    let other = lane::hold_lander(dir.path(), "main").unwrap();
+    let other = lane::hold_lander(dir.path(), "main", None).unwrap();
     assert!(lane::hold_name(dir.path(), "main").is_ok());
+    assert!(
+        dir.path()
+            .join(lane::LANDERS_DIR)
+            .join("release%2F1.0.lock")
+            .exists()
+    );
     drop((held, other));
 }
 
@@ -1003,7 +1030,13 @@ fn land_after_review(harness: &Harness) -> Vec<LanderSettled> {
     let mut store = harness.store();
     let mut setup = harness.setup(&mut store, &harness.worker);
     setup.settings.holder = String::from(lane::LANDER_HOLDER);
-    lane::land_queue(&mut setup, reviews_then_lands, Mode::Once).unwrap()
+    lane::land_queue(
+        &mut setup,
+        reviews_then_lands,
+        &lane::LanderOf::Branch,
+        Mode::Once,
+    )
+    .unwrap()
 }
 
 #[test]

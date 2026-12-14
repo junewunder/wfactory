@@ -39,7 +39,7 @@ pub enum FactoryCommand {
     Lane(LaneArgs),
     #[command(
         about = "Land what the lanes hand off: resume a landing in flight, then take the oldest candidate, rebase it, run its landing checks and push it",
-        after_help = "Run it inside the factory's git checkout, beside the lanes. One lander runs per branch. It stops only when killed, or with --once or --until-empty; started again it picks up the landing it was in. Prints one line per candidate it settles."
+        after_help = "Run it inside the factory's git checkout, beside the lanes. One lander runs per branch, or in a factory with scopes one per branch and scope, and a landing waits its turn on the branch: a unit scope's beside other unit scopes', the shared scope's alone. It stops only when killed, or with --once or --until-empty; started again it picks up the landing it was in. Prints one line per candidate it settles."
     )]
     Lander(LanderArgs),
     #[command(
@@ -53,8 +53,8 @@ pub enum FactoryCommand {
     )]
     Schedule(ScheduleCommand),
     #[command(
-        about = "Start a run: lanes and a lander kept running by a service of their own until a stop time",
-        after_help = "Opens the run and starts the factory's keeper, a user service that starts lane-1 to lane-N and the lander, starts again any that die, and comes back after a reboot. A lane that dies twice within ten minutes of starting is left down, and status says why. Lanes stop claiming at the stop time, and claim no unit they are not expected to finish by it. Sessions still running then get the grace period, after which the keeper stops them: their work is kept on the unit's branch and the attempt does not count. On a run already open, up changes its lanes, stop time, labels or grace in place, keeps what it is not given, and brings back lanes left down. Once the open run's stop time has passed, as after down, up takes it back: the stop time goes and the grace is 20m again, unless --until or --grace says otherwise. Run it inside the factory's git checkout."
+        about = "Start a run, or move it onto the installed build: lanes and a lander kept running by a service of their own until a stop time",
+        after_help = "Opens the run and starts the factory's keeper, a user service that starts lane-1 to lane-N and the lander, starts again any that die, and comes back after a reboot. A lane that dies twice within ten minutes of starting is left down, and status says why. Lanes stop claiming at the stop time, and claim no unit they are not expected to finish by it. Sessions still running then get the grace period, after which the keeper stops them: their work is kept on the unit's branch and the attempt does not count. On a run already open, up changes its lanes, stop time, labels or grace in place, keeps what it is not given, and brings back lanes left down. Once the open run's stop time has passed, as after down, up takes it back: the stop time goes and the grace is 20m again, unless --until or --grace says otherwise. Run from a newly installed build, up moves the fleet onto it: the keeper starts again on that build, and stops and starts each lane and the lander from it; sessions keep running, and the lane that comes back picks its sessions up. From the run's own build it restarts nothing. Run it inside the factory's git checkout."
     )]
     Up(UpArgs),
     #[command(
@@ -234,6 +234,11 @@ pub struct LanderArgs {
     pub until_empty: bool,
     #[arg(long, default_value = "5s", value_parser = parse_duration, help = "How long to wait before looking again when nothing waits to land, such as 5s or 1m")]
     pub idle: SignedDuration,
+    #[arg(
+        long,
+        help = "The scope this lander lands, in a factory with scopes, which needs one lander per scope; a factory without scopes refuses it"
+    )]
+    pub scope: Option<String>,
 }
 
 #[derive(Debug, Args)]
@@ -1065,6 +1070,11 @@ mod tests {
             })
         ));
         assert!(Cli::try_parse_from(["wf", "lander"]).is_err());
+        let scoped = FactoryCli::try_parse_from(["toy", "lander", "--scope", "zelda"]).unwrap();
+        assert!(matches!(
+            scoped.command,
+            FactoryCommand::Lander(super::LanderArgs { scope: Some(ref scope), .. }) if scope == "zelda"
+        ));
     }
 
     #[test]

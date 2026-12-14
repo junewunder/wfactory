@@ -20,12 +20,14 @@ mod keeper;
 mod keyed;
 mod land;
 mod lander;
+mod lander_of;
 mod measure;
 mod old_spelling;
 mod owner;
 mod pull_request;
 mod review;
 mod run;
+mod scope;
 mod script;
 mod session;
 mod session_build;
@@ -92,9 +94,10 @@ pub use crate::issues::{
     Assignee, GITHUB_KEY_PREFIX, ISSUE_COMMAND_LIMIT, ISSUE_FIELDS, ISSUE_LIST_LIMIT, Issue,
     IssueLabel, IssueRef, Issues, issue_in_output, issue_key, parse_issue,
 };
+pub use crate::journal::BUILD_NOT_NAMED;
 pub use crate::keeper::{
-    DIES_FAST_WITHIN, FAST_DEATHS_TO_LEAVE_DOWN, KEEPER_ACTOR, Keeper, Kept, LANDER_SEAT, Launch,
-    Member, MemberTag, STOPPED_AT_STOP_TIME,
+    DIES_FAST_WITHIN, FAST_DEATHS_TO_LEAVE_DOWN, FileBuild, KEEPER_ACTOR, Keeper, Kept,
+    LANDER_SEAT, Launch, Member, MemberTag, STOPPED_AT_STOP_TIME, unit_scopes_to_land,
 };
 pub use crate::keyed::{
     BUILD_KEY_ENCODING, HOME_PREFIX, KEY_ENCODING, KEYED_DIR, KEYED_TREE, Keyed, TREE_MADE_FOR,
@@ -104,6 +107,7 @@ pub use crate::lander::{
     Desk, Entry, LANDER_HOLDER, Lander, LanderSettled, Landing, land_queue, nothing_on_its_way,
     nothing_to_land, serial,
 };
+pub use crate::lander_of::LanderOf;
 pub use crate::measure::Measured;
 pub use crate::owner::OwnerScope;
 pub use crate::pull_request::{
@@ -117,7 +121,10 @@ pub use crate::review::{
     REVIEWS_DIR, ReviewAsk, ReviewEnded, Reviewed, Reviewer, change_section, log_review_ended,
     review_prompt,
 };
-pub use crate::run::{LEFT_WORK_NOT_COMMITTED, Settle, Settled, run, settle_of};
+pub use crate::run::{
+    DIVERGED, LEFT_WORK_NOT_COMMITTED, Settle, Settled, run, settle_of, two_builds_at_work,
+};
+pub use crate::scope::{SHARED_SCOPE, Scope, ScopeOf, Scopes, outside_its_scope};
 pub use crate::script::Script;
 pub use crate::session::{
     Ask, Candidate, FOOTER, PROMPTS_DIR, PreviousAttempt, Said, SessionEnded, SessionEnv,
@@ -128,7 +135,8 @@ pub use crate::session::{
 pub use crate::session_jobs::{JobNow, JobStart, ran_in_words};
 pub use crate::settle::{JOB_ENDED, with_jobs_ended};
 pub use crate::start::{
-    A_STARTED_JOB_RUNS_BESIDE_ITS_LANE, PROGRAM_ENDED, START_STEP, Started, Watched,
+    A_STARTED_JOB_RUNS_BESIDE_ITS_LANE, PROGRAM_ENDED, START_STEP, STOPPED_WITH_ITS_RUN, Started,
+    Watched,
 };
 pub use crate::submit::{Submitted, Submitter, submit, submit_waits};
 pub use crate::t3::{NotCopied, T3_HOME_VAR, T3_STORE, thread_calls};
@@ -154,8 +162,8 @@ pub use crate::work::{
     CLAIM_NOT_LIVE, CheckRunTag, HOLD_RETRY_AFTER, HOLD_TRIES, KEEPERS_DIR, LANDERS_DIR, LANES_DIR,
     Mode, NameGuard, Programs, SESSIONS_DIR, SessionJobTag, StepTag, Tidied, end_waits_left_open,
     expected_length, expire_claims_of_gone_holders, expire_lapsed, hold_keeper, hold_lander,
-    hold_name, hold_session, holder_gone, stops_claiming, tidy, usage_pause, work, work_one,
-    work_tree_of,
+    hold_name, hold_session, holder_gone, lander_gone, stops_claiming, tidy, usage_pause, work,
+    work_one, work_tree_of,
 };
 pub use crate::workspace::{PreviousRefusal, Workspace};
 pub use tracker::{Standing, Stands, Woke};
@@ -215,10 +223,15 @@ pub struct Settings {
     pub probes: Vec<String>,
     pub gh: Gh,
     pub builds_kept_unused: SignedDuration,
+    pub build: os::ThisBuild,
 }
 
 impl Settings {
-    pub fn new(holder: impl Into<String>, submit_command: Vec<String>) -> Settings {
+    pub fn new(
+        holder: impl Into<String>,
+        submit_command: Vec<String>,
+        build: impl Into<os::ThisBuild>,
+    ) -> Settings {
         Settings {
             holder: holder.into(),
             lease_ttl: DEFAULT_LEASE_TTL,
@@ -243,6 +256,7 @@ impl Settings {
             probes: Vec::new(),
             gh: Gh::default(),
             builds_kept_unused: DEFAULT_BUILDS_KEPT_UNUSED,
+            build: build.into(),
         }
     }
 }
@@ -267,6 +281,7 @@ pub struct Setup<'a> {
     pub between_polls: Option<&'a dyn Fn(&mut Store) -> Between>,
     pub kind: Option<LaneKind>,
     pub taken_by: Option<TakenBy>,
+    pub scopes: Option<Scopes>,
 }
 
 pub struct PrepareTree<'a> {
@@ -308,6 +323,16 @@ pub enum Stop {
         journal: String,
         program: String,
     },
+    #[error(
+        "step {seq} was begun by {began_by} and does not replay on build {build}, so it is handed back without counting: the journal has {journal}, this build asks for {program}"
+    )]
+    FromAnotherBuild {
+        seq: u32,
+        began_by: String,
+        build: os::Build,
+        journal: String,
+        program: String,
+    },
     #[error("the owner recalled this unit before it was pushed")]
     Recalled,
     #[error("gathering {name} failed: {why}")]
@@ -330,6 +355,8 @@ pub enum Stop {
     FenceLost { why: String },
     #[error("{why}")]
     FenceLetGo { why: String },
+    #[error("{why}")]
+    OutsideScope { scope: String, why: String },
     #[error(transparent)]
     Broken(Error),
 }
@@ -376,11 +403,15 @@ pub struct Cx<'a> {
     passed_env: &'a BTreeMap<String, String>,
     prepare: Option<Prepare>,
     taken_by: Option<&'a TakenBy>,
+    scopes: Option<&'a Scopes>,
+    lander: Option<LanderOf>,
+    landing_scope: Option<String>,
     unit: Unit,
     attempt: u32,
     next_seq: u32,
     fence: Fence,
     suspended: Option<String>,
+    handed_back: Option<crate::journal::HandedBack>,
 }
 
 impl<'a> Cx<'a> {
@@ -396,15 +427,19 @@ impl<'a> Cx<'a> {
             passed_env: &setup.passed_env,
             prepare: setup.prepare,
             taken_by: setup.taken_by.as_ref(),
+            scopes: setup.scopes.as_ref(),
+            lander: None,
+            landing_scope: None,
             unit: claim.unit.clone(),
             attempt: claim.attempt,
             next_seq: 0,
             fence: Fence::Claim,
             suspended: None,
+            handed_back: None,
         }
     }
 
-    fn landing(setup: &'a mut Setup<'_>, entry: &Entry) -> Cx<'a> {
+    fn landing(setup: &'a mut Setup<'_>, entry: &Entry, lander: &LanderOf) -> Cx<'a> {
         Cx {
             store: &mut *setup.store,
             os: setup.os,
@@ -416,11 +451,15 @@ impl<'a> Cx<'a> {
             passed_env: &setup.passed_env,
             prepare: setup.prepare,
             taken_by: None,
+            scopes: setup.scopes.as_ref(),
+            lander: Some(lander.clone()),
+            landing_scope: entry.scope.clone(),
             unit: entry.unit.clone(),
             attempt: entry.attempt,
             next_seq: entry.steps_from,
             fence: Fence::Candidate(entry.candidate),
             suspended: None,
+            handed_back: None,
         }
     }
 

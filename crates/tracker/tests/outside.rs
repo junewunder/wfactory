@@ -200,6 +200,7 @@ fn an_outside_claim_waits_while_the_landing_queue_is_full() {
                 base: "b".repeat(40),
                 checked: json!([]),
                 checks: json!([]),
+                scope: None,
             },
             at(1),
         )

@@ -12,6 +12,8 @@ pub enum Error {
     Tracker(#[from] tracker::Error),
     #[error(transparent)]
     Store(#[from] store::Error),
+    #[error(transparent)]
+    BuildUnread(#[from] os::BuildUnread),
     #[error("the state database: {0}")]
     Sqlite(#[from] rusqlite::Error),
     #[error("cannot write a step's record as JSON: {0}")]
@@ -22,6 +24,10 @@ pub enum Error {
         path: PathBuf,
         source: std::io::Error,
     },
+    #[error(
+        "jobs {jobs:?} of this attempt still ran after they were stopped, so the work tree is left as it is for tidy, which keeps its work once they end"
+    )]
+    StillRunning { jobs: Vec<i64> },
     #[error("step {effect}: column {column} holds {value:?}, which is not a valid value")]
     Corrupt {
         effect: i64,
@@ -34,6 +40,10 @@ pub enum Error {
         column: &'static str,
         value: String,
     },
+    #[error(
+        "a keeper's job sits in seat {seat}, a scope lander's seat that no scope was given: the scope_seat table lost a row, so restore the state database from a copy"
+    )]
+    SeatWithoutScope { seat: u32 },
     #[error("the pattern {pattern:?} of what a unit may change does not parse: {why}")]
     BadPattern { pattern: String, why: String },
     #[error("the pattern {pattern:?} of what a check reads does not parse: {why}")]
@@ -74,6 +84,44 @@ pub enum Error {
     CannotFence { why: String },
     #[error("preparing the check's tree {} failed: {why}", tree.display())]
     PrepareFailed { tree: PathBuf, why: String },
+    #[error(
+        "the factory's scopes ({names}) have none named \"shared\": add one with .scope(Scope::shared(patterns)), for the changes no unit scope owns"
+    )]
+    NoSharedScope { names: String },
+    #[error(
+        "Scope::shared was given more than once: a factory has one shared scope, so put all its patterns and checks in one"
+    )]
+    SharedScopeTwice,
+    #[error("two scopes are named {name:?}: give each scope a name of its own")]
+    ScopeNamedTwice { name: String },
+    #[error(
+        "the scope name {name:?} is not made of a-z, 0-9, _ and -: rename it, since the name also names its lander"
+    )]
+    BadScopeName { name: String },
+    #[error(
+        "unit {unit}'s scope_of named {named:?}, which is no scope of this factory: scope_of returns one of {names}, and the harness never guesses a unit's scope"
+    )]
+    UnknownScope {
+        unit: tracker::UnitId,
+        named: String,
+        names: String,
+    },
+    #[error("no scope of this factory is named {named:?}: its scopes are {names}")]
+    NoScopeNamed { named: String, names: String },
+    #[error(
+        "this factory has scopes, and each has a lander of its own: start the lander with --scope and one of {names}"
+    )]
+    LanderNeedsScope { names: String },
+    #[error(
+        "this factory defines no scopes, so its one lander lands every candidate: start it without --scope (it was given {scope:?})"
+    )]
+    LanderScopeWithoutScopes { scope: String },
+    #[error("a landing moved against its machine: {0}")]
+    LandingIllegal(machines::Illegal),
+    #[error(
+        "a factory with scopes lands each unit through its scope's lander: call cx.hand_off, not {called}, under a claim"
+    )]
+    LandsThroughItsScope { called: &'static str },
     #[error(
         "unit {unit} starts from commit {commit}, which is not in the checkout: fetch it, or drop the unit and add it again with a --from that resolves here"
     )]
@@ -188,6 +236,8 @@ pub enum Error {
     PullRequestBranchKeptMoving { branch: String, rounds: u32 },
     #[error("a lander for branch {branch} is already running here")]
     LanderTaken { branch: String },
+    #[error("a lander for scope {scope} on branch {branch} is already running here")]
+    ScopeLanderTaken { branch: String, scope: String },
     #[error("a lane named {holder} is already running here")]
     NameTaken { holder: String },
     #[error(

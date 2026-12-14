@@ -4,9 +4,9 @@ use jiff::{SignedDuration, Timestamp};
 use serde_json::json;
 use store::Store;
 use tracker::{
-    Above, Blocker, Claim, Cursor, Error, HandOff, NewQuestion, NewUnit, NewsKind, On, Only,
-    QuestionRef, Runs, StopTime, Tier, Tracker, UnitId, Up, WaitGraph, WaitInput, WaitsBy, news,
-    stuck_units,
+    Above, Blocker, Claim, Cursor, Error, HandOff, LanderTakes, NewQuestion, NewUnit, NewsKind, On,
+    Only, QuestionRef, Runs, StopTime, Tier, Tracker, UnitId, Up, WaitGraph, WaitInput, WaitsBy,
+    news, stuck_units,
 };
 use uuid::Uuid;
 
@@ -147,6 +147,7 @@ fn hand_off_of(commit: &str) -> HandOff {
         base: String::from("base"),
         checked: json!({ "commit": commit, "checks": ["gate"] }),
         checks: json!([{ "name": "suite" }]),
+        scope: None,
     }
 }
 
@@ -340,11 +341,20 @@ fn every_kind_of_news_is_read_from_the_state_in_its_tier() {
     tracker
         .escalate(stuck, claimed.attempt, "the grammar is ambiguous", at(4))
         .unwrap();
-    let taken = tracker.take(at(5), None).unwrap().unwrap();
+    let taken = tracker
+        .take(at(5), None, &LanderTakes::Every)
+        .unwrap()
+        .unwrap();
     assert_eq!(taken.unit.id, landed);
-    let taken = tracker.take(at(5), None).unwrap().unwrap();
+    let taken = tracker
+        .take(at(5), None, &LanderTakes::Every)
+        .unwrap()
+        .unwrap();
     assert_eq!(taken.unit.id, refused);
-    let taken = tracker.take(at(5), None).unwrap().unwrap();
+    let taken = tracker
+        .take(at(5), None, &LanderTakes::Every)
+        .unwrap()
+        .unwrap();
     assert_eq!(taken.unit.id, broken);
     rebased_onto(&mut store, broken, 1, "t1", 6);
     let mut tracker = Tracker::new(&mut store);
@@ -467,7 +477,10 @@ fn a_second_break_after_a_mend_is_told_though_the_same_candidate_meets_it() {
     let mut tracker = Tracker::new(&mut store);
     let (waiting, candidate) = handed(&mut tracker, "wait out the breaks", 0);
     let (fix, fix_candidate) = handed(&mut tracker, "fix the branch", 0);
-    tracker.take(at(1), None).unwrap().unwrap();
+    tracker
+        .take(at(1), None, &LanderTakes::Every)
+        .unwrap()
+        .unwrap();
     rebased_onto(&mut store, waiting, 1, "t1", 1);
     Tracker::new(&mut store)
         .put_back_on_broken_base(waiting, candidate, "t1", "broken at t1", at(1))
@@ -477,7 +490,10 @@ fn a_second_break_after_a_mend_is_told_though_the_same_candidate_meets_it() {
         "t1"
     );
     let mut tracker = Tracker::new(&mut store);
-    let taken = tracker.take(at(2), None).unwrap().unwrap();
+    let taken = tracker
+        .take(at(2), None, &LanderTakes::Every)
+        .unwrap()
+        .unwrap();
     assert_eq!(taken.unit.id, fix);
     tracker.land(fix, fix_candidate, "t2", at(2)).unwrap();
     assert!(
@@ -487,7 +503,10 @@ fn a_second_break_after_a_mend_is_told_though_the_same_candidate_meets_it() {
         "status says the branch is mended once a landing passes, as news does"
     );
     let mut tracker = Tracker::new(&mut store);
-    tracker.take(at(3), Some("t2")).unwrap().unwrap();
+    tracker
+        .take(at(3), Some("t2"), &LanderTakes::Every)
+        .unwrap()
+        .unwrap();
     rebased_onto(&mut store, waiting, 1, "t3", 3);
     Tracker::new(&mut store)
         .put_back_on_broken_base(waiting, candidate, "t3", "broken at t3", at(3))
@@ -512,7 +531,10 @@ fn an_ordinary_put_back_is_not_a_break_and_does_not_hide_a_later_one() {
     let mut store = db.store();
     let mut tracker = Tracker::new(&mut store);
     let (id, candidate) = handed(&mut tracker, "land me", 0);
-    tracker.take(at(1), None).unwrap().unwrap();
+    tracker
+        .take(at(1), None, &LanderTakes::Every)
+        .unwrap()
+        .unwrap();
     tracker
         .put_back_not_counted(id, candidate, &format!("{USAGE} while it landed"), at(1))
         .unwrap();
@@ -522,7 +544,10 @@ fn an_ordinary_put_back_is_not_a_break_and_does_not_hide_a_later_one() {
         [NewsKind::UsageLimit]
     );
     let mut tracker = Tracker::new(&mut store);
-    tracker.take(at(21), None).unwrap().unwrap();
+    tracker
+        .take(at(21), None, &LanderTakes::Every)
+        .unwrap()
+        .unwrap();
     rebased_onto(&mut store, id, 1, "t1", 21);
     Tracker::new(&mut store)
         .put_back_on_broken_base(id, candidate, "t1", "broken at t1", at(21))
@@ -696,15 +721,24 @@ fn a_put_back_reads_only_the_rebase_of_its_own_take() {
     let mut tracker = Tracker::new(&mut store);
     let (waiting, candidate) = handed(&mut tracker, "wait out the break", 0);
     let (fix, fix_candidate) = handed(&mut tracker, "fix the branch", 0);
-    tracker.take(at(1), None).unwrap().unwrap();
+    tracker
+        .take(at(1), None, &LanderTakes::Every)
+        .unwrap()
+        .unwrap();
     rebased_onto(&mut store, waiting, 1, "t1", 1);
     Tracker::new(&mut store)
         .put_back_on_broken_base(waiting, candidate, "t1", "broken at t1", at(1))
         .unwrap();
     let mut tracker = Tracker::new(&mut store);
-    tracker.take(at(2), None).unwrap().unwrap();
+    tracker
+        .take(at(2), None, &LanderTakes::Every)
+        .unwrap()
+        .unwrap();
     tracker.land(fix, fix_candidate, "t2", at(2)).unwrap();
-    tracker.take(at(3), Some("t2")).unwrap().unwrap();
+    tracker
+        .take(at(3), Some("t2"), &LanderTakes::Every)
+        .unwrap()
+        .unwrap();
     tracker
         .put_back(waiting, candidate, &json!({}), "the fetch failed", at(3))
         .unwrap();
@@ -719,6 +753,58 @@ fn a_put_back_reads_only_the_rebase_of_its_own_take() {
         [
             (NewsKind::BranchBroken, Some(String::from("t1"))),
             (NewsKind::BranchMended, Some(String::from("t2"))),
+        ]
+    );
+}
+
+#[test]
+fn a_left_down_lander_is_named_by_its_holder_so_a_scope_lander_by_its_scope() {
+    let db = Db::new();
+    let mut store = db.store();
+    let run = Runs::new(&mut store)
+        .up(
+            &Up {
+                lanes: Some(1),
+                until: StopTime::Keep,
+                only: Only::Keep,
+                kinds: None,
+                grace: None,
+            },
+            at(0),
+        )
+        .unwrap()
+        .run;
+    let zelda = tracker::ScopeSeats::new(&mut store)
+        .seat_of("zelda")
+        .unwrap();
+    for (seat, second) in [(1, 1), (tracker::LANDER_SEAT, 2), (zelda, 3)] {
+        Runs::new(&mut store)
+            .leave_down(run.id, seat, "it died twice", || at(second))
+            .unwrap();
+    }
+    let told: Vec<(Option<String>, String)> =
+        news(store.sql().unwrap(), Cursor::START, at(200), USAGE)
+            .unwrap()
+            .items
+            .into_iter()
+            .filter(|item| item.kind == NewsKind::LaneLeftDown)
+            .map(|item| (item.lane, item.says))
+            .collect();
+    assert_eq!(
+        told,
+        [
+            (
+                Some(String::from("lane-1")),
+                String::from("lane-1 is left down: it died twice")
+            ),
+            (
+                Some(String::from("lander")),
+                String::from("lander is left down: it died twice")
+            ),
+            (
+                Some(String::from("lander.zelda")),
+                String::from("lander.zelda is left down: it died twice")
+            ),
         ]
     );
 }

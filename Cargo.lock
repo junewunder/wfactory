@@ -542,6 +542,7 @@ version = "0.1.0"
 dependencies = [
  "jiff",
  "serde",
+ "sha2",
  "tempfile",
  "thiserror",
  "tracing",
@@ -1061,6 +1062,7 @@ dependencies = [
  "jiff",
  "jobs",
  "machines",
+ "os",
  "rusqlite",
  "serde",
  "serde_json",

@@ -11,16 +11,18 @@ use tracker::{On, Stands, UnitId, Woke};
 
 use crate::clock::{Clock, Stopwatch};
 use crate::command::{HowItRan, Ran, Run};
+use crate::session_build::SessionBuildTag;
 use crate::session_jobs::may_start_of;
 use crate::tools::past_its_limit;
 use crate::wait::Launch;
-use crate::work::{SessionJobTag, StepTag};
+use crate::work::{CheckRunTag, SessionJobTag, StepTag};
 use crate::workspace::Workspace;
 use crate::{Cx, Error, Fence, LANE_ACTOR, Stop};
 
 pub const START_STEP: &str = "start";
 pub const A_STARTED_JOB_RUNS_BESIDE_ITS_LANE: &str = "a started job runs in its unit's tree while its lane works on other units, so it may build in the folder kept for that lane beside the lane's next unit: give started jobs a slot where they must not run beside sessions or checks";
 pub const PROGRAM_ENDED: &str = "the program that started it ended";
+pub const STOPPED_WITH_ITS_RUN: &str = "the run of its unit stopped while it ran, so it is stopped before the work tree is kept and removed";
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Started {
@@ -110,7 +112,11 @@ struct StartedJob {
     time_limit: SignedDuration,
 }
 
-fn started_jobs(store: &store::Store, of: Option<(UnitId, u32)>) -> Result<Vec<StartedJob>, Error> {
+fn started_jobs(
+    store: &store::Store,
+    of: Option<(UnitId, u32)>,
+    this: &os::ThisBuild,
+) -> Result<Vec<StartedJob>, Error> {
     let live: Vec<(i64, String)> = store
         .sql()?
         .prepare("SELECT id, tag FROM job WHERE ended_at IS NULL AND tag IS NOT NULL ORDER BY id")?
@@ -122,7 +128,7 @@ fn started_jobs(store: &store::Store, of: Option<(UnitId, u32)>) -> Result<Vec<S
             if of.is_some_and(|of| of != (of_session.unit, of_session.attempt)) {
                 continue;
             }
-            let Some(run) = may_start_of(store.sql()?, of_session.effect)?
+            let Some(run) = may_start_of(store.sql()?, of_session.effect, this)?
                 .into_iter()
                 .nth(of_session.offered)
             else {
@@ -142,22 +148,27 @@ fn started_jobs(store: &store::Store, of: Option<(UnitId, u32)>) -> Result<Vec<S
         if of.is_some_and(|of| of != (step.unit, step.attempt)) {
             continue;
         }
-        let input: Option<(i64, String)> = store
+        let input: Option<(i64, String, Option<String>)> = store
             .sql()?
             .query_row(
-                "SELECT id, input FROM effect WHERE unit = ?1 AND attempt = ?2 AND seq = ?3 AND kind = ?4",
+                "SELECT id, input, build FROM effect WHERE unit = ?1 AND attempt = ?2 AND seq = ?3 AND kind = ?4",
                 params![step.unit.0, step.attempt, step.seq, START_STEP],
-                |row| Ok((row.get(0)?, row.get(1)?)),
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
             )
             .optional()?;
-        let Some((effect, input)) = input else {
+        let Some((effect, input, began_by)) = input else {
             continue;
         };
-        let run: Run = serde_json::from_str(&input).map_err(|_| Error::Corrupt {
+        let Some(run) = crate::journal::read_journaled::<Run>(
             effect,
-            column: "input",
-            value: input.clone(),
-        })?;
+            "input",
+            &input,
+            began_by.as_deref(),
+            this,
+        )?
+        else {
+            continue;
+        };
         found.push(StartedJob {
             unit: step.unit,
             attempt: step.attempt,
@@ -182,31 +193,58 @@ pub(crate) struct StopAndWait<'s> {
     pub clock: &'s dyn Clock,
     pub poll: SignedDuration,
     pub stop_timeout: std::time::Duration,
+    pub build: &'s os::ThisBuild,
 }
 
 impl StopAndWait<'_> {
     pub(crate) fn started_jobs_of(&mut self, unit: UnitId, attempt: u32) -> Result<(), Error> {
-        let started = started_jobs(self.store, Some((unit, attempt)))?;
+        let started = started_jobs(self.store, Some((unit, attempt)), self.build)?
+            .into_iter()
+            .map(|job| job.job)
+            .collect();
+        self.stop_and_wait(unit, attempt, started, PROGRAM_ENDED)
+            .map(drop)
+    }
+
+    pub(crate) fn every_job_of(&mut self, unit: UnitId, attempt: u32) -> Result<(), Error> {
+        let live = jobs_of_attempt(self.store, unit, attempt)?;
+        let still = self.stop_and_wait(unit, attempt, live, STOPPED_WITH_ITS_RUN)?;
+        if still.is_empty() {
+            return Ok(());
+        }
+        Err(Error::StillRunning {
+            jobs: still.iter().map(|job| job.0).collect(),
+        })
+    }
+
+    fn stop_and_wait(
+        &mut self,
+        unit: UnitId,
+        attempt: u32,
+        live: Vec<JobId>,
+        why: &str,
+    ) -> Result<Vec<JobId>, Error> {
         let mut jobs = Jobs::new(self.store, self.os);
         let mut stopping = Vec::new();
-        for job in started {
+        for job in live {
             let now = self.clock.now();
-            let found = jobs.observe(job.job, now)?;
+            let found = jobs.observe(job, now)?;
             if found.state.is_final() {
                 continue;
             }
             if found.state != State::Stopping
-                && stopped_unless_moved_on(jobs.stop(job.job, LANE_ACTOR, PROGRAM_ENDED, now))?
+                && stopped_unless_moved_on(jobs.stop(job, LANE_ACTOR, why, now))?
             {
                 tracing::info!(
                     name: "job.stopped_with_its_program",
                     unit = unit.0,
                     attempt,
-                    job = job.job.0,
+                    job = job.0,
+                    why,
                     "job.stopped_with_its_program"
                 );
             }
-            stopping.push(job.job);
+            stopping.push(job);
         }
         let limit = SignedDuration::try_from(self.stop_timeout)
             .unwrap_or(SignedDuration::MAX)
@@ -223,7 +261,7 @@ impl StopAndWait<'_> {
             }
             stopping = left;
             if stopping.is_empty() {
-                return Ok(());
+                return Ok(stopping);
             }
             if waited.elapsed(self.clock) > limit {
                 tracing::warn!(
@@ -233,11 +271,31 @@ impl StopAndWait<'_> {
                     jobs = ?stopping,
                     "job.still_stopping"
                 );
-                return Ok(());
+                return Ok(stopping);
             }
             self.clock.sleep(self.poll);
         }
     }
+}
+
+fn jobs_of_attempt(store: &store::Store, unit: UnitId, attempt: u32) -> Result<Vec<JobId>, Error> {
+    let live: Vec<(i64, String)> = store
+        .sql()?
+        .prepare("SELECT id, tag FROM job WHERE ended_at IS NULL AND tag IS NOT NULL ORDER BY id")?
+        .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
+        .collect::<Result<_, _>>()?;
+    Ok(live
+        .into_iter()
+        .filter(|(_, tag)| {
+            StepTag::parse(tag)
+                .map(|step| (step.unit, step.attempt))
+                .or_else(|| CheckRunTag::parse(tag).map(|run| (run.unit, run.attempt)))
+                .or_else(|| SessionJobTag::parse(tag).map(|job| (job.unit, job.attempt)))
+                .or_else(|| SessionBuildTag::parse(tag).map(|built| (built.unit, built.attempt)))
+                == Some((unit, attempt))
+        })
+        .map(|(id, _)| JobId(id))
+        .collect())
 }
 
 pub(crate) fn stop_started_jobs_past_their_limit(
@@ -245,9 +303,10 @@ pub(crate) fn stop_started_jobs_past_their_limit(
     os: &dyn os::Os,
     clock: &dyn Clock,
     watched: &mut Watched,
+    this: &os::ThisBuild,
     now: Timestamp,
 ) -> Result<Vec<JobId>, Error> {
-    let started = started_jobs(store, None)?;
+    let started = started_jobs(store, None, this)?;
     let live: Vec<JobId> = started.iter().map(|job| job.job).collect();
     watched.started.retain(|id, _| live.contains(id));
     let mut jobs = Jobs::new(store, os);

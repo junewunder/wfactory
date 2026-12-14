@@ -25,6 +25,18 @@ pub const GREETING: &str = "greeting.txt";
 pub const TTL: SignedDuration = SignedDuration::from_mins(30);
 pub const CLAUDE_PROJECTS: &str = "claude-projects";
 
+pub fn first_build() -> os::Build {
+    os::Build::of(b"the build a test runs unless it names another")
+}
+
+pub fn next_build() -> os::Build {
+    os::Build::of(b"the build installed after it")
+}
+
+pub fn installed_first_build(_: &Path) -> Result<os::Build, os::BuildUnread> {
+    Ok(first_build())
+}
+
 pub fn start() -> Timestamp {
     Timestamp::from_second(1_800_000_000).unwrap()
 }
@@ -223,6 +235,7 @@ impl Harness {
             settings: Settings::new(
                 "lane",
                 vec![String::from("/opt/wf/bin/wf"), String::from("submit")],
+                first_build(),
             ),
             passed_env: BTreeMap::from([(String::from("PATH"), String::from("/usr/bin"))]),
             prepare: None,
@@ -230,6 +243,7 @@ impl Harness {
             between_polls: None,
             kind: None,
             taken_by: None,
+            scopes: None,
         }
     }
 

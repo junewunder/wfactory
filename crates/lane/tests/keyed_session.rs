@@ -930,3 +930,44 @@ fn a_lane_waiting_on_a_key_whose_session_tree_was_made_again_for_another_key_nev
         )
     );
 }
+
+fn asks_the_session_otherwise(
+    cx: &mut Cx<'_>,
+    _unit: &tracker::Unit,
+) -> Result<lane::Outcome, lane::Stop> {
+    let workspace = cx.workspace()?;
+    cx.session(&workspace, &support::ask("fix it otherwise"))?;
+    Ok(lane::Outcome::Cant {
+        why: String::from("the session was asked otherwise and replayed"),
+    })
+}
+
+#[test]
+fn a_sessions_build_still_running_when_its_run_stops_is_stopped_with_the_other_jobs_of_its_attempt()
+{
+    let harness = Harness::new();
+    builds(&harness, vec![Observed::Running { pid: 3 }]);
+    passes_if_it_finds_the_build(&harness);
+    let session = session_with_the_greeting(&harness);
+    let asked = Asked {
+        wait: SignedDuration::ZERO,
+        ..Asked::of("uses out")
+    };
+    let answer = run(&harness, &session, &asked, &mut Unanswered::new());
+    assert!(matches!(answer, CheckRun::Building { .. }), "{answer:?}");
+    let job = starts_of(&harness, MAKE)[0].name.clone();
+    harness
+        .os
+        .on_stop(|_| Some(support::ended(os::How::Signaled { signal: 15 })));
+    let mut store = harness.store();
+    let mut setup = harness.setup(&mut store, &harness.worker);
+    let settled = lane::run(&mut setup, asks_the_session_otherwise, &session.claim);
+    assert!(
+        matches!(
+            settled.ended,
+            Err(lane::Stop::FromAnotherBuild { .. } | lane::Stop::Diverged { .. })
+        ),
+        "{settled:?}"
+    );
+    assert_eq!(harness.os.stops(), vec![job]);
+}

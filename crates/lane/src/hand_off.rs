@@ -1,6 +1,8 @@
 use tracker::{CandidateId, HandOff, Tracker};
 
-use crate::check::{Check, Checked};
+use crate::check::{Check, Checked, Judged};
+use crate::scope::outside_its_scope;
+use crate::session::Candidate;
 use crate::start::StopAndWait;
 use crate::workspace::Workspace;
 use crate::{Cx, Error, Stop, candidate_ref};
@@ -28,6 +30,7 @@ impl Cx<'_> {
         checked: Checked,
         landing_checks: &[Check],
     ) -> Result<HandedOff, Stop> {
+        self.unless_stopped()?;
         let git = self.git();
         let head = git.head(&workspace.path).map_err(Error::from)?;
         let clean = git.is_clean(&workspace.path).map_err(Error::from)?;
@@ -40,12 +43,28 @@ impl Cx<'_> {
             }
             .into());
         }
+        let scope = match (self.scopes, self.scope()?) {
+            (Some(scopes), Some(scope)) => {
+                let candidate = Candidate::of(checked.commit().to_owned());
+                let record = self.check_what_changed(workspace, &candidate, scope.may_change())?;
+                if record.judged != Judged::Pass {
+                    let outside: Vec<&str> = record.outside.iter().map(String::as_str).collect();
+                    return Err(Stop::OutsideScope {
+                        scope: scope.name().to_owned(),
+                        why: outside_its_scope(scopes, scope, &outside),
+                    });
+                }
+                Some(scope.name().to_owned())
+            }
+            _ => None,
+        };
         StopAndWait {
             store: self.store,
             os: self.os,
             clock: self.clock,
             poll: self.settings.poll,
             stop_timeout: self.settings.stop_timeout,
+            build: &self.settings.build,
         }
         .started_jobs_of(self.unit.id, self.attempt)?;
         let pinned = candidate_ref(self.unit.id, self.attempt);
@@ -56,6 +75,7 @@ impl Cx<'_> {
             base: workspace.base.clone(),
             checked: serde_json::to_value(&checked).map_err(Error::from)?,
             checks: serde_json::to_value(landing_checks).map_err(Error::from)?,
+            scope,
         };
         let now = self.clock.now();
         let (_, candidate) = Tracker::new(self.store)

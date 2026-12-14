@@ -22,11 +22,26 @@ const RIGHT: [(&str, &str); 2] = [
     ),
 ];
 
+const SCOPED_RIGHT: [(&str, &str); 1] = [(
+    "chunks",
+    "def chunks(items, size):\n    if size < 1:\n        raise ValueError(size)\n    return [items[at:at + size] for at in range(0, len(items), size)]\n",
+)];
+
+const WORDS_FILE: &str = "src/toy/_words.py";
+
+const WORDS: &str =
+    "import re\n\n\ndef words(text):\n    return re.findall(r\"[a-z0-9]+\", text.lower())\n";
+
+const WORDS_SLUGIFY: &str =
+    "from toy._words import words\n\n\ndef slugify(text):\n    return \"-\".join(words(text))\n";
+
 struct Kept {
     _services: Option<OwnedServices>,
     _dir: tempfile::TempDir,
     root: PathBuf,
     repo: PathBuf,
+    exe: PathBuf,
+    scoped: bool,
 }
 
 fn runtime_service_dir() -> PathBuf {
@@ -68,12 +83,19 @@ eval "$WF_SUBMIT --outcome done --report 'wrote $name'"
             _dir: dir,
             root,
             repo: seeded.repo,
+            exe: PathBuf::from(env!("CARGO_BIN_EXE_toy")),
+            scoped: false,
         };
         kept.json(&["schedule", "run", toy::FILE_UNWRITTEN]);
-        let tail = kept.store_tail();
+        kept.own_its_services();
+        kept
+    }
+
+    fn own_its_services(&mut self) {
+        let tail = self.store_tail();
         let keeper = format!("wf-keeper-{tail}");
         let service_dir = runtime_service_dir();
-        kept._services = Some(own_services(
+        self._services = Some(own_services(
             &[format!("{keeper}.service"), format!("wf-{tail}-*")],
             &[
                 service_dir.join(format!("{keeper}.service")),
@@ -82,7 +104,111 @@ eval "$WF_SUBMIT --outcome done --report 'wrote $name'"
                     .join(format!("{keeper}.service")),
             ],
         ));
+    }
+
+    fn scoped(functions: &[&str], needs_shared: &str, strays: &str) -> Kept {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().to_path_buf();
+        let seeded = toy::seed(&root.join("world"), functions).unwrap();
+        let impls = root.join("impls");
+        std::fs::create_dir_all(&impls).unwrap();
+        for (name, code) in RIGHT.iter().chain(&SCOPED_RIGHT) {
+            std::fs::write(impls.join(format!("{name}.py")), code).unwrap();
+        }
+        std::fs::write(impls.join(format!("{needs_shared}.py")), WORDS_SLUGIFY).unwrap();
+        std::fs::write(impls.join(format!("{needs_shared}.needs")), WORDS_FILE).unwrap();
+        std::fs::write(impls.join("_words.py"), WORDS).unwrap();
+        let worker = root.join("worker.sh");
+        std::fs::write(
+            &worker,
+            format!(
+                r#"#!/bin/bash
+set -eu
+if grep -q 'Make this change to the shared code' "$WF_PROMPT_FILE"; then
+  eval "$(grep -o 'git checkout [0-9a-f]* -- [^`]*' "$WF_PROMPT_FILE" | head -1)"
+  eval "$WF_SUBMIT --outcome done --report 'brought the shared change over'"
+  exit 0
+fi
+name=$(grep -o 'Implement the function `[a-z_]*`' "$WF_PROMPT_FILE" | head -1 | cut -d'`' -f2)
+touch "{root}/started-$name"
+if grep -q '{landed}' "$WF_PROMPT_FILE"; then
+  git fetch -q origin
+  git rebase -q origin/main
+fi
+if [ -e "{impls}/$name.needs" ]; then
+  needed=$(cat "{impls}/$name.needs")
+  [ -e "$needed" ] || cp "{impls}/$(basename "$needed")" "$needed"
+fi
+if [ "$name" = {strays} ] && [ ! -e "{root}/strayed" ]; then
+  touch "{root}/strayed"
+  echo 'a note to self' > notes.txt
+else
+  rm -f notes.txt
+fi
+cp "{impls}/$name.py" "src/toy/$name.py"
+eval "$WF_SUBMIT --outcome done --report 'wrote $name'"
+"#,
+                root = root.display(),
+                impls = impls.display(),
+                landed = toy::LANDED_ON_THE_TIP,
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&worker, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let mut kept = Kept {
+            _services: None,
+            _dir: dir,
+            root,
+            repo: seeded.repo,
+            exe: PathBuf::from(env!("CARGO_BIN_EXE_toy")),
+            scoped: true,
+        };
+        let payload = format!(r#"{{"function":"{strays}"}}"#);
+        kept.json(&[
+            "tracker",
+            "add",
+            &format!("Write {strays}"),
+            "--kind",
+            toy::GATED_BY_TESTS,
+            "--key",
+            &format!("toy/{strays}"),
+            "--payload",
+            &payload,
+        ]);
+        kept.json(&["schedule", "run", toy::FILE_UNWRITTEN]);
+        kept.own_its_services();
         kept
+    }
+
+    fn installed(functions: &[&str]) -> Kept {
+        let mut kept = Kept::new(functions);
+        let bin = kept.root.join("bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        std::os::unix::fs::symlink(
+            env!("CARGO_BIN_EXE_toy-landing-tests"),
+            bin.join("toy-landing-tests"),
+        )
+        .unwrap();
+        kept.exe = bin.join("toy");
+        kept.install(b"");
+        kept
+    }
+
+    fn install(&self, marked: &[u8]) {
+        let mut image = std::fs::read(env!("CARGO_BIN_EXE_toy")).unwrap();
+        image.extend_from_slice(marked);
+        let partial = self.exe.with_file_name(".toy.partial");
+        std::fs::write(&partial, image).unwrap();
+        std::fs::set_permissions(&partial, std::fs::Permissions::from_mode(0o755)).unwrap();
+        std::fs::rename(&partial, &self.exe).unwrap();
+    }
+
+    fn run_build(&self) -> Value {
+        self.status()["run"]["build"]["build"].clone()
+    }
+
+    fn session_job(&self) -> i64 {
+        self.sql("SELECT id FROM job WHERE tag LIKE 't1.a1.s%' AND state = 'running'")
     }
 
     fn store_tail(&self) -> String {
@@ -97,7 +223,7 @@ eval "$WF_SUBMIT --outcome done --report 'wrote $name'"
     }
 
     fn toy(&self, args: &[&str]) -> Command {
-        let mut command = Command::new(env!("CARGO_BIN_EXE_toy"));
+        let mut command = Command::new(&self.exe);
         command
             .args(args)
             .current_dir(&self.repo)
@@ -105,6 +231,11 @@ eval "$WF_SUBMIT --outcome done --report 'wrote $name'"
             .env("WF_SERVICE_DIR", runtime_service_dir())
             .env("WF_USAGE_FILE", self.root.join("usage.json"))
             .env("TOY_WORKER", self.root.join("worker.sh"));
+        if self.scoped {
+            command.env(toy::SCOPES_ENV, "1");
+        } else {
+            command.env_remove(toy::SCOPES_ENV);
+        }
         command
     }
 
@@ -375,4 +506,333 @@ fn a_keeper_service_is_installed_once_and_left_alone_when_its_text_is_the_same()
             .join(format!("{}.service", first["keeper"].as_str().unwrap()))
             .exists()
     );
+}
+
+#[test]
+fn up_from_a_newly_installed_build_moves_a_lane_and_its_session_runs_on_as_the_same_job() {
+    let kept = Kept::installed(&["slugify"]);
+    let first = kept.json(&["up", "--lanes", "1"]);
+    until(&kept, "the session starts", || kept.started("slugify"));
+    until(&kept, "the keeper names its build on the run", || {
+        kept.run_build() == first["build"]
+    });
+    let held = kept.lane("lane-1");
+    assert_eq!(held["unit"], 1, "{held}");
+    let session = kept.session_job();
+    assert!(kept.status()["on_another_build"].is_null());
+    kept.install(b"another build");
+    let apart = kept.status()["on_another_build"].clone();
+    assert_eq!(apart["run"], first["build"], "{apart}");
+    assert_ne!(apart["installed"], first["build"], "{apart}");
+    let human = String::from_utf8(kept.toy(&["status"]).output().unwrap().stdout).unwrap();
+    assert!(
+        human.starts_with("the installed build ") && human.contains("up moves them onto it"),
+        "{human}"
+    );
+    let moved = kept.json(&["up", "--lanes", "1"]);
+    assert_eq!(
+        (&moved["moves"], &moved["installed"], &moved["build"]),
+        (&true.into(), &"unchanged".into(), &apart["installed"]),
+        "{moved}"
+    );
+    until(
+        &kept,
+        "the keeper moves the run onto the installed build",
+        || kept.run_build() == apart["installed"],
+    );
+    until(
+        &kept,
+        "lane-1 is started again from the installed build",
+        || {
+            let line = kept.lane("lane-1");
+            running(&line) && job_of(&line) != job_of(&held)
+        },
+    );
+    assert!(kept.status()["on_another_build"].is_null());
+    assert_eq!(
+        kept.session_job(),
+        session,
+        "the session runs on as the same job under the lane that came back"
+    );
+    let again = kept.json(&["up", "--lanes", "1"]);
+    assert_eq!(again["moves"], false, "{again}");
+    kept.release();
+    until(&kept, "the unit lands", || kept.unit(1)["state"] == "done");
+    assert_eq!(kept.unit(1)["attempt"], 1);
+    assert_eq!(
+        kept.sql("SELECT count(*) FROM effect WHERE unit = 1 AND kind = 'session'"),
+        1,
+        "one session did the unit's work"
+    );
+    assert_eq!(
+        kept.sql("SELECT count(*) FROM attempt_not_counted"),
+        0,
+        "nothing was handed back"
+    );
+    kept.json(&["down", "--now"]);
+    until(&kept, "the run closes", || kept.closed());
+}
+
+#[test]
+fn a_lane_that_dies_after_an_install_ends_its_keeper_and_the_keeper_after_it_moves_the_fleet() {
+    let kept = Kept::installed(&["slugify"]);
+    let first = kept.json(&["up", "--lanes", "1"]);
+    until(&kept, "the session starts", || kept.started("slugify"));
+    until(&kept, "the keeper names its build on the run", || {
+        kept.run_build() == first["build"]
+    });
+    let held = kept.lane("lane-1");
+    kept.install(b"another build");
+    let installed = kept.status()["on_another_build"]["installed"].clone();
+    assert!(installed.is_string());
+    kill(&job_of(&held));
+    until(&kept, "the keeper after it moves the run", || {
+        kept.run_build() == installed
+    });
+    let said = std::fs::read_to_string(kept.repo.join(".wf").join("keeper.out")).unwrap();
+    assert!(
+        said.contains("keeper.another_build_installed") && said.contains("AnotherBuildInstalled"),
+        "{said}"
+    );
+    until(&kept, "lane-1 runs again", || {
+        let line = kept.lane("lane-1");
+        running(&line) && job_of(&line) != job_of(&held)
+    });
+    assert_eq!(
+        kept.sql("SELECT count(*) FROM job WHERE tag LIKE 'run%.m1.n%'"),
+        2,
+        "the keeper on the old build started nothing"
+    );
+    kept.release();
+    until(&kept, "the unit lands", || kept.unit(1)["state"] == "done");
+    kept.json(&["down", "--now"]);
+    until(&kept, "the run closes", || kept.closed());
+}
+
+impl Kept {
+    fn landing_checks(&self, unit: i64) -> Vec<String> {
+        let db = rusqlite::Connection::open(self.repo.join(".wf").join("state.db")).unwrap();
+        let mut names: Vec<String> = db
+            .prepare(
+                "SELECT DISTINCT json_extract(input, '$.name') FROM effect
+                 WHERE unit = ?1 AND kind = 'check'
+                   AND attempt = (SELECT max(attempt) FROM effect WHERE unit = ?1 AND kind = 'rebase')
+                   AND seq > (SELECT min(seq) FROM effect WHERE unit = ?1 AND kind = 'rebase'
+                              AND attempt = (SELECT max(attempt) FROM effect WHERE unit = ?1 AND kind = 'rebase'))",
+            )
+            .unwrap()
+            .query_map([unit], |row| row.get(0))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap();
+        names.sort();
+        names
+    }
+
+    fn scope_lander_jobs(&self, scope: &str) -> Vec<(String, Value)> {
+        let db = rusqlite::Connection::open(self.repo.join(".wf").join("state.db")).unwrap();
+        let jobs: Vec<(String, String, Option<String>)> = db
+            .prepare("SELECT state, spec, ending FROM job ORDER BY id")
+            .unwrap()
+            .query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap();
+        jobs.into_iter()
+            .filter(|(_, spec, _)| {
+                let spec: Value = serde_json::from_str(spec).unwrap();
+                let command: Vec<&str> = spec["command"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|arg| arg.as_str().unwrap())
+                    .collect();
+                command
+                    .windows(3)
+                    .any(|three| three == ["lander", "--scope", scope])
+            })
+            .map(|(state, _, ending)| {
+                (
+                    state,
+                    ending.map_or(Value::Null, |ending| serde_json::from_str(&ending).unwrap()),
+                )
+            })
+            .collect()
+    }
+
+    fn candidate_text(&self, unit: i64, column: &str) -> String {
+        let db = rusqlite::Connection::open(self.repo.join(".wf").join("state.db")).unwrap();
+        db.query_row(
+            &format!("SELECT {column} FROM candidate WHERE unit = ?1 ORDER BY id DESC LIMIT 1"),
+            [unit],
+            |row| row.get(0),
+        )
+        .unwrap()
+    }
+
+    fn note_of(&self, unit: i64, says: &str) -> i64 {
+        let db = rusqlite::Connection::open(self.repo.join(".wf").join("state.db")).unwrap();
+        db.query_row(
+            "SELECT count(*) FROM transition WHERE machine = 'unit' AND subject = ?1 AND instr(note, ?2) > 0",
+            rusqlite::params![unit, says],
+            |row| row.get(0),
+        )
+        .unwrap()
+    }
+}
+
+#[test]
+fn with_scopes_each_unit_lands_through_its_scopes_lander_and_a_shared_change_is_a_child_the_shared_lander_lands_first()
+ {
+    let kept = Kept::scoped(&["slugify", "clamp", "chunks"], "slugify", "chunks");
+    let units = kept.json(&["tracker", "list"]);
+    let id_of = |key: &str| {
+        units
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|unit| unit["key"] == key)
+            .unwrap()["id"]
+            .as_i64()
+            .unwrap()
+    };
+    let (chunks, slugify, clamp) = (
+        id_of("toy/chunks"),
+        id_of("toy/slugify"),
+        id_of("toy/clamp"),
+    );
+    let up = kept.json(&["up", "--lanes", "2"]);
+    assert_eq!(
+        up["unit_scopes"],
+        serde_json::json!(["slugify", "clamp", "chunks", "is_palindrome", "roman"]),
+        "{up}"
+    );
+    let scope_landers_seen: std::cell::RefCell<Vec<String>> = std::cell::RefCell::default();
+    until(&kept, "every function lands", || {
+        let status = kept.status();
+        for line in status["scope_landers"].as_array().unwrap() {
+            let lander = line["lane"].as_str().unwrap().to_owned();
+            let mut seen = scope_landers_seen.borrow_mut();
+            if !seen.contains(&lander) {
+                seen.push(lander);
+            }
+        }
+        [chunks, slugify, clamp]
+            .iter()
+            .all(|id| kept.unit(*id)["state"] == "done")
+    });
+    let all = kept.json(&["tracker", "list"]);
+    let shared: Vec<&Value> = all
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|unit| unit["kind"] == toy::SHARED_CHANGE)
+        .collect();
+    assert_eq!(shared.len(), 1, "{all}");
+    assert_eq!(shared[0]["state"], "done", "{all}");
+    let shared = shared[0]["id"].as_i64().unwrap();
+    assert!(
+        kept.sql(&format!(
+            "SELECT count(*) FROM child WHERE parent = {slugify} AND unit = {shared}"
+        )) == 1,
+        "slugify filed the shared change as its child"
+    );
+    let shared_landed = kept.candidate_text(shared, "landed");
+    let slugify_checked = kept.candidate_text(slugify, "commit_sha");
+    let stands_on = Command::new("git")
+        .args([
+            "merge-base",
+            "--is-ancestor",
+            &shared_landed,
+            &slugify_checked,
+        ])
+        .current_dir(&kept.repo)
+        .status()
+        .unwrap();
+    assert!(
+        stands_on.success(),
+        "slugify's candidate was made on top of the landed shared change {shared_landed}"
+    );
+    let fresh = kept.root.join("fresh");
+    let cloned = Command::new("git")
+        .args(["clone", "-q"])
+        .arg(kept.root.join("world").join("origin.git"))
+        .arg(&fresh)
+        .output()
+        .unwrap();
+    assert!(cloned.status.success(), "{cloned:?}");
+    assert!(fresh.join(WORDS_FILE).exists());
+    assert!(!fresh.join("notes.txt").exists());
+    let suite = Command::new("python3")
+        .args([
+            "-m",
+            "unittest",
+            "-q",
+            "tests.test_slugify",
+            "tests.test_clamp",
+            "tests.test_chunks",
+        ])
+        .current_dir(&fresh)
+        .output()
+        .unwrap();
+    assert!(suite.status.success(), "{suite:?}");
+
+    let every_scope = [
+        "chunks tests if written",
+        "clamp tests if written",
+        "compiles",
+        "is_palindrome tests if written",
+        "roman tests if written",
+        "slugify tests if written",
+    ];
+    assert_eq!(
+        kept.landing_checks(shared),
+        every_scope,
+        "{}",
+        kept.outputs()
+    );
+    for (id, name) in [(slugify, "slugify"), (clamp, "clamp"), (chunks, "chunks")] {
+        assert_eq!(
+            kept.landing_checks(id),
+            [format!("{name} tests if written")],
+            "{name}'s landing ran only its own scope's check"
+        );
+    }
+    assert_eq!(
+        kept.note_of(chunks, "changed files outside the scope chunks: notes.txt"),
+        1,
+        "the stray note was handed back with the refusal's words\n{}",
+        kept.outputs()
+    );
+    assert_eq!(kept.unit(chunks)["attempt"], 2);
+
+    let scope_landers_seen = scope_landers_seen.into_inner();
+    for scope in ["slugify", "clamp", "chunks"] {
+        until(&kept, &format!("{scope}'s lander ends"), || {
+            let jobs = kept.scope_lander_jobs(scope);
+            !jobs.is_empty() && jobs.iter().all(|(state, _)| state != "running")
+        });
+        let jobs = kept.scope_lander_jobs(scope);
+        assert!(
+            !jobs.is_empty(),
+            "the keeper started {scope}'s lander\n{}",
+            kept.outputs()
+        );
+        for (state, ending) in &jobs {
+            assert_eq!(
+                (state.as_str(), &ending["how"], &ending["code"]),
+                ("exited", &Value::from("exited"), &Value::from(0)),
+                "{scope}'s lander exited on its own once its scope was empty: {ending}"
+            );
+        }
+        assert!(
+            scope_landers_seen.contains(&format!("lander.{scope}")),
+            "status showed {scope}'s lander: {scope_landers_seen:?}"
+        );
+    }
+    assert!(kept.scope_lander_jobs("is_palindrome").is_empty());
+    let status = kept.status();
+    assert_eq!(status["lander"]["running"], true, "{status}");
+    kept.json(&["down", "--now"]);
+    until(&kept, "the run closes", || kept.closed());
 }

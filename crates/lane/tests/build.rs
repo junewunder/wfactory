@@ -767,3 +767,127 @@ fn the_only_other_lane_waiting_on_a_builder_whose_lane_was_killed_and_never_rest
     assert_eq!(events, ["claim", "builder_lost", "claim", "publish"]);
     assert!(whole(&harness, &built.key));
 }
+
+fn session_then_build_with(cx: &mut Cx<'_>, build: &Build) -> Result<lane::Outcome, lane::Stop> {
+    let workspace = cx.workspace()?;
+    let Said::Done { candidate, .. } = cx.session(&workspace, &support::ask("fix"))? else {
+        return Ok(lane::Outcome::Cant {
+            why: String::from("the session did not say it was done"),
+        });
+    };
+    Ok(match cx.build(&candidate, build)? {
+        Built::There(entry) => lane::Outcome::Finished {
+            note: format!("built {}", entry.key),
+        },
+        other => lane::Outcome::Cant {
+            why: format!("{other:?}"),
+        },
+    })
+}
+
+fn session_then_build(cx: &mut Cx<'_>, _unit: &tracker::Unit) -> Result<lane::Outcome, lane::Stop> {
+    session_then_build_with(cx, &out_build())
+}
+
+fn session_then_build_otherwise(
+    cx: &mut Cx<'_>,
+    _unit: &tracker::Unit,
+) -> Result<lane::Outcome, lane::Stop> {
+    let otherwise = Build {
+        command: vec![String::from(COMMAND), String::from("--otherwise")],
+        ..out_build()
+    };
+    session_then_build_with(cx, &otherwise)
+}
+
+fn run_on_build(
+    harness: &Harness,
+    build: os::Build,
+    program: lane::Program,
+    claim: &Claim,
+) -> lane::Settled {
+    let mut store = harness.store();
+    let mut setup = harness.setup(&mut store, &harness.worker);
+    setup.settings.build = build.into();
+    lane::run(&mut setup, program, claim)
+}
+
+fn crash_while_building_on_the_first_wf_build(harness: &Harness, claim: &Claim) -> os::JobName {
+    quiet_crashes();
+    let os = harness.os.clone();
+    harness.clock.on_sleep(move |_| {
+        if !starts_of_os(&os).is_empty() {
+            std::panic::panic_any(support::CRASH);
+        }
+    });
+    let crashed = catch_unwind(AssertUnwindSafe(|| {
+        run_on_build(harness, support::first_build(), session_then_build, claim)
+    }));
+    harness.clock.clear_on_sleep();
+    assert!(
+        crashed.is_err(),
+        "{:?}",
+        crashed.map(|settled| format!("{settled:?}"))
+    );
+    starts_of(harness, COMMAND)[0].name.clone()
+}
+
+#[test]
+fn a_build_step_in_flight_replays_on_another_wf_build_that_asks_the_same_and_publishes_from_its_job()
+ {
+    let harness = Harness::new();
+    builds_then(&harness, vec![Observed::Running { pid: 3 }]);
+    let claim = unit(&harness, "first", "lane");
+    let job = crash_while_building_on_the_first_wf_build(&harness, &claim);
+    harness.os.set(&job, exited(0));
+    let settled = run_on_build(&harness, support::next_build(), session_then_build, &claim);
+    assert!(
+        matches!(settled.ended, Ok(lane::Outcome::Finished { .. })),
+        "{settled:?}"
+    );
+    assert_eq!(starts_of(&harness, COMMAND).len(), 1);
+    let rows = build_rows(&harness);
+    assert_eq!(rows[0].1, "published", "{rows:?}");
+    assert!(whole(&harness, &rows[0].0));
+}
+
+#[test]
+fn a_build_step_another_wf_build_asks_otherwise_is_handed_back_uncounted_its_job_stopped_and_its_claim_on_the_key_lost()
+ {
+    let harness = Harness::new();
+    builds_then(&harness, vec![Observed::Running { pid: 3 }]);
+    let claim = unit(&harness, "first", "lane");
+    let job = crash_while_building_on_the_first_wf_build(&harness, &claim);
+    let claimed_key = build_rows(&harness)[0].0.clone();
+    harness
+        .os
+        .on_stop(|_| Some(support::ended(os::How::Signaled { signal: 15 })));
+    let settled = run_on_build(
+        &harness,
+        support::next_build(),
+        session_then_build_otherwise,
+        &claim,
+    );
+    let Err(stop @ lane::Stop::FromAnotherBuild { .. }) = &settled.ended else {
+        panic!("{settled:?}");
+    };
+    assert!(stop.to_string().contains("--otherwise"), "{stop}");
+    assert_eq!(harness.unit(&claim).state, machines::unit::State::Queued);
+    assert_eq!(
+        tracker::not_counted(&harness.sql(), claim.unit.id, claim.attempt).unwrap(),
+        Some(stop.to_string())
+    );
+    assert_eq!(harness.os.stops(), vec![job]);
+    assert_eq!(starts_of(&harness, COMMAND).len(), 1);
+    let next = harness.claim_next("lane");
+    assert_eq!(next.attempt, claim.attempt + 1);
+    harness.plan(SessionPlan::done("hello, world"));
+    builds_then(&harness, vec![exited(0)]);
+    let settled = run_on_build(&harness, support::next_build(), session_then_build, &next);
+    assert!(
+        matches!(settled.ended, Ok(lane::Outcome::Finished { .. })),
+        "{settled:?}"
+    );
+    assert_eq!(state(&harness, &claimed_key), State::Published);
+    assert!(whole(&harness, &claimed_key));
+}

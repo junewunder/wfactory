@@ -27,6 +27,12 @@ pub struct LeftDown {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct RunBuild {
+    pub build: os::Build,
+    pub since: Timestamp,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Run {
     pub id: RunId,
     pub started_at: Timestamp,
@@ -39,6 +45,7 @@ pub struct Run {
     pub grace: SignedDuration,
     pub ended_at: Option<Timestamp>,
     pub left_down: BTreeMap<u32, LeftDown>,
+    pub build: Option<RunBuild>,
 }
 
 mod grace_ms {
@@ -74,6 +81,10 @@ impl Run {
             only: self.only.clone(),
             not: Vec::new(),
         }
+    }
+
+    pub fn on_build(&self, build: &os::Build) -> bool {
+        self.build.as_ref().is_some_and(|run| run.build == *build)
     }
 
     pub fn past_until(&self, now: Timestamp) -> bool {
@@ -350,6 +361,33 @@ impl<'store> Runs<'store> {
         Ok(closed)
     }
 
+    pub fn move_to_build(
+        &mut self,
+        seen: &Run,
+        build: &os::Build,
+        stamp: impl FnOnce() -> Timestamp,
+    ) -> Result<Run, Error> {
+        let change = self.store.change()?;
+        let now = stamp();
+        let moved = change.sql().execute(
+            "UPDATE run SET build = ?2, build_at = max(?3, started_at)
+             WHERE id = ?1 AND ended_at IS NULL AND build IS NOT ?2",
+            params![seen.id.0, build.hex(), now.as_millisecond()],
+        )? == 1;
+        let run = load(change.sql(), seen.id)?.ok_or(Error::NoSuchRun(seen.id))?;
+        change.commit()?;
+        if moved {
+            tracing::info!(
+                name: "run.moved_to_build",
+                run = run.id.0,
+                build = %build,
+                from = seen.build.as_ref().map(|from| from.build.to_string()),
+                "run.moved_to_build"
+            );
+        }
+        Ok(run)
+    }
+
     pub fn do_not_count(
         &mut self,
         unit: UnitId,
@@ -357,8 +395,30 @@ impl<'store> Runs<'store> {
         why: &str,
         now: Timestamp,
     ) -> Result<bool, Error> {
+        self.not_counted_for(unit, attempt, why, None, now)
+    }
+
+    pub fn hand_back_for_another_build(
+        &mut self,
+        unit: UnitId,
+        attempt: u32,
+        why: &str,
+        build: &str,
+        now: Timestamp,
+    ) -> Result<bool, Error> {
+        self.not_counted_for(unit, attempt, why, Some(build), now)
+    }
+
+    fn not_counted_for(
+        &mut self,
+        unit: UnitId,
+        attempt: u32,
+        why: &str,
+        build: Option<&str>,
+        now: Timestamp,
+    ) -> Result<bool, Error> {
         let change = self.store.change()?;
-        let written = mark_not_counted(change.sql(), unit, attempt, why, now)?;
+        let written = mark_not_counted(change.sql(), unit, attempt, why, build, now)?;
         change.commit()?;
         if written {
             log_not_counted(unit, attempt, why);
@@ -367,17 +427,33 @@ impl<'store> Runs<'store> {
     }
 }
 
+pub fn handed_back_by(
+    conn: &Connection,
+    unit: UnitId,
+    attempt: u32,
+) -> Result<Option<String>, Error> {
+    Ok(conn
+        .query_row(
+            "SELECT build FROM attempt_not_counted WHERE unit = ?1 AND attempt = ?2",
+            params![unit.0, attempt],
+            |row| row.get(0),
+        )
+        .optional()?
+        .flatten())
+}
+
 pub(crate) fn mark_not_counted(
     conn: &Connection,
     unit: UnitId,
     attempt: u32,
     why: &str,
+    build: Option<&str>,
     now: Timestamp,
 ) -> Result<bool, Error> {
     Ok(conn.execute(
-        "INSERT INTO attempt_not_counted (unit, attempt, why, at) VALUES (?1, ?2, ?3, ?4)
+        "INSERT INTO attempt_not_counted (unit, attempt, why, at, build) VALUES (?1, ?2, ?3, ?4, ?5)
          ON CONFLICT (unit, attempt) DO NOTHING",
-        params![unit.0, attempt, why, now.as_millisecond()],
+        params![unit.0, attempt, why, now.as_millisecond(), build],
     )? == 1)
 }
 
@@ -459,8 +535,7 @@ pub fn queued_kinds(conn: &Connection) -> Result<Vec<String>, Error> {
         .collect::<Result<_, _>>()?)
 }
 
-const RUN_COLUMNS: &str =
-    "id, started_at, lanes, only_labels, until, grace_ms, ended_at, upped_at, lane_kinds";
+const RUN_COLUMNS: &str = "id, started_at, lanes, only_labels, until, grace_ms, ended_at, upped_at, lane_kinds, build, build_at";
 
 fn open_run(conn: &Connection) -> Result<Option<Run>, Error> {
     let id: Option<i64> = conn
@@ -514,6 +589,8 @@ fn read(row: &Row<'_>) -> rusqlite::Result<Result<Run, Error>> {
     let ended_at: Option<i64> = row.get(6)?;
     let upped_at: i64 = row.get(7)?;
     let kinds: String = row.get(8)?;
+    let build: Option<String> = row.get(9)?;
+    let build_at: Option<i64> = row.get(10)?;
     Ok((|| {
         Ok(Run {
             id,
@@ -538,6 +615,17 @@ fn read(row: &Row<'_>) -> rusqlite::Result<Result<Run, Error>> {
                 .map(|ended| corrupt_time(id, "ended_at", ended))
                 .transpose()?,
             left_down: BTreeMap::new(),
+            build: match (build, build_at) {
+                (Some(build), Some(since)) => Some(RunBuild {
+                    build: os::Build::parse(&build).ok_or_else(|| Error::CorruptRun {
+                        id,
+                        column: "build",
+                        value: build.clone(),
+                    })?,
+                    since: corrupt_time(id, "build_at", since)?,
+                }),
+                _ => None,
+            },
         })
     })())
 }

@@ -455,13 +455,18 @@ fn another_lane_and_the_lander_pass(
         worker: &worker,
         repo: lane::Repo::new(root),
         state_dir: state_dir.to_path_buf(),
-        settings: lane::Settings::new("other", vec![String::from("submit")]),
+        settings: lane::Settings::new(
+            "other",
+            vec![String::from("submit")],
+            support::first_build(),
+        ),
         passed_env: BTreeMap::new(),
         prepare: None,
         watched: lane::Watched::default(),
         between_polls: None,
         kind: None,
         taken_by: None,
+        scopes: None,
     };
     assert!(
         lane::work(&mut setup, &Programs::new(), Mode::Once)
@@ -469,9 +474,14 @@ fn another_lane_and_the_lander_pass(
             .is_empty()
     );
     assert!(
-        lane::land_queue(&mut setup, lane::serial, Mode::Once)
-            .unwrap()
-            .is_empty()
+        lane::land_queue(
+            &mut setup,
+            lane::serial,
+            &lane::LanderOf::Branch,
+            Mode::Once
+        )
+        .unwrap()
+        .is_empty()
     );
 }
 
@@ -587,9 +597,14 @@ fn a_lapsed_claim_whose_lane_is_gone_is_expired_by_the_lander_and_its_left_work_
     harness.clock.advance(SignedDuration::from_mins(31));
     let mut setup = harness.setup(&mut store, &harness.worker);
     assert!(
-        lane::land_queue(&mut setup, lane::serial, Mode::Once)
-            .unwrap()
-            .is_empty()
+        lane::land_queue(
+            &mut setup,
+            lane::serial,
+            &lane::LanderOf::Branch,
+            Mode::Once
+        )
+        .unwrap()
+        .is_empty()
     );
     let (unit, transitions) = Tracker::new(&mut harness.store())
         .show(tracker::UnitId(1))

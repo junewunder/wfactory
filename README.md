@@ -11,8 +11,13 @@ asked, which checks judge the result, and what the unit waits on. The
 harness holds the queue in SQLite and runs lanes (each works one unit at a
 time, in its own work tree) and a lander, which rebases each finished unit,
 runs its landing checks again and pushes it or lands it through a pull
-request. A unit and a job each change state only through their own state
-machine, so a crash at any point resumes where it stopped.
+request. A factory may also split its files into scopes, one of them
+shared: a unit may change only its scope's files, each scope lands
+through a lander of its own that runs only its scope's checks, and a
+change to shared code becomes a unit of the shared scope, landed under
+every scope's checks. A unit and a job each change state only through
+their own state machine, so a crash at any point resumes where it
+stopped.
 
 This is wfactory 2, written from scratch. wfactory 1, a Claude Code skill
 in TypeScript, is retired and kept at the tag
@@ -20,11 +25,11 @@ in TypeScript, is retired and kept at the tag
 
 ## Status
 
-Early. Lanes, the lander, checks, review sessions, questions to the
-owner, jobs a unit waits on, child units, usage pauses, and `up`/`down`
-with a stop time all work. Still to come:
+Early. Lanes, the lander, scopes with a lander each, checks, review
+sessions, questions to the owner, jobs a unit waits on, child units,
+usage pauses, and `up`/`down` with a stop time all work. Still to come:
 a status that says what needs the owner, lanes on a second machine, and
-scopes with a lander each; macOS is not planned yet. The open issues
+a status per scope on `main`; macOS is not planned yet. The open issues
 whose titles start "wf2:" are the list.
 
 ## Build and check
@@ -57,7 +62,9 @@ toy status                          # units claimed, queued, done
 The lane's scheduled function files a unit for each unwritten function,
 and in a few minutes all five have landed on the origin's `main`. Lane and
 lander run until stopped (Ctrl-C); `toy up --lanes 1` runs them as a
-service instead. Every command has `--help`. Why each part is built the
+service instead. With `TOY_SCOPES=1` set, each function is a scope of
+its own beside a shared one, and `toy up` starts a function's lander
+only while it has something to land. Every command has `--help`. Why each part is built the
 way it is lives in [`docs/decisions.md`](docs/decisions.md).
 
 ## License

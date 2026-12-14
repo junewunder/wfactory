@@ -173,6 +173,8 @@ struct Lane<'h> {
     gh: &'h FakeGh,
     probes: Vec<Probe>,
     queue_cap: Option<u32>,
+    build: os::Build,
+    owner_program: lane::Program,
 }
 
 impl<'h> Lane<'h> {
@@ -182,6 +184,8 @@ impl<'h> Lane<'h> {
             gh,
             probes: lane::pull_request_probes(&gh.gh(), &harness.root, EVERY),
             queue_cap: None,
+            build: support::first_build(),
+            owner_program: owner_merges,
         }
     }
 
@@ -219,11 +223,12 @@ impl<'h> Lane<'h> {
         if let Some(cap) = self.queue_cap {
             setup.settings.queue_cap = cap;
         }
+        setup.settings.build = self.build.clone().into();
         setup.between_polls = Some(&run_probes);
         lane::work(
             &mut setup,
             &Programs::new()
-                .with("owner", owner_merges)
+                .with("owner", self.owner_program)
                 .with("factory", factory_merges),
             mode,
         )
@@ -644,6 +649,7 @@ fn no_unit_is_claimed_while_the_cap_is_held_by_the_landers_queue_and_open_pull_r
                 base: support::remote_head(&harness),
                 checked: serde_json::json!({}),
                 checks: serde_json::json!([]),
+                scope: None,
             },
             harness.clock.now(),
         )
@@ -995,4 +1001,88 @@ fn an_owners_session_on_another_branch_pushes_the_units_own_name_and_a_lane_land
     assert_eq!(support::remote_file(&harness, GREETING), "hello, world");
     assert_eq!(unit(&harness, id).state, State::Done);
     assert!(!taken.checkout.exists());
+}
+
+fn owner_merges_with_another_prompt(cx: &mut Cx<'_>, unit: &Unit) -> Result<Outcome, Stop> {
+    let workspace = cx.workspace()?;
+    let said = cx.session(
+        &workspace,
+        &ask(&format!("{}\n\nSay it warmly.", unit.body)),
+    )?;
+    let candidate = match support::outcome_of(said) {
+        Ok(outcome) => return Ok(outcome),
+        Err(lane::Said::Done { candidate, .. }) => candidate,
+        Err(other) => unreachable!("{other:?}"),
+    };
+    match cx.check(&workspace, &candidate, &greeting_checks())? {
+        lane::Verdict::Pass(checked) => {
+            cx.land_by_pull_request(&workspace, checked, &pull_request(Merges::Owner))
+        }
+        other => Ok(Outcome::Cant {
+            why: format!("{other:?}"),
+        }),
+    }
+}
+
+#[test]
+fn a_unit_waiting_on_its_pull_request_handed_back_by_another_build_keeps_that_pull_request() {
+    let harness = Harness::new();
+    let gh = FakeGh::new(&harness);
+    let id = add(&harness, "owner");
+    harness.plan(SessionPlan::done("hello, world"));
+    Lane::new(&harness, &gh).work(Mode::UntilEmpty);
+    assert_eq!(unit(&harness, id).state, State::Waiting);
+    let first = gh.head();
+    gh.checks_on_head(1, FAILED_TEST);
+    harness.clock.advance(EVERY);
+    let next = Lane {
+        build: support::next_build(),
+        owner_program: owner_merges_with_another_prompt,
+        ..Lane::new(&harness, &gh)
+    };
+    harness.plan(SessionPlan {
+        writes: vec![(String::from("notes.txt"), String::from("again"))],
+        ..SessionPlan::done("hello, world")
+    });
+    let settled = next.work(Mode::UntilEmpty);
+    assert!(
+        matches!(settled[0].ended, Err(Stop::FromAnotherBuild { .. })),
+        "{settled:?}"
+    );
+    assert_eq!(settled[0].attempt, 1);
+    assert!(
+        tracker::not_counted(&harness.sql(), id, 1)
+            .unwrap()
+            .is_some()
+    );
+    let last = settled.last().unwrap();
+    assert_eq!(last.attempt, 2, "{settled:?}");
+    assert!(
+        matches!(last.ended, Err(Stop::Suspended { .. })),
+        "{settled:?}"
+    );
+    assert_eq!(unit(&harness, id).state, State::Waiting);
+    assert_eq!(gh.pull_requests(), 1);
+    assert_eq!(gh.called("pr create"), 1, "{:?}", gh.calls());
+    let pushed = gh.head();
+    assert_ne!(pushed, first);
+    assert_eq!(
+        support::git(
+            &gh.origin,
+            &["merge-base", "--is-ancestor", &first, &pushed]
+        ),
+        ""
+    );
+    assert_eq!(
+        waits_on(&harness, id),
+        vec![format!("probe:{OWNER_PR_PROBE}:1@{pushed}")]
+    );
+    gh.owner_merges(1, "--squash");
+    harness.clock.advance(EVERY);
+    let settled = next.work(Mode::UntilEmpty);
+    assert!(
+        matches!(settled[0].ended, Ok(Outcome::Landed(_))),
+        "{settled:?}"
+    );
+    assert_eq!(unit(&harness, id).state, State::Done);
 }

@@ -59,6 +59,39 @@ pub struct LaneLine {
 }
 
 #[derive(Debug, Serialize)]
+pub struct TurnLine {
+    pub lander: String,
+    pub unit: UnitId,
+    pub title: String,
+    pub alone: bool,
+    pub holds: bool,
+    pub since: Timestamp,
+}
+
+impl TurnLine {
+    fn human(&self, branch: &str) -> String {
+        format!(
+            "  {} {} {branch} for unit {} {:?}, {}, since {}\n",
+            self.lander,
+            if self.holds { "holds" } else { "waits for" },
+            self.unit,
+            self.title,
+            if self.alone {
+                "alone"
+            } else {
+                "beside other unit scopes"
+            },
+            clock_time(self.since)
+        )
+    }
+}
+
+pub struct Landers<'a> {
+    pub branch: &'a str,
+    pub scopes: Option<&'a lane::Scopes>,
+}
+
+#[derive(Debug, Serialize)]
 pub struct OwnersLine {
     pub session: String,
     pub unit: i64,
@@ -149,12 +182,23 @@ pub struct LandedSince {
 }
 
 #[derive(Debug, Serialize)]
+pub struct OnAnotherBuild {
+    pub installed: os::Build,
+    pub run: os::Build,
+}
+
+#[derive(Debug, Serialize)]
 pub struct Status {
+    pub on_another_build: Option<OnAnotherBuild>,
     pub needs_the_owner: NeedsTheOwner,
     pub broken_branch: Vec<BrokenAt>,
     pub run: Option<Run>,
+    pub unit_scopes: Vec<String>,
     pub lanes: Vec<LaneLine>,
     pub lander: Option<LaneLine>,
+    pub scope_landers: Vec<LaneLine>,
+    pub branch: String,
+    pub turns: Vec<TurnLine>,
     pub owner_sessions: Vec<OwnersLine>,
     pub waits: Waits,
     pub landed: Option<LandedSince>,
@@ -184,11 +228,18 @@ fn above_lines(text: &mut String, above: &[Above]) {
 impl Render for Status {
     fn human(&self) -> String {
         let owner = &self.needs_the_owner;
-        let mut text = if owner.questions.is_empty() && owner.stuck.is_empty() {
-            String::from("nothing waits on the owner\n")
-        } else {
-            String::from("waits on the owner:\n")
+        let mut text = match &self.on_another_build {
+            Some(another) => format!(
+                "the installed build {} is not the run's: lanes and lander still run build {}; up moves them onto it, and sessions keep running\n",
+                another.installed, another.run
+            ),
+            None => String::new(),
         };
+        text.push_str(if owner.questions.is_empty() && owner.stuck.is_empty() {
+            "nothing waits on the owner\n"
+        } else {
+            "waits on the owner:\n"
+        });
         for asked in &owner.questions {
             text.push_str(&format!(
                 "  {} {:?} is open since {}; {} on it\n",
@@ -242,10 +293,19 @@ impl Render for Status {
             }
         }
         match &self.run {
-            Some(run) => text.push_str(&format!("run {}: {}\n", run.id, crate::up::describe(run))),
+            Some(run) => text.push_str(&format!(
+                "run {}: {}\n",
+                run.id,
+                crate::up::describe(run, &self.unit_scopes)
+            )),
             None => text.push_str("no run is open\n"),
         }
-        for line in self.lanes.iter().chain(&self.lander) {
+        for line in self
+            .lanes
+            .iter()
+            .chain(&self.lander)
+            .chain(&self.scope_landers)
+        {
             let state = if line.running { "running" } else { "down" };
             text.push_str(&format!("  {}: {state}", line.lane));
             if let (Some(unit), Some(attempt)) = (line.unit, line.attempt) {
@@ -261,6 +321,9 @@ impl Render for Status {
                 text.push_str(&format!(", left down: {why}"));
             }
             text.push('\n');
+        }
+        for turn in &self.turns {
+            text.push_str(&turn.human(&self.branch));
         }
         for line in &self.owner_sessions {
             text.push_str(&format!(
@@ -535,6 +598,8 @@ pub fn status(
     os: &dyn Os,
     now: Timestamp,
     since: Option<Timestamp>,
+    landers: &Landers<'_>,
+    installed: Option<&os::Build>,
 ) -> anyhow::Result<Status> {
     let needs_the_owner = needs_the_owner(store)?;
     let broken_branch = tracker::broken_branch(store.sql()?)?;
@@ -578,16 +643,50 @@ pub fn status(
             held_until: unit.lease_until,
         });
     }
-    let (lanes, lander) = match &run {
-        Some(run) => running(store, os, run, now)?,
-        None => (Vec::new(), None),
+    let running = match &run {
+        Some(run) => running(store, os, run, now, landers.scopes)?,
+        None => Running::default(),
     };
+    let on_another_build = run
+        .as_ref()
+        .and_then(|run| run.build.as_ref())
+        .zip(installed)
+        .filter(|(run, installed)| run.build != **installed)
+        .map(|(run, installed)| OnAnotherBuild {
+            installed: installed.clone(),
+            run: run.build.clone(),
+        });
+    let titles = Tracker::new(store).list(None)?;
+    let turns = tracker::BranchTurns::new(store)
+        .on_branch(landers.branch)?
+        .into_iter()
+        .map(|turn| TurnLine {
+            lander: tracker::lander_holder(turn.lander.as_deref()),
+            unit: turn.unit,
+            title: titles
+                .iter()
+                .find(|unit| unit.id == turn.unit)
+                .map(|unit| unit.title.clone())
+                .unwrap_or_default(),
+            alone: turn.alone,
+            holds: turn.may_go,
+            since: turn.asked_at,
+        })
+        .collect();
     Ok(Status {
+        on_another_build,
         needs_the_owner,
         broken_branch,
         run,
-        lanes,
-        lander,
+        unit_scopes: landers
+            .scopes
+            .map(lane::Scopes::unit_scope_names)
+            .unwrap_or_default(),
+        lanes: running.lanes,
+        lander: running.lander,
+        scope_landers: running.scope_landers,
+        branch: landers.branch.to_owned(),
+        turns,
         owner_sessions,
         waits,
         landed,
@@ -595,15 +694,23 @@ pub fn status(
     })
 }
 
+#[derive(Default)]
+struct Running {
+    lanes: Vec<LaneLine>,
+    lander: Option<LaneLine>,
+    scope_landers: Vec<LaneLine>,
+}
+
 fn running(
     store: &mut Store,
     os: &dyn Os,
     run: &Run,
     now: Timestamp,
-) -> anyhow::Result<(Vec<LaneLine>, Option<LaneLine>)> {
+    scopes: Option<&lane::Scopes>,
+) -> anyhow::Result<Running> {
     let mut jobs = jobs::Jobs::new(store, os);
     let prefix = lane::MemberTag::of_run(run.id);
-    let mut latest: BTreeMap<Member, jobs::Job> = BTreeMap::new();
+    let mut latest: BTreeMap<u32, jobs::Job> = BTreeMap::new();
     for job in jobs.list(None)? {
         if let Some(tag) = job.tag.as_deref().and_then(lane::MemberTag::parse)
             && job
@@ -616,22 +723,44 @@ fn running(
             } else {
                 jobs.observe(job.id, now)?
             };
-            latest.insert(tag.member, job);
+            latest.insert(tag.seat, job);
         }
     }
     let claimed = Tracker::new(store).list(Some(State::Claimed))?;
-    let mut members: Vec<Member> = (1..=run.lanes).map(Member::Lane).collect();
-    members.extend(
+    let mut lanes: Vec<u32> = (1..=run.lanes).collect();
+    lanes.extend(
         latest
             .keys()
             .copied()
-            .filter(|member| *member != Member::Lander),
+            .filter(|seat| *seat != tracker::LANDER_SEAT && *seat < tracker::SCOPE_SEATS_FROM),
     );
-    members.sort_unstable();
-    members.dedup();
-    let line = |member: Member| -> anyhow::Result<LaneLine> {
-        let job = latest.get(&member);
-        let holder = member.to_string();
+    lanes.sort_unstable();
+    lanes.dedup();
+    let mut scopes_shown: Vec<String> = lane::unit_scopes_to_land(store, scopes)?;
+    let alive = latest
+        .iter()
+        .filter(|(_, job)| !job.state.is_final())
+        .map(|(seat, _)| *seat);
+    let shown_seats: Vec<u32> = alive
+        .chain(run.left_down.keys().copied())
+        .filter(|seat| *seat >= tracker::SCOPE_SEATS_FROM)
+        .collect();
+    for seat in shown_seats {
+        if let Member::ScopeLander { scope, .. } = Member::in_seat(store, seat)? {
+            scopes_shown.push(scope);
+        }
+    }
+    scopes_shown.sort_unstable();
+    scopes_shown.dedup();
+    let seats = tracker::ScopeSeats::new(store);
+    let scope_landers: Vec<(String, Option<u32>)> = scopes_shown
+        .iter()
+        .map(|scope| -> anyhow::Result<(String, Option<u32>)> {
+            Ok((tracker::lander_holder(Some(scope)), seats.seat_in(scope)?))
+        })
+        .collect::<anyhow::Result<_>>()?;
+    let line = |holder: String, seat: Option<u32>| -> anyhow::Result<LaneLine> {
+        let job = seat.and_then(|seat| latest.get(&seat));
         let held = claimed
             .iter()
             .find(|unit| unit.holder.as_deref() == Some(holder.as_str()));
@@ -647,18 +776,25 @@ fn running(
             attempt: held.map(|unit| unit.attempt),
             since: step.as_ref().map(|(_, since)| *since),
             step: step.map(|(kind, _)| kind),
-            left_down: run
-                .left_down
-                .get(&member.seat())
+            left_down: seat
+                .and_then(|seat| run.left_down.get(&seat))
                 .map(|down| down.why.clone()),
         })
     };
-    let lanes = members
-        .into_iter()
-        .map(line)
-        .collect::<anyhow::Result<Vec<_>>>()?;
-    let lander = Some(line(Member::Lander)?);
-    Ok((lanes, lander))
+    Ok(Running {
+        lanes: lanes
+            .into_iter()
+            .map(|lane| line(tracker::lane_holder(lane), Some(lane)))
+            .collect::<anyhow::Result<Vec<_>>>()?,
+        lander: Some(line(
+            Member::Lander.to_string(),
+            Some(tracker::LANDER_SEAT),
+        )?),
+        scope_landers: scope_landers
+            .into_iter()
+            .map(|(holder, seat)| line(holder, seat))
+            .collect::<anyhow::Result<Vec<_>>>()?,
+    })
 }
 
 fn current_step(

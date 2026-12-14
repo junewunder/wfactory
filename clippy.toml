@@ -8,4 +8,5 @@ disallowed-methods = [
     { path = "std::time::Instant::now", reason = "time is passed in as an argument; only the edge reads the clock" },
     { path = "jiff::Timestamp::now", reason = "time is passed in as an argument; only the edge reads the clock", allow-invalid = true },
     { path = "jiff::Zoned::now", reason = "time is passed in as an argument; only the edge reads the clock", allow-invalid = true },
+    { path = "std::env::current_exe", reason = "the executable's path is read once, at the process's start: call os::executable(), since after an install replaces the file current_exe ends in \" (deleted)\"" },
 ]

@@ -142,8 +142,13 @@ fn a_landing_that_starts_a_job_is_refused_and_starts_nothing() {
     );
     let mut setup = harness.setup(&mut store, &harness.worker);
     setup.settings.holder = String::from(lane::LANDER_HOLDER);
-    let landed =
-        lane::land_queue(&mut setup, starts_a_job_while_landing, lane::Mode::Once).unwrap();
+    let landed = lane::land_queue(
+        &mut setup,
+        starts_a_job_while_landing,
+        &lane::LanderOf::Branch,
+        lane::Mode::Once,
+    )
+    .unwrap();
     let error = format!("{:?}", landed[0]);
     assert!(
         error.contains("LandingStartsNoJob"),
@@ -200,7 +205,13 @@ fn a_landing_that_asks_for_a_claims_tree_is_pointed_to_the_tree_to_land() {
         );
         let mut setup = harness.setup(&mut store, &harness.worker);
         setup.settings.holder = String::from(lane::LANDER_HOLDER);
-        let landed = lane::land_queue(&mut setup, lander, lane::Mode::Once).unwrap();
+        let landed = lane::land_queue(
+            &mut setup,
+            lander,
+            &lane::LanderOf::Branch,
+            lane::Mode::Once,
+        )
+        .unwrap();
         let note = landed[0].note();
         assert!(
             note.contains("cx.workspace_to_land()") && note.contains(asked),

@@ -1,10 +1,12 @@
 use serde::Deserialize;
-use tracker::{CandidateId, Taken, Tracker, Unit, UnitId};
+use tracker::{CandidateId, LanderTakes, Taken, Tracker, Unit, UnitId};
 
 use crate::check::{Check, Checked};
 use crate::git::Git;
 use crate::land::{Landed, Refusal};
+use crate::lander_of::LanderOf;
 use crate::review::Reviewed;
+use crate::scope::{SHARED_SCOPE, Scopes};
 use crate::session::{Candidate, SaidRecord};
 use crate::usage::{USAGE_LIMIT_ENDED, USAGE_RECHECK};
 use crate::work::{Mode, expire_lapsed, record_pause, tidy, usage_pause};
@@ -21,6 +23,7 @@ pub struct Entry {
     pub commit: String,
     pub checked: Checked,
     pub checks: Vec<Check>,
+    pub scope: Option<String>,
     pub(crate) steps_from: u32,
 }
 
@@ -35,7 +38,7 @@ impl Entry {
         Candidate::of(self.commit.clone())
     }
 
-    fn of(taken: Taken) -> Result<Entry, Error> {
+    fn of(taken: Taken, scopes: Option<&Scopes>) -> Result<Entry, Error> {
         let candidate = taken.candidate;
         let corrupt = |column: &'static str, value: String| Error::CorruptCandidate {
             candidate: candidate.id.0,
@@ -44,8 +47,21 @@ impl Entry {
         };
         let checked: CheckedRecord = serde_json::from_value(candidate.checked.clone())
             .map_err(|_| corrupt("checked", candidate.checked.to_string()))?;
-        let checks: Vec<Check> = serde_json::from_value(candidate.checks.clone())
+        let handed_off: Vec<Check> = serde_json::from_value(candidate.checks.clone())
             .map_err(|_| corrupt("checks", candidate.checks.to_string()))?;
+        let (scope, checks) = match scopes {
+            None => (None, handed_off),
+            Some(scopes) => {
+                let scope = candidate
+                    .scope
+                    .as_deref()
+                    .filter(|scope| scopes.named(scope).is_some())
+                    .unwrap_or(SHARED_SCOPE);
+                let mut checks = scopes.landing_checks(scope)?;
+                checks.extend(handed_off);
+                (Some(scope.to_owned()), checks)
+            }
+        };
         let steps_from = candidate
             .steps_from
             .ok_or_else(|| corrupt("steps_from", String::from("NULL")))?;
@@ -56,6 +72,7 @@ impl Entry {
             commit: candidate.commit,
             checked: Checked::of(checked.commit, checked.checks),
             checks,
+            scope,
             steps_from,
         })
     }
@@ -67,6 +84,7 @@ pub type Lander = fn(&mut Desk<'_, '_>, &[Entry]) -> Vec<Landing>;
 
 pub struct Desk<'s, 'a> {
     setup: &'s mut Setup<'a>,
+    lander: &'s LanderOf,
 }
 
 impl Desk<'_, '_> {
@@ -79,11 +97,16 @@ impl Desk<'_, '_> {
             "landing",
             unit = entry.unit.id.0,
             attempt = entry.attempt,
-            candidate = entry.candidate.0
+            candidate = entry.candidate.0,
+            scope = entry.scope
         );
         let _entered = span.enter();
-        let mut cx = Cx::landing(self.setup, entry);
-        work(&mut cx)
+        let mut cx = Cx::landing(self.setup, entry, self.lander);
+        let ended = work(&mut cx);
+        match cx.handed_back.take() {
+            Some(back) => Err(back.stop()),
+            None => ended,
+        }
     }
 }
 
@@ -166,18 +189,23 @@ impl LanderSettled {
 pub fn land_queue(
     setup: &mut Setup<'_>,
     lander: Lander,
+    of: &LanderOf,
     mode: Mode,
 ) -> Result<Vec<LanderSettled>, Error> {
-    let span = tracing::info_span!("lander", branch = setup.repo.branch);
+    let of = LanderOf::chosen(setup.scopes.as_ref(), of.scope())?;
+    let span = tracing::info_span!("lander", branch = setup.repo.branch, scope = of.scope());
     let _entered = span.enter();
     crate::old_spelling::refuse_work_under_the_old_spelling(setup)?;
+    tracker::BranchTurns::new(setup.store)
+        .remove_left_by_an_earlier_life(&setup.repo.branch, of.scope())?;
+    let takes = of.takes(setup.scopes.as_ref());
     let mut settled = Vec::new();
-    let mut branch = BranchWatch::of(setup)?;
+    let mut branch = BranchWatch::of(setup, &takes)?;
     loop {
         expire_lapsed(setup)?;
         tidy(setup)?;
-        let resumed = Tracker::new(setup.store).landing()?;
-        let batch = if resumed.is_empty() {
+        let resumed = Tracker::new(setup.store).landing(&takes)?;
+        let (batch, fresh) = if resumed.is_empty() {
             let now = setup.clock.now();
             if let Some(pause) = usage_pause(setup, now) {
                 record_pause(setup, Some(&pause));
@@ -193,18 +221,23 @@ pub fn land_queue(
                 }
             }
             record_pause(setup, None);
-            let tip = if Tracker::new(setup.store).broken_bases_waiting()?.is_empty() {
+            let tip = if Tracker::new(setup.store)
+                .broken_bases_waiting(&takes)?
+                .is_empty()
+            {
                 None
             } else {
                 tip(setup)
             };
             let now = setup.clock.now();
-            match Tracker::new(setup.store).take(now, tip.as_deref())? {
-                Some(taken) => vec![taken],
+            match Tracker::new(setup.store).take(now, tip.as_deref(), &takes)? {
+                Some(taken) => (vec![taken], true),
                 None => {
                     match mode {
                         Mode::Once => return Ok(settled),
-                        Mode::UntilEmpty if quiet(setup)? => return Ok(settled),
+                        Mode::UntilEmpty if of.is_quiet(setup.store, setup.clock.now())? => {
+                            return Ok(settled);
+                        }
                         Mode::UntilEmpty => setup.clock.sleep(setup.settings.poll),
                         Mode::Forever { idle } => setup.clock.sleep(idle),
                     }
@@ -212,9 +245,9 @@ pub fn land_queue(
                 }
             }
         } else {
-            resumed
+            (resumed, false)
         };
-        settled.extend(land_batch(setup, lander, batch, &mut branch));
+        settled.extend(land_batch(setup, lander, &of, batch, fresh, &mut branch));
         if mode == Mode::Once {
             return Ok(settled);
         }
@@ -226,8 +259,8 @@ struct BranchWatch {
 }
 
 impl BranchWatch {
-    fn of(setup: &mut Setup<'_>) -> Result<BranchWatch, Error> {
-        let waiting = Tracker::new(setup.store).broken_bases_waiting()?;
+    fn of(setup: &mut Setup<'_>, takes: &LanderTakes) -> Result<BranchWatch, Error> {
+        let waiting = Tracker::new(setup.store).broken_bases_waiting(takes)?;
         let broken = if waiting.is_empty() {
             None
         } else {
@@ -282,10 +315,6 @@ fn tip(setup: &Setup<'_>) -> Option<String> {
         .ok()
 }
 
-fn quiet(setup: &mut Setup<'_>) -> Result<bool, Error> {
-    nothing_on_its_way(setup.store, setup.clock.now())
-}
-
 pub fn nothing_to_land(store: &store::Store) -> Result<bool, Error> {
     let waiting: i64 = store.sql()?.query_row(
         "SELECT count(*) FROM unit WHERE state IN ('ready_to_land', 'landing', 'recalling')",
@@ -302,36 +331,66 @@ pub fn nothing_on_its_way(store: &mut store::Store, now: jiff::Timestamp) -> Res
 fn land_batch(
     setup: &mut Setup<'_>,
     lander: Lander,
+    of: &LanderOf,
     batch: Vec<Taken>,
+    fresh: bool,
     branch: &mut BranchWatch,
 ) -> Vec<LanderSettled> {
-    let mut entries = Vec::new();
     let mut settled = Vec::new();
     for taken in batch {
         let (unit, attempt, candidate) =
             (taken.unit.id, taken.candidate.attempt, taken.candidate.id);
-        match Entry::of(taken) {
-            Ok(entry) => entries.push(entry),
-            Err(error) => settled.push(settle(
-                setup,
-                unit,
-                attempt,
-                candidate,
-                Err(Stop::Broken(error)),
-            )),
+        if fresh {
+            let left_running = crate::start::StopAndWait {
+                store: setup.store,
+                os: setup.os,
+                clock: setup.clock,
+                poll: setup.settings.poll,
+                stop_timeout: setup.settings.stop_timeout,
+                build: &setup.settings.build,
+            }
+            .every_job_of(unit, attempt);
+            if let Err(error) = left_running {
+                let still_running = Err(error.to_string());
+                settled.push(settle_after_stopping(
+                    setup,
+                    unit,
+                    attempt,
+                    candidate,
+                    Err(Stop::Broken(error)),
+                    still_running,
+                ));
+                continue;
+            }
         }
-    }
-    let landings = lander(&mut Desk { setup }, &entries);
-    for (entry, landing) in entries.iter().zip(landings) {
-        let ended = settle(
-            setup,
-            entry.unit.id,
-            entry.attempt,
-            entry.candidate,
-            landing,
+        let entry = match Entry::of(taken, setup.scopes.as_ref()) {
+            Ok(entry) => entry,
+            Err(error) => {
+                settled.push(settle(
+                    setup,
+                    unit,
+                    attempt,
+                    candidate,
+                    Err(Stop::Broken(error)),
+                ));
+                continue;
+            }
+        };
+        let landings = lander(
+            &mut Desk { setup, lander: of },
+            std::slice::from_ref(&entry),
         );
-        branch.saw(&ended);
-        settled.push(ended);
+        for landing in landings.into_iter().take(1) {
+            let ended = settle(
+                setup,
+                entry.unit.id,
+                entry.attempt,
+                entry.candidate,
+                landing,
+            );
+            branch.saw(&ended);
+            settled.push(ended);
+        }
     }
     settled
 }
@@ -342,6 +401,30 @@ fn settle(
     attempt: u32,
     candidate: CandidateId,
     ended: Landing,
+) -> LanderSettled {
+    let stopped = match &ended {
+        Err(Stop::ClaimLost) | Ok(_) => Ok(()),
+        Err(_) => crate::start::StopAndWait {
+            store: setup.store,
+            os: setup.os,
+            clock: setup.clock,
+            poll: setup.settings.poll,
+            stop_timeout: setup.settings.stop_timeout,
+            build: &setup.settings.build,
+        }
+        .every_job_of(unit, attempt)
+        .map_err(|error| error.to_string()),
+    };
+    settle_after_stopping(setup, unit, attempt, candidate, ended, stopped)
+}
+
+fn settle_after_stopping(
+    setup: &mut Setup<'_>,
+    unit: UnitId,
+    attempt: u32,
+    candidate: CandidateId,
+    ended: Landing,
+    stopped: Result<(), String>,
 ) -> LanderSettled {
     let now = setup.clock.now();
     let limit_ended = match &ended {
@@ -358,6 +441,10 @@ fn settle(
         .with_max_refusals(setup.settings.max_refusals)
         .with_max_put_backs(setup.settings.max_put_backs);
     let wrote = match (&ended, &limit_ended) {
+        (Err(stop @ Stop::FromAnotherBuild { .. }), _) => tracker
+            .put_back_not_counted(unit, candidate, &stop.to_string(), now)
+            .map(Some)
+            .map_err(Error::from),
         (_, Some(words)) => tracker
             .put_back_not_counted(unit, candidate, &not_counted_for_usage(words), now)
             .map(Some)
@@ -413,10 +500,17 @@ fn settle(
         limit_ended,
         wrote,
     };
-    match (&settled.ended, &settled.wrote) {
-        (Err(Stop::ClaimLost), _) => {}
-        (_, Ok(_)) => clear_away(setup, &settled),
-        (_, Err(error)) => tracing::warn!(
+    match (&settled.ended, &settled.wrote, &stopped) {
+        (Err(Stop::ClaimLost), _, _) => {}
+        (_, Ok(_), Err(error)) => tracing::warn!(
+            name: "landing.work_tree_kept",
+            unit = unit.0,
+            path = %landing_tree(&setup.state_dir, unit, attempt).display(),
+            why = %error,
+            "landing.work_tree_kept"
+        ),
+        (_, Ok(_), Ok(())) => clear_away(setup, &settled),
+        (_, Err(error), _) => tracing::warn!(
             name: "landing.work_tree_kept",
             unit = unit.0,
             path = %landing_tree(&setup.state_dir, unit, attempt).display(),

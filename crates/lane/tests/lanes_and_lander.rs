@@ -71,7 +71,13 @@ fn two_lanes_and_one_lander_land_every_unit_once_with_one_landing_check_run_each
             let mut store = harness.store();
             let mut setup = harness.setup_on(&mut store, &harness.worker, &lander_clock);
             setup.settings.holder = String::from(lane::LANDER_HOLDER);
-            lane::land_queue(&mut setup, lane::serial, Mode::UntilEmpty).unwrap()
+            lane::land_queue(
+                &mut setup,
+                lane::serial,
+                &lane::LanderOf::Branch,
+                Mode::UntilEmpty,
+            )
+            .unwrap()
         });
         let lanes: Vec<Vec<lane::Settled>> =
             lanes.into_iter().map(|lane| lane.join().unwrap()).collect();
