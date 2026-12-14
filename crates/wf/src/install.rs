@@ -40,7 +40,7 @@ impl Install {
             || relative.file_name().is_none_or(|file| file != "Cargo.toml")
         {
             anyhow::bail!(
-                "the factory's manifest {manifest:?} must be its Cargo.toml relative to the repo's top, such as factory/Cargo.toml, in letters, digits, '-', '_', '.' and '/', with no '..': pass that to .manifest()"
+                "the factory's manifest {manifest:?} must be its Cargo.toml relative to the repo's top, such as harness/Cargo.toml, in letters, digits, '-', '_', '.' and '/', with no '..': pass that to .built_from()"
             );
         }
         if !plain(bin) || bin.contains('/') {

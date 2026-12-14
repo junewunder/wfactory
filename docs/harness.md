@@ -52,7 +52,7 @@ The harness serves sessions before it runs any. Steps 1 and 2 need no lanes and 
    - Rank each list by distinct sessions, then by calls: one looping session inflates a count, and many sessions needing the same thing is what a tool saves.
 
    Done when every item that recurs across sessions is listed with its session count.
-2. **Put each one where sessions meet it.** Create the factory crate, run its `install` and `mcp --install` so every session in the repo starts its server, and give each mined item a home:
+2. **Put each one where sessions meet it.** Create the factory crate in `harness/`, run its `install` and `mcp --install` so every session in the repo starts its server, and give each mined item a home:
    - a lookup → a tool (`Factory::tool`), `ToolFn::Anywhere` when it needs no unit, so an owner's session has it too;
    - something every session of a kind reads first → `cx.gather` and `Ask::read_first`;
    - a command that judges work → a `RunCheck`, in the program's gate and in `Ask::may_run`;

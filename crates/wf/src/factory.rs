@@ -110,7 +110,7 @@ impl Factory {
     fn install(&self) -> anyhow::Result<crate::install::Install> {
         let Some((manifest, bin)) = &self.built_from else {
             anyhow::bail!(
-                "the factory does not say how it is built: add .built_from(manifest, env!(\"CARGO_BIN_NAME\")) with its Cargo.toml relative to the repo's top, such as .built_from(\"factory/Cargo.toml\", env!(\"CARGO_BIN_NAME\"))"
+                "the factory does not say how it is built: add .built_from(manifest, env!(\"CARGO_BIN_NAME\")) with its Cargo.toml relative to the repo's top, such as .built_from(\"harness/Cargo.toml\", env!(\"CARGO_BIN_NAME\"))"
             );
         };
         crate::install::Install::new(&self.name, manifest, bin)

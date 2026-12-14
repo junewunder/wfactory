@@ -6,7 +6,7 @@ use serde_json::{Value, json};
 use super::{Found, Install, MCP_JSON, Written, a_worktrees_build};
 
 fn gbaa() -> Install {
-    Install::new("gbaa", "factory2/Cargo.toml", "gbaa-factory").unwrap()
+    Install::new("gbaa", "harness/Cargo.toml", "gbaa-factory").unwrap()
 }
 
 fn repo_with_manifest(dir: &Path) {
@@ -16,17 +16,17 @@ fn repo_with_manifest(dir: &Path) {
         .status()
         .unwrap();
     assert!(status.success());
-    std::fs::create_dir_all(dir.join("factory2")).unwrap();
-    std::fs::write(dir.join("factory2/Cargo.toml"), "").unwrap();
+    std::fs::create_dir_all(dir.join("harness")).unwrap();
+    std::fs::write(dir.join("harness/Cargo.toml"), "").unwrap();
 }
 
 #[test]
 fn a_name_or_manifest_the_shim_cannot_carry_is_refused_naming_the_fix() {
-    let absolute = Install::new("gbaa", "/home/x/factory2/Cargo.toml", "gbaa").unwrap_err();
+    let absolute = Install::new("gbaa", "/home/x/harness/Cargo.toml", "gbaa").unwrap_err();
     assert!(absolute.to_string().contains("relative to the repo's top"));
     let climbs = Install::new("gbaa", "../gbaa/Cargo.toml", "gbaa").unwrap_err();
     assert!(climbs.to_string().contains("no '..'"));
-    let not_cargo = Install::new("gbaa", "factory2", "gbaa").unwrap_err();
+    let not_cargo = Install::new("gbaa", "harness", "gbaa").unwrap_err();
     assert!(not_cargo.to_string().contains("Cargo.toml"));
     let spaced = Install::new("my factory", "Cargo.toml", "gbaa").unwrap_err();
     assert!(spaced.to_string().contains("Factory::new"));
@@ -60,7 +60,7 @@ fn the_shim_runs_cargo_on_the_manifest_of_the_checkout_it_is_run_in() {
     assert_eq!(
         String::from_utf8(ran.stdout).unwrap(),
         format!(
-            "run\n-q\n--release\n--manifest-path\n{}/factory2/Cargo.toml\n--bin\ngbaa-factory\n--\nlane\n--name\na b\n",
+            "run\n-q\n--release\n--manifest-path\n{}/harness/Cargo.toml\n--bin\ngbaa-factory\n--\nlane\n--name\na b\n",
             top.display()
         )
     );
@@ -90,7 +90,7 @@ fn the_shim_outside_a_checkout_of_the_repo_says_so() {
         said.contains("run it inside a checkout of the factory's repo"),
         "{said}"
     );
-    assert!(said.contains("has no factory2/Cargo.toml"), "{said}");
+    assert!(said.contains("has no harness/Cargo.toml"), "{said}");
 }
 
 #[test]
@@ -164,7 +164,7 @@ fn mcp_install_writes_a_relative_entry_and_keeps_other_servers() {
             "other": 1,
             "mcpServers": {
                 "zed": {"command": "z"},
-                "wf": {"command": "cargo", "args": ["run", "-q", "--release", "--manifest-path", "factory2/Cargo.toml", "--bin", "gbaa-factory", "--", "mcp"]}
+                "wf": {"command": "cargo", "args": ["run", "-q", "--release", "--manifest-path", "harness/Cargo.toml", "--bin", "gbaa-factory", "--", "mcp"]}
             }
         })
     );
@@ -218,7 +218,7 @@ fn outside_the_factorys_repo_nothing_is_reported_and_mcp_install_refuses() {
     assert_eq!(gbaa().mcp_json_drift(dir.path()), None);
     let refused = gbaa().write_mcp_json(dir.path()).unwrap_err();
     assert!(
-        refused.to_string().contains("has no factory2/Cargo.toml"),
+        refused.to_string().contains("has no harness/Cargo.toml"),
         "{refused}"
     );
     assert!(!dir.path().join(MCP_JSON).exists());

@@ -572,7 +572,7 @@ mod tests {
         };
         let worker = ClaudeCode::new("haiku")
             .permission_mode(PermissionMode::Auto)
-            .settings("factory/auto-mode.json");
+            .settings("harness/auto-mode.json");
         let argv = worker.command("Review it.", &env);
         let after = |flag: &str| {
             let at = argv.iter().position(|arg| arg == flag).unwrap();
@@ -641,7 +641,7 @@ mod tests {
         };
         let worker = ClaudeCode::new("haiku")
             .permission_mode(PermissionMode::Auto)
-            .settings("factory/auto-mode.json");
+            .settings("harness/auto-mode.json");
         let argv = worker.command("Fix it.", &env);
         let mode_at = argv
             .iter()
@@ -649,7 +649,7 @@ mod tests {
             .unwrap();
         assert_eq!(argv[mode_at + 1], "auto");
         let settings_at = argv.iter().position(|arg| arg == "--settings").unwrap();
-        assert_eq!(argv[settings_at + 1], "factory/auto-mode.json");
+        assert_eq!(argv[settings_at + 1], "harness/auto-mode.json");
         assert!(settings_at < argv.iter().position(|arg| arg == "--").unwrap());
     }
 
