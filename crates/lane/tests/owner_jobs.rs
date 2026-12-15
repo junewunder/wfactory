@@ -1,0 +1,188 @@
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
+mod support;
+
+use std::collections::BTreeMap;
+
+use jiff::SignedDuration;
+use lane::{CheckRunner, JobStart, OwnerScope, Run};
+use os::Observed;
+use support::Harness;
+
+const THREAD: &str = "t3-thread-mcp:launch:0193b3c4";
+
+fn serve() -> Run {
+    Run {
+        name: String::from("serve"),
+        command: vec![String::from("serve")],
+        time_limit: SignedDuration::from_mins(30),
+        memory_max: None,
+        memory_needed: None,
+        slots: Vec::new(),
+    }
+}
+
+fn server(harness: &Harness, holds_the_lock: bool) -> OwnerScope {
+    OwnerScope::new(
+        harness.root.clone(),
+        vec![serve()],
+        holds_the_lock.then(|| String::from(THREAD)),
+    )
+}
+
+fn with_runner<T>(harness: &Harness, work: impl FnOnce(&mut CheckRunner<'_>) -> T) -> T {
+    let mut store = harness.store();
+    let env = BTreeMap::new();
+    let mut runner = CheckRunner {
+        store: &mut store,
+        os: &*harness.os,
+        clock: &*harness.clock,
+        state_dir: &harness.state_dir,
+        passed_env: &env,
+        memory_reserve: 0,
+        machine_file: None,
+        stop_timeout: std::time::Duration::from_secs(10),
+        poll: SignedDuration::from_secs(1),
+        room_poll: SignedDuration::from_secs(1),
+        prepare: None,
+        max_attempts: tracker::DEFAULT_MAX_ATTEMPTS,
+    };
+    work(&mut runner)
+}
+
+fn start(harness: &Harness, scope: &OwnerScope) -> (jobs::JobId, bool) {
+    match with_runner(harness, |runner| {
+        scope
+            .start_job(runner, "serve", SignedDuration::ZERO)
+            .unwrap()
+    }) {
+        JobStart::Started {
+            job,
+            already_running,
+            ..
+        } => (job, already_running),
+        other => panic!("{other:?}"),
+    }
+}
+
+fn reaches(harness: &Harness, scope: &OwnerScope, job: jobs::JobId) -> bool {
+    with_runner(harness, |runner| {
+        scope
+            .job(
+                runner,
+                job,
+                SignedDuration::ZERO,
+                &mut lane::Unanswered::new(),
+            )
+            .is_ok()
+    })
+}
+
+#[test]
+fn the_server_that_holds_the_sessions_lock_reaches_and_stops_the_jobs_an_earlier_server_of_it_started()
+ {
+    let harness = Harness::new();
+    harness.check_ends(
+        "serve",
+        vec![Observed::Running {
+            pid: 9,
+            memory_in_use: None,
+        }],
+    );
+    harness.os.on_stop(|_| Some(Observed::Absent));
+    let first = server(&harness, true);
+    let (job, _) = start(&harness, &first);
+    let replaced = server(&harness, true);
+    assert_ne!(first.server, replaced.server);
+    assert!(reaches(&harness, &replaced, job));
+    assert_eq!(
+        start(&harness, &replaced),
+        (job, true),
+        "a start under the same name finds the job running, and starts no second copy"
+    );
+    let inside_the_thread = server(&harness, false);
+    assert!(
+        !reaches(&harness, &inside_the_thread, job),
+        "a claude -p inside the thread holds no lock and cannot reach the thread's jobs"
+    );
+    assert!(
+        with_runner(&harness, |runner| inside_the_thread
+            .stop_started(runner)
+            .unwrap())
+        .is_empty()
+    );
+    assert_eq!(
+        with_runner(&harness, |runner| replaced.stop_started(runner).unwrap()),
+        [job],
+        "the job ends with the session that took it over"
+    );
+}
+
+#[test]
+fn a_job_started_without_the_sessions_lock_is_never_taken_over() {
+    let harness = Harness::new();
+    harness.check_ends(
+        "serve",
+        vec![Observed::Running {
+            pid: 9,
+            memory_in_use: None,
+        }],
+    );
+    let inside_the_thread = server(&harness, false);
+    let (job, _) = start(&harness, &inside_the_thread);
+    let thread = server(&harness, true);
+    assert!(!reaches(&harness, &thread, job));
+    assert!(!start(&harness, &thread).1);
+    assert!(reaches(&harness, &inside_the_thread, job));
+}
+
+#[test]
+fn a_job_taken_over_is_matched_to_its_own_offer_when_two_offers_share_a_command() {
+    let harness = Harness::new();
+    harness.check_ends(
+        "serve",
+        vec![Observed::Running {
+            pid: 9,
+            memory_in_use: None,
+        }],
+    );
+    let offers = vec![
+        serve(),
+        Run {
+            name: String::from("serve long"),
+            time_limit: SignedDuration::from_mins(90),
+            ..serve()
+        },
+    ];
+    let scope = |offers: &Vec<Run>| {
+        OwnerScope::new(
+            harness.root.clone(),
+            offers.clone(),
+            Some(String::from(THREAD)),
+        )
+    };
+    let first = scope(&offers);
+    let long = with_runner(&harness, |runner| {
+        first
+            .start_job(runner, "serve long", SignedDuration::ZERO)
+            .unwrap()
+            .job()
+            .unwrap()
+    });
+    let replaced = scope(&offers);
+    let started = |name: &str| match with_runner(&harness, |runner| {
+        replaced
+            .start_job(runner, name, SignedDuration::ZERO)
+            .unwrap()
+    }) {
+        JobStart::Started {
+            job,
+            already_running,
+            ..
+        } => (job, already_running),
+        other => panic!("{other:?}"),
+    };
+    assert_eq!(started("serve long"), (long, true));
+    let (short, already_running) = started("serve");
+    assert!(!already_running && short != long);
+}

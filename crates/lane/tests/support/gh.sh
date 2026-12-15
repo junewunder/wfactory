@@ -16,6 +16,7 @@ url() { echo "https://github.test/o/r/pull/$1"; }
 branch_of() { cat "$S/pr/$1/branch"; }
 head_of() { git --git-dir="$O" rev-parse --verify --quiet "refs/heads/$(branch_of "$1")" || true; }
 mergeable_of() {
+    if [ -f "$S/pr/$1/mergeable" ]; then cat "$S/pr/$1/mergeable"; return; fi
     if git --git-dir="$O" merge-tree --write-tree refs/heads/main "refs/heads/$(branch_of "$1")" >/dev/null 2>&1; then
         echo MERGEABLE
     else

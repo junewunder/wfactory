@@ -8,7 +8,7 @@ use crate::{BUSY_TIMEOUT, Error};
 
 const OPEN_RETRY: Duration = Duration::from_millis(20);
 
-pub const VERSION: i64 = 31;
+pub const VERSION: i64 = 32;
 
 pub const STORE_ID_KEY: &str = "store_id";
 
@@ -759,6 +759,11 @@ PRAGMA user_version = 30;
 ";
 
 const VERSION_31: &str = "
+ALTER TABLE probe ADD COLUMN why TEXT CHECK (why IS NULL OR (met_at IS NULL AND error IS NULL AND length(why) > 0));
+PRAGMA user_version = 31;
+";
+
+const VERSION_32: &str = "
 CREATE TABLE build_entry_written_by_a_step_or_a_process (
   id INTEGER PRIMARY KEY,
   key TEXT NOT NULL UNIQUE CHECK (length(key) = 64),
@@ -789,7 +794,7 @@ WHEN OLD.inputs IS NOT NULL AND (NEW.name IS NOT OLD.name OR NEW.inputs IS NOT O
 BEGIN
   SELECT RAISE(ABORT, 'an entry keeps the name and inputs its key was made from: different inputs make a different key');
 END;
-PRAGMA user_version = 31;
+PRAGMA user_version = 32;
 ";
 
 #[cfg(feature = "stores-before-the-unit-rename")]
@@ -836,11 +841,11 @@ fn open_once(path: &Path, id_if_new: Uuid) -> Result<(Connection, Uuid), Error> 
     Ok((conn, id))
 }
 
-const AFTER_VERSION_1: [&str; 30] = [
+const AFTER_VERSION_1: [&str; 31] = [
     VERSION_2, VERSION_3, VERSION_4, VERSION_5, VERSION_6, VERSION_7, VERSION_8, VERSION_9,
     VERSION_10, VERSION_11, VERSION_12, VERSION_13, VERSION_14, VERSION_15, VERSION_16, VERSION_17,
     VERSION_18, VERSION_19, VERSION_20, VERSION_21, VERSION_22, VERSION_23, VERSION_24, VERSION_25,
-    VERSION_26, VERSION_27, VERSION_28, VERSION_29, VERSION_30, VERSION_31,
+    VERSION_26, VERSION_27, VERSION_28, VERSION_29, VERSION_30, VERSION_31, VERSION_32,
 ];
 
 fn apply_from(tx: &rusqlite::Transaction<'_>, first: i64) -> Result<(), Error> {
@@ -2339,6 +2344,55 @@ mod tests {
     }
 
     #[test]
+    fn a_file_at_version_30_keeps_its_probes_and_gains_why_one_is_not_met_yet() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("state.db");
+        let old = Connection::open(&path).unwrap();
+        old.execute_batch(VERSION_1).unwrap();
+        for version in &super::AFTER_VERSION_1[..29] {
+            old.execute_batch(version).unwrap();
+        }
+        old.execute(
+            "INSERT INTO meta (key, value) VALUES (?1, ?2)",
+            params![STORE_ID_KEY, Uuid::from_u128(7).to_string()],
+        )
+        .unwrap();
+        old.execute_batch(
+            "INSERT INTO probe (name, arg, checked_at) VALUES ('pr', '3@abc', 5);
+             INSERT INTO probe (name, arg, checked_at, met_at, detail) VALUES ('pr', '4@def', 6, 6, 'merged');",
+        )
+        .unwrap();
+        drop(old);
+        let (conn, _) = open(&path, Uuid::from_u128(8)).unwrap();
+        let kept: Vec<(String, Option<String>)> = conn
+            .prepare("SELECT arg, why FROM probe ORDER BY id")
+            .unwrap()
+            .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap();
+        assert_eq!(
+            kept,
+            vec![(String::from("3@abc"), None), (String::from("4@def"), None)]
+        );
+        conn.execute(
+            "UPDATE probe SET checked_at = 7, why = 'no check has reported' WHERE id = 1",
+            [],
+        )
+        .unwrap();
+        for refused_sql in [
+            "UPDATE probe SET why = '' WHERE id = 1",
+            "UPDATE probe SET error = 'gh failed' WHERE id = 1",
+            "INSERT INTO probe (name, arg, checked_at, met_at, detail, why) VALUES ('pr', '5@a', 8, 8, 'merged', 'not yet')",
+        ] {
+            assert!(
+                refused(&conn, refused_sql).contains("CHECK"),
+                "{refused_sql}"
+            );
+        }
+    }
+
+    #[test]
     fn a_file_at_version_28_keeps_its_lane_waits_and_gains_a_wait_for_a_build_that_names_its_unit()
     {
         let dir = tempfile::tempdir().unwrap();
@@ -2453,13 +2507,13 @@ mod tests {
     }
 
     #[test]
-    fn a_file_at_version_30_keeps_its_entries_and_lets_a_process_write_a_key_with_its_name_and_inputs()
+    fn a_file_at_version_31_keeps_its_entries_and_lets_a_process_write_a_key_with_its_name_and_inputs()
      {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("state.db");
         let old = Connection::open(&path).unwrap();
         old.execute_batch(VERSION_1).unwrap();
-        for version in &super::AFTER_VERSION_1[..29] {
+        for version in &super::AFTER_VERSION_1[..30] {
             old.execute_batch(version).unwrap();
         }
         old.execute(
