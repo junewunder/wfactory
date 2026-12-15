@@ -25,6 +25,7 @@ mod lander_of;
 mod measure;
 mod old_spelling;
 mod owner;
+mod preview;
 mod pull_request;
 mod review;
 mod run;
@@ -112,6 +113,7 @@ pub use crate::lander::{
 pub use crate::lander_of::LanderOf;
 pub use crate::measure::Measured;
 pub use crate::owner::OwnerScope;
+pub use crate::preview::{Fate, PREVIEW_CHANGES_NOTHING, PREVIEW_PANICKED, Preview, preview};
 pub use crate::pull_request::{
     CONFLICT_FINDINGS, DEFAULT_GH_LIMIT, FIX_HEADING, FailedCheck, Gh, MergeMethod, Merges,
     OWNER_PR_PROBE, Opened, PR_ARG_SHAPE, PR_FIELDS, PR_PROBE, PR_REFS, PUSH_CONFLICT_FINDINGS,
@@ -361,6 +363,14 @@ pub enum Stop {
     FenceLetGo { why: String },
     #[error("{why}")]
     OutsideScope { scope: String, why: String },
+    #[error(
+        "the preview stops at step {seq} ({kind}), the first step that would do work rather than replay"
+    )]
+    Previewed {
+        seq: u32,
+        kind: String,
+        journaled: bool,
+    },
     #[error(transparent)]
     Broken(Error),
 }
@@ -422,6 +432,9 @@ pub struct Cx<'a> {
     fence: Fence,
     suspended: Option<String>,
     handed_back: Option<crate::journal::HandedBack>,
+    previewing: bool,
+    previewed: Option<crate::preview::Reached>,
+    kept_begun_input: Option<u32>,
 }
 
 impl<'a> Cx<'a> {
@@ -446,6 +459,17 @@ impl<'a> Cx<'a> {
             fence: Fence::Claim,
             suspended: None,
             handed_back: None,
+            previewing: false,
+            previewed: None,
+            kept_begun_input: None,
+        }
+    }
+
+    fn previewing(setup: &'a mut Setup<'_>, claim: &Claim) -> Cx<'a> {
+        Cx {
+            os: &crate::preview::RefusesEveryChange,
+            previewing: true,
+            ..Cx::new(setup, claim)
         }
     }
 
@@ -470,6 +494,9 @@ impl<'a> Cx<'a> {
             fence: Fence::Candidate(entry.candidate),
             suspended: None,
             handed_back: None,
+            previewing: false,
+            previewed: None,
+            kept_begun_input: None,
         }
     }
 

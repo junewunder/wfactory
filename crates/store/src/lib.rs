@@ -131,6 +131,17 @@ impl Store {
         })
     }
 
+    pub fn read_a_copy(live: &Path, copy: &Path) -> Result<Store, Error> {
+        let mut source =
+            Connection::open_with_flags(live, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+        source.busy_handler(Some(os::retry_while_busy))?;
+        source.execute("VACUUM INTO ?1", [copy.to_string_lossy()])?;
+        drop(source);
+        let store = Store::open(copy, Uuid::nil())?;
+        store.conn.pragma_update(None, "query_only", true)?;
+        Ok(store)
+    }
+
     pub fn reporting_moves(self) -> Store {
         Store {
             when_moved: WhenMoved::ReportAnError,

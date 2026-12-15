@@ -67,7 +67,8 @@ pub fn settle_of(ended: &Result<Outcome, Stop>) -> Settle {
             | Stop::PrepareFailed { .. }
             | Stop::WaitRefused { .. }
             | Stop::ChildRefused { .. }
-            | Stop::PayloadMisfit(_)),
+            | Stop::PayloadMisfit(_)
+            | Stop::Previewed { .. }),
         ) => Settle::Escalate {
             reason: stop.to_string(),
         },
@@ -135,6 +136,7 @@ impl Settled {
             Err(Stop::FenceLost { .. }) => "fence_lost",
             Err(Stop::FenceLetGo { .. }) => "fence_let_go",
             Err(Stop::OutsideScope { .. }) => "outside_scope",
+            Err(Stop::Previewed { .. }) => "previewed",
         }
     }
 }

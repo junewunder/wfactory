@@ -419,6 +419,7 @@ impl Cx<'_> {
             let reused = match self.next_step_is("check", &input)? {
                 Some(recorded) => recorded,
                 None => {
+                    self.unless_previewing_work("check")?;
                     let key = self
                         .key_at(KeyOf::Check, &check.command, keyed, candidate.commit())?
                         .key;
