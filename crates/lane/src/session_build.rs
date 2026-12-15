@@ -651,6 +651,7 @@ fn build_ended(
             at.duration_since(job.launched_at)
         }),
         output_tail: output_tail(&job.spec.output)?,
+        gate_takes_it: false,
     })
 }
 

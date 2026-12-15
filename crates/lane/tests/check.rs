@@ -3,7 +3,7 @@
 mod support;
 
 use jiff::SignedDuration;
-use lane::{Candidate, Check, Cx, Findings, Outcome, Said, Verdict, Workspace};
+use lane::{Candidate, Check, Cx, Findings, Outcome, Said, Stop, Verdict, Workspace};
 use os::Observed;
 use support::{
     GREETING, Harness, SessionPlan, captured, check, exited, fix_and_hand_back, greeting_checks,
@@ -223,4 +223,142 @@ fn a_gate_check_is_told_the_state_dir_unit_and_attempt_it_checks() {
         )
     );
     assert_eq!(started.env["PATH"], "/usr/bin");
+}
+
+const BUILT_GREETING: &str = "greeting-built";
+
+fn session_checks_then_gate(cx: &mut Cx<'_>, unit: &tracker::Unit) -> Result<Outcome, Stop> {
+    let workspace = cx.workspace()?;
+    let ask = lane::Ask {
+        may_run: vec![run_check("greeting", BUILT_GREETING)],
+        ..support::ask(&unit.body)
+    };
+    let Said::Done { candidate, .. } = cx.session(&workspace, &ask)? else {
+        return Ok(Outcome::Cant {
+            why: String::from("not done"),
+        });
+    };
+    Ok(
+        match cx.check(&workspace, &candidate, &[check("greeting", BUILT_GREETING)])? {
+            Verdict::Pass(checked) => Outcome::HandedBack {
+                why: format!("checked {}", checked.commit()),
+            },
+            other => Outcome::Cant {
+                why: format!("{other:?}"),
+            },
+        },
+    )
+}
+
+fn greeting_built_writes(harness: &Harness, tracked_too: bool) {
+    harness.check_does(BUILT_GREETING, move |spec| {
+        let greeting = std::fs::read_to_string(spec.dir.join(GREETING)).unwrap();
+        std::fs::create_dir_all(spec.dir.join("target")).unwrap();
+        std::fs::write(spec.dir.join("target/built"), &greeting).unwrap();
+        if tracked_too {
+            std::fs::write(spec.dir.join("coverage.txt"), "92%").unwrap();
+        }
+        vec![exited(if greeting == "hello, world" { 0 } else { 1 })]
+    });
+}
+
+fn session_that_checks(after: Vec<(String, String)>) -> SessionPlan {
+    SessionPlan {
+        writes: vec![
+            (String::from(".gitignore"), String::from("target/\n")),
+            (String::from("target/cache"), String::from("ignored")),
+        ],
+        runs_checks: vec![String::from("greeting")],
+        writes_after_checks: after,
+        ..SessionPlan::done("hello, world")
+    }
+}
+
+fn worked(harness: &Harness) -> support::Capture {
+    let claim = harness.claim("fix the greeting");
+    harness.os.on_stop(|_| Some(Observed::Absent));
+    let mut store = harness.store();
+    let (settled, capture) = captured(|| {
+        lane::run(
+            &mut harness.setup(&mut store, &harness.worker),
+            session_checks_then_gate,
+            &claim,
+        )
+    });
+    assert!(
+        matches!(&settled.ended, Ok(Outcome::HandedBack { why }) if why.starts_with("checked")),
+        "{settled:?}"
+    );
+    capture
+}
+
+fn reused_session_runs(harness: &Harness) -> Vec<Option<i64>> {
+    harness
+        .sql()
+        .prepare("SELECT reused_session_run FROM check_run ORDER BY effect")
+        .unwrap()
+        .query_map([], |row| row.get(0))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap()
+}
+
+fn session_said(harness: &Harness) -> String {
+    let answers = harness.check_answers.lock().unwrap();
+    assert_eq!(answers.len(), 1, "{answers:?}");
+    answers[0].in_words()
+}
+
+#[test]
+fn a_pass_the_session_saw_on_the_files_it_submits_is_taken_by_the_gate_without_running_again() {
+    let harness = Harness::new();
+    greeting_built_writes(&harness, false);
+    harness.plan(session_that_checks(Vec::new()));
+    let capture = worked(&harness);
+    assert!(session_said(&harness).contains(lane::GATE_TAKES_THIS_PASS));
+    assert_eq!(
+        starts_of(&harness, BUILT_GREETING).len(),
+        1,
+        "the session's run, with ignored files beside it and written by it, covers the committed tree"
+    );
+    let reused = capture.named("check.reused");
+    assert_eq!(reused.len(), 1);
+    let session_run = harness
+        .sql()
+        .query_row("SELECT job FROM session_check_tree", [], |row| {
+            row.get::<_, i64>(0)
+        })
+        .unwrap();
+    assert_eq!(
+        reused[0].get("from_session_run"),
+        Some(&session_run.to_string())
+    );
+    assert_eq!(reused_session_runs(&harness), [Some(session_run)]);
+}
+
+#[test]
+fn an_edit_after_the_sessions_run_makes_the_gate_run_the_check_again() {
+    let harness = Harness::new();
+    greeting_built_writes(&harness, false);
+    harness.plan(session_that_checks(vec![(
+        String::from("notes.txt"),
+        String::from("one more thing"),
+    )]));
+    let capture = worked(&harness);
+    assert_eq!(starts_of(&harness, BUILT_GREETING).len(), 2);
+    assert!(capture.named("check.reused").is_empty());
+    assert_eq!(reused_session_runs(&harness), [None]);
+}
+
+#[test]
+fn a_run_that_changed_a_tracked_file_is_not_taken_by_the_gate() {
+    let harness = Harness::new();
+    greeting_built_writes(&harness, true);
+    harness.plan(session_that_checks(Vec::new()));
+    let capture = worked(&harness);
+    let said = session_said(&harness);
+    assert!(!said.contains(lane::GATE_TAKES_THIS_PASS), "{said}");
+    assert!(said.contains("the gate runs it again"), "{said}");
+    assert_eq!(starts_of(&harness, BUILT_GREETING).len(), 2);
+    assert!(capture.named("check.reused").is_empty());
 }
