@@ -714,8 +714,17 @@ impl Cx<'_> {
             .query_row(
                 "SELECT job FROM session_check_tree
                  WHERE unit = ?1 AND check_name = ?2 AND command = ?3 AND passed_on = ?4
+                   AND time_limit_ms <= ?5
+                   AND (?6 IS NULL OR memory_max <= ?6)
                  ORDER BY job LIMIT 1",
-                params![self.unit.id.0, check.name, command, tree],
+                params![
+                    self.unit.id.0,
+                    check.name,
+                    command,
+                    tree,
+                    limit_ms(check.time_limit),
+                    memory_cap(check.memory_max)
+                ],
                 |row| row.get(0),
             )
             .optional()?
@@ -769,6 +778,14 @@ impl Cx<'_> {
             "check.ended"
         );
     }
+}
+
+pub(crate) fn limit_ms(limit: SignedDuration) -> i64 {
+    i64::try_from(limit.as_millis()).unwrap_or(i64::MAX)
+}
+
+pub(crate) fn memory_cap(memory_max: Option<u64>) -> Option<i64> {
+    memory_max.and_then(|max| i64::try_from(max).ok())
 }
 
 pub fn outside_what_it_may_change(outside: &[&str]) -> String {

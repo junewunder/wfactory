@@ -825,11 +825,13 @@ CREATE TABLE session_check_tree (
   unit INTEGER NOT NULL REFERENCES unit(id),
   check_name TEXT NOT NULL CHECK (length(check_name) > 0),
   command TEXT NOT NULL CHECK (json_valid(command) AND json_type(command) = 'array'),
+  time_limit_ms INTEGER NOT NULL CHECK (time_limit_ms > 0),
+  memory_max INTEGER CHECK (memory_max IS NULL OR memory_max > 0),
   started_on TEXT NOT NULL CHECK (length(started_on) >= 40),
   passed_on TEXT CHECK (passed_on IS NULL OR passed_on = started_on)
 ) STRICT;
 CREATE INDEX session_check_tree_passed ON session_check_tree(unit, passed_on) WHERE passed_on IS NOT NULL;
-CREATE TRIGGER session_check_tree_keeps_its_run BEFORE UPDATE OF job, unit, check_name, command, started_on ON session_check_tree
+CREATE TRIGGER session_check_tree_keeps_its_run BEFORE UPDATE OF job, unit, check_name, command, time_limit_ms, memory_max, started_on ON session_check_tree
 BEGIN
   SELECT RAISE(ABORT, 'a session check run keeps the tree it started on: a new run is a new row');
 END;
@@ -2722,7 +2724,7 @@ mod tests {
         )
         .unwrap();
         conn.execute(
-            "INSERT INTO session_check_tree (job, unit, check_name, command, started_on) VALUES (1, 1, 'tests', '[\"cargo\",\"test\"]', ?1)",
+            "INSERT INTO session_check_tree (job, unit, check_name, command, time_limit_ms, started_on) VALUES (1, 1, 'tests', '[\"cargo\",\"test\"]', 60000, ?1)",
             params![tree],
         )
         .unwrap();

@@ -228,9 +228,20 @@ fn a_gate_check_is_told_the_state_dir_unit_and_attempt_it_checks() {
 const BUILT_GREETING: &str = "greeting-built";
 
 fn session_checks_then_gate(cx: &mut Cx<'_>, unit: &tracker::Unit) -> Result<Outcome, Stop> {
+    session_checks_with_limit_then_gate(cx, unit, SignedDuration::from_mins(5))
+}
+
+fn session_checks_with_limit_then_gate(
+    cx: &mut Cx<'_>,
+    unit: &tracker::Unit,
+    session_limit: SignedDuration,
+) -> Result<Outcome, Stop> {
     let workspace = cx.workspace()?;
     let ask = lane::Ask {
-        may_run: vec![run_check("greeting", BUILT_GREETING)],
+        may_run: vec![lane::RunCheck {
+            time_limit: session_limit,
+            ..run_check("greeting", BUILT_GREETING)
+        }],
         ..support::ask(&unit.body)
     };
     let Said::Done { candidate, .. } = cx.session(&workspace, &ask)? else {
@@ -275,13 +286,20 @@ fn session_that_checks(after: Vec<(String, String)>) -> SessionPlan {
 }
 
 fn worked(harness: &Harness) -> support::Capture {
+    worked_by(harness, session_checks_then_gate)
+}
+
+fn worked_by(
+    harness: &Harness,
+    program: fn(&mut Cx<'_>, &tracker::Unit) -> Result<Outcome, Stop>,
+) -> support::Capture {
     let claim = harness.claim("fix the greeting");
     harness.os.on_stop(|_| Some(Observed::Absent));
     let mut store = harness.store();
     let (settled, capture) = captured(|| {
         lane::run(
             &mut harness.setup(&mut store, &harness.worker),
-            session_checks_then_gate,
+            program,
             &claim,
         )
     });
@@ -359,6 +377,18 @@ fn a_run_that_changed_a_tracked_file_is_not_taken_by_the_gate() {
     let said = session_said(&harness);
     assert!(!said.contains(lane::GATE_TAKES_THIS_PASS), "{said}");
     assert!(said.contains("the gate runs it again"), "{said}");
+    assert_eq!(starts_of(&harness, BUILT_GREETING).len(), 2);
+    assert!(capture.named("check.reused").is_empty());
+}
+
+#[test]
+fn a_session_pass_under_a_longer_time_limit_than_the_gates_is_not_taken() {
+    let harness = Harness::new();
+    greeting_built_writes(&harness, false);
+    harness.plan(session_that_checks(Vec::new()));
+    let capture = worked_by(&harness, |cx, unit| {
+        session_checks_with_limit_then_gate(cx, unit, SignedDuration::from_mins(30))
+    });
     assert_eq!(starts_of(&harness, BUILT_GREETING).len(), 2);
     assert!(capture.named("check.reused").is_empty());
 }

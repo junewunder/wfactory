@@ -11,7 +11,9 @@ use rusqlite::{OptionalExtension, params};
 use store::Store;
 use tracker::{Unit, UnitId};
 
-use crate::check::{Judged, RunCheck, fenced_verdict, output_tail, verdict_of};
+use crate::check::{
+    Judged, RunCheck, fenced_verdict, limit_ms, memory_cap, output_tail, verdict_of,
+};
 use crate::clock::{Clock, Stopwatch};
 use crate::command::Run;
 use crate::entries::take_entries;
@@ -50,8 +52,7 @@ pub const MAX_CHECK_WAIT: SignedDuration = SignedDuration::from_secs(1200);
 pub const RESTARTED: &str = "the session asked for a fresh run";
 pub const SESSION_ENDED: &str = "the session that started it has ended";
 pub const SESSION_SUBMITTED: &str = "the session that started it submitted";
-pub const GATE_TAKES_THIS_PASS: &str =
-    "The gate takes this pass instead of running it again if no file changes before you submit.";
+pub const GATE_TAKES_THIS_PASS: &str = "The gate takes this pass instead of running it again if no file changed while it ran and none changes before you submit.";
 
 pub fn served_name(tool: &str) -> String {
     format!("mcp__{TOOLS_SERVER}__{tool}")
@@ -594,12 +595,14 @@ impl SessionScope {
                     Ok(job) => {
                         if let Some(started_on) = started_on {
                             runner.store.sql()?.execute(
-                                "INSERT INTO session_check_tree (job, unit, check_name, command, started_on) VALUES (?1, ?2, ?3, ?4, ?5)",
+                                "INSERT INTO session_check_tree (job, unit, check_name, command, time_limit_ms, memory_max, started_on) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
                                 params![
                                     job.id.0,
                                     self.unit.id.0,
                                     check.name,
                                     serde_json::to_string(&check.command)?,
+                                    limit_ms(check.time_limit),
+                                    memory_cap(check.memory_max),
                                     started_on
                                 ],
                             )?;
@@ -1017,7 +1020,10 @@ pub(crate) fn tree_as_it_stands(work_tree: &Path, run: &str) -> Result<String, E
         work_tree,
         &["rev-parse", "--path-format=absolute", "--git-path", "index"],
     )?);
-    let scratch = real.with_file_name(format!("wf-tree-{run}.index"));
+    let scratch = real.with_file_name(format!(
+        "wf-tree-{run}-{}.index",
+        uuid::Uuid::now_v7().simple()
+    ));
     if real.exists() {
         std::fs::copy(&real, &scratch).map_err(|source| Error::Io {
             what: "copy",
