@@ -5,7 +5,7 @@ use rusqlite::{Connection, OpenFlags, Row, params};
 use serde_json::{Number, Value};
 use tracing::Level;
 
-use crate::{BUSY_TIMEOUT, Error};
+use crate::Error;
 
 pub struct Reader {
     conn: Connection,
@@ -59,11 +59,11 @@ fn levels_at_or_above(level: Option<Level>) -> Option<String> {
 
 impl Reader {
     pub fn open(log: &Path, state: Option<&Path>) -> Result<Reader, Error> {
-        let conn = Connection::open_with_flags(
+        let mut conn = Connection::open_with_flags(
             log,
             OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
         )?;
-        conn.busy_timeout(BUSY_TIMEOUT)?;
+        conn.busy_handler(Some(os::retry_while_busy))?;
         if let Some(state) = state {
             let state = state
                 .to_str()

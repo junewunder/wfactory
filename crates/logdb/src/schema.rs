@@ -3,7 +3,7 @@ use std::time::Duration;
 
 use rusqlite::{Connection, ErrorCode, TransactionBehavior};
 
-use crate::{BUSY_TIMEOUT, Error};
+use crate::{Error, OPEN_RETRIED_FOR};
 
 const OPEN_RETRY: Duration = Duration::from_millis(20);
 
@@ -57,7 +57,7 @@ PRAGMA user_version = 1;
 ";
 
 pub fn open(path: &Path) -> Result<Connection, Error> {
-    let tries = BUSY_TIMEOUT.as_millis() / OPEN_RETRY.as_millis();
+    let tries = OPEN_RETRIED_FOR.as_millis() / OPEN_RETRY.as_millis();
     let mut tried = 0;
     loop {
         match open_once(path) {
@@ -74,7 +74,7 @@ pub fn open(path: &Path) -> Result<Connection, Error> {
 
 fn open_once(path: &Path) -> Result<Connection, Error> {
     let mut conn = Connection::open(path)?;
-    conn.busy_timeout(BUSY_TIMEOUT)?;
+    conn.busy_handler(Some(os::retry_while_busy))?;
     conn.pragma_update_and_check(None, "journal_mode", "WAL", |row| row.get::<_, String>(0))?;
     conn.pragma_update(None, "foreign_keys", true)?;
     migrate(&mut conn)?;

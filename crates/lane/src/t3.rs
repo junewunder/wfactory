@@ -154,11 +154,11 @@ pub fn thread_calls(
 const MARGIN_FOR_ITS_TIME_FORMAT: jiff::SignedDuration = jiff::SignedDuration::from_secs(60);
 
 fn read_items(store: &Path, thread: &str, from: Timestamp) -> rusqlite::Result<Vec<String>> {
-    let conn = Connection::open_with_flags(
+    let mut conn = Connection::open_with_flags(
         store,
         OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
     )?;
-    conn.busy_timeout(std::time::Duration::from_secs(5))?;
+    conn.busy_handler(Some(os::retry_while_busy))?;
     let updated_since = (from - MARGIN_FOR_ITS_TIME_FORMAT)
         .strftime("%Y-%m-%dT%H:%M:%S%.3fZ")
         .to_string();

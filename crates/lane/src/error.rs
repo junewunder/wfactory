@@ -304,3 +304,29 @@ impl From<cache::Error> for Error {
         }
     }
 }
+
+const THE_STORES_OWN_TROUBLE: [rusqlite::ErrorCode; 2] = [
+    rusqlite::ErrorCode::DatabaseBusy,
+    rusqlite::ErrorCode::DatabaseLocked,
+];
+
+impl Error {
+    pub fn is_the_stores_own_trouble(&self) -> bool {
+        let mut at: Option<&(dyn std::error::Error + 'static)> = Some(self);
+        while let Some(error) = at {
+            let code = error
+                .downcast_ref::<rusqlite::Error>()
+                .and_then(rusqlite::Error::sqlite_error_code)
+                .or_else(|| {
+                    error
+                        .downcast_ref::<rusqlite::ffi::Error>()
+                        .map(|failure| failure.code)
+                });
+            if code.is_some_and(|code| THE_STORES_OWN_TROUBLE.contains(&code)) {
+                return true;
+            }
+            at = error.source();
+        }
+        false
+    }
+}

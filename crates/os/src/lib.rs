@@ -2,6 +2,7 @@
 
 mod awake;
 mod build;
+mod busy;
 mod cores;
 mod executable;
 mod fence;
@@ -26,6 +27,7 @@ pub use crate::awake::{AWAKE_WHAT, AWAKE_WHO, Awake, stay_awake};
 pub use crate::build::{
     BUILD_HEX_DIGITS, BUILD_SHOWN_DIGITS, Build, BuildUnread, RUNNING_IMAGE, ThisBuild,
 };
+pub use crate::busy::{SQLITE_BUSY_FOR, SQLITE_BUSY_RETRY, retry_while_busy};
 pub use crate::cores::{Cores, LOADAVG, ONLINE, parse_loadavg, parse_online, read_cores};
 pub use crate::executable::{ExecutableUnknown, executable, read_executable_at_start};
 pub use crate::fence::{

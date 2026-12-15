@@ -4,7 +4,7 @@ use std::time::Duration;
 use rusqlite::{Connection, ErrorCode, OptionalExtension, TransactionBehavior, params};
 use uuid::Uuid;
 
-use crate::{BUSY_TIMEOUT, Error};
+use crate::{Error, OPEN_RETRIED_FOR};
 
 const OPEN_RETRY: Duration = Duration::from_millis(20);
 
@@ -876,7 +876,7 @@ pub fn create_before_the_unit_rename(path: &Path, id: Uuid) -> Result<(), Error>
 }
 
 pub fn open(path: &Path, id_if_new: Uuid) -> Result<(Connection, Uuid), Error> {
-    let tries = BUSY_TIMEOUT.as_millis() / OPEN_RETRY.as_millis();
+    let tries = OPEN_RETRIED_FOR.as_millis() / OPEN_RETRY.as_millis();
     let mut tried = 0;
     loop {
         match open_once(path, id_if_new) {
@@ -895,7 +895,7 @@ pub const RUNNING_BUILD: &str = "CREATE TEMP TABLE running_build (hex TEXT NOT N
 
 fn open_once(path: &Path, id_if_new: Uuid) -> Result<(Connection, Uuid), Error> {
     let mut conn = Connection::open(path)?;
-    conn.busy_timeout(BUSY_TIMEOUT)?;
+    conn.busy_handler(Some(os::retry_while_busy))?;
     conn.pragma_update_and_check(None, "journal_mode", "WAL", |row| row.get::<_, String>(0))?;
     conn.pragma_update(None, "foreign_keys", true)?;
     let id = migrate(&mut conn, id_if_new)?;

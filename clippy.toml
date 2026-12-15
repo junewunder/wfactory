@@ -9,4 +9,5 @@ disallowed-methods = [
     { path = "jiff::Timestamp::now", reason = "time is passed in as an argument; only the edge reads the clock", allow-invalid = true },
     { path = "jiff::Zoned::now", reason = "time is passed in as an argument; only the edge reads the clock", allow-invalid = true },
     { path = "std::env::current_exe", reason = "the executable's path is read once, at the process's start: call os::executable(), since after an install replaces the file current_exe ends in \" (deleted)\"" },
+    { path = "rusqlite::Connection::busy_timeout", reason = "SQLite's own busy handler backs off to 100 ms sleeps, so a writer waiting among many that take turns can wait past any timeout: call conn.busy_handler(Some(os::retry_while_busy))" },
 ]
