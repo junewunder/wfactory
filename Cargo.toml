@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/jobs", "crates/lane", "crates/logdb", "crates/machines", "crates/os", "crates/store", "crates/test-services", "crates/tracker", "crates/wf", "examples/hook-factory", "examples/tool-factory", "examples/toy", "examples/two-trackers", "xtask"]
+members = ["crates/cache", "crates/jobs", "crates/lane", "crates/logdb", "crates/machines", "crates/os", "crates/store", "crates/test-services", "crates/tracker", "crates/wf", "examples/hook-factory", "examples/tool-factory", "examples/toy", "examples/two-trackers", "xtask"]
 
 [workspace.package]
 version = "0.1.0"
@@ -19,6 +19,7 @@ dbg_macro = "deny"
 
 [workspace.dependencies]
 anyhow = "1.0.105"
+cache = { path = "crates/cache" }
 clap = { version = "4.6.10", features = ["derive", "env"] }
 jobs = { path = "crates/jobs" }
 lane = { path = "crates/lane" }

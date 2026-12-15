@@ -891,3 +891,38 @@ fn a_build_step_another_wf_build_asks_otherwise_is_handed_back_uncounted_its_job
     assert_eq!(state(&harness, &claimed_key), State::Published);
     assert!(whole(&harness, &claimed_key));
 }
+
+#[test]
+fn a_build_records_its_name_and_the_inputs_of_its_key_and_says_its_key_was_fenced() {
+    let harness = Harness::new();
+    builds_then(&harness, vec![exited(0)]);
+    let first = unit(&harness, "first", "lane");
+    let built = there(&built_on(&harness, &first, &*harness.clock));
+    let row = lane::entry_of(&harness.sql(), &built.key).unwrap().unwrap();
+    let recorded = row.recorded.unwrap();
+    assert_eq!(recorded.name, "out");
+    assert!(recorded.fenced);
+    let named: Vec<(cache::InputKind, &str)> = recorded
+        .inputs
+        .iter()
+        .map(|input| (input.kind, input.name.as_str()))
+        .collect();
+    assert_eq!(
+        named,
+        [
+            (cache::InputKind::Value, "command"),
+            (cache::InputKind::Tree, "reads"),
+            (cache::InputKind::Environment, "environment"),
+            (cache::InputKind::Value, "keeps"),
+        ]
+    );
+    assert_eq!(recorded.inputs[0].shown.as_deref(), Some(COMMAND));
+    assert_eq!(recorded.inputs[1].shown.as_deref(), Some("greeting.txt"));
+    assert_eq!(
+        lane::entry_of(&harness.sql(), &built.key)
+            .unwrap()
+            .unwrap()
+            .builder,
+        built.built_by.map(cache::Builder::Step)
+    );
+}

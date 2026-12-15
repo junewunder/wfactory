@@ -10,12 +10,14 @@ use tracker::{Tracker, UnitId};
 
 use crate::check::{Findings, Globs, Judged, fenced_verdict, output_tail, verdict_of};
 use crate::command::Run;
+use cache::{Input, InputKind, Recorded};
+
 use crate::entries::{
-    Entries, EntryChange, Holds, Lock, Paths, change_entry, entry_of, state_of,
+    Builder, Entries, EntryChange, Holds, Lock, Paths, change_entry, entry_of, state_of,
     take_entries_resuming, used,
 };
 use crate::journal::InFlight;
-use crate::keyed::{KeyOf, Keyed, Keying, TreeLock, hold_tree, made_for};
+use crate::keyed::{KeyOf, Keyed, Keying, TreeLock, UsedKey, hold_tree, made_for};
 use crate::session::Candidate;
 use crate::session_build::SessionBuildTag;
 use crate::submit::Submitter;
@@ -105,6 +107,67 @@ impl Build {
             keeps: self.keeps.patterns(),
         }
     }
+}
+
+const SHOWN_VALUE_CHARS: usize = 200;
+
+fn sha256_hex(bytes: &[u8]) -> String {
+    use sha2::{Digest, Sha256};
+    Sha256::digest(bytes)
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
+}
+
+fn stated(name: &str, value: &[String]) -> Result<Input, Error> {
+    let shown: String = value.join(" ").chars().take(SHOWN_VALUE_CHARS).collect();
+    Ok(Input {
+        kind: InputKind::Value,
+        name: name.to_owned(),
+        digest: sha256_hex(&serde_json::to_vec(value)?),
+        shown: Some(shown),
+    })
+}
+
+pub(crate) fn recorded_of(
+    build: &Build,
+    reads_tree: &str,
+    env_sha256: &str,
+    uses: &[UsedKey],
+) -> Result<Recorded, Error> {
+    let mut inputs = vec![
+        stated("command", &build.command)?,
+        Input {
+            kind: InputKind::Tree,
+            name: String::from("reads"),
+            digest: reads_tree.to_owned(),
+            shown: Some(build.keyed.patterns().join(" ")),
+        },
+        Input {
+            kind: InputKind::Environment,
+            name: String::from("environment"),
+            digest: env_sha256.to_owned(),
+            shown: None,
+        },
+    ];
+    inputs.extend(build.keyed.seen().iter().map(|path| Input {
+        kind: InputKind::Path,
+        name: path.clone(),
+        digest: sha256_hex(path.as_bytes()),
+        shown: None,
+    }));
+    inputs.push(stated("keeps", build.keeps.patterns())?);
+    inputs.extend(uses.iter().map(|used| Input {
+        kind: InputKind::Entry,
+        name: used.name.clone(),
+        digest: used.key.clone(),
+        shown: None,
+    }));
+    Ok(Recorded {
+        name: build.name.clone(),
+        fenced: true,
+        inputs,
+    })
 }
 
 pub(crate) fn in_build_order<'a>(
@@ -277,17 +340,28 @@ struct Waiting {
 
 pub(crate) enum BuilderIs {
     Working(Option<Job>),
-    Ended(Job),
+    Ended { step: i64, job: Job },
     Lost,
 }
 
 pub(crate) fn builder_of(
     store: &mut Store,
     os: &dyn Os,
+    state_dir: &std::path::Path,
     key: &str,
-    builder: i64,
+    builder: &Builder,
     now: Timestamp,
 ) -> Result<BuilderIs, Error> {
+    let builder = match builder {
+        Builder::Step(effect) => *effect,
+        Builder::Process(_) => {
+            return Ok(if cache::writer_is_gone(&Entries::of(state_dir), key)? {
+                BuilderIs::Lost
+            } else {
+                BuilderIs::Working(None)
+            });
+        }
+    };
     let found: Option<(i64, u32, u32, String, bool)> = store
         .sql()?
         .query_row(
@@ -321,7 +395,9 @@ pub(crate) fn builder_of(
         .transpose()?;
     match job {
         Some(job) if !job.state.is_final() => return Ok(BuilderIs::Working(Some(job))),
-        Some(job) if session => return Ok(BuilderIs::Ended(job)),
+        Some(job) if session => {
+            return Ok(BuilderIs::Ended { step: builder, job });
+        }
         _ => {}
     }
     let units = Tracker::new(store).list(None)?;
@@ -374,8 +450,9 @@ pub(crate) fn finish_entry(
         judged => judged.clone(),
     };
     let mut change = store.change()?;
-    let ours = entry_of(change.sql(), key)?
-        .is_some_and(|row| row.state == State::Building && row.builder == Some(builder));
+    let ours = entry_of(change.sql(), key)?.is_some_and(|row| {
+        row.state == State::Building && row.builder == Some(Builder::Step(builder))
+    });
     if !ours {
         drop(change);
         entries.unassembled(key)?;
@@ -387,7 +464,9 @@ pub(crate) fn finish_entry(
             change_entry(
                 &mut change,
                 key,
-                EntryChange::Publish { by: builder },
+                EntryChange::Publish {
+                    by: Builder::Step(builder),
+                },
                 &build.name,
                 now,
             )?;
@@ -396,7 +475,9 @@ pub(crate) fn finish_entry(
             change_entry(
                 &mut change,
                 key,
-                EntryChange::Fail { by: builder },
+                EntryChange::Fail {
+                    by: Builder::Step(builder),
+                },
                 why,
                 now,
             )?;
@@ -575,18 +656,18 @@ impl Cx<'_> {
                             build = build.name,
                             commit = candidate.commit(),
                             key,
-                            built_by,
+                            built_by = %built_by,
                             "build.hit"
                         );
                         self.end_build_wait(&mut waiting);
                         return Ok(BuildRecord {
                             hit: true,
-                            built_by: Some(built_by),
+                            built_by: built_by.step(),
                             ..BuildRecord::of(build, &key, Judged::Pass)
                         });
                     }
                 }
-                Some((State::Building, Some(builder))) if builder == effect => break,
+                Some((State::Building, Some(Builder::Step(builder)))) if builder == effect => break,
                 Some((State::Building, Some(builder))) => {
                     self.wait_for_builder(build, &key, builder, &mut waiting)?;
                 }
@@ -595,7 +676,11 @@ impl Cx<'_> {
                         self.end_build_wait(&mut waiting);
                         return Ok(self.no_fence(build, &key, why));
                     }
-                    if self.claim_key(&key, effect)? {
+                    if self.claim_key(
+                        &key,
+                        effect,
+                        &recorded_of(build, keying.reads_tree(), &keying.env_sha256, &keying.uses)?,
+                    )? {
                         break;
                     }
                 }
@@ -703,7 +788,7 @@ impl Cx<'_> {
         let row = entry_of(self.store.sql()?, key)?;
         let ours = row
             .as_ref()
-            .filter(|row| row.builder == Some(effect))
+            .filter(|row| row.builder == Some(Builder::Step(effect)))
             .map(|row| row.state);
         let judged = match (judged, ours) {
             (Judged::Pass, Some(State::Published)) => Judged::Pass,
@@ -787,8 +872,9 @@ impl Cx<'_> {
             }
         }
         let mut change = self.store.change()?;
-        let still_ours = entry_of(change.sql(), key)?
-            .is_some_and(|row| row.state == State::Building && row.builder == Some(effect));
+        let still_ours = entry_of(change.sql(), key)?.is_some_and(|row| {
+            row.state == State::Building && row.builder == Some(Builder::Step(effect))
+        });
         if !still_ours {
             drop(change);
             tracing::warn!(
@@ -806,7 +892,9 @@ impl Cx<'_> {
         change_entry(
             &mut change,
             key,
-            EntryChange::Publish { by: effect },
+            EntryChange::Publish {
+                by: Builder::Step(effect),
+            },
             &build.name,
             now,
         )?;
@@ -816,12 +904,21 @@ impl Cx<'_> {
         Ok(Judged::Pass)
     }
 
-    fn claim_key(&mut self, key: &str, effect: i64) -> Result<bool, Stop> {
+    fn claim_key(&mut self, key: &str, effect: i64, recorded: &Recorded) -> Result<bool, Stop> {
         let now = self.clock.now();
         let (fence, unit, attempt) = (self.fence, self.unit.id, self.attempt);
         let mut change = self.store.change()?;
         crate::fenced(fence, change.sql(), unit, attempt)?;
-        let claimed = change_entry(&mut change, key, EntryChange::Claim { by: effect }, "", now)?;
+        cache::record_inputs(&change, key, recorded)?;
+        let claimed = change_entry(
+            &mut change,
+            key,
+            EntryChange::Claim {
+                by: Builder::Step(effect),
+            },
+            "",
+            now,
+        )?;
         change.commit()?;
         Ok(claimed.is_some())
     }
@@ -829,7 +926,15 @@ impl Cx<'_> {
     fn fail_key(&mut self, key: &str, effect: i64, why: &str) -> Result<(), Stop> {
         let now = self.clock.now();
         let mut change = self.store.change()?;
-        change_entry(&mut change, key, EntryChange::Fail { by: effect }, why, now)?;
+        change_entry(
+            &mut change,
+            key,
+            EntryChange::Fail {
+                by: Builder::Step(effect),
+            },
+            why,
+            now,
+        )?;
         change.commit()?;
         Ok(())
     }
@@ -852,7 +957,9 @@ impl Cx<'_> {
             change_entry(
                 &mut change,
                 &other,
-                EntryChange::BuilderLost { of: effect },
+                EntryChange::BuilderLost {
+                    of: Builder::Step(effect),
+                },
                 CAME_BACK_UNDER_ANOTHER_KEY,
                 now,
             )?;
@@ -865,19 +972,19 @@ impl Cx<'_> {
         &mut self,
         build: &Build,
         key: &str,
-        builder: i64,
+        builder: Builder,
         waiting: &mut Waiting,
     ) -> Result<(), Stop> {
         let now = self.clock.now();
-        let job = match builder_of(self.store, self.os, key, builder, now)? {
+        let job = match builder_of(self.store, self.os, self.state_dir, key, &builder, now)? {
             BuilderIs::Working(job) => job,
-            BuilderIs::Ended(job) => {
+            BuilderIs::Ended { step, job } => {
                 finish_entry(
                     self.store,
                     self.state_dir,
                     &Finishing {
                         key,
-                        builder,
+                        builder: step,
                         job: &job,
                         build,
                     },
@@ -890,7 +997,9 @@ impl Cx<'_> {
                 change_entry(
                     &mut change,
                     key,
-                    EntryChange::BuilderLost { of: builder },
+                    EntryChange::BuilderLost {
+                        of: builder.clone(),
+                    },
                     BUILDER_LOST,
                     now,
                 )?;
@@ -917,7 +1026,7 @@ impl Cx<'_> {
                 attempt = self.attempt,
                 build = build.name,
                 key,
-                builder,
+                builder = %builder,
                 builder_job = job.as_ref().map(|job| job.id.0),
                 waited_ms = now.duration_since(since).as_millis(),
                 "build.waits_for_builder"

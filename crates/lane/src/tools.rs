@@ -632,7 +632,9 @@ impl SessionScope {
             &self.workspace,
             &selected,
             made_for,
-            |tree, held| take_entries(store, state_dir, &uses, held, tree, now),
+            |tree, held| {
+                take_entries(store, state_dir, &uses, held, tree, now).map_err(Error::from)
+            },
             now,
         )? {
             Ok(tree) => tree,

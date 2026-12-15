@@ -12,7 +12,7 @@ use crate::build::{Build, BuilderIs, Finishing, builder_of, finish_entry};
 use crate::check::{Judged, RunCheck, output_tail};
 use crate::clock::Stopwatch;
 use crate::command::Run;
-use crate::entries::{EntryChange, change_entry, entry_of, take_entries};
+use crate::entries::{Builder, EntryChange, change_entry, entry_of, take_entries};
 use crate::git::Git;
 use crate::keyed::{KeyedPlace, Selected, Unreplaced, UsedKey, Walls, checkouts_of, key_of};
 use crate::tools::{
@@ -93,6 +93,7 @@ struct Wanted<'b> {
     key: String,
     uses: Vec<UsedKey>,
     selected: Selected,
+    env_sha256: String,
 }
 
 pub(crate) enum Ready {
@@ -181,11 +182,12 @@ impl SessionScope {
             &self.workspace,
             &build.keyed,
         )?;
+        let env_sha256 = jobs::env_sha256(runner.passed_env);
         let key = key_of(
             build.key_of(),
             &build.command,
             &selected.reads_tree,
-            &jobs::env_sha256(runner.passed_env),
+            &env_sha256,
             build.keyed.seen(),
             &uses,
         )?;
@@ -196,6 +198,7 @@ impl SessionScope {
                 key: key.clone(),
                 uses,
                 selected,
+                env_sha256,
             },
         );
         Ok(key)
@@ -259,7 +262,9 @@ impl SessionScope {
                     change_entry(
                         &mut change,
                         &key,
-                        EntryChange::Fail { by: self.effect },
+                        EntryChange::Fail {
+                            by: Builder::Step(self.effect),
+                        },
                         SESSION_MOVED_ON,
                         now,
                     )?;
@@ -290,7 +295,7 @@ impl SessionScope {
             let row = entry_of(runner.store.sql()?, &key)?;
             match row.map(|row| (row.state, row.builder)) {
                 Some((State::Published, _)) => return Ok(Got::There),
-                Some((State::Building, Some(builder))) if builder == self.effect => {
+                Some((State::Building, Some(Builder::Step(builder)))) if builder == self.effect => {
                     match self.own_job(runner, &key)? {
                         Some(job) => {
                             return self.follow_build(runner, building, build, &key, &job);
@@ -299,7 +304,14 @@ impl SessionScope {
                     }
                 }
                 Some((State::Building, Some(builder))) => {
-                    match builder_of(runner.store, runner.os, &key, builder, now)? {
+                    match builder_of(
+                        runner.store,
+                        runner.os,
+                        runner.state_dir,
+                        &key,
+                        &builder,
+                        now,
+                    )? {
                         BuilderIs::Working(job) => {
                             let left = building.budget.left(runner.clock);
                             if left.is_zero() {
@@ -311,13 +323,13 @@ impl SessionScope {
                             }
                             runner.clock.sleep(runner.poll.min(left));
                         }
-                        BuilderIs::Ended(job) => {
+                        BuilderIs::Ended { step, job } => {
                             finish_entry(
                                 runner.store,
                                 runner.state_dir,
                                 &Finishing {
                                     key: &key,
-                                    builder,
+                                    builder: step,
                                     job: &job,
                                     build,
                                 },
@@ -329,7 +341,9 @@ impl SessionScope {
                             change_entry(
                                 &mut change,
                                 &key,
-                                EntryChange::BuilderLost { of: builder },
+                                EntryChange::BuilderLost {
+                                    of: builder.clone(),
+                                },
                                 BUILDER_LOST,
                                 now,
                             )?;
@@ -340,10 +354,23 @@ impl SessionScope {
                 _ => {
                     let mut change = runner.store.change()?;
                     crate::tools::fence_step(change.sql(), self.unit.id, self.attempt)?;
+                    let found = &building.wanted[&build.name];
+                    cache::record_inputs(
+                        &change,
+                        &key,
+                        &crate::build::recorded_of(
+                            build,
+                            &found.selected.reads_tree,
+                            &found.env_sha256,
+                            &found.uses,
+                        )?,
+                    )?;
                     let claimed = change_entry(
                         &mut change,
                         &key,
-                        EntryChange::Claim { by: self.effect },
+                        EntryChange::Claim {
+                            by: Builder::Step(self.effect),
+                        },
                         "",
                         now,
                     )?;
@@ -415,7 +442,9 @@ impl SessionScope {
             &self.workspace,
             &found.selected,
             &tag.to_string(),
-            |tree, held| take_entries(store, state_dir, &uses, held, tree, now),
+            |tree, held| {
+                take_entries(store, state_dir, &uses, held, tree, now).map_err(Error::from)
+            },
             now,
         )?;
         let tree = match written {
@@ -499,7 +528,9 @@ impl SessionScope {
         change_entry(
             &mut change,
             key,
-            EntryChange::Fail { by: self.effect },
+            EntryChange::Fail {
+                by: Builder::Step(self.effect),
+            },
             why,
             now,
         )?;

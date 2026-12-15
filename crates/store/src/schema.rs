@@ -8,7 +8,7 @@ use crate::{BUSY_TIMEOUT, Error};
 
 const OPEN_RETRY: Duration = Duration::from_millis(20);
 
-pub const VERSION: i64 = 29;
+pub const VERSION: i64 = 30;
 
 pub const STORE_ID_KEY: &str = "store_id";
 
@@ -747,6 +747,40 @@ END;
 PRAGMA user_version = 29;
 ";
 
+const VERSION_30: &str = "
+CREATE TABLE build_entry_written_by_a_step_or_a_process (
+  id INTEGER PRIMARY KEY,
+  key TEXT NOT NULL UNIQUE CHECK (length(key) = 64),
+  state TEXT NOT NULL CHECK (state IN ('absent', 'building', 'published')),
+  builder INTEGER REFERENCES effect(id),
+  used_at INTEGER,
+  writer TEXT CHECK (writer IS NULL OR (json_valid(writer) AND json_type(writer) = 'object')),
+  name TEXT CHECK (name IS NULL OR length(name) > 0),
+  inputs TEXT CHECK (inputs IS NULL OR (json_valid(inputs) AND json_type(inputs) = 'object')),
+  CHECK ((state = 'absent') = (builder IS NULL AND writer IS NULL)),
+  CHECK (builder IS NULL OR writer IS NULL),
+  CHECK ((state = 'published') = (used_at IS NOT NULL)),
+  CHECK ((name IS NULL) = (inputs IS NULL))
+) STRICT;
+INSERT INTO build_entry_written_by_a_step_or_a_process (id, key, state, builder, used_at)
+  SELECT id, key, state, builder, used_at FROM build_entry;
+DROP TABLE build_entry;
+ALTER TABLE build_entry_written_by_a_step_or_a_process RENAME TO build_entry;
+CREATE INDEX build_entry_by_use ON build_entry(state, used_at);
+CREATE INDEX build_entry_by_builder ON build_entry(builder) WHERE builder IS NOT NULL;
+CREATE INDEX build_entry_by_name ON build_entry(name, id) WHERE name IS NOT NULL;
+CREATE TRIGGER build_entry_keeps_its_key BEFORE UPDATE OF key ON build_entry
+BEGIN
+  SELECT RAISE(ABORT, 'a build entry keeps its key: a different key is a different entry');
+END;
+CREATE TRIGGER build_entry_keeps_its_inputs BEFORE UPDATE OF name, inputs ON build_entry
+WHEN OLD.inputs IS NOT NULL AND (NEW.name IS NOT OLD.name OR NEW.inputs IS NOT OLD.inputs)
+BEGIN
+  SELECT RAISE(ABORT, 'an entry keeps the name and inputs its key was made from: different inputs make a different key');
+END;
+PRAGMA user_version = 30;
+";
+
 #[cfg(feature = "stores-before-the-unit-rename")]
 pub fn create_before_the_unit_rename(path: &Path, id: Uuid) -> Result<(), Error> {
     let mut conn = Connection::open(path)?;
@@ -788,11 +822,11 @@ fn open_once(path: &Path, id_if_new: Uuid) -> Result<(Connection, Uuid), Error> 
     Ok((conn, id))
 }
 
-const AFTER_VERSION_1: [&str; 28] = [
+const AFTER_VERSION_1: [&str; 29] = [
     VERSION_2, VERSION_3, VERSION_4, VERSION_5, VERSION_6, VERSION_7, VERSION_8, VERSION_9,
     VERSION_10, VERSION_11, VERSION_12, VERSION_13, VERSION_14, VERSION_15, VERSION_16, VERSION_17,
     VERSION_18, VERSION_19, VERSION_20, VERSION_21, VERSION_22, VERSION_23, VERSION_24, VERSION_25,
-    VERSION_26, VERSION_27, VERSION_28, VERSION_29,
+    VERSION_26, VERSION_27, VERSION_28, VERSION_29, VERSION_30,
 ];
 
 fn apply_from(tx: &rusqlite::Transaction<'_>, first: i64) -> Result<(), Error> {
@@ -2402,5 +2436,77 @@ mod tests {
             .query_row("SELECT count(*) FROM unit", [], |row| row.get(0))
             .unwrap();
         assert_eq!(units, 1);
+    }
+
+    #[test]
+    fn a_file_at_version_29_keeps_its_entries_and_lets_a_process_write_a_key_with_its_name_and_inputs()
+     {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("state.db");
+        let old = Connection::open(&path).unwrap();
+        old.execute_batch(VERSION_1).unwrap();
+        for version in &super::AFTER_VERSION_1[..28] {
+            old.execute_batch(version).unwrap();
+        }
+        old.execute(
+            "INSERT INTO meta (key, value) VALUES (?1, ?2)",
+            params![STORE_ID_KEY, Uuid::from_u128(7).to_string()],
+        )
+        .unwrap();
+        old.execute_batch(&format!(
+            "INSERT INTO unit (title, state, created_at) VALUES ('first', 'queued', 0);
+             INSERT INTO effect (unit, attempt, seq, kind, input, started_at) VALUES (1, 1, 0, 'build', '{{}}', 0);
+             INSERT INTO build_entry (key, state, builder, used_at) VALUES ('{}', 'published', 1, 5);",
+            "a".repeat(64)
+        ))
+        .unwrap();
+        drop(old);
+        let (conn, _) = open(&path, Uuid::from_u128(8)).unwrap();
+        let kept: (String, i64, Option<String>) = conn
+            .query_row("SELECT state, builder, name FROM build_entry", [], |row| {
+                Ok((row.get(0)?, row.get(1)?, row.get(2)?))
+            })
+            .unwrap();
+        assert_eq!(kept, (String::from("published"), 1, None));
+        let key = "b".repeat(64);
+        conn.execute(
+            "INSERT INTO build_entry (key, state, writer, name, inputs) VALUES (?1, 'building', '{\"pid\":1}', 'summary', '{\"inputs\":[]}')",
+            params![key],
+        )
+        .unwrap();
+        for (refused, why) in [
+            (
+                "UPDATE build_entry SET builder = 1 WHERE key = ?1",
+                "a key is written by a step or by a process, never both",
+            ),
+            (
+                "UPDATE build_entry SET name = 'other' WHERE key = ?1",
+                "an entry keeps the name its key was made from",
+            ),
+            (
+                "UPDATE build_entry SET inputs = '{}' WHERE key = ?1",
+                "an entry keeps the inputs its key was made from",
+            ),
+            (
+                "UPDATE build_entry SET state = 'absent' WHERE key = ?1",
+                "an absent entry has no writer",
+            ),
+            (
+                "INSERT INTO build_entry (key, state, name) VALUES (printf('%064d', 1), 'absent', 'named')",
+                "a name comes with its inputs",
+            ),
+        ] {
+            let written = if refused.contains("?1") {
+                conn.execute(refused, params![key])
+            } else {
+                conn.execute(refused, [])
+            };
+            assert!(written.is_err(), "{why}: {refused}");
+        }
+        conn.execute(
+            "UPDATE build_entry SET state = 'absent', writer = NULL WHERE key = ?1",
+            params![key],
+        )
+        .unwrap();
     }
 }

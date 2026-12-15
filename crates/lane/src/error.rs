@@ -13,6 +13,8 @@ pub enum Error {
     #[error(transparent)]
     Store(#[from] store::Error),
     #[error(transparent)]
+    Cache(cache::Error),
+    #[error(transparent)]
     BuildUnread(#[from] os::BuildUnread),
     #[error("the state database: {0}")]
     Sqlite(#[from] rusqlite::Error),
@@ -61,11 +63,6 @@ pub enum Error {
         "the keyed tree would write {path:?} through {through}, which is not a folder of the tree: the commit's tree is malformed, so fix it with git fsck before the check can run"
     )]
     WritesOutsideTree { path: String, through: String },
-    #[error(
-        "a build's kept file {path} would be written over a file already at that path in {}: a build keeps only files its tree did not already hold there",
-        into.display()
-    )]
-    KeptPathTaken { path: String, into: PathBuf },
     #[error(
         "{cycle}: a build cannot use a build that uses it, so break the cycle or give the builds different names"
     )]
@@ -287,4 +284,14 @@ pub enum Error {
         clean: bool,
         checked: String,
     },
+}
+
+impl From<cache::Error> for Error {
+    fn from(error: cache::Error) -> Error {
+        match error {
+            cache::Error::Store(error) => Error::Store(error),
+            cache::Error::Sqlite(error) => Error::Sqlite(error),
+            error => Error::Cache(error),
+        }
+    }
 }
