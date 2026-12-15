@@ -31,13 +31,12 @@ impl Checkout {
             _dir: dir,
             root,
             state_dir,
-            interval_secs: 2,
+            interval_secs: 3600,
         }
     }
 
     fn holding_traced() -> Checkout {
-        let mut checkout = Checkout::new();
-        checkout.interval_secs = 3600;
+        let checkout = Checkout::new();
         std::fs::create_dir_all(&checkout.state_dir).unwrap();
         std::fs::write(checkout.state_dir.join("hold-traced"), "").unwrap();
         checkout
@@ -300,7 +299,8 @@ fn a_function_whose_lane_died_mid_run_is_taken_again_after_its_interval() {
 
 #[test]
 fn a_function_running_past_its_interval_is_stopped_and_its_error_says_so() {
-    let checkout = Checkout::new();
+    let mut checkout = Checkout::new();
+    checkout.interval_secs = 2;
     let lane = checkout.lane("a", 10_000).wait_with_output().unwrap();
     let (stdout, stderr) = text(&lane);
     assert!(lane.status.success(), "{stdout}{stderr}");
@@ -319,8 +319,8 @@ fn a_lane_given_a_relative_state_dir_from_a_subdirectory_runs_its_functions_in_t
     let checkout = Checkout::new();
     let sub = checkout.root.join("sub");
     std::fs::create_dir_all(&sub).unwrap();
-    let lane = Command::new(FACTORY)
-        .args([
+    let lane = checkout
+        .command(&[
             "--state-dir",
             "../.wf",
             "lane",
@@ -330,8 +330,6 @@ fn a_lane_given_a_relative_state_dir_from_a_subdirectory_runs_its_functions_in_t
         ])
         .current_dir(&sub)
         .env_remove("WF_STATE_DIR")
-        .env_remove("HOOK_INTERVAL_SECS")
-        .env_remove("HOOK_SLEEP_MS")
         .output()
         .unwrap();
     let (stdout, stderr) = text(&lane);
