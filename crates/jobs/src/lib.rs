@@ -357,13 +357,7 @@ impl<'a> Jobs<'a> {
         let took = began.elapsed();
         let followed = self.follow_on(&job, &observed, now)?;
         if let Err(error) = follow::read(self.store.sql()?, &job, &observed, took, now) {
-            tracing::warn!(
-                name: "job.read_unrecorded",
-                id = job.id.0,
-                name = job.name.as_str(),
-                why = %error,
-                "job.read_unrecorded"
-            );
+            follow::unrecorded(job.id, &error);
         }
         if followed.state.is_final() {
             self.stop_following(followed.id);
@@ -378,12 +372,7 @@ impl<'a> Jobs<'a> {
             .map_err(Error::from)
             .and_then(|conn| follow::stop(conn, id));
         if let Err(error) = stopped {
-            tracing::warn!(
-                name: "job.read_unrecorded",
-                id = id.0,
-                why = %error,
-                "job.read_unrecorded"
-            );
+            follow::unrecorded(id, &error);
         }
     }
 

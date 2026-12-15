@@ -2561,7 +2561,7 @@ fn a_second_follower_that_sees_the_same_answer_logs_nothing_new() {
 }
 
 #[test]
-fn a_job_its_follower_stops_reading_is_summed_up_once_its_following_lapses() {
+fn a_job_that_ends_where_its_follower_cannot_see_is_summed_up_once_its_following_lapses() {
     let fixture = Fixture::new();
     let ((), capture) = captured(|| {
         let mut store = fixture.store();
@@ -2573,6 +2573,13 @@ fn a_job_its_follower_stops_reading_is_summed_up_once_its_following_lapses() {
         for second in 1..=3 {
             jobs.observe(left.id, at(second)).unwrap();
         }
+        rusqlite::Connection::open(fixture.path())
+            .unwrap()
+            .execute(
+                "UPDATE job SET state = 'lost', ended_at = ?1 WHERE id = ?2",
+                rusqlite::params![at(4).as_millisecond(), left.id.0],
+            )
+            .unwrap();
         let lapses = FOLLOWING_LAPSES.as_secs();
         for second in 1..=lapses + 4 {
             jobs.observe(kept.id, at(second)).unwrap();
@@ -2582,7 +2589,7 @@ fn a_job_its_follower_stops_reading_is_summed_up_once_its_following_lapses() {
     assert_eq!(followed.len(), 1, "{followed:?}");
     assert_eq!(followed[0]["id"], "1");
     assert_eq!(followed[0]["reads"], "3");
-    assert_eq!(followed[0]["state"], "running");
+    assert_eq!(followed[0]["state"], "lost");
 }
 
 #[test]
@@ -2601,5 +2608,31 @@ fn a_follower_that_stops_before_its_job_ends_sums_up_what_it_read() {
     });
     let followed = capture.named(FOLLOWED_EVENT);
     assert_eq!(followed.len(), 1, "{followed:?}");
+    assert_eq!(followed[0]["reads"], "5");
+}
+
+#[test]
+fn a_follower_that_pauses_past_the_lapse_and_reads_on_sums_its_job_up_once() {
+    let fixture = Fixture::new();
+    let ((), capture) = captured(|| {
+        let mut store = fixture.store();
+        let mut jobs = Jobs::new(&mut store, &fixture.os);
+        let first = jobs.launch(&fixture.request(), "owner", at(0)).unwrap();
+        let second = jobs.launch(&fixture.request(), "owner", at(0)).unwrap();
+        fixture.os.set(&first.name, running_using(Some(1)));
+        fixture.os.set(&second.name, running_using(Some(1)));
+        let resumed = FOLLOWING_LAPSES.as_secs() * 3;
+        for second_at in [1, 2, resumed, resumed + 1] {
+            jobs.observe(second.id, at(second_at)).unwrap();
+            jobs.observe(first.id, at(second_at)).unwrap();
+        }
+        fixture
+            .os
+            .set(&first.name, ended(How::Exited { code: 0 }, resumed + 2));
+        jobs.observe(first.id, at(resumed + 2)).unwrap();
+    });
+    let followed = capture.named(FOLLOWED_EVENT);
+    assert_eq!(followed.len(), 1, "{followed:?}");
+    assert_eq!(followed[0]["id"], "1");
     assert_eq!(followed[0]["reads"], "5");
 }

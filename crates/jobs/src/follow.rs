@@ -6,6 +6,9 @@ use jiff::{SignedDuration, Timestamp};
 use os::Observed;
 use rusqlite::{Connection, OptionalExtension, params};
 
+use machines::Machine;
+use machines::job::State;
+
 use crate::{Error, Job, JobId, decide};
 
 pub const SEEN_EVENT: &str = "job.seen";
@@ -70,16 +73,18 @@ pub(crate) fn read(
         } => Some(*bytes),
         _ => None,
     };
+    let mut writes = Vec::new();
     let store = store_of(conn);
-    let (writes, lapsed) = {
+    let lapsed: Vec<i64> = {
         let mut all = FOLLOWED.lock().unwrap_or_else(PoisonError::into_inner);
-        let lapsed: Vec<(i64, Followed)> = all
-            .extract_if(.., |(of, id), followed| {
+        let lapsed = all
+            .iter()
+            .filter(|((of, id), followed)| {
                 *of == store
                     && *id != job.id.0
                     && now.duration_since(followed.last_read) > FOLLOWING_LAPSES
             })
-            .map(|((_, id), followed)| (id, followed))
+            .map(|((_, id), _)| *id)
             .collect();
         let followed = all.entry((store, job.id.0)).or_insert(Followed {
             reads: Reads::default(),
@@ -88,16 +93,20 @@ pub(crate) fn read(
         });
         followed.reads.add(took);
         followed.last_read = now;
-        let writes = in_use.map_or_else(Vec::new, |bytes| {
-            kept_memory(&mut followed.memory, memory_minute(now), bytes)
-        });
-        (writes, lapsed)
+        if let Some(bytes) = in_use {
+            for (minute, bytes) in kept_memory(&mut followed.memory, memory_minute(now), bytes) {
+                writes.push((minute, bytes));
+            }
+        }
+        lapsed
     };
+    for id in lapsed {
+        if let Err(error) = stop_if_ended(conn, JobId(id)) {
+            unrecorded(JobId(id), &error);
+        }
+    }
     for (minute, bytes) in writes {
         keep_memory(conn, job.id, minute, bytes)?;
-    }
-    for (id, followed) in lapsed {
-        end_following(conn, JobId(id), followed)?;
     }
     let seen = decide::seen(observed);
     let last: Option<String> = conn.query_row(
@@ -154,6 +163,29 @@ fn keep_memory(conn: &Connection, job: JobId, minute: i64, bytes: u64) -> Result
         params![job.0, minute, i64::try_from(bytes).unwrap_or(i64::MAX)],
     )?;
     Ok(())
+}
+
+pub(crate) fn unrecorded(job: JobId, error: &Error) {
+    tracing::warn!(
+        name: "job.read_unrecorded",
+        id = job.0,
+        why = %error,
+        "job.read_unrecorded"
+    );
+}
+
+fn stop_if_ended(conn: &Connection, job: JobId) -> Result<(), Error> {
+    let state: Option<String> = conn
+        .query_row(
+            "SELECT state FROM job WHERE id = ?1",
+            params![job.0],
+            |row| row.get(0),
+        )
+        .optional()?;
+    let ended = state
+        .as_deref()
+        .is_none_or(|state| state.parse::<State>().is_ok_and(|state| state.is_final()));
+    if ended { stop(conn, job) } else { Ok(()) }
 }
 
 pub(crate) fn stop(conn: &Connection, job: JobId) -> Result<(), Error> {
