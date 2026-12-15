@@ -15,7 +15,8 @@ mod show;
 mod systemd;
 
 use std::collections::BTreeMap;
-use std::path::PathBuf;
+use std::ffi::OsString;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
@@ -67,6 +68,26 @@ pub struct JobSpec {
     pub stop_timeout: Duration,
     pub time_limit: Option<Duration>,
     pub sandbox: Option<Sandbox>,
+}
+
+impl JobSpec {
+    pub fn command_in_dir(&self) -> Vec<OsString> {
+        let mut words = self.command.iter().map(OsString::from);
+        let program = words
+            .next()
+            .map(|program| program_in_dir(&program, &self.dir));
+        program.into_iter().chain(words).collect()
+    }
+}
+
+fn program_in_dir(program: &OsString, dir: &Path) -> OsString {
+    let path = Path::new(program);
+    let has_slash = program.as_encoded_bytes().contains(&b'/');
+    if has_slash && path.is_relative() {
+        dir.join(path).into_os_string()
+    } else {
+        program.clone()
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

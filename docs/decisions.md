@@ -121,3 +121,7 @@ In one factory's 94 hours, 39,581 of 64,641 rows were reads that succeeded, 33,3
 ## A followed job keeps the most memory it used each minute
 
 The store kept only each job's final peak, so whether a fan-out's jobs peak together could not be replayed. The read that follows a job now asks for `MemoryCurrent` too and keeps each minute's most. A job nothing follows keeps nothing. Admission is unchanged until a replayed fan-out calls for a change.
+
+## A unit whose last attempt left a job running waits for it, never handed back or escalated
+
+A job that will not stop may still write in its attempt's work tree, so the next attempt cannot commit that tree or take its branch, and tidy cannot remove it, clean or not. Claiming at once and handing the unit back would spin, each round waiting out the stop timeout; escalating would ask the owner about something that ends on its own, since every job ends at its limit at the latest. So the unit stays queued, is not claimable while the job runs, and says which job it waits for.

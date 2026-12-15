@@ -100,7 +100,8 @@ pub use crate::keeper::{
     LANDER_SEAT, Launch, Member, MemberTag, STOPPED_AT_STOP_TIME, unit_scopes_to_land,
 };
 pub use crate::keyed::{
-    BUILD_KEY_ENCODING, HOME_PREFIX, KEY_ENCODING, KEYED_DIR, KEYED_TREE, Keyed, TREE_MADE_FOR,
+    BUILD_KEY_ENCODING, HOME_PREFIX, KEY_ENCODING, KEYED_DIR, KEYED_TREE, Keyed, TREE_LOCK,
+    TREE_MADE_FOR,
 };
 pub use crate::land::{LAND_ROUNDS, Landed, MOVED_WITHOUT_LANDING_CHECK, Refusal};
 pub use crate::lander::{
@@ -497,8 +498,12 @@ impl<'a> Cx<'a> {
     }
 
     fn tag(&self, seq: u32) -> String {
-        format!("t{}.a{}.s{seq}", self.unit.id, self.attempt)
+        step_tag(self.unit.id, self.attempt, seq)
     }
+}
+
+pub(crate) fn step_tag(unit: UnitId, attempt: u32, seq: u32) -> String {
+    format!("t{unit}.a{attempt}.s{seq}")
 }
 
 pub fn work_tree(state_dir: &std::path::Path, unit: UnitId, attempt: u32) -> PathBuf {

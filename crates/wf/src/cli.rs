@@ -49,7 +49,7 @@ pub enum FactoryCommand {
     Mcp(McpArgs),
     #[command(
         about = "Put the factory's command on the PATH: a shim at ~/.local/bin/<factory> that builds and runs the factory from the checkout you run it in",
-        after_help = "The shim runs cargo run --release on the factory's manifest at the top of the git checkout you stand in, main or any worktree, so it runs that checkout's factory and is never stale; the first run in a checkout builds it. Outside a checkout of the factory's repo it fails and says so. install refuses to replace a file at that path that is not this factory's shim, and says when ~/.local/bin is not on the PATH. The factory says how it is built with .built_from(manifest, binary); its name is the command's. Run up from the main checkout: the lanes keep running the build up ran from, and a worktree's build would go with the worktree."
+        after_help = "The shim runs cargo run --release on the factory's manifest at the top of the git checkout you stand in, main or any worktree, so it runs that checkout's factory and is never stale; the first run in a checkout builds it. Outside a checkout of the factory's repo it fails and says so. install refuses to replace a file at that path that is not this factory's shim, and says when ~/.local/bin is not on the PATH. The factory says how it is built with .built_from(manifest, binary); its name is the command's. Run up from the main checkout: the lanes keep running the build up ran from, and a worktree's build would go with the worktree. The shim tells the factory which checkout it built from in WF_BUILT_FROM, so up refuses a worktree's build wherever cargo puts it. Run install again to give an older shim this."
     )]
     Install,
     #[command(
@@ -786,7 +786,7 @@ pub enum JobCommand {
     Start {
         #[arg(
             long,
-            help = "Working directory of the job; defaults to the current directory"
+            help = "Working directory of the job, where a program named by a relative path such as scripts/check.sh is found; defaults to the current directory"
         )]
         dir: Option<PathBuf>,
         #[arg(long = "env", value_name = "K=V", value_parser = parse_env, help = "Set a variable for the job; repeat for more")]

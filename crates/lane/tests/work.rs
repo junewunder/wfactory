@@ -198,6 +198,18 @@ fn tidy_stops_and_removes_what_a_lapsed_attempt_left_and_keeps_the_live_one() {
     };
     sleeper(&harness, &mut store, "t1.a1.s1", &old_tree);
     harness.clock.advance(SignedDuration::from_mins(31));
+    harness.expire();
+    let mut setup = harness.setup(&mut store, &harness.worker);
+    let (tidied, capture) = support::captured(|| lane::tidy(&mut setup).unwrap());
+    let jobs = Jobs::new(&mut store, &*harness.os).list(None).unwrap();
+    assert_eq!(tidied.stopped, vec![jobs[0].id]);
+    assert_eq!(tidied.removed, vec![old_tree.clone()]);
+    assert!(jobs[0].state.is_final(), "{:?}", jobs[0].state);
+    assert_eq!(harness.os.stops(), vec![jobs[0].name.clone()]);
+    assert!(!old_tree.exists());
+    assert!(!support::git(&harness.root, &["worktree", "list"]).contains("unit-1-a1"));
+    assert_eq!(capture.named("tidy.stopped").len(), 1);
+    assert_eq!(capture.named("tidy.removed").len(), 1);
     let new = harness.claim_next("new");
     assert_eq!(new.attempt, 2);
     let new_tree = {
@@ -205,34 +217,14 @@ fn tidy_stops_and_removes_what_a_lapsed_attempt_left_and_keeps_the_live_one() {
         Cx::new(&mut setup, &new).workspace().unwrap().path
     };
     sleeper(&harness, &mut store, "t1.a2.s1", &new_tree);
+    let tidied = lane::tidy(&mut harness.setup(&mut store, &harness.worker)).unwrap();
     assert!(
-        !old_tree.exists(),
-        "the new attempt's workspace takes the branch from the old one"
+        tidied.stopped.is_empty() && tidied.removed.is_empty(),
+        "{tidied:?}"
     );
-    support::git(
-        &harness.root,
-        &[
-            "worktree",
-            "add",
-            "-q",
-            "--detach",
-            old_tree.to_str().unwrap(),
-            "HEAD",
-        ],
-    );
-    let mut setup = harness.setup(&mut store, &harness.worker);
-    let (tidied, capture) = support::captured(|| lane::tidy(&mut setup).unwrap());
     let jobs = Jobs::new(&mut store, &*harness.os).list(None).unwrap();
-    assert_eq!(tidied.stopped, vec![jobs[0].id]);
-    assert_eq!(tidied.removed, vec![old_tree.clone()]);
-    assert!(jobs[0].state.is_final(), "{:?}", jobs[0].state);
     assert_eq!(jobs[1].state, machines::job::State::Running);
-    assert_eq!(harness.os.stops(), vec![jobs[0].name.clone()]);
-    assert!(!old_tree.exists());
     assert!(new_tree.is_dir());
-    assert!(!support::git(&harness.root, &["worktree", "list"]).contains("unit-1-a1"));
-    assert_eq!(capture.named("tidy.stopped").len(), 1);
-    assert_eq!(capture.named("tidy.removed").len(), 1);
 }
 
 #[test]
@@ -732,4 +724,255 @@ fn a_probe_that_holds_the_lock_for_a_moment_does_not_stop_a_lane_from_starting()
     let held = lane::hold_name(&harness.state_dir, "night");
     released.join().unwrap();
     assert!(held.is_ok(), "{held:?}");
+}
+
+fn called_off(_cx: &mut Cx<'_>, _unit: &Unit) -> Result<Outcome, Stop> {
+    Err(Stop::CalledOff {
+        why: String::from("the owner stopped the run"),
+    })
+}
+
+#[test]
+fn a_job_that_will_not_stop_keeps_its_tree_and_its_unit_until_it_ends() {
+    let harness = Harness::new();
+    harness.check_ends(
+        "sleeper",
+        vec![Observed::Running {
+            pid: 9,
+            memory_in_use: None,
+        }],
+    );
+    add(&harness, "a", "unit");
+    let mut store = harness.store();
+    let first = harness.claim_next("lane");
+    let tree = {
+        let mut setup = harness.setup(&mut store, &harness.worker);
+        Cx::new(&mut setup, &first).workspace().unwrap().path
+    };
+    sleeper(&harness, &mut store, "t1.a1.s9", &tree);
+    let settled = {
+        let mut setup = harness.setup(&mut store, &harness.worker);
+        lane::work_one(
+            &mut setup,
+            &Programs::new().with("unit", called_off),
+            &first,
+        )
+    };
+    assert!(
+        matches!(settled.ended, Err(Stop::CalledOff { .. })),
+        "{settled:?}"
+    );
+    assert_eq!(harness.unit(&first).state, State::Queued);
+    let (tidied, capture) =
+        support::captured(|| lane::tidy(&mut harness.setup(&mut store, &harness.worker)).unwrap());
+    assert!(
+        tidied.removed.is_empty(),
+        "a clean tree whose job still runs is kept: {tidied:?}"
+    );
+    assert!(tree.is_dir());
+    assert_eq!(capture.named("tidy.left_for_later").len(), 1);
+    let refused = Tracker::new(&mut store)
+        .claim("lane", SignedDuration::from_mins(30), harness.clock.now())
+        .unwrap();
+    assert!(
+        matches!(&refused, Err(tracker::Wait::LeftRunning { waits }) if waits.len() == 1),
+        "{refused:?}"
+    );
+    let job = Jobs::new(&mut store, &*harness.os).list(None).unwrap()[0].clone();
+    let os = harness.os.clone();
+    harness
+        .clock
+        .on_sleep(move |_| os.set(&job.name, exited(0)));
+    let (settled, capture) = support::captured(|| {
+        lane::work(
+            &mut harness.setup(&mut store, &harness.worker),
+            &Programs::new().with("unit", finished),
+            Mode::UntilEmpty,
+        )
+        .unwrap()
+    });
+    harness.clock.clear_on_sleep();
+    assert_eq!(capture.named("lane.left_running").len(), 1);
+    assert_eq!(settled.len(), 1);
+    assert!(
+        matches!(settled[0].ended, Ok(Outcome::Finished { .. })),
+        "{settled:?}"
+    );
+    assert_eq!(harness.unit(&first).attempt, 2);
+    assert!(!tree.exists(), "tidy removed the tree once its job ended");
+}
+
+fn finished(_cx: &mut Cx<'_>, _unit: &Unit) -> Result<Outcome, Stop> {
+    Ok(Outcome::Finished {
+        note: String::from("the job ended"),
+    })
+}
+
+#[test]
+fn tidy_keeps_a_landing_tree_while_a_job_of_its_attempt_runs() {
+    let harness = Harness::new();
+    harness.check_ends(
+        "sleeper",
+        vec![Observed::Running {
+            pid: 9,
+            memory_in_use: None,
+        }],
+    );
+    add(&harness, "a", "unit");
+    let mut store = harness.store();
+    let claim = harness.claim_next("lane");
+    Tracker::new(&mut store)
+        .release(claim.unit.id, claim.attempt, "", harness.clock.now())
+        .unwrap();
+    let tree = lane::landing_tree(&harness.state_dir, claim.unit.id, claim.attempt);
+    std::fs::create_dir_all(tree.parent().unwrap()).unwrap();
+    support::git(
+        &harness.root,
+        &[
+            "worktree",
+            "add",
+            "-q",
+            "--detach",
+            tree.to_str().unwrap(),
+            "HEAD",
+        ],
+    );
+    sleeper(&harness, &mut store, "t1.a1.s2", &tree);
+    let tidied = lane::tidy(&mut harness.setup(&mut store, &harness.worker)).unwrap();
+    assert!(tidied.removed.is_empty(), "{tidied:?}");
+    assert!(tree.is_dir());
+    let job = Jobs::new(&mut store, &*harness.os).list(None).unwrap()[0].clone();
+    harness.os.set(&job.name, exited(0));
+    let tidied = lane::tidy(&mut harness.setup(&mut store, &harness.worker)).unwrap();
+    assert_eq!(tidied.removed, vec![tree.clone()]);
+}
+
+fn hand_back_once(cx: &mut Cx<'_>, unit: &Unit) -> Result<Outcome, Stop> {
+    write_and_land(cx, unit)
+}
+
+#[test]
+fn the_previous_attempt_is_the_newest_record_this_build_reads() {
+    let harness = Harness::new();
+    add(&harness, "a", "unit");
+    harness.plan(SessionPlan::says(
+        lane::Submitted::HandsBack,
+        "ran out of road",
+    ));
+    let mut store = harness.store();
+    let first = lane::work(
+        &mut harness.setup(&mut store, &harness.worker),
+        &Programs::new().with("unit", hand_back_once),
+        Mode::Once,
+    )
+    .unwrap();
+    assert!(
+        matches!(first[0].ended, Ok(Outcome::HandedBack { .. })),
+        "{first:?}"
+    );
+    let second = harness.claim_next("lane");
+    let unread_from = |build: &os::Build| {
+        let sql = harness.sql();
+        sql.execute("DELETE FROM effect WHERE attempt = 2", [])
+            .unwrap();
+        sql.execute(
+            "INSERT INTO effect (unit, attempt, seq, kind, input, started_at, build) VALUES (1, 2, 0, 'session', '{}', 0, ?1)",
+            [build.hex()],
+        )
+        .unwrap();
+        sql.execute(
+            "UPDATE effect SET result = '{\"in a shape\": \"this build does not read\"}', ended_at = 0 WHERE attempt = 2",
+            [],
+        )
+        .unwrap();
+    };
+    Tracker::new(&mut store)
+        .release(second.unit.id, second.attempt, "", harness.clock.now())
+        .unwrap();
+    let third = harness.claim_next("lane");
+    unread_from(&support::next_build());
+    let told = {
+        let mut setup = harness.setup(&mut store, &harness.worker);
+        Cx::new(&mut setup, &third).previous_attempt().unwrap()
+    };
+    let told = told.expect("attempt 1's record, past attempt 2's unread one");
+    assert_eq!(
+        (told.attempt, told.said, told.text.as_str()),
+        (1, "hands_back", "ran out of road")
+    );
+    unread_from(&support::first_build());
+    let mut setup = harness.setup(&mut store, &harness.worker);
+    let refused = Cx::new(&mut setup, &third).previous_attempt();
+    assert!(
+        matches!(
+            refused,
+            Err(Stop::Broken(Error::Corrupt {
+                column: "result",
+                ..
+            }))
+        ),
+        "{refused:?}"
+    );
+}
+
+#[test]
+fn a_session_server_refuses_a_step_another_build_began_that_it_would_read_without_a_field() {
+    let harness = Harness::new();
+    add(&harness, "a", "unit");
+    let claim = harness.claim_next("lane");
+    let asked = serde_json::json!({
+        "prompt": "fix it",
+        "time_limit": "PT10M",
+        "memory_max": null,
+        "may_run": [{"name": "tests", "command": ["cargo", "test"], "time_limit": "PT5M", "memory_max": null, "fenced_by_a_newer_build": true}],
+    });
+    let begun_by = |build: &os::Build, input: &serde_json::Value| {
+        let sql = harness.sql();
+        sql.execute("DELETE FROM effect", []).unwrap();
+        sql.execute(
+            "INSERT INTO effect (unit, attempt, seq, kind, input, started_at, build) VALUES (1, 1, 0, 'session', ?1, 0, ?2)",
+            rusqlite::params![input.to_string(), build.hex()],
+        )
+        .unwrap();
+        sql.query_row("SELECT id FROM effect", [], |row| row.get::<_, i64>(0))
+            .unwrap()
+    };
+    let scope = |store: &store::Store, effect| {
+        lane::session_scope(store, &harness.state_dir, claim.unit.id, 1, effect)
+    };
+    let store = harness.store();
+    let effect = begun_by(&support::next_build(), &asked);
+    assert!(
+        scope(&store, effect).is_ok(),
+        "a store told no build reads as before"
+    );
+    store.tell_build(&support::first_build()).unwrap();
+    let refused = scope(&store, effect).unwrap_err();
+    assert!(
+        matches!(&refused, Error::StepFromAnotherBuild { why, .. } if why == "would read it without may_run[0].fenced_by_a_newer_build"),
+        "{refused}"
+    );
+    assert!(
+        refused.to_string().contains("End this session"),
+        "{refused}"
+    );
+    let effect = begun_by(&support::first_build(), &asked);
+    assert!(
+        scope(&store, effect).is_ok(),
+        "this build's own row is read as it reads it"
+    );
+    let effect = begun_by(
+        &support::next_build(),
+        &serde_json::json!({"asks": "otherwise"}),
+    );
+    let refused = scope(&store, effect).unwrap_err();
+    assert!(
+        matches!(&refused, Error::StepFromAnotherBuild { why, .. } if why.starts_with("cannot read it")),
+        "{refused}"
+    );
+    let effect = begun_by(
+        &support::first_build(),
+        &serde_json::json!({"asks": "otherwise"}),
+    );
+    assert!(matches!(scope(&store, effect), Err(Error::Corrupt { .. })));
 }

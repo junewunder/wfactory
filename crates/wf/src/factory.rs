@@ -363,11 +363,13 @@ impl Factory {
             FactoryCommand::Wf(command) => {
                 crate::run(&cli.global, command.name(), |state_dir, clock, out| {
                     let tracked = format!("{}/{}", self.remote, self.branch);
-                    let drafts = crate::logging::main_checkout().map(|root| lane::Drafts {
-                        gh: self.gh.clone(),
-                        repo: self.repo(root),
-                        git_limit: lane::DEFAULT_GIT_LIMIT,
-                    });
+                    let drafts = crate::logging::main_checkout()
+                        .ok()
+                        .map(|root| lane::Drafts {
+                            gh: self.gh.clone(),
+                            repo: self.repo(root),
+                            git_limit: lane::DEFAULT_GIT_LIMIT,
+                        });
                     crate::commands::execute(
                         command,
                         state_dir,
@@ -531,7 +533,7 @@ impl Factory {
         let _name = lane::hold_name(state_dir, &args.name)?;
         let _awake = awake(&format!("lane {} is working", args.name));
         let root = crate::logging::main_checkout().context(
-            "a lane works the main git checkout of the directory it runs in, even from one of its worktrees, and this directory is not in one",
+            "a lane works the main git checkout of the directory it runs in, even from one of its worktrees",
         )?;
         check_tool_names(&self.tools).map_err(anyhow::Error::msg)?;
         if let Some(drift) = self.mcp_json_drift(Some(&root)) {
@@ -783,6 +785,7 @@ impl Factory {
             stop_timeout: settings.stop_timeout,
             poll: settings.poll,
             room_poll: settings.room_poll,
+            max_attempts: settings.max_attempts,
             unanswered: lane::Unanswered::new(),
             prepare: self.prepare,
         };
@@ -874,10 +877,8 @@ impl Factory {
         handover: &std::sync::Arc<lane::Handover>,
         span: tracing::Span,
     ) -> Result<std::sync::mpsc::Sender<tracker::Claim>, String> {
-        let root = crate::logging::main_checkout().ok_or_else(|| {
-            String::from(
-                "it runs outside a git checkout of the factory's repo, and a unit's work needs one",
-            )
+        let root = crate::logging::main_checkout().map_err(|why| {
+            format!("a unit's work needs the main git checkout of the factory's repo: {why}")
         })?;
         let checkout = crate::logging::git_toplevel().unwrap_or_else(|| root.clone());
         let mut tries = 0;
@@ -1012,7 +1013,7 @@ impl Factory {
             no_program: None,
             kinds: self.lane_kinds(),
             repo: self
-                .repo(crate::logging::main_checkout().unwrap_or_else(|| scope.checkout.clone())),
+                .repo(crate::logging::main_checkout().unwrap_or_else(|_| scope.checkout.clone())),
             tree: scope.checkout.clone(),
             git_limit: lane::DEFAULT_GIT_LIMIT,
             gh: self.gh.clone(),
@@ -1063,7 +1064,7 @@ impl Factory {
             Some(scope) => format!("the lander of scope {scope} on {} is landing", self.branch),
         });
         let root = crate::logging::main_checkout().context(
-            "a lander works the main git checkout of the directory it runs in, even from one of its worktrees, and this directory is not in one",
+            "a lander works the main git checkout of the directory it runs in, even from one of its worktrees",
         )?;
         let os = Systemd::new();
         let clock = SystemClock;
@@ -1126,12 +1127,16 @@ impl Factory {
         out: Output,
     ) -> anyhow::Result<ExitCode> {
         let root = crate::logging::main_checkout().context(
-            "up keeps lanes working the main git checkout of the directory it runs in, even from one of its worktrees, and this directory is not in one",
+            "up keeps lanes working the main git checkout of the directory it runs in, even from one of its worktrees",
         )?;
         let exe = os::executable()?;
         let exe = exe.canonicalize().unwrap_or(exe);
-        if let Some(top) = crate::logging::git_toplevel()
-            && let Some(refused) = crate::install::a_worktrees_build(&exe, &top, &root)
+        let built_from = std::env::var_os(crate::install::BUILT_FROM_ENV)
+            .filter(|checkout| !checkout.is_empty())
+            .map(std::path::PathBuf::from);
+        let top = crate::logging::git_toplevel();
+        if let Some(refused) =
+            crate::install::a_worktrees_build(&exe, built_from.as_deref(), top.as_deref(), &root)
         {
             anyhow::bail!(refused);
         }
@@ -1221,9 +1226,8 @@ impl Factory {
 
     fn keep(&self, state_dir: &Path, out: Output) -> anyhow::Result<ExitCode> {
         let _held = lane::hold_keeper(state_dir)?;
-        let root = crate::logging::main_checkout().context(
-            "the keeper runs in the factory's main git checkout, and this directory is not in one",
-        )?;
+        let root = crate::logging::main_checkout()
+            .context("the keeper runs in the factory's main git checkout")?;
         let exe = Factory::exe()?;
         let os = crate::up::systemd();
         let clock = SystemClock;

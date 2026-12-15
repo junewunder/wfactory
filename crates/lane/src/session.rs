@@ -2,7 +2,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 use jiff::SignedDuration;
-use rusqlite::{OptionalExtension, params};
+use rusqlite::params;
 use serde::{Deserialize, Serialize};
 
 use crate::check::RunCheck;
@@ -578,29 +578,35 @@ impl Cx<'_> {
     }
 
     pub fn previous_attempt(&self) -> Result<Option<PreviousAttempt>, Stop> {
-        let latest: Option<(i64, u32, String, Option<String>)> = self
+        let ended: Vec<(i64, u32, String, Option<String>)> = self
             .store
             .sql()?
-            .query_row(
+            .prepare(
                 "SELECT id, attempt, result, build FROM effect
                  WHERE unit = ?1 AND attempt < ?2 AND kind = 'session' AND result IS NOT NULL
-                 ORDER BY attempt DESC, seq DESC LIMIT 1",
-                params![self.unit.id.0, self.attempt],
-                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+                 ORDER BY attempt DESC, seq DESC",
             )
-            .optional()
+            .and_then(|mut statement| {
+                statement
+                    .query_map(params![self.unit.id.0, self.attempt], |row| {
+                        Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
+                    })?
+                    .collect()
+            })
             .map_err(Error::from)?;
-        let Some((effect, attempt, result, began_by)) = latest else {
-            return Ok(None);
-        };
-        let record: Option<SessionRecord> = crate::journal::read_journaled(
-            effect,
-            "result",
-            &result,
-            began_by.as_deref(),
-            &self.settings.build,
-        )?;
-        Ok(record.map(|record| PreviousAttempt::of(attempt, record)))
+        for (effect, attempt, result, began_by) in ended {
+            let record: Option<SessionRecord> = crate::journal::read_journaled(
+                effect,
+                "result",
+                &result,
+                began_by.as_deref(),
+                &self.settings.build,
+            )?;
+            if let Some(record) = record {
+                return Ok(Some(PreviousAttempt::of(attempt, record)));
+            }
+        }
+        Ok(None)
     }
 
     fn run_session(

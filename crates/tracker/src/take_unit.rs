@@ -24,6 +24,10 @@ pub enum NotTaken {
     PastTheWork {
         state: State,
     },
+    LeftRunning {
+        job: jobs::JobId,
+        attempt: u32,
+    },
 }
 
 impl Display for NotTaken {
@@ -45,6 +49,10 @@ impl Display for NotTaken {
                 f,
                 "its program waits, and the wait is not over: {}; a lane resumes it when it is",
                 on.join("; ")
+            ),
+            NotTaken::LeftRunning { job, attempt } => write!(
+                f,
+                "job {job}, which its attempt {attempt} left running, may still write in that attempt's work tree; take it once the job ends, at its limit at the latest, or stop it with job stop {job}"
             ),
             NotTaken::PastTheWork { state } => match state {
                 State::ReadyToLand | State::Landing | State::Recalling => {
@@ -131,6 +139,13 @@ impl Tracker<'_> {
             |row| row.get(0),
         )?;
         if !claimable {
+            if let Some(left) = crate::left_running::left_running_of(change.sql(), id)? {
+                drop(change);
+                return Ok(Err(NotTaken::LeftRunning {
+                    job: left.job,
+                    attempt: left.attempt,
+                }));
+            }
             drop(change);
             let unmet = self
                 .needs(id, now)?

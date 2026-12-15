@@ -85,26 +85,57 @@ pub fn session_scope(
     attempt: u32,
     effect: i64,
 ) -> Result<SessionScope, Error> {
-    let found: Option<(String, String)> = store
+    let found: Option<(String, String, Option<String>)> = store
         .sql()?
         .query_row(
-            "SELECT kind, input FROM effect WHERE id = ?1 AND unit = ?2 AND attempt = ?3 AND kind IN ('session', 'review') AND result IS NULL",
+            "SELECT kind, input, build FROM effect WHERE id = ?1 AND unit = ?2 AND attempt = ?3 AND kind IN ('session', 'review') AND result IS NULL",
             params![effect, unit.0, attempt],
-            |row| Ok((row.get(0)?, row.get(1)?)),
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
         )
         .optional()?;
-    let (kind, input) = found.ok_or(Error::MovedOn)?;
+    let (kind, input, began_by) = found.ok_or(Error::MovedOn)?;
     let corrupt = || Error::Corrupt {
         effect,
         column: "input",
         value: input.clone(),
     };
     let submitter = Submitter::of_kind(&kind).ok_or_else(corrupt)?;
-    let ask: Ask = match submitter {
-        Submitter::Session => serde_json::from_str(&input).map_err(|_| corrupt())?,
+    let running = store::told_build(store.sql()?)?;
+    let from_another_build = running
+        .as_deref()
+        .filter(|running| began_by.as_deref() != Some(*running));
+    let refuse = |running: &str, why: String| Error::StepFromAnotherBuild {
+        effect,
+        began_by: crate::journal::began_by_in_words(began_by.as_deref()),
+        build: os::Build::parse(running)
+            .map_or_else(|| running.to_owned(), |build| build.to_string()),
+        why,
+    };
+    let read = match submitter {
+        Submitter::Session => {
+            serde_json::from_str::<Ask>(&input).map(|ask| (serde_json::to_value(&ask), ask))
+        }
         Submitter::Review => serde_json::from_str::<ReviewStep>(&input)
-            .map_err(|_| corrupt())?
-            .as_ask(),
+            .map(|review| (serde_json::to_value(&review), review.as_ask())),
+    };
+    let ask = match (read, from_another_build) {
+        (Ok((_, ask)), None) => ask,
+        (Err(_), None) => return Err(corrupt()),
+        (Err(error), Some(running)) => {
+            return Err(refuse(running, format!("cannot read it ({error})")));
+        }
+        (Ok((reread, ask)), Some(running)) => {
+            let written: serde_json::Value = serde_json::from_str(&input).map_err(|_| corrupt())?;
+            let mut dropped = Vec::new();
+            dropped_fields(&written, &reread.map_err(|_| corrupt())?, "", &mut dropped);
+            if !dropped.is_empty() {
+                return Err(refuse(
+                    running,
+                    format!("would read it without {}", dropped.join(", ")),
+                ));
+            }
+            ask
+        }
     };
     let unit = fence_step(store.sql()?, unit, attempt)?;
     let workspace = match unit.state {
@@ -119,6 +150,39 @@ pub fn session_scope(
         effect,
         ask,
     })
+}
+
+fn dropped_fields(
+    written: &serde_json::Value,
+    read: &serde_json::Value,
+    at: &str,
+    dropped: &mut Vec<String>,
+) {
+    use serde_json::Value;
+    match (written, read) {
+        (Value::Object(written), Value::Object(read)) => {
+            for (key, value) in written {
+                let path = if at.is_empty() {
+                    key.clone()
+                } else {
+                    format!("{at}.{key}")
+                };
+                match read.get(key) {
+                    Some(kept) => dropped_fields(value, kept, &path, dropped),
+                    None if value.is_null() => {}
+                    None => dropped.push(path),
+                }
+            }
+        }
+        (Value::Array(written), Value::Array(read)) => {
+            for (index, value) in written.iter().enumerate() {
+                if let Some(kept) = read.get(index) {
+                    dropped_fields(value, kept, &format!("{at}[{index}]"), dropped);
+                }
+            }
+        }
+        _ => {}
+    }
 }
 
 pub(crate) fn fence_step(
@@ -144,6 +208,7 @@ pub struct CheckRunner<'a> {
     pub poll: SignedDuration,
     pub room_poll: SignedDuration,
     pub prepare: Option<Prepare>,
+    pub max_attempts: u32,
 }
 
 impl CheckRunner<'_> {

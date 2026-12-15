@@ -11,7 +11,7 @@ use tracker::{Tracker, UnitId};
 use crate::check::{Findings, Globs, Judged, fenced_verdict, output_tail, verdict_of};
 use crate::command::Run;
 use crate::entries::{
-    Entries, EntryChange, Holds, Lock, Paths, change_entry, entry_of, state_of,
+    Entries, EntryChange, Holds, Lock, Paths, change_entry, entry_of, last_claimed_at, state_of,
     take_entries_resuming, used,
 };
 use crate::journal::InFlight;
@@ -202,6 +202,10 @@ pub(crate) struct BuildRecord {
 }
 
 impl BuildRecord {
+    pub(crate) fn job(&self) -> Option<i64> {
+        self.job
+    }
+
     fn of(build: &Build, key: &str, judged: Judged) -> BuildRecord {
         BuildRecord {
             build: build.name.clone(),
@@ -284,6 +288,7 @@ pub(crate) enum BuilderIs {
 pub(crate) fn builder_of(
     store: &mut Store,
     os: &dyn Os,
+    state_dir: &std::path::Path,
     key: &str,
     builder: i64,
     now: Timestamp,
@@ -309,13 +314,16 @@ pub(crate) fn builder_of(
     };
     let unit = UnitId(unit);
     let session = Submitter::of_kind(&kind).is_some();
-    let mut jobs = Jobs::new(store, os);
     let listed = if session {
-        jobs.tagged_from(&SessionBuildTag::of_key(unit, attempt, builder, key))?
+        let claimed_at = last_claimed_at(store.sql()?, key)?;
+        Jobs::new(store, os)
+            .tagged_from(&SessionBuildTag::of_key(unit, attempt, builder, key))?
             .pop()
+            .filter(|job| claimed_at.is_none_or(|claimed| job.launched_at >= claimed))
     } else {
-        jobs.by_tag(&format!("t{unit}.a{attempt}.s{seq}"))?
+        Jobs::new(store, os).by_tag(&format!("t{unit}.a{attempt}.s{seq}"))?
     };
+    let mut jobs = Jobs::new(store, os);
     let job = listed
         .map(|listed| jobs.observe(listed.id, now))
         .transpose()?;
@@ -325,13 +333,31 @@ pub(crate) fn builder_of(
         _ => {}
     }
     let units = Tracker::new(store).list(None)?;
-    Ok(
-        if open && crate::work::step_may_come_back(&units, unit, attempt) {
-            BuilderIs::Working(job)
-        } else {
-            BuilderIs::Lost
-        },
-    )
+    if !open || !crate::work::step_may_come_back(&units, unit, attempt) {
+        return Ok(BuilderIs::Lost);
+    }
+    if crate::work::live(&units, unit, attempt) || !landers_turn_left(store, state_dir, unit)? {
+        return Ok(BuilderIs::Working(job));
+    }
+    Ok(match job {
+        Some(job) => BuilderIs::Ended(job),
+        None => BuilderIs::Lost,
+    })
+}
+
+fn landers_turn_left(
+    store: &Store,
+    state_dir: &std::path::Path,
+    unit: UnitId,
+) -> Result<bool, Error> {
+    let turns: Vec<(String, Option<String>)> = store
+        .sql()?
+        .prepare("SELECT branch, lander FROM branch_turn WHERE unit = ?1")?
+        .query_map(params![unit.0], |row| Ok((row.get(0)?, row.get(1)?)))?
+        .collect::<Result<_, _>>()?;
+    Ok(turns.iter().all(|(branch, lander)| {
+        crate::lander_of::lander_seems_gone(state_dir, branch, lander.as_deref())
+    }))
 }
 
 pub(crate) struct Finishing<'a> {
@@ -369,14 +395,15 @@ pub(crate) fn finish_entry(
     let entries = Entries::of(state_dir);
     let tree = hold_tree(&job.spec.dir, TreeLock::Shared)?;
     let alone = entries.lock(key, Lock::Exclusive)?;
+    if !building_by(store.sql()?, key, builder)? {
+        return Ok(ran);
+    }
     let judged = match &ran {
         Judged::Pass => assembled(&entries, key, job, &build.keeps.globs)?,
         judged => judged.clone(),
     };
     let mut change = store.change()?;
-    let ours = entry_of(change.sql(), key)?
-        .is_some_and(|row| row.state == State::Building && row.builder == Some(builder));
-    if !ours {
+    if !building_by(change.sql(), key, builder)? {
         drop(change);
         entries.unassembled(key)?;
         return Ok(ran);
@@ -417,6 +444,11 @@ pub(crate) fn finish_entry(
     Ok(judged)
 }
 
+fn building_by(conn: &rusqlite::Connection, key: &str, builder: i64) -> Result<bool, Error> {
+    Ok(entry_of(conn, key)?
+        .is_some_and(|row| row.state == State::Building && row.builder == Some(builder)))
+}
+
 fn assembled(
     entries: &Entries,
     key: &str,
@@ -446,14 +478,14 @@ fn assembled(
 impl Cx<'_> {
     pub fn build(&mut self, candidate: &Candidate, build: &Build) -> Result<Built, Stop> {
         in_build_order(Some(build), build.keyed.used())?;
-        self.build_with_uses(candidate, build)
+        Ok(Built::from(self.build_with_uses(candidate, build)?))
     }
 
     pub(crate) fn build_with_uses(
         &mut self,
         candidate: &Candidate,
         build: &Build,
-    ) -> Result<Built, Stop> {
+    ) -> Result<BuildRecord, Stop> {
         let input = build_input(build, candidate.commit());
         if !build.keyed.used().is_empty() {
             let published = match self.next_step_is(BUILD_STEP, &input)? {
@@ -465,17 +497,16 @@ impl Cx<'_> {
             };
             if !published {
                 for used in build.keyed.used() {
-                    match self.build_with_uses(candidate, used)? {
-                        Built::There(_) => {}
-                        not_there => return Ok(not_there),
+                    let record = self.build_with_uses(candidate, used)?;
+                    if record.judged != Judged::Pass {
+                        return Ok(record);
                     }
                 }
             }
         }
-        let record: BuildRecord = self.step(BUILD_STEP, &input, |cx, in_flight| {
+        self.step(BUILD_STEP, &input, |cx, in_flight| {
             cx.run_build(candidate, build, in_flight)
-        })?;
-        Ok(Built::from(record))
+        })
     }
 
     pub fn place(&mut self, workspace: &Workspace, built: &BuiltEntry) -> Result<Placed, Stop> {
@@ -869,7 +900,7 @@ impl Cx<'_> {
         waiting: &mut Waiting,
     ) -> Result<(), Stop> {
         let now = self.clock.now();
-        let job = match builder_of(self.store, self.os, key, builder, now)? {
+        let job = match builder_of(self.store, self.os, self.state_dir, key, builder, now)? {
             BuilderIs::Working(job) => job,
             BuilderIs::Ended(job) => {
                 finish_entry(

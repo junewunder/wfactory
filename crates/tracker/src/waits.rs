@@ -8,15 +8,18 @@ use machines::unit::{Event, State};
 use rusqlite::{Connection, OptionalExtension, named_params, params};
 use serde::{Deserialize, Serialize};
 
-use crate::needs::{CLAIMABLE, IN_FLIGHT, WAITING_ON_BROKEN_BASE};
+use crate::needs::{IN_FLIGHT, NEEDS_MET, WAITING_ON_BROKEN_BASE};
 use crate::probes::OWNER_PROBE;
 use crate::questions::load_question;
+use crate::wait_input::{WaitRow, open_waits, read_wait_input};
 use crate::{
     Claim, Error, Hold, Keeps, On, Probed, QUEUE_ORDER, QuestionOption, QuestionRef, Resolution,
     TAKEN, Tracker, UnitId, apply, fenced, label_params, lease_until, load,
 };
 
 pub const WAIT_STEP: &str = "wait";
+
+pub const UNREAD_WAIT: &str = "its wait was begun by another wf build in a shape this build does not read, so it resumes here and replay hands the attempt back";
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct WaitInput {
@@ -208,6 +211,8 @@ pub struct Waiting {
     pub things: Vec<Standing>,
     pub over: bool,
     pub gave_up: bool,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub unread_from_another_build: bool,
 }
 
 impl Waiting {
@@ -239,23 +244,35 @@ impl Waiting {
 
 pub fn wait_of(conn: &Connection, id: UnitId, now: Timestamp) -> Result<Option<Waiting>, Error> {
     let unit = load(conn, id)?;
-    let row: Option<(i64, String, i64)> = conn
+    let row: Option<(i64, String, i64, Option<String>)> = conn
         .query_row(
-            "SELECT id, input, started_at FROM effect
+            "SELECT id, input, started_at, build FROM effect
              WHERE unit = ?1 AND attempt = ?2 AND kind = ?3 AND result IS NULL
              ORDER BY seq DESC LIMIT 1",
             params![id.0, unit.attempt, WAIT_STEP],
-            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
         )
         .optional()?;
-    let Some((effect, input, started_at)) = row else {
+    let Some((effect, input, started_at, began_by)) = row else {
         return Ok(None);
     };
     let corrupt = |column: &'static str, value: String| Error::Corrupt { id, column, value };
-    let input: WaitInput =
-        serde_json::from_str(&input).map_err(|_| corrupt("effect.input", input.clone()))?;
     let since = Timestamp::from_millisecond(started_at)
         .map_err(|_| corrupt("effect.started_at", started_at.to_string()))?;
+    let Some(input) = read_wait_input(conn, id, effect, &input, began_by.as_deref())? else {
+        return Ok(Some(Waiting {
+            unit: id,
+            attempt: unit.attempt,
+            effect,
+            since,
+            wake_on_stalled: false,
+            give_up_at: None,
+            things: Vec::new(),
+            over: true,
+            gave_up: false,
+            unread_from_another_build: true,
+        }));
+    };
     let things = input
         .on
         .iter()
@@ -283,6 +300,7 @@ pub fn wait_of(conn: &Connection, id: UnitId, now: Timestamp) -> Result<Option<W
         things,
         over: woken || timed_out,
         gave_up: timed_out && !woken,
+        unread_from_another_build: false,
     }))
 }
 
@@ -443,22 +461,8 @@ pub fn resolve_wait(conn: &Connection, on: &[On]) -> Result<Vec<On>, Error> {
 }
 
 fn waits_of_units(conn: &Connection) -> Result<BTreeMap<UnitId, Vec<UnitId>>, Error> {
-    let rows: Vec<(i64, String)> = conn
-        .prepare(
-            "SELECT effect.unit, effect.input FROM effect JOIN unit ON unit.id = effect.unit
-             WHERE effect.kind = ?1 AND effect.result IS NULL AND effect.attempt = unit.attempt
-               AND unit.state IN ('claimed', 'waiting')",
-        )?
-        .query_map(params![WAIT_STEP], |row| Ok((row.get(0)?, row.get(1)?)))?
-        .collect::<Result<_, _>>()?;
     let mut waits: BTreeMap<UnitId, Vec<UnitId>> = BTreeMap::new();
-    for (unit, input) in rows {
-        let id = UnitId(unit);
-        let input: WaitInput = serde_json::from_str(&input).map_err(|_| Error::Corrupt {
-            id,
-            column: "effect.input",
-            value: input.clone(),
-        })?;
+    for WaitRow { unit: id, input } in open_waits(conn, "'claimed', 'waiting'")? {
         waits
             .entry(id)
             .or_default()
@@ -562,7 +566,7 @@ pub(crate) fn moving_without_the_owner(
     let at = now.as_millisecond();
     let mut moving: BTreeSet<UnitId> = ids(
         &format!(
-            "SELECT id FROM unit WHERE (({CLAIMABLE}) OR {IN_FLIGHT}) AND NOT {WAITING_ON_BROKEN_BASE}
+            "SELECT id FROM unit WHERE (({NEEDS_MET}) OR {IN_FLIGHT}) AND NOT {WAITING_ON_BROKEN_BASE}
              UNION SELECT id FROM unit WHERE state = 'queued' AND id IN (SELECT unit FROM need WHERE after > :now OR on_probe IN (SELECT id FROM probe WHERE met_at IS NULL AND NOT {OWNER_PROBE}))
                AND id NOT IN (SELECT unit FROM unmet_need WHERE on_probe IS NULL)"
         ),
@@ -689,7 +693,9 @@ impl Tracker<'_> {
                     .map(ToString::to_string)
                     .collect::<Vec<_>>()
                     .join("; ");
-                let note = if waiting.gave_up {
+                let note = if waiting.unread_from_another_build {
+                    String::from(UNREAD_WAIT)
+                } else if waiting.gave_up {
                     String::from("gave up waiting")
                 } else {
                     note

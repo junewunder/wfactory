@@ -130,6 +130,7 @@ pub struct Server<'a> {
     pub stop_timeout: Duration,
     pub poll: SignedDuration,
     pub room_poll: SignedDuration,
+    pub max_attempts: u32,
     pub unanswered: Unanswered,
     pub prepare: Option<Prepare>,
 }
@@ -918,6 +919,7 @@ impl Server<'_> {
             poll: self.poll,
             room_poll: self.room_poll,
             prepare: self.prepare,
+            max_attempts: self.max_attempts,
         }
     }
 

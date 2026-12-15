@@ -242,11 +242,12 @@ fn execute_tracker(
             })?))
         }
         TrackerCommand::List { state, labels } => {
-            let (units, needs, waits) = tracker(state_dir, now, |tracker| {
+            let (units, needs, waits, left_running) = tracker(state_dir, now, |tracker| {
                 Ok((
                     tracker.list_labelled(*state, labels)?,
                     tracker.all_needs(now)?,
                     tracker.waits(now)?,
+                    tracker.left_running()?,
                 ))
             })?;
             out.show(&UnitTable(
@@ -258,6 +259,10 @@ fn execute_tracker(
                             .iter()
                             .find(|waiting| waiting.unit == unit.id)
                             .map(ListedWait::of),
+                        left_running: left_running
+                            .iter()
+                            .find(|left| left.unit == unit.id)
+                            .cloned(),
                         unit,
                     })
                     .collect(),
@@ -449,8 +454,12 @@ fn pin_start(start: &Start, id: UnitId) -> anyhow::Result<()> {
 
 pub fn open_store(state_dir: &Path, now: Timestamp) -> anyhow::Result<Store> {
     let path = state_dir.join(DATABASE_FILE);
-    Store::open(&path, crate::uuid_v7(now))
-        .with_context(|| format!("cannot open the state at {}", path.display()))
+    let store = Store::open(&path, crate::uuid_v7(now))
+        .with_context(|| format!("cannot open the state at {}", path.display()))?;
+    if let Ok(build) = os::Build::running() {
+        store.tell_build(&build)?;
+    }
+    Ok(store)
 }
 
 fn tracker<T>(
@@ -836,6 +845,8 @@ struct Listed {
     waits_on: Vec<Needed>,
     #[serde(skip_serializing_if = "Option::is_none")]
     waiting: Option<ListedWait>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    left_running: Option<tracker::LeftRunning>,
 }
 
 #[derive(Debug, Serialize)]
@@ -924,6 +935,7 @@ impl Render for UnitTable {
                     .map(|needed| format!("    waits on {needed}")),
             );
             shown.extend(listed.waiting.as_ref().map(ListedWait::line));
+            shown.extend(listed.left_running.as_ref().map(tracker::LeftRunning::line));
         }
         shown.join("\n")
     }
@@ -1287,5 +1299,18 @@ impl Render for QueryRows {
             );
         }
         table(&rows)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn every_store_wf_opens_is_told_the_running_build_so_rows_of_another_build_are_skipped() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = super::open_store(dir.path(), crate::now()).unwrap();
+        assert_eq!(
+            store::told_build(store.sql().unwrap()).unwrap().as_deref(),
+            Some(os::Build::running().unwrap().hex())
+        );
     }
 }

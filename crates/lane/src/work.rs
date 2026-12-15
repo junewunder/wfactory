@@ -10,6 +10,7 @@ use store::Store;
 use tracker::{Claim, LaneWaits, Resume, Tracker, Unit, UnitId, Wait, WaitsOn};
 
 use crate::git::Git;
+use crate::issues::{Listed, PassedOver};
 use crate::keyed::KEYED_DIR;
 use crate::lander::delete_ref;
 use crate::run::{Settled, run};
@@ -17,7 +18,7 @@ use crate::session::left_work_message;
 use crate::session_build::{SessionBuildTag, session_build_place_of};
 use crate::session_jobs::kept_by_waits_anywhere;
 use crate::start::{stop_started_jobs_past_their_limit, stopped_unless_moved_on};
-use crate::take::{LaneKind, Take, TakeFailed, Took};
+use crate::take::{LaneKind, Take, TakeFailed, Took, queued_units};
 use crate::tools::{SESSION_ENDED, session_place_of};
 use crate::usage::{Pause, USAGE_RECHECK, read_usage};
 use crate::workspace::{hold_trees, holders, is_work_tree_root, remove_work_tree};
@@ -213,7 +214,7 @@ fn newer_than_known(units: &[Unit], unit: UnitId, attempt: u32) -> bool {
         .is_none_or(|found| found.attempt < attempt)
 }
 
-fn live(units: &[Unit], unit: UnitId, attempt: u32) -> bool {
+pub(crate) fn live(units: &[Unit], unit: UnitId, attempt: u32) -> bool {
     newer_than_known(units, unit, attempt)
         || units.iter().any(|found| {
             found.id == unit
@@ -391,6 +392,16 @@ pub fn tidy(setup: &mut Setup<'_>) -> Result<Tidied, Error> {
     }
     stale.sort();
     for (unit, attempt, path, in_work_dir) in stale {
+        if unfinished.contains(&(unit, attempt)) {
+            tracing::info!(
+                name: "tidy.left_for_later",
+                unit = unit.0,
+                attempt,
+                path = %path.display(),
+                "tidy.left_for_later"
+            );
+            continue;
+        }
         let found = units.iter().find(|found| found.id == unit);
         let unfinished_unit =
             found.is_some_and(|found| !matches!(found.state, State::Done | State::Dropped));
@@ -399,16 +410,6 @@ pub fn tidy(setup: &mut Setup<'_>) -> Result<Tidied, Error> {
             && is_work_tree_root(&git, &path)
             && !git.is_clean(&path)?
         {
-            if unfinished.contains(&(unit, attempt)) {
-                tracing::info!(
-                    name: "tidy.left_for_later",
-                    unit = unit.0,
-                    attempt,
-                    path = %path.display(),
-                    "tidy.left_for_later"
-                );
-                continue;
-            }
             let title = found.map_or("", |found| found.title.as_str());
             let message = left_work_message(unit, title, attempt, "whose claim ended");
             git.commit_all(&path, &message)?;
@@ -640,6 +641,8 @@ pub fn work(setup: &mut Setup<'_>, programs: &Programs, mode: Mode) -> Result<Ve
     let mut settled = Vec::new();
     let mut asked_before_stopping = false;
     let mut worked_when_asked = 0;
+    let mut passed_over = PassedOver::default();
+    let mut quiet: Option<(Timestamp, Vec<i64>)> = None;
     loop {
         if settled.len() != worked_when_asked {
             asked_before_stopping = false;
@@ -719,7 +722,32 @@ pub fn work(setup: &mut Setup<'_>, programs: &Programs, mode: Mode) -> Result<Ve
             Some(run) => too_long_kinds(setup, programs, run, now)?,
             None => Vec::new(),
         };
-        let claimed = take_next(setup, too_long, now)?;
+        let queued = queued_units(setup.store)?;
+        let claimed = match quiet.as_ref().filter(|(until, _)| *until > now) {
+            Some((until, quiet_queued)) if *quiet_queued == queued => {
+                tracing::debug!(
+                    name: "lane.every_listed_issue_held_elsewhere",
+                    holder = setup.settings.holder,
+                    until = %until,
+                    "lane.every_listed_issue_held_elsewhere"
+                );
+                Err(Wait::Empty)
+            }
+            _ => {
+                let (claimed, held_elsewhere_until) =
+                    take_next(setup, too_long, now, &mut passed_over)?;
+                if let Some(until) = held_elsewhere_until {
+                    tracing::info!(
+                        name: "lane.every_listed_issue_held_elsewhere",
+                        holder = setup.settings.holder,
+                        until = %until,
+                        "lane.every_listed_issue_held_elsewhere"
+                    );
+                }
+                quiet = held_elsewhere_until.map(|until| (until, queued));
+                claimed
+            }
+        };
         match (claimed, mode) {
             (Ok(claim), Mode::Once) => {
                 settled.push(work_one(setup, programs, &claim));
@@ -777,6 +805,14 @@ pub fn work(setup: &mut Setup<'_>, programs: &Programs, mode: Mode) -> Result<Ve
                 tracing::info!(name: "lane.blocked", holder = setup.settings.holder, in_flight, "lane.blocked");
                 poll_after(setup, setup.settings.poll);
             }
+            (Err(wait @ Wait::LeftRunning { .. }), mode) => {
+                tracing::info!(name: "lane.left_running", holder = setup.settings.holder, waits = %wait, "lane.left_running");
+                let wait = match mode {
+                    Mode::Forever { idle } => idle,
+                    Mode::Once | Mode::UntilEmpty => setup.settings.poll,
+                };
+                poll_after(setup, wait);
+            }
             (Err(Wait::OnlyOtherLabels { queued }), Mode::Forever { idle }) => {
                 tracing::info!(
                     name: "lane.only_other_labels",
@@ -830,7 +866,8 @@ fn take_next(
     setup: &mut Setup<'_>,
     too_long: Vec<String>,
     now: Timestamp,
-) -> Result<Result<Claim, Wait>, Error> {
+    passed_over: &mut PassedOver,
+) -> Result<(Result<Claim, Wait>, Option<Timestamp>), Error> {
     let kind = setup.kind.clone().unwrap_or_else(LaneKind::queue);
     let mut take = Take {
         store: setup.store,
@@ -846,13 +883,20 @@ fn take_next(
         tree: None,
         gh: &setup.settings.gh,
         only_key: None,
+        passed_over: Some(passed_over),
+        listed: Listed::default(),
     };
     let span = tracing::info_span!("take", kind = kind.name(), holder = setup.settings.holder);
     let _entered = span.enter();
-    match kind.take(&mut take) {
-        Ok(Took::Claimed(claim)) => Ok(Ok(*claim)),
-        Ok(Took::Nothing(wait)) => Ok(Err(wait)),
-        Err(TakeFailed::Store(error)) => Err(Error::Tracker(error)),
+    let took = kind.take(&mut take);
+    let held_elsewhere_until = match &took {
+        Ok(Took::Nothing(Wait::Empty)) => take.listed().every_one_held_elsewhere_until(),
+        _ => None,
+    };
+    let claimed = match took {
+        Ok(Took::Claimed(claim)) => Ok(*claim),
+        Ok(Took::Nothing(wait)) => Err(wait),
+        Err(TakeFailed::Store(error)) => return Err(Error::Tracker(error)),
         Err(TakeFailed::Tracker(error)) => {
             tracing::warn!(
                 name: "lane.take_failed",
@@ -861,9 +905,10 @@ fn take_next(
                 error,
                 "lane.take_failed"
             );
-            Ok(Err(Wait::Empty))
+            return Ok((Err(Wait::Empty), None));
         }
-    }
+    };
+    Ok((claimed, held_elsewhere_until))
 }
 
 pub(crate) fn record_pause(setup: &mut Setup<'_>, pause: Option<&Pause>) {
@@ -1140,7 +1185,54 @@ mod tests {
     use machines::unit::State;
     use tracker::{Unit, UnitId};
 
-    use super::{CheckRunTag, StepTag, being_landed, live, work_tree_of};
+    use super::{CheckRunTag, SessionJobTag, StepTag, being_landed, live, work_tree_of};
+
+    #[test]
+    fn a_job_under_any_tag_of_an_attempt_holds_its_unit_back_while_it_is_not_final() {
+        use machines::Machine;
+        use strum::IntoEnumIterator;
+        let dir = tempfile::tempdir().unwrap();
+        let mut store =
+            store::Store::open(&dir.path().join("state.db"), uuid::Uuid::from_u128(1)).unwrap();
+        let mut tracker = tracker::Tracker::new(&mut store);
+        let at = Timestamp::UNIX_EPOCH;
+        let unit = tracker.add("held", "", "unit", at).unwrap();
+        let claim = tracker
+            .claim("lane", jiff::SignedDuration::from_mins(1), at)
+            .unwrap()
+            .unwrap();
+        tracker.release(unit, claim.attempt, "", at).unwrap();
+        let tags = [
+            crate::step_tag(unit, claim.attempt, 4),
+            CheckRunTag::of_check(unit, claim.attempt, 9, 0) + "1",
+            SessionJobTag::of_offered(unit, claim.attempt, 9, 0) + "1",
+            crate::session_build::SessionBuildTag::of_key(unit, claim.attempt, 9, "k") + "1",
+        ];
+        let mut id = 0;
+        for tag in &tags {
+            for state in machines::job::State::iter() {
+                id += 1;
+                store.sql().unwrap().execute("DELETE FROM job", []).unwrap();
+                store
+                    .sql()
+                    .unwrap()
+                    .execute(
+                        "INSERT INTO job (id, name, tag, state, spec, launched_at) VALUES (?1, ?2, ?3, ?4, '{}', 0)",
+                        rusqlite::params![id, format!("job-{id}"), tag, state.to_string()],
+                    )
+                    .unwrap();
+                let held = !tracker::Tracker::new(&mut store)
+                    .left_running()
+                    .unwrap()
+                    .is_empty();
+                assert_eq!(
+                    held,
+                    !state.is_final(),
+                    "a job tagged {tag} in state {state}: the claim rule in tracker's needs.rs reads a job as live by its state and its tag's prefix t<unit>.a<attempt>., so a new tag or job state must keep to both"
+                );
+            }
+        }
+    }
 
     fn known(state: State, attempt: u32) -> Vec<Unit> {
         vec![Unit {

@@ -681,6 +681,41 @@ fn waits_then_is_handed_back(harness: &Harness, began: Build, resumed: Build) ->
 }
 
 #[test]
+fn two_builds_at_work_escalate_even_when_the_attempt_is_already_not_counted_for_another_reason() {
+    let harness = Harness::new();
+    Tracker::new(&mut harness.store())
+        .add(
+            "fix the greeting",
+            "Make the greeting say hello, world.",
+            "unit",
+            harness.clock.now(),
+        )
+        .unwrap();
+    let first = waits_then_is_handed_back(&harness, first_build(), next_build());
+    assert!(matches!(first.settle, Settle::Release { .. }), "{first:?}");
+    let claim = harness.claim_next("lane");
+    harness.plan(SessionPlan::done("hello, world"));
+    crashes_on(&harness, first_build(), session_then_crash, &claim);
+    tracker::Runs::new(&mut harness.store())
+        .do_not_count(
+            claim.unit.id,
+            claim.attempt,
+            "the run's stop time came",
+            harness.clock.now(),
+        )
+        .unwrap();
+    let again = run_on(&harness, next_build(), fix_with_another_prompt, &claim);
+    let Settle::Escalate { reason } = &again.settle else {
+        panic!("{again:?}");
+    };
+    assert!(
+        reason.contains("Start every lane from one wf build"),
+        "{reason}"
+    );
+    assert_eq!(harness.unit(&claim).state, State::Stuck);
+}
+
+#[test]
 fn a_build_that_handed_a_unit_back_and_meets_it_again_from_another_build_escalates_naming_both() {
     let harness = Harness::new();
     Tracker::new(&mut harness.store())
@@ -1070,4 +1105,54 @@ fn a_lander_that_swallows_the_hand_back_is_still_put_back_uncounted_and_writes_n
     let unit = harness.unit(&claim);
     assert_eq!(unit.state, State::ReadyToLand);
     assert_eq!(unit.refusals, 0);
+}
+
+fn waits_on_the_next_unit(cx: &mut Cx<'_>, unit: &Unit) -> Result<Outcome, Stop> {
+    cx.wait_on(lane::Wait::on([tracker::On::Unit(tracker::UnitId(
+        unit.id.0 + 1,
+    ))]))?;
+    Ok(Outcome::Finished {
+        note: String::from("waited"),
+    })
+}
+
+#[test]
+fn a_lane_resumes_a_unit_whose_wait_another_build_wrote_unread_and_hands_it_back_uncounted() {
+    let harness = Harness::new();
+    Tracker::new(&mut harness.store())
+        .add("waits", "", "unit", harness.clock.now())
+        .unwrap();
+    let claim = harness.claim_next("lane");
+    Tracker::new(&mut harness.store())
+        .add("waited on", "", "parked", harness.clock.now())
+        .unwrap();
+    harness
+        .sql()
+        .execute(
+            "INSERT INTO effect (unit, attempt, seq, kind, input, started_at, build) VALUES (?1, ?2, 0, 'wait', ?3, 0, ?4)",
+            rusqlite::params![
+                claim.unit.id.0,
+                claim.attempt,
+                r#"{"on": [{"a shape": "this build does not read"}]}"#,
+                next_build().hex()
+            ],
+        )
+        .unwrap();
+    Tracker::new(&mut harness.store())
+        .suspend(claim.unit.id, claim.attempt, "waits", harness.clock.now())
+        .unwrap();
+    let mut store = harness.store();
+    store.tell_build(&first_build()).unwrap();
+    let settled = lane::work(
+        &mut harness.setup(&mut store, &harness.worker),
+        &lane::Programs::new().with("unit", waits_on_the_next_unit),
+        Mode::Once,
+    )
+    .unwrap();
+    assert_eq!(settled.len(), 1, "{settled:?}");
+    let Err(stop @ Stop::FromAnotherBuild { seq: 0, .. }) = &settled[0].ended else {
+        panic!("{settled:?}");
+    };
+    assert_eq!(harness.unit(&claim).state, State::Queued);
+    assert_eq!(not_counted(&harness, &claim), Some(stop.to_string()));
 }

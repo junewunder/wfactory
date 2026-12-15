@@ -215,11 +215,17 @@ pub(crate) fn kept_by_waits_anywhere(sql: &Connection) -> Result<BTreeSet<JobId>
         .collect::<Result<_, _>>()?)
 }
 
-pub(crate) fn may_start_of(
-    sql: &Connection,
+#[derive(serde::Deserialize)]
+struct MayStartLimits {
+    #[serde(default)]
+    may_start: Vec<crate::start::LimitOf>,
+}
+
+pub(crate) fn may_start_limits_of(
+    sql: &rusqlite::Connection,
     effect: i64,
     this: &os::ThisBuild,
-) -> Result<Vec<Run>, Error> {
+) -> Result<Vec<crate::start::LimitOf>, Error> {
     let input: Option<(String, Option<String>)> = sql
         .query_row(
             "SELECT input, build FROM effect WHERE id = ?1 AND kind = 'session'",
@@ -230,9 +236,9 @@ pub(crate) fn may_start_of(
     let Some((input, began_by)) = input else {
         return Ok(Vec::new());
     };
-    let ask: Option<crate::session::Ask> =
+    let limits: Option<MayStartLimits> =
         crate::journal::read_journaled(effect, "input", &input, began_by.as_deref(), this)?;
-    Ok(ask.map(|ask| ask.may_start).unwrap_or_default())
+    Ok(limits.map(|limits| limits.may_start).unwrap_or_default())
 }
 
 pub(crate) fn live_session_jobs(
@@ -483,10 +489,10 @@ fn ended(store: &Store, run: &Run, job: &Job) -> Result<JobNow, Error> {
 mod tests {
     use rusqlite::params;
 
-    use super::may_start_of;
+    use super::may_start_limits_of;
     use crate::Error;
 
-    fn session_row(build: Option<&str>) -> (tempfile::TempDir, store::Store) {
+    fn session_row(input: &str, build: Option<&str>) -> (tempfile::TempDir, store::Store) {
         let dir = tempfile::tempdir().unwrap();
         let store =
             store::Store::open(&dir.path().join("state.db"), uuid::Uuid::from_u128(1)).unwrap();
@@ -497,24 +503,39 @@ mod tests {
         )
         .unwrap();
         conn.execute(
-            "INSERT INTO effect (unit, attempt, seq, kind, input, started_at, build) VALUES (1, 1, 0, 'session', '{\"asks\": \"in a shape this build does not read\"}', 0, ?1)",
-            params![build],
+            "INSERT INTO effect (unit, attempt, seq, kind, input, started_at, build) VALUES (1, 1, 0, 'session', ?1, 0, ?2)",
+            params![input, build],
         )
         .unwrap();
         (dir, store)
     }
 
+    const UNREAD_ASK: &str = r#"{"asks": "in a shape this build does not read", "may_start": [{"named": "serve", "time_limit": "PT20M"}]}"#;
+
     #[test]
-    fn a_session_input_another_build_wrote_in_a_shape_this_one_cannot_read_offers_no_jobs() {
+    fn a_job_a_session_of_another_build_started_keeps_its_limit_though_the_session_does_not_read() {
         let this = os::Build::of(b"this");
         let other = os::Build::of(b"other");
-        for began_by in [None, Some(other.hex())] {
-            let (_dir, store) = session_row(began_by);
-            let offered = may_start_of(store.sql().unwrap(), 1, &this.clone().into()).unwrap();
-            assert!(offered.is_empty(), "{began_by:?}");
+        for began_by in [None, Some(other.hex()), Some(this.hex())] {
+            let (_dir, store) = session_row(UNREAD_ASK, began_by);
+            let limits =
+                may_start_limits_of(store.sql().unwrap(), 1, &this.clone().into()).unwrap();
+            let limits: Vec<_> = limits.iter().map(|limit| limit.time_limit).collect();
+            assert_eq!(
+                limits,
+                [jiff::SignedDuration::from_mins(20)],
+                "{began_by:?}"
+            );
         }
-        let (_dir, store) = session_row(Some(this.hex()));
-        let refused = may_start_of(store.sql().unwrap(), 1, &this.into());
+        let unread_limit = r#"{"may_start": [{"time_limit": 20}]}"#;
+        let (_dir, store) = session_row(unread_limit, Some(other.hex()));
+        assert!(
+            may_start_limits_of(store.sql().unwrap(), 1, &this.clone().into())
+                .unwrap()
+                .is_empty()
+        );
+        let (_dir, store) = session_row(unread_limit, Some(this.hex()));
+        let refused = may_start_limits_of(store.sql().unwrap(), 1, &this.into());
         assert!(
             matches!(
                 refused,

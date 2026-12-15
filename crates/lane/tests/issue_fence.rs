@@ -2563,3 +2563,180 @@ fn a_fenced_unit_whose_issue_closed_while_it_waited_in_the_queue_is_set_aside_an
     assert_eq!(machine.unit_under(67).unwrap().state, State::Parked);
     assert_eq!(fake.pr_file(1, "state"), "CLOSED");
 }
+
+fn listing_kind(gh: &Gh) -> LaneKind {
+    let gh = gh.clone();
+    LaneKind::new("issues", move |take| {
+        let handed_back = take.queued(&LabelFilter::default())?;
+        if let Took::Claimed(_) = handed_back {
+            return Ok(handed_back);
+        }
+        let issues = Issues::new(&gh, take.checkout(), REPO);
+        let listed = issues.list("").map_err(TakeFailed::from)?;
+        let listed = issues.take_first(
+            take,
+            listed.iter().map(|issue| issues.outside(issue, ISSUE_KIND)),
+        )?;
+        Ok(match listed {
+            Took::Nothing(Wait::Empty) => handed_back,
+            listed => listed,
+        })
+    })
+}
+
+fn list_on_github(fake: &FakeGh, numbers: &[u64]) {
+    let listed: Vec<Issue> = numbers.iter().copied().map(issue).collect();
+    std::fs::write(
+        fake.state.join("issues"),
+        serde_json::to_string(&listed).unwrap(),
+    )
+    .unwrap();
+}
+
+const IDLE: SignedDuration = SignedDuration::from_secs(5);
+
+fn idle_for(
+    harness: &Harness,
+    fake: &FakeGh,
+    stretch: SignedDuration,
+    on_sleep: impl Fn(SignedDuration) + Send + Sync + 'static,
+) {
+    idle_capped(harness, fake, stretch, u32::MAX, on_sleep);
+}
+
+fn idle_capped(
+    harness: &Harness,
+    fake: &FakeGh,
+    stretch: SignedDuration,
+    queue_cap: u32,
+    on_sleep: impl Fn(SignedDuration) + Send + Sync + 'static,
+) {
+    let started = harness.clock.now();
+    harness.clock.on_sleep(move |now| {
+        let since = now.duration_since(started);
+        on_sleep(since);
+        if since >= stretch {
+            std::panic::panic_any(support::CRASH);
+        }
+    });
+    support::quiet_crashes();
+    let machine = Machine::first(harness);
+    let gh = fake.gh();
+    let mut store = machine.store();
+    let ended = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let mut setup = harness.setup(&mut store, &harness.worker);
+        setup.repo = machine.repo();
+        setup.state_dir = machine.state_dir.clone();
+        setup.settings.gh = gh.clone();
+        setup.kind = Some(listing_kind(&gh));
+        setup.settings.queue_cap = queue_cap;
+        lane::work(&mut setup, &just_works(), Mode::Forever { idle: IDLE })
+    }));
+    harness.clock.clear_on_sleep();
+    assert!(ended.is_err(), "the lane stopped on its own: {ended:?}");
+}
+
+#[test]
+fn a_lane_whose_every_listed_issue_is_held_elsewhere_asks_github_nothing_more_for_five_minutes() {
+    let harness = Harness::new();
+    let fake = FakeGh::new(&harness);
+    hand_run_pull_request(&harness, &fake, 1);
+    list_on_github(&fake, &[1]);
+    let before = fake.called("");
+    idle_for(&harness, &fake, SignedDuration::from_mins(1), |_| {});
+    assert_eq!(
+        (
+            fake.called("issue list"),
+            fake.called("issue view 1"),
+            fake.called("pr view"),
+            fake.called("") - before,
+        ),
+        (1, 1, 1, 3),
+        "one look at the held issue in the minute, where polling at --idle made 36 calls"
+    );
+}
+
+#[test]
+fn a_lane_whose_every_listed_issue_is_held_elsewhere_looks_again_after_five_minutes() {
+    let harness = Harness::new();
+    let fake = FakeGh::new(&harness);
+    hand_run_pull_request(&harness, &fake, 1);
+    list_on_github(&fake, &[1]);
+    idle_for(&harness, &fake, SignedDuration::from_mins(11), |_| {});
+    assert_eq!(
+        (fake.called("issue list"), fake.called("issue view 1")),
+        (3, 3),
+        "at 0, 5 and 10 minutes"
+    );
+}
+
+#[test]
+fn a_lane_waiting_out_issues_held_elsewhere_takes_a_unit_added_here_at_its_next_idle_poll() {
+    let harness = Harness::new();
+    let fake = FakeGh::new(&harness);
+    hand_run_pull_request(&harness, &fake, 1);
+    list_on_github(&fake, &[1]);
+    let db = harness.db.clone();
+    let added = std::sync::Mutex::new(None);
+    let at = Arc::new(std::sync::Mutex::new(None));
+    let done_at = Arc::clone(&at);
+    let clock_start = harness.clock.now();
+    idle_for(
+        &harness,
+        &fake,
+        SignedDuration::from_mins(1),
+        move |since| {
+            let mut store = Store::open(&db, Uuid::from_u128(support::STORE_ID)).unwrap();
+            let mut added = added.lock().unwrap();
+            if added.is_none() && since >= SignedDuration::from_secs(20) {
+                *added = Some(
+                    Tracker::new(&mut store)
+                        .add("grind", "", ISSUE_KIND, clock_start + since)
+                        .unwrap(),
+                );
+            }
+            if let Some(id) = *added
+                && done_at.lock().unwrap().is_none()
+                && Tracker::new(&mut store).show(id).unwrap().0.state == State::Done
+            {
+                *done_at.lock().unwrap() = Some(since);
+            }
+        },
+    );
+    let done = at.lock().unwrap().expect("the unit added here was worked");
+    assert!(
+        done <= SignedDuration::from_secs(20) + IDLE * 2,
+        "worked {done:?} in, not after the five minutes"
+    );
+    assert_eq!(fake.called("issue view 1"), 1);
+}
+
+#[test]
+fn a_lane_idling_beside_an_issue_held_elsewhere_looks_at_it_once_in_the_minute() {
+    let harness = Harness::new();
+    let fake = FakeGh::new(&harness);
+    hand_run_pull_request(&harness, &fake, 1);
+    list_on_github(&fake, &[1, 2]);
+    idle_for(&harness, &fake, SignedDuration::from_mins(1), |_| {});
+    assert!(
+        fake.called("issue list") >= 10,
+        "an issue this machine worked keeps the lane polling at --idle: {}",
+        fake.called("issue list")
+    );
+    assert_eq!(fake.called("issue view 1"), 1);
+}
+
+#[test]
+fn a_lane_with_a_full_queue_keeps_looking_at_a_takeable_issue_listed_after_one_held_elsewhere() {
+    let harness = Harness::new();
+    let fake = FakeGh::new(&harness);
+    hand_run_pull_request(&harness, &fake, 1);
+    list_on_github(&fake, &[1, 2]);
+    idle_capped(&harness, &fake, SignedDuration::from_mins(1), 0, |_| {});
+    assert_eq!(fake.called("issue view 1"), 1);
+    assert!(
+        fake.called("issue view 2") >= 10,
+        "issue 2 waits on the queue, not on another machine: {}",
+        fake.called("issue view 2")
+    );
+}
