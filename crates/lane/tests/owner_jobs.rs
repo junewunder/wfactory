@@ -82,7 +82,13 @@ fn reaches(harness: &Harness, scope: &OwnerScope, job: jobs::JobId) -> bool {
 fn the_server_that_holds_the_sessions_lock_reaches_and_stops_the_jobs_an_earlier_server_of_it_started()
  {
     let harness = Harness::new();
-    harness.check_ends("serve", vec![Observed::Running { pid: 9 }]);
+    harness.check_ends(
+        "serve",
+        vec![Observed::Running {
+            pid: 9,
+            memory_in_use: None,
+        }],
+    );
     harness.os.on_stop(|_| Some(Observed::Absent));
     let first = server(&harness, true);
     let (job, _) = start(&harness, &first);
@@ -115,7 +121,13 @@ fn the_server_that_holds_the_sessions_lock_reaches_and_stops_the_jobs_an_earlier
 #[test]
 fn a_job_started_without_the_sessions_lock_is_never_taken_over() {
     let harness = Harness::new();
-    harness.check_ends("serve", vec![Observed::Running { pid: 9 }]);
+    harness.check_ends(
+        "serve",
+        vec![Observed::Running {
+            pid: 9,
+            memory_in_use: None,
+        }],
+    );
     let inside_the_thread = server(&harness, false);
     let (job, _) = start(&harness, &inside_the_thread);
     let thread = server(&harness, true);
@@ -127,7 +139,13 @@ fn a_job_started_without_the_sessions_lock_is_never_taken_over() {
 #[test]
 fn a_job_taken_over_is_matched_to_its_own_offer_when_two_offers_share_a_command() {
     let harness = Harness::new();
-    harness.check_ends("serve", vec![Observed::Running { pid: 9 }]);
+    harness.check_ends(
+        "serve",
+        vec![Observed::Running {
+            pid: 9,
+            memory_in_use: None,
+        }],
+    );
     let offers = vec![
         serve(),
         Run {
