@@ -7,7 +7,8 @@ use rusqlite::{Connection, OptionalExtension, Row, params};
 use serde::Serialize;
 use store::Store;
 
-use crate::{Error, On, Probed, UnitId, WAIT_STEP, WaitInput};
+use crate::wait_input::{WaitRow, open_waits};
+use crate::{Error, On, Probed};
 
 pub type ProbeFn = fn(&str) -> Result<Option<String>, String>;
 
@@ -261,20 +262,7 @@ impl<'store> Probes<'store> {
             )?
             .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
             .collect::<Result<_, _>>()?;
-        let waits: Vec<(i64, String)> = conn
-            .prepare(
-                "SELECT effect.unit, effect.input FROM effect JOIN unit ON unit.id = effect.unit
-                 WHERE effect.kind = ?1 AND effect.result IS NULL AND effect.attempt = unit.attempt
-                   AND unit.state = 'waiting'",
-            )?
-            .query_map(params![WAIT_STEP], |row| Ok((row.get(0)?, row.get(1)?)))?
-            .collect::<Result<_, _>>()?;
-        for (unit, input) in waits {
-            let input: WaitInput = serde_json::from_str(&input).map_err(|_| Error::Corrupt {
-                id: UnitId(unit),
-                column: "effect.input",
-                value: input.clone(),
-            })?;
+        for WaitRow { input, .. } in open_waits(conn, "'waiting'")? {
             for thing in input.on {
                 if let On::Probe { name, arg } = thing
                     && !probed(conn, &name, &arg)?.met()

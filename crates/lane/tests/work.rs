@@ -798,3 +798,133 @@ fn tidy_keeps_a_landing_tree_while_a_job_of_its_attempt_runs() {
     let tidied = lane::tidy(&mut harness.setup(&mut store, &harness.worker)).unwrap();
     assert_eq!(tidied.removed, vec![tree.clone()]);
 }
+
+fn hand_back_once(cx: &mut Cx<'_>, unit: &Unit) -> Result<Outcome, Stop> {
+    write_and_land(cx, unit)
+}
+
+#[test]
+fn the_previous_attempt_is_the_newest_record_this_build_reads() {
+    let harness = Harness::new();
+    add(&harness, "a", "unit");
+    harness.plan(SessionPlan::says(
+        lane::Submitted::HandsBack,
+        "ran out of road",
+    ));
+    let mut store = harness.store();
+    let first = lane::work(
+        &mut harness.setup(&mut store, &harness.worker),
+        &Programs::new().with("unit", hand_back_once),
+        Mode::Once,
+    )
+    .unwrap();
+    assert!(
+        matches!(first[0].ended, Ok(Outcome::HandedBack { .. })),
+        "{first:?}"
+    );
+    let second = harness.claim_next("lane");
+    let unread_from = |build: &os::Build| {
+        let sql = harness.sql();
+        sql.execute("DELETE FROM effect WHERE attempt = 2", [])
+            .unwrap();
+        sql.execute(
+            "INSERT INTO effect (unit, attempt, seq, kind, input, started_at, build) VALUES (1, 2, 0, 'session', '{}', 0, ?1)",
+            [build.hex()],
+        )
+        .unwrap();
+        sql.execute(
+            "UPDATE effect SET result = '{\"in a shape\": \"this build does not read\"}', ended_at = 0 WHERE attempt = 2",
+            [],
+        )
+        .unwrap();
+    };
+    Tracker::new(&mut store)
+        .release(second.unit.id, second.attempt, "", harness.clock.now())
+        .unwrap();
+    let third = harness.claim_next("lane");
+    unread_from(&support::next_build());
+    let told = {
+        let mut setup = harness.setup(&mut store, &harness.worker);
+        Cx::new(&mut setup, &third).previous_attempt().unwrap()
+    };
+    let told = told.expect("attempt 1's record, past attempt 2's unread one");
+    assert_eq!(
+        (told.attempt, told.said, told.text.as_str()),
+        (1, "hands_back", "ran out of road")
+    );
+    unread_from(&support::first_build());
+    let mut setup = harness.setup(&mut store, &harness.worker);
+    let refused = Cx::new(&mut setup, &third).previous_attempt();
+    assert!(
+        matches!(
+            refused,
+            Err(Stop::Broken(Error::Corrupt {
+                column: "result",
+                ..
+            }))
+        ),
+        "{refused:?}"
+    );
+}
+
+#[test]
+fn a_session_server_refuses_a_step_another_build_began_that_it_would_read_without_a_field() {
+    let harness = Harness::new();
+    add(&harness, "a", "unit");
+    let claim = harness.claim_next("lane");
+    let asked = serde_json::json!({
+        "prompt": "fix it",
+        "time_limit": "PT10M",
+        "memory_max": null,
+        "may_run": [{"name": "tests", "command": ["cargo", "test"], "time_limit": "PT5M", "memory_max": null, "fenced_by_a_newer_build": true}],
+    });
+    let begun_by = |build: &os::Build, input: &serde_json::Value| {
+        let sql = harness.sql();
+        sql.execute("DELETE FROM effect", []).unwrap();
+        sql.execute(
+            "INSERT INTO effect (unit, attempt, seq, kind, input, started_at, build) VALUES (1, 1, 0, 'session', ?1, 0, ?2)",
+            rusqlite::params![input.to_string(), build.hex()],
+        )
+        .unwrap();
+        sql.query_row("SELECT id FROM effect", [], |row| row.get::<_, i64>(0))
+            .unwrap()
+    };
+    let scope = |store: &store::Store, effect| {
+        lane::session_scope(store, &harness.state_dir, claim.unit.id, 1, effect)
+    };
+    let store = harness.store();
+    let effect = begun_by(&support::next_build(), &asked);
+    assert!(
+        scope(&store, effect).is_ok(),
+        "a store told no build reads as before"
+    );
+    store.tell_build(&support::first_build()).unwrap();
+    let refused = scope(&store, effect).unwrap_err();
+    assert!(
+        matches!(&refused, Error::StepFromAnotherBuild { why, .. } if why == "would read it without may_run[0].fenced_by_a_newer_build"),
+        "{refused}"
+    );
+    assert!(
+        refused.to_string().contains("End this session"),
+        "{refused}"
+    );
+    let effect = begun_by(&support::first_build(), &asked);
+    assert!(
+        scope(&store, effect).is_ok(),
+        "this build's own row is read as it reads it"
+    );
+    let effect = begun_by(
+        &support::next_build(),
+        &serde_json::json!({"asks": "otherwise"}),
+    );
+    let refused = scope(&store, effect).unwrap_err();
+    assert!(
+        matches!(&refused, Error::StepFromAnotherBuild { why, .. } if why.starts_with("cannot read it")),
+        "{refused}"
+    );
+    let effect = begun_by(
+        &support::first_build(),
+        &serde_json::json!({"asks": "otherwise"}),
+    );
+    assert!(matches!(scope(&store, effect), Err(Error::Corrupt { .. })));
+}

@@ -454,8 +454,12 @@ fn pin_start(start: &Start, id: UnitId) -> anyhow::Result<()> {
 
 pub fn open_store(state_dir: &Path, now: Timestamp) -> anyhow::Result<Store> {
     let path = state_dir.join(DATABASE_FILE);
-    Store::open(&path, crate::uuid_v7(now))
-        .with_context(|| format!("cannot open the state at {}", path.display()))
+    let store = Store::open(&path, crate::uuid_v7(now))
+        .with_context(|| format!("cannot open the state at {}", path.display()))?;
+    if let Ok(build) = os::Build::running() {
+        store.tell_build(&build)?;
+    }
+    Ok(store)
 }
 
 fn tracker<T>(
@@ -1295,5 +1299,18 @@ impl Render for QueryRows {
             );
         }
         table(&rows)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn every_store_wf_opens_is_told_the_running_build_so_rows_of_another_build_are_skipped() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = super::open_store(dir.path(), crate::now()).unwrap();
+        assert_eq!(
+            store::told_build(store.sql().unwrap()).unwrap().as_deref(),
+            Some(os::Build::running().unwrap().hex())
+        );
     }
 }

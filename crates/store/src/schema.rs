@@ -784,12 +784,15 @@ pub fn open(path: &Path, id_if_new: Uuid) -> Result<(Connection, Uuid), Error> {
     }
 }
 
+pub const RUNNING_BUILD: &str = "CREATE TEMP TABLE running_build (hex TEXT NOT NULL)";
+
 fn open_once(path: &Path, id_if_new: Uuid) -> Result<(Connection, Uuid), Error> {
     let mut conn = Connection::open(path)?;
     conn.busy_timeout(BUSY_TIMEOUT)?;
     conn.pragma_update_and_check(None, "journal_mode", "WAL", |row| row.get::<_, String>(0))?;
     conn.pragma_update(None, "foreign_keys", true)?;
     let id = migrate(&mut conn, id_if_new)?;
+    conn.execute_batch(RUNNING_BUILD)?;
     Ok((conn, id))
 }
 

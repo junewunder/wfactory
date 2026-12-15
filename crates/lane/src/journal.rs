@@ -31,10 +31,14 @@ struct Row {
 
 impl Row {
     fn began_by(&self) -> String {
-        match self.build.as_deref().and_then(os::Build::parse) {
-            Some(build) => format!("wf build {build}"),
-            None => String::from(BUILD_NOT_NAMED),
-        }
+        began_by_in_words(self.build.as_deref())
+    }
+}
+
+pub(crate) fn began_by_in_words(build: Option<&str>) -> String {
+    match build.and_then(os::Build::parse) {
+        Some(build) => format!("wf build {build}"),
+        None => String::from(BUILD_NOT_NAMED),
     }
 }
 
