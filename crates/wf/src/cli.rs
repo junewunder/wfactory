@@ -367,6 +367,12 @@ pub enum Command {
         )]
         at: Option<String>,
     },
+    #[command(
+        about = "List the cache's entries, or say why a key was a miss",
+        after_help = "The cache keeps the result of a slow step whose output depends only on its inputs, under a key wf hashes from what the step declares. A factory's code opens it with wf::Cache; checks and builds a factory declares are entries too. status shows the keys being written and who waits on them.",
+        subcommand
+    )]
+    Cache(CacheCommand),
     #[command(about = "Print every state machine as a mermaid stateDiagram-v2")]
     Machines,
     #[command(about = "Print the state directory this invocation resolves to")]
@@ -382,10 +388,27 @@ impl Command {
             Command::Report(report) => report.name(),
             Command::Submit { .. } => "submit",
             Command::Checks { .. } => "checks",
+            Command::Cache(CacheCommand::List) => "cache list",
+            Command::Cache(CacheCommand::Why { .. }) => "cache why",
             Command::Machines => "machines",
             Command::StateDir => "state-dir",
         }
     }
+}
+
+#[derive(Debug, Subcommand)]
+pub enum CacheCommand {
+    #[command(
+        about = "List every entry with its name, its state, when it was last used, and how much of its key wf hashed itself"
+    )]
+    List,
+    #[command(
+        about = "Compare the newest key of a name with the last entry of that name, and name each input that changed"
+    )]
+    Why {
+        #[arg(help = "The name the key was made with, as wf cache list shows it")]
+        name: String,
+    },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, clap::ValueEnum)]

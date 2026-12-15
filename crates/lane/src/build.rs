@@ -335,7 +335,7 @@ pub enum Placed {
 }
 
 #[derive(Default)]
-struct Waiting {
+pub(crate) struct Waiting {
     since: Option<Timestamp>,
     logged: Option<Timestamp>,
     row: Option<tracker::LaneWaitId>,
@@ -418,6 +418,23 @@ pub(crate) fn builder_of(
         Some(job) => BuilderIs::Ended { step: builder, job },
         None => BuilderIs::Lost,
     })
+}
+
+pub fn step_writing(
+    store: &mut Store,
+    os: &dyn Os,
+    state_dir: &std::path::Path,
+    key: &str,
+    step: i64,
+    now: Timestamp,
+) -> Result<Option<WrittenBy>, Error> {
+    Ok(
+        match builder_of(store, os, state_dir, key, &Builder::Step(step), now)? {
+            BuilderIs::Working(job) => Some(WrittenBy::of_step(job.as_ref())),
+            BuilderIs::Ended { job, .. } => Some(WrittenBy::Job(job.id)),
+            BuilderIs::Writing { .. } | BuilderIs::Lost => None,
+        },
+    )
 }
 
 fn landers_turn_left(
@@ -1067,11 +1084,25 @@ impl Cx<'_> {
             );
             waiting.logged = Some(now);
         }
+        self.record_build_wait(waiting, || waits_for_builder(&build.name, key, by));
+        if self.recalling() {
+            return Err(Stop::Recalled);
+        }
+        self.keep_lease(now)?;
+        self.clock.sleep(self.settings.poll);
+        Ok(())
+    }
+
+    pub(crate) fn record_build_wait(
+        &mut self,
+        waiting: &mut Waiting,
+        why: impl FnOnce() -> String,
+    ) {
         if waiting.row.is_none() && !crate::held_by_a_session(&self.settings.holder) {
             let wait = tracker::BuildWait {
                 unit: self.unit.id,
                 attempt: self.attempt,
-                why: waits_for_builder(&build.name, key, by),
+                why: why(),
             };
             let clock = self.clock;
             match tracker::LaneWaits::new(self.store).waits_for_build(
@@ -1085,15 +1116,9 @@ impl Cx<'_> {
                 }
             }
         }
-        if self.recalling() {
-            return Err(Stop::Recalled);
-        }
-        self.keep_lease(now)?;
-        self.clock.sleep(self.settings.poll);
-        Ok(())
     }
 
-    fn end_build_wait(&mut self, waiting: &mut Waiting) {
+    pub(crate) fn end_build_wait(&mut self, waiting: &mut Waiting) {
         if waiting.row.take().is_none() {
             return;
         }

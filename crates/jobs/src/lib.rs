@@ -550,6 +550,19 @@ impl<'a> Jobs<'a> {
         by_tag(self.store.sql()?, tag)
     }
 
+    pub fn by_name(&self, name: &os::JobName) -> Result<Option<Job>, Error> {
+        self.store
+            .sql()?
+            .query_row(
+                &format!("SELECT {JOB_COLUMNS} FROM job WHERE name = ?1"),
+                params![name.as_str()],
+                JobRow::read,
+            )
+            .optional()?
+            .map(JobRow::into_job)
+            .transpose()
+    }
+
     pub fn tagged_from(&self, prefix: &str) -> Result<Vec<Job>, Error> {
         let rows: Vec<JobRow> = self
             .store

@@ -555,6 +555,86 @@ fn a_lane_waiting_for_another_steps_build_is_shown_with_its_unit_and_why() {
 }
 
 #[test]
+fn status_shows_a_key_a_process_writes_the_processes_waiting_on_it_and_a_key_whose_writer_is_gone()
+{
+    let db = Db::new();
+    drop(db.store());
+    let state_dir = db.path.parent().unwrap().to_path_buf();
+    let mut cache = cache::Cache::open(&state_dir).unwrap();
+    let key = cache
+        .key("summary")
+        .unwrap()
+        .value("toolchain", "nightly")
+        .build()
+        .unwrap();
+    let gone = cache
+        .key("left")
+        .unwrap()
+        .value("toolchain", "nightly")
+        .build()
+        .unwrap();
+    let cache::Entry::Miss(writer) = cache.entry(&key).unwrap() else {
+        panic!("a cold key is a miss");
+    };
+    let mut store = db.store();
+    let mut change = store.change().unwrap();
+    cache::change_entry(
+        &mut change,
+        gone.hex(),
+        cache::EntryChange::Claim {
+            by: cache::Builder::Process(cache::ProcessWriter {
+                pid: 1,
+                token: String::from("gone"),
+            }),
+        },
+        "test",
+        "",
+        at(1),
+    )
+    .unwrap();
+    change.commit().unwrap();
+    let waiting_dir = state_dir.clone();
+    let waiting_key = key.clone();
+    let waiter = std::thread::spawn(move || {
+        let mut other = cache::Cache::open(&waiting_dir).unwrap();
+        matches!(other.entry(&waiting_key).unwrap(), cache::Entry::Hit(_))
+    });
+    let me = std::process::id();
+    let mut keys = Vec::new();
+    for _ in 0..200 {
+        keys = super::keys_written(&mut store, &os::Scripted::new(), &state_dir, at(2)).unwrap();
+        if keys.iter().any(|line| !line.waiting.is_empty()) {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    let written = keys.iter().find(|line| line.key == key.hex()).unwrap();
+    assert_eq!(written.name.as_deref(), Some("summary"));
+    assert_eq!(
+        written.by,
+        format!("process {me}, outside any job wf started")
+    );
+    assert_eq!(written.waiting.len(), 1);
+    assert_eq!(written.waiting[0].pid, me);
+    let left = keys.iter().find(|line| line.key == gone.hex()).unwrap();
+    assert!(left.by.contains("ended without committing"), "{}", left.by);
+    let text = written.line();
+    assert!(
+        text.contains(&format!(
+            "the cache key {} summary is being written",
+            &key.hex()[..12]
+        )) && text.contains(&format!("waiting on it: process {me}")),
+        "{text}"
+    );
+    let out = state_dir.join("out");
+    std::fs::create_dir_all(&out).unwrap();
+    writer.commit(&out).unwrap();
+    assert!(waiter.join().unwrap());
+    let keys = super::keys_written(&mut store, &os::Scripted::new(), &state_dir, at(3)).unwrap();
+    assert!(keys.iter().all(|line| line.key != key.hex()));
+}
+
+#[test]
 fn status_calls_the_binary_a_wf_build_and_names_a_kept_build() {
     let db = Db::new();
     let mut store = db.store();

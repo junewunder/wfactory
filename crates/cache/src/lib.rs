@@ -6,6 +6,7 @@ mod files;
 mod key;
 mod prune;
 mod row;
+mod seen;
 
 pub use crate::cache::{
     CACHE_ACTOR, Cache, Claim, Entry, Got, Hit, STATE_DATABASE, STEP_POLL, WRITER_DROPPED,
@@ -24,6 +25,7 @@ pub use crate::row::{
     Builder, EntryChange, EntryRow, Input, InputKind, ProcessWriter, Recorded, Trust, change_entry,
     entry_of, last_claimed_at, last_named, record_inputs, state_of, used,
 };
+pub use crate::seen::{Changed, Why, entries_in, why};
 
 pub fn writer_is_gone(entries: &Entries, key: &str) -> Result<bool, Error> {
     Ok(entries.hold_writing(key, Lock::ExclusiveIfFree)?.is_some())

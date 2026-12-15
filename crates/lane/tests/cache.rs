@@ -47,8 +47,18 @@ fn a_lane_waits_on_a_key_a_process_is_writing_without_blocking_and_then_gets_the
     let sleeps = Arc::new(Mutex::new(0_u32));
     let counted = sleeps.clone();
     let commit = Mutex::new(Some(commit));
+    let database = state_dir.join(cache::STATE_DATABASE);
+    let seen_waits = Arc::new(Mutex::new(Vec::new()));
+    let seeing = seen_waits.clone();
     harness.clock.on_sleep(move |_| {
         *counted.lock().unwrap() += 1;
+        let store = store::Store::open(&database, uuid::Uuid::from_u128(9)).unwrap();
+        seeing.lock().unwrap().extend(
+            tracker::open_lane_waits(store.sql().unwrap())
+                .unwrap()
+                .into_iter()
+                .map(|wait| (wait.waits_on, wait.why)),
+        );
         if let Some(commit) = commit.lock().unwrap().take() {
             commit.send(()).unwrap();
         }
@@ -68,5 +78,24 @@ fn a_lane_waits_on_a_key_a_process_is_writing_without_blocking_and_then_gets_the
     assert!(
         *sleeps.lock().unwrap() >= 1,
         "the lane waited by sleeping on its clock"
+    );
+    let why = lane::waits_for_cache_entry(
+        "summary",
+        key.hex(),
+        Some(lane::WrittenBy::Process(std::process::id())),
+    );
+    assert!(
+        seen_waits
+            .lock()
+            .unwrap()
+            .contains(&(tracker::WaitsOn::Build, why)),
+        "the lane's wait is open while it waits, so status shows it"
+    );
+    let store = harness.store();
+    assert!(
+        tracker::open_lane_waits(store.sql().unwrap())
+            .unwrap()
+            .is_empty(),
+        "and ended once it has the entry"
     );
 }

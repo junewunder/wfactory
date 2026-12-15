@@ -62,8 +62,9 @@ pub use crate::ask_owner::{
 };
 pub use crate::build::{
     BUILD_STEP, BUILDER_LOST, Build, Built, BuiltEntry, CAME_BACK_UNDER_ANOTHER_KEY, Keeps,
-    PLACE_STEP, Placed, TREE_REMADE, waits_for_builder,
+    PLACE_STEP, Placed, TREE_REMADE, step_writing, waits_for_builder,
 };
+pub use crate::cache_entry::waits_for_cache_entry;
 pub use crate::check::{
     Check, Checked, Findings, Judged, MAY_CHANGE_CHECK, MayChange, NO_CHECKS, NOT_AT_CANDIDATE,
     RunCheck, Verdict, outside_what_it_may_change, verdict_of,

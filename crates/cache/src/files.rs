@@ -91,6 +91,12 @@ impl Entries {
         self.lock_file(key, how)
     }
 
+    pub fn writing_lock(&self, key: &str) -> PathBuf {
+        self.root
+            .join(LOCKS_DIR)
+            .join(format!("{key}{WRITING_SUFFIX}"))
+    }
+
     pub fn hold_writing(&self, key: &str, how: Lock) -> Result<Option<File>, Error> {
         self.lock_file(&format!("{key}{WRITING_SUFFIX}"), how)
     }
