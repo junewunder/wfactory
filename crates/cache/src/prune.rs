@@ -75,7 +75,7 @@ pub fn prune(
         pruned.cleared.push(key);
     }
     for key in entries.keys_in(SCRATCH_DIR)? {
-        let Some(_alone) = entries.lock(&key, Lock::ExclusiveIfFree)? else {
+        let Some(_alone) = entries.hold_writing(&key, Lock::ExclusiveIfFree)? else {
             continue;
         };
         let scratch = entries.scratch(&key);

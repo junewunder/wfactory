@@ -132,6 +132,7 @@ pub use crate::session::{
     WF_PROMPT_FILE, WF_STATE_DIR, WF_SUBMIT, WF_UNIT, Worker, WorkerChoice, fresh_session_id,
     log_session_ended, prompt_with_footer, prompt_with_tools_footer, shell_join,
 };
+pub use crate::session_build::WrittenBy;
 pub use crate::session_jobs::{JobNow, JobStart, ran_in_words};
 pub use crate::settle::{JOB_ENDED, with_jobs_ended};
 pub use crate::start::{

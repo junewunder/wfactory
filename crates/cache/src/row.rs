@@ -49,10 +49,8 @@ impl std::fmt::Display for Builder {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum InputKind {
-    File,
-    Tree,
+    Content,
     Entry,
-    Environment,
     Value,
     Path,
 }
@@ -60,10 +58,18 @@ pub enum InputKind {
 impl InputKind {
     pub fn hashed_by_wf(self) -> bool {
         match self {
-            InputKind::File | InputKind::Tree | InputKind::Entry | InputKind::Environment => true,
+            InputKind::Content | InputKind::Entry => true,
             InputKind::Value | InputKind::Path => false,
         }
     }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Trust {
+    Fenced,
+    HashedByWf,
+    PartlyStated,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -91,8 +97,14 @@ pub struct Recorded {
 }
 
 impl Recorded {
-    pub fn hashed_by_wf(&self) -> bool {
-        self.inputs.iter().all(|input| input.kind.hashed_by_wf())
+    pub fn trust(&self) -> Trust {
+        if self.fenced {
+            Trust::Fenced
+        } else if self.inputs.iter().all(|input| input.kind.hashed_by_wf()) {
+            Trust::HashedByWf
+        } else {
+            Trust::PartlyStated
+        }
     }
 }
 
@@ -213,9 +225,13 @@ pub fn state_of(conn: &Connection, key: &str) -> Result<State, Error> {
 
 pub fn last_named(conn: &Connection, name: &str) -> Result<Vec<EntryRow>, Error> {
     conn.prepare(&format!(
-        "SELECT {ENTRY_COLUMNS} FROM build_entry WHERE name = ?1 ORDER BY id DESC"
+        "SELECT {ENTRY_COLUMNS} FROM build_entry WHERE name = ?1
+         ORDER BY (SELECT max(transition.at) FROM transition WHERE transition.machine = ?2 AND transition.event = ?3 AND transition.subject = build_entry.id) DESC, id DESC"
     ))?
-    .query_map(params![name], read_raw)?
+    .query_map(
+        params![name, State::NAME, Event::Claim.to_string()],
+        read_raw,
+    )?
     .collect::<Result<Vec<_>, _>>()?
     .into_iter()
     .map(entry_row)

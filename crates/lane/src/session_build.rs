@@ -312,6 +312,17 @@ impl SessionScope {
                         &builder,
                         now,
                     )? {
+                        BuilderIs::Writing { pid } => {
+                            let left = building.budget.left(runner.clock);
+                            if left.is_zero() {
+                                return Ok(Got::Answer(CheckRun::WaitingForBuild {
+                                    check: building.check.name.clone(),
+                                    build: build.name.clone(),
+                                    by: WrittenBy::Process(pid),
+                                }));
+                            }
+                            runner.clock.sleep(runner.poll.min(left));
+                        }
                         BuilderIs::Working(job) => {
                             if job.as_ref().is_none_or(|job| job.state.is_final()) {
                                 crate::work::expire_claims_of_gone_holders(
@@ -326,7 +337,7 @@ impl SessionScope {
                                 return Ok(Got::Answer(CheckRun::WaitingForBuild {
                                     check: building.check.name.clone(),
                                     build: build.name.clone(),
-                                    job: job.map(|job| job.id),
+                                    by: WrittenBy::of_step(job.as_ref()),
                                 }));
                             }
                             runner.clock.sleep(runner.poll.min(left));
@@ -643,9 +654,34 @@ fn build_ended(
     })
 }
 
-pub(crate) fn builder_job(job: Option<JobId>) -> String {
-    job.map_or_else(
-        || String::from("a step that has not started its job yet"),
-        |job| format!("job {job}"),
-    )
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WrittenBy {
+    Job(JobId),
+    StepNotStarted,
+    Process(u32),
+}
+
+impl WrittenBy {
+    pub(crate) fn of_step(job: Option<&Job>) -> WrittenBy {
+        job.map_or(WrittenBy::StepNotStarted, |job| WrittenBy::Job(job.id))
+    }
+
+    pub fn job(self) -> Option<JobId> {
+        match self {
+            WrittenBy::Job(job) => Some(job),
+            WrittenBy::StepNotStarted | WrittenBy::Process(_) => None,
+        }
+    }
+}
+
+impl std::fmt::Display for WrittenBy {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            WrittenBy::Job(job) => write!(f, "job {job}"),
+            WrittenBy::StepNotStarted => f.write_str("a step that has not started its job yet"),
+            WrittenBy::Process(pid) => {
+                write!(f, "process {pid}, which writes it through the cache")
+            }
+        }
+    }
 }

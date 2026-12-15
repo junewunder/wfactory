@@ -1,3 +1,4 @@
+use cache::{Input, InputKind, Recorded};
 use jiff::{SignedDuration, Timestamp};
 use jobs::{Ended, Job, Jobs};
 use machines::Machine;
@@ -10,8 +11,6 @@ use tracker::{Tracker, UnitId};
 
 use crate::check::{Findings, Globs, Judged, fenced_verdict, output_tail, verdict_of};
 use crate::command::Run;
-use cache::{Input, InputKind, Recorded};
-
 use crate::entries::{
     Builder, Entries, EntryChange, Holds, Lock, Paths, change_entry, entry_of, last_claimed_at,
     state_of, take_entries_resuming, used,
@@ -19,7 +18,7 @@ use crate::entries::{
 use crate::journal::InFlight;
 use crate::keyed::{KeyOf, Keyed, Keying, TreeLock, UsedKey, hold_tree, made_for};
 use crate::session::Candidate;
-use crate::session_build::SessionBuildTag;
+use crate::session_build::{SessionBuildTag, WrittenBy};
 use crate::submit::Submitter;
 use crate::wait::run_ms;
 use crate::workspace::Workspace;
@@ -138,13 +137,13 @@ pub(crate) fn recorded_of(
     let mut inputs = vec![
         stated("command", &build.command)?,
         Input {
-            kind: InputKind::Tree,
+            kind: InputKind::Content,
             name: String::from("reads"),
             digest: reads_tree.to_owned(),
             shown: Some(build.keyed.patterns().join(" ")),
         },
         Input {
-            kind: InputKind::Environment,
+            kind: InputKind::Value,
             name: String::from("environment"),
             digest: env_sha256.to_owned(),
             shown: None,
@@ -343,6 +342,7 @@ struct Waiting {
 }
 
 pub(crate) enum BuilderIs {
+    Writing { pid: u32 },
     Working(Option<Job>),
     Ended { step: i64, job: Job },
     Lost,
@@ -358,11 +358,11 @@ pub(crate) fn builder_of(
 ) -> Result<BuilderIs, Error> {
     let builder = match builder {
         Builder::Step(effect) => *effect,
-        Builder::Process(_) => {
+        Builder::Process(writer) => {
             return Ok(if cache::writer_is_gone(&Entries::of(state_dir), key)? {
                 BuilderIs::Lost
             } else {
-                BuilderIs::Working(None)
+                BuilderIs::Writing { pid: writer.pid }
             });
         }
     };
@@ -1006,8 +1006,20 @@ impl Cx<'_> {
         waiting: &mut Waiting,
     ) -> Result<(), Stop> {
         let now = self.clock.now();
-        let job = match builder_of(self.store, self.os, self.state_dir, key, &builder, now)? {
-            BuilderIs::Working(job) => job,
+        let (job, by) = match builder_of(self.store, self.os, self.state_dir, key, &builder, now)? {
+            BuilderIs::Writing { pid } => (None, WrittenBy::Process(pid)),
+            BuilderIs::Working(job) => {
+                if job.as_ref().is_none_or(|job| job.state.is_final()) {
+                    crate::work::expire_claims_of_gone_holders(
+                        self.store,
+                        self.state_dir,
+                        self.settings.max_attempts,
+                        now,
+                    )?;
+                }
+                let by = WrittenBy::of_step(job.as_ref());
+                (job, by)
+            }
             BuilderIs::Ended { step, job } => {
                 finish_entry(
                     self.store,
@@ -1037,14 +1049,6 @@ impl Cx<'_> {
                 return Ok(());
             }
         };
-        if job.as_ref().is_none_or(|job| job.state.is_final()) {
-            crate::work::expire_claims_of_gone_holders(
-                self.store,
-                self.state_dir,
-                self.settings.max_attempts,
-                now,
-            )?;
-        }
         let since = *waiting.since.get_or_insert(now);
         if waiting
             .logged
@@ -1067,7 +1071,7 @@ impl Cx<'_> {
             let wait = tracker::BuildWait {
                 unit: self.unit.id,
                 attempt: self.attempt,
-                why: waits_for_builder(&build.name, key, job.as_ref().map(|job| job.id)),
+                why: waits_for_builder(&build.name, key, by),
             };
             let clock = self.clock;
             match tracker::LaneWaits::new(self.store).waits_for_build(
@@ -1123,11 +1127,10 @@ impl Cx<'_> {
     }
 }
 
-pub fn waits_for_builder(build: &str, key: &str, job: Option<jobs::JobId>) -> String {
+pub fn waits_for_builder(build: &str, key: &str, by: WrittenBy) -> String {
     format!(
-        "the build {build} under key {} is being built by {}",
-        &key[..12],
-        crate::session_build::builder_job(job)
+        "the build {build} under key {} is being built by {by}",
+        &key[..12]
     )
 }
 

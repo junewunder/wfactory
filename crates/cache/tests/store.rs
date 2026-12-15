@@ -42,8 +42,12 @@ fn recorded(name: &str) -> Recorded {
 }
 
 fn change(store: &mut Store, key: &str, asked: EntryChange) -> Option<State> {
+    change_at(store, key, asked, Timestamp::UNIX_EPOCH)
+}
+
+fn change_at(store: &mut Store, key: &str, asked: EntryChange, at: Timestamp) -> Option<State> {
     let mut change = store.change().unwrap();
-    let to = change_entry(&mut change, key, asked, ACTOR, "", Timestamp::UNIX_EPOCH).unwrap();
+    let to = change_entry(&mut change, key, asked, ACTOR, "", at).unwrap();
     change.commit().unwrap();
     to
 }
@@ -55,7 +59,8 @@ fn a_process_writer_holds_its_key_while_it_holds_the_lock_and_its_scratch_folder
     let mut store = store_in(dir.path());
     let entries = Entries::of(dir.path());
     let key = key('a');
-    let held = entries.lock(&key, Lock::Exclusive).unwrap();
+    let held = entries.hold_writing(&key, Lock::Exclusive).unwrap();
+    let _reader = entries.lock(&key, Lock::Shared).unwrap();
     assert_eq!(
         change(
             &mut store,
@@ -104,7 +109,7 @@ fn a_process_writer_holds_its_key_while_it_holds_the_lock_and_its_scratch_folder
         ),
         Some(State::Absent)
     );
-    let _next = entries.lock(&key, Lock::Exclusive).unwrap();
+    let _next = entries.hold_writing(&key, Lock::Exclusive).unwrap();
     assert_eq!(
         change(
             &mut store,
@@ -202,7 +207,10 @@ fn an_entry_keeps_the_name_and_inputs_it_was_first_recorded_with_and_entries_are
     let keys: Vec<&str> = named.iter().map(|row| row.key.as_str()).collect();
     assert_eq!(keys, [key('d'), key('c')]);
     assert_eq!(named[0].recorded, Some(recorded("summary")));
-    assert!(!named[0].recorded.as_ref().unwrap().hashed_by_wf());
+    assert_eq!(
+        named[0].recorded.as_ref().unwrap().trust(),
+        cache::Trust::PartlyStated
+    );
 }
 
 #[test]
@@ -222,7 +230,8 @@ fn pruning_removes_an_abandoned_scratch_folder_and_keeps_one_held_or_written_lat
                 .unwrap();
         }
     }
-    let _held = entries.lock(&key('g'), Lock::Exclusive).unwrap();
+    let _held = entries.hold_writing(&key('g'), Lock::Exclusive).unwrap();
+    let _reading_f = entries.lock(&key('f'), Lock::Shared).unwrap();
     let unused_for = SignedDuration::from_hours(24);
     let soon = written + SignedDuration::from_hours(2);
     let lately = prune(&mut store, dir.path(), ACTOR, unused_for, soon).unwrap();

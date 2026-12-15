@@ -14,6 +14,7 @@ pub const ENTRIES_DIR: &str = "entries";
 pub const ASSEMBLING_DIR: &str = "new";
 pub const LOCKS_DIR: &str = "locks";
 pub const SCRATCH_DIR: &str = "scratch";
+pub const WRITING_SUFFIX: &str = ".writing";
 pub const MANIFEST: &str = "manifest.json";
 pub const FILES_DIR: &str = "files";
 pub const DEFAULT_BUILDS_KEPT_UNUSED: SignedDuration = SignedDuration::from_hours(14 * 24);
@@ -77,9 +78,17 @@ impl Entries {
     }
 
     pub fn lock(&self, key: &str, how: Lock) -> Result<Option<File>, Error> {
+        self.lock_file(key, how)
+    }
+
+    pub fn hold_writing(&self, key: &str, how: Lock) -> Result<Option<File>, Error> {
+        self.lock_file(&format!("{key}{WRITING_SUFFIX}"), how)
+    }
+
+    fn lock_file(&self, name: &str, how: Lock) -> Result<Option<File>, Error> {
         let dir = self.root.join(LOCKS_DIR);
         std::fs::create_dir_all(&dir).map_err(io("create", &dir))?;
-        let path = dir.join(key);
+        let path = dir.join(name);
         let file = std::fs::OpenOptions::new()
             .create(true)
             .truncate(false)
