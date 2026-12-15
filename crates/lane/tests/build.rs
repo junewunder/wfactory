@@ -305,8 +305,14 @@ fn a_build_killed_at_any_point_of_building_and_publishing_runs_its_command_once_
         builds_then(
             &harness,
             vec![
-                Observed::Running { pid: 3 },
-                Observed::Running { pid: 3 },
+                Observed::Running {
+                    pid: 3,
+                    memory_in_use: None,
+                },
+                Observed::Running {
+                    pid: 3,
+                    memory_in_use: None,
+                },
                 exited(0),
             ],
         );
@@ -387,7 +393,13 @@ fn starts_of_os(os: &os::Scripted) -> Vec<JobSpec> {
 fn a_builder_whose_job_ended_and_whose_claim_lapsed_is_lost_and_the_next_step_builds_the_key_itself()
  {
     let harness = Harness::new();
-    builds_then(&harness, vec![Observed::Running { pid: 3 }]);
+    builds_then(
+        &harness,
+        vec![Observed::Running {
+            pid: 3,
+            memory_in_use: None,
+        }],
+    );
     let first = unit(&harness, "first", "lane");
     crash_after_launch(&harness, &first);
     let rows = build_rows(&harness);
@@ -427,7 +439,10 @@ fn second_lane_while_the_first_builds(first_ends: FirstEnds) -> (Harness, Built,
     harness.check_does(COMMAND, move |spec: &JobSpec| {
         writes_out(&spec.dir, "built");
         if counted.fetch_add(1, Ordering::SeqCst) == 0 {
-            vec![Observed::Running { pid: 3 }]
+            vec![Observed::Running {
+                pid: 3,
+                memory_in_use: None,
+            }]
         } else {
             vec![exited(0)]
         }
@@ -479,7 +494,13 @@ fn open_waits(harness: &Harness) -> Vec<(String, tracker::WaitsOn, String)> {
 #[test]
 fn a_lane_that_waits_for_another_builder_shows_the_wait_until_it_has_the_entry() {
     let harness = Harness::new();
-    builds_then(&harness, vec![Observed::Running { pid: 3 }]);
+    builds_then(
+        &harness,
+        vec![Observed::Running {
+            pid: 3,
+            memory_in_use: None,
+        }],
+    );
     let first = unit(&harness, "first", "lane");
     crash_after_launch(&harness, &first);
     let second = unit(&harness, "second", "other");
@@ -655,7 +676,13 @@ fn a_build_whose_fence_cannot_be_made_gives_no_verdict_claims_nothing_and_runs_n
 fn a_lane_build_whose_tree_was_made_again_for_another_run_before_it_was_published_publishes_nothing()
  {
     let harness = Harness::new();
-    builds_then(&harness, vec![Observed::Running { pid: 3 }]);
+    builds_then(
+        &harness,
+        vec![Observed::Running {
+            pid: 3,
+            memory_in_use: None,
+        }],
+    );
     let first = unit(&harness, "first", "lane");
     crash_after_launch(&harness, &first);
     let place = harness.state_dir.join(lane::KEYED_DIR).join("lane");
@@ -740,7 +767,13 @@ fn a_kept_link_to_another_kept_link_inside_the_tree_is_kept() {
 fn the_only_other_lane_waiting_on_a_builder_whose_lane_was_killed_and_never_restarted_builds_the_key_itself_once_the_lease_lapses()
  {
     let harness = Harness::new();
-    builds_then(&harness, vec![Observed::Running { pid: 3 }]);
+    builds_then(
+        &harness,
+        vec![Observed::Running {
+            pid: 3,
+            memory_in_use: None,
+        }],
+    );
     let first = unit(&harness, "first", "lane");
     crash_after_launch(&harness, &first);
     let first_job = starts_of(&harness, COMMAND)[0].name.clone();
@@ -836,7 +869,13 @@ fn crash_while_building_on_the_first_wf_build(harness: &Harness, claim: &Claim) 
 fn a_build_step_in_flight_replays_on_another_wf_build_that_asks_the_same_and_publishes_from_its_job()
  {
     let harness = Harness::new();
-    builds_then(&harness, vec![Observed::Running { pid: 3 }]);
+    builds_then(
+        &harness,
+        vec![Observed::Running {
+            pid: 3,
+            memory_in_use: None,
+        }],
+    );
     let claim = unit(&harness, "first", "lane");
     let job = crash_while_building_on_the_first_wf_build(&harness, &claim);
     harness.os.set(&job, exited(0));
@@ -855,7 +894,13 @@ fn a_build_step_in_flight_replays_on_another_wf_build_that_asks_the_same_and_pub
 fn a_build_step_another_wf_build_asks_otherwise_is_handed_back_uncounted_its_job_stopped_and_its_claim_on_the_key_lost()
  {
     let harness = Harness::new();
-    builds_then(&harness, vec![Observed::Running { pid: 3 }]);
+    builds_then(
+        &harness,
+        vec![Observed::Running {
+            pid: 3,
+            memory_in_use: None,
+        }],
+    );
     let claim = unit(&harness, "first", "lane");
     let job = crash_while_building_on_the_first_wf_build(&harness, &claim);
     let claimed_key = build_rows(&harness)[0].0.clone();

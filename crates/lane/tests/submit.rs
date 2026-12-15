@@ -176,10 +176,13 @@ fn submit_again(db: &Path) -> Result<Vec<tracker::Question>, Error> {
 
 #[test]
 fn a_second_submit_after_the_grace_stop_is_refused_naming_the_first() {
-    let (said, harness, refusals) =
-        session_submits_done_then(vec![Observed::Running { pid: 4 }], |db| {
-            Some(submit_again(db).unwrap_err().to_string())
-        });
+    let (said, harness, refusals) = session_submits_done_then(
+        vec![Observed::Running {
+            pid: 4,
+            memory_in_use: None,
+        }],
+        |db| Some(submit_again(db).unwrap_err().to_string()),
+    );
     assert!(matches!(said, Said::Done { .. }), "{said:?}");
     assert_eq!(
         *refusals.lock().unwrap(),

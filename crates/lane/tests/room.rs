@@ -144,7 +144,12 @@ fn a_session_that_takes_a_full_slot_waits_for_another_factorys_job_to_end_and_th
     harness.plan(SessionPlan::done("hello, world"));
     let machine_file = harness.dir.path().join("machine.toml");
     std::fs::write(&machine_file, "[slots]\nheavy = 1\n").unwrap();
-    harness.check_does("cargo build", |_| vec![os::Observed::Running { pid: 7 }]);
+    harness.check_does("cargo build", |_| {
+        vec![os::Observed::Running {
+            pid: 7,
+            memory_in_use: None,
+        }]
+    });
     let mut other_factory = store::Store::open(
         &harness.dir.path().join("other.db"),
         uuid::Uuid::from_u128(0x0190_0000_0000_7000_8000_0000_0bee_f002),

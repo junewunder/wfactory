@@ -162,7 +162,10 @@ fn stopped_before_it_settled(harness: &Harness, job: JobId, unit: UnitId) {
 }
 
 fn running() -> Observed {
-    Observed::Running { pid: 7 }
+    Observed::Running {
+        pid: 7,
+        memory_in_use: None,
+    }
 }
 
 #[test]

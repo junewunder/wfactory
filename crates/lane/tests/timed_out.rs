@@ -40,7 +40,13 @@ fn measures(cx: &mut Cx<'_>, _: &tracker::Unit) -> Result<Outcome, Stop> {
 fn world(kind: &str) -> Harness {
     let harness = Harness::new();
     harness.os.on_stop(|_| Some(Observed::Absent));
-    harness.check_ends("score", vec![Observed::Running { pid: 7 }]);
+    harness.check_ends(
+        "score",
+        vec![Observed::Running {
+            pid: 7,
+            memory_in_use: None,
+        }],
+    );
     Tracker::new(&mut harness.store())
         .add("score the build", "", kind, harness.clock.now())
         .unwrap();
