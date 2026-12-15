@@ -217,7 +217,7 @@ impl Cx<'_> {
     }
 
     pub(crate) fn begun_under_another_input<T>(
-        &self,
+        &mut self,
         kind: &'static str,
         asked: &T,
         same_work: impl Fn(&T) -> bool,
@@ -234,6 +234,9 @@ impl Cx<'_> {
         if row.kind != kind || row.build.as_deref() == Some(build.hex()) {
             return Ok(None);
         }
+        if row.result.is_none() && self.found_by_tag(seq)?.is_none() {
+            return Ok(None);
+        }
         let written: Value = serde_json::from_str(&row.input).map_err(|_| Error::Corrupt {
             effect: row.id,
             column: "input",
@@ -246,9 +249,7 @@ impl Cx<'_> {
             return Ok(None);
         };
         let reread = serde_json::to_value(&begun).map_err(Error::from)?;
-        let mut dropped = Vec::new();
-        crate::tools::dropped_fields(&written, &reread, "", &mut dropped);
-        if !dropped.is_empty() || !same_work(&begun) {
+        if reread != written || !same_work(&begun) {
             return Ok(None);
         }
         tracing::info!(
@@ -500,7 +501,7 @@ fn refuse_unless_live(
 }
 
 #[cfg(test)]
-pub(crate) const INPUT_PINNED: &str = "a long step's journaled input changed for an ask with nothing optional set, so at the next rollout a session or review in flight keeps going only if the wf build after it reads the journaled input whole, and is handed back otherwise: leave a new field out when it has its default, with skip_serializing_if, so those attempts replay; or, if the change is meant, update the pinned text and know that the rollout hands back what is in flight";
+pub(crate) const INPUT_PINNED: &str = "a long step's journaled input changed for an ask with nothing optional set, so at the next rollout a session in flight keeps going only if the wf build after it reads the journaled input whole, and is handed back otherwise; a review in flight is handed back: leave a new field out when it has its default, with skip_serializing_if, so those attempts replay; or, if the change is meant, update the pinned text and know that the rollout hands back what is in flight";
 
 #[cfg(test)]
 mod tests {

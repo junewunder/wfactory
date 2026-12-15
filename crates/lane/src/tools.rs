@@ -155,7 +155,7 @@ pub fn session_scope(
     })
 }
 
-pub(crate) fn dropped_fields(
+fn dropped_fields(
     written: &serde_json::Value,
     read: &serde_json::Value,
     at: &str,

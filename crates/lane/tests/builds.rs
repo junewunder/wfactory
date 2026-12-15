@@ -282,19 +282,35 @@ fn the_same_change_within_one_build_diverges_and_escalates_once_its_session_is_s
 }
 
 #[test]
-fn a_finished_session_another_build_asks_otherwise_replays_under_the_input_it_began() {
+fn a_field_set_across_builds_that_the_journal_left_out_is_handed_back_uncounted() {
     let harness = Harness::new();
     let claim = harness.claim("fix the greeting");
     harness.plan(SessionPlan::done("hello, world"));
     crashes(&harness, session_then_crash, &claim);
-    let began = session_input(&harness);
-    assert!(began.get("continues").is_none());
+    assert!(session_input(&harness).get("continues").is_none());
     let settled = run_on(
         &harness,
         next_build(),
         fix_continuing_an_earlier_session,
         &claim,
     );
+    let Err(stop @ Stop::FromAnotherBuild { seq: 1, .. }) = &settled.ended else {
+        panic!("{settled:?}");
+    };
+    assert!(stop.to_string().contains("an-earlier-session"), "{stop}");
+    assert_eq!(harness.unit(&claim).state, State::Queued);
+    assert_eq!(not_counted(&harness, &claim), Some(stop.to_string()));
+    assert_eq!(starts_of(&harness, "claude").len(), 1);
+}
+
+#[test]
+fn a_finished_session_another_build_asks_otherwise_replays_under_the_input_it_began() {
+    let harness = Harness::new();
+    let claim = harness.claim("fix the greeting");
+    harness.plan(SessionPlan::done("hello, world"));
+    crashes(&harness, session_then_crash, &claim);
+    let began = session_input(&harness);
+    let settled = run_on(&harness, next_build(), fix_with_another_prompt, &claim);
     assert!(
         matches!(settled.ended, Ok(Outcome::Landed(_))),
         "{settled:?}"
@@ -302,6 +318,22 @@ fn a_finished_session_another_build_asks_otherwise_replays_under_the_input_it_be
     assert_eq!(session_input(&harness), began);
     assert_eq!(starts_of(&harness, "claude").len(), 1);
     assert_eq!(not_counted(&harness, &claim), None);
+}
+
+#[test]
+fn a_session_begun_by_another_build_that_never_started_its_job_is_handed_back_and_not_started_with_the_old_prompt()
+ {
+    let harness = Harness::new();
+    let claim = harness.claim("fix the greeting");
+    crash_while_the_session_runs(&harness, &claim);
+    harness.sql().execute("DELETE FROM job", []).unwrap();
+    let settled = run_on(&harness, next_build(), fix_with_another_prompt, &claim);
+    assert!(
+        matches!(settled.ended, Err(Stop::FromAnotherBuild { seq: 1, .. })),
+        "{settled:?}"
+    );
+    assert_eq!(starts_of(&harness, "claude").len(), 1);
+    assert!(not_counted(&harness, &claim).is_some());
 }
 
 #[test]
@@ -352,7 +384,7 @@ fn a_session_in_flight_that_another_build_asks_otherwise_keeps_going_and_the_new
 }
 
 #[test]
-fn a_changed_value_across_builds_is_handed_back_uncounted_at_the_last_allowed_attempt() {
+fn another_step_asked_across_builds_is_handed_back_uncounted_at_the_last_allowed_attempt() {
     let harness = Harness::new();
     let claim = harness.claim("fix the greeting");
     harness.plan(SessionPlan::done("hello, world"));
@@ -862,7 +894,7 @@ fn two_rollouts_in_a_row_each_hand_a_waiting_unit_back_and_neither_escalates() {
     );
 }
 
-fn swallows_the_hand_back(cx: &mut Cx<'_>, unit: &Unit) -> Result<Outcome, Stop> {
+fn swallows_the_hand_back(cx: &mut Cx<'_>, _unit: &Unit) -> Result<Outcome, Stop> {
     let workspace = cx.workspace()?;
     let swallowed = cx.gather(&workspace, NOTES, |_| Ok::<_, String>(String::new()));
     assert!(
