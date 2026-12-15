@@ -154,6 +154,6 @@ The same crate source unpacked at another path is the same input, and a umask di
 
 A process writing a key holds a lock file, and a process waiting on it either blocks on that lock or, while a lane's step writes the key, holds the key's waiting lock between polls, so `/proc/locks` names them all. Trying the lock instead would take it for a moment and could keep a writer out. A lock is matched by inode and the file being open in that process, because btrfs gives `stat` a device `/proc/locks` does not print. A writer's job is the systemd service in its cgroup. A lane polls, so it records its wait as a row.
 
-## A hit is copied over what its folder holds
+## The folder a hit is copied to is the cache's
 
-A factory copies an entry back to the folder its step writes, which often still holds the last run's files. So `copy_to` replaces a file at a path the entry holds and leaves every other file. A build placed into a work tree still refuses to write over a file, since there the file is the unit's work.
+A factory copies an entry back to the folder its step writes, which still holds the last run's files. Left there, a file the new run no longer writes would be committed with the new entry, or read beside a copy as if it were part of it. So `copy_to` and `get_or_build` empty the folder first, and refuse one that holds files but no `.wf-cache-entry`, so a wrong path never empties a folder of the caller's own.

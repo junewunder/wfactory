@@ -895,7 +895,9 @@ fn worth_caching(
         let Some(ended) = job.ended_at else {
             continue;
         };
-        if job.spec.sandbox.is_some() {
+        let succeeded = job.ending.as_ref().is_some_and(jobs::Ending::succeeded);
+        let a_lanes = job.spec.env_names.iter().any(|name| name == lane::WF_UNIT);
+        if !succeeded || a_lanes || job.spec.sandbox.is_some() {
             continue;
         }
         runs.entry((job.spec.command, job.spec.dir))

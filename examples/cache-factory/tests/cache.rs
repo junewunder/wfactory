@@ -88,6 +88,11 @@ fn a_command_keeps_its_result_in_the_cache_and_a_later_one_keys_on_the_copy_it_r
     assert_eq!(checkout.got(&COUNT), "built");
     assert_eq!(checkout.got(&TOTAL), "built");
     assert_eq!(checkout.read("total/total"), "10");
+    std::fs::remove_file(checkout.root.join("sources").join("b.rs")).unwrap();
+    assert_eq!(checkout.got(&COUNT), "built");
+    assert!(!checkout.root.join("counts").join("b.rs").exists());
+    assert_eq!(checkout.got(&TOTAL), "built");
+    assert_eq!(checkout.read("total/total"), "3");
 }
 
 #[test]

@@ -118,7 +118,6 @@ fn take(harness: &Harness, key: &str, into: &Path) -> Taken {
         &harness.state_dir,
         key,
         into,
-        lane::Placing::Fresh,
         harness.clock.now(),
     )
     .unwrap()

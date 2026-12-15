@@ -6,8 +6,7 @@ use store::{Change, Store};
 
 pub use cache::{
     ASSEMBLING_DIR, BUILDS_DIR, DEFAULT_BUILDS_KEPT_UNUSED, ENTRIES_DIR, Entries, EntryRow,
-    FILES_DIR, KeptFile, LOCKS_DIR, MANIFEST, Manifest, Placing, Pruned, SCRATCH_DIR, Taken,
-    take_entry,
+    FILES_DIR, KeptFile, LOCKS_DIR, MANIFEST, Manifest, Pruned, SCRATCH_DIR, Taken, take_entry,
 };
 pub(crate) use cache::{
     Builder, EntryChange, Holds, Lock, Paths, PlacedFile, entry_of, kept_in, last_claimed_at,

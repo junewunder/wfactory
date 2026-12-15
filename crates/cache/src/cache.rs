@@ -7,7 +7,7 @@ use machines::entry::State;
 use store::Store;
 
 use crate::Error;
-use crate::files::{Entries, Lock, Placing, Selects, Taken, take_entry};
+use crate::files::{Entries, Lock, Selects, Taken, take_entry};
 use crate::key::{COPIED_KEY_FILE, Key, KeyBuilder, is_key};
 use crate::row::{Builder, EntryChange, ProcessWriter, change_entry, entry_of, record_inputs};
 
@@ -133,6 +133,8 @@ impl Cache {
                 Ok(Got::Hit)
             }
             Entry::Miss(writer) => {
+                make_empty(out)?;
+                mark_copy(out, key.hex())?;
                 let scratch = writer.scratch_dir()?;
                 build(&scratch, out)?;
                 writer.commit(out)?;
@@ -291,17 +293,12 @@ impl Hit<'_> {
     }
 
     pub fn copy_to(&self, out: &Path) -> Result<Vec<String>, Error> {
-        std::fs::create_dir_all(out).map_err(|source| Error::Io {
-            what: "create",
-            path: out.to_path_buf(),
-            source,
-        })?;
+        make_empty(out)?;
         let files = match take_entry(
             &self.cache.store,
             self.cache.entries.state_dir(),
             &self.key,
             out,
-            Placing::Replacing,
             now(),
         )? {
             Taken::Files(files) => files,
@@ -314,6 +311,43 @@ impl Hit<'_> {
         mark_copy(out, &self.key)?;
         Ok(files)
     }
+}
+
+pub fn make_empty(out: &Path) -> Result<(), Error> {
+    let io = |what: &'static str| {
+        let path = out.to_path_buf();
+        move |source| Error::Io { what, path, source }
+    };
+    std::fs::create_dir_all(out).map_err(io("create"))?;
+    let held: Vec<std::fs::DirEntry> = std::fs::read_dir(out)
+        .map_err(io("list"))?
+        .collect::<Result<_, _>>()
+        .map_err(io("list"))?;
+    if held.is_empty() {
+        return Ok(());
+    }
+    if !held
+        .iter()
+        .any(|entry| entry.file_name() == COPIED_KEY_FILE)
+    {
+        return Err(Error::NotTheCachesFolder {
+            path: out.to_path_buf(),
+        });
+    }
+    for entry in held {
+        let path = entry.path();
+        let removed = if entry.file_type().map_err(io("look at"))?.is_dir() {
+            std::fs::remove_dir_all(&path)
+        } else {
+            std::fs::remove_file(&path)
+        };
+        removed.map_err(|source| Error::Io {
+            what: "remove",
+            path,
+            source,
+        })?;
+    }
+    Ok(())
 }
 
 fn mark_copy(out: &Path, key: &str) -> Result<(), Error> {
@@ -357,12 +391,6 @@ impl Writer<'_> {
             let entries = &self.cache.entries;
             if let Err(error) = entries.unassembled(&hex) {
                 tracing::warn!(name: "cache.assembled_kept", key = hex, why = %error, "cache.assembled_kept");
-            }
-            match std::fs::remove_file(out.join(COPIED_KEY_FILE)) {
-                Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
-                    tracing::warn!(name: "cache.marker_kept", key = hex, why = %error, "cache.marker_kept");
-                }
-                _ => {}
             }
         }
         published?;

@@ -546,7 +546,6 @@ fn a_copy_whose_marker_is_not_a_key_is_refused_and_a_copy_changed_before_commit_
         Err(Error::CopyChanged { .. })
     ));
     assert_eq!(world.state_of(&key), State::Absent);
-    assert!(!out.join(cache::COPIED_KEY_FILE).exists());
     assert!(
         !cache::Entries::of(&world.path("state"))
             .assembling(key.hex())
@@ -555,7 +554,8 @@ fn a_copy_whose_marker_is_not_a_key_is_refused_and_a_copy_changed_before_commit_
 }
 
 #[test]
-fn a_hit_copied_over_an_older_copy_replaces_the_files_it_holds_and_leaves_the_rest() {
+fn a_hit_copied_over_an_older_copy_leaves_exactly_the_entry_and_a_folder_of_other_files_is_refused()
+{
     let world = World::new();
     let mut cache = world.cache();
     let key = cache
@@ -565,24 +565,38 @@ fn a_hit_copied_over_an_older_copy_replaces_the_files_it_holds_and_leaves_the_re
         .build()
         .unwrap();
     let out = world.path("out");
-    std::fs::create_dir_all(&out).unwrap();
-    std::fs::write(out.join("summary"), "from version 2").unwrap();
-    let Entry::Miss(writer) = cache.entry(&key).unwrap() else {
-        panic!("a miss");
-    };
-    writer.commit(&out).unwrap();
+    let got = cache
+        .get_or_build(&key, &out, |_, out| {
+            std::fs::write(out.join("summary"), "from version 2").map_err(|_| Error::UnnamedKey)
+        })
+        .unwrap();
+    assert_eq!(got, Got::Built);
     std::fs::write(out.join("summary"), "an older copy").unwrap();
-    std::fs::write(out.join("notes"), "the caller's own").unwrap();
+    std::fs::write(out.join("stale"), "left by an older entry").unwrap();
     let Entry::Hit(hit) = cache.entry(&key).unwrap() else {
         panic!("a hit");
     };
     assert_eq!(hit.copy_to(&out).unwrap(), ["summary"]);
+    drop(hit);
+    let mut held: Vec<String> = std::fs::read_dir(&out)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+        .collect();
+    held.sort();
+    assert_eq!(held, [cache::COPIED_KEY_FILE, "summary"]);
     assert_eq!(
         std::fs::read_to_string(out.join("summary")).unwrap(),
         "from version 2"
     );
-    assert_eq!(
-        std::fs::read_to_string(out.join("notes")).unwrap(),
-        "the caller's own"
-    );
+    let theirs = world.path("theirs");
+    std::fs::create_dir_all(&theirs).unwrap();
+    std::fs::write(theirs.join("notes"), "the caller's own").unwrap();
+    let Entry::Hit(hit) = cache.entry(&key).unwrap() else {
+        panic!("a hit");
+    };
+    assert!(matches!(
+        hit.copy_to(&theirs),
+        Err(Error::NotTheCachesFolder { .. })
+    ));
+    assert!(theirs.join("notes").exists());
 }

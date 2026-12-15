@@ -55,7 +55,6 @@ fn count(matches: &ArgMatches, hand: &mut Hand<'_>) -> wf::anyhow::Result<()> {
         .file(&sources)
         .value("analyser", ANALYSER)
         .build()?;
-    std::fs::create_dir_all(&out)?;
     let got = cache.get_or_build(&key, &out, |scratch, out| {
         count_into(&sources, scratch, out)
     })?;
@@ -87,7 +86,6 @@ fn total(matches: &ArgMatches, hand: &mut Hand<'_>) -> wf::anyhow::Result<()> {
     let (counts, out) = (path_arg(matches, "counts"), path_arg(matches, "out"));
     let mut cache = Cache::open(hand.state_dir())?;
     let key = cache.key("total")?.depends_on_copy(&counts).build()?;
-    std::fs::create_dir_all(&out)?;
     let got = cache.get_or_build(&key, &out, |_, out| -> wf::anyhow::Result<()> {
         let mut sum = 0_usize;
         for entry in std::fs::read_dir(&counts)? {

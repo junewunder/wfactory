@@ -837,6 +837,18 @@ fn a_summary_kind_does_not_end_a_wait_unless_the_factory_moves_it_to_wake() {
 }
 
 fn ran_for(store: &mut Store, os: &os::Scripted, command: &str, dir: &str, from: i64, to: i64) {
+    ran_as(store, os, command, dir, (from, to), 0, BTreeMap::new());
+}
+
+fn ran_as(
+    store: &mut Store,
+    os: &os::Scripted,
+    command: &str,
+    dir: &str,
+    (from, to): (i64, i64),
+    code: i32,
+    env: BTreeMap<String, String>,
+) {
     let mut jobs = jobs::Jobs::new(store, os);
     let output = tempfile::tempdir().unwrap();
     let job = jobs
@@ -844,7 +856,7 @@ fn ran_for(store: &mut Store, os: &os::Scripted, command: &str, dir: &str, from:
             &jobs::Request {
                 command: command.split(' ').map(String::from).collect(),
                 dir: PathBuf::from(dir),
-                env: BTreeMap::new(),
+                env,
                 output_dir: output.path().to_path_buf(),
                 memory_max: None,
                 memory_needed: None,
@@ -861,7 +873,7 @@ fn ran_for(store: &mut Store, os: &os::Scripted, command: &str, dir: &str, from:
     os.set(
         &job.name,
         os::Observed::Ended(os::End {
-            how: os::How::Exited { code: 0 },
+            how: os::How::Exited { code },
             ended_at: Some(at(to)),
             memory_peak: None,
             cpu_ns: None,
@@ -903,6 +915,28 @@ fn status_names_a_long_command_run_again_and_again_with_one_command_line_as_wort
         );
     }
     ran_for(&mut store, &os, "make analysis", "/work", 3000, 3500);
+    for run in 0..3 {
+        let from = run * 1000;
+        ran_as(
+            &mut store,
+            &os,
+            "make broken",
+            "/work",
+            (from, from + 300),
+            2,
+            BTreeMap::new(),
+        );
+        let lane = BTreeMap::from([(String::from(lane::WF_UNIT), String::from("4"))]);
+        ran_as(
+            &mut store,
+            &os,
+            "make gate",
+            "/tree",
+            (from, from + 300),
+            0,
+            lane,
+        );
+    }
     let shown = status(&mut store, &os, at(4000), None, &NO_SCOPES, None).unwrap();
     assert_eq!(shown.worth_caching.len(), 1);
     let text = crate::output::Render::human(&shown);

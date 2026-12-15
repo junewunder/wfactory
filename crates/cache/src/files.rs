@@ -346,19 +346,11 @@ pub enum Taken {
     NotPublished,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Placing {
-    Fresh,
-    Resuming,
-    Replacing,
-}
-
 pub fn take_entry(
     store: &Store,
     state_dir: &Path,
     key: &str,
     into: &Path,
-    placing: Placing,
     now: Timestamp,
 ) -> Result<Taken, Error> {
     let entries = Entries::of(state_dir);
@@ -367,17 +359,15 @@ pub fn take_entry(
         return Ok(Taken::NotPublished);
     }
     let manifest = entries.manifest(key)?;
-    if placing == Placing::Fresh {
-        for kept in &manifest.kept {
-            if std::fs::symlink_metadata(into.join(&kept.path)).is_ok() {
-                return Err(Error::KeptPathTaken {
-                    path: kept.path.clone(),
-                    into: into.to_path_buf(),
-                });
-            }
+    for kept in &manifest.kept {
+        if std::fs::symlink_metadata(into.join(&kept.path)).is_ok() {
+            return Err(Error::KeptPathTaken {
+                path: kept.path.clone(),
+                into: into.to_path_buf(),
+            });
         }
     }
-    copy_out(&entries, key, &manifest, into, placing)?;
+    copy_out(&entries, key, &manifest, into)?;
     Ok(Taken::Files(
         manifest.kept.iter().map(|kept| kept.path.clone()).collect(),
     ))
@@ -412,30 +402,28 @@ fn same_bytes(left: &Path, right: &Path) -> std::io::Result<bool> {
     }
 }
 
-fn copy_out(
+fn copy_out(entries: &Entries, key: &str, manifest: &Manifest, into: &Path) -> Result<(), Error> {
+    copy_out_resuming(entries, key, manifest, into, false)
+}
+
+fn copy_out_resuming(
     entries: &Entries,
     key: &str,
     manifest: &Manifest,
     into: &Path,
-    placing: Placing,
+    resuming: bool,
 ) -> Result<(), Error> {
     let files = entries.entry(key).join(FILES_DIR);
     for kept in &manifest.kept {
         let to = inside(into, &kept.path)?;
-        if placing != Placing::Fresh && same_as_stored(&files.join(&kept.path), kept, &to) {
+        if resuming && same_as_stored(&files.join(&kept.path), kept, &to) {
             continue;
         }
-        match std::fs::symlink_metadata(&to) {
-            Ok(found) if placing == Placing::Replacing && !found.is_dir() => {
-                std::fs::remove_file(&to).map_err(io("remove", &to))?;
-            }
-            Ok(_) => {
-                return Err(Error::KeptPathTaken {
-                    path: kept.path.clone(),
-                    into: into.to_path_buf(),
-                });
-            }
-            Err(_) => {}
+        if std::fs::symlink_metadata(&to).is_ok() {
+            return Err(Error::KeptPathTaken {
+                path: kept.path.clone(),
+                into: into.to_path_buf(),
+            });
         }
         let from = files.join(&kept.path);
         match (&kept.link, kept.mode) {
@@ -580,12 +568,7 @@ pub fn take_entries_resuming<'a>(
     }
     let mut placed = Vec::new();
     for ((name, key), manifest) in uses.iter().zip(&manifests) {
-        let placing = if resuming {
-            Placing::Resuming
-        } else {
-            Placing::Fresh
-        };
-        match copy_out(&entries, key, manifest, into, placing) {
+        match copy_out_resuming(&entries, key, manifest, into, resuming) {
             Ok(()) => {}
             Err(Error::KeptPathTaken { path, .. } | Error::WritesOutsideTree { path, .. }) => {
                 return Ok(Err(kept_path_taken(name, &path, Holds::Present, &path)));
