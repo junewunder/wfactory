@@ -8,7 +8,7 @@ use crate::{BUSY_TIMEOUT, Error};
 
 const OPEN_RETRY: Duration = Duration::from_millis(20);
 
-pub const VERSION: i64 = 32;
+pub const VERSION: i64 = 33;
 
 pub const STORE_ID_KEY: &str = "store_id";
 
@@ -797,6 +797,28 @@ END;
 PRAGMA user_version = 32;
 ";
 
+const VERSION_33: &str = "
+DROP TRIGGER build_entry_keeps_its_key;
+DROP TRIGGER build_entry_keeps_its_inputs;
+DROP INDEX build_entry_by_use;
+DROP INDEX build_entry_by_builder;
+DROP INDEX build_entry_by_name;
+ALTER TABLE build_entry RENAME TO cache_entry;
+CREATE INDEX cache_entry_by_use ON cache_entry(state, used_at);
+CREATE INDEX cache_entry_by_builder ON cache_entry(builder) WHERE builder IS NOT NULL;
+CREATE INDEX cache_entry_by_name ON cache_entry(name, id) WHERE name IS NOT NULL;
+CREATE TRIGGER cache_entry_keeps_its_key BEFORE UPDATE OF key ON cache_entry
+BEGIN
+  SELECT RAISE(ABORT, 'a cache entry keeps its key: a different key is a different entry');
+END;
+CREATE TRIGGER cache_entry_keeps_its_inputs BEFORE UPDATE OF name, inputs ON cache_entry
+WHEN OLD.inputs IS NOT NULL AND (NEW.name IS NOT OLD.name OR NEW.inputs IS NOT OLD.inputs)
+BEGIN
+  SELECT RAISE(ABORT, 'an entry keeps the name and inputs its key was made from: different inputs make a different key');
+END;
+PRAGMA user_version = 33;
+";
+
 #[cfg(feature = "stores-before-the-unit-rename")]
 pub fn create_before_the_unit_rename(path: &Path, id: Uuid) -> Result<(), Error> {
     let mut conn = Connection::open(path)?;
@@ -841,11 +863,11 @@ fn open_once(path: &Path, id_if_new: Uuid) -> Result<(Connection, Uuid), Error> 
     Ok((conn, id))
 }
 
-const AFTER_VERSION_1: [&str; 31] = [
+const AFTER_VERSION_1: [&str; 32] = [
     VERSION_2, VERSION_3, VERSION_4, VERSION_5, VERSION_6, VERSION_7, VERSION_8, VERSION_9,
     VERSION_10, VERSION_11, VERSION_12, VERSION_13, VERSION_14, VERSION_15, VERSION_16, VERSION_17,
     VERSION_18, VERSION_19, VERSION_20, VERSION_21, VERSION_22, VERSION_23, VERSION_24, VERSION_25,
-    VERSION_26, VERSION_27, VERSION_28, VERSION_29, VERSION_30, VERSION_31, VERSION_32,
+    VERSION_26, VERSION_27, VERSION_28, VERSION_29, VERSION_30, VERSION_31, VERSION_32, VERSION_33,
 ];
 
 fn apply_from(tx: &rusqlite::Transaction<'_>, first: i64) -> Result<(), Error> {
@@ -2462,29 +2484,29 @@ mod tests {
         let (conn, _) = open(&path, Uuid::from_u128(8)).unwrap();
         let key = "a".repeat(64);
         conn.execute(
-            "INSERT INTO build_entry (key, state, builder) VALUES (?1, 'building', 1)",
+            "INSERT INTO cache_entry (key, state, builder) VALUES (?1, 'building', 1)",
             params![key],
         )
         .unwrap();
         for (refused, why) in [
             (
-                "INSERT INTO build_entry (key, state) VALUES ('short', 'absent')",
+                "INSERT INTO cache_entry (key, state) VALUES ('short', 'absent')",
                 "a key is a sha-256 in hex",
             ),
             (
-                "UPDATE build_entry SET state = 'absent'",
+                "UPDATE cache_entry SET state = 'absent'",
                 "an absent entry has no builder",
             ),
             (
-                "UPDATE build_entry SET state = 'published'",
+                "UPDATE cache_entry SET state = 'published'",
                 "a published entry was last used at a time",
             ),
             (
-                "INSERT INTO build_entry (key, state, builder) VALUES (?1, 'building', 1)",
+                "INSERT INTO cache_entry (key, state, builder) VALUES (?1, 'building', 1)",
                 "one row per key",
             ),
             (
-                "UPDATE build_entry SET key = replace(key, 'a', 'c')",
+                "UPDATE cache_entry SET key = replace(key, 'a', 'c')",
                 "an entry keeps its key",
             ),
         ] {
@@ -2496,7 +2518,7 @@ mod tests {
             assert!(written.is_err(), "{why}: {refused}");
         }
         conn.execute(
-            "UPDATE build_entry SET state = 'published', used_at = 5",
+            "UPDATE cache_entry SET state = 'published', used_at = 5",
             [],
         )
         .unwrap();
@@ -2504,6 +2526,49 @@ mod tests {
             .query_row("SELECT count(*) FROM unit", [], |row| row.get(0))
             .unwrap();
         assert_eq!(units, 1);
+    }
+
+    #[test]
+    fn a_file_at_version_32_keeps_its_build_entries_as_cache_entries() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("state.db");
+        let old = Connection::open(&path).unwrap();
+        old.execute_batch(VERSION_1).unwrap();
+        for version in &super::AFTER_VERSION_1[..31] {
+            old.execute_batch(version).unwrap();
+        }
+        old.execute(
+            "INSERT INTO meta (key, value) VALUES (?1, ?2)",
+            params![STORE_ID_KEY, Uuid::from_u128(7).to_string()],
+        )
+        .unwrap();
+        old.execute(
+            "INSERT INTO build_entry (key, state, used_at, writer, name, inputs) VALUES (?1, 'published', 5, '{\"pid\":1}', 'summary', '{\"inputs\":[]}')",
+            params!["a".repeat(64)],
+        )
+        .unwrap();
+        drop(old);
+        let (conn, _) = open(&path, Uuid::from_u128(8)).unwrap();
+        let kept: (String, String) = conn
+            .query_row("SELECT state, name FROM cache_entry", [], |row| {
+                Ok((row.get(0)?, row.get(1)?))
+            })
+            .unwrap();
+        assert_eq!(kept, (String::from("published"), String::from("summary")));
+        let refused = conn
+            .execute("UPDATE cache_entry SET key = printf('%064d', 1)", [])
+            .unwrap_err();
+        assert!(
+            refused.to_string().contains("a cache entry keeps its key"),
+            "{refused}"
+        );
+        let refused = conn
+            .execute("UPDATE cache_entry SET name = 'other'", [])
+            .unwrap_err();
+        assert!(
+            refused.to_string().contains("keeps the name and inputs"),
+            "{refused}"
+        );
     }
 
     #[test]
@@ -2531,36 +2596,36 @@ mod tests {
         drop(old);
         let (conn, _) = open(&path, Uuid::from_u128(8)).unwrap();
         let kept: (String, i64, Option<String>) = conn
-            .query_row("SELECT state, builder, name FROM build_entry", [], |row| {
+            .query_row("SELECT state, builder, name FROM cache_entry", [], |row| {
                 Ok((row.get(0)?, row.get(1)?, row.get(2)?))
             })
             .unwrap();
         assert_eq!(kept, (String::from("published"), 1, None));
         let key = "b".repeat(64);
         conn.execute(
-            "INSERT INTO build_entry (key, state, writer, name, inputs) VALUES (?1, 'building', '{\"pid\":1}', 'summary', '{\"inputs\":[]}')",
+            "INSERT INTO cache_entry (key, state, writer, name, inputs) VALUES (?1, 'building', '{\"pid\":1}', 'summary', '{\"inputs\":[]}')",
             params![key],
         )
         .unwrap();
         for (refused, why) in [
             (
-                "UPDATE build_entry SET builder = 1 WHERE key = ?1",
+                "UPDATE cache_entry SET builder = 1 WHERE key = ?1",
                 "a key is written by a step or by a process, never both",
             ),
             (
-                "UPDATE build_entry SET name = 'other' WHERE key = ?1",
+                "UPDATE cache_entry SET name = 'other' WHERE key = ?1",
                 "an entry keeps the name its key was made from",
             ),
             (
-                "UPDATE build_entry SET inputs = '{}' WHERE key = ?1",
+                "UPDATE cache_entry SET inputs = '{}' WHERE key = ?1",
                 "an entry keeps the inputs its key was made from",
             ),
             (
-                "UPDATE build_entry SET state = 'absent' WHERE key = ?1",
+                "UPDATE cache_entry SET state = 'absent' WHERE key = ?1",
                 "an absent entry has no writer",
             ),
             (
-                "INSERT INTO build_entry (key, state, name) VALUES (printf('%064d', 1), 'absent', 'named')",
+                "INSERT INTO cache_entry (key, state, name) VALUES (printf('%064d', 1), 'absent', 'named')",
                 "a name comes with its inputs",
             ),
         ] {
@@ -2572,7 +2637,7 @@ mod tests {
             assert!(written.is_err(), "{why}: {refused}");
         }
         conn.execute(
-            "UPDATE build_entry SET state = 'absent', writer = NULL WHERE key = ?1",
+            "UPDATE cache_entry SET state = 'absent', writer = NULL WHERE key = ?1",
             params![key],
         )
         .unwrap();

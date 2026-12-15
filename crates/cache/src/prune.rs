@@ -29,7 +29,7 @@ pub fn prune(
     let old: Vec<String> = store
         .sql()?
         .prepare(
-            "SELECT key FROM build_entry WHERE state = 'published' AND used_at < ?1 ORDER BY key",
+            "SELECT key FROM cache_entry WHERE state = 'published' AND used_at < ?1 ORDER BY key",
         )?
         .query_map(params![unused_since.as_millisecond()], |row| row.get(0))?
         .collect::<Result<_, _>>()?;

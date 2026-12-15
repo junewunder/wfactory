@@ -681,7 +681,7 @@ fn a_build_run_by_a_sessions_run_check_is_published_and_a_hit_for_the_gate() {
     assert!(made.sandbox.is_some(), "the session's build ran unfenced");
     let published: Vec<(String, String)> = harness
         .sql()
-        .prepare("SELECT key, state FROM build_entry")
+        .prepare("SELECT key, state FROM cache_entry")
         .unwrap()
         .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
         .unwrap()
@@ -819,7 +819,7 @@ fn a_session_that_moved_on_to_other_files_lets_go_of_the_key_its_ended_build_hel
     assert!(passed(&answer), "{answer:?}");
     let states: Vec<String> = harness
         .sql()
-        .prepare("SELECT state FROM build_entry ORDER BY id")
+        .prepare("SELECT state FROM cache_entry ORDER BY id")
         .unwrap()
         .query_map([], |row| row.get(0))
         .unwrap()
@@ -867,7 +867,7 @@ fn ends_the_first_builds(harness: &Harness, clock: &lane::VirtualClock) -> Arc<M
 fn entries_in_claim_order(harness: &Harness) -> Vec<(String, String, Option<String>)> {
     let rows: Vec<(String, String)> = harness
         .sql()
-        .prepare("SELECT key, state FROM build_entry ORDER BY id")
+        .prepare("SELECT key, state FROM cache_entry ORDER BY id")
         .unwrap()
         .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
         .unwrap()
@@ -1091,7 +1091,7 @@ fn builder_of_key(harness: &Harness, key: &str) -> Option<i64> {
     harness
         .sql()
         .query_row(
-            "SELECT builder FROM build_entry WHERE key = ?1 AND state = 'building'",
+            "SELECT builder FROM cache_entry WHERE key = ?1 AND state = 'building'",
             [key],
             |row| row.get(0),
         )
@@ -1235,7 +1235,7 @@ fn a_waiter_that_is_no_longer_the_builder_once_it_holds_the_key_reads_nothing_of
         rusqlite::Connection::open(&db)
             .unwrap()
             .execute(
-                "UPDATE build_entry SET state = 'absent', builder = NULL WHERE key = ?1",
+                "UPDATE cache_entry SET state = 'absent', builder = NULL WHERE key = ?1",
                 [&key],
             )
             .unwrap();

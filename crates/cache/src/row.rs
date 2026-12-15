@@ -148,7 +148,7 @@ pub fn entry_row(raw: RawRow) -> Result<EntryRow, Error> {
     let (id, key, state, builder, writer, used_at, name, inputs) = raw;
     let corrupt = |column: &'static str, value: String| {
         Error::Store(store::Error::Corrupt {
-            table: "build_entry",
+            table: "cache_entry",
             id,
             column,
             value,
@@ -190,7 +190,7 @@ pub fn entry_row(raw: RawRow) -> Result<EntryRow, Error> {
 
 pub fn entry_of(conn: &Connection, key: &str) -> Result<Option<EntryRow>, Error> {
     conn.query_row(
-        &format!("SELECT {ENTRY_COLUMNS} FROM build_entry WHERE key = ?1"),
+        &format!("SELECT {ENTRY_COLUMNS} FROM cache_entry WHERE key = ?1"),
         params![key],
         read_raw,
     )
@@ -201,8 +201,8 @@ pub fn entry_of(conn: &Connection, key: &str) -> Result<Option<EntryRow>, Error>
 
 pub fn last_claimed_at(conn: &Connection, key: &str) -> Result<Option<Timestamp>, Error> {
     let at: Option<i64> = conn.query_row(
-        "SELECT max(transition.at) FROM transition JOIN build_entry ON build_entry.id = transition.subject
-         WHERE transition.machine = ?1 AND transition.event = ?2 AND build_entry.key = ?3",
+        "SELECT max(transition.at) FROM transition JOIN cache_entry ON cache_entry.id = transition.subject
+         WHERE transition.machine = ?1 AND transition.event = ?2 AND cache_entry.key = ?3",
         params![State::NAME, Event::Claim.to_string(), key],
         |row| row.get(0),
     )?;
@@ -225,8 +225,8 @@ pub fn state_of(conn: &Connection, key: &str) -> Result<State, Error> {
 
 pub fn last_named(conn: &Connection, name: &str) -> Result<Vec<EntryRow>, Error> {
     conn.prepare(&format!(
-        "SELECT {ENTRY_COLUMNS} FROM build_entry WHERE name = ?1
-         ORDER BY (SELECT max(transition.at) FROM transition WHERE transition.machine = ?2 AND transition.event = ?3 AND transition.subject = build_entry.id) DESC, id DESC"
+        "SELECT {ENTRY_COLUMNS} FROM cache_entry WHERE name = ?1
+         ORDER BY (SELECT max(transition.at) FROM transition WHERE transition.machine = ?2 AND transition.event = ?3 AND transition.subject = cache_entry.id) DESC, id DESC"
     ))?
     .query_map(
         params![name, State::NAME, Event::Claim.to_string()],
@@ -285,13 +285,13 @@ pub fn record_inputs(change: &Change<'_>, key: &str, recorded: &Recorded) -> Res
     match entry_of(change.sql(), key)? {
         None => {
             change.sql().execute(
-                "INSERT INTO build_entry (key, state, name, inputs) VALUES (?1, ?2, ?3, ?4)",
+                "INSERT INTO cache_entry (key, state, name, inputs) VALUES (?1, ?2, ?3, ?4)",
                 params![key, State::INITIAL.to_string(), recorded.name, inputs],
             )?;
         }
         Some(row) if row.recorded.is_none() => {
             change.sql().execute(
-                "UPDATE build_entry SET name = ?1, inputs = ?2 WHERE id = ?3",
+                "UPDATE cache_entry SET name = ?1, inputs = ?2 WHERE id = ?3",
                 params![recorded.name, inputs, row.id],
             )?;
         }
@@ -316,7 +316,7 @@ pub fn change_entry(
         Some(row) => row.id,
         None => {
             change.sql().execute(
-                "INSERT INTO build_entry (key, state) VALUES (?1, ?2)",
+                "INSERT INTO cache_entry (key, state) VALUES (?1, ?2)",
                 params![key, State::INITIAL.to_string()],
             )?;
             change.sql().last_insert_rowid()
@@ -350,7 +350,7 @@ pub fn change_entry(
         None => (None, None),
     };
     change.sql().execute(
-        "UPDATE build_entry SET state = ?1, builder = ?2, writer = ?3, used_at = ?4 WHERE id = ?5",
+        "UPDATE cache_entry SET state = ?1, builder = ?2, writer = ?3, used_at = ?4 WHERE id = ?5",
         params![to.to_string(), step, writer, used_at, id],
     )?;
     Ok(Some(to))
@@ -359,7 +359,7 @@ pub fn change_entry(
 pub fn used(conn: &Connection, key: &str, now: Timestamp) -> Result<Option<Builder>, Error> {
     let found: Option<(Option<i64>, Option<String>)> = conn
         .query_row(
-            "UPDATE build_entry SET used_at = max(used_at, ?2) WHERE key = ?1 AND state = 'published' RETURNING builder, writer",
+            "UPDATE cache_entry SET used_at = max(used_at, ?2) WHERE key = ?1 AND state = 'published' RETURNING builder, writer",
             params![key, now.as_millisecond()],
             |row| Ok((row.get(0)?, row.get(1)?)),
         )
@@ -370,7 +370,7 @@ pub fn used(conn: &Connection, key: &str, now: Timestamp) -> Result<Option<Build
         Some((None, Some(writer))) => Some(Builder::Process(serde_json::from_str(&writer)?)),
         Some((None, None)) => {
             return Err(Error::Store(store::Error::Corrupt {
-                table: "build_entry",
+                table: "cache_entry",
                 id: 0,
                 column: "builder",
                 value: format!("none for the published key {key}"),

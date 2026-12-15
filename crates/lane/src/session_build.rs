@@ -229,7 +229,7 @@ impl SessionScope {
         let held: Vec<String> = runner
             .store
             .sql()?
-            .prepare("SELECT key FROM build_entry WHERE builder = ?1 AND state = 'building'")?
+            .prepare("SELECT key FROM cache_entry WHERE builder = ?1 AND state = 'building'")?
             .query_map(params![self.effect], |row| row.get(0))?
             .collect::<Result<_, _>>()?;
         for key in held

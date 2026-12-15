@@ -250,7 +250,7 @@ fn a_walk_killed_partway_leaves_no_entry_for_its_node_and_the_next_walk_resumes_
     let building: Vec<(String, String)> = store
         .sql()
         .unwrap()
-        .prepare("SELECT name, state FROM build_entry WHERE state != 'published'")
+        .prepare("SELECT name, state FROM cache_entry WHERE state != 'published'")
         .unwrap()
         .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
         .unwrap()
