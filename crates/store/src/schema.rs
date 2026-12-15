@@ -2569,6 +2569,35 @@ mod tests {
             refused.to_string().contains("keeps the name and inputs"),
             "{refused}"
         );
+        let names: Vec<String> = conn
+            .prepare("SELECT name FROM sqlite_schema WHERE name LIKE '%_entry%' ORDER BY name")
+            .unwrap()
+            .query_map([], |row| row.get(0))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap();
+        assert_eq!(
+            names,
+            [
+                "cache_entry",
+                "cache_entry_by_builder",
+                "cache_entry_by_name",
+                "cache_entry_by_use",
+                "cache_entry_keeps_its_inputs",
+                "cache_entry_keeps_its_key",
+                "sqlite_autoindex_cache_entry_1",
+            ]
+        );
+        let unknown_step = conn
+            .execute(
+                "INSERT INTO cache_entry (key, state, builder) VALUES (printf('%064d', 2), 'building', 999)",
+                [],
+            )
+            .unwrap_err();
+        assert!(
+            unknown_step.to_string().contains("FOREIGN KEY"),
+            "{unknown_step}"
+        );
     }
 
     #[test]
