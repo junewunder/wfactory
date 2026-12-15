@@ -66,4 +66,9 @@ pub enum Error {
     NotAKey { text: String },
     #[error("{} is not a folder: commit takes the folder whose files become the entry", path.display())]
     NotAFolder { path: PathBuf },
+    #[error(
+        "{} holds files and is no copy of a cache entry, so the cache will not empty it: give copy_to and get_or_build a folder of their own, which they empty and fill with exactly the entry",
+        path.display()
+    )]
+    NotTheCachesFolder { path: PathBuf },
 }

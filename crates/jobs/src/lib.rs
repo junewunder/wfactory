@@ -550,6 +550,18 @@ impl<'a> Jobs<'a> {
         by_tag(self.store.sql()?, tag)
     }
 
+    pub fn launched_since(&self, since: Timestamp) -> Result<Vec<Job>, Error> {
+        let rows: Vec<JobRow> = self
+            .store
+            .sql()?
+            .prepare(&format!(
+                "SELECT {JOB_COLUMNS} FROM job WHERE launched_at >= ?1 ORDER BY id"
+            ))?
+            .query_map(params![since.as_millisecond()], JobRow::read)?
+            .collect::<Result<_, _>>()?;
+        rows.into_iter().map(JobRow::into_job).collect()
+    }
+
     pub fn by_name(&self, name: &os::JobName) -> Result<Option<Job>, Error> {
         self.store
             .sql()?

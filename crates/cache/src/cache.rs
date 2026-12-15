@@ -127,12 +127,15 @@ impl Cache {
     where
         E: From<Error>,
     {
+        let _held = hold_folder(out)?;
+        empty_folder(out)?;
         match self.entry(key)? {
             Entry::Hit(hit) => {
-                hit.copy_to(out)?;
+                hit.copy_into(out)?;
                 Ok(Got::Hit)
             }
             Entry::Miss(writer) => {
+                mark_copy(out, key.hex())?;
                 let scratch = writer.scratch_dir()?;
                 build(&scratch, out)?;
                 writer.commit(out)?;
@@ -291,28 +294,66 @@ impl Hit<'_> {
     }
 
     pub fn copy_to(&self, out: &Path) -> Result<Vec<String>, Error> {
-        std::fs::create_dir_all(out).map_err(|source| Error::Io {
-            what: "create",
-            path: out.to_path_buf(),
-            source,
-        })?;
-        let files = match take_entry(
+        let _held = hold_folder(out)?;
+        empty_folder(out)?;
+        self.copy_into(out)
+    }
+
+    fn copy_into(&self, out: &Path) -> Result<Vec<String>, Error> {
+        mark_copy(out, &self.key)?;
+        match take_entry(
             &self.cache.store,
             self.cache.entries.state_dir(),
             &self.key,
             out,
             now(),
         )? {
-            Taken::Files(files) => files,
-            Taken::NotPublished => {
-                return Err(Error::Pruned {
-                    key: self.key.clone(),
-                });
-            }
-        };
-        mark_copy(out, &self.key)?;
-        Ok(files)
+            Taken::Files(files) => Ok(files),
+            Taken::NotPublished => Err(Error::Pruned {
+                key: self.key.clone(),
+            }),
+        }
     }
+}
+
+fn hold_folder(out: &Path) -> Result<File, Error> {
+    let io = |what: &'static str| {
+        let path = out.to_path_buf();
+        move |source| Error::Io { what, path, source }
+    };
+    std::fs::create_dir_all(out).map_err(io("create"))?;
+    let folder = File::open(out).map_err(io("open"))?;
+    folder.lock().map_err(io("lock"))?;
+    Ok(folder)
+}
+
+fn empty_folder(out: &Path) -> Result<(), Error> {
+    let io = |what: &'static str, path: &Path| {
+        let path = path.to_path_buf();
+        move |source| Error::Io { what, path, source }
+    };
+    let held: Vec<std::fs::DirEntry> = std::fs::read_dir(out)
+        .map_err(io("list", out))?
+        .collect::<Result<_, _>>()
+        .map_err(io("list", out))?;
+    let (markers, files): (Vec<_>, Vec<_>) = held
+        .into_iter()
+        .partition(|entry| entry.file_name() == COPIED_KEY_FILE);
+    if markers.is_empty() && !files.is_empty() {
+        return Err(Error::NotTheCachesFolder {
+            path: out.to_path_buf(),
+        });
+    }
+    for entry in files.into_iter().chain(markers) {
+        let path = entry.path();
+        let removed = if entry.file_type().map_err(io("look at", &path))?.is_dir() {
+            std::fs::remove_dir_all(&path)
+        } else {
+            std::fs::remove_file(&path)
+        };
+        removed.map_err(io("remove", &path))?;
+    }
+    Ok(())
 }
 
 fn mark_copy(out: &Path, key: &str) -> Result<(), Error> {
@@ -351,17 +392,15 @@ impl Writer<'_> {
             entries.unassembled(&hex)?;
             return Err(Error::NotKept { why });
         }
+        let marked_before = out.join(COPIED_KEY_FILE).exists();
         let published = self.publish_assembled(&hex, out);
         if published.is_err() {
             let entries = &self.cache.entries;
             if let Err(error) = entries.unassembled(&hex) {
                 tracing::warn!(name: "cache.assembled_kept", key = hex, why = %error, "cache.assembled_kept");
             }
-            match std::fs::remove_file(out.join(COPIED_KEY_FILE)) {
-                Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
-                    tracing::warn!(name: "cache.marker_kept", key = hex, why = %error, "cache.marker_kept");
-                }
-                _ => {}
+            if !marked_before && let Err(error) = std::fs::remove_file(out.join(COPIED_KEY_FILE)) {
+                tracing::warn!(name: "cache.marker_kept", key = hex, why = %error, "cache.marker_kept");
             }
         }
         published?;

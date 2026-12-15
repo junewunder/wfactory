@@ -546,10 +546,116 @@ fn a_copy_whose_marker_is_not_a_key_is_refused_and_a_copy_changed_before_commit_
         Err(Error::CopyChanged { .. })
     ));
     assert_eq!(world.state_of(&key), State::Absent);
-    assert!(!out.join(cache::COPIED_KEY_FILE).exists());
     assert!(
         !cache::Entries::of(&world.path("state"))
             .assembling(key.hex())
             .exists()
+    );
+}
+
+#[test]
+fn a_hit_copied_over_an_older_copy_leaves_exactly_the_entry_and_a_folder_of_other_files_is_refused()
+{
+    let world = World::new();
+    let mut cache = world.cache();
+    let key = cache
+        .key("summary")
+        .unwrap()
+        .value("v", "2")
+        .build()
+        .unwrap();
+    let out = world.path("out");
+    let got = cache
+        .get_or_build(&key, &out, |_, out| {
+            std::fs::write(out.join("summary"), "from version 2").map_err(|_| Error::UnnamedKey)
+        })
+        .unwrap();
+    assert_eq!(got, Got::Built);
+    std::fs::write(out.join("summary"), "an older copy").unwrap();
+    std::fs::write(out.join("stale"), "left by an older entry").unwrap();
+    let Entry::Hit(hit) = cache.entry(&key).unwrap() else {
+        panic!("a hit");
+    };
+    assert_eq!(hit.copy_to(&out).unwrap(), ["summary"]);
+    drop(hit);
+    let mut held: Vec<String> = std::fs::read_dir(&out)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+        .collect();
+    held.sort();
+    assert_eq!(held, [cache::COPIED_KEY_FILE, "summary"]);
+    assert_eq!(
+        std::fs::read_to_string(out.join("summary")).unwrap(),
+        "from version 2"
+    );
+    let theirs = world.path("theirs");
+    std::fs::create_dir_all(&theirs).unwrap();
+    std::fs::write(theirs.join("notes"), "the caller's own").unwrap();
+    let Entry::Hit(hit) = cache.entry(&key).unwrap() else {
+        panic!("a hit");
+    };
+    assert!(matches!(
+        hit.copy_to(&theirs),
+        Err(Error::NotTheCachesFolder { .. })
+    ));
+    assert!(theirs.join("notes").exists());
+}
+
+#[test]
+fn a_commit_that_fails_leaves_no_mark_on_a_folder_and_a_copy_cut_short_is_emptied_by_the_next() {
+    let world = World::new();
+    let mut cache = world.cache();
+    let key = cache
+        .key("summary")
+        .unwrap()
+        .value("v", "1")
+        .build()
+        .unwrap();
+    let theirs = world.path("theirs");
+    std::fs::create_dir_all(&theirs).unwrap();
+    std::fs::write(theirs.join("notes"), "the caller's own").unwrap();
+    let Entry::Miss(writer) = cache.entry(&key).unwrap() else {
+        panic!("a miss");
+    };
+    let mut store = Store::open(
+        &world.path("state").join(cache::STATE_DATABASE),
+        Uuid::from_u128(1),
+    )
+    .unwrap();
+    let builder = cache::entry_of(store.sql().unwrap(), key.hex())
+        .unwrap()
+        .unwrap()
+        .builder
+        .unwrap();
+    let mut change = store.change().unwrap();
+    cache::change_entry(
+        &mut change,
+        key.hex(),
+        cache::EntryChange::BuilderLost { of: builder },
+        "test",
+        "",
+        jiff::Timestamp::UNIX_EPOCH,
+    )
+    .unwrap();
+    change.commit().unwrap();
+    assert!(matches!(
+        writer.commit(&theirs),
+        Err(Error::NoLongerWriter { .. })
+    ));
+    assert!(!theirs.join(cache::COPIED_KEY_FILE).exists());
+    let cut_short = world.path("cut-short");
+    std::fs::create_dir_all(cut_short.join("half")).unwrap();
+    std::fs::write(cut_short.join(cache::COPIED_KEY_FILE), key.hex()).unwrap();
+    std::fs::write(cut_short.join("half").join("written"), "part").unwrap();
+    let got = cache
+        .get_or_build(&key, &cut_short, |_, out| {
+            std::fs::write(out.join("summary"), "whole").map_err(|_| Error::UnnamedKey)
+        })
+        .unwrap();
+    assert_eq!(got, Got::Built);
+    assert!(!cut_short.join("half").exists());
+    assert_eq!(
+        std::fs::read_to_string(cut_short.join("summary")).unwrap(),
+        "whole"
     );
 }

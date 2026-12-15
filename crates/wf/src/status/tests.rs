@@ -835,3 +835,125 @@ fn a_summary_kind_does_not_end_a_wait_unless_the_factory_moves_it_to_wake() {
     assert!(shown.woke);
     assert_eq!(took, NEWS_POLL);
 }
+
+fn ran_for(store: &mut Store, os: &os::Scripted, command: &str, dir: &str, from: i64, to: i64) {
+    ran_as(store, os, command, dir, (from, to), 0, BTreeMap::new());
+}
+
+fn ran_as(
+    store: &mut Store,
+    os: &os::Scripted,
+    command: &str,
+    dir: &str,
+    (from, to): (i64, i64),
+    code: i32,
+    env: BTreeMap<String, String>,
+) {
+    let mut jobs = jobs::Jobs::new(store, os);
+    let output = tempfile::tempdir().unwrap();
+    let job = jobs
+        .launch(
+            &jobs::Request {
+                command: command.split(' ').map(String::from).collect(),
+                dir: PathBuf::from(dir),
+                env,
+                output_dir: output.path().to_path_buf(),
+                memory_max: None,
+                memory_needed: None,
+                slots: Vec::new(),
+                stop_timeout: std::time::Duration::from_secs(10),
+                time_limit: None,
+                tag: None,
+                sandbox: None,
+            },
+            "owner",
+            at(from),
+        )
+        .unwrap();
+    os.set(
+        &job.name,
+        os::Observed::Ended(os::End {
+            how: os::How::Exited { code },
+            ended_at: Some(at(to)),
+            memory_peak: None,
+            cpu_ns: None,
+            timed_out: false,
+        }),
+    );
+    jobs.observe(job.id, at(to + 1)).unwrap();
+}
+
+#[test]
+fn status_names_a_long_command_run_again_and_again_with_one_command_line_as_worth_caching() {
+    let db = Db::new();
+    let mut store = db.store();
+    let os = os::Scripted::new();
+    for run in 0..3 {
+        ran_for(
+            &mut store,
+            &os,
+            "make analysis",
+            "/work",
+            run * 1000,
+            run * 1000 + 300,
+        );
+        ran_for(
+            &mut store,
+            &os,
+            "make quick",
+            "/work",
+            run * 1000,
+            run * 1000 + 10,
+        );
+        ran_for(
+            &mut store,
+            &os,
+            "make analysis",
+            &format!("/tree-{run}"),
+            run * 1000,
+            run * 1000 + 300,
+        );
+    }
+    ran_for(&mut store, &os, "make analysis", "/work", 3000, 3500);
+    for run in 0..3 {
+        let from = run * 1000;
+        ran_as(
+            &mut store,
+            &os,
+            "make broken",
+            "/work",
+            (from, from + 300),
+            2,
+            BTreeMap::new(),
+        );
+        let lane = BTreeMap::from([(String::from(lane::WF_UNIT), String::from("4"))]);
+        ran_as(
+            &mut store,
+            &os,
+            "make gate",
+            "/tree",
+            (from, from + 300),
+            0,
+            lane,
+        );
+    }
+    let shown = status(&mut store, &os, at(4000), None, &NO_SCOPES, None).unwrap();
+    assert_eq!(shown.worth_caching.len(), 1);
+    let text = crate::output::Render::human(&shown);
+    assert!(
+        text.contains(
+            "worth caching, if a result depends only on its inputs (cache --help):\n  `make analysis` in /work ran 4 times in the last day, 5 minutes at the median\n"
+        ),
+        "{text}"
+    );
+    let later = status(
+        &mut store,
+        &os,
+        at(4000 + 2 * 86_400),
+        None,
+        &NO_SCOPES,
+        None,
+    )
+    .unwrap();
+    assert!(later.worth_caching.is_empty());
+}

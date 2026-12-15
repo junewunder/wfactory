@@ -35,7 +35,8 @@ pub use crate::mcp::{Checkout, SessionTool, ToolFn, ToolScope};
 pub use crate::schedule::{CommandFn, EveryFn, PROBES_FUNCTION};
 pub use anyhow;
 pub use cache::{
-    Cache, Entry, Error as CacheError, Got, Hit, Input, InputKind, Key, KeyBuilder, Trust, Writer,
+    COPIED_KEY_FILE, Cache, Entry, Error as CacheError, Got, Hit, Input, InputKind, Key,
+    KeyBuilder, Trust, Writer,
 };
 pub use clap;
 pub use jiff::{SignedDuration, Timestamp};
