@@ -39,9 +39,9 @@ pub use crate::locks::{
 pub use crate::memory::{AVAILABLE_FIELD, MEMINFO, Memory, parse_meminfo};
 pub use crate::name::{BadName, JobName};
 pub use crate::promised::{
-    ADMISSION_LOCK, ADMISSION_WAIT, Admission, Gate, JOB_PREFIX, LAUNCHED_AT_ENV,
-    MEMORY_EARLIER_PEAK_ENV, MEMORY_NEEDED_ENV, PROMISE_ENV, PROMISED_PROPERTIES, Promised,
-    SLOTS_ENV, parse_promised, runtime_dir,
+    ADMISSION_LOCK, ADMISSION_WAIT, Admission, Curve, Gate, JOB_PREFIX, LAUNCHED_AT_ENV,
+    MEMORY_EARLIER_CURVE_ENV, MEMORY_EARLIER_PEAK_ENV, MEMORY_NEEDED_ENV, PROMISE_ENV,
+    PROMISED_PROPERTIES, Promised, SLOTS_ENV, parse_promised, runtime_dir,
 };
 pub use crate::run::call_began;
 pub use crate::scripted::{Call, NOT_SCRIPTED, OnStart, OnStop, Scripted};
@@ -68,6 +68,7 @@ pub struct JobSpec {
     pub memory_max: Option<u64>,
     pub memory_needed: Option<u64>,
     pub memory_earlier_peak: Option<u64>,
+    pub memory_earlier_curve: Option<Curve>,
     pub launched_at: jiff::Timestamp,
     pub slots: Vec<String>,
     pub stop_timeout: Duration,

@@ -15,7 +15,7 @@ use std::time::Duration;
 use jiff::{SignedDuration, Timestamp};
 use machines::job::{Event, State};
 use machines::{Machine, step};
-use os::{Admission, End, ForgetError, JobName, JobSpec, Memory, Observed, Os, Promised};
+use os::{Admission, Curve, End, ForgetError, JobName, JobSpec, Memory, Observed, Os, Promised};
 use rusqlite::{Connection, OptionalExtension, Row, params};
 use serde_json::{Value, json};
 use store::{Store, Transition};
@@ -56,7 +56,7 @@ pub fn name_prefix(store_id: &str) -> String {
 
 struct Admitted {
     _admission: Option<Admission>,
-    earlier_peak: Option<u64>,
+    earlier: EarlierRuns,
     expected: Option<Expected>,
 }
 
@@ -212,17 +212,17 @@ impl<'a> Jobs<'a> {
         if let Some(bad) = request.slots.iter().find(|slot| !is_slot_name(slot)) {
             return Err(Error::BadSlot(bad.clone()));
         }
-        let earlier_peak = match request.memory_needed {
-            Some(_) => earlier_peak(self.store.sql()?, &request.command)?,
-            None => None,
+        let earlier = match request.memory_needed {
+            Some(_) => earlier_runs(self.store.sql()?, &request.command)?,
+            None => EarlierRuns::default(),
         };
         let expected = request
             .memory_needed
-            .map(|needed| Expected::incoming(needed, earlier_peak));
+            .map(|needed| Expected::incoming(needed, earlier.peak));
         if request.memory_needed.is_none() && request.slots.is_empty() {
             return Ok(Admitted {
                 _admission: None,
-                earlier_peak,
+                earlier,
                 expected,
             });
         }
@@ -254,7 +254,7 @@ impl<'a> Jobs<'a> {
         }
         Ok(Admitted {
             _admission: Some(admission),
-            earlier_peak,
+            earlier,
             expected,
         })
     }
@@ -334,7 +334,8 @@ impl<'a> Jobs<'a> {
             output,
             memory_max: request.memory_max,
             memory_needed: request.memory_needed,
-            memory_earlier_peak: admitted.earlier_peak,
+            memory_earlier_peak: admitted.earlier.peak,
+            memory_earlier_curve: admitted.earlier.curve.clone(),
             launched_at: now,
             slots: request.slots.clone(),
             stop_timeout: request.stop_timeout,
@@ -790,12 +791,18 @@ fn holders(services: &[Promised], slot: &str) -> Vec<JobName> {
         .collect()
 }
 
-fn earlier_peak(conn: &Connection, command: &[String]) -> Result<Option<u64>, Error> {
+#[derive(Default)]
+struct EarlierRuns {
+    peak: Option<u64>,
+    curve: Option<Curve>,
+}
+
+fn earlier_runs(conn: &Connection, command: &[String]) -> Result<EarlierRuns, Error> {
     let Some(program) = command.first() else {
-        return Ok(None);
+        return Ok(EarlierRuns::default());
     };
     let mut statement = conn.prepare(
-        "SELECT json_extract(spec, '$.command'), json_extract(ending, '$.memory_peak') FROM job
+        "SELECT json_extract(spec, '$.command'), json_extract(ending, '$.memory_peak'), id, launched_at, ended_at FROM job
          WHERE ending IS NOT NULL
            AND json_extract(ending, '$.memory_peak') IS NOT NULL
            AND json_extract(spec, '$.command[0]') = ?1
@@ -804,20 +811,82 @@ fn earlier_peak(conn: &Connection, command: &[String]) -> Result<Option<u64>, Er
     )?;
     let rows = statement.query_map(
         params![program, i64::try_from(command.len()).unwrap_or(i64::MAX)],
-        |row| Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?)),
+        |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, i64>(1)?,
+                RunMinutes {
+                    job: JobId(row.get(2)?),
+                    launched_at: row.get(3)?,
+                    ended_at: row.get(4)?,
+                },
+            ))
+        },
     )?;
     let mut peaks = Vec::new();
+    let mut runs = Vec::new();
     for row in rows {
-        let (argv, peak) = row?;
+        let (argv, peak, run) = row?;
         let same = serde_json::from_str::<Vec<String>>(&argv).is_ok_and(|argv| argv == command);
         if same {
             peaks.push(u64::try_from(peak).unwrap_or(0));
+            runs.push(run);
             if peaks.len() == EARLIER_RUNS {
                 break;
             }
         }
     }
-    Ok(peaks.into_iter().max())
+    let mut minutes = Vec::new();
+    for run in &runs {
+        minutes.extend(run.minutes_kept(conn)?);
+    }
+    Ok(EarlierRuns {
+        peak: peaks.into_iter().max(),
+        curve: Curve::of(minutes),
+    })
+}
+
+struct RunMinutes {
+    job: JobId,
+    launched_at: i64,
+    ended_at: Option<i64>,
+}
+
+impl RunMinutes {
+    fn minutes_kept(&self, conn: &Connection) -> Result<Vec<(u32, u64)>, Error> {
+        let minute_of = |ms: i64| {
+            Timestamp::from_millisecond(ms)
+                .map(memory_minute)
+                .unwrap_or(i64::MAX)
+        };
+        let launched = minute_of(self.launched_at);
+        let ended = self.ended_at.map_or(i64::MAX, minute_of);
+        let mut statement =
+            conn.prepare("SELECT minute, most FROM job_memory WHERE job = ?1 ORDER BY minute")?;
+        let kept = statement
+            .query_map(params![self.job.0], |row| {
+                Ok((row.get::<_, i64>(0)?, row.get::<_, i64>(1)?))
+            })?
+            .collect::<Result<Vec<(i64, i64)>, _>>()?;
+        let followed_from_launch = kept
+            .first()
+            .is_some_and(|(minute, _)| *minute <= launched.saturating_add(1));
+        let followed_to_end = kept
+            .last()
+            .is_some_and(|(minute, _)| *minute >= ended.saturating_sub(1));
+        if !(followed_from_launch && followed_to_end) {
+            return Ok(Vec::new());
+        }
+        Ok(kept
+            .into_iter()
+            .filter_map(|(minute, most)| {
+                Some((
+                    u32::try_from(minute.checked_sub(launched)?).ok()?,
+                    u64::try_from(most).ok()?,
+                ))
+            })
+            .collect())
+    }
 }
 
 fn by_name(conn: &Connection, name: &JobName) -> Result<Option<Job>, Error> {
