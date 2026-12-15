@@ -8,7 +8,7 @@ use crate::row::{ENTRY_COLUMNS, EntryRow, Input, entry_row, last_named, read_raw
 pub fn entries_in(conn: &Connection, state: Option<State>) -> Result<Vec<EntryRow>, Error> {
     let state = state.map(|state| state.to_string());
     conn.prepare(&format!(
-        "SELECT {ENTRY_COLUMNS} FROM build_entry WHERE ?1 IS NULL OR state = ?1
+        "SELECT {ENTRY_COLUMNS} FROM cache_entry WHERE ?1 IS NULL OR state = ?1
          ORDER BY name IS NULL, name, used_at DESC, id DESC"
     ))?
     .query_map(params![state], read_raw)?

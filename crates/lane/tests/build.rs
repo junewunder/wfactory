@@ -205,7 +205,7 @@ fn a_build_that_fails_publishes_nothing_and_the_next_step_that_wants_its_key_run
     assert_eq!(findings.exit, Some(2));
     let keys: Vec<(String, String)> = harness
         .sql()
-        .prepare("SELECT key, state FROM build_entry")
+        .prepare("SELECT key, state FROM cache_entry")
         .unwrap()
         .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
         .unwrap()
@@ -240,7 +240,7 @@ fn a_build_whose_command_exits_0_but_writes_nothing_it_keeps_inside_its_tree_fai
     assert!(findings.why.contains("out/**"), "{}", findings.why);
     let state: String = harness
         .sql()
-        .query_row("SELECT state FROM build_entry", [], |row| row.get(0))
+        .query_row("SELECT state FROM cache_entry", [], |row| row.get(0))
         .unwrap();
     assert_eq!(state, "absent");
 }
@@ -248,7 +248,7 @@ fn a_build_whose_command_exits_0_but_writes_nothing_it_keeps_inside_its_tree_fai
 fn build_rows(harness: &Harness) -> Vec<(String, String, Option<i64>)> {
     harness
         .sql()
-        .prepare("SELECT key, state, builder FROM build_entry ORDER BY id")
+        .prepare("SELECT key, state, builder FROM cache_entry ORDER BY id")
         .unwrap()
         .query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))
         .unwrap()
@@ -982,7 +982,7 @@ fn a_lane_waits_while_a_process_holds_the_key_and_builds_it_itself_once_the_proc
     harness
         .sql()
         .execute(
-            "UPDATE build_entry SET state = 'building', builder = NULL, used_at = NULL, writer = '{\"pid\":77,\"token\":\"elsewhere\"}' WHERE key = ?1",
+            "UPDATE cache_entry SET state = 'building', builder = NULL, used_at = NULL, writer = '{\"pid\":77,\"token\":\"elsewhere\"}' WHERE key = ?1",
             [&key],
         )
         .unwrap();

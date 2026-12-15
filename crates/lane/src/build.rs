@@ -779,7 +779,7 @@ impl Cx<'_> {
         let held: Vec<String> = self
             .store
             .sql()?
-            .prepare("SELECT key FROM build_entry WHERE builder = ?1 AND state = 'building'")
+            .prepare("SELECT key FROM cache_entry WHERE builder = ?1 AND state = 'building'")
             .map_err(Error::from)?
             .query_map(params![effect], |row| row.get(0))
             .map_err(Error::from)?
@@ -990,7 +990,7 @@ impl Cx<'_> {
             .store
             .sql()?
             .prepare(
-                "SELECT key FROM build_entry WHERE builder = ?1 AND state = 'building' AND key != ?2",
+                "SELECT key FROM cache_entry WHERE builder = ?1 AND state = 'building' AND key != ?2",
             )
             .map_err(Error::from)?
             .query_map(params![effect, key], |row| row.get(0))

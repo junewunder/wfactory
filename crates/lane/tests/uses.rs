@@ -465,7 +465,7 @@ fn where_it_stopped(harness: &Harness, claim: &Claim) -> &'static str {
         .unwrap();
     let state: Option<String> = harness
         .sql()
-        .query_row("SELECT state FROM build_entry", [], |row| row.get(0))
+        .query_row("SELECT state FROM cache_entry", [], |row| row.get(0))
         .ok();
     let uses_started = !starts_of(harness, USE).is_empty();
     match (rows.as_slice(), state.as_deref(), uses_started) {
@@ -537,7 +537,7 @@ fn a_lane_killed_at_any_point_of_a_check_that_uses_a_build_runs_each_command_onc
         let no_builder = harness
             .sql()
             .query_row(
-                "SELECT count(*) FROM build_entry WHERE state = 'building'",
+                "SELECT count(*) FROM cache_entry WHERE state = 'building'",
                 [],
                 |row| row.get::<_, i64>(0),
             )
@@ -1241,7 +1241,7 @@ fn a_lane_waiting_on_a_key_a_killed_lander_claimed_and_never_launched_builds_it_
         let building: i64 = rusqlite::Connection::open(&db)
             .unwrap()
             .query_row(
-                "SELECT count(*) FROM build_entry WHERE state = 'building'",
+                "SELECT count(*) FROM cache_entry WHERE state = 'building'",
                 [],
                 |row| row.get(0),
             )
