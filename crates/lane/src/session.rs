@@ -569,6 +569,8 @@ pub const PROMPTS_DIR: &str = "prompts";
 
 impl Cx<'_> {
     pub fn session(&mut self, workspace: &Workspace, ask: &Ask) -> Result<Said, Stop> {
+        let begun = self.begun_under_another_input("session", ask, |_| true)?;
+        let ask = begun.as_ref().unwrap_or(ask);
         let record: SessionRecord = self.step("session", ask, |cx, in_flight| {
             cx.run_session(workspace, ask, in_flight)
         })?;

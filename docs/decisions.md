@@ -169,3 +169,7 @@ SQLite's own busy handler backs off to sleeping 100 ms between tries, so when ma
 ## An attempt the store ended is not counted
 
 A release whose error is the store's lock (busy or locked) says nothing about the work, so, like a hand-back for another build's journal, it does not count toward a unit's attempts. A full disk or a missing file still counts, so a fault that lasts makes the unit stuck rather than loop.
+
+## A session begun by another build keeps the input it began with
+
+`up` onto a build that only changed a prompt used to hand back every session in flight, losing an hour of work each. The replay's promise is that a program sees what its steps returned, and a session's result is what the session said under the ask it was started with, as its tools already read it from the journal. So a session or review step that another build began, whose journaled input that build reads whole, replays or resumes under that input, and the program's new input applies from its next step. A review keeps its input only on the same commit. Within one build a changed input still diverges, and any other step another build asks otherwise is still handed back.

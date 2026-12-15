@@ -1038,12 +1038,12 @@ fn an_owners_session_on_another_branch_pushes_the_units_own_name_and_a_lane_land
     assert!(!taken.checkout.exists());
 }
 
-fn owner_merges_with_another_prompt(cx: &mut Cx<'_>, unit: &Unit) -> Result<Outcome, Stop> {
+fn owner_merges_after_another_first_step(cx: &mut Cx<'_>, unit: &Unit) -> Result<Outcome, Stop> {
     let workspace = cx.workspace()?;
-    let said = cx.session(
-        &workspace,
-        &ask(&format!("{}\n\nSay it warmly.", unit.body)),
-    )?;
+    cx.gather(&workspace, "notes.md", |_| {
+        Ok::<_, String>(String::from("Say it warmly."))
+    })?;
+    let said = cx.session(&workspace, &ask(&unit.body))?;
     let candidate = match support::outcome_of(said) {
         Ok(outcome) => return Ok(outcome),
         Err(lane::Said::Done { candidate, .. }) => candidate,
@@ -1072,7 +1072,7 @@ fn a_unit_waiting_on_its_pull_request_handed_back_by_another_build_keeps_that_pu
     harness.clock.advance(EVERY);
     let next = Lane {
         build: support::next_build(),
-        owner_program: owner_merges_with_another_prompt,
+        owner_program: owner_merges_after_another_first_step,
         ..Lane::new(&harness, &gh)
     };
     harness.plan(SessionPlan {

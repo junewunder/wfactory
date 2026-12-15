@@ -131,6 +131,9 @@ impl Cx<'_> {
             ask: ask.clone(),
             commit: candidate.commit().to_owned(),
         };
+        let begun =
+            self.begun_under_another_input("review", &step, |begun| begun.commit == step.commit)?;
+        let step = begun.unwrap_or(step);
         let record: ReviewRecord = self.step("review", &step, |cx, in_flight| {
             cx.run_review(workspace, &step, in_flight)
         })?;

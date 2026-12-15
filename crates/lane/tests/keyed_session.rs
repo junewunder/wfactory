@@ -978,9 +978,9 @@ fn asks_the_session_otherwise(
     _unit: &tracker::Unit,
 ) -> Result<lane::Outcome, lane::Stop> {
     let workspace = cx.workspace()?;
-    cx.session(&workspace, &support::ask("fix it otherwise"))?;
+    cx.gather(&workspace, "notes.md", |_| Ok::<_, String>(String::new()))?;
     Ok(lane::Outcome::Cant {
-        why: String::from("the session was asked otherwise and replayed"),
+        why: String::from("the session's step was asked as another step and replayed"),
     })
 }
 
