@@ -278,8 +278,6 @@ fn the_tools_listed_are_submit_the_sessions_checks_its_inputs_and_the_factorys_o
     assert_eq!(search["properties"]["words"]["type"], "string");
     assert_eq!(search["properties"]["query"]["type"], "string");
     assert!(search.get("required").is_none(), "allow either name");
-    assert_eq!(search["minProperties"], 1);
-    assert_eq!(search["maxProperties"], 1);
     assert_eq!(search["additionalProperties"], false);
     let described = tools[1]["description"].as_str().unwrap();
     assert!(

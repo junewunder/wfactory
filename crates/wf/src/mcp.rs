@@ -1405,8 +1405,6 @@ fn past_answers_tool() -> Value {
                     "description": "Another name for words"
                 }
             },
-            "minProperties": 1,
-            "maxProperties": 1,
             "additionalProperties": false
         }
     })
