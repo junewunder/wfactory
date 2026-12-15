@@ -24,7 +24,7 @@ wf restricts only what a promise needs. Everything it promises nothing about is 
 
 - A unit is worked only inside a claim, by one holder at a time. For a GitHub issue that holds across machines: a lane passes over an issue another machine holds and looks at it again only after 5 minutes, and when a take finds nothing but issues held elsewhere, it skips its take function until then, unless a unit is queued or leaves the queue here meanwhile; it still polls its own units at `--idle`.
 - Only checked work lands, on the commit the checks ran on. A pull request's gate runs on every head wf pushes to it, so a gate check that posts a commit status covers them all.
-- A crash loses nothing: programs replay from the journal, and a work tree is committed to its unit's branch before it is removed. An attempt that ended on the store's own error, or on another wf build's journal, does not count toward the unit's attempts.
+- A crash loses nothing: programs replay from the journal, and a work tree is committed to its unit's branch before it is removed. An attempt that ended on the store's lock, or on another wf build's journal, does not count toward the unit's attempts.
 - A command started as a job waits for the machine's memory and slots, counted across every factory on the machine.
 - Every state change is logged by the one function that makes it, and so is every tool call of a lane's session.
 - A cache entry is what one writer committed under a key wf hashed from the inputs the factory's code declared, and it never changes. It promises nothing about an input left undeclared; only a fenced check or build, which wf starts itself, reads nothing else.

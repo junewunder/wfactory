@@ -22,7 +22,7 @@ pub use crate::schema::{
     BRANCH_TAG_BYTES, BRANCH_TAG_KEY, STORE_ID_KEY, VERSION as SCHEMA_VERSION,
 };
 
-pub const BUSY_TIMEOUT: Duration = os::SQLITE_BUSY_FOR;
+pub const OPEN_RETRIED_FOR: Duration = Duration::from_secs(5);
 
 pub struct Store {
     conn: Connection,

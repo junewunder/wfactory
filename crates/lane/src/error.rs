@@ -305,12 +305,9 @@ impl From<cache::Error> for Error {
     }
 }
 
-const THE_STORES_OWN_TROUBLE: [rusqlite::ErrorCode; 5] = [
+const THE_STORES_OWN_TROUBLE: [rusqlite::ErrorCode; 2] = [
     rusqlite::ErrorCode::DatabaseBusy,
     rusqlite::ErrorCode::DatabaseLocked,
-    rusqlite::ErrorCode::SystemIoFailure,
-    rusqlite::ErrorCode::DiskFull,
-    rusqlite::ErrorCode::CannotOpen,
 ];
 
 impl Error {

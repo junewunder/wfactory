@@ -164,4 +164,4 @@ SQLite's own busy handler backs off to sleeping 100 ms between tries, so when ma
 
 ## An attempt the store ended is not counted
 
-A release whose error is the store's own (busy, locked, I/O, full, unopenable) says nothing about the work, so, like a hand-back for another build's journal, it does not count toward a unit's attempts.
+A release whose error is the store's lock (busy or locked) says nothing about the work, so, like a hand-back for another build's journal, it does not count toward a unit's attempts. A full disk or a missing file still counts, so a fault that lasts makes the unit stuck rather than loop.

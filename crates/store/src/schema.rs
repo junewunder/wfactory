@@ -4,7 +4,7 @@ use std::time::Duration;
 use rusqlite::{Connection, ErrorCode, OptionalExtension, TransactionBehavior, params};
 use uuid::Uuid;
 
-use crate::{BUSY_TIMEOUT, Error};
+use crate::{Error, OPEN_RETRIED_FOR};
 
 const OPEN_RETRY: Duration = Duration::from_millis(20);
 
@@ -836,7 +836,7 @@ pub fn create_before_the_unit_rename(path: &Path, id: Uuid) -> Result<(), Error>
 }
 
 pub fn open(path: &Path, id_if_new: Uuid) -> Result<(Connection, Uuid), Error> {
-    let tries = BUSY_TIMEOUT.as_millis() / OPEN_RETRY.as_millis();
+    let tries = OPEN_RETRIED_FOR.as_millis() / OPEN_RETRY.as_millis();
     let mut tried = 0;
     loop {
         match open_once(path, id_if_new) {

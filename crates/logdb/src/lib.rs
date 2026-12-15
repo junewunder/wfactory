@@ -14,4 +14,4 @@ pub use crate::layer::{Guard, Layer, open};
 pub use crate::read::{EventRow, Filter, Reader, Table};
 pub use crate::schema::VERSION as SCHEMA_VERSION;
 
-pub const BUSY_TIMEOUT: Duration = os::SQLITE_BUSY_FOR;
+pub const OPEN_RETRIED_FOR: Duration = Duration::from_secs(5);
