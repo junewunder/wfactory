@@ -50,13 +50,6 @@ impl Gh {
         }
     }
 
-    pub fn backing_off_in(mut self, file: Option<PathBuf>) -> Gh {
-        if self.backoff.file.is_none() {
-            self.backoff.file = file;
-        }
-        self
-    }
-
     pub fn ran(&self, dir: &Path, args: &[&str]) -> Result<Ran, ToolError> {
         crate::github::ran(self, dir, args)
     }

@@ -1,6 +1,7 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::str::FromStr;
+use std::sync::OnceLock;
 use std::time::Duration;
 
 use jiff::{SignedDuration, Timestamp};
@@ -147,8 +148,8 @@ impl GithubCalls {
     }
 
     pub fn answered(&mut self, began: Timestamp) -> Result<bool, Illegal> {
-        let after_the_refusal = self.last.as_ref().is_none_or(|last| last.at <= began);
-        if self.state != State::BackingOff || !after_the_refusal {
+        let after_the_wait = self.last.as_ref().is_none_or(|last| last.until <= began);
+        if self.state != State::BackingOff || !after_the_wait {
             return Ok(false);
         }
         self.moved(Event::Answered, self.last.clone())?;
@@ -251,9 +252,21 @@ fn now() -> Timestamp {
     Timestamp::now()
 }
 
+static SHARED_FILE: OnceLock<Option<PathBuf>> = OnceLock::new();
+
+pub fn share_github_file(file: Option<PathBuf>) {
+    SHARED_FILE.get_or_init(|| file);
+}
+
 impl Backoff {
+    pub fn file(&self) -> Option<&Path> {
+        self.file
+            .as_deref()
+            .or_else(|| SHARED_FILE.get().and_then(|shared| shared.as_deref()))
+    }
+
     fn known(&self, own: &GithubCalls) -> GithubCalls {
-        match &self.file {
+        match self.file() {
             Some(path) => read_github(path),
             None => own.clone(),
         }
@@ -264,7 +277,7 @@ impl Backoff {
         own: &mut GithubCalls,
         change: impl FnOnce(&mut GithubCalls) -> Result<T, Illegal>,
     ) -> Option<T> {
-        let Some(path) = &self.file else {
+        let Some(path) = self.file() else {
             return said(change(own));
         };
         let held = hold_github(path);
@@ -480,7 +493,7 @@ mod tests {
     }
 
     #[test]
-    fn a_refusal_during_a_back_off_joins_it_and_only_a_call_begun_after_the_refusal_ends_it() {
+    fn a_refusal_during_a_back_off_joins_it_and_only_a_call_begun_after_the_wait_ends_it() {
         let backoff = Backoff::default();
         let mut calls = GithubCalls::default();
         let first = calls
@@ -493,6 +506,12 @@ mod tests {
             .unwrap();
         assert_eq!(joined, first);
         assert!(!calls.answered(at(9)).unwrap());
+        let during = first
+            .until
+            .checked_sub(SignedDuration::from_secs(1))
+            .unwrap();
+        assert!(!calls.answered(during).unwrap());
+        assert_eq!(calls.state, State::BackingOff);
         assert_eq!(calls.backing_off(at(10)), Some(&first));
         assert_eq!(calls.backing_off(first.until), None);
         assert!(calls.answered(at(11)).unwrap());

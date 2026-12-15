@@ -253,16 +253,15 @@ fn attempts_githubs_rate_limit_ended_are_released_without_counting_so_the_unit_i
 }
 
 #[test]
-fn a_lanes_take_github_refuses_gives_up_at_once_and_asks_nothing_more_while_the_machine_backs_off()
-{
+fn a_listing_github_refuses_gives_up_at_once_whatever_its_gh_and_asks_nothing_more_meanwhile() {
     let harness = Harness::new();
     let github = FakeGithub::new(harness.dir.path());
     github.refuses(1);
     let mut store = harness.store();
     let mut setup = harness.setup(&mut store, &harness.worker);
-    setup.settings.gh = github.gh(Duration::from_secs(30));
-    setup.kind = Some(LaneKind::new("issues", |take| {
-        Issues::new(take.gh(), take.checkout(), "o/r").list("is:open")?;
+    let patient = github.gh(Duration::from_secs(30));
+    setup.kind = Some(LaneKind::new("issues", move |take| {
+        Issues::new(&patient, take.checkout(), "o/r").list("is:open")?;
         Ok(Took::Nothing(Wait::Empty))
     }));
     for _ in 0..3 {

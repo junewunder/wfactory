@@ -243,7 +243,7 @@ impl Factory {
         let mut probes = self.probes.clone();
         if let Some(every) = self.pull_requests_every {
             probes.extend(lane::pull_request_probes(
-                &self.github(),
+                &self.gh,
                 std::path::Path::new("."),
                 every,
             ));
@@ -333,6 +333,7 @@ impl Factory {
     }
 
     pub fn main(mut self) -> ExitCode {
+        lane::share_github_file(lane::github_file());
         let kinds: Vec<&str> = self.programs.kinds().collect();
         let about = format!(
             "{}: a factory on wfactory 2, working units of kind {}",
@@ -390,7 +391,7 @@ impl Factory {
                     let drafts = crate::logging::main_checkout()
                         .ok()
                         .map(|root| lane::Drafts {
-                            gh: self.github(),
+                            gh: self.gh.clone(),
                             repo: self.repo(root),
                             git_limit: lane::DEFAULT_GIT_LIMIT,
                         });
@@ -1047,7 +1048,7 @@ impl Factory {
                 .repo(crate::logging::main_checkout().unwrap_or_else(|_| scope.checkout.clone())),
             tree: scope.checkout.clone(),
             git_limit: lane::DEFAULT_GIT_LIMIT,
-            gh: self.github(),
+            gh: self.gh.clone(),
         });
         Ok(OwnerSession {
             scope,
@@ -1060,10 +1061,6 @@ impl Factory {
 
     fn passed_env(&self) -> BTreeMap<String, String> {
         crate::job::job_env(&self.env)
-    }
-
-    fn github(&self) -> lane::Gh {
-        self.gh.clone().backing_off_in(lane::github_file())
     }
 
     fn repo(&self, root: std::path::PathBuf) -> Repo {
@@ -1086,7 +1083,7 @@ impl Factory {
             usage_file: lane::usage_file(),
             pause_below: self.pause_below,
             probes: self.probe_names(),
-            gh: self.github(),
+            gh: self.gh.clone(),
             builds_kept_unused: self.builds_kept_unused,
             ..Settings::new(holder, submit, os::ThisBuild::Running)
         }

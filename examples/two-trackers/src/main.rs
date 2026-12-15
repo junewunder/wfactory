@@ -42,9 +42,7 @@ fn take_an_issue(take: &mut Take<'_>, repo: &str) -> Result<Took, TakeFailed> {
         return Ok(handed_back);
     }
     let issues = Issues::new(&gh(), take.checkout(), repo);
-    let mut open = issues
-        .list(LANE_SEARCH)
-        .map_err(|error| error.to_string())?;
+    let mut open = issues.list(LANE_SEARCH)?;
     open.sort_by_key(|issue| issue.number);
     let listed = issues.take_first(
         take,
