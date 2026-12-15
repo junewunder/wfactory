@@ -1,45 +1,64 @@
+use std::io::{self, BufRead, BufReader};
+use std::os::fd::OwnedFd;
+use std::os::unix::net::UnixStream;
 use std::process::{Child, Command, Stdio};
+
+use crate::DEFAULT_LIMIT;
 
 pub const AWAKE_WHO: &str = "wfactory";
 pub const AWAKE_WHAT: &str = "sleep:idle:handle-lid-switch";
 
 #[derive(Debug)]
-pub struct Awake {
-    held: Option<Child>,
-}
+pub struct Awake(Child);
 
-impl Awake {
-    pub fn holds(&self) -> bool {
-        self.held.is_some()
-    }
-}
-
-pub fn stay_awake(why: &str) -> Awake {
-    let held = Command::new("systemd-inhibit")
+pub fn stay_awake(why: &str) -> io::Result<Awake> {
+    let (answer, reply) = UnixStream::pair()?;
+    answer.set_read_timeout(Some(DEFAULT_LIMIT))?;
+    let child = Command::new("systemd-inhibit")
+        .env("LC_ALL", "C")
+        .env("SYSTEMD_LOG_LEVEL", "err")
+        .env("SYSTEMD_LOG_TARGET", "console")
         .args([
             "--no-ask-password",
             &format!("--what={AWAKE_WHAT}"),
             &format!("--who={AWAKE_WHO}"),
             &format!("--why={why}"),
             "--mode=block",
-            "tail",
-            &format!("--pid={}", std::process::id()),
-            "-f",
-            "/dev/null",
+            "sh",
+            "-c",
+            "echo held >&2; read -r line || :",
         ])
-        .stdin(Stdio::null())
+        .stdin(Stdio::piped())
         .stdout(Stdio::null())
-        .stderr(Stdio::null())
+        .stderr(OwnedFd::from(reply))
         .spawn()
-        .ok();
-    Awake { held }
+        .map_err(|error| io::Error::other(format!("cannot start systemd-inhibit: {error}")))?;
+    let awake = Awake(child);
+    let mut line = String::new();
+    BufReader::new(answer)
+        .read_line(&mut line)
+        .map_err(|error| {
+            io::Error::other(format!(
+                "no answer from systemd-inhibit within {DEFAULT_LIMIT:?}: {error}"
+            ))
+        })?;
+    match line.trim() {
+        "held" => Ok(awake),
+        "" => Err(io::Error::other(
+            "systemd-inhibit ended without taking the inhibitor",
+        )),
+        reason if reason.starts_with("Failed to inhibit: Access denied") => {
+            Err(io::Error::other(format!(
+                "the login manager refused to keep the machine awake. Log in at the desktop before starting wf or ask an administrator to let this account block sleep, idle and lid handling without a desktop login. {reason}"
+            )))
+        }
+        reason => Err(io::Error::other(format!("systemd-inhibit: {reason}"))),
+    }
 }
 
 impl Drop for Awake {
     fn drop(&mut self) {
-        if let Some(child) = &mut self.held {
-            let _ = child.kill();
-            let _ = child.wait();
-        }
+        let _ = self.0.kill();
+        let _ = self.0.wait();
     }
 }
