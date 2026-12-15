@@ -9,7 +9,7 @@ use lane::{CheckRunner, JobStart, OwnerScope, Run};
 use os::Observed;
 use support::Harness;
 
-const THREAD: &str = "t3-thread-0193-thread";
+const THREAD: &str = "t3-thread-mcp:launch:0193b3c4";
 
 fn serve() -> Run {
     Run {
@@ -122,4 +122,49 @@ fn a_job_started_without_the_sessions_lock_is_never_taken_over() {
     assert!(!reaches(&harness, &thread, job));
     assert!(!start(&harness, &thread).1);
     assert!(reaches(&harness, &inside_the_thread, job));
+}
+
+#[test]
+fn a_job_taken_over_is_matched_to_its_own_offer_when_two_offers_share_a_command() {
+    let harness = Harness::new();
+    harness.check_ends("serve", vec![Observed::Running { pid: 9 }]);
+    let offers = vec![
+        serve(),
+        Run {
+            name: String::from("serve long"),
+            time_limit: SignedDuration::from_mins(90),
+            ..serve()
+        },
+    ];
+    let scope = |offers: &Vec<Run>| {
+        OwnerScope::new(
+            harness.root.clone(),
+            offers.clone(),
+            Some(String::from(THREAD)),
+        )
+    };
+    let first = scope(&offers);
+    let long = with_runner(&harness, |runner| {
+        first
+            .start_job(runner, "serve long", SignedDuration::ZERO)
+            .unwrap()
+            .job()
+            .unwrap()
+    });
+    let replaced = scope(&offers);
+    let started = |name: &str| match with_runner(&harness, |runner| {
+        replaced
+            .start_job(runner, name, SignedDuration::ZERO)
+            .unwrap()
+    }) {
+        JobStart::Started {
+            job,
+            already_running,
+            ..
+        } => (job, already_running),
+        other => panic!("{other:?}"),
+    };
+    assert_eq!(started("serve long"), (long, true));
+    let (short, already_running) = started("serve");
+    assert!(!already_running && short != long);
 }

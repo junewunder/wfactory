@@ -117,3 +117,7 @@ A declared need says little: in one factory's store most jobs declared a copied 
 ## A unit whose last attempt left a job running waits for it, never handed back or escalated
 
 A job that will not stop may still write in its attempt's work tree, so the next attempt cannot commit that tree or take its branch, and tidy cannot remove it, clean or not. Claiming at once and handing the unit back would spin, each round waiting out the stop timeout; escalating would ask the owner about something that ends on its own, since every job ends at its limit at the latest. So the unit stays queued, is not claimable while the job runs, and says which job it waits for.
+
+## The session's name lock is the right to its owner jobs
+
+A server cannot tell a dead session from a quiet one, and a `claude -p` inside a thread has the thread's ids, so only the lock says whose jobs are whose: one server per session holds it, the thread's server takes it at start and keeps it, and a `claude -p` beside it is refused. The holder takes over the session's live jobs; a server without it reaches only its own. The cost: the lock is taken only at start, so a `claude -p` whose server starts between the thread's server ending and its replacement starting holds the thread's jobs, and stops them when it ends.

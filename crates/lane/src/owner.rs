@@ -31,12 +31,7 @@ impl OwnerJobTag {
         let (holder, rest) = match rest.strip_prefix('h') {
             Some(rest) => {
                 let (holder, rest) = rest.split_once(".j")?;
-                let plain = !holder.is_empty()
-                    && holder
-                        .chars()
-                        .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_');
-                plain.then_some(())?;
-                (Some(holder.to_owned()), rest)
+                (Some(holder_from_hex(holder)?), rest)
             }
             None => (None, rest.strip_prefix('j')?),
         };
@@ -69,7 +64,7 @@ impl std::fmt::Display for OwnerJobTag {
         let holder = self
             .holder
             .as_deref()
-            .map_or_else(String::new, |holder| format!("h{holder}."));
+            .map_or_else(String::new, |holder| format!("h{}.", holder_in_hex(holder)));
         write!(
             f,
             "{}{}.{holder}j{}.r{}.l{}",
@@ -80,6 +75,21 @@ impl std::fmt::Display for OwnerJobTag {
             self.limit_ms
         )
     }
+}
+
+fn holder_in_hex(holder: &str) -> String {
+    holder.bytes().map(|byte| format!("{byte:02x}")).collect()
+}
+
+fn holder_from_hex(hex: &str) -> Option<String> {
+    if hex.is_empty() || !hex.len().is_multiple_of(2) {
+        return None;
+    }
+    let bytes = (0..hex.len())
+        .step_by(2)
+        .map(|at| u8::from_str_radix(hex.get(at..at + 2)?, 16).ok())
+        .collect::<Option<Vec<u8>>>()?;
+    String::from_utf8(bytes).ok()
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -113,11 +123,11 @@ impl OwnerScope {
     }
 
     fn offer_of(&self, tag: &OwnerJobTag, job: &Job) -> Option<(usize, &Run)> {
-        if tag.server == self.server {
-            return self
-                .may_start
-                .get(tag.offered)
-                .map(|run| (tag.offered, run));
+        let at_its_offer = self.may_start.get(tag.offered);
+        if tag.server == self.server
+            || at_its_offer.is_some_and(|run| run.command == job.spec.command)
+        {
+            return at_its_offer.map(|run| (tag.offered, run));
         }
         self.may_start
             .iter()
@@ -384,12 +394,27 @@ mod tests {
             assert!(OwnerJobTag::parse(unit_tag).is_none(), "{unit_tag}");
         }
         let held = OwnerJobTag {
-            holder: Some(String::from("t3-thread-9f2c-41")),
-            ..tag
+            holder: Some(String::from("t3-thread-a1")),
+            ..tag.clone()
         };
         let shown = held.to_string();
-        assert_eq!(shown, "o0193abcdef.ht3-thread-9f2c-41.j2.r3.l60000");
+        assert_eq!(shown, "o0193abcdef.h74332d7468726561642d6131.j2.r3.l60000");
         assert_eq!(OwnerJobTag::parse(&shown), Some(held));
-        assert!(OwnerJobTag::parse("o0193abcdef.ht3.thread.j2.r3.l60000").is_none());
+        for holder in [
+            "t3-thread-mcp:launch:5fe8dcab.4.x",
+            "claude-session-0193b3c4-7e1a-7c3d-9f2c-41d2e8a1b5c6",
+        ] {
+            let held = OwnerJobTag {
+                holder: Some(String::from(holder)),
+                ..tag.clone()
+            };
+            assert_eq!(
+                OwnerJobTag::parse(&held.to_string()),
+                Some(held),
+                "{holder}"
+            );
+        }
+        assert!(OwnerJobTag::parse("o0193abcdef.hzz.j2.r3.l60000").is_none());
+        assert!(OwnerJobTag::parse("o0193abcdef.h.j2.r3.l60000").is_none());
     }
 }

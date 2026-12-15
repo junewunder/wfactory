@@ -1000,6 +1000,14 @@ impl Factory {
             .as_deref()
             .map(|holder| hold_session_lock(state_dir, holder));
         let holds_the_lock = matches!(session_lock, Some(Ok(_)));
+        if let Some(Err(why)) = &session_lock {
+            tracing::warn!(
+                name: "mcp.session_lock_not_held",
+                holder = holder.as_deref().unwrap_or_default(),
+                why,
+                "mcp.session_lock_not_held"
+            );
+        }
         let scope = lane::OwnerScope::new(
             checkout,
             self.owner_jobs.clone(),
