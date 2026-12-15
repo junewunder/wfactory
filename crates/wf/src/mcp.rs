@@ -189,6 +189,7 @@ struct AskOwnerArgs {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct PastAnswersArgs {
+    #[serde(alias = "query")]
     words: String,
 }
 
@@ -1108,7 +1109,7 @@ impl Server<'_> {
             Ok(args) => args,
             Err(error) => {
                 return Answer::refused(format!(
-                    "past_answers takes words, the words to look for: {error}"
+                    "past_answers takes exactly one of words or query: {error}"
                 ));
             }
         };
@@ -1391,16 +1392,21 @@ fn factory_tool_json(tool: &SessionTool) -> Value {
 fn past_answers_tool() -> Value {
     json!({
         "name": PAST_ANSWERS_TOOL,
-        "description": "Search the questions the owner has already answered or withdrawn, by words in their title, detail and the owner's note. Look here before asking the owner: the answer may already be given.",
+        "description": "Search the questions the owner has already answered or withdrawn, by words in their title, detail and the owner's note. Give the search terms as either words or query. Look here before asking the owner. The answer may already be given.",
         "inputSchema": {
             "type": "object",
             "properties": {
                 "words": {
                     "type": "string",
-                    "description": "Words to look for; a question matching more of them comes first"
+                    "description": "Words to look for. A question matching more of them comes first."
+                },
+                "query": {
+                    "type": "string",
+                    "description": "Another name for words"
                 }
             },
-            "required": ["words"],
+            "minProperties": 1,
+            "maxProperties": 1,
             "additionalProperties": false
         }
     })

@@ -274,6 +274,13 @@ fn the_tools_listed_are_submit_the_sessions_checks_its_inputs_and_the_factorys_o
         tools[1]["inputSchema"]["properties"]["wait_seconds"]["default"],
         540
     );
+    let search = &tools[3]["inputSchema"];
+    assert_eq!(search["properties"]["words"]["type"], "string");
+    assert_eq!(search["properties"]["query"]["type"], "string");
+    assert!(search.get("required").is_none(), "allow either name");
+    assert_eq!(search["minProperties"], 1);
+    assert_eq!(search["maxProperties"], 1);
+    assert_eq!(search["additionalProperties"], false);
     let described = tools[1]["description"].as_str().unwrap();
     assert!(
         described.contains("slow: `sh -c 'sleep 30'`, limit 1s"),
@@ -669,6 +676,12 @@ fn a_session_finds_a_past_answer_by_a_word_in_its_note_and_asks_an_open_question
         text.starts_with("q:1 \"Count hyphenated words as one?\": answered at ")
             && text.ends_with(": yes: dictionaries list them as one entry"),
         "{text}"
+    );
+    let (refused, by_query) = mcp.call("past_answers", json!({"query": "dictionaries"}));
+    assert!(!refused, "past_answers should accept query: {by_query}");
+    assert_eq!(
+        by_query, text,
+        "query and words should find the same answer"
     );
     let (_, none) = mcp.call("past_answers", json!({"words": "locale"}));
     assert_eq!(
