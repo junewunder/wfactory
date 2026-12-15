@@ -8,7 +8,7 @@ use crate::{BUSY_TIMEOUT, Error};
 
 const OPEN_RETRY: Duration = Duration::from_millis(20);
 
-pub const VERSION: i64 = 33;
+pub const VERSION: i64 = 34;
 
 pub const STORE_ID_KEY: &str = "store_id";
 
@@ -819,6 +819,46 @@ END;
 PRAGMA user_version = 33;
 ";
 
+const VERSION_34: &str = "
+CREATE TABLE session_check_tree (
+  job INTEGER PRIMARY KEY REFERENCES job(id),
+  unit INTEGER NOT NULL REFERENCES unit(id),
+  check_name TEXT NOT NULL CHECK (length(check_name) > 0),
+  command TEXT NOT NULL CHECK (json_valid(command) AND json_type(command) = 'array'),
+  time_limit_ms INTEGER NOT NULL CHECK (time_limit_ms > 0),
+  memory_max INTEGER CHECK (memory_max IS NULL OR memory_max > 0),
+  started_on TEXT NOT NULL CHECK (length(started_on) >= 40),
+  passed_on TEXT CHECK (passed_on IS NULL OR passed_on = started_on)
+) STRICT;
+CREATE INDEX session_check_tree_passed ON session_check_tree(unit, passed_on) WHERE passed_on IS NOT NULL;
+CREATE TRIGGER session_check_tree_keeps_its_run BEFORE UPDATE OF job, unit, check_name, command, time_limit_ms, memory_max, started_on ON session_check_tree
+BEGIN
+  SELECT RAISE(ABORT, 'a session check run keeps the tree it started on: a new run is a new row');
+END;
+CREATE TRIGGER session_check_tree_passes_once BEFORE UPDATE OF passed_on ON session_check_tree
+WHEN OLD.passed_on IS NOT NULL
+BEGIN
+  SELECT RAISE(ABORT, 'a session check run passes once: its pass is never rewritten');
+END;
+DROP VIEW check_run;
+CREATE VIEW check_run AS
+  SELECT
+    COALESCE(json_extract(result, '$.check'), json_extract(input, '$.name')) AS check_name,
+    json_extract(input, '$.commit') AS commit_id,
+    json_extract(result, '$.tree') AS tree_id,
+    json_extract(result, '$.verdict') AS verdict,
+    unit,
+    attempt,
+    ended_at,
+    id AS effect,
+    json_extract(result, '$.key') AS key,
+    json_extract(result, '$.reused_from') AS reused_from,
+    json_extract(result, '$.reused_session_run') AS reused_session_run
+  FROM effect
+  WHERE kind = 'check' AND result IS NOT NULL;
+PRAGMA user_version = 34;
+";
+
 #[cfg(feature = "stores-before-the-unit-rename")]
 pub fn create_before_the_unit_rename(path: &Path, id: Uuid) -> Result<(), Error> {
     let mut conn = Connection::open(path)?;
@@ -863,11 +903,12 @@ fn open_once(path: &Path, id_if_new: Uuid) -> Result<(Connection, Uuid), Error> 
     Ok((conn, id))
 }
 
-const AFTER_VERSION_1: [&str; 32] = [
+const AFTER_VERSION_1: [&str; 33] = [
     VERSION_2, VERSION_3, VERSION_4, VERSION_5, VERSION_6, VERSION_7, VERSION_8, VERSION_9,
     VERSION_10, VERSION_11, VERSION_12, VERSION_13, VERSION_14, VERSION_15, VERSION_16, VERSION_17,
     VERSION_18, VERSION_19, VERSION_20, VERSION_21, VERSION_22, VERSION_23, VERSION_24, VERSION_25,
     VERSION_26, VERSION_27, VERSION_28, VERSION_29, VERSION_30, VERSION_31, VERSION_32, VERSION_33,
+    VERSION_34,
 ];
 
 fn apply_from(tx: &rusqlite::Transaction<'_>, first: i64) -> Result<(), Error> {
@@ -2670,5 +2711,62 @@ mod tests {
             params![key],
         )
         .unwrap();
+    }
+
+    #[test]
+    fn a_session_check_run_keeps_the_tree_it_started_on_and_passes_once_on_that_tree() {
+        let (_dir, conn) = fresh();
+        let tree = "a".repeat(40);
+        let other = "b".repeat(40);
+        conn.execute(
+            "INSERT INTO job (name, state, spec, launched_at) VALUES ('check', 'running', '{}', 0)",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO session_check_tree (job, unit, check_name, command, time_limit_ms, started_on) VALUES (1, 1, 'tests', '[\"cargo\",\"test\"]', 60000, ?1)",
+            params![tree],
+        )
+        .unwrap();
+        assert!(
+            refused(
+                &conn,
+                &format!("UPDATE session_check_tree SET passed_on = '{other}'")
+            )
+            .contains("CHECK"),
+            "a run passes only on the tree it started on"
+        );
+        assert!(
+            refused(
+                &conn,
+                &format!("UPDATE session_check_tree SET started_on = '{other}'")
+            )
+            .contains("keeps the tree it started on")
+        );
+        conn.execute(
+            "UPDATE session_check_tree SET passed_on = ?1",
+            params![tree],
+        )
+        .unwrap();
+        assert!(
+            refused(&conn, "UPDATE session_check_tree SET passed_on = NULL")
+                .contains("passes once")
+        );
+        conn.execute(
+            "INSERT INTO effect (unit, attempt, seq, kind, input, started_at) VALUES (1, 1, 0, 'check', '{\"name\":\"tests\",\"commit\":\"c\"}', 0)",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "UPDATE effect SET result = '{\"verdict\":\"pass\",\"check\":\"tests\",\"reused_session_run\":1}', ended_at = 1",
+            [],
+        )
+        .unwrap();
+        let reused: Option<i64> = conn
+            .query_row("SELECT reused_session_run FROM check_run", [], |row| {
+                row.get(0)
+            })
+            .unwrap();
+        assert_eq!(reused, Some(1));
     }
 }

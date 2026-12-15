@@ -5,7 +5,7 @@ use std::path::Path;
 use globset::{GlobBuilder, GlobSet, GlobSetBuilder};
 use jiff::SignedDuration;
 use jobs::Ended;
-use rusqlite::params;
+use rusqlite::{OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -247,6 +247,11 @@ pub fn verdict_of(ended: &Ended, timed_out: bool, limit: SignedDuration) -> Judg
     }
 }
 
+enum PassedBefore {
+    Step(i64),
+    SessionRun(i64),
+}
+
 enum NotBuilt {
     Failed(Findings),
     NoVerdict { build: String, why: String },
@@ -309,6 +314,8 @@ pub(crate) struct CheckRecord {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) reused_from: Option<i64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) reused_session_run: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) output_tail: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) diffed_from: Option<String>,
@@ -331,6 +338,7 @@ impl CheckRecord {
             judged,
             job: None,
             reused_from: None,
+            reused_session_run: None,
             output_tail: None,
             diffed_from: None,
             key,
@@ -583,25 +591,9 @@ impl Cx<'_> {
                     self.log_check(&check.name, &record, 0);
                     return Ok(record);
                 }
-                if let Some(effect) = self.passed_before(check, candidate)? {
-                    tracing::info!(
-                        name: "check.reused",
-                        unit = self.unit.id.0,
-                        attempt = self.attempt,
-                        check = check.name,
-                        commit = candidate.commit(),
-                        from_effect = effect,
-                        "check.reused"
-                    );
-                    return Ok(CheckRecord {
-                        reused_from: Some(effect),
-                        ..CheckRecord::of(
-                            check,
-                            self.tree_of(candidate.commit())?,
-                            Judged::Pass,
-                            None,
-                        )
-                    });
+                let tree = self.tree_of(candidate.commit())?;
+                if let Some(passed) = self.passed_before(check, candidate, &tree)? {
+                    return Ok(self.reused(check, candidate, tree, passed));
                 }
                 self.launch(
                     in_flight.seq,
@@ -677,7 +669,73 @@ impl Cx<'_> {
         ])
     }
 
-    fn passed_before(&self, check: &RunCheck, candidate: &Candidate) -> Result<Option<i64>, Error> {
+    fn reused(
+        &self,
+        check: &RunCheck,
+        candidate: &Candidate,
+        tree: String,
+        passed: PassedBefore,
+    ) -> CheckRecord {
+        let (from_effect, from_session_run) = match passed {
+            PassedBefore::Step(effect) => (Some(effect), None),
+            PassedBefore::SessionRun(job) => (None, Some(job)),
+        };
+        tracing::info!(
+            name: "check.reused",
+            unit = self.unit.id.0,
+            attempt = self.attempt,
+            check = check.name,
+            commit = candidate.commit(),
+            tree,
+            from_effect,
+            from_session_run,
+            "check.reused"
+        );
+        CheckRecord {
+            reused_from: from_effect,
+            reused_session_run: from_session_run,
+            ..CheckRecord::of(check, tree, Judged::Pass, None)
+        }
+    }
+
+    fn passed_before(
+        &self,
+        check: &RunCheck,
+        candidate: &Candidate,
+        tree: &str,
+    ) -> Result<Option<PassedBefore>, Error> {
+        if let Some(effect) = self.passed_on_commit(check, candidate)? {
+            return Ok(Some(PassedBefore::Step(effect)));
+        }
+        let command = serde_json::to_string(&check.command)?;
+        Ok(self
+            .store
+            .sql()?
+            .query_row(
+                "SELECT job FROM session_check_tree
+                 WHERE unit = ?1 AND check_name = ?2 AND command = ?3 AND passed_on = ?4
+                   AND time_limit_ms <= ?5
+                   AND (?6 IS NULL OR memory_max <= ?6)
+                 ORDER BY job LIMIT 1",
+                params![
+                    self.unit.id.0,
+                    check.name,
+                    command,
+                    tree,
+                    limit_ms(check.time_limit),
+                    memory_cap(check.memory_max)
+                ],
+                |row| row.get(0),
+            )
+            .optional()?
+            .map(PassedBefore::SessionRun))
+    }
+
+    fn passed_on_commit(
+        &self,
+        check: &RunCheck,
+        candidate: &Candidate,
+    ) -> Result<Option<i64>, Error> {
         let rows: Vec<(i64, String, String)> = self
             .store
             .sql()?
@@ -722,6 +780,14 @@ impl Cx<'_> {
     }
 }
 
+pub(crate) fn limit_ms(limit: SignedDuration) -> i64 {
+    i64::try_from(limit.as_millis()).unwrap_or(i64::MAX)
+}
+
+pub(crate) fn memory_cap(memory_max: Option<u64>) -> Option<i64> {
+    memory_max.and_then(|max| i64::try_from(max).ok())
+}
+
 pub fn outside_what_it_may_change(outside: &[&str]) -> String {
     format!(
         "changed files outside what this unit may change: {}. Undo those changes, or if the unit really needs them, say so with `submit --outcome needs` so it can be split",
@@ -738,6 +804,7 @@ fn judge_changes(may_change: &MayChange, changed: &[String]) -> CheckRecord {
             judged: Judged::Pass,
             job: None,
             reused_from: None,
+            reused_session_run: None,
             output_tail: None,
             diffed_from: None,
             outside: Vec::new(),
@@ -761,6 +828,7 @@ fn judge_changes(may_change: &MayChange, changed: &[String]) -> CheckRecord {
         },
         job: None,
         reused_from: None,
+        reused_session_run: None,
         output_tail: Some(listed),
         diffed_from: None,
         key: None,
