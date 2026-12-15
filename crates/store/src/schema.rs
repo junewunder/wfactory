@@ -2296,6 +2296,55 @@ mod tests {
     }
 
     #[test]
+    fn a_file_at_version_29_keeps_its_probes_and_gains_why_one_is_not_met_yet() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("state.db");
+        let old = Connection::open(&path).unwrap();
+        old.execute_batch(VERSION_1).unwrap();
+        for version in &super::AFTER_VERSION_1[..28] {
+            old.execute_batch(version).unwrap();
+        }
+        old.execute(
+            "INSERT INTO meta (key, value) VALUES (?1, ?2)",
+            params![STORE_ID_KEY, Uuid::from_u128(7).to_string()],
+        )
+        .unwrap();
+        old.execute_batch(
+            "INSERT INTO probe (name, arg, checked_at) VALUES ('pr', '3@abc', 5);
+             INSERT INTO probe (name, arg, checked_at, met_at, detail) VALUES ('pr', '4@def', 6, 6, 'merged');",
+        )
+        .unwrap();
+        drop(old);
+        let (conn, _) = open(&path, Uuid::from_u128(8)).unwrap();
+        let kept: Vec<(String, Option<String>)> = conn
+            .prepare("SELECT arg, why FROM probe ORDER BY id")
+            .unwrap()
+            .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap();
+        assert_eq!(
+            kept,
+            vec![(String::from("3@abc"), None), (String::from("4@def"), None)]
+        );
+        conn.execute(
+            "UPDATE probe SET checked_at = 7, why = 'no check has reported' WHERE id = 1",
+            [],
+        )
+        .unwrap();
+        for refused_sql in [
+            "UPDATE probe SET why = '' WHERE id = 1",
+            "UPDATE probe SET error = 'gh failed' WHERE id = 1",
+            "INSERT INTO probe (name, arg, checked_at, met_at, detail, why) VALUES ('pr', '5@a', 8, 8, 'merged', 'not yet')",
+        ] {
+            assert!(
+                refused(&conn, refused_sql).contains("CHECK"),
+                "{refused_sql}"
+            );
+        }
+    }
+
+    #[test]
     fn a_file_at_version_28_keeps_its_lane_waits_and_gains_a_wait_for_a_build_that_names_its_unit()
     {
         let dir = tempfile::tempdir().unwrap();

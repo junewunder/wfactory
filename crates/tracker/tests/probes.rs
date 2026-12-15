@@ -324,7 +324,7 @@ fn says_why_then_met(_: &str) -> Result<tracker::Probing, String> {
 }
 
 #[test]
-fn a_probe_that_says_why_it_is_not_met_keeps_the_why_until_it_is_met() {
+fn a_probe_that_says_why_it_is_not_met_shows_the_why_then_is_met() {
     let db = Db::new();
     let probes = vec![Probe::new("released", EVERY, says_why_then_met)];
     add(&db, "ship it", &[probe("released", "v2")]);

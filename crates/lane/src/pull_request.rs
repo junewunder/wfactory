@@ -367,25 +367,25 @@ pub fn ask_github(
     }
 }
 
-pub fn not_yet(viewed: &Viewed, number: u64, merges: Merges) -> String {
+fn not_yet(viewed: &Viewed, number: u64, merges: Merges) -> String {
     if merges == Merges::Owner {
-        return format!("pull request #{number} waits for the owner to merge or close it");
+        return format!("pull request #{number} is open and not merged yet");
     }
     if viewed.status_check_rollup.is_empty() {
         return format!(
             "no check has reported on pull request #{number}; the factory merges once one passes"
         );
     }
-    let running: Vec<String> = viewed
+    let not_passed: Vec<String> = viewed
         .status_check_rollup
         .iter()
         .filter(|check| check.standing() == Standing::Pending)
         .map(CheckState::named)
         .collect();
-    if !running.is_empty() {
+    if !not_passed.is_empty() {
         return format!(
-            "checks still running on pull request #{number}: {}; the factory merges once all pass",
-            running.join(", ")
+            "checks on pull request #{number} have not passed yet: {}; the factory merges once all pass",
+            not_passed.join(", ")
         );
     }
     format!(
@@ -537,7 +537,7 @@ impl Cx<'_> {
             (opened.redo.is_none() && opened.head != checked.commit()).then(|| opened.head.clone());
         loop {
             if findings.is_none()
-                && let Some(pushed) = ungated.take().filter(|pushed| *pushed == head)
+                && let Some(pushed) = ungated.take()
             {
                 match self.gate_pushed(workspace, &pushed, &pull_request.gate)? {
                     Ok(()) => {}

@@ -1286,7 +1286,7 @@ fn a_factory_merged_pull_request_no_check_reported_on_says_so_beside_its_wait() 
         .things[0]
         .to_string();
     assert!(
-        shown.contains("checks still running on pull request #1: test"),
+        shown.contains("checks on pull request #1 have not passed yet: test"),
         "{shown}"
     );
 }

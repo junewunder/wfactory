@@ -559,7 +559,7 @@ pub enum Probed {
     NotYetChecked,
     NotYet {
         checked_at: Timestamp,
-        #[serde(skip_serializing_if = "String::is_empty")]
+        #[serde(default, skip_serializing_if = "String::is_empty")]
         why: String,
     },
     CouldNotTell {

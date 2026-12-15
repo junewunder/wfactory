@@ -674,7 +674,11 @@ fn long_waits(conn: &Connection, after: Cursor, cursor: Cursor) -> Result<Vec<Ne
         .map(|(unit, title, at)| {
             let since = time("transition", "at", at)?;
             let long_at = since.saturating_add(LONG_WAIT).unwrap_or(since);
-            let going: Vec<String> = crate::waits::wait_of(conn, UnitId(unit), long_at)?
+            let waiting = crate::waits::wait_of(conn, UnitId(unit), long_at).unwrap_or_else(|error| {
+                tracing::warn!(name: "news.wait_unread", unit, why = %error, "news.wait_unread");
+                None
+            });
+            let going: Vec<String> = waiting
                 .map(|waiting| {
                     waiting
                         .things
