@@ -15,6 +15,7 @@ pub const ASSEMBLING_DIR: &str = "new";
 pub const LOCKS_DIR: &str = "locks";
 pub const SCRATCH_DIR: &str = "scratch";
 pub const WRITING_SUFFIX: &str = ".writing";
+pub const WAITING_SUFFIX: &str = ".waiting";
 pub const MANIFEST: &str = "manifest.json";
 pub const FILES_DIR: &str = "files";
 pub const DEFAULT_BUILDS_KEPT_UNUSED: SignedDuration = SignedDuration::from_hours(14 * 24);
@@ -95,6 +96,16 @@ impl Entries {
         self.root
             .join(LOCKS_DIR)
             .join(format!("{key}{WRITING_SUFFIX}"))
+    }
+
+    pub fn waiting_lock(&self, key: &str) -> PathBuf {
+        self.root
+            .join(LOCKS_DIR)
+            .join(format!("{key}{WAITING_SUFFIX}"))
+    }
+
+    pub fn hold_waiting(&self, key: &str) -> Result<Option<File>, Error> {
+        self.lock_file(&format!("{key}{WAITING_SUFFIX}"), Lock::Shared)
     }
 
     pub fn hold_writing(&self, key: &str, how: Lock) -> Result<Option<File>, Error> {

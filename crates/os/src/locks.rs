@@ -15,38 +15,14 @@ pub struct FlockHolders {
     pub waiting: Vec<u32>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct FileId {
-    pub major: u64,
-    pub minor: u64,
-    pub inode: u64,
+fn names_inode(field: &str, inode: u64) -> bool {
+    field
+        .rsplit(':')
+        .next()
+        .is_some_and(|last| last.parse::<u64>() == Ok(inode))
 }
 
-impl FileId {
-    pub fn of(path: &Path) -> std::io::Result<FileId> {
-        let meta = std::fs::metadata(path)?;
-        let dev = meta.dev();
-        Ok(FileId {
-            major: ((dev >> 32) & 0xffff_f000) | ((dev >> 8) & 0x0000_0fff),
-            minor: ((dev >> 12) & 0xffff_ff00) | (dev & 0x0000_00ff),
-            inode: meta.ino(),
-        })
-    }
-
-    fn named_by(self, field: &str) -> bool {
-        let mut parts = field.split(':');
-        let (Some(major), Some(minor), Some(inode), None) =
-            (parts.next(), parts.next(), parts.next(), parts.next())
-        else {
-            return false;
-        };
-        u64::from_str_radix(major, 16) == Ok(self.major)
-            && u64::from_str_radix(minor, 16) == Ok(self.minor)
-            && inode.parse::<u64>() == Ok(self.inode)
-    }
-}
-
-pub fn parse_flock_holders(locks: &str, file: FileId) -> FlockHolders {
+pub fn parse_flock_holders(locks: &str, inode: u64) -> FlockHolders {
     let mut holders = FlockHolders::default();
     for line in locks.lines() {
         let mut words = line.split_whitespace().skip(1).peekable();
@@ -55,7 +31,7 @@ pub fn parse_flock_holders(locks: &str, file: FileId) -> FlockHolders {
         let [kind, _advisory, _mode, pid, id, ..] = words[..] else {
             continue;
         };
-        if kind != "FLOCK" || !file.named_by(id) {
+        if kind != "FLOCK" || !names_inode(id, inode) {
             continue;
         }
         let Ok(pid) = pid.parse::<u32>() else {
@@ -74,11 +50,22 @@ pub fn parse_flock_holders(locks: &str, file: FileId) -> FlockHolders {
 }
 
 pub fn read_flock_holders(path: &Path) -> std::io::Result<FlockHolders> {
-    let file = FileId::of(path)?;
-    Ok(parse_flock_holders(
-        &std::fs::read_to_string(PROC_LOCKS)?,
-        file,
-    ))
+    let inode = std::fs::metadata(path)?.ino();
+    let path = std::fs::canonicalize(path)?;
+    let found = parse_flock_holders(&std::fs::read_to_string(PROC_LOCKS)?, inode);
+    let opened = |pid: &u32| has_open(*pid, &path);
+    Ok(FlockHolders {
+        holding: found.holding.into_iter().filter(opened).collect(),
+        waiting: found.waiting.into_iter().filter(opened).collect(),
+    })
+}
+
+fn has_open(pid: u32, path: &Path) -> bool {
+    let Ok(fds) = std::fs::read_dir(format!("/proc/{pid}/fd")) else {
+        return true;
+    };
+    fds.filter_map(Result::ok)
+        .any(|fd| std::fs::read_link(fd.path()).is_ok_and(|target| target == path))
 }
 
 pub fn parse_job_of_cgroup(cgroup: &str) -> Option<JobName> {
@@ -95,27 +82,23 @@ pub fn read_job_of_process(pid: u32) -> Option<JobName> {
 
 #[cfg(test)]
 mod tests {
-    use super::{FileId, FlockHolders, parse_flock_holders, parse_job_of_cgroup};
+    use super::{FlockHolders, parse_flock_holders, parse_job_of_cgroup};
 
     #[test]
-    fn a_flocks_holders_and_waiters_are_read_from_the_lines_naming_its_device_and_inode() {
+    fn a_flocks_holders_and_waiters_are_read_from_the_lines_naming_its_inode_on_any_device() {
         let locks = "1: FLOCK  ADVISORY  WRITE 4242 fd:01:917 0 EOF
 1: -> FLOCK  ADVISORY  READ  5151 fd:01:917 0 EOF
 1: -> FLOCK  ADVISORY  WRITE 6262 fd:01:917 0 EOF
 2: POSIX  ADVISORY  WRITE 7373 fd:01:917 0 EOF
 3: FLOCK  ADVISORY  WRITE 8484 fd:01:918 0 EOF
 4: OFDLCK ADVISORY  READ  -1 fd:01:917 0 EOF
-5: FLOCK  ADVISORY  WRITE 9595 08:02:917 0 EOF
+5: FLOCK  ADVISORY  WRITE 9595 00:26:917 0 EOF
+6: FLOCK  ADVISORY  WRITE 1111 00:26:9170 0 EOF
 ";
-        let file = FileId {
-            major: 0xfd,
-            minor: 1,
-            inode: 917,
-        };
         assert_eq!(
-            parse_flock_holders(locks, file),
+            parse_flock_holders(locks, 917),
             FlockHolders {
-                holding: vec![4242],
+                holding: vec![4242, 9595],
                 waiting: vec![5151, 6262],
             }
         );

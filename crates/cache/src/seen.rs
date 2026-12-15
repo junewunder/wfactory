@@ -64,18 +64,22 @@ fn same_input(left: &Input, right: &Input) -> bool {
 
 fn changed_inputs(was: &[Input], now: &[Input]) -> Vec<Changed> {
     let mut left: Vec<&Input> = was.iter().collect();
-    let mut changed = Vec::new();
+    let mut unmatched: Vec<&Input> = Vec::new();
     for input in now {
-        match left.iter().position(|old| same_input(old, input)) {
+        match left.iter().position(|old| *old == input) {
             Some(at) => {
-                let old = left.remove(at);
-                if old.digest != input.digest {
-                    changed.push(Changed::Differs {
-                        was: old.clone(),
-                        now: input.clone(),
-                    });
-                }
+                left.remove(at);
             }
+            None => unmatched.push(input),
+        }
+    }
+    let mut changed = Vec::new();
+    for input in unmatched {
+        match left.iter().position(|old| same_input(old, input)) {
+            Some(at) => changed.push(Changed::Differs {
+                was: left.remove(at).clone(),
+                now: input.clone(),
+            }),
             None => changed.push(Changed::Added { now: input.clone() }),
         }
     }

@@ -93,7 +93,7 @@ impl Cache {
             if let Some(claim) = self.claim_as(key, Lock::Exclusive)? {
                 return Ok(self.entry_from(claim));
             }
-            std::thread::sleep(STEP_POLL);
+            self.wait_on_a_step(key.hex())?;
         }
     }
 
@@ -173,11 +173,17 @@ impl Cache {
                     }
                 }
                 Some((State::Building, Some(Builder::Step(_)))) => {
-                    std::thread::sleep(STEP_POLL);
+                    self.wait_on_a_step(key)?;
                 }
                 _ => return Ok(None),
             }
         }
+    }
+
+    fn wait_on_a_step(&self, key: &str) -> Result<(), Error> {
+        let _seen = self.entries.hold_waiting(key)?;
+        std::thread::sleep(STEP_POLL);
+        Ok(())
     }
 
     fn claim_as(&mut self, key: &Key, how: Lock) -> Result<Option<Claim>, Error> {

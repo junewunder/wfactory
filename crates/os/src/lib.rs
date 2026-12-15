@@ -33,7 +33,7 @@ pub use crate::fence::{
     hidden_by_every_fence,
 };
 pub use crate::locks::{
-    FileId, FlockHolders, PROC_LOCKS, parse_flock_holders, parse_job_of_cgroup, read_flock_holders,
+    FlockHolders, PROC_LOCKS, parse_flock_holders, parse_job_of_cgroup, read_flock_holders,
     read_job_of_process,
 };
 pub use crate::memory::{AVAILABLE_FIELD, MEMINFO, Memory, parse_meminfo};

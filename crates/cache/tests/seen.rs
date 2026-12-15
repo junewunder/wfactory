@@ -86,3 +86,55 @@ fn why_names_each_input_that_differs_from_the_last_entry_of_the_name_and_those_a
         Trust::PartlyStated
     );
 }
+
+#[test]
+fn why_pairs_an_unchanged_dependency_with_itself_even_among_dependencies_of_one_name() {
+    let state = state_dir();
+    let mut cache = Cache::open(state.path()).unwrap();
+    let node = |cache: &Cache, value: &str| {
+        cache
+            .key("node")
+            .unwrap()
+            .value("v", value)
+            .build()
+            .unwrap()
+    };
+    let (a, b, c) = (node(&cache, "a"), node(&cache, "b"), node(&cache, "c"));
+    let first = cache
+        .key("walk")
+        .unwrap()
+        .depends_on(&a)
+        .depends_on(&b)
+        .build()
+        .unwrap();
+    let work = tempfile::tempdir().unwrap();
+    let Entry::Miss(writer) = cache.entry(&first).unwrap() else {
+        panic!("a miss");
+    };
+    writer.commit(work.path()).unwrap();
+    let second = cache
+        .key("walk")
+        .unwrap()
+        .depends_on(&b)
+        .depends_on(&c)
+        .build()
+        .unwrap();
+    let Entry::Miss(_writer) = cache.entry(&second).unwrap() else {
+        panic!("a miss");
+    };
+    let store = Store::open(
+        &state.path().join(cache::STATE_DATABASE),
+        Uuid::from_u128(2),
+    )
+    .unwrap();
+    let why = cache::why(store.sql().unwrap(), "walk").unwrap().unwrap();
+    let pairs: Vec<(String, String)> = why
+        .changed
+        .iter()
+        .map(|changed| match changed {
+            Changed::Differs { was, now } => (was.digest.clone(), now.digest.clone()),
+            other => panic!("{other:?}"),
+        })
+        .collect();
+    assert_eq!(pairs, [(a.hex().to_owned(), c.hex().to_owned())]);
+}

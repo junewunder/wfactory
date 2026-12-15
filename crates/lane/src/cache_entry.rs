@@ -1,4 +1,4 @@
-use cache::{Builder, Cache, Entry, Key};
+use cache::{Builder, Cache, Claim, Entry, Key};
 
 use crate::build::Waiting;
 use crate::{Cx, ROOM_LOG_EVERY, Stop, WrittenBy};
@@ -9,18 +9,24 @@ impl Cx<'_> {
     }
 
     pub fn cache_entry<'c>(&mut self, cache: &'c mut Cache, key: &Key) -> Result<Entry<'c>, Stop> {
+        let mut waiting = Waiting::default();
+        let claimed = self.wait_for_key(cache, key, &mut waiting);
+        self.end_build_wait(&mut waiting);
+        Ok(cache.entry_from(claimed?))
+    }
+
+    fn wait_for_key(
+        &mut self,
+        cache: &mut Cache,
+        key: &Key,
+        waiting: &mut Waiting,
+    ) -> Result<Claim, Stop> {
         let mut since = None;
         let mut logged: Option<jiff::Timestamp> = None;
-        let mut waiting = Waiting::default();
-        let mut described = false;
+        let mut described: Option<Option<Builder>> = None;
         let claim = loop {
-            match cache.try_claim(key) {
-                Ok(Some(claim)) => break claim,
-                Ok(None) => {}
-                Err(error) => {
-                    self.end_build_wait(&mut waiting);
-                    return Err(error.into());
-                }
+            if let Some(claim) = cache.try_claim(key)? {
+                break claim;
             }
             let now = self.clock.now();
             let started = *since.get_or_insert(now);
@@ -36,21 +42,22 @@ impl Cx<'_> {
                 );
                 logged = Some(now);
             }
-            if !described {
-                described = true;
-                let by = self.writer_of(key)?;
-                self.record_build_wait(&mut waiting, || {
+            let builder =
+                cache::entry_of(self.store.sql()?, key.hex())?.and_then(|row| row.builder);
+            if described.as_ref() != Some(&builder) {
+                self.end_build_wait(waiting);
+                let by = self.writer_of(key, builder.as_ref())?;
+                self.record_build_wait(waiting, || {
                     waits_for_cache_entry(key.name(), key.hex(), by)
                 });
+                described = Some(builder);
             }
             if self.recalling() {
-                self.end_build_wait(&mut waiting);
                 return Err(Stop::Recalled);
             }
             self.keep_lease(now)?;
             self.clock.sleep(self.settings.poll);
         };
-        self.end_build_wait(&mut waiting);
         if let Some(started) = since {
             tracing::info!(
                 name: "cache.waited",
@@ -62,19 +69,22 @@ impl Cx<'_> {
                 "cache.waited"
             );
         }
-        Ok(cache.entry_from(claim))
+        Ok(claim)
     }
 
-    fn writer_of(&mut self, key: &Key) -> Result<Option<WrittenBy>, Stop> {
-        let row = cache::entry_of(self.store.sql()?, key.hex())?;
-        Ok(match row.and_then(|row| row.builder) {
+    fn writer_of(
+        &mut self,
+        key: &Key,
+        builder: Option<&Builder>,
+    ) -> Result<Option<WrittenBy>, Stop> {
+        Ok(match builder {
             Some(Builder::Process(writer)) => Some(WrittenBy::Process(writer.pid)),
             Some(Builder::Step(step)) => crate::build::step_writing(
                 self.store,
                 self.os,
                 self.state_dir,
                 key.hex(),
-                step,
+                *step,
                 self.clock.now(),
             )?,
             None => None,

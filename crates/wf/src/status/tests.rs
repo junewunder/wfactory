@@ -593,6 +593,9 @@ fn status_shows_a_key_a_process_writes_the_processes_waiting_on_it_and_a_key_who
     )
     .unwrap();
     change.commit().unwrap();
+    let polling = cache::Entries::of(&state_dir)
+        .hold_waiting(gone.hex())
+        .unwrap();
     let waiting_dir = state_dir.clone();
     let waiting_key = key.clone();
     let waiter = std::thread::spawn(move || {
@@ -603,7 +606,10 @@ fn status_shows_a_key_a_process_writes_the_processes_waiting_on_it_and_a_key_who
     let mut keys = Vec::new();
     for _ in 0..200 {
         keys = super::keys_written(&mut store, &os::Scripted::new(), &state_dir, at(2)).unwrap();
-        if keys.iter().any(|line| !line.waiting.is_empty()) {
+        if keys
+            .iter()
+            .any(|line| line.key == key.hex() && !line.waiting.is_empty())
+        {
             break;
         }
         std::thread::sleep(std::time::Duration::from_millis(10));
@@ -618,6 +624,15 @@ fn status_shows_a_key_a_process_writes_the_processes_waiting_on_it_and_a_key_who
     assert_eq!(written.waiting[0].pid, me);
     let left = keys.iter().find(|line| line.key == gone.hex()).unwrap();
     assert!(left.by.contains("ended without committing"), "{}", left.by);
+    assert_eq!(
+        left.waiting
+            .iter()
+            .map(|waiting| waiting.pid)
+            .collect::<Vec<_>>(),
+        [me],
+        "a process polling on a key holds its waiting lock, so status names it"
+    );
+    drop(polling);
     let text = written.line();
     assert!(
         text.contains(&format!(

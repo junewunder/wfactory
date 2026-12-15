@@ -431,8 +431,7 @@ pub fn step_writing(
     Ok(
         match builder_of(store, os, state_dir, key, &Builder::Step(step), now)? {
             BuilderIs::Working(job) => Some(WrittenBy::of_step(job.as_ref())),
-            BuilderIs::Ended { job, .. } => Some(WrittenBy::Job(job.id)),
-            BuilderIs::Writing { .. } | BuilderIs::Lost => None,
+            BuilderIs::Ended { .. } | BuilderIs::Writing { .. } | BuilderIs::Lost => None,
         },
     )
 }

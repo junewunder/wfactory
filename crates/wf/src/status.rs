@@ -664,17 +664,13 @@ pub fn keys_written(
     let mut lines = Vec::new();
     for row in cache::entries_in(store.sql()?, Some(machines::entry::State::Building))? {
         let since = cache::last_claimed_at(store.sql()?, &row.key)?;
-        let lock = entries.writing_lock(&row.key);
-        let holders = match os::read_flock_holders(&lock) {
-            Ok(holders) => holders,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                os::FlockHolders::default()
+        let holders = flock_holders(&entries.writing_lock(&row.key), &row.key);
+        let mut waiting_pids = holders.waiting.clone();
+        for pid in flock_holders(&entries.waiting_lock(&row.key), &row.key).holding {
+            if !waiting_pids.contains(&pid) {
+                waiting_pids.push(pid);
             }
-            Err(error) => {
-                tracing::warn!(name: "status.locks_unread", key = row.key, why = %error, "status.locks_unread");
-                os::FlockHolders::default()
-            }
-        };
+        }
         let (by, job) = match &row.builder {
             Some(cache::Builder::Process(writer)) if holders.holding.contains(&writer.pid) => {
                 let job = job_of_process(store, os, writer.pid)?;
@@ -705,7 +701,7 @@ pub fn keys_written(
             None => continue,
         };
         let mut waiting = Vec::new();
-        for pid in holders.waiting {
+        for pid in waiting_pids {
             waiting.push(WaitingProcess {
                 pid,
                 job: job_of_process(store, os, pid)?,
@@ -721,6 +717,17 @@ pub fn keys_written(
         });
     }
     Ok(lines)
+}
+
+fn flock_holders(lock: &std::path::Path, key: &str) -> os::FlockHolders {
+    match os::read_flock_holders(lock) {
+        Ok(holders) => holders,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => os::FlockHolders::default(),
+        Err(error) => {
+            tracing::warn!(name: "status.locks_unread", key, lock = %lock.display(), why = %error, "status.locks_unread");
+            os::FlockHolders::default()
+        }
+    }
 }
 
 fn job_of_process(store: &mut Store, os: &dyn Os, pid: u32) -> anyhow::Result<Option<i64>> {
