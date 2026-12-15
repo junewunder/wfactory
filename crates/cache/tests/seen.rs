@@ -138,3 +138,54 @@ fn why_pairs_an_unchanged_dependency_with_itself_even_among_dependencies_of_one_
         .collect();
     assert_eq!(pairs, [(a.hex().to_owned(), c.hex().to_owned())]);
 }
+
+#[test]
+fn why_does_not_report_one_entry_copied_to_two_places_as_a_change() {
+    let state = state_dir();
+    let work = tempfile::tempdir().unwrap();
+    let mut cache = Cache::open(state.path()).unwrap();
+    let dep = cache.key("dep").unwrap().value("v", "1").build().unwrap();
+    let (here, there) = (work.path().join("here"), work.path().join("there"));
+    for copy in [&here, &there] {
+        std::fs::create_dir_all(copy).unwrap();
+        cache
+            .get_or_build(&dep, copy, |_, out| {
+                std::fs::write(out.join("made"), "dep").map_err(|_| cache::Error::UnnamedKey)
+            })
+            .unwrap();
+    }
+    let out = work.path().join("out");
+    std::fs::create_dir_all(&out).unwrap();
+    let first = cache
+        .key("walk")
+        .unwrap()
+        .depends_on_copy(&here)
+        .value("toolchain", "1.90")
+        .build()
+        .unwrap();
+    let Entry::Miss(writer) = cache.entry(&first).unwrap() else {
+        panic!("a miss");
+    };
+    writer.commit(&out).unwrap();
+    let second = cache
+        .key("walk")
+        .unwrap()
+        .depends_on_copy(&there)
+        .value("toolchain", "1.91")
+        .build()
+        .unwrap();
+    let Entry::Miss(_writer) = cache.entry(&second).unwrap() else {
+        panic!("a miss");
+    };
+    let store = Store::open(
+        &state.path().join(cache::STATE_DATABASE),
+        Uuid::from_u128(2),
+    )
+    .unwrap();
+    let why = cache::why(store.sql().unwrap(), "walk").unwrap().unwrap();
+    assert!(
+        matches!(&why.changed[..], [Changed::Differs { now, .. }] if now.kind == InputKind::Value),
+        "{:?}",
+        why.changed
+    );
+}

@@ -66,7 +66,10 @@ fn changed_inputs(was: &[Input], now: &[Input]) -> Vec<Changed> {
     let mut left: Vec<&Input> = was.iter().collect();
     let mut unmatched: Vec<&Input> = Vec::new();
     for input in now {
-        match left.iter().position(|old| *old == input) {
+        match left
+            .iter()
+            .position(|old| same_input(old, input) && old.digest == input.digest)
+        {
             Some(at) => {
                 left.remove(at);
             }

@@ -23,7 +23,7 @@ impl Cx<'_> {
     ) -> Result<Claim, Stop> {
         let mut since = None;
         let mut logged: Option<jiff::Timestamp> = None;
-        let mut described: Option<Option<Builder>> = None;
+        let mut described: Option<Option<WrittenBy>> = None;
         let claim = loop {
             if let Some(claim) = cache.try_claim(key)? {
                 break claim;
@@ -44,13 +44,13 @@ impl Cx<'_> {
             }
             let builder =
                 cache::entry_of(self.store.sql()?, key.hex())?.and_then(|row| row.builder);
-            if described.as_ref() != Some(&builder) {
+            let by = self.writer_of(key, builder.as_ref())?;
+            if described != Some(by) {
                 self.end_build_wait(waiting);
-                let by = self.writer_of(key, builder.as_ref())?;
                 self.record_build_wait(waiting, || {
                     waits_for_cache_entry(key.name(), key.hex(), by)
                 });
-                described = Some(builder);
+                described = Some(by);
             }
             if self.recalling() {
                 return Err(Stop::Recalled);

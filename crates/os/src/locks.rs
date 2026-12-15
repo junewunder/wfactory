@@ -62,7 +62,7 @@ pub fn read_flock_holders(path: &Path) -> std::io::Result<FlockHolders> {
 
 fn has_open(pid: u32, path: &Path) -> bool {
     let Ok(fds) = std::fs::read_dir(format!("/proc/{pid}/fd")) else {
-        return true;
+        return false;
     };
     fds.filter_map(Result::ok)
         .any(|fd| std::fs::read_link(fd.path()).is_ok_and(|target| target == path))
