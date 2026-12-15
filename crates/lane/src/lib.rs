@@ -78,7 +78,8 @@ pub use crate::clock::{Clock, OnSleep, Stopwatch, VirtualClock};
 pub use crate::command::{HowItRan, Ran, Run};
 pub use crate::entries::{
     ASSEMBLING_DIR, BUILDS_DIR, DEFAULT_BUILDS_KEPT_UNUSED, ENTRIES_DIR, Entries, EntryRow,
-    FILES_DIR, KeptFile, LOCKS_DIR, MANIFEST, Manifest, Pruned, SCRATCH_DIR, Taken, take_entry,
+    FILES_DIR, KeptFile, LOCKS_DIR, MANIFEST, Manifest, Placing, Pruned, SCRATCH_DIR, Taken,
+    take_entry,
 };
 pub use crate::error::Error;
 pub use crate::fence::{

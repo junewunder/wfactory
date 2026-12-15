@@ -15,9 +15,9 @@ pub use crate::cache::{
 pub use crate::error::Error;
 pub use crate::files::{
     ASSEMBLING_DIR, BUILDS_DIR, DEFAULT_BUILDS_KEPT_UNUSED, ENTRIES_DIR, Entries, FILES_DIR, Holds,
-    KeptFile, LOCKS_DIR, Lock, MANIFEST, Manifest, Paths, PlacedFile, SCRATCH_DIR, Selects, Taken,
-    WAITING_SUFFIX, WRITING_SUFFIX, kept_in, kept_path_taken, nothing_matched, take_entries,
-    take_entries_resuming, take_entry,
+    KeptFile, LOCKS_DIR, Lock, MANIFEST, Manifest, Paths, PlacedFile, Placing, SCRATCH_DIR,
+    Selects, Taken, WAITING_SUFFIX, WRITING_SUFFIX, kept_in, kept_path_taken, nothing_matched,
+    take_entries, take_entries_resuming, take_entry,
 };
 pub use crate::key::{CACHE_KEY_ENCODING, COPIED_KEY_FILE, Key, KeyBuilder, content_of};
 pub use crate::prune::{Pruned, prune};

@@ -27,6 +27,7 @@ wf restricts only what a promise needs. Everything it promises nothing about is 
 - A crash loses nothing: programs replay from the journal, and a work tree is committed to its unit's branch before it is removed.
 - A command started as a job waits for the machine's memory and slots, counted across every factory on the machine.
 - Every state change is logged by the one function that makes it, and so is every tool call of a lane's session.
+- A cache entry is what one writer committed under a key wf hashed from the inputs the factory's code declared, and it never changes. It promises nothing about an input left undeclared; only a fenced check or build, which wf starts itself, reads nothing else.
 
 ## When a harness is worth it
 
@@ -57,6 +58,7 @@ The harness serves sessions before it runs any. Steps 1 and 2 need no lanes and 
    - something every session of a kind reads first → `cx.gather` and `Ask::read_first`;
    - a command that judges work → a `RunCheck`, in the program's gate and in `Ask::may_run`;
    - a heavy command → a `Run`, in `Ask::may_start` for a lane's session and `Factory::owner_job` for an owner's;
+   - a slow command whose result depends only on its inputs → the cache: the factory's code keeps its result with `wf::Cache` (`<factory> cache --help`, and `examples/cache-factory`);
    - a rule sessions keep rediscovering → a check, or a line of `Factory::ground_rules` when no check can hold it. Every session pays for ground rules, so keep them few.
 
    Done when a new session in the repo lists the tools, and each mined item has a home or a written reason for having none.
@@ -73,7 +75,7 @@ The harness serves sessions before it runs any. Steps 1 and 2 need no lanes and 
 - wf fills memory, not cores. After a fan-out has run past its settle time, read `<factory> job room`: idle cores with nothing waiting mean wider or more jobs are yours to start.
 - Let wf wait: `<factory> job start --wait 8h` starts each job as soon as it has room. Never write a loop around `start`, or a default need for one.
 - A job refused or waiting while memory is available is a fault to fix then, not a status to report.
-- Work every job repeats is one job of its own, whose result the others read.
+- Work every job repeats is one job of its own, whose result the others read. When that result depends only on its inputs, keep it in the cache (`<factory> cache --help`), so the next run copies it.
 - wf counts one machine.
 
 ## Where an owner's session gets less

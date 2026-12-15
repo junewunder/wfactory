@@ -553,3 +553,36 @@ fn a_copy_whose_marker_is_not_a_key_is_refused_and_a_copy_changed_before_commit_
             .exists()
     );
 }
+
+#[test]
+fn a_hit_copied_over_an_older_copy_replaces_the_files_it_holds_and_leaves_the_rest() {
+    let world = World::new();
+    let mut cache = world.cache();
+    let key = cache
+        .key("summary")
+        .unwrap()
+        .value("v", "2")
+        .build()
+        .unwrap();
+    let out = world.path("out");
+    std::fs::create_dir_all(&out).unwrap();
+    std::fs::write(out.join("summary"), "from version 2").unwrap();
+    let Entry::Miss(writer) = cache.entry(&key).unwrap() else {
+        panic!("a miss");
+    };
+    writer.commit(&out).unwrap();
+    std::fs::write(out.join("summary"), "an older copy").unwrap();
+    std::fs::write(out.join("notes"), "the caller's own").unwrap();
+    let Entry::Hit(hit) = cache.entry(&key).unwrap() else {
+        panic!("a hit");
+    };
+    assert_eq!(hit.copy_to(&out).unwrap(), ["summary"]);
+    assert_eq!(
+        std::fs::read_to_string(out.join("summary")).unwrap(),
+        "from version 2"
+    );
+    assert_eq!(
+        std::fs::read_to_string(out.join("notes")).unwrap(),
+        "the caller's own"
+    );
+}

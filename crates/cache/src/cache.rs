@@ -7,7 +7,7 @@ use machines::entry::State;
 use store::Store;
 
 use crate::Error;
-use crate::files::{Entries, Lock, Selects, Taken, take_entry};
+use crate::files::{Entries, Lock, Placing, Selects, Taken, take_entry};
 use crate::key::{COPIED_KEY_FILE, Key, KeyBuilder, is_key};
 use crate::row::{Builder, EntryChange, ProcessWriter, change_entry, entry_of, record_inputs};
 
@@ -301,6 +301,7 @@ impl Hit<'_> {
             self.cache.entries.state_dir(),
             &self.key,
             out,
+            Placing::Replacing,
             now(),
         )? {
             Taken::Files(files) => files,

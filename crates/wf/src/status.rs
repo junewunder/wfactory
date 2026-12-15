@@ -252,6 +252,8 @@ pub struct Status {
     pub owner_sessions: Vec<OwnersLine>,
     pub waits: Waits,
     pub landed: Option<LandedSince>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub worth_caching: Vec<RepeatedCommand>,
     pub counts: BTreeMap<String, u32>,
 }
 
@@ -477,6 +479,15 @@ impl Render for Status {
                 if lanes.len() == 1 { "claims" } else { "claim" },
                 clock_time(until)
             ));
+        }
+        if !self.worth_caching.is_empty() {
+            text.push_str(
+                "worth caching, if a result depends only on its inputs (cache --help):\n",
+            );
+            for repeated in &self.worth_caching {
+                text.push_str(&repeated.line());
+                text.push('\n');
+            }
         }
         if let Some(landed) = &self.landed {
             text.push_str(&format!(
@@ -837,8 +848,73 @@ pub fn status(
         owner_sessions,
         waits,
         landed,
+        worth_caching: worth_caching(store, os, now)?,
         counts,
     })
+}
+
+pub const REPEATS_WORTH_CACHING: usize = 3;
+pub const LONG_RUN: SignedDuration = SignedDuration::from_mins(1);
+pub const REPEATS_LOOKED_AT: SignedDuration = SignedDuration::from_hours(24);
+
+#[derive(Debug, Serialize)]
+pub struct RepeatedCommand {
+    pub command: Vec<String>,
+    pub dir: std::path::PathBuf,
+    pub runs: usize,
+    pub median: SignedDuration,
+}
+
+impl RepeatedCommand {
+    fn line(&self) -> String {
+        format!(
+            "  `{}` in {} ran {} times in the last day, {} at the median",
+            self.command.join(" "),
+            self.dir.display(),
+            self.runs,
+            whole_minutes(self.median)
+        )
+    }
+}
+
+fn whole_minutes(ran: SignedDuration) -> String {
+    match ran.as_mins() {
+        1 => String::from("1 minute"),
+        minutes => format!("{minutes} minutes"),
+    }
+}
+
+fn worth_caching(
+    store: &mut Store,
+    os: &dyn Os,
+    now: Timestamp,
+) -> anyhow::Result<Vec<RepeatedCommand>> {
+    let mut runs: BTreeMap<(Vec<String>, std::path::PathBuf), Vec<SignedDuration>> =
+        BTreeMap::new();
+    for job in jobs::Jobs::new(store, os).launched_since(now - REPEATS_LOOKED_AT)? {
+        let Some(ended) = job.ended_at else {
+            continue;
+        };
+        if job.spec.sandbox.is_some() {
+            continue;
+        }
+        runs.entry((job.spec.command, job.spec.dir))
+            .or_default()
+            .push(ended.duration_since(job.launched_at));
+    }
+    Ok(runs
+        .into_iter()
+        .filter_map(|((command, dir), mut ran)| {
+            ran.sort();
+            let median = ran[ran.len() / 2];
+            (ran.len() >= REPEATS_WORTH_CACHING && median >= LONG_RUN).then_some(RepeatedCommand {
+                command,
+                dir,
+                runs: ran.len(),
+                median,
+            })
+        })
+        .collect())
 }
 
 #[derive(Default)]
