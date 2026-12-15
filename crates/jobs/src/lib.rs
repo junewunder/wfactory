@@ -874,7 +874,8 @@ impl RunMinutes {
         let followed_to_end = kept
             .last()
             .is_some_and(|(minute, _)| *minute >= ended.saturating_sub(1));
-        if !(followed_from_launch && followed_to_end) {
+        let every_minute = kept.windows(2).all(|pair| pair[1].0 == pair[0].0 + 1);
+        if !(followed_from_launch && followed_to_end && every_minute) {
             return Ok(Vec::new());
         }
         Ok(kept

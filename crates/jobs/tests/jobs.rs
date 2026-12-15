@@ -1186,7 +1186,7 @@ fn following_minute_by_minute(jobs: &mut Jobs<'_>, fixture: &Fixture, job: &Job,
 }
 
 fn a_build_then_a_long_test() -> Vec<u64> {
-    let mut mib = vec![2745, 3686, 1786, 232];
+    let mut mib = vec![2745, 2752, 1786, 232];
     mib.extend([180; 17]);
     mib.extend([99; 24]);
     mib
@@ -1203,7 +1203,7 @@ fn a_running_job_past_its_settle_time_holds_what_its_commands_earlier_runs_used_
     following_minute_by_minute(&mut jobs, &fixture, &earlier, &a_build_then_a_long_test());
     fixture
         .os
-        .set(&earlier.name, peaked(3686 * MIB, 44 * 60 + 30));
+        .set(&earlier.name, peaked(2818 * MIB, 44 * 60 + 30));
     jobs.observe(earlier.id, at(44 * 60 + 30)).unwrap();
 
     let launched = 50 * 60;
@@ -1221,7 +1221,7 @@ fn a_running_job_past_its_settle_time_holds_what_its_commands_earlier_runs_used_
         .memory_earlier_curve
         .clone()
         .unwrap();
-    assert_eq!(curve.peak(), 3686 * MIB);
+    assert_eq!(curve.peak(), 2752 * MIB);
     for (job, (in_use, peak)) in checks.iter().zip([(200, 2818), (100, 442), (60, 118)]) {
         fixture.os.set(&job.name, running_using(None));
         fixture.os.set_held(
@@ -1242,7 +1242,11 @@ fn a_running_job_past_its_settle_time_holds_what_its_commands_earlier_runs_used_
     let settling = jobs.room(at(launched + 60)).unwrap();
     assert_eq!(
         bases(&settling),
-        ["earlier runs of its command peaked at 3.5 GiB"; 3]
+        [
+            "it has peaked at 2.7 GiB",
+            "earlier runs of its command peaked at 2.7 GiB",
+            "earlier runs of its command peaked at 2.7 GiB",
+        ]
     );
 
     let just_settled = jobs.room(at(launched + 2 * 60)).unwrap();
@@ -1334,6 +1338,19 @@ fn a_running_job_whose_commands_earlier_runs_were_not_followed_from_launch_to_en
         .os
         .set(&followed_late.name, peaked(3 * GIB, 1200 + 6 * 60));
     jobs.observe(followed_late.id, at(1200 + 6 * 60)).unwrap();
+    let followed_with_a_gap = jobs.launch(&fixture.needing(4), "lane", at(2400)).unwrap();
+    fixture
+        .os
+        .set(&followed_with_a_gap.name, running_using(Some(100)));
+    jobs.observe(followed_with_a_gap.id, at(2400 + 1)).unwrap();
+    jobs.observe(followed_with_a_gap.id, at(2400 + 6 * 60))
+        .unwrap();
+    fixture.os.set(
+        &followed_with_a_gap.name,
+        peaked(3 * GIB, 2400 + 6 * 60 + 1),
+    );
+    jobs.observe(followed_with_a_gap.id, at(2400 + 6 * 60 + 1))
+        .unwrap();
 
     let launched = 3600;
     let job = jobs
@@ -1356,7 +1373,7 @@ fn a_running_job_whose_commands_earlier_runs_were_not_followed_from_launch_to_en
     let settled = jobs.room(at(launched + 10 * 60)).unwrap();
     assert_eq!(
         settled.promised[0].expected.basis.to_string(),
-        "it has peaked at 442 MiB, and no earlier run of its command was followed from launch to end, so none kept its memory per minute"
+        "it has peaked at 442 MiB, and came with no record of when its command's earlier runs used memory, which wf keeps only for runs followed from launch to end"
     );
     assert_eq!(settled.promised[0].held_back, 342 * MIB);
 }

@@ -8,8 +8,6 @@ use machines::job::State;
 use os::{JobName, Memory, Promised, Sandbox};
 use serde::{Deserialize, Serialize, Serializer};
 
-use crate::memory_minute;
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(transparent)]
 pub struct JobId(pub i64);
@@ -247,7 +245,7 @@ impl Display for Basis {
             Basis::Shown { peak } => write!(f, "it has peaked at {}", bytes_in_words(*peak)),
             Basis::ShownUnrecorded { peak } => write!(
                 f,
-                "it has peaked at {}, and no earlier run of its command was followed from launch to end, so none kept its memory per minute",
+                "it has peaked at {}, and came with no record of when its command's earlier runs used memory, which wf keeps only for runs followed from launch to end",
                 bytes_in_words(*peak)
             ),
         }
@@ -317,9 +315,9 @@ impl Expected {
             };
         }
         match (&service.earlier_curve, service.earlier_peak) {
-            (Some(curve), _) if peak <= curve.peak() => {
-                let minute = u32::try_from(memory_minute(now) - memory_minute(launched_at))
-                    .unwrap_or(u32::MAX);
+            (Some(curve), earlier) if peak <= earlier.unwrap_or_default().max(curve.peak()) => {
+                let minute =
+                    u32::try_from(now.duration_since(launched_at).as_mins()).unwrap_or(u32::MAX);
                 let most = curve.most_from(minute);
                 if most > 0 && most >= current {
                     Expected::shown(most, Basis::EarlierRunsFrom { minute, most })
