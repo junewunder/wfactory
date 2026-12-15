@@ -83,7 +83,7 @@ An owner's session should get what a lane's does. Today it does not, in these wa
 - **No checks without a unit.** `run_check` works only after `take`. A session making a change outside any unit can run the factory's commands only as owner jobs, which give output but no verdict and reuse no earlier pass.
 - **Its calls mostly go unlogged.** A lane's session has every tool call logged as it runs. An owner's has them copied only when it is a T3 Code thread that took a unit, at submit. A plain Claude Code session, and any session that took no unit, leaves nothing for `report tools`.
 - **Mining is by hand at first.** Before a factory has a log of its own, step 1 is a script the agent writes each time.
-- **No waits.** A lane's session can submit `waits` on a job and be continued when it ends. An owner's jobs stop at its submit or its end, and are out of reach once its server is replaced.
+- **No waits.** A lane's session can submit `waits` on a job and be continued when it ends. An owner's jobs stop at its submit or its end. A server that replaces one for the same session reaches them, but a `claude -p` inside a thread does not, and neither does a server for a session with no id.
 - **No limits or pauses.** A lane's session has a time limit, is stopped after long silence, and is held back when the plan's usage runs low. An owner's has none of these.
 
 By design, not a shortfall: an owner's session has no `ask_owner` (the owner is there), works in its own checkout instead of a lane's work tree, and keeps its own permissions and other MCP servers.
