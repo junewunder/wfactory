@@ -11,7 +11,9 @@ use rusqlite::{OptionalExtension, params};
 use store::Store;
 use tracker::{Unit, UnitId};
 
-use crate::check::{Judged, RunCheck, fenced_verdict, output_tail, verdict_of};
+use crate::check::{
+    Judged, RunCheck, fenced_verdict, limit_ms, memory_cap, output_tail, verdict_of,
+};
 use crate::clock::{Clock, Stopwatch};
 use crate::command::Run;
 use crate::entries::take_entries;
@@ -50,6 +52,7 @@ pub const MAX_CHECK_WAIT: SignedDuration = SignedDuration::from_secs(1200);
 pub const RESTARTED: &str = "the session asked for a fresh run";
 pub const SESSION_ENDED: &str = "the session that started it has ended";
 pub const SESSION_SUBMITTED: &str = "the session that started it submitted";
+pub const GATE_TAKES_THIS_PASS: &str = "The gate takes this pass instead of running it again if no file changed while it ran and none changes before you submit.";
 
 pub fn served_name(tool: &str) -> String {
     format!("mcp__{TOOLS_SERVER}__{tool}")
@@ -319,6 +322,7 @@ pub enum CheckRun {
         judged: Judged,
         ran: SignedDuration,
         output_tail: String,
+        gate_takes_it: bool,
     },
     Running {
         check: String,
@@ -369,6 +373,7 @@ impl CheckRun {
                 judged,
                 ran,
                 output_tail,
+                gate_takes_it,
                 ..
             } => {
                 let verdict = match judged {
@@ -376,8 +381,13 @@ impl CheckRun {
                     Judged::Fail { why, .. } => format!("failed: {why}"),
                     Judged::NoVerdict { why } => format!("gave no verdict: {why}"),
                 };
+                let after = if *gate_takes_it {
+                    GATE_TAKES_THIS_PASS
+                } else {
+                    "This run is advisory: the gate runs it again after you submit."
+                };
                 format!(
-                    "the check {check} {verdict}. It ran {:#}. This run is advisory: the gate runs it again after you submit.\n{output_tail}",
+                    "the check {check} {verdict}. It ran {:#}. {after}\n{output_tail}",
                     whole_seconds(*ran)
                 )
             }
@@ -496,6 +506,7 @@ impl SessionScope {
             && unanswered.open.contains(&job.id)
         {
             let answer = follow(runner, check, job.id, budget, unanswered)?;
+            let answer = self.passed_on_tree(runner, check, answer)?;
             return Ok(self.answered(answer, unanswered));
         }
         let job = match in_flight {
@@ -570,6 +581,10 @@ impl SessionScope {
                     }
                     None => None,
                 };
+                let started_on = match own_tree {
+                    Some(_) => None,
+                    None => self.tree_if_read(&tag.to_string()),
+                };
                 match self.start_run(
                     runner,
                     &Run::from(check),
@@ -577,7 +592,23 @@ impl SessionScope {
                     budget,
                     own_tree,
                 )? {
-                    Ok(job) => job,
+                    Ok(job) => {
+                        if let Some(started_on) = started_on {
+                            runner.store.sql()?.execute(
+                                "INSERT INTO session_check_tree (job, unit, check_name, command, time_limit_ms, memory_max, started_on) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+                                params![
+                                    job.id.0,
+                                    self.unit.id.0,
+                                    check.name,
+                                    serde_json::to_string(&check.command)?,
+                                    limit_ms(check.time_limit),
+                                    memory_cap(check.memory_max),
+                                    started_on
+                                ],
+                            )?;
+                        }
+                        job
+                    }
                     Err(no_room) => {
                         return Ok(self.answered(
                             CheckRun::WaitingForRoom {
@@ -591,7 +622,95 @@ impl SessionScope {
             }
         };
         let answer = follow(runner, check, job.id, budget, unanswered)?;
+        let answer = self.passed_on_tree(runner, check, answer)?;
         Ok(self.answered(answer, unanswered))
+    }
+
+    fn tree_if_read(&self, run: &str) -> Option<String> {
+        match tree_as_it_stands(&self.workspace, run) {
+            Ok(tree) => Some(tree),
+            Err(error) => {
+                tracing::warn!(
+                    name: "check.tree_unread",
+                    unit = self.unit.id.0,
+                    attempt = self.attempt,
+                    effect = self.effect,
+                    why = %error,
+                    "check.tree_unread"
+                );
+                None
+            }
+        }
+    }
+
+    fn record_pass_on(
+        &self,
+        runner: &mut CheckRunner<'_>,
+        check: &str,
+        job: JobId,
+        started_on: &str,
+    ) -> Result<bool, Error> {
+        let Some(passed_on) = self.tree_if_read(&format!("pass-{}", job.0)) else {
+            return Ok(false);
+        };
+        runner.store.sql()?.execute(
+            "UPDATE session_check_tree SET passed_on = ?1 WHERE job = ?2 AND started_on = ?1 AND passed_on IS NULL",
+            params![passed_on, job.0],
+        )?;
+        let gate_takes_it = passed_on == started_on;
+        tracing::info!(
+            name: "check.passed_on_tree",
+            unit = self.unit.id.0,
+            attempt = self.attempt,
+            effect = self.effect,
+            check,
+            job = job.0,
+            started_on,
+            passed_on,
+            gate_takes_it,
+            "check.passed_on_tree"
+        );
+        Ok(gate_takes_it)
+    }
+
+    fn passed_on_tree(
+        &self,
+        runner: &mut CheckRunner<'_>,
+        check: &RunCheck,
+        answer: CheckRun,
+    ) -> Result<CheckRun, Error> {
+        let CheckRun::Ended {
+            check: name,
+            job,
+            judged: Judged::Pass,
+            ran,
+            output_tail,
+            gate_takes_it: false,
+        } = answer
+        else {
+            return Ok(answer);
+        };
+        let started_on: Option<String> = runner
+            .store
+            .sql()?
+            .query_row(
+                "SELECT started_on FROM session_check_tree WHERE job = ?1",
+                params![job.0],
+                |row| row.get(0),
+            )
+            .optional()?;
+        let gate_takes_it = match (started_on, &check.keyed) {
+            (Some(started_on), None) => self.record_pass_on(runner, &name, job, &started_on)?,
+            _ => false,
+        };
+        Ok(CheckRun::Ended {
+            check: name,
+            job,
+            judged: Judged::Pass,
+            ran,
+            output_tail,
+            gate_takes_it,
+        })
     }
 
     fn answered(&self, answer: CheckRun, unanswered: &mut Unanswered) -> CheckRun {
@@ -889,7 +1008,46 @@ fn ended(runner: &mut CheckRunner<'_>, check: &RunCheck, job: &Job) -> Result<Ch
             at.duration_since(job.launched_at)
         }),
         output_tail: output_tail(&job.spec.output)?,
+        gate_takes_it: false,
     })
+}
+
+pub(crate) fn tree_as_it_stands(work_tree: &Path, run: &str) -> Result<String, Error> {
+    let git = Git {
+        limit: DEFAULT_GIT_LIMIT,
+    };
+    let real = PathBuf::from(git.run(
+        work_tree,
+        &["rev-parse", "--path-format=absolute", "--git-path", "index"],
+    )?);
+    let scratch = real.with_file_name(format!(
+        "wf-tree-{run}-{}.index",
+        uuid::Uuid::now_v7().simple()
+    ));
+    if real.exists() {
+        std::fs::copy(&real, &scratch).map_err(|source| Error::Io {
+            what: "copy",
+            path: real.clone(),
+            source,
+        })?;
+    }
+    let index = scratch.to_string_lossy().into_owned();
+    let env = [("GIT_INDEX_FILE", index.as_str())];
+    let tree = git
+        .bytes_with(work_tree, &["add", "-A"], &env, None)
+        .and_then(|_| git.bytes_with(work_tree, &["write-tree"], &env, None));
+    match std::fs::remove_file(&scratch) {
+        Ok(()) => {}
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(source) => {
+            return Err(Error::Io {
+                what: "remove",
+                path: scratch,
+                source,
+            });
+        }
+    }
+    Ok(String::from_utf8_lossy(&tree?).trim().to_owned())
 }
 
 pub(crate) fn ended_job(job: &Job, store: &Store) -> Result<(Ended, bool), Error> {

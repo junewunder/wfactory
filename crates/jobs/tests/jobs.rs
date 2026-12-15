@@ -1176,6 +1176,208 @@ fn a_command_with_an_earlier_peak_holds_that_from_launch_and_is_admitted_against
     );
 }
 
+fn following_minute_by_minute(jobs: &mut Jobs<'_>, fixture: &Fixture, job: &Job, mib: &[u64]) {
+    let launched = job.launched_at.as_second() - at(0).as_second();
+    for (minute, mib) in (0..).zip(mib) {
+        fixture.os.set(&job.name, running_using(Some(*mib)));
+        jobs.observe(job.id, at(launched + minute * 60 + 1))
+            .unwrap();
+    }
+}
+
+fn a_build_then_a_long_test() -> Vec<u64> {
+    let mut mib = vec![2745, 2752, 1786, 232];
+    mib.extend([180; 17]);
+    mib.extend([99; 24]);
+    mib
+}
+
+#[test]
+fn a_running_job_past_its_settle_time_holds_what_its_commands_earlier_runs_used_from_its_minute_on_not_their_early_peak()
+ {
+    let fixture = Fixture::new();
+    let mut store = fixture.store();
+    let mut jobs = Jobs::new(&mut store, &fixture.os);
+    fixture.os.set_available(gib(31));
+    let earlier = jobs.launch(&fixture.needing(4), "lane", at(0)).unwrap();
+    following_minute_by_minute(&mut jobs, &fixture, &earlier, &a_build_then_a_long_test());
+    fixture
+        .os
+        .set(&earlier.name, peaked(2818 * MIB, 44 * 60 + 30));
+    jobs.observe(earlier.id, at(44 * 60 + 30)).unwrap();
+
+    let launched = 50 * 60;
+    let checks: Vec<Job> = (0..3)
+        .map(|_| {
+            jobs.launch(&fixture.needing(4), "lane", at(launched))
+                .unwrap()
+        })
+        .collect();
+    let curve = fixture
+        .os
+        .starts()
+        .last()
+        .unwrap()
+        .memory_earlier_curve
+        .clone()
+        .unwrap();
+    assert_eq!(curve.peak(), 2752 * MIB);
+    for (job, (in_use, peak)) in checks.iter().zip([(200, 2818), (100, 442), (60, 118)]) {
+        fixture.os.set(&job.name, running_using(None));
+        fixture.os.set_held(
+            &job.name,
+            Memory::Known {
+                bytes: in_use * MIB,
+            },
+        );
+        fixture.os.set_peak(&job.name, peak * MIB);
+    }
+    let bases = |room: &Room| -> Vec<String> {
+        room.promised
+            .iter()
+            .map(|promise| promise.expected.basis.to_string())
+            .collect()
+    };
+
+    let settling = jobs.room(at(launched + 60)).unwrap();
+    assert_eq!(
+        bases(&settling),
+        [
+            "it has peaked at 2.7 GiB",
+            "earlier runs of its command peaked at 2.7 GiB",
+            "earlier runs of its command peaked at 2.7 GiB",
+        ]
+    );
+
+    let just_settled = jobs.room(at(launched + 2 * 60)).unwrap();
+    assert_eq!(
+        just_settled.promised[1].expected.basis,
+        Basis::EarlierRunsFrom {
+            minute: 2,
+            most: 1786 * MIB
+        }
+    );
+
+    let past_the_build = jobs.room(at(launched + 5 * 60 + 30)).unwrap();
+    assert_eq!(
+        bases(&past_the_build),
+        [
+            "it uses 200 MiB now, more than the 180 MiB earlier runs of its command used at most from minute 5 on",
+            "earlier runs of its command used at most 180 MiB from minute 5 on",
+            "earlier runs of its command used at most 180 MiB from minute 5 on",
+        ]
+    );
+    let sizes: Vec<u64> = past_the_build
+        .promised
+        .iter()
+        .map(|promise| promise.expected.size / MIB)
+        .collect();
+    assert_eq!(sizes, [200, 180, 180]);
+    assert_eq!(past_the_build.held_for_others(), 200 * MIB);
+    assert_eq!(past_the_build.margin(), 512 * MIB);
+
+    fixture.os.set_available(gib(17));
+    let build = Request {
+        command: vec![String::from("make"), String::from("build")],
+        ..fixture.needing(3)
+    };
+    jobs.launch(&build, "lane", at(launched + 5 * 60 + 31))
+        .unwrap();
+
+    let past_every_earlier_run = jobs.room(at(launched + 50 * 60)).unwrap();
+    assert_eq!(
+        past_every_earlier_run.promised[2]
+            .expected
+            .basis
+            .to_string(),
+        "it uses 60 MiB now, and no earlier run of its command lasted to minute 50"
+    );
+    assert_eq!(past_every_earlier_run.promised[2].held_back, 0);
+}
+
+#[test]
+fn a_running_job_that_outgrew_every_earlier_run_of_its_command_holds_its_own_peak() {
+    let fixture = Fixture::new();
+    let mut store = fixture.store();
+    let mut jobs = Jobs::new(&mut store, &fixture.os);
+    fixture.os.set_available(gib(31));
+    let earlier = jobs.launch(&fixture.needing(4), "lane", at(0)).unwrap();
+    following_minute_by_minute(&mut jobs, &fixture, &earlier, &[900, 300, 100]);
+    fixture.os.set(&earlier.name, peaked(900 * MIB, 150));
+    jobs.observe(earlier.id, at(150)).unwrap();
+    let job = jobs.launch(&fixture.needing(4), "lane", at(600)).unwrap();
+    fixture.os.set(&job.name, running_using(None));
+    fixture
+        .os
+        .set_held(&job.name, Memory::Known { bytes: 100 * MIB });
+    fixture.os.set_peak(&job.name, 2 * GIB);
+    let room = jobs.room(at(600 + 10 * 60)).unwrap();
+    assert_eq!(
+        room.promised[0].expected.basis,
+        Basis::Shown { peak: 2 * GIB }
+    );
+    assert_eq!(room.promised[0].held_back, 2 * GIB - 100 * MIB);
+}
+
+#[test]
+fn a_running_job_whose_commands_earlier_runs_were_not_followed_from_launch_to_end_holds_its_own_peak_after_settling()
+ {
+    let fixture = Fixture::new();
+    let mut store = fixture.store();
+    let mut jobs = Jobs::new(&mut store, &fixture.os);
+    fixture.os.set_available(gib(31));
+    let unfollowed = jobs.launch(&fixture.needing(4), "lane", at(0)).unwrap();
+    fixture.os.set(&unfollowed.name, peaked(3686 * MIB, 600));
+    jobs.observe(unfollowed.id, at(600)).unwrap();
+    let followed_late = jobs.launch(&fixture.needing(4), "lane", at(1200)).unwrap();
+    fixture
+        .os
+        .set(&followed_late.name, running_using(Some(100)));
+    jobs.observe(followed_late.id, at(1200 + 5 * 60)).unwrap();
+    fixture
+        .os
+        .set(&followed_late.name, peaked(3 * GIB, 1200 + 6 * 60));
+    jobs.observe(followed_late.id, at(1200 + 6 * 60)).unwrap();
+    let followed_with_a_gap = jobs.launch(&fixture.needing(4), "lane", at(2400)).unwrap();
+    fixture
+        .os
+        .set(&followed_with_a_gap.name, running_using(Some(100)));
+    jobs.observe(followed_with_a_gap.id, at(2400 + 1)).unwrap();
+    jobs.observe(followed_with_a_gap.id, at(2400 + 6 * 60))
+        .unwrap();
+    fixture.os.set(
+        &followed_with_a_gap.name,
+        peaked(3 * GIB, 2400 + 6 * 60 + 1),
+    );
+    jobs.observe(followed_with_a_gap.id, at(2400 + 6 * 60 + 1))
+        .unwrap();
+
+    let launched = 3600;
+    let job = jobs
+        .launch(&fixture.needing(4), "lane", at(launched))
+        .unwrap();
+    assert_eq!(
+        fixture.os.starts().last().unwrap().memory_earlier_curve,
+        None
+    );
+    fixture.os.set(&job.name, running_using(None));
+    fixture
+        .os
+        .set_held(&job.name, Memory::Known { bytes: 100 * MIB });
+    fixture.os.set_peak(&job.name, 442 * MIB);
+    let settling = jobs.room(at(launched + 60)).unwrap();
+    assert_eq!(
+        settling.promised[0].expected.basis,
+        Basis::EarlierRuns { peak: 3686 * MIB }
+    );
+    let settled = jobs.room(at(launched + 10 * 60)).unwrap();
+    assert_eq!(
+        settled.promised[0].expected.basis.to_string(),
+        "it has peaked at 442 MiB, and came with no record of when its command's earlier runs used memory, which wf keeps only for runs followed from launch to end"
+    );
+    assert_eq!(settled.promised[0].held_back, 342 * MIB);
+}
+
 #[test]
 fn every_refusal_is_logged_where_it_is_decided_with_the_numbers_it_was_decided_on() {
     let fixture = Fixture::new();
@@ -1622,6 +1824,7 @@ fn a_unit_with_no_launch_time_holds_its_whole_need() {
         held: Memory::Known { bytes: 500 * MIB },
         peak: Some(500 * MIB),
         earlier_peak: Some(500 * MIB),
+        earlier_curve: None,
         launched_at: None,
     };
     let promise = Promise::of(&service, 7 * GIB, at(3600), DEFAULT_MEMORY_SETTLE);
@@ -1732,6 +1935,7 @@ fn settled(id: u32) -> Promise {
         held: Memory::Known { bytes: IN_USE },
         peak: Some(PEAK),
         earlier_peak: None,
+        earlier_curve: None,
         launched_at: Some(at(0)),
     };
     Promise::of(&service, 4 * GIB, at(3600), DEFAULT_MEMORY_SETTLE)

@@ -365,6 +365,7 @@ impl Os for Scripted {
                     }),
                 peak: script.peaks.get(&spec.name).copied(),
                 earlier_peak: spec.memory_needed.and(spec.memory_earlier_peak),
+                earlier_curve: spec.memory_needed.and(spec.memory_earlier_curve.clone()),
                 launched_at: spec.memory_needed.map(|_| spec.launched_at),
             })
             .collect())
@@ -398,6 +399,7 @@ mod tests {
             memory_max: None,
             memory_needed: None,
             memory_earlier_peak: None,
+            memory_earlier_curve: None,
             launched_at: jiff::Timestamp::UNIX_EPOCH,
             slots: Vec::new(),
             stop_timeout: Duration::from_secs(1),

@@ -102,6 +102,8 @@ pub struct SessionPlan {
     pub removes: Vec<String>,
     pub asks: Vec<lane::OwnerQuestion>,
     pub starts: Vec<String>,
+    pub runs_checks: Vec<String>,
+    pub writes_after_checks: Vec<(String, String)>,
     pub waits: Option<String>,
     pub submits: Vec<(Submitted, String)>,
     pub then: Vec<Observed>,
@@ -166,6 +168,7 @@ pub struct Harness {
     pub worker: ClaudeCode,
     pub sessions: Arc<Mutex<VecDeque<SessionPlan>>>,
     pub checks: Arc<Mutex<BTreeMap<String, CheckBehaviour>>>,
+    pub check_answers: Arc<Mutex<Vec<lane::CheckRun>>>,
 }
 
 impl Harness {
@@ -202,6 +205,7 @@ impl Harness {
             },
             sessions: Arc::new(Mutex::new(VecDeque::new())),
             checks: Arc::new(Mutex::new(BTreeMap::new())),
+            check_answers: Arc::new(Mutex::new(Vec::new())),
         };
         harness.behave();
         harness
@@ -333,6 +337,7 @@ impl Harness {
     fn behave(&self) {
         let sessions = self.sessions.clone();
         let checks = self.checks.clone();
+        let answers = self.check_answers.clone();
         let clock = self.clock.clone();
         let db = self.db.clone();
         let projects = self.dir.path().join(CLAUDE_PROJECTS);
@@ -355,6 +360,7 @@ impl Harness {
                         os: &os,
                         clock: &clock,
                         state_dir: &state_dir,
+                        answers: &answers,
                     },
                 );
                 plan.then
@@ -390,6 +396,7 @@ struct Acting<'a> {
     os: &'a Scripted,
     clock: &'a VirtualClock,
     state_dir: &'a Path,
+    answers: &'a Mutex<Vec<lane::CheckRun>>,
 }
 
 pub fn started_jobs(
@@ -428,6 +435,49 @@ pub fn started_jobs(
         .collect()
 }
 
+pub fn ran_checks(
+    store: &mut Store,
+    os: &Scripted,
+    clock: &VirtualClock,
+    state_dir: &Path,
+    (unit, attempt, effect): (tracker::UnitId, u32, i64),
+    names: &[String],
+) -> Vec<lane::CheckRun> {
+    let scope = lane::session_scope(store, state_dir, unit, attempt, effect).unwrap();
+    let env = BTreeMap::from([(String::from("PATH"), String::from("/usr/bin"))]);
+    let mut runner = lane::CheckRunner {
+        store,
+        os,
+        clock,
+        state_dir,
+        passed_env: &env,
+        memory_reserve: 0,
+        machine_file: None,
+        stop_timeout: std::time::Duration::from_secs(10),
+        poll: SignedDuration::from_secs(1),
+        room_poll: SignedDuration::from_secs(1),
+        prepare: None,
+        max_attempts: tracker::DEFAULT_MAX_ATTEMPTS,
+    };
+    let mut unanswered = lane::Unanswered::new();
+    names
+        .iter()
+        .map(|name| {
+            scope
+                .run_check(
+                    &mut runner,
+                    &lane::RunAsk {
+                        check: name.clone(),
+                        wait: SignedDuration::from_mins(5),
+                        restart: false,
+                    },
+                    &mut unanswered,
+                )
+                .unwrap()
+        })
+        .collect()
+}
+
 fn act(plan: &SessionPlan, spec: &JobSpec, acting: &Acting<'_>) {
     let db = acting.db;
     let now = acting.clock.now();
@@ -439,7 +489,9 @@ fn act(plan: &SessionPlan, spec: &JobSpec, acting: &Acting<'_>) {
         std::fs::write(spec.dir.join(GREETING), greeting).unwrap();
     }
     for (file, content) in &plan.writes {
-        std::fs::write(spec.dir.join(file), content).unwrap();
+        let path = spec.dir.join(file);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, content).unwrap();
     }
     for (from, to) in &plan.copies {
         std::fs::copy(spec.dir.join(from), spec.dir.join(to)).unwrap();
@@ -500,6 +552,20 @@ fn act(plan: &SessionPlan, spec: &JobSpec, acting: &Acting<'_>) {
             &plan.starts,
         )
     };
+    if !plan.runs_checks.is_empty() {
+        let answers = ran_checks(
+            &mut Store::open(db, Uuid::from_u128(STORE_ID)).unwrap(),
+            acting.os,
+            acting.clock,
+            acting.state_dir,
+            session,
+            &plan.runs_checks,
+        );
+        acting.answers.lock().unwrap().extend(answers);
+    }
+    for (file, content) in &plan.writes_after_checks {
+        std::fs::write(spec.dir.join(file), content).unwrap();
+    }
     if let Some(report) = &plan.waits {
         let mut store = Store::open(db, Uuid::from_u128(STORE_ID)).unwrap();
         lane::submit_waits(

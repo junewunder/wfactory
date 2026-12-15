@@ -504,6 +504,7 @@ mod tests {
                 held,
                 peak,
                 earlier_peak,
+                earlier_curve: None,
                 launched_at,
             };
             Promise {

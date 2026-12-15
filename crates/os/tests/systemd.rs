@@ -49,6 +49,7 @@ impl Unit {
             memory_max: None,
             memory_needed: None,
             memory_earlier_peak: None,
+            memory_earlier_curve: None,
             launched_at: jiff::Timestamp::UNIX_EPOCH,
             slots: Vec::new(),
             stop_timeout: Duration::from_secs(5),

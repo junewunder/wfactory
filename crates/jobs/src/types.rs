@@ -191,7 +191,10 @@ pub enum Basis {
     NoLaunchTime,
     Settling { until: Timestamp },
     EarlierRuns { peak: u64 },
+    EarlierRunsFrom { minute: u32, most: u64 },
+    InUse { in_use: u64, minute: u32, most: u64 },
     Shown { peak: u64 },
+    ShownUnrecorded { peak: u64 },
 }
 
 impl Display for Basis {
@@ -215,7 +218,36 @@ impl Display for Basis {
                 "earlier runs of its command peaked at {}",
                 bytes_in_words(*peak)
             ),
+            Basis::EarlierRunsFrom { minute, most } => write!(
+                f,
+                "earlier runs of its command used at most {} from minute {minute} on",
+                bytes_in_words(*most)
+            ),
+            Basis::InUse {
+                in_use,
+                minute,
+                most: 0,
+            } => write!(
+                f,
+                "it uses {} now, and no earlier run of its command lasted to minute {minute}",
+                bytes_in_words(*in_use)
+            ),
+            Basis::InUse {
+                in_use,
+                minute,
+                most,
+            } => write!(
+                f,
+                "it uses {} now, more than the {} earlier runs of its command used at most from minute {minute} on",
+                bytes_in_words(*in_use),
+                bytes_in_words(*most)
+            ),
             Basis::Shown { peak } => write!(f, "it has peaked at {}", bytes_in_words(*peak)),
+            Basis::ShownUnrecorded { peak } => write!(
+                f,
+                "it has peaked at {}, and came with no record of when its command's earlier runs used memory, which wf keeps only for runs followed from launch to end",
+                bytes_in_words(*peak)
+            ),
         }
     }
 }
@@ -272,14 +304,35 @@ impl Expected {
             return Expected::declared(needed, Basis::NoLaunchTime);
         };
         let until = launched_at.checked_add(settle).unwrap_or(Timestamp::MAX);
-        if service.earlier_peak.is_none() && now < until {
-            return Expected::declared(needed, Basis::Settling { until });
-        }
         let peak = service.peak.unwrap_or(current).max(current);
-        match service.earlier_peak {
-            Some(earlier) if earlier > peak => {
-                Expected::shown(earlier, Basis::EarlierRuns { peak: earlier })
+        if now < until {
+            return match service.earlier_peak {
+                None => Expected::declared(needed, Basis::Settling { until }),
+                Some(earlier) if earlier > peak => {
+                    Expected::shown(earlier, Basis::EarlierRuns { peak: earlier })
+                }
+                Some(_) => Expected::shown(peak, Basis::Shown { peak }),
+            };
+        }
+        match (&service.earlier_curve, service.earlier_peak) {
+            (Some(curve), earlier) if peak <= earlier.unwrap_or_default().max(curve.peak()) => {
+                let minute =
+                    u32::try_from(now.duration_since(launched_at).as_mins()).unwrap_or(u32::MAX);
+                let most = curve.most_from(minute);
+                if most > 0 && most >= current {
+                    Expected::shown(most, Basis::EarlierRunsFrom { minute, most })
+                } else {
+                    Expected::shown(
+                        current,
+                        Basis::InUse {
+                            in_use: current,
+                            minute,
+                            most,
+                        },
+                    )
+                }
             }
+            (None, Some(_)) => Expected::shown(peak, Basis::ShownUnrecorded { peak }),
             _ => Expected::shown(peak, Basis::Shown { peak }),
         }
     }

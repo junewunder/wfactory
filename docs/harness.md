@@ -24,6 +24,7 @@ wf restricts only what a promise needs. Everything it promises nothing about is 
 
 - A unit is worked only inside a claim, by one holder at a time. For a GitHub issue that holds across machines: a lane passes over an issue another machine holds and looks at it again only after 5 minutes, and when a take finds nothing but issues held elsewhere, it skips its take function until then, unless a unit is queued or leaves the queue here meanwhile; it still polls its own units at `--idle`.
 - Only checked work lands, on the commit the checks ran on. A pull request's gate runs on every head wf pushes to it, so a gate check that posts a commit status covers them all.
+- A check runs once on the same files for a unit. The check step takes a pass of the same check and command on the candidate's commit, or a session's `run_check` pass whose work tree, with ignored files left out as a commit leaves them, was the commit's tree both when the run started and when the session saw it pass, under a time limit and memory cap no looser than the gate's. wf reads the tree only at those two moments, so a file changed and changed back while the check ran goes unseen. Any other change runs it again. A check in its own tree (`reads`) is reused by its key instead.
 - A crash loses nothing: programs replay from the journal, and a work tree is committed to its unit's branch before it is removed. An attempt that ended on the store's lock, or on another wf build's journal, does not count toward the unit's attempts.
 - A command started as a job waits for the machine's memory and slots, counted across every factory on the machine.
 - Every state change is logged by the one function that makes it, and so is every tool call of a lane's session.
@@ -72,6 +73,7 @@ The harness serves sessions before it runs any. Steps 1 and 2 need no lanes and 
 
 - Run one before many: one run gives its peak, its time and whether it ends at all (`<factory> job show`).
 - Name the need from a peak you measured, or guess and say so. Never copy the cap or another command's number. wf replaces it with what the job shows after the settle time.
+- After the settle time, a job is held at the most its command's earlier runs used from that minute of their runs on, or at what it uses now if that is more. wf learns this only from runs followed from launch to end, by their lane or a `job wait`; a command with no such run is held at its own peak.
 - wf fills memory, not cores. After a fan-out has run past its settle time, read `<factory> job room`: idle cores with nothing waiting mean wider or more jobs are yours to start.
 - Let wf wait: `<factory> job start --wait 8h` starts each job as soon as it has room. Never write a loop around `start`, or a default need for one.
 - A job refused or waiting while memory is available is a fault to fix then, not a status to report.

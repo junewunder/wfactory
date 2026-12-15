@@ -1,3 +1,5 @@
+use std::collections::BTreeMap;
+use std::fmt::Display;
 use std::fs::{File, OpenOptions, TryLockError};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Condvar, Mutex, PoisonError};
@@ -12,10 +14,12 @@ pub const JOB_PREFIX: &str = "wf-";
 pub const MEMORY_NEEDED_ENV: &str = "WF_MEMORY_NEEDED";
 pub const SLOTS_ENV: &str = "WF_SLOTS";
 pub const MEMORY_EARLIER_PEAK_ENV: &str = "WF_MEMORY_EARLIER_PEAK";
+pub const MEMORY_EARLIER_CURVE_ENV: &str = "WF_MEMORY_EARLIER_CURVE";
 pub const LAUNCHED_AT_ENV: &str = "WF_LAUNCHED_AT";
-pub const PROMISE_ENV: [&str; 4] = [
+pub const PROMISE_ENV: [&str; 5] = [
     MEMORY_NEEDED_ENV,
     MEMORY_EARLIER_PEAK_ENV,
+    MEMORY_EARLIER_CURVE_ENV,
     LAUNCHED_AT_ENV,
     SLOTS_ENV,
 ];
@@ -33,7 +37,93 @@ pub struct Promised {
     pub held: Memory,
     pub peak: Option<u64>,
     pub earlier_peak: Option<u64>,
+    pub earlier_curve: Option<Curve>,
     pub launched_at: Option<Timestamp>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+struct Step {
+    minute: u32,
+    most: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(transparent)]
+pub struct Curve {
+    steps: Vec<Step>,
+}
+
+impl Curve {
+    pub fn of(minutes: impl IntoIterator<Item = (u32, u64)>) -> Option<Curve> {
+        let mut most_in: BTreeMap<u32, u64> = BTreeMap::new();
+        for (minute, most) in minutes {
+            let kept = most_in.entry(minute).or_default();
+            *kept = (*kept).max(most);
+        }
+        let most_in: Vec<(u32, u64)> = most_in.into_iter().collect();
+        let last = most_in.last()?.0;
+        let mut steps = vec![Step {
+            minute: last.saturating_add(1),
+            most: 0,
+        }];
+        let mut most_from_here = 0;
+        for (index, (_, most)) in most_in.iter().enumerate().rev() {
+            most_from_here = most_from_here.max(*most);
+            let starts = index
+                .checked_sub(1)
+                .map_or(0, |before| most_in[before].0.saturating_add(1));
+            match steps.last_mut() {
+                Some(step) if step.most == most_from_here => step.minute = starts,
+                _ => steps.push(Step {
+                    minute: starts,
+                    most: most_from_here,
+                }),
+            }
+        }
+        steps.reverse();
+        Some(Curve { steps })
+    }
+
+    pub fn peak(&self) -> u64 {
+        self.steps.first().map_or(0, |step| step.most)
+    }
+
+    pub fn most_from(&self, minute: u32) -> u64 {
+        self.steps
+            .iter()
+            .take_while(|step| step.minute <= minute)
+            .last()
+            .map_or(0, |step| step.most)
+    }
+
+    pub fn parse(text: &str) -> Option<Curve> {
+        let steps = text
+            .split(',')
+            .map(|step| {
+                let (minute, most) = step.split_once(':')?;
+                Some(Step {
+                    minute: minute.parse().ok()?,
+                    most: most.parse().ok()?,
+                })
+            })
+            .collect::<Option<Vec<Step>>>()?;
+        let starts_at_launch = steps.first().is_some_and(|step| step.minute == 0);
+        let falls = steps
+            .windows(2)
+            .all(|pair| pair[0].minute < pair[1].minute && pair[0].most > pair[1].most);
+        (starts_at_launch && falls).then_some(Curve { steps })
+    }
+}
+
+impl Display for Curve {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let steps: Vec<String> = self
+            .steps
+            .iter()
+            .map(|step| format!("{}:{}", step.minute, step.most))
+            .collect();
+        write!(f, "{}", steps.join(","))
+    }
 }
 
 impl JobSpec {
@@ -47,6 +137,9 @@ impl JobSpec {
             env.push((MEMORY_NEEDED_ENV.to_owned(), bytes.to_string()));
             if let Some(peak) = self.memory_earlier_peak {
                 env.push((MEMORY_EARLIER_PEAK_ENV.to_owned(), peak.to_string()));
+            }
+            if let Some(curve) = &self.memory_earlier_curve {
+                env.push((MEMORY_EARLIER_CURVE_ENV.to_owned(), curve.to_string()));
             }
             env.push((
                 LAUNCHED_AT_ENV.to_owned(),
@@ -96,6 +189,7 @@ pub fn parse_promised(text: &str) -> Vec<Promised> {
                 return None;
             }
             let earlier_peak = entry(MEMORY_EARLIER_PEAK_ENV).and_then(|text| text.parse().ok());
+            let earlier_curve = entry(MEMORY_EARLIER_CURVE_ENV).and_then(Curve::parse);
             let launched_at = entry(LAUNCHED_AT_ENV)
                 .and_then(|text| text.parse().ok())
                 .and_then(|ms| Timestamp::from_millisecond(ms).ok());
@@ -118,6 +212,7 @@ pub fn parse_promised(text: &str) -> Vec<Promised> {
                 held,
                 peak,
                 earlier_peak,
+                earlier_curve,
                 launched_at,
             })
         })
@@ -266,7 +361,7 @@ pub fn runtime_dir() -> PathBuf {
 mod tests {
     use std::time::Duration;
 
-    use super::{Admission, Promised, environment, parse_promised};
+    use super::{Admission, Curve, Promised, environment, parse_promised};
     use crate::{JobName, Memory};
 
     const SHOWN: &str = "Id=wf-0a1b2c3d-1.service
@@ -274,7 +369,7 @@ ActiveState=active
 SubState=running
 MemoryCurrent=221184
 MemoryPeak=524288
-Environment=WF_MEMORY_NEEDED=123 WF_MEMORY_EARLIER_PEAK=77 WF_LAUNCHED_AT=1800000000000 \"K=v w\" WF_SLOTS=heavy,gpu
+Environment=WF_MEMORY_NEEDED=123 WF_MEMORY_EARLIER_PEAK=77 WF_MEMORY_EARLIER_CURVE=0:77,3:20,9:0 WF_LAUNCHED_AT=1800000000000 \"K=v w\" WF_SLOTS=heavy,gpu
 
 Id=wf-0a1b2c3d-2.service
 ActiveState=active
@@ -316,6 +411,7 @@ Environment=WF_MEMORY_NEEDED=9
                     held: Memory::Known { bytes: 221_184 },
                     peak: Some(524_288),
                     earlier_peak: Some(77),
+                    earlier_curve: Curve::parse("0:77,3:20,9:0"),
                     launched_at: Some(jiff::Timestamp::from_second(1_800_000_000).unwrap()),
                 },
                 Promised {
@@ -327,11 +423,38 @@ Environment=WF_MEMORY_NEEDED=9
                     },
                     peak: None,
                     earlier_peak: None,
+                    earlier_curve: None,
                     launched_at: None,
                 },
             ]
         );
         assert!(parse_promised("").is_empty());
+    }
+
+    #[test]
+    fn a_curve_holds_from_each_minute_the_most_any_earlier_run_used_from_that_minute_on() {
+        let curve = Curve::of([
+            (0, 2745),
+            (1, 2752),
+            (2, 1786),
+            (3, 232),
+            (3, 151),
+            (20, 99),
+            (1, 438),
+        ])
+        .unwrap();
+        assert_eq!(curve.to_string(), "0:2752,2:1786,3:232,4:99,21:0");
+        assert_eq!(curve.peak(), 2752);
+        let most: Vec<u64> = [0, 1, 2, 3, 4, 20, 21, 99]
+            .into_iter()
+            .map(|minute| curve.most_from(minute))
+            .collect();
+        assert_eq!(most, [2752, 2752, 1786, 232, 99, 99, 0, 0]);
+        assert_eq!(Curve::parse(&curve.to_string()), Some(curve));
+        assert_eq!(Curve::of([]), None);
+        for bad in ["", "1:5", "0:5,0:4", "0:5,2:6", "0:x", "0:5;2:4"] {
+            assert_eq!(Curve::parse(bad), None, "{bad}");
+        }
     }
 
     #[test]
