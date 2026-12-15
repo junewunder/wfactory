@@ -345,41 +345,22 @@ impl Writer<'_> {
             entries.unassembled(&hex)?;
             return Err(Error::NotKept { why });
         }
-        if let Some(changed) = self
-            .key
-            .changed_file(&self.cache.entries, self.cache.store.sql()?)?
-        {
-            entries.unassembled(&hex)?;
-            return Err(Error::InputChanged { path: changed });
+        let published = self.publish_assembled(&hex, out);
+        if published.is_err() {
+            let entries = &self.cache.entries;
+            if let Err(error) = entries.unassembled(&hex) {
+                tracing::warn!(name: "cache.assembled_kept", key = hex, why = %error, "cache.assembled_kept");
+            }
+            match std::fs::remove_file(out.join(COPIED_KEY_FILE)) {
+                Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
+                    tracing::warn!(name: "cache.marker_kept", key = hex, why = %error, "cache.marker_kept");
+                }
+                _ => {}
+            }
         }
-        mark_copy(out, &hex)?;
-        let at = now();
-        let alone = entries.lock(&hex, Lock::Exclusive)?;
-        let mut change = self.cache.store.change()?;
-        let ours = entry_of(change.sql(), &hex)?.is_some_and(|row| {
-            row.state == State::Building && row.builder.as_ref() == Some(&self.me)
-        });
-        if !ours {
-            drop(change);
-            drop(alone);
-            entries.unassembled(&hex)?;
-            return Err(Error::NoLongerWriter { key: hex });
-        }
-        entries.replace_in_place(&hex)?;
-        change_entry(
-            &mut change,
-            &hex,
-            EntryChange::Publish {
-                by: self.me.clone(),
-            },
-            CACHE_ACTOR,
-            self.key.name(),
-            at,
-        )?;
-        change.commit()?;
-        drop(alone);
+        published?;
         self.done = true;
-        let scratch = entries.scratch(&hex);
+        let scratch = self.cache.entries.scratch(&hex);
         if let Err(error) = crate::files::remove_dir(&scratch) {
             tracing::warn!(name: "cache.scratch_kept", key = hex, why = %error, "cache.scratch_kept");
         }
@@ -389,6 +370,43 @@ impl Writer<'_> {
 }
 
 impl Writer<'_> {
+    fn publish_assembled(&mut self, hex: &str, out: &Path) -> Result<(), Error> {
+        if let Some(changed) = self
+            .key
+            .changed_file(&self.cache.entries, self.cache.store.sql()?)?
+        {
+            return Err(Error::InputChanged { path: changed });
+        }
+        mark_copy(out, hex)?;
+        let at = now();
+        let cache = &mut *self.cache;
+        let entries = &cache.entries;
+        let alone = entries.lock(hex, Lock::Exclusive)?;
+        let mut change = cache.store.change()?;
+        let ours = entry_of(change.sql(), hex)?.is_some_and(|row| {
+            row.state == State::Building && row.builder.as_ref() == Some(&self.me)
+        });
+        if !ours {
+            return Err(Error::NoLongerWriter {
+                key: hex.to_owned(),
+            });
+        }
+        entries.replace_in_place(hex)?;
+        change_entry(
+            &mut change,
+            hex,
+            EntryChange::Publish {
+                by: self.me.clone(),
+            },
+            CACHE_ACTOR,
+            self.key.name(),
+            at,
+        )?;
+        change.commit()?;
+        drop(alone);
+        Ok(())
+    }
+
     fn fail(&mut self) -> Result<(), Error> {
         let hex = self.key.hex().to_owned();
         let mut change = self.cache.store.change()?;

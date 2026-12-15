@@ -470,6 +470,24 @@ fn the_bytes_a_key_hashes_are_fixed_so_a_change_to_them_is_a_new_encoding_tag() 
     let cache = world.cache();
     let source = world.write("src/lib.rs", "fn main() {}");
     let dep = key_of(&cache, &world.write("dep/lib.rs", "dep"), "1.90", None);
+    let run = world.write("folder/sub/run.sh", "#!/bin/sh");
+    std::fs::set_permissions(&run, std::fs::Permissions::from_mode(0o755)).unwrap();
+    world.write("folder/notes", "plain");
+    std::os::unix::fs::symlink("sub/run.sh", world.path("folder/link")).unwrap();
+    let mut cache = cache;
+    let copied = cache
+        .key("copied")
+        .unwrap()
+        .value("v", "1")
+        .build()
+        .unwrap();
+    let copy = world.path("copy");
+    std::fs::create_dir_all(&copy).unwrap();
+    cache
+        .get_or_build(&copied, &copy, |_, out| {
+            std::fs::write(out.join("made"), "copied").map_err(|_| Error::UnnamedKey)
+        })
+        .unwrap();
     let key = cache
         .key("summary")
         .unwrap()
@@ -477,12 +495,14 @@ fn the_bytes_a_key_hashes_are_fixed_so_a_change_to_them_is_a_new_encoding_tag() 
         .value("toolchain", "1.90")
         .depends_on(&dep)
         .sees("/usr/bin/cc")
+        .file(world.path("folder"))
+        .depends_on_copy(&copy)
         .build()
         .unwrap();
     assert_eq!(cache::CACHE_KEY_ENCODING, "wf cache key 1");
     assert_eq!(
         key.hex(),
-        "90b50aabb17380565c99a5c17c604f29ffb87299504dbba163b516b95b9385ae"
+        "b21563323d9719e9cb37a0753c7a89fa3d97ee8dfd4d05ad1903f8357974a1ee"
     );
 }
 
@@ -526,4 +546,10 @@ fn a_copy_whose_marker_is_not_a_key_is_refused_and_a_copy_changed_before_commit_
         Err(Error::CopyChanged { .. })
     ));
     assert_eq!(world.state_of(&key), State::Absent);
+    assert!(!out.join(cache::COPIED_KEY_FILE).exists());
+    assert!(
+        !cache::Entries::of(&world.path("state"))
+            .assembling(key.hex())
+            .exists()
+    );
 }

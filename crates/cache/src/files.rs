@@ -79,7 +79,7 @@ impl Entries {
         self.root.join(ENTRIES_DIR).join(key)
     }
 
-    fn assembling(&self, key: &str) -> PathBuf {
+    pub fn assembling(&self, key: &str) -> PathBuf {
         self.root.join(ASSEMBLING_DIR).join(key)
     }
 
