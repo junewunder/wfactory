@@ -2,15 +2,17 @@ use std::collections::BTreeMap;
 use std::sync::{Mutex, PoisonError};
 use std::time::Duration;
 
-use jiff::Timestamp;
+use jiff::{SignedDuration, Timestamp};
 use os::Observed;
-use rusqlite::{Connection, params};
+use rusqlite::{Connection, OptionalExtension, params};
 
-use crate::{Error, Job, decide};
+use crate::{Error, Job, JobId, decide};
 
 pub const SEEN_EVENT: &str = "job.seen";
 pub const FOLLOWED_EVENT: &str = "job.followed";
-pub const MEMORY_MINUTE_SECONDS: i64 = 60;
+pub const FOLLOWING_LAPSES: SignedDuration = SignedDuration::from_mins(1);
+const MEMORY_MINUTE_SECONDS: i64 = 60;
+const MEMORY_RISE_WRITTEN: u64 = 16;
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Reads {
@@ -29,18 +31,25 @@ impl Reads {
     }
 }
 
-#[derive(Default)]
+#[derive(Debug, Clone, Copy)]
+struct Minute {
+    minute: i64,
+    most: u64,
+    written: u64,
+}
+
 struct Followed {
     reads: Reads,
-    kept: Option<(i64, u64)>,
+    last_read: Timestamp,
+    memory: Option<Minute>,
 }
 
 type Key = (String, i64);
 
 static FOLLOWED: Mutex<BTreeMap<Key, Followed>> = Mutex::new(BTreeMap::new());
 
-fn key(conn: &Connection, job: &Job) -> Key {
-    (conn.path().unwrap_or_default().to_owned(), job.id.0)
+fn store_of(conn: &Connection) -> String {
+    conn.path().unwrap_or_default().to_owned()
 }
 
 pub fn memory_minute(at: Timestamp) -> i64 {
@@ -61,28 +70,34 @@ pub(crate) fn read(
         } => Some(*bytes),
         _ => None,
     };
-    let minute = memory_minute(now);
-    let keep = {
-        let mut followed = FOLLOWED.lock().unwrap_or_else(PoisonError::into_inner);
-        let followed = followed.entry(key(conn, job)).or_default();
+    let store = store_of(conn);
+    let (writes, lapsed) = {
+        let mut all = FOLLOWED.lock().unwrap_or_else(PoisonError::into_inner);
+        let lapsed: Vec<(i64, Followed)> = all
+            .extract_if(.., |(of, id), followed| {
+                *of == store
+                    && *id != job.id.0
+                    && now.duration_since(followed.last_read) > FOLLOWING_LAPSES
+            })
+            .map(|((_, id), followed)| (id, followed))
+            .collect();
+        let followed = all.entry((store, job.id.0)).or_insert(Followed {
+            reads: Reads::default(),
+            last_read: now,
+            memory: None,
+        });
         followed.reads.add(took);
-        match (in_use, followed.kept) {
-            (Some(bytes), Some((kept_minute, most))) if kept_minute == minute && bytes <= most => {
-                None
-            }
-            (Some(bytes), _) => {
-                followed.kept = Some((minute, bytes));
-                Some(bytes)
-            }
-            (None, _) => None,
-        }
+        followed.last_read = now;
+        let writes = in_use.map_or_else(Vec::new, |bytes| {
+            kept_memory(&mut followed.memory, memory_minute(now), bytes)
+        });
+        (writes, lapsed)
     };
-    if let Some(bytes) = keep {
-        conn.execute(
-            "INSERT INTO job_memory (job, minute, most) VALUES (?1, ?2, ?3)
-             ON CONFLICT (job, minute) DO UPDATE SET most = max(most, excluded.most)",
-            params![job.id.0, minute, i64::try_from(bytes).unwrap_or(i64::MAX)],
-        )?;
+    for (minute, bytes) in writes {
+        keep_memory(conn, job.id, minute, bytes)?;
+    }
+    for (id, followed) in lapsed {
+        end_following(conn, JobId(id), followed)?;
     }
     let seen = decide::seen(observed);
     let last: Option<String> = conn.query_row(
@@ -107,20 +122,71 @@ pub(crate) fn read(
     Ok(())
 }
 
-pub(crate) fn finished(conn: &Connection, job: &Job) {
+fn kept_memory(memory: &mut Option<Minute>, minute: i64, bytes: u64) -> Vec<(i64, u64)> {
+    let mut writes = Vec::new();
+    match memory {
+        Some(kept) if kept.minute == minute => {
+            kept.most = kept.most.max(bytes);
+            if kept.most > kept.written + kept.written / MEMORY_RISE_WRITTEN {
+                kept.written = kept.most;
+                writes.push((minute, kept.most));
+            }
+        }
+        _ => {
+            if let Some(kept) = memory.filter(|kept| kept.most > kept.written) {
+                writes.push((kept.minute, kept.most));
+            }
+            *memory = Some(Minute {
+                minute,
+                most: bytes,
+                written: bytes,
+            });
+            writes.push((minute, bytes));
+        }
+    }
+    writes
+}
+
+fn keep_memory(conn: &Connection, job: JobId, minute: i64, bytes: u64) -> Result<(), Error> {
+    conn.execute(
+        "INSERT INTO job_memory (job, minute, most) VALUES (?1, ?2, ?3)
+         ON CONFLICT (job, minute) DO UPDATE SET most = max(most, excluded.most)",
+        params![job.0, minute, i64::try_from(bytes).unwrap_or(i64::MAX)],
+    )?;
+    Ok(())
+}
+
+pub(crate) fn stop(conn: &Connection, job: JobId) -> Result<(), Error> {
     let followed = FOLLOWED
         .lock()
         .unwrap_or_else(PoisonError::into_inner)
-        .remove(&key(conn, job));
-    if let Some(followed) = followed {
-        tracing::info!(
-            name: "job.followed",
-            id = job.id.0,
-            name = job.name.as_str(),
-            state = job.state.to_string(),
-            reads = followed.reads.count,
-            slowest_ms = followed.reads.slowest_ms(),
-            "job.followed"
-        );
+        .remove(&(store_of(conn), job.0));
+    match followed {
+        Some(followed) => end_following(conn, job, followed),
+        None => Ok(()),
     }
+}
+
+fn end_following(conn: &Connection, job: JobId, followed: Followed) -> Result<(), Error> {
+    if let Some(kept) = followed.memory.filter(|kept| kept.most > kept.written) {
+        keep_memory(conn, job, kept.minute, kept.most)?;
+    }
+    let row: Option<(String, String)> = conn
+        .query_row(
+            "SELECT name, state FROM job WHERE id = ?1",
+            params![job.0],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .optional()?;
+    let (name, state) = row.unwrap_or_default();
+    tracing::info!(
+        name: "job.followed",
+        id = job.0,
+        name,
+        state,
+        reads = followed.reads.count,
+        slowest_ms = followed.reads.slowest_ms(),
+        "job.followed"
+    );
+    Ok(())
 }

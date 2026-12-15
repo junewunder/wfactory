@@ -220,7 +220,13 @@ mod tests {
     fn a_read_slower_than_a_slow_read_writes_its_row_with_how_long_it_took() {
         let rows = logged_running(&format!("sleep {}.2", SLOW_READ.as_secs()), &SHOW);
         assert_eq!(rows.len(), 1, "{rows:?}");
-        assert!(rows[0].contains("took_ms=1"), "{rows:?}");
+        let took_ms: u64 = rows[0]
+            .split_whitespace()
+            .find_map(|field| field.strip_prefix("took_ms="))
+            .unwrap()
+            .parse()
+            .unwrap();
+        assert!(took_ms >= 1_000, "{rows:?}");
     }
 
     #[test]

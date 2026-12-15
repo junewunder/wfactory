@@ -285,6 +285,7 @@ fn wait(
         if let Some(timeout) = timeout
             && clock().duration_since(started) >= timeout
         {
+            jobs.stop_following(id);
             out.show(&Waited {
                 job,
                 still_running_after: Some(timeout),

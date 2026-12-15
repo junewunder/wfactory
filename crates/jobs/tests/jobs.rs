@@ -9,10 +9,10 @@ use std::time::Duration;
 use jiff::Timestamp;
 use jobs::{
     Basis, CALLER_STOPPED_ASKING, DEFAULT_MEMORY_SETTLE, DEFAULT_ROOM_POLL, Ended, Error,
-    FOLLOWED_EVENT, FOUND_ROOM_EVENT, Job, JobId, Jobs, LAUNCHED_EVENT, LEFT_WITHOUT_ROOM_EVENT,
-    MAX_ROOM_POLL, NoRoom, Promise, REFUSED_EVENT, ROOM_LOG_EVERY, Request, Room, SEEN_EVENT,
-    WAIT_HEARD_WITHIN, WAITS_FOR_ROOM_EVENT, WaitForRoom, bytes_in_words, margin_for,
-    memory_minute,
+    FOLLOWED_EVENT, FOLLOWING_LAPSES, FOUND_ROOM_EVENT, Job, JobId, Jobs, LAUNCHED_EVENT,
+    LEFT_WITHOUT_ROOM_EVENT, MAX_ROOM_POLL, NoRoom, Promise, REFUSED_EVENT, ROOM_LOG_EVERY,
+    Request, Room, SEEN_EVENT, WAIT_HEARD_WITHIN, WAITS_FOR_ROOM_EVENT, WaitForRoom,
+    bytes_in_words, margin_for, memory_minute,
 };
 use machines::Machine;
 use machines::job::State;
@@ -2504,4 +2504,102 @@ fn a_command_waiting_for_room_all_night_writes_rows_by_the_ten_minutes_never_by_
     assert_eq!(found.len(), 1);
     assert_eq!(found[0]["reads"], (night + 1).to_string());
     assert!(found[0].contains_key("slowest_ms"), "{found:?}");
+}
+
+fn running_using(mib: Option<u64>) -> Observed {
+    Observed::Running {
+        pid: 42,
+        memory_in_use: mib.map(|mib| mib * MIB),
+    }
+}
+
+#[test]
+fn a_minute_keeps_its_most_through_a_fall_and_a_read_with_no_memory() {
+    let fixture = Fixture::new();
+    let mut store = fixture.store();
+    let mut jobs = Jobs::new(&mut store, &fixture.os);
+    let job = jobs.launch(&fixture.request(), "owner", at(0)).unwrap();
+    for (second, mib) in [(1, Some(100)), (2, Some(300)), (3, Some(200)), (4, None)] {
+        fixture.os.set(&job.name, running_using(mib));
+        jobs.observe(job.id, at(second)).unwrap();
+    }
+    fixture.os.set(&job.name, running_using(Some(50)));
+    jobs.observe(job.id, at(61)).unwrap();
+    fixture
+        .os
+        .set(&job.name, ended(How::Exited { code: 0 }, 62));
+    jobs.observe(job.id, at(62)).unwrap();
+    let first_minute = memory_minute(at(0));
+    let kept = |minute: i64| {
+        fixture.count(&format!(
+            "SELECT most FROM job_memory WHERE job = 1 AND minute = {}",
+            first_minute + minute
+        ))
+    };
+    assert_eq!(kept(0), i64::try_from(300 * MIB).unwrap());
+    assert_eq!(kept(1), i64::try_from(50 * MIB).unwrap());
+}
+
+#[test]
+fn a_second_follower_that_sees_the_same_answer_logs_nothing_new() {
+    let fixture = Fixture::new();
+    let ((), capture) = captured(|| {
+        let mut store = fixture.store();
+        let job = Jobs::new(&mut store, &fixture.os)
+            .launch(&fixture.request(), "owner", at(0))
+            .unwrap();
+        fixture.os.set(&job.name, running_using(Some(1)));
+        Jobs::new(&mut store, &fixture.os)
+            .observe(job.id, at(1))
+            .unwrap();
+        let mut other = fixture.store();
+        Jobs::new(&mut other, &fixture.os)
+            .observe(job.id, at(2))
+            .unwrap();
+    });
+    assert_eq!(capture.named(SEEN_EVENT).len(), 1);
+}
+
+#[test]
+fn a_job_its_follower_stops_reading_is_summed_up_once_its_following_lapses() {
+    let fixture = Fixture::new();
+    let ((), capture) = captured(|| {
+        let mut store = fixture.store();
+        let mut jobs = Jobs::new(&mut store, &fixture.os);
+        let left = jobs.launch(&fixture.request(), "owner", at(0)).unwrap();
+        let kept = jobs.launch(&fixture.request(), "owner", at(0)).unwrap();
+        fixture.os.set(&left.name, running_using(Some(1)));
+        fixture.os.set(&kept.name, running_using(Some(1)));
+        for second in 1..=3 {
+            jobs.observe(left.id, at(second)).unwrap();
+        }
+        let lapses = FOLLOWING_LAPSES.as_secs();
+        for second in 1..=lapses + 4 {
+            jobs.observe(kept.id, at(second)).unwrap();
+        }
+    });
+    let followed = capture.named(FOLLOWED_EVENT);
+    assert_eq!(followed.len(), 1, "{followed:?}");
+    assert_eq!(followed[0]["id"], "1");
+    assert_eq!(followed[0]["reads"], "3");
+    assert_eq!(followed[0]["state"], "running");
+}
+
+#[test]
+fn a_follower_that_stops_before_its_job_ends_sums_up_what_it_read() {
+    let fixture = Fixture::new();
+    let ((), capture) = captured(|| {
+        let mut store = fixture.store();
+        let mut jobs = Jobs::new(&mut store, &fixture.os);
+        let job = jobs.launch(&fixture.request(), "owner", at(0)).unwrap();
+        fixture.os.set(&job.name, running_using(Some(1)));
+        for second in 1..=5 {
+            jobs.observe(job.id, at(second)).unwrap();
+        }
+        jobs.stop_following(job.id);
+        jobs.stop_following(job.id);
+    });
+    let followed = capture.named(FOLLOWED_EVENT);
+    assert_eq!(followed.len(), 1, "{followed:?}");
+    assert_eq!(followed[0]["reads"], "5");
 }

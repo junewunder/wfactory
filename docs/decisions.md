@@ -116,7 +116,7 @@ A declared need says little: in one factory's store most jobs declared a copied 
 
 ## A read of systemd is logged when it fails, is slow or changes, and following counts the rest
 
-Every `systemctl` call was a row. In one factory's 94 hours, 39,581 of 64,641 rows were reads that succeeded, 33,302 of them a follower asking after one job every second; none failed or was slow. Replayed, this rule leaves at most 8,259 of them, the log halves, and a night's wait for room writes its 49 wait rows, not about 1,900. A stalled service manager still shows a read over a second with how long it took, a read with no answer as a warning with why, `job.unknown`, and each followed job's and wait's read count and slowest read. Given up: a stall under a second, and the count of a follower killed before its job ends.
+Every `systemctl` call was a row. In one factory's 94 hours, 39,581 of 64,641 rows were reads that succeeded, 33,302 of them followers asking after one job; none failed or was slow. Replayed, this rule leaves at most 8,259 of them, the log halves, and a night's wait for room writes its 49 wait rows, not about 1,900. A stalled service manager still shows a read over a second with how long it took, a read with no answer as a warning with why, `job.unknown`, and each followed job's and wait's read count and slowest read. Given up: a stall under a second, and the count of a follower killed while it follows.
 
 ## A followed job keeps the most memory it used each minute
 

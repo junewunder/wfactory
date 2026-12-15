@@ -22,7 +22,7 @@ use store::{Store, Transition};
 
 pub use crate::decide::next_event;
 pub use crate::error::Error;
-pub use crate::follow::{FOLLOWED_EVENT, MEMORY_MINUTE_SECONDS, Reads, SEEN_EVENT, memory_minute};
+pub use crate::follow::{FOLLOWED_EVENT, FOLLOWING_LAPSES, Reads, SEEN_EVENT, memory_minute};
 pub use crate::machine::{
     BadMachineFile, MACHINE_FILE, MachineLimits, SLOT_NAME_RULE, is_slot_name, machine_file,
     parse_size,
@@ -349,27 +349,52 @@ impl<'a> Jobs<'a> {
     pub fn observe(&mut self, id: JobId, now: Timestamp) -> Result<Job, Error> {
         let job = load_job(self.store.sql()?, id)?;
         if job.state.is_final() {
-            follow::finished(self.store.sql()?, &job);
+            self.stop_following(job.id);
             return Ok(job);
         }
         let began = os::call_began();
         let observed = self.os.observe(&job.name);
-        follow::read(self.store.sql()?, &job, &observed, began.elapsed(), now)?;
-        let job = self.follow_on(job, observed, now)?;
-        if job.state.is_final() {
-            follow::finished(self.store.sql()?, &job);
+        let took = began.elapsed();
+        let followed = self.follow_on(&job, &observed, now)?;
+        if let Err(error) = follow::read(self.store.sql()?, &job, &observed, took, now) {
+            tracing::warn!(
+                name: "job.read_unrecorded",
+                id = job.id.0,
+                name = job.name.as_str(),
+                why = %error,
+                "job.read_unrecorded"
+            );
         }
-        Ok(job)
+        if followed.state.is_final() {
+            self.stop_following(followed.id);
+        }
+        Ok(followed)
     }
 
-    fn follow_on(&mut self, job: Job, observed: Observed, now: Timestamp) -> Result<Job, Error> {
+    pub fn stop_following(&self, id: JobId) {
+        let stopped = self
+            .store
+            .sql()
+            .map_err(Error::from)
+            .and_then(|conn| follow::stop(conn, id));
+        if let Err(error) = stopped {
+            tracing::warn!(
+                name: "job.read_unrecorded",
+                id = id.0,
+                why = %error,
+                "job.read_unrecorded"
+            );
+        }
+    }
+
+    fn follow_on(&mut self, job: &Job, observed: &Observed, now: Timestamp) -> Result<Job, Error> {
         let since_launch = now.duration_since(job.launched_at);
-        match next_event(job.state, &observed, since_launch, &self.policy) {
+        match next_event(job.state, observed, since_launch, &self.policy) {
             None => {
                 if job.state == State::Stopping {
-                    self.ask_to_stop(&job);
+                    self.ask_to_stop(job);
                 }
-                Ok(job)
+                Ok(job.clone())
             }
             Some(Event::Unknown) => {
                 step(job.state, Event::Unknown)?;
@@ -378,14 +403,14 @@ impl<'a> Jobs<'a> {
                     machine = State::NAME,
                     id = job.id.0,
                     name = job.name.as_str(),
-                    why = decide::seen(&observed),
+                    why = decide::seen(observed),
                     "job.unknown"
                 );
-                Ok(job)
+                Ok(job.clone())
             }
             Some(event) => {
                 let event = match (event, job.spec.time_limit) {
-                    (Event::PastItsLimit, Some(limit)) if reached(&job, limit, &observed, now) => {
+                    (Event::PastItsLimit, Some(limit)) if reached(job, limit, observed, now) => {
                         Event::PastItsLimit
                     }
                     (Event::PastItsLimit, _) => Event::Exited,
@@ -398,10 +423,10 @@ impl<'a> Jobs<'a> {
                     (Event::PastItsLimit, Some(limit)) => {
                         format!("the OS stopped it at its limit of {limit:#}")
                     }
-                    _ => decide::seen(&observed),
+                    _ => decide::seen(observed),
                 };
-                let outcome = outcome(event, &observed, now);
-                self.apply(&job, event, JOBS_ACTOR, &note, outcome, now)
+                let outcome = outcome(event, observed, now);
+                self.apply(job, event, JOBS_ACTOR, &note, outcome, now)
             }
         }
     }
