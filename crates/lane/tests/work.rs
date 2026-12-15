@@ -121,7 +121,13 @@ fn after_a_crash_mid_session_the_next_lane_resumes_that_attempt_before_claiming_
     add(&harness, "a", "unit");
     add(&harness, "b", "unit");
     harness.plan(SessionPlan {
-        then: vec![Observed::Running { pid: 3 }, exited(0)],
+        then: vec![
+            Observed::Running {
+                pid: 3,
+                memory_in_use: None,
+            },
+            exited(0),
+        ],
         ..SessionPlan::writes("a.txt", "a")
     });
     let armed = AtomicBool::new(true);
@@ -175,7 +181,13 @@ fn sleeper(harness: &Harness, store: &mut store::Store, tag: &str, dir: &std::pa
 #[test]
 fn tidy_stops_and_removes_what_a_lapsed_attempt_left_and_keeps_the_live_one() {
     let harness = Harness::new();
-    harness.check_ends("sleeper", vec![Observed::Running { pid: 9 }]);
+    harness.check_ends(
+        "sleeper",
+        vec![Observed::Running {
+            pid: 9,
+            memory_in_use: None,
+        }],
+    );
     harness.os.on_stop(|_| Some(Observed::Absent));
     add(&harness, "a", "unit");
     let mut store = harness.store();
@@ -268,7 +280,13 @@ fn tidy_waits_for_whoever_holds_the_trees_lock_before_it_touches_a_tree() {
 #[test]
 fn tidy_leaves_a_job_it_already_asked_to_stop_alone_until_it_is_gone() {
     let harness = Harness::new();
-    harness.check_ends("sleeper", vec![Observed::Running { pid: 9 }]);
+    harness.check_ends(
+        "sleeper",
+        vec![Observed::Running {
+            pid: 9,
+            memory_in_use: None,
+        }],
+    );
     harness.os.on_stop(|_| None);
     add(&harness, "a", "unit");
     let mut store = harness.store();
@@ -359,7 +377,13 @@ fn the_next_attempt_starts_from_the_work_a_handed_back_attempt_left_and_is_told_
 #[test]
 fn tidy_commits_the_work_a_lapsed_attempt_left_once_its_jobs_are_gone_then_removes_the_tree() {
     let harness = Harness::new();
-    harness.check_ends("sleeper", vec![Observed::Running { pid: 9 }]);
+    harness.check_ends(
+        "sleeper",
+        vec![Observed::Running {
+            pid: 9,
+            memory_in_use: None,
+        }],
+    );
     harness.os.on_stop(|_| None);
     add(&harness, "a", "unit");
     let mut store = harness.store();
@@ -510,7 +534,13 @@ fn a_lane_that_slept_past_its_lease_keeps_its_claim_and_its_session_and_lands() 
     harness.os.on_stop(|_| Some(Observed::Absent));
     let _name = lane::hold_name(&harness.state_dir, "lane").unwrap();
     add(&harness, "a", "unit");
-    let mut running = vec![Observed::Running { pid: 7 }; 4];
+    let mut running = vec![
+        Observed::Running {
+            pid: 7,
+            memory_in_use: None
+        };
+        4
+    ];
     running.push(exited(0));
     harness.plan(SessionPlan {
         submits: Vec::new(),
@@ -574,7 +604,13 @@ fn a_lane_that_slept_past_its_lease_keeps_its_claim_and_its_session_and_lands() 
 #[test]
 fn a_lapsed_claim_whose_lane_is_gone_is_expired_by_the_lander_and_its_left_work_kept() {
     let harness = Harness::new();
-    harness.check_ends("sleeper", vec![Observed::Running { pid: 9 }]);
+    harness.check_ends(
+        "sleeper",
+        vec![Observed::Running {
+            pid: 9,
+            memory_in_use: None,
+        }],
+    );
     harness.os.on_stop(|_| Some(Observed::Absent));
     drop(lane::hold_name(&harness.state_dir, "dead").unwrap());
     add(&harness, "a", "unit");
@@ -699,7 +735,13 @@ fn called_off(_cx: &mut Cx<'_>, _unit: &Unit) -> Result<Outcome, Stop> {
 #[test]
 fn a_job_that_will_not_stop_keeps_its_tree_and_its_unit_until_it_ends() {
     let harness = Harness::new();
-    harness.check_ends("sleeper", vec![Observed::Running { pid: 9 }]);
+    harness.check_ends(
+        "sleeper",
+        vec![Observed::Running {
+            pid: 9,
+            memory_in_use: None,
+        }],
+    );
     add(&harness, "a", "unit");
     let mut store = harness.store();
     let first = harness.claim_next("lane");
@@ -769,7 +811,13 @@ fn finished(_cx: &mut Cx<'_>, _unit: &Unit) -> Result<Outcome, Stop> {
 #[test]
 fn tidy_keeps_a_landing_tree_while_a_job_of_its_attempt_runs() {
     let harness = Harness::new();
-    harness.check_ends("sleeper", vec![Observed::Running { pid: 9 }]);
+    harness.check_ends(
+        "sleeper",
+        vec![Observed::Running {
+            pid: 9,
+            memory_in_use: None,
+        }],
+    );
     add(&harness, "a", "unit");
     let mut store = harness.store();
     let claim = harness.claim_next("lane");

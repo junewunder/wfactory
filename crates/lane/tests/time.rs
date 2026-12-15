@@ -58,7 +58,10 @@ fn a_session_silent_for_30_minutes_with_no_call_open_is_stopped_as_silent_and_it
     let harness = Harness::new();
     harness.plan(SessionPlan {
         writes: vec![(String::from("half.txt"), String::from("half"))],
-        ..SessionPlan::ends(vec![Observed::Running { pid: 4 }])
+        ..SessionPlan::ends(vec![Observed::Running {
+            pid: 4,
+            memory_in_use: None,
+        }])
     });
     let start = harness.clock.now();
     let said = session(&harness, &an_hour_long_ask());
@@ -88,7 +91,10 @@ fn a_session_silent_for_30_minutes_with_no_call_open_is_stopped_as_silent_and_it
 #[test]
 fn an_ask_can_set_how_long_a_silence_is() {
     let harness = Harness::new();
-    harness.plan(SessionPlan::ends(vec![Observed::Running { pid: 4 }]));
+    harness.plan(SessionPlan::ends(vec![Observed::Running {
+        pid: 4,
+        memory_in_use: None,
+    }]));
     let start = harness.clock.now();
     let mut asked = an_hour_long_ask();
     asked.silent_after = Some(SignedDuration::from_mins(5));
@@ -103,7 +109,10 @@ fn an_ask_can_set_how_long_a_silence_is() {
 #[test]
 fn a_session_that_keeps_writing_is_not_silent() {
     let harness = Arc::new(Harness::new());
-    harness.plan(SessionPlan::ends(vec![Observed::Running { pid: 4 }]));
+    harness.plan(SessionPlan::ends(vec![Observed::Running {
+        pid: 4,
+        memory_in_use: None,
+    }]));
     let start = harness.clock.now();
     let hooked = Arc::downgrade(&harness);
     harness.clock.on_sleep(move |now| {
@@ -133,7 +142,10 @@ fn a_session_that_keeps_writing_is_not_silent() {
 #[test]
 fn a_tool_call_open_for_40_minutes_is_not_silence() {
     let harness = Arc::new(Harness::new());
-    harness.plan(SessionPlan::ends(vec![Observed::Running { pid: 4 }]));
+    harness.plan(SessionPlan::ends(vec![Observed::Running {
+        pid: 4,
+        memory_in_use: None,
+    }]));
     let start = harness.clock.now();
     let hooked = Arc::downgrade(&harness);
     harness.clock.on_sleep(move |now| {
@@ -163,7 +175,13 @@ fn a_tool_call_open_for_40_minutes_is_not_silence() {
 #[test]
 fn an_hour_suspended_inside_a_10_minute_check_is_not_past_its_limit_and_the_lease_lapses() {
     let harness = Harness::new();
-    let mut observed = vec![Observed::Running { pid: 9 }; 8];
+    let mut observed = vec![
+        Observed::Running {
+            pid: 9,
+            memory_in_use: None
+        };
+        8
+    ];
     observed.push(exited(0));
     harness.check_ends("slow", observed);
     let claim = harness.claim("fix the greeting");
@@ -224,7 +242,13 @@ fn an_hour_suspended_inside_a_10_minute_check_is_not_past_its_limit_and_the_leas
 #[test]
 fn an_hour_suspended_inside_a_10_minute_session_is_not_past_its_limit() {
     let harness = Harness::new();
-    let mut observed = vec![Observed::Running { pid: 4 }; 8];
+    let mut observed = vec![
+        Observed::Running {
+            pid: 4,
+            memory_in_use: None
+        };
+        8
+    ];
     observed.push(exited(0));
     harness.plan(SessionPlan::ends(observed));
     let suspended = Arc::new(AtomicU32::new(0));
@@ -252,7 +276,13 @@ fn an_hour_suspended_inside_a_10_minute_session_is_not_past_its_limit() {
 #[test]
 fn a_worker_that_cannot_tell_its_tool_calls_is_never_stopped_as_silent() {
     let harness = Harness::new();
-    let mut observed = vec![Observed::Running { pid: 4 }; 40];
+    let mut observed = vec![
+        Observed::Running {
+            pid: 4,
+            memory_in_use: None
+        };
+        40
+    ];
     observed.push(exited(0));
     harness.check_ends("agent", observed);
     let claim = harness.claim("fix the greeting");

@@ -109,7 +109,13 @@ fn run_and_lapse_once_jobs_end(
 fn stray_check(spec: &os::JobSpec) -> Vec<Observed> {
     std::fs::write(spec.dir.join(STRAY), "left by the check").unwrap();
     std::fs::write(&spec.output, "suite ok\n").unwrap();
-    vec![Observed::Running { pid: 8 }, exited(0)]
+    vec![
+        Observed::Running {
+            pid: 8,
+            memory_in_use: None,
+        },
+        exited(0),
+    ]
 }
 
 fn fix_then_run_suite(cx: &mut Cx<'_>, unit: &Unit) -> Result<Outcome, Stop> {
@@ -158,7 +164,13 @@ fn a_session_whose_lease_lapses_after_it_submits_stops_before_it_commits_in_its_
     let harness = Harness::new();
     let claim = harness.claim("fix the greeting");
     harness.plan(SessionPlan {
-        then: vec![Observed::Running { pid: 7 }, exited(0)],
+        then: vec![
+            Observed::Running {
+                pid: 7,
+                memory_in_use: None,
+            },
+            exited(0),
+        ],
         ..SessionPlan::done("hello, world")
     });
     let base = support::git(&harness.root, &["rev-parse", "HEAD"]);
@@ -202,7 +214,13 @@ fn a_review_whose_lease_lapses_while_it_runs_stops_before_it_restores_its_tree()
     harness.plan(SessionPlan {
         writes: vec![(STRAY.to_owned(), String::from("left by the reviewer"))],
         submits: vec![(lane::Submitted::Pass, String::from("looks right"))],
-        then: vec![Observed::Running { pid: 9 }, exited(0)],
+        then: vec![
+            Observed::Running {
+                pid: 9,
+                memory_in_use: None,
+            },
+            exited(0),
+        ],
         ..SessionPlan::default()
     });
     let settled = run_and_lapse_once_jobs_end(&harness, 2, fix_then_review, &claim);

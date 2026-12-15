@@ -75,7 +75,13 @@ fn a_check_that_cannot_run_is_no_verdict_and_the_rest_are_skipped() {
 #[test]
 fn a_check_past_its_limit_is_stopped_and_fails() {
     let harness = Harness::new();
-    harness.check_ends("slow", vec![Observed::Running { pid: 9 }]);
+    harness.check_ends(
+        "slow",
+        vec![Observed::Running {
+            pid: 9,
+            memory_in_use: None,
+        }],
+    );
     let verdict = with_candidate(&harness, |cx, workspace, candidate| {
         let mut slow = run_check("slow", "slow");
         slow.time_limit = SignedDuration::from_mins(2);

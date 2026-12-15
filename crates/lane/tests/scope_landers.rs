@@ -318,7 +318,16 @@ fn two_unit_scopes_land_side_by_side_and_the_one_that_loses_the_push_lands_witho
  {
     let harness = Harness::new();
     passing_checks(&harness);
-    harness.check_ends("check-zelda", vec![Observed::Running { pid: 7 }, exited(0)]);
+    harness.check_ends(
+        "check-zelda",
+        vec![
+            Observed::Running {
+                pid: 7,
+                memory_in_use: None,
+            },
+            exited(0),
+        ],
+    );
     let zelda_unit = hand_off(&harness, "zelda", "zelda-a.txt");
     let link_unit = hand_off(&harness, "link", "link-b.txt");
     let parts = Parts::of(&harness);
@@ -609,7 +618,16 @@ fn a_lander_killed_mid_landing_asks_for_a_turn_again_when_it_starts_and_finishes
     support::quiet_crashes();
     let harness = Harness::new();
     passing_checks(&harness);
-    harness.check_ends("check-zelda", vec![Observed::Running { pid: 7 }, exited(0)]);
+    harness.check_ends(
+        "check-zelda",
+        vec![
+            Observed::Running {
+                pid: 7,
+                memory_in_use: None,
+            },
+            exited(0),
+        ],
+    );
     let zelda_unit = hand_off(&harness, "zelda", "zelda-a.txt");
     let armed = AtomicBool::new(true);
     harness.clock.on_sleep(move |_| {
@@ -1048,6 +1066,8 @@ fn as_if_written_at_version_24(harness: &Harness) {
         .sql()
         .execute_batch(
             "ALTER TABLE probe DROP COLUMN why;
+             DROP TABLE job_memory;
+             ALTER TABLE job DROP COLUMN seen;
              DROP TABLE build_entry;
              ALTER TABLE run DROP COLUMN build_at;
              ALTER TABLE run DROP COLUMN build;
@@ -1070,7 +1090,16 @@ fn landing_killed_at_version_24(harness: &Harness) -> UnitId {
     support::quiet_crashes();
     harness.check_ends("check-greeting", vec![exited(0)]);
     let id = handed_off_greeting(harness);
-    harness.check_ends("suite", vec![Observed::Running { pid: 7 }, exited(0)]);
+    harness.check_ends(
+        "suite",
+        vec![
+            Observed::Running {
+                pid: 7,
+                memory_in_use: None,
+            },
+            exited(0),
+        ],
+    );
     let armed = AtomicBool::new(true);
     harness.clock.on_sleep(move |_| {
         if armed.swap(false, Ordering::SeqCst) {
@@ -1232,7 +1261,13 @@ fn keyed_jobs_seen(harness: &Harness, scope: &'static str, seen: &Seen) {
             library,
         ));
         if scope == "zelda" && first.swap(false, Ordering::SeqCst) {
-            vec![Observed::Running { pid: 7 }, exited(0)]
+            vec![
+                Observed::Running {
+                    pid: 7,
+                    memory_in_use: None,
+                },
+                exited(0),
+            ]
         } else {
             vec![exited(0)]
         }

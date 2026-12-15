@@ -8,7 +8,7 @@ use crate::{BUSY_TIMEOUT, Error};
 
 const OPEN_RETRY: Duration = Duration::from_millis(20);
 
-pub const VERSION: i64 = 30;
+pub const VERSION: i64 = 31;
 
 pub const STORE_ID_KEY: &str = "store_id";
 
@@ -748,8 +748,19 @@ PRAGMA user_version = 29;
 ";
 
 const VERSION_30: &str = "
-ALTER TABLE probe ADD COLUMN why TEXT CHECK (why IS NULL OR (met_at IS NULL AND error IS NULL AND length(why) > 0));
+ALTER TABLE job ADD COLUMN seen TEXT;
+CREATE TABLE job_memory (
+  job INTEGER NOT NULL REFERENCES job(id),
+  minute INTEGER NOT NULL,
+  most INTEGER NOT NULL CHECK (most >= 0),
+  PRIMARY KEY (job, minute)
+) STRICT, WITHOUT ROWID;
 PRAGMA user_version = 30;
+";
+
+const VERSION_31: &str = "
+ALTER TABLE probe ADD COLUMN why TEXT CHECK (why IS NULL OR (met_at IS NULL AND error IS NULL AND length(why) > 0));
+PRAGMA user_version = 31;
 ";
 
 #[cfg(feature = "stores-before-the-unit-rename")]
@@ -796,11 +807,11 @@ fn open_once(path: &Path, id_if_new: Uuid) -> Result<(Connection, Uuid), Error> 
     Ok((conn, id))
 }
 
-const AFTER_VERSION_1: [&str; 29] = [
+const AFTER_VERSION_1: [&str; 30] = [
     VERSION_2, VERSION_3, VERSION_4, VERSION_5, VERSION_6, VERSION_7, VERSION_8, VERSION_9,
     VERSION_10, VERSION_11, VERSION_12, VERSION_13, VERSION_14, VERSION_15, VERSION_16, VERSION_17,
     VERSION_18, VERSION_19, VERSION_20, VERSION_21, VERSION_22, VERSION_23, VERSION_24, VERSION_25,
-    VERSION_26, VERSION_27, VERSION_28, VERSION_29, VERSION_30,
+    VERSION_26, VERSION_27, VERSION_28, VERSION_29, VERSION_30, VERSION_31,
 ];
 
 fn apply_from(tx: &rusqlite::Transaction<'_>, first: i64) -> Result<(), Error> {
@@ -2299,12 +2310,12 @@ mod tests {
     }
 
     #[test]
-    fn a_file_at_version_29_keeps_its_probes_and_gains_why_one_is_not_met_yet() {
+    fn a_file_at_version_30_keeps_its_probes_and_gains_why_one_is_not_met_yet() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("state.db");
         let old = Connection::open(&path).unwrap();
         old.execute_batch(VERSION_1).unwrap();
-        for version in &super::AFTER_VERSION_1[..28] {
+        for version in &super::AFTER_VERSION_1[..29] {
             old.execute_batch(version).unwrap();
         }
         old.execute(

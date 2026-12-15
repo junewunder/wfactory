@@ -114,6 +114,14 @@ A declared need says little: in one factory's store most jobs declared a copied 
 
 `job start` refused and exited, so one factory wrote a shell loop around it that asked every 15 seconds with a default need of its own. With every refusal logged, each ask of that loop, a lane or a session's tool wrote a row: five commands waiting 33 minutes wrote 621, a third of that store's log meanwhile, where 20 say as much. So every caller steps one wait, which says why when it begins and when what it lacks changes, beats every ten minutes, and says how it ended. Given up: a waiter killed outright writes no ending, so `job room` drops it by its process.
 
+## A read of systemd is logged when it fails, is slow or changes, and following counts the rest
+
+In one factory's 94 hours, 39,581 of 64,641 rows were reads that succeeded, 33,302 of them followers asking after one job; none failed or was slow. Replayed, this rule leaves at most 8,259 of them, the log halves, and a night's wait for room writes its 49 wait rows, not about 1,900. A stalled service manager still shows a read over a second with how long it took, a read with no answer as a warning with why, `job.unknown`, and each followed job's and wait's read count and slowest read. Given up: a stall under a second, and the count of a follower that dies, or reads nothing more, before it sees its job end.
+
+## A followed job keeps the most memory it used each minute
+
+The store kept only each job's final peak, so whether a fan-out's jobs peak together could not be replayed. The read that follows a job now asks for `MemoryCurrent` too and keeps each minute's most. A job nothing follows keeps nothing. Admission is unchanged until a replayed fan-out calls for a change.
+
 ## A unit whose last attempt left a job running waits for it, never handed back or escalated
 
 A job that will not stop may still write in its attempt's work tree, so the next attempt cannot commit that tree or take its branch, and tidy cannot remove it, clean or not. Claiming at once and handing the unit back would spin, each round waiting out the stop timeout; escalating would ask the owner about something that ends on its own, since every job ends at its limit at the latest. So the unit stays queued, is not claimable while the job runs, and says which job it waits for.

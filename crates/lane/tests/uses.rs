@@ -489,16 +489,28 @@ fn a_lane_killed_at_any_point_of_a_check_that_uses_a_build_runs_each_command_onc
         builds(
             &harness,
             vec![
-                Observed::Running { pid: 3 },
-                Observed::Running { pid: 3 },
+                Observed::Running {
+                    pid: 3,
+                    memory_in_use: None,
+                },
+                Observed::Running {
+                    pid: 3,
+                    memory_in_use: None,
+                },
                 exited(0),
             ],
         );
         harness.check_ends(
             USE,
             vec![
-                Observed::Running { pid: 4 },
-                Observed::Running { pid: 4 },
+                Observed::Running {
+                    pid: 4,
+                    memory_in_use: None,
+                },
+                Observed::Running {
+                    pid: 4,
+                    memory_in_use: None,
+                },
                 exited(0),
             ],
         );
@@ -893,7 +905,16 @@ fn a_check_that_uses_a_build_resumed_after_launch_is_recorded_under_the_keys_its
     let world = || {
         let harness = Harness::new();
         builds(&harness, vec![exited(0)]);
-        harness.check_ends(USE, vec![Observed::Running { pid: 4 }, exited(0)]);
+        harness.check_ends(
+            USE,
+            vec![
+                Observed::Running {
+                    pid: 4,
+                    memory_in_use: None,
+                },
+                exited(0),
+            ],
+        );
         let claim = unit(&harness, "first");
         (harness, claim)
     };
@@ -938,7 +959,16 @@ fn a_check_resumed_after_launch_whose_job_holds_no_digest_of_its_environment_giv
     quiet_crashes();
     let harness = Harness::new();
     builds(&harness, vec![exited(0)]);
-    harness.check_ends(USE, vec![Observed::Running { pid: 4 }, exited(0)]);
+    harness.check_ends(
+        USE,
+        vec![
+            Observed::Running {
+                pid: 4,
+                memory_in_use: None,
+            },
+            exited(0),
+        ],
+    );
     let claim = unit(&harness, "first");
     let os = harness.os.clone();
     harness.clock.on_sleep(move |_| {
@@ -980,7 +1010,16 @@ fn a_check_whose_build_failed_after_the_lane_was_killed_is_recorded_under_the_ke
     with_lang.insert(String::from("LANG"), String::from("C.UTF-8"));
     let world = || {
         let harness = Harness::new();
-        builds(&harness, vec![Observed::Running { pid: 3 }, exited(1)]);
+        builds(
+            &harness,
+            vec![
+                Observed::Running {
+                    pid: 3,
+                    memory_in_use: None,
+                },
+                exited(1),
+            ],
+        );
         let claim = unit(&harness, "first");
         (harness, claim)
     };
@@ -1058,7 +1097,10 @@ fn a_lane_waiting_on_a_build_a_killed_lander_ran_at_the_tip_publishes_what_its_j
             return vec![exited(1)];
         }
         writes_out(&spec.dir, "built");
-        vec![Observed::Running { pid: 5 }]
+        vec![Observed::Running {
+            pid: 5,
+            memory_in_use: None,
+        }]
     });
     harness.check_ends(LAND_CHECK, vec![exited(0)]);
     Tracker::new(&mut harness.store())
