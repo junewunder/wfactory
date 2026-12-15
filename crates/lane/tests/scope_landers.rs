@@ -1065,7 +1065,8 @@ fn as_if_written_at_version_24(harness: &Harness) {
     harness
         .sql()
         .execute_batch(
-            "DROP TABLE job_memory;
+            "ALTER TABLE probe DROP COLUMN why;
+             DROP TABLE job_memory;
              ALTER TABLE job DROP COLUMN seen;
              DROP TABLE build_entry;
              ALTER TABLE run DROP COLUMN build_at;

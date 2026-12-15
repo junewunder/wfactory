@@ -8,7 +8,7 @@ use crate::{BUSY_TIMEOUT, Error};
 
 const OPEN_RETRY: Duration = Duration::from_millis(20);
 
-pub const VERSION: i64 = 30;
+pub const VERSION: i64 = 31;
 
 pub const STORE_ID_KEY: &str = "store_id";
 
@@ -758,6 +758,11 @@ CREATE TABLE job_memory (
 PRAGMA user_version = 30;
 ";
 
+const VERSION_31: &str = "
+ALTER TABLE probe ADD COLUMN why TEXT CHECK (why IS NULL OR (met_at IS NULL AND error IS NULL AND length(why) > 0));
+PRAGMA user_version = 31;
+";
+
 #[cfg(feature = "stores-before-the-unit-rename")]
 pub fn create_before_the_unit_rename(path: &Path, id: Uuid) -> Result<(), Error> {
     let mut conn = Connection::open(path)?;
@@ -802,11 +807,11 @@ fn open_once(path: &Path, id_if_new: Uuid) -> Result<(Connection, Uuid), Error> 
     Ok((conn, id))
 }
 
-const AFTER_VERSION_1: [&str; 29] = [
+const AFTER_VERSION_1: [&str; 30] = [
     VERSION_2, VERSION_3, VERSION_4, VERSION_5, VERSION_6, VERSION_7, VERSION_8, VERSION_9,
     VERSION_10, VERSION_11, VERSION_12, VERSION_13, VERSION_14, VERSION_15, VERSION_16, VERSION_17,
     VERSION_18, VERSION_19, VERSION_20, VERSION_21, VERSION_22, VERSION_23, VERSION_24, VERSION_25,
-    VERSION_26, VERSION_27, VERSION_28, VERSION_29, VERSION_30,
+    VERSION_26, VERSION_27, VERSION_28, VERSION_29, VERSION_30, VERSION_31,
 ];
 
 fn apply_from(tx: &rusqlite::Transaction<'_>, first: i64) -> Result<(), Error> {
@@ -2302,6 +2307,55 @@ mod tests {
             refused(&conn, &format!("UPDATE run SET build = '{build}'")).contains("start another"),
             "a closed run keeps the wf build it ended on"
         );
+    }
+
+    #[test]
+    fn a_file_at_version_30_keeps_its_probes_and_gains_why_one_is_not_met_yet() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("state.db");
+        let old = Connection::open(&path).unwrap();
+        old.execute_batch(VERSION_1).unwrap();
+        for version in &super::AFTER_VERSION_1[..29] {
+            old.execute_batch(version).unwrap();
+        }
+        old.execute(
+            "INSERT INTO meta (key, value) VALUES (?1, ?2)",
+            params![STORE_ID_KEY, Uuid::from_u128(7).to_string()],
+        )
+        .unwrap();
+        old.execute_batch(
+            "INSERT INTO probe (name, arg, checked_at) VALUES ('pr', '3@abc', 5);
+             INSERT INTO probe (name, arg, checked_at, met_at, detail) VALUES ('pr', '4@def', 6, 6, 'merged');",
+        )
+        .unwrap();
+        drop(old);
+        let (conn, _) = open(&path, Uuid::from_u128(8)).unwrap();
+        let kept: Vec<(String, Option<String>)> = conn
+            .prepare("SELECT arg, why FROM probe ORDER BY id")
+            .unwrap()
+            .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap();
+        assert_eq!(
+            kept,
+            vec![(String::from("3@abc"), None), (String::from("4@def"), None)]
+        );
+        conn.execute(
+            "UPDATE probe SET checked_at = 7, why = 'no check has reported' WHERE id = 1",
+            [],
+        )
+        .unwrap();
+        for refused_sql in [
+            "UPDATE probe SET why = '' WHERE id = 1",
+            "UPDATE probe SET error = 'gh failed' WHERE id = 1",
+            "INSERT INTO probe (name, arg, checked_at, met_at, detail, why) VALUES ('pr', '5@a', 8, 8, 'merged', 'not yet')",
+        ] {
+            assert!(
+                refused(&conn, refused_sql).contains("CHECK"),
+                "{refused_sql}"
+            );
+        }
     }
 
     #[test]
