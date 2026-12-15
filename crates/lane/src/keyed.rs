@@ -946,7 +946,7 @@ impl Cx<'_> {
             .transpose()
     }
 
-    fn key_at_with(
+    pub(crate) fn key_at_with(
         &self,
         of: KeyOf<'_>,
         command: &[String],

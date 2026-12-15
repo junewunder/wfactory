@@ -187,6 +187,26 @@ pub fn entry_of(conn: &Connection, key: &str) -> Result<Option<EntryRow>, Error>
     .transpose()
 }
 
+pub fn last_claimed_at(conn: &Connection, key: &str) -> Result<Option<Timestamp>, Error> {
+    let at: Option<i64> = conn.query_row(
+        "SELECT max(transition.at) FROM transition JOIN build_entry ON build_entry.id = transition.subject
+         WHERE transition.machine = ?1 AND transition.event = ?2 AND build_entry.key = ?3",
+        params![State::NAME, Event::Claim.to_string(), key],
+        |row| row.get(0),
+    )?;
+    at.map(|at| {
+        Timestamp::from_millisecond(at).map_err(|_| {
+            Error::Store(store::Error::Corrupt {
+                table: "transition",
+                id: 0,
+                column: "at",
+                value: at.to_string(),
+            })
+        })
+    })
+    .transpose()
+}
+
 pub fn state_of(conn: &Connection, key: &str) -> Result<State, Error> {
     Ok(entry_of(conn, key)?.map_or(State::INITIAL, |row| row.state))
 }

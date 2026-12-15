@@ -14,7 +14,7 @@ pub use crate::files::{
 pub use crate::prune::{Pruned, prune};
 pub use crate::row::{
     Builder, EntryChange, EntryRow, Input, InputKind, ProcessWriter, Recorded, change_entry,
-    entry_of, last_named, record_inputs, state_of, used,
+    entry_of, last_claimed_at, last_named, record_inputs, state_of, used,
 };
 
 pub fn writer_is_gone(entries: &Entries, key: &str) -> Result<bool, Error> {

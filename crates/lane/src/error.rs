@@ -30,6 +30,15 @@ pub enum Error {
         "jobs {jobs:?} of this attempt still ran after they were stopped, so the work tree is left as it is for tidy, which keeps its work once they end"
     )]
     StillRunning { jobs: Vec<i64> },
+    #[error(
+        "step {effect} was begun by {began_by}, and this server is wf build {build}, which {why}: a session's tools are served only by a wf build that reads its step as written, so this server does not start. End this session, start every lane and session from one wf build, then requeue the unit"
+    )]
+    StepFromAnotherBuild {
+        effect: i64,
+        began_by: String,
+        build: String,
+        why: String,
+    },
     #[error("step {effect}: column {column} holds {value:?}, which is not a valid value")]
     Corrupt {
         effect: i64,

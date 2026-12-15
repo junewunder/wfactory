@@ -436,11 +436,21 @@ impl Cx<'_> {
         &mut self,
         candidate: &Candidate,
         build: &Build,
-    ) -> Result<Option<NotBuilt>, Stop> {
-        Ok(match self.build_with_uses(candidate, build)? {
+    ) -> Result<Option<(NotBuilt, Option<String>)>, Stop> {
+        let record = self.build_with_uses(candidate, build)?;
+        let ran_with = match record.job() {
+            Some(job) => {
+                jobs::load_job(self.store.sql()?, jobs::JobId(job))
+                    .map_err(Error::from)?
+                    .spec
+                    .env_sha256
+            }
+            None => None,
+        };
+        Ok(match Built::from(record) {
             Built::There(_) => None,
-            Built::Failed(findings) => Some(NotBuilt::Failed(findings)),
-            Built::NoVerdict { build, why } => Some(NotBuilt::NoVerdict { build, why }),
+            Built::Failed(findings) => Some((NotBuilt::Failed(findings), ran_with)),
+            Built::NoVerdict { build, why } => Some((NotBuilt::NoVerdict { build, why }, ran_with)),
         })
     }
 
@@ -449,11 +459,19 @@ impl Cx<'_> {
         candidate: &Candidate,
         check: &RunCheck,
         keyed: &Keyed,
-        not_there: NotBuilt,
+        (not_there, ran_with): (NotBuilt, Option<String>),
     ) -> Result<CheckRecord, Stop> {
-        let key = self
-            .key_at(KeyOf::Check, &check.command, keyed, candidate.commit())?
-            .key;
+        let key = match &ran_with {
+            Some(env_sha256) => self.key_at_with(
+                KeyOf::Check,
+                &check.command,
+                keyed,
+                candidate.commit(),
+                env_sha256,
+            )?,
+            None => self.key_at(KeyOf::Check, &check.command, keyed, candidate.commit())?,
+        }
+        .key;
         let tree = self.tree_of(candidate.commit())?;
         let record = match not_there {
             NotBuilt::Failed(findings) => CheckRecord {

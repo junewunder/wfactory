@@ -9,8 +9,8 @@ pub use cache::{
     FILES_DIR, KeptFile, LOCKS_DIR, MANIFEST, Manifest, Pruned, SCRATCH_DIR, Taken, take_entry,
 };
 pub(crate) use cache::{
-    Builder, EntryChange, Holds, Lock, Paths, PlacedFile, entry_of, kept_in, nothing_matched,
-    state_of, take_entries, take_entries_resuming, used,
+    Builder, EntryChange, Holds, Lock, Paths, PlacedFile, entry_of, kept_in, last_claimed_at,
+    nothing_matched, state_of, take_entries, take_entries_resuming, used,
 };
 
 use crate::check::Globs;
