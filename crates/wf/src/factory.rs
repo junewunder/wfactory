@@ -1174,6 +1174,9 @@ impl Factory {
         let state_dir = std::path::absolute(state_dir)?;
         let now = clock();
         let mut store = open_store(&state_dir, now)?;
+        if store.migrated_on_open() {
+            crate::up::warn_about_older_wf();
+        }
         let until = args
             .until
             .map(|until| until.stop_time(now, &jiff::tz::TimeZone::system()))

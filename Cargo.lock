@@ -1023,8 +1023,10 @@ dependencies = [
  "rusqlite",
  "serde",
  "serde_json",
+ "store",
  "tempfile",
  "test-services",
+ "uuid",
  "wf",
 ]
 

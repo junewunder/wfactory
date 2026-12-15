@@ -10,6 +10,8 @@ const OPEN_RETRY: Duration = Duration::from_millis(20);
 
 pub const VERSION: i64 = 34;
 
+const SCHEMA_REV_KEY: &str = "schema_wfactory_rev";
+
 pub const STORE_ID_KEY: &str = "store_id";
 
 pub const BRANCH_TAG_KEY: &str = "branch_tag";
@@ -875,7 +877,7 @@ pub fn create_before_the_unit_rename(path: &Path, id: Uuid) -> Result<(), Error>
     Ok(())
 }
 
-pub fn open(path: &Path, id_if_new: Uuid) -> Result<(Connection, Uuid), Error> {
+pub fn open(path: &Path, id_if_new: Uuid) -> Result<(Connection, Uuid, bool), Error> {
     let tries = OPEN_RETRIED_FOR.as_millis() / OPEN_RETRY.as_millis();
     let mut tried = 0;
     loop {
@@ -893,14 +895,14 @@ pub fn open(path: &Path, id_if_new: Uuid) -> Result<(Connection, Uuid), Error> {
 
 pub const RUNNING_BUILD: &str = "CREATE TEMP TABLE running_build (hex TEXT NOT NULL)";
 
-fn open_once(path: &Path, id_if_new: Uuid) -> Result<(Connection, Uuid), Error> {
+fn open_once(path: &Path, id_if_new: Uuid) -> Result<(Connection, Uuid, bool), Error> {
     let mut conn = Connection::open(path)?;
     conn.busy_handler(Some(os::retry_while_busy))?;
     conn.pragma_update_and_check(None, "journal_mode", "WAL", |row| row.get::<_, String>(0))?;
     conn.pragma_update(None, "foreign_keys", true)?;
-    let id = migrate(&mut conn, id_if_new)?;
+    let (id, migrated) = migrate(&mut conn, id_if_new)?;
     conn.execute_batch(RUNNING_BUILD)?;
-    Ok((conn, id))
+    Ok((conn, id, migrated))
 }
 
 const AFTER_VERSION_1: [&str; 33] = [
@@ -941,7 +943,7 @@ fn give_the_unit_kind_its_new_default(tx: &rusqlite::Transaction<'_>) -> Result<
     Ok(())
 }
 
-fn migrate(conn: &mut Connection, id_if_new: Uuid) -> Result<Uuid, Error> {
+fn migrate(conn: &mut Connection, id_if_new: Uuid) -> Result<(Uuid, bool), Error> {
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
     let found: i64 = tx.pragma_query_value(None, "user_version", |row| row.get(0))?;
     match found {
@@ -956,12 +958,29 @@ fn migrate(conn: &mut Connection, id_if_new: Uuid) -> Result<Uuid, Error> {
         found @ 1..VERSION => apply_from(&tx, found + 1)?,
         VERSION => {}
         found if found > VERSION => {
+            let recorded = tx
+                .query_row(
+                    "SELECT value FROM meta WHERE key = ?1",
+                    [SCHEMA_REV_KEY],
+                    |row| row.get::<_, String>(0),
+                )
+                .unwrap_or_default();
+            let revision = recorded
+                .strip_prefix(&format!("{found}:"))
+                .unwrap_or_default();
             return Err(Error::SchemaTooNew {
                 found,
                 supported: VERSION,
+                install: crate::install_wf(revision),
             });
         }
         found => return Err(Error::SchemaUnknown { found }),
+    }
+    if found != VERSION {
+        tx.execute(
+            "INSERT OR REPLACE INTO meta (key, value) VALUES (?1, ?2)",
+            params![SCHEMA_REV_KEY, format!("{VERSION}:{}", crate::WFACTORY_REV)],
+        )?;
     }
     let stored: Option<String> = tx
         .query_row(
@@ -980,7 +999,11 @@ fn migrate(conn: &mut Connection, id_if_new: Uuid) -> Result<Uuid, Error> {
         })?,
     };
     tx.commit()?;
-    Ok(id)
+    let migrated = (1..VERSION).contains(&found);
+    if migrated {
+        tracing::info!(name: "store.migrated", from = found, to = VERSION, revision = crate::WFACTORY_REV, "store.migrated");
+    }
+    Ok((id, migrated))
 }
 
 #[cfg(test)]
@@ -990,8 +1013,12 @@ mod tests {
 
     use super::{
         STORE_ID_KEY, VERSION, VERSION_1, VERSION_2, VERSION_3, VERSION_4, VERSION_5, VERSION_6,
-        VERSION_7, VERSION_8, VERSION_9, VERSION_10, VERSION_11, VERSION_12, VERSION_13, open,
+        VERSION_7, VERSION_8, VERSION_9, VERSION_10, VERSION_11, VERSION_12, VERSION_13,
     };
+
+    fn open(path: &std::path::Path, id: Uuid) -> Result<(Connection, Uuid), crate::Error> {
+        super::open(path, id).map(|(conn, id, _)| (conn, id))
+    }
 
     #[test]
     fn a_file_at_version_1_gains_the_candidate_table_and_keeps_its_units() {
@@ -1011,6 +1038,25 @@ mod tests {
         .unwrap();
         drop(old);
         let (conn, id) = open(&path, Uuid::from_u128(8)).unwrap();
+        let recorded = |db: &Connection| {
+            db.query_row(
+                "SELECT value FROM meta WHERE key = ?1",
+                [super::SCHEMA_REV_KEY],
+                |row| row.get::<_, String>(0),
+            )
+            .unwrap()
+        };
+        assert_eq!(
+            recorded(&conn),
+            format!("{VERSION}:{}", crate::WFACTORY_REV)
+        );
+        conn.execute(
+            "UPDATE meta SET value = 'keep' WHERE key = ?1",
+            [super::SCHEMA_REV_KEY],
+        )
+        .unwrap();
+        let (reopened, _) = open(&path, id).unwrap();
+        assert_eq!(recorded(&reopened), "keep");
         assert_eq!(id, Uuid::from_u128(7));
         let version: i64 = conn
             .pragma_query_value(None, "user_version", |row| row.get(0))

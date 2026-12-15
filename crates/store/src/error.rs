@@ -1,11 +1,24 @@
 use machines::Illegal;
 
+pub fn install_wf(revision: &str) -> String {
+    let install = "cargo install --git https://github.com/junewunder/wfactory";
+    if revision.len() == 40 && revision.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        format!("{install} --rev {revision} wf")
+    } else {
+        format!("{install} wf")
+    }
+}
+
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
     #[error(
-        "the state database is at schema version {found}, newer than this wf understands ({supported}): upgrade wf"
+        "the state database is at schema version {found}, newer than this wf understands ({supported}). Upgrade wf with\n{install}"
     )]
-    SchemaTooNew { found: i64, supported: i64 },
+    SchemaTooNew {
+        found: i64,
+        supported: i64,
+        install: String,
+    },
     #[error("{0}")]
     Moved(crate::Moved),
     #[error("the state database is at schema version {found}, which no wf ever wrote")]

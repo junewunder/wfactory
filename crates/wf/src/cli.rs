@@ -10,9 +10,18 @@ use tracker::{LabelChange, On, QuestionOption, QuestionRef};
 
 use crate::logging::Verbosity;
 
+fn version() -> String {
+    format!(
+        "wfactory {} (store schema {})",
+        store::WFACTORY_REV,
+        store::SCHEMA_VERSION
+    )
+}
+
 #[derive(Debug, Parser)]
 #[command(
     name = "wf",
+    version = version(),
     about = "wfactory 2: a queue of units that agents claim, work and hand back"
 )]
 pub struct Cli {
@@ -23,6 +32,7 @@ pub struct Cli {
 }
 
 #[derive(Debug, Parser)]
+#[command(version = version())]
 pub struct FactoryCli {
     #[command(flatten)]
     pub global: Global,

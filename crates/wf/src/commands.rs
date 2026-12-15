@@ -458,8 +458,10 @@ fn pin_start(start: &Start, id: UnitId) -> anyhow::Result<()> {
 
 pub fn open_store(state_dir: &Path, now: Timestamp) -> anyhow::Result<Store> {
     let path = state_dir.join(DATABASE_FILE);
-    let store = Store::open(&path, crate::uuid_v7(now))
-        .with_context(|| format!("cannot open the state at {}", path.display()))?;
+    let store = match Store::open(&path, crate::uuid_v7(now)) {
+        Err(error @ store::Error::SchemaTooNew { .. }) => return Err(error.into()),
+        opened => opened.with_context(|| format!("cannot open the state at {}", path.display()))?,
+    };
     if let Ok(build) = os::Build::running() {
         store.tell_build(&build)?;
     }
