@@ -173,3 +173,7 @@ A release whose error is the store's lock (busy or locked) says nothing about th
 ## A session begun by another build keeps the input it began with
 
 `up` onto a build that only changed a prompt handed back every session in flight, losing an hour of work each. The replay promises a program what its steps returned, and a session's result is what it said under the ask it started with, as its tools already read it from the journal. So a session another build began, whose job started or result is written, and whose journaled ask this build reads back exactly and differs only in its words, replays or resumes under that ask; the new words apply from the next step. Any other difference, or any other step, is still handed back.
+
+## `up` replays what is in flight before it moves the lanes, and stops on a hand-back
+
+Whether a unit in flight is handed back depends on what the new build's program asks at each step, so only running it can tell, and a second copy of the rule would drift. So `up` runs each claimed or waiting unit's program through the steps a lane replays, on a copy of the state, with an OS that starts nothing, and stops at the first step that would do work; code between steps that would change a tree, the cache or the branch ends it there. An owner's session keeps its own build, so its units are left out. A hand-back loses a session's work, so `up` moves nothing while one would happen unless told `--hand-back`.
