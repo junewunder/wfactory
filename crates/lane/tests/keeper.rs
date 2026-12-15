@@ -79,7 +79,13 @@ fn members_run(harness: &Harness) {
         "member lane-3",
         "member lander",
     ] {
-        harness.check_ends(member, vec![Observed::Running { pid: 7 }]);
+        harness.check_ends(
+            member,
+            vec![Observed::Running {
+                pid: 7,
+                memory_in_use: None,
+            }],
+        );
     }
 }
 
@@ -232,7 +238,10 @@ fn stopped_at_grace_end(program: lane::Program) {
     );
     harness.plan(SessionPlan {
         writes: vec![(String::from("draft.txt"), String::from("half a draft"))],
-        ..SessionPlan::ends(vec![Observed::Running { pid: 9 }])
+        ..SessionPlan::ends(vec![Observed::Running {
+            pid: 9,
+            memory_in_use: None,
+        }])
     });
     let kept = Arc::new(Mutex::new(Vec::new()));
     let (seen, db, clock, os) = (

@@ -4,7 +4,7 @@ use crate::{End, How, Memory, Observed};
 
 pub const HELD_PROPERTY: &str = "MemoryCurrent";
 
-pub const SHOWN_PROPERTIES: &str = "LoadState,ActiveState,SubState,Result,ExecMainStatus,ExecMainCode,MainPID,MemoryPeak,CPUUsageNSec,ExecMainExitTimestamp";
+pub const SHOWN_PROPERTIES: &str = "LoadState,ActiveState,SubState,Result,ExecMainStatus,ExecMainCode,MainPID,MemoryCurrent,MemoryPeak,CPUUsageNSec,ExecMainExitTimestamp";
 
 pub const STOP_TIMEOUT_PROPERTY: &str = "TimeoutStopUSec";
 
@@ -133,7 +133,10 @@ fn observed(props: &Props<'_>) -> Result<Observed, String> {
     }
     let pid = props.number("MainPID")?;
     let running = || match u32::try_from(pid) {
-        Ok(pid) if pid > 0 => Some(Observed::Running { pid }),
+        Ok(pid) if pid > 0 => Some(Observed::Running {
+            pid,
+            memory_in_use: props.quantity(HELD_PROPERTY),
+        }),
         _ => None,
     };
     let active = props.text("ActiveState")?;
@@ -228,6 +231,7 @@ Result=success
 ExecMainExitTimestamp=
 ExecMainCode=0
 ExecMainStatus=0
+MemoryCurrent=786432
 MemoryPeak=1048576
 CPUUsageNSec=2800000
 ";
@@ -324,8 +328,14 @@ CPUUsageNSec=31046000
     }
 
     #[test]
-    fn running_has_its_pid() {
-        assert_eq!(parse_show(RUNNING), Observed::Running { pid: 3_902_106 });
+    fn running_has_its_pid_and_the_memory_it_uses_now() {
+        assert_eq!(
+            parse_show(RUNNING),
+            Observed::Running {
+                pid: 3_902_106,
+                memory_in_use: Some(786_432)
+            }
+        );
     }
 
     #[test]
@@ -372,7 +382,10 @@ CPUUsageNSec=31046000
     fn deactivating_is_still_running() {
         assert_eq!(
             parse_show(DEACTIVATING),
-            Observed::Running { pid: 3_902_164 }
+            Observed::Running {
+                pid: 3_902_164,
+                memory_in_use: None
+            }
         );
     }
 

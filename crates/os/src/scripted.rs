@@ -412,8 +412,20 @@ mod tests {
         let job = spec("wf-a-1");
         os.start(&job).unwrap();
         assert_eq!(os.observe(&job.name), Observed::Starting);
-        os.set(&job.name, Observed::Running { pid: 4 });
-        assert_eq!(os.observe(&job.name), Observed::Running { pid: 4 });
+        os.set(
+            &job.name,
+            Observed::Running {
+                pid: 4,
+                memory_in_use: None,
+            },
+        );
+        assert_eq!(
+            os.observe(&job.name),
+            Observed::Running {
+                pid: 4,
+                memory_in_use: None
+            }
+        );
         assert_eq!(os.names("wf-a-").unwrap(), vec![job.name.clone()]);
         assert!(os.names("wf-b-").unwrap().is_empty());
         os.stop(&job.name).unwrap();
@@ -435,15 +447,33 @@ mod tests {
         os.on_start(move |spec| {
             record.lock().unwrap().extend(spec.command.clone());
             vec![
-                Observed::Running { pid: 1 },
-                Observed::Running { pid: 2 },
+                Observed::Running {
+                    pid: 1,
+                    memory_in_use: None,
+                },
+                Observed::Running {
+                    pid: 2,
+                    memory_in_use: None,
+                },
                 Observed::Absent,
             ]
         });
         os.start(&job).unwrap();
         assert_eq!(*seen_command.lock().unwrap(), vec![String::from("true")]);
-        assert_eq!(os.observe(&job.name), Observed::Running { pid: 1 });
-        assert_eq!(os.observe(&job.name), Observed::Running { pid: 2 });
+        assert_eq!(
+            os.observe(&job.name),
+            Observed::Running {
+                pid: 1,
+                memory_in_use: None
+            }
+        );
+        assert_eq!(
+            os.observe(&job.name),
+            Observed::Running {
+                pid: 2,
+                memory_in_use: None
+            }
+        );
         assert_eq!(os.observe(&job.name), Observed::Absent);
         assert_eq!(os.observe(&job.name), Observed::Absent);
         assert_eq!(os.starts(), vec![job]);
@@ -453,10 +483,21 @@ mod tests {
     fn a_stop_hook_decides_what_is_seen_after_a_stop() {
         let os = Scripted::new();
         let job = spec("wf-a-1");
-        os.on_start(|_| vec![Observed::Running { pid: 1 }]);
+        os.on_start(|_| {
+            vec![Observed::Running {
+                pid: 1,
+                memory_in_use: None,
+            }]
+        });
         os.on_stop(|_| Some(Observed::Absent));
         os.start(&job).unwrap();
-        assert_eq!(os.observe(&job.name), Observed::Running { pid: 1 });
+        assert_eq!(
+            os.observe(&job.name),
+            Observed::Running {
+                pid: 1,
+                memory_in_use: None
+            }
+        );
         os.stop(&job.name).unwrap();
         assert_eq!(os.observe(&job.name), Observed::Absent);
         assert_eq!(os.stops(), vec![job.name]);

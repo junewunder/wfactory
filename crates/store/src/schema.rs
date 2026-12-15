@@ -8,7 +8,7 @@ use crate::{BUSY_TIMEOUT, Error};
 
 const OPEN_RETRY: Duration = Duration::from_millis(20);
 
-pub const VERSION: i64 = 29;
+pub const VERSION: i64 = 30;
 
 pub const STORE_ID_KEY: &str = "store_id";
 
@@ -747,6 +747,17 @@ END;
 PRAGMA user_version = 29;
 ";
 
+const VERSION_30: &str = "
+ALTER TABLE job ADD COLUMN seen TEXT;
+CREATE TABLE job_memory (
+  job INTEGER NOT NULL REFERENCES job(id),
+  minute INTEGER NOT NULL,
+  most INTEGER NOT NULL CHECK (most >= 0),
+  PRIMARY KEY (job, minute)
+) STRICT, WITHOUT ROWID;
+PRAGMA user_version = 30;
+";
+
 #[cfg(feature = "stores-before-the-unit-rename")]
 pub fn create_before_the_unit_rename(path: &Path, id: Uuid) -> Result<(), Error> {
     let mut conn = Connection::open(path)?;
@@ -791,11 +802,11 @@ fn open_once(path: &Path, id_if_new: Uuid) -> Result<(Connection, Uuid), Error> 
     Ok((conn, id))
 }
 
-const AFTER_VERSION_1: [&str; 28] = [
+const AFTER_VERSION_1: [&str; 29] = [
     VERSION_2, VERSION_3, VERSION_4, VERSION_5, VERSION_6, VERSION_7, VERSION_8, VERSION_9,
     VERSION_10, VERSION_11, VERSION_12, VERSION_13, VERSION_14, VERSION_15, VERSION_16, VERSION_17,
     VERSION_18, VERSION_19, VERSION_20, VERSION_21, VERSION_22, VERSION_23, VERSION_24, VERSION_25,
-    VERSION_26, VERSION_27, VERSION_28, VERSION_29,
+    VERSION_26, VERSION_27, VERSION_28, VERSION_29, VERSION_30,
 ];
 
 fn apply_from(tx: &rusqlite::Transaction<'_>, first: i64) -> Result<(), Error> {

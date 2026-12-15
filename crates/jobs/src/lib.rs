@@ -2,12 +2,15 @@
 
 mod decide;
 mod error;
+mod follow;
 mod machine;
 mod types;
 mod wait;
 
+use std::cell::Cell;
 use std::path::PathBuf;
 use std::str::FromStr;
+use std::time::Duration;
 
 use jiff::{SignedDuration, Timestamp};
 use machines::job::{Event, State};
@@ -19,6 +22,7 @@ use store::{Store, Transition};
 
 pub use crate::decide::next_event;
 pub use crate::error::Error;
+pub use crate::follow::{FOLLOWED_EVENT, FOLLOWING_LAPSES, Reads, SEEN_EVENT, memory_minute};
 pub use crate::machine::{
     BadMachineFile, MACHINE_FILE, MachineLimits, SLOT_NAME_RULE, is_slot_name, machine_file,
     parse_size,
@@ -41,6 +45,7 @@ pub struct Jobs<'a> {
     os: &'a dyn Os,
     policy: Policy,
     prefix: String,
+    room_read: Cell<Option<Duration>>,
 }
 
 pub fn name_prefix(store_id: &str) -> String {
@@ -68,6 +73,7 @@ impl<'a> Jobs<'a> {
             os,
             policy: Policy::default(),
             prefix,
+            room_read: Cell::new(None),
         }
     }
 
@@ -85,7 +91,10 @@ impl<'a> Jobs<'a> {
     }
 
     pub fn room(&self, now: Timestamp) -> Result<Room, Error> {
-        let (services, unseen) = match self.os.promised() {
+        let began = os::call_began();
+        let promised = self.os.promised();
+        self.room_read.set(Some(began.elapsed()));
+        let (services, unseen) = match promised {
             Ok(services) => (services, None),
             Err(unreachable) => (Vec::new(), Some(unreachable.why)),
         };
@@ -153,7 +162,12 @@ impl<'a> Jobs<'a> {
         mut wait: Option<&mut WaitForRoom<'_>>,
         now: Timestamp,
     ) -> Result<Job, Error> {
-        let admitted = match self.admit(request, now) {
+        self.room_read.set(None);
+        let admitted = self.admit(request, now);
+        if let Some(wait) = wait.as_deref_mut() {
+            wait.read(self.room_read.take());
+        }
+        let admitted = match admitted {
             Ok(admitted) => admitted,
             Err(error) => return Err(turned_away(request, wait, error, now)),
         };
@@ -335,16 +349,41 @@ impl<'a> Jobs<'a> {
     pub fn observe(&mut self, id: JobId, now: Timestamp) -> Result<Job, Error> {
         let job = load_job(self.store.sql()?, id)?;
         if job.state.is_final() {
+            self.stop_following(job.id);
             return Ok(job);
         }
+        let began = os::call_began();
         let observed = self.os.observe(&job.name);
+        let took = began.elapsed();
+        let followed = self.follow_on(&job, &observed, now)?;
+        if let Err(error) = follow::read(self.store.sql()?, &job, &observed, took, now) {
+            follow::unrecorded(job.id, &error);
+        }
+        if followed.state.is_final() {
+            self.stop_following(followed.id);
+        }
+        Ok(followed)
+    }
+
+    pub fn stop_following(&self, id: JobId) {
+        let stopped = self
+            .store
+            .sql()
+            .map_err(Error::from)
+            .and_then(|conn| follow::stop(conn, id));
+        if let Err(error) = stopped {
+            follow::unrecorded(id, &error);
+        }
+    }
+
+    fn follow_on(&mut self, job: &Job, observed: &Observed, now: Timestamp) -> Result<Job, Error> {
         let since_launch = now.duration_since(job.launched_at);
-        match next_event(job.state, &observed, since_launch, &self.policy) {
+        match next_event(job.state, observed, since_launch, &self.policy) {
             None => {
                 if job.state == State::Stopping {
-                    self.ask_to_stop(&job);
+                    self.ask_to_stop(job);
                 }
-                Ok(job)
+                Ok(job.clone())
             }
             Some(Event::Unknown) => {
                 step(job.state, Event::Unknown)?;
@@ -353,14 +392,14 @@ impl<'a> Jobs<'a> {
                     machine = State::NAME,
                     id = job.id.0,
                     name = job.name.as_str(),
-                    why = decide::seen(&observed),
+                    why = decide::seen(observed),
                     "job.unknown"
                 );
-                Ok(job)
+                Ok(job.clone())
             }
             Some(event) => {
                 let event = match (event, job.spec.time_limit) {
-                    (Event::PastItsLimit, Some(limit)) if reached(&job, limit, &observed, now) => {
+                    (Event::PastItsLimit, Some(limit)) if reached(job, limit, observed, now) => {
                         Event::PastItsLimit
                     }
                     (Event::PastItsLimit, _) => Event::Exited,
@@ -373,10 +412,10 @@ impl<'a> Jobs<'a> {
                     (Event::PastItsLimit, Some(limit)) => {
                         format!("the OS stopped it at its limit of {limit:#}")
                     }
-                    _ => decide::seen(&observed),
+                    _ => decide::seen(observed),
                 };
-                let outcome = outcome(event, &observed, now);
-                self.apply(&job, event, JOBS_ACTOR, &note, outcome, now)
+                let outcome = outcome(event, observed, now);
+                self.apply(job, event, JOBS_ACTOR, &note, outcome, now)
             }
         }
     }

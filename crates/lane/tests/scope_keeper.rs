@@ -56,7 +56,13 @@ fn members_run(harness: &Harness) {
         "member lander.zelda",
         "member lander.link",
     ] {
-        harness.check_ends(member, vec![Observed::Running { pid: 7 }]);
+        harness.check_ends(
+            member,
+            vec![Observed::Running {
+                pid: 7,
+                memory_in_use: None,
+            }],
+        );
     }
 }
 

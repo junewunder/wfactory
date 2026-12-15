@@ -116,7 +116,13 @@ fn a_check_run_is_a_job_of_its_own_with_the_variables_a_steps_check_gets_and_wri
     let claim = harness.claim("fix the greeting");
     harness.check_does("fast-tests", |spec| {
         std::fs::write(&spec.output, "all good\n").unwrap();
-        vec![Observed::Running { pid: 7 }, exited(0)]
+        vec![
+            Observed::Running {
+                pid: 7,
+                memory_in_use: None,
+            },
+            exited(0),
+        ]
     });
     let ask = asked(vec![RunCheck {
         memory_max: Some(GIB),
@@ -183,7 +189,10 @@ fn a_long_check_answers_still_running_and_the_next_call_waits_for_that_same_run(
     let claim = harness.claim("fix the greeting");
     harness.check_does("long-tests", |spec| {
         std::fs::write(&spec.output, "compiling 3 of 90\n").unwrap();
-        vec![Observed::Running { pid: 7 }]
+        vec![Observed::Running {
+            pid: 7,
+            memory_in_use: None,
+        }]
     });
     let ask = asked(vec![check(
         "tests",
@@ -252,7 +261,13 @@ fn a_long_check_answers_still_running_and_the_next_call_waits_for_that_same_run(
 fn a_call_with_no_wait_starts_the_check_and_answers_at_once() {
     let harness = Harness::new();
     let claim = harness.claim("fix the greeting");
-    harness.check_ends("long-tests", vec![Observed::Running { pid: 7 }]);
+    harness.check_ends(
+        "long-tests",
+        vec![Observed::Running {
+            pid: 7,
+            memory_in_use: None,
+        }],
+    );
     let ask = asked(vec![check(
         "tests",
         "long-tests",
@@ -277,7 +292,13 @@ fn a_call_with_no_wait_starts_the_check_and_answers_at_once() {
 fn restart_stops_the_run_in_flight_and_starts_a_fresh_one() {
     let harness = Harness::new();
     let claim = harness.claim("fix the greeting");
-    harness.check_ends("long-tests", vec![Observed::Running { pid: 7 }]);
+    harness.check_ends(
+        "long-tests",
+        vec![Observed::Running {
+            pid: 7,
+            memory_in_use: None,
+        }],
+    );
     harness.os.on_stop(|_| Some(Observed::Absent));
     let ask = asked(vec![check(
         "tests",
@@ -391,7 +412,13 @@ fn a_check_asked_for_with_no_wait_is_refused_once_and_is_no_wait_for_room() {
 fn a_run_past_its_limit_during_a_call_is_stopped_and_fails_as_past_its_limit() {
     let harness = Harness::new();
     let claim = harness.claim("fix the greeting");
-    harness.check_ends("slow-tests", vec![Observed::Running { pid: 7 }]);
+    harness.check_ends(
+        "slow-tests",
+        vec![Observed::Running {
+            pid: 7,
+            memory_in_use: None,
+        }],
+    );
     harness.os.on_stop(|_| Some(Observed::Absent));
     let ask = asked(vec![check(
         "tests",
@@ -460,7 +487,13 @@ fn session_with_runs(
     let harness = Arc::new(Harness::new());
     let claim = harness.claim("fix the greeting");
     harness.plan(plan);
-    harness.check_ends("long-tests", vec![Observed::Running { pid: 9 }]);
+    harness.check_ends(
+        "long-tests",
+        vec![Observed::Running {
+            pid: 9,
+            memory_in_use: None,
+        }],
+    );
     harness.os.on_stop(|_| Some(Observed::Absent));
     let start = harness.clock.now();
     let hooked = Arc::downgrade(&harness);
@@ -537,7 +570,10 @@ fn the_lane_stops_a_run_past_its_limit_which_then_reads_as_past_its_limit_and_st
         ],
     };
     let (said, harness) = session_with_runs(
-        SessionPlan::ends(vec![Observed::Running { pid: 4 }]),
+        SessionPlan::ends(vec![Observed::Running {
+            pid: 4,
+            memory_in_use: None,
+        }]),
         SignedDuration::from_mins(60),
         timeline,
     );
@@ -578,7 +614,10 @@ fn a_session_stopped_after_it_submitted_has_its_runs_stopped_with_it() {
     let (said, harness) = session_with_runs(
         SessionPlan {
             submits: vec![(Submitted::HandsBack, String::from("later"))],
-            then: vec![Observed::Running { pid: 4 }],
+            then: vec![Observed::Running {
+                pid: 4,
+                memory_in_use: None,
+            }],
             ..SessionPlan::default()
         },
         SignedDuration::from_mins(3),
@@ -617,7 +656,13 @@ fn sleeper(harness: &Harness, tag: &str, dir: &std::path::Path) -> Job {
 fn tidy_stops_a_run_whose_session_step_ended_and_keeps_one_whose_session_is_open() {
     let harness = Harness::new();
     let claim = harness.claim("fix the greeting");
-    harness.check_ends("sleeper", vec![Observed::Running { pid: 9 }]);
+    harness.check_ends(
+        "sleeper",
+        vec![Observed::Running {
+            pid: 9,
+            memory_in_use: None,
+        }],
+    );
     harness.os.on_stop(|_| Some(Observed::Absent));
     let ask = asked(Vec::new());
     let ended = open_session(&harness, &claim, &ask);
@@ -644,7 +689,13 @@ fn tidy_stops_a_run_whose_session_step_ended_and_keeps_one_whose_session_is_open
 fn tidy_stops_a_run_whose_claim_ended_and_leaves_its_dirty_tree_while_the_run_is_still_going() {
     let harness = Harness::new();
     let claim = harness.claim("fix the greeting");
-    harness.check_ends("sleeper", vec![Observed::Running { pid: 9 }]);
+    harness.check_ends(
+        "sleeper",
+        vec![Observed::Running {
+            pid: 9,
+            memory_in_use: None,
+        }],
+    );
     harness.os.on_stop(|_| None);
     let tree = {
         let mut store = harness.store();
