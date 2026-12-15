@@ -504,6 +504,12 @@ impl Site<'_> {
         )?;
         let refs: ClosingRefs =
             serde_json::from_str(&shown).map_err(|error| gh_answer(&asked, &shown, error))?;
+        if refs.state.eq_ignore_ascii_case("CLOSED") {
+            return Ok(Looked {
+                closed: true,
+                closing: Vec::new(),
+            });
+        }
         let mut open = Vec::new();
         for closing in refs.closed_by_pull_requests_references {
             let asked = format!("pr view {}", closing.url);
@@ -534,7 +540,7 @@ impl Site<'_> {
             });
         }
         Ok(Looked {
-            closed: refs.state.eq_ignore_ascii_case("CLOSED"),
+            closed: false,
             closing: open,
         })
     }
@@ -1011,13 +1017,20 @@ impl Site<'_> {
             self.switch_tree(&fence)?;
             return Ok(Held::Held);
         }
-        let elsewhere: Vec<Closing> = self
-            .look(&fence.repo, fence.issue)?
+        let looked = self.look(&fence.repo, fence.issue)?;
+        if looked.closed {
+            return Ok(Held::Lost {
+                why: format!(
+                    "{} ({key}) is closed. Reopen it on GitHub to take it again.",
+                    unit.title
+                ),
+            });
+        }
+        if let Some(closing) = looked
             .closing
-            .into_iter()
-            .filter(|closing| closing.head != fence.branch)
-            .collect();
-        if let Some(closing) = elsewhere.first() {
+            .iter()
+            .find(|closing| closing.head != fence.branch)
+        {
             return Ok(Held::Lost {
                 why: held_elsewhere(&key, closing, self.now),
             });

@@ -509,6 +509,22 @@ fn a_run_after_a_crash_between_the_claim_and_the_push_pushes_the_fence_before_an
 }
 
 #[test]
+fn a_resumed_claim_on_a_closed_issue_drops_without_looking_up_its_pull_requests() {
+    let harness = Harness::new();
+    let fake = FakeGh::new(&harness);
+    fenced_claim_without_a_push(&harness, 5);
+    hand_run_pull_request(&harness, &fake, 5);
+    std::fs::write(fake.state.join("closed_issues"), "5\n").unwrap();
+    let machine = Machine::first(&harness);
+    machine.work(&harness, &fake.gh(), &[], &just_works(), Mode::Once);
+    assert_eq!(fake.called("pr view"), 0, "the issue is already closed");
+    assert_eq!(machine.unit_under(5).unwrap().state, State::Dropped);
+    assert_eq!(remote_tip(&harness, &issue_branch(5)), None);
+    assert_eq!(fake.pull_requests(), vec![1]);
+    assert_eq!(fake.pr_file(1, "state"), "OPEN");
+}
+
+#[test]
 fn a_run_whose_fence_another_machine_took_meanwhile_drops_its_unit_and_does_no_work() {
     let harness = Harness::new();
     let fake = FakeGh::new(&harness);
@@ -887,6 +903,23 @@ fn an_issue_closed_since_it_was_listed_is_not_taken() {
     assert!(settled.is_empty(), "{settled:?}");
     assert!(machine.units().is_empty());
     assert_eq!(remote_tip(&harness, &issue_branch(14)), None);
+}
+
+#[test]
+fn a_lane_finding_the_issue_closed_after_claiming_it_drops_it_before_pushing_or_opening_a_draft() {
+    let harness = Harness::new();
+    let fake = FakeGh::new(&harness);
+    std::fs::write(fake.state.join("close_after_view_14"), "").unwrap();
+    let machine = Machine::first(&harness);
+    let settled = machine.work(&harness, &fake.gh(), &[14], &just_works(), Mode::Once);
+    assert_eq!(
+        fake.called("pr create"),
+        0,
+        "skip the draft for a closed issue"
+    );
+    assert_eq!(remote_tip(&harness, &issue_branch(14)), None);
+    assert_eq!(machine.unit_under(14).unwrap().state, State::Dropped);
+    assert!(settled.is_empty(), "{settled:?}");
 }
 
 fn looks_then_hands_back(cx: &mut Cx<'_>, _unit: &Unit) -> Result<Outcome, Stop> {
