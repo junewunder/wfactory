@@ -243,7 +243,7 @@ impl Factory {
         let mut probes = self.probes.clone();
         if let Some(every) = self.pull_requests_every {
             probes.extend(lane::pull_request_probes(
-                &self.gh,
+                &self.github(),
                 std::path::Path::new("."),
                 every,
             ));
@@ -390,7 +390,7 @@ impl Factory {
                     let drafts = crate::logging::main_checkout()
                         .ok()
                         .map(|root| lane::Drafts {
-                            gh: self.gh.clone(),
+                            gh: self.github(),
                             repo: self.repo(root),
                             git_limit: lane::DEFAULT_GIT_LIMIT,
                         });
@@ -478,6 +478,8 @@ impl Factory {
                     shown.waits.keys =
                         crate::status::keys_written(&mut store, &os, state_dir, now)?;
                     shown.mcp_json = self.mcp_json_drift(crate::logging::git_toplevel().as_deref());
+                    shown.github =
+                        crate::status::github_backing_off(lane::github_file().as_deref(), now);
                     out.show(&shown)?;
                     Ok(ExitCode::SUCCESS)
                 })
@@ -1045,7 +1047,7 @@ impl Factory {
                 .repo(crate::logging::main_checkout().unwrap_or_else(|_| scope.checkout.clone())),
             tree: scope.checkout.clone(),
             git_limit: lane::DEFAULT_GIT_LIMIT,
-            gh: self.gh.clone(),
+            gh: self.github(),
         });
         Ok(OwnerSession {
             scope,
@@ -1058,6 +1060,10 @@ impl Factory {
 
     fn passed_env(&self) -> BTreeMap<String, String> {
         crate::job::job_env(&self.env)
+    }
+
+    fn github(&self) -> lane::Gh {
+        self.gh.clone().backing_off_in(lane::github_file())
     }
 
     fn repo(&self, root: std::path::PathBuf) -> Repo {
@@ -1080,7 +1086,7 @@ impl Factory {
             usage_file: lane::usage_file(),
             pause_below: self.pause_below,
             probes: self.probe_names(),
-            gh: self.gh.clone(),
+            gh: self.github(),
             builds_kept_unused: self.builds_kept_unused,
             ..Settings::new(holder, submit, os::ThisBuild::Running)
         }

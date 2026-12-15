@@ -98,6 +98,7 @@ eval "$WF_SUBMIT --outcome done --report 'wrote $name from $round'"
             .current_dir(&self.repo)
             .env_remove("WF_STATE_DIR")
             .env("WF_USAGE_FILE", self.root.join("usage.json"))
+            .env("WF_GITHUB_FILE", self.root.join("github.json"))
             .env("TOY_WORKER", self.root.join("worker.sh"));
         command
     }
@@ -125,6 +126,7 @@ eval "$WF_SUBMIT --outcome done --report 'wrote $name from $round'"
             .current_dir(&self.repo)
             .env_remove("WF_STATE_DIR")
             .env("WF_USAGE_FILE", self.root.join("usage.json"))
+            .env("WF_GITHUB_FILE", self.root.join("github.json"))
             .env("TOY_WORKER", self.root.join("worker.sh"))
             .output()
             .unwrap();

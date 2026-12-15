@@ -6,6 +6,7 @@ use std::cell::Cell;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicU32;
+use std::time::Duration;
 
 use jiff::SignedDuration;
 use lane::{
@@ -60,8 +61,27 @@ impl FakeGh {
     fn gh(&self) -> Gh {
         Gh {
             program: self.program.clone(),
+            backoff: lane::Backoff {
+                file: Some(self.state.join("github.json")),
+                first_wait: Duration::from_millis(20),
+                longest_wait: Duration::from_millis(40),
+                patience: Duration::from_secs(30),
+                spread: Duration::ZERO,
+            },
             ..Gh::default()
         }
+    }
+
+    fn hook_before(&self, command: &str, script: &str) {
+        let hook = self.state.join(format!("before-{command}"));
+        std::fs::write(&hook, format!("#!/bin/sh\n{script}\n")).unwrap();
+        let mut permissions = std::fs::metadata(&hook).unwrap().permissions();
+        std::os::unix::fs::PermissionsExt::set_mode(&mut permissions, 0o755);
+        std::fs::set_permissions(&hook, permissions).unwrap();
+    }
+
+    fn ran_hook_before(&self, command: &str) -> bool {
+        self.state.join(format!("before-{command}.ran")).exists()
     }
 
     fn calls(&self) -> Vec<String> {
@@ -902,6 +922,68 @@ fn a_merge_github_refuses_leaves_the_unit_stuck_with_githubs_reason() {
     };
     assert!(why.contains("a review is required"), "{why}");
     assert_eq!(unit(&harness, id).state, State::Stuck);
+}
+
+const RATE_LIMITED: &str = "GraphQL: API rate limit already exceeded for user ID 1.";
+
+fn refuses_for_the_rate_limit() -> String {
+    format!("echo '{RATE_LIMITED}' >&2\nexit 1")
+}
+
+fn landed_alone(harness: &Harness, gh: &FakeGh, id: UnitId, settled: &[Settled]) {
+    let (last, earlier) = settled.split_last().unwrap();
+    let Ok(Outcome::Landed(landed)) = &last.ended else {
+        panic!("{settled:?}");
+    };
+    assert!(
+        earlier
+            .iter()
+            .all(|waited| matches!(waited.ended, Err(Stop::Suspended { .. }))),
+        "{settled:?}"
+    );
+    assert!(settled.iter().all(|one| one.attempt == 1), "{settled:?}");
+    assert_eq!(landed.commit(), gh.merge_commit(1));
+    let unit = unit(harness, id);
+    assert_eq!(unit.state, State::Done);
+    assert_eq!(
+        tracker::not_counted(&harness.sql(), id, unit.attempt).unwrap(),
+        None
+    );
+}
+
+#[test]
+fn a_merge_refused_for_githubs_rate_limit_is_made_again_and_is_not_taken_for_a_refusal_to_merge() {
+    let harness = Harness::new();
+    let gh = FakeGh::new(&harness);
+    let lane = Lane::new(&harness, &gh);
+    let id = add(&harness, "factory");
+    std::fs::write(gh.state.join("checks"), PASSED_TEST).unwrap();
+    gh.hook_before("pr-merge", &refuses_for_the_rate_limit());
+    harness.plan(SessionPlan::done("hello, world"));
+    let settled = lane.work(Mode::UntilEmpty);
+    assert!(gh.ran_hook_before("pr-merge"));
+    landed_alone(&harness, &gh, id, &settled);
+    assert_eq!(gh.called("pr merge"), 1);
+    assert_eq!(gh.called("api rate_limit"), 1);
+}
+
+#[test]
+fn reading_a_merge_back_refused_for_githubs_rate_limit_is_read_again_in_the_same_attempt() {
+    let harness = Harness::new();
+    let gh = FakeGh::new(&harness);
+    let lane = Lane::new(&harness, &gh);
+    let id = add(&harness, "factory");
+    std::fs::write(gh.state.join("checks"), PASSED_TEST).unwrap();
+    gh.hook_before("pr-view-refused", &refuses_for_the_rate_limit());
+    gh.hook_before(
+        "pr-merge",
+        "cp -p \"$FAKE_GH_STATE/before-pr-view-refused\" \"$FAKE_GH_STATE/before-pr-view\"",
+    );
+    harness.plan(SessionPlan::done("hello, world"));
+    let settled = lane.work(Mode::UntilEmpty);
+    assert!(gh.ran_hook_before("pr-merge") && gh.ran_hook_before("pr-view"));
+    landed_alone(&harness, &gh, id, &settled);
+    assert_eq!(gh.called("pr merge"), 1);
 }
 
 #[test]

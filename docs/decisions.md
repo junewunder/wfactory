@@ -173,3 +173,7 @@ A release whose error is the store's lock (busy or locked) says nothing about th
 ## A session begun by another build keeps the input it began with
 
 `up` onto a build that only changed a prompt handed back every session in flight, losing an hour of work each. The replay promises a program what its steps returned, and a session's result is what it said under the ask it started with, as its tools already read it from the journal. So a session another build began, whose job started or result is written, and whose journaled ask this build reads back exactly and differs only in its words, replays or resumes under that ask; the new words apply from the next step. Any other difference, or any other step, is still handed back.
+
+## A gh call GitHub refuses for its rate limit waits, and the machine waits with it
+
+GitHub refused calls with most of the hourly budget left. Each refusal ended an attempt, and units went stuck, one with its pull request merged. A refusal says nothing about the work, so every gh call goes through one function that knows a refusal by its words and records it in a file the machine's factories share. No call is made until the wait ends: a minute, doubling to 8, or the reset of a spent hourly limit. A take and a probe come round again, so they skip. A call in a unit's program waits in place up to 15 minutes, and an attempt that still ended on the limit is not counted. The cost: a limit that never clears shows only in status and the log.

@@ -8,6 +8,7 @@ use tracker::{On, PULL_REQUEST_LANDED_STEP, PULL_REQUEST_STEP, Probe, Stands};
 use crate::check::{Check, Checked, Verdict};
 use crate::fence::closes_line;
 use crate::git::{AUTHOR, Ran, ToolError, failed_running, ran_with_limit};
+use crate::github::Backoff;
 use crate::session::{Ask, Said};
 use crate::wait_on::Wait;
 use crate::workspace::Workspace;
@@ -25,6 +26,7 @@ pub const PR_FIELDS: &str =
 pub struct Gh {
     pub program: PathBuf,
     pub limit: Duration,
+    pub backoff: Backoff,
 }
 
 impl Default for Gh {
@@ -32,12 +34,34 @@ impl Default for Gh {
         Gh {
             program: PathBuf::from("gh"),
             limit: DEFAULT_GH_LIMIT,
+            backoff: Backoff::default(),
         }
     }
 }
 
 impl Gh {
+    pub fn impatient(&self) -> Gh {
+        Gh {
+            backoff: Backoff {
+                patience: Duration::ZERO,
+                ..self.backoff.clone()
+            },
+            ..self.clone()
+        }
+    }
+
+    pub fn backing_off_in(mut self, file: Option<PathBuf>) -> Gh {
+        if self.backoff.file.is_none() {
+            self.backoff.file = file;
+        }
+        self
+    }
+
     pub fn ran(&self, dir: &Path, args: &[&str]) -> Result<Ran, ToolError> {
+        crate::github::ran(self, dir, args)
+    }
+
+    pub(crate) fn ran_once(&self, dir: &Path, args: &[&str]) -> Result<Ran, ToolError> {
         let ran = ran_with_limit(
             &self.program,
             dir,
@@ -402,7 +426,7 @@ pub fn pull_request_probes(gh: &Gh, dir: &Path, every: SignedDuration) -> Vec<Pr
     [Merges::Factory, Merges::Owner]
         .into_iter()
         .map(|merges| {
-            let gh = gh.clone();
+            let gh = gh.impatient();
             let dir = dir.to_path_buf();
             Probe::new(merges.probe(), every, move |arg| {
                 ask_github(&gh, &dir, arg, merges)

@@ -957,3 +957,59 @@ fn status_names_a_long_command_run_again_and_again_with_one_command_line_as_wort
     .unwrap();
     assert!(later.worth_caching.is_empty());
 }
+
+#[test]
+fn status_says_while_github_refuses_calls_until_when_none_is_made_and_nothing_once_it_is_over() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("github.json");
+    assert!(super::github_backing_off(Some(&file), at(0)).is_none());
+    assert!(super::github_backing_off(None, at(0)).is_none());
+    let mut calls = lane::GithubCalls::default();
+    calls
+        .refused(
+            &lane::Backoff::default(),
+            "GraphQL: API rate limit already exceeded for user ID 1.",
+            at(0),
+            || None,
+        )
+        .unwrap();
+    std::fs::write(&file, serde_json::to_string(&calls).unwrap()).unwrap();
+    let line = super::github_backing_off(Some(&file), at(30)).unwrap();
+    assert_eq!(
+        (line.refused_at, line.until, line.refusals),
+        (at(0), at(60), 1)
+    );
+    let db = Db::new();
+    let mut store = db.store();
+    let mut shown = status(
+        &mut store,
+        &os::Scripted::new(),
+        at(30),
+        None,
+        &NO_SCOPES,
+        None,
+    )
+    .unwrap();
+    assert!(!crate::output::Render::human(&shown).contains("GitHub"));
+    assert!(
+        serde_json::to_value(&shown)
+            .unwrap()
+            .get("github")
+            .is_none()
+    );
+    shown.github = Some(line);
+    let text = crate::output::Render::human(&shown);
+    let said = text.lines().next().unwrap();
+    assert!(
+        said.starts_with("GitHub refused a gh call for its rate limit at ")
+            && said.contains("(GraphQL: API rate limit already exceeded for user ID 1.)")
+            && said.contains("make no gh call until ")
+            && said.ends_with("(1 refusal in a row)"),
+        "{text}"
+    );
+    assert_eq!(
+        serde_json::to_value(&shown).unwrap()["github"]["refusals"],
+        json!(1)
+    );
+    assert!(super::github_backing_off(Some(&file), at(60)).is_none());
+}
