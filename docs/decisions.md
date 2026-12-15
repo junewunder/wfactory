@@ -157,3 +157,11 @@ A process writing a key holds a lock file, and a process waiting on it either bl
 ## The folder a hit is copied to is the cache's
 
 A factory copies an entry back to the folder its step writes, which still holds the last run's files. Left there, a file the new run no longer writes would be committed with the new entry, or read beside a copy as if it were part of it. So `copy_to` and `get_or_build` lock the folder, empty it first and mark it, and refuse one that holds files but no `.wf-cache-entry`.
+
+## A writer waiting on a busy SQLite database retries every millisecond for 30 s
+
+SQLite's own busy handler backs off to sleeping 100 ms between tries, so when many processes take turns writing, a waiter wakes after the lock was taken again and can wait past any timeout: at a fleet's restart lanes and a lander ended with "database is locked" after 5 s. Retrying every millisecond gives a waiter the gaps between turns; sixteen writers back to back each got a turn within two seconds. Clippy refuses `busy_timeout`. With that, `up` does not stagger restarts.
+
+## An attempt the store ended is not counted
+
+A release whose error is the store's own (busy, locked, I/O, full, unopenable) says nothing about the work, so, like a hand-back for another build's journal, it does not count toward a unit's attempts.

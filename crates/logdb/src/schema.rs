@@ -74,7 +74,7 @@ pub fn open(path: &Path) -> Result<Connection, Error> {
 
 fn open_once(path: &Path) -> Result<Connection, Error> {
     let mut conn = Connection::open(path)?;
-    conn.busy_timeout(BUSY_TIMEOUT)?;
+    conn.busy_handler(Some(os::retry_while_busy))?;
     conn.pragma_update_and_check(None, "journal_mode", "WAL", |row| row.get::<_, String>(0))?;
     conn.pragma_update(None, "foreign_keys", true)?;
     migrate(&mut conn)?;
