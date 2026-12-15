@@ -107,6 +107,7 @@ case "$command" in
     done
     state=OPEN
     if [ -f "$S/closed_issues" ] && grep -qx "$issue" "$S/closed_issues"; then state=CLOSED; fi
+    if [ -f "$S/close_after_view_$issue" ]; then echo "$issue" >> "$S/closed_issues"; fi
     echo "{\"state\":\"$state\",\"closedByPullRequestsReferences\":[$out]}"
     ;;
 "pr view")
