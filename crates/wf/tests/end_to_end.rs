@@ -32,6 +32,72 @@ fn failing(state_dir: &Path, args: &[&str]) -> Output {
 }
 
 #[test]
+fn version_names_the_wfactory_revision_and_store_schema_without_opening_state() {
+    let temp = tempfile::tempdir().unwrap();
+    let state = temp.path().join("absent");
+    let version = String::from_utf8(wf(&state, &["--version"]).stdout).unwrap();
+    let git = Command::new("git")
+        .args(["--git-dir=../../.git", "rev-parse", "HEAD"])
+        .output()
+        .unwrap();
+    let rev = String::from_utf8(git.stdout).unwrap();
+    let rev = if git.status.success() {
+        rev.trim()
+    } else {
+        "unknown"
+    };
+    assert_eq!(
+        version,
+        format!(
+            "wf wfactory {rev} (store schema {})\n",
+            store::SCHEMA_VERSION
+        )
+    );
+    assert!(!state.exists());
+}
+
+#[test]
+fn a_newer_store_names_the_wf_to_install() {
+    let temp = tempfile::tempdir().unwrap();
+    let state = temp.path();
+    wf(state, &["tracker", "list"]);
+    let db = rusqlite::Connection::open(state.join("state.db")).unwrap();
+    let newer = store::SCHEMA_VERSION + 1;
+    let rev = "0123456789abcdef0123456789abcdef01234567";
+    db.pragma_update(None, "user_version", newer).unwrap();
+    db.execute(
+        "UPDATE meta SET value = ?1 WHERE key = 'schema_wfactory_rev'",
+        [format!("{newer}:{rev}")],
+    )
+    .unwrap();
+    let refusal = || String::from_utf8(failing(state, &["tracker", "list"]).stderr).unwrap();
+    let message = refusal();
+    assert!(
+        message.contains("newer than this wf understands"),
+        "{message}"
+    );
+    let install = "cargo install --git https://github.com/junewunder/wfactory";
+    assert!(
+        message.contains(&format!("{install} --rev {rev} wf")),
+        "{message}"
+    );
+    assert!(!message.contains(state.to_str().unwrap()), "{message}");
+    for value in [
+        format!("{}:{rev}", store::SCHEMA_VERSION),
+        format!("{newer}:bad rev"),
+    ] {
+        db.execute(
+            "UPDATE meta SET value = ?1 WHERE key = 'schema_wfactory_rev'",
+            [value],
+        )
+        .unwrap();
+        let message = refusal();
+        assert!(message.contains(&format!("{install} wf")), "{message}");
+        assert!(!message.contains("--rev"), "{message}");
+    }
+}
+
+#[test]
 fn add_claim_finish_list_and_the_log_agree() {
     let temp = tempfile::tempdir().unwrap();
     let state_dir = temp.path();
