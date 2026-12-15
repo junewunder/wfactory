@@ -459,6 +459,50 @@ fn with_scopes_status_shows_the_shared_lander_each_scope_lander_with_work_or_lef
 }
 
 #[test]
+fn status_shows_a_running_scope_lander_even_after_its_queue_empties() {
+    let db = Db::new();
+    let mut store = db.store();
+    let os = os::Scripted::new();
+    let tag = lane::MemberTag {
+        run: up(&mut store, 0).id,
+        seat: tracker::ScopeSeats::new(&mut store)
+            .seat_of("link")
+            .unwrap(),
+        start: 1,
+    };
+    let output = tempfile::tempdir().unwrap();
+    let mut request = job_request("toy lander --scope link", "/work", output.path());
+    request.tag = Some(tag.to_string());
+    let job = jobs::Jobs::new(&mut store, &os)
+        .launch(&request, "keeper", at(1))
+        .unwrap();
+    os.set(
+        &job.name,
+        os::Observed::Running {
+            pid: 1,
+            memory_in_use: None,
+        },
+    );
+    let shown = status(
+        &mut store,
+        &os,
+        at(2),
+        None,
+        &Landers {
+            branch: "main",
+            scopes: Some(&zelda_and_link()),
+        },
+        None,
+    )
+    .unwrap();
+    let json = serde_json::to_value(&shown).unwrap();
+    let lander = &json["scope_landers"][0];
+    assert_eq!(lander["lane"], "lander.link", "{json}");
+    assert_eq!(lander["running"], true, "{json}");
+    assert_eq!(lander["job"], job.name.to_string(), "{json}");
+}
+
+#[test]
 fn status_leads_with_the_installed_build_while_the_run_is_on_another() {
     let db = Db::new();
     let mut store = db.store();
@@ -836,6 +880,22 @@ fn a_summary_kind_does_not_end_a_wait_unless_the_factory_moves_it_to_wake() {
     assert_eq!(took, NEWS_POLL);
 }
 
+fn job_request(command: &str, dir: &str, output: &Path) -> jobs::Request {
+    jobs::Request {
+        command: command.split(' ').map(String::from).collect(),
+        dir: PathBuf::from(dir),
+        env: BTreeMap::new(),
+        output_dir: output.to_path_buf(),
+        memory_max: None,
+        memory_needed: None,
+        slots: Vec::new(),
+        stop_timeout: std::time::Duration::from_secs(10),
+        time_limit: None,
+        tag: None,
+        sandbox: None,
+    }
+}
+
 fn ran_for(store: &mut Store, os: &os::Scripted, command: &str, dir: &str, from: i64, to: i64) {
     ran_as(store, os, command, dir, (from, to), 0, BTreeMap::new());
 }
@@ -851,25 +911,9 @@ fn ran_as(
 ) {
     let mut jobs = jobs::Jobs::new(store, os);
     let output = tempfile::tempdir().unwrap();
-    let job = jobs
-        .launch(
-            &jobs::Request {
-                command: command.split(' ').map(String::from).collect(),
-                dir: PathBuf::from(dir),
-                env,
-                output_dir: output.path().to_path_buf(),
-                memory_max: None,
-                memory_needed: None,
-                slots: Vec::new(),
-                stop_timeout: std::time::Duration::from_secs(10),
-                time_limit: None,
-                tag: None,
-                sandbox: None,
-            },
-            "owner",
-            at(from),
-        )
-        .unwrap();
+    let mut request = job_request(command, dir, output.path());
+    request.env = env;
+    let job = jobs.launch(&request, "owner", at(from)).unwrap();
     os.set(
         &job.name,
         os::Observed::Ended(os::End {

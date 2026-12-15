@@ -8,6 +8,10 @@ pub const NOTHING_TO_WORK: &str = "this factory exists to test a factory's own c
 pub const MISSING: &str = "the planner's data is missing";
 
 fn main() -> ExitCode {
+    let interval = std::env::var("HOOK_INTERVAL_SECS")
+        .ok()
+        .and_then(|text| text.parse().ok())
+        .unwrap_or(2);
     let factory = Factory::new("hook-factory")
         .built_from("examples/hook-factory/Cargo.toml", env!("CARGO_BIN_NAME"))
         .program("unit", works_nothing)
@@ -18,7 +22,7 @@ fn main() -> ExitCode {
             count,
         )
         .every("fails", SignedDuration::from_hours(1), fails)
-        .every("traced", SignedDuration::from_secs(2), traced)
+        .every("traced", SignedDuration::from_secs(interval), traced)
         .probe("registry-has", SignedDuration::from_mins(1), registry_has);
     if std::env::var_os("HOOK_CLASH").is_some() {
         factory
@@ -72,10 +76,16 @@ fn traced(hand: &mut Hand<'_>) -> Result<(), String> {
             .create(true)
             .append(true)
             .open(&trace)
-            .and_then(|mut file| writeln!(file, "{what} {}", std::process::id()))
+            .and_then(|mut file| {
+                file.write_all(format!("{what} {}\n", std::process::id()).as_bytes())
+            })
             .map_err(|error| error.to_string())
     };
     line("start")?;
+    let hold = hand.state_dir().join("hold-traced");
+    while hold.try_exists().map_err(|error| error.to_string())? {
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
     let millis = std::env::var("HOOK_SLEEP_MS")
         .ok()
         .and_then(|text| text.parse().ok())
