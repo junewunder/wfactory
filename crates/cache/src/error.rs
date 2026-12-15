@@ -61,13 +61,9 @@ pub enum Error {
     #[error("the key {key} is no longer this writer's: nothing was committed under it")]
     NoLongerWriter { key: String },
     #[error(
-        "a lock for key {held} was handed in for key {key}: lock the key the entry is asked for"
+        "{text:?} is not a cache key: a key is the 64 hex characters `Key::hex` gives, and a copy's .wf-cache-entry holds one"
     )]
-    LockOfAnotherKey { held: String, key: String },
-    #[error(
-        "the key {key} is being built by a lane's step (step {effect}): a fenced build is written only by its step, so wait for it with `Cache::wait`"
-    )]
-    BuiltByAStep { key: String, effect: i64 },
+    NotAKey { text: String },
     #[error("{} is not a folder: commit takes the folder whose files become the entry", path.display())]
     NotAFolder { path: PathBuf },
 }

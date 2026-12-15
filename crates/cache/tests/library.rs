@@ -352,8 +352,33 @@ fn a_writer_that_ended_with_files_in_place_but_unpublished_leaves_a_miss_whose_f
     assert!(!entries.entry(key.hex()).exists());
 }
 
+fn claimed_by_a_gone_process(world: &World, key: &Key) {
+    let mut store = Store::open(
+        &world.path("state").join(cache::STATE_DATABASE),
+        Uuid::from_u128(1),
+    )
+    .unwrap();
+    let mut change = store.change().unwrap();
+    cache::change_entry(
+        &mut change,
+        key.hex(),
+        cache::EntryChange::Claim {
+            by: cache::Builder::Process(cache::ProcessWriter {
+                pid: 1,
+                token: String::from("gone"),
+            }),
+        },
+        "test",
+        "",
+        jiff::Timestamp::UNIX_EPOCH,
+    )
+    .unwrap();
+    change.commit().unwrap();
+}
+
 #[test]
-fn a_second_entry_on_a_key_being_written_waits_for_the_writer_and_is_then_a_hit() {
+fn a_second_entry_on_a_key_being_written_blocks_until_the_writer_commits_and_its_hit_holds_the_entry_against_prune()
+ {
     let world = World::new();
     let mut cache = world.cache();
     let key = cache
@@ -367,15 +392,138 @@ fn a_second_entry_on_a_key_being_written_waits_for_the_writer_and_is_then_a_hit(
     };
     let state = world.path("state");
     let waiting_key = key.clone();
+    let (asked, asking) = std::sync::mpsc::channel();
+    let (checked, checking) = std::sync::mpsc::channel::<()>();
     let waiter = std::thread::spawn(move || {
         let mut other = Cache::open(&state).unwrap();
-        assert!(other.try_lock(&waiting_key).unwrap().is_none());
-        matches!(other.entry(&waiting_key).unwrap(), Entry::Hit(_))
+        assert!(other.try_claim(&waiting_key).unwrap().is_none());
+        asked.send(()).unwrap();
+        let Entry::Hit(hit) = other.entry(&waiting_key).unwrap() else {
+            panic!("the entry its writer committed");
+        };
+        let entries = cache::Entries::of(&state);
+        let pruner = entries
+            .lock(waiting_key.hex(), cache::Lock::ExclusiveIfFree)
+            .unwrap();
+        checking.recv().unwrap();
+        drop(hit);
+        pruner.is_none()
     });
-    std::thread::sleep(std::time::Duration::from_millis(100));
+    asking.recv().unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(200));
+    assert!(
+        !waiter.is_finished(),
+        "the second entry waits for the writer"
+    );
     let out = world.path("out");
     std::fs::create_dir_all(&out).unwrap();
     std::fs::write(out.join("summary"), "inferred").unwrap();
     writer.commit(&out).unwrap();
-    assert!(waiter.join().unwrap());
+    checked.send(()).unwrap();
+    assert!(
+        waiter.join().unwrap(),
+        "a hit got by waiting holds the entry's reading lock, which keeps prune out"
+    );
+}
+
+#[test]
+fn a_process_waiting_on_a_writer_that_died_without_committing_is_told_there_is_no_entry() {
+    let world = World::new();
+    let mut cache = world.cache();
+    let key = cache
+        .key("summary")
+        .unwrap()
+        .value("v", "1")
+        .build()
+        .unwrap();
+    claimed_by_a_gone_process(&world, &key);
+    assert!(cache.wait(key.hex()).unwrap().is_none());
+    assert!(matches!(
+        cache.wait("../../elsewhere"),
+        Err(Error::NotAKey { .. })
+    ));
+}
+
+#[test]
+fn a_file_named_through_a_link_is_keyed_by_the_content_it_reaches() {
+    let world = World::new();
+    let cache = world.cache();
+    let target = world.write("vendor/real/lib.rs", "one");
+    let link = world.path("vendor/link");
+    std::os::unix::fs::symlink(&target, &link).unwrap();
+    let before = key_of(&cache, &link, "1.90", None);
+    std::fs::write(&target, "two").unwrap();
+    assert_ne!(before.hex(), key_of(&cache, &link, "1.90", None).hex());
+    let folder_link = world.path("vendor/folder");
+    std::os::unix::fs::symlink(world.path("vendor/real"), &folder_link).unwrap();
+    let folder_before = key_of(&cache, &folder_link, "1.90", None);
+    std::fs::write(&target, "three").unwrap();
+    assert_ne!(
+        folder_before.hex(),
+        key_of(&cache, &folder_link, "1.90", None).hex()
+    );
+}
+
+#[test]
+fn the_bytes_a_key_hashes_are_fixed_so_a_change_to_them_is_a_new_encoding_tag() {
+    let world = World::new();
+    let cache = world.cache();
+    let source = world.write("src/lib.rs", "fn main() {}");
+    let dep = key_of(&cache, &world.write("dep/lib.rs", "dep"), "1.90", None);
+    let key = cache
+        .key("summary")
+        .unwrap()
+        .file(&source)
+        .value("toolchain", "1.90")
+        .depends_on(&dep)
+        .sees("/usr/bin/cc")
+        .build()
+        .unwrap();
+    assert_eq!(cache::CACHE_KEY_ENCODING, "wf cache key 1");
+    assert_eq!(
+        key.hex(),
+        "90b50aabb17380565c99a5c17c604f29ffb87299504dbba163b516b95b9385ae"
+    );
+}
+
+#[test]
+fn a_copy_whose_marker_is_not_a_key_is_refused_and_a_copy_changed_before_commit_commits_nothing() {
+    let world = World::new();
+    let mut cache = world.cache();
+    let stray = world.path("stray");
+    std::fs::create_dir_all(&stray).unwrap();
+    std::fs::write(stray.join(cache::COPIED_KEY_FILE), "../../../etc").unwrap();
+    assert!(matches!(
+        cache
+            .key("summary")
+            .unwrap()
+            .depends_on_copy(&stray)
+            .build(),
+        Err(Error::NotAKey { .. })
+    ));
+    let dep = cache.key("dep").unwrap().value("v", "1").build().unwrap();
+    let dep_out = world.path("dep");
+    std::fs::create_dir_all(&dep_out).unwrap();
+    cache
+        .get_or_build(&dep, &dep_out, |_, out| {
+            std::fs::write(out.join("made"), "dep").map_err(|_| Error::UnnamedKey)
+        })
+        .unwrap();
+    let key = cache
+        .key("summary")
+        .unwrap()
+        .depends_on_copy(&dep_out)
+        .build()
+        .unwrap();
+    let Entry::Miss(writer) = cache.entry(&key).unwrap() else {
+        panic!("a miss");
+    };
+    std::fs::write(dep_out.join("made"), "changed").unwrap();
+    let out = world.path("out");
+    std::fs::create_dir_all(&out).unwrap();
+    assert!(matches!(
+        writer.commit(&out),
+        Err(Error::CopyChanged { .. })
+    ));
+    assert_eq!(world.state_of(&key), State::Absent);
 }

@@ -10,9 +10,9 @@ impl Cx<'_> {
     pub fn cache_entry<'c>(&mut self, cache: &'c mut Cache, key: &Key) -> Result<Entry<'c>, Stop> {
         let mut since = None;
         let mut logged: Option<jiff::Timestamp> = None;
-        let held = loop {
-            if let Some(held) = cache.try_lock(key)? {
-                break held;
+        let claim = loop {
+            if let Some(claim) = cache.try_claim(key)? {
+                break claim;
             }
             let now = self.clock.now();
             let started = *since.get_or_insert(now);
@@ -45,6 +45,6 @@ impl Cx<'_> {
                 "cache.waited"
             );
         }
-        Ok(cache.entry_holding(key, held)?)
+        Ok(cache.entry_from(claim))
     }
 }

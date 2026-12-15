@@ -56,6 +56,7 @@ pub(crate) fn io(what: &'static str, path: &Path) -> impl FnOnce(std::io::Error)
     move |source| Error::Io { what, path, source }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Lock {
     Shared,
     Exclusive,

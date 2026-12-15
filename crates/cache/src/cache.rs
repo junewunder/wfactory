@@ -8,7 +8,7 @@ use store::Store;
 
 use crate::Error;
 use crate::files::{Entries, Lock, Selects, Taken, take_entry};
-use crate::key::{COPIED_KEY_FILE, Key, KeyBuilder};
+use crate::key::{COPIED_KEY_FILE, Key, KeyBuilder, is_key};
 use crate::row::{Builder, EntryChange, ProcessWriter, change_entry, entry_of, record_inputs};
 
 pub const STATE_DATABASE: &str = "state.db";
@@ -89,20 +89,32 @@ impl Cache {
     }
 
     pub fn entry(&mut self, key: &Key) -> Result<Entry<'_>, Error> {
-        let held = self.lock(key)?;
-        self.entry_holding(key, held)
-    }
-
-    pub fn try_lock(&mut self, key: &Key) -> Result<Option<KeyLock>, Error> {
-        self.lock_as(key, Lock::ExclusiveIfFree)
-    }
-
-    pub fn lock(&mut self, key: &Key) -> Result<KeyLock, Error> {
         loop {
-            if let Some(held) = self.lock_as(key, Lock::Exclusive)? {
-                return Ok(held);
+            if let Some(claim) = self.claim_as(key, Lock::Exclusive)? {
+                return Ok(self.entry_from(claim));
             }
             std::thread::sleep(STEP_POLL);
+        }
+    }
+
+    pub fn try_claim(&mut self, key: &Key) -> Result<Option<Claim>, Error> {
+        self.claim_as(key, Lock::ExclusiveIfFree)
+    }
+
+    pub fn entry_from(&mut self, claim: Claim) -> Entry<'_> {
+        match claim.got {
+            Claimed::Hit { reading } => Entry::Hit(Hit {
+                cache: self,
+                key: claim.key.hex().to_owned(),
+                _reading: reading,
+            }),
+            Claimed::Mine { me, writing } => Entry::Miss(Writer {
+                cache: self,
+                key: claim.key,
+                me,
+                _writing: writing,
+                done: false,
+            }),
         }
     }
 
@@ -130,9 +142,14 @@ impl Cache {
     }
 
     pub fn wait(&mut self, key: &str) -> Result<Option<Hit<'_>>, Error> {
+        if !is_key(key) {
+            return Err(Error::NotAKey {
+                text: key.to_owned(),
+            });
+        }
         loop {
             let row = entry_of(self.store.sql()?, key)?;
-            match row.as_ref().map(|row| (row.state, row.builder.as_ref())) {
+            match row.map(|row| (row.state, row.builder)) {
                 Some((State::Published, _)) => {
                     let reading = self.entries.lock(key, Lock::Shared)?;
                     if let Some(reading) = reading
@@ -146,8 +163,14 @@ impl Cache {
                         }));
                     }
                 }
-                Some((State::Building, Some(Builder::Process(_)))) => {
-                    drop(self.entries.hold_writing(key, Lock::Shared)?);
+                Some((State::Building, Some(writer @ Builder::Process(_)))) => {
+                    let _ended = self.entries.hold_writing(key, Lock::Shared)?;
+                    let gone = entry_of(self.store.sql()?, key)?.is_some_and(|row| {
+                        row.state == State::Building && row.builder.as_ref() == Some(&writer)
+                    });
+                    if gone {
+                        return Ok(None);
+                    }
                 }
                 Some((State::Building, Some(Builder::Step(_)))) => {
                     std::thread::sleep(STEP_POLL);
@@ -157,7 +180,7 @@ impl Cache {
         }
     }
 
-    fn lock_as(&mut self, key: &Key, how: Lock) -> Result<Option<KeyLock>, Error> {
+    fn claim_as(&mut self, key: &Key, how: Lock) -> Result<Option<Claim>, Error> {
         let hex = key.hex();
         loop {
             let row = entry_of(self.store.sql()?, hex)?;
@@ -166,55 +189,43 @@ impl Cache {
                     let Some(reading) = self.entries.lock(hex, Lock::Shared)? else {
                         continue;
                     };
-                    if entry_of(self.store.sql()?, hex)?
-                        .is_some_and(|row| row.state == State::Published)
-                    {
-                        return Ok(Some(KeyLock {
-                            key: hex.to_owned(),
-                            file: reading,
+                    if crate::row::used(self.store.sql()?, hex, now())?.is_some() {
+                        tracing::info!(name: "cache.hit", key = hex, entry = key.name(), "cache.hit");
+                        return Ok(Some(Claim {
+                            key: key.clone(),
+                            got: Claimed::Hit { reading },
                         }));
                     }
                 }
                 Some((State::Building, Some(Builder::Step(_)))) => return Ok(None),
                 _ => {
-                    return Ok(self.entries.hold_writing(hex, how)?.map(|file| KeyLock {
-                        key: hex.to_owned(),
-                        file,
-                    }));
+                    let Some(writing) = self.entries.hold_writing(hex, how)? else {
+                        return Ok(None);
+                    };
+                    if let Some(me) = self.claim_writing(key)? {
+                        tracing::info!(name: "cache.writing", key = hex, entry = key.name(), "cache.writing");
+                        return Ok(Some(Claim {
+                            key: key.clone(),
+                            got: Claimed::Mine { me, writing },
+                        }));
+                    }
                 }
             }
         }
     }
 
-    pub fn entry_holding(&mut self, key: &Key, held: KeyLock) -> Result<Entry<'_>, Error> {
+    fn claim_writing(&mut self, key: &Key) -> Result<Option<Builder>, Error> {
         let hex = key.hex();
-        if held.key != hex {
-            return Err(Error::LockOfAnotherKey {
-                held: held.key,
-                key: hex.to_owned(),
-            });
-        }
         let at = now();
-        if crate::row::used(self.store.sql()?, hex, at)?.is_some() {
-            tracing::info!(name: "cache.hit", key = hex, entry = key.name(), "cache.hit");
-            return Ok(Entry::Hit(Hit {
-                cache: self,
-                key: hex.to_owned(),
-                _reading: held.file,
-            }));
-        }
         let me = Builder::Process(ProcessWriter {
             pid: std::process::id(),
             token: token(),
         });
         let mut change = self.store.change()?;
         let row = entry_of(change.sql(), hex)?;
-        match row.as_ref().map(|row| (row.state, row.builder.clone())) {
-            Some((State::Building, Some(Builder::Step(effect)))) => {
-                return Err(Error::BuiltByAStep {
-                    key: hex.to_owned(),
-                    effect,
-                });
+        match row.map(|row| (row.state, row.builder)) {
+            Some((State::Published, _) | (State::Building, Some(Builder::Step(_)))) => {
+                return Ok(None);
             }
             Some((State::Building, Some(gone))) => {
                 change_entry(
@@ -246,20 +257,18 @@ impl Cache {
         let alone = self.entries.lock(hex, Lock::Exclusive)?;
         self.entries.clear(hex)?;
         drop(alone);
-        tracing::info!(name: "cache.writing", key = hex, entry = key.name(), "cache.writing");
-        Ok(Entry::Miss(Writer {
-            cache: self,
-            key: key.clone(),
-            me,
-            _writing: held.file,
-            done: false,
-        }))
+        Ok(Some(me))
     }
 }
 
-pub struct KeyLock {
-    key: String,
-    file: File,
+pub struct Claim {
+    key: Key,
+    got: Claimed,
+}
+
+enum Claimed {
+    Hit { reading: File },
+    Mine { me: Builder, writing: File },
 }
 
 pub const WRITER_GONE: &str =
@@ -336,21 +345,26 @@ impl Writer<'_> {
             entries.unassembled(&hex)?;
             return Err(Error::NotKept { why });
         }
-        if let Some(changed) = self.key.changed_file()? {
+        if let Some(changed) = self
+            .key
+            .changed_file(&self.cache.entries, self.cache.store.sql()?)?
+        {
             entries.unassembled(&hex)?;
             return Err(Error::InputChanged { path: changed });
         }
+        mark_copy(out, &hex)?;
         let at = now();
+        let alone = entries.lock(&hex, Lock::Exclusive)?;
         let mut change = self.cache.store.change()?;
         let ours = entry_of(change.sql(), &hex)?.is_some_and(|row| {
             row.state == State::Building && row.builder.as_ref() == Some(&self.me)
         });
         if !ours {
             drop(change);
+            drop(alone);
             entries.unassembled(&hex)?;
             return Err(Error::NoLongerWriter { key: hex });
         }
-        let alone = entries.lock(&hex, Lock::Exclusive)?;
         entries.replace_in_place(&hex)?;
         change_entry(
             &mut change,
@@ -366,8 +380,9 @@ impl Writer<'_> {
         drop(alone);
         self.done = true;
         let scratch = entries.scratch(&hex);
-        crate::files::remove_dir(&scratch)?;
-        mark_copy(out, &hex)?;
+        if let Err(error) = crate::files::remove_dir(&scratch) {
+            tracing::warn!(name: "cache.scratch_kept", key = hex, why = %error, "cache.scratch_kept");
+        }
         tracing::info!(name: "cache.committed", key = hex, entry = self.key.name(), "cache.committed");
         Ok(())
     }

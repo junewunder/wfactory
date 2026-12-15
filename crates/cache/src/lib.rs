@@ -8,7 +8,7 @@ mod prune;
 mod row;
 
 pub use crate::cache::{
-    CACHE_ACTOR, Cache, Entry, Got, Hit, KeyLock, STATE_DATABASE, STEP_POLL, WRITER_DROPPED,
+    CACHE_ACTOR, Cache, Claim, Entry, Got, Hit, STATE_DATABASE, STEP_POLL, WRITER_DROPPED,
     WRITER_GONE, Writer,
 };
 pub use crate::error::Error;

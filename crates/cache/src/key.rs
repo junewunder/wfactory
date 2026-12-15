@@ -20,6 +20,7 @@ pub struct Key {
     hex: String,
     recorded: Recorded,
     files: Vec<(usize, PathBuf)>,
+    copies: Vec<(usize, PathBuf)>,
 }
 
 impl Key {
@@ -43,10 +44,20 @@ impl Key {
         &self.recorded
     }
 
-    pub(crate) fn changed_file(&self) -> Result<Option<PathBuf>, Error> {
+    pub(crate) fn changed_file(
+        &self,
+        entries: &Entries,
+        conn: &rusqlite::Connection,
+    ) -> Result<Option<PathBuf>, Error> {
+        let digest_at = |at: usize| self.recorded.inputs.get(at).map(|input| &input.digest);
         for (at, path) in &self.files {
-            let now = content_of(path)?;
-            if self.recorded.inputs.get(*at).map(|input| &input.digest) != Some(&now) {
+            if digest_at(*at) != Some(&content_of(path)?) {
+                return Ok(Some(path.clone()));
+            }
+        }
+        for (at, path) in &self.copies {
+            let (_, hex) = copied_entry(entries, conn, path)?;
+            if digest_at(*at) != Some(&hex) {
                 return Ok(Some(path.clone()));
             }
         }
@@ -137,6 +148,7 @@ impl<'c> KeyBuilder<'c> {
         }
         let mut inputs = Vec::new();
         let mut files = Vec::new();
+        let mut copies = Vec::new();
         for declared in self.declared {
             let input = match declared {
                 Declared::File(path) => {
@@ -165,6 +177,7 @@ impl<'c> KeyBuilder<'c> {
                 },
                 Declared::Copy(path) => {
                     let (name, hex) = copied_entry(self.entries, self.conn, &path)?;
+                    copies.push((inputs.len(), path.clone()));
                     Input {
                         kind: InputKind::Entry,
                         name,
@@ -210,6 +223,7 @@ impl<'c> KeyBuilder<'c> {
                 inputs,
             },
             files,
+            copies,
         })
     }
 }
@@ -226,6 +240,9 @@ fn copied_entry(
         })?
         .trim()
         .to_owned();
+    if !is_key(&hex) {
+        return Err(Error::NotAKey { text: hex });
+    }
     let _reading = entries.lock(&hex, Lock::Shared)?;
     let row = crate::row::entry_of(conn, &hex)?;
     let published = row
@@ -253,6 +270,13 @@ fn copied_entry(
     Ok((name, hex))
 }
 
+pub(crate) fn is_key(text: &str) -> bool {
+    text.len() == 64
+        && text
+            .bytes()
+            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+}
+
 pub(crate) fn sha256_hex(bytes: &[u8]) -> String {
     hex_of(&Sha256::digest(bytes))
 }
@@ -268,7 +292,7 @@ fn io(what: &'static str, path: &Path) -> impl FnOnce(std::io::Error) -> Error {
 
 pub fn content_of(path: &Path) -> Result<String, Error> {
     let mut hasher = Sha256::new();
-    let meta = std::fs::symlink_metadata(path).map_err(io("look at", path))?;
+    let meta = std::fs::metadata(path).map_err(io("look at", path))?;
     if meta.file_type().is_dir() {
         let mut found = Vec::new();
         let mut left = vec![PathBuf::new()];
@@ -297,16 +321,25 @@ pub fn content_of(path: &Path) -> Result<String, Error> {
             let bytes = relative.as_os_str().as_bytes();
             hasher.update((bytes.len() as u64).to_le_bytes());
             hasher.update(bytes);
-            hash_one(&mut hasher, &path.join(&relative))?;
+            hash_one(&mut hasher, &path.join(&relative), Links::Kept)?;
         }
     } else {
-        hash_one(&mut hasher, path)?;
+        hash_one(&mut hasher, path, Links::Followed)?;
     }
     Ok(hex_of(&hasher.finalize()))
 }
 
-fn hash_one(hasher: &mut Sha256, path: &Path) -> Result<(), Error> {
-    let meta = std::fs::symlink_metadata(path).map_err(io("look at", path))?;
+enum Links {
+    Followed,
+    Kept,
+}
+
+fn hash_one(hasher: &mut Sha256, path: &Path, links: Links) -> Result<(), Error> {
+    let meta = match links {
+        Links::Followed => std::fs::metadata(path),
+        Links::Kept => std::fs::symlink_metadata(path),
+    }
+    .map_err(io("look at", path))?;
     let kind = meta.file_type();
     if kind.is_dir() {
         hasher.update(b"d");

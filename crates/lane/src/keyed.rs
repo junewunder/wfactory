@@ -1534,4 +1534,33 @@ mod tests {
             assert!(why.contains(&seen) && why.contains(how), "{seen}: {why}");
         }
     }
+
+    #[test]
+    fn check_and_build_keys_hash_the_same_bytes_they_always_have() {
+        let command = [String::from("cargo"), String::from("test")];
+        let sees = [String::from("/usr/bin/cc")];
+        let uses = [super::UsedKey {
+            name: String::from("deps"),
+            key: String::from("ab"),
+        }];
+        let check =
+            super::key_of(super::KeyOf::Check, &command, "tree", "env", &sees, &[]).unwrap();
+        let keeps = [String::from("target/**")];
+        let build = super::key_of(
+            super::KeyOf::Build { keeps: &keeps },
+            &command,
+            "tree",
+            "env",
+            &sees,
+            &uses,
+        )
+        .unwrap();
+        assert_eq!(
+            (check.as_str(), build.as_str()),
+            (
+                "0cb8cf0fff21abbd2570ed5b3ad0a95c3a0ac0756a62cb05d4e0092899892795",
+                "51c2cd4ced6528664a56c960166dd2e49d785e34a17a68f47522b89071ffa496"
+            )
+        );
+    }
 }
