@@ -6,6 +6,7 @@ mod files;
 mod key;
 mod prune;
 mod row;
+mod seen;
 
 pub use crate::cache::{
     CACHE_ACTOR, Cache, Claim, Entry, Got, Hit, STATE_DATABASE, STEP_POLL, WRITER_DROPPED,
@@ -15,8 +16,8 @@ pub use crate::error::Error;
 pub use crate::files::{
     ASSEMBLING_DIR, BUILDS_DIR, DEFAULT_BUILDS_KEPT_UNUSED, ENTRIES_DIR, Entries, FILES_DIR, Holds,
     KeptFile, LOCKS_DIR, Lock, MANIFEST, Manifest, Paths, PlacedFile, SCRATCH_DIR, Selects, Taken,
-    WRITING_SUFFIX, kept_in, kept_path_taken, nothing_matched, take_entries, take_entries_resuming,
-    take_entry,
+    WAITING_SUFFIX, WRITING_SUFFIX, kept_in, kept_path_taken, nothing_matched, take_entries,
+    take_entries_resuming, take_entry,
 };
 pub use crate::key::{CACHE_KEY_ENCODING, COPIED_KEY_FILE, Key, KeyBuilder, content_of};
 pub use crate::prune::{Pruned, prune};
@@ -24,6 +25,7 @@ pub use crate::row::{
     Builder, EntryChange, EntryRow, Input, InputKind, ProcessWriter, Recorded, Trust, change_entry,
     entry_of, last_claimed_at, last_named, record_inputs, state_of, used,
 };
+pub use crate::seen::{Changed, Why, entries_in, why};
 
 pub fn writer_is_gone(entries: &Entries, key: &str) -> Result<bool, Error> {
     Ok(entries.hold_writing(key, Lock::ExclusiveIfFree)?.is_some())

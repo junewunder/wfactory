@@ -475,6 +475,8 @@ impl Factory {
                         },
                         os::Build::running().ok().as_ref(),
                     )?;
+                    shown.waits.keys =
+                        crate::status::keys_written(&mut store, &os, state_dir, now)?;
                     shown.mcp_json = self.mcp_json_drift(crate::logging::git_toplevel().as_deref());
                     out.show(&shown)?;
                     Ok(ExitCode::SUCCESS)

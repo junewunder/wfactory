@@ -157,6 +157,53 @@ pub struct BuildLine {
 }
 
 #[derive(Debug, Serialize)]
+pub struct KeyLine {
+    pub key: String,
+    pub name: Option<String>,
+    pub since: Option<Timestamp>,
+    pub by: String,
+    pub job: Option<i64>,
+    pub waiting: Vec<WaitingProcess>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct WaitingProcess {
+    pub pid: u32,
+    pub job: Option<i64>,
+}
+
+impl KeyLine {
+    fn line(&self) -> String {
+        let since = self
+            .since
+            .map(|since| format!(" since {}", clock_time(since)))
+            .unwrap_or_default();
+        let name = self
+            .name
+            .as_ref()
+            .map(|name| format!(" {name}"))
+            .unwrap_or_default();
+        let mut line = format!(
+            "  the cache key {}{name} is being written{since} by {}",
+            &self.key[..12],
+            self.by
+        );
+        if !self.waiting.is_empty() {
+            let waiting: Vec<String> = self
+                .waiting
+                .iter()
+                .map(|waiting| match waiting.job {
+                    Some(job) => format!("process {} in job {job}", waiting.pid),
+                    None => format!("process {}", waiting.pid),
+                })
+                .collect();
+            line.push_str(&format!("; waiting on it: {}", waiting.join(", ")));
+        }
+        line
+    }
+}
+
+#[derive(Debug, Serialize)]
 pub struct PausedLane {
     pub lane: String,
     pub until: Timestamp,
@@ -172,6 +219,8 @@ pub struct Waits {
     pub room: Vec<RoomLine>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub builds: Vec<BuildLine>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub keys: Vec<KeyLine>,
     pub paused: Vec<PausedLane>,
 }
 
@@ -357,6 +406,7 @@ impl Render for Status {
             || !waits.waiting.is_empty()
             || !waits.room.is_empty()
             || !waits.builds.is_empty()
+            || !waits.keys.is_empty()
             || !waits.paused.is_empty()
         {
             text.push_str("waits:\n");
@@ -405,6 +455,10 @@ impl Render for Status {
                 line.attempt,
                 line.why
             ));
+        }
+        for line in &waits.keys {
+            text.push_str(&line.line());
+            text.push('\n');
         }
         let mut pauses: Vec<(Timestamp, &str, Vec<&str>)> = Vec::new();
         for paused in &waits.paused {
@@ -595,8 +649,94 @@ fn waits(store: &mut Store, now: Timestamp) -> anyhow::Result<Waits> {
         usage,
         room,
         builds,
+        keys: Vec::new(),
         paused,
     })
+}
+
+pub fn keys_written(
+    store: &mut Store,
+    os: &dyn Os,
+    state_dir: &std::path::Path,
+    now: Timestamp,
+) -> anyhow::Result<Vec<KeyLine>> {
+    let entries = cache::Entries::of(state_dir);
+    let mut lines = Vec::new();
+    for row in cache::entries_in(store.sql()?, Some(machines::entry::State::Building))? {
+        let since = cache::last_claimed_at(store.sql()?, &row.key)?;
+        let holders = flock_holders(&entries.writing_lock(&row.key), &row.key);
+        let mut waiting_pids = holders.waiting.clone();
+        for pid in flock_holders(&entries.waiting_lock(&row.key), &row.key).holding {
+            if !waiting_pids.contains(&pid) {
+                waiting_pids.push(pid);
+            }
+        }
+        let (by, job) = match &row.builder {
+            Some(cache::Builder::Process(writer)) if holders.holding.contains(&writer.pid) => {
+                let job = job_of_process(store, os, writer.pid)?;
+                let by = match job {
+                    Some(job) => format!("process {} in job {job}", writer.pid),
+                    None => format!("process {}, outside any job wf started", writer.pid),
+                };
+                (by, job)
+            }
+            Some(cache::Builder::Process(writer)) => (
+                format!(
+                    "process {}, which ended without committing: the next writer of the key takes it over",
+                    writer.pid
+                ),
+                None,
+            ),
+            Some(cache::Builder::Step(step)) => {
+                match lane::step_writing(store, os, state_dir, &row.key, *step, now)? {
+                    Some(by) => (by.to_string(), by.job().map(|job| job.0)),
+                    None => (
+                        format!(
+                            "step {step}, which has ended: the next lane to want the key takes it over"
+                        ),
+                        None,
+                    ),
+                }
+            }
+            None => continue,
+        };
+        let mut waiting = Vec::new();
+        for pid in waiting_pids {
+            waiting.push(WaitingProcess {
+                pid,
+                job: job_of_process(store, os, pid)?,
+            });
+        }
+        lines.push(KeyLine {
+            name: row.recorded.map(|recorded| recorded.name),
+            key: row.key,
+            since,
+            by,
+            job,
+            waiting,
+        });
+    }
+    Ok(lines)
+}
+
+fn flock_holders(lock: &std::path::Path, key: &str) -> os::FlockHolders {
+    match os::read_flock_holders(lock) {
+        Ok(holders) => holders,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => os::FlockHolders::default(),
+        Err(error) => {
+            tracing::warn!(name: "status.locks_unread", key, lock = %lock.display(), why = %error, "status.locks_unread");
+            os::FlockHolders::default()
+        }
+    }
+}
+
+fn job_of_process(store: &mut Store, os: &dyn Os, pid: u32) -> anyhow::Result<Option<i64>> {
+    let Some(name) = os::read_job_of_process(pid) else {
+        return Ok(None);
+    };
+    Ok(jobs::Jobs::new(store, os)
+        .by_name(&name)?
+        .map(|job| job.id.0))
 }
 
 pub fn status(

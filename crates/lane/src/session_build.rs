@@ -657,18 +657,27 @@ fn build_ended(
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum WrittenBy {
     Job(JobId),
+    StepAfterItsJob(JobId),
     StepNotStarted,
     Process(u32),
 }
 
 impl WrittenBy {
     pub(crate) fn of_step(job: Option<&Job>) -> WrittenBy {
-        job.map_or(WrittenBy::StepNotStarted, |job| WrittenBy::Job(job.id))
+        WrittenBy::of_step_job(job.map(|job| (job.id, job.state.is_final())))
+    }
+
+    fn of_step_job(job: Option<(JobId, bool)>) -> WrittenBy {
+        match job {
+            None => WrittenBy::StepNotStarted,
+            Some((job, false)) => WrittenBy::Job(job),
+            Some((job, true)) => WrittenBy::StepAfterItsJob(job),
+        }
     }
 
     pub fn job(self) -> Option<JobId> {
         match self {
-            WrittenBy::Job(job) => Some(job),
+            WrittenBy::Job(job) | WrittenBy::StepAfterItsJob(job) => Some(job),
             WrittenBy::StepNotStarted | WrittenBy::Process(_) => None,
         }
     }
@@ -678,10 +687,36 @@ impl std::fmt::Display for WrittenBy {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             WrittenBy::Job(job) => write!(f, "job {job}"),
+            WrittenBy::StepAfterItsJob(job) => {
+                write!(
+                    f,
+                    "a step whose job {job} has ended and that has yet to publish it"
+                )
+            }
             WrittenBy::StepNotStarted => f.write_str("a step that has not started its job yet"),
             WrittenBy::Process(pid) => {
                 write!(f, "process {pid}, which writes it through the cache")
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use jobs::JobId;
+
+    use super::WrittenBy;
+
+    #[test]
+    fn a_step_whose_job_has_ended_is_not_said_to_be_writing_in_that_job() {
+        assert_eq!(WrittenBy::of_step_job(None), WrittenBy::StepNotStarted);
+        assert_eq!(
+            WrittenBy::of_step_job(Some((JobId(4), false))).to_string(),
+            "job 4"
+        );
+        assert_eq!(
+            WrittenBy::of_step_job(Some((JobId(4), true))).to_string(),
+            "a step whose job 4 has ended and that has yet to publish it"
+        );
     }
 }

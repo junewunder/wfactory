@@ -149,3 +149,7 @@ Chosen by the owner. A walk killed at its time limit should lose only the group 
 ## A key hashes a file's content and whether it may run, not its path or other mode bits
 
 The same crate source unpacked at another path is the same input, and a umask differs between checkouts. Git records only whether a file may run, and so does the key.
+
+## status reads who holds a key from the kernel and takes no lock
+
+A process writing a key holds a lock file, and a process waiting on it either blocks on that lock or, while a lane's step writes the key, holds the key's waiting lock between polls, so `/proc/locks` names them all. Trying the lock instead would take it for a moment and could keep a writer out. A lock is matched by inode and the file being open in that process, because btrfs gives `stat` a device `/proc/locks` does not print. A writer's job is the systemd service in its cgroup. A lane polls, so it records its wait as a row.

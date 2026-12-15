@@ -936,6 +936,20 @@ fn two_stores_made_in_the_same_minute_get_different_job_name_prefixes() {
 }
 
 #[test]
+fn a_jobs_service_name_finds_the_job_and_another_name_finds_none() {
+    let fixture = Fixture::new();
+    let mut store = fixture.store();
+    let mut jobs = Jobs::new(&mut store, &fixture.os);
+    let job = jobs.launch(&fixture.request(), "lane", at(0)).unwrap();
+    assert_eq!(jobs.by_name(&job.name).unwrap(), Some(job));
+    assert_eq!(
+        jobs.by_name(&os::JobName::new("pipewire").unwrap())
+            .unwrap(),
+        None
+    );
+}
+
+#[test]
 fn a_tag_names_one_job_and_a_second_launch_with_it_is_refused() {
     let fixture = Fixture::new();
     let mut store = fixture.store();

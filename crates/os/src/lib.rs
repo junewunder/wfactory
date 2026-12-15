@@ -5,6 +5,7 @@ mod build;
 mod cores;
 mod executable;
 mod fence;
+mod locks;
 mod memory;
 mod name;
 mod promised;
@@ -30,6 +31,10 @@ pub use crate::executable::{ExecutableUnknown, executable, read_executable_at_st
 pub use crate::fence::{
     Host, NO_OWN_NETWORK_EXIT, OWN_NETWORK_GUARD, SHARED_MEMORY, fence_refusal, fenced_command,
     hidden_by_every_fence,
+};
+pub use crate::locks::{
+    FlockHolders, PROC_LOCKS, parse_flock_holders, parse_job_of_cgroup, read_flock_holders,
+    read_job_of_process,
 };
 pub use crate::memory::{AVAILABLE_FIELD, MEMINFO, Memory, parse_meminfo};
 pub use crate::name::{BadName, JobName};
