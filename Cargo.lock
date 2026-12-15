@@ -107,6 +107,7 @@ dependencies = [
  "rusqlite",
  "serde",
  "serde_json",
+ "sha2",
  "store",
  "tempfile",
  "thiserror",
@@ -1247,6 +1248,7 @@ name = "wf"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "cache",
  "clap",
  "jiff",
  "jobs",

@@ -1,10 +1,16 @@
 #![deny(clippy::print_stdout, clippy::print_stderr)]
 
+mod cache;
 mod error;
 mod files;
+mod key;
 mod prune;
 mod row;
 
+pub use crate::cache::{
+    CACHE_ACTOR, Cache, Entry, Got, Hit, KeyLock, STATE_DATABASE, STEP_POLL, WRITER_DROPPED,
+    WRITER_GONE, Writer,
+};
 pub use crate::error::Error;
 pub use crate::files::{
     ASSEMBLING_DIR, BUILDS_DIR, DEFAULT_BUILDS_KEPT_UNUSED, ENTRIES_DIR, Entries, FILES_DIR, Holds,
@@ -12,6 +18,7 @@ pub use crate::files::{
     WRITING_SUFFIX, kept_in, kept_path_taken, nothing_matched, take_entries, take_entries_resuming,
     take_entry,
 };
+pub use crate::key::{CACHE_KEY_ENCODING, COPIED_KEY_FILE, Key, KeyBuilder, content_of};
 pub use crate::prune::{Pruned, prune};
 pub use crate::row::{
     Builder, EntryChange, EntryRow, Input, InputKind, ProcessWriter, Recorded, Trust, change_entry,

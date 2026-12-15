@@ -24,6 +24,9 @@ const MODE_BITS: u32 = 0o7777;
 pub trait Selects {
     fn selects(&self, path: &str) -> bool;
     fn patterns(&self) -> &[String];
+    fn may_keep_nothing(&self) -> bool {
+        false
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -44,6 +47,7 @@ pub struct Manifest {
 
 #[derive(Debug, Clone)]
 pub struct Entries {
+    state_dir: PathBuf,
     root: PathBuf,
 }
 
@@ -61,8 +65,13 @@ pub enum Lock {
 impl Entries {
     pub fn of(state_dir: &Path) -> Entries {
         Entries {
+            state_dir: state_dir.to_path_buf(),
             root: state_dir.join(BUILDS_DIR),
         }
+    }
+
+    pub fn state_dir(&self) -> &Path {
+        &self.state_dir
     }
 
     pub fn entry(&self, key: &str) -> PathBuf {
@@ -122,7 +131,7 @@ impl Entries {
             Ok(found) => found,
             Err(why) => return Ok(Err(why)),
         };
-        if found.is_empty() {
+        if found.is_empty() && !keeps.may_keep_nothing() {
             return Ok(Err(nothing_matched(keeps)));
         }
         let at = self.assembling(key);
@@ -346,7 +355,7 @@ pub fn take_entry(
     ))
 }
 
-fn same_as_stored(stored: &Path, kept: &KeptFile, at: &Path) -> bool {
+pub(crate) fn same_as_stored(stored: &Path, kept: &KeptFile, at: &Path) -> bool {
     match &kept.link {
         Some(target) => std::fs::read_link(at).is_ok_and(|found| found == Path::new(target)),
         None => {

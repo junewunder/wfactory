@@ -1,0 +1,404 @@
+use std::fs::File;
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+use jiff::Timestamp;
+use machines::entry::State;
+use store::Store;
+
+use crate::Error;
+use crate::files::{Entries, Lock, Selects, Taken, take_entry};
+use crate::key::{COPIED_KEY_FILE, Key, KeyBuilder};
+use crate::row::{Builder, EntryChange, ProcessWriter, change_entry, entry_of, record_inputs};
+
+pub const STATE_DATABASE: &str = "state.db";
+pub const CACHE_ACTOR: &str = "cache";
+pub const STEP_POLL: Duration = Duration::from_secs(2);
+
+#[expect(
+    clippy::disallowed_methods,
+    reason = "a factory's own code calls the cache with no clock to pass, so the cache reads it at its edge"
+)]
+fn now() -> Timestamp {
+    Timestamp::now()
+}
+
+pub struct Cache {
+    store: Store,
+    entries: Entries,
+}
+
+pub enum Entry<'c> {
+    Hit(Hit<'c>),
+    Miss(Writer<'c>),
+}
+
+pub struct Hit<'c> {
+    cache: &'c Cache,
+    key: String,
+    _reading: File,
+}
+
+pub struct Writer<'c> {
+    cache: &'c mut Cache,
+    key: Key,
+    me: Builder,
+    _writing: File,
+    done: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Got {
+    Hit,
+    Built,
+}
+
+struct Everything;
+
+impl Selects for Everything {
+    fn selects(&self, path: &str) -> bool {
+        path != COPIED_KEY_FILE
+    }
+
+    fn patterns(&self) -> &[String] {
+        &[]
+    }
+
+    fn may_keep_nothing(&self) -> bool {
+        true
+    }
+}
+
+impl Cache {
+    pub fn open(state_dir: &Path) -> Result<Cache, Error> {
+        let path = state_dir.join(STATE_DATABASE);
+        if !path.is_file() {
+            return Err(Error::NoStateFolder {
+                path: state_dir.to_path_buf(),
+            });
+        }
+        let store = Store::open(&path, uuid::Uuid::now_v7())?.reporting_moves();
+        Ok(Cache {
+            store,
+            entries: Entries::of(state_dir),
+        })
+    }
+
+    pub fn key(&self, name: &str) -> Result<KeyBuilder<'_>, Error> {
+        Ok(KeyBuilder::new(&self.entries, self.store.sql()?, name))
+    }
+
+    pub fn entry(&mut self, key: &Key) -> Result<Entry<'_>, Error> {
+        let held = self.lock(key)?;
+        self.entry_holding(key, held)
+    }
+
+    pub fn try_lock(&mut self, key: &Key) -> Result<Option<KeyLock>, Error> {
+        self.lock_as(key, Lock::ExclusiveIfFree)
+    }
+
+    pub fn lock(&mut self, key: &Key) -> Result<KeyLock, Error> {
+        loop {
+            if let Some(held) = self.lock_as(key, Lock::Exclusive)? {
+                return Ok(held);
+            }
+            std::thread::sleep(STEP_POLL);
+        }
+    }
+
+    pub fn get_or_build<E>(
+        &mut self,
+        key: &Key,
+        out: &Path,
+        build: impl FnOnce(&Path, &Path) -> Result<(), E>,
+    ) -> Result<Got, E>
+    where
+        E: From<Error>,
+    {
+        match self.entry(key)? {
+            Entry::Hit(hit) => {
+                hit.copy_to(out)?;
+                Ok(Got::Hit)
+            }
+            Entry::Miss(writer) => {
+                let scratch = writer.scratch_dir()?;
+                build(&scratch, out)?;
+                writer.commit(out)?;
+                Ok(Got::Built)
+            }
+        }
+    }
+
+    pub fn wait(&mut self, key: &str) -> Result<Option<Hit<'_>>, Error> {
+        loop {
+            let row = entry_of(self.store.sql()?, key)?;
+            match row.as_ref().map(|row| (row.state, row.builder.as_ref())) {
+                Some((State::Published, _)) => {
+                    let reading = self.entries.lock(key, Lock::Shared)?;
+                    if let Some(reading) = reading
+                        && entry_of(self.store.sql()?, key)?
+                            .is_some_and(|row| row.state == State::Published)
+                    {
+                        return Ok(Some(Hit {
+                            cache: self,
+                            key: key.to_owned(),
+                            _reading: reading,
+                        }));
+                    }
+                }
+                Some((State::Building, Some(Builder::Process(_)))) => {
+                    drop(self.entries.hold_writing(key, Lock::Shared)?);
+                }
+                Some((State::Building, Some(Builder::Step(_)))) => {
+                    std::thread::sleep(STEP_POLL);
+                }
+                _ => return Ok(None),
+            }
+        }
+    }
+
+    fn lock_as(&mut self, key: &Key, how: Lock) -> Result<Option<KeyLock>, Error> {
+        let hex = key.hex();
+        loop {
+            let row = entry_of(self.store.sql()?, hex)?;
+            match row.as_ref().map(|row| (row.state, row.builder.as_ref())) {
+                Some((State::Published, _)) => {
+                    let Some(reading) = self.entries.lock(hex, Lock::Shared)? else {
+                        continue;
+                    };
+                    if entry_of(self.store.sql()?, hex)?
+                        .is_some_and(|row| row.state == State::Published)
+                    {
+                        return Ok(Some(KeyLock {
+                            key: hex.to_owned(),
+                            file: reading,
+                        }));
+                    }
+                }
+                Some((State::Building, Some(Builder::Step(_)))) => return Ok(None),
+                _ => {
+                    return Ok(self.entries.hold_writing(hex, how)?.map(|file| KeyLock {
+                        key: hex.to_owned(),
+                        file,
+                    }));
+                }
+            }
+        }
+    }
+
+    pub fn entry_holding(&mut self, key: &Key, held: KeyLock) -> Result<Entry<'_>, Error> {
+        let hex = key.hex();
+        if held.key != hex {
+            return Err(Error::LockOfAnotherKey {
+                held: held.key,
+                key: hex.to_owned(),
+            });
+        }
+        let at = now();
+        if crate::row::used(self.store.sql()?, hex, at)?.is_some() {
+            tracing::info!(name: "cache.hit", key = hex, entry = key.name(), "cache.hit");
+            return Ok(Entry::Hit(Hit {
+                cache: self,
+                key: hex.to_owned(),
+                _reading: held.file,
+            }));
+        }
+        let me = Builder::Process(ProcessWriter {
+            pid: std::process::id(),
+            token: token(),
+        });
+        let mut change = self.store.change()?;
+        let row = entry_of(change.sql(), hex)?;
+        match row.as_ref().map(|row| (row.state, row.builder.clone())) {
+            Some((State::Building, Some(Builder::Step(effect)))) => {
+                return Err(Error::BuiltByAStep {
+                    key: hex.to_owned(),
+                    effect,
+                });
+            }
+            Some((State::Building, Some(gone))) => {
+                change_entry(
+                    &mut change,
+                    hex,
+                    EntryChange::BuilderLost { of: gone },
+                    CACHE_ACTOR,
+                    WRITER_GONE,
+                    at,
+                )?;
+            }
+            _ => {}
+        }
+        record_inputs(&change, hex, key.recorded())?;
+        let claimed = change_entry(
+            &mut change,
+            hex,
+            EntryChange::Claim { by: me.clone() },
+            CACHE_ACTOR,
+            key.name(),
+            at,
+        )?;
+        if claimed.is_none() {
+            return Err(Error::NoLongerWriter {
+                key: hex.to_owned(),
+            });
+        }
+        change.commit()?;
+        let alone = self.entries.lock(hex, Lock::Exclusive)?;
+        self.entries.clear(hex)?;
+        drop(alone);
+        tracing::info!(name: "cache.writing", key = hex, entry = key.name(), "cache.writing");
+        Ok(Entry::Miss(Writer {
+            cache: self,
+            key: key.clone(),
+            me,
+            _writing: held.file,
+            done: false,
+        }))
+    }
+}
+
+pub struct KeyLock {
+    key: String,
+    file: File,
+}
+
+pub const WRITER_GONE: &str =
+    "its writer ended without committing, and the next writer of the key found its lock free";
+pub const WRITER_DROPPED: &str = "its writer was dropped without committing";
+
+fn token() -> String {
+    uuid::Uuid::now_v7().to_string()
+}
+
+impl Hit<'_> {
+    pub fn key(&self) -> &str {
+        &self.key
+    }
+
+    pub fn copy_to(&self, out: &Path) -> Result<Vec<String>, Error> {
+        std::fs::create_dir_all(out).map_err(|source| Error::Io {
+            what: "create",
+            path: out.to_path_buf(),
+            source,
+        })?;
+        let files = match take_entry(
+            &self.cache.store,
+            self.cache.entries.state_dir(),
+            &self.key,
+            out,
+            now(),
+        )? {
+            Taken::Files(files) => files,
+            Taken::NotPublished => {
+                return Err(Error::Pruned {
+                    key: self.key.clone(),
+                });
+            }
+        };
+        mark_copy(out, &self.key)?;
+        Ok(files)
+    }
+}
+
+fn mark_copy(out: &Path, key: &str) -> Result<(), Error> {
+    let marker = out.join(COPIED_KEY_FILE);
+    std::fs::write(&marker, key).map_err(|source| Error::Io {
+        what: "write",
+        path: marker,
+        source,
+    })
+}
+
+impl Writer<'_> {
+    pub fn key(&self) -> &Key {
+        &self.key
+    }
+
+    pub fn scratch_dir(&self) -> Result<PathBuf, Error> {
+        let scratch = self.cache.entries.scratch(self.key.hex());
+        std::fs::create_dir_all(&scratch).map_err(|source| Error::Io {
+            what: "create",
+            path: scratch.clone(),
+            source,
+        })?;
+        Ok(scratch)
+    }
+
+    pub fn commit(mut self, out: &Path) -> Result<(), Error> {
+        let hex = self.key.hex().to_owned();
+        if !out.is_dir() {
+            return Err(Error::NotAFolder {
+                path: out.to_path_buf(),
+            });
+        }
+        let entries = &self.cache.entries;
+        if let Err(why) = entries.assemble(&hex, out, &Everything)? {
+            entries.unassembled(&hex)?;
+            return Err(Error::NotKept { why });
+        }
+        if let Some(changed) = self.key.changed_file()? {
+            entries.unassembled(&hex)?;
+            return Err(Error::InputChanged { path: changed });
+        }
+        let at = now();
+        let mut change = self.cache.store.change()?;
+        let ours = entry_of(change.sql(), &hex)?.is_some_and(|row| {
+            row.state == State::Building && row.builder.as_ref() == Some(&self.me)
+        });
+        if !ours {
+            drop(change);
+            entries.unassembled(&hex)?;
+            return Err(Error::NoLongerWriter { key: hex });
+        }
+        let alone = entries.lock(&hex, Lock::Exclusive)?;
+        entries.replace_in_place(&hex)?;
+        change_entry(
+            &mut change,
+            &hex,
+            EntryChange::Publish {
+                by: self.me.clone(),
+            },
+            CACHE_ACTOR,
+            self.key.name(),
+            at,
+        )?;
+        change.commit()?;
+        drop(alone);
+        self.done = true;
+        let scratch = entries.scratch(&hex);
+        crate::files::remove_dir(&scratch)?;
+        mark_copy(out, &hex)?;
+        tracing::info!(name: "cache.committed", key = hex, entry = self.key.name(), "cache.committed");
+        Ok(())
+    }
+}
+
+impl Writer<'_> {
+    fn fail(&mut self) -> Result<(), Error> {
+        let hex = self.key.hex().to_owned();
+        let mut change = self.cache.store.change()?;
+        change_entry(
+            &mut change,
+            &hex,
+            EntryChange::Fail {
+                by: self.me.clone(),
+            },
+            CACHE_ACTOR,
+            WRITER_DROPPED,
+            now(),
+        )?;
+        change.commit()?;
+        Ok(())
+    }
+}
+
+impl Drop for Writer<'_> {
+    fn drop(&mut self) {
+        if self.done {
+            return;
+        }
+        if let Err(error) = self.fail() {
+            tracing::warn!(name: "cache.not_failed", key = self.key.hex(), why = %error, "cache.not_failed");
+        }
+    }
+}
