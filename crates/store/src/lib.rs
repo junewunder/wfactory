@@ -10,7 +10,7 @@ use std::time::Duration;
 
 use jiff::Timestamp;
 use machines::{Machine, step};
-use rusqlite::{Connection, Row, Transaction, TransactionBehavior, params};
+use rusqlite::{Connection, OptionalExtension, Row, Transaction, TransactionBehavior, params};
 use serde::Serialize;
 use serde_json::Value;
 use uuid::Uuid;
@@ -142,6 +142,15 @@ impl Store {
         self.id
     }
 
+    pub fn tell_build(&self, build: &os::Build) -> Result<(), Error> {
+        self.conn.execute("DELETE FROM temp.running_build", [])?;
+        self.conn.execute(
+            "INSERT INTO temp.running_build (hex) VALUES (?1)",
+            [build.hex()],
+        )?;
+        Ok(())
+    }
+
     pub fn moved(&self) -> Result<Option<Moved>, Error> {
         moved_in(&self.conn)
     }
@@ -180,6 +189,12 @@ impl Store {
             .map(TransitionRow::into_transition)
             .collect()
     }
+}
+
+pub fn told_build(conn: &Connection) -> Result<Option<String>, Error> {
+    Ok(conn
+        .query_row("SELECT hex FROM temp.running_build", [], |row| row.get(0))
+        .optional()?)
 }
 
 fn moved_in(conn: &Connection) -> Result<Option<Moved>, Error> {

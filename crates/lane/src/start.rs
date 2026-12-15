@@ -12,7 +12,7 @@ use tracker::{On, Stands, UnitId, Woke};
 use crate::clock::{Clock, Stopwatch};
 use crate::command::{HowItRan, Ran, Run};
 use crate::session_build::SessionBuildTag;
-use crate::session_jobs::may_start_of;
+use crate::session_jobs::may_start_limits_of;
 use crate::tools::past_its_limit;
 use crate::wait::Launch;
 use crate::work::{CheckRunTag, SessionJobTag, StepTag};
@@ -105,6 +105,11 @@ impl Cx<'_> {
     }
 }
 
+#[derive(Debug, Deserialize)]
+pub(crate) struct LimitOf {
+    pub(crate) time_limit: SignedDuration,
+}
+
 struct StartedJob {
     unit: UnitId,
     attempt: u32,
@@ -128,7 +133,7 @@ fn started_jobs(
             if of.is_some_and(|of| of != (of_session.unit, of_session.attempt)) {
                 continue;
             }
-            let Some(run) = may_start_of(store.sql()?, of_session.effect, this)?
+            let Some(run) = may_start_limits_of(store.sql()?, of_session.effect, this)?
                 .into_iter()
                 .nth(of_session.offered)
             else {
@@ -159,7 +164,7 @@ fn started_jobs(
         let Some((effect, input, began_by)) = input else {
             continue;
         };
-        let Some(run) = crate::journal::read_journaled::<Run>(
+        let Some(run) = crate::journal::read_journaled::<LimitOf>(
             effect,
             "input",
             &input,
