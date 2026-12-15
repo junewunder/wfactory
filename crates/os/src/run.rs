@@ -83,6 +83,15 @@ pub fn reads_only(args: &[OsString]) -> bool {
         .is_some_and(|verb| READ_VERBS.contains(&verb.as_ref()))
 }
 
+pub fn version_on_path(program: &str) -> Option<Ran> {
+    run_within(
+        Path::new(program),
+        &["--version".into()],
+        Duration::from_secs(2),
+    )
+    .ok()
+}
+
 fn run_within(program: &Path, args: &[OsString], limit: Duration) -> Result<Ran, RunError> {
     let shown = || format!("{} {}", program.display(), shown_args(args));
     let mut child = Command::new(program)
