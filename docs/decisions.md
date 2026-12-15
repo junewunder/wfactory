@@ -132,5 +132,5 @@ Its first user is a compiler driver built on a nightly toolchain, which calls it
 
 ## A process holds the key it writes by a lock; a step by its row
 
-A step's job outlives its lane, so a step builder is judged by its job and its unit's claim. A process writer holds the key's lock while it writes, and the kernel frees a lock however a process ends, so the next writer takes the key at once: no lease and no "may it come back". One function judges either for a waiting lane. A key's scratch folder outlives its writer and is no state: it goes to the next writer of the key, and tidy removes it once nobody holds the key and nothing was written there for as long as an unused entry is kept.
+A step's job outlives its lane, so a step builder is judged by its job and its unit's claim. A process writer holds a writing lock of its key, apart from the lock readers take, while it writes, and the kernel frees a lock however a process ends, so the next writer takes the key at once: no lease and no "may it come back". One function judges either for a waiting lane. A key's scratch folder outlives its writer and is no state: it goes to the next writer of the key, and tidy removes it once nobody holds the key and nothing was written there for as long as an unused entry is kept.
 
