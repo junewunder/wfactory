@@ -567,8 +567,22 @@ pub const WF_PROMPT_FILE: &str = "WF_PROMPT_FILE";
 pub const WF_SUBMIT: &str = "WF_SUBMIT";
 pub const PROMPTS_DIR: &str = "prompts";
 
+impl Ask {
+    fn same_but_for_its_words(&self, other: &Ask) -> bool {
+        let unworded = |ask: &Ask| Ask {
+            prompt: String::new(),
+            read_first: Vec::new(),
+            ..ask.clone()
+        };
+        unworded(self) == unworded(other)
+    }
+}
+
 impl Cx<'_> {
     pub fn session(&mut self, workspace: &Workspace, ask: &Ask) -> Result<Said, Stop> {
+        let begun = self
+            .begun_under_another_input("session", ask, |begun| begun.same_but_for_its_words(ask))?;
+        let ask = begun.as_ref().unwrap_or(ask);
         let record: SessionRecord = self.step("session", ask, |cx, in_flight| {
             cx.run_session(workspace, ask, in_flight)
         })?;

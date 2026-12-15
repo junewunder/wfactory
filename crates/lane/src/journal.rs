@@ -216,6 +216,55 @@ impl Cx<'_> {
         Ok(result)
     }
 
+    pub(crate) fn begun_under_another_input<T>(
+        &mut self,
+        kind: &'static str,
+        asked: &T,
+        same_work: impl Fn(&T) -> bool,
+    ) -> Result<Option<T>, Stop>
+    where
+        T: Serialize + DeserializeOwned,
+    {
+        self.unless_stopped()?;
+        let seq = self.next_seq;
+        let Some(row) = self.find(seq)? else {
+            return Ok(None);
+        };
+        let build = self.settings.build.build().map_err(Error::from)?;
+        if row.kind != kind || row.build.as_deref() == Some(build.hex()) {
+            return Ok(None);
+        }
+        if row.result.is_none() && self.found_by_tag(seq)?.is_none() {
+            return Ok(None);
+        }
+        let written: Value = serde_json::from_str(&row.input).map_err(|_| Error::Corrupt {
+            effect: row.id,
+            column: "input",
+            value: row.input.clone(),
+        })?;
+        if written == serde_json::to_value(asked).map_err(Error::from)? {
+            return Ok(None);
+        }
+        let Ok(begun) = serde_json::from_value::<T>(written.clone()) else {
+            return Ok(None);
+        };
+        let reread = serde_json::to_value(&begun).map_err(Error::from)?;
+        if reread != written || !same_work(&begun) {
+            return Ok(None);
+        }
+        tracing::info!(
+            name: "step.kept_begun_input",
+            unit = self.unit.id.0,
+            attempt = self.attempt,
+            seq,
+            kind,
+            effect = row.id,
+            began_by = row.began_by(),
+            "step.kept_begun_input"
+        );
+        Ok(Some(begun))
+    }
+
     pub(crate) fn next_step_is(
         &self,
         kind: &str,
@@ -452,7 +501,7 @@ fn refuse_unless_live(
 }
 
 #[cfg(test)]
-pub(crate) const INPUT_PINNED: &str = "a long step's journaled input changed for an ask with nothing optional set, so at the next rollout every attempt in flight at this step is handed back by the wf build after it: leave a new field out when it has its default, with skip_serializing_if, so those attempts replay; or, if the change is meant, update the pinned text and know that the rollout hands back what is in flight";
+pub(crate) const INPUT_PINNED: &str = "a long step's journaled input changed for an ask with nothing optional set, so at the next rollout a session in flight keeps going only if the wf build after it reads the journaled input whole, and is handed back otherwise; a review in flight is handed back: leave a new field out when it has its default, with skip_serializing_if, so those attempts replay; or, if the change is meant, update the pinned text and know that the rollout hands back what is in flight";
 
 #[cfg(test)]
 mod tests {
