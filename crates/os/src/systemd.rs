@@ -521,7 +521,7 @@ mod tests {
     use std::time::Duration;
 
     use super::start_args;
-    use crate::{Host, JobName, JobSpec, Sandbox, fence_refusal};
+    use crate::{Curve, Host, JobName, JobSpec, Sandbox, fence_refusal};
 
     #[test]
     fn start_keeps_the_result_caps_memory_carries_its_promise_and_passes_dollars_through() {
@@ -541,11 +541,16 @@ mod tests {
                     String::from("WF_MEMORY_EARLIER_PEAK"),
                     String::from("inherited"),
                 ),
+                (
+                    String::from("WF_MEMORY_EARLIER_CURVE"),
+                    String::from("inherited"),
+                ),
             ]),
             output: PathBuf::from("/out/1.out"),
             memory_max: Some(512),
             memory_needed: Some(1024),
             memory_earlier_peak: Some(300),
+            memory_earlier_curve: Curve::of([(0, 300), (1, 200), (4, 40)]),
             launched_at: jiff::Timestamp::from_millisecond(1_800_000_000_123).unwrap(),
             slots: vec![String::from("heavy"), String::from("gpu")],
             stop_timeout: Duration::from_millis(1500),
@@ -570,6 +575,8 @@ mod tests {
                 "WF_MEMORY_NEEDED=1024",
                 "-E",
                 "WF_MEMORY_EARLIER_PEAK=300",
+                "-E",
+                "WF_MEMORY_EARLIER_CURVE=0:300,1:200,2:40,5:0",
                 "-E",
                 "WF_LAUNCHED_AT=1800000000123",
                 "-E",
@@ -612,6 +619,7 @@ mod tests {
             memory_max: None,
             memory_needed: Some(1024),
             memory_earlier_peak: None,
+            memory_earlier_curve: None,
             slots: vec![String::from("heavy")],
             stop_timeout: Duration::from_secs(1),
             time_limit: None,
