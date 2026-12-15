@@ -892,7 +892,14 @@ pub(crate) struct Keying {
     pub(crate) key: String,
     pub(crate) place: KeyedPlace,
     pub(crate) uses: Vec<UsedKey>,
+    pub(crate) env_sha256: String,
     selected: Selected,
+}
+
+impl Keying {
+    pub(crate) fn reads_tree(&self) -> &str {
+        &self.selected.reads_tree
+    }
 }
 
 pub(crate) fn env_not_recorded(job: jobs::JobId) -> String {
@@ -976,6 +983,7 @@ impl Cx<'_> {
             key,
             place,
             uses,
+            env_sha256: env_sha256.to_owned(),
             selected,
         })
     }
@@ -1030,7 +1038,9 @@ impl Cx<'_> {
             &self.repo.root,
             &keying.selected,
             &made_for,
-            |tree, held| take_entries(store, state_dir, &uses, held, tree, now),
+            |tree, held| {
+                take_entries(store, state_dir, &uses, held, tree, now).map_err(Error::from)
+            },
             now,
         )? {
             Ok(dir) => dir,

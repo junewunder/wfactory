@@ -12,7 +12,7 @@ use crate::build::{Build, BuilderIs, Finishing, builder_of, finish_entry};
 use crate::check::{Judged, RunCheck, output_tail};
 use crate::clock::Stopwatch;
 use crate::command::Run;
-use crate::entries::{EntryChange, change_entry, entry_of, take_entries};
+use crate::entries::{Builder, EntryChange, change_entry, entry_of, take_entries};
 use crate::git::Git;
 use crate::keyed::{KeyedPlace, Selected, Unreplaced, UsedKey, Walls, checkouts_of, key_of};
 use crate::tools::{
@@ -93,6 +93,7 @@ struct Wanted<'b> {
     key: String,
     uses: Vec<UsedKey>,
     selected: Selected,
+    env_sha256: String,
 }
 
 pub(crate) enum Ready {
@@ -181,11 +182,12 @@ impl SessionScope {
             &self.workspace,
             &build.keyed,
         )?;
+        let env_sha256 = jobs::env_sha256(runner.passed_env);
         let key = key_of(
             build.key_of(),
             &build.command,
             &selected.reads_tree,
-            &jobs::env_sha256(runner.passed_env),
+            &env_sha256,
             build.keyed.seen(),
             &uses,
         )?;
@@ -196,6 +198,7 @@ impl SessionScope {
                 key: key.clone(),
                 uses,
                 selected,
+                env_sha256,
             },
         );
         Ok(key)
@@ -259,7 +262,9 @@ impl SessionScope {
                     change_entry(
                         &mut change,
                         &key,
-                        EntryChange::Fail { by: self.effect },
+                        EntryChange::Fail {
+                            by: Builder::Step(self.effect),
+                        },
                         SESSION_MOVED_ON,
                         now,
                     )?;
@@ -290,7 +295,7 @@ impl SessionScope {
             let row = entry_of(runner.store.sql()?, &key)?;
             match row.map(|row| (row.state, row.builder)) {
                 Some((State::Published, _)) => return Ok(Got::There),
-                Some((State::Building, Some(builder))) if builder == self.effect => {
+                Some((State::Building, Some(Builder::Step(builder)))) if builder == self.effect => {
                     match self.own_job(runner, &key)? {
                         Some(job) => {
                             return self.follow_build(runner, building, build, &key, &job);
@@ -304,9 +309,20 @@ impl SessionScope {
                         runner.os,
                         runner.state_dir,
                         &key,
-                        builder,
+                        &builder,
                         now,
                     )? {
+                        BuilderIs::Writing { pid } => {
+                            let left = building.budget.left(runner.clock);
+                            if left.is_zero() {
+                                return Ok(Got::Answer(CheckRun::WaitingForBuild {
+                                    check: building.check.name.clone(),
+                                    build: build.name.clone(),
+                                    by: WrittenBy::Process(pid),
+                                }));
+                            }
+                            runner.clock.sleep(runner.poll.min(left));
+                        }
                         BuilderIs::Working(job) => {
                             if job.as_ref().is_none_or(|job| job.state.is_final()) {
                                 crate::work::expire_claims_of_gone_holders(
@@ -321,18 +337,18 @@ impl SessionScope {
                                 return Ok(Got::Answer(CheckRun::WaitingForBuild {
                                     check: building.check.name.clone(),
                                     build: build.name.clone(),
-                                    job: job.map(|job| job.id),
+                                    by: WrittenBy::of_step(job.as_ref()),
                                 }));
                             }
                             runner.clock.sleep(runner.poll.min(left));
                         }
-                        BuilderIs::Ended(job) => {
+                        BuilderIs::Ended { step, job } => {
                             finish_entry(
                                 runner.store,
                                 runner.state_dir,
                                 &Finishing {
                                     key: &key,
-                                    builder,
+                                    builder: step,
                                     job: &job,
                                     build,
                                 },
@@ -344,7 +360,9 @@ impl SessionScope {
                             change_entry(
                                 &mut change,
                                 &key,
-                                EntryChange::BuilderLost { of: builder },
+                                EntryChange::BuilderLost {
+                                    of: builder.clone(),
+                                },
                                 BUILDER_LOST,
                                 now,
                             )?;
@@ -355,10 +373,23 @@ impl SessionScope {
                 _ => {
                     let mut change = runner.store.change()?;
                     crate::tools::fence_step(change.sql(), self.unit.id, self.attempt)?;
+                    let found = &building.wanted[&build.name];
+                    cache::record_inputs(
+                        &change,
+                        &key,
+                        &crate::build::recorded_of(
+                            build,
+                            &found.selected.reads_tree,
+                            &found.env_sha256,
+                            &found.uses,
+                        )?,
+                    )?;
                     let claimed = change_entry(
                         &mut change,
                         &key,
-                        EntryChange::Claim { by: self.effect },
+                        EntryChange::Claim {
+                            by: Builder::Step(self.effect),
+                        },
                         "",
                         now,
                     )?;
@@ -430,7 +461,9 @@ impl SessionScope {
             &self.workspace,
             &found.selected,
             &tag.to_string(),
-            |tree, held| take_entries(store, state_dir, &uses, held, tree, now),
+            |tree, held| {
+                take_entries(store, state_dir, &uses, held, tree, now).map_err(Error::from)
+            },
             now,
         )?;
         let tree = match written {
@@ -514,7 +547,9 @@ impl SessionScope {
         change_entry(
             &mut change,
             key,
-            EntryChange::Fail { by: self.effect },
+            EntryChange::Fail {
+                by: Builder::Step(self.effect),
+            },
             why,
             now,
         )?;
@@ -619,9 +654,34 @@ fn build_ended(
     })
 }
 
-pub(crate) fn builder_job(job: Option<JobId>) -> String {
-    job.map_or_else(
-        || String::from("a step that has not started its job yet"),
-        |job| format!("job {job}"),
-    )
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WrittenBy {
+    Job(JobId),
+    StepNotStarted,
+    Process(u32),
+}
+
+impl WrittenBy {
+    pub(crate) fn of_step(job: Option<&Job>) -> WrittenBy {
+        job.map_or(WrittenBy::StepNotStarted, |job| WrittenBy::Job(job.id))
+    }
+
+    pub fn job(self) -> Option<JobId> {
+        match self {
+            WrittenBy::Job(job) => Some(job),
+            WrittenBy::StepNotStarted | WrittenBy::Process(_) => None,
+        }
+    }
+}
+
+impl std::fmt::Display for WrittenBy {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            WrittenBy::Job(job) => write!(f, "job {job}"),
+            WrittenBy::StepNotStarted => f.write_str("a step that has not started its job yet"),
+            WrittenBy::Process(pid) => {
+                write!(f, "process {pid}, which writes it through the cache")
+            }
+        }
+    }
 }

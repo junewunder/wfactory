@@ -81,4 +81,27 @@ mod tests {
             assert!(!state.is_final(), "{state}");
         }
     }
+
+    #[test]
+    fn an_entry_has_three_states_and_five_arrows_whoever_writes_it_and_whatever_its_scratch_folder_holds()
+     {
+        assert_eq!(State::iter().count(), 3);
+        assert_eq!(<State as Machine>::TABLE.len(), 5);
+    }
+
+    #[test]
+    fn a_writer_gone_without_committing_hands_the_key_straight_to_the_next_claim() {
+        let mut state = State::INITIAL;
+        for event in [
+            Event::Claim,
+            Event::BuilderLost,
+            Event::Claim,
+            Event::Fail,
+            Event::Claim,
+            Event::Publish,
+        ] {
+            state = State::on(state, event).unwrap();
+        }
+        assert_eq!(state, State::Published);
+    }
 }

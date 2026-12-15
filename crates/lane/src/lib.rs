@@ -76,8 +76,7 @@ pub use crate::clock::{Clock, OnSleep, Stopwatch, VirtualClock};
 pub use crate::command::{HowItRan, Ran, Run};
 pub use crate::entries::{
     ASSEMBLING_DIR, BUILDS_DIR, DEFAULT_BUILDS_KEPT_UNUSED, ENTRIES_DIR, Entries, EntryRow,
-    FILES_DIR, KeptFile, LOCKS_DIR, MANIFEST, Manifest, Pruned, Taken, entry_of, state_of,
-    take_entry,
+    FILES_DIR, KeptFile, LOCKS_DIR, MANIFEST, Manifest, Pruned, SCRATCH_DIR, Taken, take_entry,
 };
 pub use crate::error::Error;
 pub use crate::fence::{
@@ -133,6 +132,7 @@ pub use crate::session::{
     WF_PROMPT_FILE, WF_STATE_DIR, WF_SUBMIT, WF_UNIT, Worker, WorkerChoice, fresh_session_id,
     log_session_ended, prompt_with_footer, prompt_with_tools_footer, shell_join,
 };
+pub use crate::session_build::WrittenBy;
 pub use crate::session_jobs::{JobNow, JobStart, ran_in_words};
 pub use crate::settle::{JOB_ENDED, with_jobs_ended};
 pub use crate::start::{
@@ -168,6 +168,7 @@ pub use crate::work::{
     work_one, work_tree_of,
 };
 pub use crate::workspace::{PreviousRefusal, Workspace};
+pub use cache::{entry_of, state_of};
 pub use tracker::{Standing, Stands, Woke};
 
 pub const LANE_ACTOR: &str = "lane";
@@ -371,6 +372,12 @@ enum Fence {
 impl From<store::Error> for Stop {
     fn from(error: store::Error) -> Stop {
         Stop::Broken(Error::Store(error))
+    }
+}
+
+impl From<cache::Error> for Stop {
+    fn from(error: cache::Error) -> Stop {
+        Stop::from(Error::from(error))
     }
 }
 

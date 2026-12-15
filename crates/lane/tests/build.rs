@@ -936,3 +936,87 @@ fn a_build_step_another_wf_build_asks_otherwise_is_handed_back_uncounted_its_job
     assert_eq!(state(&harness, &claimed_key), State::Published);
     assert!(whole(&harness, &claimed_key));
 }
+
+#[test]
+fn a_build_records_its_name_and_the_inputs_of_its_key_and_says_its_key_was_fenced() {
+    let harness = Harness::new();
+    builds_then(&harness, vec![exited(0)]);
+    let first = unit(&harness, "first", "lane");
+    let built = there(&built_on(&harness, &first, &*harness.clock));
+    let row = lane::entry_of(&harness.sql(), &built.key).unwrap().unwrap();
+    let recorded = row.recorded.unwrap();
+    assert_eq!(recorded.name, "out");
+    assert_eq!(recorded.trust(), cache::Trust::Fenced);
+    let named: Vec<(cache::InputKind, &str)> = recorded
+        .inputs
+        .iter()
+        .map(|input| (input.kind, input.name.as_str()))
+        .collect();
+    assert_eq!(
+        named,
+        [
+            (cache::InputKind::Value, "command"),
+            (cache::InputKind::Content, "reads"),
+            (cache::InputKind::Value, "environment"),
+            (cache::InputKind::Value, "keeps"),
+        ]
+    );
+    assert_eq!(recorded.inputs[0].shown.as_deref(), Some(COMMAND));
+    assert_eq!(recorded.inputs[1].shown.as_deref(), Some("greeting.txt"));
+    assert_eq!(
+        lane::entry_of(&harness.sql(), &built.key)
+            .unwrap()
+            .unwrap()
+            .builder,
+        built.built_by.map(cache::Builder::Step)
+    );
+}
+
+#[test]
+fn a_lane_waits_while_a_process_holds_the_key_and_builds_it_itself_once_the_process_is_gone() {
+    let harness = Harness::new();
+    builds_then(&harness, vec![exited(0), exited(0)]);
+    let first = unit(&harness, "first", "lane");
+    let key = there(&built_on(&harness, &first, &*harness.clock)).key;
+    std::fs::remove_dir_all(entry_dir(&harness, &key)).unwrap();
+    harness
+        .sql()
+        .execute(
+            "UPDATE build_entry SET state = 'building', builder = NULL, used_at = NULL, writer = '{\"pid\":77,\"token\":\"elsewhere\"}' WHERE key = ?1",
+            [&key],
+        )
+        .unwrap();
+    let entries = lane::Entries::of(&harness.state_dir);
+    let writing = Arc::new(Mutex::new(Some(
+        entries.hold_writing(&key, cache::Lock::Exclusive).unwrap(),
+    )));
+    let waits = Arc::new(Mutex::new(Vec::new()));
+    let (held, heard, sql_dir) = (writing.clone(), waits.clone(), harness.state_dir.clone());
+    harness.clock.on_sleep(move |_| {
+        let conn = rusqlite::Connection::open(sql_dir.join("state.db")).unwrap();
+        let why: Option<String> = conn
+            .query_row(
+                "SELECT why FROM lane_wait WHERE waits_on = 'build' ORDER BY id DESC",
+                [],
+                |row| row.get(0),
+            )
+            .ok();
+        heard.lock().unwrap().push(why);
+        held.lock().unwrap().take();
+    });
+    let second = unit(&harness, "second", "lane");
+    let built = there(&built_on(&harness, &second, &*harness.clock));
+    harness.clock.clear_on_sleep();
+    assert!(!built.hit);
+    assert_eq!(built.key, key);
+    let heard = waits.lock().unwrap().clone();
+    assert_eq!(heard.len(), 1, "{heard:?}");
+    assert!(
+        heard[0]
+            .as_deref()
+            .is_some_and(|why| why.contains("process 77")),
+        "{heard:?}"
+    );
+    assert_eq!(starts_of(&harness, COMMAND).len(), 2);
+    assert_eq!(state(&harness, &key), State::Published);
+}

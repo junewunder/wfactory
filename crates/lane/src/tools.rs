@@ -349,7 +349,7 @@ pub enum CheckRun {
     WaitingForBuild {
         check: String,
         build: String,
-        job: Option<JobId>,
+        by: crate::session_build::WrittenBy,
     },
     NotRun {
         check: String,
@@ -411,9 +411,8 @@ impl CheckRun {
                 "the check {check} has not started: the build {build} it uses is still running: it started at {since}, {:#} ago, and is stopped at its limit of {time_limit:#}. Call run_check with the same check to keep waiting for the build {build}; do not poll it with sleep in Bash. Its output so far ends:\n{output_tail}",
                 whole_seconds(*ran)
             ),
-            CheckRun::WaitingForBuild { check, build, job } => format!(
-                "the check {check} has not started: the build {build} it uses is being built by {} for another step, and one key is built once. Call run_check with the same check to keep waiting.",
-                crate::session_build::builder_job(*job)
+            CheckRun::WaitingForBuild { check, build, by } => format!(
+                "the check {check} has not started: the build {build} it uses is being built by {by} for another step, and one key is built once. Call run_check with the same check to keep waiting."
             ),
             CheckRun::NotRun { check, why } => {
                 format!("the check {check} gave no verdict and did not run: {why}")
@@ -614,7 +613,7 @@ impl SessionScope {
             CheckRun::Ended { job, .. }
             | CheckRun::Running { job, .. }
             | CheckRun::Building { job, .. } => Some(job.0),
-            CheckRun::WaitingForBuild { job, .. } => job.map(|job| job.0),
+            CheckRun::WaitingForBuild { by, .. } => by.job().map(|job| job.0),
             CheckRun::WaitingForRoom { .. }
             | CheckRun::WaitingForKept { .. }
             | CheckRun::NotRun { .. } => None,
@@ -697,7 +696,9 @@ impl SessionScope {
             &self.workspace,
             &selected,
             made_for,
-            |tree, held| take_entries(store, state_dir, &uses, held, tree, now),
+            |tree, held| {
+                take_entries(store, state_dir, &uses, held, tree, now).map_err(Error::from)
+            },
             now,
         )? {
             Ok(tree) => tree,

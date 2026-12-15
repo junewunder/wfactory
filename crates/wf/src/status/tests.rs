@@ -572,7 +572,7 @@ fn status_calls_the_binary_a_wf_build_and_names_a_kept_build() {
             &BuildWait {
                 unit: building,
                 attempt: claimed.attempt,
-                why: lane::waits_for_builder("out", key, Some(jobs::JobId(4))),
+                why: lane::waits_for_builder("out", key, lane::WrittenBy::Job(jobs::JobId(4))),
             },
             || at(2),
         )
