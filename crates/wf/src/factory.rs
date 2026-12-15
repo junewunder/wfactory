@@ -27,6 +27,25 @@ pub const DEFAULT_MODEL: &str = "opus";
 pub const SESSION_LOCK_TRIES: u32 = 15;
 pub const SESSION_LOCK_RETRY_AFTER: std::time::Duration = std::time::Duration::from_millis(200);
 
+fn hold_session_lock(state_dir: &Path, holder: &str) -> Result<lane::NameGuard, String> {
+    let mut tries = 0;
+    loop {
+        match lane::hold_session(state_dir, holder) {
+            Err(lane::Error::NameTaken { .. }) if tries < SESSION_LOCK_TRIES => {
+                tries += 1;
+                std::thread::sleep(SESSION_LOCK_RETRY_AFTER);
+            }
+            Ok(guard) => return Ok(guard),
+            Err(lane::Error::NameTaken { .. }) => {
+                return Err(format!(
+                    "another server for {holder} is running, such as one started by a claude -p inside this thread, and runs its units' programs and holds its jobs: take units through that one"
+                ));
+            }
+            Err(error) => return Err(error.to_string()),
+        }
+    }
+}
+
 pub struct Factory {
     name: String,
     programs: Programs,
@@ -803,7 +822,14 @@ impl Factory {
         if let Some(taking) = &owner.taking
             && let Some(holder) = taking.holder.clone()
         {
-            let program = self.owners_program(state_dir, &holder, &taking.handover, span.clone());
+            let lock = match &owner.session_lock {
+                Some(Ok(_)) => Ok(()),
+                Some(Err(why)) => Err(why.clone()),
+                None => Err(String::from("it knows no session to hold")),
+            };
+            let program = lock.and_then(|()| {
+                self.owners_program(state_dir, &holder, &taking.handover, span.clone())
+            });
             let started = program.is_ok();
             if let Served::Owner(owner) = &mut server.session
                 && let Some(taking) = &mut owner.taking
@@ -881,25 +907,6 @@ impl Factory {
             format!("a unit's work needs the main git checkout of the factory's repo: {why}")
         })?;
         let checkout = crate::logging::git_toplevel().unwrap_or_else(|| root.clone());
-        let mut tries = 0;
-        let session_lock = loop {
-            match lane::hold_session(state_dir, holder) {
-                Err(lane::Error::NameTaken { .. }) if tries < SESSION_LOCK_TRIES => {
-                    tries += 1;
-                    std::thread::sleep(SESSION_LOCK_RETRY_AFTER);
-                }
-                held => break held,
-            }
-        };
-        let session_lock = match session_lock {
-            Ok(guard) => guard,
-            Err(lane::Error::NameTaken { .. }) => {
-                return Err(format!(
-                    "another server for {holder} is running, such as one started by a claude -p inside this thread, and runs its units' programs: take units through that one"
-                ));
-            }
-            Err(error) => return Err(error.to_string()),
-        };
         let exe = os::executable()
             .map_err(|error| error.to_string())?
             .to_string_lossy()
@@ -932,7 +939,6 @@ impl Factory {
             .name(String::from("owners-program"))
             .spawn(move || {
                 let _entered = span.enter();
-                let _session_lock = session_lock;
                 let clock = SystemClock;
                 let os = Systemd::new();
                 let mut store = match open_store(&state_dir, clock.now()) {
@@ -989,8 +995,16 @@ impl Factory {
             || self.name.clone(),
             |argv0| argv0.to_string_lossy().into_owned(),
         );
-        let scope = lane::OwnerScope::new(checkout, self.owner_jobs.clone());
         let holder = lane::SessionIds::of(|name| std::env::var(name).ok()).holder();
+        let session_lock = holder
+            .as_deref()
+            .map(|holder| hold_session_lock(state_dir, holder));
+        let holds_the_lock = matches!(session_lock, Some(Ok(_)));
+        let scope = lane::OwnerScope::new(
+            checkout,
+            self.owner_jobs.clone(),
+            holder.clone().filter(|_| holds_the_lock),
+        );
         let has_programs = self.programs.kinds().next().is_some();
         let instructions = crate::mcp::owner_instructions(&crate::mcp::OwnerRules {
             factory: &self.name,
@@ -1023,6 +1037,7 @@ impl Factory {
             instructions,
             taking,
             started: Vec::new(),
+            session_lock,
         })
     }
 

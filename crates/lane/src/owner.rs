@@ -16,6 +16,7 @@ pub const OWNER_SESSION_ENDED: &str = "the owner's session that started it has e
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct OwnerJobTag {
     pub server: String,
+    pub holder: Option<String>,
     pub offered: usize,
     pub run: u32,
     pub limit_ms: i64,
@@ -26,13 +27,26 @@ impl OwnerJobTag {
 
     pub fn parse(tag: &str) -> Option<OwnerJobTag> {
         let rest = tag.strip_prefix(OwnerJobTag::PREFIX)?;
-        let (server, rest) = rest.split_once(".j")?;
+        let (server, rest) = rest.split_once('.')?;
+        let (holder, rest) = match rest.strip_prefix('h') {
+            Some(rest) => {
+                let (holder, rest) = rest.split_once(".j")?;
+                let plain = !holder.is_empty()
+                    && holder
+                        .chars()
+                        .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_');
+                plain.then_some(())?;
+                (Some(holder.to_owned()), rest)
+            }
+            None => (None, rest.strip_prefix('j')?),
+        };
         let (offered, rest) = rest.split_once(".r")?;
         let (run, limit_ms) = rest.split_once(".l")?;
         let plain = !server.is_empty() && server.chars().all(|c| c.is_ascii_alphanumeric());
         plain.then_some(())?;
         Some(OwnerJobTag {
             server: server.to_owned(),
+            holder,
             offered: offered.parse().ok()?,
             run: run.parse().ok()?,
             limit_ms: limit_ms.parse().ok()?,
@@ -40,11 +54,7 @@ impl OwnerJobTag {
     }
 
     pub fn of_server(server: &str) -> String {
-        format!("{}{server}.j", OwnerJobTag::PREFIX)
-    }
-
-    pub fn of_offered(server: &str, offered: usize) -> String {
-        format!("{}{offered}.r", OwnerJobTag::of_server(server))
+        format!("{}{server}.", OwnerJobTag::PREFIX)
     }
 }
 
@@ -56,10 +66,16 @@ impl OwnerJobTag {
 
 impl std::fmt::Display for OwnerJobTag {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let holder = self
+            .holder
+            .as_deref()
+            .map_or_else(String::new, |holder| format!("h{holder}."));
         write!(
             f,
-            "{}{}.l{}",
-            OwnerJobTag::of_offered(&self.server, self.offered),
+            "{}{}.{holder}j{}.r{}.l{}",
+            OwnerJobTag::PREFIX,
+            self.server,
+            self.offered,
             self.run,
             self.limit_ms
         )
@@ -69,6 +85,7 @@ impl std::fmt::Display for OwnerJobTag {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct OwnerScope {
     pub server: String,
+    pub holder: Option<String>,
     pub checkout: PathBuf,
     pub may_start: Vec<Run>,
 }
@@ -78,9 +95,10 @@ pub fn fresh_server_id() -> String {
 }
 
 impl OwnerScope {
-    pub fn new(checkout: PathBuf, may_start: Vec<Run>) -> OwnerScope {
+    pub fn new(checkout: PathBuf, may_start: Vec<Run>, holder: Option<String>) -> OwnerScope {
         OwnerScope {
             server: fresh_server_id(),
+            holder,
             checkout,
             may_start,
         }
@@ -92,6 +110,19 @@ impl OwnerScope {
 
     fn live(job: &Job) -> bool {
         !job.state.is_final() && job.state != State::Stopping
+    }
+
+    fn offer_of(&self, tag: &OwnerJobTag, job: &Job) -> Option<(usize, &Run)> {
+        if tag.server == self.server {
+            return self
+                .may_start
+                .get(tag.offered)
+                .map(|run| (tag.offered, run));
+        }
+        self.may_start
+            .iter()
+            .enumerate()
+            .find(|(_, run)| run.command == job.spec.command)
     }
 
     pub fn start_job(
@@ -118,12 +149,13 @@ impl OwnerScope {
         );
         let _entered = span.enter();
         let mut last_run = 0;
-        let prefix = OwnerJobTag::of_offered(&self.server, offered);
-        for job in Jobs::new(runner.store, runner.os).tagged_from(&prefix)? {
-            let Some(tag) = job.tag.as_deref().and_then(OwnerJobTag::parse) else {
+        for (tag, job) in self.started(runner)? {
+            if self.offer_of(&tag, &job).map(|(at, _)| at) != Some(offered) {
                 continue;
-            };
-            last_run = last_run.max(tag.run);
+            }
+            if tag.server == self.server {
+                last_run = last_run.max(tag.run);
+            }
             let job = Jobs::new(runner.store, runner.os).observe(job.id, runner.clock.now())?;
             if OwnerScope::live(&job) {
                 return Ok(JobStart::Started {
@@ -135,6 +167,7 @@ impl OwnerScope {
         }
         let tag = OwnerJobTag {
             server: self.server.clone(),
+            holder: self.holder.clone(),
             offered,
             run: last_run + 1,
             limit_ms: i64::try_from(run.time_limit.as_millis()).unwrap_or(i64::MAX),
@@ -198,12 +231,29 @@ impl OwnerScope {
 
     fn started(&self, runner: &mut CheckRunner<'_>) -> Result<Vec<(OwnerJobTag, Job)>, Error> {
         let mut started = Vec::new();
-        for job in
-            Jobs::new(runner.store, runner.os).tagged_from(&OwnerJobTag::of_server(&self.server))?
-        {
-            if let Some(tag) = job.tag.as_deref().and_then(OwnerJobTag::parse)
-                && tag.server == self.server
-            {
+        let prefix = match &self.holder {
+            Some(_) => String::from(OwnerJobTag::PREFIX),
+            None => OwnerJobTag::of_server(&self.server),
+        };
+        for job in Jobs::new(runner.store, runner.os).tagged_from(&prefix)? {
+            let Some(tag) = job.tag.as_deref().and_then(OwnerJobTag::parse) else {
+                continue;
+            };
+            let ours = tag.server == self.server;
+            let taken_over = !ours
+                && self.holder.is_some()
+                && tag.holder == self.holder
+                && !job.state.is_final();
+            if ours || taken_over {
+                if taken_over {
+                    tracing::debug!(
+                        name: "job.taken_over_by_owner_session",
+                        owner_session = self.server,
+                        started_by = tag.server,
+                        job = job.id.0,
+                        "job.taken_over_by_owner_session"
+                    );
+                }
                 started.push((tag, job));
             }
         }
@@ -224,15 +274,23 @@ impl OwnerScope {
                 &started.iter().map(|(_, job)| job.id).collect::<Vec<_>>(),
             ),
         };
-        let Some((tag, _)) = started.iter().find(|(_, job)| job.id == id) else {
+        let Some((tag, job)) = started.iter().find(|(_, job)| job.id == id) else {
             return Err(not_ours());
         };
-        let Some(run) = self.may_start.get(tag.offered) else {
-            return Err(not_ours());
+        let run = match self.offer_of(tag, job) {
+            Some((_, run)) => run.clone(),
+            None => Run {
+                name: job.spec.command.join(" "),
+                command: job.spec.command.clone(),
+                time_limit: tag.time_limit(),
+                memory_max: None,
+                memory_needed: None,
+                slots: Vec::new(),
+            },
         };
         let answer = follow_job(
             runner,
-            run,
+            &run,
             id,
             Budget::start(runner.clock, wait),
             unanswered,
@@ -311,18 +369,27 @@ mod tests {
     fn an_owner_job_tag_reads_back_and_is_never_taken_for_a_units() {
         let tag = OwnerJobTag {
             server: String::from("0193abcdef"),
+            holder: None,
             offered: 2,
             run: 3,
             limit_ms: 60_000,
         };
         let shown = tag.to_string();
         assert_eq!(shown, "o0193abcdef.j2.r3.l60000");
-        assert_eq!(OwnerJobTag::parse(&shown), Some(tag));
+        assert_eq!(OwnerJobTag::parse(&shown), Some(tag.clone()));
         assert!(StepTag::parse(&shown).is_none());
         assert!(CheckRunTag::parse(&shown).is_none());
         assert!(SessionJobTag::parse(&shown).is_none());
         for unit_tag in ["t1.a1.s2", "t1.a1.e3.c0.r1", "t1.a1.e3.j0.r1"] {
             assert!(OwnerJobTag::parse(unit_tag).is_none(), "{unit_tag}");
         }
+        let held = OwnerJobTag {
+            holder: Some(String::from("t3-thread-9f2c-41")),
+            ..tag
+        };
+        let shown = held.to_string();
+        assert_eq!(shown, "o0193abcdef.ht3-thread-9f2c-41.j2.r3.l60000");
+        assert_eq!(OwnerJobTag::parse(&shown), Some(held));
+        assert!(OwnerJobTag::parse("o0193abcdef.ht3.thread.j2.r3.l60000").is_none());
     }
 }
