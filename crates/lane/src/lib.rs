@@ -4,6 +4,7 @@ mod add_unit;
 mod ask_owner;
 mod blame;
 mod build;
+mod cache_entry;
 mod check;
 mod claude;
 mod clock;

@@ -1020,3 +1020,36 @@ fn a_lane_waits_while_a_process_holds_the_key_and_builds_it_itself_once_the_proc
     assert_eq!(starts_of(&harness, COMMAND).len(), 2);
     assert_eq!(state(&harness, &key), State::Published);
 }
+
+#[test]
+fn a_process_waiting_on_a_key_a_lane_is_building_gets_the_entry_once_the_lane_publishes_it() {
+    let harness = Harness::new();
+    builds_then(
+        &harness,
+        vec![Observed::Running {
+            pid: 3,
+            memory_in_use: None,
+        }],
+    );
+    let first = unit(&harness, "first", "lane");
+    crash_after_launch(&harness, &first);
+    let key = build_rows(&harness)[0].0.clone();
+    let state_dir = harness.state_dir.clone();
+    let waited_key = key.clone();
+    let waiter = std::thread::spawn(move || {
+        let mut cache = cache::Cache::open(&state_dir).unwrap();
+        let hit = cache.wait(&waited_key).unwrap().expect("published");
+        let into = state_dir.join("copied");
+        hit.copy_to(&into).unwrap()
+    });
+    std::thread::sleep(std::time::Duration::from_millis(300));
+    assert!(
+        !waiter.is_finished(),
+        "the process waits while the lane builds"
+    );
+    let first_job = starts_of(&harness, COMMAND)[0].name.clone();
+    harness.os.set(&first_job, exited(0));
+    let built = there(&built_on(&harness, &first, &*harness.clock));
+    assert_eq!(built.key, key);
+    assert_eq!(waiter.join().unwrap(), expected_files());
+}

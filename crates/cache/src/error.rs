@@ -21,4 +21,49 @@ pub enum Error {
         into.display()
     )]
     KeptPathTaken { path: String, into: PathBuf },
+    #[error(
+        "{} holds no wf state database: open the cache on the state folder of the factory whose store it shares",
+        path.display()
+    )]
+    NoStateFolder { path: PathBuf },
+    #[error("a key needs a name, which `cache why` and `cache list` show")]
+    UnnamedKey,
+    #[error(
+        "{} is no copy of a cache entry: it holds no {} file, which `copy_to` and `commit` leave in the folder they fill",
+        path.display(),
+        crate::COPIED_KEY_FILE
+    )]
+    NotACopy { path: PathBuf },
+    #[error(
+        "{} is a copy of the entry under key {key}, which the cache no longer holds: build that entry again and copy it anew",
+        path.display()
+    )]
+    CopyOfNoEntry { path: PathBuf, key: String },
+    #[error(
+        "{} is no longer the entry it was copied from: its {file} differs, so it cannot stand for that entry; copy the entry again",
+        path.display()
+    )]
+    CopyChanged { path: PathBuf, file: String },
+    #[error(
+        "{} is neither a file, a folder nor a link, so wf cannot hash it into a key",
+        path.display()
+    )]
+    NotAFileOrFolder { path: PathBuf },
+    #[error("the entry under key {key} was pruned while it was held: open the entry again")]
+    Pruned { key: String },
+    #[error("nothing was committed: {why}")]
+    NotKept { why: String },
+    #[error(
+        "nothing was committed: {} changed after the key was made from it, so what was written may not be of the inputs the key names; make the key again and write it again",
+        path.display()
+    )]
+    InputChanged { path: PathBuf },
+    #[error("the key {key} is no longer this writer's: nothing was committed under it")]
+    NoLongerWriter { key: String },
+    #[error(
+        "{text:?} is not a cache key: a key is the 64 hex characters `Key::hex` gives, and a copy's .wf-cache-entry holds one"
+    )]
+    NotAKey { text: String },
+    #[error("{} is not a folder: commit takes the folder whose files become the entry", path.display())]
+    NotAFolder { path: PathBuf },
 }

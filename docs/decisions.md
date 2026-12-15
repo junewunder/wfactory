@@ -138,3 +138,14 @@ Its first user is a compiler driver built on a nightly toolchain, which calls it
 
 A step's job outlives its lane, so a step builder is judged by its job and its unit's claim. A process writer holds a writing lock of its key, apart from the lock readers take, while it writes, and the kernel frees a lock however a process ends, so the next writer takes the key at once: no lease and no "may it come back". One function judges either for a waiting lane. A key's scratch folder outlives its writer and is no state: it goes to the next writer of the key, and tidy removes it once nobody holds the key and nothing was written there for as long as an unused entry is kept.
 
+## The cache promises only what was declared, so it is a hook and never a default
+
+wf makes a key from the inputs a factory's code declares and refuses one handed in, so an entry is what one writer committed on inputs that had exactly that content. It cannot know what else the code read: only a fenced check or build, which wf starts itself, promises that. A finished key is taken only to wait for and copy an entry, which trusts nothing the caller says.
+
+## A cache entry may hold what an earlier writer of its key left
+
+Chosen by the owner. A walk killed at its time limit should lose only the group it was in, so a key's scratch folder goes to the next writer of the key, and the entry it commits is what was there when a writer finished. This loosens #191's "what one finished run wrote"; the factory writes each finished piece by rename so a kill leaves it whole or absent.
+
+## A key hashes a file's content and whether it may run, not its path or other mode bits
+
+The same crate source unpacked at another path is the same input, and a umask differs between checkouts. Git records only whether a file may run, and so does the key.
