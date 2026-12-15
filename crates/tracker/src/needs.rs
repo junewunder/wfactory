@@ -6,7 +6,7 @@ use crate::questions::question_id;
 use crate::waits::{moving_without_the_owner, path_between};
 use crate::{Error, Need, Needed, On, QuestionId, Resolved, Tracker, UnitId, load, parse};
 
-const NEED_COLUMNS: &str = "need.unit, need.on_unit, needed.title, needed.state, need.on_question, question.name, question.title, question.resolution, need.on_probe, probe.name, probe.arg, probe.checked_at, probe.error, probe.met_at, probe.detail, need.after";
+const NEED_COLUMNS: &str = "need.unit, need.on_unit, needed.title, needed.state, need.on_question, question.name, question.title, question.resolution, need.on_probe, probe.name, probe.arg, probe.checked_at, probe.error, probe.met_at, probe.detail, probe.why, need.after";
 
 const NEED_JOINS: &str = "need LEFT JOIN unit AS needed ON needed.id = need.on_unit LEFT JOIN question ON question.id = need.on_question LEFT JOIN probe ON probe.id = need.on_probe";
 
@@ -196,7 +196,7 @@ impl NeedRow {
             resolution: row.get(7)?,
             on_probe: row.get(8)?,
             probe: ProbeColumns::read(row, 9)?,
-            after: row.get(15)?,
+            after: row.get(16)?,
         })
     }
 

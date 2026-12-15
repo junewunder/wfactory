@@ -203,6 +203,49 @@ fn an_entry_keeps_the_name_and_inputs_it_was_first_recorded_with_and_entries_are
         state_of(store.sql().unwrap(), &key('c')).unwrap(),
         State::Absent
     );
+    let second = |seconds| Timestamp::from_second(seconds).unwrap();
+    for (letter, at) in [('d', 1), ('c', 2)] {
+        change_at(
+            &mut store,
+            &key(letter),
+            EntryChange::Claim { by: process("w") },
+            second(at),
+        );
+        change_at(
+            &mut store,
+            &key(letter),
+            EntryChange::Publish { by: process("w") },
+            second(at),
+        );
+    }
+    let named = last_named(store.sql().unwrap(), "summary").unwrap();
+    let keys: Vec<&str> = named.iter().map(|row| row.key.as_str()).collect();
+    assert_eq!(
+        keys,
+        [key('c'), key('d')],
+        "the key claimed last comes first, whatever its row's id"
+    );
+    let pruned = prune(
+        &mut store,
+        dir.path(),
+        ACTOR,
+        SignedDuration::from_secs(1),
+        second(100),
+    )
+    .unwrap();
+    assert_eq!(pruned.pruned, [key('c'), key('d')]);
+    assert_eq!(
+        change_at(
+            &mut store,
+            &key('d'),
+            EntryChange::Claim {
+                by: process("again")
+            },
+            second(200)
+        ),
+        Some(State::Building),
+        "a pruned entry is claimed again under the name and inputs it keeps"
+    );
     let named = last_named(store.sql().unwrap(), "summary").unwrap();
     let keys: Vec<&str> = named.iter().map(|row| row.key.as_str()).collect();
     assert_eq!(keys, [key('d'), key('c')]);

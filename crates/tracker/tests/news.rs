@@ -808,3 +808,49 @@ fn a_left_down_lander_is_named_by_its_holder_so_a_scope_lander_by_its_scope() {
         ]
     );
 }
+
+fn no_check_yet(_: &str) -> Result<tracker::Probing, String> {
+    Ok(tracker::Probing::NotYet {
+        why: String::from(
+            "no check has reported on pull request #3; the factory merges once one passes",
+        ),
+    })
+}
+
+#[test]
+fn a_long_wait_on_a_probe_says_why_the_probe_is_not_met_yet() {
+    let db = Db::new();
+    let mut store = db.store();
+    let mut tracker = Tracker::new(&mut store);
+    add(&mut tracker, "land the fix", &[], 0);
+    let claimed = claim(&mut tracker, 1);
+    let on = On::Probe {
+        name: String::from("pr"),
+        arg: String::from("3@abc"),
+    };
+    wait_in_session(&mut store, &claimed, vec![on], 2);
+    let probes = [tracker::Probe::new(
+        "pr",
+        SignedDuration::from_mins(2),
+        no_check_yet,
+    )];
+    tracker::Probes::new(&mut store)
+        .run_due(&probes, &|| at(3))
+        .unwrap();
+    let later = 2 + tracker::LONG_WAIT.as_secs() + tracker::SETTLED_AFTER.as_secs() + 1;
+    let told = news(store.sql().unwrap(), Cursor::START, at(later), USAGE).unwrap();
+    let long = told
+        .items
+        .iter()
+        .find(|item| item.kind == NewsKind::LongWait)
+        .unwrap();
+    assert!(
+        long.says
+            .contains("on probe:pr:3@abc \"pr\": still going (not met when checked at")
+            && long.says.contains(
+                ": no check has reported on pull request #3; the factory merges once one passes)"
+            ),
+        "{}",
+        long.says
+    );
+}

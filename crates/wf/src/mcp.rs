@@ -61,6 +61,7 @@ pub struct OwnerSession {
     pub instructions: String,
     pub taking: Option<Taking>,
     pub started: Vec<StartedHere>,
+    pub session_lock: Option<Result<lane::NameGuard, String>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -220,7 +221,11 @@ pub enum Ended {
     StoreMoved(store::Moved),
 }
 
-pub fn store_moved_answer(moved: store::Moved, left_running: &[&StartedHere]) -> String {
+pub fn store_moved_answer(
+    moved: store::Moved,
+    left_running: &[&StartedHere],
+    reached_by_the_next: bool,
+) -> String {
     let mut answer = format!(
         "Nothing was done: this factory moved to a newer wf build while this server ran ({moved}). This server ends now. Make the same call again; the newer wf build answers it."
     );
@@ -229,8 +234,13 @@ pub fn store_moved_answer(moved: store::Moved, left_running: &[&StartedHere]) ->
             .iter()
             .map(|started| format!("{} (job {})", started.run, started.job))
             .collect();
+        let reached = if reached_by_the_next {
+            "The server answering next for this session reaches them: it reports on them, stops them, and ends them with the session. If none comes, each ends at its time limit."
+        } else {
+            "The server answering next cannot reach them, since this one does not hold the session's lock (a claude -p inside a thread, or a session with no id), so it cannot report on or stop them, and each ends at its time limit."
+        };
         answer.push_str(&format!(
-            " The jobs this session started keep running: {}. The server answering next cannot reach them, so it cannot report on or stop them, and each ends at its time limit.",
+            " The jobs this session started keep running: {}. {reached}",
             jobs.join(", ")
         ));
     }
@@ -289,15 +299,18 @@ impl Server<'_> {
     }
 
     fn store_moved_answer(&self, moved: store::Moved) -> String {
-        let left_running: Vec<&StartedHere> = match &self.session {
-            Served::Owner(owner) => owner
-                .started
-                .iter()
-                .filter(|started| started.may_still_run(self.os))
-                .collect(),
-            Served::Lane(_) => Vec::new(),
+        let (left_running, reached_by_the_next): (Vec<&StartedHere>, bool) = match &self.session {
+            Served::Owner(owner) => (
+                owner
+                    .started
+                    .iter()
+                    .filter(|started| started.may_still_run(self.os))
+                    .collect(),
+                owner.scope.holder.is_some(),
+            ),
+            Served::Lane(_) => (Vec::new(), false),
         };
-        store_moved_answer(moved, &left_running)
+        store_moved_answer(moved, &left_running, reached_by_the_next)
     }
 
     pub fn stop_jobs_left_by_owner_sessions(&mut self) {

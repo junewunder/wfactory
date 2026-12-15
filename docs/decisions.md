@@ -126,11 +126,15 @@ The store kept only each job's final peak, so whether a fan-out's jobs peak toge
 
 A job that will not stop may still write in its attempt's work tree, so the next attempt cannot commit that tree or take its branch, and tidy cannot remove it, clean or not. Claiming at once and handing the unit back would spin, each round waiting out the stop timeout; escalating would ask the owner about something that ends on its own, since every job ends at its limit at the latest. So the unit stays queued, is not claimable while the job runs, and says which job it waits for.
 
+## The session's name lock is the right to its owner jobs
+
+A server cannot tell a dead session from a quiet one, and a `claude -p` inside a thread has the thread's ids, so only the lock says whose jobs are whose: one server per session holds it, the thread's server takes it at start and keeps it, and a `claude -p` beside it is refused. The holder takes over the session's live jobs; a server without it reaches only its own. The cost: the lock is taken only at start, so a `claude -p` whose server starts between the thread's server ending and its replacement starting holds the thread's jobs, and stops them when it ends.
+
 ## The cache is a crate of its own, below the lanes
 
 Its first user is a compiler driver built on a nightly toolchain, which calls it once per crate and cannot take in the lanes, sessions or CLI. So `cache` depends on the store and the machines only, and the lanes make every change to an entry through it: one store and one way in, whether a lane builds the key or a factory's code writes it.
 
 ## A process holds the key it writes by a lock; a step by its row
 
-A step's job outlives its lane, so a step builder is judged by its job and its unit's claim. A process writer holds the key's lock while it writes, and the kernel frees a lock however a process ends, so the next writer takes the key at once: no lease and no "may it come back". One function judges either for a waiting lane. A key's scratch folder outlives its writer and is no state: it goes to the next writer of the key, and tidy removes it once nobody holds the key and nothing was written there for as long as an unused entry is kept.
+A step's job outlives its lane, so a step builder is judged by its job and its unit's claim. A process writer holds a writing lock of its key, apart from the lock readers take, while it writes, and the kernel frees a lock however a process ends, so the next writer takes the key at once: no lease and no "may it come back". One function judges either for a waiting lane. A key's scratch folder outlives its writer and is no state: it goes to the next writer of the key, and tidy removes it once nobody holds the key and nothing was written there for as long as an unused entry is kept.
 

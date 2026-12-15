@@ -73,7 +73,12 @@ impl Checkout {
 }
 
 fn mcp_in(dir: &Path) -> Mcp {
-    let mut child = Command::new(FACTORY)
+    mcp_of_session(dir, None)
+}
+
+fn mcp_of_session(dir: &Path, session: Option<&str>) -> Mcp {
+    let mut command = Command::new(FACTORY);
+    command
         .arg("mcp")
         .current_dir(dir)
         .env_remove("WF_STATE_DIR")
@@ -81,7 +86,11 @@ fn mcp_in(dir: &Path) -> Mcp {
         .env_remove("WF_ATTEMPT")
         .env_remove("WF_EFFECT")
         .env_remove("T3CODE_THREAD_ID")
-        .env_remove("CLAUDE_CODE_SESSION_ID")
+        .env_remove("CLAUDE_CODE_SESSION_ID");
+    if let Some(session) = session {
+        command.env("CLAUDE_CODE_SESSION_ID", session);
+    }
+    let mut child = command
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
@@ -416,7 +425,7 @@ fn an_owners_session_whose_store_moved_refuses_the_call_names_the_jobs_it_leaves
     );
     assert!(
         text.ends_with(&format!(
-            "The jobs this session started keep running: count_slowly (job {slow}). The server answering next cannot reach them, so it cannot report on or stop them, and each ends at its time limit."
+            "The jobs this session started keep running: count_slowly (job {slow}). The server answering next cannot reach them, since this one does not hold the session's lock (a claude -p inside a thread, or a session with no id), so it cannot report on or stop them, and each ends at its time limit."
         )),
         "{text}"
     );
@@ -487,4 +496,34 @@ fn an_owners_session_in_a_worktree_works_its_own_checkout_with_the_main_checkout
         format!("notes.txt has 2 words, in {}", worktree.display())
     );
     assert!(!worktree.join(".wf").exists());
+}
+
+#[test]
+fn the_server_that_replaces_a_killed_one_for_the_same_session_reaches_its_jobs_and_ends_them_with_it()
+ {
+    let checkout = Checkout::new();
+    let session = "0193b3c4-owner-session";
+    let mut first = mcp_of_session(&checkout.root, Some(session));
+    let slow = first.started_job("count_slowly");
+    drop(first);
+    let mut replaced = mcp_of_session(&checkout.root, Some(session));
+    let (refused, text) = replaced.call("job", json!({"id": slow, "wait_seconds": 0}));
+    assert!(!refused, "{text}");
+    let (refused, text) = replaced.call("start_job", json!({"name": "count_slowly"}));
+    assert!(!refused, "{text}");
+    assert!(
+        text.starts_with(&format!(
+            "not started again: the job count_slowly is still running as job {slow}"
+        )),
+        "{text}"
+    );
+    let mut inside_the_thread = mcp_of_session(&checkout.root, Some(session));
+    let (refused, text) = inside_the_thread.call("job", json!({"id": slow, "wait_seconds": 0}));
+    assert!(refused, "{text}");
+    inside_the_thread.end_session();
+    assert_eq!(checkout.job_state(slow), "running");
+    replaced.end_session();
+    wait_for("the job to end with the session that took it over", || {
+        checkout.job_state(slow) != "running"
+    });
 }

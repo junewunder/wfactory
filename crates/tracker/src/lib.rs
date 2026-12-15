@@ -62,7 +62,7 @@ pub use crate::news::{
 };
 pub use crate::outside::Outside;
 pub use crate::probes::{
-    OWNER_PROBE_PREFIX, Probe, ProbeCheck, ProbeFn, ProbeRan, Probes, STILL_BEING_ASKED,
+    OWNER_PROBE_PREFIX, Probe, ProbeCheck, ProbeFn, ProbeRan, Probes, Probing, STILL_BEING_ASKED,
     refuse_unregistered, waits_on_the_owner,
 };
 pub use crate::questions::{

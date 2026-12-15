@@ -52,7 +52,6 @@ pub use lane::{
 pub use machines::unit::State as UnitState;
 pub use os::executable;
 pub use serde_json::{Value, json};
-pub use tracker::ProbeFn;
 pub use tracker::Wait as TakeWait;
 pub use tracker::{
     Answer, CandidateId, CheckVerdict, Child, Ensured, LabelFilter, LatestCheck, NewUnit, On,
@@ -60,6 +59,7 @@ pub use tracker::{
     UnitId,
 };
 pub use tracker::{NewsKind, Tier};
+pub use tracker::{ProbeFn, Probing};
 
 pub fn plain_main() -> ExitCode {
     let cli = Cli::parse();
