@@ -172,7 +172,13 @@ fn a_run_says_how_it_ended_where_its_output_is_and_how_long_it_took() {
     let claim = harness.claim("build");
     harness.check_does("build", |spec| {
         std::fs::write(&spec.output, "error: no such crate\n").unwrap();
-        vec![Observed::Running { pid: 7 }, exited(2)]
+        vec![
+            Observed::Running {
+                pid: 7,
+                memory_in_use: None,
+            },
+            exited(2),
+        ]
     });
     let mut store = harness.store();
     let mut setup = harness.setup(&mut store, &harness.worker);
@@ -189,7 +195,13 @@ fn a_run_says_how_it_ended_where_its_output_is_and_how_long_it_took() {
 fn a_run_past_its_limit_is_stopped_and_timed_out() {
     let harness = Harness::new();
     let claim = harness.claim("build");
-    harness.check_ends("build", vec![Observed::Running { pid: 7 }]);
+    harness.check_ends(
+        "build",
+        vec![Observed::Running {
+            pid: 7,
+            memory_in_use: None,
+        }],
+    );
     harness
         .os
         .on_stop(|_| Some(support::ended(os::How::Signaled { signal: 15 })));

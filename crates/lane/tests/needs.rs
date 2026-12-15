@@ -252,7 +252,10 @@ fn a_program_hears_the_same_answers_when_its_run_is_replayed_after_a_crash() {
     let claim = harness.claim_next("lane");
     assert_eq!(claim.unit.id, unit);
     harness.plan(SessionPlan {
-        then: vec![Observed::Running { pid: 5 }],
+        then: vec![Observed::Running {
+            pid: 5,
+            memory_in_use: None,
+        }],
         ..SessionPlan::done("hello, world")
     });
     let armed = std::sync::atomic::AtomicBool::new(true);

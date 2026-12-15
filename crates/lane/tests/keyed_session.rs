@@ -266,7 +266,13 @@ fn prepare_runs_on_a_sessions_keyed_tree_with_the_holders_kept_folder() {
 #[test]
 fn a_restarted_keyed_run_check_makes_no_tree_while_the_run_it_stopped_has_not_ended() {
     let harness = Harness::new();
-    harness.check_ends("slow", vec![Observed::Running { pid: 7 }]);
+    harness.check_ends(
+        "slow",
+        vec![Observed::Running {
+            pid: 7,
+            memory_in_use: None,
+        }],
+    );
     let session = open_session(&harness, vec![keyed("slow", "slow", &["*.txt"])]);
     let mut unanswered = Unanswered::new();
     let quick = Asked {
@@ -309,7 +315,13 @@ fn a_restarted_keyed_run_check_makes_no_tree_while_the_run_it_stopped_has_not_en
 #[test]
 fn a_sessions_second_keyed_check_waits_until_its_first_no_longer_writes_their_kept_folder() {
     let harness = Harness::new();
-    harness.check_ends("slow", vec![Observed::Running { pid: 7 }]);
+    harness.check_ends(
+        "slow",
+        vec![Observed::Running {
+            pid: 7,
+            memory_in_use: None,
+        }],
+    );
     harness.check_ends(READS_TXT, vec![exited(0)]);
     let session = open_session(
         &harness,
@@ -347,7 +359,13 @@ fn a_sessions_second_keyed_check_waits_until_its_first_no_longer_writes_their_ke
 fn a_sessions_keyed_folders_go_once_its_session_is_over_and_no_run_of_it_is_left() {
     let harness = Harness::new();
     harness.check_ends(READS_TXT, vec![exited(0)]);
-    harness.check_ends("slow", vec![Observed::Running { pid: 7 }]);
+    harness.check_ends(
+        "slow",
+        vec![Observed::Running {
+            pid: 7,
+            memory_in_use: None,
+        }],
+    );
     let session = open_session(
         &harness,
         vec![
@@ -695,7 +713,13 @@ fn a_build_run_by_a_sessions_run_check_is_published_and_a_hit_for_the_gate() {
 fn a_sessions_build_still_running_when_the_call_ends_is_answered_as_running_and_the_next_call_attaches()
  {
     let harness = Harness::new();
-    builds(&harness, vec![Observed::Running { pid: 3 }]);
+    builds(
+        &harness,
+        vec![Observed::Running {
+            pid: 3,
+            memory_in_use: None,
+        }],
+    );
     passes_if_it_finds_the_build(&harness);
     let session = session_with_the_greeting(&harness);
     let asked = Asked {
@@ -724,7 +748,13 @@ fn a_sessions_build_still_running_when_the_call_ends_is_answered_as_running_and_
 #[test]
 fn a_lane_that_wants_a_key_a_session_is_building_waits_for_that_job_and_publishes_what_it_wrote() {
     let harness = Harness::new();
-    builds(&harness, vec![Observed::Running { pid: 3 }]);
+    builds(
+        &harness,
+        vec![Observed::Running {
+            pid: 3,
+            memory_in_use: None,
+        }],
+    );
     passes_if_it_finds_the_build(&harness);
     let session = session_with_the_greeting(&harness);
     let asked = Asked {
@@ -762,7 +792,13 @@ fn a_lane_that_wants_a_key_a_session_is_building_waits_for_that_job_and_publishe
 #[test]
 fn a_session_that_moved_on_to_other_files_lets_go_of_the_key_its_ended_build_held() {
     let harness = Harness::new();
-    builds(&harness, vec![Observed::Running { pid: 3 }]);
+    builds(
+        &harness,
+        vec![Observed::Running {
+            pid: 3,
+            memory_in_use: None,
+        }],
+    );
     passes_if_it_finds_the_build(&harness);
     let session = session_with_the_greeting(&harness);
     let asked = Asked {
@@ -797,7 +833,10 @@ fn builds_the_greeting(harness: &Harness) {
         let greeting = std::fs::read(spec.dir.join("greeting.txt")).unwrap();
         std::fs::create_dir_all(spec.dir.join("out")).unwrap();
         std::fs::write(spec.dir.join("out/lib.a"), greeting).unwrap();
-        vec![Observed::Running { pid: 3 }]
+        vec![Observed::Running {
+            pid: 3,
+            memory_in_use: None,
+        }]
     });
     harness.check_does(USE, |spec: &JobSpec| {
         match std::fs::read_to_string(spec.dir.join("out/lib.a")).as_deref() {
@@ -949,7 +988,13 @@ fn asks_the_session_otherwise(
 fn a_sessions_build_still_running_when_its_run_stops_is_stopped_with_the_other_jobs_of_its_attempt()
 {
     let harness = Harness::new();
-    builds(&harness, vec![Observed::Running { pid: 3 }]);
+    builds(
+        &harness,
+        vec![Observed::Running {
+            pid: 3,
+            memory_in_use: None,
+        }],
+    );
     passes_if_it_finds_the_build(&harness);
     let session = session_with_the_greeting(&harness);
     let asked = Asked {
@@ -1149,7 +1194,13 @@ fn a_waiter_that_is_no_longer_the_builder_once_it_holds_the_key_reads_nothing_of
 {
     use std::os::unix::fs::PermissionsExt;
     let harness = Harness::new();
-    builds(&harness, vec![Observed::Running { pid: 3 }]);
+    builds(
+        &harness,
+        vec![Observed::Running {
+            pid: 3,
+            memory_in_use: None,
+        }],
+    );
     passes_if_it_finds_the_build(&harness);
     let session = session_with_the_greeting(&harness);
     let asked = Asked {
@@ -1205,7 +1256,13 @@ fn a_waiter_that_is_no_longer_the_builder_once_it_holds_the_key_reads_nothing_of
 fn a_session_waiting_on_a_lane_build_whose_lane_was_killed_expires_the_lapsed_claim_and_builds_the_key_itself()
  {
     let harness = Harness::new();
-    builds(&harness, vec![Observed::Running { pid: 3 }]);
+    builds(
+        &harness,
+        vec![Observed::Running {
+            pid: 3,
+            memory_in_use: None,
+        }],
+    );
     passes_if_it_finds_the_build(&harness);
     support::quiet_crashes();
     let os = harness.os.clone();

@@ -547,6 +547,7 @@ dependencies = [
  "tempfile",
  "thiserror",
  "tracing",
+ "tracing-subscriber",
  "wait-timeout",
 ]
 
