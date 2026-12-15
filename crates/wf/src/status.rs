@@ -896,7 +896,11 @@ fn worth_caching(
             continue;
         };
         let succeeded = job.ending.as_ref().is_some_and(jobs::Ending::succeeded);
-        let a_lanes = job.spec.env_names.iter().any(|name| name == lane::WF_UNIT);
+        let a_lanes = job.spec.env_names.iter().any(|name| name == lane::WF_UNIT)
+            || job
+                .tag
+                .as_deref()
+                .is_some_and(|tag| lane::MemberTag::parse(tag).is_some());
         if !succeeded || a_lanes || job.spec.sandbox.is_some() {
             continue;
         }

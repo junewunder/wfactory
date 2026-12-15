@@ -10,7 +10,7 @@ mod seen;
 
 pub use crate::cache::{
     CACHE_ACTOR, Cache, Claim, Entry, Got, Hit, STATE_DATABASE, STEP_POLL, WRITER_DROPPED,
-    WRITER_GONE, Writer, make_empty,
+    WRITER_GONE, Writer,
 };
 pub use crate::error::Error;
 pub use crate::files::{

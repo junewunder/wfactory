@@ -156,4 +156,4 @@ A process writing a key holds a lock file, and a process waiting on it either bl
 
 ## The folder a hit is copied to is the cache's
 
-A factory copies an entry back to the folder its step writes, which still holds the last run's files. Left there, a file the new run no longer writes would be committed with the new entry, or read beside a copy as if it were part of it. So `copy_to` and `get_or_build` empty the folder first, and refuse one that holds files but no `.wf-cache-entry`, so a wrong path never empties a folder of the caller's own.
+A factory copies an entry back to the folder its step writes, which still holds the last run's files. Left there, a file the new run no longer writes would be committed with the new entry, or read beside a copy as if it were part of it. So `copy_to` and `get_or_build` lock the folder, empty it first and mark it, and refuse one that holds files but no `.wf-cache-entry`.
