@@ -5,7 +5,7 @@ use std::str::FromStr;
 use jiff::civil::{DateTime, Time};
 use jiff::tz::TimeZone;
 use jiff::{SignedDuration, Timestamp};
-use lane::{Keeper, Kept};
+use lane::{Fate, Keeper, Kept, Preview};
 use os::{Installed, JobName, Lingering, Os, Service};
 use serde::Serialize;
 use store::Store;
@@ -16,6 +16,8 @@ use crate::output::Render;
 pub const KEEPER_OUTPUT: &str = "keeper.out";
 pub const KEEP_EVERY: SignedDuration = SignedDuration::from_secs(2);
 pub const SERVICE_DIR_ENV: &str = "WF_SERVICE_DIR";
+pub const PREVIEW_DIR_PREFIX: &str = ".up-preview-";
+pub const PREVIEW_HOLDER: &str = "up-preview";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Until {
@@ -224,6 +226,147 @@ pub struct UpLine {
     pub build: os::Build,
     pub moves: bool,
     pub unit_scopes: Vec<String>,
+    pub in_flight: Vec<Preview>,
+    #[serde(skip)]
+    pub now: Timestamp,
+}
+
+#[derive(Debug, Serialize)]
+pub struct InFlightLine {
+    pub build: os::Build,
+    pub run_build: Option<os::Build>,
+    pub moves: bool,
+    pub hands_back: usize,
+    pub cannot_tell: usize,
+    pub in_flight: Vec<Preview>,
+    #[serde(skip)]
+    pub now: Timestamp,
+}
+
+pub struct InFlight {
+    pub run: Option<Run>,
+    pub units: Vec<Preview>,
+}
+
+impl InFlight {
+    pub fn moves(&self, build: &os::Build) -> bool {
+        !self.run.as_ref().is_some_and(|run| run.on_build(build))
+    }
+
+    pub fn hands_back(&self) -> usize {
+        self.units
+            .iter()
+            .filter(|unit| unit.fate.hands_back())
+            .count()
+    }
+
+    pub fn holds_up(&self) -> usize {
+        self.units
+            .iter()
+            .filter(|unit| unit.fate.holds_up_a_move())
+            .count()
+    }
+
+    pub fn line(self, build: os::Build, now: Timestamp) -> InFlightLine {
+        InFlightLine {
+            moves: self.moves(&build),
+            hands_back: self.hands_back(),
+            cannot_tell: self.holds_up() - self.hands_back(),
+            run_build: self
+                .run
+                .as_ref()
+                .and_then(|run| run.build.as_ref().map(|run| run.build.clone())),
+            build,
+            in_flight: self.units,
+            now,
+        }
+    }
+}
+
+pub fn hand_back_refused(held_up: usize) -> String {
+    let units = match held_up {
+        1 => String::from("1 unit in flight"),
+        n => format!("{n} units in flight"),
+    };
+    format!(
+        "up moved nothing: on this wf build {units} would be handed back and start over, losing its session's work, or cannot be told apart from one that would, as listed above. Run up again with --hand-back to move anyway, or wait until up --dry-run shows none"
+    )
+}
+
+pub const PREVIEW_FAILED: &str = "up could not replay the units in flight to say which this wf build would hand back, so it moved nothing; run up again with --hand-back to move without knowing";
+
+impl Render for InFlightLine {
+    fn human(&self) -> String {
+        let mut text = if !self.moves {
+            format!(
+                "the run is on wf build {} already, so up moves no lane and every unit in flight carries on",
+                self.build
+            )
+        } else if self.in_flight.is_empty() {
+            format!(
+                "up moves the lanes onto wf build {} and no unit is in flight",
+                self.build
+            )
+        } else {
+            format!(
+                "up moves the lanes onto wf build {}, and the units in flight fare so:",
+                self.build
+            )
+        };
+        if self.moves {
+            text.push_str(&in_flight_lines(&self.in_flight, self.now));
+        }
+        text
+    }
+}
+
+fn in_flight_lines(units: &[Preview], now: Timestamp) -> String {
+    units
+        .iter()
+        .map(|unit| format!("\n{}", in_flight_line(unit, now)))
+        .collect()
+}
+
+fn in_flight_line(unit: &Preview, now: Timestamp) -> String {
+    let fate = match &unit.fate {
+        Fate::CarriesOn {
+            step: Some(step),
+            step_kind: Some(kind),
+            begun: true,
+        } => format!("carries on with step {step} ({kind}), already begun"),
+        Fate::CarriesOn {
+            step: Some(step),
+            step_kind,
+            ..
+        } => format!(
+            "carries on: step {step} ({}) is next",
+            step_kind.as_deref().unwrap_or("work")
+        ),
+        Fate::CarriesOn { step: None, .. } => {
+            String::from("carries on: its program has no step left to run")
+        }
+        Fate::KeepsItsSession { step } => format!(
+            "keeps its session at step {step} under the words it began with; its next session gets the new prompt"
+        ),
+        Fate::HandedBack { step, why } => {
+            let session = match unit.session_since {
+                Some(since) => format!(
+                    "its session has run {}",
+                    lane::age_in_words(now.duration_since(since))
+                ),
+                None => String::from("no session of it is running"),
+            };
+            format!("is handed back at step {step} and starts over, uncounted; {session}: {why}")
+        }
+        Fate::CannotTell { step, step_kind } => format!(
+            "cannot be told: its program does {step_kind} before step {step}, which the journal holds, and a preview does not, so it may be handed back"
+        ),
+        Fate::Stops { why } => format!("stops when its program replays: {why}"),
+    };
+    format!(
+        "  unit {} {:?} (attempt {}, {}): {fate}",
+        unit.unit, unit.title, unit.attempt, unit.state
+    )
 }
 
 impl Render for UpLine {
@@ -243,6 +386,7 @@ impl Render for UpLine {
                 shown_build(self.run.build.as_ref().map(|run| &run.build))
             ));
         }
+        text.push_str(&in_flight_lines(&self.in_flight, self.now));
         if self.lingering == Some(false) {
             text.push_str("\nwarning: lingering is off for this user, so after a reboot nothing starts until you log in: loginctl enable-linger turns it on");
         }
@@ -393,7 +537,13 @@ mod tests {
     use os::{Call, Installed, Scripted};
     use tracker::{RunId, Runs, Up};
 
-    use super::{KeeperService, KeeperStarted, Kept, keeper_exit, keeper_name, start_keeper};
+    use lane::{Fate, Preview};
+
+    use super::{
+        InFlight, KeeperService, KeeperStarted, Kept, hand_back_refused, keeper_exit, keeper_name,
+        start_keeper,
+    };
+    use crate::output::Render;
 
     fn restarts(os: &Scripted) -> Vec<bool> {
         os.calls()
@@ -459,6 +609,57 @@ mod tests {
             "up from another wf build restarts the keeper though its unit is unchanged"
         );
         assert_eq!(restarts(&os), [true, false, true]);
+    }
+
+    fn in_flight(fate: Fate) -> Preview {
+        Preview {
+            unit: tracker::UnitId(3),
+            title: String::from("fix the greeting"),
+            kind: String::from("unit"),
+            state: machines::unit::State::Claimed,
+            attempt: 2,
+            holder: Some(String::from("lane-1")),
+            session_since: Some(jiff::Timestamp::from_second(1_800_000_000).unwrap()),
+            fate,
+        }
+    }
+
+    #[test]
+    fn up_names_each_unit_in_flight_and_for_one_handed_back_how_long_its_session_ran() {
+        let now = jiff::Timestamp::from_second(1_800_000_000 + 57 * 60).unwrap();
+        let line = InFlight {
+            run: None,
+            units: vec![
+                in_flight(Fate::CarriesOn {
+                    step: Some(4),
+                    step_kind: Some(String::from("session")),
+                    begun: true,
+                }),
+                in_flight(Fate::KeepsItsSession { step: 1 }),
+                in_flight(Fate::HandedBack {
+                    step: 3,
+                    why: String::from("the check's command changed"),
+                }),
+            ],
+        }
+        .line(os::Build::of(b"next"), now);
+        assert_eq!(line.hands_back, 1);
+        let text = line.human();
+        let lines: Vec<&str> = text.lines().collect();
+        assert_eq!(
+            lines[1..],
+            [
+                r#"  unit 3 "fix the greeting" (attempt 2, claimed): carries on with step 4 (session), already begun"#,
+                r#"  unit 3 "fix the greeting" (attempt 2, claimed): keeps its session at step 1 under the words it began with; its next session gets the new prompt"#,
+                r#"  unit 3 "fix the greeting" (attempt 2, claimed): is handed back at step 3 and starts over, uncounted; its session has run 57 minutes: the check's command changed"#,
+            ],
+            "{text}"
+        );
+        assert!(
+            hand_back_refused(1).contains("--hand-back"),
+            "{}",
+            hand_back_refused(1)
+        );
     }
 
     #[test]

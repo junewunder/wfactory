@@ -12,6 +12,7 @@ serde.workspace = true
 wf.workspace = true
 
 [dev-dependencies]
+os.workspace = true
 rusqlite.workspace = true
 serde_json.workspace = true
 store = { workspace = true, features = ["stores-before-the-unit-rename"] }

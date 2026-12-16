@@ -96,7 +96,9 @@ impl Cx<'_> {
         })?;
         match record {
             GatherRecord::Content { content } => {
-                write_gathered(&workspace.path, name, &content)?;
+                if !self.previewing {
+                    write_gathered(&workspace.path, name, &content)?;
+                }
                 Ok(Gathered {
                     name: name.to_owned(),
                     bytes: content.len(),

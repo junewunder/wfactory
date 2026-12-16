@@ -487,3 +487,38 @@ fn a_unit_holds_a_candidate_exactly_while_it_is_ready_to_land_landing_or_recalli
     );
     assert!(refused_and_landed.is_err());
 }
+
+#[test]
+fn a_copy_read_from_a_live_store_holds_its_rows_and_refuses_every_change() {
+    let live = Db::new();
+    let store = Store::open(&live.path, id(1)).unwrap();
+    store
+        .sql()
+        .unwrap()
+        .execute(
+            "INSERT INTO meta (key, value) VALUES ('seen', 'by the copy')",
+            [],
+        )
+        .unwrap();
+    let copy = live._dir.path().join("copy.db");
+    let read = Store::read_a_copy(&live.path, &copy).unwrap();
+    assert_eq!(read.id(), id(1));
+    let seen: String = read
+        .sql()
+        .unwrap()
+        .query_row("SELECT value FROM meta WHERE key = 'seen'", [], |row| {
+            row.get(0)
+        })
+        .unwrap();
+    assert_eq!(seen, "by the copy");
+    assert!(
+        read.sql()
+            .unwrap()
+            .execute("DELETE FROM meta WHERE key = 'seen'", [])
+            .is_err()
+    );
+    assert_eq!(
+        live.count("SELECT count(*) FROM meta WHERE key = 'seen'"),
+        1
+    );
+}
