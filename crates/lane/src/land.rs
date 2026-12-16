@@ -5,7 +5,7 @@ use tracker::{BranchTurns, CandidateId, TurnAsked, TurnId, UnitId};
 
 use crate::check::{Check, Checked, Findings, Verdict};
 use crate::fence::Spliced;
-use crate::git::{AUTHOR, failed};
+use crate::git::failed;
 use crate::lander_of::{LanderOf, lander_seems_gone};
 use crate::session::Candidate;
 use crate::workspace::Workspace;
@@ -535,19 +535,10 @@ impl Cx<'_> {
                 }
                 tip
             }
-            None => {
-                let mut args: Vec<&str> = AUTHOR.to_vec();
-                args.extend(["rebase", "-q", &upstream]);
-                let ran = git.ran(path, &args)?;
-                if ran.code != Some(0) {
-                    if git.rebasing(path)? {
-                        git.run(path, &["rebase", "--abort"])?;
-                        return Ok(Rebased::Conflict { onto });
-                    }
-                    return Err(failed(path, &args, &ran).into());
-                }
-                git.head(path)?
-            }
+            None => match git.rebase(path, &onto)? {
+                Some(head) => head,
+                None => return Ok(Rebased::Conflict { onto }),
+            },
         };
         let tree_of = |commit: &str| git.run(path, &["rev-parse", &format!("{commit}^{{tree}}")]);
         let since = match since {

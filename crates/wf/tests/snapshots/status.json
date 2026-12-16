@@ -8,6 +8,7 @@
     "run": "a7937b64b8caa58f03721bb6bacf5c78cb235febe0e70b1b84cd99541461a08e"
   },
   "needs_the_owner": {
+    "low_disk": true,
     "questions": [
       {
         "question": "q:deploy-key",
@@ -51,6 +52,13 @@
         ]
       }
     ]
+  },
+  "disk": {
+    "reading": "known",
+    "free": 15032385536,
+    "total": 966367641600,
+    "warn_below": 21474836480,
+    "refuse_below": 10737418240
   },
   "broken_branch": [
     {

@@ -275,7 +275,8 @@ fn an_owners_session_takes_a_unit_its_program_checks_the_work_and_lands_it() {
             "start_job",
             "job",
             "count_lines",
-            "count_words"
+            "count_words",
+            "github_read"
         ]
     );
     let (refused, text) = mcp.call("submit", json!({"outcome": "done", "report": "early"}));

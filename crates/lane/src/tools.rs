@@ -36,7 +36,9 @@ pub const ASK_OWNER_TOOL: &str = "ask_owner";
 pub const PAST_ANSWERS_TOOL: &str = "past_answers";
 pub const START_JOB_TOOL: &str = "start_job";
 pub const JOB_TOOL: &str = "job";
-pub const HARNESS_TOOLS: [&str; 8] = [
+pub const GITHUB_READ_TOOL: &str = "github_read";
+pub const HARNESS_TOOLS: [&str; 9] = [
+    GITHUB_READ_TOOL,
     crate::taken_by::TAKE_TOOL,
     SUBMIT_TOOL,
     RUN_CHECK_TOOL,
@@ -239,7 +241,9 @@ impl CheckRunner<'_> {
             let now = self.clock.now();
             return match self.admitting().launch(request, SESSION_ACTOR, now) {
                 Ok(job) => Ok(Ok(job)),
-                Err(jobs::Error::NoRoom(no_room)) => Ok(Err(no_room)),
+                Err(jobs::Error::NoRoom(no_room)) if !no_room.room.disk.refuses() => {
+                    Ok(Err(no_room))
+                }
                 Err(other) => Err(other.into()),
             };
         }
@@ -256,6 +260,10 @@ impl CheckRunner<'_> {
             {
                 Ok(job) => return Ok(Ok(job)),
                 Err(jobs::Error::NoRoom(no_room)) => {
+                    if no_room.room.disk.refuses() {
+                        wait.leave(&no_room.to_string(), self.clock.now());
+                        return Err(jobs::Error::NoRoom(no_room).into());
+                    }
                     let left = budget.left(self.clock);
                     if left.is_zero() {
                         wait.leave(&no_room_within(budget.of), self.clock.now());

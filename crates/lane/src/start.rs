@@ -14,7 +14,6 @@ use crate::command::{HowItRan, Ran, Run};
 use crate::session_build::SessionBuildTag;
 use crate::session_jobs::may_start_limits_of;
 use crate::tools::past_its_limit;
-use crate::wait::Launch;
 use crate::work::{CheckRunTag, SessionJobTag, StepTag};
 use crate::workspace::Workspace;
 use crate::{Cx, Error, Fence, LANE_ACTOR, Stop};
@@ -70,23 +69,15 @@ impl Cx<'_> {
         if self.fence != Fence::Claim {
             return Err(Error::LandingStartsNoJob.into());
         }
-        self.step(START_STEP, &run, |cx, in_flight| {
-            let job = match cx.found_by_tag(in_flight.seq)? {
-                Some(job) => job,
-                None => cx.launch_within(
-                    in_flight.seq,
-                    Launch {
-                        sandbox: None,
-                        command: run.command.clone(),
-                        dir: &workspace.path,
-                        env: cx.whose_job(),
-                        memory_max: run.memory_max,
-                        memory_needed: run.memory_needed,
-                        slots: run.slots.clone(),
-                    },
-                    Some(run.time_limit),
-                )?,
-            };
+        let github = self.settings.gh.for_job(&run);
+        let started = self.step(START_STEP, &run, |cx, in_flight| {
+            let job = cx.run_job(
+                in_flight.seq,
+                workspace,
+                &run,
+                Some(run.time_limit),
+                github.as_ref(),
+            )?;
             tracing::info!(
                 name: "job.started_by_program",
                 unit = cx.unit.id.0,
@@ -101,7 +92,11 @@ impl Cx<'_> {
                 time_limit: run.time_limit,
                 output: job.spec.output.clone(),
             })
-        })
+        })?;
+        if let Some(gh) = github {
+            self.started_gh.insert(started.job, gh);
+        }
+        Ok(started)
     }
 }
 

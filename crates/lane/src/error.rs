@@ -283,6 +283,11 @@ pub enum Error {
         offered: String,
     },
     #[error(
+        "cannot rebase {} onto the branch's tip. Finish any rebase and commit or set aside changes before calling cx.rebase_onto_tip",
+        path.display()
+    )]
+    NotReadyToRebase { path: PathBuf },
+    #[error(
         "cannot land from {}: the work tree must be clean and at {checked}, and it is at {head}{}",
         path.display(),
         if *clean { "" } else { " with changes" }

@@ -5,10 +5,10 @@ use std::time::Duration;
 
 use jiff::SignedDuration;
 use lane::{
-    ASK_OWNER_TOOL, CheckRunner, Clock, DEFAULT_CHECK_WAIT, JOB_TOOL, MAX_CHECK_WAIT,
-    OwnerQuestion, OwnerScope, PAST_ANSWERS_TOOL, Prepare, READ_INPUTS_TOOL, RUN_CHECK_TOOL,
-    RunAsk, START_JOB_TOOL, SUBMIT_TOOL, SessionScope, Submitted, Submitter, TAKE_TOOL,
-    TOOLS_SERVER, Unanswered,
+    ASK_OWNER_TOOL, CheckRunner, Clock, DEFAULT_CHECK_WAIT, GITHUB_READ_TOOL, JOB_TOOL,
+    MAX_CHECK_WAIT, OwnerQuestion, OwnerScope, PAST_ANSWERS_TOOL, Prepare, READ_INPUTS_TOOL,
+    RUN_CHECK_TOOL, RunAsk, START_JOB_TOOL, SUBMIT_TOOL, SessionScope, Submitted, Submitter,
+    TAKE_TOOL, TOOLS_SERVER, Unanswered,
 };
 use os::Os;
 use serde::Deserialize;
@@ -20,6 +20,7 @@ use crate::output::Render;
 use crate::owner_take::{Taking, owners_submit_tool, take_tool};
 
 pub const PROTOCOL_VERSIONS: [&str; 4] = ["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"];
+const GITHUB_READ_RULE: &str = "Read GitHub issues, pull requests and failed job logs with `github_read`. Running `gh` in the shell bypasses the wait every factory shares when GitHub limits calls.";
 pub const PARSE_ERROR: i64 = -32700;
 pub const INVALID_REQUEST: i64 = -32600;
 pub const METHOD_NOT_FOUND: i64 = -32601;
@@ -118,6 +119,7 @@ pub fn check_tool_names(tools: &[SessionTool]) -> Result<(), String> {
 }
 
 pub struct Server<'a> {
+    pub gh: lane::Gh,
     pub factory: &'a str,
     pub session: Served,
     pub state_dir: PathBuf,
@@ -139,6 +141,21 @@ pub struct Server<'a> {
 struct RpcError {
     code: i64,
     message: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct GithubReadArgs {
+    kind: GithubRead,
+    number: u64,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum GithubRead {
+    Issue,
+    Pr,
+    Job,
 }
 
 #[derive(Deserialize)]
@@ -383,7 +400,7 @@ impl Server<'_> {
     fn instructions(&self) -> String {
         match &self.session {
             Served::Lane(scope) => format!(
-                "The harness's tools for unit {} ({}) at attempt {}. End the {} with submit.",
+                "The harness's tools for unit {} ({}) at attempt {}. End the {} with submit.\n{GITHUB_READ_RULE}",
                 scope.unit.id,
                 scope.unit.title,
                 scope.attempt,
@@ -394,10 +411,24 @@ impl Server<'_> {
     }
 
     fn tool_list(&self) -> Vec<Value> {
-        match &self.session {
+        let mut tools = match &self.session {
             Served::Lane(scope) => self.lane_tools(scope),
             Served::Owner(owner) => self.owner_tools(owner),
-        }
+        };
+        tools.push(json!({
+            "name": GITHUB_READ_TOOL,
+            "description": "Read an issue or pull request with its comments, or the failed log of a GitHub Actions job in this checkout's repository. During a rate limit wait the answer says when to try again.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "kind": {"type": "string", "enum": ["issue", "pr", "job"]},
+                    "number": {"type": "integer", "minimum": 1, "description": "Issue or pull request number, or Actions job ID"}
+                },
+                "required": ["kind", "number"],
+                "additionalProperties": false
+            }
+        }));
+        tools
     }
 
     fn owner_tools(&self, owner: &OwnerSession) -> Vec<Value> {
@@ -408,7 +439,7 @@ impl Server<'_> {
         if !owner.scope.may_start.is_empty() {
             tools.push(start_job_tool(
                 format!(
-                    "Start one of the jobs this session may start, in this checkout, as a job of its own under its time limit, so it waits its turn for the machine's memory and slots. Answers with its id once it has started, or that it still waits for memory. A job of that name still running is not started again: you get its id. The job is stopped when this session ends. Jobs: {}.",
+                    "Start one of the jobs this session may start, in this checkout, as a job of its own under its time limit, so it waits for memory and slots. Answers with its id once it has started, or what it still waits for. Refuses at once if the state directory has too little disk space. A job of that name still running is not started again: you get its id. The job is stopped when this session ends. Jobs: {}.",
                     listed_runs(&owner.scope.may_start)
                 ),
                 owner.scope.job_names(),
@@ -436,7 +467,7 @@ impl Server<'_> {
             owners_submit_tool(),
             json!({
                 "name": RUN_CHECK_TOOL,
-                "description": "Run one of the checks the program of the unit this session took will check the work with, exactly as it runs them: in the work tree, as a job of its own, under its time limit. The prompt names the checks. Waits for it up to wait_seconds, then answers: passed or failed with the end of its output, still running, or waiting for memory to start. When it is still running, call run_check again with the same check: that waits for the same run rather than starting another. Never run a check in the background in Bash or poll it with sleep.",
+                "description": "Run one of the checks the program of the unit this session took will check the work with, exactly as it runs them: in the work tree, as a job of its own, under its time limit. The prompt names the checks. Waits for it up to wait_seconds, then answers: passed or failed with the end of its output, still running, or waiting for room to start. When it is still running, call run_check again with the same check: that waits for the same run rather than starting another. Never run a check in the background in Bash or poll it with sleep.",
                 "inputSchema": {
                     "type": "object",
                     "properties": {
@@ -470,7 +501,7 @@ impl Server<'_> {
             json!({
                 "name": START_JOB_TOOL,
                 "description": format!(
-                    "Start a job by name, as a job of its own under its time limit, so it waits its turn for the machine's memory and slots: one the prompt of the unit this session took names, in the work tree, or one of this session's own, in this checkout. Answers with its id once it has started, or that it still waits for memory. A job of that name still running is not started again: you get its id. A unit's job is stopped when submit is called, and this session's own when the session ends.{own_jobs}"
+                    "Start a job by name, as a job of its own under its time limit, so it waits for memory and slots: one the prompt of the unit this session took names, in the work tree, or one of this session's own, in this checkout. Answers with its id once it has started, or what it still waits for. Refuses at once if the state directory has too little disk space. A job of that name still running is not started again: you get its id. A unit's job is stopped when submit is called, and this session's own when the session ends.{own_jobs}"
                 ),
                 "inputSchema": {
                     "type": "object",
@@ -523,7 +554,7 @@ impl Server<'_> {
             tools.push(json!({
                 "name": RUN_CHECK_TOOL,
                 "description": format!(
-                    "Run one of the checks the harness will check this work with, exactly as the harness runs it: in the work tree, as a job of its own, under its time limit. Waits for it up to wait_seconds, then answers: passed or failed with the end of its output, still running, or waiting for memory to start. When it is still running, call run_check again with the same check: that waits for the same run rather than starting another. Never run a check in the background in Bash or poll it with sleep. Advisory: the harness runs its checks again after submit. Checks: {}.",
+                    "Run one of the checks the harness will check this work with, exactly as the harness runs it: in the work tree, as a job of its own, under its time limit. Waits for it up to wait_seconds, then answers: passed or failed with the end of its output, still running, or waiting for room to start. When it is still running, call run_check again with the same check: that waits for the same run rather than starting another. Never run a check in the background in Bash or poll it with sleep. Advisory: the harness runs its checks again after submit. Checks: {}.",
                     listed.join("; ")
                 ),
                 "inputSchema": {
@@ -611,7 +642,7 @@ impl Server<'_> {
         if offers_jobs(scope) {
             tools.push(start_job_tool(
                 format!(
-                    "Start one of the jobs this session may start, in the work tree, as a job of its own under its time limit, and answer with its id once it has started, or that it still waits for memory. A job of that name still running is not started again: you get its id. The job is stopped when this session ends, unless the session submits waits on it: then it keeps running, the session ends, and the next session continues it with how the job ended. Jobs: {}.",
+                    "Start one of the jobs this session may start, in the work tree, as a job of its own under its time limit, and answer with its id once it has started, or what it still waits for. Refuses at once if the state directory has too little disk space. A job of that name still running is not started again: you get its id. The job is stopped when this session ends, unless the session submits waits on it: then it keeps running, the session ends, and the next session continues it with how the job ended. Jobs: {}.",
                     listed_runs(&scope.ask.may_start)
                 ),
                 scope.job_names(),
@@ -695,6 +726,9 @@ impl Server<'_> {
     }
 
     fn offers(&self, name: &str) -> bool {
+        if name == GITHUB_READ_TOOL {
+            return true;
+        }
         let factory_tool = |anywhere_only: bool| {
             self.tools
                 .iter()
@@ -763,6 +797,7 @@ impl Server<'_> {
         let _entered = span.enter();
         let owners = matches!(self.session, Served::Owner(_));
         let answer = match name.as_str() {
+            GITHUB_READ_TOOL => self.github_read(arguments),
             TAKE_TOOL => self.take(arguments),
             SUBMIT_TOOL if owners => self.owners_submit(arguments),
             SUBMIT_TOOL => self.submit(arguments),
@@ -1104,6 +1139,46 @@ impl Server<'_> {
         }
     }
 
+    fn github_read(&self, arguments: Value) -> Answer {
+        let args: GithubReadArgs = match serde_json::from_value(arguments) {
+            Ok(args) => args,
+            Err(error) => {
+                return Answer::refused(format!(
+                    "github_read takes kind (issue, pr or job) and number: {error}"
+                ));
+            }
+        };
+        if args.number == 0 {
+            return Answer::refused(String::from("give github_read a positive number"));
+        }
+        let dir = match &self.session {
+            Served::Lane(scope) => &scope.workspace,
+            Served::Owner(owner) => &owner.scope.checkout,
+        };
+        let number = args.number.to_string();
+        let read = match args.kind {
+            GithubRead::Issue => [
+                "issue",
+                "view",
+                &number,
+                "--json",
+                "number,title,body,state,url,labels,assignees,comments",
+            ],
+            GithubRead::Pr => [
+                "pr",
+                "view",
+                &number,
+                "--json",
+                "number,title,body,state,url,headRefOid,reviews,comments,statusCheckRollup",
+            ],
+            GithubRead::Job => ["run", "view", "--job", &number, "--log-failed"],
+        };
+        match self.gh.run(dir, &read) {
+            Ok(text) => Answer::ok(text),
+            Err(error) => Answer::refused(error.to_string()),
+        }
+    }
+
     fn past_answers(&self, arguments: Value) -> Answer {
         let args: PastAnswersArgs = match serde_json::from_value(arguments) {
             Ok(args) => args,
@@ -1300,6 +1375,7 @@ pub fn owner_instructions(rules: &OwnerRules<'_>) -> String {
             rules.state_dir.display()
         ),
         heavy,
+        GITHUB_READ_RULE.to_owned(),
         format!(
             "Jobs fill memory, not cores: once a fan-out is past its settle time, idle cores with nothing waiting in `{0} job room` mean wider or more jobs are yours to start, and a job refused or waiting while memory is available is a fault to fix then, not a status to report. `{0} job start --wait 8h` waits for room itself: never write a loop around start.",
             rules.command
@@ -1523,6 +1599,7 @@ mod tests {
                 "This is the repo of the wfactory factory plain, in a session its owner started.",
                 "Lanes may be working right now, each in a work tree of its own: leave those, the state directory /repo/.wf and the git refs under refs/wf/ alone.",
                 "A heavy command run here takes memory and slots the lanes count on, and this factory names none to start as a job: ask the owner before one.",
+                "Read GitHub issues, pull requests and failed job logs with `github_read`. Running `gh` in the shell bypasses the wait every factory shares when GitHub limits calls.",
                 "Jobs fill memory, not cores: once a fan-out is past its settle time, idle cores with nothing waiting in `plain job room` mean wider or more jobs are yours to start, and a job refused or waiting while memory is available is a fault to fix then, not a status to report. `plain job start --wait 8h` waits for room itself: never write a loop around start.",
                 "A slow command whose result depends only on its inputs, run again and again, belongs in the cache: the factory's code keeps it under a key wf hashes, and `plain cache --help` says how.",
                 "The factory's own commands: run `plain --help`.",

@@ -132,8 +132,8 @@ fi
 name=$(grep -o 'Implement the function `[a-z_]*`' "$WF_PROMPT_FILE" | head -1 | cut -d'`' -f2)
 touch "{root}/started-$name"
 if grep -q '{landed}' "$WF_PROMPT_FILE"; then
-  git fetch -q origin
-  git rebase -q origin/main
+  landed=$(grep -o '{landed} as [0-9a-f]*' "$WF_PROMPT_FILE" | awk '{{print $NF}}')
+  git merge-base --is-ancestor "$landed" HEAD
 fi
 if [ -e "{impls}/$name.needs" ]; then
   needed=$(cat "{impls}/$name.needs")

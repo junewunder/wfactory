@@ -368,3 +368,109 @@ fn files_a_check_writes_are_cleared_so_the_next_step_finds_the_candidate() {
         ""
     );
 }
+
+fn interrupt_rebase(harness: &Harness, claim: &tracker::Claim, file: &str) -> lane::Workspace {
+    let mut store = harness.store();
+    store
+        .sql()
+        .unwrap()
+        .execute_batch(
+            "CREATE TEMP TRIGGER interrupt BEFORE UPDATE OF result ON effect
+         WHEN NEW.kind = 'rebase_onto_tip'
+         BEGIN SELECT RAISE(ABORT, 'lost before recording the rebase'); END;",
+        )
+        .unwrap();
+    let mut setup = harness.setup(&mut store, &harness.worker);
+    let mut cx = Cx::new(&mut setup, claim);
+    let workspace = cx.workspace().unwrap();
+    std::fs::write(workspace.path.join(GREETING), "our greeting").unwrap();
+    support::git(&workspace.path, &["commit", "-qam", "our work"]);
+    push_elsewhere(&harness.origin, file, "their change");
+    let stop = cx.rebase_onto_tip(&workspace).unwrap_err();
+    assert!(stop.to_string().contains("lost before recording"), "{stop}");
+    assert!(!effects(harness).last().unwrap().3);
+    workspace
+}
+
+fn replay_rebase(harness: &Harness, claim: &tracker::Claim) -> lane::Rebase {
+    let mut store = harness.store();
+    let mut setup = harness.setup(&mut store, &harness.worker);
+    let mut cx = Cx::new(&mut setup, claim);
+    let workspace = cx.workspace().unwrap();
+    cx.rebase_onto_tip(&workspace).unwrap()
+}
+
+#[test]
+fn a_claim_picks_up_a_rebase_git_finished_and_replays_it_without_touching_later_work() {
+    let harness = Harness::new();
+    let claim = harness.claim("fix the greeting");
+    let workspace = interrupt_rebase(&harness, &claim, "shared.txt");
+    let path = &workspace.path;
+    let onto = remote_head(&harness);
+    let head = support::git(path, &["rev-parse", "HEAD"]);
+    assert_eq!(support::git(path, &["rev-parse", "HEAD^"]), onto);
+    assert_eq!(
+        support::git(path, &["show", "HEAD:greeting.txt"]),
+        "our greeting"
+    );
+    push_elsewhere(&harness.origin, "later.txt", "later");
+    let expected = lane::Rebase::Onto { head, onto };
+    assert_eq!(replay_rebase(&harness, &claim), expected);
+    assert!(effects(&harness).iter().all(|row| row.3));
+    std::fs::write(path.join(GREETING), "later work").unwrap();
+    let (replayed, capture) = captured(|| replay_rebase(&harness, &claim));
+    assert_eq!(replayed, expected);
+    assert!(capture.named("git.run").is_empty());
+    assert_eq!(
+        std::fs::read_to_string(path.join(GREETING)).unwrap(),
+        "later work"
+    );
+}
+
+#[test]
+fn a_claim_interrupted_in_a_conflict_gets_the_conflict_back_and_keeps_its_clean_branch() {
+    let harness = Harness::new();
+    let claim = harness.claim("fix the greeting");
+    let workspace = interrupt_rebase(&harness, &claim, GREETING);
+    let path = &workspace.path;
+    let original = support::git(path, &["rev-parse", "HEAD"]);
+    assert_ne!(original, workspace.head);
+    let onto = remote_head(&harness);
+    let stopped = std::process::Command::new("git")
+        .args(["rebase", &onto])
+        .current_dir(path)
+        .output()
+        .unwrap();
+    assert!(
+        !stopped.status.success() && rebase_in_progress(path),
+        "{stopped:?}"
+    );
+    push_elsewhere(&harness.origin, GREETING, "our greeting");
+    let expected = lane::Rebase::Conflict { onto };
+    assert_eq!(replay_rebase(&harness, &claim), expected);
+    assert!(!rebase_in_progress(path));
+    assert_eq!(
+        support::git(path, &["rev-parse", "--abbrev-ref", "HEAD"]),
+        workspace.branch
+    );
+    assert_eq!(support::git(path, &["rev-parse", "HEAD"]), original);
+    assert_eq!(support::git(path, &["status", "--porcelain"]), "");
+    assert_eq!(replay_rebase(&harness, &claim), expected);
+}
+
+#[test]
+fn a_claim_cannot_start_a_rebase_over_uncommitted_work() {
+    let harness = Harness::new();
+    let claim = harness.claim("fix the greeting");
+    let mut store = harness.store();
+    let mut setup = harness.setup(&mut store, &harness.worker);
+    let mut cx = Cx::new(&mut setup, &claim);
+    let workspace = cx.workspace().unwrap();
+    let file = workspace.path.join(GREETING);
+    std::fs::write(&file, "uncommitted").unwrap();
+    assert!(matches!(
+        cx.rebase_onto_tip(&workspace),
+        Err(lane::Stop::Broken(lane::Error::NotReadyToRebase { .. }))
+    ));
+    assert_eq!(std::fs::read_to_string(file).unwrap(), "uncommitted");
+}
