@@ -216,7 +216,7 @@ pub struct LaneArgs {
     pub once: bool,
     #[arg(long, help = "Work until nothing is queued, then stop")]
     pub until_empty: bool,
-    #[arg(long, default_value = "5s", value_parser = parse_duration, help = "How long to wait before looking again when nothing is queued, such as 5s or 1m")]
+    #[arg(long, default_value = "5s", value_parser = parse_duration, help = "How long to wait before looking again when nothing is queued, such as 5s or 1m. Lanes share a GitHub issue listing for one minute per gh program, repo and search. Set WF_FRESH_ISSUES to ask afresh each time. A take by key always asks afresh")]
     pub idle: SignedDuration,
     #[arg(
         long,

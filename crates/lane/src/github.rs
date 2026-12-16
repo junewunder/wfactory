@@ -1,4 +1,6 @@
 use std::collections::BTreeMap;
+use std::io::Write;
+use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::str::FromStr;
 use std::sync::OnceLock;
@@ -224,14 +226,20 @@ pub fn read_github(path: &Path) -> GithubCalls {
     })
 }
 
-fn write_github(path: &Path, calls: &GithubCalls) -> std::io::Result<()> {
-    let text = serde_json::to_string(calls)?;
+pub(crate) fn write_github(path: &Path, value: &impl Serialize) -> std::io::Result<()> {
+    let text = serde_json::to_string(value)?;
     let partial = path.with_extension(format!("{}.partial", std::process::id()));
-    std::fs::write(&partial, format!("{text}\n"))?;
+    let mut file = std::fs::File::options()
+        .create(true)
+        .truncate(true)
+        .write(true)
+        .mode(0o600)
+        .open(&partial)?;
+    writeln!(file, "{text}")?;
     std::fs::rename(&partial, path)
 }
 
-fn hold_github(path: &Path) -> std::io::Result<std::fs::File> {
+pub(crate) fn hold_github(path: &Path) -> std::io::Result<std::fs::File> {
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir)?;
     }
@@ -246,9 +254,9 @@ fn hold_github(path: &Path) -> std::io::Result<std::fs::File> {
 
 #[expect(
     clippy::disallowed_methods,
-    reason = "a gh call is made by a lane, a probe and a session's server alike, and none hands it a clock, so the wait GitHub asks for is measured here"
+    reason = "a lane, a probe and a session's server share GitHub waits and listings without handing gh a clock"
 )]
-fn now() -> Timestamp {
+pub(crate) fn now() -> Timestamp {
     Timestamp::now()
 }
 
