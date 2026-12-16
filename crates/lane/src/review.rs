@@ -86,6 +86,7 @@ struct ReviewRecord {
 pub const REVIEW_FOOTER: &str = "
 
 ---
+Avoid running `gh` in the shell. It bypasses the wait every factory shares when GitHub limits calls.
 You are reviewing this work, not changing it: you cannot edit files, and a change you make anyway is undone and the review counts for nothing. When you have read the change, end the review by running exactly one of these commands, then stop:
 - `{submit} --outcome pass --report \"<what you checked>\"` if the work is right as it is.
 - `{submit} --outcome fix --report \"<each finding: where, what is wrong, and why>\"` if it needs changes before it lands.

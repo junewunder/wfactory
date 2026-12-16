@@ -85,11 +85,16 @@ impl Cx<'_> {
             });
         }
         let record: GatherRecord = self.step("gather", &GatherInput { name }, |cx, _| {
+            let refusals = crate::github::Refusals::during_gather();
             let record = match gather(workspace) {
                 Ok(content) => GatherRecord::Content { content },
-                Err(why) => GatherRecord::Failed {
-                    why: why.to_string(),
-                },
+                Err(why) => {
+                    let why = why.to_string();
+                    if let Some(refusal) = refusals.in_error(&why) {
+                        return Err(Error::from(refusal).into());
+                    }
+                    GatherRecord::Failed { why }
+                }
             };
             cx.log_gathered(name, &record);
             Ok(record)

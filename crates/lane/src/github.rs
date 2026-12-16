@@ -1,5 +1,6 @@
+use std::cell::RefCell;
 use std::collections::BTreeMap;
-use std::io::Write;
+use std::io::{BufRead, BufReader, Write};
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::str::FromStr;
@@ -347,60 +348,196 @@ fn said<T>(changed: Result<T, Illegal>) -> Option<T> {
         .ok()
 }
 
+thread_local! {
+    static GATHER_REFUSALS: RefCell<Option<Vec<ToolError>>> = const { RefCell::new(None) };
+}
+
+pub(crate) struct Refusals(Option<Vec<ToolError>>);
+
+impl Refusals {
+    pub(crate) fn during_gather() -> Self {
+        Self(GATHER_REFUSALS.replace(Some(Vec::new())))
+    }
+
+    pub(crate) fn in_error(&self, why: &str) -> Option<ToolError> {
+        GATHER_REFUSALS
+            .take()?
+            .into_iter()
+            .find(|error| why.contains(&error.to_string()))
+    }
+}
+
+impl Drop for Refusals {
+    fn drop(&mut self) {
+        GATHER_REFUSALS.replace(self.0.take());
+    }
+}
+
 fn rate_limited(gh: &Gh, dir: &Path, args: &[&str], refused: &Refused) -> ToolError {
-    ToolError::RateLimited {
+    let error = || ToolError::RateLimited {
         program: gh.program.display().to_string(),
         args: args.join(" "),
         dir: dir.to_path_buf(),
         until: refused.until,
         why: refused.why.clone(),
+    };
+    GATHER_REFUSALS.with_borrow_mut(|refusals| {
+        if let Some(errors) = refusals {
+            errors.push(error());
+        }
+    });
+    error()
+}
+
+fn wait_before(
+    gh: &Gh,
+    dir: &Path,
+    args: &[&str],
+    own: &GithubCalls,
+    waited: &mut Duration,
+) -> Result<(), ToolError> {
+    while let Some(refused) = gh.backoff.known(own).backing_off(now()) {
+        if !gh.backoff.waits_out(refused, waited, args) {
+            return Err(rate_limited(gh, dir, args, refused));
+        }
     }
+    Ok(())
+}
+
+fn record(
+    gh: &Gh,
+    dir: &Path,
+    args: &[&str],
+    own: &mut GithubCalls,
+    began: Timestamp,
+    refusal: Option<String>,
+    stderr: Option<&str>,
+) -> Option<Refused> {
+    let backoff = &gh.backoff;
+    let Some(why) = refusal else {
+        if backoff.known(own).state == State::BackingOff {
+            backoff.change(own, |calls| calls.answered(began));
+        }
+        return None;
+    };
+    let at = now();
+    backoff.change(own, |calls| {
+        calls.refused(backoff, &why, at, || {
+            let rate_limit = match gh.ran_once(dir, &["api", "rate_limit"]) {
+                Ok(shown) if shown.code == Some(0) => shown.stdout.trim().to_owned(),
+                Ok(shown) => shown.stderr.trim().to_owned(),
+                Err(error) => error.to_string(),
+            };
+            tracing::warn!(
+                name: "gh.rate_limited",
+                args = args.join(" "),
+                stderr = stderr.unwrap_or(&why),
+                rate_limit,
+                "gh.rate_limited"
+            );
+            spent_until(&rate_limit, at)
+        })
+    })
 }
 
 pub(crate) fn ran(gh: &Gh, dir: &Path, args: &[&str]) -> Result<Ran, ToolError> {
-    let backoff = &gh.backoff;
     let mut own = GithubCalls::default();
     let mut waited = Duration::ZERO;
     loop {
-        if let Some(refused) = backoff.known(&own).backing_off(now()) {
-            if !backoff.waits_out(refused, &mut waited, args) {
-                return Err(rate_limited(gh, dir, args, refused));
-            }
-            continue;
-        }
+        wait_before(gh, dir, args, &own, &mut waited)?;
         let began = now();
         let ran = gh.ran_once(dir, args)?;
-        let Some(why) = refused_for_rate_limit(&ran) else {
-            if backoff.known(&own).state == State::BackingOff {
-                backoff.change(&mut own, |calls| calls.answered(began));
-            }
+        let Some(refused) = record(
+            gh,
+            dir,
+            args,
+            &mut own,
+            began,
+            refused_for_rate_limit(&ran),
+            Some(&ran.stderr),
+        ) else {
             return Ok(ran);
         };
-        let at = now();
-        let refused = backoff.change(&mut own, |calls| {
-            calls.refused(backoff, &why, at, || {
-                let rate_limit = match gh.ran_once(dir, &["api", "rate_limit"]) {
-                    Ok(shown) if shown.code == Some(0) => shown.stdout.trim().to_owned(),
-                    Ok(shown) => shown.stderr.trim().to_owned(),
-                    Err(error) => error.to_string(),
-                };
-                tracing::warn!(
-                    name: "gh.rate_limited",
-                    args = args.join(" "),
-                    stderr = ran.stderr,
-                    rate_limit,
-                    "gh.rate_limited"
-                );
-                spent_until(&rate_limit, at)
-            })
-        });
-        let Some(refused) = refused else {
-            return Ok(ran);
-        };
-        if !backoff.waits_out(&refused, &mut waited, args) {
+        if !gh.backoff.waits_out(&refused, &mut waited, args) {
             return Err(rate_limited(gh, dir, args, &refused));
         }
     }
+}
+
+impl Gh {
+    pub(crate) fn for_job(&self, run: &crate::Run) -> Option<Gh> {
+        let path = Path::new(run.command.first()?);
+        if path != self.program && path.file_name()? != "gh" && !crate::issues::is_issue_step(run) {
+            return None;
+        }
+        Some(Gh {
+            program: path.to_owned(),
+            ..self.clone()
+        })
+    }
+
+    pub(crate) fn before_job(
+        &self,
+        request: &jobs::Request,
+        waited: &mut Duration,
+    ) -> Result<(), ToolError> {
+        let args: Vec<_> = request.command.iter().skip(1).map(String::as_str).collect();
+        wait_before(self, &request.dir, &args, &GithubCalls::default(), waited)
+    }
+
+    pub(crate) fn job_ended(&self, job: &jobs::Job) -> Result<(), crate::Error> {
+        let Some(jobs::Ended::Exited { code }) = job.ending.as_ref().map(|ending| &ending.ended)
+        else {
+            return Ok(());
+        };
+        let dir = &job.spec.dir;
+        let args: Vec<_> = job
+            .spec
+            .command
+            .iter()
+            .skip(1)
+            .map(String::as_str)
+            .collect();
+        if let Some(refused) = record(
+            self,
+            dir,
+            &args,
+            &mut GithubCalls::default(),
+            job.launched_at,
+            job_refusal(*code, &job.spec.output)?,
+            None,
+        ) {
+            return Err(rate_limited(self, dir, &args, &refused).into());
+        }
+        Ok(())
+    }
+}
+
+fn job_refusal(code: i32, output: &Path) -> Result<Option<String>, crate::Error> {
+    if code == 0 {
+        return Ok(None);
+    }
+    let io = |source| crate::Error::Io {
+        what: "read",
+        path: output.to_owned(),
+        source,
+    };
+    let file = match std::fs::File::open(output) {
+        Ok(file) => file,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(io(error)),
+    };
+    for line in BufReader::new(file).split(b'\n') {
+        let ran = Ran {
+            code: Some(code),
+            stdout: String::new(),
+            stderr: String::from_utf8_lossy(&line.map_err(io)?).into_owned(),
+        };
+        if let Some(why) = refused_for_rate_limit(&ran) {
+            return Ok(Some(why));
+        }
+    }
+    Ok(None)
 }
 
 #[cfg(test)]
