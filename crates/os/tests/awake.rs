@@ -1,16 +1,23 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
+use std::io::Write;
 use std::process::Command;
 use std::time::{Duration, Instant};
+
+const WHAT: &str = "sleep:idle:handle-lid-switch";
 
 fn held_for(why: &str) -> bool {
     let listed = Command::new("systemd-inhibit")
         .args(["--list", "--no-pager", "--no-legend"])
         .output()
         .unwrap();
+    assert!(
+        listed.status.success(),
+        "cannot list inhibitors: {listed:?}"
+    );
     String::from_utf8_lossy(&listed.stdout)
         .lines()
-        .any(|line| line.contains(why) && line.contains(os::AWAKE_WHAT))
+        .any(|line| line.contains(why) && line.contains(WHAT) && line.trim_end().ends_with("block"))
 }
 
 #[expect(
@@ -28,11 +35,45 @@ fn becomes(want: bool, why: &str) -> bool {
     false
 }
 
+fn check_refusal(why: &str, error: std::io::Error) {
+    let probe = Command::new("systemd-inhibit")
+        .env("LC_ALL", "C")
+        .env("SYSTEMD_LOG_LEVEL", "err")
+        .env("SYSTEMD_LOG_TARGET", "console")
+        .args([
+            "--no-ask-password",
+            &format!("--what={WHAT}"),
+            "--who=wfactory",
+            &format!("--why={why}"),
+            "--mode=block",
+            "true",
+        ])
+        .output()
+        .unwrap();
+    let reason = String::from_utf8_lossy(&probe.stderr);
+    assert!(
+        !probe.status.success()
+            && reason.starts_with("Failed to inhibit: Access denied")
+            && error.to_string().contains(reason.trim()),
+        "wf must take the inhibitor or report the login manager's refusal: {error}, probe: {probe:?}"
+    );
+    assert!(!held_for(why), "unexpected inhibitor for {why}");
+    let notice = format!(
+        "Checked refusal only. Sleep and lid protection until drop was not tested: {error}\n"
+    );
+    std::io::stderr().write_all(notice.as_bytes()).unwrap();
+}
+
 #[test]
 fn staying_awake_holds_off_sleep_and_the_lid_until_it_is_dropped() {
-    let why = format!("wf test {}", std::process::id());
-    let awake = os::stay_awake(&why);
-    assert!(awake.holds());
+    let why = format!("wf test {} awake", std::process::id());
+    let awake = match os::stay_awake(&why) {
+        Ok(awake) => awake,
+        Err(error) => {
+            check_refusal(&why, error);
+            return;
+        }
+    };
     assert!(becomes(true, &why), "no inhibitor for {why}");
     drop(awake);
     assert!(
