@@ -99,35 +99,43 @@ impl Ran {
 impl Cx<'_> {
     pub fn run(&mut self, workspace: &Workspace, run: Run) -> Result<Ran, Stop> {
         self.step("run", &run, |cx, in_flight| {
-            let github = crate::github::GhJob::of(&cx.settings.gh, &workspace.path, &run);
-            let job = match cx.found_by_tag(in_flight.seq)? {
-                Some(job) => job,
-                None => {
-                    if let Some(gh) = &github {
-                        gh.before_launch().map_err(Error::from)?;
-                    }
-                    cx.launch(
-                        in_flight.seq,
-                        Launch {
-                            sandbox: None,
-                            command: run.command.clone(),
-                            dir: &workspace.path,
-                            env: cx.whose_job(),
-                            memory_max: run.memory_max,
-                            memory_needed: run.memory_needed,
-                            slots: run.slots.clone(),
-                        },
-                    )?
-                }
-            };
+            let github = cx.settings.gh.for_job(&run);
+            let job = cx.run_job(in_flight.seq, workspace, &run, None, github.as_ref())?;
             let waited = cx.wait(job.id, run.time_limit, None)?;
             let ran = ran_of(&run, &waited);
             cx.log_ran(&ran);
             if let Some(gh) = github {
-                gh.ended(job.launched_at, &ran)?;
+                gh.job_ended(&waited.job)?;
             }
             Ok(ran)
         })
+    }
+
+    pub(crate) fn run_job(
+        &mut self,
+        seq: u32,
+        workspace: &Workspace,
+        run: &Run,
+        time_limit: Option<SignedDuration>,
+        github: Option<&crate::Gh>,
+    ) -> Result<jobs::Job, Stop> {
+        if let Some(job) = self.found_by_tag(seq)? {
+            return Ok(job);
+        }
+        self.launch_within(
+            seq,
+            Launch {
+                sandbox: None,
+                command: run.command.clone(),
+                dir: &workspace.path,
+                env: self.whose_job(),
+                memory_max: run.memory_max,
+                memory_needed: run.memory_needed,
+                slots: run.slots.clone(),
+            },
+            time_limit,
+            github,
+        )
     }
 
     fn log_ran(&self, ran: &Ran) {

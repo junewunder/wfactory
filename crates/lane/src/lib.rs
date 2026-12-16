@@ -427,6 +427,7 @@ pub struct Cx<'a> {
     fence: Fence,
     suspended: Option<String>,
     handed_back: Option<crate::journal::HandedBack>,
+    started_gh: BTreeMap<jobs::JobId, Gh>,
 }
 
 impl<'a> Cx<'a> {
@@ -451,6 +452,7 @@ impl<'a> Cx<'a> {
             fence: Fence::Claim,
             suspended: None,
             handed_back: None,
+            started_gh: BTreeMap::new(),
         }
     }
 
@@ -475,6 +477,7 @@ impl<'a> Cx<'a> {
             fence: Fence::Candidate(entry.candidate),
             suspended: None,
             handed_back: None,
+            started_gh: BTreeMap::new(),
         }
     }
 

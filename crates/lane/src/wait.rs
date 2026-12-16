@@ -152,7 +152,7 @@ impl Cx<'_> {
     }
 
     pub(crate) fn launch(&mut self, seq: u32, launch: Launch<'_>) -> Result<Job, Stop> {
-        self.launch_within(seq, launch, None)
+        self.launch_within(seq, launch, None, None)
     }
 
     pub(crate) fn launch_within(
@@ -160,6 +160,7 @@ impl Cx<'_> {
         seq: u32,
         launch: Launch<'_>,
         time_limit: Option<SignedDuration>,
+        github: Option<&crate::Gh>,
     ) -> Result<Job, Stop> {
         let output_dir = self.state_dir.join(JOBS_DIR);
         std::fs::create_dir_all(&output_dir).map_err(|source| Error::Io {
@@ -184,7 +185,14 @@ impl Cx<'_> {
         };
         let mut wait = WaitForRoom::new();
         let mut row: Option<LaneWaitId> = None;
+        let mut waited = std::time::Duration::ZERO;
         let launched = loop {
+            if let Some(gh) = github
+                && let Err(error) = gh.before_job(&request, &mut waited)
+            {
+                wait.leave(&error.to_string(), self.clock.now());
+                break Err(Error::from(error).into());
+            }
             let now = self.clock.now();
             let policy = self.policy();
             match Jobs::new(self.store, self.os)
