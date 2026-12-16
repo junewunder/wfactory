@@ -282,9 +282,13 @@ fn remote_tip(harness: &Harness, branch: &str) -> Option<String> {
 
 fn in_history(harness: &Harness, commit: &str, tip: &str) -> bool {
     support::git(&harness.root, &["fetch", "-q", "origin"]);
+    is_ancestor(&harness.root, commit, tip)
+}
+
+fn is_ancestor(repo: &Path, commit: &str, tip: &str) -> bool {
     let ran = std::process::Command::new("git")
         .args(["merge-base", "--is-ancestor", commit, tip])
-        .current_dir(&harness.root)
+        .current_dir(repo)
         .output()
         .unwrap();
     assert!(matches!(ran.status.code(), Some(0 | 1)), "{ran:?}");
@@ -621,6 +625,7 @@ fn a_branch_whose_pull_request_was_closed_is_taken_over_by_exactly_one_of_two_ta
     let harness = Harness::new();
     let fake = FakeGh::new(&harness);
     let gh = fake.gh();
+    let before_claim = Machine::another(&harness, "before-claim");
     let first_holder = Machine::another(&harness, "first-holder");
     fake.now(harness.clock.now() + SignedDuration::from_secs(20));
     first_holder
@@ -631,10 +636,7 @@ fn a_branch_whose_pull_request_was_closed_is_taken_over_by_exactly_one_of_two_ta
     fake.run(&["pr", "close", "1"]);
     harness.clock.advance(SignedDuration::from_mins(1));
     fake.now(harness.clock.now() + SignedDuration::from_secs(20));
-    let machines = [
-        Machine::first(&harness),
-        Machine::another(&harness, "second"),
-    ];
+    let machines = [before_claim, Machine::another(&harness, "after-claim")];
     let now = harness.clock.now();
     let barrier = Arc::new(Barrier::new(2));
     let took: Vec<Result<Option<Claim>, String>> = std::thread::scope(|scope| {
@@ -671,7 +673,7 @@ fn a_branch_whose_pull_request_was_closed_is_taken_over_by_exactly_one_of_two_ta
     let tip = remote_tip(&harness, &issue_branch(8)).unwrap();
     assert_eq!(tip, fence.claim);
     assert!(
-        !in_history(&harness, &old_tip, &tip),
+        !is_ancestor(&harness.origin, &old_tip, &tip),
         "the takeover replaced the closed branch"
     );
     assert_eq!(fake.on_branch(&issue_branch(8)), vec![1, 2]);

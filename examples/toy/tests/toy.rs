@@ -1073,6 +1073,11 @@ fn a_unit_waiting_on_a_question_lets_its_lane_work_others_and_finishes_once_answ
         ["waiting", "done", "done"],
         "the other units landed while the first waited"
     );
+    toy.json(&["schedule", "run", toy::FILE_UNWRITTEN]);
+    toy.lane();
+    let measurement = toy.json(&["tracker", "show", "4"]);
+    assert_eq!(measurement["unit"]["kind"], toy::MEASURING, "{measurement}");
+    assert_eq!(measurement["unit"]["state"], "done", "{measurement}");
     toy.json(&["tracker", "answer", "go-ahead", "--note", "yes, go"]);
     toy.lane();
     let mut transitions: Vec<(i64, i64, String, String)> = Vec::new();
