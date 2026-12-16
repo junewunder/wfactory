@@ -2,9 +2,9 @@ use std::process::ExitCode;
 
 use wf::{
     Ask, Build, Candidate, Check, ClaudeCode, Cx, Factory, Findings, Judged, Keeps, Keyed,
-    MayChange, NewUnit, On, Outcome, PreviousRefusal, QuestionRef, Refusal, ReviewAsk, Reviewed,
-    Run, RunCheck, Said, Scope, Script, SignedDuration, Standing, Stands, Stop, Unit, Verdict,
-    Wait, Workspace,
+    MayChange, NewUnit, On, Outcome, PreviousRefusal, QuestionRef, Rebase, Refusal, ReviewAsk,
+    Reviewed, Run, RunCheck, Said, Scope, Script, SignedDuration, Standing, Stands, Stop, Unit,
+    Verdict, Wait, Workspace,
 };
 
 fn main() -> ExitCode {
@@ -232,7 +232,7 @@ fn solve_behind(
             ..check("written tests", "")
         })]
     };
-    let workspace = cx.workspace()?;
+    let mut workspace = cx.workspace()?;
     let inputs = cx.gather(&workspace, "inputs.md", |workspace| {
         toy::inputs_for(name, &workspace.path)
     })?;
@@ -321,7 +321,7 @@ fn solve_behind(
                 if shared.is_empty() {
                     feedback = failed(&findings);
                 } else {
-                    match shared_change_landed(cx, name, &candidate, &shared)? {
+                    match shared_change_landed(cx, &mut workspace, name, &candidate, &shared)? {
                         Ok(landed) => feedback = landed,
                         Err(outcome) => return Ok(outcome),
                     }
@@ -451,6 +451,7 @@ fn shared_part(
 
 fn shared_change_landed(
     cx: &mut Cx<'_>,
+    workspace: &mut Workspace,
     name: &str,
     candidate: &Candidate,
     files: &[String],
@@ -481,10 +482,21 @@ fn shared_change_landed(
         _ => None,
     });
     Ok(match landed {
-        Some(commit) => Ok(format!(
-            "\n\nThis unit may change only src/toy/{name}.py, so its change to shared code became a unit of the shared scope. {} as {commit}. Bring this tree up to date with `git fetch -q origin && git rebase -q origin/main`, which leaves only your own change, and go on from there.",
-            toy::LANDED_ON_THE_TIP
-        )),
+        Some(commit) => match cx.rebase_onto_tip(workspace)? {
+            Rebase::Onto { head, onto } => {
+                workspace.head = head;
+                workspace.base = onto;
+                Ok(format!(
+                    "\n\nThis unit may change only src/toy/{name}.py. {} as {commit}. The work tree now includes it. Continue from there.",
+                    toy::LANDED_ON_THE_TIP
+                ))
+            }
+            Rebase::Conflict { onto } => Err(Outcome::Needs {
+                question: format!(
+                    "The work on {name} conflicts with {onto} after the shared change landed as {commit}. How should they be combined?"
+                ),
+            }),
+        },
         None => Err(Outcome::Needs {
             question: format!(
                 "the shared change {name} needs did not land: {}",

@@ -149,3 +149,27 @@ fn a_units_ending_is_heard_once_whether_it_came_before_or_while_the_session_aske
         None
     );
 }
+
+#[test]
+fn a_lane_picking_up_an_owners_unit_after_a_rebase_starts_at_the_rebased_commit() {
+    let harness = Harness::new();
+    let claim = harness.take(add(&harness));
+    let mut store = harness.store();
+    let rebased = {
+        let mut setup = harness.setup(&mut store, &harness.worker);
+        setup.taken_by = Some(harness.owners_session());
+        let mut cx = lane::Cx::new(&mut setup, &claim);
+        let workspace = cx.workspace().unwrap();
+        support::push_elsewhere(&harness.origin, "shared.txt", "shared");
+        cx.rebase_onto_tip(&workspace).unwrap()
+    };
+    let mut setup = harness.setup(&mut store, &harness.worker);
+    let mut cx = lane::Cx::new(&mut setup, &claim);
+    let workspace = cx.workspace().unwrap();
+    assert_eq!(cx.rebase_onto_tip(&workspace).unwrap(), rebased);
+    assert_eq!(
+        git(&workspace.path, &["rev-parse", "HEAD"]),
+        support::remote_head(&harness),
+        "rebuild the lane's tree from the latest rebase or session"
+    );
+}
