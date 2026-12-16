@@ -1,0 +1,6 @@
+stateDiagram-v2
+    [*] --> clear
+    clear --> pending: failed
+    pending --> pending: failed
+    pending --> clear: closed
+    pending --> clear: no_longer_needed

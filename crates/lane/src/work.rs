@@ -236,6 +236,7 @@ fn being_landed(units: &[Unit], unit: UnitId, attempt: u32) -> bool {
 
 pub fn tidy(setup: &mut Setup<'_>) -> Result<Tidied, Error> {
     let now = setup.clock.now();
+    crate::draft_close::tidy(setup, now)?;
     let units = Tracker::new(setup.store).list(None)?;
     let mut tidied = Tidied::default();
     let listed = Jobs::new(setup.store, setup.os).list(None)?;
@@ -1171,7 +1172,7 @@ pub fn hold_lander(
     })
 }
 
-fn hold(state_dir: &Path, under: &str, holder: &str) -> Result<NameGuard, Error> {
+pub(crate) fn hold(state_dir: &Path, under: &str, holder: &str) -> Result<NameGuard, Error> {
     let dir = state_dir.join(under);
     std::fs::create_dir_all(&dir).map_err(|source| Error::Io {
         what: "create",

@@ -164,6 +164,7 @@ case "$command" in
     rm -rf "$work"
     ;;
 "pr close")
+    if [ -f "$S/refuse_close" ]; then cat "$S/refuse_close" >&2; exit 1; fi
     echo CLOSED > "$S/pr/$(number_of "$1")/state"
     ;;
 "run view")

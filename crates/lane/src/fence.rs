@@ -354,8 +354,13 @@ impl Drafts {
             tree: None,
             now,
         };
-        let closed = site.close_pull_request(&fence_key(&fence), &fence, why)?;
-        Ok(fence.pull_request.filter(|_| closed))
+        match site.close_pull_request(&fence_key(&fence), &fence, why) {
+            Ok(closed) => Ok(fence.pull_request.filter(|_| closed)),
+            Err(error) => {
+                crate::draft_close::failed(store, &fence, why, now)?;
+                Err(error)
+            }
+        }
     }
 }
 
@@ -461,6 +466,7 @@ enum PullState {
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct ClosedListed {
+    number: i64,
     created_at: String,
 }
 
@@ -666,19 +672,23 @@ impl Site<'_> {
         Ok(self.git.run(self.dir(), &["rev-parse", &tracking])?)
     }
 
-    fn claimed_at(&self, key: &str, tip: &str) -> Result<Timestamp, Error> {
+    fn claim_or_tip(&self, key: &str, tip: &str) -> Result<ClaimSeen, Error> {
         if let Some(seen) = newest_claim(&self.git, self.dir(), key, tip)? {
-            return Ok(seen.at);
+            return Ok(seen);
         }
         let seconds = self
             .git
             .run(self.dir(), &["log", "-1", "--format=%ct", tip])?;
-        Ok(seconds
+        let at = seconds
             .trim()
             .parse()
             .ok()
             .and_then(|seconds| Timestamp::from_second(seconds).ok())
-            .unwrap_or(Timestamp::UNIX_EPOCH))
+            .unwrap_or(Timestamp::UNIX_EPOCH);
+        Ok(ClaimSeen {
+            commit: tip.to_owned(),
+            at,
+        })
     }
 
     pub(crate) fn remote_tip_fetched(&self, branch: &str) -> Result<Option<String>, Error> {
@@ -698,6 +708,7 @@ impl Site<'_> {
 
     pub(crate) fn branch_held_elsewhere(
         &self,
+        store: &Store,
         key: &str,
         branch: &str,
         ours: &Ours,
@@ -727,14 +738,19 @@ impl Site<'_> {
         }
         if let Some(seen) = newest {
             let age = self.now.duration_since(seen.at);
-            if age < YOUNG_CLAIM && !self.had_its_pull_request(branch, seen.at)? {
+            if age < YOUNG_CLAIM && !self.had_its_pull_request(store, branch, &seen)? {
                 return Ok(Some(young_claim(key, branch, age)));
             }
         }
         Ok(None)
     }
 
-    fn had_its_pull_request(&self, branch: &str, claimed_at: Timestamp) -> Result<bool, Error> {
+    fn had_its_pull_request(
+        &self,
+        store: &Store,
+        branch: &str,
+        seen: &ClaimSeen,
+    ) -> Result<bool, Error> {
         let asked = format!("pr list --head {branch} --state closed");
         let shown = self.gh.run(
             &self.repo.root,
@@ -756,7 +772,15 @@ impl Site<'_> {
                 .created_at
                 .parse::<Timestamp>()
                 .map_err(|error| gh_answer(&asked, &shown, error))?;
-            if opened > claimed_at {
+            if opened > seen.at
+                || store.sql()?.query_row(
+                    "SELECT EXISTS (SELECT 1 FROM fence JOIN unit ON unit.id = fence.unit
+                     JOIN branch ON branch.unit = fence.unit WHERE unit.state = 'dropped'
+                     AND branch.name = ?1 AND fence.claim = ?2 AND fence.pull_request = ?3)",
+                    rusqlite::params![branch, seen.commit, listed.number],
+                    |row| row.get::<_, bool>(0),
+                )?
+            {
                 return Ok(true);
             }
         }
@@ -830,9 +854,9 @@ impl Site<'_> {
                     ),
                 });
             }
-            let claimed_at = self.claimed_at(key, &tip)?;
-            let age = self.now.duration_since(claimed_at);
-            if age < YOUNG_CLAIM && !self.had_its_pull_request(branch, claimed_at)? {
+            let seen = self.claim_or_tip(key, &tip)?;
+            let age = self.now.duration_since(seen.at);
+            if age < YOUNG_CLAIM && !self.had_its_pull_request(store, branch, &seen)? {
                 return Ok(Held::Lost {
                     why: young_claim(key, branch, age),
                 });

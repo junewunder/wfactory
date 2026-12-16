@@ -82,7 +82,7 @@ impl Tracker<'_> {
 
 macro_rules! needs_met {
     () => {
-        "state = 'queued' AND id NOT IN (SELECT unit FROM unmet_need) AND id NOT IN (SELECT unit FROM need WHERE after > :now)"
+        "state = 'queued' AND id NOT IN (SELECT unit FROM unmet_need) AND id NOT IN (SELECT unit FROM need WHERE after > :now) AND id NOT IN (SELECT unit FROM draft_close)"
     };
 }
 

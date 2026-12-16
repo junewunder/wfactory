@@ -1,5 +1,6 @@
 #![deny(clippy::print_stdout, clippy::print_stderr)]
 
+pub mod draft_close;
 pub mod entry;
 pub mod github;
 pub mod job;
@@ -82,6 +83,7 @@ pub fn diagrams() -> Vec<(&'static str, String)> {
         (landing::State::NAME, mermaid::<landing::State>()),
         (room_wait::State::NAME, mermaid::<room_wait::State>()),
         (github::State::NAME, mermaid::<github::State>()),
+        (draft_close::State::NAME, mermaid::<draft_close::State>()),
     ]
 }
 
@@ -91,7 +93,8 @@ mod tests {
     use std::str::FromStr;
 
     use super::{
-        Illegal, Machine, diagrams, entry, github, job, landing, mermaid, room_wait, step, unit,
+        Illegal, Machine, diagrams, draft_close, entry, github, job, landing, mermaid, room_wait,
+        step, unit,
     };
 
     fn assert_the_table_is_sound<M: Machine + FromStr>() {
@@ -137,6 +140,7 @@ mod tests {
         assert_the_table_is_sound::<landing::State>();
         assert_the_table_is_sound::<room_wait::State>();
         assert_the_table_is_sound::<github::State>();
+        assert_the_table_is_sound::<draft_close::State>();
     }
 
     #[test]
@@ -204,7 +208,8 @@ mod tests {
                 entry::State::NAME,
                 landing::State::NAME,
                 room_wait::State::NAME,
-                github::State::NAME
+                github::State::NAME,
+                draft_close::State::NAME
             ]
         );
     }

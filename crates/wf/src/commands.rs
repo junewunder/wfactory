@@ -1036,7 +1036,9 @@ fn draft_after_drop(
         Ok(None) => None,
         Err(error) => Some(DraftAfterDrop::LeftOpen {
             url: recorded.url,
-            why: format!("closing it failed ({error}): close it by hand to let the issue go"),
+            why: format!(
+                "closing it failed ({error}). A lane or lander retries it. You can also close it by hand to let the issue go."
+            ),
         }),
     })
 }

@@ -2987,3 +2987,209 @@ fn lanes_share_the_five_minute_wait_for_a_queued_issue_with_a_draft_on_the_same_
         "check afresh for the owner"
     );
 }
+
+fn tidy_drafts(harness: &Harness, gh: &Gh) {
+    let mut store = harness.store();
+    let mut setup = harness.setup(&mut store, &harness.worker);
+    setup.settings.gh = gh.clone();
+    lane::tidy(&mut setup).unwrap();
+}
+
+#[test]
+fn a_refused_close_survives_setting_aside_and_waits_out_the_shared_rate_limit() {
+    let harness = Harness::new();
+    let fake = FakeGh::new(&harness);
+    let machine = Machine::first(&harness);
+    let gh = fake.shared();
+    std::fs::write(fake.state.join("refuse_close"), "API rate limit exceeded").unwrap();
+    let programs = Programs::new().with(ISSUE_KIND, sets_aside);
+    machine.work(&harness, &gh, &[50], &programs, Mode::Once);
+    let unit = machine.unit_under(50).unwrap();
+    assert_eq!(unit.state, State::Parked);
+    assert_eq!(fake.pr_file(1, "state"), "OPEN");
+    assert!(
+        tracker::fence_of(machine.store().sql().unwrap(), unit.id)
+            .unwrap()
+            .unwrap()
+            .pull_request
+            .is_none()
+    );
+    let calls = fake.called("");
+    std::fs::remove_file(fake.state.join("refuse_close")).unwrap();
+    tidy_drafts(&harness, &gh);
+    assert_eq!(fake.called(""), calls, "wait while the machine backs off");
+    std::fs::remove_file(fake.state.join("github.json")).unwrap();
+    tidy_drafts(&harness, &gh);
+    assert_eq!(
+        fake.pr_file(1, "state"),
+        "CLOSED",
+        "keep the draft number when setting the unit aside"
+    );
+    let calls = fake.called("");
+    tidy_drafts(&harness, &gh);
+    assert_eq!(fake.called(""), calls, "forget a close once it succeeded");
+}
+
+#[test]
+fn a_refused_close_after_finishing_is_retried_until_github_answers() {
+    let harness = Harness::new();
+    let fake = FakeGh::new(&harness);
+    let machine = Machine::first(&harness);
+    std::fs::write(fake.state.join("refuse_close"), "unavailable").unwrap();
+    machine.work(&harness, &fake.gh(), &[51], &just_works(), Mode::Once);
+    assert_eq!(machine.unit_under(51).unwrap().state, State::Done);
+    tidy_drafts(&harness, &fake.gh());
+    assert_eq!(fake.called("pr close 1"), 2, "retry a failed close in tidy");
+    std::fs::remove_file(fake.state.join("refuse_close")).unwrap();
+    harness.clock.advance(SignedDuration::from_mins(2));
+    tidy_drafts(&harness, &fake.gh());
+    assert_eq!(fake.pr_file(1, "state"), "CLOSED");
+    assert_eq!(fake.called("pr close 1"), 3);
+}
+
+fn dropped_with_open_draft(harness: &Harness, fake: &FakeGh) -> Machine {
+    let machine = Machine::first(harness);
+    let now = harness.clock.now();
+    let claim = machine.take(&fake.gh(), 52, now, None).unwrap().unwrap();
+    let mut store = machine.store();
+    let mut tracker = Tracker::new(&mut store);
+    tracker
+        .release(claim.unit.id, claim.attempt, "handed back", now)
+        .unwrap();
+    tracker.drop_unit(claim.unit.id, "not wanted", now).unwrap();
+    let drafts = lane::Drafts {
+        gh: fake.gh(),
+        repo: machine.repo(),
+        git_limit: DEFAULT_GIT_LIMIT,
+    };
+    std::fs::write(fake.state.join("refuse_close"), "unavailable").unwrap();
+    drafts
+        .close(&store, claim.unit.id, "the owner dropped it", now)
+        .unwrap_err();
+    machine
+}
+
+#[test]
+fn a_refused_close_after_drop_is_our_own_to_finish_on_the_next_take() {
+    let harness = Harness::new();
+    let fake = FakeGh::new(&harness);
+    let machine = dropped_with_open_draft(&harness, &fake);
+    std::fs::remove_file(fake.state.join("refuse_close")).unwrap();
+    let next = machine.take(&fake.gh(), 52, harness.clock.now(), None);
+    assert!(
+        matches!(next, Ok(Some(_))),
+        "close our old draft before checking who holds the issue: {next:?}"
+    );
+    assert_eq!(fake.pr_file(1, "state"), "CLOSED");
+    assert_eq!(fake.pr_file(2, "state"), "OPEN");
+    tidy_drafts(&harness, &fake.gh());
+    assert_eq!(fake.pr_file(2, "state"), "OPEN");
+}
+
+#[test]
+fn a_refused_close_never_closes_a_draft_after_another_claim_took_over() {
+    let harness = Harness::new();
+    let fake = FakeGh::new(&harness);
+    let machine = dropped_with_open_draft(&harness, &fake);
+    std::fs::remove_file(fake.state.join("refuse_close")).unwrap();
+    let branch = issue_branch(52);
+    let old = remote_tip(&harness, &branch).unwrap();
+    let above = claim_commit(&machine.root, 52, &old, harness.clock.now());
+    support::git(
+        &machine.root,
+        &[
+            "push",
+            "-q",
+            "origin",
+            &format!("{above}:refs/heads/{branch}"),
+        ],
+    );
+    tidy_drafts(&harness, &fake.gh());
+    assert_eq!(fake.pr_file(1, "state"), "OPEN", "respect the newer claim");
+    let refused = machine
+        .take(&fake.gh(), 52, harness.clock.now(), None)
+        .unwrap_err()
+        .to_string();
+    assert!(refused.contains("pull request #1"), "{refused}");
+    fake.run(&["pr", "close", "1"]);
+    let refused = machine
+        .take(&fake.gh(), 52, harness.clock.now(), None)
+        .unwrap_err()
+        .to_string();
+    assert!(
+        refused.contains("has no pull request yet"),
+        "a closed draft from the same second belongs to the old claim only: {refused}"
+    );
+}
+
+#[test]
+fn a_refused_close_keeps_an_unparked_unit_from_adopting_the_draft_being_closed() {
+    let harness = Harness::new();
+    let fake = FakeGh::new(&harness);
+    let machine = Machine::first(&harness);
+    let now = harness.clock.now();
+    std::fs::write(fake.state.join("refuse_close"), "unavailable").unwrap();
+    let programs = Programs::new().with(ISSUE_KIND, sets_aside);
+    machine.work(&harness, &fake.gh(), &[53], &programs, Mode::Once);
+    let id = machine.unit_under(53).unwrap().id;
+    let mut store = machine.store();
+    let mut tracker = Tracker::new(&mut store);
+    let refused = tracker
+        .take_unit(id, "owner", TTL, now)
+        .unwrap()
+        .unwrap_err();
+    assert!(
+        matches!(refused, tracker::NotTaken::ClosingDraft { .. }),
+        "{refused}"
+    );
+    tracker.unpark(id, "try again", now).unwrap();
+    assert!(
+        tracker.claim("lane", TTL, now).unwrap().is_err(),
+        "wait for the previous draft to close"
+    );
+    std::fs::remove_file(fake.state.join("refuse_close")).unwrap();
+    tidy_drafts(&harness, &fake.gh());
+    let next = machine.take(&fake.gh(), 53, now, None).unwrap().unwrap();
+    assert_eq!(next.unit.id, id);
+    assert_eq!(fake.pr_file(1, "state"), "CLOSED");
+    assert_eq!(fake.pr_file(2, "state"), "OPEN");
+}
+
+#[test]
+fn a_refused_close_does_not_count_as_held_elsewhere_or_keep_a_lane_from_the_next_issue() {
+    let harness = Harness::new();
+    let fake = FakeGh::new(&harness);
+    let machine = dropped_with_open_draft(&harness, &fake);
+    let (settled, log) = support::captured(|| {
+        machine.work(&harness, &fake.gh(), &[52, 53], &just_works(), Mode::Once)
+    });
+    assert_eq!(settled.len(), 1);
+    assert_eq!(machine.unit_under(53).unwrap().state, State::Done);
+    assert!(
+        log.named("issue.held_elsewhere").is_empty(),
+        "retry our own draft without the five-minute wait for someone else's"
+    );
+    assert_eq!(
+        fake.called("pr close 1"),
+        2,
+        "let tidy retry once before the lane looks for work"
+    );
+}
+
+#[test]
+fn a_refused_close_that_someone_else_finished_is_forgotten() {
+    let harness = Harness::new();
+    let fake = FakeGh::new(&harness);
+    dropped_with_open_draft(&harness, &fake);
+    std::fs::remove_file(fake.state.join("refuse_close")).unwrap();
+    fake.run(&["pr", "close", "1"]);
+    tidy_drafts(&harness, &fake.gh());
+    assert_eq!(
+        fake.called("pr close 1"),
+        2,
+        "do not close an already closed pull request"
+    );
+    let calls = fake.called("");
+    tidy_drafts(&harness, &fake.gh());
+    assert_eq!(fake.called(""), calls, "do not check that draft again");
+}

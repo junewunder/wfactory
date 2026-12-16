@@ -197,3 +197,7 @@ A step that runs gh as a job can post a comment. Repeating it inside the step wo
 ## Lanes share the wait for an issue held elsewhere
 
 The factory asks a lane for one unit at a time so it can run scheduled work and change the lane's assignment between polls. A wait kept inside one poll was forgotten at the next. The lane can skip its whole take only while its assignment and queue stay the same. The wait for one issue can outlive the lane, so lanes share its deadline under a lock per issue. Only evidence of another holder buys a wait. A failed look leaves the issue for a fresh check once any GitHub rate limit clears.
+
+## A draft wf could not close keeps its own record
+
+Waiting for GitHub would hold up the lander or the owner's drop. Forgetting the draft would leave every other machine passing over the issue. The fence alone cannot say which draft to close later. Setting a unit aside clears its pull request, and a lost claim can leave a dropped unit pointing at a pull request that belongs to someone else. So only a failed close leaves work for tidy, with the original claim and pull request. An unparked unit waits for that work so it cannot adopt a draft another lane is closing.

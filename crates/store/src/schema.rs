@@ -8,7 +8,7 @@ use crate::{Error, OPEN_RETRIED_FOR};
 
 const OPEN_RETRY: Duration = Duration::from_millis(20);
 
-pub const VERSION: i64 = 34;
+pub const VERSION: i64 = 35;
 
 const SCHEMA_REV_KEY: &str = "schema_wfactory_rev";
 
@@ -861,6 +861,18 @@ CREATE VIEW check_run AS
 PRAGMA user_version = 34;
 ";
 
+const VERSION_35: &str = "
+CREATE TABLE draft_close (
+  unit INTEGER PRIMARY KEY REFERENCES fence(unit),
+  claim TEXT NOT NULL CHECK (length(claim) IN (40, 64)),
+  pull_request INTEGER NOT NULL CHECK (pull_request > 0),
+  url TEXT NOT NULL,
+  note TEXT NOT NULL,
+  retry_after INTEGER NOT NULL
+) STRICT;
+PRAGMA user_version = 35;
+";
+
 #[cfg(feature = "stores-before-the-unit-rename")]
 pub fn create_before_the_unit_rename(path: &Path, id: Uuid) -> Result<(), Error> {
     let mut conn = Connection::open(path)?;
@@ -905,12 +917,12 @@ fn open_once(path: &Path, id_if_new: Uuid) -> Result<(Connection, Uuid, bool), E
     Ok((conn, id, migrated))
 }
 
-const AFTER_VERSION_1: [&str; 33] = [
+const AFTER_VERSION_1: [&str; 34] = [
     VERSION_2, VERSION_3, VERSION_4, VERSION_5, VERSION_6, VERSION_7, VERSION_8, VERSION_9,
     VERSION_10, VERSION_11, VERSION_12, VERSION_13, VERSION_14, VERSION_15, VERSION_16, VERSION_17,
     VERSION_18, VERSION_19, VERSION_20, VERSION_21, VERSION_22, VERSION_23, VERSION_24, VERSION_25,
     VERSION_26, VERSION_27, VERSION_28, VERSION_29, VERSION_30, VERSION_31, VERSION_32, VERSION_33,
-    VERSION_34,
+    VERSION_34, VERSION_35,
 ];
 
 fn apply_from(tx: &rusqlite::Transaction<'_>, first: i64) -> Result<(), Error> {
@@ -2757,6 +2769,42 @@ mod tests {
             params![key],
         )
         .unwrap();
+    }
+
+    #[test]
+    fn a_file_at_version_34_keeps_its_fences_without_guessing_which_drafts_to_close() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("state.db");
+        let old = Connection::open(&path).unwrap();
+        old.execute_batch(VERSION_1).unwrap();
+        for version in &super::AFTER_VERSION_1[..33] {
+            old.execute_batch(version).unwrap();
+        }
+        old.execute(
+            "INSERT INTO meta (key, value) VALUES (?1, ?2)",
+            params![STORE_ID_KEY, Uuid::from_u128(7).to_string()],
+        )
+        .unwrap();
+        old.execute_batch(
+            "INSERT INTO unit (title, state, created_at) VALUES ('first', 'dropped', 0);
+             INSERT INTO fence (unit, repo, issue, claim, pull_request, url, at)
+             VALUES (1, 'o/r', 2, printf('%040d', 1), 3, 'https://github.test/o/r/pull/3', 0);",
+        )
+        .unwrap();
+        drop(old);
+        let (conn, _) = open(&path, Uuid::from_u128(8)).unwrap();
+        let kept: (i64, i64) = conn
+            .query_row(
+                "SELECT pull_request, (SELECT count(*) FROM draft_close) FROM fence",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(
+            kept,
+            (3, 0),
+            "only retry a close wf tried and could not finish"
+        );
     }
 
     #[test]

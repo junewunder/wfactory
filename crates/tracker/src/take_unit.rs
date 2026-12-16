@@ -3,7 +3,7 @@ use std::fmt::Display;
 use jiff::{SignedDuration, Timestamp};
 use machines::Machine;
 use machines::unit::{Event, State};
-use rusqlite::named_params;
+use rusqlite::{OptionalExtension, named_params};
 
 use crate::needs::CLAIMABLE;
 use crate::waits::wait_of;
@@ -11,6 +11,9 @@ use crate::{Claim, Error, Hold, Keeps, OWNER_ACTOR, Tracker, UnitId, apply, leas
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum NotTaken {
+    ClosingDraft {
+        url: String,
+    },
     HeldBy {
         holder: String,
         until: Option<Timestamp>,
@@ -33,6 +36,10 @@ pub enum NotTaken {
 impl Display for NotTaken {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
+            NotTaken::ClosingDraft { url } => write!(
+                f,
+                "wf is still closing its previous draft at {url}. Take the unit once a lane or lander closes it."
+            ),
             NotTaken::HeldBy { holder, until } => match until {
                 Some(until) => write!(
                     f,
@@ -139,6 +146,17 @@ impl Tracker<'_> {
             |row| row.get(0),
         )?;
         if !claimable {
+            if let Some(url) = change
+                .sql()
+                .query_row(
+                    "SELECT url FROM draft_close WHERE unit = ?1",
+                    [id.0],
+                    |row| row.get(0),
+                )
+                .optional()?
+            {
+                return Ok(Err(NotTaken::ClosingDraft { url }));
+            }
             if let Some(left) = crate::left_running::left_running_of(change.sql(), id)? {
                 drop(change);
                 return Ok(Err(NotTaken::LeftRunning {
