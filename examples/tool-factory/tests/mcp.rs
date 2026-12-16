@@ -251,7 +251,8 @@ fn the_tools_listed_are_submit_the_sessions_checks_its_inputs_and_the_factorys_o
             "past_answers",
             "ask_owner",
             "count_lines",
-            "count_words"
+            "count_words",
+            "github_read"
         ]
     );
     assert_eq!(
@@ -562,7 +563,7 @@ fn an_unknown_tool_or_method_and_a_line_that_is_not_json_are_protocol_errors() {
     assert_eq!(unknown["error"]["code"], -32602);
     assert!(
         unknown["error"]["message"].as_str().unwrap().contains(
-            r#"["submit","run_check","read_inputs","past_answers","ask_owner","count_lines","count_words"]"#
+            r#"["submit","run_check","read_inputs","past_answers","ask_owner","count_lines","count_words","github_read"]"#
         ),
         "{unknown}"
     );
@@ -800,7 +801,10 @@ fn a_reviews_server_offers_a_submit_of_pass_or_fix_only() {
         .iter()
         .map(|tool| tool["name"].as_str().unwrap())
         .collect();
-    assert_eq!(names, ["submit", "count_lines", "count_words"]);
+    assert_eq!(
+        names,
+        ["submit", "count_lines", "count_words", "github_read"]
+    );
     assert_eq!(
         tools[0]["inputSchema"]["properties"]["outcome"]["enum"],
         json!(["pass", "fix"])
@@ -883,7 +887,8 @@ fn a_session_starts_a_job_looks_in_on_it_and_submits_waits_on_it_only_if_it_star
             "start_job",
             "job",
             "count_lines",
-            "count_words"
+            "count_words",
+            "github_read"
         ]
     );
     assert_eq!(

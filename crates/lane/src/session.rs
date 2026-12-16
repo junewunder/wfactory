@@ -451,6 +451,7 @@ pub trait Worker {
 pub const FOOTER: &str = "
 
 ---
+Avoid running `gh` in the shell. It bypasses the wait every factory shares when GitHub limits calls.
 When you are finished, end the session by running exactly one of these commands, then stop:
 - `{submit} --outcome done --report \"<what you did>\"` when the work is done.
 - `{submit} --outcome cant --report \"<why it cannot be done>\"` if it cannot be done.
@@ -1071,6 +1072,7 @@ mod tests {
                 .contains("`'/opt/my tools/wf' submit --outcome done --report \"<what you did>\"`")
         );
         assert!(prompt.contains("--outcome hands-back"));
+        assert!(prompt.contains("Avoid running `gh` in the shell"));
         assert!(prompt.contains("Submitting ends the session"), "{prompt}");
         assert!(
             !prompt.contains("ask_owner"),

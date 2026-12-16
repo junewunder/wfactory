@@ -721,6 +721,21 @@ impl Issues {
     }
 }
 
+pub(crate) fn is_issue_step(run: &Run) -> bool {
+    let [_, issue, verb, number, repo, _, flag, _] = run.command.as_slice() else {
+        return false;
+    };
+    issue == "issue"
+        && repo == "--repo"
+        && number.parse::<u64>().is_ok()
+        && matches!(
+            (run.name.as_str(), verb.as_str(), flag.as_str()),
+            ("issue-view", "view", "--json")
+                | ("issue-comment", "comment", "--body")
+                | ("issue-close", "close", "--comment")
+        )
+}
+
 pub fn parse_issue(asked: &str, shown: &str) -> Result<Issue, Error> {
     serde_json::from_str(shown).map_err(|error| Error::GhAnswer {
         asked: asked.to_owned(),

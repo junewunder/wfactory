@@ -28,6 +28,7 @@ struct FakeGh {
     state: PathBuf,
     origin: PathBuf,
     program: PathBuf,
+    patience: Duration,
 }
 
 impl FakeGh {
@@ -55,6 +56,7 @@ impl FakeGh {
             state,
             origin: harness.origin.clone(),
             program,
+            patience: Duration::from_secs(30),
         }
     }
 
@@ -65,7 +67,7 @@ impl FakeGh {
                 file: Some(self.state.join("github.json")),
                 first_wait: Duration::from_millis(20),
                 longest_wait: Duration::from_millis(40),
-                patience: Duration::from_secs(30),
+                patience: self.patience,
                 spread: Duration::ZERO,
             },
             ..Gh::default()
@@ -1371,4 +1373,43 @@ fn a_factory_merged_pull_request_no_check_reported_on_says_so_beside_its_wait() 
         shown.contains("checks on pull request #1 have not passed yet: test"),
         "{shown}"
     );
+}
+
+#[test]
+fn a_refused_log_or_inline_comment_read_releases_the_attempt_before_a_fix_session() {
+    for read in ["log", "inline"] {
+        let harness = Harness::new();
+        let mut gh = FakeGh::new(&harness);
+        gh.patience = Duration::ZERO;
+        let lane = Lane::new(&harness, &gh);
+        let id = add(&harness, "owner");
+        harness.plan(SessionPlan::done("hello, world"));
+        lane.work(Mode::UntilEmpty);
+        if read == "log" {
+            gh.checks_on_head(1, FAILED_TEST);
+        } else {
+            std::fs::write(
+                gh.pr(1).join("reviews"),
+                serde_json::json!([{"author":{"login":"reviewer"},"body":"add notes","state":"CHANGES_REQUESTED","commit":{"oid":gh.head()}}]).to_string(),
+            ).unwrap();
+        }
+        std::fs::write(gh.state.join(format!("refuse-{read}")), RATE_LIMITED).unwrap();
+        harness.plan(SessionPlan::writes("notes.txt", "fixed"));
+        harness.clock.advance(EVERY);
+        let settled = lane.work(Mode::Once);
+        assert_eq!(
+            starts_of(&harness, "claude").len(),
+            1,
+            "do not spend a fix round without the {read}: {settled:?}"
+        );
+        assert!(
+            matches!(&settled[0].ended, Err(Stop::Broken(error)) if error.is_githubs_rate_limit()),
+            "{settled:?}"
+        );
+        assert_eq!(
+            tracker::counted_attempts(harness.store().sql().unwrap(), id, 1).unwrap(),
+            0
+        );
+        assert_eq!(gh.called("api rate_limit"), 1);
+    }
 }

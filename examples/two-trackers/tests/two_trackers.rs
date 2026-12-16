@@ -624,6 +624,84 @@ fn up_runs_lanes_of_each_kind_the_run_names() {
 }
 
 #[test]
+fn a_sessions_github_reads_share_the_machine_wait_with_lanes() {
+    use std::io::{BufRead, BufReader, Write};
+    use std::process::Stdio;
+
+    let world = World::new(&[issue(1, &["lane"])]);
+    let mut server = world
+        .factory(&["mcp"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut input = server.stdin.take().unwrap();
+    let mut output = BufReader::new(server.stdout.take().unwrap());
+    let mut request = |method: &str, params: Value| {
+        let line = json!({"jsonrpc":"2.0", "id":1, "method":method, "params":params});
+        writeln!(input, "{line}").unwrap();
+        let mut reply = String::new();
+        output.read_line(&mut reply).unwrap();
+        serde_json::from_str::<Value>(&reply).unwrap()["result"].clone()
+    };
+    let init = request("initialize", json!({}));
+    assert!(
+        init["instructions"]
+            .as_str()
+            .unwrap()
+            .contains("github_read"),
+        "tell sessions how to share the wait: {init}"
+    );
+    let mut read = |kind: &str| {
+        request(
+            "tools/call",
+            json!({"name":"github_read","arguments":{"kind":kind,"number":1}}),
+        )
+    };
+    assert_eq!(read("close")["isError"], true, "only offer reads");
+    let answer = read("issue");
+    assert_eq!(answer["isError"], false, "{answer}");
+    assert!(
+        answer["content"][0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("what issue 1 asks for")
+    );
+    std::fs::write(world.root.join("gh.sh"), "#!/bin/sh\necho \"$*\" >> \"$0.calls\"\necho 'GraphQL: API rate limit already exceeded' >&2\nexit 1\n").unwrap();
+    for kind in ["pr", "job"] {
+        let answer = read(kind);
+        assert_eq!(answer["isError"], true, "{answer}");
+        assert!(
+            answer["content"][0]["text"]
+                .as_str()
+                .unwrap()
+                .contains("until"),
+            "{answer}"
+        );
+    }
+    drop(input);
+    assert!(server.wait().unwrap().success());
+    world.ran(&[
+        "lane",
+        "--name",
+        "i",
+        "--kind",
+        two_trackers::ISSUES_LANE,
+        "--once",
+    ]);
+    let calls = std::fs::read_to_string(world.root.join("gh.sh.calls")).unwrap();
+    assert_eq!(
+        calls.lines().count(),
+        2,
+        "only the refused view and rate_limit should run: {calls}"
+    );
+    assert!(
+        calls.starts_with("pr view 1 ") && calls.ends_with("api rate_limit\n"),
+        "{calls}"
+    );
+}
+
+#[test]
 fn separate_lane_processes_share_the_five_minute_wait_for_an_issue_held_elsewhere() {
     let world = World::new(&[issue(1, &["lane"])]);
     std::fs::write(
