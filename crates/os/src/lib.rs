@@ -4,6 +4,7 @@ mod awake;
 mod build;
 mod busy;
 mod cores;
+mod disk;
 mod executable;
 mod fence;
 mod locks;
@@ -29,6 +30,7 @@ pub use crate::build::{
 };
 pub use crate::busy::{SQLITE_BUSY_FOR, SQLITE_BUSY_RETRY, retry_while_busy};
 pub use crate::cores::{Cores, LOADAVG, ONLINE, parse_loadavg, parse_online, read_cores};
+pub use crate::disk::Disk;
 pub use crate::executable::{ExecutableUnknown, executable, read_executable_at_start};
 pub use crate::fence::{
     Host, NO_OWN_NETWORK_EXIT, OWN_NETWORK_GUARD, SHARED_MEMORY, fence_refusal, fenced_command,
@@ -172,6 +174,9 @@ pub trait Os {
     fn forget(&self, name: &JobName, stop_timeout: Option<Duration>) -> Result<(), ForgetError>;
     fn names(&self, prefix: &str) -> Result<Vec<JobName>, Unreachable>;
     fn memory_available(&self) -> Memory;
+    fn disk(&self, dir: &Path) -> Result<Disk, String> {
+        Disk::read(dir)
+    }
     fn cores(&self) -> Cores;
     fn memory_held(&self, name: &JobName) -> Memory;
     fn promised(&self) -> Result<Vec<Promised>, Unreachable>;

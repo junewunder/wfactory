@@ -341,9 +341,14 @@ fn status_json_keeps_its_documented_shape() {
     }
     let landing = ready_to_land(&mut store, "land the release", None, 9);
     ask_turn(&mut store, None, landing, 9);
+    let os = os::Scripted::new();
+    os.set_disk(Ok(os::Disk {
+        free: 14 << 30,
+        total: 900 << 30,
+    }));
     let mut shown = status(
         &mut store,
-        &os::Scripted::new(),
+        &os,
         at(9),
         None,
         &NO_SCOPES,
@@ -1056,4 +1061,56 @@ fn status_says_while_github_refuses_calls_until_when_none_is_made_and_nothing_on
         json!(1)
     );
     assert!(super::github_backing_off(Some(&file), at(60)).is_none());
+}
+
+#[test]
+fn only_low_disk_asks_the_owner_to_free_space() {
+    let db = Db::new();
+    let mut store = db.store();
+    let os = os::Scripted::new();
+    let mut show = |disk| {
+        os.set_disk(disk);
+        let shown = status(&mut store, &os, at(0), None, &NO_SCOPES, None).unwrap();
+        let text = crate::output::Render::human(&shown);
+        assert_eq!(
+            text.matches("disk at the state directory").count(),
+            1,
+            "{text}"
+        );
+        assert_eq!(
+            shown.needs_the_owner.low_disk,
+            text.starts_with("waits on the owner:\n  disk"),
+            "{text}"
+        );
+        text
+    };
+    for (size, warning) in [(50_u64, 5_u64), (900, 20)] {
+        let total = size << 30;
+        let free = warning << 30;
+        let enough = show(Ok(os::Disk { free, total }));
+        assert!(
+            enough.starts_with("nothing waits on the owner\ndisk"),
+            "{enough}"
+        );
+        let low = show(Ok(os::Disk {
+            free: free - 1,
+            total,
+        }));
+        assert!(
+            low.starts_with("waits on the owner:\n  disk")
+                && low.contains("warning")
+                && !low.contains("start jobs"),
+            "{low}"
+        );
+    }
+    let unknown = show(Err(String::from("unreadable")));
+    assert!(
+        unknown.contains("unknown (unreadable)")
+            && unknown.starts_with("nothing waits on the owner"),
+        "{unknown}"
+    );
+    assert!(
+        os.calls()
+            .contains(&os::Call::Disk(db._dir.path().to_owned()))
+    );
 }
