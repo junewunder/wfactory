@@ -987,36 +987,40 @@ fn a_lane_waits_while_a_process_holds_the_key_and_builds_it_itself_once_the_proc
         )
         .unwrap();
     let entries = lane::Entries::of(&harness.state_dir);
-    let writing = Arc::new(Mutex::new(Some(
-        entries.hold_writing(&key, cache::Lock::Exclusive).unwrap(),
-    )));
-    let waits = Arc::new(Mutex::new(Vec::new()));
-    let (held, heard, sql_dir) = (writing.clone(), waits.clone(), harness.state_dir.clone());
-    harness.clock.on_sleep(move |_| {
-        let conn = rusqlite::Connection::open(sql_dir.join("state.db")).unwrap();
-        let why: Option<String> = conn
-            .query_row(
-                "SELECT why FROM lane_wait WHERE waits_on = 'build' ORDER BY id DESC",
-                [],
-                |row| row.get(0),
-            )
-            .ok();
-        heard.lock().unwrap().push(why);
-        held.lock().unwrap().take();
-    });
+    let writing = entries
+        .hold_writing(&key, cache::Lock::Exclusive)
+        .unwrap()
+        .unwrap();
+    let inherited = writing.try_clone().unwrap();
+    let writing = Mutex::new(Some(writing));
     let second = unit(&harness, "second", "lane");
+    let database = harness.state_dir.join(cache::STATE_DATABASE);
+    let polls = Arc::new(Mutex::new(Vec::new()));
+    let seen = polls.clone();
+    harness.clock.on_sleep(move |_| {
+        let conn = rusqlite::Connection::open(&database).unwrap();
+        let waits = tracker::open_lane_waits(&conn).unwrap();
+        let [wait] = waits.as_slice() else {
+            panic!("keep one wait open while the process holds the key: {waits:?}");
+        };
+        assert_eq!(wait.waits_on, tracker::WaitsOn::Build);
+        assert!(wait.why.contains("process 77"), "{wait:?}");
+        let mut seen = seen.lock().unwrap();
+        seen.push(wait.id);
+        match seen.len() {
+            1 => drop(writing.lock().unwrap().take()),
+            2 => inherited.unlock().unwrap(),
+            _ => panic!("build on the first poll after the writing lock is free"),
+        }
+    });
     let built = there(&built_on(&harness, &second, &*harness.clock));
     harness.clock.clear_on_sleep();
     assert!(!built.hit);
     assert_eq!(built.key, key);
-    let heard = waits.lock().unwrap().clone();
-    assert_eq!(heard.len(), 1, "{heard:?}");
-    assert!(
-        heard[0]
-            .as_deref()
-            .is_some_and(|why| why.contains("process 77")),
-        "{heard:?}"
-    );
+    let polls = polls.lock().unwrap();
+    assert_eq!(polls.len(), 2, "wait for both copies of the writing lock");
+    assert_eq!(polls[0], polls[1], "keep the same wait across polls");
+    assert!(open_waits(&harness).is_empty());
     assert_eq!(starts_of(&harness, COMMAND).len(), 2);
     assert_eq!(state(&harness, &key), State::Published);
 }

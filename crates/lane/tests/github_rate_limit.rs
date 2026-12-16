@@ -259,15 +259,22 @@ fn a_listing_github_refuses_gives_up_at_once_whatever_its_gh_and_asks_nothing_mo
     github.refuses(1);
     let mut store = harness.store();
     let mut setup = harness.setup(&mut store, &harness.worker);
-    let patient = github.gh(Duration::from_secs(30));
+    let mut patient = github.gh(lane::PATIENCE);
+    patient.backoff.first_wait = lane::FIRST_WAIT;
+    patient.backoff.longest_wait = lane::LONGEST_WAIT;
     setup.kind = Some(LaneKind::new("issues", move |take| {
         Issues::new(&patient, take.checkout(), "o/r").list("is:open")?;
         Ok(Took::Nothing(Wait::Empty))
     }));
-    for _ in 0..3 {
-        let settled = lane::work(&mut setup, &Programs::new(), Mode::Once).unwrap();
-        assert!(settled.is_empty(), "{settled:?}");
-    }
+    let (_, log) = support::captured(|| {
+        for _ in 0..3 {
+            let settled = lane::work(&mut setup, &Programs::new(), Mode::Once).unwrap();
+            assert!(settled.is_empty(), "{settled:?}");
+        }
+    });
+    assert_eq!(log.named("gh.rate_limited").len(), 1);
+    let waits = log.named("gh.waits_out_rate_limit");
+    assert!(waits.is_empty(), "give up the listing at once: {waits:?}");
     let calls = github.calls();
     assert_eq!(calls.len(), 2, "{calls:?}");
     assert!(calls[0].starts_with("issue list "), "{calls:?}");
