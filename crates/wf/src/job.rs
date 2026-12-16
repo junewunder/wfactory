@@ -19,7 +19,13 @@ use crate::room::{RoomShown, process_runs, queue_in_log};
 
 pub const JOBS_DIR: &str = "jobs";
 pub const OWNER_ACTOR: &str = "owner";
-pub const PASSED_THROUGH: [&str; 4] = ["PATH", "HOME", lane::USAGE_FILE_ENV, lane::GITHUB_FILE_ENV];
+pub const PASSED_THROUGH: [&str; 5] = [
+    "PATH",
+    "HOME",
+    lane::USAGE_FILE_ENV,
+    lane::GITHUB_FILE_ENV,
+    lane::FRESH_ISSUES_ENV,
+];
 
 const WAIT_SUCCEEDED: u8 = 0;
 const WAIT_ENDED_OTHERWISE: u8 = 1;
