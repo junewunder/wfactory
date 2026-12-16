@@ -67,13 +67,33 @@ fn check_refusal(why: &str, error: std::io::Error) {
 #[test]
 fn staying_awake_holds_off_sleep_and_the_lid_until_it_is_dropped() {
     let why = format!("wf test {} awake", std::process::id());
+    let masked = os::sleep_is_masked().unwrap();
     let awake = match os::stay_awake(&why) {
+        Ok(os::Awake::CannotSleep) => {
+            assert!(
+                masked,
+                "stay_awake skipped the inhibitor on a machine whose {} is not masked",
+                os::SLEEP_TARGET
+            );
+            assert!(!held_for(&why), "unexpected inhibitor for {why}");
+            return;
+        }
         Ok(awake) => awake,
         Err(error) => {
+            assert!(
+                !masked,
+                "stay_awake asked for an inhibitor on a machine whose {} is masked: {error}",
+                os::SLEEP_TARGET
+            );
             check_refusal(&why, error);
             return;
         }
     };
+    assert!(
+        !masked,
+        "stay_awake held an inhibitor on a machine whose {} is masked",
+        os::SLEEP_TARGET
+    );
     assert!(becomes(true, &why), "no inhibitor for {why}");
     drop(awake);
     assert!(

@@ -8,10 +8,29 @@ use crate::DEFAULT_LIMIT;
 pub const AWAKE_WHO: &str = "wfactory";
 pub const AWAKE_WHAT: &str = "sleep:idle:handle-lid-switch";
 
+pub const SLEEP_TARGET: &str = "sleep.target";
+
 #[derive(Debug)]
-pub struct Awake(Child);
+pub enum Awake {
+    Held(Child),
+    CannotSleep,
+}
+
+pub fn sleep_is_masked() -> io::Result<bool> {
+    let enabled = Command::new("systemctl")
+        .env("LC_ALL", "C")
+        .args(["is-enabled", SLEEP_TARGET])
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .output()
+        .map_err(|error| io::Error::other(format!("cannot run systemctl is-enabled: {error}")))?;
+    Ok(String::from_utf8_lossy(&enabled.stdout).trim() == "masked")
+}
 
 pub fn stay_awake(why: &str) -> io::Result<Awake> {
+    if sleep_is_masked()? {
+        return Ok(Awake::CannotSleep);
+    }
     let (answer, reply) = UnixStream::pair()?;
     answer.set_read_timeout(Some(DEFAULT_LIMIT))?;
     let child = Command::new("systemd-inhibit")
@@ -33,7 +52,7 @@ pub fn stay_awake(why: &str) -> io::Result<Awake> {
         .stderr(OwnedFd::from(reply))
         .spawn()
         .map_err(|error| io::Error::other(format!("cannot start systemd-inhibit: {error}")))?;
-    let awake = Awake(child);
+    let awake = Awake::Held(child);
     let mut line = String::new();
     BufReader::new(answer)
         .read_line(&mut line)
@@ -58,7 +77,9 @@ pub fn stay_awake(why: &str) -> io::Result<Awake> {
 
 impl Drop for Awake {
     fn drop(&mut self) {
-        let _ = self.0.kill();
-        let _ = self.0.wait();
+        if let Awake::Held(child) = self {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
     }
 }

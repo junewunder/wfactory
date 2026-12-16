@@ -1431,6 +1431,16 @@ fn ended_for_a_moved_store(moved: store::Moved) -> ExitCode {
 
 fn awake(why: &str) -> Option<os::Awake> {
     os::stay_awake(why)
+        .inspect(|awake| {
+            if matches!(awake, os::Awake::CannotSleep) {
+                tracing::info!(
+                    name: "awake.not_needed",
+                    why,
+                    "awake.not_needed: {} is masked, so this machine cannot sleep",
+                    os::SLEEP_TARGET
+                );
+            }
+        })
         .inspect_err(|error| {
             tracing::warn!(
                 name: "awake.not_held",
