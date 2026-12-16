@@ -9,6 +9,7 @@ mod check;
 mod claude;
 mod clock;
 mod command;
+mod draft_close;
 mod entries;
 mod error;
 mod fence;

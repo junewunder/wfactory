@@ -434,6 +434,13 @@ impl Issues {
             ..take.site()
         };
         site.same_objects_as_the_factory()?;
+        if !crate::draft_close::retry(take.store, &site, Some(key))? {
+            return if take.by_key() {
+                Err(format!("wf is still closing its previous draft for {key}. Try again once GitHub answers.").into())
+            } else {
+                Ok(None)
+            };
+        }
         let looked = site.look(&at.repo, at.number)?;
         if looked.closed {
             tracing::info!(name: "issue.closed_before_take", key, holder = take.holder, "issue.closed_before_take");
@@ -487,7 +494,7 @@ impl Issues {
             fence: existing_fence.as_ref(),
             closing: own_closing,
         };
-        if let Some(why) = site.branch_held_elsewhere(key, &branch, &ours)? {
+        if let Some(why) = site.branch_held_elsewhere(take.store, key, &branch, &ours)? {
             let relook = take.passed_over_as_held_elsewhere(key);
             tracing::info!(
                 name: "issue.branch_held_elsewhere",
