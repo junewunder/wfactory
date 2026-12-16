@@ -1,3 +1,4 @@
+use std::cell::Cell;
 use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
@@ -280,11 +281,28 @@ pub struct ByKey<'a> {
     pub gh: &'a Gh,
 }
 
+thread_local! {
+    static TAKING_BY_KEY: Cell<bool> = const { Cell::new(false) };
+}
+
+pub(crate) fn taking_by_key() -> bool {
+    TAKING_BY_KEY.get()
+}
+
+struct RestoreTake(bool);
+
+impl Drop for RestoreTake {
+    fn drop(&mut self) {
+        TAKING_BY_KEY.set(self.0);
+    }
+}
+
 pub fn take_by_key(
     store: &mut Store,
     kinds: &[LaneKind],
     by_key: &ByKey<'_>,
 ) -> Result<Option<Claim>, TakeFailed> {
+    let _restore = RestoreTake(TAKING_BY_KEY.replace(true));
     let labels = LabelFilter::default();
     for kind in kinds {
         let mut take = Take {
