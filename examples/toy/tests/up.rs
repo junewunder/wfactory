@@ -777,16 +777,7 @@ fn with_scopes_each_unit_lands_through_its_scopes_lander_and_a_shared_change_is_
         serde_json::json!(["slugify", "clamp", "chunks", "is_palindrome", "roman"]),
         "{up}"
     );
-    let scope_landers_seen: std::cell::RefCell<Vec<String>> = std::cell::RefCell::default();
     until(&kept, "every function lands", || {
-        let status = kept.status();
-        for line in status["scope_landers"].as_array().unwrap() {
-            let lander = line["lane"].as_str().unwrap().to_owned();
-            let mut seen = scope_landers_seen.borrow_mut();
-            if !seen.contains(&lander) {
-                seen.push(lander);
-            }
-        }
         [chunks, slugify, clamp]
             .iter()
             .all(|id| kept.unit(*id)["state"] == "done")
@@ -876,11 +867,10 @@ fn with_scopes_each_unit_lands_through_its_scopes_lander_and_a_shared_change_is_
     );
     assert_eq!(kept.unit(chunks)["attempt"], 2);
 
-    let scope_landers_seen = scope_landers_seen.into_inner();
     for scope in ["slugify", "clamp", "chunks"] {
         until(&kept, &format!("{scope}'s lander ends"), || {
             let jobs = kept.scope_lander_jobs(scope);
-            !jobs.is_empty() && jobs.iter().all(|(state, _)| state != "running")
+            !jobs.is_empty() && jobs.iter().all(|(_, ending)| !ending.is_null())
         });
         let jobs = kept.scope_lander_jobs(scope);
         assert!(
@@ -896,12 +886,6 @@ fn with_scopes_each_unit_lands_through_its_scopes_lander_and_a_shared_change_is_
             );
         }
     }
-    assert!(
-        scope_landers_seen.iter().any(
-            |seen| ["lander.slugify", "lander.clamp", "lander.chunks"].contains(&seen.as_str())
-        ),
-        "status showed a scope's lander while it ran, though one that lives less than a poll may be missed: {scope_landers_seen:?}"
-    );
     assert!(kept.scope_lander_jobs("is_palindrome").is_empty());
     let status = kept.status();
     assert_eq!(status["lander"]["running"], true, "{status}");

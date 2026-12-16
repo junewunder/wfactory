@@ -331,13 +331,28 @@ fn the_machine_has_cores_and_a_one_minute_load_and_an_unreadable_load_is_unknown
 #[test]
 fn a_running_job_has_an_oom_score_adjust_of_500_so_the_kernel_kills_it_first() {
     let unit = Unit::new("oomscore");
-    unit.start(&["sleep", "30"]);
+    unit.start(&["sh", "-c", "echo ready-$$; exec sleep 30"]);
     let pid = match unit.until(|seen| matches!(seen, Observed::Running { .. })) {
         Observed::Running { pid, .. } => pid,
         other => panic!("{other:?}"),
     };
+    until_output(&unit, &format!("ready-{pid}\n"));
     let adjust = std::fs::read_to_string(format!("/proc/{pid}/oom_score_adj")).unwrap();
-    assert_eq!(adjust.trim(), "500");
+    assert_eq!(
+        adjust.trim(),
+        "500",
+        "check the running process {pid} and its unit's OOMScoreAdjust: {:?}, {:?}",
+        std::fs::read_to_string(format!("/proc/{pid}/comm")),
+        std::process::Command::new("systemctl")
+            .args([
+                "--user",
+                "show",
+                "-p",
+                "MainPID,SubState,OOMScoreAdjust",
+                &unit.name.systemd_unit(),
+            ])
+            .output()
+    );
 }
 
 fn still_running(pid: &str) -> bool {
