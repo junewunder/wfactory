@@ -6,6 +6,81 @@ use std::process::{Command, Output};
 
 use serde_json::Value;
 
+#[test]
+fn version_reports_wfactory_even_outside_a_checkout() {
+    let dir = tempfile::tempdir().unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_toy"))
+        .current_dir(dir.path())
+        .env_remove("WF_STATE_DIR")
+        .arg("--version")
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    let version = String::from_utf8(output.stdout).unwrap();
+    assert_eq!(
+        version,
+        format!(
+            "toy wfactory {} (store schema {})\n",
+            store::WFACTORY_REV,
+            store::SCHEMA_VERSION
+        )
+    );
+}
+
+#[test]
+fn up_warns_about_an_older_wf_on_the_path_only_when_it_migrates_the_store() {
+    let toy = Toy::unfiled(&RIGHT);
+    let wf = toy.root.join("wf");
+    let prepare = |response: &str| {
+        let state = tempfile::tempdir().unwrap();
+        store::create_before_the_unit_rename(
+            &state.path().join("state.db"),
+            uuid::Uuid::from_u128(1),
+        )
+        .unwrap();
+        std::fs::write(
+            &wf,
+            format!("#!/bin/sh\n[ \"$1\" = --version ] || exit 1\n{response}\n"),
+        )
+        .unwrap();
+        std::fs::set_permissions(&wf, std::fs::Permissions::from_mode(0o755)).unwrap();
+        state
+    };
+    let up = |state: &tempfile::TempDir| {
+        let output = toy
+            .toy(&["up", "--kind", "missing=1"])
+            .env("WF_STATE_DIR", state.path())
+            .env(
+                "PATH",
+                format!("{}:{}", toy.root.display(), std::env::var("PATH").unwrap()),
+            )
+            .output()
+            .unwrap();
+        let stderr = String::from_utf8(output.stderr).unwrap();
+        assert!(stderr.contains("names no kind of lane"), "{stderr}");
+        stderr
+    };
+    let old = prepare("echo 'wf wfactory old (store schema 11)'");
+    let first = up(&old);
+    assert!(
+        first.contains("wf on the PATH understands store schema 11"),
+        "{first}"
+    );
+    let install = store::install_wf(store::WFACTORY_REV);
+    assert!(first.lines().any(|line| line == install), "{first}");
+    let again = up(&old);
+    assert!(!again.contains("wf on the PATH"), "{again}");
+    let legacy = up(&prepare(
+        "echo \"error: unexpected argument '--version' found\" >&2\nexit 2",
+    ));
+    assert!(legacy.contains("may not open store schema"), "{legacy}");
+    let current = up(&prepare(&format!(
+        "echo 'wf wfactory new (store schema {})'",
+        store::SCHEMA_VERSION
+    )));
+    assert!(!current.contains("wf on the PATH"), "{current}");
+}
+
 const RIGHT: [(&str, &str); 2] = [
     (
         "slugify",
@@ -172,6 +247,39 @@ fn services_left(toy: &Toy) -> Vec<String> {
             (!listed.trim().is_empty()).then_some(service)
         })
         .collect()
+}
+
+#[test]
+fn a_lane_and_a_lander_warn_and_keep_working_when_the_login_manager_refuses_sleep_protection() {
+    let toy = Toy::unfiled(&RIGHT);
+    let inhibit = toy.root.join("systemd-inhibit");
+    std::fs::write(
+        &inhibit,
+        "#!/bin/sh\necho 'Failed to inhibit: Access denied, requires interactive authentication' >&2\nexit 1\n",
+    )
+    .unwrap();
+    std::fs::set_permissions(&inhibit, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let path = std::env::join_paths(
+        std::iter::once(toy.root.clone())
+            .chain(std::env::split_paths(&std::env::var_os("PATH").unwrap())),
+    )
+    .unwrap();
+    for args in [
+        &["lane", "--name", "t", "--once", "--only", "unused"][..],
+        &["lander", "--once"],
+    ] {
+        let output = toy.toy(args).env("PATH", &path).output().unwrap();
+        assert!(output.status.success(), "{args:?}: {output:?}");
+        let said = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            said.contains("awake.not_held")
+                && said.contains("login manager refused")
+                && said.contains("interactive authentication")
+                && said.contains("desktop")
+                && said.contains("machine may sleep"),
+            "{args:?} must explain the refusal and how to keep the machine awake: {said}"
+        );
+    }
 }
 
 #[test]

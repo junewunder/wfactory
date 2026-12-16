@@ -111,6 +111,37 @@ pub fn parse_grace(text: &str) -> Result<SignedDuration, String> {
     }
 }
 
+pub fn warn_about_older_wf() {
+    let Some(ran) = os::version_on_path("wf") else {
+        return;
+    };
+    let schema = store::SCHEMA_VERSION;
+    let reason = if ran.succeeded() {
+        let Some(supported) = ran
+            .stdout
+            .trim()
+            .strip_prefix("wf wfactory ")
+            .and_then(|text| text.strip_suffix(')'))
+            .and_then(|text| text.rsplit_once(" (store schema "))
+            .and_then(|(_, version)| version.parse::<i64>().ok())
+        else {
+            return;
+        };
+        if supported >= schema {
+            return;
+        }
+        format!(
+            "wf on the PATH understands store schema {supported} and cannot open schema {schema}"
+        )
+    } else if ran.stderr.contains("unexpected argument '--version'") {
+        format!("wf on the PATH does not report its version and may not open store schema {schema}")
+    } else {
+        return;
+    };
+    let install = store::install_wf(store::WFACTORY_REV);
+    tracing::warn!(name: "up.older_wf", "{reason}. Upgrade wf with\n{install}\n");
+}
+
 pub fn keeper_name(store: &Store) -> Result<JobName, os::BadName> {
     let prefix = jobs::name_prefix(&store.id().to_string());
     let tail = prefix

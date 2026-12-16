@@ -117,7 +117,7 @@ fn a_newer_schema_is_refused() {
     assert!(
         matches!(
             refused,
-            Error::SchemaTooNew { found, supported }
+            Error::SchemaTooNew { found, supported, .. }
                 if found == store::SCHEMA_VERSION + 1 && supported == store::SCHEMA_VERSION
         ),
         "{refused:?}"

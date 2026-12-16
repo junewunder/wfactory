@@ -1195,6 +1195,9 @@ impl Factory {
             anyhow::bail!(crate::up::hand_back_refused(held_up));
         }
         let mut store = open_store(&state_dir, now)?;
+        if store.migrated_on_open() {
+            crate::up::warn_about_older_wf();
+        }
         let until = args
             .until
             .map(|until| until.stop_time(now, &jiff::tz::TimeZone::system()))
@@ -1419,16 +1422,16 @@ fn ended_for_a_moved_store(moved: store::Moved) -> ExitCode {
     ExitCode::from(store::MOVED_EXIT)
 }
 
-fn awake(why: &str) -> os::Awake {
-    let awake = os::stay_awake(why);
-    if !awake.holds() {
-        tracing::warn!(
-            name: "awake.not_held",
-            why,
-            "awake.not_held: systemd-inhibit could not be started, so the machine may sleep"
-        );
-    }
-    awake
+fn awake(why: &str) -> Option<os::Awake> {
+    os::stay_awake(why)
+        .inspect_err(|error| {
+            tracing::warn!(
+                name: "awake.not_held",
+                why,
+                "awake.not_held: the machine may sleep. {error}"
+            );
+        })
+        .ok()
 }
 
 #[derive(Debug, Serialize)]

@@ -15,18 +15,21 @@ use serde::Serialize;
 use serde_json::Value;
 use uuid::Uuid;
 
-pub use crate::error::Error;
+pub use crate::error::{Error, install_wf};
 #[cfg(feature = "stores-before-the-unit-rename")]
 pub use crate::schema::create_before_the_unit_rename;
 pub use crate::schema::{
     BRANCH_TAG_BYTES, BRANCH_TAG_KEY, STORE_ID_KEY, VERSION as SCHEMA_VERSION,
 };
 
+pub const WFACTORY_REV: &str = env!("WFACTORY_REV");
+
 pub const OPEN_RETRIED_FOR: Duration = Duration::from_secs(5);
 
 pub struct Store {
     conn: Connection,
     id: Uuid,
+    migrated: bool,
     when_moved: WhenMoved,
 }
 
@@ -123,10 +126,11 @@ pub struct Change<'store> {
 
 impl Store {
     pub fn open(path: &Path, id_if_new: Uuid) -> Result<Store, Error> {
-        let (conn, id) = schema::open(path, id_if_new)?;
+        let (conn, id, migrated) = schema::open(path, id_if_new)?;
         Ok(Store {
             conn,
             id,
+            migrated,
             when_moved: WhenMoved::EndTheProcess,
         })
     }
@@ -140,6 +144,10 @@ impl Store {
         let store = Store::open(copy, Uuid::nil())?;
         store.conn.pragma_update(None, "query_only", true)?;
         Ok(store)
+    }
+
+    pub fn migrated_on_open(&self) -> bool {
+        self.migrated
     }
 
     pub fn reporting_moves(self) -> Store {
