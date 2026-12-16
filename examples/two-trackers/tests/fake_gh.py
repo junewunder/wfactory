@@ -119,6 +119,9 @@ with open(os.path.join(state, "lock"), "w") as lock:
         print(json.dumps(listed))
     elif command == ["pr", "view"]:
         print(json.dumps(shown(pr_numbered(prs, args[2]))))
+    elif args[0] == "api" and args[1].startswith("repos/{owner}/{repo}/pulls/"):
+        pr = pr_numbered(prs, args[1])
+        print(json.dumps({"state": pr["state"].lower(), "merged": False}))
     elif command == ["pr", "create"]:
         branch = flag("--head")
         if branch_tip(branch) is None:

@@ -169,8 +169,20 @@ case "$command" in
 "run view")
     if [ -f "$S/log" ]; then cat "$S/log"; fi
     ;;
-"api "*)
+"api repos/{owner}/{repo}/pulls/"*/comments*)
     if [ -f "$S/inline" ]; then cat "$S/inline"; fi
+    ;;
+"api repos/{owner}/{repo}/pulls/"*)
+    n=$(number_of "$command")
+    case "$(cat "$S/pr/$n/state")" in
+        OPEN) echo '{"state":"open","merged":false}' ;;
+        CLOSED) echo '{"state":"closed","merged":false}' ;;
+        MERGED) echo '{"state":"closed","merged":true}' ;;
+        *) exit 1 ;;
+    esac
+    ;;
+"api rate_limit")
+    echo '{}'
     ;;
 *)
     echo "the fake gh does not know $command" >&2
