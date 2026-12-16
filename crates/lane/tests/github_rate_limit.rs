@@ -259,7 +259,9 @@ fn a_listing_github_refuses_gives_up_at_once_whatever_its_gh_and_asks_nothing_mo
     github.refuses(1);
     let mut store = harness.store();
     let mut setup = harness.setup(&mut store, &harness.worker);
-    let patient = github.gh(Duration::from_secs(30));
+    let mut patient = github.gh(Duration::from_secs(30));
+    patient.backoff.first_wait = Duration::from_secs(5);
+    patient.backoff.longest_wait = patient.backoff.first_wait;
     setup.kind = Some(LaneKind::new("issues", move |take| {
         Issues::new(&patient, take.checkout(), "o/r").list("is:open")?;
         Ok(Took::Nothing(Wait::Empty))
@@ -273,4 +275,255 @@ fn a_listing_github_refuses_gives_up_at_once_whatever_its_gh_and_asks_nothing_mo
     assert!(calls[0].starts_with("issue list "), "{calls:?}");
     assert_eq!(calls[1], "api rate_limit");
     assert_eq!(github.known().state, Github::BackingOff);
+}
+
+fn issue_step(cx: &mut Cx<'_>, unit: &Unit) -> Result<Outcome, Stop> {
+    let workspace = cx.workspace()?;
+    let gh = gh_in(Path::new(&unit.body), Duration::ZERO);
+    let issues = Issues::new(&gh, &workspace.path, "o/r");
+    let run = match unit.title.as_str() {
+        "view" => issues.view_step(1),
+        "comment" => issues.comment_step(1, "working"),
+        "close" => issues.close_step(1, "done"),
+        _ => unreachable!(),
+    };
+    let ran = cx.run(&workspace, run)?;
+    Ok(Outcome::HandedBack {
+        why: ran.how.to_string(),
+    })
+}
+
+#[test]
+fn a_refused_issue_step_shares_the_wait_and_releases_the_attempt_without_counting() {
+    let harness = Harness::new();
+    let github = FakeGithub::new(harness.dir.path());
+    let mut store = harness.store();
+    let mut setup = harness.setup(&mut store, &harness.worker);
+    setup.settings.max_attempts = 1;
+    setup.settings.gh = github.gh(Duration::ZERO);
+    setup.settings.gh.backoff.first_wait = Duration::from_secs(60);
+    setup.settings.gh.backoff.longest_wait = Duration::from_secs(60);
+    let issues = Issues::new(&setup.settings.gh, &harness.root, "o/r");
+    for (verb, run) in [
+        ("view", issues.view_step(1)),
+        ("comment", issues.comment_step(1, "working")),
+        ("close", issues.close_step(1, "done")),
+    ] {
+        harness.check_does(&run.command.join(" "), |spec| {
+            std::fs::write(&spec.output, REFUSAL).unwrap();
+            vec![support::exited(1)]
+        });
+        let id = Tracker::new(setup.store)
+            .add(
+                verb,
+                github.dir.to_str().unwrap(),
+                "unit",
+                harness.clock.now(),
+            )
+            .unwrap();
+        for _ in 0..2 {
+            let claim = harness.claim_next("lane");
+            assert_eq!(claim.unit.id, id);
+            let settled = lane::run(&mut setup, issue_step, &claim);
+            assert!(
+                matches!(&settled.ended, Err(Stop::Broken(error)) if error.is_githubs_rate_limit()),
+                "release a refused {verb} without counting it: {settled:?}"
+            );
+            assert_eq!(harness.unit(&claim).state, State::Queued);
+            assert_eq!(
+                tracker::counted_attempts(setup.store.sql().unwrap(), id, claim.attempt).unwrap(),
+                0
+            );
+        }
+        assert_eq!(github.known().state, Github::BackingOff);
+        assert_eq!(
+            harness
+                .os
+                .starts()
+                .iter()
+                .filter(|spec| spec.command == run.command)
+                .count(),
+            1,
+            "do not start another {verb} job during the wait"
+        );
+        std::fs::remove_file(github.file()).unwrap();
+        Tracker::new(setup.store)
+            .drop_unit(id, "next case", harness.clock.now())
+            .unwrap();
+    }
+    assert_eq!(github.calls(), vec!["api rate_limit"; 3]);
+}
+
+fn gather_from_github(cx: &mut Cx<'_>, unit: &Unit) -> Result<Outcome, Stop> {
+    let workspace = cx.workspace()?;
+    let gh = gh_in(Path::new(&unit.body), Duration::ZERO);
+    cx.gather(&workspace, "pr", |tree| {
+        gh.run(&tree.path, &VIEW)
+            .map_err(|error| format!("reading the pull request: {error}"))
+    })?;
+    Ok(Outcome::Finished {
+        note: String::from("gathered"),
+    })
+}
+
+#[test]
+fn a_refused_gather_is_neither_journaled_as_a_failure_nor_counted() {
+    let harness = Harness::new();
+    let github = FakeGithub::new(harness.dir.path());
+    github.refuses(1);
+    let id = add(&harness, &github);
+    let claim = harness.claim_next("lane");
+    let mut store = harness.store();
+    let mut setup = harness.setup(&mut store, &harness.worker);
+    setup.settings.max_attempts = 1;
+    let settled = lane::run(&mut setup, gather_from_github, &claim);
+    assert!(
+        matches!(&settled.ended, Err(Stop::Broken(error)) if error.is_githubs_rate_limit()),
+        "pass the refusal through gather: {settled:?}"
+    );
+    assert_eq!(harness.unit(&claim).state, State::Queued);
+    assert_eq!(
+        tracker::counted_attempts(store.sql().unwrap(), id, 1).unwrap(),
+        0
+    );
+    assert!(
+        support::effects(&harness)
+            .iter()
+            .any(|(_, _, kind, finished)| kind == "gather" && !finished)
+    );
+}
+
+#[test]
+fn only_a_failed_gh_job_that_says_it_was_refused_starts_a_wait() {
+    let harness = Harness::new();
+    let github = FakeGithub::new(harness.dir.path());
+    let claim = harness.claim("read a pull request");
+    let mut store = harness.store();
+    let mut setup = harness.setup(&mut store, &harness.worker);
+    setup.settings.gh = github.gh(Duration::ZERO);
+    let mut run = lane::Run {
+        name: String::from("read"),
+        command: vec![
+            String::new(),
+            String::from("pr"),
+            String::from("view"),
+            String::from("1"),
+        ],
+        time_limit: lane::ISSUE_COMMAND_LIMIT,
+        memory_max: None,
+        memory_needed: None,
+        slots: Vec::new(),
+    };
+    let mut cx = Cx::new(&mut setup, &claim);
+    let workspace = cx.workspace().unwrap();
+    for (program, code, output) in [
+        ("another-tool", 1, REFUSAL),
+        ("gh", 0, REFUSAL),
+        ("gh", 1, "could not connect"),
+    ] {
+        run.command[0] = program.to_owned();
+        harness.check_does(&run.command.join(" "), move |spec| {
+            std::fs::write(&spec.output, output).unwrap();
+            vec![support::exited(code)]
+        });
+        let ran = cx.run(&workspace, run.clone()).unwrap();
+        assert_eq!(ran.how, lane::HowItRan::Exited { code });
+        assert!(
+            !github.file().exists(),
+            "let the program judge {program} returning {code}"
+        );
+    }
+}
+
+#[test]
+fn a_gather_can_handle_a_refusal_and_fail_for_another_reason() {
+    let harness = Harness::new();
+    let github = FakeGithub::new(harness.dir.path());
+    github.refuses(1);
+    let claim = harness.claim("gather a reference");
+    let mut store = harness.store();
+    let mut setup = harness.setup(&mut store, &harness.worker);
+    let mut cx = Cx::new(&mut setup, &claim);
+    let workspace = cx.workspace().unwrap();
+    let failed = cx.gather(&workspace, "notes", |tree| {
+        let error = github
+            .gh(Duration::ZERO)
+            .run(&tree.path, &VIEW)
+            .unwrap_err();
+        assert!(matches!(error, ToolError::RateLimited { .. }));
+        Err("the local file about the rate limit is missing")
+    });
+    assert!(
+        matches!(failed, Err(Stop::GatherFailed { .. })),
+        "keep the real gather failure: {failed:?}"
+    );
+}
+
+#[test]
+fn a_wait_recognizes_a_refused_gh_job_even_when_its_start_step_replays() {
+    let harness = Harness::new();
+    let github = FakeGithub::new(harness.dir.path());
+    let claim = harness.claim("read an issue");
+    let mut store = harness.store();
+    let mut setup = harness.setup(&mut store, &harness.worker);
+    setup.settings.gh = github.gh(Duration::ZERO);
+    let run = Issues::new(&setup.settings.gh, &harness.root, "o/r").view_step(1);
+    harness.check_does(&run.command.join(" "), |spec| {
+        std::fs::write(
+            &spec.output,
+            format!("{REFUSAL}\n{}", "more output\n".repeat(500)),
+        )
+        .unwrap();
+        vec![support::exited(1)]
+    });
+    let start = |cx: &mut Cx<'_>| {
+        let workspace = cx.workspace().unwrap();
+        cx.start(&workspace, run.clone()).unwrap()
+    };
+    let started = start(&mut Cx::new(&mut setup, &claim));
+    let mut replay = Cx::new(&mut setup, &claim);
+    assert_eq!(start(&mut replay), started);
+    let result = replay.wait_on(lane::Wait::on([started.on()]));
+    assert!(
+        matches!(&result, Err(Stop::Broken(error)) if error.is_githubs_rate_limit()),
+        "pass the refusal back from the wait: {result:?}"
+    );
+    assert_eq!(harness.os.starts().len(), 1);
+    assert_eq!(github.calls(), ["api rate_limit"]);
+}
+
+#[test]
+fn a_gh_step_waiting_for_memory_checks_again_for_a_refusal_before_it_starts() {
+    let harness = Harness::new();
+    let github = FakeGithub::new(harness.dir.path());
+    let claim = harness.claim("read an issue");
+    let mut store = harness.store();
+    let mut setup = harness.setup(&mut store, &harness.worker);
+    setup.settings.gh = github.gh(Duration::ZERO);
+    setup.settings.gh.backoff.first_wait = Duration::from_secs(60);
+    setup.settings.gh.backoff.longest_wait = Duration::from_secs(60);
+    let mut run = Issues::new(&setup.settings.gh, &harness.root, "o/r").view_step(1);
+    run.memory_needed = Some(10 << 30);
+    harness.check_ends(&run.command.join(" "), vec![support::exited(0)]);
+    let os = harness.os.clone();
+    os.set_available(os::Memory::Known { bytes: 5 << 30 });
+    let gh = setup.settings.gh.clone();
+    github.refuses(1);
+    harness.clock.on_sleep(move |_| {
+        let _ = gh.run(&github.dir, &VIEW);
+        os.set_available(os::Memory::Known { bytes: 20 << 30 });
+    });
+    let mut cx = Cx::new(&mut setup, &claim);
+    let workspace = cx.workspace().unwrap();
+    let result = cx.run(&workspace, run);
+    assert!(
+        matches!(&result, Err(Stop::Broken(error)) if error.is_githubs_rate_limit()),
+        "check for a new wait before starting the job: {result:?}"
+    );
+    assert!(harness.os.starts().is_empty());
+    assert!(
+        tracker::open_lane_waits(store.sql().unwrap())
+            .unwrap()
+            .is_empty()
+    );
 }
