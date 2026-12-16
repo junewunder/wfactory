@@ -1,0 +1,198 @@
+use std::collections::BTreeSet;
+use std::fs::{self, File};
+use std::io::ErrorKind;
+use std::os::unix::fs::PermissionsExt;
+use std::path::{Path, PathBuf};
+
+use anyhow::Context;
+use os::Build;
+use store::Store;
+
+pub struct RunImage {
+    path: PathBuf,
+    partial: Option<tempfile::TempPath>,
+    _lock: File,
+}
+
+pub fn copy(state_dir: &Path, build: &Build, exe: &Path) -> anyhow::Result<RunImage> {
+    let dir = state_dir.join("run");
+    fs::create_dir_all(&dir)?;
+    let dir = dir.canonicalize()?;
+    let lock = File::open(&dir)?;
+    lock.lock()?;
+    let name = exe
+        .file_name()
+        .context("the factory executable needs a file name")?;
+    let path = dir.join(build.hex()).join(name);
+    let partial = dir.join(".partial");
+    if let Err(error) = fs::remove_file(&partial)
+        && error.kind() != ErrorKind::NotFound
+    {
+        return Err(error.into());
+    }
+    let partial = if fs::symlink_metadata(&path)
+        .is_ok_and(|file| file.is_file() && file.permissions().mode() & 0o100 != 0)
+        && Build::of_file(&path)? == *build
+    {
+        None
+    } else {
+        let partial = tempfile::TempPath::try_from_path(partial)?;
+        fs::copy(os::RUNNING_IMAGE, &partial)
+            .with_context(|| format!("cannot copy wf build {build} to {}", path.display()))?;
+        fs::set_permissions(&partial, fs::Permissions::from_mode(0o700))?;
+        Some(partial)
+    };
+    Ok(RunImage {
+        path,
+        partial,
+        _lock: lock,
+    })
+}
+
+impl RunImage {
+    pub fn publish(&mut self) -> anyhow::Result<&Path> {
+        if let Some(partial) = self.partial.take() {
+            fs::create_dir_all(
+                self.path
+                    .parent()
+                    .context("the run's copy needs a folder")?,
+            )?;
+            partial.persist(&self.path)?;
+            tracing::info!(name: "up.copied", path = %self.path.display(), "up.copied");
+        }
+        Ok(&self.path)
+    }
+}
+
+pub fn tidy(state_dir: &Path, exe: &str, store: &Store, os: &os::Systemd) -> anyhow::Result<bool> {
+    let dir = state_dir.join("run");
+    let lock = File::open(&dir)?;
+    lock.lock()?;
+    if !os.service_starts(&crate::up::keeper_name(store)?, exe)? {
+        return Ok(false);
+    }
+    let current = Build::running()?;
+    let mut old = Vec::new();
+    for entry in fs::read_dir(&dir)? {
+        let entry = entry?;
+        if entry.file_type()?.is_dir()
+            && let Some(build) = Build::parse(&entry.file_name().to_string_lossy())
+            && build != current
+        {
+            old.push((build, entry.path()));
+        }
+    }
+    if old.is_empty() {
+        return Ok(false);
+    }
+    let in_use = builds_in_use(store)?;
+    let mut more = false;
+    for (build, folder) in old {
+        if in_use.contains(build.hex()) {
+            more = true;
+            continue;
+        }
+        for entry in fs::read_dir(&folder)? {
+            let entry = entry?;
+            if entry.file_type()?.is_file() {
+                more |= !remove_unused(&entry.path(), &build)?;
+            }
+        }
+        match fs::remove_dir(&folder) {
+            Ok(()) => {}
+            Err(error) if error.kind() == ErrorKind::DirectoryNotEmpty => {}
+            Err(error) => return Err(error.into()),
+        }
+    }
+    Ok(more)
+}
+
+fn builds_in_use(store: &Store) -> anyhow::Result<BTreeSet<String>> {
+    let mut statement = store.sql()?.prepare(
+        "SELECT DISTINCT json_extract(spec, '$.launched_by') FROM job
+         WHERE ended_at IS NULL AND json_extract(spec, '$.launched_by') IS NOT NULL
+           AND (tag LIKE 'run%.m%.n%' OR EXISTS (
+             SELECT 1 FROM json_each(spec, '$.env_names') WHERE value = ?1
+           ))",
+    )?;
+    Ok(statement
+        .query_map([lane::WF_SUBMIT], |row| row.get(0))?
+        .collect::<Result<_, _>>()?)
+}
+
+fn remove_unused(path: &Path, build: &Build) -> anyhow::Result<bool> {
+    match File::options().write(true).open(path) {
+        Ok(_unused) => {
+            fs::remove_file(path)?;
+            tracing::info!(name: "keeper.removed_copy", build = %build, path = %path.display(), "keeper.removed_copy");
+            Ok(true)
+        }
+        Err(error) if error.kind() == ErrorKind::ExecutableFileBusy => Ok(false),
+        Err(error) => Err(error.into()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::fs;
+    use std::os::unix::fs::MetadataExt;
+    use std::process::Command;
+
+    use os::Build;
+    use store::Store;
+
+    use super::{copy, tidy};
+
+    #[test]
+    fn up_copies_the_running_image_even_if_the_checkout_changed_and_reuses_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let exe = dir.path().join("factory");
+        fs::write(&exe, b"another build").unwrap();
+        let build = Build::running().unwrap();
+        let path = copy(dir.path(), &build, &exe)
+            .unwrap()
+            .publish()
+            .unwrap()
+            .to_owned();
+        assert_eq!(Build::of_file(&path).unwrap(), build);
+        let inode = fs::metadata(&path).unwrap().ino();
+        let mut again = copy(dir.path(), &build, &exe).unwrap();
+        assert_eq!(fs::metadata(again.publish().unwrap()).unwrap().ino(), inode);
+        drop(again);
+        fs::write(&path, b"damaged").unwrap();
+        let mut restored = copy(dir.path(), &build, &exe).unwrap();
+        assert_eq!(Build::of_file(restored.publish().unwrap()).unwrap(), build);
+    }
+
+    #[test]
+    fn tidy_leaves_a_new_keepers_copy_and_an_executable_still_running_alone() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = dir.path();
+        let store = Store::open(&state.join("state.db"), uuid::Uuid::from_u128(1)).unwrap();
+        let os = os::Systemd::new().with_runtime_systemd_unit_dir(state);
+        let service = state.join(crate::up::keeper_name(&store).unwrap().systemd_unit());
+        let build = Build::of_file(std::path::Path::new("/bin/sleep")).unwrap();
+        let folder = state.join("run").join(build.hex());
+        fs::create_dir_all(&folder).unwrap();
+        let old = folder.join("factory");
+        fs::copy("/bin/sleep", &old).unwrap();
+        fs::write(&service, format!("ExecStart=\"{}\" keep\n", old.display())).unwrap();
+        let exe = "/current/factory";
+        assert!(!tidy(state, exe, &store, &os).unwrap());
+        assert!(
+            old.exists(),
+            "only the keeper named by up may remove old copies"
+        );
+        fs::write(&service, format!("ExecStart=\"{exe}\" keep\n")).unwrap();
+        let mut child = Command::new(&old).arg("30").spawn().unwrap();
+        let more = tidy(state, exe, &store, &os).unwrap();
+        child.kill().unwrap();
+        child.wait().unwrap();
+        assert!(
+            more && old.exists(),
+            "keep the copy while a process runs it"
+        );
+        assert!(!tidy(state, exe, &store, &os).unwrap());
+        assert!(!folder.exists(), "remove the copy once that process ends");
+    }
+}

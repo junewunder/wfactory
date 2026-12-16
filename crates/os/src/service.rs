@@ -73,6 +73,15 @@ pub fn systemd_unit_text(service: &Service) -> String {
     text
 }
 
+pub(crate) fn starts_with_program(text: &str, program: &str) -> bool {
+    let program = quoted(program, Dollars::Doubled);
+    text.lines().any(|line| {
+        line.strip_prefix("ExecStart=")
+            .and_then(|command| command.strip_prefix(&program))
+            .is_some_and(|rest| rest.is_empty() || rest.starts_with(' '))
+    })
+}
+
 fn one_line(text: &str) -> String {
     text.replace(['\n', '\r'], " ").replace('%', "%%")
 }
