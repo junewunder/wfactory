@@ -452,6 +452,13 @@ struct ClosingRef {
 }
 
 #[derive(Deserialize)]
+#[serde(tag = "state", rename_all = "lowercase")]
+enum PullState {
+    Open,
+    Closed { merged: bool },
+}
+
+#[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct ClosedListed {
     created_at: String,
@@ -988,6 +995,13 @@ impl Site<'_> {
         Ok(())
     }
 
+    fn pull_state(&self, number: u64) -> Result<PullState, Error> {
+        let path = format!("repos/{{owner}}/{{repo}}/pulls/{number}");
+        let shown = self.gh.run(&self.repo.root, &["api", &path])?;
+        serde_json::from_str(&shown)
+            .map_err(|error| gh_answer(&format!("api {path}"), &shown, error))
+    }
+
     pub(crate) fn hold(&self, store: &mut Store, claim: &Claim) -> Result<Held, Error> {
         let unit = &claim.unit;
         let Some(fence) = tracker::fence_of(store.sql()?, unit.id)? else {
@@ -1003,14 +1017,14 @@ impl Site<'_> {
         );
         let _entered = span.enter();
         if let Some(recorded) = &fence.pull_request {
-            let viewed = self.gh.view(&self.repo.root, recorded.number)?;
-            if viewed.state.eq_ignore_ascii_case("MERGED") {
+            let state = self.pull_state(recorded.number)?;
+            if matches!(state, PullState::Closed { merged: true }) {
                 return Ok(Held::Held);
             }
             if let Err(why) = self.holds(&key, &fence)? {
                 return Ok(Held::Lost { why });
             }
-            if viewed.state.eq_ignore_ascii_case("CLOSED") {
+            if matches!(state, PullState::Closed { .. }) {
                 return Ok(Held::LetGo {
                     why: draft_closed(&key, recorded, false),
                 });
@@ -1062,8 +1076,7 @@ impl Site<'_> {
         if self.holds(key, fence)?.is_err() {
             return Ok(false);
         }
-        let viewed = self.gh.view(&self.repo.root, recorded.number)?;
-        if !viewed.state.eq_ignore_ascii_case("OPEN") {
+        if !matches!(self.pull_state(recorded.number)?, PullState::Open) {
             return Ok(false);
         }
         let number = recorded.number.to_string();
