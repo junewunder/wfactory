@@ -1,0 +1,5 @@
+stateDiagram-v2
+    [*] --> answering
+    answering --> backing_off: refused
+    backing_off --> backing_off: refused
+    backing_off --> answering: answered

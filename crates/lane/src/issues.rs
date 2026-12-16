@@ -254,7 +254,7 @@ impl Issues {
             "--json",
             ISSUE_FIELDS,
         ];
-        let shown = self.gh.run(&self.dir, &args)?;
+        let shown = self.gh.impatient().run(&self.dir, &args)?;
         parse_issues(&format!("issue list --search {search}"), &shown)
     }
 
@@ -372,8 +372,9 @@ impl Issues {
             Some(unit) => crate::unit_branch(take.store, unit.id)?,
             None => tracker::branch_from_key(key),
         };
+        let gh = self.gh.impatient();
         let site = crate::fence::Site {
-            gh: &self.gh,
+            gh: &gh,
             ..take.site()
         };
         site.same_objects_as_the_factory()?;

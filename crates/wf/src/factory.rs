@@ -333,6 +333,7 @@ impl Factory {
     }
 
     pub fn main(mut self) -> ExitCode {
+        lane::share_github_file(lane::github_file());
         let kinds: Vec<&str> = self.programs.kinds().collect();
         let about = format!(
             "{}: a factory on wfactory 2, working units of kind {}",
@@ -478,6 +479,8 @@ impl Factory {
                     shown.waits.keys =
                         crate::status::keys_written(&mut store, &os, state_dir, now)?;
                     shown.mcp_json = self.mcp_json_drift(crate::logging::git_toplevel().as_deref());
+                    shown.github =
+                        crate::status::github_backing_off(lane::github_file().as_deref(), now);
                     out.show(&shown)?;
                     Ok(ExitCode::SUCCESS)
                 })
@@ -1345,16 +1348,16 @@ fn ended_for_a_moved_store(moved: store::Moved) -> ExitCode {
     ExitCode::from(store::MOVED_EXIT)
 }
 
-fn awake(why: &str) -> os::Awake {
-    let awake = os::stay_awake(why);
-    if !awake.holds() {
-        tracing::warn!(
-            name: "awake.not_held",
-            why,
-            "awake.not_held: systemd-inhibit could not be started, so the machine may sleep"
-        );
-    }
-    awake
+fn awake(why: &str) -> Option<os::Awake> {
+    os::stay_awake(why)
+        .inspect_err(|error| {
+            tracing::warn!(
+                name: "awake.not_held",
+                why,
+                "awake.not_held: the machine may sleep. {error}"
+            );
+        })
+        .ok()
 }
 
 #[derive(Debug, Serialize)]

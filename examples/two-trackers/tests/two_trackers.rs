@@ -138,6 +138,7 @@ impl World {
             .env_remove("WF_STATE_DIR")
             .env("WF_SERVICE_DIR", runtime_service_dir())
             .env("WF_USAGE_FILE", self.root.join("usage.json"))
+            .env("WF_GITHUB_FILE", self.root.join("github.json"))
             .env(two_trackers::GH_VAR, self.root.join("gh.sh"))
             .env(two_trackers::REPO_VAR, REPO);
         if self.root.join("work.sh").exists() {

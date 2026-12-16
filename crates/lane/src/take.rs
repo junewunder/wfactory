@@ -21,6 +21,8 @@ pub enum TakeFailed {
     Store(#[from] tracker::Error),
     #[error("{0}")]
     Tracker(String),
+    #[error("{why}")]
+    RateLimited { until: Timestamp, why: String },
 }
 
 impl From<String> for TakeFailed {
@@ -31,7 +33,15 @@ impl From<String> for TakeFailed {
 
 impl From<crate::Error> for TakeFailed {
     fn from(error: crate::Error) -> TakeFailed {
-        TakeFailed::Tracker(error.to_string())
+        match &error {
+            crate::Error::Tool(crate::git::ToolError::RateLimited { until, .. }) => {
+                TakeFailed::RateLimited {
+                    until: *until,
+                    why: error.to_string(),
+                }
+            }
+            _ => TakeFailed::Tracker(error.to_string()),
+        }
     }
 }
 
@@ -154,6 +164,17 @@ impl<'a> Take<'a> {
                     why,
                     "take.queued_issue_passed_over"
                 ),
+                Err(TakeFailed::RateLimited { until, why }) => {
+                    tracing::info!(
+                        name: "take.queued_issues_wait_out_github",
+                        unit = unit.id.0,
+                        key = unit.key,
+                        until = %until,
+                        why,
+                        "take.queued_issues_wait_out_github"
+                    );
+                    break;
+                }
                 Err(failed) => return Err(failed),
             }
         }
