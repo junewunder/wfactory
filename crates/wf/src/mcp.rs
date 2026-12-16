@@ -408,7 +408,7 @@ impl Server<'_> {
         if !owner.scope.may_start.is_empty() {
             tools.push(start_job_tool(
                 format!(
-                    "Start one of the jobs this session may start, in this checkout, as a job of its own under its time limit, so it waits its turn for the machine's memory and slots. Answers with its id once it has started, or that it still waits for memory. A job of that name still running is not started again: you get its id. The job is stopped when this session ends. Jobs: {}.",
+                    "Start one of the jobs this session may start, in this checkout, as a job of its own under its time limit, so it waits for memory and slots. Answers with its id once it has started, or what it still waits for. Refuses at once if the state directory has too little disk space. A job of that name still running is not started again: you get its id. The job is stopped when this session ends. Jobs: {}.",
                     listed_runs(&owner.scope.may_start)
                 ),
                 owner.scope.job_names(),
@@ -436,7 +436,7 @@ impl Server<'_> {
             owners_submit_tool(),
             json!({
                 "name": RUN_CHECK_TOOL,
-                "description": "Run one of the checks the program of the unit this session took will check the work with, exactly as it runs them: in the work tree, as a job of its own, under its time limit. The prompt names the checks. Waits for it up to wait_seconds, then answers: passed or failed with the end of its output, still running, or waiting for memory to start. When it is still running, call run_check again with the same check: that waits for the same run rather than starting another. Never run a check in the background in Bash or poll it with sleep.",
+                "description": "Run one of the checks the program of the unit this session took will check the work with, exactly as it runs them: in the work tree, as a job of its own, under its time limit. The prompt names the checks. Waits for it up to wait_seconds, then answers: passed or failed with the end of its output, still running, or waiting for room to start. When it is still running, call run_check again with the same check: that waits for the same run rather than starting another. Never run a check in the background in Bash or poll it with sleep.",
                 "inputSchema": {
                     "type": "object",
                     "properties": {
@@ -470,7 +470,7 @@ impl Server<'_> {
             json!({
                 "name": START_JOB_TOOL,
                 "description": format!(
-                    "Start a job by name, as a job of its own under its time limit, so it waits its turn for the machine's memory and slots: one the prompt of the unit this session took names, in the work tree, or one of this session's own, in this checkout. Answers with its id once it has started, or that it still waits for memory. A job of that name still running is not started again: you get its id. A unit's job is stopped when submit is called, and this session's own when the session ends.{own_jobs}"
+                    "Start a job by name, as a job of its own under its time limit, so it waits for memory and slots: one the prompt of the unit this session took names, in the work tree, or one of this session's own, in this checkout. Answers with its id once it has started, or what it still waits for. Refuses at once if the state directory has too little disk space. A job of that name still running is not started again: you get its id. A unit's job is stopped when submit is called, and this session's own when the session ends.{own_jobs}"
                 ),
                 "inputSchema": {
                     "type": "object",
@@ -523,7 +523,7 @@ impl Server<'_> {
             tools.push(json!({
                 "name": RUN_CHECK_TOOL,
                 "description": format!(
-                    "Run one of the checks the harness will check this work with, exactly as the harness runs it: in the work tree, as a job of its own, under its time limit. Waits for it up to wait_seconds, then answers: passed or failed with the end of its output, still running, or waiting for memory to start. When it is still running, call run_check again with the same check: that waits for the same run rather than starting another. Never run a check in the background in Bash or poll it with sleep. Advisory: the harness runs its checks again after submit. Checks: {}.",
+                    "Run one of the checks the harness will check this work with, exactly as the harness runs it: in the work tree, as a job of its own, under its time limit. Waits for it up to wait_seconds, then answers: passed or failed with the end of its output, still running, or waiting for room to start. When it is still running, call run_check again with the same check: that waits for the same run rather than starting another. Never run a check in the background in Bash or poll it with sleep. Advisory: the harness runs its checks again after submit. Checks: {}.",
                     listed.join("; ")
                 ),
                 "inputSchema": {
@@ -611,7 +611,7 @@ impl Server<'_> {
         if offers_jobs(scope) {
             tools.push(start_job_tool(
                 format!(
-                    "Start one of the jobs this session may start, in the work tree, as a job of its own under its time limit, and answer with its id once it has started, or that it still waits for memory. A job of that name still running is not started again: you get its id. The job is stopped when this session ends, unless the session submits waits on it: then it keeps running, the session ends, and the next session continues it with how the job ended. Jobs: {}.",
+                    "Start one of the jobs this session may start, in the work tree, as a job of its own under its time limit, and answer with its id once it has started, or what it still waits for. Refuses at once if the state directory has too little disk space. A job of that name still running is not started again: you get its id. The job is stopped when this session ends, unless the session submits waits on it: then it keeps running, the session ends, and the next session continues it with how the job ended. Jobs: {}.",
                     listed_runs(&scope.ask.may_start)
                 ),
                 scope.job_names(),

@@ -239,7 +239,9 @@ impl CheckRunner<'_> {
             let now = self.clock.now();
             return match self.admitting().launch(request, SESSION_ACTOR, now) {
                 Ok(job) => Ok(Ok(job)),
-                Err(jobs::Error::NoRoom(no_room)) => Ok(Err(no_room)),
+                Err(jobs::Error::NoRoom(no_room)) if !no_room.room.disk.refuses() => {
+                    Ok(Err(no_room))
+                }
                 Err(other) => Err(other.into()),
             };
         }
@@ -256,6 +258,10 @@ impl CheckRunner<'_> {
             {
                 Ok(job) => return Ok(Ok(job)),
                 Err(jobs::Error::NoRoom(no_room)) => {
+                    if no_room.room.disk.refuses() {
+                        wait.leave(&no_room.to_string(), self.clock.now());
+                        return Err(jobs::Error::NoRoom(no_room).into());
+                    }
                     let left = budget.left(self.clock);
                     if left.is_zero() {
                         wait.leave(&no_room_within(budget.of), self.clock.now());
