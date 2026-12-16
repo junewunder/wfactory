@@ -285,6 +285,12 @@ eval "$WF_SUBMIT --outcome done --report 'wrote $name'"
         db.query_row(query, [], |row| row.get(0)).unwrap()
     }
 
+    fn journal(&self, change: &str) {
+        let mut db = rusqlite::Connection::open(self.repo.join(".wf").join("state.db")).unwrap();
+        db.busy_handler(Some(os::retry_while_busy)).unwrap();
+        assert_eq!(db.execute(change, []).unwrap(), 1, "{change}");
+    }
+
     fn outputs(&self) -> String {
         let state = self.repo.join(".wf");
         let mut files = vec![state.join("keeper.out")];
@@ -569,6 +575,69 @@ fn up_from_a_newly_installed_build_moves_a_lane_and_its_session_runs_on_as_the_s
         kept.sql("SELECT count(*) FROM attempt_not_counted"),
         0,
         "nothing was handed back"
+    );
+    kept.json(&["down", "--now"]);
+    until(&kept, "the run closes", || kept.closed());
+}
+
+#[test]
+fn up_onto_a_build_that_would_hand_a_session_back_lists_it_and_moves_nothing_until_told_to_hand_it_back()
+ {
+    let kept = Kept::installed(&["slugify"]);
+    let first = kept.json(&["up", "--lanes", "1"]);
+    until(&kept, "the session starts", || kept.started("slugify"));
+    until(&kept, "the keeper names its wf build on the run", || {
+        kept.run_build() == first["build"]
+    });
+    let same = kept.json(&["up", "--lanes", "1", "--dry-run"]);
+    assert_eq!(same["moves"], false, "{same}");
+    assert_eq!(same["in_flight"][0]["fate"], "carries_on", "{same}");
+    kept.install(b"another build");
+    let session_step =
+        kept.sql("SELECT seq FROM effect WHERE unit = 1 AND attempt = 1 AND kind = 'session'");
+    kept.journal(
+        "UPDATE effect SET input = json_set(input, '$.prompt', 'the words it began with') WHERE unit = 1 AND kind = 'session'",
+    );
+    let reworded = kept.json(&["up", "--lanes", "1", "--dry-run"]);
+    assert_eq!(
+        (&reworded["moves"], &reworded["hands_back"]),
+        (&true.into(), &0.into()),
+        "{reworded}"
+    );
+    assert_eq!(
+        (
+            &reworded["in_flight"][0]["fate"],
+            &reworded["in_flight"][0]["step"]
+        ),
+        (&"keeps_its_session".into(), &session_step.into()),
+        "{reworded}"
+    );
+    kept.journal(
+        "UPDATE effect SET input = json_set(input, '$.time_limit', 'PT1M') WHERE unit = 1 AND kind = 'session'",
+    );
+    let refused = kept.toy(&["up", "--lanes", "1"]).output().unwrap();
+    let said = String::from_utf8_lossy(&refused.stdout);
+    let error = String::from_utf8_lossy(&refused.stderr);
+    assert!(!refused.status.success(), "{said}\n{error}");
+    assert!(
+        said.contains(&format!(
+            "is handed back at step {session_step} and starts over"
+        )) && said.contains("its session has run"),
+        "{said}"
+    );
+    assert!(error.contains("--hand-back"), "{error}");
+    assert_eq!(
+        kept.run_build(),
+        first["build"],
+        "up moved nothing while it would hand a session back"
+    );
+    let moved = kept.json(&["up", "--lanes", "1", "--hand-back"]);
+    assert_eq!(moved["moves"], true, "{moved}");
+    assert_eq!(moved["in_flight"][0]["fate"], "handed_back", "{moved}");
+    until(
+        &kept,
+        "the lane on the installed wf build hands the session back",
+        || kept.sql("SELECT count(*) FROM attempt_not_counted WHERE unit = 1 AND attempt = 1") == 1,
     );
     kept.json(&["down", "--now"]);
     until(&kept, "the run closes", || kept.closed());

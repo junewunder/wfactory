@@ -1020,6 +1020,7 @@ dependencies = [
 name = "toy"
 version = "0.1.0"
 dependencies = [
+ "os",
  "rusqlite",
  "serde",
  "serde_json",
