@@ -134,6 +134,7 @@ fn a_lane_in_the_factorys_repo_says_once_at_its_start_that_mcp_json_lacks_wf() {
         .current_dir(&seeded.repo)
         .env_remove("WF_STATE_DIR")
         .env("WF_USAGE_FILE", home.path().join("usage.json"))
+        .env("WF_GITHUB_FILE", home.path().join("github.json"))
         .env("TOY_WORKER", "/bin/false")
         .output()
         .unwrap();

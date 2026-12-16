@@ -311,6 +311,14 @@ const THE_STORES_OWN_TROUBLE: [rusqlite::ErrorCode; 2] = [
 ];
 
 impl Error {
+    pub fn is_githubs_rate_limit(&self) -> bool {
+        matches!(self, Error::Tool(ToolError::RateLimited { .. }))
+    }
+
+    pub fn says_nothing_about_the_work(&self) -> bool {
+        self.is_the_stores_own_trouble() || self.is_githubs_rate_limit()
+    }
+
     pub fn is_the_stores_own_trouble(&self) -> bool {
         let mut at: Option<&(dyn std::error::Error + 'static)> = Some(self);
         while let Some(error) = at {
