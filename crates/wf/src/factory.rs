@@ -801,6 +801,7 @@ impl Factory {
         };
         let settings = self.settings(&holder, Vec::new());
         let mut server = Server {
+            gh: self.gh.impatient(),
             factory: &self.name,
             session,
             state_dir: state_dir.to_path_buf(),

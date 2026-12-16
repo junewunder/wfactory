@@ -99,24 +99,33 @@ impl Ran {
 impl Cx<'_> {
     pub fn run(&mut self, workspace: &Workspace, run: Run) -> Result<Ran, Stop> {
         self.step("run", &run, |cx, in_flight| {
+            let github = crate::github::GhJob::of(&cx.settings.gh, &workspace.path, &run);
             let job = match cx.found_by_tag(in_flight.seq)? {
                 Some(job) => job,
-                None => cx.launch(
-                    in_flight.seq,
-                    Launch {
-                        sandbox: None,
-                        command: run.command.clone(),
-                        dir: &workspace.path,
-                        env: cx.whose_job(),
-                        memory_max: run.memory_max,
-                        memory_needed: run.memory_needed,
-                        slots: run.slots.clone(),
-                    },
-                )?,
+                None => {
+                    if let Some(gh) = &github {
+                        gh.before_launch().map_err(Error::from)?;
+                    }
+                    cx.launch(
+                        in_flight.seq,
+                        Launch {
+                            sandbox: None,
+                            command: run.command.clone(),
+                            dir: &workspace.path,
+                            env: cx.whose_job(),
+                            memory_max: run.memory_max,
+                            memory_needed: run.memory_needed,
+                            slots: run.slots.clone(),
+                        },
+                    )?
+                }
             };
             let waited = cx.wait(job.id, run.time_limit, None)?;
             let ran = ran_of(&run, &waited);
             cx.log_ran(&ran);
+            if let Some(gh) = github {
+                gh.ended(job.launched_at, &ran)?;
+            }
             Ok(ran)
         })
     }

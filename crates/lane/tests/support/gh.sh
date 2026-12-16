@@ -167,9 +167,11 @@ case "$command" in
     echo CLOSED > "$S/pr/$(number_of "$1")/state"
     ;;
 "run view")
+    if [ -f "$S/refuse-log" ]; then cat "$S/refuse-log" >&2; exit 1; fi
     if [ -f "$S/log" ]; then cat "$S/log"; fi
     ;;
 "api repos/{owner}/{repo}/pulls/"*/comments*)
+    if [ -f "$S/refuse-inline" ]; then cat "$S/refuse-inline" >&2; exit 1; fi
     if [ -f "$S/inline" ]; then cat "$S/inline"; fi
     ;;
 "api repos/{owner}/{repo}/pulls/"*)
