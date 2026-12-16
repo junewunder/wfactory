@@ -1,12 +1,13 @@
 use std::collections::{BTreeMap, VecDeque};
 use std::fmt::Debug;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use crate::{
-    ADMISSION_WAIT, Admission, Cores, ForgetError, Gate, InstallError, Installed, JobName, JobSpec,
-    Lingering, Memory, Observed, Os, Promised, Service, StartError, Unreachable, fence_refusal,
-    systemd_unit_text,
+    ADMISSION_WAIT, Admission, Cores, Disk, ForgetError, Gate, InstallError, Installed, JobName,
+    JobSpec, Lingering, Memory, Observed, Os, Promised, Service, StartError, Unreachable,
+    fence_refusal, systemd_unit_text,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -17,6 +18,7 @@ pub enum Call {
     Forget(JobName, Option<Duration>),
     Names(String),
     MemoryAvailable,
+    Disk(PathBuf),
     Cores,
     MemoryHeld(JobName),
     InstallService(Service),
@@ -55,6 +57,7 @@ struct Script {
     sandboxes_refused: Option<String>,
     unreachable: Option<String>,
     available: Option<Memory>,
+    disk: Option<Result<Disk, String>>,
     cores: Option<Cores>,
     held: BTreeMap<JobName, Memory>,
     peaks: BTreeMap<JobName, u64>,
@@ -74,6 +77,7 @@ impl Default for Script {
             sandboxes_refused: None,
             unreachable: None,
             available: None,
+            disk: None,
             cores: None,
             held: BTreeMap::new(),
             peaks: BTreeMap::new(),
@@ -119,6 +123,10 @@ impl Scripted {
 
     pub fn set_available(&self, memory: Memory) {
         self.script().available = Some(memory);
+    }
+
+    pub fn set_disk(&self, disk: Result<Disk, String>) {
+        self.script().disk = Some(disk);
     }
 
     pub fn set_cores(&self, cores: Cores) {
@@ -281,6 +289,15 @@ impl Os for Scripted {
                 why: format!("{NOT_SCRIPTED} how much memory is available"),
             }),
         }
+    }
+
+    fn disk(&self, dir: &Path) -> Result<Disk, String> {
+        let mut script = self.script();
+        script.calls.push(Call::Disk(dir.to_owned()));
+        script
+            .disk
+            .clone()
+            .unwrap_or_else(|| Err(format!("{NOT_SCRIPTED} how much disk is free")))
     }
 
     fn cores(&self) -> Cores {

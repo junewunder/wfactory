@@ -200,6 +200,7 @@ pub fn refused_among(refusals: &[logdb::EventRow], launches: &[logdb::EventRow])
 
 #[derive(Debug, Serialize)]
 pub struct RoomShown {
+    disk: jobs::DiskSpace,
     available: Memory,
     reserve: u64,
     promised: Vec<Promise>,
@@ -237,6 +238,7 @@ impl RoomShown {
             margin_asked_by: room.margin_asked_by().map(|promise| promise.name.clone()),
             margin_line: margin_in_words(&room),
             left: room.left(),
+            disk: room.disk,
             available: room.available,
             reserve: room.reserve,
             promised: room.promised,
@@ -306,7 +308,7 @@ fn memory_in_words(memory: &Memory) -> String {
 }
 
 fn cores_in_words(cores: &Cores) -> String {
-    const PROMISES_NOTHING: &str = "wf admits by memory alone and promises nothing about cores, so no memory left to admit into does not mean the machine is in use";
+    const PROMISES_NOTHING: &str = "wf promises nothing about cores, so no memory left to admit into does not mean the machine is in use";
     match cores {
         Cores::Known {
             count,
@@ -386,6 +388,7 @@ impl Render for RoomShown {
         }
         lines.push(self.margin_line.clone());
         lines.push(left_in_words(self.left, self.margin));
+        lines.push(self.disk.to_string());
         lines.push(cores_in_words(&self.cores));
         if let Some(why) = &self.waiting_unread {
             lines.push(format!("which commands wait for room is unknown: {why}"));
@@ -514,6 +517,11 @@ mod tests {
             }
         };
         let room = Room {
+            disk: os::Disk {
+                free: 14 * GIB,
+                total: 900 * GIB,
+            }
+            .into(),
             available: Memory::Known { bytes: 16 * GIB },
             reserve: 3 * GIB,
             promised: vec![
@@ -607,7 +615,8 @@ wf-1-9   another factory's  t5.a2.s1  1.0 GiB   200 MiB                200 MiB  
 wf-1-11  11                 t6.a1.s1  1.0 GiB   200 MiB                200 MiB  1.0 GiB     824 MiB    started by a wf that records no launch time, so its declared need
 one margin for any running job outgrowing what it has shown: 1.0 GiB, half the 2.0 GiB that wf-1-4 has shown, the most any running job has shown
 left to admit into: 6.4 GiB, for a command whose own margin is within the 1.0 GiB above: a first run asks for none, a command run before for half its earlier peak and at least 512 MiB, and what a larger one asks over the 1.0 GiB comes out of this
-cores: 24, one-minute load 10.5, about 13 idle; wf admits by memory alone and promises nothing about cores, so no memory left to admit into does not mean the machine is in use
+disk at the state directory: 14.0 GiB free of 900.0 GiB, below the 20.0 GiB warning floor
+cores: 24, one-minute load 10.5, about 13 idle; wf promises nothing about cores, so no memory left to admit into does not mean the machine is in use
 waiting: this store's commands that wf is waiting to admit, each from its first refusal, with what it last said it waits for
 COMMAND            DIR      TAG  WAITING SINCE            FOR  SAID    WAITS FOR
 ["fan", "part-7"]  /work/a  -    2027-01-15 07:53:00 UTC  12m  2m ago  it needs 4.0 GiB free, and 2.5 GiB is left to admit into

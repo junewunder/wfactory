@@ -42,6 +42,7 @@ pub struct StuckLine {
 
 #[derive(Debug, Serialize)]
 pub struct NeedsTheOwner {
+    pub low_disk: bool,
     pub questions: Vec<AskedLine>,
     pub stuck: Vec<StuckLine>,
 }
@@ -241,6 +242,7 @@ pub struct Status {
     pub mcp_json: Option<crate::install::McpJsonDrift>,
     pub on_another_build: Option<OnAnotherBuild>,
     pub needs_the_owner: NeedsTheOwner,
+    pub disk: jobs::DiskSpace,
     pub broken_branch: Vec<BrokenAt>,
     pub run: Option<Run>,
     pub unit_scopes: Vec<String>,
@@ -292,11 +294,13 @@ impl Render for Status {
             ),
             None => String::new(),
         });
-        text.push_str(if owner.questions.is_empty() && owner.stuck.is_empty() {
-            "nothing waits on the owner\n"
-        } else {
-            "waits on the owner:\n"
-        });
+        text.push_str(
+            if owner.questions.is_empty() && owner.stuck.is_empty() && !owner.low_disk {
+                "nothing waits on the owner\n"
+            } else {
+                "waits on the owner:\n"
+            },
+        );
         for asked in &owner.questions {
             text.push_str(&format!(
                 "  {} {:?} is open since {}; {} on it\n",
@@ -321,6 +325,8 @@ impl Render for Status {
             text.push('\n');
             above_lines(&mut text, &stuck.above);
         }
+        let indent = if owner.low_disk { "  " } else { "" };
+        text.push_str(&format!("{indent}{}\n", self.disk));
         match self.broken_branch.first() {
             None => text.push_str("the branch is not known to be broken\n"),
             Some(first) => {
@@ -529,7 +535,7 @@ impl Render for Status {
     }
 }
 
-fn needs_the_owner(store: &mut Store) -> anyhow::Result<NeedsTheOwner> {
+fn needs_the_owner(store: &mut Store, low_disk: bool) -> anyhow::Result<NeedsTheOwner> {
     let graph = WaitGraph::read(store.sql()?)?;
     let questions = Tracker::new(store)
         .questions()?
@@ -560,7 +566,11 @@ fn needs_the_owner(store: &mut Store) -> anyhow::Result<NeedsTheOwner> {
             }
         })
         .collect();
-    Ok(NeedsTheOwner { questions, stuck })
+    Ok(NeedsTheOwner {
+        questions,
+        stuck,
+        low_disk,
+    })
 }
 
 fn waits(store: &mut Store, now: Timestamp) -> anyhow::Result<Waits> {
@@ -758,7 +768,8 @@ pub fn status(
     landers: &Landers<'_>,
     installed: Option<&os::Build>,
 ) -> anyhow::Result<Status> {
-    let needs_the_owner = needs_the_owner(store)?;
+    let disk = jobs::DiskSpace::read(store, os);
+    let needs_the_owner = needs_the_owner(store, disk.needs_owner())?;
     let broken_branch = tracker::broken_branch(store.sql()?)?;
     let waits = waits(store, now)?;
     let run = Runs::new(store).open_run()?;
@@ -834,6 +845,7 @@ pub fn status(
         mcp_json: None,
         on_another_build,
         needs_the_owner,
+        disk,
         broken_branch,
         run,
         unit_scopes: landers

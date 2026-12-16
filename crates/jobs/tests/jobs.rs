@@ -1836,6 +1836,11 @@ fn a_unit_with_no_launch_time_holds_its_whole_need() {
         "a job counted at its declared need asks for no margin over it"
     );
     let room = Room {
+        disk: os::Disk {
+            free: 40 * GIB,
+            total: 100 * GIB,
+        }
+        .into(),
         available: gib(20),
         reserve: 3 * GIB,
         promised: vec![promise],
@@ -1944,6 +1949,11 @@ fn settled(id: u32) -> Promise {
 #[test]
 fn six_settled_jobs_hold_one_margin_between_them_not_one_each() {
     let room = Room {
+        disk: os::Disk {
+            free: 40 * GIB,
+            total: 100 * GIB,
+        }
+        .into(),
         available: Memory::Known { bytes: 18 * GIB },
         reserve: 3 * GIB,
         promised: (1..=6).map(settled).collect(),
@@ -2853,4 +2863,50 @@ fn a_follower_that_pauses_past_the_lapse_and_reads_on_sums_its_job_up_once() {
     assert_eq!(followed.len(), 1, "{followed:?}");
     assert_eq!(followed[0]["id"], "1");
     assert_eq!(followed[0]["reads"], "5");
+}
+
+#[test]
+fn a_job_waits_below_the_lower_disk_floor_and_starts_at_it() {
+    for (size, floor) in [(50_u64, 5 * GIB / 2), (900, 10 * GIB)] {
+        let fixture = Fixture::new();
+        let mut store = fixture.store();
+        let mut jobs = Jobs::new(&mut store, &fixture.os);
+        let mut wait = WaitForRoom::new();
+        let request = fixture.needing(2);
+        fixture.os.set_available(gib(20));
+        let total = size * GIB;
+        fixture.os.set_disk(Ok(os::Disk {
+            free: floor - 1,
+            total,
+        }));
+        let refused = no_room(jobs.launch_or_wait(&request, "lane", &mut wait, at(0)));
+        assert_eq!(refused.lacks().to_string(), "disk space");
+        assert!(
+            refused.to_string().contains(&bytes_in_words(floor)),
+            "give the free space needed: {refused}"
+        );
+        assert_eq!(fixture.count("SELECT count(*) FROM job"), 0);
+        assert!(fixture.os.starts().is_empty());
+        fixture.os.set_disk(Ok(os::Disk { free: floor, total }));
+        jobs.launch_or_wait(&request, "lane", &mut wait, at(1))
+            .unwrap();
+        assert_eq!(fixture.os.starts().len(), 1);
+    }
+}
+
+#[test]
+fn an_unreadable_disk_is_reported_without_refusing_a_job() {
+    let fixture = Fixture::new();
+    let mut store = fixture.store();
+    let mut jobs = Jobs::new(&mut store, &fixture.os);
+    fixture.os.set_disk(Err(String::from("unreadable")));
+    fixture.os.set_available(gib(20));
+    assert!(
+        jobs.room(at(0))
+            .unwrap()
+            .disk
+            .to_string()
+            .contains("unknown (unreadable)")
+    );
+    jobs.launch(&fixture.needing(2), "lane", at(0)).unwrap();
 }

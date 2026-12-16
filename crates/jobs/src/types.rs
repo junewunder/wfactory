@@ -386,6 +386,7 @@ impl Slot {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Room {
+    pub disk: crate::DiskSpace,
     pub available: Memory,
     pub reserve: u64,
     pub promised: Vec<Promise>,
@@ -454,7 +455,8 @@ impl Room {
     }
 
     pub fn refuses(&self, incoming: Option<&Expected>, slots: &[String]) -> bool {
-        self.unseen.is_some()
+        self.disk.refuses()
+            || self.unseen.is_some()
             || incoming.is_some_and(|incoming| !self.admits(incoming))
             || !self.full_slots(slots).is_empty()
     }
@@ -472,6 +474,9 @@ impl Display for NoRoom {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         let room = &self.room;
         let mut reasons: Vec<String> = Vec::new();
+        if room.disk.refuses() {
+            reasons.push(room.disk.to_string());
+        }
         if let Some(unseen) = &room.unseen {
             reasons.push(format!(
                 "the jobs running on this machine cannot be read: {unseen}"

@@ -1,6 +1,7 @@
 #![deny(clippy::print_stdout, clippy::print_stderr)]
 
 mod decide;
+mod disk;
 mod error;
 mod follow;
 mod machine;
@@ -21,6 +22,7 @@ use serde_json::{Value, json};
 use store::{Store, Transition};
 
 pub use crate::decide::next_event;
+pub use crate::disk::DiskSpace;
 pub use crate::error::Error;
 pub use crate::follow::{FOLLOWED_EVENT, FOLLOWING_LAPSES, Reads, SEEN_EVENT, memory_minute};
 pub use crate::machine::{
@@ -132,6 +134,7 @@ impl<'a> Jobs<'a> {
             })
             .collect();
         Ok(Room {
+            disk: DiskSpace::read(self.store, self.os),
             available: self.os.memory_available(),
             reserve: machine.memory_reserve.unwrap_or(self.policy.memory_reserve),
             promised,
@@ -219,13 +222,6 @@ impl<'a> Jobs<'a> {
         let expected = request
             .memory_needed
             .map(|needed| Expected::incoming(needed, earlier.peak));
-        if request.memory_needed.is_none() && request.slots.is_empty() {
-            return Ok(Admitted {
-                _admission: None,
-                earlier,
-                expected,
-            });
-        }
         let refused = |room: Room| {
             Error::NoRoom(Box::new(NoRoom {
                 needed: request.memory_needed,
@@ -234,20 +230,35 @@ impl<'a> Jobs<'a> {
                 room,
             }))
         };
-        let admission = match self.os.admission() {
-            Ok(admission) => admission,
-            Err(unreachable) => {
-                return Err(refused(Room {
-                    available: Memory::Unknown {
-                        why: unreachable.why.clone(),
-                    },
-                    reserve: self.policy.memory_reserve,
-                    promised: Vec::new(),
-                    slots: Vec::new(),
-                    unseen: Some(unreachable.why),
-                }));
-            }
+        let without_promises = |disk, unseen: Option<String>| Room {
+            disk,
+            available: Memory::Unknown {
+                why: unseen
+                    .clone()
+                    .unwrap_or_else(|| String::from("this job asked for no memory")),
+            },
+            reserve: self.policy.memory_reserve,
+            promised: Vec::new(),
+            slots: Vec::new(),
+            unseen,
         };
+        if request.memory_needed.is_none() && request.slots.is_empty() {
+            let disk = DiskSpace::read(self.store, self.os);
+            if disk.refuses() {
+                return Err(refused(without_promises(disk, None)));
+            }
+            return Ok(Admitted {
+                _admission: None,
+                earlier,
+                expected,
+            });
+        }
+        let admission = self.os.admission().map_err(|unreachable| {
+            refused(without_promises(
+                DiskSpace::read(self.store, self.os),
+                Some(unreachable.why),
+            ))
+        })?;
         let room = self.room(now)?;
         if room.refuses(expected.as_ref(), &request.slots) {
             return Err(refused(room));

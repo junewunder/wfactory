@@ -570,6 +570,7 @@ name = "os"
 version = "0.1.0"
 dependencies = [
  "jiff",
+ "rustix",
  "serde",
  "sha2",
  "tempfile",

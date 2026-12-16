@@ -4,7 +4,7 @@ mod error;
 mod schema;
 
 use std::io::Write;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 use std::time::Duration;
 
@@ -28,6 +28,7 @@ pub const OPEN_RETRIED_FOR: Duration = Duration::from_secs(5);
 
 pub struct Store {
     conn: Connection,
+    state_dir: PathBuf,
     id: Uuid,
     migrated: bool,
     when_moved: WhenMoved,
@@ -129,10 +130,19 @@ impl Store {
         let (conn, id, migrated) = schema::open(path, id_if_new)?;
         Ok(Store {
             conn,
+            state_dir: path
+                .parent()
+                .filter(|dir| !dir.as_os_str().is_empty())
+                .unwrap_or(Path::new("."))
+                .to_owned(),
             id,
             migrated,
             when_moved: WhenMoved::EndTheProcess,
         })
+    }
+
+    pub fn state_dir(&self) -> &Path {
+        &self.state_dir
     }
 
     pub fn migrated_on_open(&self) -> bool {
