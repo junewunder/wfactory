@@ -230,9 +230,9 @@ pub fn run(setup: &mut Setup<'_>, program: Program, claim: &Claim) -> Settled {
             Settle::Release { reason },
         ) => hand_back_for_another_build(setup, claim, build, began_by, reason),
         (Err(Stop::Broken(error)), Settle::Release { reason })
-            if error.is_the_stores_own_trouble() =>
+            if error.says_nothing_about_the_work() =>
         {
-            hand_back_for_the_stores_trouble(setup, claim, reason)
+            hand_back_not_counted(setup, claim, reason)
         }
         (_, Settle::Escalate { reason }) => {
             let not_counted = setup
@@ -415,11 +415,7 @@ fn hand_back_for_another_build(
     Settle::Release { reason }
 }
 
-fn hand_back_for_the_stores_trouble(
-    setup: &mut Setup<'_>,
-    claim: &Claim,
-    reason: String,
-) -> Settle {
+fn hand_back_not_counted(setup: &mut Setup<'_>, claim: &Claim, reason: String) -> Settle {
     let (unit, attempt) = (claim.unit.id, claim.attempt);
     let marked =
         tracker::Runs::new(setup.store).do_not_count(unit, attempt, &reason, setup.clock.now());

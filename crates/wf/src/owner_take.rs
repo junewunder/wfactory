@@ -396,7 +396,7 @@ impl Server<'_> {
         let kinds = taking.kinds.clone();
         let repo = taking.repo.clone();
         let tree = taking.tree.clone();
-        let gh = taking.gh.clone();
+        let gh = taking.gh.impatient();
         let by_key = ByKey {
             key,
             holder,

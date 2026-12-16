@@ -333,6 +333,7 @@ impl Factory {
     }
 
     pub fn main(mut self) -> ExitCode {
+        lane::share_github_file(lane::github_file());
         let kinds: Vec<&str> = self.programs.kinds().collect();
         let about = format!(
             "{}: a factory on wfactory 2, working units of kind {}",
@@ -478,6 +479,8 @@ impl Factory {
                     shown.waits.keys =
                         crate::status::keys_written(&mut store, &os, state_dir, now)?;
                     shown.mcp_json = self.mcp_json_drift(crate::logging::git_toplevel().as_deref());
+                    shown.github =
+                        crate::status::github_backing_off(lane::github_file().as_deref(), now);
                     out.show(&shown)?;
                     Ok(ExitCode::SUCCESS)
                 })

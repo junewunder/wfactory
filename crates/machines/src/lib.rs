@@ -1,6 +1,7 @@
 #![deny(clippy::print_stdout, clippy::print_stderr)]
 
 pub mod entry;
+pub mod github;
 pub mod job;
 pub mod landing;
 pub mod room_wait;
@@ -80,6 +81,7 @@ pub fn diagrams() -> Vec<(&'static str, String)> {
         (entry::State::NAME, mermaid::<entry::State>()),
         (landing::State::NAME, mermaid::<landing::State>()),
         (room_wait::State::NAME, mermaid::<room_wait::State>()),
+        (github::State::NAME, mermaid::<github::State>()),
     ]
 }
 
@@ -88,7 +90,9 @@ mod tests {
     use std::collections::BTreeSet;
     use std::str::FromStr;
 
-    use super::{Illegal, Machine, diagrams, entry, job, landing, mermaid, room_wait, step, unit};
+    use super::{
+        Illegal, Machine, diagrams, entry, github, job, landing, mermaid, room_wait, step, unit,
+    };
 
     fn assert_the_table_is_sound<M: Machine + FromStr>() {
         let mut pairs = BTreeSet::new();
@@ -132,6 +136,7 @@ mod tests {
         assert_the_table_is_sound::<entry::State>();
         assert_the_table_is_sound::<landing::State>();
         assert_the_table_is_sound::<room_wait::State>();
+        assert_the_table_is_sound::<github::State>();
     }
 
     #[test]
@@ -198,7 +203,8 @@ mod tests {
                 job::State::NAME,
                 entry::State::NAME,
                 landing::State::NAME,
-                room_wait::State::NAME
+                room_wait::State::NAME,
+                github::State::NAME
             ]
         );
     }

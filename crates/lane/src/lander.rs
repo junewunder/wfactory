@@ -445,7 +445,7 @@ fn settle_after_stopping(
             .put_back_not_counted(unit, candidate, &stop.to_string(), now)
             .map(Some)
             .map_err(Error::from),
-        (Err(stop @ Stop::Broken(error)), _) if error.is_the_stores_own_trouble() => tracker
+        (Err(stop @ Stop::Broken(error)), _) if error.says_nothing_about_the_work() => tracker
             .put_back_not_counted(unit, candidate, &stop.to_string(), now)
             .map(Some)
             .map_err(Error::from),

@@ -869,6 +869,7 @@ fn take_next(
     passed_over: &mut PassedOver,
 ) -> Result<(Result<Claim, Wait>, Option<Timestamp>), Error> {
     let kind = setup.kind.clone().unwrap_or_else(LaneKind::queue);
+    let gh = setup.settings.gh.impatient();
     let mut take = Take {
         store: setup.store,
         holder: &setup.settings.holder,
@@ -881,7 +882,7 @@ fn take_next(
         repo: &setup.repo,
         git_limit: setup.settings.git_limit,
         tree: None,
-        gh: &setup.settings.gh,
+        gh: &gh,
         only_key: None,
         passed_over: Some(passed_over),
         listed: Listed::default(),
@@ -897,6 +898,17 @@ fn take_next(
         Ok(Took::Claimed(claim)) => Ok(*claim),
         Ok(Took::Nothing(wait)) => Err(wait),
         Err(TakeFailed::Store(error)) => return Err(Error::Tracker(error)),
+        Err(TakeFailed::RateLimited { until, why }) => {
+            tracing::info!(
+                name: "lane.take_waits_out_github",
+                holder = setup.settings.holder,
+                kind = kind.name(),
+                until = %until,
+                why,
+                "lane.take_waits_out_github"
+            );
+            return Ok((Err(Wait::Empty), None));
+        }
         Err(TakeFailed::Tracker(error)) => {
             tracing::warn!(
                 name: "lane.take_failed",
