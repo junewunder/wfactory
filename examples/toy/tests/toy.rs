@@ -250,6 +250,39 @@ fn services_left(toy: &Toy) -> Vec<String> {
 }
 
 #[test]
+fn a_lane_and_a_lander_warn_and_keep_working_when_the_login_manager_refuses_sleep_protection() {
+    let toy = Toy::unfiled(&RIGHT);
+    let inhibit = toy.root.join("systemd-inhibit");
+    std::fs::write(
+        &inhibit,
+        "#!/bin/sh\necho 'Failed to inhibit: Access denied, requires interactive authentication' >&2\nexit 1\n",
+    )
+    .unwrap();
+    std::fs::set_permissions(&inhibit, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let path = std::env::join_paths(
+        std::iter::once(toy.root.clone())
+            .chain(std::env::split_paths(&std::env::var_os("PATH").unwrap())),
+    )
+    .unwrap();
+    for args in [
+        &["lane", "--name", "t", "--once", "--only", "unused"][..],
+        &["lander", "--once"],
+    ] {
+        let output = toy.toy(args).env("PATH", &path).output().unwrap();
+        assert!(output.status.success(), "{args:?}: {output:?}");
+        let said = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            said.contains("awake.not_held")
+                && said.contains("login manager refused")
+                && said.contains("interactive authentication")
+                && said.contains("desktop")
+                && said.contains("machine may sleep"),
+            "{args:?} must explain the refusal and how to keep the machine awake: {said}"
+        );
+    }
+}
+
+#[test]
 fn a_lanes_scheduled_function_files_both_functions_and_the_lane_lands_them_on_the_remote() {
     let toy = Toy::unfiled(&RIGHT);
     assert!(toy.units().is_empty());
