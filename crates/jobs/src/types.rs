@@ -39,6 +39,8 @@ pub struct Request {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct StoredSpec {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub launched_by: Option<String>,
     pub command: Vec<String>,
     pub dir: PathBuf,
     pub output: PathBuf,

@@ -1215,6 +1215,7 @@ impl Factory {
             kinds.extend((0..*lanes).map(|_| kind.name().to_owned()));
         }
         let by_kind = !args.kind.is_empty();
+        let mut image = crate::run_image::copy(&state_dir, &build, &exe)?;
         let opened = tracker::Runs::new(&mut store).up(
             &tracker::Up {
                 lanes: if by_kind {
@@ -1231,16 +1232,16 @@ impl Factory {
         )?;
         let os = crate::up::systemd();
         let name = crate::up::keeper_name(&store)?;
-        let exe = Factory::exe()?;
         let keeper = crate::up::KeeperService {
             factory: &self.name,
-            exe: &exe,
+            exe: &image.publish()?.to_string_lossy(),
             state_dir: &state_dir,
             root: &root,
             env: self.passed_env(),
         };
         let started =
             crate::up::start_keeper(&os, &keeper.service(name.clone()), &opened.run, &build)?;
+        drop(image);
         let lingering = crate::up::lingering(&os);
         out.show(&crate::up::UpLine {
             moves: !opened.new && !opened.run.on_build(&build),
@@ -1368,12 +1369,12 @@ impl Factory {
         };
         let on_down = self.on_down;
         let mut down_store = open_store(state_dir, clock.now())?;
-        let mut run_on_down = || -> Result<(), String> {
+        let mut run_on_down = |down_store: &mut store::Store| -> Result<(), String> {
             let Some(hook) = on_down else {
                 return Ok(());
             };
             let mut hand = crate::hand::Hand {
-                store: &mut down_store,
+                store: down_store,
                 state_dir,
                 clock: &crate::now,
                 root: Some(root.clone()),
@@ -1391,7 +1392,9 @@ impl Factory {
             &file_build,
         )
         .with_scopes(self.scoped.as_ref());
-        let kept = crate::up::keep(&mut keeper, &mut run_on_down)?;
+        let kept = crate::up::keep(&mut keeper, &mut down_store, &mut run_on_down, |store| {
+            crate::run_image::tidy(state_dir, &exe, store, &os)
+        })?;
         tracing::info!(name: "keeper.ended", kept = ?kept, "keeper.ended");
         Ok(ExitCode::from(crate::up::keeper_exit(&kept)))
     }
