@@ -635,6 +635,21 @@ pub fn work_one(setup: &mut Setup<'_>, programs: &Programs, claim: &Claim) -> Se
     run(setup, program, claim)
 }
 
+#[derive(Debug, Default)]
+pub struct Watched {
+    pub(crate) started: BTreeMap<JobId, crate::Stopwatch>,
+    passed_over: PassedOver,
+    quiet: Option<Quiet>,
+}
+
+#[derive(Debug)]
+struct Quiet {
+    until: Timestamp,
+    queued: Vec<i64>,
+    kind: String,
+    labels: tracker::LabelFilter,
+}
+
 pub fn work(setup: &mut Setup<'_>, programs: &Programs, mode: Mode) -> Result<Vec<Settled>, Error> {
     let span = tracing::info_span!("lane", holder = setup.settings.holder);
     let _entered = span.enter();
@@ -642,8 +657,6 @@ pub fn work(setup: &mut Setup<'_>, programs: &Programs, mode: Mode) -> Result<Ve
     let mut settled = Vec::new();
     let mut asked_before_stopping = false;
     let mut worked_when_asked = 0;
-    let mut passed_over = PassedOver::default();
-    let mut quiet: Option<(Timestamp, Vec<i64>)> = None;
     loop {
         if settled.len() != worked_when_asked {
             asked_before_stopping = false;
@@ -724,19 +737,24 @@ pub fn work(setup: &mut Setup<'_>, programs: &Programs, mode: Mode) -> Result<Ve
             None => Vec::new(),
         };
         let queued = queued_units(setup.store)?;
-        let claimed = match quiet.as_ref().filter(|(until, _)| *until > now) {
-            Some((until, quiet_queued)) if *quiet_queued == queued => {
+        let kind = setup.kind.clone().unwrap_or_else(LaneKind::queue);
+        let claimed = match &setup.watched.quiet {
+            Some(quiet)
+                if quiet.until > now
+                    && quiet.queued == queued
+                    && quiet.kind == kind.name()
+                    && quiet.labels == setup.settings.labels =>
+            {
                 tracing::debug!(
                     name: "lane.every_listed_issue_held_elsewhere",
                     holder = setup.settings.holder,
-                    until = %until,
+                    until = %quiet.until,
                     "lane.every_listed_issue_held_elsewhere"
                 );
                 Err(Wait::Empty)
             }
             _ => {
-                let (claimed, held_elsewhere_until) =
-                    take_next(setup, too_long, now, &mut passed_over)?;
+                let (claimed, held_elsewhere_until) = take_next(setup, &kind, too_long, now)?;
                 if let Some(until) = held_elsewhere_until {
                     tracing::info!(
                         name: "lane.every_listed_issue_held_elsewhere",
@@ -745,7 +763,12 @@ pub fn work(setup: &mut Setup<'_>, programs: &Programs, mode: Mode) -> Result<Ve
                         "lane.every_listed_issue_held_elsewhere"
                     );
                 }
-                quiet = held_elsewhere_until.map(|until| (until, queued));
+                setup.watched.quiet = held_elsewhere_until.map(|until| Quiet {
+                    until,
+                    queued,
+                    kind: kind.name().to_owned(),
+                    labels: setup.settings.labels.clone(),
+                });
                 claimed
             }
         };
@@ -865,11 +888,11 @@ pub fn work(setup: &mut Setup<'_>, programs: &Programs, mode: Mode) -> Result<Ve
 
 fn take_next(
     setup: &mut Setup<'_>,
+    kind: &LaneKind,
     too_long: Vec<String>,
     now: Timestamp,
-    passed_over: &mut PassedOver,
 ) -> Result<(Result<Claim, Wait>, Option<Timestamp>), Error> {
-    let kind = setup.kind.clone().unwrap_or_else(LaneKind::queue);
+    setup.watched.passed_over.retain(|_, until| *until > now);
     let gh = setup.settings.gh.impatient();
     let mut take = Take {
         store: setup.store,
@@ -885,7 +908,7 @@ fn take_next(
         tree: None,
         gh: &gh,
         only_key: None,
-        passed_over: Some(passed_over),
+        passed_over: Some((&mut setup.watched.passed_over, setup.clock)),
         listed: Listed::default(),
     };
     let span = tracing::info_span!("take", kind = kind.name(), holder = setup.settings.holder);

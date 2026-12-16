@@ -147,7 +147,6 @@ pub use crate::session_jobs::{JobNow, JobStart, ran_in_words};
 pub use crate::settle::{JOB_ENDED, with_jobs_ended};
 pub use crate::start::{
     A_STARTED_JOB_RUNS_BESIDE_ITS_LANE, PROGRAM_ENDED, START_STEP, STOPPED_WITH_ITS_RUN, Started,
-    Watched,
 };
 pub use crate::submit::{Submitted, Submitter, submit, submit_waits};
 pub use crate::t3::{NotCopied, T3_HOME_VAR, T3_STORE, thread_calls};
@@ -172,10 +171,10 @@ pub use crate::usage::{
 pub use crate::wait_on::{LANDING_DOES_NOT_WAIT, WAIT_ON_NOTHING, Wait};
 pub use crate::work::{
     CLAIM_NOT_LIVE, CheckRunTag, HOLD_RETRY_AFTER, HOLD_TRIES, KEEPERS_DIR, LANDERS_DIR, LANES_DIR,
-    Mode, NameGuard, Programs, SESSIONS_DIR, SessionJobTag, StepTag, Tidied, end_waits_left_open,
-    expected_length, expire_claims_of_gone_holders, expire_lapsed, hold_keeper, hold_lander,
-    hold_name, hold_session, holder_gone, lander_gone, stops_claiming, tidy, usage_pause, work,
-    work_one, work_tree_of,
+    Mode, NameGuard, Programs, SESSIONS_DIR, SessionJobTag, StepTag, Tidied, Watched,
+    end_waits_left_open, expected_length, expire_claims_of_gone_holders, expire_lapsed,
+    hold_keeper, hold_lander, hold_name, hold_session, holder_gone, lander_gone, stops_claiming,
+    tidy, usage_pause, work, work_one, work_tree_of,
 };
 pub use crate::workspace::{PreviousRefusal, Rebase, Workspace};
 pub use cache::{entry_of, state_of};

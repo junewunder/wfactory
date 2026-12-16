@@ -21,23 +21,73 @@ const KEEP_LISTING: SignedDuration = SignedDuration::from_mins(1);
 pub const ISSUE_COMMAND_LIMIT: SignedDuration = SignedDuration::from_secs(120);
 pub const HELD_ELSEWHERE_RELOOK: SignedDuration = SignedDuration::from_mins(5);
 
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub(crate) struct PassedOver {
-    held_elsewhere_until: BTreeMap<String, Timestamp>,
+pub(crate) type PassedOver = BTreeMap<String, Timestamp>;
+
+struct SharedLook {
+    path: PathBuf,
+    _lock: std::fs::File,
 }
 
-impl PassedOver {
-    pub(crate) fn held_elsewhere_until(&self, key: &str, now: Timestamp) -> Option<Timestamp> {
-        self.held_elsewhere_until
-            .get(key)
-            .copied()
-            .filter(|until| *until > now)
+impl SharedLook {
+    fn lock(gh: &Gh, at: &IssueRef) -> Option<Self> {
+        let file = gh.backoff.file()?;
+        let mut key = Sha256::new();
+        key.update(gh.program.as_os_str().as_encoded_bytes());
+        key.update([0]);
+        key.update(at.key().to_ascii_lowercase());
+        let path = file.with_added_extension(format!("held-{:x}.json", key.finalize()));
+        match hold_github(&path) {
+            Ok(lock) => Some(Self { path, _lock: lock }),
+            Err(error) => {
+                tracing::warn!(name: "issue.hold_not_shared", path = %path.display(), why = %error, "issue.hold_not_shared");
+                None
+            }
+        }
     }
 
-    pub(crate) fn held_elsewhere(&mut self, key: &str, now: Timestamp) -> Timestamp {
-        let until = now.saturating_add(HELD_ELSEWHERE_RELOOK).unwrap_or(now);
-        self.held_elsewhere_until.insert(key.to_owned(), until);
-        until
+    fn read(&self) -> Option<Timestamp> {
+        serde_json::from_slice(&std::fs::read(&self.path).ok()?).ok()
+    }
+
+    fn write(&self, until: Timestamp) {
+        if let Err(error) = write_github(&self.path, &until) {
+            tracing::warn!(name: "issue.hold_not_shared", path = %self.path.display(), why = %error, "issue.hold_not_shared");
+        }
+    }
+}
+
+impl Take<'_> {
+    fn held_elsewhere_until(&self, key: &str) -> Option<Timestamp> {
+        let (passed_over, clock) = self.passed_over.as_ref()?;
+        passed_over
+            .get(key)
+            .copied()
+            .filter(|until| *until > clock.now())
+    }
+
+    fn shared_hold(&mut self, key: &str, shared: &SharedLook) -> Option<Timestamp> {
+        let (passed_over, clock) = self.passed_over.as_mut()?;
+        let until = shared.read()?;
+        let left = until.duration_since(clock.now());
+        if left <= SignedDuration::ZERO || left > HELD_ELSEWHERE_RELOOK {
+            return None;
+        }
+        passed_over.insert(key.to_owned(), until);
+        Some(until)
+    }
+
+    fn passed_over_as_held_elsewhere(
+        &mut self,
+        key: &str,
+        shared: Option<&SharedLook>,
+    ) -> Option<Timestamp> {
+        let (passed_over, clock) = self.passed_over.as_mut()?;
+        let until = clock.now().checked_add(HELD_ELSEWHERE_RELOOK).ok()?;
+        passed_over.insert(key.to_owned(), until);
+        if let Some(shared) = shared {
+            shared.write(until);
+        }
+        Some(until)
     }
 }
 
@@ -398,14 +448,7 @@ impl Issues {
                 )
             })?;
         let key = candidate.key.as_str();
-        if let Some(until) = take.held_elsewhere_until(key) {
-            tracing::debug!(
-                name: "issue.held_elsewhere_looked_at_recently",
-                key,
-                until = %until,
-                holder = take.holder,
-                "issue.held_elsewhere_looked_at_recently"
-            );
+        if take.held_elsewhere_until(key).is_some() {
             return Ok(None);
         }
         let existing = match crate::unit_with_key(take.store, key)? {
@@ -441,8 +484,27 @@ impl Issues {
                 Ok(None)
             };
         }
+        let shared = if take.by_key() {
+            None
+        } else {
+            SharedLook::lock(&gh, &at)
+        };
+        if let Some(until) = shared
+            .as_ref()
+            .and_then(|shared| take.shared_hold(key, shared))
+        {
+            tracing::debug!(
+                name: "issue.held_elsewhere_looked_at_recently",
+                key,
+                until = %until,
+                holder = take.holder,
+                "issue.held_elsewhere_looked_at_recently"
+            );
+            return Ok(None);
+        }
         let looked = site.look(&at.repo, at.number)?;
         if looked.closed {
+            drop(shared);
             tracing::info!(name: "issue.closed_before_take", key, holder = take.holder, "issue.closed_before_take");
             if existing.is_some() {
                 return settle_at_take(take, candidate, AtTake::SetAside, |_| {
@@ -473,7 +535,7 @@ impl Issues {
             .find(|closing| existing.is_none() || closing.head != branch);
         if let Some(closing) = elsewhere {
             let why = held_elsewhere(key, &closing, take.now);
-            let relook = take.passed_over_as_held_elsewhere(key);
+            let relook = take.passed_over_as_held_elsewhere(key, shared.as_ref());
             tracing::info!(
                 name: "issue.held_elsewhere",
                 key,
@@ -495,7 +557,7 @@ impl Issues {
             closing: own_closing,
         };
         if let Some(why) = site.branch_held_elsewhere(take.store, key, &branch, &ours)? {
-            let relook = take.passed_over_as_held_elsewhere(key);
+            let relook = take.passed_over_as_held_elsewhere(key, shared.as_ref());
             tracing::info!(
                 name: "issue.branch_held_elsewhere",
                 key,
@@ -511,6 +573,7 @@ impl Issues {
                 Ok(None)
             };
         }
+        drop(shared);
         let base = match (&existing, &existing_fence) {
             (Some(unit), None) => match site.remote_tip_fetched(&branch)? {
                 Some(tip) => {

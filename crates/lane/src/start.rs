@@ -1,4 +1,3 @@
-use std::collections::BTreeMap;
 use std::path::PathBuf;
 
 use jiff::{SignedDuration, Timestamp};
@@ -16,7 +15,7 @@ use crate::session_jobs::may_start_limits_of;
 use crate::tools::past_its_limit;
 use crate::work::{CheckRunTag, SessionJobTag, StepTag};
 use crate::workspace::Workspace;
-use crate::{Cx, Error, Fence, LANE_ACTOR, Stop};
+use crate::{Cx, Error, Fence, LANE_ACTOR, Stop, Watched};
 
 pub const START_STEP: &str = "start";
 pub const A_STARTED_JOB_RUNS_BESIDE_ITS_LANE: &str = "a started job runs in its unit's tree while its lane works on other units, so it may build in the folder kept for that lane beside the lane's next unit: give started jobs a slot where they must not run beside sessions or checks";
@@ -57,11 +56,6 @@ impl Started {
     pub fn has_ended(&self, woke: &Woke) -> bool {
         self.ran(woke).is_some()
     }
-}
-
-#[derive(Debug, Default)]
-pub struct Watched {
-    started: BTreeMap<JobId, Stopwatch>,
 }
 
 impl Cx<'_> {
