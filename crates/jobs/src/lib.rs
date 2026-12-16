@@ -287,6 +287,7 @@ impl<'a> Jobs<'a> {
         let name = JobName::new(format!("{}{}", self.prefix, id.0))?;
         let output: PathBuf = request.output_dir.join(format!("{}.out", id.0));
         let stored = StoredSpec {
+            launched_by: store::told_build(change.sql())?,
             command: request.command.clone(),
             dir: request.dir.clone(),
             output: output.clone(),

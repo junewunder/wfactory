@@ -98,6 +98,10 @@ The guidance comes in `instructions`, so it matches the installed version and no
 
 Designed with the owner, after two machines worked one issue. The store's claim fences one machine's lanes only; GitHub has no lock, but it refuses the second of two pushes that create one branch. One call, `Issues::take_first`, looks for an open pull request that closes the issue (a lane skips it, an owner's session is refused with the pull request and its age), claims the unit with its fence row in one transaction, pushes the unit's branch create-only, and opens a draft pull request with `Closes OWNER/REPO#N`. A hand-run session reads that draft and opens one too, so each side sees the other. Lanes and sessions both go through the call, since the harness keeps the promise, not each program.
 
+## A run keeps the factory that ran `up`
+
+After a pull, even asking for status or opening an owner's session could rebuild the factory and move the next lane that restarted. A copy of the running image survives both a rebuild during `up` and deletion of the build directory. A session that outlives its lane can still call that copy to submit or start its tools. The job names the wf build that launched it because the step may have begun on an earlier one while waiting for room. The keeper service still needs its copy after `down` for the next login.
+
 ## A wf build with a migration cannot be taken back
 
 The older wf build refuses the store a newer one migrated. A wf build without one can be: its processes see the version they understand. The first wf build with the store's gate has none in the processes it replaces, so that once the lanes are stopped by hand before the install. An old process's log lines after the log's own schema moved are dropped, as any failed log write is.

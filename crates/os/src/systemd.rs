@@ -113,6 +113,16 @@ impl Systemd {
         self
     }
 
+    pub fn service_starts(&self, name: &JobName, program: &str) -> Result<bool, InstallError> {
+        let path = self.unit_dir()?.join(name.systemd_unit());
+        let text = std::fs::read_to_string(&path).map_err(|error| InstallError::File {
+            what: "read",
+            path,
+            why: error.to_string(),
+        })?;
+        Ok(crate::service::starts_with_program(&text, program))
+    }
+
     fn unit_dir(&self) -> Result<PathBuf, InstallError> {
         if let Some(dir) = &self.unit_dir {
             return Ok(dir.clone());

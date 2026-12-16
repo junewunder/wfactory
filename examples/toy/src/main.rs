@@ -7,8 +7,11 @@ use wf::{
     Wait, Workspace,
 };
 
+const LANDING_TESTS_ENV: &str = "TOY_LANDING_TESTS";
+
 fn main() -> ExitCode {
     let factory = Factory::new("toy")
+        .env(LANDING_TESTS_ENV, &landing_tests_bin())
         .built_from("examples/toy/Cargo.toml", env!("CARGO_BIN_NAME"))
         .program("unit", solve)
         .program(toy::REVIEWED, solve_reviewed)
@@ -89,6 +92,9 @@ fn written_tests_of(name: &str) -> RunCheck {
 }
 
 fn landing_tests_bin() -> String {
+    if let Ok(bin) = std::env::var(LANDING_TESTS_ENV) {
+        return bin;
+    }
     wf::executable()
         .map(|exe| exe.with_file_name(toy::LANDING_TESTS_BIN))
         .map(|bin| bin.to_string_lossy().into_owned())

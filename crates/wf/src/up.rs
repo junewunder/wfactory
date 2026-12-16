@@ -362,10 +362,20 @@ pub fn keeper_exit(kept: &Kept) -> u8 {
 
 pub fn keep(
     keeper: &mut Keeper<'_>,
-    on_down: &mut dyn FnMut() -> Result<(), String>,
+    store: &mut Store,
+    on_down: &mut dyn FnMut(&mut Store) -> Result<(), String>,
+    mut tidy: impl FnMut(&Store) -> anyhow::Result<bool>,
 ) -> anyhow::Result<Kept> {
+    let mut more = true;
     loop {
-        match keeper.keep(on_down) {
+        let kept = keeper.keep(&mut || on_down(store));
+        if more && kept.is_ok() {
+            more = tidy(store).unwrap_or_else(|error| {
+                tracing::warn!(name: "keeper.tidy_failed", why = %error, "keeper.tidy_failed");
+                false
+            });
+        }
+        match kept {
             Ok(Kept::Keeping(_)) => {}
             Ok(ended) => return Ok(ended),
             Err(error) => {

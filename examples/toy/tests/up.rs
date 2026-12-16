@@ -530,10 +530,14 @@ fn up_from_a_newly_installed_build_moves_a_lane_and_its_session_runs_on_as_the_s
         human.starts_with("the installed wf build ") && human.contains("up moves them onto it"),
         "{human}"
     );
+    let old = kept
+        .repo
+        .join(".wf/run")
+        .join(first["build"].as_str().unwrap());
     let moved = kept.json(&["up", "--lanes", "1"]);
     assert_eq!(
         (&moved["moves"], &moved["installed"], &moved["build"]),
-        (&true.into(), &"unchanged".into(), &apart["installed"]),
+        (&true.into(), &"changed".into(), &apart["installed"]),
         "{moved}"
     );
     until(
@@ -557,8 +561,17 @@ fn up_from_a_newly_installed_build_moves_a_lane_and_its_session_runs_on_as_the_s
     );
     let again = kept.json(&["up", "--lanes", "1"]);
     assert_eq!(again["moves"], false, "{again}");
+    assert!(
+        old.join("toy").exists(),
+        "the session still needs its submit command"
+    );
     kept.release();
     until(&kept, "the unit lands", || kept.unit(1)["state"] == "done");
+    until(
+        &kept,
+        "the old wf build is removed after the session ends",
+        || !old.exists(),
+    );
     assert_eq!(kept.unit(1)["attempt"], 1);
     assert_eq!(
         kept.sql("SELECT count(*) FROM effect WHERE unit = 1 AND kind = 'session'"),
@@ -575,7 +588,7 @@ fn up_from_a_newly_installed_build_moves_a_lane_and_its_session_runs_on_as_the_s
 }
 
 #[test]
-fn a_lane_that_dies_after_an_install_ends_its_keeper_and_the_keeper_after_it_moves_the_fleet() {
+fn rebuilding_in_the_checkout_moves_neither_a_restarted_keeper_nor_the_members_it_restarts() {
     let kept = Kept::installed(&["slugify"]);
     let first = kept.json(&["up", "--lanes", "1"]);
     until(&kept, "the session starts", || kept.started("slugify"));
@@ -586,23 +599,43 @@ fn a_lane_that_dies_after_an_install_ends_its_keeper_and_the_keeper_after_it_mov
     kept.install(b"another build");
     let installed = kept.status()["on_another_build"]["installed"].clone();
     assert!(installed.is_string());
+    let keeper = first["keeper"].as_str().unwrap();
+    until(&kept, "the lander runs", || {
+        running(&kept.status()["lander"])
+    });
+    let lander = job_of(&kept.status()["lander"]);
+    kill(keeper);
     kill(&job_of(&held));
-    until(&kept, "the keeper after it moves the run", || {
-        kept.run_build() == installed
-    });
-    let said = std::fs::read_to_string(kept.repo.join(".wf").join("keeper.out")).unwrap();
-    assert!(
-        said.contains("keeper.another_build_installed") && said.contains("AnotherBuildInstalled"),
-        "{said}"
+    kill(&lander);
+    until(
+        &kept,
+        "the new keeper starts the lane and lander again",
+        || {
+            let lane = kept.lane("lane-1");
+            let next = &kept.status()["lander"];
+            running(&lane)
+                && job_of(&lane) != job_of(&held)
+                && running(next)
+                && job_of(next) != lander
+        },
     );
-    until(&kept, "lane-1 runs again", || {
-        let line = kept.lane("lane-1");
-        running(&line) && job_of(&line) != job_of(&held)
-    });
+    assert_eq!(kept.run_build(), first["build"], "only up moves the run");
+    assert_eq!(kept.status()["on_another_build"]["installed"], installed);
+    let image = kept
+        .repo
+        .join(".wf/run")
+        .join(first["build"].as_str().unwrap())
+        .join("toy");
+    let service =
+        std::fs::read_to_string(runtime_service_dir().join(format!("{keeper}.service"))).unwrap();
+    assert!(
+        service.contains(&format!("ExecStart=\"{}\"", image.display())),
+        "{service}"
+    );
     assert_eq!(
-        kept.sql("SELECT count(*) FROM job WHERE tag LIKE 'run%.m1.n%'"),
-        2,
-        "the keeper on the old wf build started nothing"
+        kept.sql(&format!("SELECT count(*) FROM job WHERE tag LIKE 'run%.m%.n%' AND json_extract(spec, '$.command[0]') = '{}'", image.display())),
+        4,
+        "both starts of the lane and lander must use the run's copy"
     );
     kept.release();
     until(&kept, "the unit lands", || kept.unit(1)["state"] == "done");
