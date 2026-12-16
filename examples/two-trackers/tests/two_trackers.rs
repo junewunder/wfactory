@@ -700,3 +700,53 @@ fn a_sessions_github_reads_share_the_machine_wait_with_lanes() {
         "{calls}"
     );
 }
+
+#[test]
+fn separate_lane_processes_share_the_five_minute_wait_for_an_issue_held_elsewhere() {
+    let world = World::new(&[issue(1, &["lane"])]);
+    std::fs::write(
+        world.root.join("gh/prs.json"),
+        json!([{
+            "number": 2,
+            "branch": "elsewhere",
+            "state": "OPEN",
+            "draft": true,
+            "created": "2026-01-01T00:00:00Z",
+            "body": format!("Closes {REPO}#1"),
+        }])
+        .to_string(),
+    )
+    .unwrap();
+    let lane = |name: &str| {
+        world
+            .factory(&[
+                "lane",
+                "--name",
+                name,
+                "--kind",
+                two_trackers::ISSUES_LANE,
+                "--once",
+            ])
+            .env_remove("WF_FRESH_ISSUES")
+            .spawn()
+            .unwrap()
+    };
+    let lanes = [lane("first"), lane("second")];
+    for mut process in lanes {
+        assert!(process.wait().unwrap().success());
+    }
+    assert!(lane("first").wait().unwrap().success());
+    let calls = std::fs::read_to_string(world.root.join("gh/calls")).unwrap();
+    let commands: Vec<_> = calls
+        .lines()
+        .map(|call| {
+            let args: Vec<String> = serde_json::from_str(call).unwrap();
+            args[..2].join(" ")
+        })
+        .collect();
+    assert_eq!(
+        commands,
+        ["issue list", "issue view", "pr view"],
+        "share all three calls across lanes and restarts: {calls}"
+    );
+}

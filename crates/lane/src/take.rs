@@ -113,30 +113,11 @@ pub struct Take<'a> {
     pub(crate) tree: Option<&'a Path>,
     pub(crate) gh: &'a Gh,
     pub(crate) only_key: Option<&'a str>,
-    pub(crate) passed_over: Option<&'a mut PassedOver>,
+    pub(crate) passed_over: Option<(&'a mut PassedOver, &'a dyn crate::Clock)>,
     pub(crate) listed: Listed,
 }
 
 impl<'a> Take<'a> {
-    pub(crate) fn held_elsewhere_until(&self, key: &str) -> Option<Timestamp> {
-        if self.by_key() {
-            return None;
-        }
-        self.passed_over
-            .as_deref()
-            .and_then(|passed_over| passed_over.held_elsewhere_until(key, self.now))
-    }
-
-    pub(crate) fn passed_over_as_held_elsewhere(&mut self, key: &str) -> Option<Timestamp> {
-        if self.by_key() {
-            return None;
-        }
-        let now = self.now;
-        self.passed_over
-            .as_deref_mut()
-            .map(|passed_over| passed_over.held_elsewhere(key, now))
-    }
-
     pub(crate) fn listed(&self) -> Listed {
         self.listed
     }

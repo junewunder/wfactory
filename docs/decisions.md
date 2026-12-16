@@ -193,3 +193,7 @@ Eight idle lanes could spend nineteen searches a minute asking the same question
 ## A refused gh job hands the attempt back
 
 A step that runs gh as a job can post a comment. Repeating it inside the step would give one journal entry two jobs, so a refusal hands the attempt back and the next attempt waits before it starts the job. A gather can return any error the factory can print. To keep that freedom, wf keeps the refusals its own calls returned on that thread during the gather and passes one up only if the error includes it. A file about rate limits can still fail to read for a real reason.
+
+## Lanes share the wait for an issue held elsewhere
+
+The factory asks a lane for one unit at a time so it can run scheduled work and change the lane's assignment between polls. A wait kept inside one poll was forgotten at the next. The lane can skip its whole take only while its assignment and queue stay the same. The wait for one issue can outlive the lane, so lanes share its deadline under a lock per issue. Only evidence of another holder buys a wait. A failed look leaves the issue for a fresh check once any GitHub rate limit clears.

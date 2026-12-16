@@ -2899,3 +2899,91 @@ fn a_lane_with_a_full_queue_keeps_looking_at_a_takeable_issue_listed_after_one_h
         fake.called("issue view 2")
     );
 }
+
+#[test]
+fn a_lane_keeps_the_five_minute_wait_between_the_factorys_single_polls() {
+    let harness = Harness::new();
+    let fake = FakeGh::new(&harness);
+    hand_run_pull_request(&harness, &fake, 1);
+    list_on_github(&fake, &[1]);
+    let mut store = harness.store();
+    let mut setup = harness.setup(&mut store, &harness.worker);
+    setup.settings.gh = fake.gh();
+    setup.kind = Some(listing_kind(&fake.gh()));
+    let poll = |setup: &mut lane::Setup<'_>| {
+        assert!(
+            lane::work(setup, &just_works(), Mode::Once)
+                .unwrap()
+                .is_empty()
+        );
+    };
+    for _ in 0..12 {
+        poll(&mut setup);
+        harness.clock.advance(IDLE);
+    }
+    assert_eq!(
+        (fake.called("issue list"), fake.called("issue view 1")),
+        (1, 1),
+        "keep the wait across calls to work, including the wait to list again"
+    );
+    setup.settings.labels = LabelFilter::only(["other"]);
+    poll(&mut setup);
+    assert_eq!(
+        (fake.called("issue list"), fake.called("issue view 1")),
+        (2, 1),
+        "a change of labels wakes the take while the held issue still waits"
+    );
+    harness.clock.advance(SignedDuration::from_mins(4));
+    poll(&mut setup);
+    assert_eq!(
+        (fake.called("issue list"), fake.called("issue view 1")),
+        (3, 2),
+        "renew both looks at five minutes"
+    );
+}
+
+#[test]
+fn lanes_share_the_five_minute_wait_for_a_queued_issue_with_a_draft_on_the_same_branch() {
+    let harness = Harness::new();
+    let fake = FakeGh::new(&harness);
+    unfenced_unit_handed_back(&harness, 1);
+    Machine::another(&harness, "elsewhere")
+        .take(&fake.gh(), 1, harness.clock.now(), None)
+        .unwrap()
+        .unwrap();
+    assert!(fake.is_draft(1));
+    assert_eq!(fake.pr_file(1, "branch"), issue_branch(1));
+    let here = Machine::first(&harness);
+    let before = fake.called("issue view 1");
+    let poll = || {
+        let settled = here.work(&harness, &fake.shared(), &[1], &just_works(), Mode::Once);
+        assert!(settled.is_empty(), "{settled:?}");
+        assert_eq!(here.unit_under(1).unwrap().state, State::Queued);
+    };
+    let ((), capture) = support::captured(poll);
+    assert_eq!(capture.named("issue.branch_held_elsewhere").len(), 1);
+    assert_eq!(fake.called("issue view 1") - before, 1);
+    harness.clock.advance(SignedDuration::from_secs(299));
+    poll();
+    assert_eq!(
+        fake.called("issue view 1") - before,
+        1,
+        "a restarted lane must share the wait"
+    );
+    harness.clock.advance(SignedDuration::from_secs(1));
+    poll();
+    assert_eq!(
+        fake.called("issue view 1") - before,
+        2,
+        "sharing a wait must not extend it"
+    );
+    let refused = here
+        .take(&fake.shared(), 1, harness.clock.now(), None)
+        .unwrap_err();
+    assert!(refused.to_string().contains("not this unit's"), "{refused}");
+    assert_eq!(
+        fake.called("issue view 1") - before,
+        3,
+        "check afresh for the owner"
+    );
+}
