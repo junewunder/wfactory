@@ -436,6 +436,9 @@ impl Cx<'_> {
             }
             return Ok(recorded);
         }
+        if self.previewing {
+            return Ok(recorded);
+        }
         let path = work_tree(self.state_dir, self.unit.id, self.attempt);
         let git = self.git();
         let made = if crate::workspace::is_work_tree_root(&git, &path) {
