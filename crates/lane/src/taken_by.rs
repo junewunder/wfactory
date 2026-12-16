@@ -11,7 +11,7 @@ use crate::gather::read_first_section;
 use crate::session::{Ask, SaidRecord, SessionRecord};
 use crate::submit::Submitted;
 use crate::tools::{JOB_TOOL, READ_INPUTS_TOOL, RUN_CHECK_TOOL, START_JOB_TOOL};
-use crate::workspace::{DETACHED, Workspace};
+use crate::workspace::{DETACHED, REBASE_STEP, Rebase, Workspace};
 use crate::{Cx, Error, Stop, work_tree};
 
 pub const DEFAULT_OWNER_LEASE: SignedDuration = SignedDuration::from_hours(24 * 7);
@@ -450,7 +450,7 @@ impl Cx<'_> {
                 held_by: None,
             }
         } else {
-            let commit = self.last_done_commit()?.unwrap_or(recorded.head.clone());
+            let commit = self.last_work_commit()?.unwrap_or(recorded.head.clone());
             let made = self.make_detached_workspace(path, &commit)?;
             self.prepare(&made)?;
             Workspace {
@@ -472,23 +472,28 @@ impl Cx<'_> {
         Ok(made)
     }
 
-    fn last_done_commit(&self) -> Result<Option<String>, Error> {
-        let results: Vec<String> = self
-            .store
-            .sql()?
-            .prepare(
-                "SELECT result FROM effect WHERE unit = ?1 AND attempt = ?2 AND kind = 'session' AND result IS NOT NULL ORDER BY seq DESC",
-            )?
-            .query_map(rusqlite::params![self.unit.id.0, self.attempt], |row| {
-                row.get(0)
-            })?
-            .collect::<Result<_, _>>()?;
-        Ok(results.iter().find_map(|result| {
-            match serde_json::from_str::<SessionRecord>(result).ok()?.said {
-                SaidRecord::Done { commit, .. } => Some(commit),
-                _ => None,
+    fn last_work_commit(&self) -> Result<Option<String>, Error> {
+        let mut query = self.store.sql()?.prepare(
+            "SELECT kind, result FROM effect WHERE unit = ?1 AND attempt = ?2
+             AND kind IN ('session', ?3) AND result IS NOT NULL ORDER BY seq DESC",
+        )?;
+        let mut results =
+            query.query(rusqlite::params![self.unit.id.0, self.attempt, REBASE_STEP])?;
+        while let Some(row) = results.next()? {
+            let result: String = row.get(1)?;
+            if row.get::<_, String>(0)? == REBASE_STEP {
+                if let Ok(Rebase::Onto { head, .. }) = serde_json::from_str(&result) {
+                    return Ok(Some(head));
+                }
+            } else if let Ok(SessionRecord {
+                said: SaidRecord::Done { commit, .. },
+                ..
+            }) = serde_json::from_str(&result)
+            {
+                return Ok(Some(commit));
             }
-        }))
+        }
+        Ok(None)
     }
 }
 
