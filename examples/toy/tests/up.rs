@@ -494,6 +494,22 @@ fn changing_lanes_on_an_open_run_adds_and_removes_lanes() {
 }
 
 #[test]
+fn a_refused_first_up_leaves_no_copy_for_a_keeper_that_never_starts() {
+    let kept = Kept::new(&["slugify"]);
+    let refused = kept.toy(&["up"]).output().unwrap();
+    assert!(!refused.status.success());
+    assert!(
+        String::from_utf8_lossy(&refused.stderr).contains("up needs --lanes"),
+        "{refused:?}"
+    );
+    let dir = kept.repo.join(".wf/run");
+    assert!(
+        !dir.exists() || std::fs::read_dir(dir).unwrap().next().is_none(),
+        "a refused up must discard its copy"
+    );
+}
+
+#[test]
 fn a_keeper_service_is_installed_once_and_left_alone_when_its_text_is_the_same() {
     let kept = Kept::new(&["slugify"]);
     let first = kept.json(&["up", "--lanes", "1"]);

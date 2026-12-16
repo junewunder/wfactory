@@ -9,7 +9,8 @@ use os::Build;
 use store::Store;
 
 pub struct RunImage {
-    pub path: PathBuf,
+    path: PathBuf,
+    partial: Option<tempfile::TempPath>,
     _lock: File,
 }
 
@@ -22,30 +23,45 @@ pub fn copy(state_dir: &Path, build: &Build, exe: &Path) -> anyhow::Result<RunIm
     let name = exe
         .file_name()
         .context("the factory executable needs a file name")?;
-    let folder = dir.join(build.hex());
-    fs::create_dir_all(&folder)?;
-    let path = folder.join(name);
-    if !fs::symlink_metadata(&path)
-        .is_ok_and(|file| file.is_file() && file.permissions().mode() & 0o100 != 0)
-        || Build::of_file(&path)? != *build
+    let path = dir.join(build.hex()).join(name);
+    let partial = dir.join(".partial");
+    if let Err(error) = fs::remove_file(&partial)
+        && error.kind() != ErrorKind::NotFound
     {
-        let partial = dir.join(".partial");
-        if let Err(error) = fs::remove_file(&partial)
-            && error.kind() != ErrorKind::NotFound
-        {
-            return Err(error.into());
-        }
-        let written = fs::copy(os::RUNNING_IMAGE, &partial)
-            .and_then(|_| fs::set_permissions(&partial, fs::Permissions::from_mode(0o700)))
-            .and_then(|_| fs::rename(&partial, &path));
-        if let Err(error) = written {
-            let _ = fs::remove_file(&partial);
-            return Err(error)
-                .with_context(|| format!("cannot copy wf build {build} to {}", path.display()));
-        }
-        tracing::info!(name: "up.copied", build = %build, path = %path.display(), "up.copied");
+        return Err(error.into());
     }
-    Ok(RunImage { path, _lock: lock })
+    let partial = if fs::symlink_metadata(&path)
+        .is_ok_and(|file| file.is_file() && file.permissions().mode() & 0o100 != 0)
+        && Build::of_file(&path)? == *build
+    {
+        None
+    } else {
+        let partial = tempfile::TempPath::try_from_path(partial)?;
+        fs::copy(os::RUNNING_IMAGE, &partial)
+            .with_context(|| format!("cannot copy wf build {build} to {}", path.display()))?;
+        fs::set_permissions(&partial, fs::Permissions::from_mode(0o700))?;
+        Some(partial)
+    };
+    Ok(RunImage {
+        path,
+        partial,
+        _lock: lock,
+    })
+}
+
+impl RunImage {
+    pub fn publish(&mut self) -> anyhow::Result<&Path> {
+        if let Some(partial) = self.partial.take() {
+            fs::create_dir_all(
+                self.path
+                    .parent()
+                    .context("the run's copy needs a folder")?,
+            )?;
+            partial.persist(&self.path)?;
+            tracing::info!(name: "up.copied", path = %self.path.display(), "up.copied");
+        }
+        Ok(&self.path)
+    }
 }
 
 pub fn tidy(state_dir: &Path, exe: &str, store: &Store, os: &os::Systemd) -> anyhow::Result<bool> {
@@ -133,15 +149,19 @@ mod tests {
         let exe = dir.path().join("factory");
         fs::write(&exe, b"another build").unwrap();
         let build = Build::running().unwrap();
-        let path = copy(dir.path(), &build, &exe).unwrap().path;
+        let path = copy(dir.path(), &build, &exe)
+            .unwrap()
+            .publish()
+            .unwrap()
+            .to_owned();
         assert_eq!(Build::of_file(&path).unwrap(), build);
         let inode = fs::metadata(&path).unwrap().ino();
-        let again = copy(dir.path(), &build, &exe).unwrap();
-        assert_eq!(fs::metadata(&again.path).unwrap().ino(), inode);
+        let mut again = copy(dir.path(), &build, &exe).unwrap();
+        assert_eq!(fs::metadata(again.publish().unwrap()).unwrap().ino(), inode);
         drop(again);
         fs::write(&path, b"damaged").unwrap();
-        let restored = copy(dir.path(), &build, &exe).unwrap();
-        assert_eq!(Build::of_file(&restored.path).unwrap(), build);
+        let mut restored = copy(dir.path(), &build, &exe).unwrap();
+        assert_eq!(Build::of_file(restored.publish().unwrap()).unwrap(), build);
     }
 
     #[test]

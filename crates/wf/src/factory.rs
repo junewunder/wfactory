@@ -1194,7 +1194,7 @@ impl Factory {
         }
         let by_kind = !args.kind.is_empty();
         let build = os::Build::running()?;
-        let image = crate::run_image::copy(&state_dir, &build, &exe)?;
+        let mut image = crate::run_image::copy(&state_dir, &build, &exe)?;
         let opened = tracker::Runs::new(&mut store).up(
             &tracker::Up {
                 lanes: if by_kind {
@@ -1213,7 +1213,7 @@ impl Factory {
         let name = crate::up::keeper_name(&store)?;
         let keeper = crate::up::KeeperService {
             factory: &self.name,
-            exe: &image.path.to_string_lossy(),
+            exe: &image.publish()?.to_string_lossy(),
             state_dir: &state_dir,
             root: &root,
             env: self.passed_env(),
