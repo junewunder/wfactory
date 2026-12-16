@@ -35,7 +35,7 @@ impl NoRoom {
             memory: self
                 .expected
                 .as_ref()
-                .filter(|expected| !self.room.admits(expected))
+                .filter(|expected| !self.room.has_memory_for(expected))
                 .map(|expected| expected.size),
             slots: self
                 .room

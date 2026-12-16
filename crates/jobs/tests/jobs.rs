@@ -2880,6 +2880,10 @@ fn a_job_waits_below_the_lower_disk_floor_and_starts_at_it() {
             total,
         }));
         let refused = no_room(jobs.launch_or_wait(&request, "lane", &mut wait, at(0)));
+        assert!(
+            !refused.room.admits(refused.expected.as_ref().unwrap()),
+            "the room must agree with the refusal even when memory is plentiful"
+        );
         assert_eq!(refused.lacks().to_string(), "disk space");
         assert!(
             refused.to_string().contains(&bytes_in_words(floor)),
@@ -2909,4 +2913,18 @@ fn an_unreadable_disk_is_reported_without_refusing_a_job() {
             .contains("unknown (unreadable)")
     );
     jobs.launch(&fixture.needing(2), "lane", at(0)).unwrap();
+}
+
+#[test]
+fn the_disk_floor_never_asks_for_a_rounded_size_already_free() {
+    let total = 63_u64 << 30;
+    let disk = jobs::DiskSpace::from(os::Disk {
+        total,
+        free: total.div_ceil(20) - 1,
+    });
+    let text = disk.to_string();
+    assert!(
+        text.contains("3.1 GiB free") && text.contains("at least 5% (about 3.1 GiB)"),
+        "give the percentage when rounding hides the shortage: {text}"
+    );
 }

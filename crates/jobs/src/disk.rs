@@ -6,6 +6,11 @@ use store::Store;
 
 use crate::bytes_in_words;
 
+const WARN_PERCENT: u64 = 10;
+const REFUSE_PERCENT: u64 = 5;
+const WARN_AT_MOST: u64 = 20 << 30;
+const REFUSE_AT_MOST: u64 = 10 << 30;
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(tag = "reading", rename_all = "snake_case")]
 pub enum DiskSpace {
@@ -42,9 +47,17 @@ impl From<Disk> for DiskSpace {
         DiskSpace::Known {
             free,
             total,
-            warn_below: total.div_ceil(10).min(20 << 30),
-            refuse_below: total.div_ceil(20).min(10 << 30),
+            warn_below: total.div_ceil(100 / WARN_PERCENT).min(WARN_AT_MOST),
+            refuse_below: total.div_ceil(100 / REFUSE_PERCENT).min(REFUSE_AT_MOST),
         }
+    }
+}
+
+fn floor_in_words(bytes: u64, cap: u64, percent: u64) -> String {
+    if bytes == cap {
+        bytes_in_words(bytes)
+    } else {
+        format!("{percent}% (about {})", bytes_in_words(bytes))
     }
 }
 
@@ -69,14 +82,14 @@ impl Display for DiskSpace {
                     write!(
                         f,
                         ", below the {} warning floor",
-                        bytes_in_words(*warn_below)
+                        floor_in_words(*warn_below, WARN_AT_MOST, WARN_PERCENT)
                     )?;
                 }
                 if self.refuses() {
                     write!(
                         f,
-                        ". Free up disk space to start jobs again (at least {} must be free)",
-                        bytes_in_words(*refuse_below)
+                        ". To start jobs again, free up space until at least {} is available",
+                        floor_in_words(*refuse_below, REFUSE_AT_MOST, REFUSE_PERCENT)
                     )?;
                 }
                 Ok(())

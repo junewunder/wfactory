@@ -430,6 +430,10 @@ impl Room {
     }
 
     pub fn admits(&self, incoming: &Expected) -> bool {
+        !self.refuses(Some(incoming), &[])
+    }
+
+    pub(crate) fn has_memory_for(&self, incoming: &Expected) -> bool {
         self.left_with(incoming.margin)
             .is_some_and(|left| left >= incoming.size)
     }
@@ -457,7 +461,7 @@ impl Room {
     pub fn refuses(&self, incoming: Option<&Expected>, slots: &[String]) -> bool {
         self.disk.refuses()
             || self.unseen.is_some()
-            || incoming.is_some_and(|incoming| !self.admits(incoming))
+            || incoming.is_some_and(|incoming| !self.has_memory_for(incoming))
             || !self.full_slots(slots).is_empty()
     }
 }
@@ -483,7 +487,7 @@ impl Display for NoRoom {
             ));
         }
         if let Some(expected) = &self.expected
-            && (room.unseen.is_none() && !room.admits(expected))
+            && (room.unseen.is_none() && !room.has_memory_for(expected))
         {
             let available = match &room.available {
                 Memory::Known { bytes } => bytes_in_words(*bytes),
