@@ -22,6 +22,17 @@ pub enum ToolError {
         dir: PathBuf,
         limit: Duration,
     },
+    #[error(
+        "GitHub refused {program} {args} in {} for its rate limit ({why}), and gh calls from this machine wait until {until}: nothing is wrong with the work, so the call is made again after that",
+        dir.display()
+    )]
+    RateLimited {
+        program: String,
+        args: String,
+        dir: PathBuf,
+        until: jiff::Timestamp,
+        why: String,
+    },
     #[error("{program} {args} in {} failed with {code}: {stderr}", dir.display())]
     Failed {
         program: String,

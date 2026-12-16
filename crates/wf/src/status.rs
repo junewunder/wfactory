@@ -237,9 +237,44 @@ pub struct OnAnotherBuild {
 }
 
 #[derive(Debug, Serialize)]
+pub struct GithubLine {
+    pub refused_at: Timestamp,
+    pub until: Timestamp,
+    pub refusals: u32,
+    pub why: String,
+}
+
+impl GithubLine {
+    fn line(&self) -> String {
+        format!(
+            "GitHub refused a gh call for its rate limit at {} ({}): lanes and probes on this machine make no gh call until {}, so a lane that takes GitHub issues is idle until then, not out of work ({} in a row)\n",
+            clock_time(self.refused_at),
+            self.why,
+            clock_time(self.until),
+            match self.refusals {
+                1 => String::from("1 refusal"),
+                n => format!("{n} refusals"),
+            }
+        )
+    }
+}
+
+pub fn github_backing_off(file: Option<&std::path::Path>, now: Timestamp) -> Option<GithubLine> {
+    let calls = lane::read_github(file?);
+    calls.backing_off(now).map(|refused| GithubLine {
+        refused_at: refused.at,
+        until: refused.until,
+        refusals: refused.refusals,
+        why: refused.why.clone(),
+    })
+}
+
+#[derive(Debug, Serialize)]
 pub struct Status {
     pub mcp_json: Option<crate::install::McpJsonDrift>,
     pub on_another_build: Option<OnAnotherBuild>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub github: Option<GithubLine>,
     pub needs_the_owner: NeedsTheOwner,
     pub broken_branch: Vec<BrokenAt>,
     pub run: Option<Run>,
@@ -292,6 +327,9 @@ impl Render for Status {
             ),
             None => String::new(),
         });
+        if let Some(github) = &self.github {
+            text.push_str(&github.line());
+        }
         text.push_str(if owner.questions.is_empty() && owner.stuck.is_empty() {
             "nothing waits on the owner\n"
         } else {
@@ -833,6 +871,7 @@ pub fn status(
     Ok(Status {
         mcp_json: None,
         on_another_build,
+        github: None,
         needs_the_owner,
         broken_branch,
         run,

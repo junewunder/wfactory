@@ -344,11 +344,12 @@ impl Drafts {
         let Some(fence) = tracker::fence_of(store.sql()?, unit)? else {
             return Ok(None);
         };
+        let gh = self.gh.impatient();
         let site = Site {
             git: Git {
                 limit: self.git_limit,
             },
-            gh: &self.gh,
+            gh: &gh,
             repo: &self.repo,
             tree: None,
             now,

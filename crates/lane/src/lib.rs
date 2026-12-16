@@ -14,6 +14,7 @@ mod error;
 mod fence;
 mod gather;
 mod git;
+mod github;
 mod hand_off;
 mod issues;
 mod journal;
@@ -90,6 +91,10 @@ pub use crate::gather::{
     read_first_section,
 };
 pub use crate::git::ToolError;
+pub use crate::github::{
+    Backoff, FIRST_WAIT, GITHUB_FILE, GITHUB_FILE_ENV, GithubCalls, LONGEST_WAIT, PATIENCE,
+    Refused, github_file, read_github, refused_for_rate_limit, share_github_file,
+};
 pub use crate::hand_off::HandedOff;
 pub use crate::issues::{
     Assignee, GITHUB_KEY_PREFIX, ISSUE_COMMAND_LIMIT, ISSUE_FIELDS, ISSUE_LIST_LIMIT, Issue,

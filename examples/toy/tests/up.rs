@@ -230,6 +230,7 @@ eval "$WF_SUBMIT --outcome done --report 'wrote $name'"
             .env_remove("WF_STATE_DIR")
             .env("WF_SERVICE_DIR", runtime_service_dir())
             .env("WF_USAGE_FILE", self.root.join("usage.json"))
+            .env("WF_GITHUB_FILE", self.root.join("github.json"))
             .env("TOY_WORKER", self.root.join("worker.sh"));
         if self.scoped {
             command.env(toy::SCOPES_ENV, "1");
