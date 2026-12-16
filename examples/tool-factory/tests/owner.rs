@@ -230,6 +230,7 @@ fn an_owners_session_is_told_wfs_ground_rules_then_the_factorys() {
                 state_dir.display()
             ),
             "Start a heavy command with start_job rather than in Bash, so the machine's memory and slots hold for everyone: count_notes, count_slowly, count_too_long.",
+            "Read GitHub issues, pull requests and failed job logs with `github_read`. Running `gh` in the shell bypasses the wait every factory shares when GitHub limits calls.",
             &format!(
                 "Jobs fill memory, not cores: once a fan-out is past its settle time, idle cores with nothing waiting in `{FACTORY} job room` mean wider or more jobs are yours to start, and a job refused or waiting while memory is available is a fault to fix then, not a status to report. `{FACTORY} job start --wait 8h` waits for room itself: never write a loop around start."
             ),
@@ -258,6 +259,7 @@ fn an_owners_session_is_served_take_and_every_tool_and_those_on_a_unit_wait_for_
         "job",
         "count_lines",
         "count_words",
+        "github_read",
     ];
     assert_eq!(names(&mut mcp), offered);
     let (refused, text) = mcp.call("count_words", json!({"path": "notes.txt"}));

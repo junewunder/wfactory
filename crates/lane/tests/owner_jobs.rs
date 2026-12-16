@@ -79,6 +79,50 @@ fn reaches(harness: &Harness, scope: &OwnerScope, job: jobs::JobId) -> bool {
 }
 
 #[test]
+fn start_job_refuses_low_disk_even_without_a_memory_need_or_slot() {
+    let harness = Harness::new();
+    let scope = server(&harness, true);
+    harness.check_ends(
+        "serve",
+        vec![Observed::Running {
+            pid: 9,
+            memory_in_use: None,
+        }],
+    );
+    harness.os.set_disk(Ok(os::Disk {
+        free: 9 << 30,
+        total: 500 << 30,
+    }));
+    for budget in [SignedDuration::ZERO, lane::DEFAULT_CHECK_WAIT] {
+        let refused = with_runner(&harness, |runner| {
+            scope.start_job(runner, "serve", budget).unwrap_err()
+        });
+        let words = refused.to_string();
+        assert!(
+            words.contains("9.0 GiB free")
+                && words.contains("10.0 GiB")
+                && !words.contains("memory"),
+            "name the disk shortage: {words}"
+        );
+        assert_eq!(
+            lane::Clock::awake(&*harness.clock),
+            SignedDuration::ZERO,
+            "tell the session at once"
+        );
+        assert!(
+            harness.os.starts().is_empty(),
+            "refuse before starting the job"
+        );
+    }
+    assert!(
+        harness
+            .os
+            .calls()
+            .contains(&os::Call::Disk(harness.state_dir.clone()))
+    );
+}
+
+#[test]
 fn the_server_that_holds_the_sessions_lock_reaches_and_stops_the_jobs_an_earlier_server_of_it_started()
  {
     let harness = Harness::new();

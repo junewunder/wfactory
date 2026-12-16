@@ -138,6 +138,23 @@ impl Git {
         }
     }
 
+    pub fn rebase(&self, dir: &Path, onto: &str) -> Result<Option<String>, ToolError> {
+        let mut args = AUTHOR.to_vec();
+        args.extend(["rebase", "-q", "--no-update-refs", onto]);
+        let ran = self.ran(dir, &args);
+        if matches!(&ran, Ok(ran) if ran.code == Some(0)) {
+            return self.head(dir).map(Some);
+        }
+        if self.rebasing(dir)? {
+            let unmerged = self.run(dir, &["ls-files", "--unmerged"]);
+            self.run(dir, &["rebase", "--abort"])?;
+            if ran.is_ok() && !unmerged?.is_empty() {
+                return Ok(None);
+            }
+        }
+        Err(failed(dir, &args, &ran?))
+    }
+
     pub fn rebasing(&self, dir: &Path) -> Result<bool, ToolError> {
         for state in ["rebase-merge", "rebase-apply"] {
             let path = PathBuf::from(self.run(dir, &["rev-parse", "--git-path", state])?);

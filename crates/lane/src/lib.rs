@@ -157,11 +157,11 @@ pub use crate::taken_by::{
     held_by_a_session, prompt_for_owners_session, step_in_flight, unit_with_key,
 };
 pub use crate::tools::{
-    ASK_OWNER_TOOL, CheckRun, CheckRunner, DEFAULT_CHECK_WAIT, GATE_TAKES_THIS_PASS, HARNESS_TOOLS,
-    JOB_TOOL, MAX_CHECK_WAIT, PAST_ANSWERS_TOOL, READ_INPUTS_TOOL, RESTARTED, RUN_CHECK_TOOL,
-    RunAsk, SESSION_ACTOR, SESSION_ENDED, SESSION_SUBMITTED, START_JOB_TOOL, SUBMIT_TOOL,
-    SessionScope, TOOLS_SERVER, Unanswered, all_served_tools, no_room_within, past_its_limit,
-    served_name, session_scope,
+    ASK_OWNER_TOOL, CheckRun, CheckRunner, DEFAULT_CHECK_WAIT, GATE_TAKES_THIS_PASS,
+    GITHUB_READ_TOOL, HARNESS_TOOLS, JOB_TOOL, MAX_CHECK_WAIT, PAST_ANSWERS_TOOL, READ_INPUTS_TOOL,
+    RESTARTED, RUN_CHECK_TOOL, RunAsk, SESSION_ACTOR, SESSION_ENDED, SESSION_SUBMITTED,
+    START_JOB_TOOL, SUBMIT_TOOL, SessionScope, TOOLS_SERVER, Unanswered, all_served_tools,
+    no_room_within, past_its_limit, served_name, session_scope,
 };
 pub use crate::usage::{
     DEFAULT_PAUSE_BELOW, LIMIT_WAIT, LimitHit, Pause, RateLimits, Reading, USAGE_FILE,
@@ -176,7 +176,7 @@ pub use crate::work::{
     hold_name, hold_session, holder_gone, lander_gone, stops_claiming, tidy, usage_pause, work,
     work_one, work_tree_of,
 };
-pub use crate::workspace::{PreviousRefusal, Workspace};
+pub use crate::workspace::{PreviousRefusal, Rebase, Workspace};
 pub use cache::{entry_of, state_of};
 pub use tracker::{Standing, Stands, Woke};
 
@@ -437,6 +437,7 @@ pub struct Cx<'a> {
     fence: Fence,
     suspended: Option<String>,
     handed_back: Option<crate::journal::HandedBack>,
+    started_gh: BTreeMap<jobs::JobId, Gh>,
     previewing: bool,
     previewed: Option<crate::preview::Reached>,
     kept_begun_input: Option<u32>,
@@ -464,6 +465,7 @@ impl<'a> Cx<'a> {
             fence: Fence::Claim,
             suspended: None,
             handed_back: None,
+            started_gh: BTreeMap::new(),
             previewing: false,
             previewed: None,
             kept_begun_input: None,
@@ -499,6 +501,7 @@ impl<'a> Cx<'a> {
             fence: Fence::Candidate(entry.candidate),
             suspended: None,
             handed_back: None,
+            started_gh: BTreeMap::new(),
             previewing: false,
             previewed: None,
             kept_begun_input: None,

@@ -29,6 +29,20 @@ pub const DETACHED: &str = "HEAD";
 const WORKSPACE_STEP: &str = "workspace";
 
 const TIP_STEP: &str = "workspace_at_tip";
+pub(crate) const REBASE_STEP: &str = "rebase_onto_tip";
+
+#[derive(Serialize, Deserialize)]
+struct RebaseStart {
+    from: String,
+    onto: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "rebase", rename_all = "snake_case")]
+pub enum Rebase {
+    Onto { head: String, onto: String },
+    Conflict { onto: String },
+}
 
 #[derive(Serialize)]
 struct LandingWorkspaceInput<'a> {
@@ -130,6 +144,52 @@ impl Cx<'_> {
             let workspace = cx.make_detached_workspace(path, &tip)?;
             cx.prepare(&workspace)?;
             Ok(workspace)
+        })
+    }
+
+    pub fn rebase_onto_tip(&mut self, workspace: &Workspace) -> Result<Rebase, Stop> {
+        self.refuse_in_a_landing(REBASE_STEP)?;
+        let input = TipInput {
+            remote: &self.repo.remote,
+            branch: &self.repo.branch,
+        };
+        let path = &workspace.path;
+        let git = self.git();
+        let start = self.step("rebase_start", &input, |_, _| {
+            if git.rebasing(path).map_err(Error::from)?
+                || !git.is_clean(path).map_err(Error::from)?
+            {
+                return Err(Error::NotReadyToRebase { path: path.clone() }.into());
+            }
+            let from = git.head(path).map_err(Error::from)?;
+            git.run(path, &["fetch", "-q", input.remote])
+                .map_err(Error::from)?;
+            let upstream = format!("refs/remotes/{}/{}", input.remote, input.branch);
+            let onto = git
+                .run(path, &["rev-parse", "--verify", &upstream])
+                .map_err(Error::from)?;
+            Ok(RebaseStart { from, onto })
+        })?;
+        self.step(REBASE_STEP, &start, |cx, in_flight| {
+            let _trees = cx.hold_tree_while_claimed()?;
+            if in_flight.resuming && git.rebasing(path).map_err(Error::from)? {
+                git.run(path, &["rebase", "--abort"]).map_err(Error::from)?;
+            }
+            let onto = start.onto.clone();
+            let head = git.head(path).map_err(Error::from)?;
+            if in_flight.resuming
+                && crate::pull_request::is_ancestor(&git, path, &onto, &head)
+                    .map_err(Error::from)?
+            {
+                return Ok(Rebase::Onto { head, onto });
+            }
+            if head != start.from || !git.is_clean(path).map_err(Error::from)? {
+                return Err(Error::NotReadyToRebase { path: path.clone() }.into());
+            }
+            Ok(match git.rebase(path, &onto).map_err(Error::from)? {
+                Some(head) => Rebase::Onto { head, onto },
+                None => Rebase::Conflict { onto },
+            })
         })
     }
 

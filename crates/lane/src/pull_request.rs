@@ -652,7 +652,7 @@ impl Cx<'_> {
                         head: &head,
                         said: &said,
                     },
-                    |cx, _| Ok(cx.findings(workspace, &opened, &head, &said)),
+                    |cx, _| cx.findings(workspace, &opened, &head, &said),
                 )?,
             };
             let ask = Ask {
@@ -1037,25 +1037,26 @@ impl Cx<'_> {
         opened: &Opened,
         head: &str,
         said: &PrSaid,
-    ) -> String {
+    ) -> Result<String, Stop> {
         let gh = &self.settings.gh;
         let dir = &workspace.path;
-        match said {
+        Ok(match said {
             PrSaid::ChecksFailed { checks } => checks
                 .iter()
                 .map(|check| {
-                    let log = check
-                        .link
-                        .as_deref()
-                        .and_then(job_of_link)
-                        .map(|job| {
+                    let log = match check.link.as_deref().and_then(job_of_link) {
+                        Some(job) => {
                             match gh.run(dir, &["run", "view", "--job", job, "--log-failed"]) {
                                 Ok(log) => tail(&log, LOG_TAIL_CHARS),
+                                Err(error @ ToolError::RateLimited { .. }) => {
+                                    return Err(Error::from(error));
+                                }
                                 Err(error) => format!("its log could not be read: {error}"),
                             }
-                        })
-                        .unwrap_or_else(|| String::from("no log GitHub Actions can show"));
-                    format!(
+                        }
+                        None => String::from("no log GitHub Actions can show"),
+                    };
+                    Ok(format!(
                         "### The check {} failed{}\n\n{log}",
                         check.name,
                         check
@@ -1063,20 +1064,22 @@ impl Cx<'_> {
                             .as_deref()
                             .map(|link| format!(" ({link})"))
                             .unwrap_or_default()
-                    )
+                    ))
                 })
-                .collect::<Vec<_>>()
+                .collect::<Result<Vec<_>, Error>>()?
                 .join("\n\n"),
             PrSaid::ChangesRequested { reviews } => {
                 let path = format!("repos/{{owner}}/{{repo}}/pulls/{}/comments", opened.number);
                 let filter = format!(
                     ".[] | select(.commit_id == \"{head}\") | \"- \\(.path):\\(.line // .original_line // 0): \\(.body)\""
                 );
-                let inline = gh
-                    .run(dir, &["api", &path, "--jq", &filter])
-                    .unwrap_or_else(|error| {
-                        format!("the comments on lines could not be read: {error}")
-                    });
+                let inline = match gh.run(dir, &["api", &path, "--jq", &filter]) {
+                    Ok(inline) => inline,
+                    Err(error @ ToolError::RateLimited { .. }) => {
+                        return Err(Error::from(error).into());
+                    }
+                    Err(error) => format!("the comments on lines could not be read: {error}"),
+                };
                 format!(
                     "A review asks for changes to this pull request ({}).\n\n{}\n\n{inline}",
                     opened.url,
@@ -1088,7 +1091,7 @@ impl Cx<'_> {
                 )
             }
             other => format!("{other:?}"),
-        }
+        })
     }
 }
 

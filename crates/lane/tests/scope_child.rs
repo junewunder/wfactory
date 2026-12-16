@@ -6,8 +6,8 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
 use lane::{
-    Candidate, Check, Clock, Cx, LanderOf, LanderSettled, MayChange, Mode, Outcome, Programs, Said,
-    Scope, Scopes, Stop, Submitted, Verdict, Workspace,
+    Candidate, Check, Clock, Cx, LanderOf, LanderSettled, MayChange, Mode, Outcome, Programs,
+    Rebase, Said, Scope, Scopes, Stop, Submitted, Verdict, Workspace,
 };
 use machines::unit::State;
 use support::{Harness, SessionPlan, ask, captured, exited, git, remote_file, run_check};
@@ -121,10 +121,12 @@ fn unit_in_its_scope(cx: &mut Cx<'_>, unit: &Unit) -> Result<Outcome, Stop> {
                 question: format!("the shared change did not land: {}", woke[0]),
             });
         };
-        prompt = format!(
-            "{}\n\nThe shared change landed as {commit}: rebase onto it first.",
-            unit.body
-        );
+        if let Rebase::Conflict { onto } = cx.rebase_onto_tip(&workspace)? {
+            return Ok(Outcome::Needs {
+                question: format!("the work conflicts with {onto}"),
+            });
+        }
+        prompt = format!("{}\n\nThe shared change landed as {commit}.", unit.body);
     }
     Ok(Outcome::HandedBack {
         why: String::from("two sessions and no candidate"),
@@ -249,21 +251,10 @@ fn a_unit_files_its_shared_change_as_a_child_waits_for_the_shared_lander_to_land
         "the shared landing judged the change by every scope's checks"
     );
 
-    harness.plan(SessionPlan {
-        git_first: vec![
-            vec![
-                String::from("fetch"),
-                String::from("-q"),
-                String::from("origin"),
-            ],
-            vec![
-                String::from("rebase"),
-                String::from("-q"),
-                String::from("origin/main"),
-            ],
-        ],
-        ..SessionPlan::says(Submitted::Done, "rebased onto the shared change")
-    });
+    harness.plan(SessionPlan::says(
+        Submitted::Done,
+        "the shared change is here",
+    ));
     let settled = work_once(&harness);
     assert_eq!(settled[0].unit, parent);
     assert_eq!(settled[0].outcome_name(), "handed_off", "{settled:?}");

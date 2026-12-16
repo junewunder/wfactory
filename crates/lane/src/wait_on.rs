@@ -110,7 +110,10 @@ impl Cx<'_> {
         let mut jobs = Jobs::new(self.store, self.os);
         for thing in on {
             if let On::Job(id) = thing {
-                jobs.observe(*id, now).map_err(Error::from)?;
+                let job = jobs.observe(*id, now).map_err(Error::from)?;
+                if let Some(gh) = self.started_gh.get(id) {
+                    gh.job_ended(&job)?;
+                }
             }
         }
         Ok(())

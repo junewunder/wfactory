@@ -7,6 +7,25 @@ use std::process::{Command, Output};
 use serde_json::Value;
 
 #[test]
+fn job_room_and_status_show_free_disk_on_the_state_directory_filesystem() {
+    let toy = Toy::unfiled(&RIGHT);
+    for command in [&["job", "room"][..], &["status"]] {
+        let human = String::from_utf8(toy.toy(command).output().unwrap().stdout).unwrap();
+        assert!(
+            human.contains("disk at the state directory") && human.contains(" free of "),
+            "{human}"
+        );
+        let shown = toy.json(command);
+        let disk = &shown["disk"];
+        let total = disk["total"].as_u64().unwrap();
+        assert!(
+            total > 0 && disk["free"].as_u64().unwrap() <= total,
+            "{shown}"
+        );
+    }
+}
+
+#[test]
 fn version_reports_wfactory_even_outside_a_checkout() {
     let dir = tempfile::tempdir().unwrap();
     let output = Command::new(env!("CARGO_BIN_EXE_toy"))
