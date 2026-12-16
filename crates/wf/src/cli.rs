@@ -145,6 +145,17 @@ pub struct UpArgs {
     pub only: Vec<String>,
     #[arg(long, value_parser = crate::up::parse_grace, help = "How long sessions still running at the stop time get to finish before they are stopped, such as 20m or 0s; 20m for a new run, and an open run keeps its own unless its stop time has passed")]
     pub grace: Option<SignedDuration>,
+    #[arg(
+        long,
+        help = "Change nothing: list each unit in flight and what this wf build does with it once the lanes move onto it, whether it carries on, keeps its session, or is handed back to start over"
+    )]
+    pub dry_run: bool,
+    #[arg(
+        long,
+        conflicts_with = "dry_run",
+        help = "Move the lanes onto this wf build even when it hands units in flight back to start over, losing their sessions' work; without it, up stops and lists them"
+    )]
+    pub hand_back: bool,
 }
 
 #[derive(Debug, Args)]

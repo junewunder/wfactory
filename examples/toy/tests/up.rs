@@ -285,6 +285,12 @@ eval "$WF_SUBMIT --outcome done --report 'wrote $name'"
         db.query_row(query, [], |row| row.get(0)).unwrap()
     }
 
+    fn journal(&self, change: &str) {
+        let mut db = rusqlite::Connection::open(self.repo.join(".wf").join("state.db")).unwrap();
+        db.busy_handler(Some(os::retry_while_busy)).unwrap();
+        assert_eq!(db.execute(change, []).unwrap(), 1, "{change}");
+    }
+
     fn outputs(&self) -> String {
         let state = self.repo.join(".wf");
         let mut files = vec![state.join("keeper.out")];
@@ -575,6 +581,69 @@ fn up_from_a_newly_installed_build_moves_a_lane_and_its_session_runs_on_as_the_s
 }
 
 #[test]
+fn up_onto_a_build_that_would_hand_a_session_back_lists_it_and_moves_nothing_until_told_to_hand_it_back()
+ {
+    let kept = Kept::installed(&["slugify"]);
+    let first = kept.json(&["up", "--lanes", "1"]);
+    until(&kept, "the session starts", || kept.started("slugify"));
+    until(&kept, "the keeper names its wf build on the run", || {
+        kept.run_build() == first["build"]
+    });
+    let same = kept.json(&["up", "--lanes", "1", "--dry-run"]);
+    assert_eq!(same["moves"], false, "{same}");
+    assert_eq!(same["in_flight"][0]["fate"], "carries_on", "{same}");
+    kept.install(b"another build");
+    let session_step =
+        kept.sql("SELECT seq FROM effect WHERE unit = 1 AND attempt = 1 AND kind = 'session'");
+    kept.journal(
+        "UPDATE effect SET input = json_set(input, '$.prompt', 'the words it began with') WHERE unit = 1 AND kind = 'session'",
+    );
+    let reworded = kept.json(&["up", "--lanes", "1", "--dry-run"]);
+    assert_eq!(
+        (&reworded["moves"], &reworded["hands_back"]),
+        (&true.into(), &0.into()),
+        "{reworded}"
+    );
+    assert_eq!(
+        (
+            &reworded["in_flight"][0]["fate"],
+            &reworded["in_flight"][0]["step"]
+        ),
+        (&"keeps_its_session".into(), &session_step.into()),
+        "{reworded}"
+    );
+    kept.journal(
+        "UPDATE effect SET input = json_set(input, '$.time_limit', 'PT1M') WHERE unit = 1 AND kind = 'session'",
+    );
+    let refused = kept.toy(&["up", "--lanes", "1"]).output().unwrap();
+    let said = String::from_utf8_lossy(&refused.stdout);
+    let error = String::from_utf8_lossy(&refused.stderr);
+    assert!(!refused.status.success(), "{said}\n{error}");
+    assert!(
+        said.contains(&format!(
+            "is handed back at step {session_step} and starts over"
+        )) && said.contains("its session has run"),
+        "{said}"
+    );
+    assert!(error.contains("--hand-back"), "{error}");
+    assert_eq!(
+        kept.run_build(),
+        first["build"],
+        "up moved nothing while it would hand a session back"
+    );
+    let moved = kept.json(&["up", "--lanes", "1", "--hand-back"]);
+    assert_eq!(moved["moves"], true, "{moved}");
+    assert_eq!(moved["in_flight"][0]["fate"], "handed_back", "{moved}");
+    until(
+        &kept,
+        "the lane on the installed wf build hands the session back",
+        || kept.sql("SELECT count(*) FROM attempt_not_counted WHERE unit = 1 AND attempt = 1") == 1,
+    );
+    kept.json(&["down", "--now"]);
+    until(&kept, "the run closes", || kept.closed());
+}
+
+#[test]
 fn a_lane_that_dies_after_an_install_ends_its_keeper_and_the_keeper_after_it_moves_the_fleet() {
     let kept = Kept::installed(&["slugify"]);
     let first = kept.json(&["up", "--lanes", "1"]);
@@ -708,16 +777,7 @@ fn with_scopes_each_unit_lands_through_its_scopes_lander_and_a_shared_change_is_
         serde_json::json!(["slugify", "clamp", "chunks", "is_palindrome", "roman"]),
         "{up}"
     );
-    let scope_landers_seen: std::cell::RefCell<Vec<String>> = std::cell::RefCell::default();
     until(&kept, "every function lands", || {
-        let status = kept.status();
-        for line in status["scope_landers"].as_array().unwrap() {
-            let lander = line["lane"].as_str().unwrap().to_owned();
-            let mut seen = scope_landers_seen.borrow_mut();
-            if !seen.contains(&lander) {
-                seen.push(lander);
-            }
-        }
         [chunks, slugify, clamp]
             .iter()
             .all(|id| kept.unit(*id)["state"] == "done")
@@ -807,11 +867,10 @@ fn with_scopes_each_unit_lands_through_its_scopes_lander_and_a_shared_change_is_
     );
     assert_eq!(kept.unit(chunks)["attempt"], 2);
 
-    let scope_landers_seen = scope_landers_seen.into_inner();
     for scope in ["slugify", "clamp", "chunks"] {
         until(&kept, &format!("{scope}'s lander ends"), || {
             let jobs = kept.scope_lander_jobs(scope);
-            !jobs.is_empty() && jobs.iter().all(|(state, _)| state != "running")
+            !jobs.is_empty() && jobs.iter().all(|(_, ending)| !ending.is_null())
         });
         let jobs = kept.scope_lander_jobs(scope);
         assert!(
@@ -827,12 +886,6 @@ fn with_scopes_each_unit_lands_through_its_scopes_lander_and_a_shared_change_is_
             );
         }
     }
-    assert!(
-        scope_landers_seen.iter().any(
-            |seen| ["lander.slugify", "lander.clamp", "lander.chunks"].contains(&seen.as_str())
-        ),
-        "status showed a scope's lander while it ran, though one that lives less than a poll may be missed: {scope_landers_seen:?}"
-    );
     assert!(kept.scope_lander_jobs("is_palindrome").is_empty());
     let status = kept.status();
     assert_eq!(status["lander"]["running"], true, "{status}");

@@ -1177,6 +1177,27 @@ impl Factory {
         std::fs::create_dir_all(state_dir)?;
         let state_dir = std::path::absolute(state_dir)?;
         let now = clock();
+        let build = os::Build::running()?;
+        let in_flight = match self.in_flight(&state_dir, &root, &build, args.dry_run) {
+            Ok(in_flight) => in_flight,
+            Err(error) if args.hand_back => {
+                tracing::warn!(name: "up.in_flight_unknown", why = %error, "up.in_flight_unknown");
+                crate::up::InFlight {
+                    run: None,
+                    units: Vec::new(),
+                }
+            }
+            Err(error) => return Err(error.context(crate::up::PREVIEW_FAILED)),
+        };
+        if args.dry_run {
+            out.show(&in_flight.line(build, now))?;
+            return Ok(ExitCode::SUCCESS);
+        }
+        if in_flight.moves(&build) && in_flight.holds_up() > 0 && !args.hand_back {
+            let held_up = in_flight.holds_up();
+            out.show(&in_flight.line(build, now))?;
+            anyhow::bail!(crate::up::hand_back_refused(held_up));
+        }
         let mut store = open_store(&state_dir, now)?;
         if store.migrated_on_open() {
             crate::up::warn_about_older_wf();
@@ -1218,7 +1239,6 @@ impl Factory {
             root: &root,
             env: self.passed_env(),
         };
-        let build = os::Build::running()?;
         let started =
             crate::up::start_keeper(&os, &keeper.service(name.clone()), &opened.run, &build)?;
         let lingering = crate::up::lingering(&os);
@@ -1231,8 +1251,65 @@ impl Factory {
             lingering,
             build,
             unit_scopes: self.unit_scopes(),
+            in_flight: in_flight.units,
+            now,
         })?;
         Ok(ExitCode::SUCCESS)
+    }
+
+    fn in_flight(
+        &self,
+        state_dir: &Path,
+        root: &Path,
+        build: &os::Build,
+        always: bool,
+    ) -> anyhow::Result<crate::up::InFlight> {
+        let nothing = crate::up::InFlight {
+            run: None,
+            units: Vec::new(),
+        };
+        let live = state_dir.join(crate::commands::DATABASE_FILE);
+        if !live.exists() {
+            return Ok(nothing);
+        }
+        let dir = tempfile::Builder::new()
+            .prefix(crate::up::PREVIEW_DIR_PREFIX)
+            .tempdir_in(state_dir)?;
+        let mut store =
+            store::Store::read_a_copy(&live, &dir.path().join(crate::commands::DATABASE_FILE))
+                .with_context(|| {
+                    format!("cannot read a copy of the state at {}", live.display())
+                })?;
+        let run = tracker::Runs::new(&mut store).open_run()?;
+        if !always && run.as_ref().is_some_and(|run| run.on_build(build)) {
+            return Ok(crate::up::InFlight {
+                run,
+                units: Vec::new(),
+            });
+        }
+        let os = Systemd::new();
+        let clock = SystemClock;
+        let mut setup = Setup {
+            store: &mut store,
+            os: &os,
+            clock: &clock,
+            worker: &*self.worker,
+            repo: self.repo(root.to_path_buf()),
+            state_dir: state_dir.to_path_buf(),
+            settings: Settings {
+                build: build.clone().into(),
+                ..self.settings(crate::up::PREVIEW_HOLDER, Vec::new())
+            },
+            passed_env: self.passed_env(),
+            prepare: self.prepare,
+            watched: lane::Watched::default(),
+            between_polls: None,
+            kind: None,
+            taken_by: None,
+            scopes: self.scoped.clone(),
+        };
+        let units = lane::preview(&mut setup, &self.programs)?;
+        Ok(crate::up::InFlight { run, units })
     }
 
     fn down(

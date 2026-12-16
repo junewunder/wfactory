@@ -587,6 +587,7 @@ impl Cx<'_> {
             let published = match self.next_step_is(BUILD_STEP, &input)? {
                 Some(recorded) => recorded,
                 None => {
+                    self.unless_previewing_work(BUILD_STEP)?;
                     let key = self.build_key_at(build, candidate.commit())?;
                     state_of(self.store.sql()?, &key)? == State::Published
                 }
@@ -653,6 +654,7 @@ impl Cx<'_> {
     }
 
     pub fn build_key_at(&self, build: &Build, commit: &str) -> Result<String, Stop> {
+        self.refuse_in_a_preview(BUILD_STEP)?;
         Ok(self
             .key_at(build.key_of(), &build.command, &build.keyed, commit)?
             .key)

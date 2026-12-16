@@ -3,12 +3,16 @@ use cache::{Builder, Cache, Claim, Entry, Key};
 use crate::build::Waiting;
 use crate::{Cx, ROOM_LOG_EVERY, Stop, WrittenBy};
 
+const CACHE: &str = "cache";
+
 impl Cx<'_> {
     pub fn cache(&self) -> Result<Cache, Stop> {
+        self.refuse_in_a_preview(CACHE)?;
         Ok(Cache::open(self.state_dir)?)
     }
 
     pub fn cache_entry<'c>(&mut self, cache: &'c mut Cache, key: &Key) -> Result<Entry<'c>, Stop> {
+        self.unless_previewing_work(CACHE)?;
         let mut waiting = Waiting::default();
         let claimed = self.wait_for_key(cache, key, &mut waiting);
         self.end_build_wait(&mut waiting);

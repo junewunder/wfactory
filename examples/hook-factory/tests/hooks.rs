@@ -12,6 +12,7 @@ struct Checkout {
     _dir: tempfile::TempDir,
     root: PathBuf,
     state_dir: PathBuf,
+    interval_secs: i64,
 }
 
 impl Checkout {
@@ -30,7 +31,19 @@ impl Checkout {
             _dir: dir,
             root,
             state_dir,
+            interval_secs: 3600,
         }
+    }
+
+    fn holding_traced() -> Checkout {
+        let checkout = Checkout::new();
+        std::fs::create_dir_all(&checkout.state_dir).unwrap();
+        std::fs::write(checkout.state_dir.join("hold-traced"), "").unwrap();
+        checkout
+    }
+
+    fn release_traced(&self) {
+        std::fs::remove_file(self.state_dir.join("hold-traced")).unwrap();
     }
 
     fn command(&self, args: &[&str]) -> Command {
@@ -39,6 +52,7 @@ impl Checkout {
             .args(args)
             .current_dir(&self.root)
             .env("WF_STATE_DIR", &self.state_dir)
+            .env("HOOK_INTERVAL_SECS", self.interval_secs.to_string())
             .env_remove("HOOK_CLASH")
             .env_remove("HOOK_SLEEP_MS");
         command
@@ -84,14 +98,14 @@ impl Checkout {
     }
 }
 
-fn wait_for(what: &str, mut done: impl FnMut() -> bool) {
+fn wait_for(mut done: impl FnMut() -> bool) -> bool {
     for _ in 0..1200 {
         if done() {
-            return;
+            return true;
         }
         std::thread::sleep(Duration::from_millis(50));
     }
-    panic!("waited a minute for {what}");
+    false
 }
 
 fn text(output: &Output) -> (String, String) {
@@ -173,48 +187,60 @@ fn hook_missing() -> &'static str {
 
 #[test]
 fn lanes_started_together_never_run_one_function_at_once() {
-    let checkout = Checkout::new();
-    let lanes: Vec<Child> = ["a", "b", "c"]
-        .iter()
-        .map(|name| checkout.lane(name, 500))
-        .collect();
-    for lane in lanes {
-        let output = lane.wait_with_output().unwrap();
-        assert!(output.status.success(), "{output:?}");
-    }
+    let checkout = Checkout::holding_traced();
+    let mut lanes = ["a", "b", "c"].map(|name| checkout.lane(name, 0));
+    let mut finished = 0;
+    let ready = wait_for(|| {
+        finished = lanes
+            .iter_mut()
+            .filter_map(|lane| lane.try_wait().unwrap())
+            .count();
+        let lines = checkout.trace().len();
+        finished == 3 || lines > 1 || (finished == 2 && lines == 1)
+    });
+    let held = checkout.trace();
+    checkout.release_traced();
+    let outputs = lanes.map(|lane| lane.wait_with_output().unwrap());
     let trace = checkout.trace();
-    let starts = trace
-        .iter()
-        .filter(|line| line.starts_with("start"))
-        .count();
-    assert!(starts >= 1, "{trace:?}");
-    for pair in trace.chunks(2) {
-        let pid = pair[0].strip_prefix("start ").unwrap();
-        assert_eq!(pair.get(1), Some(&format!("end {pid}")), "{trace:?}");
-    }
-    assert_eq!(
-        checkout.listed("traced")["last"]["run"],
-        u64::try_from(starts).unwrap()
+    let listed = checkout.listed("traced");
+    let details = format!("held {held:?}, trace {trace:?}, schedule {listed}, lanes {outputs:#?}");
+    assert!(
+        outputs.iter().all(|output| output.status.success()),
+        "{details}"
     );
+    assert!(
+        ready && finished == 2,
+        "two lanes must finish while one holds traced: {details}"
+    );
+    let [start] = held.as_slice() else {
+        panic!("only one lane may start traced while it is held: {details}");
+    };
+    let Some(pid) = start.strip_prefix("start ") else {
+        panic!("expected traced to start: {details}");
+    };
+    assert_eq!(trace, [start.clone(), format!("end {pid}")], "{details}");
+    assert_eq!(listed["last"]["run"], 1, "{details}");
+    assert_eq!(listed["last"]["ended_run"], 1, "{details}");
+    assert!(listed["last"]["error"].is_null(), "{details}");
 }
 
 #[test]
 fn a_function_whose_lane_died_mid_run_is_taken_again_after_its_interval() {
-    let checkout = Checkout::new();
-    let mut died = checkout.lane("a", 60_000);
-    wait_for("the first run to start", || {
-        checkout
-            .trace()
-            .iter()
-            .any(|line| line.starts_with("start"))
-    });
+    let checkout = Checkout::holding_traced();
+    let mut died = checkout.lane("a", 0);
+    assert!(
+        wait_for(|| !checkout.trace().is_empty()),
+        "the first run must start"
+    );
     died.kill().unwrap();
     died.wait().unwrap();
-    let first: Vec<String> = checkout.trace();
-    let orphan = first[0].strip_prefix("start ").unwrap().to_owned();
-    wait_for("its run to stop once the lane is gone", || {
-        !PathBuf::from("/proc").join(&orphan).exists()
-    });
+    let first = checkout.trace();
+    let orphan = first[0].strip_prefix("start ").unwrap();
+    assert!(
+        wait_for(|| !PathBuf::from("/proc").join(orphan).exists()),
+        "the run must stop once its lane is gone"
+    );
+    checkout.release_traced();
     assert!(
         !checkout.trace().iter().any(|line| line.starts_with("end")),
         "{:?}",
@@ -229,10 +255,33 @@ fn a_function_whose_lane_died_mid_run_is_taken_again_after_its_interval() {
         ),
         "{stopped}"
     );
+    let db = rusqlite::Connection::open(checkout.state_dir.join("state.db")).unwrap();
+    let interval_ms = checkout.interval_secs * 1000;
+    assert_eq!(
+        db.execute(
+            "UPDATE schedule SET started_at = started_at - ?1
+             WHERE name = 'traced' AND ended_run = 1",
+            [interval_ms],
+        )
+        .unwrap(),
+        1
+    );
     let early = checkout.run(&["lane", "--name", "b", "--until-empty"]);
     assert!(early.status.success(), "{early:?}");
-    assert_eq!(checkout.listed("traced")["last"]["run"], 1, "not due yet");
-    std::thread::sleep(Duration::from_millis(2100));
+    let waiting = checkout.listed("traced");
+    assert_eq!(
+        waiting["last"]["run"], 1,
+        "wait a full interval after the end: {waiting}, {early:?}"
+    );
+    assert_eq!(
+        db.execute(
+            "UPDATE schedule SET ended_at = ended_at - ?1
+             WHERE name = 'traced' AND ended_run = 1",
+            [interval_ms],
+        )
+        .unwrap(),
+        1
+    );
     let after = checkout.run(&["lane", "--name", "b", "--until-empty"]);
     let (stdout, stderr) = text(&after);
     assert!(after.status.success(), "{stdout}{stderr}");
@@ -250,7 +299,8 @@ fn a_function_whose_lane_died_mid_run_is_taken_again_after_its_interval() {
 
 #[test]
 fn a_function_running_past_its_interval_is_stopped_and_its_error_says_so() {
-    let checkout = Checkout::new();
+    let mut checkout = Checkout::new();
+    checkout.interval_secs = 2;
     let lane = checkout.lane("a", 10_000).wait_with_output().unwrap();
     let (stdout, stderr) = text(&lane);
     assert!(lane.status.success(), "{stdout}{stderr}");
@@ -269,8 +319,8 @@ fn a_lane_given_a_relative_state_dir_from_a_subdirectory_runs_its_functions_in_t
     let checkout = Checkout::new();
     let sub = checkout.root.join("sub");
     std::fs::create_dir_all(&sub).unwrap();
-    let lane = Command::new(FACTORY)
-        .args([
+    let lane = checkout
+        .command(&[
             "--state-dir",
             "../.wf",
             "lane",
@@ -280,7 +330,6 @@ fn a_lane_given_a_relative_state_dir_from_a_subdirectory_runs_its_functions_in_t
         ])
         .current_dir(&sub)
         .env_remove("WF_STATE_DIR")
-        .env_remove("HOOK_SLEEP_MS")
         .output()
         .unwrap();
     let (stdout, stderr) = text(&lane);

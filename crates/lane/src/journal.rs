@@ -54,6 +54,10 @@ pub(crate) struct HandedBack {
 }
 
 impl HandedBack {
+    pub(crate) fn seq(&self) -> u32 {
+        self.seq
+    }
+
     pub(crate) fn stop(&self) -> Stop {
         Stop::FromAnotherBuild {
             seq: self.seq,
@@ -72,6 +76,9 @@ impl Cx<'_> {
         }
         if let Some(back) = &self.handed_back {
             return Err(back.stop());
+        }
+        if let Some(reached) = &self.previewed {
+            return Err(reached.stop());
         }
         Ok(())
     }
@@ -98,7 +105,9 @@ impl Cx<'_> {
             kind
         );
         let _entered = span.enter();
-        let in_flight = match self.recorded(seq, kind, &input)? {
+        let recorded = self.recorded(seq, kind, &input)?;
+        self.unless_previewing(seq, kind, &recorded)?;
+        let in_flight = match recorded {
             Recorded::Replayed(value) => return Ok(value),
             Recorded::InFlight(effect) => InFlight {
                 effect,
@@ -160,7 +169,9 @@ impl Cx<'_> {
             kind
         );
         let _entered = span.enter();
-        let in_flight = match self.recorded(seq, kind, &input)? {
+        let recorded = self.recorded(seq, kind, &input)?;
+        self.unless_previewing(seq, kind, &recorded)?;
+        let in_flight = match recorded {
             Recorded::Replayed(value) => return Ok(value),
             Recorded::InFlight(effect) => Some(effect),
             Recorded::Nothing => None,
@@ -252,16 +263,19 @@ impl Cx<'_> {
         if reread != written || !same_work(&begun) {
             return Ok(None);
         }
-        tracing::info!(
-            name: "step.kept_begun_input",
-            unit = self.unit.id.0,
-            attempt = self.attempt,
-            seq,
-            kind,
-            effect = row.id,
-            began_by = row.began_by(),
-            "step.kept_begun_input"
-        );
+        self.kept_begun_input = Some(seq);
+        if !self.previewing {
+            tracing::info!(
+                name: "step.kept_begun_input",
+                unit = self.unit.id.0,
+                attempt = self.attempt,
+                seq,
+                kind,
+                effect = row.id,
+                began_by = row.began_by(),
+                "step.kept_begun_input"
+            );
+        }
         Ok(Some(begun))
     }
 
@@ -280,6 +294,23 @@ impl Cx<'_> {
             value: row.input.clone(),
         })?;
         Ok(Some(row.kind == kind && recorded == input))
+    }
+
+    fn unless_previewing<T>(
+        &mut self,
+        seq: u32,
+        kind: &str,
+        recorded: &Recorded<T>,
+    ) -> Result<(), Stop> {
+        if !self.previewing {
+            return Ok(());
+        }
+        let begun = match recorded {
+            Recorded::Replayed(_) => return Ok(()),
+            Recorded::InFlight(_) => true,
+            Recorded::Nothing => false,
+        };
+        Err(self.preview_reached(seq, kind, begun, false))
     }
 
     fn recorded<T: DeserializeOwned>(
@@ -360,6 +391,10 @@ impl Cx<'_> {
         let stop = back.stop();
         self.handed_back = Some(back);
         stop
+    }
+
+    pub(crate) fn journal_holds(&self, seq: u32) -> Result<bool, Error> {
+        Ok(self.find(seq)?.is_some())
     }
 
     fn find(&self, seq: u32) -> Result<Option<Row>, Error> {
