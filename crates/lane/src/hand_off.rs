@@ -23,6 +23,8 @@ impl HandedOff {
     }
 }
 
+const HAND_OFF: &str = "hand_off";
+
 impl Cx<'_> {
     pub fn hand_off(
         &mut self,
@@ -31,6 +33,7 @@ impl Cx<'_> {
         landing_checks: &[Check],
     ) -> Result<HandedOff, Stop> {
         self.unless_stopped()?;
+        self.unless_previewing_work(HAND_OFF)?;
         let git = self.git();
         let head = git.head(&workspace.path).map_err(Error::from)?;
         let clean = git.is_clean(&workspace.path).map_err(Error::from)?;

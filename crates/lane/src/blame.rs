@@ -102,6 +102,9 @@ impl Cx<'_> {
 
 impl Cx<'_> {
     fn remove_base_tree(&self, path: &std::path::Path) {
+        if self.previewing {
+            return;
+        }
         let removed = hold_trees(self.state_dir)
             .and_then(|trees| remove_work_tree(&trees, &self.git(), &self.repo.root, path));
         if let Err(error) = removed {
