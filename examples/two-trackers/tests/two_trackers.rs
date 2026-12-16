@@ -139,6 +139,7 @@ impl World {
             .env("WF_SERVICE_DIR", runtime_service_dir())
             .env("WF_USAGE_FILE", self.root.join("usage.json"))
             .env("WF_GITHUB_FILE", self.root.join("github.json"))
+            .env("WF_FRESH_ISSUES", "1")
             .env(two_trackers::GH_VAR, self.root.join("gh.sh"))
             .env(two_trackers::REPO_VAR, REPO);
         if self.root.join("work.sh").exists() {
@@ -380,6 +381,39 @@ fn an_issue_closed_after_its_unit_was_handed_back_is_set_aside_not_stranded() {
     std::fs::write(&path, json!(issues).to_string()).unwrap();
     world.lane("i", two_trackers::ISSUES_LANE);
     assert_eq!(state_of(&world.units(), &key(5)), "parked");
+}
+
+#[test]
+fn separate_lanes_share_an_empty_listing_unless_asked_to_list_afresh() {
+    let world = World::new(&[]);
+    for name in ["first", "second"] {
+        let output = world
+            .factory(&[
+                "lane",
+                "--name",
+                name,
+                "--kind",
+                two_trackers::ISSUES_LANE,
+                "--once",
+            ])
+            .env_remove("WF_FRESH_ISSUES")
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{output:?}");
+    }
+    let calls = std::fs::read_to_string(world.root.join("gh/calls")).unwrap();
+    assert_eq!(
+        calls.lines().count(),
+        1,
+        "share the listing across processes: {calls}"
+    );
+    std::fs::write(
+        world.root.join("gh/issues.json"),
+        json!([issue(1, &["lane"])]).to_string(),
+    )
+    .unwrap();
+    world.lane("fresh", two_trackers::ISSUES_LANE);
+    assert_eq!(world.issue(1)["state"], "CLOSED", "honor WF_FRESH_ISSUES");
 }
 
 #[test]

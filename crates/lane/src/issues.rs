@@ -4,16 +4,20 @@ use std::path::{Path, PathBuf};
 use jiff::{SignedDuration, Timestamp};
 use machines::unit::State;
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 use tracker::{NewFence, Outside, Tracker, Wait};
 
 use crate::command::Run;
 use crate::fence::{Held, Ours, held_elsewhere};
+use crate::github::{hold_github, now, write_github};
 use crate::take::{Take, TakeFailed, Took};
 use crate::{Error, Gh};
 
 pub const GITHUB_KEY_PREFIX: &str = "github:";
 pub const ISSUE_FIELDS: &str = "number,title,body,state,url,labels,assignees";
 pub const ISSUE_LIST_LIMIT: u32 = 100;
+pub const FRESH_ISSUES_ENV: &str = "WF_FRESH_ISSUES";
+const KEEP_LISTING: SignedDuration = SignedDuration::from_mins(1);
 pub const ISSUE_COMMAND_LIMIT: SignedDuration = SignedDuration::from_secs(120);
 pub const HELD_ELSEWHERE_RELOOK: SignedDuration = SignedDuration::from_mins(5);
 
@@ -218,6 +222,21 @@ pub(crate) fn take_queued_issue(
     issues.take_one(take, &candidate)
 }
 
+#[derive(Serialize, Deserialize)]
+struct Listing {
+    at: Timestamp,
+    issues: Vec<Issue>,
+}
+
+impl Listing {
+    fn read(path: &Path, now: Timestamp) -> Option<Vec<Issue>> {
+        let listing: Listing = serde_json::from_slice(&std::fs::read(path).ok()?).ok()?;
+        (SignedDuration::ZERO..KEEP_LISTING)
+            .contains(&now.duration_since(listing.at))
+            .then_some(listing.issues)
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct Issues {
     gh: Gh,
@@ -254,8 +273,45 @@ impl Issues {
             "--json",
             ISSUE_FIELDS,
         ];
-        let shown = self.gh.impatient().run(&self.dir, &args)?;
-        parse_issues(&format!("issue list --search {search}"), &shown)
+        let ask = || {
+            let shown = self.gh.impatient().run(&self.dir, &args)?;
+            parse_issues(&format!("issue list --search {search}"), &shown)
+        };
+        let Some(file) = self.gh.backoff.file() else {
+            return ask();
+        };
+        if crate::take::taking_by_key() || std::env::var_os(FRESH_ISSUES_ENV).is_some() {
+            return ask();
+        }
+        let mut key = Sha256::new();
+        key.update(self.gh.program.as_os_str().as_encoded_bytes());
+        for arg in args {
+            key.update([0]);
+            key.update(arg);
+        }
+        let path = file.with_added_extension(format!("issues-{:x}.json", key.finalize()));
+        let _lock = match hold_github(&path) {
+            Ok(lock) => lock,
+            Err(error) => {
+                tracing::warn!(name: "issues.not_shared", path = %path.display(), why = %error, "issues.not_shared");
+                return ask();
+            }
+        };
+        let at = now();
+        if let Some(issues) = Listing::read(&path, at) {
+            tracing::debug!(name: "issues.reused", repo = self.repo, search, "issues.reused");
+            return Ok(issues);
+        }
+        let listing = Listing { at, issues: ask()? };
+        match write_github(&path, &listing) {
+            Ok(()) => {
+                tracing::debug!(name: "issues.shared", repo = self.repo, search, "issues.shared")
+            }
+            Err(error) => {
+                tracing::warn!(name: "issues.not_shared", path = %path.display(), why = %error, "issues.not_shared")
+            }
+        }
+        Ok(listing.issues)
     }
 
     pub fn view(&self, number: u64) -> Result<Issue, Error> {
@@ -625,4 +681,37 @@ fn parse_issues(asked: &str, shown: &str) -> Result<Vec<Issue>, Error> {
         answer: shown.to_owned(),
         why: error.to_string(),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Listing, SignedDuration, Timestamp, write_github};
+    use std::os::unix::fs::PermissionsExt;
+
+    #[test]
+    fn a_listing_is_private_and_reused_only_during_the_minute_it_was_asked_for() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("issues.json");
+        let at = Timestamp::UNIX_EPOCH;
+        let listing = Listing {
+            at,
+            issues: Vec::new(),
+        };
+        write_github(&path, &listing).unwrap();
+        assert_eq!(
+            path.metadata().unwrap().permissions().mode() & 0o077,
+            0,
+            "keep issue bodies private"
+        );
+        let read = |seconds| Listing::read(&path, at + SignedDuration::from_secs(seconds));
+        assert!(
+            read(-1).is_none(),
+            "ignore a listing dated ahead of the clock"
+        );
+        assert_eq!(read(0), Some(Vec::new()));
+        assert_eq!(read(59), Some(Vec::new()));
+        assert!(read(60).is_none(), "list again after one minute");
+        std::fs::write(&path, "{").unwrap();
+        assert!(read(0).is_none(), "ask again if the file cannot be read");
+    }
 }

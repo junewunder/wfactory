@@ -62,6 +62,12 @@ impl FakeGh {
         }
     }
 
+    fn shared(&self) -> Gh {
+        let mut gh = self.gh();
+        gh.backoff.file = Some(self.state.join("github.json"));
+        gh
+    }
+
     fn run(&self, args: &[&str]) -> String {
         let ran = std::process::Command::new(&self.program)
             .args(args)
@@ -2624,6 +2630,124 @@ fn list_on_github(fake: &FakeGh, numbers: &[u64]) {
         serde_json::to_string(&listed).unwrap(),
     )
     .unwrap();
+}
+
+#[test]
+fn eight_lanes_share_one_issue_listing_per_program_repo_and_search() {
+    let harness = Harness::new();
+    let fake = FakeGh::new(&harness);
+    list_on_github(&fake, &[1]);
+    let together = Barrier::new(8);
+    std::thread::scope(|scope| {
+        for _ in 0..8 {
+            let issues = Issues::new(&fake.shared(), &harness.root, REPO);
+            let together = &together;
+            scope.spawn(move || {
+                together.wait();
+                assert_eq!(issues.list("label:lane").unwrap(), [issue(1)]);
+            });
+        }
+    });
+    assert_eq!(fake.called("issue list"), 1, "lock before asking GitHub");
+    list_on_github(&fake, &[2]);
+    let issues = Issues::new(&fake.shared(), &harness.root, REPO);
+    assert_eq!(issues.list("label:other").unwrap(), [issue(2)]);
+    let other = Issues::new(&fake.shared(), &harness.root, "o/other");
+    assert_eq!(other.list("label:lane").unwrap(), [issue(2)]);
+    let mut gh = fake.shared();
+    let program = fake.state.join("another-gh");
+    std::fs::copy(gh.program, &program).unwrap();
+    gh.program = program;
+    let another = Issues::new(&gh, &harness.root, REPO);
+    assert_eq!(another.list("label:lane").unwrap(), [issue(2)]);
+    assert_eq!(issues.list("label:lane").unwrap(), [issue(1)]);
+    assert_eq!(fake.called("issue list"), 4);
+}
+
+#[test]
+fn a_bad_answer_is_never_shared_and_a_shared_open_issue_is_checked_again_after_claiming() {
+    let harness = Harness::new();
+    let fake = FakeGh::new(&harness);
+    let gh = fake.shared();
+    let issues = Issues::new(&gh, &harness.root, REPO);
+    std::fs::write(fake.state.join("issues"), "[").unwrap();
+    assert!(issues.list("").is_err());
+    list_on_github(&fake, &[1]);
+    assert_eq!(issues.list("").unwrap(), [issue(1)]);
+    std::fs::write(fake.state.join("close_after_view_1"), "").unwrap();
+    let mut store = harness.store();
+    let mut setup = harness.setup(&mut store, &harness.worker);
+    setup.kind = Some(listing_kind(&gh));
+    setup.settings.gh = gh;
+    let settled = lane::work(&mut setup, &just_works(), Mode::Once).unwrap();
+    assert!(settled.is_empty(), "{settled:?}");
+    assert_eq!(fake.called("issue list"), 2, "reuse only the good answer");
+    assert_eq!(fake.called("issue view 1"), 2, "check again after claiming");
+    assert_eq!(fake.called("pr create"), 0);
+    assert_eq!(remote_tip(&harness, &issue_branch(1)), None);
+}
+
+#[test]
+fn a_take_by_key_lists_afresh_even_when_lanes_share_an_empty_answer() {
+    let harness = Harness::new();
+    let fake = FakeGh::new(&harness);
+    let gh = fake.shared();
+    let issues = Issues::new(&gh, &harness.root, REPO);
+    assert!(issues.list("").unwrap().is_empty());
+    list_on_github(&fake, &[1]);
+    assert!(
+        issues.list("").unwrap().is_empty(),
+        "share empty answers too"
+    );
+    let claim = lane::take_by_key(
+        &mut harness.store(),
+        &[listing_kind(&gh)],
+        &ByKey {
+            key: &key(1),
+            holder: "owner-session",
+            ttl: TTL,
+            now: harness.clock.now(),
+            max_attempts: tracker::DEFAULT_MAX_ATTEMPTS,
+            repo: &Repo::new(&harness.root),
+            git_limit: DEFAULT_GIT_LIMIT,
+            tree: None,
+            gh: &gh,
+        },
+    )
+    .unwrap()
+    .expect("list afresh when taking by key");
+    assert_eq!(claim.unit.key, Some(key(1)));
+    assert_eq!(fake.called("issue list"), 2);
+    assert_eq!(fake.called("issue view 1"), 2, "look again after claiming");
+    issues.list("").unwrap();
+    assert_eq!(
+        fake.called("issue list"),
+        2,
+        "resume sharing after the take"
+    );
+}
+
+#[test]
+fn holding_a_claim_and_closing_its_draft_read_only_the_pull_request_state_over_rest() {
+    let harness = Harness::new();
+    let fake = FakeGh::new(&harness);
+    let machine = Machine::first(&harness);
+    let claim = machine
+        .take(&fake.shared(), 1, harness.clock.now(), None)
+        .unwrap()
+        .unwrap();
+    let settled = run_as(&machine, &harness, &fake, &claim);
+    assert!(
+        matches!(settled.ended, Ok(Outcome::Finished { .. })),
+        "{settled:?}"
+    );
+    assert_eq!(fake.pr_file(1, "state"), "CLOSED");
+    assert_eq!(
+        fake.called("api repos/{owner}/{repo}/pulls/1"),
+        2,
+        "read each state over REST"
+    );
+    assert_eq!(fake.called("pr view"), 0);
 }
 
 const IDLE: SignedDuration = SignedDuration::from_secs(5);
