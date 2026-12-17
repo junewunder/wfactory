@@ -100,7 +100,7 @@ fn the_shim_outside_a_checkout_of_the_repo_says_so() {
 #[test]
 fn install_refuses_a_file_that_is_not_its_shim_and_rewrites_its_own() {
     let dir = tempfile::tempdir().unwrap();
-    std::fs::write(dir.path().join("gbaa"), "#!/bin/sh\necho mine\n").unwrap();
+    os::write_program(dir.path().join("gbaa"), "#!/bin/sh\necho mine\n").unwrap();
     let refused = gbaa().install_shim(dir.path(), None).unwrap_err();
     assert!(
         refused.to_string().contains("is not gbaa's shim"),

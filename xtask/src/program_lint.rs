@@ -4,6 +4,8 @@ pub const SETTERS: [&str; 3] = ["from_mode(", "set_mode(", ".mode("];
 
 pub const ALWAYS_FOUND: [&str; 2] = ["\"chmod\"", "set_executable("];
 
+pub const WRITERS: [&str; 2] = ["fs::write(", "File::create("];
+
 pub const MESSAGE: &str = "a test that writes a program it runs writes it with os::write_program (os::write_program_with_mode for another mode), so no write handle on it can leak into a fork made by another test's thread and fail the run with Text file busy (#294)";
 
 #[derive(Debug, PartialEq, Eq)]
@@ -53,7 +55,11 @@ fn tests_start(source: &str, whole_file_is_tests: bool) -> Option<usize> {
                 .trim_start_matches("pub ")
                 .starts_with("mod ")
         });
-        if trimmed.starts_with("#[cfg(") && trimmed.contains("test") && opens_a_module {
+        if trimmed.starts_with("#[cfg(")
+            && trimmed.contains("test")
+            && !trimmed.contains("not(test")
+            && opens_a_module
+        {
             return Some(offset);
         }
         offset += line.len();
@@ -75,6 +81,13 @@ pub fn programs_written_by_hand(source: &str, whole_file_is_tests: bool) -> Vec<
                     .then_some(at)
             })
         })
+        .chain(WRITERS.iter().flat_map(|writer| {
+            tests.match_indices(writer).filter_map(move |(at, _)| {
+                arguments(&tests[at + writer.len()..])
+                    .contains("\"#!")
+                    .then_some(at)
+            })
+        }))
         .chain(
             ALWAYS_FOUND
                 .iter()
@@ -147,6 +160,12 @@ mod tests {
     }
 
     #[test]
+    fn a_script_written_in_place_is_found_wherever_its_mode_came_from() {
+        let source = "std::fs::write(\n    dir.join(\"gh\"),\n    \"#!/bin/sh\\nexit 1\\n\",\n)\n.unwrap();\nfs::write(&p, format!(\"#!/bin/sh\\n{body}\")).unwrap();\nstd::fs::write(&p, \"plain\").unwrap();\n";
+        assert_eq!(programs_written_by_hand(source, true), vec![1, 6]);
+    }
+
+    #[test]
     fn a_mode_without_a_run_bit_or_a_mode_read_is_not_found() {
         let source = "set_permissions(&p, Permissions::from_mode(0o644));\nassert_eq!(meta.permissions().mode() & 0o777, 0o755);\nset_mode(&mut permissions, 0o000);\nos::write_program_with_mode(&p, \"\", 0o700);\n";
         assert!(programs_written_by_hand(source, true).is_empty());
@@ -154,8 +173,8 @@ mod tests {
 
     #[test]
     fn only_test_code_is_read() {
-        let source = "#[cfg(test)]\nfn seam() {}\nfn install() { set_permissions(p, from_mode(0o755)); }\n#[cfg(all(test, unix))]\nmod tests {\n    fn t() { set_permissions(p, from_mode(0o755)); }\n}\n";
-        assert_eq!(programs_written_by_hand(source, false), vec![6]);
+        let source = "#[cfg(test)]\nfn seam() {}\n#[cfg(not(test))]\nmod real {}\nfn install() { set_permissions(p, from_mode(0o755)); }\n#[cfg(all(test, unix))]\nmod tests {\n    fn t() { set_permissions(p, from_mode(0o755)); }\n}\n";
+        assert_eq!(programs_written_by_hand(source, false), vec![8]);
         assert!(is_test_file(Path::new("crates/lane/tests/run.rs")));
         assert!(is_test_file(Path::new("crates/wf/src/install/tests.rs")));
         assert!(!is_test_file(Path::new("crates/lane/src/run.rs")));

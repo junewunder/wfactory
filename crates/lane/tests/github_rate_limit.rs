@@ -159,7 +159,7 @@ fn a_call_still_refused_when_its_patience_is_spent_gives_up_and_names_the_wait()
 fn a_failure_that_is_not_the_rate_limit_is_returned_as_it_is_and_begins_no_back_off() {
     let dir = tempfile::tempdir().unwrap();
     let github = FakeGithub::new(dir.path());
-    std::fs::write(
+    os::write_program(
         github.dir.join("gh"),
         "#!/bin/sh\necho 'no pull requests found' >&2\nexit 1\n",
     )
