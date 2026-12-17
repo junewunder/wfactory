@@ -37,12 +37,11 @@ fn the_shim_runs_cargo_on_the_manifest_of_the_checkout_it_is_run_in() {
     let dir = tempfile::tempdir().unwrap();
     let bin = dir.path().join("bin");
     std::fs::create_dir_all(&bin).unwrap();
-    std::fs::write(
+    os::write_program(
         bin.join("cargo"),
         "#!/bin/sh\nprintf '%s\\n' \"$@\" \"built from $WF_BUILT_FROM\"\n",
     )
     .unwrap();
-    super::set_executable(&bin.join("cargo")).unwrap();
     let installed = gbaa().install_shim(&bin, None).unwrap();
     assert!(installed.changed);
     let checkout = dir.path().join("checkout");
@@ -101,7 +100,7 @@ fn the_shim_outside_a_checkout_of_the_repo_says_so() {
 #[test]
 fn install_refuses_a_file_that_is_not_its_shim_and_rewrites_its_own() {
     let dir = tempfile::tempdir().unwrap();
-    std::fs::write(dir.path().join("gbaa"), "#!/bin/sh\necho mine\n").unwrap();
+    os::write_program(dir.path().join("gbaa"), "#!/bin/sh\necho mine\n").unwrap();
     let refused = gbaa().install_shim(dir.path(), None).unwrap_err();
     assert!(
         refused.to_string().contains("is not gbaa's shim"),

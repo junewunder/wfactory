@@ -1,6 +1,5 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
-use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 use std::time::{Duration, Instant};
@@ -63,7 +62,7 @@ impl World {
         std::fs::create_dir_all(&gh).unwrap();
         std::fs::write(gh.join("issues.json"), json!(issues).to_string()).unwrap();
         let wrapper = root.join("gh.sh");
-        std::fs::write(
+        os::write_program(
             &wrapper,
             format!(
                 "#!/bin/sh\nFAKE_GH_STATE='{}' FAKE_GH_ORIGIN='{}' exec '{}' \"$@\"\n",
@@ -75,7 +74,6 @@ impl World {
             ),
         )
         .unwrap();
-        std::fs::set_permissions(&wrapper, std::fs::Permissions::from_mode(0o755)).unwrap();
         World {
             _services: None,
             _dir: dir,
@@ -105,7 +103,7 @@ impl World {
 
     fn work_logs_its_claim(&self) {
         let script = self.root.join("work.sh");
-        std::fs::write(
+        os::write_program(
             &script,
             format!(
                 "#!/bin/sh\ngit log -1 --format=%s >> '{}'\n",
@@ -113,7 +111,6 @@ impl World {
             ),
         )
         .unwrap();
-        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
     }
 
     fn units_in(&self, checkout: &Path) -> Vec<Value> {
@@ -194,7 +191,7 @@ impl World {
 
     fn work_closes(&self, number: u64) {
         let script = self.root.join("work.sh");
-        std::fs::write(
+        os::write_program(
             &script,
             format!(
                 r#"#!/usr/bin/env python3
@@ -210,7 +207,6 @@ json.dump(issues, open(path, "w"))
             ),
         )
         .unwrap();
-        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
     }
 
     fn own_the_keeper(&mut self) {
@@ -314,12 +310,7 @@ fn each_kind_of_lane_takes_only_from_its_own_tracker() {
 #[test]
 fn a_grind_lane_leaves_an_issue_handed_back_to_the_issues_lane() {
     let world = World::new(&[issue(1, &["lane"])]);
-    std::fs::write(world.root.join("work.sh"), "#!/bin/sh\nexit 1\n").unwrap();
-    std::fs::set_permissions(
-        world.root.join("work.sh"),
-        std::fs::Permissions::from_mode(0o755),
-    )
-    .unwrap();
+    os::write_program(world.root.join("work.sh"), "#!/bin/sh\nexit 1\n").unwrap();
     world.ran(&[
         "lane",
         "--name",
@@ -359,12 +350,7 @@ fn an_issue_closed_while_its_unit_works_it_is_set_aside() {
 #[test]
 fn an_issue_closed_after_its_unit_was_handed_back_is_set_aside_not_stranded() {
     let world = World::new(&[issue(5, &["lane"])]);
-    std::fs::write(world.root.join("work.sh"), "#!/bin/sh\nexit 1\n").unwrap();
-    std::fs::set_permissions(
-        world.root.join("work.sh"),
-        std::fs::Permissions::from_mode(0o755),
-    )
-    .unwrap();
+    os::write_program(world.root.join("work.sh"), "#!/bin/sh\nexit 1\n").unwrap();
     world.ran(&[
         "lane",
         "--name",
@@ -667,7 +653,7 @@ fn a_sessions_github_reads_share_the_machine_wait_with_lanes() {
             .unwrap()
             .contains("what issue 1 asks for")
     );
-    std::fs::write(world.root.join("gh.sh"), "#!/bin/sh\necho \"$*\" >> \"$0.calls\"\necho 'GraphQL: API rate limit already exceeded' >&2\nexit 1\n").unwrap();
+    os::write_program(world.root.join("gh.sh"), "#!/bin/sh\necho \"$*\" >> \"$0.calls\"\necho 'GraphQL: API rate limit already exceeded' >&2\nexit 1\n").unwrap();
     for kind in ["pr", "job"] {
         let answer = read(kind);
         assert_eq!(answer["isError"], true, "{answer}");

@@ -1,6 +1,5 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
-use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
@@ -57,12 +56,11 @@ fn up_warns_about_an_older_wf_on_the_path_only_when_it_migrates_the_store() {
             uuid::Uuid::from_u128(1),
         )
         .unwrap();
-        std::fs::write(
+        os::write_program(
             &wf,
             format!("#!/bin/sh\n[ \"$1\" = --version ] || exit 1\n{response}\n"),
         )
         .unwrap();
-        std::fs::set_permissions(&wf, std::fs::Permissions::from_mode(0o755)).unwrap();
         state
     };
     let up = |state: &tempfile::TempDir| {
@@ -142,7 +140,7 @@ impl Toy {
             }
         }
         let worker = root.join("worker.sh");
-        std::fs::write(
+        os::write_program(
             &worker,
             format!(
                 r#"#!/bin/bash
@@ -176,7 +174,6 @@ eval "$WF_SUBMIT --outcome done --report 'wrote $name from $round'"
             ),
         )
         .unwrap();
-        std::fs::set_permissions(&worker, std::fs::Permissions::from_mode(0o755)).unwrap();
         Toy {
             _dir: dir,
             root,
@@ -274,12 +271,11 @@ fn services_left(toy: &Toy) -> Vec<String> {
 fn a_lane_and_a_lander_warn_and_keep_working_when_the_login_manager_refuses_sleep_protection() {
     let toy = Toy::unfiled(&RIGHT);
     let inhibit = toy.root.join("systemd-inhibit");
-    std::fs::write(
+    os::write_program(
         &inhibit,
         "#!/bin/sh\necho 'Failed to inhibit: Access denied, requires interactive authentication' >&2\nexit 1\n",
     )
     .unwrap();
-    std::fs::set_permissions(&inhibit, std::fs::Permissions::from_mode(0o755)).unwrap();
     let path = std::env::join_paths(
         std::iter::once(toy.root.clone())
             .chain(std::env::split_paths(&std::env::var_os("PATH").unwrap())),
@@ -1327,7 +1323,7 @@ fn a_lane_whose_store_moved_mid_session_ends_with_75_and_leaves_the_session_and_
         toy.root.join("worker-after-go.sh"),
     )
     .unwrap();
-    std::fs::write(
+    os::write_program(
         toy.root.join("worker.sh"),
         format!(
             "#!/bin/bash\nset -eu\ntouch \"{started}\"\nwhile [ ! -e \"{go}\" ]; do sleep 0.2; done\nexec \"{after}\"\n",
@@ -1335,11 +1331,6 @@ fn a_lane_whose_store_moved_mid_session_ends_with_75_and_leaves_the_session_and_
             go = go.display(),
             after = toy.root.join("worker-after-go.sh").display(),
         ),
-    )
-    .unwrap();
-    std::fs::set_permissions(
-        toy.root.join("worker.sh"),
-        std::fs::Permissions::from_mode(0o755),
     )
     .unwrap();
     let lane = toy

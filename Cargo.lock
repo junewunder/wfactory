@@ -104,6 +104,7 @@ version = "0.1.0"
 dependencies = [
  "jiff",
  "machines",
+ "os",
  "rusqlite",
  "serde",
  "serde_json",
@@ -1114,6 +1115,7 @@ dependencies = [
 name = "two-trackers"
 version = "0.1.0"
 dependencies = [
+ "os",
  "rusqlite",
  "serde_json",
  "tempfile",

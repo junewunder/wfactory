@@ -528,12 +528,10 @@ fn a_start_that_waits_under_nohup_outlives_a_hangup_and_is_still_ended_by_a_sigt
 }
 
 fn check_script(dir: &Path, says: &str) {
-    use std::os::unix::fs::PermissionsExt;
     let scripts = dir.join("scripts");
     std::fs::create_dir_all(&scripts).unwrap();
     let script = scripts.join("check.sh");
-    std::fs::write(&script, format!("#!/bin/sh\necho \"{says} $*\"\n")).unwrap();
-    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+    os::write_program(&script, format!("#!/bin/sh\necho \"{says} $*\"\n")).unwrap();
 }
 
 #[test]

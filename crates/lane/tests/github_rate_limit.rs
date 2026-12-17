@@ -31,10 +31,7 @@ impl FakeGithub {
             dir.display()
         );
         let program = dir.join("gh");
-        std::fs::write(&program, script).unwrap();
-        let mut permissions = std::fs::metadata(&program).unwrap().permissions();
-        std::os::unix::fs::PermissionsExt::set_mode(&mut permissions, 0o755);
-        std::fs::set_permissions(&program, permissions).unwrap();
+        os::write_program(&program, script).unwrap();
         FakeGithub { dir }
     }
 
@@ -162,7 +159,7 @@ fn a_call_still_refused_when_its_patience_is_spent_gives_up_and_names_the_wait()
 fn a_failure_that_is_not_the_rate_limit_is_returned_as_it_is_and_begins_no_back_off() {
     let dir = tempfile::tempdir().unwrap();
     let github = FakeGithub::new(dir.path());
-    std::fs::write(
+    os::write_program(
         github.dir.join("gh"),
         "#!/bin/sh\necho 'no pull requests found' >&2\nexit 1\n",
     )
