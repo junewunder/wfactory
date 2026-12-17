@@ -26,7 +26,10 @@ pub fn agents_over_limit(agents: &str) -> Option<String> {
 pub fn decisions_over_limit(decisions: &str) -> Vec<String> {
     let mut entries: Vec<(&str, Vec<&str>)> = Vec::new();
     for line in decisions.lines() {
-        if let Some(heading) = line.strip_prefix("## ") {
+        if let Some(heading) = line
+            .strip_prefix("## ")
+            .or_else(|| line.strip_prefix("### "))
+        {
             entries.push((heading.trim(), Vec::new()));
         } else if let Some((_, body)) = entries.last_mut() {
             body.push(line);
@@ -101,6 +104,20 @@ mod tests {
             vec![String::from(
                 "docs/decisions.md: \"One too many\" is 121 words, over the 120 an entry may hold: keep the reason, cut the rest."
             )]
+        );
+    }
+
+    #[test]
+    fn each_decision_in_a_topic_has_its_own_word_limit() {
+        let body = words(DECISION_MAX_WORDS);
+        let doc = format!(
+            "## Jobs\n\n### Fits\n{body}\n### Too long\n{body} extra\n## Cache\n### Fits again\n{body}"
+        );
+        let violations = decisions_over_limit(&doc);
+        assert_eq!(violations.len(), 1);
+        assert!(
+            violations[0].contains("Too long"),
+            "Report the individual decision that needs cutting"
         );
     }
 

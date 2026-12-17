@@ -11,11 +11,12 @@ about it.
 
 ## The idea
 
-**The harness improves from its own log.** Every tool call a lane's session
-makes is logged, and `report tools` ranks the commands, inline scripts and
-file reads that recur across sessions. Each of those is a tool, an input or
-a check the factory could have handed the session, so it becomes one, in
-the factory's Rust, and the next sessions start with it.
+**The harness takes work off the agent’s hands.** Let the agent explore
+the checkout with the shell. Give it the issue and discussion up front,
+let wf decide when a build fits alongside other jobs, and have the
+factory check and land the result. `report tools` ranks what sessions
+repeat. Look for work the factory can eliminate. A frequent search may
+already be the quickest way to understand unfamiliar code.
 
 **A session is a step in a program.** Each kind of work has a program, a
 Rust function in the repo's factory. Asking an agent is one call in it,
@@ -92,8 +93,8 @@ own Rust.
 
 Point an agent at [`docs/harness.md`](docs/harness.md). It says what wf
 does and promises, and the order to build a harness in: read what sessions
-in the repo already spend their calls on, put those tools where the
-sessions are, name the checks, work a few units by hand, then start lanes.
+in the repo already spend their calls on, remove repeated setup and
+coordination, name the checks, work a few units by hand, then start lanes.
 It also says [when a harness is worth
 it](docs/harness.md#when-a-harness-is-worth-it): scripts piling up, merges
 getting slower, changes costing more tokens than they used to.

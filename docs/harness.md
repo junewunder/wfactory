@@ -35,7 +35,7 @@ wf restricts only what a promise needs. Everything it promises nothing about is 
 
 Suggest one when the repo shows these signs:
 
-- **Scripts are piling up.** Helper scripts and recipes that sessions or the owner wrote to look something up or to check work, each run its own way. Each is a tool or a check waiting for a home.
+- **Scripts are piling up.** Helper scripts and recipes that sessions or the owner wrote to look something up or to check work, each run its own way. Look for scripts that reconstruct the same context or enforce the same rule.
 - **Merging is getting slower.** Branches wait on each other, checks run again after every rebase, or landed work breaks the branch.
 - **Changes cost more tokens than they used to.** Sessions spend more of their calls finding out what is true before the first edit. In wfactory 1's transcripts that was a median 38% of a session's calls.
 - **The same correction keeps being given**, to one session after another.
@@ -52,18 +52,18 @@ The harness serves sessions before it runs any. Steps 1 and 2 need no lanes and 
    - Claude Code keeps one JSONL file per session under `~/.claude/projects/`, in a folder named after the directory the session ran in, with each `/` and `.` written as `-`. A worktree of the repo has a folder of its own.
    - A tool call is an item of `type` `tool_use` in the `message.content` of a line whose `type` is `assistant`. Its `name` is the tool and its `input` the arguments: `command` for Bash, `file_path` for Read.
    - Count per session: Bash commands by shape (the program, its first plain word and its flags, with paths and literals as placeholders), inline scripts (`python -c`, a heredoc), files read, and the calls before the first Edit or Write.
-   - Rank each list by distinct sessions, then by calls: one looping session inflates a count, and many sessions needing the same thing is what a tool saves.
+   - Rank each list by distinct sessions, then by calls: one looping session inflates a count, and a step shared by many sessions is worth examining.
 
-   Done when every item that recurs across sessions is listed with its session count.
-2. **Put each one where sessions meet it.** Create the factory crate in `harness/`, run its `install` and `mcp --install` so every session in the repo starts its server, and give each mined item a home:
-   - a lookup → a tool (`Factory::tool`), `ToolFn::Anywhere` when it needs no unit, so an owner's session has it too;
-   - something every session of a kind reads first → `cx.gather` and `Ask::read_first`;
+   Read a sample of the surrounding calls. What was the agent trying to learn or arrange? How much of that work could the factory do before asking it?
+2. **Remove work from the session.** Leave exploration of the checkout to the agent. Repeated searches for different symbols are often useful work. Start with information missing from the checkout and decisions that depend on other sessions. Create the factory crate, run its `install` and `mcp --install`, and choose what the factory can do:
+   - an assignment spread across a tracker and its discussion → gather it once per attempt with `cx.gather` and give it to the initial and repair sessions through `Ask::read_first`;
+   - a lookup requiring information the agent cannot get locally → consider `Factory::tool`, with `ToolFn::Anywhere` when it needs no unit;
    - a command that judges work → a `RunCheck`, in the program's gate and in `Ask::may_run`;
    - a heavy command → a `Run`, in `Ask::may_start` for a lane's session and `Factory::owner_job` for an owner's;
    - a slow command whose result depends only on its inputs → the cache: the factory's code keeps its result with `wf::Cache` (`<factory> cache --help`, and `examples/cache-factory`);
    - a rule sessions keep rediscovering → a check, or a line of `Factory::ground_rules` when no check can hold it. Every session pays for ground rules, so keep them few.
 
-   Done when a new session in the repo lists the tools, and each mined item has a home or a written reason for having none.
+   Check the jobs and tools in a fresh session. When you try the first units in step 4, check that the session can start without reconstructing its assignment or deciding whether the machine has room for a job. Compare later logs to see which steps disappeared and whether the checks still catch bad work.
 3. **Name the checks.** Decide with the owner which commands say a unit is done. Done when each check runs from a clean work tree and fails on work known to be wrong.
 4. **Write one kind's program and work it by hand.** Add a few units and `take` each in an owner's session, so the program, its gate and its landing run before any lane does. Done when units have landed this way with no fix to the factory between them.
 5. **Say where work comes from.** Keep wf's queue, or name a kind of lane whose take function lists the owner's tracker (`Take::claim_first`, or `Issues::take_first` for GitHub issues). Done when a take claims the item the owner expects.
