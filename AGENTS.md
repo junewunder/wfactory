@@ -1,6 +1,6 @@
 # wfactory
 
-Visibility: public (github.com/junewunder/wfactory). The maintainer's agents have a standing OK to push here as needed; anyone else's follow their own rules.
+Visibility: public (github.com/junewunder/wfactory)
 
 `cargo xtask check` is the gate: it passes at every commit.
 
