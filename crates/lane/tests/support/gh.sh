@@ -94,6 +94,8 @@ case "$command" in
 "pr ready")
     rm -f "$S/pr/$(number_of "$1")/draft"
     ;;
+"api graphql")
+    if [[ "$*" == *--cache* ]]; then cat "$S/listing"; else cat "$S/fresh"; fi ;;
 "issue list")
     or_empty "$S/issues"
     ;;

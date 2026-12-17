@@ -214,6 +214,8 @@ pub struct PausedLane {
 
 #[derive(Debug, Serialize)]
 pub struct Waits {
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub issues: Vec<String>,
     pub needs: Vec<NeedsLine>,
     pub waiting: Vec<WaitingLine>,
     pub usage: Option<PausedLine>,
@@ -448,7 +450,8 @@ impl Render for Status {
             text.push('\n');
         }
         let waits = &self.waits;
-        if !waits.needs.is_empty()
+        if !waits.issues.is_empty()
+            || !waits.needs.is_empty()
             || !waits.waiting.is_empty()
             || !waits.room.is_empty()
             || !waits.builds.is_empty()
@@ -456,6 +459,9 @@ impl Render for Status {
             || !waits.paused.is_empty()
         {
             text.push_str("waits:\n");
+        }
+        for line in &waits.issues {
+            text.push_str(&format!("  {line}\n"));
         }
         for line in &waits.needs {
             text.push_str(&format!(
@@ -695,7 +701,13 @@ fn waits(store: &mut Store, now: Timestamp) -> anyhow::Result<Waits> {
             until: paused.until,
             why: paused.why.clone(),
         });
+    let issues = match std::fs::read(store.state_dir().join(crate::issue_needs::ISSUE_WAITS)) {
+        Ok(data) => serde_json::from_slice(&data)?,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Vec::new(),
+        Err(e) => return Err(e.into()),
+    };
     Ok(Waits {
+        issues,
         needs: needs
             .into_iter()
             .map(|(unit, on)| NeedsLine {

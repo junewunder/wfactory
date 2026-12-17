@@ -269,7 +269,7 @@ pub(crate) fn take_queued_issue(
         ..Outside::new(key, &unit.title, &unit.kind)
     };
     let issues = Issues::new(take.gh, &take.repo.root, &at.repo);
-    issues.take_one(take, &candidate)
+    issues.take_one(take, &candidate, None)
 }
 
 #[derive(Serialize, Deserialize)]
@@ -289,8 +289,8 @@ impl Listing {
 
 #[derive(Debug, Clone)]
 pub struct Issues {
-    gh: Gh,
-    dir: PathBuf,
+    pub(crate) gh: Gh,
+    pub(crate) dir: PathBuf,
     repo: String,
 }
 
@@ -410,6 +410,15 @@ impl Issues {
         take: &mut Take<'_>,
         candidates: impl IntoIterator<Item = Outside>,
     ) -> Result<Took, TakeFailed> {
+        self.take_first_checked(take, candidates, None)
+    }
+
+    pub(crate) fn take_first_checked(
+        &self,
+        take: &mut Take<'_>,
+        candidates: impl IntoIterator<Item = Outside>,
+        queue: Option<&crate::IssueQueue>,
+    ) -> Result<Took, TakeFailed> {
         let candidates: Vec<Outside> = candidates
             .into_iter()
             .filter(|candidate| take.only_key.is_none_or(|key| candidate.key == key))
@@ -419,7 +428,7 @@ impl Issues {
                 take.listed.held_until(until);
                 continue;
             }
-            if let Some(took) = self.take_one(take, candidate)? {
+            if let Some(took) = self.take_one(take, candidate, queue)? {
                 take.listed.other += 1;
                 return Ok(took);
             }
@@ -435,6 +444,7 @@ impl Issues {
         &self,
         take: &mut Take<'_>,
         candidate: &Outside,
+        queue: Option<&crate::IssueQueue>,
     ) -> Result<Option<Took>, TakeFailed> {
         let at: IssueRef = candidate
             .payload
@@ -461,6 +471,18 @@ impl Issues {
             }
             None => None,
         };
+        if let Some(queue) = queue
+            && !take.by_key()
+        {
+            match queue.verify(self, at.number) {
+                Ok(_) => {}
+                Err(TakeFailed::Tracker(why)) => {
+                    tracing::info!(name:"issue.deferred",key,why,"issue.deferred");
+                    return Ok(None);
+                }
+                Err(error) => return Err(error),
+            }
+        }
         let existing_fence = match &existing {
             Some(unit) => {
                 tracker::fence_of(take.store.sql().map_err(tracker::Error::from)?, unit.id)?

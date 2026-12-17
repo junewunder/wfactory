@@ -102,9 +102,11 @@ A session held open for a day would hold a lane all that time and lose its place
 
 A provider charges the same plan across aliases and factories. Its refusal says nothing about another provider. A mixed factory only knows which plan it needs after claiming a unit, so it waits at launch and leaves other lanes free. Each provider has its own file so an older factory still sees only Claude readings. The owner wants the week spent, which is why wfactory 1 removed its weekly floor and pacing line (lessons 39 and 40). Only an actual refusal stops work for the week.
 
-### A gate check red at the base passes work that adds no failure to it; the lander still waits
+### Why a gate can tolerate an existing failure while the lander waits
 
-A broken branch bounced an unrelated unit three times until the owner merged by hand, leaving the journal out of sync. Comparing failures against the merge base lets unrelated work reach review. The comparison is opt-in because a check for the unit's goal would also fail at the base and could pass a wrong attempt. Named failures expose regressions an exit code alone can hide. Missing names or a timeout leave too little evidence to pass. The lander still protects the branch by waiting for a green tip. A later pass clears the warning even on a candidate because wf rarely checks the branch itself.
+An unrelated failure once bounced a unit three times. The owner merged by hand, leaving the journal out of sync. Owners can opt regression checks into comparison at the merge base. A check of the unit’s own goal should stay strict because it usually fails there by design. Comparing failure names catches regressions an unchanged exit code can hide. A timeout leaves the result unknown.
+
+The lander still protects the branch. A later pass clears the warning even on a candidate because wf seldom checks the branch itself and usually sees the fix first on its candidate.
 
 ## Jobs, memory and systemd
 

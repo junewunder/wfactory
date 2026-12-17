@@ -50,6 +50,7 @@ impl From<crate::Error> for TakeFailed {
 pub struct LaneKind {
     name: String,
     take: TakeFn,
+    issues: Option<crate::IssueQueue>,
 }
 
 impl LaneKind {
@@ -60,7 +61,50 @@ impl LaneKind {
         LaneKind {
             name: name.to_owned(),
             take: Arc::new(take),
+            issues: None,
         }
+    }
+
+    pub fn issues(name: &str, queue: crate::IssueQueue) -> LaneKind {
+        let mut lane = Self::new(name, move |take| queue.take(take));
+        lane.issues = Some(queue);
+        lane
+    }
+
+    pub fn issue_to_claim(
+        &self,
+        unit: &tracker::Unit,
+        root: &Path,
+        gh: &Gh,
+    ) -> Result<Option<String>, String> {
+        if let Some(queue) = self.issues
+            && unit.kind == queue.kind
+            && let Some(at) = unit.key.as_deref().and_then(crate::issues::issue_of_key)
+        {
+            let repo = (queue.repository)(root)?;
+            if repo != at.repo {
+                return Err(format!(
+                    "{} belongs to another repository, expected {repo}",
+                    at.key()
+                ));
+            }
+            match unit.state {
+                machines::unit::State::Queued => return Ok(Some(at.key())),
+                machines::unit::State::Stuck | machines::unit::State::Parked => {
+                    return Err(format!(
+                        "requeue or unpark unit {} before taking {} so the factory can claim it on GitHub",
+                        unit.id,
+                        at.key()
+                    ));
+                }
+                machines::unit::State::Waiting => {}
+                _ => return Ok(None),
+            }
+            queue
+                .verify(&crate::Issues::new(gh, root, &repo), at.number)
+                .map_err(|e| e.to_string())?;
+        }
+        Ok(None)
     }
 
     pub fn queue() -> LaneKind {

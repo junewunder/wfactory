@@ -274,6 +274,7 @@ fn services_left(toy: &Toy) -> Vec<String> {
 #[test]
 fn a_lane_and_a_lander_warn_and_keep_working_when_the_login_manager_refuses_sleep_protection() {
     let toy = Toy::unfiled(&RIGHT);
+    os::write_program(toy.root.join("systemctl"), "#!/bin/sh\necho enabled\n").unwrap();
     let inhibit = toy.root.join("systemd-inhibit");
     os::write_program(
         &inhibit,
