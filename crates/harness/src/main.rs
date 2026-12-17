@@ -1,3 +1,5 @@
+mod lookup;
+
 use std::process::{Command, ExitCode};
 
 use wf::{
@@ -11,14 +13,40 @@ const KIND: &str = "issue";
 const RULES: &str = "Read AGENTS.md before editing. For a new stateful component, commit the Machine and its generated diagram together before implementing it. Run cargo xtask check at every commit. Leave pushing and PR updates to wf and merging to the owner.";
 
 fn main() -> ExitCode {
-    Factory::new("wfactory")
+    let mut factory = Factory::new("wfactory")
         .built_from("crates/harness/Cargo.toml", env!("CARGO_BIN_NAME"))
         .ground_rules(RULES)
         .owner_job(Run::from(&check()))
+        .tool(lookup::rust_items())
+        .tool(lookup::decisions())
+        .tool(lookup::changes())
         .lane("issues", take_issue)
         .program(KIND, maintain)
-        .pull_requests(SignedDuration::from_mins(2))
-        .main()
+        .pull_requests(SignedDuration::from_mins(2));
+    for job in focused_tests() {
+        factory = factory.owner_job(job);
+    }
+    factory.main()
+}
+
+fn focused_tests() -> Vec<Run> {
+    [
+        ("lane_lib", "lane", &["--lib"][..]),
+        ("wf_lib", "wf", &["--lib"][..]),
+        ("issue_fence", "lane", &["--test", "issue_fence"][..]),
+        ("toy_tests", "toy", &["--test", "toy"][..]),
+    ]
+    .into_iter()
+    .map(|(name, package, target)| Run {
+        name: name.into(),
+        command: ["cargo", "test", "-p", package]
+            .into_iter()
+            .chain(target.iter().copied())
+            .map(String::from)
+            .collect(),
+        ..Run::from(&check())
+    })
+    .collect()
 }
 
 fn github_repo(origin: &str) -> Option<&str> {
@@ -90,7 +118,7 @@ fn ask(prompt: &str) -> Ask {
         memory_needed: None,
         slots: Vec::new(),
         may_run: vec![check()],
-        may_start: Vec::new(),
+        may_start: focused_tests(),
         read_first: Vec::new(),
         worker: None,
         continues: None,
