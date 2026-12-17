@@ -149,10 +149,10 @@ fn a_folder_is_keyed_by_its_paths_contents_links_and_whether_a_file_may_run() {
     let key = || cache.key("summary").unwrap().file(&folder).build().unwrap();
     let first = key();
     assert_eq!(first, key());
-    test_services::write_program(folder.join("build.sh"), "#!/bin/sh").unwrap();
+    os::write_program(folder.join("build.sh"), "#!/bin/sh").unwrap();
     let runnable = key();
     assert_ne!(first.hex(), runnable.hex());
-    test_services::chmod(folder.join("build.sh"), 0o700).unwrap();
+    os::write_program_with_mode(folder.join("build.sh"), "#!/bin/sh", 0o700).unwrap();
     assert_eq!(
         runnable.hex(),
         key().hex(),
@@ -462,7 +462,7 @@ fn the_bytes_a_key_hashes_are_fixed_so_a_change_to_them_is_a_new_encoding_tag() 
     let source = world.write("src/lib.rs", "fn main() {}");
     let dep = key_of(&cache, &world.write("dep/lib.rs", "dep"), "1.90", None);
     let run = world.path("folder/sub/run.sh");
-    test_services::write_program(&run, "#!/bin/sh").unwrap();
+    os::write_program(&run, "#!/bin/sh").unwrap();
     world.write("folder/notes", "plain");
     std::os::unix::fs::symlink("sub/run.sh", world.path("folder/link")).unwrap();
     let mut cache = cache;

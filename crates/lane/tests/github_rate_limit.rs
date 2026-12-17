@@ -31,7 +31,7 @@ impl FakeGithub {
             dir.display()
         );
         let program = dir.join("gh");
-        test_services::write_program(&program, script).unwrap();
+        os::write_program(&program, script).unwrap();
         FakeGithub { dir }
     }
 

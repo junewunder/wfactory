@@ -37,12 +37,11 @@ fn the_shim_runs_cargo_on_the_manifest_of_the_checkout_it_is_run_in() {
     let dir = tempfile::tempdir().unwrap();
     let bin = dir.path().join("bin");
     std::fs::create_dir_all(&bin).unwrap();
-    std::fs::write(
+    os::write_program(
         bin.join("cargo"),
         "#!/bin/sh\nprintf '%s\\n' \"$@\" \"built from $WF_BUILT_FROM\"\n",
     )
     .unwrap();
-    super::set_executable(&bin.join("cargo")).unwrap();
     let installed = gbaa().install_shim(&bin, None).unwrap();
     assert!(installed.changed);
     let checkout = dir.path().join("checkout");

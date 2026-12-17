@@ -56,7 +56,7 @@ fn up_warns_about_an_older_wf_on_the_path_only_when_it_migrates_the_store() {
             uuid::Uuid::from_u128(1),
         )
         .unwrap();
-        test_services::write_program(
+        os::write_program(
             &wf,
             format!("#!/bin/sh\n[ \"$1\" = --version ] || exit 1\n{response}\n"),
         )
@@ -140,7 +140,7 @@ impl Toy {
             }
         }
         let worker = root.join("worker.sh");
-        test_services::write_program(
+        os::write_program(
             &worker,
             format!(
                 r#"#!/bin/bash
@@ -271,7 +271,7 @@ fn services_left(toy: &Toy) -> Vec<String> {
 fn a_lane_and_a_lander_warn_and_keep_working_when_the_login_manager_refuses_sleep_protection() {
     let toy = Toy::unfiled(&RIGHT);
     let inhibit = toy.root.join("systemd-inhibit");
-    test_services::write_program(
+    os::write_program(
         &inhibit,
         "#!/bin/sh\necho 'Failed to inhibit: Access denied, requires interactive authentication' >&2\nexit 1\n",
     )
@@ -1323,7 +1323,7 @@ fn a_lane_whose_store_moved_mid_session_ends_with_75_and_leaves_the_session_and_
         toy.root.join("worker-after-go.sh"),
     )
     .unwrap();
-    test_services::write_program(
+    os::write_program(
         toy.root.join("worker.sh"),
         format!(
             "#!/bin/bash\nset -eu\ntouch \"{started}\"\nwhile [ ! -e \"{go}\" ]; do sleep 0.2; done\nexec \"{after}\"\n",

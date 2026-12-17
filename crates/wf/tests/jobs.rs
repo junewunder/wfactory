@@ -531,7 +531,7 @@ fn check_script(dir: &Path, says: &str) {
     let scripts = dir.join("scripts");
     std::fs::create_dir_all(&scripts).unwrap();
     let script = scripts.join("check.sh");
-    test_services::write_program(&script, format!("#!/bin/sh\necho \"{says} $*\"\n")).unwrap();
+    os::write_program(&script, format!("#!/bin/sh\necho \"{says} $*\"\n")).unwrap();
 }
 
 #[test]

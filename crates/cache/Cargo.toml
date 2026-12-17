@@ -20,5 +20,5 @@ tracing.workspace = true
 uuid.workspace = true
 
 [dev-dependencies]
-test-services.workspace = true
+os.workspace = true
 tempfile.workspace = true

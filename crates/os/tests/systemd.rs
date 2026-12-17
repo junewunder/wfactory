@@ -813,7 +813,7 @@ fn a_fenced_job_named_by_a_relative_path_runs_the_script_in_its_own_tree() {
     let scripts = layout.tree().join("scripts");
     std::fs::create_dir_all(&scripts).unwrap();
     let script = scripts.join("where.sh");
-    test_services::write_program(&script, "#!/bin/sh\necho \"$0 $*\"\n").unwrap();
+    os::write_program(&script, "#!/bin/sh\necho \"$0 $*\"\n").unwrap();
     let output = layout.state.join("jobs").join(format!("{}.out", unit.name));
     let spec = JobSpec {
         dir: layout.tree(),

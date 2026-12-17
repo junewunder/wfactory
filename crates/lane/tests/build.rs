@@ -34,7 +34,7 @@ fn out_build() -> Build {
 fn writes_out(dir: &Path, library: &str) {
     std::fs::create_dir_all(dir.join("out")).unwrap();
     std::fs::write(dir.join("out/lib.a"), library).unwrap();
-    test_services::write_program(dir.join("out/run.sh"), "#!/bin/sh\n").unwrap();
+    os::write_program(dir.join("out/run.sh"), "#!/bin/sh\n").unwrap();
     std::os::unix::fs::symlink("lib.a", dir.join("out/link")).unwrap();
     std::fs::write(dir.join("notes.txt"), "not kept").unwrap();
 }

@@ -12,7 +12,7 @@ const LIMIT: Duration = Duration::from_millis(300);
 
 fn script(dir: &Path, name: &str, body: &str) -> PathBuf {
     let path = dir.join(name);
-    test_services::write_program(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
+    os::write_program(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
     path
 }
 

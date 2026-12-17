@@ -199,7 +199,7 @@ mod tests {
     fn logged_running(script: &str, args: &[&str]) -> Vec<String> {
         let dir = tempfile::tempdir().unwrap();
         let program: PathBuf = dir.path().join("systemctl");
-        test_services::write_program(&program, format!("#!/bin/sh\n{script}\n")).unwrap();
+        crate::write_program(&program, format!("#!/bin/sh\n{script}\n")).unwrap();
         let args: Vec<OsString> = args.iter().map(OsString::from).collect();
         let logged = Logged::default();
         let subscriber = Registry::default().with(logged.clone());
@@ -240,7 +240,7 @@ mod tests {
     fn a_read_that_gives_no_answer_writes_why() {
         let dir = tempfile::tempdir().unwrap();
         let program = dir.path().join("systemctl");
-        test_services::write_program(&program, "#!/bin/sh\nsleep 5\n").unwrap();
+        crate::write_program(&program, "#!/bin/sh\nsleep 5\n").unwrap();
         let logged = Logged::default();
         let subscriber = Registry::default().with(logged.clone());
         let args: Vec<OsString> = SHOW.iter().map(OsString::from).collect();

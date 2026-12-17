@@ -38,7 +38,7 @@ impl FakeGh {
         std::fs::write(state.join("calls"), "").unwrap();
         let program = harness.dir.path().join("fake-gh");
         let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/support/gh.sh");
-        test_services::write_program(
+        os::write_program(
             &program,
             format!(
                 "#!/bin/sh\nFAKE_GH_STATE='{}' FAKE_GH_ORIGIN='{}' exec bash '{}' \"$@\"\n",
@@ -73,7 +73,7 @@ impl FakeGh {
 
     fn hook_before(&self, command: &str, script: &str) {
         let hook = self.state.join(format!("before-{command}"));
-        test_services::write_program(&hook, format!("#!/bin/sh\n{script}\n")).unwrap();
+        os::write_program(&hook, format!("#!/bin/sh\n{script}\n")).unwrap();
     }
 
     fn ran_hook_before(&self, command: &str) -> bool {

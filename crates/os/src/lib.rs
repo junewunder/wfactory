@@ -10,6 +10,7 @@ mod fence;
 mod locks;
 mod memory;
 mod name;
+mod program;
 mod promised;
 mod run;
 mod scripted;
@@ -42,6 +43,7 @@ pub use crate::locks::{
 };
 pub use crate::memory::{AVAILABLE_FIELD, MEMINFO, Memory, parse_meminfo};
 pub use crate::name::{BadName, JobName};
+pub use crate::program::{write_program, write_program_with_mode};
 pub use crate::promised::{
     ADMISSION_LOCK, ADMISSION_WAIT, Admission, Curve, Gate, JOB_PREFIX, LAUNCHED_AT_ENV,
     MEMORY_EARLIER_CURVE_ENV, MEMORY_EARLIER_PEAK_ENV, MEMORY_NEEDED_ENV, PROMISE_ENV,

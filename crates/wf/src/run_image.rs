@@ -175,7 +175,7 @@ mod tests {
         let folder = state.join("run").join(build.hex());
         fs::create_dir_all(&folder).unwrap();
         let old = folder.join("factory");
-        fs::copy("/bin/sleep", &old).unwrap();
+        os::write_program(&old, fs::read("/bin/sleep").unwrap()).unwrap();
         fs::write(&service, format!("ExecStart=\"{}\" keep\n", old.display())).unwrap();
         let exe = "/current/factory";
         assert!(!tidy(state, exe, &store, &os).unwrap());

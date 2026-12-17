@@ -283,7 +283,7 @@ fn a_tree_whose_left_work_cannot_be_committed_is_kept_for_tidy_and_the_unit_rele
     add(&harness, "build the site");
     writes_built(&harness);
     let hook = harness.root.join(".git/hooks/pre-commit");
-    test_services::write_program(&hook, "#!/bin/sh\nexit 1\n").unwrap();
+    os::write_program(&hook, "#!/bin/sh\nexit 1\n").unwrap();
     let claim = harness.claim_next("lane");
     let mut store = harness.store();
     let settled = lane::run(

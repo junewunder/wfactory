@@ -11,7 +11,7 @@ fn a_program_written_while_other_threads_spawn_always_runs() {
                     (0..150)
                         .filter(|round| {
                             let program = dir.join(format!("p{worker}-{round}"));
-                            test_services::write_program(&program, "#!/bin/sh\nexit 0\n").unwrap();
+                            os::write_program(&program, "#!/bin/sh\nexit 0\n").unwrap();
                             match std::process::Command::new(&program).status() {
                                 Ok(status) => {
                                     assert!(status.success());
@@ -38,7 +38,7 @@ fn a_program_written_is_runnable_by_its_owner_and_holds_its_contents() {
     use std::os::unix::fs::PermissionsExt;
     let dir = tempfile::tempdir().unwrap();
     let program = dir.path().join("tool");
-    test_services::write_program(&program, "#!/bin/sh\necho hi\n").unwrap();
+    os::write_program(&program, "#!/bin/sh\necho hi\n").unwrap();
     assert_eq!(
         std::fs::read_to_string(&program).unwrap(),
         "#!/bin/sh\necho hi\n"
@@ -47,7 +47,7 @@ fn a_program_written_is_runnable_by_its_owner_and_holds_its_contents() {
         program.metadata().unwrap().permissions().mode() & 0o777,
         0o755
     );
-    test_services::write_program(&program, "#!/bin/sh\necho again\n").unwrap();
+    os::write_program(&program, "#!/bin/sh\necho again\n").unwrap();
     let output = std::process::Command::new(&program).output().unwrap();
     assert_eq!(String::from_utf8_lossy(&output.stdout), "again\n");
 }

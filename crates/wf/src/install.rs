@@ -263,15 +263,13 @@ fn replace(path: &Path, text: &str, executable: bool) -> anyhow::Result<()> {
         .map(|name| name.to_string_lossy().into_owned())
         .unwrap_or_default();
     let fresh = path.with_file_name(format!(".{name}.wf-install"));
-    let written = std::fs::write(&fresh, text)
+    let written = if executable {
+        os::write_program(&fresh, text)
+    } else {
+        std::fs::write(&fresh, text)
+    };
+    let written = written
         .with_context(|| format!("cannot write {}", fresh.display()))
-        .and_then(|()| {
-            if executable {
-                set_executable(&fresh)
-            } else {
-                Ok(())
-            }
-        })
         .and_then(|()| {
             std::fs::rename(&fresh, path)
                 .with_context(|| format!("cannot move the new file to {}", path.display()))
@@ -280,13 +278,6 @@ fn replace(path: &Path, text: &str, executable: bool) -> anyhow::Result<()> {
         let _ = std::fs::remove_file(&fresh);
     }
     written
-}
-
-#[cfg(unix)]
-fn set_executable(path: &Path) -> anyhow::Result<()> {
-    use std::os::unix::fs::PermissionsExt;
-    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755))
-        .with_context(|| format!("cannot make {} executable", path.display()))
 }
 
 #[derive(Debug, Serialize)]

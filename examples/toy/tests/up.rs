@@ -59,7 +59,7 @@ impl Kept {
             std::fs::write(impls.join(format!("{name}.py")), code).unwrap();
         }
         let worker = root.join("worker.sh");
-        test_services::write_program(
+        os::write_program(
             &worker,
             format!(
                 r#"#!/bin/bash
@@ -117,7 +117,7 @@ eval "$WF_SUBMIT --outcome done --report 'wrote $name'"
         std::fs::write(impls.join(format!("{needs_shared}.needs")), WORDS_FILE).unwrap();
         std::fs::write(impls.join("_words.py"), WORDS).unwrap();
         let worker = root.join("worker.sh");
-        test_services::write_program(
+        os::write_program(
             &worker,
             format!(
                 r#"#!/bin/bash
@@ -195,7 +195,7 @@ eval "$WF_SUBMIT --outcome done --report 'wrote $name'"
         let mut image = std::fs::read(env!("CARGO_BIN_EXE_toy")).unwrap();
         image.extend_from_slice(marked);
         let partial = self.exe.with_file_name(".toy.partial");
-        test_services::write_program(&partial, image).unwrap();
+        os::write_program(&partial, image).unwrap();
         std::fs::rename(&partial, &self.exe).unwrap();
     }
 

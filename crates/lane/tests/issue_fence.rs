@@ -33,7 +33,7 @@ impl FakeGh {
         std::fs::write(state.join("calls"), "").unwrap();
         let program = harness.dir.path().join("fake-gh");
         let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/support/gh.sh");
-        test_services::write_program(
+        os::write_program(
             &program,
             format!(
                 "#!/bin/sh\nFAKE_GH_STATE='{}' FAKE_GH_ORIGIN='{}' exec bash '{}' \"$@\"\n",
@@ -1735,7 +1735,7 @@ fn a_remote_that_refuses_every_push_of_the_claim_is_named_in_the_error() {
     let harness = Harness::new();
     let fake = FakeGh::new(&harness);
     let hook = harness.origin.join("hooks").join("pre-receive");
-    test_services::write_program(
+    os::write_program(
         &hook,
         "#!/bin/sh\nwhile read old new ref; do case \"$ref\" in refs/heads/wf/*) echo refused >&2; exit 1;; esac; done\n",
     )
@@ -1777,7 +1777,7 @@ fn a_resume_finding_an_open_pull_request_on_a_branch_taken_over_meanwhile_does_n
     );
     assert_ne!(theirs, commit);
     let hook = fake.state.join("before-pr-list");
-    test_services::write_program(
+    os::write_program(
         &hook,
         format!(
             "#!/bin/sh\nset -e\ngit -C '{}' push -q -f origin {theirs}:refs/heads/{branch}\n'{}' pr create --draft --head {branch} --base main --title 'issue 45' --body 'Closes {REPO}#45'\n",
@@ -2326,7 +2326,7 @@ fn move_main_once_on_the_landings_fetch(harness: &Harness) -> PathBuf {
         .join("hooks")
         .join("reference-transaction");
     std::fs::create_dir_all(hook.parent().unwrap()).unwrap();
-    test_services::write_program(
+    os::write_program(
         &hook,
         format!(
             "#!/bin/sh\n[ \"$1\" = committed ] || exit 0\ngrep -q ' {}' || exit 0\n[ -e '{marker}' ] && exit 0\n: > '{marker}'\nenv -u GIT_DIR -u GIT_WORK_TREE -u GIT_INDEX_FILE -u GIT_COMMON_DIR git -C '{elsewhere}' push -q origin HEAD:main >&2\n",
@@ -2646,7 +2646,7 @@ fn eight_lanes_share_one_issue_listing_per_program_repo_and_search() {
     assert_eq!(other.list("label:lane").unwrap(), [issue(2)]);
     let mut gh = fake.shared();
     let program = fake.state.join("another-gh");
-    std::fs::copy(gh.program, &program).unwrap();
+    os::write_program(&program, std::fs::read(&gh.program).unwrap()).unwrap();
     gh.program = program;
     let another = Issues::new(&gh, &harness.root, REPO);
     assert_eq!(another.list("label:lane").unwrap(), [issue(2)]);
