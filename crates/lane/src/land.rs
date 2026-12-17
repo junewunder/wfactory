@@ -3,7 +3,7 @@ use machines::landing::{Event, State, after_rebase};
 use serde::{Deserialize, Serialize};
 use tracker::{BranchTurns, CandidateId, TurnAsked, TurnId, UnitId};
 
-use crate::check::{Check, Checked, Findings, Verdict};
+use crate::check::{Check, Checked, Findings, Judging, Verdict};
 use crate::fence::Spliced;
 use crate::git::failed;
 use crate::lander_of::{LanderOf, lander_seems_gone};
@@ -433,7 +433,12 @@ impl Cx<'_> {
             }
             return Ok(Next::Goes(Event::Passed));
         }
-        let refusal = match self.check(workspace, &Candidate::of(rounds.head.clone()), checks)? {
+        let refusal = match self.check_with(
+            workspace,
+            &Candidate::of(rounds.head.clone()),
+            checks,
+            Judging::Landing,
+        )? {
             Verdict::Pass(_) => {
                 rounds.checks_passed_at = Some(rounds.head.clone());
                 return Ok(Next::Goes(Event::Passed));
@@ -656,6 +661,7 @@ mod tests {
             memory_needed: None,
             slots: Vec::new(),
             keyed,
+            red_at_base: None,
         })
     }
 

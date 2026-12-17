@@ -281,6 +281,7 @@ mod tests {
                         memory_needed: None,
                         slots: Vec::new(),
                         keyed: Some(Keyed::reads(["fighters/link/frames/**"]).unwrap()),
+                        red_at_base: None,
                     }),
             ],
             unit_scope,

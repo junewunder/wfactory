@@ -944,6 +944,7 @@ const QUEUE_ORDER: &str = "priority DESC, id";
 const UNFENCED_UNDER: &str = "(key IS NOT NULL AND substr(key, 1, length(:fenced)) = :fenced AND id NOT IN (SELECT unit FROM fence))";
 
 pub const PULL_REQUEST_STEP: &str = "pull_request";
+pub const GATE_BASE_STEP: &str = "gate_base";
 pub const PULL_REQUEST_LANDED_STEP: &str = "pull_request_landed";
 
 fn waiting_to_land(conn: &Connection) -> Result<Vec<UnitId>, Error> {

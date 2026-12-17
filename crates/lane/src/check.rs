@@ -40,6 +40,82 @@ pub struct RunCheck {
     pub slots: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub keyed: Option<Keyed>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub red_at_base: Option<WhenRedAtBase>,
+}
+
+impl RunCheck {
+    pub(crate) fn failure_names(&self) -> Option<&FailureNames> {
+        match &self.red_at_base {
+            Some(WhenRedAtBase::NoNewFailures(names)) => Some(names),
+            Some(WhenRedAtBase::SameExit) | None => None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WhenRedAtBase {
+    SameExit,
+    NoNewFailures(FailureNames),
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(try_from = "String", into = "String")]
+pub struct FailureNames {
+    regex: std::sync::Arc<regex::Regex>,
+}
+
+impl PartialEq for FailureNames {
+    fn eq(&self, other: &FailureNames) -> bool {
+        self.regex.as_str() == other.regex.as_str()
+    }
+}
+
+impl Eq for FailureNames {}
+
+impl TryFrom<String> for FailureNames {
+    type Error = Error;
+
+    fn try_from(pattern: String) -> Result<FailureNames, Error> {
+        FailureNames::new(&pattern)
+    }
+}
+
+impl From<FailureNames> for String {
+    fn from(names: FailureNames) -> String {
+        names.regex.as_str().to_owned()
+    }
+}
+
+impl FailureNames {
+    pub fn new(pattern: &str) -> Result<FailureNames, Error> {
+        let regex = regex::Regex::new(pattern).map_err(|error| Error::BadFailuresPattern {
+            pattern: pattern.to_owned(),
+            why: error.to_string(),
+        })?;
+        Ok(FailureNames {
+            regex: std::sync::Arc::new(regex),
+        })
+    }
+
+    pub fn pattern(&self) -> &str {
+        self.regex.as_str()
+    }
+
+    pub fn named_in(&self, output: impl std::io::BufRead) -> std::io::Result<Vec<String>> {
+        let mut names = std::collections::BTreeSet::new();
+        for line in output.split(b'\n') {
+            let line = line?;
+            let line = String::from_utf8_lossy(&line);
+            for found in self.regex.captures_iter(line.trim_end_matches('\r')) {
+                if let Some(name) = found.get(1).or_else(|| found.get(0)) {
+                    names.insert(name.as_str().to_owned());
+                }
+            }
+        }
+        Ok(names.into_iter().collect())
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -161,11 +237,45 @@ impl Check {
 pub struct Checked {
     commit: String,
     checks: Vec<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    red_at_base: Vec<RedAtBase>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RedAtBase {
+    pub check: String,
+    pub base: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub failures: Vec<String>,
+}
+
+impl RedAtBase {
+    pub fn describe(&self) -> String {
+        let mut said = format!(
+            "the check {} fails at the base {} too, so the gate passed it",
+            self.check, self.base
+        );
+        if !self.failures.is_empty() {
+            said.push_str(&format!(
+                ": the change adds no failure to {}",
+                self.failures.join(", ")
+            ));
+        }
+        said
+    }
 }
 
 impl Checked {
     pub(crate) fn of(commit: String, checks: Vec<String>) -> Checked {
-        Checked { commit, checks }
+        Checked {
+            commit,
+            checks,
+            red_at_base: Vec::new(),
+        }
+    }
+
+    pub fn red_at_base(&self) -> &[RedAtBase] {
+        &self.red_at_base
     }
 
     pub fn commit(&self) -> &str {
@@ -323,6 +433,8 @@ pub(crate) struct CheckRecord {
     pub(crate) key: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub(crate) outside: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) failures: Option<Vec<String>>,
 }
 
 impl CheckRecord {
@@ -343,8 +455,15 @@ impl CheckRecord {
             diffed_from: None,
             key,
             outside: Vec::new(),
+            failures: None,
         }
     }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Judging {
+    Gate,
+    Landing,
 }
 
 impl Cx<'_> {
@@ -354,6 +473,16 @@ impl Cx<'_> {
         candidate: &Candidate,
         checks: &[Check],
     ) -> Result<Verdict, Stop> {
+        self.check_with(workspace, candidate, checks, Judging::Gate)
+    }
+
+    pub(crate) fn check_with(
+        &mut self,
+        workspace: &Workspace,
+        candidate: &Candidate,
+        checks: &[Check],
+        judging: Judging,
+    ) -> Result<Verdict, Stop> {
         if checks.is_empty() {
             return Ok(Verdict::NoVerdict {
                 check: String::new(),
@@ -361,6 +490,7 @@ impl Cx<'_> {
             });
         }
         let mut passed = Vec::new();
+        let mut red_at_base = Vec::new();
         for check in checks {
             let record = match check {
                 Check::Run(run) => self.check_by_running(workspace, candidate, run)?,
@@ -370,13 +500,26 @@ impl Cx<'_> {
             };
             match record.judged {
                 Judged::Pass => passed.push(check.name().to_owned()),
-                Judged::Fail { exit, why } => {
-                    return Ok(Verdict::Fail(Findings {
+                Judged::Fail { exit, ref why } => {
+                    let findings = Findings {
                         check: check.name().to_owned(),
                         exit,
-                        why,
-                        output_tail: record.output_tail.unwrap_or_default(),
-                    }));
+                        why: why.clone(),
+                        output_tail: record.output_tail.clone().unwrap_or_default(),
+                    };
+                    let Check::Run(run) = check else {
+                        return Ok(Verdict::Fail(findings));
+                    };
+                    if judging == Judging::Landing || run.red_at_base.is_none() {
+                        return Ok(Verdict::Fail(findings));
+                    }
+                    match self.red_at_base(workspace, candidate, run, &record, findings)? {
+                        Ok(red) => {
+                            passed.push(check.name().to_owned());
+                            red_at_base.push(red);
+                        }
+                        Err(findings) => return Ok(Verdict::Fail(findings)),
+                    }
                 }
                 Judged::NoVerdict { why } => {
                     return Ok(Verdict::NoVerdict {
@@ -389,6 +532,7 @@ impl Cx<'_> {
         Ok(Verdict::Pass(Checked {
             commit: candidate.commit().to_owned(),
             checks: passed,
+            red_at_base,
         }))
     }
 
@@ -643,9 +787,16 @@ impl Cx<'_> {
             Judged::Fail { .. } => Some(output_tail(&waited.job.spec.output)?),
             _ => None,
         };
+        let failures = match (&judged, check.failure_names()) {
+            (Judged::Fail { .. }, Some(names)) => {
+                Some(failures_in(names, &waited.job.spec.output)?)
+            }
+            _ => None,
+        };
         let record = CheckRecord {
             job: Some(waited.job.id.0),
             output_tail,
+            failures,
             ..CheckRecord::of(check, tree, judged, key)
         };
         self.log_check(&check.name, &record, run_ms(&waited.job));
@@ -810,6 +961,7 @@ fn judge_changes(may_change: &MayChange, changed: &[String]) -> CheckRecord {
             diffed_from: None,
             outside: Vec::new(),
             key: None,
+            failures: None,
         };
     }
     let mut listed = String::from("Changed outside what this unit may change:\n");
@@ -834,6 +986,20 @@ fn judge_changes(may_change: &MayChange, changed: &[String]) -> CheckRecord {
         diffed_from: None,
         key: None,
         outside: outside.iter().map(|path| String::from(*path)).collect(),
+        failures: None,
+    }
+}
+
+fn failures_in(names: &FailureNames, path: &Path) -> Result<Vec<String>, Error> {
+    let io = |source| Error::Io {
+        what: "read",
+        path: path.to_path_buf(),
+        source,
+    };
+    match std::fs::File::open(path) {
+        Ok(file) => names.named_in(std::io::BufReader::new(file)).map_err(io),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(Vec::new()),
+        Err(error) => Err(io(error)),
     }
 }
 

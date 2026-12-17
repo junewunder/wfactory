@@ -399,6 +399,58 @@ fn usage_limited(conn: &Connection, usage_limit_ended: &str) -> Result<Vec<i64>,
         .collect::<Result<_, _>>()?)
 }
 
+struct RedBase {
+    at: Timestamp,
+    unit: UnitId,
+    title: String,
+    base: String,
+    check: String,
+}
+
+fn red_bases(conn: &Connection) -> Result<Vec<RedBase>, Error> {
+    let rows: Vec<(i64, i64, String, String, String)> = conn
+        .prepare(
+            "SELECT at, unit, title, base, check_name FROM (
+               SELECT effect.id, effect.ended_at AS at, effect.unit, unit.title,
+                 json_extract(effect.result, '$.base') AS base,
+                 json_extract(effect.input, '$.check') AS check_name,
+                 json_extract(effect.result, '$.known.verdict') AS known
+               FROM effect JOIN unit ON unit.id = effect.unit
+               WHERE effect.kind = ?1 AND effect.result IS NOT NULL) AS gate
+             WHERE base IS NOT NULL AND check_name IS NOT NULL
+               AND (known = 'fail' OR EXISTS (SELECT 1 FROM check_run AS failed
+                 WHERE failed.commit_id = gate.base AND failed.check_name = gate.check_name
+                   AND failed.verdict = 'fail'))
+               AND NOT EXISTS (SELECT 1 FROM check_run AS passed
+                 WHERE passed.check_name = gate.check_name AND passed.verdict = 'pass'
+                   AND passed.ended_at > gate.at)
+             ORDER BY id",
+        )?
+        .query_map(params![crate::GATE_BASE_STEP], |row| {
+            Ok((
+                row.get(0)?,
+                row.get(1)?,
+                row.get(2)?,
+                row.get(3)?,
+                row.get(4)?,
+            ))
+        })?
+        .collect::<Result<_, _>>()?;
+    let mut seen = std::collections::BTreeSet::new();
+    rows.into_iter()
+        .filter(|(_, _, _, _, check)| seen.insert(check.clone()))
+        .map(|(at, unit, title, base, check)| {
+            Ok(RedBase {
+                at: time("effect", "ended_at", at)?,
+                unit: UnitId(unit),
+                title,
+                base,
+                check,
+            })
+        })
+        .collect()
+}
+
 fn first_of_each_break(put_backs: &[PutBack]) -> Vec<&PutBack> {
     let mut seen = std::collections::BTreeSet::new();
     put_backs
@@ -466,6 +518,23 @@ pub fn news(
         )
         .of_unit(first.unit, first.title.clone());
         item.commit = Some(first.onto.clone());
+        items.push(item);
+    }
+    for red in red_bases(conn)? {
+        let at = red.at.as_millisecond();
+        if at <= after.at || at > cursor.at {
+            continue;
+        }
+        let mut item = NewsItem::new(
+            NewsKind::BranchBroken,
+            red.at,
+            format!(
+                "the branch is broken at {}: {} fails there, so the gate passes work that adds no failure to it",
+                red.base, red.check
+            ),
+        )
+        .of_unit(red.unit, red.title.clone());
+        item.commit = Some(red.base.clone());
         items.push(item);
     }
     let landed = landings(conn)?;
@@ -775,7 +844,7 @@ pub fn broken_branch(conn: &Connection) -> Result<Vec<BrokenAt>, Error> {
         .into_iter()
         .filter(|put_back| put_back.id > last_landing)
         .collect();
-    first_of_each_break(&since_then)
+    let mut broken: Vec<BrokenAt> = first_of_each_break(&since_then)
         .into_iter()
         .map(|first| {
             Ok(BrokenAt {
@@ -784,7 +853,25 @@ pub fn broken_branch(conn: &Connection) -> Result<Vec<BrokenAt>, Error> {
                 commit: first.onto.clone(),
             })
         })
-        .collect()
+        .collect::<Result<_, Error>>()?;
+    for red in red_bases(conn)? {
+        match broken.iter_mut().find(|known| known.commit == red.base) {
+            Some(known) => {
+                known.since = known.since.min(red.at);
+                if !known.failing.contains(&red.check) {
+                    known.failing.push(red.check);
+                    known.failing.sort();
+                }
+            }
+            None => broken.push(BrokenAt {
+                commit: red.base,
+                since: red.at,
+                failing: vec![red.check],
+            }),
+        }
+    }
+    broken.sort_by_key(|known| known.since);
+    Ok(broken)
 }
 
 pub fn last_run_start(conn: &Connection) -> Result<Option<Timestamp>, Error> {

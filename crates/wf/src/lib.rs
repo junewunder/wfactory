@@ -43,14 +43,14 @@ pub use clap;
 pub use jiff::{SignedDuration, Timestamp};
 pub use jobs::JobId;
 pub use lane::{
-    Ask, Build, Built, BuiltEntry, Candidate, Check, Checked, ClaudeCode, Cx, Findings,
-    GITHUB_KEY_PREFIX, Gathered, Gh, HandedOff, HowItRan, Issue, IssueRef, Issues, Judged,
-    KEPT_DIR, Keeps, Keyed, Landed, Lander, LaneKind, MayChange, Measured, MergeMethod, Merges,
-    Outcome, PermissionMode, Placed, Prepare, PrepareTree, PreviousAttempt, PreviousRefusal,
-    Program, PullRequest, QUEUE_KIND, Ran, Rebase, Refusal, ReviewAsk, Reviewed, Run, RunCheck,
-    SHARED_SCOPE, Said, Scope, ScopeOf, Scopes, Script, SessionRef, Standing, Stands, Started,
-    Stop, Take, TakeFailed, Took, Verdict, Wait, Woke, Worker, WorkerChoice, Workspace,
-    issue_in_output, issue_key, parse_issue,
+    Ask, Build, Built, BuiltEntry, Candidate, Check, Checked, ClaudeCode, Cx, FailureNames,
+    Findings, GITHUB_KEY_PREFIX, Gathered, Gh, HandedOff, HowItRan, Issue, IssueRef, Issues,
+    Judged, KEPT_DIR, Keeps, Keyed, Landed, Lander, LaneKind, MayChange, Measured, MergeMethod,
+    Merges, Outcome, PermissionMode, Placed, Prepare, PrepareTree, PreviousAttempt,
+    PreviousRefusal, Program, PullRequest, QUEUE_KIND, Ran, Rebase, RedAtBase, Refusal, ReviewAsk,
+    Reviewed, Run, RunCheck, SHARED_SCOPE, Said, Scope, ScopeOf, Scopes, Script, SessionRef,
+    Standing, Stands, Started, Stop, Take, TakeFailed, Took, Verdict, Wait, WhenRedAtBase, Woke,
+    Worker, WorkerChoice, Workspace, issue_in_output, issue_key, parse_issue,
 };
 pub use machines::unit::State as UnitState;
 pub use os::executable;

@@ -5,7 +5,7 @@ use jiff::SignedDuration;
 use serde::{Deserialize, Serialize};
 use tracker::{On, PULL_REQUEST_LANDED_STEP, PULL_REQUEST_STEP, Probe, Stands};
 
-use crate::check::{Check, Checked, Verdict};
+use crate::check::{Check, Checked, RedAtBase, Verdict};
 use crate::fence::closes_line;
 use crate::git::{AUTHOR, Ran, ToolError, failed_running, ran_with_limit};
 use crate::github::Backoff;
@@ -526,6 +526,21 @@ struct Synced {
     conflicted: Vec<String>,
 }
 
+#[derive(Serialize)]
+struct RedAtBaseInput<'a> {
+    number: u64,
+    head: &'a str,
+    red_at_base: &'a [RedAtBase],
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+struct Commented {
+    number: u64,
+}
+
+pub const PULL_REQUEST_COMMENT_STEP: &str = "pull_request_comment";
+pub const RED_AT_BASE_COMMENT: &str = "The harness's gate passed this head although a check fails on it, because the check fails at the base branch too:";
+
 enum Gated {
     Fails(String),
     NoVerdict(Outcome),
@@ -576,6 +591,9 @@ impl Cx<'_> {
             url = opened.url,
             "pull_request.opened"
         );
+        if opened.redo.is_none() && opened.head == checked.commit() {
+            self.say_red_at_base(workspace, &opened, &opened.head, checked.red_at_base())?;
+        }
         let mut head = opened.head.clone();
         let mut merges = pull_request.merges;
         let mut fixes = 0;
@@ -591,7 +609,9 @@ impl Cx<'_> {
                 && let Some(pushed) = ungated.take()
             {
                 match self.gate_pushed(workspace, &pushed, &pull_request.gate)? {
-                    Ok(()) => {}
+                    Ok(red_at_base) => {
+                        self.say_red_at_base(workspace, &opened, &pushed, &red_at_base)?;
+                    }
                     Err(Gated::Fails(found)) => findings = Some(found),
                     Err(Gated::NoVerdict(outcome)) => return Ok(outcome),
                 }
@@ -742,9 +762,55 @@ impl Cx<'_> {
                 });
             }
             head = self.push_fix(workspace, &opened, checked.commit(), &mut findings)?;
+            if head == checked.commit() {
+                self.say_red_at_base(workspace, &opened, &head, checked.red_at_base())?;
+            }
             ungated = (head != checked.commit()).then(|| head.clone());
             merges = pull_request.merges;
         }
+    }
+
+    fn say_red_at_base(
+        &mut self,
+        workspace: &Workspace,
+        opened: &Opened,
+        head: &str,
+        red_at_base: &[RedAtBase],
+    ) -> Result<(), Stop> {
+        if red_at_base.is_empty() {
+            return Ok(());
+        }
+        let input = RedAtBaseInput {
+            number: opened.number,
+            head,
+            red_at_base,
+        };
+        let _: Commented = self.step(PULL_REQUEST_COMMENT_STEP, &input, |cx, _| {
+            let mut body = format!("{RED_AT_BASE_COMMENT}\n");
+            for red in red_at_base {
+                body.push_str(&format!("\n- {}", red.describe()));
+            }
+            cx.settings
+                .gh
+                .run(
+                    &workspace.path,
+                    &["pr", "comment", &opened.number.to_string(), "--body", &body],
+                )
+                .map_err(Error::from)?;
+            tracing::info!(
+                name: "pull_request.red_at_base",
+                unit = cx.unit.id.0,
+                attempt = cx.attempt,
+                number = opened.number,
+                head,
+                checks = red_at_base.len(),
+                "pull_request.red_at_base"
+            );
+            Ok(Commented {
+                number: opened.number,
+            })
+        })?;
+        Ok(())
     }
 
     fn gate_pushed(
@@ -752,9 +818,9 @@ impl Cx<'_> {
         workspace: &Workspace,
         pushed: &str,
         gate: &[Check],
-    ) -> Result<Result<(), Gated>, Stop> {
+    ) -> Result<Result<Vec<RedAtBase>, Gated>, Stop> {
         if gate.is_empty() {
-            return Ok(Ok(()));
+            return Ok(Ok(Vec::new()));
         }
         tracing::info!(
             name: "pull_request.gating_pushed_head",
@@ -765,7 +831,7 @@ impl Cx<'_> {
         );
         let candidate = crate::session::Candidate::of(pushed.to_owned());
         Ok(match self.check(workspace, &candidate, gate)? {
-            Verdict::Pass(_) => Ok(()),
+            Verdict::Pass(checked) => Ok(checked.red_at_base().to_vec()),
             Verdict::Fail(failed) => Err(Gated::Fails(format!(
                 "The head the harness pushed, {pushed}, fails the check {} ({}):\n{}",
                 failed.check, failed.why, failed.output_tail

@@ -102,6 +102,10 @@ A session held open for a day would hold a lane all that time and lose its place
 
 The plan belongs to the account, so every factory on a machine shares one file, where each window keeps its newest reading (an event can name one window only). A lane pauses before a claim until the reset when too little of the 5-hour window is left, reading again each minute so a fresher reading can end it early. The week does not pause lanes: wfactory 1 took out a weekly floor and then a pacing line (lessons 39 and 40) because the owner wanted the week spent. A window the plan refused pauses lanes until it resets, week included (every session would end at once); a limit no reading explains pauses them 30 minutes.
 
+### A gate check red at the base passes work that adds no failure to it; the lander still waits
+
+In one factory a check red on its branch bounced an unrelated unit three times, through two owner answers saying to land it, until the owner merged by hand and the unit's journal no longer matched what happened. So a gate check that opts in and fails is run at the merge base, or its recorded run there is reused, and passes when it fails there with no failure the change adds. It is opt-in, chosen by the owner, because a check that judges the unit's own goal fails at the base until the work is done, so a wrong attempt would pass it. A check that names its failures with a pattern is compared by name, and a run whose output names none is not passed; without a pattern, only the exit code can be compared, which lets a change add failures to an already red check. A run with no exit code, such as one past its limit, is never passed, since what it hid cannot be known. The lander keeps putting work back on a broken tip, chosen by the owner: a gate passes a change for review, and the lander is the last word on the branch. A break the gate finds counts as known until a later run of that check passes anywhere: wf seldom runs a check on the branch itself, and a fix that lands passes the check on its own candidate first.
+
 ## Jobs, memory and systemd
 
 ### A unit of work has jobs; systemd's unit is a service

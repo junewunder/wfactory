@@ -155,6 +155,7 @@ fn check() -> RunCheck {
         memory_needed: None,
         slots: Vec::new(),
         keyed: None,
+        red_at_base: None,
     }
 }
 

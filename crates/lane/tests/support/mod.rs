@@ -644,6 +644,7 @@ pub fn run_check(name: &str, command: &str) -> RunCheck {
         memory_needed: None,
         slots: Vec::new(),
         keyed: None,
+        red_at_base: None,
     }
 }
 

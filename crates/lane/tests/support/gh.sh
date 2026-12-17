@@ -86,6 +86,11 @@ case "$command" in
     body=$(flag --body "$@")
     if [ -n "$body" ]; then printf '%s\n' "$body" > "$S/pr/$n/body"; fi
     ;;
+"pr comment")
+    n=$(number_of "$1")
+    shift
+    flag --body "$@" >> "$S/pr/$n/said"
+    ;;
 "pr ready")
     rm -f "$S/pr/$(number_of "$1")/draft"
     ;;
