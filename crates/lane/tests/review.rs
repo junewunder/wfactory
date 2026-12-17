@@ -331,6 +331,7 @@ fn crash_sweep(
         };
         let mut store = harness.store();
         let mut setup = harness.setup_on(&mut store, &harness.worker, &counting);
+        register_codex(&harness, &mut setup);
         let mut cx = Cx::new(&mut setup, &claim);
         steps(&harness, &mut cx).unwrap();
         counting.calls.load(Ordering::SeqCst)
@@ -348,6 +349,7 @@ fn crash_sweep(
         let crashed = catch_unwind(AssertUnwindSafe(|| {
             let mut store = harness.store();
             let mut setup = harness.setup_on(&mut store, &harness.worker, &crashing);
+            register_codex(&harness, &mut setup);
             let mut cx = Cx::new(&mut setup, &claim);
             steps(&harness, &mut cx)
         }));
@@ -357,6 +359,7 @@ fn crash_sweep(
         );
         let mut store = harness.store();
         let mut setup = harness.setup(&mut store, &harness.worker);
+        register_codex(&harness, &mut setup);
         let mut cx = Cx::new(&mut setup, &claim);
         if let Err(why) = after(&harness, &mut cx) {
             failures.push(format!("crash at clock read {k} of {counted}: {why}"));
@@ -527,4 +530,178 @@ fn a_reviewers_tool_calls_are_logged_like_a_sessions_under_the_review_step() {
         ended[0]["workspace"],
         capture.named("session.ended")[0]["workspace"]
     );
+}
+
+#[test]
+fn a_named_codex_review_cannot_write_or_resume_and_a_missing_worker_never_launches() {
+    let h = Harness::new();
+    let claim = h.claim("mixed");
+    let mut store = h.store();
+    let mut setup = h.setup(&mut store, &h.worker);
+    setup.settings.tools_command = Some(vec!["wf".into(), "mcp".into()]);
+    setup.named_workers.insert(
+        "reader".into(),
+        std::sync::Arc::new(lane::Codex::new("test")),
+    );
+    let mut cx = Cx::new(&mut setup, &claim);
+    let tree = cx.workspace().unwrap();
+    let mut request = ask("fix");
+    request.worker = Some(WorkerChoice::named("missing"));
+    let why = cx.session(&tree, &request).unwrap_err().to_string();
+    assert!(why.contains("missing") && why.contains("reader"), "{why}");
+    assert!(h.os.starts().is_empty());
+    reviewer_writes(&h);
+    let Said::Done { candidate, .. } = cx.session(&tree, &ask("fix")).unwrap() else {
+        panic!()
+    };
+    let mut review = review_ask();
+    review.worker = Some(WorkerChoice {
+        name: Some("reader".into()),
+        ..WorkerChoice::model("other")
+    });
+    assert!(
+        matches!(cx.review(&tree,&candidate,&review).unwrap(),Reviewed::NoVerdict{why} if why.contains("undone"))
+    );
+    assert!(!tree.path.join("notes.txt").exists());
+    let starts = starts_of(&h, "codex");
+    assert_eq!(starts.len(), 1);
+    assert_eq!(arg_after(&starts[0], "--sandbox"), Some("read-only"));
+    assert_eq!(arg_after(&starts[0], "--model"), Some("other"));
+    assert!(!starts[0].command.iter().any(|s| s == "resume"));
+}
+
+fn register_codex(h: &Harness, setup: &mut lane::Setup<'_>) {
+    let mut worker = lane::Codex::new("test");
+    worker.sessions = Some(h.dir.path().join("sessions"));
+    setup
+        .named_workers
+        .insert("editor".into(), std::sync::Arc::new(worker));
+    setup.settings.tools_command = Some(vec!["wf".into(), "mcp".into()]);
+}
+
+const NATIVE: &str = "00000000-0000-7000-8000-000000000002";
+
+fn mixed_steps(h: &Harness, cx: &mut Cx<'_>) -> Result<(), Stop> {
+    let tree = cx.workspace()?;
+    let history = h.dir.path().join("sessions/2026/01/01");
+    std::fs::create_dir_all(&history).unwrap();
+    std::fs::write(
+        history.join(format!("rollout-{NATIVE}.jsonl")),
+        serde_json::json!({"type":"session_meta","payload":{"id":NATIVE,"cwd":tree.path}})
+            .to_string(),
+    )
+    .unwrap();
+    let mut first = ask("implement");
+    first.worker = Some(WorkerChoice::named("editor"));
+    let Said::Done {
+        candidate, session, ..
+    } = cx.session(&tree, &first)?
+    else {
+        panic!()
+    };
+    assert_ne!(session.id(), NATIVE);
+    let Reviewed::Fix { findings } = cx.review(&tree, &candidate, &review_ask())? else {
+        panic!()
+    };
+    let mut again = fix_after_review(&findings, session.clone());
+    again.worker = Some(WorkerChoice::model("replacement"));
+    let fixed = cx.session(&tree, &again)?;
+    assert_eq!(fixed.session(), Some(&session));
+    Ok(())
+}
+
+#[test]
+fn replay_at_every_clock_read_recovers_the_native_id_for_exactly_one_fix() {
+    crash_sweep(
+        |h| {
+            h.plan(SessionPlan {
+                output: Some(
+                    serde_json::json!({"type":"thread.started","thread_id":NATIVE}).to_string(),
+                ),
+                ..SessionPlan::done("hello")
+            });
+            h.plan(SessionPlan::says(Submitted::Fix, FINDINGS));
+            h.plan(SessionPlan::done("hello, world"));
+        },
+        mixed_steps,
+        |h, cx| {
+            mixed_steps(h, cx).map_err(|stop| stop.to_string())?;
+            let starts = starts_of(h, "codex");
+            assert_eq!(starts.len(), 2);
+            assert_eq!(arg_after(&starts[1], "resume"), Some(NATIVE));
+            assert_eq!(arg_after(&starts[1], "--model"), Some("replacement"));
+            assert_eq!(starts_of(h, "claude").len(), 1);
+            assert_eq!(
+                h.sql()
+                    .query_row("SELECT count(*) FROM submission", [], |r| r
+                        .get::<_, i64>(0))
+                    .unwrap(),
+                3
+            );
+            Ok(())
+        },
+    );
+}
+
+#[test]
+fn switching_worker_keeps_the_tree_but_never_resumes_the_other_conversation() {
+    let h = Harness::new();
+    let claim = h.claim("switch");
+    let mut store = h.store();
+    let mut setup = h.setup(&mut store, &h.worker);
+    register_codex(&h, &mut setup);
+    setup
+        .named_workers
+        .insert("another".into(), std::sync::Arc::new(h.worker.clone()));
+    let mut cx = Cx::new(&mut setup, &claim);
+    let tree = cx.workspace().unwrap();
+    let mut first = ask("initial");
+    first.worker = Some(WorkerChoice::named("editor"));
+    h.plan(SessionPlan::done("hello"));
+    let original = cx
+        .session(&tree, &first)
+        .unwrap()
+        .session()
+        .unwrap()
+        .clone();
+    let mut next = fix_after_review(FINDINGS, original.clone());
+    h.plan(SessionPlan::done("second"));
+    let fresh = cx.session(&tree, &next).unwrap();
+    assert_ne!(
+        fresh.session().unwrap().id(),
+        original.id(),
+        "missing native history requires a fresh session"
+    );
+    next.worker = Some(WorkerChoice::named("another"));
+    h.plan(SessionPlan::done("third"));
+    let switched = cx.session(&tree, &next).unwrap();
+    assert_ne!(switched.session().unwrap().id(), original.id());
+    let claude = starts_of(&h, "claude");
+    assert_eq!(claude.len(), 1);
+    assert!(arg_after(&claude[0], "--resume").is_none());
+    assert_eq!(starts_of(&h, "codex").len(), 2);
+    assert_eq!(claude[0].dir, tree.path);
+    let mut replay = Cx::new(&mut setup, &claim);
+    let tree = replay.workspace().unwrap();
+    assert_eq!(
+        replay.session(&tree, &first).unwrap().session(),
+        Some(&original)
+    );
+    next.worker = Some(WorkerChoice::named("editor"));
+    assert!(matches!(
+        replay.session(&tree, &next),
+        Err(Stop::Diverged { .. })
+    ));
+    assert_eq!(h.os.starts().len(), 3);
+    setup
+        .named_workers
+        .insert("editor".into(), std::sync::Arc::new(h.worker.clone()));
+    setup.settings.build = support::next_build().into();
+    let mut rebound = Cx::new(&mut setup, &claim);
+    let tree = rebound.workspace().unwrap();
+    assert!(matches!(
+        rebound.session(&tree, &first),
+        Err(Stop::FromAnotherBuild { .. })
+    ));
+    assert_eq!(h.os.starts().len(), 3);
 }

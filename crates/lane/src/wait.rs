@@ -32,6 +32,7 @@ pub struct Launch<'r> {
 
 #[derive(Clone, Copy)]
 pub(crate) struct Watch<'w> {
+    pub worker: &'w dyn Worker,
     pub effect: i64,
     pub checks: &'w [RunCheck],
     pub starts: &'w [Run],
@@ -152,7 +153,7 @@ impl Cx<'_> {
     }
 
     pub(crate) fn launch(&mut self, seq: u32, launch: Launch<'_>) -> Result<Job, Stop> {
-        self.launch_within(seq, launch, None, None)
+        self.launch_within(seq, launch, None, None, None)
     }
 
     pub(crate) fn launch_within(
@@ -161,6 +162,7 @@ impl Cx<'_> {
         launch: Launch<'_>,
         time_limit: Option<SignedDuration>,
         github: Option<&crate::Gh>,
+        plan: Option<crate::Plan>,
     ) -> Result<Job, Stop> {
         let output_dir = self.state_dir.join(JOBS_DIR);
         std::fs::create_dir_all(&output_dir).map_err(|source| Error::Io {
@@ -187,6 +189,12 @@ impl Cx<'_> {
         let mut row: Option<LaneWaitId> = None;
         let mut waited = std::time::Duration::ZERO;
         let launched = loop {
+            if let Some(plan) = plan
+                && let Err(stop) = self.wait_for_plan(plan)
+            {
+                wait.leave(&stop.to_string(), self.clock.now());
+                break Err(stop);
+            }
             if let Some(gh) = github
                 && let Err(error) = gh.before_job(&request, &mut waited)
             {
@@ -306,8 +314,13 @@ impl Cx<'_> {
                 timed_out = true;
             }
             if let Some(watch) = session {
-                hearing.listen(self.worker, &job.spec.output, self.clock, watch.resumed);
-                self.take_reading(&std::mem::take(&mut hearing.rate_limits), now, now);
+                hearing.listen(watch.worker, &job.spec.output, self.clock, watch.resumed);
+                self.take_reading(
+                    watch.worker.plan(),
+                    &std::mem::take(&mut hearing.rate_limits),
+                    now,
+                    now,
+                );
                 if since_submitted.is_none()
                     && let Some(submitted_at) = self.submitted_at(watch.effect)?
                 {
@@ -337,7 +350,7 @@ impl Cx<'_> {
                 }
                 if !asked
                     && job.state != State::Stopping
-                    && self.worker.follows_tool_calls()
+                    && watch.worker.follows_tool_calls()
                     && hearing.silent_for(self.clock, watch.silent_after)
                 {
                     Jobs::new(self.store, self.os)
@@ -355,11 +368,60 @@ impl Cx<'_> {
         }
     }
 
-    pub(crate) fn take_reading(&self, limits: &RateLimits, at: Timestamp, now: Timestamp) {
-        let Some(path) = &self.settings.usage_file else {
+    fn wait_for_plan(&mut self, plan: crate::Plan) -> Result<(), Stop> {
+        let clock = self.clock;
+        let holder = &self.settings.holder;
+        let mut paused = false;
+        let result = loop {
+            let now = clock.now();
+            if let Err(stop) = self.keep_lease(now).and_then(|()| {
+                crate::journal::refuse_unless_live(
+                    self.fence,
+                    self.store.sql()?,
+                    self.unit.id,
+                    self.attempt,
+                )
+            }) {
+                break Err(stop);
+            }
+            let Some(pause) = plan.pause(self.settings, now) else {
+                break Ok(());
+            };
+            paused = true;
+            LaneWaits::new(self.store)
+                .paused_for_usage(holder, pause.until, &pause.why, || clock.now())
+                .map_err(Error::from)?;
+            clock.sleep(
+                pause
+                    .until
+                    .duration_since(now)
+                    .min(crate::USAGE_RECHECK)
+                    .min(self.settings.lease_ttl / 3)
+                    .max(SignedDuration::from_millis(1)),
+            );
+        };
+        if paused {
+            LaneWaits::new(self.store)
+                .end(holder, WaitsOn::Usage, || clock.now())
+                .map_err(Error::from)?;
+        }
+        result
+    }
+
+    pub(crate) fn take_reading(
+        &self,
+        plan: Option<crate::Plan>,
+        limits: &RateLimits,
+        at: Timestamp,
+        now: Timestamp,
+    ) {
+        let Some(path) = plan
+            .zip(self.settings.usage_file.as_ref())
+            .map(|(p, f)| p.file(f))
+        else {
             return;
         };
-        if let Err(error) = take_reading(path, limits, at, now) {
+        if let Err(error) = take_reading(&path, limits, at, now) {
             tracing::warn!(name: "usage.not_kept", path = %path.display(), why = %error, "usage.not_kept");
         }
     }

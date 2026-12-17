@@ -171,6 +171,7 @@ impl Parts {
             os: &*self.os,
             clock: &*self.clock,
             worker: &worker,
+            named_workers: Default::default(),
             repo: lane::Repo::new(&self.root),
             state_dir: self.state_dir.clone(),
             settings: lane::Settings::new(of.holder(), Vec::new(), support::first_build()),
@@ -1062,7 +1063,8 @@ fn as_if_written_at_version_24(harness: &Harness) {
     harness
         .sql()
         .execute_batch(
-            "DROP TABLE draft_close;
+            "ALTER TABLE effect DROP COLUMN session_start;
+             DROP TABLE draft_close;
              DROP TABLE session_check_tree;
              ALTER TABLE probe DROP COLUMN why;
              DROP TABLE job_memory;
@@ -1304,6 +1306,7 @@ fn two_unit_scopes_landers_run_their_keyed_checks_and_builds_side_by_side_each_i
                     os: &*parts.os,
                     clock: &*parts.clock,
                     worker: &worker,
+                    named_workers: Default::default(),
                     repo: lane::Repo::new(&parts.root),
                     state_dir: parts.state_dir.clone(),
                     settings: lane::Settings::new(of.holder(), Vec::new(), support::first_build()),

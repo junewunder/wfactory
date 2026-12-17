@@ -19,7 +19,8 @@ use crate::room::{RoomShown, process_runs, queue_in_log};
 
 pub const JOBS_DIR: &str = "jobs";
 pub const OWNER_ACTOR: &str = "owner";
-pub const PASSED_THROUGH: [&str; 5] = [
+pub const PASSED_THROUGH: [&str; 6] = [
+    "CODEX_HOME",
     "PATH",
     "HOME",
     lane::USAGE_FILE_ENV,

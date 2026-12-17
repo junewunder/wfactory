@@ -97,6 +97,12 @@ impl ClaudeCode {
 }
 
 impl Worker for ClaudeCode {
+    fn plan(&self) -> Option<crate::Plan> {
+        Some(crate::Plan::Claude)
+    }
+    fn provider(&self) -> &str {
+        "claude"
+    }
     fn command(&self, prompt: &str, env: &SessionEnv) -> Vec<String> {
         let model = env.choice.model.as_deref().unwrap_or(&self.model);
         let mode = env.choice.permission_mode.unwrap_or(self.permission_mode);

@@ -47,7 +47,12 @@ impl Cx<'_> {
                         .map(|id| On::Question(QuestionRef::Id(*id)))
                         .collect::<Vec<_>>();
                     heard.extend(self.wait_for_all(questions)?);
-                    with_jobs_ended(&with_answers(ask, &heard), &jobs_ran)
+                    let mut fresh = with_jobs_ended(&with_answers(ask, &heard), &jobs_ran);
+                    let choice = next.choice();
+                    if choice.name.is_some() {
+                        fresh.worker = Some(choice);
+                    }
+                    fresh
                 }
                 Said::Waits { job, session, .. } => {
                     let woke = self.wait_on(Wait::on([job.on()]))?;

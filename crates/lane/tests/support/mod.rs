@@ -234,6 +234,7 @@ impl Harness {
             os: &*self.os,
             clock: &*self.clock,
             worker,
+            named_workers: Default::default(),
             repo: Repo::new(&self.root),
             state_dir: self.state_dir.clone(),
             settings: Settings::new(
@@ -344,7 +345,10 @@ impl Harness {
         let os = std::sync::Arc::downgrade(&self.os);
         let state_dir = self.state_dir.clone();
         self.os.on_start(move |spec| {
-            if spec.command.first().map(String::as_str) == Some("claude") {
+            if matches!(
+                spec.command.first().map(String::as_str),
+                Some("claude" | "codex")
+            ) {
                 keep_transcript(&projects, spec);
                 let plan = sessions
                     .lock()
@@ -820,6 +824,9 @@ pub struct PanicsOnce<W> {
 }
 
 impl<W: Worker> Worker for PanicsOnce<W> {
+    fn provider(&self) -> &str {
+        self.inner.provider()
+    }
     fn command(&self, prompt: &str, env: &SessionEnv) -> Vec<String> {
         if self.armed.swap(false, Ordering::SeqCst) {
             panic!("the lane died after the step was written and before its job started");

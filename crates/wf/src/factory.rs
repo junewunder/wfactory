@@ -49,6 +49,7 @@ fn hold_session_lock(state_dir: &Path, holder: &str) -> Result<lane::NameGuard, 
 pub struct Factory {
     name: String,
     programs: Programs,
+    named_workers: lane::NamedWorkers,
     worker: std::sync::Arc<dyn Worker + Send + Sync>,
     remote: String,
     branch: String,
@@ -87,6 +88,7 @@ impl Factory {
         Factory {
             name: name.to_owned(),
             programs: Programs::new(),
+            named_workers: BTreeMap::new(),
             worker: std::sync::Arc::new(ClaudeCode::new(DEFAULT_MODEL)),
             remote: String::from("origin"),
             branch: String::from("main"),
@@ -288,6 +290,21 @@ impl Factory {
 
     pub fn program(mut self, kind: &str, program: Program) -> Factory {
         self.programs.insert(kind, program);
+        self
+    }
+
+    pub fn named_worker(
+        mut self,
+        name: &str,
+        worker: impl Worker + Send + Sync + 'static,
+    ) -> Factory {
+        assert!(!name.trim().is_empty(), "give the worker a nonblank name");
+        assert!(
+            self.named_workers
+                .insert(name.to_owned(), std::sync::Arc::new(worker))
+                .is_none(),
+            "worker {name:?} is already registered, give each worker a different name"
+        );
         self
     }
 
@@ -515,7 +532,23 @@ impl Factory {
                 let file = lane::usage_file().context(
                     "the usage file is under HOME, which is not set: set HOME or WF_USAGE_FILE",
                 )?;
-                out.show(&crate::usage::shown(&file, self.pause_below, clock()))?;
+                let mut plans = self
+                    .worker
+                    .plan()
+                    .into_iter()
+                    .chain(self.named_workers.values().filter_map(|w| w.plan()));
+                let first = plans.next().unwrap_or(lane::Plan::Claude);
+                let now = clock();
+                let show = |plan: lane::Plan| {
+                    crate::usage::shown(plan, &plan.file(&file), self.pause_below, now)
+                };
+                let mut usage = show(first);
+                for plan in plans {
+                    if plan != first && !usage.other_plans.iter().any(|p| p.provider == plan) {
+                        usage.other_plans.push(show(plan));
+                    }
+                }
+                out.show(&usage)?;
                 Ok(ExitCode::SUCCESS)
             }),
             FactoryCommand::Keep => crate::run(&cli.global, "keep", |state_dir, _, out| {
@@ -605,6 +638,7 @@ impl Factory {
             os: &os,
             clock: &clock,
             worker: &*self.worker,
+            named_workers: self.named_workers.clone(),
             repo,
             state_dir: state_dir.to_path_buf(),
             settings: Settings {
@@ -930,6 +964,7 @@ impl Factory {
         };
         let programs = self.programs.clone();
         let worker = self.worker.clone();
+        let named_workers = self.named_workers.clone();
         let repo = self.repo(root);
         let state_dir = state_dir.to_path_buf();
         let settings = Settings {
@@ -970,6 +1005,7 @@ impl Factory {
                         os: &os,
                         clock: &clock,
                         worker: &*worker,
+                        named_workers: named_workers.clone(),
                         repo: repo.clone(),
                         state_dir: state_dir.clone(),
                         settings: settings.clone(),
@@ -1108,6 +1144,7 @@ impl Factory {
             os: &os,
             clock: &clock,
             worker: &*self.worker,
+            named_workers: self.named_workers.clone(),
             repo: self.repo(root),
             state_dir: state_dir.to_path_buf(),
             settings: Settings {
@@ -1295,6 +1332,7 @@ impl Factory {
             os: &os,
             clock: &clock,
             worker: &*self.worker,
+            named_workers: self.named_workers.clone(),
             repo: self.repo(root.to_path_buf()),
             state_dir: state_dir.to_path_buf(),
             settings: Settings {
@@ -1546,6 +1584,20 @@ impl Render for SettledLine {
 #[cfg(test)]
 mod tests {
     use super::{Factory, member_arguments};
+
+    #[test]
+    #[should_panic(expected = "nonblank name")]
+    fn blank_worker_names_are_refused() {
+        Factory::new("f").named_worker(" ", lane::Codex::new("example"));
+    }
+
+    #[test]
+    #[should_panic(expected = "already registered")]
+    fn duplicate_worker_names_are_refused() {
+        Factory::new("f")
+            .named_worker("edit", lane::Codex::new("example"))
+            .named_worker("edit", lane::ClaudeCode::new("example"));
+    }
 
     #[test]
     fn a_factory_that_does_not_say_how_it_is_built_is_told_to_add_built_from() {

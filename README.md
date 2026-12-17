@@ -5,7 +5,7 @@ themselves.
 
 A repo's harness is one Rust program, built on the `wf` crate, that the
 coding-agent sessions in that repo work through. It holds the work to do,
-starts Claude Code sessions on it, hands each session its tools, and lets
+starts worker sessions on it, hands each session its tools, and lets
 work land only once a check you trust has passed, whatever the session said
 about it.
 
@@ -137,8 +137,10 @@ in TypeScript, is retired and kept at the tag
 
 ## Build and check
 
-It needs a recent stable Rust (edition 2024), and Claude Code on the `PATH`
-for real sessions.
+It needs a recent stable Rust (edition 2024). For live sessions, sign in
+to the CLIs the factory uses and put them on the `PATH`. Claude Code is the
+default. Codex needs a CLI with `exec --json`, `--ignore-user-config` and
+per-server tool approval settings.
 
 ```bash
 cargo build
@@ -161,6 +163,13 @@ toy lane --name a                   # in one terminal
 toy lander                          # in another, also in /tmp/toy/repo
 toy status                          # units claimed, queued, done
 ```
+
+The [reviewed toy program](examples/toy/src/main.rs) can use both CLIs.
+Set `TOY_CODEX_MODEL` to a model on your plan for a `reviewed` unit. Codex
+implements it, Claude reviews it, and Codex resumes for fixes. Set
+`TOY_FIX_WITH=claude` to give the findings to a fresh Claude session instead.
+With the model set, `cargo test -p toy --test toy live_mixed_review -- --ignored`
+runs a live rehearsal in a temporary repository.
 
 The lane's scheduled function files a unit for each unwritten function,
 and in a few minutes all five have landed on the origin's `main`. Lane and

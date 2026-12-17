@@ -518,7 +518,7 @@ pub(crate) fn read_journaled<T: DeserializeOwned>(
     Ok(None)
 }
 
-fn refuse_unless_live(
+pub(crate) fn refuse_unless_live(
     fence: crate::Fence,
     conn: &rusqlite::Connection,
     unit: tracker::UnitId,
@@ -562,7 +562,11 @@ mod tests {
             silent_after: None,
         };
         assert_eq!(
-            serde_json::to_string(&session).unwrap(),
+            serde_json::to_string(&crate::session::Selected::new(
+                session,
+                &crate::ClaudeCode::new("test")
+            ))
+            .unwrap(),
             r#"{"prompt":"fix it","time_limit":"PT10M","memory_max":null,"may_run":[]}"#,
             "{INPUT_PINNED}"
         );
@@ -576,7 +580,11 @@ mod tests {
             commit: String::from("abc"),
         };
         assert_eq!(
-            serde_json::to_string(&review).unwrap(),
+            serde_json::to_string(&crate::session::Selected::new(
+                review,
+                &crate::ClaudeCode::new("test")
+            ))
+            .unwrap(),
             r#"{"prompt":"read it","time_limit":"PT10M","commit":"abc"}"#,
             "{INPUT_PINNED}"
         );

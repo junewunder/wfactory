@@ -287,3 +287,25 @@ fn a_preview_writes_the_kind_of_unit_and_the_kind_of_step_under_their_own_names(
         "{written}"
     );
 }
+
+#[test]
+fn a_changed_default_provider_hands_back_before_touching_the_running_job() {
+    let harness = Harness::new();
+    let claim = harness.claim("change providers");
+    crash_while_the_session_runs(&harness, &claim);
+    let before = seen(&harness);
+    let mut store = harness.store();
+    let other = lane::Codex::new("test");
+    let mut setup = harness.setup(&mut store, &other);
+    setup.settings.build = next_build().into();
+    let preview =
+        the_one(lane::preview(&mut setup, &Programs::new().with("unit", fix_and_check)).unwrap());
+    assert!(
+        matches!(preview.fate,Fate::HandedBack{step:1,ref why} if why.contains("codex")),
+        "{preview:?}"
+    );
+    let after = seen(&harness);
+    assert_eq!(before.effects, after.effects);
+    assert_eq!(before.calls, after.calls);
+    assert_eq!(before.transitions, after.transitions);
+}

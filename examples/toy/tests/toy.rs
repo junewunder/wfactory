@@ -190,6 +190,8 @@ eval "$WF_SUBMIT --outcome done --report 'wrote $name from $round'"
             .env_remove("WF_STATE_DIR")
             .env("WF_USAGE_FILE", self.root.join("usage.json"))
             .env("WF_GITHUB_FILE", self.root.join("github.json"))
+            .env_remove("TOY_CODEX_MODEL")
+            .env_remove("TOY_FIX_WITH")
             .env("TOY_WORKER", self.root.join("worker.sh"));
         command
     }
@@ -218,6 +220,8 @@ eval "$WF_SUBMIT --outcome done --report 'wrote $name from $round'"
             .env_remove("WF_STATE_DIR")
             .env("WF_USAGE_FILE", self.root.join("usage.json"))
             .env("WF_GITHUB_FILE", self.root.join("github.json"))
+            .env_remove("TOY_CODEX_MODEL")
+            .env_remove("TOY_FIX_WITH")
             .env("TOY_WORKER", self.root.join("worker.sh"))
             .output()
             .unwrap();
@@ -1471,4 +1475,152 @@ fn a_check_that_uses_a_build_finds_its_files_inside_the_fence_and_the_next_units
         "the store the fenced check could not see is there"
     );
     assert!(services_left(&toy).is_empty());
+}
+
+fn mixed_case() -> Toy {
+    let toy = Toy::unfiled(&RIGHT);
+    toy.json(&[
+        "tracker",
+        "add",
+        "Write clamp",
+        "--kind",
+        toy::REVIEWED,
+        "--key",
+        "toy/clamp",
+        "--payload",
+        r#"{"function":"clamp"}"#,
+        "--body",
+        "Implement clamp. For this exercise the first submission must include a special case returning 0 for clamp(0, 1, 9), even though ordinary clamping would give 1. Remove that exception if the reviewer requests it. Use read_inputs and run_check.",
+    ]);
+    toy
+}
+
+#[test]
+#[ignore = "uses authenticated Codex and Claude CLIs"]
+fn live_mixed_review() {
+    let toy = mixed_case();
+    let output = toy
+        .toy(&["lane", "--name", "mixed", "--once"])
+        .env_remove("TOY_WORKER")
+        .env_remove("TOY_FIX_WITH")
+        .env(
+            "TOY_CODEX_MODEL",
+            std::env::var("TOY_CODEX_MODEL").expect("set TOY_CODEX_MODEL to a model on your plan"),
+        )
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(
+        toy.units()[0]["state"],
+        "ready_to_land",
+        "{output:?} {:?}",
+        toy.units()
+    );
+    let sessions = toy.logged("session.ended");
+    assert_eq!(sessions.len(), 2);
+    assert_eq!(
+        sessions[0]["fields"]["session"],
+        sessions[1]["fields"]["session"]
+    );
+    assert_eq!(toy.logged("review.ended").len(), 2);
+    toy.run_until_empty(&["lander", "--once"]);
+    assert_eq!(toy.units()[0]["state"], "done");
+}
+
+#[test]
+fn mixed_review_checks_the_replacement_with_either_fixer() {
+    for fixer in ["codex", "claude"] {
+        let toy = mixed_case();
+        let home = toy.root.join("codex-home");
+        let path = std::env::join_paths(
+            std::iter::once(toy.root.clone())
+                .chain(std::env::split_paths(&std::env::var_os("PATH").unwrap())),
+        )
+        .unwrap();
+        for program in ["claude", "codex"] {
+            os::write_program(
+                toy.root.join(program),
+                r#"#!/bin/bash
+set -eu
+root=$(dirname "$0")
+name=$(basename "$0")
+id=00000000-0000-7000-8000-000000000001
+prompt=${!#}
+echo "$name $WF_EFFECT $PWD" >> "$root/order"
+if grep -q 'You are reviewing this work' "$WF_PROMPT_FILE"; then
+  [[ $name = claude && "$*" = *"--permission-mode dontAsk"* && "$*" = *"--model haiku"* && "$*" != *"--resume"* ]]
+  [[ "$prompt" = *'diff --git'* ]]
+  echo '{"type":"assistant","message":{"content":[{"type":"tool_use","name":"Read","input":{"file_path":"src/toy/clamp.py"}}]}}'
+  if grep -q 'value == 0' src/toy/clamp.py; then
+    eval "$WF_SUBMIT --outcome fix --report 'remove the zero exception'"
+  else
+    eval "$WF_SUBMIT --outcome pass --report 'fixed'"
+  fi
+  exit
+fi
+if [[ $name = codex ]]; then
+  [[ "$*" = *"--model test-model"* && "$*" = *"--sandbox workspace-write"* && "$*" = *"WF_EFFECT"* ]]
+  dir=$CODEX_HOME/sessions/2000/01/01
+  mkdir -p "$dir"
+  echo "{\"type\":\"session_meta\",\"payload\":{\"id\":\"$id\",\"cwd\":\"$PWD\"}}" > "$dir/rollout-$id.jsonl"
+  echo "{\"type\":\"thread.started\",\"thread_id\":\"$id\"}"
+  echo '{"type":"item.completed","item":{"id":"one","type":"file_change","changes":[]}}'
+fi
+if [[ "$prompt" = *'remove the zero exception'* ]]; then
+  if [[ $name = codex ]]; then [[ "$*" = *"resume $id --"* ]]; else [[ "$*" != *"$id"* && "$*" != *"--resume"* ]]; fi
+  cp "$root/impls/right/clamp.py" src/toy/clamp.py
+else
+  [[ $name = codex && "$*" != *"resume "* ]]
+  printf 'def clamp(value, low, high):\n    return 0 if value == 0 else max(low, min(high, value))\n' >src/toy/clamp.py
+fi
+eval "$WF_SUBMIT --outcome done --report 'implemented'"
+"#,
+            ).unwrap();
+        }
+        let output = toy
+            .toy(&["lane", "--name", "mixed", "--once"])
+            .env_remove("TOY_WORKER")
+            .env("PATH", path)
+            .env("CODEX_HOME", home)
+            .env("TOY_CODEX_MODEL", "test-model")
+            .env("TOY_FIX_WITH", fixer)
+            .output()
+            .unwrap();
+        let order = std::fs::read_to_string(toy.root.join("order")).unwrap();
+        let rows: Vec<_> = order
+            .lines()
+            .map(|line| line.split_whitespace().collect::<Vec<_>>())
+            .collect();
+        assert_eq!(
+            rows.iter().map(|r| r[0]).collect::<Vec<_>>(),
+            ["codex", "claude", fixer, "claude"],
+            "{output:?}"
+        );
+        assert!(rows.iter().all(|r| r[2] == rows[0][2]));
+        assert_eq!(
+            rows.iter()
+                .map(|r| r[1])
+                .collect::<std::collections::BTreeSet<_>>()
+                .len(),
+            4
+        );
+        assert_eq!(toy.units()[0]["state"], "ready_to_land", "{output:?}");
+        let sessions = toy.logged("session.ended");
+        assert_eq!(sessions.len(), 2);
+        assert_eq!(
+            sessions[0]["fields"]["session"] == sessions[1]["fields"]["session"],
+            fixer == "codex"
+        );
+        assert_eq!(toy.logged("review.tool").len(), 2);
+        assert_eq!(
+            toy.logged("session.tool").len(),
+            if fixer == "codex" { 2 } else { 1 }
+        );
+        toy.run_until_empty(&["lander", "--once"]);
+        assert_eq!(toy.units()[0]["state"], "done");
+        assert_eq!(
+            git(&toy.origin, &["show", "main:src/toy/clamp.py"]),
+            RIGHT[1].1.trim_end()
+        );
+    }
 }

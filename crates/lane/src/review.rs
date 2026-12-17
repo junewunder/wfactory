@@ -132,8 +132,10 @@ impl Cx<'_> {
             ask: ask.clone(),
             commit: candidate.commit().to_owned(),
         };
-        let record: ReviewRecord = self.step("review", &step, |cx, in_flight| {
-            cx.run_review(workspace, &step, in_flight)
+        let worker = self.resolve(&step.choice())?;
+        let selected = crate::session::Selected::new(step, worker);
+        let record: ReviewRecord = self.step("review", &selected, |cx, in_flight| {
+            cx.run_review(workspace, &selected.input, worker, in_flight)
         })?;
         self.unless_called_off()?;
         Ok(record.reviewed)
@@ -143,6 +145,7 @@ impl Cx<'_> {
         &mut self,
         workspace: &Workspace,
         step: &ReviewStep,
+        worker: &dyn crate::Worker,
         in_flight: crate::journal::InFlight,
     ) -> Result<ReviewRecord, Stop> {
         let git = self.git();
@@ -193,6 +196,7 @@ impl Cx<'_> {
         let worked: Worked = self.run_worker(
             dir,
             &WorkerAsk {
+                worker,
                 prompt: &|tools| review_prompt(&asked, &change, tools, &submit_command),
                 time_limit: step.ask.time_limit,
                 memory_max: None,
@@ -244,7 +248,11 @@ impl Cx<'_> {
                     why: String::from("the reviewer ended without submitting pass or fix"),
                 },
                 None => Reviewed::NoVerdict {
-                    why: ended_in_words(&worked.waited, step.ask.time_limit),
+                    why: worked
+                        .transcript
+                        .failure
+                        .clone()
+                        .unwrap_or_else(|| ended_in_words(&worked.waited, step.ask.time_limit)),
                 },
             }
         };
@@ -254,7 +262,7 @@ impl Cx<'_> {
             diffed_from: Some(diffed_from),
             session: Some(worked.session.id().to_owned()),
         };
-        let transcript = self.worker.read(&worked.waited.job.spec.output);
+        let transcript = worked.transcript;
         self.log_review(
             &record,
             in_flight.effect,
@@ -340,6 +348,8 @@ pub fn log_review_ended(ended: &ReviewEnded<'_>) {
     let transcript = reviewer.map(|reviewer| reviewer.transcript);
     tracing::info!(
         name: "review.ended",
+        provider = transcript.map(|t| t.provider.as_str()),
+        worker = transcript.map(|t| t.worker.as_deref().unwrap_or("default")),
         unit = ended.unit.0,
         attempt = ended.attempt,
         effect = ended.effect,
@@ -350,6 +360,8 @@ pub fn log_review_ended(ended: &ReviewEnded<'_>) {
         workspace = reviewer.map(|reviewer| reviewer.workspace.display().to_string()),
         submit = reviewer.map(|reviewer| shell_join(reviewer.submit_command)),
         cost_micro_usd = transcript.and_then(|transcript| transcript.cost_micro_usd),
+        input_tokens = transcript.and_then(|t| t.input_tokens),
+        output_tokens = transcript.and_then(|t| t.output_tokens),
         turns = transcript.and_then(|transcript| transcript.turns),
         duration_ms = transcript.and_then(|transcript| transcript.duration_ms),
         tool_calls = transcript.map(|transcript| transcript.tools.len()),

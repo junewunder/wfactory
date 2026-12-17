@@ -1,10 +1,10 @@
 use std::process::ExitCode;
 
 use wf::{
-    Ask, Build, Candidate, Check, ClaudeCode, Cx, Factory, Findings, Judged, Keeps, Keyed,
+    Ask, Build, Candidate, Check, ClaudeCode, Codex, Cx, Factory, Findings, Judged, Keeps, Keyed,
     MayChange, NewUnit, On, Outcome, PreviousRefusal, QuestionRef, Rebase, Refusal, ReviewAsk,
     Reviewed, Run, RunCheck, Said, Scope, Script, SignedDuration, Standing, Stands, Stop, Unit,
-    Verdict, Wait, Workspace,
+    Verdict, Wait, WorkerChoice, Workspace,
 };
 
 const LANDING_TESTS_ENV: &str = "TOY_LANDING_TESTS";
@@ -35,6 +35,18 @@ fn main() -> ExitCode {
             Err(why) => return scopes_refused(&why),
         },
         Err(_) => factory,
+    };
+    let factory = if let Ok(model) = std::env::var("TOY_CODEX_MODEL") {
+        factory
+            .named_worker("implementer", Codex::new(&model))
+            .env("TOY_CODEX_MODEL", &model)
+    } else {
+        factory
+    };
+    let factory = if let Ok(worker) = std::env::var("TOY_FIX_WITH") {
+        factory.env("TOY_FIX_WITH", &worker)
+    } else {
+        factory
     };
     match std::env::var("TOY_WORKER") {
         Ok(command) => factory.env("TOY_WORKER", &command).worker(Script {
@@ -251,6 +263,8 @@ fn solve_behind(
         Review::No => 3,
         Review::AfterTheGate => 5,
     };
+    let mixed = review == Review::AfterTheGate && std::env::var("TOY_CODEX_MODEL").is_ok();
+    let mut implementer = mixed.then(|| WorkerChoice::named("implementer"));
     let mut continues = None;
     for _ in 0..rounds {
         let prompt = match &continues {
@@ -274,7 +288,7 @@ fn solve_behind(
             may_run: may_run.clone(),
             may_start: Vec::new(),
             read_first: vec![inputs.clone()],
-            worker: None,
+            worker: implementer.clone(),
             continues: continues.take(),
             silent_after: None,
         };
@@ -303,6 +317,10 @@ fn solve_behind(
                     match cx.review(&workspace, &candidate, &review_ask(name, unit))? {
                         Reviewed::Pass { .. } => {}
                         Reviewed::Fix { findings } => {
+                            if mixed && std::env::var("TOY_FIX_WITH").as_deref() == Ok("claude") {
+                                implementer = None;
+                                continues = None;
+                            }
                             feedback = format!(
                                 "\n\nA reviewer read your work and asks for these fixes. Where they differ from the unit's description, the reviewer is right:\n{findings}"
                             );
