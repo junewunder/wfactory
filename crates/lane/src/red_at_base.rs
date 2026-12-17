@@ -151,6 +151,15 @@ fn judge(
     };
     let ours = failed.failures.clone().unwrap_or_default();
     let theirs = at_base.failures.clone().unwrap_or_default();
+    if findings.exit.is_none() || base_exit.is_none() {
+        return Err(Findings {
+            why: format!(
+                "{}; it fails at the base {base} too, but a run with no exit code, such as one past its limit, cannot be told from another",
+                findings.why
+            ),
+            ..findings
+        });
+    }
     if run.failure_names().is_some() && !ours.is_empty() {
         let added: Vec<&str> = ours
             .iter()
@@ -178,23 +187,17 @@ fn judge(
             ..findings
         });
     }
-    match (findings.exit, base_exit) {
-        (Some(ours), Some(theirs)) if ours == theirs => Ok(red(Vec::new())),
-        (Some(_), Some(theirs)) => Err(Findings {
-            why: format!(
-                "{}; it fails at the base {base} too, but there with exit {theirs}",
-                findings.why
-            ),
-            ..findings
-        }),
-        _ => Err(Findings {
-            why: format!(
-                "{}; it fails at the base {base} too, but a run with no exit code, such as one past its limit, cannot be told from another",
-                findings.why
-            ),
-            ..findings
-        }),
+    if findings.exit == base_exit {
+        return Ok(red(Vec::new()));
     }
+    Err(Findings {
+        why: format!(
+            "{}; it fails at the base {base} too, but there with exit {}",
+            findings.why,
+            base_exit.unwrap_or_default()
+        ),
+        ..findings
+    })
 }
 
 #[cfg(test)]

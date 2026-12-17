@@ -563,7 +563,9 @@ impl Cx<'_> {
             url = opened.url,
             "pull_request.opened"
         );
-        self.say_red_at_base(workspace, &opened, &opened.head, checked.red_at_base())?;
+        if opened.redo.is_none() && opened.head == checked.commit() {
+            self.say_red_at_base(workspace, &opened, &opened.head, checked.red_at_base())?;
+        }
         let mut head = opened.head.clone();
         let mut merges = pull_request.merges;
         let mut fixes = 0;
@@ -732,7 +734,9 @@ impl Cx<'_> {
                 });
             }
             head = self.push_fix(workspace, &opened, checked.commit(), &mut findings)?;
-            self.say_red_at_base(workspace, &opened, &head, checked.red_at_base())?;
+            if head == checked.commit() {
+                self.say_red_at_base(workspace, &opened, &head, checked.red_at_base())?;
+            }
             ungated = (head != checked.commit()).then(|| head.clone());
             merges = pull_request.merges;
         }
