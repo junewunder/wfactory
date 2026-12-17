@@ -49,6 +49,14 @@ fn server(command: &[String]) -> String {
 }
 
 impl Worker for Codex {
+    fn accepts_legacy_step(&self, _command: Option<&[String]>, _finished: bool) -> bool {
+        false
+    }
+
+    fn assigns_native_id(&self) -> bool {
+        true
+    }
+
     fn provider(&self) -> &str {
         "codex"
     }

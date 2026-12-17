@@ -279,6 +279,20 @@ impl Cx<'_> {
         Ok(Some(begun))
     }
 
+    pub(crate) fn legacy_worker_finished(&self) -> Result<Option<bool>, Error> {
+        Ok(self
+            .store
+            .sql()?
+            .query_row(
+                "SELECT result IS NOT NULL FROM effect WHERE unit=?1 AND attempt=?2 AND seq=?3
+                AND kind IN ('session','review') AND session_start IS NULL
+                AND json_valid(input) AND json_type(input,'$.provider') IS NULL",
+                params![self.unit.id.0, self.attempt, self.next_seq],
+                |row| row.get(0),
+            )
+            .optional()?)
+    }
+
     pub(crate) fn next_step_is(
         &self,
         kind: &str,

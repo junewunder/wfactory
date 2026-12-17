@@ -63,6 +63,7 @@ pub struct LoggedCall {
 
 #[derive(Debug, Clone, Default)]
 pub struct Sources {
+    pub providers: HashMap<SessionKey, String>,
     pub calls: Vec<LoggedCall>,
     pub kinds: HashMap<i64, String>,
     pub workspaces: HashMap<SessionKey, PathBuf>,
@@ -99,6 +100,8 @@ pub struct Recurring {
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct KindReport {
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub calls_by_provider: BTreeMap<String, usize>,
     pub kind: String,
     pub step: Step,
     pub sessions: usize,
@@ -362,7 +365,14 @@ fn kind_report(
         })
         .collect();
     by_tool.sort_by(|a, b| b.calls.cmp(&a.calls).then(a.tool.cmp(&b.tool)));
+    let mut calls_by_provider = BTreeMap::new();
+    for (session, calls) in sessions {
+        if let Some(provider) = sources.providers.get(&session.key) {
+            *calls_by_provider.entry(provider.clone()).or_default() += calls.len();
+        }
+    }
     KindReport {
+        calls_by_provider,
         kind,
         step,
         sessions: sessions.len(),
@@ -430,6 +440,7 @@ pub fn load(
     };
     let mut calls: Vec<LoggedCall> = Vec::new();
     let mut workspaces: HashMap<SessionKey, PathBuf> = HashMap::new();
+    let mut providers = HashMap::new();
     let mut submit_commands = HashMap::new();
     for step in [Step::Session, Step::Review] {
         calls.extend(
@@ -450,6 +461,10 @@ pub fn load(
             let Some(session) = session_of(&row.fields) else {
                 continue;
             };
+            let provider = text(&row.fields, "provider");
+            if !provider.is_empty() {
+                providers.insert(session, provider);
+            }
             let workspace = text(&row.fields, "workspace");
             if !workspace.is_empty() {
                 workspaces.insert(session, PathBuf::from(workspace));
@@ -479,6 +494,7 @@ pub fn load(
         HashMap::new()
     };
     Ok(Sources {
+        providers,
         calls,
         kinds,
         workspaces,
@@ -572,6 +588,15 @@ impl KindReport {
             number(self.calls_per_session.median),
             number(self.calls_per_session.p90)
         )];
+        if !self.calls_by_provider.is_empty() {
+            sections.push(
+                self.calls_by_provider
+                    .iter()
+                    .map(|(provider, n)| format!("{provider} {n} calls"))
+                    .collect::<Vec<_>>()
+                    .join(", "),
+            );
+        }
         if let Some(before) = &self.before_first_edit {
             sections.push(format!(
                 "calls before the first edit: median {} ({} of the session), p90 {} ({}); sessions without an edit: {}",

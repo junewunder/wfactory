@@ -495,6 +495,13 @@ pub fn log_session_ended(ended: &SessionEnded<'_>) {
 }
 
 pub trait Worker {
+    fn accepts_legacy_step(&self, command: Option<&[String]>, finished: bool) -> bool {
+        finished && !command.is_some_and(crate::claude::legacy_claude_command)
+    }
+    fn assigns_native_id(&self) -> bool {
+        false
+    }
+
     fn validate(&self, _env: &SessionEnv) -> Result<(), String> {
         Ok(())
     }
@@ -654,6 +661,21 @@ impl Ask {
 }
 
 impl<'a> Cx<'a> {
+    pub(crate) fn selected<T>(
+        &mut self,
+        input: T,
+        worker: &dyn Worker,
+    ) -> Result<Selected<T>, Stop> {
+        let mut selected = Selected::new(input, worker);
+        if let Some(finished) = self.legacy_worker_finished()? {
+            let job = self.found_by_tag(self.next_seq)?;
+            let command = job.as_ref().map(|job| job.spec.command.as_slice());
+            selected.provider = (!worker.accepts_legacy_step(command, finished))
+                .then(|| worker.provider().to_owned());
+        }
+        Ok(selected)
+    }
+
     pub(crate) fn resolve(&self, choice: &WorkerChoice) -> Result<&'a dyn Worker, Error> {
         let Some(name) = &choice.name else {
             return Ok(self.worker);
@@ -670,7 +692,7 @@ impl<'a> Cx<'a> {
         } else {
             self.resolve(&choice)?
         };
-        let mut selected = Selected::new(ask.clone(), worker);
+        let mut selected = self.selected(ask.clone(), worker)?;
         if self.taken_by.is_some() {
             selected.provider = None;
         }
@@ -824,7 +846,7 @@ impl<'a> Cx<'a> {
     ) -> Result<Worked, Stop> {
         let worker = ask.worker;
         let found = self.found_by_tag(in_flight.seq)?;
-        let session = self.pinned_start(dir, ask, in_flight.effect, found.is_some())?;
+        let pinned = self.pinned_start(dir, ask, in_flight.effect, found.is_some())?;
         let resumed = found.is_some();
         let job = match found {
             Some(job) => job,
@@ -841,7 +863,9 @@ impl<'a> Cx<'a> {
                     workspace: dir.to_path_buf(),
                     tools_command,
                     choice: ask.choice.clone(),
-                    session: session.clone(),
+                    session: pinned.clone().ok_or_else(|| {
+                        Error::Worker("pin the session before launching a new worker".into())
+                    })?,
                 };
                 worker.validate(&env).map_err(Error::Worker)?;
                 let command = worker.command(&prompt, &env);
@@ -905,6 +929,19 @@ impl<'a> Cx<'a> {
         let mut transcript = worker.read(&waited.job.spec.output);
         transcript.worker = ask.choice.name.clone();
         transcript.provider = worker.provider().to_owned();
+        let session = pinned.unwrap_or_else(|| {
+            if let Some(earlier) = ask.continues
+                && worker.provider() == "claude"
+                && transcript.native_id.as_deref() == Some(earlier.id())
+            {
+                return SessionStart::Continues {
+                    id: earlier.id().to_owned(),
+                };
+            }
+            SessionStart::Fresh {
+                id: fresh_session_id(self.store.id(), in_flight.effect),
+            }
+        });
         let session = Self::conversation(dir, ask, &session, &transcript);
         let now = self.clock.now();
         let ended_at = waited.job.ended_at.unwrap_or(now).min(now);
@@ -971,7 +1008,7 @@ impl<'a> Cx<'a> {
         ask: &WorkerAsk<'_>,
         effect: i64,
         launched: bool,
-    ) -> Result<SessionStart, Stop> {
+    ) -> Result<Option<SessionStart>, Stop> {
         let pinned: Option<String> = self
             .store
             .sql()?
@@ -983,9 +1020,7 @@ impl<'a> Cx<'a> {
             .map_err(Error::from)?;
         let session = match pinned {
             Some(start) => serde_json::from_str(&start).map_err(Error::from)?,
-            None if launched => SessionStart::Fresh {
-                id: fresh_session_id(self.store.id(), effect),
-            },
+            None if launched => return Ok(None),
             None => {
                 let start = self.session_start(dir, ask, effect);
                 let change = self.store.change().map_err(Error::from)?;
@@ -1006,7 +1041,7 @@ impl<'a> Cx<'a> {
                 start
             }
         };
-        Ok(session)
+        Ok(Some(session))
     }
 
     fn conversation(
@@ -1025,7 +1060,7 @@ impl<'a> Cx<'a> {
         .to_owned();
         let native = transcript.native_id.clone().or_else(|| match session {
             SessionStart::Continues { id } => Some(id.clone()),
-            SessionStart::Fresh { id } if worker.provider() == "claude" => Some(id.clone()),
+            SessionStart::Fresh { id } if !worker.assigns_native_id() => Some(id.clone()),
             _ => None,
         });
         let owner =

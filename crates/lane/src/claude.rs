@@ -96,7 +96,20 @@ impl ClaudeCode {
     }
 }
 
+pub(crate) fn legacy_claude_command(command: &[String]) -> bool {
+    command
+        .get(..3)
+        .is_some_and(|args| args == ["claude", "-p", "--model"])
+        && command
+            .get(4..6)
+            .is_some_and(|flags| flags == ["--output-format", "stream-json"])
+}
+
 impl Worker for ClaudeCode {
+    fn accepts_legacy_step(&self, command: Option<&[String]>, _finished: bool) -> bool {
+        command.is_none_or(legacy_claude_command)
+    }
+
     fn plan(&self) -> Option<crate::Plan> {
         Some(crate::Plan::Claude)
     }
@@ -330,6 +343,11 @@ pub fn parse_stream_json(text: &str) -> Transcript {
         let Ok(value) = serde_json::from_str::<Value>(line) else {
             continue;
         };
+        if ((value["type"] == "system" && value["subtype"] == "init") || value["type"] == "result")
+            && let Some(id) = value["session_id"].as_str()
+        {
+            transcript.native_id = Some(id.to_owned());
+        }
         transcript.rate_limits.update(rate_limits_of(&value));
         if let Some(words) = limit_ended_by(&value) {
             transcript.limit_ended = Some(words);

@@ -705,3 +705,72 @@ fn switching_worker_keeps_the_tree_but_never_resumes_the_other_conversation() {
     ));
     assert_eq!(h.os.starts().len(), 3);
 }
+
+#[test]
+fn a_late_thread_id_after_a_crash_beats_a_newer_thread_in_the_same_checkout() {
+    let h = Harness::new();
+    let claim = h.claim("late id");
+    let mut store = h.store();
+    let mut setup = h.setup(&mut store, &h.worker);
+    register_codex(&h, &mut setup);
+    let mut first = ask("first");
+    first.worker = Some(WorkerChoice::named("editor"));
+    let mut cx = Cx::new(&mut setup, &claim);
+    let tree = cx.workspace().unwrap();
+    h.plan(SessionPlan {
+        output: Some(String::new()),
+        then: vec![os::Observed::Running {
+            pid: 5,
+            memory_in_use: None,
+        }],
+        ..SessionPlan::done("first")
+    });
+    h.clock
+        .on_sleep(|_| panic!("lane stopped before thread.started"));
+    assert!(catch_unwind(AssertUnwindSafe(|| cx.session(&tree, &first))).is_err());
+    h.clock.clear_on_sleep();
+    let job = &starts_of(&h, "codex")[0];
+    let started =
+        |id: &str| serde_json::json!({"type":"thread.started","thread_id":id}).to_string();
+    std::fs::write(&job.output, started(NATIVE)).unwrap();
+    h.os.set(&job.name, support::exited(0));
+    let mut cx = Cx::new(&mut setup, &claim);
+    let tree = cx.workspace().unwrap();
+    let original = cx
+        .session(&tree, &first)
+        .unwrap()
+        .session()
+        .unwrap()
+        .clone();
+    let other = "00000000-0000-7000-8000-000000000004";
+    let history = h.dir.path().join("sessions/2026/01/01");
+    std::fs::create_dir_all(&history).unwrap();
+    for id in [NATIVE, other] {
+        std::fs::write(
+            history.join(format!("rollout-{id}.jsonl")),
+            serde_json::json!({"type":"session_meta","payload":{"id":id,"cwd":tree.path}})
+                .to_string(),
+        )
+        .unwrap();
+    }
+    h.plan(SessionPlan {
+        output: Some(started(other)),
+        ..SessionPlan::done("second")
+    });
+    let second = cx
+        .session(&tree, &first)
+        .unwrap()
+        .session()
+        .unwrap()
+        .clone();
+    assert_ne!(second.id(), original.id());
+    for session in [original, second] {
+        h.plan(SessionPlan::done("fix"));
+        cx.session(&tree, &fix_after_review(FINDINGS, session))
+            .unwrap();
+    }
+    let starts = starts_of(&h, "codex");
+    assert_eq!(starts.len(), 4);
+    assert_eq!(arg_after(&starts[2], "resume"), Some(NATIVE));
+    assert_eq!(arg_after(&starts[3], "resume"), Some(other));
+}

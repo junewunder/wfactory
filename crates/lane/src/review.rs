@@ -133,7 +133,7 @@ impl Cx<'_> {
             commit: candidate.commit().to_owned(),
         };
         let worker = self.resolve(&step.choice())?;
-        let selected = crate::session::Selected::new(step, worker);
+        let selected = self.selected(step, worker)?;
         let record: ReviewRecord = self.step("review", &selected, |cx, in_flight| {
             cx.run_review(workspace, &selected.input, worker, in_flight)
         })?;

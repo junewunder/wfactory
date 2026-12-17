@@ -537,14 +537,18 @@ impl Factory {
                     .plan()
                     .into_iter()
                     .chain(self.named_workers.values().filter_map(|w| w.plan()));
-                let first = plans.next().unwrap_or(lane::Plan::Claude);
+                let first = plans.next();
                 let now = clock();
                 let show = |plan: lane::Plan| {
-                    crate::usage::shown(plan, &plan.file(&file), self.pause_below, now)
+                    crate::usage::shown(Some(plan), &plan.file(&file), self.pause_below, now)
                 };
-                let mut usage = show(first);
+                let mut usage = first
+                    .map(show)
+                    .unwrap_or_else(|| crate::usage::shown(None, &file, self.pause_below, now));
                 for plan in plans {
-                    if plan != first && !usage.other_plans.iter().any(|p| p.provider == plan) {
+                    if Some(plan) != first
+                        && !usage.other_plans.iter().any(|p| p.provider == Some(plan))
+                    {
                         usage.other_plans.push(show(plan));
                     }
                 }

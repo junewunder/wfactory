@@ -8,6 +8,10 @@ pub struct Script {
 }
 
 impl Worker for Script {
+    fn accepts_legacy_step(&self, command: Option<&[String]>, finished: bool) -> bool {
+        command.map_or(finished, |command| self.command == command)
+    }
+
     fn command(&self, _prompt: &str, _env: &SessionEnv) -> Vec<String> {
         self.command.clone()
     }

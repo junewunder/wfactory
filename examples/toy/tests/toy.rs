@@ -1029,11 +1029,24 @@ fn usage_shows_the_machines_reading_and_that_lanes_are_paused_for_it() {
         .to_string(),
     )
     .unwrap();
-    let shown = toy.json(&["usage"]);
+    let script = toy.json(&["usage"]);
+    assert_eq!(script["paused"], Value::Null);
+    assert_eq!(script["provider"], Value::Null);
+    let output = toy
+        .toy(&["--json", "usage"])
+        .env_remove("TOY_WORKER")
+        .output()
+        .unwrap();
+    let shown: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(shown["provider"], "claude");
     assert_eq!(shown["windows"][0]["window"], "five_hour");
     assert_eq!(shown["windows"][0]["used_percent"], 95);
     assert_eq!(shown["paused"]["until"], reset);
-    let human = toy.toy(&["usage"]).output().unwrap();
+    let human = toy
+        .toy(&["usage"])
+        .env_remove("TOY_WORKER")
+        .output()
+        .unwrap();
     let human = String::from_utf8(human.stdout).unwrap();
     assert!(human.contains("5-hour window: 95% used"), "{human}");
     assert!(human.contains("lanes are paused until"), "{human}");
@@ -1498,11 +1511,13 @@ fn mixed_case() -> Toy {
 #[test]
 #[ignore = "uses authenticated Codex and Claude CLIs"]
 fn live_mixed_review() {
+    let fixer = std::env::var("TOY_FIX_WITH").unwrap_or_else(|_| "codex".into());
+    assert!(matches!(fixer.as_str(), "codex" | "claude"));
     let toy = mixed_case();
     let output = toy
         .toy(&["lane", "--name", "mixed", "--once"])
         .env_remove("TOY_WORKER")
-        .env_remove("TOY_FIX_WITH")
+        .env("TOY_FIX_WITH", &fixer)
         .env(
             "TOY_CODEX_MODEL",
             std::env::var("TOY_CODEX_MODEL").expect("set TOY_CODEX_MODEL to a model on your plan"),
@@ -1519,8 +1534,8 @@ fn live_mixed_review() {
     let sessions = toy.logged("session.ended");
     assert_eq!(sessions.len(), 2);
     assert_eq!(
-        sessions[0]["fields"]["session"],
-        sessions[1]["fields"]["session"]
+        sessions[0]["fields"]["session"] == sessions[1]["fields"]["session"],
+        fixer == "codex"
     );
     assert_eq!(toy.logged("review.ended").len(), 2);
     toy.run_until_empty(&["lander", "--once"]);
@@ -1573,7 +1588,33 @@ else
   [[ $name = codex && "$*" != *"resume "* ]]
   printf 'def clamp(value, low, high):\n    return 0 if value == 0 else max(low, min(high, value))\n' >src/toy/clamp.py
 fi
-eval "$WF_SUBMIT --outcome done --report 'implemented'"
+if [[ $name = codex ]]; then
+  python3 - "$@" <<'PYTHON'
+import json,os,subprocess,sys
+config=next(arg for arg in sys.argv if arg.startswith('mcp_servers='))
+assert config.startswith('mcp_servers={wf={command=') and 'required=true' in config
+decode=json.JSONDecoder().raw_decode
+program=decode(config.split('command=',1)[1])[0]
+args=decode(config.split('args=',1)[1])[0]
+keys=decode(config.split('env_vars=',1)[1])[0]
+assert set(keys)=={'WF_STATE_DIR','WF_UNIT','WF_ATTEMPT','WF_EFFECT'}
+env={k:os.environ[k] for k in keys+['PATH','HOME']}
+with subprocess.Popen([program,*args],env=env,stdin=subprocess.PIPE,stdout=subprocess.PIPE,text=True) as server:
+    def request(i,method,**params):
+        print(json.dumps(dict(jsonrpc='2.0',id=i,method=method,params=params)),file=server.stdin,flush=True)
+        result=json.loads(server.stdout.readline())['result']
+        assert not result.get('isError'),result
+        return result
+    request(1,'initialize',protocolVersion='2025-03-26')
+    assert 'clamp' in str(request(2,'tools/call',name='read_inputs',arguments={}))
+    request(3,'tools/call',name='run_check',arguments={'check':'tests'})
+    request(4,'tools/call',name='submit',arguments={'outcome':'done','report':'implemented'})
+    server.stdin.close()
+PYTHON
+else
+  echo '{"type":"assistant","message":{"content":[{"type":"tool_use","name":"Edit","input":{}}]}}'
+  eval "$WF_SUBMIT --outcome done --report 'implemented'"
+fi
 "#,
             ).unwrap();
         }
@@ -1605,6 +1646,24 @@ eval "$WF_SUBMIT --outcome done --report 'implemented'"
             4
         );
         assert_eq!(toy.units()[0]["state"], "ready_to_land", "{output:?}");
+        let state = rusqlite::Connection::open(toy.repo.join(".wf/state.db")).unwrap();
+        let commits: Vec<String> = state
+            .prepare(
+                "SELECT coalesce(result ->> '$.commit', input ->> '$.commit') FROM effect
+             WHERE kind IN ('session','review') OR (kind='check' AND result ->> '$.check'='tests'
+             AND result ->> '$.verdict'='pass') ORDER BY seq",
+            )
+            .unwrap()
+            .query_map([], |row| row.get(0))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap();
+        assert_eq!(commits.len(), 6);
+        assert_ne!(commits[0], commits[3]);
+        for round in commits.as_chunks::<3>().0 {
+            assert_eq!(round[0], round[1], "check the commit the editor submitted");
+            assert_eq!(round[1], round[2], "review the commit that passed checks");
+        }
         let sessions = toy.logged("session.ended");
         assert_eq!(sessions.len(), 2);
         assert_eq!(
@@ -1612,10 +1671,21 @@ eval "$WF_SUBMIT --outcome done --report 'implemented'"
             fixer == "codex"
         );
         assert_eq!(toy.logged("review.tool").len(), 2);
+        assert_eq!(toy.logged("session.tool").len(), 2);
+        let report = toy.json(&["report", "tools"]);
+        let sessions = report["kinds"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|r| r["step"] == "session")
+            .unwrap();
         assert_eq!(
-            toy.logged("session.tool").len(),
+            sessions["calls_by_provider"]["codex"],
             if fixer == "codex" { 2 } else { 1 }
         );
+        if fixer == "claude" {
+            assert_eq!(sessions["calls_by_provider"]["claude"], 1);
+        }
         toy.run_until_empty(&["lander", "--once"]);
         assert_eq!(toy.units()[0]["state"], "done");
         assert_eq!(
