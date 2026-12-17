@@ -18,6 +18,7 @@ pub const PR_PROBE: &str = "pr";
 pub const OWNER_PR_PROBE: &str = "owner-pr";
 pub const DEFAULT_GH_LIMIT: Duration = Duration::from_secs(60);
 pub const PUSH_ROUNDS: u32 = 3;
+pub const UNDECIDED_MERGE_TRIES: u32 = 3;
 pub const LOG_TAIL_CHARS: usize = 8 * 1024;
 pub const PR_FIELDS: &str =
     "number,url,state,mergeCommit,headRefOid,mergeable,statusCheckRollup,reviews,comments";
@@ -472,6 +473,8 @@ enum MergeEnded {
     Merged { commit: String },
     Moved { head: String },
     Queued,
+    Conflicts,
+    Undecided { why: String },
     Refused { why: String },
 }
 
@@ -507,6 +510,8 @@ enum Pushed {
     Conflicts { ours: String },
 }
 
+const MERGE_COMMIT_CANNOT_BE_MADE: &str = "the merge commit cannot be cleanly created";
+const BASE_BRANCH_WAS_MODIFIED: &str = "Base branch was modified";
 pub const FIX_HEADING: &str = "## What the pull request needs";
 pub const CONFLICT_FINDINGS: &str = "The pull request's branch conflicts with the branch it lands on. The harness started merging that branch in, and these files hold conflict markers: resolve each one, keeping what both sides meant.";
 pub const PUSH_CONFLICT_FINDINGS: &str = "While the last fix was made, commits were pushed to the pull request's branch that conflict with it. The work tree now holds the branch as pushed; make the fix again on top of it. The fix that conflicted is commit";
@@ -546,6 +551,7 @@ impl Cx<'_> {
         let mut head = opened.head.clone();
         let mut merges = pull_request.merges;
         let mut fixes = 0;
+        let mut undecided = 0;
         let mut findings: Option<String> = opened
             .redo
             .as_ref()
@@ -586,6 +592,19 @@ impl Cx<'_> {
                             }
                             MergeEnded::Queued => {
                                 merges = Merges::Owner;
+                                continue;
+                            }
+                            MergeEnded::Conflicts => Fix::Said(PrSaid::Conflicts),
+                            MergeEnded::Undecided { why } => {
+                                undecided += 1;
+                                if undecided == UNDECIDED_MERGE_TRIES {
+                                    return Ok(Outcome::Cant {
+                                        why: format!(
+                                            "GitHub refused to merge pull request {} {undecided} times while it had not decided whether the pull request can merge: {why}",
+                                            opened.url
+                                        ),
+                                    });
+                                }
                                 continue;
                             }
                             MergeEnded::Refused { why } => {
@@ -1025,9 +1044,18 @@ impl Cx<'_> {
                     head: viewed.head_ref_oid,
                 });
             }
-            Ok(MergeEnded::Refused {
-                why: ran.stderr.trim().to_owned(),
-            })
+            if viewed.mergeable.eq_ignore_ascii_case("CONFLICTING")
+                || ran.stderr.contains(MERGE_COMMIT_CANNOT_BE_MADE)
+            {
+                return Ok(MergeEnded::Conflicts);
+            }
+            let why = ran.stderr.trim().to_owned();
+            if !viewed.mergeable.eq_ignore_ascii_case("MERGEABLE")
+                || why.contains(BASE_BRANCH_WAS_MODIFIED)
+            {
+                return Ok(MergeEnded::Undecided { why });
+            }
+            Ok(MergeEnded::Refused { why })
         })
     }
 

@@ -2,202 +2,218 @@
 
 Each entry is a choice and its reason, which nothing else in the repo records. An entry is added in the commit that first builds on it, and replaced when the choice changes. An entry earns its place when someone reading the code would undo the choice and no test would stop them, or when it fixes a word. How a thing works is not a reason: the code, its tests and `--help` say that.
 
-## From scratch, in Rust, in place of wfactory 1
+## Architecture and repository conventions
+
+### From scratch, in Rust, in place of wfactory 1
 
 Chosen by the owner. wfactory 1 stores about twelve facts in about eighty places, and most of its incidents are two copies of one fact disagreeing after a crash. Removing copies from that code is harder than writing the few machines again with one owner each. It was built beside wfactory 1, in `wf2/`, until the owner retired wfactory 1; then the workspace moved to the repo's root. wfactory 1 is kept at the tag `wfactory-1`, with the lessons this file cites by number in its `docs/lessons.md`.
 
-## One SQLite file holds the state
-
-Over JSON files on a git branch, lock files and marker files. A transaction writes a unit's state and its history together or not at all, so the crash windows between two writes are gone, and no lock file or merge driver is needed. The cost: the state is on one machine. A second machine will reach it through the process that owns the file, never by copying it.
-
-## Crate boundaries are the architecture
+### Crate boundaries are the architecture
 
 `machines` depends on nothing that does I/O, so a state machine cannot read a file or a clock. The compiler enforces the layering, so no reviewer has to.
 
-## Logging is `tracing`, stored in SQLite
-
-`tracing` over `log`, `slog` and `fastrace`: spans nest (lane, run, effect, tool call), so every line carries the ids of the work it belongs to without each call site passing them. The sink is our own layer writing to `log.db`. The one published SQLite sink is abandoned, and SQL can answer "what happened to unit 12" and join the log to the state. The log is a separate file from the state, so a log write never waits on a state transaction and the log can be deleted. The log is for reading. Nothing reads state back from it.
-
-## No comments in Rust code
+### No comments in Rust code
 
 After Lauren Tan's talk "All Code Is Slop (Except Mine)". A comment goes stale, nothing enforces it, and agents use comments to justify the quick fix. What a comment would say goes into a name, a type, a test or an error message, where it is checked. The reason behind a choice goes here.
 
-## Docs hold only what has no other source
+### Docs hold only what has no other source
 
 A doc that repeats the code is a second copy of a fact and drifts. This file holds reasons, because a reason has no other home. `AGENTS.md` holds the working rules that no check enforces yet. The README is the repo's front page, for someone who has not read the code. `docs/harness.md` is for an agent starting or working in a harness: the model in a page, what wf promises, the order to build in, and where an owner's session gets less than a lane's, none of which one file of code says.
 
-## A program is ordinary Rust, replayed from its journal
-
-Chosen by the owner over a program built as a data tree. Each step writes a row before it starts and its result when it ends. After a crash the program runs again from the top: a finished step returns its recorded result, a step in flight is picked up where it was. The cost: no checker can read a program's worst case off its structure, and a program must take the same steps in the same order on every replay. A step whose kind or input differs from the journal stops the run.
-
-## A lane stops only by being killed
-
-There is no graceful shutdown to get wrong. Sessions and checks are jobs of their own, so they keep running while the lane is down, and a lane that starts again replays its claim from the journal and picks them up. The recovery path is the ordinary path, run on every restart and by the crash tests at every step.
-
-## A factory is a crate
+### A factory is a crate
 
 Chosen by the owner. A factory is a small Rust program that names its kinds of unit and the function that works each, and builds its own command-line tool with every `wf` command in it. The compiler checks a factory's program, and the types carry the rule that only checked work can land. The cost: a Rust toolchain wherever a factory is built.
 
-## The harness never deletes work it has not committed
+## Storage and logging
 
-In GBAA's first batch two sessions handed back with the code written, and the next attempts started from nothing, because the harness removed their work trees. A session that ends any way but done has its tree committed to the unit's branch, as does a tree that tidy or a new attempt removes after its claim ended, once no job of that attempt runs in it. The next attempt starts from that branch when there is no earlier candidate, and `cx.previous_attempt` tells the program how the last one ended. The cost: the landed history keeps those commits.
+### One SQLite file holds the state
 
-## The log keeps what each session called, and a report ranks what recurs
+Over JSON files on a git branch, lock files and marker files. A transaction writes a unit's state and its history together or not at all, so the crash windows between two writes are gone, and no lock file or merge driver is needed. The cost: the state is on one machine. A second machine will reach it through the process that owns the file, never by copying it.
 
-In wfactory 1, about 700 session transcripts showed most calls finding out what is true: 54% were reads, 10% throwaway inline scripts, and a median 38% of a session's calls came before its first edit. A lookup that recurs is a missing tool or a missing input, so every tool call is logged with its session's job, a Bash command kept to 2000 characters so a script survives whole, and `report tools` groups calls by shape. It ranks by distinct sessions before calls, because one session looping inflates a count while many sessions needing the same thing is what a tool would save.
-
-## A claim ends only by a transition, and never while its lane is alive
-
-After a laptop's sleep was read as a dead lane: a claim was judged by its lease, though a lease cannot tell whether its holder lives. Now a claim is live exactly while its unit is `claimed` at that attempt, and only Expire ends it. Lanes and the lander send it once the lease lapsed and the holder's name lock is free or missing, as the kernel leaves it however a lane died; a suspended or stalled lane still holds it. The lease bounds how long a dead lane's claim waits for a restart. The cost: a hung lane keeps its units until the owner kills it, better than taking work from a lane that only slept.
-
-## An answer stays on its question and reaches only the units that need it
-
-wfactory 1 copied each answer into a store of decisions, with scopes, expiry and a pruning routine one factory ran 960 times. Here a program reads `cx.answers()`: the resolved questions its unit needs, read from the rows themselves, which never change once resolved, so a replay reads the same and no journal entry is needed. The cost: need rows are not frozen for an attempt, so a need changed between a crash and its replay changes what the replay hears; not so an answer `cx.wait_on` hands back, which is in its step's result. An answer that should bind all later work is put into the repo, as a check or a rule, by a unit.
-
-## A label is the one way to narrow what a lane takes
-
-wfactory 1 had groups for selection, host pins, capabilities and `--only`/`--units`, four mechanisms for one question: which units may this lane take. A lane's `--only` and `--not` answer it from a unit's labels, for claiming and resuming alike. A lane that finds only other labels queued says so, rather than reporting an empty queue, so its owner sees work waiting for a lane that does not run. A lane restarted with labels that no longer take a claim it holds hands it back before tidying: kept, it would stay claimed while the lane lives, since a live lane's claim never expires. A changed lane is not a failed attempt, so the unit is queued even on its last one.
-
-## Work with no session is a unit whose program runs commands
-
-wfactory 1 put builds, publishing and nightly scores in a CI subsystem with eight states of its own, under the rule "publishing is CI, not a unit", because publish units starved behind other units. Priority now answers the starving, so such work is an ordinary unit whose program runs commands as steps and finishes without landing. A command run this way gets the journal, memory admission and the log that a check already has, instead of a second set of states. Its result never becomes a `Checked`, so nothing a command did can land.
-
-## A factory's planner is plain code on two hooks, with no planner trait
-
-The owner's rule from before the rewrite: abstract the tracker once two real ones exist, not before. One factory's model of its work is a table of characters and moves, another's a list of functions with scores. `Factory::command` adds the factory's own subcommands beside the built-in ones, and `Factory::every` runs its code on a schedule, which reads the project's state and files units by key. A `Planner` trait waits until two planners show what they share.
-
-## Lanes pause on the 5-hour window only, from one reading per machine
-
-The plan belongs to the account, so every factory on a machine shares one file, where each window keeps its newest reading (an event can name one window only). A lane pauses before a claim until the reset when too little of the 5-hour window is left, reading again each minute so a fresher reading can end it early. The week does not pause lanes: wfactory 1 took out a weekly floor and then a pacing line (lessons 39 and 40) because the owner wanted the week spent. A window the plan refused pauses lanes until it resets, week included (every session would end at once); a limit no reading explains pauses them 30 minutes.
-
-## A unit of work has jobs; systemd's unit is a service
-
-Two layers, because one unit has many jobs, at once and one after another. "Unit", because "task" read as a second word for job, and it is wfactory 1's word for the same thing. Not "process" for the lower layer: that is the operating system's, and would meet real pids wherever a job is started or logged. Outside `crates/os`, systemd's unit is a service, so a bare "unit" always means work.
-
-## Work nests by child unit, never by helpers inside a session
-
-Chosen by the owner. A helper a session starts shares the session's tree and claim, and the harness sees neither it nor what it touched; in wfactory 1 such helpers, each rebuilding the same installed copy of what they were all changing, undid one another's work. A child is a unit like any other: its own tree, attempts, gate and landing, shown in the tracker and retried alone. A program files one with `cx.add_unit` and waits on it as on anything else.
-
-## Nothing cascades from a parent to its children
-
-Dropping work is the owner's call, unit by unit: a parent dropped by mistake must not take children an hour from landing with it. `tracker park` and `tracker drop` name the children left open instead.
-
-## A session that asks the owner ends, and its unit waits for the answer
-
-A session held open for a day would hold a lane all that time and lose its place when the machine restarted. So `ask_owner` files the question and answers at once; the session finishes what does not depend on the answer and submits `needs`, and the program waits on the question as on anything else. The next session starts from the same tree with the answer in its prompt. Its context starts cold; a later change that continues an earlier session can warm it. A program that returns `needs` without waiting leaves its unit stuck, as before, and answering the question names that unit to requeue.
-
-## A pull request's conflict is merged, not rebased
-
-The branch is shared with the owner, who may push to it. A rebase needs a force push that can drop their commit; merging the branch it lands on keeps every push a fast-forward, as a landing's is, and a squash merge flattens the history anyway. A merge that conflicts is left in the tree with its markers for a session to resolve.
-
-## An owner's session is told only what wf promises, from the binary
-
-The guidance comes in `instructions`, so it matches the installed version and nothing is generated into `AGENTS.md`, which people edit by hand. wf's lines say only what it promises: leave the lanes' work trees, the state directory and `refs/wf/` alone, start a heavy command as a job, and find the factory's commands under `--help`. One line is advice: a refusal while memory is free is a fault to fix then. The factory's `ground_rules` follow. Every session in the repo pays for them, so they stay few. No status and no open questions are pushed: an agent told of every open question brings each one up.
-
-## A GitHub issue is claimed by creating its branch, and the draft pull request is the sign
-
-Designed with the owner, after two machines worked one issue. The store's claim fences one machine's lanes only; GitHub has no lock, but it refuses the second of two pushes that create one branch. One call, `Issues::take_first`, looks for an open pull request that closes the issue (a lane skips it, an owner's session is refused with the pull request and its age), claims the unit with its fence row in one transaction, pushes the unit's branch create-only, and opens a draft pull request with `Closes OWNER/REPO#N`. A hand-run session reads that draft and opens one too, so each side sees the other. Lanes and sessions both go through the call, since the harness keeps the promise, not each program.
-
-## A run keeps the factory that ran `up`
-
-After a pull, even asking for status or opening an owner's session could rebuild the factory and move the next lane that restarted. A copy of the running image survives both a rebuild during `up` and deletion of the build directory. A session that outlives its lane can still call that copy to submit or start its tools. The job names the wf build that launched it because the step may have begun on an earlier one while waiting for room. The keeper service still needs its copy after `down` for the next login.
-
-## A wf build with a migration cannot be taken back
-
-The older wf build refuses the store a newer one migrated. A wf build without one can be: its processes see the version they understand. The first wf build with the store's gate has none in the processes it replaces, so that once the lanes are stopped by hand before the install. An old process's log lines after the log's own schema moved are dropped, as any failed log write is.
-
-## wf's messages call the binary a wf build, and a kept build is the only build they name
-
-Since steps named the binary that began them and lanes began keeping builds, "build" meant both in what wf says to a person: "another build" could be the binary or a kept output. Chosen by the owner: the kept build keeps the plain word, because a factory's author declares and names it, and the binary is always "wf build" in status, `up`, the keeper's reasons, tool answers, hand-backs and errors. A message about a kept build names it, "the build out", so neither reading is left to guess. Identifiers, columns and log event names keep `build` for both.
-
-## A running job holds what it has shown, and all running jobs share one margin
-
-A declared need says little: in one factory's store most jobs declared a copied 2 GB, the mean peak was 0.07 GB, and a need lowered by hand to end a wait fell below the peak. So a job that has shown its size is counted at it, either side of its declaration. Half again over every job's peak at once kept a fan-out waiting on a mostly idle machine, though a job outgrew its earlier peak by half in 14 of 1,819 runs, so the room keeps one margin. Given up: two settled jobs outgrowing what they have shown at once, by more than that margin, find the reserve. `OOMScoreAdjust=500` makes a job, which can run again, die first.
-
-## wf owns the wait for room, and logs it when it begins, on a slow beat and when it ends
-
-`job start` refused and exited, so one factory wrote a shell loop around it that asked every 15 seconds with a default need of its own. With every refusal logged, each ask of that loop, a lane or a session's tool wrote a row: five commands waiting 33 minutes wrote 621, a third of that store's log meanwhile, where 20 say as much. So every caller steps one wait, which says why when it begins and when what it lacks changes, beats every ten minutes, and says how it ended. Given up: a waiter killed outright writes no ending, so `job room` drops it by its process.
-
-## A read of systemd is logged when it fails, is slow or changes, and following counts the rest
-
-In one factory's 94 hours, 39,581 of 64,641 rows were reads that succeeded, 33,302 of them followers asking after one job; none failed or was slow. Replayed, this rule leaves at most 8,259 of them, the log halves, and a night's wait for room writes its 49 wait rows, not about 1,900. A stalled service manager still shows a read over a second with how long it took, a read with no answer as a warning with why, `job.unknown`, and each followed job's and wait's read count and slowest read. Given up: a stall under a second, and the count of a follower that dies, or reads nothing more, before it sees its job end.
-
-## A followed job keeps the most memory it used each minute
-
-The store kept only each job's final peak, so whether a fan-out's jobs peak together could not be replayed. The read that follows a job now asks for `MemoryCurrent` too and keeps each minute's most. A job nothing follows keeps nothing. Admission is unchanged until a replayed fan-out calls for a change.
-
-## A running job holds what its command's earlier runs used from its minute on
-
-A landing check peaked at 2.8 GiB building, then tested at about 100 MiB for 40 minutes. Held at its command's earlier peak, three such checks held 10.8 GiB while using 0.3 GiB, and builds waited beside 17 GiB available. So past the settle time a job is held at the most its command's last five followed runs used from the same minute on, or at its use now if more. A past peak, its own or theirs, is dropped once that phase is over, unless it outgrew every earlier run. With no run followed from launch to end, it holds its own peak. Given up: a run peaking later than any earlier one, beyond the margin, finds the reserve.
-
-## A unit whose last attempt left a job running waits for it, never handed back or escalated
-
-A job that will not stop may still write in its attempt's work tree, so the next attempt cannot commit that tree or take its branch, and tidy cannot remove it, clean or not. Claiming at once and handing the unit back would spin, each round waiting out the stop timeout; escalating would ask the owner about something that ends on its own, since every job ends at its limit at the latest. So the unit stays queued, is not claimable while the job runs, and says which job it waits for.
-
-## The session's name lock is the right to its owner jobs
-
-A server cannot tell a dead session from a quiet one, and a `claude -p` inside a thread has the thread's ids, so only the lock says whose jobs are whose: one server per session holds it, the thread's server takes it at start and keeps it, and a `claude -p` beside it is refused. The holder takes over the session's live jobs; a server without it reaches only its own. The cost: the lock is taken only at start, so a `claude -p` whose server starts between the thread's server ending and its replacement starting holds the thread's jobs, and stops them when it ends.
-
-## The cache is a crate of its own, below the lanes
-
-Its first user is a compiler driver built on a nightly toolchain, which calls it once per crate and cannot take in the lanes, sessions or CLI. So `cache` depends on the store and the machines only, and the lanes make every change to an entry through it: one store and one way in, whether a lane builds the key or a factory's code writes it.
-
-## A process holds the key it writes by a lock; a step by its row
-
-A step's job outlives its lane, so a step builder is judged by its job and its unit's claim. A process writer holds a writing lock of its key, apart from the lock readers take, while it writes, and the kernel frees a lock however a process ends, so the next writer takes the key at once: no lease and no "may it come back". One function judges either for a waiting lane. A key's scratch folder outlives its writer and is no state: it goes to the next writer of the key, and tidy removes it once nobody holds the key and nothing was written there for as long as an unused entry is kept.
-
-## The cache promises only what was declared, so it is a hook and never a default
-
-wf makes a key from the inputs a factory's code declares and refuses one handed in, so an entry is what one writer committed on inputs that had exactly that content. It cannot know what else the code read: only a fenced check or build, which wf starts itself, promises that. A finished key is taken only to wait for and copy an entry, which trusts nothing the caller says.
-
-## A cache entry may hold what an earlier writer of its key left
-
-Chosen by the owner. A walk killed at its time limit should lose only the group it was in, so a key's scratch folder goes to the next writer of the key, and the entry it commits is what was there when a writer finished. This loosens #191's "what one finished run wrote"; the factory writes each finished piece by rename so a kill leaves it whole or absent.
-
-## A key hashes a file's content and whether it may run, not its path or other mode bits
-
-The same crate source unpacked at another path is the same input, and a umask differs between checkouts. Git records only whether a file may run, and so does the key.
-
-## status reads who holds a key from the kernel and takes no lock
-
-A process writing a key holds a lock file, and a process waiting on it either blocks on that lock or, while a lane's step writes the key, holds the key's waiting lock between polls, so `/proc/locks` names them all. Trying the lock instead would take it for a moment and could keep a writer out. A lock is matched by inode and the file being open in that process, because btrfs gives `stat` a device `/proc/locks` does not print. A writer's job is the systemd service in its cgroup. A lane polls, so it records its wait as a row.
-
-## The folder a hit is copied to is the cache's
-
-A factory copies an entry back to the folder its step writes, which still holds the last run's files. Left there, a file the new run no longer writes would be committed with the new entry, or read beside a copy as if it were part of it. So `copy_to` and `get_or_build` lock the folder, empty it first and mark it, and refuse one that holds files but no `.wf-cache-entry`.
-
-## A writer waiting on a busy SQLite database retries every millisecond for 30 s
+### A writer waiting on a busy SQLite database retries every millisecond for 30 s
 
 SQLite's own busy handler backs off to sleeping 100 ms between tries, so when many processes take turns writing, a waiter wakes after the lock was taken again and can wait past any timeout: at a fleet's restart lanes and a lander ended with "database is locked" after 5 s. Retrying every millisecond gives a waiter the gaps between turns; sixteen writers back to back each got a turn within two seconds. Clippy refuses `busy_timeout`. With that, `up` does not stagger restarts.
 
-## An attempt the store ended is not counted
+### An attempt the store ended is not counted
 
 A release whose error is the store's lock (busy or locked) says nothing about the work, so, like a hand-back for another build's journal, it does not count toward a unit's attempts. A full disk or a missing file still counts, so a fault that lasts makes the unit stuck rather than loop.
 
-## A session begun by another build keeps the input it began with
+### Logging is `tracing`, stored in SQLite
+
+`tracing` over `log`, `slog` and `fastrace`: spans nest (lane, run, effect, tool call), so every line carries the ids of the work it belongs to without each call site passing them. The sink is our own layer writing to `log.db`. The one published SQLite sink is abandoned, and SQL can answer "what happened to unit 12" and join the log to the state. The log is a separate file from the state, so a log write never waits on a state transaction and the log can be deleted. The log is for reading. Nothing reads state back from it.
+
+### The log keeps what each session called, and a report ranks what recurs
+
+Across 252 Rust threads, 222 both searched for declarations and read line ranges. That tells us how agents explore unfamiliar code. It gives us no reason to expect a wrapper around grep to help. An issue discussion and the memory other builds need are different. The factory knows the assignment and shares a scheduler across sessions, so it can spare agents those lookups. We rank by distinct sessions first because a loop in one session can dominate raw call counts. Judge a change by the work the next session can skip.
+
+## Programs, units and claims
+
+### A program is ordinary Rust, replayed from its journal
+
+Chosen by the owner over a program built as a data tree. Each step writes a row before it starts and its result when it ends. After a crash the program runs again from the top: a finished step returns its recorded result, a step in flight is picked up where it was. The cost: no checker can read a program's worst case off its structure, and a program must take the same steps in the same order on every replay. A step whose kind or input differs from the journal stops the run.
+
+### Work with no session is a unit whose program runs commands
+
+wfactory 1 put builds, publishing and nightly scores in a CI subsystem with eight states of its own, under the rule "publishing is CI, not a unit", because publish units starved behind other units. Priority now answers the starving, so such work is an ordinary unit whose program runs commands as steps and finishes without landing. A command run this way gets the journal, memory admission and the log that a check already has, instead of a second set of states. Its result never becomes a `Checked`, so nothing a command did can land.
+
+### A factory's planner is plain code on two hooks, with no planner trait
+
+The owner's rule from before the rewrite: abstract the tracker once two real ones exist, not before. One factory's model of its work is a table of characters and moves, another's a list of functions with scores. `Factory::command` adds the factory's own subcommands beside the built-in ones, and `Factory::every` runs its code on a schedule, which reads the project's state and files units by key. A `Planner` trait waits until two planners show what they share.
+
+### Work nests by child unit, never by helpers inside a session
+
+Chosen by the owner. A helper a session starts shares the session's tree and claim, and the harness sees neither it nor what it touched; in wfactory 1 such helpers, each rebuilding the same installed copy of what they were all changing, undid one another's work. A child is a unit like any other: its own tree, attempts, gate and landing, shown in the tracker and retried alone. A program files one with `cx.add_unit` and waits on it as on anything else.
+
+### Nothing cascades from a parent to its children
+
+Dropping work is the owner's call, unit by unit: a parent dropped by mistake must not take children an hour from landing with it. `tracker park` and `tracker drop` name the children left open instead.
+
+### A lane stops only by being killed
+
+There is no graceful shutdown to get wrong. Sessions and checks are jobs of their own, so they keep running while the lane is down, and a lane that starts again replays its claim from the journal and picks them up. The recovery path is the ordinary path, run on every restart and by the crash tests at every step.
+
+### A claim ends only by a transition, and never while its lane is alive
+
+After a laptop's sleep was read as a dead lane: a claim was judged by its lease, though a lease cannot tell whether its holder lives. Now a claim is live exactly while its unit is `claimed` at that attempt, and only Expire ends it. Lanes and the lander send it once the lease lapsed and the holder's name lock is free or missing, as the kernel leaves it however a lane died; a suspended or stalled lane still holds it. The lease bounds how long a dead lane's claim waits for a restart. The cost: a hung lane keeps its units until the owner kills it, better than taking work from a lane that only slept.
+
+### A label is the one way to narrow what a lane takes
+
+wfactory 1 had groups for selection, host pins, capabilities and `--only`/`--units`, four mechanisms for one question: which units may this lane take. A lane's `--only` and `--not` answer it from a unit's labels, for claiming and resuming alike. A lane that finds only other labels queued says so, rather than reporting an empty queue, so its owner sees work waiting for a lane that does not run. A lane restarted with labels that no longer take a claim it holds hands it back before tidying: kept, it would stay claimed while the lane lives, since a live lane's claim never expires. A changed lane is not a failed attempt, so the unit is queued even on its last one.
+
+### The harness never deletes work it has not committed
+
+In GBAA's first batch two sessions handed back with the code written, and the next attempts started from nothing, because the harness removed their work trees. A session that ends any way but done has its tree committed to the unit's branch, as does a tree that tidy or a new attempt removes after its claim ended, once no job of that attempt runs in it. The next attempt starts from that branch when there is no earlier candidate, and `cx.previous_attempt` tells the program how the last one ended. The cost: the landed history keeps those commits.
+
+## Sessions and owner questions
+
+### An owner's session is told only what wf promises, from the binary
+
+The guidance comes in `instructions`, so it matches the installed version and nothing is generated into `AGENTS.md`, which people edit by hand. wf's lines say only what it promises: leave the lanes' work trees, the state directory and `refs/wf/` alone, start a heavy command as a job, and find the factory's commands under `--help`. One line is advice: a refusal while memory is free is a fault to fix then. The factory's `ground_rules` follow. Every session in the repo pays for them, so they stay few. No status and no open questions are pushed: an agent told of every open question brings each one up.
+
+### An answer stays on its question and reaches only the units that need it
+
+wfactory 1 copied each answer into a store of decisions, with scopes, expiry and a pruning routine one factory ran 960 times. Here a program reads `cx.answers()`: the resolved questions its unit needs, read from the rows themselves, which never change once resolved, so a replay reads the same and no journal entry is needed. The cost: need rows are not frozen for an attempt, so a need changed between a crash and its replay changes what the replay hears; not so an answer `cx.wait_on` hands back, which is in its step's result. An answer that should bind all later work is put into the repo, as a check or a rule, by a unit.
+
+### A session that asks the owner ends, and its unit waits for the answer
+
+A session held open for a day would hold a lane all that time and lose its place when the machine restarted. So `ask_owner` files the question and answers at once; the session finishes what does not depend on the answer and submits `needs`, and the program waits on the question as on anything else. The next session starts from the same tree with the answer in its prompt. Its context starts cold; a later change that continues an earlier session can warm it. A program that returns `needs` without waiting leaves its unit stuck, as before, and answering the question names that unit to requeue.
+
+### Lanes pause on the 5-hour window only, from one reading per machine
+
+The plan belongs to the account, so every factory on a machine shares one file, where each window keeps its newest reading (an event can name one window only). A lane pauses before a claim until the reset when too little of the 5-hour window is left, reading again each minute so a fresher reading can end it early. The week does not pause lanes: wfactory 1 took out a weekly floor and then a pacing line (lessons 39 and 40) because the owner wanted the week spent. A window the plan refused pauses lanes until it resets, week included (every session would end at once); a limit no reading explains pauses them 30 minutes.
+
+## Jobs, memory and systemd
+
+### A unit of work has jobs; systemd's unit is a service
+
+Two layers, because one unit has many jobs, at once and one after another. "Unit", because "task" read as a second word for job, and it is wfactory 1's word for the same thing. Not "process" for the lower layer: that is the operating system's, and would meet real pids wherever a job is started or logged. Outside `crates/os`, systemd's unit is a service, so a bare "unit" always means work.
+
+### A running job holds what it has shown, and all running jobs share one margin
+
+A declared need says little: in one factory's store most jobs declared a copied 2 GB, the mean peak was 0.07 GB, and a need lowered by hand to end a wait fell below the peak. So a job that has shown its size is counted at it, either side of its declaration. Half again over every job's peak at once kept a fan-out waiting on a mostly idle machine, though a job outgrew its earlier peak by half in 14 of 1,819 runs, so the room keeps one margin. Given up: two settled jobs outgrowing what they have shown at once, by more than that margin, find the reserve. `OOMScoreAdjust=500` makes a job, which can run again, die first.
+
+### wf owns the wait for room, and logs it when it begins, on a slow beat and when it ends
+
+`job start` refused and exited, so one factory wrote a shell loop around it that asked every 15 seconds with a default need of its own. With every refusal logged, each ask of that loop, a lane or a session's tool wrote a row: five commands waiting 33 minutes wrote 621, a third of that store's log meanwhile, where 20 say as much. So every caller steps one wait, which says why when it begins and when what it lacks changes, beats every ten minutes, and says how it ended. Given up: a waiter killed outright writes no ending, so `job room` drops it by its process.
+
+### A read of systemd is logged when it fails, is slow or changes, and following counts the rest
+
+In one factory's 94 hours, 39,581 of 64,641 rows were reads that succeeded, 33,302 of them followers asking after one job; none failed or was slow. Replayed, this rule leaves at most 8,259 of them, the log halves, and a night's wait for room writes its 49 wait rows, not about 1,900. A stalled service manager still shows a read over a second with how long it took, a read with no answer as a warning with why, `job.unknown`, and each followed job's and wait's read count and slowest read. Given up: a stall under a second, and the count of a follower that dies, or reads nothing more, before it sees its job end.
+
+### A followed job keeps the most memory it used each minute
+
+The store kept only each job's final peak, so whether a fan-out's jobs peak together could not be replayed. The read that follows a job now asks for `MemoryCurrent` too and keeps each minute's most. A job nothing follows keeps nothing. Admission is unchanged until a replayed fan-out calls for a change.
+
+### A running job holds what its command's earlier runs used from its minute on
+
+A landing check peaked at 2.8 GiB building, then tested at about 100 MiB for 40 minutes. Held at its command's earlier peak, three such checks held 10.8 GiB while using 0.3 GiB, and builds waited beside 17 GiB available. So past the settle time a job is held at the most its command's last five followed runs used from the same minute on, or at its use now if more. A past peak, its own or theirs, is dropped once that phase is over, unless it outgrew every earlier run. With no run followed from launch to end, it holds its own peak. Given up: a run peaking later than any earlier one, beyond the margin, finds the reserve.
+
+### A unit whose last attempt left a job running waits for it, never handed back or escalated
+
+A job that will not stop may still write in its attempt's work tree, so the next attempt cannot commit that tree or take its branch, and tidy cannot remove it, clean or not. Claiming at once and handing the unit back would spin, each round waiting out the stop timeout; escalating would ask the owner about something that ends on its own, since every job ends at its limit at the latest. So the unit stays queued, is not claimable while the job runs, and says which job it waits for.
+
+### The session's name lock is the right to its owner jobs
+
+A server cannot tell a dead session from a quiet one, and a `claude -p` inside a thread has the thread's ids, so only the lock says whose jobs are whose: one server per session holds it, the thread's server takes it at start and keeps it, and a `claude -p` beside it is refused. The holder takes over the session's live jobs; a server without it reaches only its own. The cost: the lock is taken only at start, so a `claude -p` whose server starts between the thread's server ending and its replacement starting holds the thread's jobs, and stops them when it ends.
+
+## Cache keys and files
+
+### The cache is a crate of its own, below the lanes
+
+Its first user is a compiler driver built on a nightly toolchain, which calls it once per crate and cannot take in the lanes, sessions or CLI. So `cache` depends on the store and the machines only, and the lanes make every change to an entry through it: one store and one way in, whether a lane builds the key or a factory's code writes it.
+
+### A process holds the key it writes by a lock; a step by its row
+
+A step's job outlives its lane, so a step builder is judged by its job and its unit's claim. A process writer holds a writing lock of its key, apart from the lock readers take, while it writes, and the kernel frees a lock however a process ends, so the next writer takes the key at once: no lease and no "may it come back". One function judges either for a waiting lane. A key's scratch folder outlives its writer and is no state: it goes to the next writer of the key, and tidy removes it once nobody holds the key and nothing was written there for as long as an unused entry is kept.
+
+### The cache promises only what was declared, so it is a hook and never a default
+
+wf makes a key from the inputs a factory's code declares and refuses one handed in, so an entry is what one writer committed on inputs that had exactly that content. It cannot know what else the code read: only a fenced check or build, which wf starts itself, promises that. A finished key is taken only to wait for and copy an entry, which trusts nothing the caller says.
+
+### A cache entry may hold what an earlier writer of its key left
+
+Chosen by the owner. A walk killed at its time limit should lose only the group it was in, so a key's scratch folder goes to the next writer of the key, and the entry it commits is what was there when a writer finished. This loosens #191's "what one finished run wrote"; the factory writes each finished piece by rename so a kill leaves it whole or absent.
+
+### A key hashes a file's content and whether it may run, not its path or other mode bits
+
+The same crate source unpacked at another path is the same input, and a umask differs between checkouts. Git records only whether a file may run, and so does the key.
+
+### status reads who holds a key from the kernel and takes no lock
+
+A process writing a key holds a lock file, and a process waiting on it either blocks on that lock or, while a lane's step writes the key, holds the key's waiting lock between polls, so `/proc/locks` names them all. Trying the lock instead would take it for a moment and could keep a writer out. A lock is matched by inode and the file being open in that process, because btrfs gives `stat` a device `/proc/locks` does not print. A writer's job is the systemd service in its cgroup. A lane polls, so it records its wait as a row.
+
+### The folder a hit is copied to is the cache's
+
+A factory copies an entry back to the folder its step writes, which still holds the last run's files. Left there, a file the new run no longer writes would be committed with the new entry, or read beside a copy as if it were part of it. So `copy_to` and `get_or_build` lock the folder, empty it first and mark it, and refuse one that holds files but no `.wf-cache-entry`.
+
+## Upgrades and replay
+
+### A run keeps the factory that ran `up`
+
+After a pull, even asking for status or opening an owner's session could rebuild the factory and move the next lane that restarted. A copy of the running image survives both a rebuild during `up` and deletion of the build directory. A session that outlives its lane can still call that copy to submit or start its tools. The job names the wf build that launched it because the step may have begun on an earlier one while waiting for room. The keeper service still needs its copy after `down` for the next login.
+
+### A wf build with a migration cannot be taken back
+
+The older wf build refuses the store a newer one migrated. A wf build without one can be: its processes see the version they understand. The first wf build with the store's gate has none in the processes it replaces, so that once the lanes are stopped by hand before the install. An old process's log lines after the log's own schema moved are dropped, as any failed log write is.
+
+### wf's messages call the binary a wf build, and a kept build is the only build they name
+
+Since steps named the binary that began them and lanes began keeping builds, "build" meant both in what wf says to a person: "another build" could be the binary or a kept output. Chosen by the owner: the kept build keeps the plain word, because a factory's author declares and names it, and the binary is always "wf build" in status, `up`, the keeper's reasons, tool answers, hand-backs and errors. A message about a kept build names it, "the build out", so neither reading is left to guess. Identifiers, columns and log event names keep `build` for both.
+
+### A session begun by another build keeps the input it began with
 
 `up` onto a build that only changed a prompt handed back every session in flight, losing an hour of work each. The replay promises a program what its steps returned, and a session's result is what it said under the ask it started with, as its tools already read it from the journal. So a session another build began, whose job started or result is written, and whose journaled ask this build reads back exactly and differs only in its words, replays or resumes under that ask; the new words apply from the next step. Any other difference, or any other step, is still handed back.
 
-## `up` replays what is in flight before it moves the lanes, and stops on a hand-back
+### `up` replays what is in flight before it moves the lanes, and stops on a hand-back
 
 Whether a unit in flight is handed back depends on what the new build's program asks at each step, so only running it can tell, and a second copy of the rule would drift. So `up` runs each claimed or waiting unit's program through the steps a lane replays, on a copy of the state, with an OS that starts nothing, and stops at the first step that would do work; code between steps that would change a tree, the cache or the branch ends it there. An owner's session keeps its own build, so its units are left out. A hand-back loses a session's work, so `up` moves nothing while one would happen unless told `--hand-back`.
 
-## A gh call GitHub refuses for its rate limit waits, and the machine waits with it
+## GitHub issues and pull requests
 
-GitHub refused calls with most of the hourly budget left. Each refusal ended an attempt, and units went stuck, one with its pull request merged. A refusal says nothing about the work, so every gh call wf makes goes through one function that knows a refusal by its words and records it in a file the machine's factories share. No call is made until the wait ends: a minute, doubling to 8, or a spent hourly limit's reset. A take, a probe and a draft's closing skip theirs. A unit's program waits in place up to 15 minutes, and an attempt the limit still ended is not counted. The cost: a limit that never clears shows only in status.
+### A GitHub issue is claimed by creating its branch, and the draft pull request is the sign
 
-## Lanes share the search for issues and check each claim afresh
+Designed with the owner, after two machines worked one issue. The store's claim fences one machine's lanes only; GitHub has no lock, but it refuses the second of two pushes that create one branch. One call, `Issues::take_first`, looks for an open pull request that closes the issue (a lane skips it, an owner's session is refused with the pull request and its age), claims the unit with its fence row in one transaction, pushes the unit's branch create-only, and opens a draft pull request with `Closes OWNER/REPO#N`. A hand-run session reads that draft and opens one too, so each side sees the other. Lanes and sessions both go through the call, since the harness keeps the promise, not each program.
+
+### Lanes share the search for issues and check each claim afresh
 
 Eight idle lanes could spend nineteen searches a minute asking the same question. Keeping one answer for a minute can delay a new issue, so a session asking for a particular issue skips it. A listing only suggests work. The lane still checks the issue before and after claiming it. Each search has its own lock because a refusal during a search needs the machine's GitHub lock. A draft's state takes one REST call from a separate budget. The full probe keeps its GraphQL call because checks, reviews and comments would take several REST calls.
 
-## A refused gh job hands the attempt back
-
-A step that runs gh as a job can post a comment. Repeating it inside the step would give one journal entry two jobs, so a refusal hands the attempt back and the next attempt waits before it starts the job. A gather can return any error the factory can print. To keep that freedom, wf keeps the refusals its own calls returned on that thread during the gather and passes one up only if the error includes it. A file about rate limits can still fail to read for a real reason.
-
-## Lanes share the wait for an issue held elsewhere
+### Lanes share the wait for an issue held elsewhere
 
 The factory asks a lane for one unit at a time so it can run scheduled work and change the lane's assignment between polls. A wait kept inside one poll was forgotten at the next. The lane can skip its whole take only while its assignment and queue stay the same. The wait for one issue can outlive the lane, so lanes share its deadline under a lock per issue. Only evidence of another holder buys a wait. A failed look leaves the issue for a fresh check once any GitHub rate limit clears.
 
-## A draft wf could not close keeps its own record
+### A draft wf could not close keeps its own record
 
 Waiting for GitHub would hold up the lander or the owner's drop. Forgetting the draft would leave every other machine passing over the issue. The fence alone cannot say which draft to close later. Setting a unit aside clears its pull request, and a lost claim can leave a dropped unit pointing at a pull request that belongs to someone else. So only a failed close leaves work for tidy, with the original claim and pull request. An unparked unit waits for that work so it cannot adopt a draft another lane is closing.
+
+### A pull request's conflict is merged, not rebased
+
+The branch is shared with the owner, who may push to it. A rebase needs a force push that can drop their commit; merging the branch it lands on keeps every push a fast-forward, as a landing's is, and a squash merge flattens the history anyway. A merge that conflicts is left in the tree with its markers for a session to resolve.
+
+### A gh call GitHub refuses for its rate limit waits, and the machine waits with it
+
+GitHub refused calls with most of the hourly budget left. Each refusal ended an attempt, and units went stuck, one with its pull request merged. A refusal says nothing about the work, so every gh call wf makes goes through one function that knows a refusal by its words and records it in a file the machine's factories share. No call is made until the wait ends: a minute, doubling to 8, or a spent hourly limit's reset. A take, a probe and a draft's closing skip theirs. A unit's program waits in place up to 15 minutes, and an attempt the limit still ended is not counted. The cost: a limit that never clears shows only in status.
+
+### A refused gh job hands the attempt back
+
+A step that runs gh as a job can post a comment. Repeating it inside the step would give one journal entry two jobs, so a refusal hands the attempt back and the next attempt waits before it starts the job. A gather can return any error the factory can print. To keep that freedom, wf keeps the refusals its own calls returned on that thread during the gather and passes one up only if the error includes it. A file about rate limits can still fail to read for a real reason.

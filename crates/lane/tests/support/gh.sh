@@ -17,6 +17,7 @@ branch_of() { cat "$S/pr/$1/branch"; }
 head_of() { git --git-dir="$O" rev-parse --verify --quiet "refs/heads/$(branch_of "$1")" || true; }
 mergeable_of() {
     if [ -f "$S/pr/$1/mergeable" ]; then cat "$S/pr/$1/mergeable"; return; fi
+    if [ -f "$S/pr/$1/undecided" ]; then rm "$S/pr/$1/undecided"; echo UNKNOWN; return; fi
     if git --git-dir="$O" merge-tree --write-tree refs/heads/main "refs/heads/$(branch_of "$1")" >/dev/null 2>&1; then
         echo MERGEABLE
     else
@@ -143,6 +144,17 @@ case "$command" in
         exit 1
     fi
     if [ -f "$S/refuse_merge" ]; then cat "$S/refuse_merge" >&2; exit 1; fi
+    undecided=$(cat "$S/undecided_merges" 2>/dev/null || echo 0)
+    if [ "$undecided" -gt 0 ]; then
+        echo $((undecided - 1)) > "$S/undecided_merges"
+        : > "$d/undecided"
+        echo "GraphQL: Pull Request is not mergeable (mergePullRequest)" >&2
+        exit 1
+    fi
+    if [ "$(mergeable_of "$n")" = CONFLICTING ]; then
+        echo "X Pull request #$n is not mergeable: the merge commit cannot be cleanly created." >&2
+        exit 1
+    fi
     if [ -f "$S/queue_merge" ]; then rm "$S/queue_merge"; echo queued > "$d/queued"; exit 0; fi
     work=$(mktemp -d)
     git clone -q "$O" "$work/clone"
