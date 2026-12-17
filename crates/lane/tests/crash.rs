@@ -119,3 +119,136 @@ fn a_job_that_ended_while_nobody_watched_is_read_on_resume() {
     assert_eq!(starts_of(&harness, "claude").len(), 1);
     assert_eq!(starts_of(&harness, "check-greeting").len(), 1);
 }
+
+#[test]
+fn legacy_claude_continuations_follow_the_saved_stream_even_when_the_command_mentions_the_old_id() {
+    for resumed in [true, false] {
+        let h = Harness::new();
+        let claim = h.claim("legacy session");
+        let mut store = h.store();
+        let mut setup = h.setup(&mut store, &h.worker);
+        let mut cx = lane::Cx::new(&mut setup, &claim);
+        let tree = cx.workspace().unwrap();
+        let first = support::ask("first");
+        h.plan(SessionPlan::done("first"));
+        let earlier = cx
+            .session(&tree, &first)
+            .unwrap()
+            .session()
+            .unwrap()
+            .clone();
+        let mut next = support::ask("again");
+        next.continues = Some(earlier.clone());
+        let fresh = lane::fresh_session_id(uuid::Uuid::from_u128(support::STORE_ID), 3);
+        let actual = if resumed {
+            earlier.id()
+        } else {
+            fresh.as_str()
+        };
+        h.plan(SessionPlan {
+            output: Some(
+                serde_json::json!({"type":"system","subtype":"init","session_id":actual})
+                    .to_string(),
+            ),
+            then: vec![Observed::Running {
+                pid: 5,
+                memory_in_use: None,
+            }],
+            ..SessionPlan::done("second")
+        });
+        panic_on_first_sleep(&h);
+        assert!(catch_unwind(AssertUnwindSafe(|| cx.session(&tree, &next))).is_err());
+        h.clock.clear_on_sleep();
+        let running = &starts_of(&h, "claude")[1];
+        assert_eq!(support::arg_after(running, "--resume"), Some(earlier.id()));
+        h.os.set(&running.name, exited(0));
+        h.sql()
+            .execute("UPDATE effect SET session_start=NULL WHERE seq=2", [])
+            .unwrap();
+        setup.settings.build = support::next_build().into();
+        let mut replay = lane::Cx::new(&mut setup, &claim);
+        let tree = replay.workspace().unwrap();
+        replay.session(&tree, &first).unwrap();
+        let result = replay.session(&tree, &next).unwrap();
+        assert_eq!(result.session().unwrap().id(), actual);
+        assert_eq!(h.os.starts().len(), 2);
+    }
+}
+
+#[test]
+fn a_legacy_script_replays_under_the_same_script_and_refuses_the_claude_parser() {
+    let h = Harness::new();
+    let claim = h.claim("legacy script");
+    let worker = lane::Script {
+        command: vec!["claude".into(), "--scripted".into()],
+    };
+    h.plan(SessionPlan {
+        then: vec![Observed::Running {
+            pid: 5,
+            memory_in_use: None,
+        }],
+        ..SessionPlan::done("hello, world")
+    });
+    panic_on_first_sleep(&h);
+    crash(&h, &claim, &worker);
+    h.clock.clear_on_sleep();
+    h.sql().execute("UPDATE effect SET input=json_remove(input,'$.provider'),session_start=NULL WHERE kind='session'",[]).unwrap();
+    h.os.set(&h.os.starts()[0].name, exited(0));
+    let mut store = h.store();
+    let mut setup = h.setup(&mut store, &h.worker);
+    setup.settings.build = support::next_build().into();
+    let mut cx = lane::Cx::new(&mut setup, &claim);
+    let tree = cx.workspace().unwrap();
+    let ask = support::ask(&claim.unit.body);
+    assert!(matches!(
+        cx.session(&tree, &ask),
+        Err(lane::Stop::FromAnotherBuild { .. })
+    ));
+    setup.worker = &worker;
+    for _ in 0..2 {
+        let mut cx = lane::Cx::new(&mut setup, &claim);
+        let tree = cx.workspace().unwrap();
+        assert!(matches!(
+            cx.session(&tree, &ask).unwrap(),
+            lane::Said::Done { .. }
+        ));
+    }
+    assert_eq!(h.os.starts().len(), 1);
+}
+
+#[test]
+fn a_custom_default_cannot_claim_a_completed_legacy_claude_step() {
+    struct Custom;
+    impl Worker for Custom {
+        fn command(&self, _: &str, _: &lane::SessionEnv) -> Vec<String> {
+            unreachable!()
+        }
+        fn read(&self, _: &std::path::Path) -> lane::Transcript {
+            unreachable!()
+        }
+    }
+    let h = Harness::new();
+    let claim = h.claim("old default");
+    let mut store = h.store();
+    let mut setup = h.setup(&mut store, &h.worker);
+    let mut cx = lane::Cx::new(&mut setup, &claim);
+    let tree = cx.workspace().unwrap();
+    let ask = support::ask("first");
+    h.plan(SessionPlan::done("first"));
+    cx.session(&tree, &ask).unwrap();
+    h.sql()
+        .execute(
+            "UPDATE effect SET session_start=NULL WHERE kind='session'",
+            [],
+        )
+        .unwrap();
+    setup.worker = &Custom;
+    setup.settings.build = support::next_build().into();
+    let mut replay = lane::Cx::new(&mut setup, &claim);
+    let tree = replay.workspace().unwrap();
+    assert!(matches!(
+        replay.session(&tree, &ask),
+        Err(lane::Stop::FromAnotherBuild { .. })
+    ));
+    assert_eq!(h.os.starts().len(), 1);
+}

@@ -30,9 +30,13 @@ fn jobs_ask() -> Ask {
     }
 }
 
-fn builder(cx: &mut Cx<'_>, _: &tracker::Unit) -> Result<Outcome, Stop> {
+fn builder(cx: &mut Cx<'_>, unit: &tracker::Unit) -> Result<Outcome, Stop> {
     let workspace = cx.workspace()?;
-    match cx.session_until_settled(&workspace, &jobs_ask(), 2)? {
+    let mut ask = jobs_ask();
+    if unit.kind == "named-builder" {
+        ask.worker = Some(lane::WorkerChoice::named("editor"));
+    }
+    match cx.session_until_settled(&workspace, &ask, 2)? {
         Said::Done { report, .. } => Ok(Outcome::Finished { note: report }),
         other => Ok(support::outcome_of(other).unwrap()),
     }
@@ -63,6 +67,7 @@ fn finisher(_: &mut Cx<'_>, _: &tracker::Unit) -> Result<Outcome, Stop> {
 fn programs() -> Programs {
     Programs::new()
         .with("builder", builder)
+        .with("named-builder", builder)
         .with("does-not-wait", does_not_wait)
         .with("slow-builder", slow_builder)
         .with("finisher", finisher)
@@ -478,7 +483,30 @@ fn a_job_a_session_waits_on_is_stopped_when_its_program_ends_without_waiting() {
 
 #[test]
 fn a_session_after_an_answer_starts_cold_and_still_hears_how_the_earlier_job_ended() {
+    for kind in ["builder", "named-builder"] {
+        waits_then_asks(kind);
+    }
+}
+
+fn waits_then_asks(kind: &str) {
     let harness = Harness::new();
+    let named = kind == "named-builder";
+    let native = "00000000-0000-7000-8000-000000000003";
+    let history = harness.dir.path().join("sessions");
+    let run = || {
+        let mut store = harness.store();
+        let mut setup = harness.setup(&mut store, &harness.worker);
+        setup.settings.poll = SignedDuration::from_mins(1);
+        if named {
+            let mut worker = lane::Codex::new("test");
+            worker.sessions = Some(history.clone());
+            setup
+                .named_workers
+                .insert("editor".into(), std::sync::Arc::new(worker));
+            setup.settings.tools_command = Some(vec!["wf".into(), "mcp".into()]);
+        }
+        lane::work(&mut setup, &programs(), Mode::Once).unwrap();
+    };
     harness.os.on_stop(|_| Some(Observed::Absent));
     harness.check_ends(
         "build",
@@ -494,8 +522,13 @@ fn a_session_after_an_answer_starts_cold_and_still_hears_how_the_earlier_job_end
             memory_in_use: None,
         }],
     );
-    let built = add(&harness, "build the thing", "builder");
-    harness.plan(starts_and_waits());
+    let built = add(&harness, "build the thing", kind);
+    let mut plan = starts_and_waits();
+    if named {
+        plan.output =
+            Some(serde_json::json!({"type":"thread.started","thread_id":native}).to_string());
+    }
+    harness.plan(plan);
     harness.plan(SessionPlan {
         asks: vec![lane::OwnerQuestion {
             question: String::from("Ship the warnings?"),
@@ -506,10 +539,21 @@ fn a_session_after_an_answer_starts_cold_and_still_hears_how_the_earlier_job_end
         ..SessionPlan::default()
     });
     harness.plan(SessionPlan::says(Submitted::Done, "shipped"));
-    work_once(&harness);
+    run();
+    if named {
+        let dir = history.join("2026/01/01");
+        std::fs::create_dir_all(&dir).unwrap();
+        let cwd = &starts_of(&harness, "codex")[0].dir;
+        std::fs::write(
+            dir.join(format!("rollout-{native}.jsonl")),
+            serde_json::json!({"type":"session_meta","payload":{"id":native,"cwd":cwd}})
+                .to_string(),
+        )
+        .unwrap();
+    }
     let build = job_named(&harness, "build");
     harness.os.set(&build.name, exited(0));
-    work_once(&harness);
+    run();
     assert_eq!(state(&harness, built), State::Waiting);
     Tracker::new(&mut harness.store())
         .answer(
@@ -519,16 +563,18 @@ fn a_session_after_an_answer_starts_cold_and_still_hears_how_the_earlier_job_end
             harness.clock.now(),
         )
         .unwrap();
-    work_once(&harness);
+    run();
     assert_eq!(state(&harness, built), State::Done);
-    let sessions = starts_of(&harness, "claude");
+    let sessions = starts_of(&harness, if named { "codex" } else { "claude" });
     assert_eq!(sessions.len(), 3);
+    let (resume, id) = if named {
+        ("resume", native)
+    } else {
+        ("--resume", arg_after(&sessions[0], "--session-id").unwrap())
+    };
+    assert_eq!(arg_after(&sessions[1], resume), Some(id));
     assert_eq!(
-        arg_after(&sessions[1], "--resume"),
-        arg_after(&sessions[0], "--session-id")
-    );
-    assert_eq!(
-        arg_after(&sessions[2], "--resume"),
+        arg_after(&sessions[2], resume),
         None,
         "a session after an answer starts cold"
     );

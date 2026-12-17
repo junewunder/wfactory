@@ -288,6 +288,7 @@ impl Cx<'_> {
             "session.ended"
         );
         Ok(SessionRecord {
+            owner: None,
             said,
             job: None,
             kept: None,

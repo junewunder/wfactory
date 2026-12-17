@@ -469,6 +469,7 @@ fn another_lane_and_the_lander_pass(
         os,
         clock,
         worker: &worker,
+        named_workers: Default::default(),
         repo: lane::Repo::new(root),
         state_dir: state_dir.to_path_buf(),
         settings: lane::Settings::new(

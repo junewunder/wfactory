@@ -117,11 +117,10 @@ pub fn session_scope(
         why,
     };
     let read = match submitter {
-        Submitter::Session => {
-            serde_json::from_str::<Ask>(&input).map(|ask| (serde_json::to_value(&ask), ask))
-        }
-        Submitter::Review => serde_json::from_str::<ReviewStep>(&input)
-            .map(|review| (serde_json::to_value(&review), review.as_ask())),
+        Submitter::Session => serde_json::from_str::<crate::session::Selected<Ask>>(&input)
+            .map(|ask| (serde_json::to_value(&ask), ask.input)),
+        Submitter::Review => serde_json::from_str::<crate::session::Selected<ReviewStep>>(&input)
+            .map(|review| (serde_json::to_value(&review), review.input.as_ask())),
     };
     let ask = match (read, from_another_build) {
         (Ok((_, ask)), None) => ask,

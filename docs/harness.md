@@ -15,7 +15,7 @@ wf is a framework for a repo's own harness. The repo gets one Rust program, its 
 
 A session reaches the harness in one of two ways, through the same server, `<factory> mcp`:
 
-- A **lane's session** is headless Claude Code that a lane started as a step of a unit's program.
+- A **lane's session** runs a headless worker as one step of a unit's program. A factory can choose Claude Code, Codex CLI or its own worker for each step. Reviews always start fresh and read-only. A conversation stays with the worker and work tree that started it. To change workers, pass the task and findings explicitly. The next worker sees the same tree. A usage pause waits for that provider and never chooses another. Codex needs a signed-in CLI and the factory's session tools enabled.
 - An **owner's session** is one a person opened in the repo. It gets the factory's ground rules and tools, and can `take` a unit, which runs that unit's program inside the session's server.
 
 ## What wf promises

@@ -20,7 +20,7 @@ use crate::session_jobs::kept_by_waits_anywhere;
 use crate::start::{stop_started_jobs_past_their_limit, stopped_unless_moved_on};
 use crate::take::{LaneKind, Take, TakeFailed, Took, queued_units};
 use crate::tools::{SESSION_ENDED, session_place_of};
-use crate::usage::{Pause, USAGE_RECHECK, read_usage};
+use crate::usage::{Pause, USAGE_RECHECK};
 use crate::workspace::{hold_trees, holders, is_work_tree_root, remove_work_tree};
 use crate::{
     BASE_DIR, CANDIDATE_REFS, Cx, DEFAULT_EXPECTED, Error, LANDING_DIR, LANE_ACTOR, Outcome,
@@ -691,7 +691,11 @@ pub fn work(setup: &mut Setup<'_>, programs: &Programs, mode: Mode) -> Result<Ve
             );
             return Ok(settled);
         }
-        if let Some(pause) = usage_pause(setup, now) {
+        if let Some(pause) = usage_pause(setup, now)
+            && Tracker::new(setup.store)
+                .held_by(&setup.settings.holder)?
+                .is_empty()
+        {
             record_pause(setup, Some(&pause));
             let wake = pause
                 .until
@@ -972,8 +976,11 @@ pub fn end_waits_left_open(setup: &mut Setup<'_>) -> Result<(), Error> {
 }
 
 pub fn usage_pause(setup: &Setup<'_>, now: Timestamp) -> Option<Pause> {
-    let path = setup.settings.usage_file.as_ref()?;
-    read_usage(path).pause(now, setup.settings.pause_below)
+    let plan = setup.worker.plan()?;
+    if setup.named_workers.values().any(|w| w.plan() != Some(plan)) {
+        return None;
+    }
+    plan.pause(&setup.settings, now)
 }
 
 pub fn stops_claiming(

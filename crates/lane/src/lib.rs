@@ -8,6 +8,7 @@ mod cache_entry;
 mod check;
 mod claude;
 mod clock;
+mod codex;
 mod command;
 mod draft_close;
 mod entries;
@@ -81,6 +82,7 @@ pub use crate::claude::{
     parse_stream_json, project_dir_name, rate_limits_of,
 };
 pub use crate::clock::{Clock, OnSleep, Stopwatch, VirtualClock};
+pub use crate::codex::Codex;
 pub use crate::command::{HowItRan, Ran, Run};
 pub use crate::entries::{
     ASSEMBLING_DIR, BUILDS_DIR, DEFAULT_BUILDS_KEPT_UNUSED, ENTRIES_DIR, Entries, EntryRow,
@@ -169,7 +171,7 @@ pub use crate::tools::{
     no_room_within, past_its_limit, served_name, session_scope,
 };
 pub use crate::usage::{
-    DEFAULT_PAUSE_BELOW, LIMIT_WAIT, LimitHit, Pause, RateLimits, Reading, USAGE_FILE,
+    DEFAULT_PAUSE_BELOW, LIMIT_WAIT, LimitHit, Pause, Plan, RateLimits, Reading, USAGE_FILE,
     USAGE_FILE_ENV, USAGE_LIMIT_ENDED, USAGE_RECHECK, Usage, Window, WindowName, read_usage,
     take_limit_hit, take_reading, usage_file, used_percent,
 };
@@ -283,11 +285,14 @@ pub enum Between {
     NothingDue,
 }
 
+pub type NamedWorkers = BTreeMap<String, std::sync::Arc<dyn Worker + Send + Sync>>;
+
 pub struct Setup<'a> {
     pub store: &'a mut Store,
     pub os: &'a dyn Os,
     pub clock: &'a dyn Clock,
     pub worker: &'a dyn Worker,
+    pub named_workers: NamedWorkers,
     pub repo: Repo,
     pub state_dir: PathBuf,
     pub settings: Settings,
@@ -427,6 +432,7 @@ pub struct Cx<'a> {
     os: &'a dyn Os,
     clock: &'a dyn Clock,
     worker: &'a dyn Worker,
+    named_workers: &'a NamedWorkers,
     repo: &'a Repo,
     state_dir: &'a PathBuf,
     settings: &'a Settings,
@@ -455,6 +461,7 @@ impl<'a> Cx<'a> {
             os: setup.os,
             clock: setup.clock,
             worker: setup.worker,
+            named_workers: &setup.named_workers,
             repo: &setup.repo,
             state_dir: &setup.state_dir,
             settings: &setup.settings,
@@ -491,6 +498,7 @@ impl<'a> Cx<'a> {
             os: setup.os,
             clock: setup.clock,
             worker: setup.worker,
+            named_workers: &setup.named_workers,
             repo: &setup.repo,
             state_dir: &setup.state_dir,
             settings: &setup.settings,

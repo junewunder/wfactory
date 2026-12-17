@@ -1,0 +1,350 @@
+use std::collections::BTreeSet;
+use std::io::{BufRead, BufReader};
+use std::path::{Path, PathBuf};
+
+use crate::claude::{BASH_COMMAND_CHARS, LIMIT_WORDS_CHARS, TOOL_INPUT_CHARS};
+use crate::{PermissionMode, Plan, SessionEnv, SessionStart, ToolCall, Transcript, Worker};
+use serde_json::Value;
+
+#[derive(Debug, Clone)]
+pub struct Codex {
+    pub model: String,
+    pub sessions: Option<PathBuf>,
+}
+
+impl Codex {
+    pub fn new(model: &str) -> Self {
+        let home = std::env::var_os("CODEX_HOME")
+            .map(PathBuf::from)
+            .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".codex")));
+        Self {
+            model: model.into(),
+            sessions: home.map(|h| h.join("sessions")),
+        }
+    }
+}
+
+fn history(root: &Path, id: &str, depth: u8) -> Option<PathBuf> {
+    let suffix = format!("-{id}.jsonl");
+    for entry in std::fs::read_dir(root).ok()?.flatten() {
+        if depth == 0 {
+            if entry.file_name().to_string_lossy().ends_with(&suffix) {
+                return Some(entry.path());
+            }
+        } else if entry.file_type().is_ok_and(|t| t.is_dir())
+            && let Some(path) = history(&entry.path(), id, depth - 1)
+        {
+            return Some(path);
+        }
+    }
+    None
+}
+
+fn server(command: &[String]) -> String {
+    let program = Value::from(command.first().cloned().unwrap_or_default());
+    let args = Value::from(command.get(1..).unwrap_or_default().to_vec());
+    format!(
+        r#"mcp_servers={{wf={{command={program},args={args},required=true,default_tools_approval_mode="approve",env_vars=["WF_STATE_DIR","WF_UNIT","WF_ATTEMPT","WF_EFFECT"]}}}}"#
+    )
+}
+
+impl Worker for Codex {
+    fn accepts_legacy_step(&self, _command: Option<&[String]>, _finished: bool) -> bool {
+        false
+    }
+
+    fn assigns_native_id(&self) -> bool {
+        true
+    }
+
+    fn provider(&self) -> &str {
+        "codex"
+    }
+    fn plan(&self) -> Option<Plan> {
+        Some(Plan::Codex)
+    }
+    fn speaks_mcp(&self) -> bool {
+        true
+    }
+    fn follows_tool_calls(&self) -> bool {
+        true
+    }
+
+    fn validate(&self, env: &SessionEnv) -> Result<(), String> {
+        if env.choice.permission_mode == Some(PermissionMode::Auto) {
+            return Err(
+                "Codex supports AcceptEdits or ReadOnly, remove Auto from this step".into(),
+            );
+        }
+        if env
+            .tools_command
+            .as_ref()
+            .and_then(|c| c.first())
+            .is_none_or(|s| s.is_empty())
+        {
+            return Err("Codex requires the factory MCP server, enable session_tools".into());
+        }
+        Ok(())
+    }
+
+    fn command(&self, prompt: &str, env: &SessionEnv) -> Vec<String> {
+        let sandbox = if env.choice.permission_mode == Some(PermissionMode::ReadOnly) {
+            "read-only"
+        } else {
+            "workspace-write"
+        };
+        let mut args = [
+            "codex",
+            "exec",
+            "--json",
+            "--ignore-user-config",
+            "--ignore-rules",
+            "--disable",
+            "apps",
+            "--disable",
+            "plugins",
+            "--disable",
+            "hooks",
+            "--disable",
+            "multi_agent",
+            "--disable",
+            "multi_agent_v2",
+            "-c",
+            r#"approval_policy="never""#,
+            "--sandbox",
+            sandbox,
+            "--model",
+            env.choice.model.as_deref().unwrap_or(&self.model),
+            "--cd",
+        ]
+        .map(String::from)
+        .to_vec();
+        args.push(env.workspace.to_string_lossy().into_owned());
+        args.push("-c".into());
+        args.push(server(env.tools_command.as_deref().unwrap_or_default()));
+        if let SessionStart::Continues { id } = &env.session {
+            args.extend(["resume".into(), id.clone()]);
+        }
+        args.extend(["--".into(), prompt.to_owned()]);
+        args
+    }
+
+    fn can_continue(&self, id: &str, workspace: &Path) -> Result<(), String> {
+        let meta = self
+            .sessions
+            .as_ref()
+            .and_then(|root| history(root, id, 3))
+            .and_then(|file| std::fs::File::open(file).ok())
+            .and_then(|file| BufReader::new(file).lines().next()?.ok())
+            .and_then(|line| serde_json::from_str::<Value>(&line).ok());
+        if meta.is_some_and(|v| {
+            v["type"] == "session_meta"
+                && v["payload"]["id"] == id
+                && v["payload"]["cwd"].as_str().map(Path::new) == Some(workspace)
+        }) {
+            Ok(())
+        } else {
+            Err("no Codex history for that thread in this work tree".into())
+        }
+    }
+
+    fn read(&self, output: &Path) -> Transcript {
+        let Ok(file) = std::fs::File::open(output) else {
+            return Transcript::default();
+        };
+        let mut transcript = Transcript::default();
+        let mut seen = BTreeSet::new();
+        for bytes in BufReader::new(file).split(b'\n').map_while(Result::ok) {
+            let Ok(event) = serde_json::from_slice::<Value>(&bytes) else {
+                if transcript.native_id.is_none()
+                    && String::from_utf8_lossy(&bytes)
+                        .contains("required MCP servers failed to initialize")
+                {
+                    transcript.failure=Some("Codex could not start the required wf MCP server, check the factory command and job output".into());
+                }
+                continue;
+            };
+            match event["type"].as_str() {
+                Some("thread.started") if transcript.native_id.is_none() => {
+                    transcript.native_id = event["thread_id"]
+                        .as_str()
+                        .filter(|s| uuid::Uuid::parse_str(s).is_ok())
+                        .map(String::from)
+                }
+                Some("turn.failed") => {
+                    let error = &event["error"];
+                    let message = error["message"].as_str().unwrap_or_default();
+                    transcript.failure = Some(format!(
+                        "Codex turn failed: {}",
+                        message.chars().take(LIMIT_WORDS_CHARS).collect::<String>()
+                    ));
+                    if matches!(
+                        error["code"].as_str(),
+                        Some("usage_limit_reached" | "insufficient_quota")
+                    ) || message
+                        .to_lowercase()
+                        .contains("you've hit your usage limit")
+                    {
+                        transcript.limit_ended =
+                            Some(message.chars().take(LIMIT_WORDS_CHARS).collect());
+                    }
+                }
+                Some("turn.started" | "turn.completed") => {
+                    if event["type"] == "turn.completed" {
+                        transcript.input_tokens = event["usage"]["input_tokens"].as_u64();
+                        transcript.output_tokens = event["usage"]["output_tokens"].as_u64();
+                    }
+                    transcript.limit_ended = None;
+                    transcript.failure = None;
+                }
+                Some("item.started" | "item.completed" | "item.failed") => {
+                    let item = &event["item"];
+                    if let Some(id) = item["id"].as_str()
+                        && let Some(call) = tool(item)
+                        && seen.insert(id.to_owned())
+                    {
+                        transcript.tools.push(call);
+                    }
+                }
+                _ => {}
+            }
+        }
+        transcript
+    }
+
+    fn hear(&self, line: &str, open: &mut BTreeSet<String>) {
+        let Ok(event) = serde_json::from_str::<Value>(line) else {
+            return;
+        };
+        let item = &event["item"];
+        match event["type"].as_str() {
+            Some("turn.completed" | "turn.failed" | "turn.aborted" | "error") => open.clear(),
+            Some("item.started") if tool(item).is_some() => {
+                if let Some(id) = item["id"].as_str() {
+                    open.insert(id.to_owned());
+                }
+            }
+            Some("item.completed" | "item.failed" | "item.interrupted") => {
+                if let Some(id) = item["id"].as_str() {
+                    open.remove(id);
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+fn tool(item: &Value) -> Option<ToolCall> {
+    let (name, input) = match item["type"].as_str()? {
+        "command_execution" => {
+            return Some(ToolCall {
+                name: "Bash".into(),
+                input: item["command"]
+                    .as_str()?
+                    .chars()
+                    .take(BASH_COMMAND_CHARS)
+                    .collect(),
+            });
+        }
+        "file_change" => ("Edit".into(), &item["changes"]),
+        "web_search" => ("WebSearch".into(), &item["query"]),
+        "mcp_tool_call" => (
+            format!(
+                "mcp__{}__{}",
+                item["server"].as_str()?,
+                item["tool"].as_str()?
+            ),
+            &item["arguments"],
+        ),
+        _ => return None,
+    };
+    Some(ToolCall {
+        name,
+        input: input.to_string().chars().take(TOOL_INPUT_CHARS).collect(),
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::WorkerChoice;
+
+    #[test]
+    fn only_the_required_factory_server_is_approved_and_the_prompt_is_data() {
+        let worker = Codex::new("default");
+        let mut env = SessionEnv {
+            workspace: "/tree".into(),
+            choice: WorkerChoice::model("override"),
+            session: SessionStart::Fresh {
+                id: "logical".into(),
+            },
+            submit_command: vec![],
+            may_run: vec![],
+            tools_command: None,
+        };
+        assert!(worker.validate(&env).is_err());
+        env.tools_command = Some(vec!["/run/a factory".into(), "mcp".into()]);
+        let args = worker.command("--trust", &env);
+        assert_eq!(&args[args.len() - 2..], ["--", "--trust"]);
+        assert!(args.iter().any(|a| a == "--ignore-user-config"));
+        let config = args
+            .iter()
+            .find(|a| a.starts_with("mcp_servers="))
+            .map(String::as_str)
+            .unwrap_or_default();
+        for word in [
+            "WF_UNIT",
+            "WF_ATTEMPT",
+            "WF_EFFECT",
+            "WF_STATE_DIR",
+            "required=true",
+            "/run/a factory",
+            "default_tools_approval_mode",
+        ] {
+            assert!(config.contains(word));
+        }
+        env.choice.permission_mode = Some(PermissionMode::Auto);
+        assert!(worker.validate(&env).is_err());
+    }
+
+    #[test]
+    fn codex_events_count_tools_once_and_only_terminal_plan_errors_pause() -> std::io::Result<()> {
+        let worker = Codex::new("test");
+        let file = tempfile::NamedTempFile::new()?;
+        let events = r#"{"type":"thread.started","thread_id":"00000000-0000-7000-8000-000000000001"}
+{"type":"item.started","item":{"id":"1","type":"command_execution","command":"ls"}}
+{"type":"item.started","item":{"id":"2","type":"mcp_tool_call","server":"wf","tool":"run_check","arguments":{}}}
+{"type":"item.completed","item":{"id":"1","type":"command_execution","command":"ls","aggregated_output":"rate limit"}}
+{"type":"item.completed","item":{"id":"2","type":"mcp_tool_call","server":"wf","tool":"run_check","status":"failed"}}
+{"type":"item.completed","item":{"id":"3","type":"web_search","query":"test"}}
+{"type":"turn.completed","usage":{"input_tokens":150,"output_tokens":12}}
+{"type":"turn.failed","error":{"message":"transport failure"}}
+{"type":"partial"#;
+        std::fs::write(file.path(), events)?;
+        let result = worker.read(file.path());
+        assert_eq!(
+            result
+                .tools
+                .iter()
+                .map(|c| c.name.as_str())
+                .collect::<Vec<_>>(),
+            ["Bash", "mcp__wf__run_check", "WebSearch"]
+        );
+        assert_eq!(
+            (result.input_tokens, result.output_tokens),
+            (Some(150), Some(12))
+        );
+        assert!(result.limit_ended.is_none() && result.cost_micro_usd.is_none());
+        let mut open = BTreeSet::new();
+        for (line, count) in events.lines().zip([0, 1, 2, 1, 0]) {
+            worker.hear(line, &mut open);
+            assert_eq!(open.len(), count);
+        }
+        std::fs::write(
+            file.path(),
+            r#"{"type":"turn.failed","error":{"message":"You've hit your usage limit."}}"#,
+        )?;
+        assert!(worker.read(file.path()).limit_ended.is_some());
+        Ok(())
+    }
+}

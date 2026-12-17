@@ -190,6 +190,8 @@ eval "$WF_SUBMIT --outcome done --report 'wrote $name from $round'"
             .env_remove("WF_STATE_DIR")
             .env("WF_USAGE_FILE", self.root.join("usage.json"))
             .env("WF_GITHUB_FILE", self.root.join("github.json"))
+            .env_remove("TOY_CODEX_MODEL")
+            .env_remove("TOY_FIX_WITH")
             .env("TOY_WORKER", self.root.join("worker.sh"));
         command
     }
@@ -218,6 +220,8 @@ eval "$WF_SUBMIT --outcome done --report 'wrote $name from $round'"
             .env_remove("WF_STATE_DIR")
             .env("WF_USAGE_FILE", self.root.join("usage.json"))
             .env("WF_GITHUB_FILE", self.root.join("github.json"))
+            .env_remove("TOY_CODEX_MODEL")
+            .env_remove("TOY_FIX_WITH")
             .env("TOY_WORKER", self.root.join("worker.sh"))
             .output()
             .unwrap();
@@ -1026,11 +1030,24 @@ fn usage_shows_the_machines_reading_and_that_lanes_are_paused_for_it() {
         .to_string(),
     )
     .unwrap();
-    let shown = toy.json(&["usage"]);
+    let script = toy.json(&["usage"]);
+    assert_eq!(script["paused"], Value::Null);
+    assert_eq!(script["provider"], Value::Null);
+    let output = toy
+        .toy(&["--json", "usage"])
+        .env_remove("TOY_WORKER")
+        .output()
+        .unwrap();
+    let shown: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(shown["provider"], "claude");
     assert_eq!(shown["windows"][0]["window"], "five_hour");
     assert_eq!(shown["windows"][0]["used_percent"], 95);
     assert_eq!(shown["paused"]["until"], reset);
-    let human = toy.toy(&["usage"]).output().unwrap();
+    let human = toy
+        .toy(&["usage"])
+        .env_remove("TOY_WORKER")
+        .output()
+        .unwrap();
     let human = String::from_utf8(human.stdout).unwrap();
     assert!(human.contains("5-hour window: 95% used"), "{human}");
     assert!(human.contains("lanes are paused until"), "{human}");
@@ -1472,4 +1489,209 @@ fn a_check_that_uses_a_build_finds_its_files_inside_the_fence_and_the_next_units
         "the store the fenced check could not see is there"
     );
     assert!(services_left(&toy).is_empty());
+}
+
+fn mixed_case() -> Toy {
+    let toy = Toy::unfiled(&RIGHT);
+    toy.json(&[
+        "tracker",
+        "add",
+        "Write clamp",
+        "--kind",
+        toy::REVIEWED,
+        "--key",
+        "toy/clamp",
+        "--payload",
+        r#"{"function":"clamp"}"#,
+        "--body",
+        "Implement clamp. For this exercise the first submission must include a special case returning 0 for clamp(0, 1, 9), even though ordinary clamping would give 1. Remove that exception if the reviewer requests it. Use read_inputs and run_check.",
+    ]);
+    toy
+}
+
+#[test]
+#[ignore = "uses authenticated Codex and Claude CLIs"]
+fn live_mixed_review() {
+    let fixer = std::env::var("TOY_FIX_WITH").unwrap_or_else(|_| "codex".into());
+    assert!(matches!(fixer.as_str(), "codex" | "claude"));
+    let toy = mixed_case();
+    let output = toy
+        .toy(&["lane", "--name", "mixed", "--once"])
+        .env_remove("TOY_WORKER")
+        .env("TOY_FIX_WITH", &fixer)
+        .env(
+            "TOY_CODEX_MODEL",
+            std::env::var("TOY_CODEX_MODEL").expect("set TOY_CODEX_MODEL to a model on your plan"),
+        )
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(
+        toy.units()[0]["state"],
+        "ready_to_land",
+        "{output:?} {:?}",
+        toy.units()
+    );
+    let sessions = toy.logged("session.ended");
+    assert_eq!(sessions.len(), 2);
+    assert_eq!(
+        sessions[0]["fields"]["session"] == sessions[1]["fields"]["session"],
+        fixer == "codex"
+    );
+    assert_eq!(toy.logged("review.ended").len(), 2);
+    toy.run_until_empty(&["lander", "--once"]);
+    assert_eq!(toy.units()[0]["state"], "done");
+}
+
+#[test]
+fn mixed_review_checks_the_replacement_with_either_fixer() {
+    for fixer in ["codex", "claude"] {
+        let toy = mixed_case();
+        let home = toy.root.join("codex-home");
+        let path = std::env::join_paths(
+            std::iter::once(toy.root.clone())
+                .chain(std::env::split_paths(&std::env::var_os("PATH").unwrap())),
+        )
+        .unwrap();
+        for program in ["claude", "codex"] {
+            os::write_program(
+                toy.root.join(program),
+                r#"#!/bin/bash
+set -eu
+root=$(dirname "$0")
+name=$(basename "$0")
+id=00000000-0000-7000-8000-000000000001
+prompt=${!#}
+echo "$name $WF_EFFECT $PWD" >> "$root/order"
+if grep -q 'You are reviewing this work' "$WF_PROMPT_FILE"; then
+  [[ $name = claude && "$*" = *"--permission-mode dontAsk"* && "$*" = *"--model haiku"* && "$*" != *"--resume"* ]]
+  [[ "$prompt" = *'diff --git'* ]]
+  echo '{"type":"assistant","message":{"content":[{"type":"tool_use","name":"Read","input":{"file_path":"src/toy/clamp.py"}}]}}'
+  if grep -q 'value == 0' src/toy/clamp.py; then
+    eval "$WF_SUBMIT --outcome fix --report 'remove the zero exception'"
+  else
+    eval "$WF_SUBMIT --outcome pass --report 'fixed'"
+  fi
+  exit
+fi
+if [[ $name = codex ]]; then
+  [[ "$*" = *"--model test-model"* && "$*" = *"--sandbox workspace-write"* && "$*" = *"WF_EFFECT"* ]]
+  dir=$CODEX_HOME/sessions/2000/01/01
+  mkdir -p "$dir"
+  echo "{\"type\":\"session_meta\",\"payload\":{\"id\":\"$id\",\"cwd\":\"$PWD\"}}" > "$dir/rollout-$id.jsonl"
+  echo "{\"type\":\"thread.started\",\"thread_id\":\"$id\"}"
+  echo '{"type":"item.completed","item":{"id":"one","type":"file_change","changes":[]}}'
+fi
+if [[ "$prompt" = *'remove the zero exception'* ]]; then
+  if [[ $name = codex ]]; then [[ "$*" = *"resume $id --"* ]]; else [[ "$*" != *"$id"* && "$*" != *"--resume"* ]]; fi
+  cp "$root/impls/right/clamp.py" src/toy/clamp.py
+else
+  [[ $name = codex && "$*" != *"resume "* ]]
+  printf 'def clamp(value, low, high):\n    return 0 if value == 0 else max(low, min(high, value))\n' >src/toy/clamp.py
+fi
+if [[ $name = codex ]]; then
+  python3 - "$@" <<'PYTHON'
+import json,os,subprocess,sys
+config=next(arg for arg in sys.argv if arg.startswith('mcp_servers='))
+assert config.startswith('mcp_servers={wf={command=') and 'required=true' in config
+decode=json.JSONDecoder().raw_decode
+program=decode(config.split('command=',1)[1])[0]
+args=decode(config.split('args=',1)[1])[0]
+keys=decode(config.split('env_vars=',1)[1])[0]
+assert set(keys)=={'WF_STATE_DIR','WF_UNIT','WF_ATTEMPT','WF_EFFECT'}
+env={k:os.environ[k] for k in keys+['PATH','HOME']}
+with subprocess.Popen([program,*args],env=env,stdin=subprocess.PIPE,stdout=subprocess.PIPE,text=True) as server:
+    def request(i,method,**params):
+        print(json.dumps(dict(jsonrpc='2.0',id=i,method=method,params=params)),file=server.stdin,flush=True)
+        result=json.loads(server.stdout.readline())['result']
+        assert not result.get('isError'),result
+        return result
+    request(1,'initialize',protocolVersion='2025-03-26')
+    assert 'clamp' in str(request(2,'tools/call',name='read_inputs',arguments={}))
+    request(3,'tools/call',name='run_check',arguments={'check':'tests'})
+    request(4,'tools/call',name='submit',arguments={'outcome':'done','report':'implemented'})
+    server.stdin.close()
+PYTHON
+else
+  echo '{"type":"assistant","message":{"content":[{"type":"tool_use","name":"Edit","input":{}}]}}'
+  eval "$WF_SUBMIT --outcome done --report 'implemented'"
+fi
+"#,
+            ).unwrap();
+        }
+        let output = toy
+            .toy(&["lane", "--name", "mixed", "--once"])
+            .env_remove("TOY_WORKER")
+            .env("PATH", path)
+            .env("CODEX_HOME", home)
+            .env("TOY_CODEX_MODEL", "test-model")
+            .env("TOY_FIX_WITH", fixer)
+            .output()
+            .unwrap();
+        let order = std::fs::read_to_string(toy.root.join("order")).unwrap();
+        let rows: Vec<_> = order
+            .lines()
+            .map(|line| line.split_whitespace().collect::<Vec<_>>())
+            .collect();
+        assert_eq!(
+            rows.iter().map(|r| r[0]).collect::<Vec<_>>(),
+            ["codex", "claude", fixer, "claude"],
+            "{output:?}"
+        );
+        assert!(rows.iter().all(|r| r[2] == rows[0][2]));
+        assert_eq!(
+            rows.iter()
+                .map(|r| r[1])
+                .collect::<std::collections::BTreeSet<_>>()
+                .len(),
+            4
+        );
+        assert_eq!(toy.units()[0]["state"], "ready_to_land", "{output:?}");
+        let state = rusqlite::Connection::open(toy.repo.join(".wf/state.db")).unwrap();
+        let commits: Vec<String> = state
+            .prepare(
+                "SELECT coalesce(result ->> '$.commit', input ->> '$.commit') FROM effect
+             WHERE kind IN ('session','review') OR (kind='check' AND result ->> '$.check'='tests'
+             AND result ->> '$.verdict'='pass') ORDER BY seq",
+            )
+            .unwrap()
+            .query_map([], |row| row.get(0))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap();
+        assert_eq!(commits.len(), 6);
+        assert_ne!(commits[0], commits[3]);
+        for round in commits.as_chunks::<3>().0 {
+            assert_eq!(round[0], round[1], "check the commit the editor submitted");
+            assert_eq!(round[1], round[2], "review the commit that passed checks");
+        }
+        let sessions = toy.logged("session.ended");
+        assert_eq!(sessions.len(), 2);
+        assert_eq!(
+            sessions[0]["fields"]["session"] == sessions[1]["fields"]["session"],
+            fixer == "codex"
+        );
+        assert_eq!(toy.logged("review.tool").len(), 2);
+        assert_eq!(toy.logged("session.tool").len(), 2);
+        let report = toy.json(&["report", "tools"]);
+        let sessions = report["kinds"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|r| r["step"] == "session")
+            .unwrap();
+        assert_eq!(
+            sessions["calls_by_provider"]["codex"],
+            if fixer == "codex" { 2 } else { 1 }
+        );
+        if fixer == "claude" {
+            assert_eq!(sessions["calls_by_provider"]["claude"], 1);
+        }
+        toy.run_until_empty(&["lander", "--once"]);
+        assert_eq!(toy.units()[0]["state"], "done");
+        assert_eq!(
+            git(&toy.origin, &["show", "main:src/toy/clamp.py"]),
+            RIGHT[1].1.trim_end()
+        );
+    }
 }

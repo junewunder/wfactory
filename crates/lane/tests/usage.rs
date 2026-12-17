@@ -495,3 +495,111 @@ fn a_lander_under_the_share_left_takes_nothing_until_the_reset() {
         State::ReadyToLand
     );
 }
+
+#[test]
+fn a_mixed_lane_launches_the_available_worker_then_waits_with_the_claim_for_the_other() {
+    use lane::{Plan, WorkerChoice};
+    for limited in [Plan::Claude, Plan::Codex] {
+        let harness = Harness::new();
+        let file = usage_path(&harness);
+        let now = harness.clock.now();
+        let reset = now + SignedDuration::from_mins(4);
+        lane::take_reading(&limited.file(&file), &five_hour(99, reset), now, now).unwrap();
+        let claim = harness.claim("mixed");
+        let mut store = harness.store();
+        let mut setup = harness.setup(&mut store, &harness.worker);
+        setup.settings.usage_file = Some(file);
+        setup.settings.tools_command = Some(vec!["wf".into(), "mcp".into()]);
+        setup.settings.lease_ttl = SignedDuration::from_secs(30);
+        for name in ["one", "two"] {
+            setup
+                .named_workers
+                .insert(name.into(), std::sync::Arc::new(lane::Codex::new("test")));
+        }
+        assert!(lane::usage_pause(&setup, now).is_none());
+        let mut cx = Cx::new(&mut setup, &claim);
+        let tree = cx.workspace().unwrap();
+        for paused in [false, true] {
+            let mut request = ask("implement");
+            if (limited == Plan::Codex) == paused {
+                request.worker = Some(WorkerChoice::named("two"));
+            }
+            harness.plan(SessionPlan::done(if paused { "second" } else { "first" }));
+            assert!(matches!(
+                cx.session(&tree, &request).unwrap(),
+                Said::Done { .. }
+            ));
+            assert_eq!(harness.clock.now() >= reset, paused);
+        }
+        assert_eq!(harness.os.starts().len(), 2);
+        assert_eq!(harness.unit(&claim).attempt, 1);
+    }
+}
+
+#[test]
+fn a_mixed_lane_that_loses_its_claim_during_a_pause_launches_nothing() {
+    let h = Harness::new();
+    let claim = h.claim("pause");
+    let mut store = h.store();
+    let mut setup = h.setup(&mut store, &h.worker);
+    let path = usage_path(&h);
+    setup.settings.usage_file = Some(path.clone());
+    setup.named_workers.insert(
+        "editor".into(),
+        std::sync::Arc::new(lane::Codex::new("test")),
+    );
+    let mut cx = Cx::new(&mut setup, &claim);
+    let workspace = cx.workspace().unwrap();
+    let now = h.clock.now();
+    lane::take_reading(&path, &five_hour(97, reset_of(&h)), now, now).unwrap();
+    let db = h.db.clone();
+    h.clock.on_sleep(move |now| {
+        let mut store = store::Store::open(&db, uuid::Uuid::from_u128(support::STORE_ID)).unwrap();
+        Tracker::new(&mut store)
+            .release(claim.unit.id, claim.attempt, "released while paused", now)
+            .unwrap();
+    });
+    assert!(matches!(
+        cx.session(&workspace, &ask("paused")),
+        Err(Stop::ClaimLost)
+    ));
+    assert!(h.os.starts().is_empty());
+    assert!(tracker::open_lane_waits(&h.sql()).unwrap().is_empty());
+}
+
+#[test]
+fn codex_quota_only_exempts_a_failed_turn_without_submission() {
+    for submitted in [false, true] {
+        let h = Harness::new();
+        let claim = h.claim("quota");
+        let mut store = h.store();
+        let path = usage_path(&h);
+        let worker = lane::Codex::new("test");
+        let mut setup = h.setup(&mut store, &worker);
+        setup.settings.usage_file = Some(path.clone());
+        setup.settings.tools_command = Some(vec!["wf".into(), "mcp".into()]);
+        let mut cx = Cx::new(&mut setup, &claim);
+        let tree = cx.workspace().unwrap();
+        let mut plan = ended_by_the_limit(
+            "kept",
+            r#"{"type":"turn.failed","error":{"code":"usage_limit_reached","message":"quota"}}"#,
+        );
+        if submitted {
+            plan.submits.push((lane::Submitted::Done, "done".into()));
+        }
+        h.plan(plan);
+        let result = cx.session(&tree, &ask("limit"));
+        if submitted {
+            assert!(matches!(result, Ok(Said::Done { .. })));
+        } else {
+            assert!(matches!(result, Err(Stop::CalledOff { .. })));
+        }
+        assert!(!path.exists());
+        assert_eq!(
+            lane::read_usage(&lane::Plan::Codex.file(&path))
+                .limit_hit
+                .is_some(),
+            !submitted
+        );
+    }
+}

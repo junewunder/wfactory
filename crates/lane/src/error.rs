@@ -4,6 +4,8 @@ use crate::git::ToolError;
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
+    #[error("{0}")]
+    Worker(String),
     #[error(transparent)]
     Tool(#[from] ToolError),
     #[error(transparent)]

@@ -98,9 +98,9 @@ wfactory 1 copied each answer into a store of decisions, with scopes, expiry and
 
 A session held open for a day would hold a lane all that time and lose its place when the machine restarted. So `ask_owner` files the question and answers at once; the session finishes what does not depend on the answer and submits `needs`, and the program waits on the question as on anything else. The next session starts from the same tree with the answer in its prompt. Its context starts cold; a later change that continues an earlier session can warm it. A program that returns `needs` without waiting leaves its unit stuck, as before, and answering the question names that unit to requeue.
 
-### Lanes pause on the 5-hour window only, from one reading per machine
+### Lanes pause on the 5-hour window only, from one reading per provider on a machine
 
-The plan belongs to the account, so every factory on a machine shares one file, where each window keeps its newest reading (an event can name one window only). A lane pauses before a claim until the reset when too little of the 5-hour window is left, reading again each minute so a fresher reading can end it early. The week does not pause lanes: wfactory 1 took out a weekly floor and then a pacing line (lessons 39 and 40) because the owner wanted the week spent. A window the plan refused pauses lanes until it resets, week included (every session would end at once); a limit no reading explains pauses them 30 minutes.
+A provider charges the same plan across aliases and factories. Its refusal says nothing about another provider. A mixed factory only knows which plan it needs after claiming a unit, so it waits at launch and leaves other lanes free. Each provider has its own file so an older factory still sees only Claude readings. The owner wants the week spent, which is why wfactory 1 removed its weekly floor and pacing line (lessons 39 and 40). Only an actual refusal stops work for the week.
 
 ### Why a gate can tolerate an existing failure while the lander waits
 

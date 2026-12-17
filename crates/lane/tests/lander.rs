@@ -355,6 +355,7 @@ fn a_lanes_tidy_leaves_the_landers_running_check_and_work_tree_alone() {
                 os: &*os,
                 clock: &*clock,
                 worker: &worker,
+                named_workers: Default::default(),
                 repo: lane::Repo::new(&root),
                 state_dir: state_dir.clone(),
                 settings: Settings::new("other-lane", Vec::new(), support::first_build()),
@@ -415,6 +416,7 @@ fn a_lane_facing_a_full_queue_waits_until_the_lander_makes_room() {
                 os: &*os,
                 clock: &*clock,
                 worker: &worker,
+                named_workers: Default::default(),
                 repo: lane::Repo::new(&root),
                 state_dir: state_dir.clone(),
                 settings: Settings::new(lane::LANDER_HOLDER, Vec::new(), support::first_build()),
@@ -1001,6 +1003,14 @@ fn reviews_then_lands(
     desk: &mut lane::Desk<'_, '_>,
     entries: &[lane::Entry],
 ) -> Vec<lane::Landing> {
+    review_with(desk, entries, None)
+}
+
+fn review_with(
+    desk: &mut lane::Desk<'_, '_>,
+    entries: &[lane::Entry],
+    worker: Option<lane::WorkerChoice>,
+) -> Vec<lane::Landing> {
     entries
         .iter()
         .map(|entry| {
@@ -1010,7 +1020,7 @@ fn reviews_then_lands(
                     prompt: String::from("Review the greeting change before it lands."),
                     read_first: Vec::new(),
                     time_limit: jiff::SignedDuration::from_mins(10),
-                    worker: None,
+                    worker: worker.clone(),
                 };
                 match cx.review(&workspace, &entry.as_candidate(), &ask)? {
                     lane::Reviewed::Pass { .. } => {
@@ -1128,4 +1138,35 @@ fn a_recall_while_a_lander_review_runs_ends_its_tools_and_parks_the_unit() {
         *scoped.lock().unwrap(),
         [Err(lane::Error::MovedOn.to_string())]
     );
+}
+
+#[test]
+fn a_lander_waits_for_its_named_reviewer_without_suspending_the_landing() {
+    let h = Harness::new();
+    h.check_ends("suite", vec![exited(0)]);
+    let id = hand_off(&h, SessionPlan::done("hello, world"));
+    let mut store = h.store();
+    let mut setup = h.setup(&mut store, &h.worker);
+    setup.settings.holder = lane::LANDER_HOLDER.into();
+    setup
+        .named_workers
+        .insert("reviewer".into(), Arc::new(lane::Codex::new("test")));
+    setup.settings.tools_command = Some(vec!["wf".into(), "mcp".into()]);
+    let path = h.dir.path().join("usage.json");
+    setup.settings.usage_file = Some(path.clone());
+    let now = h.clock.now();
+    lane::take_limit_hit(&lane::Plan::Codex.file(&path), "quota", now, now).unwrap();
+    h.plan(SessionPlan::says(lane::Submitted::Pass, "ok"));
+    let settled = lane::land_queue(
+        &mut setup,
+        |desk, entries| review_with(desk, entries, Some(lane::WorkerChoice::named("reviewer"))),
+        &lane::LanderOf::Branch,
+        Mode::Once,
+    )
+    .unwrap();
+    assert_eq!(settled[0].outcome_name(), "landed");
+    assert_eq!(unit(&h, id).state, State::Done);
+    let starts = starts_of(&h, "codex");
+    assert_eq!(starts.len(), 1);
+    assert!(starts[0].launched_at >= now + lane::LIMIT_WAIT);
 }

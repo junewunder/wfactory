@@ -24,6 +24,9 @@ pub struct PausedLine {
 
 #[derive(Debug, Serialize)]
 pub struct UsageShown {
+    pub provider: Option<lane::Plan>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub other_plans: Vec<UsageShown>,
     pub file: PathBuf,
     pub windows: Vec<WindowLine>,
     pub limit_hit: Option<LimitHit>,
@@ -31,8 +34,15 @@ pub struct UsageShown {
     pub paused: Option<PausedLine>,
 }
 
-pub fn shown(file: &Path, pause_below: u32, now: Timestamp) -> UsageShown {
-    let usage = lane::read_usage(file).trusted(now);
+pub fn shown(
+    provider: Option<lane::Plan>,
+    file: &Path,
+    pause_below: u32,
+    now: Timestamp,
+) -> UsageShown {
+    let usage = provider
+        .map(|_| lane::read_usage(file).trusted(now))
+        .unwrap_or_default();
     let windows = [
         (WindowName::FiveHour, usage.five_hour),
         (WindowName::SevenDay, usage.seven_day),
@@ -54,6 +64,8 @@ pub fn shown(file: &Path, pause_below: u32, now: Timestamp) -> UsageShown {
         why: pause.why,
     });
     UsageShown {
+        provider,
+        other_plans: Vec::new(),
         file: file.to_path_buf(),
         windows,
         limit_hit: usage.limit_hit,
@@ -70,7 +82,10 @@ fn local(at: Timestamp, format: &str) -> String {
 
 impl Render for UsageShown {
     fn human(&self) -> String {
-        let mut text = String::new();
+        let Some(provider) = self.provider else {
+            return "No configured worker reports plan usage.\n".into();
+        };
+        let mut text = format!("{}\n", provider.name());
         if self.windows.is_empty() {
             text.push_str("usage: not known yet, no session on this machine has reported it\n");
         }
@@ -105,6 +120,9 @@ impl Render for UsageShown {
                 "lanes are not paused for usage: they pause below {}% of the 5-hour window left\n",
                 self.pause_below
             )),
+        }
+        for plan in &self.other_plans {
+            text.push_str(&plan.human());
         }
         text
     }

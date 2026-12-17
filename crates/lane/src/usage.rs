@@ -230,6 +230,40 @@ fn ahead_of(at: Timestamp, now: Timestamp) -> bool {
     at > now.saturating_add(READING_AHEAD).unwrap_or(now)
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Plan {
+    Claude,
+    Codex,
+}
+
+impl Plan {
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Claude => "claude",
+            Self::Codex => "codex",
+        }
+    }
+
+    pub fn file(self, base: &Path) -> PathBuf {
+        match self {
+            Self::Claude => base.to_owned(),
+            Self::Codex => {
+                let mut path = base.as_os_str().to_owned();
+                path.push(".codex");
+                path.into()
+            }
+        }
+    }
+
+    pub(crate) fn pause(self, settings: &crate::Settings, now: Timestamp) -> Option<Pause> {
+        let file = self.file(settings.usage_file.as_ref()?);
+        let mut pause = read_usage(&file).pause(now, settings.pause_below)?;
+        pause.why = format!("{}: {}", self.name(), pause.why);
+        Some(pause)
+    }
+}
+
 pub fn usage_file() -> Option<PathBuf> {
     if let Some(path) = std::env::var_os(USAGE_FILE_ENV)
         .map(PathBuf::from)

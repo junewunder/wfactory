@@ -48,16 +48,25 @@ pub struct Ask {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct WorkerChoice {
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub permission_mode: Option<PermissionMode>,
 }
 
 impl WorkerChoice {
+    pub fn named(name: &str) -> Self {
+        Self {
+            name: Some(name.to_owned()),
+            ..Self::default()
+        }
+    }
+
     pub fn model(model: &str) -> WorkerChoice {
         WorkerChoice {
             model: Some(model.to_owned()),
-            permission_mode: None,
+            ..Self::default()
         }
     }
 
@@ -71,7 +80,17 @@ impl WorkerChoice {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SessionRef {
-    id: String,
+    id: Box<str>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    owner: Option<Box<Conversation>>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct Conversation {
+    name: Option<String>,
+    provider: String,
+    native: Option<String>,
+    workspace: PathBuf,
 }
 
 impl SessionRef {
@@ -80,11 +99,25 @@ impl SessionRef {
     }
 
     pub(crate) fn of(id: String) -> SessionRef {
-        SessionRef { id }
+        SessionRef {
+            id: id.into(),
+            owner: None,
+        }
     }
 }
 
 impl Ask {
+    pub(crate) fn choice(&self) -> WorkerChoice {
+        let mut choice = self.worker.clone().unwrap_or_default();
+        if choice.name.is_none() {
+            choice.name = self
+                .continues
+                .as_ref()
+                .and_then(|s| s.owner.as_ref()?.name.clone());
+        }
+        choice
+    }
+
     pub fn silence_limit(&self) -> SignedDuration {
         self.silent_after.unwrap_or(DEFAULT_SILENT_AFTER)
     }
@@ -250,7 +283,25 @@ impl SaidRecord {
     }
 }
 
+#[derive(Serialize, Deserialize)]
+pub(crate) struct Selected<T> {
+    #[serde(flatten)]
+    pub input: T,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provider: Option<String>,
+}
+
+impl<T> Selected<T> {
+    pub fn new(input: T, worker: &dyn Worker) -> Self {
+        Self {
+            input,
+            provider: (worker.provider() != "claude").then(|| worker.provider().to_owned()),
+        }
+    }
+}
+
 pub(crate) struct WorkerAsk<'a> {
+    pub worker: &'a dyn Worker,
     pub prompt: &'a dyn Fn(bool) -> String,
     pub time_limit: SignedDuration,
     pub memory_max: Option<u64>,
@@ -264,9 +315,10 @@ pub(crate) struct WorkerAsk<'a> {
 }
 
 pub(crate) struct Worked {
+    pub transcript: Transcript,
     pub waited: Waited,
     pub submitted: Option<Submission>,
-    pub session: SessionStart,
+    pub session: SessionRef,
     pub limit_ended: Option<String>,
 }
 
@@ -323,6 +375,8 @@ pub(crate) struct SessionRecord {
     pub(crate) session: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) thread: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) owner: Option<Box<Conversation>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -358,7 +412,7 @@ pub struct SessionEnv {
     pub session: SessionStart,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum SessionStart {
     Fresh { id: String },
     Continues { id: String },
@@ -380,6 +434,12 @@ pub struct ToolCall {
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Transcript {
+    pub native_id: Option<String>,
+    pub input_tokens: Option<u64>,
+    pub output_tokens: Option<u64>,
+    pub failure: Option<String>,
+    pub provider: String,
+    pub worker: Option<String>,
     pub cost_micro_usd: Option<u64>,
     pub turns: Option<u32>,
     pub duration_ms: Option<u64>,
@@ -403,6 +463,8 @@ pub fn log_session_ended(ended: &SessionEnded<'_>) {
     let transcript = ended.transcript;
     tracing::info!(
         name: "session.ended",
+        provider = transcript.provider,
+        worker = transcript.worker.as_deref().unwrap_or("default"),
         unit = ended.unit.0,
         attempt = ended.attempt,
         said = ended.said.name(),
@@ -411,6 +473,8 @@ pub fn log_session_ended(ended: &SessionEnded<'_>) {
         workspace = %ended.workspace.display(),
         submit = shell_join(ended.submit_command),
         cost_micro_usd = transcript.cost_micro_usd,
+        input_tokens = transcript.input_tokens,
+        output_tokens = transcript.output_tokens,
         turns = transcript.turns,
         duration_ms = transcript.duration_ms,
         tool_calls = transcript.tools.len(),
@@ -431,6 +495,23 @@ pub fn log_session_ended(ended: &SessionEnded<'_>) {
 }
 
 pub trait Worker {
+    fn accepts_legacy_step(&self, command: Option<&[String]>, finished: bool) -> bool {
+        finished && !command.is_some_and(crate::claude::legacy_claude_command)
+    }
+    fn assigns_native_id(&self) -> bool {
+        false
+    }
+
+    fn validate(&self, _env: &SessionEnv) -> Result<(), String> {
+        Ok(())
+    }
+    fn plan(&self) -> Option<crate::Plan> {
+        None
+    }
+    fn provider(&self) -> &str {
+        std::any::type_name::<Self>()
+    }
+
     fn command(&self, prompt: &str, env: &SessionEnv) -> Vec<String>;
     fn read(&self, output: &Path) -> Transcript;
     fn hear(&self, _line: &str, _open_calls: &mut BTreeSet<String>) {}
@@ -579,16 +660,54 @@ impl Ask {
     }
 }
 
-impl Cx<'_> {
+impl<'a> Cx<'a> {
+    pub(crate) fn selected<T>(
+        &mut self,
+        input: T,
+        worker: &dyn Worker,
+    ) -> Result<Selected<T>, Stop> {
+        let mut selected = Selected::new(input, worker);
+        if let Some(finished) = self.legacy_worker_finished()? {
+            let job = self.found_by_tag(self.next_seq)?;
+            let command = job.as_ref().map(|job| job.spec.command.as_slice());
+            selected.provider = (!worker.accepts_legacy_step(command, finished))
+                .then(|| worker.provider().to_owned());
+        }
+        Ok(selected)
+    }
+
+    pub(crate) fn resolve(&self, choice: &WorkerChoice) -> Result<&'a dyn Worker, Error> {
+        let Some(name) = &choice.name else {
+            return Ok(self.worker);
+        };
+        self.named_workers.get(name).map(|w| &**w as &dyn Worker).ok_or_else(|| {
+            let names = self.named_workers.keys().collect::<Vec<_>>();
+            Error::Worker(format!("unknown worker {name:?}, register it with named_worker, omit the name for the default, or choose from {names:?}"))
+        })
+    }
     pub fn session(&mut self, workspace: &Workspace, ask: &Ask) -> Result<Said, Stop> {
-        let begun = self
-            .begun_under_another_input("session", ask, |begun| begun.same_but_for_its_words(ask))?;
-        let ask = begun.as_ref().unwrap_or(ask);
-        let record: SessionRecord = self.step("session", ask, |cx, in_flight| {
-            cx.run_session(workspace, ask, in_flight)
+        let choice = ask.choice();
+        let worker = if self.taken_by.is_some() {
+            self.worker
+        } else {
+            self.resolve(&choice)?
+        };
+        let mut selected = self.selected(ask.clone(), worker)?;
+        if self.taken_by.is_some() {
+            selected.provider = None;
+        }
+        let begun = self.begun_under_another_input("session", &selected, |begun| {
+            begun.provider == selected.provider && begun.input.same_but_for_its_words(ask)
+        })?;
+        let selected = begun.as_ref().unwrap_or(&selected);
+        let record: SessionRecord = self.step("session", selected, |cx, in_flight| {
+            cx.run_session(workspace, &selected.input, worker, choice, in_flight)
         })?;
         self.unless_called_off()?;
-        let session = SessionRef::of(record.session.unwrap_or_default());
+        let session = SessionRef {
+            id: record.session.unwrap_or_default().into(),
+            owner: record.owner,
+        };
         Ok(record.said.said(session))
     }
 
@@ -628,6 +747,8 @@ impl Cx<'_> {
         &mut self,
         workspace: &Workspace,
         ask: &Ask,
+        worker: &dyn Worker,
+        choice: WorkerChoice,
         in_flight: crate::journal::InFlight,
     ) -> Result<SessionRecord, Stop> {
         if let Some(taken) = self.taken_by {
@@ -637,6 +758,7 @@ impl Cx<'_> {
         let worked = self.run_worker(
             &workspace.path,
             &WorkerAsk {
+                worker,
                 prompt: &|tools| match tools {
                     true => prompt_with_tools_footer(&asked, ask),
                     false => prompt_with_footer(&asked, &self.settings.submit_command),
@@ -648,7 +770,7 @@ impl Cx<'_> {
                 may_run: &ask.may_run,
                 may_start: &ask.may_start,
                 silent_after: ask.silence_limit(),
-                choice: ask.worker.clone().unwrap_or_default(),
+                choice,
                 continues: ask.continues.as_ref(),
             },
             in_flight,
@@ -693,7 +815,11 @@ impl Cx<'_> {
             },
             None if worked.waited.silent || worked.ended_well() => SaidRecord::Silent,
             None => SaidRecord::Lost {
-                how: ended_in_words(waited, ask.time_limit),
+                how: worked
+                    .transcript
+                    .failure
+                    .clone()
+                    .unwrap_or_else(|| ended_in_words(waited, ask.time_limit)),
             },
         };
         let kept = match &said {
@@ -706,8 +832,9 @@ impl Cx<'_> {
             kept,
             session: Some(worked.session.id().to_owned()),
             thread: None,
+            owner: worked.session.owner,
         };
-        self.log_session(&record, &waited.job);
+        self.log_session(&record, &waited.job, &worked.transcript);
         Ok(record)
     }
 
@@ -717,8 +844,9 @@ impl Cx<'_> {
         ask: &WorkerAsk<'_>,
         in_flight: crate::journal::InFlight,
     ) -> Result<Worked, Stop> {
+        let worker = ask.worker;
         let found = self.found_by_tag(in_flight.seq)?;
-        let session = self.session_start(dir, ask.continues, in_flight.effect, found.as_ref());
+        let pinned = self.pinned_start(dir, ask, in_flight.effect, found.is_some())?;
         let resumed = found.is_some();
         let job = match found {
             Some(job) => job,
@@ -727,7 +855,7 @@ impl Cx<'_> {
                     .settings
                     .tools_command
                     .clone()
-                    .filter(|_| self.worker.speaks_mcp());
+                    .filter(|_| worker.speaks_mcp());
                 let prompt = (ask.prompt)(tools_command.is_some());
                 let env = SessionEnv {
                     submit_command: self.settings.submit_command.clone(),
@@ -735,9 +863,12 @@ impl Cx<'_> {
                     workspace: dir.to_path_buf(),
                     tools_command,
                     choice: ask.choice.clone(),
-                    session: session.clone(),
+                    session: pinned.clone().ok_or_else(|| {
+                        Error::Worker("pin the session before launching a new worker".into())
+                    })?,
                 };
-                let command = self.worker.command(&prompt, &env);
+                worker.validate(&env).map_err(Error::Worker)?;
+                let command = worker.command(&prompt, &env);
                 let prompt_file = self.write_prompt(in_flight.seq, &prompt)?;
                 let vars = BTreeMap::from([
                     (
@@ -756,7 +887,7 @@ impl Cx<'_> {
                         shell_join(&self.settings.submit_command),
                     ),
                 ]);
-                self.launch(
+                self.launch_within(
                     in_flight.seq,
                     Launch {
                         sandbox: None,
@@ -767,13 +898,26 @@ impl Cx<'_> {
                         memory_needed: ask.memory_needed,
                         slots: ask.slots.to_vec(),
                     },
+                    None,
+                    None,
+                    worker.plan(),
                 )?
             }
         };
+        tracing::info!(
+            name = "worker.selected",
+            unit = self.unit.id.0,
+            attempt = self.attempt,
+            job = job.id.0,
+            worker = ask.choice.name.as_deref().unwrap_or("default"),
+            provider = worker.provider(),
+            "worker.selected"
+        );
         let waited = self.wait(
             job.id,
             ask.time_limit,
             Some(Watch {
+                worker,
                 effect: in_flight.effect,
                 checks: ask.may_run,
                 starts: ask.may_start,
@@ -782,15 +926,35 @@ impl Cx<'_> {
             }),
         )?;
         let submitted = self.take_submission(in_flight.effect)?;
-        let transcript = self.worker.read(&waited.job.spec.output);
+        let mut transcript = worker.read(&waited.job.spec.output);
+        transcript.worker = ask.choice.name.clone();
+        transcript.provider = worker.provider().to_owned();
+        let session = pinned.unwrap_or_else(|| {
+            if let Some(earlier) = ask.continues
+                && worker.provider() == "claude"
+                && transcript.native_id.as_deref() == Some(earlier.id())
+            {
+                return SessionStart::Continues {
+                    id: earlier.id().to_owned(),
+                };
+            }
+            SessionStart::Fresh {
+                id: fresh_session_id(self.store.id(), in_flight.effect),
+            }
+        });
+        let session = Self::conversation(dir, ask, &session, &transcript);
         let now = self.clock.now();
         let ended_at = waited.job.ended_at.unwrap_or(now).min(now);
-        self.take_reading(&transcript.rate_limits, ended_at, now);
-        let limit_ended = transcript.limit_ended.filter(|_| submitted.is_none());
+        self.take_reading(worker.plan(), &transcript.rate_limits, ended_at, now);
+        let limit_ended = transcript
+            .limit_ended
+            .clone()
+            .filter(|_| submitted.is_none());
         if let Some(words) = &limit_ended {
-            self.limit_ended(words, ended_at, now)?;
+            self.limit_ended(worker.plan(), words, ended_at, now)?;
         }
         Ok(Worked {
+            transcript,
             waited,
             submitted,
             session,
@@ -800,12 +964,15 @@ impl Cx<'_> {
 
     fn limit_ended(
         &mut self,
+        plan: Option<crate::Plan>,
         words: &str,
         at: jiff::Timestamp,
         now: jiff::Timestamp,
     ) -> Result<(), Stop> {
-        if let Some(path) = &self.settings.usage_file
-            && let Err(error) = take_limit_hit(path, words, at, now)
+        if let Some(path) = plan
+            .zip(self.settings.usage_file.as_ref())
+            .map(|(p, f)| p.file(f))
+            && let Err(error) = take_limit_hit(&path, words, at, now)
         {
             tracing::warn!(name: "usage.not_kept", path = %path.display(), why = %error, "usage.not_kept");
         }
@@ -835,31 +1002,108 @@ impl Cx<'_> {
         }
     }
 
-    fn session_start(
-        &self,
+    fn pinned_start(
+        &mut self,
         dir: &Path,
-        continues: Option<&SessionRef>,
+        ask: &WorkerAsk<'_>,
         effect: i64,
-        launched: Option<&jobs::Job>,
-    ) -> SessionStart {
+        launched: bool,
+    ) -> Result<Option<SessionStart>, Stop> {
+        let pinned: Option<String> = self
+            .store
+            .sql()?
+            .query_row(
+                "SELECT session_start FROM effect WHERE id=?1",
+                [effect],
+                |row| row.get(0),
+            )
+            .map_err(Error::from)?;
+        let session = match pinned {
+            Some(start) => serde_json::from_str(&start).map_err(Error::from)?,
+            None if launched => return Ok(None),
+            None => {
+                let start = self.session_start(dir, ask, effect);
+                let change = self.store.change().map_err(Error::from)?;
+                crate::journal::refuse_unless_live(
+                    self.fence,
+                    change.sql(),
+                    self.unit.id,
+                    self.attempt,
+                )?;
+                change
+                    .sql()
+                    .execute(
+                        "UPDATE effect SET session_start=?1 WHERE id=?2",
+                        params![serde_json::to_string(&start).map_err(Error::from)?, effect],
+                    )
+                    .map_err(Error::from)?;
+                change.commit().map_err(Error::from)?;
+                start
+            }
+        };
+        Ok(Some(session))
+    }
+
+    fn conversation(
+        dir: &Path,
+        ask: &WorkerAsk<'_>,
+        session: &SessionStart,
+        transcript: &Transcript,
+    ) -> SessionRef {
+        let worker = ask.worker;
+        let id = match session {
+            SessionStart::Continues { .. } => {
+                ask.continues.map(SessionRef::id).unwrap_or(session.id())
+            }
+            SessionStart::Fresh { id } => id,
+        }
+        .to_owned();
+        let native = transcript.native_id.clone().or_else(|| match session {
+            SessionStart::Continues { id } => Some(id.clone()),
+            SessionStart::Fresh { id } if !worker.assigns_native_id() => Some(id.clone()),
+            _ => None,
+        });
+        let owner =
+            (ask.choice.name.is_some() || worker.provider() != "claude").then(|| Conversation {
+                name: ask.choice.name.clone(),
+                provider: worker.provider().to_owned(),
+                native,
+                workspace: dir.to_owned(),
+            });
+        SessionRef {
+            id: id.into(),
+            owner: owner.map(Box::new),
+        }
+    }
+
+    fn session_start(&self, dir: &Path, ask: &WorkerAsk<'_>, effect: i64) -> SessionStart {
         let fresh = SessionStart::Fresh {
             id: fresh_session_id(self.store.id(), effect),
         };
-        let Some(earlier) = continues else {
+        let Some(earlier) = ask.continues else {
             return fresh;
         };
-        if let Some(job) = launched {
-            return match job.spec.command.iter().any(|arg| arg == earlier.id()) {
-                true => SessionStart::Continues {
-                    id: earlier.id().to_owned(),
-                },
-                false => fresh,
-            };
-        }
-        match self.worker.can_continue(earlier.id(), dir) {
-            Ok(()) => SessionStart::Continues {
-                id: earlier.id().to_owned(),
-            },
+        let native = match &earlier.owner {
+            Some(owner)
+                if owner.name != ask.choice.name || owner.provider != ask.worker.provider() =>
+            {
+                Err("the worker changed")
+            }
+            Some(owner) if owner.workspace != dir => Err("the work tree changed"),
+            Some(owner) => owner
+                .native
+                .as_deref()
+                .ok_or("the worker reported no conversation id"),
+            None if ask.choice.name.is_none() && ask.worker.provider() == "claude" => {
+                Ok(earlier.id())
+            }
+            None => Err("only the default Claude worker can continue a legacy session"),
+        };
+        match native
+            .map_err(String::from)
+            .and_then(|id| ask.worker.can_continue(id, dir).map(|()| id))
+        {
+            Ok(id) => SessionStart::Continues { id: id.to_owned() },
             Err(why) => {
                 tracing::info!(
                     name: "session.fresh_instead",
@@ -961,8 +1205,7 @@ impl Cx<'_> {
         })
     }
 
-    fn log_session(&self, record: &SessionRecord, job: &jobs::Job) {
-        let transcript = self.worker.read(&job.spec.output);
+    fn log_session(&self, record: &SessionRecord, job: &jobs::Job, transcript: &Transcript) {
         log_session_ended(&SessionEnded {
             unit: self.unit.id,
             attempt: self.attempt,
@@ -973,7 +1216,7 @@ impl Cx<'_> {
                 .said
                 .clone()
                 .said(SessionRef::of(record.session.clone().unwrap_or_default())),
-            transcript: &transcript,
+            transcript,
         });
     }
 }
