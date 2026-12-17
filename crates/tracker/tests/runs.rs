@@ -468,3 +468,32 @@ fn a_run_moves_to_a_build_once_keeps_its_time_while_on_it_and_up_leaves_its_buil
         })
     );
 }
+
+#[test]
+fn resize_never_reopens_or_overwrites_a_changed_run() {
+    let (_dir, mut store) = store();
+    let mut runs = Runs::new(&mut store);
+    let run = runs
+        .up(
+            &Up {
+                lanes: Some(2),
+                until: StopTime::At(at(10)),
+                ..Up::default()
+            },
+            at(0),
+        )
+        .unwrap()
+        .run;
+    let changed = runs.resize(run.id, 2, 1, at(1)).unwrap();
+    assert_eq!(
+        changed,
+        tracker::Run {
+            lanes: 1,
+            ..run.clone()
+        }
+    );
+    assert!(runs.resize(run.id, 2, 3, at(2)).is_err());
+    assert!(runs.resize(run.id, 1, 3, at(10)).is_err());
+    assert!(runs.resize(tracker::RunId(33), 1, 3, at(1)).is_err());
+    assert_eq!(runs.get(run.id).unwrap(), changed);
+}

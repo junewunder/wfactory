@@ -8,6 +8,10 @@ use crate::{
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
+    #[error(
+        "resize needs the same open run and lane count, before its stop time, with at least one lane and no explicit lane kinds. Check status and use up --kind for mixed runs"
+    )]
+    Resize,
     #[error("unit {0}: no such unit")]
     NoSuchUnit(UnitId),
     #[error("{table}.{column} holds {value}, which is not a time")]

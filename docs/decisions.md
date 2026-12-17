@@ -223,3 +223,7 @@ GitHub refused calls with most of the hourly budget left. Each refusal ended an 
 ### A refused gh job hands the attempt back
 
 A step that runs gh as a job can post a comment. Repeating it inside the step would give one journal entry two jobs, so a refusal hands the attempt back and the next attempt waits before it starts the job. A gather can return any error the factory can print. To keep that freedom, wf keeps the refusals its own calls returned on that thread during the gather and passes one up only if the error includes it. A file about rate limits can still fail to read for a real reason.
+
+### The overseer sits outside the factories it watches
+
+A run can need attention precisely because no lane is making progress. Putting supervision in a lane would leave it waiting on the same capacity, and a decision about a shared machine can depend on several factories. The owner can delegate recovery without delegating a larger scope of work. Being away changes when to hear about a decision. It gives no reason to widen those permissions.

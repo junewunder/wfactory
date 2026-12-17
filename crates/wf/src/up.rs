@@ -674,3 +674,11 @@ mod tests {
         assert_eq!(keeper_exit(&Kept::NoRun), 0);
     }
 }
+
+#[derive(serde::Serialize)]
+pub struct Resized(pub Run);
+impl Render for Resized {
+    fn human(&self) -> String {
+        format!("run {} now requests {} lanes", self.0.id, self.0.lanes)
+    }
+}

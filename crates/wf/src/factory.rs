@@ -471,6 +471,20 @@ impl Factory {
             FactoryCommand::Up(args) => crate::run(&cli.global, "up", |state_dir, clock, out| {
                 self.up(args, state_dir, clock, out)
             }),
+            FactoryCommand::Resize { run, from, to } => {
+                crate::run(&cli.global, "resize", |state_dir, clock, out| {
+                    let now = clock();
+                    let mut store = open_store(state_dir, now)?;
+                    let resized = tracker::Runs::new(&mut store).resize(
+                        tracker::RunId(*run),
+                        *from,
+                        *to,
+                        now,
+                    )?;
+                    out.show(&crate::up::Resized(resized))?;
+                    Ok(ExitCode::SUCCESS)
+                })
+            }
             FactoryCommand::Down(args) => {
                 crate::run(&cli.global, "down", |state_dir, clock, out| {
                     self.down(args, state_dir, clock, out)

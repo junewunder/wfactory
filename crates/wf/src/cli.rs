@@ -73,6 +73,10 @@ pub enum FactoryCommand {
     )]
     Up(UpArgs),
     #[command(
+        about = "Change only the number of lanes in a running factory. Removed lanes finish their work. Supply the run id and current count from status"
+    )]
+    Resize { run: i64, from: u32, to: u32 },
+    #[command(
         about = "Stop the run: lanes stop claiming now, and sessions still running get the grace period",
         after_help = "Sets the run's stop time to now. With --now, sessions still running are stopped at once, their work kept on the unit's branch and their attempt not counted. The keeper closes the run once nothing of it is left."
     )]

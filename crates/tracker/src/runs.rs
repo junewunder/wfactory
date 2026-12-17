@@ -223,6 +223,33 @@ impl<'store> Runs<'store> {
         load(self.store.sql()?, id)?.ok_or(Error::NoSuchRun(id))
     }
 
+    pub fn resize(
+        &mut self,
+        id: RunId,
+        from: u32,
+        lanes: u32,
+        now: Timestamp,
+    ) -> Result<Run, Error> {
+        let change = self.store.change()?;
+        let run = open_run(change.sql())?.ok_or(Error::Resize)?;
+        if run.id != id
+            || run.lanes != from
+            || run.past_until(now)
+            || lanes == 0
+            || !run.kinds.is_empty()
+        {
+            return Err(Error::Resize);
+        }
+        change.sql().execute(
+            "UPDATE run SET lanes = ?2 WHERE id = ?1",
+            params![id.0, lanes],
+        )?;
+        let resized = load(change.sql(), id)?.ok_or(Error::NoSuchRun(id))?;
+        change.commit()?;
+        tracing::info!(name: "run.resized", run = id.0, from, lanes, "run.resized");
+        Ok(resized)
+    }
+
     pub fn up(&mut self, up: &Up, now: Timestamp) -> Result<Opened, Error> {
         if let Only::Labels(only) = &up.only
             && let Some(label) = only.iter().find(|label| !crate::is_label_name(label))
