@@ -1383,6 +1383,32 @@ fn github_reporting_the_head_before_the_lanes_sync_push_once_is_asked_again_and_
 }
 
 #[test]
+fn a_merge_refused_while_github_reports_an_earlier_head_waits_and_is_made_again() {
+    let harness = Harness::new();
+    let gh = FakeGh::new(&harness);
+    let lane = Lane::new(&harness, &gh);
+    let id = add(&harness, "factory");
+    std::fs::write(gh.state.join("checks"), PASSED_TEST).unwrap();
+    gh.hook_before(
+        "pr-merge",
+        &format!(
+            "git --git-dir='{}' rev-parse 'refs/heads/{}^' > '{}'",
+            gh.origin.display(),
+            gh.branch,
+            gh.pr(1).join("stale_head").display()
+        ),
+    );
+    harness.plan(SessionPlan::done("hello, world"));
+    let before = harness.clock.now();
+    let settled = lane.work(Mode::UntilEmpty);
+    assert!(gh.ran_hook_before("pr-merge"));
+    landed_alone(&harness, &gh, id, &settled);
+    assert_eq!(gh.called("pr merge"), 2, "{:?}", gh.calls());
+    assert_eq!(starts_of(&harness, "claude").len(), 1);
+    assert!(harness.clock.now().duration_since(before) >= lane::STALE_HEAD_PAUSE);
+}
+
+#[test]
 fn a_head_the_harness_pushed_that_fails_the_gate_runs_a_fix_session_with_the_failure() {
     let harness = Harness::new();
     let gh = FakeGh::new(&harness);

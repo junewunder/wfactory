@@ -140,6 +140,7 @@ case "$command" in
     [ "$(cat "$d/state")" = OPEN ] || { echo "pull request $n is not open" >&2; exit 1; }
     [ -f "$d/draft" ] && { echo "Pull request #$n is still a draft" >&2; exit 1; }
     head=$(head_of "$n")
+    if [ -f "$d/stale_head" ]; then head=$(cat "$d/stale_head"); fi
     if [ -n "$match" ] && [ "$match" != "$head" ]; then
         echo "the head of pull request $n moved" >&2
         exit 1
