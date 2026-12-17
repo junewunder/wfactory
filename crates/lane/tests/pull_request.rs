@@ -926,6 +926,80 @@ fn a_merge_github_refuses_leaves_the_unit_stuck_with_githubs_reason() {
     assert_eq!(unit(&harness, id).state, State::Stuck);
 }
 
+#[test]
+fn a_merge_github_refuses_because_the_base_moved_into_a_conflict_lands_after_one_sync() {
+    let harness = Harness::new();
+    let gh = FakeGh::new(&harness);
+    let lane = Lane::new(&harness, &gh);
+    let id = add(&harness, "factory");
+    std::fs::write(gh.state.join("checks"), PASSED_TEST).unwrap();
+    let elsewhere = harness.dir.path().join("elsewhere");
+    support::git(
+        harness.dir.path(),
+        &["clone", "-q", harness.origin.to_str().unwrap(), "elsewhere"],
+    );
+    std::fs::write(elsewhere.join(GREETING), "hi").unwrap();
+    support::git(&elsewhere, &["commit", "-q", "-am", "elsewhere: greeting"]);
+    gh.hook_before(
+        "pr-merge",
+        &format!("git -C '{}' push -q origin main", elsewhere.display()),
+    );
+    harness.plan(SessionPlan::done("hello, world"));
+    harness.plan(SessionPlan::done("hello, world"));
+    let settled = lane.work(Mode::UntilEmpty);
+    assert!(gh.ran_hook_before("pr-merge"));
+    landed_alone(&harness, &gh, id, &settled);
+    assert_eq!(gh.called("pr merge"), 2, "{:?}", gh.calls());
+    let sessions = starts_of(&harness, "claude");
+    assert_eq!(sessions.len(), 2);
+    let prompt = prompt_of(sessions.last().unwrap());
+    assert!(prompt.contains(lane::CONFLICT_FINDINGS), "{prompt}");
+    assert!(prompt.contains(&format!("- {GREETING}")), "{prompt}");
+    let landed = gh.merge_commit(1);
+    assert_eq!(
+        support::git(&harness.origin, &["show", &format!("{landed}:{GREETING}")]),
+        "hello, world"
+    );
+}
+
+#[test]
+fn a_merge_refused_while_github_has_not_decided_whether_it_can_merge_is_waited_on_and_made_again() {
+    let harness = Harness::new();
+    let gh = FakeGh::new(&harness);
+    let lane = Lane::new(&harness, &gh);
+    let id = add(&harness, "factory");
+    std::fs::write(gh.state.join("checks"), PASSED_TEST).unwrap();
+    std::fs::write(gh.state.join("undecided_merges"), "1").unwrap();
+    harness.plan(SessionPlan::done("hello, world"));
+    let settled = lane.work(Mode::UntilEmpty);
+    landed_alone(&harness, &gh, id, &settled);
+    assert_eq!(gh.called("pr merge"), 2, "{:?}", gh.calls());
+    assert_eq!(starts_of(&harness, "claude").len(), 1);
+}
+
+#[test]
+fn a_merge_github_keeps_refusing_while_undecided_ends_the_unit_after_its_tries() {
+    let harness = Harness::new();
+    let gh = FakeGh::new(&harness);
+    let lane = Lane::new(&harness, &gh);
+    let id = add(&harness, "factory");
+    std::fs::write(gh.state.join("checks"), PASSED_TEST).unwrap();
+    std::fs::write(gh.state.join("undecided_merges"), "100").unwrap();
+    harness.plan(SessionPlan::done("hello, world"));
+    let settled = lane.work(Mode::UntilEmpty);
+    let Ok(Outcome::Cant { why }) = &settled.last().unwrap().ended else {
+        panic!("{settled:?}");
+    };
+    assert!(why.contains("not mergeable"), "{why}");
+    assert_eq!(
+        gh.called("pr merge"),
+        lane::UNDECIDED_MERGE_TRIES as usize,
+        "{:?}",
+        gh.calls()
+    );
+    assert_eq!(unit(&harness, id).state, State::Stuck);
+}
+
 const RATE_LIMITED: &str = "GraphQL: API rate limit already exceeded for user ID 1.";
 
 fn refuses_for_the_rate_limit() -> String {
