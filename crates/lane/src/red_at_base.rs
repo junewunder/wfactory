@@ -14,6 +14,10 @@ struct GateBaseInput<'a> {
     command: &'a [String],
     #[serde(skip_serializing_if = "Option::is_none")]
     reads: Option<&'a [String]>,
+    #[serde(skip_serializing_if = "<[String]>::is_empty")]
+    sees: &'a [String],
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    uses: Vec<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     failures: Option<&'a str>,
     commit: &'a str,
@@ -40,6 +44,8 @@ impl Cx<'_> {
             check: &run.name,
             command: &run.command,
             reads: run.keyed.as_ref().map(Keyed::patterns),
+            sees: run.keyed.as_ref().map_or(&[], Keyed::seen),
+            uses: run.keyed.as_ref().map_or_else(Vec::new, Keyed::used_names),
             failures: run.failure_names().map(FailureNames::pattern),
             commit: candidate.commit(),
             work_base: &workspace.base,
@@ -163,30 +169,32 @@ fn judge(
             ..findings
         });
     }
-    if !theirs.is_empty() {
+    if run.failure_names().is_some() {
         return Err(Findings {
             why: format!(
-                "{}; it fails at the base {base} too, but there with the failures {}, none of which this change shows",
-                findings.why,
-                theirs.join(", ")
+                "{}; it fails at the base {base} too, but its failures pattern names no failure in this change's output, so the change's failures cannot be told from the base's",
+                findings.why
             ),
             ..findings
         });
     }
-    if base_exit == findings.exit {
-        return Ok(red(Vec::new()));
+    match (findings.exit, base_exit) {
+        (Some(ours), Some(theirs)) if ours == theirs => Ok(red(Vec::new())),
+        (Some(_), Some(theirs)) => Err(Findings {
+            why: format!(
+                "{}; it fails at the base {base} too, but there with exit {theirs}",
+                findings.why
+            ),
+            ..findings
+        }),
+        _ => Err(Findings {
+            why: format!(
+                "{}; it fails at the base {base} too, but a run with no exit code, such as one past its limit, cannot be told from another",
+                findings.why
+            ),
+            ..findings
+        }),
     }
-    Err(Findings {
-        why: format!(
-            "{}; it fails at the base {base} too, but there with {}",
-            findings.why,
-            base_exit.map_or_else(
-                || String::from("no exit code"),
-                |code| format!("exit {code}")
-            )
-        ),
-        ..findings
-    })
 }
 
 #[cfg(test)]
@@ -275,6 +283,33 @@ mod tests {
             unreachable!("c fails only on the change");
         };
         assert!(kept.why.ends_with("adds the failures c"), "{}", kept.why);
+    }
+
+    #[test]
+    fn a_run_with_no_exit_code_or_no_named_failure_keeps_the_failure() {
+        let timed_out = CheckRecord {
+            judged: Judged::Fail {
+                exit: None,
+                why: String::from("ran past its limit of 1m"),
+            },
+            ..failed(1, None)
+        };
+        let past_its_limit = Findings {
+            exit: None,
+            ..findings(1)
+        };
+        assert!(judge(&suite(None), &timed_out, &timed_out, "base", past_its_limit).is_err());
+        let named = suite(Some("FAILED (.+)"));
+        assert!(
+            judge(
+                &named,
+                &failed(101, Some(&[])),
+                &failed(101, Some(&[])),
+                "base",
+                findings(101)
+            )
+            .is_err()
+        );
     }
 
     #[test]

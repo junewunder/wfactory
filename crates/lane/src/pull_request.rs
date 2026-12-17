@@ -579,7 +579,9 @@ impl Cx<'_> {
                 && let Some(pushed) = ungated.take()
             {
                 match self.gate_pushed(workspace, &pushed, &pull_request.gate)? {
-                    Ok(()) => {}
+                    Ok(red_at_base) => {
+                        self.say_red_at_base(workspace, &opened, &pushed, &red_at_base)?;
+                    }
                     Err(Gated::Fails(found)) => findings = Some(found),
                     Err(Gated::NoVerdict(outcome)) => return Ok(outcome),
                 }
@@ -784,9 +786,9 @@ impl Cx<'_> {
         workspace: &Workspace,
         pushed: &str,
         gate: &[Check],
-    ) -> Result<Result<(), Gated>, Stop> {
+    ) -> Result<Result<Vec<RedAtBase>, Gated>, Stop> {
         if gate.is_empty() {
-            return Ok(Ok(()));
+            return Ok(Ok(Vec::new()));
         }
         tracing::info!(
             name: "pull_request.gating_pushed_head",
@@ -797,7 +799,7 @@ impl Cx<'_> {
         );
         let candidate = crate::session::Candidate::of(pushed.to_owned());
         Ok(match self.check(workspace, &candidate, gate)? {
-            Verdict::Pass(_) => Ok(()),
+            Verdict::Pass(checked) => Ok(checked.red_at_base().to_vec()),
             Verdict::Fail(failed) => Err(Gated::Fails(format!(
                 "The head the harness pushed, {pushed}, fails the check {} ({}):\n{}",
                 failed.check, failed.why, failed.output_tail

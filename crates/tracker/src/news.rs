@@ -413,13 +413,14 @@ fn red_bases(conn: &Connection) -> Result<Vec<RedBase>, Error> {
             "SELECT at, unit, title, base, check_name FROM (
                SELECT effect.id, effect.ended_at AS at, effect.unit, unit.title,
                  json_extract(effect.result, '$.base') AS base,
-                 json_extract(effect.input, '$.check') AS check_name
+                 json_extract(effect.input, '$.check') AS check_name,
+                 json_extract(effect.result, '$.known.verdict') AS known
                FROM effect JOIN unit ON unit.id = effect.unit
                WHERE effect.kind = ?1 AND effect.result IS NOT NULL) AS gate
              WHERE base IS NOT NULL AND check_name IS NOT NULL
-               AND EXISTS (SELECT 1 FROM check_run AS failed
+               AND (known = 'fail' OR EXISTS (SELECT 1 FROM check_run AS failed
                  WHERE failed.commit_id = gate.base AND failed.check_name = gate.check_name
-                   AND failed.verdict = 'fail')
+                   AND failed.verdict = 'fail'))
                AND NOT EXISTS (SELECT 1 FROM check_run AS passed
                  WHERE passed.check_name = gate.check_name AND passed.verdict = 'pass'
                    AND passed.ended_at > gate.at)
@@ -437,7 +438,7 @@ fn red_bases(conn: &Connection) -> Result<Vec<RedBase>, Error> {
         .collect::<Result<_, _>>()?;
     let mut seen = std::collections::BTreeSet::new();
     rows.into_iter()
-        .filter(|(_, _, _, base, check)| seen.insert((base.clone(), check.clone())))
+        .filter(|(_, _, _, _, check)| seen.insert(check.clone()))
         .map(|(at, unit, title, base, check)| {
             Ok(RedBase {
                 at: time("effect", "ended_at", at)?,

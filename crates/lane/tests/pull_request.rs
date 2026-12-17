@@ -1600,6 +1600,35 @@ fn a_change_lands_past_a_check_that_fails_at_the_base_with_the_same_failures_and
     assert_eq!(broken.len(), 1, "{broken:?}");
     assert_eq!(broken[0].commit, red);
     assert_eq!(broken[0].failing, vec![String::from(SUITE)]);
+    let next = add(&harness, "red-base");
+    harness.plan(SessionPlan::writes("notes.txt", "unrelated"));
+    let settled = lane.work(Mode::Once);
+    assert!(
+        matches!(settled[0].ended, Err(Stop::Suspended { .. })),
+        "{settled:?}"
+    );
+    let second = support::git(
+        &gh.origin,
+        &[
+            "rev-parse",
+            &format!("refs/heads/{}", harness.store_branch(next.0)),
+        ],
+    );
+    std::fs::write(gh.pr(2).join(format!("checks.{second}")), PASSED_TEST).unwrap();
+    let settled = lane.work(Mode::UntilEmpty);
+    assert!(
+        matches!(settled[0].ended, Ok(Outcome::Landed(_))),
+        "{settled:?}"
+    );
+    assert_eq!(unit(&harness, next).state, State::Done);
+    let broken = tracker::broken_branch(harness.store().sql().unwrap()).unwrap();
+    assert_eq!(
+        broken.len(),
+        1,
+        "a check red on two bases is one break: {broken:?}"
+    );
+    assert_eq!(broken[0].commit, red);
+    assert_eq!(broken[0].failing, vec![String::from(SUITE)]);
     let news = tracker::news(
         harness.store().sql().unwrap(),
         tracker::Cursor::START,
