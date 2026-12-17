@@ -186,6 +186,88 @@ fn factory_merges_gated_for_breaks(cx: &mut Cx<'_>, unit: &Unit) -> Result<Outco
     }
 }
 
+const SUITE: &str = "suite";
+const FAILING: &str = "failing.txt";
+
+fn suite_gate() -> Vec<lane::Check> {
+    let mut gate = greeting_checks();
+    gate.push(lane::Check::Run(lane::RunCheck {
+        red_at_base: Some(lane::WhenRedAtBase::NoNewFailures(
+            lane::FailureNames::new(r"^test (\S+) \.\.\. FAILED$").unwrap(),
+        )),
+        ..support::run_check(SUITE, SUITE)
+    }));
+    gate
+}
+
+fn gated_by_a_suite_that_takes_no_red_base(cx: &mut Cx<'_>, unit: &Unit) -> Result<Outcome, Stop> {
+    let workspace = cx.workspace()?;
+    let said = cx.session(&workspace, &ask(&unit.body))?;
+    let candidate = match support::outcome_of(said) {
+        Ok(outcome) => return Ok(outcome),
+        Err(lane::Said::Done { candidate, .. }) => candidate,
+        Err(other) => unreachable!("{other:?}"),
+    };
+    let gate = [support::check(SUITE, SUITE)];
+    Ok(match cx.check(&workspace, &candidate, &gate)? {
+        lane::Verdict::Pass(_) => Outcome::Cant {
+            why: String::from("passed"),
+        },
+        lane::Verdict::Fail(findings) => Outcome::Cant { why: findings.why },
+        lane::Verdict::NoVerdict { why, .. } => Outcome::Cant { why },
+    })
+}
+
+fn gated_by_a_suite_red_at_the_base(cx: &mut Cx<'_>, unit: &Unit) -> Result<Outcome, Stop> {
+    let workspace = cx.workspace()?;
+    let said = cx.session(&workspace, &ask(&unit.body))?;
+    let candidate = match support::outcome_of(said) {
+        Ok(outcome) => return Ok(outcome),
+        Err(lane::Said::Done { candidate, .. }) => candidate,
+        Err(other) => unreachable!("{other:?}"),
+    };
+    let checked = match cx.check(&workspace, &candidate, &suite_gate())? {
+        lane::Verdict::Pass(checked) => checked,
+        lane::Verdict::Fail(findings) => return Ok(Outcome::Cant { why: findings.why }),
+        lane::Verdict::NoVerdict { why, .. } => return Ok(Outcome::Cant { why }),
+    };
+    cx.land_by_pull_request(
+        &workspace,
+        checked,
+        &PullRequest {
+            gate: suite_gate(),
+            ..pull_request(Merges::Factory)
+        },
+    )
+}
+
+fn suite_fails_the_tests_named_in_failing(harness: &Harness) {
+    harness.check_does(SUITE, |spec| {
+        let failing = std::fs::read_to_string(spec.dir.join(FAILING)).unwrap_or_default();
+        let mut output = String::from("running tests\n");
+        for name in failing.lines() {
+            output.push_str(&format!("test {name} ... FAILED\n"));
+        }
+        std::fs::write(&spec.output, output).unwrap();
+        vec![support::exited(if failing.trim().is_empty() {
+            0
+        } else {
+            101
+        })]
+    });
+}
+
+fn suite_runs_at(harness: &Harness, commit: &str) -> i64 {
+    harness
+        .sql()
+        .query_row(
+            "SELECT count(*) FROM check_run WHERE check_name = ?1 AND commit_id = ?2 AND reused_from IS NULL",
+            rusqlite::params![SUITE, commit],
+            |row| row.get(0),
+        )
+        .unwrap()
+}
+
 fn gated(harness: &Harness, check: &str) -> Vec<String> {
     harness
         .sql()
@@ -280,7 +362,9 @@ impl<'h> Lane<'h> {
             &Programs::new()
                 .with("owner", self.owner_program)
                 .with("factory", factory_merges)
-                .with("factory-gated", factory_merges_gated_for_breaks),
+                .with("factory-gated", factory_merges_gated_for_breaks)
+                .with("red-base", gated_by_a_suite_red_at_the_base)
+                .with("strict", gated_by_a_suite_that_takes_no_red_base),
             mode,
         )
     }
@@ -1480,4 +1564,124 @@ fn a_refused_log_or_inline_comment_read_releases_the_attempt_before_a_fix_sessio
         );
         assert_eq!(gh.called("api rate_limit"), 1);
     }
+}
+
+#[test]
+fn a_change_lands_past_a_check_that_fails_at_the_base_with_the_same_failures_and_status_names_it() {
+    let harness = Harness::new();
+    let gh = FakeGh::new(&harness);
+    let lane = Lane::new(&harness, &gh);
+    suite_fails_the_tests_named_in_failing(&harness);
+    support::push_elsewhere(&harness.origin, FAILING, "trivia_quiz\n");
+    let red = support::git(&harness.origin, &["rev-parse", "refs/heads/main"]);
+    let id = add(&harness, "red-base");
+    harness.plan(SessionPlan::done("hello, world"));
+    let settled = lane.work(Mode::Once);
+    assert!(
+        matches!(settled[0].ended, Err(Stop::Suspended { .. })),
+        "{settled:?}"
+    );
+    assert_eq!(suite_runs_at(&harness, &red), 1);
+    let said = std::fs::read_to_string(gh.pr(1).join("said")).unwrap();
+    assert!(said.contains(lane::RED_AT_BASE_COMMENT), "{said}");
+    assert!(
+        said.contains(&format!("the check {SUITE} fails at the base {red} too")),
+        "{said}"
+    );
+    assert!(said.contains("trivia_quiz"), "{said}");
+    gh.checks_on_head(1, PASSED_TEST);
+    let settled = lane.work(Mode::UntilEmpty);
+    assert!(
+        matches!(settled[0].ended, Ok(Outcome::Landed(_))),
+        "{settled:?}"
+    );
+    assert_eq!(unit(&harness, id).state, State::Done);
+    let broken = tracker::broken_branch(harness.store().sql().unwrap()).unwrap();
+    assert_eq!(broken.len(), 1, "{broken:?}");
+    assert_eq!(broken[0].commit, red);
+    assert_eq!(broken[0].failing, vec![String::from(SUITE)]);
+    let news = tracker::news(
+        harness.store().sql().unwrap(),
+        tracker::Cursor::START,
+        harness.clock.now() + tracker::SETTLED_AFTER + SignedDuration::from_secs(1),
+        lane::USAGE_LIMIT_ENDED,
+    )
+    .unwrap();
+    let said: Vec<&str> = news
+        .items
+        .iter()
+        .filter(|item| item.kind == tracker::NewsKind::BranchBroken)
+        .map(|item| item.says.as_str())
+        .collect();
+    assert_eq!(said.len(), 1, "{said:?}");
+    assert!(
+        said[0].starts_with(&format!(
+            "the branch is broken at {red}: {SUITE} fails there"
+        )),
+        "{said:?}"
+    );
+}
+
+#[test]
+fn a_change_that_adds_a_failure_to_a_check_red_at_the_base_fails_the_gate_naming_it() {
+    let harness = Harness::new();
+    let gh = FakeGh::new(&harness);
+    let lane = Lane::new(&harness, &gh);
+    suite_fails_the_tests_named_in_failing(&harness);
+    support::push_elsewhere(&harness.origin, FAILING, "trivia_quiz\n");
+    let id = add(&harness, "red-base");
+    harness.plan(SessionPlan {
+        greeting: Some(String::from("hello, world")),
+        ..SessionPlan::writes(FAILING, "trivia_quiz\nnew_break\n")
+    });
+    let settled = lane.work(Mode::Once);
+    let Ok(Outcome::Cant { why }) = &settled[0].ended else {
+        panic!("{settled:?}");
+    };
+    assert!(why.contains("adds the failures new_break"), "{why}");
+    assert!(!why.contains("trivia_quiz"), "{why}");
+    assert_eq!(gh.pull_requests(), 0);
+    assert_ne!(unit(&harness, id).state, State::Done);
+}
+
+#[test]
+fn a_check_that_passes_at_the_base_still_fails_the_change() {
+    let harness = Harness::new();
+    let gh = FakeGh::new(&harness);
+    let lane = Lane::new(&harness, &gh);
+    suite_fails_the_tests_named_in_failing(&harness);
+    add(&harness, "red-base");
+    harness.plan(SessionPlan {
+        greeting: Some(String::from("hello, world")),
+        ..SessionPlan::writes(FAILING, "new_break\n")
+    });
+    let settled = lane.work(Mode::Once);
+    let Ok(Outcome::Cant { why }) = &settled[0].ended else {
+        panic!("{settled:?}");
+    };
+    assert_eq!(why, "exit 101");
+    assert_eq!(gh.pull_requests(), 0);
+    assert!(
+        tracker::broken_branch(harness.store().sql().unwrap())
+            .unwrap()
+            .is_empty()
+    );
+}
+
+#[test]
+fn a_check_that_does_not_take_a_red_base_fails_the_change_and_runs_nothing_at_the_base() {
+    let harness = Harness::new();
+    let gh = FakeGh::new(&harness);
+    let lane = Lane::new(&harness, &gh);
+    suite_fails_the_tests_named_in_failing(&harness);
+    support::push_elsewhere(&harness.origin, FAILING, "trivia_quiz\n");
+    let red = support::git(&harness.origin, &["rev-parse", "refs/heads/main"]);
+    add(&harness, "strict");
+    harness.plan(SessionPlan::done("hello, world"));
+    let settled = lane.work(Mode::Once);
+    let Ok(Outcome::Cant { why }) = &settled[0].ended else {
+        panic!("{settled:?}");
+    };
+    assert_eq!(why, "exit 101");
+    assert_eq!(suite_runs_at(&harness, &red), 0);
 }

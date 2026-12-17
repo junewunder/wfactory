@@ -1002,6 +1002,7 @@ mod tests {
                 memory_needed: None,
                 slots: Vec::new(),
                 keyed: None,
+                red_at_base: None,
             }],
             may_start: Vec::new(),
             read_first: Vec::new(),

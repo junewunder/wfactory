@@ -101,7 +101,7 @@ impl Cx<'_> {
 }
 
 impl Cx<'_> {
-    fn remove_base_tree(&self, path: &std::path::Path) {
+    pub(crate) fn remove_base_tree(&self, path: &std::path::Path) {
         if self.previewing {
             return;
         }

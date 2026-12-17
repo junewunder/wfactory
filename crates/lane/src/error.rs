@@ -57,6 +57,10 @@ pub enum Error {
     SeatWithoutScope { seat: u32 },
     #[error("the pattern {pattern:?} of what a unit may change does not parse: {why}")]
     BadPattern { pattern: String, why: String },
+    #[error(
+        "the pattern {pattern:?} that names a check's failures does not parse: {why}. Give a regular expression matched against each line of the check's output, whose first group, or else whole match, names one failure"
+    )]
+    BadFailuresPattern { pattern: String, why: String },
     #[error("the pattern {pattern:?} of what a check reads does not parse: {why}")]
     BadReadPattern { pattern: String, why: String },
     #[error(
