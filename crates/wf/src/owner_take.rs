@@ -376,6 +376,21 @@ impl Server<'_> {
                 }
             }
         };
+        let (unit, _) = Tracker::new(&mut self.store)
+            .show(id)
+            .map_err(|e| e.to_string())?;
+        if let Some(taking) = self.taking() {
+            for kind in &taking.kinds {
+                if let Some(key) = kind.issue_to_claim(&unit, &taking.repo.root, &taking.gh)? {
+                    if lane::unit_with_key(&self.store, &key).map_err(|e| e.to_string())?
+                        != Some(id)
+                    {
+                        return Err(format!("unit {id} is no longer the current unit for {key}"));
+                    }
+                    return self.take_outside(&key, &holder, now);
+                }
+            }
+        }
         match Tracker::new(&mut self.store).take_unit(id, &holder, lease, now) {
             Ok(Ok(claim)) => Ok(claim),
             Ok(Err(not)) => {

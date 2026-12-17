@@ -3181,3 +3181,97 @@ fn a_refused_close_that_someone_else_finished_is_forgotten() {
     tidy_drafts(&harness, &fake.gh());
     assert_eq!(fake.called(""), calls, "do not check that draft again");
 }
+
+#[test]
+fn retry_and_owner_take_require_fresh_approval_and_completed_blockers() {
+    let harness = Harness::new();
+    let fake = FakeGh::new(&harness);
+    let claim = unfenced_unit_handed_back(&harness, 55);
+    let queue = lane::IssueQueue {
+        kind: ISSUE_KIND,
+        label: "ready",
+        repository: |_| Ok(REPO.into()),
+        prerequisites: None,
+    };
+    let kind = LaneKind::issues("issues", queue);
+    let run = || {
+        let mut store = harness.store();
+        let mut setup = harness.setup(&mut store, &harness.worker);
+        setup.settings.gh = fake.gh();
+        setup.kind = Some(kind.clone());
+        lane::work(&mut setup, &just_works(), Mode::Once).unwrap()
+    };
+    let record = |label: &str, state: &str, reason: &str, repo: &str| {
+        serde_json::json!({
+            "data":{"repository":{"i55":{"number":55,"title":"retry","state":"OPEN",
+            "labels":{"nodes":[{"name":label}]},"blockedBy":{"totalCount":1,"nodes":[{
+                "number":12,"repository":{"nameWithOwner":repo},"state":state,"stateReason":reason
+            }]}}}}
+        })
+        .to_string()
+    };
+    let allowed = record("ready", "CLOSED", "COMPLETED", REPO);
+    std::fs::write(
+        fake.state.join("issues"),
+        serde_json::to_string(&[issue(55)]).unwrap(),
+    )
+    .unwrap();
+    std::fs::write(fake.state.join("listing"), &allowed).unwrap();
+    for (response, why) in [
+        (record("other", "CLOSED", "COMPLETED", REPO), "apply ready"),
+        (record("ready", "OPEN", "", REPO), "#12 (open)"),
+        (record("ready", "OPEN", "", "other/repo"), "other/repo#12"),
+        (
+            record("ready", "CLOSED", "NOT_PLANNED", REPO),
+            "not planned",
+        ),
+        (record("ready", "CLOSED", "DUPLICATE", REPO), "duplicate"),
+        (record("ready", "CLOSED", "UNKNOWN", REPO), "unknown"),
+        (
+            allowed.replace("\"totalCount\":1", "\"totalCount\":2"),
+            "incomplete",
+        ),
+        ("{\"errors\":[{}]}".into(), "GitHub dependencies"),
+        ("{}".into(), "cannot verify"),
+    ] {
+        std::fs::write(fake.state.join("fresh"), response).unwrap();
+        let unit = Machine::first(&harness).unit_under(55).unwrap();
+        assert_eq!(unit.id, claim.unit.id);
+        let key = kind
+            .issue_to_claim(&unit, &harness.root, &fake.gh())
+            .unwrap()
+            .expect("a queued issue needs a GitHub claim even when named by local id");
+        let error = lane::take_by_key(
+            &mut harness.store(),
+            std::slice::from_ref(&kind),
+            &ByKey {
+                key: &key,
+                holder: "owner-session",
+                ttl: TTL,
+                now: harness.clock.now(),
+                max_attempts: tracker::DEFAULT_MAX_ATTEMPTS,
+                repo: &Repo::new(&harness.root),
+                git_limit: DEFAULT_GIT_LIMIT,
+                tree: None,
+                gh: &fake.gh(),
+            },
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(
+            error.contains(why),
+            "explain {why} before taking a queued issue: {error}"
+        );
+        assert!(run().is_empty(), "recheck {why} before claiming a retry");
+        assert!(
+            fake.pull_requests().is_empty(),
+            "refuse before opening the draft"
+        );
+    }
+    std::fs::write(fake.state.join("fresh"), allowed).unwrap();
+    assert_eq!(
+        run().len(),
+        1,
+        "release the retry once the blocker is completed"
+    );
+}

@@ -164,6 +164,11 @@ impl Factory {
         }
     }
 
+    pub fn issue_lane(mut self, name: &str, queue: lane::IssueQueue) -> Factory {
+        self.kinds.push(lane::LaneKind::issues(name, queue));
+        self
+    }
+
     pub fn lane(
         mut self,
         name: &str,

@@ -2,9 +2,8 @@ use std::path::Path;
 use std::process::{Command, ExitCode};
 
 use wf::{
-    Ask, Check, Cx, Factory, Gathered, Gh, Issue, IssueRef, Issues, LabelFilter, MergeMethod,
-    Merges, Outcome, Outside, PullRequest, Run, RunCheck, Said, SignedDuration, Stop, Take,
-    TakeFailed, TakeWait, Took, Unit, Verdict,
+    Ask, Check, Cx, Factory, Gathered, Gh, IssueQueue, IssueRef, MergeMethod, Merges, Outcome,
+    PullRequest, Run, RunCheck, Said, SignedDuration, Stop, Unit, Verdict,
 };
 
 const READY: &str = "wf-ready";
@@ -16,7 +15,10 @@ fn main() -> ExitCode {
         .built_from("crates/harness/Cargo.toml", env!("CARGO_BIN_NAME"))
         .ground_rules(RULES)
         .owner_job(Run::from(&check()))
-        .lane("issues", take_issue)
+        .issue_lane("issues", QUEUE)
+        .every("issue-needs", SignedDuration::from_mins(1), |hand| {
+            hand.issue_needs(QUEUE)
+        })
         .program(KIND, maintain)
         .pull_requests(SignedDuration::from_mins(2));
     for job in cargo_jobs() {
@@ -80,38 +82,21 @@ fn github_repo(origin: &str) -> Option<&str> {
     (!owner.is_empty() && !name.is_empty() && !name.contains('/')).then_some(repo)
 }
 
-fn ready(issue: &Issue) -> bool {
-    issue.is_open() && issue.has_label(READY)
-}
-
-fn take_issue(take: &mut Take<'_>) -> Result<Took, TakeFailed> {
-    let queued = take.queued(&LabelFilter::only([READY]))?;
-    if matches!(queued, Took::Claimed(_)) {
-        return Ok(queued);
-    }
-    let origin = Command::new("git")
-        .args(["remote", "get-url", "origin"])
-        .current_dir(take.checkout())
-        .output()
-        .map_err(|error| error.to_string())?;
-    let url = String::from_utf8_lossy(&origin.stdout);
-    let repo = github_repo(&url)
-        .ok_or_else(|| "Set origin to this checkout's GitHub SSH or HTTPS URL".to_owned())?;
-    let issues = Issues::new(&Gh::default(), take.checkout(), repo);
-    let mut open = issues.list(&format!("label:{READY} sort:created-asc"))?;
-    open.sort_by_key(|issue| issue.number);
-    let candidates = open
-        .iter()
-        .filter(|issue| ready(issue))
-        .map(|issue| Outside {
-            labels: vec![READY.to_owned()],
-            ..issues.outside(issue, KIND)
-        });
-    Ok(match issues.take_first(take, candidates)? {
-        Took::Nothing(TakeWait::Empty) => queued,
-        listed => listed,
-    })
-}
+const QUEUE: IssueQueue = IssueQueue {
+    label: READY,
+    kind: KIND,
+    repository: |root| {
+        let origin = Command::new("git")
+            .current_dir(root)
+            .args(["remote", "get-url", "origin"])
+            .output()
+            .map_err(|e| e.to_string())?;
+        github_repo(&String::from_utf8_lossy(&origin.stdout))
+            .map(str::to_owned)
+            .ok_or_else(|| "Set origin to this checkout's GitHub SSH or HTTPS URL".to_owned())
+    },
+    prerequisites: None,
+};
 
 fn pull_request(title: String, report: String, issue: &Gathered) -> PullRequest {
     PullRequest {
@@ -233,13 +218,13 @@ mod tests {
             "issue list",
             r#"{"number":1,"title":"test","state":"OPEN","labels":[{"name":"wf-ready"}]}"#,
         )?;
-        assert!(ready(&issue));
+        assert!(QUEUE.admits(&issue));
         issue.state = "CLOSED".into();
-        assert!(!ready(&issue));
+        assert!(!QUEUE.admits(&issue));
         issue.state = "OPEN".into();
         issue.labels.clear();
         assert!(
-            !ready(&issue),
+            !QUEUE.admits(&issue),
             "Require wf-ready before claiming public issues"
         );
         Ok(())

@@ -17,6 +17,7 @@ mod gather;
 mod git;
 mod github;
 mod hand_off;
+mod issue_queue;
 mod issues;
 mod journal;
 mod keeper;
@@ -100,6 +101,7 @@ pub use crate::github::{
     Refused, github_file, read_github, refused_for_rate_limit, share_github_file,
 };
 pub use crate::hand_off::HandedOff;
+pub use crate::issue_queue::{IssueListing, IssueQueue};
 pub use crate::issues::{
     Assignee, FRESH_ISSUES_ENV, GITHUB_KEY_PREFIX, ISSUE_COMMAND_LIMIT, ISSUE_FIELDS,
     ISSUE_LIST_LIMIT, Issue, IssueLabel, IssueRef, Issues, issue_in_output, issue_key, parse_issue,

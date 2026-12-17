@@ -7,6 +7,7 @@ mod commands;
 mod factory;
 mod hand;
 mod install;
+mod issue_needs;
 mod job;
 mod logging;
 mod mcp;
@@ -44,9 +45,9 @@ pub use jiff::{SignedDuration, Timestamp};
 pub use jobs::JobId;
 pub use lane::{
     Ask, Build, Built, BuiltEntry, Candidate, Check, Checked, ClaudeCode, Cx, FailureNames,
-    Findings, GITHUB_KEY_PREFIX, Gathered, Gh, HandedOff, HowItRan, Issue, IssueRef, Issues,
-    Judged, KEPT_DIR, Keeps, Keyed, Landed, Lander, LaneKind, MayChange, Measured, MergeMethod,
-    Merges, Outcome, PermissionMode, Placed, Prepare, PrepareTree, PreviousAttempt,
+    Findings, GITHUB_KEY_PREFIX, Gathered, Gh, HandedOff, HowItRan, Issue, IssueQueue, IssueRef,
+    Issues, Judged, KEPT_DIR, Keeps, Keyed, Landed, Lander, LaneKind, MayChange, Measured,
+    MergeMethod, Merges, Outcome, PermissionMode, Placed, Prepare, PrepareTree, PreviousAttempt,
     PreviousRefusal, Program, PullRequest, QUEUE_KIND, Ran, Rebase, RedAtBase, Refusal, ReviewAsk,
     Reviewed, Run, RunCheck, SHARED_SCOPE, Said, Scope, ScopeOf, Scopes, Script, SessionRef,
     Standing, Stands, Started, Stop, Take, TakeFailed, Took, Verdict, Wait, WhenRedAtBase, Woke,
