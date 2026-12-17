@@ -1328,6 +1328,61 @@ fn a_conflict_the_branch_merges_cleanly_is_gated_on_the_head_the_harness_pushed(
 }
 
 #[test]
+fn github_reporting_the_head_before_the_lanes_sync_push_once_is_asked_again_and_the_unit_lands_without_another_round()
+ {
+    let harness = Harness::new();
+    let gh = FakeGh::new(&harness);
+    let lane = Lane::new(&harness, &gh);
+    let id = add(&harness, "factory");
+    harness.plan(SessionPlan::done("hello, world"));
+    lane.work(Mode::Once);
+    let opened = gh.head();
+    support::push_elsewhere(&harness.origin, "other.txt", "from main");
+    says_conflicting(&gh, 1);
+    harness.clock.advance(EVERY);
+    lane.work(Mode::Once);
+    let pushed = gh.head();
+    assert_ne!(pushed, opened);
+    assert_eq!(
+        waits_on(&harness, id),
+        vec![format!("probe:{PR_PROBE}:1@{pushed}")]
+    );
+    std::fs::remove_file(gh.pr(1).join("mergeable")).unwrap();
+    std::fs::write(gh.pr(1).join("stale_head"), &opened).unwrap();
+    harness.clock.advance(EVERY);
+    let clock = harness.clock.clone();
+    let ran = Probes::new(&mut harness.store())
+        .run_due(&lane.probes, &|| clock.now())
+        .unwrap();
+    assert_eq!(
+        ran.iter()
+            .map(|ran| (ran.arg.clone(), ran.probed.clone()))
+            .collect::<Vec<_>>(),
+        vec![(
+            format!("1@{pushed}"),
+            tracker::Probed::NotYet {
+                checked_at: harness.clock.now(),
+                why: lane::still_reports_earlier_head(1, &opened, &pushed),
+            }
+        )]
+    );
+    gh.checks_on_head(1, PASSED_TEST);
+    harness.clock.advance(EVERY);
+    let settled = lane.work(Mode::UntilEmpty);
+    let Ok(Outcome::Landed(_)) = &settled.last().unwrap().ended else {
+        panic!("{settled:?}");
+    };
+    assert_eq!(unit(&harness, id).state, State::Done);
+    assert_eq!(starts_of(&harness, "claude").len(), 1);
+    assert_eq!(
+        gh.called(&format!("pr merge 1 --squash --match-head-commit {pushed}")),
+        1,
+        "{:?}",
+        gh.calls()
+    );
+}
+
+#[test]
 fn a_head_the_harness_pushed_that_fails_the_gate_runs_a_fix_session_with_the_failure() {
     let harness = Harness::new();
     let gh = FakeGh::new(&harness);

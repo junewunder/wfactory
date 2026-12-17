@@ -116,6 +116,7 @@ case "$command" in
     d="$S/pr/$n"
     [ -d "$d" ] || { echo "no pull request $n" >&2; exit 1; }
     head=$(head_of "$n")
+    if [ -f "$d/stale_head" ]; then head=$(cat "$d/stale_head"); rm "$d/stale_head"; fi
     merged=$(cat "$d/merge_commit")
     if [ -n "$merged" ]; then merge_json="{\"oid\":\"$merged\"}"; else merge_json=null; fi
     printf '{"number":%s,"url":"%s","state":"%s","mergeCommit":%s,"headRefOid":"%s","mergeable":"%s","statusCheckRollup":%s,"reviews":%s,"comments":%s,"headRefName":"%s","createdAt":"%s","isDraft":%s}\n' \

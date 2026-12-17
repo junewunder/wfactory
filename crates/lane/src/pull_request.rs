@@ -376,6 +376,11 @@ pub fn ask_github(
     let (number, head) = parse_pr_arg(arg)?;
     let viewed = gh.view(dir, number).map_err(|error| error.to_string())?;
     match pr_said(&viewed, head, merges)? {
+        Some(PrSaid::Moved { head: reported }) if behind(gh, dir, &reported, head) => {
+            Ok(tracker::Probing::NotYet {
+                why: still_reports_earlier_head(number, &reported, head),
+            })
+        }
         Some(said) => serde_json::to_string(&said)
             .map(|detail| tracker::Probing::Met { detail })
             .map_err(|error| error.to_string()),
@@ -383,6 +388,17 @@ pub fn ask_github(
             why: not_yet(&viewed, number, merges),
         }),
     }
+}
+
+fn behind(gh: &Gh, dir: &Path, reported: &str, pushed: &str) -> bool {
+    let git = crate::git::Git { limit: gh.limit };
+    is_ancestor(&git, dir, reported, pushed).unwrap_or(false)
+}
+
+pub fn still_reports_earlier_head(number: u64, reported: &str, pushed: &str) -> String {
+    format!(
+        "GitHub still reports {reported}, an earlier commit than {pushed}, as the head of pull request #{number}; the lane asks again until GitHub reports the head it pushed"
+    )
 }
 
 fn not_yet(viewed: &Viewed, number: u64, merges: Merges) -> String {
@@ -1040,6 +1056,11 @@ impl Cx<'_> {
                 return Ok(MergeEnded::Queued);
             }
             if !viewed.head_ref_oid.is_empty() && viewed.head_ref_oid != head {
+                if is_ancestor(&cx.git(), &root, &viewed.head_ref_oid, head).unwrap_or(false) {
+                    return Ok(MergeEnded::Undecided {
+                        why: still_reports_earlier_head(opened.number, &viewed.head_ref_oid, head),
+                    });
+                }
                 return Ok(MergeEnded::Moved {
                     head: viewed.head_ref_oid,
                 });
