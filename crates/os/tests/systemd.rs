@@ -808,14 +808,12 @@ fn the_network_guard_refuses_to_run_a_command_in_the_network_namespace_wf_runs_i
 
 #[test]
 fn a_fenced_job_named_by_a_relative_path_runs_the_script_in_its_own_tree() {
-    use std::os::unix::fs::PermissionsExt;
     let layout = laid_out(false, false);
     let unit = Unit::new("fence-relative");
     let scripts = layout.tree().join("scripts");
     std::fs::create_dir_all(&scripts).unwrap();
     let script = scripts.join("where.sh");
-    std::fs::write(&script, "#!/bin/sh\necho \"$0 $*\"\n").unwrap();
-    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+    test_services::write_program(&script, "#!/bin/sh\necho \"$0 $*\"\n").unwrap();
     let output = layout.state.join("jobs").join(format!("{}.out", unit.name));
     let spec = JobSpec {
         dir: layout.tree(),

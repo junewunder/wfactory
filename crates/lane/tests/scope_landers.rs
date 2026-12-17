@@ -977,7 +977,7 @@ fn push_once_the_landing_has_rebased(harness: &Harness, file: &str) {
         .join("hooks")
         .join("reference-transaction");
     std::fs::create_dir_all(hook.parent().unwrap()).unwrap();
-    std::fs::write(
+    test_services::write_program(
         &hook,
         format!(
             "#!/bin/sh\n[ \"$1\" = committed ] || exit 0\n[ -e '{marker}' ] && exit 0\ntip=$(git rev-parse refs/remotes/origin/main)\ngrep -q \" $tip HEAD$\" || exit 0\n: > '{marker}'\nenv -u GIT_DIR -u GIT_WORK_TREE -u GIT_INDEX_FILE -u GIT_COMMON_DIR git -C '{racer}' push -q origin HEAD:main >&2\n",
@@ -986,9 +986,6 @@ fn push_once_the_landing_has_rebased(harness: &Harness, file: &str) {
         ),
     )
     .unwrap();
-    let mut permissions = std::fs::metadata(&hook).unwrap().permissions();
-    std::os::unix::fs::PermissionsExt::set_mode(&mut permissions, 0o755);
-    std::fs::set_permissions(&hook, permissions).unwrap();
 }
 
 fn walked_events(capture: &support::Capture) -> Vec<String> {

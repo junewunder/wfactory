@@ -26,6 +26,7 @@ uuid.workspace = true
 wait-timeout.workspace = true
 
 [dev-dependencies]
+test-services.workspace = true
 strum.workspace = true
 store = { workspace = true, features = ["stores-before-the-unit-rename"] }
 tempfile.workspace = true

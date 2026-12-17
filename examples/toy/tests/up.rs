@@ -1,6 +1,5 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
-use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{Duration, Instant};
@@ -60,7 +59,7 @@ impl Kept {
             std::fs::write(impls.join(format!("{name}.py")), code).unwrap();
         }
         let worker = root.join("worker.sh");
-        std::fs::write(
+        test_services::write_program(
             &worker,
             format!(
                 r#"#!/bin/bash
@@ -76,7 +75,6 @@ eval "$WF_SUBMIT --outcome done --report 'wrote $name'"
             ),
         )
         .unwrap();
-        std::fs::set_permissions(&worker, std::fs::Permissions::from_mode(0o755)).unwrap();
         std::fs::write(root.join("hold"), "").unwrap();
         let mut kept = Kept {
             _services: None,
@@ -119,7 +117,7 @@ eval "$WF_SUBMIT --outcome done --report 'wrote $name'"
         std::fs::write(impls.join(format!("{needs_shared}.needs")), WORDS_FILE).unwrap();
         std::fs::write(impls.join("_words.py"), WORDS).unwrap();
         let worker = root.join("worker.sh");
-        std::fs::write(
+        test_services::write_program(
             &worker,
             format!(
                 r#"#!/bin/bash
@@ -154,7 +152,6 @@ eval "$WF_SUBMIT --outcome done --report 'wrote $name'"
             ),
         )
         .unwrap();
-        std::fs::set_permissions(&worker, std::fs::Permissions::from_mode(0o755)).unwrap();
         let mut kept = Kept {
             _services: None,
             _dir: dir,
@@ -198,8 +195,7 @@ eval "$WF_SUBMIT --outcome done --report 'wrote $name'"
         let mut image = std::fs::read(env!("CARGO_BIN_EXE_toy")).unwrap();
         image.extend_from_slice(marked);
         let partial = self.exe.with_file_name(".toy.partial");
-        std::fs::write(&partial, image).unwrap();
-        std::fs::set_permissions(&partial, std::fs::Permissions::from_mode(0o755)).unwrap();
+        test_services::write_program(&partial, image).unwrap();
         std::fs::rename(&partial, &self.exe).unwrap();
     }
 

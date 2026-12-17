@@ -31,10 +31,7 @@ impl FakeGithub {
             dir.display()
         );
         let program = dir.join("gh");
-        std::fs::write(&program, script).unwrap();
-        let mut permissions = std::fs::metadata(&program).unwrap().permissions();
-        std::os::unix::fs::PermissionsExt::set_mode(&mut permissions, 0o755);
-        std::fs::set_permissions(&program, permissions).unwrap();
+        test_services::write_program(&program, script).unwrap();
         FakeGithub { dir }
     }
 

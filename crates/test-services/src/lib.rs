@@ -1,7 +1,8 @@
 #![deny(clippy::print_stdout, clippy::print_stderr)]
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 pub const OWNER_ENV: &str = "WF_TEST_OWNER";
 pub const SERVICES_ENV: &str = "WF_TEST_SERVICES";
@@ -95,4 +96,38 @@ impl Drop for OwnedServices {
 )]
 fn tracing_free_warning(text: &str) {
     eprintln!("test-services: {text}");
+}
+
+pub fn write_program(path: impl AsRef<Path>, contents: impl AsRef<[u8]>) -> std::io::Result<()> {
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    let path = path.as_ref();
+    let source = std::env::temp_dir().join(format!(
+        "wf-test-program-{}-{}",
+        std::process::id(),
+        NEXT.fetch_add(1, Ordering::Relaxed)
+    ));
+    std::fs::write(&source, contents)?;
+    let installed = Command::new("install")
+        .arg("-D")
+        .arg("-m")
+        .arg("755")
+        .arg(&source)
+        .arg(path)
+        .stdin(Stdio::null())
+        .output();
+    let removed = std::fs::remove_file(&source);
+    let installed = installed?;
+    if !installed.status.success() {
+        return Err(std::io::Error::other(format!(
+            "install could not write the program {}: {}",
+            path.display(),
+            String::from_utf8_lossy(&installed.stderr).trim()
+        )));
+    }
+    removed
+}
+
+pub fn chmod(path: impl AsRef<Path>, mode: u32) -> std::io::Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode))
 }

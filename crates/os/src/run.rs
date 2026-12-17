@@ -163,7 +163,6 @@ mod tests {
     #![allow(clippy::unwrap_used)]
 
     use std::ffi::OsString;
-    use std::os::unix::fs::PermissionsExt;
     use std::path::PathBuf;
     use std::sync::{Arc, Mutex};
     use std::time::Duration;
@@ -200,8 +199,7 @@ mod tests {
     fn logged_running(script: &str, args: &[&str]) -> Vec<String> {
         let dir = tempfile::tempdir().unwrap();
         let program: PathBuf = dir.path().join("systemctl");
-        std::fs::write(&program, format!("#!/bin/sh\n{script}\n")).unwrap();
-        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+        test_services::write_program(&program, format!("#!/bin/sh\n{script}\n")).unwrap();
         let args: Vec<OsString> = args.iter().map(OsString::from).collect();
         let logged = Logged::default();
         let subscriber = Registry::default().with(logged.clone());
@@ -242,8 +240,7 @@ mod tests {
     fn a_read_that_gives_no_answer_writes_why() {
         let dir = tempfile::tempdir().unwrap();
         let program = dir.path().join("systemctl");
-        std::fs::write(&program, "#!/bin/sh\nsleep 5\n").unwrap();
-        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+        test_services::write_program(&program, "#!/bin/sh\nsleep 5\n").unwrap();
         let logged = Logged::default();
         let subscriber = Registry::default().with(logged.clone());
         let args: Vec<OsString> = SHOW.iter().map(OsString::from).collect();

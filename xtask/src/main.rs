@@ -3,6 +3,7 @@ mod comment_lint;
 mod docs_lint;
 mod files;
 mod machine_diagrams;
+mod program_lint;
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -49,6 +50,7 @@ fn check(root: &Path) -> anyhow::Result<()> {
     run_cargo(root, &["test", "--workspace"], "cargo test failed")?;
     check_comments(root)?;
     check_branch_names(root)?;
+    check_programs(root)?;
     check_docs(root)?;
     println!("xtask check: machines diagrams");
     machine_diagrams::check(root)?;
@@ -94,6 +96,19 @@ fn check_branch_names(root: &Path) -> anyhow::Result<()> {
         eprintln!("{}:{}: {}", built.path.display(), built.line, built.found);
     }
     bail!(branch_lint::MESSAGE)
+}
+
+fn check_programs(root: &Path) -> anyhow::Result<()> {
+    println!("xtask check: fake program lint");
+    let files = files::with_extension(root, "rs")?;
+    let found = program_lint::scan(root, &files)?;
+    if found.is_empty() {
+        return Ok(());
+    }
+    for written in &found {
+        eprintln!("{}:{}", written.path.display(), written.line);
+    }
+    bail!(program_lint::MESSAGE)
 }
 
 fn check_docs(root: &Path) -> anyhow::Result<()> {

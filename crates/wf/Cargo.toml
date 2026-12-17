@@ -31,4 +31,5 @@ uuid.workspace = true
 wait-timeout.workspace = true
 
 [dev-dependencies]
+test-services.workspace = true
 rusqlite.workspace = true

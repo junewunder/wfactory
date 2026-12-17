@@ -33,7 +33,7 @@ impl FakeGh {
         std::fs::write(state.join("calls"), "").unwrap();
         let program = harness.dir.path().join("fake-gh");
         let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/support/gh.sh");
-        std::fs::write(
+        test_services::write_program(
             &program,
             format!(
                 "#!/bin/sh\nFAKE_GH_STATE='{}' FAKE_GH_ORIGIN='{}' exec bash '{}' \"$@\"\n",
@@ -43,9 +43,6 @@ impl FakeGh {
             ),
         )
         .unwrap();
-        let mut permissions = std::fs::metadata(&program).unwrap().permissions();
-        std::os::unix::fs::PermissionsExt::set_mode(&mut permissions, 0o755);
-        std::fs::set_permissions(&program, permissions).unwrap();
         let gh = FakeGh { state, program };
         gh.now(harness.clock.now());
         gh
@@ -1738,14 +1735,11 @@ fn a_remote_that_refuses_every_push_of_the_claim_is_named_in_the_error() {
     let harness = Harness::new();
     let fake = FakeGh::new(&harness);
     let hook = harness.origin.join("hooks").join("pre-receive");
-    std::fs::write(
+    test_services::write_program(
         &hook,
         "#!/bin/sh\nwhile read old new ref; do case \"$ref\" in refs/heads/wf/*) echo refused >&2; exit 1;; esac; done\n",
     )
     .unwrap();
-    let mut permissions = std::fs::metadata(&hook).unwrap().permissions();
-    std::os::unix::fs::PermissionsExt::set_mode(&mut permissions, 0o755);
-    std::fs::set_permissions(&hook, permissions).unwrap();
     let machine = Machine::first(&harness);
     let refused = machine
         .take(&fake.gh(), 36, harness.clock.now(), None)
@@ -1783,7 +1777,7 @@ fn a_resume_finding_an_open_pull_request_on_a_branch_taken_over_meanwhile_does_n
     );
     assert_ne!(theirs, commit);
     let hook = fake.state.join("before-pr-list");
-    std::fs::write(
+    test_services::write_program(
         &hook,
         format!(
             "#!/bin/sh\nset -e\ngit -C '{}' push -q -f origin {theirs}:refs/heads/{branch}\n'{}' pr create --draft --head {branch} --base main --title 'issue 45' --body 'Closes {REPO}#45'\n",
@@ -1792,9 +1786,6 @@ fn a_resume_finding_an_open_pull_request_on_a_branch_taken_over_meanwhile_does_n
         ),
     )
     .unwrap();
-    let mut permissions = std::fs::metadata(&hook).unwrap().permissions();
-    std::os::unix::fs::PermissionsExt::set_mode(&mut permissions, 0o755);
-    std::fs::set_permissions(&hook, permissions).unwrap();
     let settled = run_as(&machine, &harness, &fake, &claim);
     assert!(fake.state.join("before-pr-list.ran").exists());
     assert!(
@@ -2335,7 +2326,7 @@ fn move_main_once_on_the_landings_fetch(harness: &Harness) -> PathBuf {
         .join("hooks")
         .join("reference-transaction");
     std::fs::create_dir_all(hook.parent().unwrap()).unwrap();
-    std::fs::write(
+    test_services::write_program(
         &hook,
         format!(
             "#!/bin/sh\n[ \"$1\" = committed ] || exit 0\ngrep -q ' {}' || exit 0\n[ -e '{marker}' ] && exit 0\n: > '{marker}'\nenv -u GIT_DIR -u GIT_WORK_TREE -u GIT_INDEX_FILE -u GIT_COMMON_DIR git -C '{elsewhere}' push -q origin HEAD:main >&2\n",
@@ -2345,9 +2336,6 @@ fn move_main_once_on_the_landings_fetch(harness: &Harness) -> PathBuf {
         ),
     )
     .unwrap();
-    let mut permissions = std::fs::metadata(&hook).unwrap().permissions();
-    std::os::unix::fs::PermissionsExt::set_mode(&mut permissions, 0o755);
-    std::fs::set_permissions(&hook, permissions).unwrap();
     marker
 }
 

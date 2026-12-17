@@ -1,6 +1,5 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
-use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 
 use cache::{Cache, Entry, Error, Got, InputKind, Key, Trust};
@@ -150,18 +149,10 @@ fn a_folder_is_keyed_by_its_paths_contents_links_and_whether_a_file_may_run() {
     let key = || cache.key("summary").unwrap().file(&folder).build().unwrap();
     let first = key();
     assert_eq!(first, key());
-    std::fs::set_permissions(
-        folder.join("build.sh"),
-        std::fs::Permissions::from_mode(0o755),
-    )
-    .unwrap();
+    test_services::write_program(folder.join("build.sh"), "#!/bin/sh").unwrap();
     let runnable = key();
     assert_ne!(first.hex(), runnable.hex());
-    std::fs::set_permissions(
-        folder.join("build.sh"),
-        std::fs::Permissions::from_mode(0o700),
-    )
-    .unwrap();
+    test_services::chmod(folder.join("build.sh"), 0o700).unwrap();
     assert_eq!(
         runnable.hex(),
         key().hex(),
@@ -470,8 +461,8 @@ fn the_bytes_a_key_hashes_are_fixed_so_a_change_to_them_is_a_new_encoding_tag() 
     let cache = world.cache();
     let source = world.write("src/lib.rs", "fn main() {}");
     let dep = key_of(&cache, &world.write("dep/lib.rs", "dep"), "1.90", None);
-    let run = world.write("folder/sub/run.sh", "#!/bin/sh");
-    std::fs::set_permissions(&run, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let run = world.path("folder/sub/run.sh");
+    test_services::write_program(&run, "#!/bin/sh").unwrap();
     world.write("folder/notes", "plain");
     std::os::unix::fs::symlink("sub/run.sh", world.path("folder/link")).unwrap();
     let mut cache = cache;

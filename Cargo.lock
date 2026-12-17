@@ -110,6 +110,7 @@ dependencies = [
  "sha2",
  "store",
  "tempfile",
+ "test-services",
  "thiserror",
  "tracing",
  "uuid",
@@ -476,6 +477,7 @@ dependencies = [
  "store",
  "strum",
  "tempfile",
+ "test-services",
  "thiserror",
  "tracing",
  "tracing-subscriber",
@@ -575,6 +577,7 @@ dependencies = [
  "serde",
  "sha2",
  "tempfile",
+ "test-services",
  "thiserror",
  "tracing",
  "tracing-subscriber",
@@ -932,6 +935,9 @@ dependencies = [
 [[package]]
 name = "test-services"
 version = "0.1.0"
+dependencies = [
+ "tempfile",
+]
 
 [[package]]
 name = "thiserror"
@@ -1278,6 +1284,7 @@ dependencies = [
  "store",
  "strum",
  "tempfile",
+ "test-services",
  "thiserror",
  "tracing",
  "tracing-subscriber",
