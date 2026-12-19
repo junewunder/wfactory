@@ -1,11 +1,12 @@
 use std::path::{Path, PathBuf};
 
-pub const ALLOWED: [&str; 5] = [
+pub const ALLOWED: [&str; 6] = [
     "AGENTS.md",
     "CLAUDE.md",
     "README.md",
     "docs/decisions.md",
     "docs/harness.md",
+    "docs/overseer.md",
 ];
 pub const AGENTS_MAX_WORDS: usize = 250;
 pub const DECISION_MAX_WORDS: usize = 120;
@@ -122,13 +123,14 @@ mod tests {
     }
 
     #[test]
-    fn only_the_five_docs_pass() {
+    fn only_the_six_docs_pass() {
         let root = Path::new("/w");
         let files: Vec<PathBuf> = [
             "/w/AGENTS.md",
             "/w/CLAUDE.md",
             "/w/docs/decisions.md",
             "/w/docs/harness.md",
+            "/w/docs/overseer.md",
             "/w/README.md",
             "/w/crates/wf/AGENTS.md",
         ]

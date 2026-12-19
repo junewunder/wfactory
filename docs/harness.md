@@ -95,11 +95,10 @@ By design, not a shortfall: an owner's session has no `ask_owner` (the owner is 
 
 ## Overseeing a factory from a chat thread
 
-`tools/wf-t3/bridge.py` is an MCP server (`wf-overseer`) that lets a thread start the factory, hand its run to the `overseer` crate's watch, check in and steer it. Its `--help` says how to install it, how to configure it and where it keeps its state. To set it up:
+`tools/wf-t3/bridge.py` is an MCP server (`wf-overseer`) that makes a chat thread the overseer of a run. `overseer_start` opens a run with `up` when none is open, `overseer_take_over` attaches to an open one, and both return `docs/overseer.md` (the overseer's guide), the project's `docs/overseeing-a-run.md` if it has one, every machine's status and the wait command. The thread follows the guide and wakes by running `bridge.py wait` in the background: it blocks on `news --wait` across every machine of the run and prints what woke it. Its `--help` says how to install it and configure other machines. To set it up:
 
-1. Build the overseer (`cargo build --release -p overseer`) and copy `target/release/overseer` into the install directory, by default `~/.local/share/wf-t3`.
-2. Run `python3 tools/wf-t3/bridge.py install`. It copies the bridge and its test there and keeps the old bridge as `bridge.py.bak-DATE`. A running watch is not disturbed; it uses the new file only when it restarts.
-3. Register `python3 ~/.local/share/wf-t3/bridge.py ROOT FACTORY-BINARY` as a stdio MCP server for the project.
-4. To watch the factories of other machines from the same overseer, list them under `roots` in `config.json` with `bridge.py remote HOST DIR PROGRAM` as their command. Leave `run` out until the owner grants actions there.
+1. Run `python3 tools/wf-t3/bridge.py install`. It copies the bridge, its test and the guide to `~/.local/share/wf-t3` and keeps the old bridge as `bridge.py.bak-DATE`.
+2. Register `python3 ~/.local/share/wf-t3/bridge.py ROOT FACTORY-BINARY` as a stdio MCP server for the project.
+3. To oversee other machines' factories too, list them under `roots` in `config.json` with `bridge.py remote HOST DIR PROGRAM` as their command.
 
-The watch is a systemd user service. It posts a desktop notification when the overseer wants the owner, and `overseer_status` returns the messages not yet read. A chat host that cannot be woken by a background process needs a scheduled check-in that calls `overseer_status`. `python3 test_bridge.py` in the install directory runs it end to end. That run makes one real model call.
+`python3 tools/wf-t3/test_bridge.py` runs it against fake factories; `cargo xtask check` runs it too.

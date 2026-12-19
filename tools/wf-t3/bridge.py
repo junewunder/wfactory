@@ -1,38 +1,34 @@
-"""wf-overseer: an MCP server that lets a T3 (or any MCP) thread start, watch and steer the
-overseer of a wf factory.
+"""wf-overseer: an MCP server that makes a T3 (or any MCP) chat thread the overseer of a wf factory's run.
+The thread follows the guide (overseer.md) and wakes itself by running the wait command in the background.
 
   python3 bridge.py ROOT FACTORY           serve MCP on stdio for the factory binary FACTORY run in ROOT
-  python3 bridge.py install [DIR]          copy bridge.py and test_bridge.py into DIR
+  python3 bridge.py wait ROOT FACTORY [--minutes N]
+                                           block until any machine of ROOT reports news in the wake tier,
+                                           or N minutes (default 30) pass; print what happened, grouped by
+                                           machine, ending with "woke: news" or "woke: time"; always exit 0
+  python3 bridge.py install [DIR]          copy bridge.py, test_bridge.py and docs/overseer.md into DIR
                                            (default ~/.local/share/wf-t3), backing up the old bridge.py
   python3 bridge.py remote HOST DIR PROG [ARGS...]
                                            run PROG ARGS in DIR on HOST over ssh with every argument
-                                           quoted, so it can be a factory command in plan.json
+                                           quoted, so it can be a factory command in config.json
 
-The overseer binary must sit beside bridge.py (build crates/overseer and copy it there).
-Each run gets a watch directory BASE/RUN, where BASE is DIR/wf-oversee-<hash of ROOT>, and a
-systemd user service of the same name that samples it every ~30 s until the run ends.
+State lives in BASE = DIR/wf-oversee-<hash of ROOT>: cursors.json holds each machine's news cursor,
+which overseer_start and overseer_take_over set to the present and each wait moves on.
 
 Optional DIR/config.json:
   {"path": [dirs prepended to PATH],
-   "notify": argv prefix for desktop notifications, default ["notify-send", "--app-name=wf-overseer"]; [] turns them off,
    "roots": {"ROOT": {"factories": {"NAME": {"command": [...]}}}}}
-Factories listed for a root join plan.factories when overseer_start or overseer_take_over attaches,
-without replacing any factory already in the plan. Omit "run" to observe a factory without acting on it.
-
-Owner messages (the overseer's defer, confirm and dispatch entries in journal.json) are appended
-to BASE/RUN/owner-messages.jsonl and shown as a desktop notification as they appear;
-overseer_status and overseer_take_over return the ones not yet read and mark them read.
+Each factory listed for a root is another machine of its runs: its command is an argv prefix to which
+status and news arguments are appended, often bridge.py remote HOST DIR PROG.
 """
 import datetime as dt
-import fcntl, hashlib, json, os, pathlib, shlex, shutil, socket, subprocess, sys, time
+import argparse, fcntl, hashlib, json, os, pathlib, shlex, shutil, signal, socket, subprocess, sys, time
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 
 Path = pathlib.Path
 HERE = Path(__file__).resolve().parent
-OVER = str(HERE/'overseer')
-OWNER_EVENTS = ('defer', 'confirm', 'dispatch')
-SILENT_NOTES = ('Interrupted before dispatch',)
-FACTORY_FIELDS = {'command', 'run', 'max_lanes', 'requeue', 'answers'}
+NOTES = Path('docs')/'overseeing-a-run.md'
 ROOT = FACTORY = NAME = BASE = None
 
 
@@ -42,7 +38,7 @@ def config():
 
 
 def session_env(env):
-    """systemctl --user and systemd-run --user need the user bus; some MCP hosts start servers without it."""
+    """systemctl --user needs the user bus; some MCP hosts start servers without it."""
     uid = os.getuid()
     if not env.get('XDG_RUNTIME_DIR'):
         env['XDG_RUNTIME_DIR'] = f'/run/user/{uid}'
@@ -83,26 +79,6 @@ def active(s):
     return bool(r.get('id') and not r.get('ended_at') and (not r.get('until') or dt.datetime.fromisoformat(r['until']) > dt.datetime.now(dt.timezone.utc)))
 
 
-def folder(r):
-    return BASE/str(int(r['id']))
-
-
-def service(r):
-    return NAME+'-'+str(int(r['id']))+'.service'
-
-
-UNIT_STATES = {'active', 'activating', 'deactivating', 'inactive', 'failed', 'reloading', 'maintenance', 'refreshing'}
-
-
-def running(r):
-    p = subprocess.run(['systemctl', '--user', 'is-active', service(r)], capture_output=True, text=True, timeout=30)
-    state = p.stdout.strip()
-    if state not in UNIT_STATES:
-        raise RuntimeError(f'Cannot tell whether the watch {service(r)} runs: systemctl --user failed ({(p.stderr or state or "no output").strip()[-400:]}). '
-                           'Check that this process reaches the user systemd instance (XDG_RUNTIME_DIR, DBUS_SESSION_BUS_ADDRESS). Nothing was started.')
-    return state in ('active', 'activating')
-
-
 def read(path, default=None):
     return json.loads(path.read_text()) if path.exists() else ({} if default is None else default)
 
@@ -120,207 +96,139 @@ def exclusive():
         yield
 
 
-def owner_messages(journal, start=0):
-    return [dict(index=i, factory=h.get('id'), event=h['event'], at=h.get('at'), note=h.get('note', ''))
-            for i, h in enumerate(journal.get('history', [])) if i >= start
-            and h.get('event') in OWNER_EVENTS and h.get('note') not in SILENT_NOTES]
+def machines():
+    """Every machine of the root's runs, by name: this one, then the ones config.json lists."""
+    configured = (config().get('roots', {}).get(str(ROOT)) or {}).get('factories', {})
+    return {'local': [FACTORY]} | {name: f['command'] for name, f in configured.items() if name != 'local'}
 
 
-def cursor(d, name, journal):
-    """Index into journal history up to which owner messages were delivered or read. Starts at the present."""
-    path = d/(name+'.json')
-    if not path.exists():
-        write(path, {'index': len(journal.get('history', []))})
-    return read(path)['index']
+def host(name, command):
+    if name == 'local':
+        return socket.gethostname()
+    return command[command.index('remote')+1] if 'remote' in command[:3] and len(command) > command.index('remote')+1 else name
 
 
-def advance(d, name, index):
-    path = d/(name+'.json')
-    write(path, {'index': max(index, read(path, {'index': 0})['index'])})
-
-
-def unread(d, mark):
-    journal = read(d/'journal.json')
-    messages = owner_messages(journal, cursor(d, 'read', journal))
-    if mark:
-        advance(d, 'read', len(journal.get('history', [])))
-    return messages
-
-
-def deliver(d, run_id):
-    journal = read(d/'journal.json')
-    messages = owner_messages(journal, cursor(d, 'delivered', journal))
-    cursor(d, 'read', journal)
-    if messages:
-        with (d/'owner-messages.jsonl').open('a') as log:
-            for m in messages:
-                log.write(json.dumps(dict(run=run_id, **m))+'\n')
-        notify = config().get('notify', ['notify-send', '--app-name=wf-overseer'])
-        if notify:
-            last = messages[-1]
-            title = f'Factory overseer ({last["factory"]}): {len(messages)} new message{"s" if len(messages) > 1 else ""}'
-            try:
-                run(*notify, '--', title, last['note'][:600], timeout=15)
-            except Exception as e:
-                print(f'notification failed: {e}', file=sys.stderr, flush=True)
-    advance(d, 'delivered', len(journal.get('history', [])))
-    return messages
-
-
-def factory_view(name, command, local=None):
+def machine_view(name, command, local=None):
     try:
-        s = local if name == 'local' else json.loads(run(*command, 'status', '--json', timeout=40))
+        s = local if name == 'local' and local is not None else json.loads(run(*command, 'status', '--json', timeout=40))
     except Exception as e:
-        return {'error': str(e)[-400:]}
+        return {'machine': host(name, command), 'error': str(e)[-400:]}
     lanes = [{k: l.get(k) for k in ('lane', 'unit', 'step', 'since', 'running', 'left_down')} for l in s.get('lanes') or []]
-    host = command[command.index('remote')+1] if 'remote' in command[:3] else name
-    return dict(machine=socket.gethostname() if name == 'local' else host,
-                run=s.get('run'), active=active(s), counts=s.get('counts'), lanes=lanes,
+    return dict(machine=host(name, command), run=s.get('run'), active=active(s), counts=s.get('counts'), lanes=lanes,
                 needs_the_owner=s.get('needs_the_owner'), waits=s.get('waits'),
                 broken_branch=s.get('broken_branch'), github=s.get('github'))
 
 
-def configured_factories():
-    return (config().get('roots', {}).get(str(ROOT)) or {}).get('factories', {})
+def views(local=None):
+    every = machines()
+    with ThreadPoolExecutor(len(every)) as pool:
+        found = {name: pool.submit(machine_view, name, command, local) for name, command in every.items()}
+        return {name: f.result() for name, f in found.items()}
 
 
-def summary(s, *, mark=False):
-    r = s.get('run') or read(BASE/'last.json')
-    result = {'run': s.get('run'), 'active': active(s), 'watching': False}
-    factories = {'local': {'command': [FACTORY]}} | configured_factories()
-    if r:
-        d = folder(r)
-        j = read(d/'journal.json')
-        p = read(d/'plan.json')
-        factories = p.get('factories') or factories
-        result.update(watching=running(r), journal_run=r['id'], calls=j.get('calls', 0), budget=p.get('calls'),
-                      interventions=j.get('interventions', 0), recent=j.get('history', [])[-6:])
-        if d.exists():
-            result['unread_owner_messages'] = unread(d, mark)
-    result['factories'] = {name: factory_view(name, f['command'], s) for name, f in ({'local': {'command': [FACTORY]}} | factories).items()}
+def legacy_watch(r):
+    """The systemd unit the earlier bridge ran a model watch in for this run."""
+    return NAME+'-'+str(int(r['id']))+'.service'
+
+
+def retire_watch(r):
+    unit = legacy_watch(r)
+    try:
+        state = run('systemctl', '--user', 'is-active', unit, timeout=30, check=False)
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    if state not in ('active', 'activating', 'reloading'):
+        return None
+    try:
+        run('systemctl', '--user', 'stop', unit, timeout=60)
+    except (OSError, RuntimeError, subprocess.TimeoutExpired) as e:
+        return f'{unit} (stop failed: {str(e).strip()[-300:]})'
+    return unit
+
+
+def wait_command():
+    return shlex.join([sys.executable, str(Path(__file__).resolve()), 'wait', str(ROOT), FACTORY])
+
+
+def guide_path():
+    return next((p for p in (HERE/'overseer.md', HERE.parent.parent/'docs'/'overseer.md') if p.exists()), None)
+
+
+def guide():
+    if guide_path():
+        return guide_path().read_text()
+    raise RuntimeError(f'No overseer guide beside the bridge ({HERE/"overseer.md"}): run bridge.py install from the wfactory repo.')
+
+
+def news_now(command):
+    return json.loads(run(*command, 'news', '--json', timeout=60))['cursor']
+
+
+def mark_now():
+    """Move every reachable machine's news cursor to the present, so the first wait reports only what comes next."""
+    every = machines()
+    with ThreadPoolExecutor(len(every)) as pool:
+        found = {name: pool.submit(news_now, command) for name, command in every.items()}
+    cursors, unreachable = {}, {}
+    for name, f in found.items():
+        try:
+            cursors[name] = f.result()
+        except Exception as e:
+            unreachable[name] = str(e)[-400:]
+    save_cursors(cursors)
+    return unreachable
+
+
+def save_cursors(new):
+    with exclusive():
+        write(BASE/'cursors.json', read(BASE/'cursors.json') | new)
+
+
+def handoff(s, *, retired):
+    notes = ROOT/NOTES
+    unreachable = mark_now()
+    result = dict(guide=guide(), project_notes=notes.read_text() if notes.exists() else None,
+                  run=s.get('run'), machines=views(s), wait_command=wait_command(),
+                  next='Follow the guide as your job: orient from the notes and machines, report once to the owner, '
+                       'then run wait_command in the background so its exit wakes you, and handle what it prints.')
+    if retired:
+        result['retired_watch'] = retired
+    if unreachable:
+        result['news_unreachable'] = unreachable
     return result
 
 
-def worker(id):
-    d = folder({'id': id})
-    journal = read(d/'journal.json')
-    cursor(d, 'delivered', journal)
-    cursor(d, 'read', journal)
-    while True:
-        s = status()
-        if not active(s) or str(s['run']['id']) != id:
-            deliver(d, int(id))
-            return
-        try:
-            run(OVER, str(d), '--once', timeout=800)
-        finally:
-            deliver(d, int(id))
-        for _ in range(30):
-            if any((d/'inbox').iterdir()):
-                break
-            time.sleep(1)
-
-
-def add_factories(plan, extra):
-    added = []
-    for name, f in extra.items():
-        if name not in plan['factories']:
-            plan['factories'][name] = f
-            added.append(name)
-    return added
-
-
-def start(a, *, takeover=False):
+def start(a):
     with exclusive():
         s = status()
-        if takeover and not active(s):
-            result = summary(s)
-            result['handoff'] = 'draining' if s.get('run') else 'no active run'
-            return result
         if s.get('run') and not active(s):
-            raise ValueError('Run draining. Wait for it to close before starting another.')
+            raise ValueError('The last run is draining. Wait for it to close before starting another; overseer_status shows when.')
         if not active(s):
-            run(FACTORY, 'up', '--lanes', str(a.get('lanes', 1)), '--until', a.get('until', '8h'), timeout=90)
+            only = [x for label in a.get('only', []) for x in ('--only', label)]
+            run(FACTORY, 'up', '--lanes', str(a.get('lanes', 1)), '--until', a.get('until', '8h'), *only, timeout=90)
             s = status()
             if not active(s):
-                raise ValueError('No active run after up. Check factory status.')
-        r = s['run']
-        attached = running(r)
-        d = folder(r)
-        d.mkdir(exist_ok=True)
-        extra = configured_factories()
-        if (d/'plan.json').exists():
-            plan = read(d/'plan.json')
-            added = add_factories(plan, extra)
-            if added:
-                write(d/'plan.json', plan)
-        else:
-            target = {'command': [FACTORY], 'run': r['id']}
-            for key in ['max_lanes', 'requeue', 'answers']:
-                if key in a:
-                    target[key] = a[key]
-            plan = {'objective': a.get('objective', 'Keep approved work moving. Leave dependency waits alone. Report unresolved problems and recommend fixes.'),
-                    'factories': {'local': target}, 'calls': a.get('calls', 30), 'away': a.get('away', False)}
-            added = add_factories(plan, extra)
-            if r.get('until'):
-                plan['until'] = r['until']
-            write(d/'plan.json', plan)
-        (BASE/'last.json').write_text(json.dumps({'id': r['id']}))
-        if not attached:
-            run('systemd-run', '--user', '--quiet', '--collect', '--unit='+service(r), '--property=Restart=on-failure', '--property=RestartSec=30s',
-                sys.executable, str(Path(__file__).resolve()), str(ROOT), FACTORY, 'worker', str(r['id']))
-        live = status()
-        if not active(live) or live['run']['id'] != r['id']:
-            raise ValueError('Run changed during attachment. Check status before continuing.')
-        result = summary(live, mark=takeover)
-        result['plan'] = read(d/'plan.json')
-        result['added_factories'] = added
-        if takeover:
-            journal = read(d/'journal.json')
-            result.update(handoff='attached' if attached else 'watch started on existing run',
-                          recent_owner_messages=journal.get('messages', [])[-10:],
-                          pending_verification=journal.get('pending', {}),
-                          incidents=journal.get('incidents', {}),
-                          unread=journal.get('unread', []),
-                          queued_messages=sum(1 for _ in (d/'inbox').glob('*')),
-                          calls_left=max(0, result['budget']-journal.get('calls', 0)))
-        return result
+                raise ValueError('No open run after up. Check the factory status.')
+        retired = retire_watch(s['run'])
+    return handoff(s, retired=retired)
 
 
-def ask(a):
+def take_over():
     with exclusive():
         s = status()
-        if not active(s) or not running(s['run']):
-            raise ValueError('No active watch. Start or attach when the owner requests supervision.')
-        d = folder(s['run'])
-        j = read(d/'journal.json')
-        if j.get('calls', 0) >= read(d/'plan.json')['calls']:
-            raise ValueError('Watch model budget exhausted.')
-        run(OVER, str(d), '--say='+a['message'], *(['--intervened'] if a.get('intervened') else []))
-        for _ in range(80):
-            now = read(d/'journal.json')
-            if len(now.get('messages', [])) > len(j.get('messages', [])):
-                events = now['history'][len(j.get('history', [])):]
-                wakes = [i for i, e in enumerate(events) if e['event'] == 'wake']
-                if wakes and events[-1]['event'] in OWNER_EVENTS:
-                    earlier = [m for m in owner_messages(now, cursor(d, 'read', now)) if m['index'] < len(j.get('history', []))]
-                    advance(d, 'read', len(now['history']))
-                    return {'reply': events[wakes[-1]:], 'unread_owner_messages': earlier}
-            time.sleep(.5)
-        return {'queued': True, 'next': 'Read overseer_status for the reply. Do not resend.'}
+        if not active(s):
+            raise ValueError(('The last run is draining' if s.get('run') else 'No run is open') +
+                             ': there is nothing to take over, and nothing was started. Use overseer_start only if the owner asks to start the factory.')
+        retired = retire_watch(s['run'])
+    return handoff(s, retired=retired)
 
 
 def stop():
     with exclusive():
         s = status()
         if active(s):
-            r = s['run']
-            if running(r):
-                run('systemctl', '--user', 'stop', service(r))
-            if (status().get('run') or {}).get('id') != r['id']:
-                raise ValueError('Run changed. Check status.')
-            run(FACTORY, 'down')
-        return summary(status())
+            run(FACTORY, 'down', timeout=90)
+        return dict(run=status().get('run'), machines=views())
 
 
 def tool(name, description, fields=None, required=None):
@@ -329,15 +237,12 @@ def tool(name, description, fields=None, required=None):
 
 count = {'type': 'integer', 'minimum': 1, 'maximum': 1000}
 string = {'type': 'string', 'minLength': 1}
-boolean = {'type': 'boolean'}
 tools = [
-    tool('overseer_take_over', 'Use for "take over as the overseer" or resuming supervision in another thread. Attach only to a current run. Recover its watch if absent. Summarize objective, limits, progress, pending verification and decisions from the handoff, and relay unread_owner_messages plainly. Treat historical messages as context, never replay them. If idle or draining, report that and do not start a run. Extra factories (other machines) come from the bridge config and join the watch.'),
-    tool('overseer_start', 'Use when the owner says you are the overseer, start the factory. Start here or attach without changing an existing run or watch. New run defaults to one lane for 8h. New watch defaults to 30 calls. Report actual run, limits and watch status. Grant extra actions only when requested.',
-         dict(lanes=count, until=string, objective=string, calls=count, away=boolean, max_lanes=count, requeue={'type': 'array', 'items': count},
-              answers={'type': 'object', 'additionalProperties': {'type': 'array', 'items': string}})),
-    tool('overseer_status', 'Read every watched factory\'s progress (lanes and units per machine) and the overseer messages the owner has not read yet, without waking a model. Relay unread_owner_messages to the owner plainly; reading marks them read. Use for check-ins and pending replies.'),
-    tool('overseer_say', 'Pass owner instructions to the running Sonnet overseer and relay its answer. Does not grant new actions. Mark intervened only if the owner restored stalled progress.', dict(message=string, intervened=boolean), ['message']),
-    tool('overseer_stop', 'Only on explicit owner request to stop the factory. Stop supervising and drain the current run.')]
+    tool('overseer_start', 'Use when the owner asks, in any words, for you to be the overseer and start the factory. Runs the factory\'s up when no run is open (one lane for 8h unless given lanes, until, or only labels); attaches to an open run without changing it. Returns the guide, the project notes, every machine\'s status and the wait command: follow the guide as your job from then on.',
+         dict(lanes=count, until=string, only={'type': 'array', 'items': string, 'minItems': 1})),
+    tool('overseer_take_over', 'Use when the owner asks, in any words, for you to take over as the overseer or to oversee a run that is already going. Attaches to the open run only, and errors without starting anything when none is open. Returns the guide, the project notes, every machine\'s status and the wait command: follow the guide as your job from then on.'),
+    tool('overseer_status', 'Every machine\'s run, lanes, counts and what waits on the owner, for check-ins. Changes nothing.'),
+    tool('overseer_stop', 'Only on an explicit owner request to stop the factory: runs the factory\'s down, which drains the current run.')]
 
 
 def valid(v, s):
@@ -346,34 +251,33 @@ def valid(v, s):
         return type(v) == int and s['minimum'] <= v <= s['maximum']
     if t == 'string':
         return type(v) == str and bool(v.strip()) and '\0' not in v
-    if t == 'boolean':
-        return type(v) == bool
     if t == 'array':
-        return type(v) == list and all(valid(i, s['items']) for i in v)
-    if t == 'object':
-        if type(v) != dict:
-            return False
-        if 'properties' in s:
-            return set(s.get('required', [])) <= v.keys() and all(k in s['properties'] and valid(i, s['properties'][k]) for k, i in v.items())
-        return all(valid(i, s['additionalProperties']) for i in v.values())
+        return type(v) == list and len(v) >= s.get('minItems', 0) and all(valid(i, s['items']) for i in v)
     return False
 
 
 def call(name, a):
-    spec = next(t['inputSchema'] for t in tools if t['name'] == name)
+    spec = next((t['inputSchema'] for t in tools if t['name'] == name), None)
+    if spec is None:
+        raise ValueError(f'No tool named {name}.')
     if not isinstance(a, dict) or not set(spec['required']) <= a.keys() or not all(k in spec['properties'] and valid(v, spec['properties'][k]) for k, v in a.items()):
         raise ValueError('Invalid arguments. Check the tool schema.')
-    if name == 'overseer_take_over':
-        return start(a, takeover=True)
     if name == 'overseer_start':
         return start(a)
+    if name == 'overseer_take_over':
+        return take_over()
     if name == 'overseer_status':
-        with exclusive():
-            return summary(status(), mark=True)
-    if name == 'overseer_say':
-        return ask(a)
+        s = status()
+        return dict(run=s.get('run'), active=active(s), machines=views(s))
     if name == 'overseer_stop':
         return stop()
+
+
+INSTRUCTIONS = ('When the owner asks you, in any words, to be the overseer, to start the factory and oversee it, call overseer_start. '
+                'When they ask you to take over as the overseer, or to oversee a run already going, call overseer_take_over; it never starts a run. '
+                'Either returns a guide: from then on it is your job in this thread. Follow it: orient, report once, then run its wait_command '
+                'in the background so its exit wakes you, handle what it prints, and run it again. overseer_status is for check-ins; '
+                'overseer_stop only when the owner explicitly asks to stop the factory.')
 
 
 def serve():
@@ -390,8 +294,8 @@ def serve():
             version = req['params'].get('protocolVersion')
             if version not in ('2024-11-05', '2025-03-26', '2025-06-18', '2025-11-25'):
                 version = '2025-06-18'
-            result = dict(protocolVersion=version, capabilities={'tools': {}}, serverInfo=dict(name='wf-overseer', version='1.2'),
-                          instructions='For take over as the overseer, call overseer_take_over and continue here. Never start a new run for a takeover. In this project, when asked to be the overseer and start the factory, use overseer_start. Continue in this thread using overseer_status for check-ins and overseer_say for steering. Relay unread_owner_messages from either to the owner plainly.')
+            result = dict(protocolVersion=version, capabilities={'tools': {}}, serverInfo=dict(name='wf-overseer', version='2.0'),
+                          instructions=INSTRUCTIONS)
         elif method == 'tools/list':
             result = {'tools': tools}
         elif method == 'ping':
@@ -410,6 +314,89 @@ def serve():
         print(json.dumps(response), flush=True)
 
 
+def local_time(at):
+    try:
+        return dt.datetime.fromisoformat(at.replace('Z', '+00:00')).astimezone().strftime('%m-%d %H:%M')
+    except (AttributeError, ValueError):
+        return at or ''
+
+
+def describe(item):
+    parts = [local_time(item.get('at')), item.get('kind', '?')]
+    if item.get('unit') is not None:
+        parts.append(f'unit {item["unit"]}' + (f' ({item["title"]})' if item.get('title') else ''))
+    elif item.get('lane'):
+        parts.append(str(item['lane']))
+    parts.append(item.get('says', ''))
+    if item.get('question'):
+        parts.append('question: ' + item['question'])
+    if item.get('waiting'):
+        parts.append(f'{item["waiting"]} waiting on it')
+    return '  - ' + ' · '.join(p for p in parts if p)
+
+
+def kill(p):
+    try:
+        os.killpg(p.pid, signal.SIGTERM)
+    except ProcessLookupError:
+        pass
+
+
+def wait(minutes):
+    """Block on every machine's news at once and print what woke it. Exits 0 whatever happens."""
+    every = machines()
+    cursors = read(BASE/'cursors.json')
+    procs, outcome = {}, {}
+    for name, command in every.items():
+        args = [*command, 'news', '--json', '--wait', f'{minutes}m'] + (['--after', cursors[name]] if cursors.get(name) else [])
+        try:
+            procs[name] = subprocess.Popen(args, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                           text=True, start_new_session=True)
+        except OSError as e:
+            outcome[name] = ('unreachable', str(e))
+    deadline = time.monotonic() + minutes*60 + 120
+    woke = False
+    while procs and not woke and time.monotonic() < deadline:
+        for name, p in list(procs.items()):
+            if p.poll() is None:
+                continue
+            out, err = p.communicate()
+            del procs[name]
+            try:
+                news = json.loads(out)
+                outcome[name] = ('news', news)
+                woke = woke or bool(news.get('woke'))
+            except ValueError:
+                outcome[name] = ('unreachable', (err or out or f'exit {p.returncode}').strip()[-400:])
+        time.sleep(.2)
+    for name, p in procs.items():
+        kill(p)
+        p.communicate()
+        outcome[name] = ('stopped', None)
+    finished = {name: o[1]['cursor'] for name, o in outcome.items() if o[0] == 'news' and o[1].get('cursor')}
+    if finished:
+        save_cursors(finished)
+    lines = []
+    for name, command in every.items():
+        kind, value = outcome[name]
+        lines.append(f'{name} ({host(name, command)}):')
+        if kind == 'unreachable':
+            lines.append(f'  unreachable: {value}')
+        elif kind == 'stopped':
+            lines.append('  nothing yet (stopped when another machine woke; its cursor stays put)'
+                         if woke else '  no answer before the deadline (its cursor stays put)')
+        else:
+            items = value.get('items') or []
+            if not items:
+                lines.append('  nothing new')
+            for tier, chosen in (('wake', [i for i in items if i.get('tier') == 'wake']), ('summary', [i for i in items if i.get('tier') != 'wake'])):
+                if chosen:
+                    lines.append(f'  {tier}:')
+                    lines.extend(describe(i) for i in chosen)
+    lines.append('woke: news' if woke else 'woke: time')
+    print('\n'.join(lines), flush=True)
+
+
 def remote(host, directory, program, *args):
     line = 'cd ' + shlex.quote(directory) + ' && exec ' + ' '.join(shlex.quote(x) for x in (program, *args))
     os.execvp('ssh', ['ssh', '-n', '-o', 'BatchMode=yes', '-o', 'ConnectTimeout=15', '--', host, line])
@@ -424,14 +411,14 @@ def install(target=None):
         if not backup.exists():
             shutil.copy2(old, backup)
             print(f'kept the old bridge as {backup}')
-    for name in ('bridge.py', 'test_bridge.py'):
-        source = HERE/name
+    sources = {'bridge.py': HERE/'bridge.py', 'test_bridge.py': HERE/'test_bridge.py', 'overseer.md': guide_path()}
+    for name, source in sources.items():
+        if source.resolve() == (target/name).resolve():
+            continue
         tmp = target/(name+'.new')
         shutil.copy2(source, tmp)
         tmp.replace(target/name)
         print(f'installed {target/name}')
-    if not (target/'overseer').exists():
-        print(f'copy the overseer binary (cargo build --release -p overseer) to {target/"overseer"}')
 
 
 if __name__ == '__main__':
@@ -444,9 +431,17 @@ if __name__ == '__main__':
         if len(argv) < 4:
             sys.exit('usage: bridge.py remote HOST DIR PROGRAM [ARGS...]')
         remote(*argv[1:])
+    elif argv[0] == 'wait':
+        parser = argparse.ArgumentParser(prog='bridge.py wait')
+        parser.add_argument('root')
+        parser.add_argument('factory')
+        parser.add_argument('--minutes', type=int, default=30)
+        a = parser.parse_args(argv[1:])
+        setup(a.root, a.factory)
+        try:
+            wait(max(1, a.minutes))
+        except Exception as e:
+            print(f'wait failed: {e}\nwoke: time', flush=True)
     else:
         setup(argv[0], argv[1])
-        if len(argv) > 2 and argv[2] == 'worker':
-            worker(argv[3])
-        else:
-            serve()
+        serve()
