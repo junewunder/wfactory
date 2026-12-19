@@ -347,6 +347,7 @@ def wait(minutes):
     every = machines()
     cursors = read(BASE/'cursors.json')
     procs, outcome = {}, {}
+    began = time.monotonic()
     for name, command in every.items():
         args = [*command, 'news', '--json', '--wait', f'{minutes}m'] + (['--after', cursors[name]] if cursors.get(name) else [])
         try:
@@ -373,6 +374,8 @@ def wait(minutes):
         kill(p)
         p.communicate()
         outcome[name] = ('stopped', None)
+    if all(o[0] == 'unreachable' for o in outcome.values()):
+        time.sleep(max(0, began + minutes*60 - time.monotonic()))
     finished = {name: o[1]['cursor'] for name, o in outcome.items() if o[0] == 'news' and o[1].get('cursor')}
     if finished:
         save_cursors(finished)
