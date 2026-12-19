@@ -2,3 +2,4 @@ rehearsals/
 private/
 /target
 .wf/
+__pycache__/

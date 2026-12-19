@@ -92,3 +92,14 @@ An owner's session should get what a lane's does. Today it does not, in these wa
 - **No limits or pauses.** A lane's session has a time limit, is stopped after long silence, and is held back when the plan's usage runs low. An owner's has none of these.
 
 By design, not a shortfall: an owner's session has no `ask_owner` (the owner is there), works in its own checkout instead of a lane's work tree, and keeps its own permissions and other MCP servers.
+
+## Overseeing a factory from a chat thread
+
+`tools/wf-t3/bridge.py` is an MCP server (`wf-overseer`) that lets a thread start the factory, hand its run to the `overseer` crate's watch, check in and steer it. Its `--help` says how to install it, how to configure it and where it keeps its state. To set it up:
+
+1. Build the overseer (`cargo build --release -p overseer`) and copy `target/release/overseer` into the install directory, by default `~/.local/share/wf-t3`.
+2. Run `python3 tools/wf-t3/bridge.py install`. It copies the bridge and its test there and keeps the old bridge as `bridge.py.bak-DATE`. A running watch is not disturbed; it uses the new file only when it restarts.
+3. Register `python3 ~/.local/share/wf-t3/bridge.py ROOT FACTORY-BINARY` as a stdio MCP server for the project.
+4. To watch the factories of other machines from the same overseer, list them under `roots` in `config.json` with `bridge.py remote HOST DIR PROGRAM` as their command. Leave `run` out until the owner grants actions there.
+
+The watch is a systemd user service. It posts a desktop notification when the overseer wants the owner, and `overseer_status` returns the messages not yet read. A chat host that cannot be woken by a background process needs a scheduled check-in that calls `overseer_status`. `python3 test_bridge.py` in the install directory runs it end to end. That run makes one real model call.
