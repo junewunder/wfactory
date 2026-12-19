@@ -81,6 +81,7 @@ pub struct Factory {
     scope_of: Option<lane::ScopeOf>,
     scoped: Option<lane::Scopes>,
     built_from: Option<(String, String)>,
+    requires: Vec<String>,
 }
 
 impl Factory {
@@ -120,7 +121,28 @@ impl Factory {
             scope_of: None,
             scoped: None,
             built_from: None,
+            requires: Vec::new(),
         }
+    }
+
+    pub fn requires(mut self, command: &str) -> Factory {
+        assert!(
+            !command.trim().is_empty(),
+            "name the command the factory requires, such as .requires(\"claude\")"
+        );
+        self.requires.push(command.to_owned());
+        self
+    }
+
+    fn unrunnable_requirements(&self) -> Option<String> {
+        let env = self.passed_env();
+        let path = env.get("PATH").map(String::as_str);
+        let refusals: Vec<String> = self
+            .requires
+            .iter()
+            .filter_map(|command| crate::up::unrunnable_requirement(command, path))
+            .collect();
+        (!refusals.is_empty()).then(|| refusals.join("\n"))
     }
 
     pub fn built_from(mut self, manifest: &str, bin: &str) -> Factory {
@@ -1290,6 +1312,9 @@ impl Factory {
         if let Some(refused) =
             crate::install::a_worktrees_build(&exe, built_from.as_deref(), top.as_deref(), &root)
         {
+            anyhow::bail!(refused);
+        }
+        if let Some(refused) = self.unrunnable_requirements() {
             anyhow::bail!(refused);
         }
         std::fs::create_dir_all(state_dir)?;

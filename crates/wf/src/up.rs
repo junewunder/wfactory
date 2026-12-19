@@ -293,6 +293,43 @@ pub fn hand_back_refused(held_up: usize) -> String {
     )
 }
 
+pub fn unrunnable_requirement(command: &str, path: Option<&str>) -> Option<String> {
+    use std::os::unix::fs::PermissionsExt;
+    let candidates: Vec<PathBuf> = if command.contains('/') {
+        vec![PathBuf::from(command)]
+    } else {
+        path.unwrap_or_default()
+            .split(':')
+            .filter(|dir| !dir.is_empty())
+            .map(|dir| Path::new(dir).join(command))
+            .collect()
+    };
+    let mut not_executable = None;
+    for candidate in candidates {
+        let Ok(metadata) = std::fs::metadata(&candidate) else {
+            continue;
+        };
+        if !metadata.is_file() {
+            continue;
+        }
+        if metadata.permissions().mode() & 0o111 != 0 {
+            return None;
+        }
+        not_executable.get_or_insert(candidate);
+    }
+    let shown_path = path.unwrap_or("<unset>");
+    Some(match not_executable {
+        Some(found) => format!(
+            "up started nothing: the factory requires {command}, and {} on the PATH the keeper gets ({shown_path}) is not executable. Run chmod +x {}, or put an executable {command} earlier on that PATH",
+            found.display(),
+            found.display()
+        ),
+        None => format!(
+            "up started nothing: the factory requires {command}, and no executable {command} is on the PATH the keeper gets ({shown_path}). Run up from a shell whose PATH has it, such as a login shell, or give the factory .env(\"PATH\", ...) with the directory that holds {command}"
+        ),
+    })
+}
+
 pub const PREVIEW_FAILED: &str = "up could not replay the units in flight to say which this wf build would hand back, so it moved nothing; run up again with --hand-back to move without knowing";
 
 impl Render for InFlightLine {
@@ -677,6 +714,58 @@ mod tests {
             hand_back_refused(1).contains("--hand-back"),
             "{}",
             hand_back_refused(1)
+        );
+    }
+
+    #[test]
+    fn a_required_command_counts_only_as_an_executable_file_on_the_path_given() {
+        let dir = tempfile::tempdir().unwrap();
+        let empty = dir.path().join("empty");
+        let plain = dir.path().join("plain");
+        let runnable = dir.path().join("runnable");
+        for made in [&empty, &plain, &runnable] {
+            std::fs::create_dir_all(made).unwrap();
+        }
+        std::fs::create_dir_all(plain.join("worker-dir")).unwrap();
+        os::write_program_with_mode(plain.join("fake-worker"), "#!/bin/sh\n", 0o644).unwrap();
+        os::write_program(runnable.join("fake-worker"), "#!/bin/sh\n").unwrap();
+        let path = |dirs: &[&Path]| {
+            dirs.iter()
+                .map(|dir| dir.display().to_string())
+                .collect::<Vec<_>>()
+                .join(":")
+        };
+
+        let missing = super::unrunnable_requirement("fake-worker", Some(&path(&[&empty])));
+        let missing = missing.expect("nothing on the path runs fake-worker");
+        assert!(
+            missing.contains("fake-worker") && missing.contains(".env(\"PATH\""),
+            "{missing}"
+        );
+        assert!(super::unrunnable_requirement("fake-worker", None).is_some());
+        assert!(super::unrunnable_requirement("worker-dir", Some(&path(&[&plain]))).is_some());
+
+        let unexecutable = super::unrunnable_requirement("fake-worker", Some(&path(&[&plain])))
+            .expect("a file without execute permission does not run");
+        assert!(
+            unexecutable.contains(&format!("chmod +x {}", plain.join("fake-worker").display())),
+            "{unexecutable}"
+        );
+
+        assert_eq!(
+            super::unrunnable_requirement("fake-worker", Some(&path(&[&plain, &runnable]))),
+            None
+        );
+        assert_eq!(
+            super::unrunnable_requirement(
+                &runnable.join("fake-worker").to_string_lossy(),
+                Some("")
+            ),
+            None
+        );
+        assert!(
+            super::unrunnable_requirement(&plain.join("fake-worker").to_string_lossy(), None)
+                .is_some()
         );
     }
 

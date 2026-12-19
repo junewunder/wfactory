@@ -13,6 +13,7 @@ const RULES: &str = "Read AGENTS.md before editing. For a new stateful component
 fn main() -> ExitCode {
     let mut factory = Factory::new("wfactory")
         .built_from("crates/harness/Cargo.toml", env!("CARGO_BIN_NAME"))
+        .requires("claude")
         .ground_rules(RULES)
         .owner_job(Run::from(&check()))
         .issue_lane("issues", QUEUE)
