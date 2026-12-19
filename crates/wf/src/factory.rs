@@ -1465,7 +1465,10 @@ impl Factory {
         let exe = Factory::exe()?;
         let os = crate::up::systemd();
         let clock = SystemClock;
-        let mut store = open_store(state_dir, clock.now())?;
+        let mut store = match open_store(state_dir, clock.now()) {
+            Ok(store) => store,
+            Err(error) => return Ok(ExitCode::from(crate::up::keeper_cannot_open(error)?)),
+        };
         let passed_env = self.passed_env();
         let state = state_dir.to_string_lossy().into_owned();
         let scoped = self.scoped.is_some();

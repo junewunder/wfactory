@@ -8,6 +8,7 @@
     "run": "a7937b64b8caa58f03721bb6bacf5c78cb235febe0e70b1b84cd99541461a08e"
   },
   "needs_the_owner": {
+    "stranded_run": null,
     "low_disk": true,
     "questions": [
       {
@@ -82,7 +83,8 @@
     "left_down": {},
     "build": {
       "build": "a7937b64b8caa58f03721bb6bacf5c78cb235febe0e70b1b84cd99541461a08e",
-      "since": "2027-01-15T08:00:00Z"
+      "since": "2027-01-15T08:00:00Z",
+      "schema": 37
     }
   },
   "unit_scopes": [],

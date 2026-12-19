@@ -8,7 +8,7 @@ use crate::{Error, OPEN_RETRIED_FOR};
 
 const OPEN_RETRY: Duration = Duration::from_millis(20);
 
-pub const VERSION: i64 = 36;
+pub const VERSION: i64 = 37;
 
 const SCHEMA_REV_KEY: &str = "schema_wfactory_rev";
 
@@ -922,12 +922,17 @@ ALTER TABLE effect ADD COLUMN session_start TEXT CHECK (session_start IS NULL OR
 PRAGMA user_version = 36;
 ";
 
-const AFTER_VERSION_1: [&str; 35] = [
+const VERSION_37: &str = "
+ALTER TABLE run ADD COLUMN build_schema INTEGER CHECK (build_schema IS NULL OR build_schema > 0);
+PRAGMA user_version = 37;
+";
+
+const AFTER_VERSION_1: [&str; 36] = [
     VERSION_2, VERSION_3, VERSION_4, VERSION_5, VERSION_6, VERSION_7, VERSION_8, VERSION_9,
     VERSION_10, VERSION_11, VERSION_12, VERSION_13, VERSION_14, VERSION_15, VERSION_16, VERSION_17,
     VERSION_18, VERSION_19, VERSION_20, VERSION_21, VERSION_22, VERSION_23, VERSION_24, VERSION_25,
     VERSION_26, VERSION_27, VERSION_28, VERSION_29, VERSION_30, VERSION_31, VERSION_32, VERSION_33,
-    VERSION_34, VERSION_35, VERSION_36,
+    VERSION_34, VERSION_35, VERSION_36, VERSION_37,
 ];
 
 fn apply_from(tx: &rusqlite::Transaction<'_>, first: i64) -> Result<(), Error> {

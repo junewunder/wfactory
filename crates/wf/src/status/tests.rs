@@ -1064,6 +1064,131 @@ fn status_says_while_github_refuses_calls_until_when_none_is_made_and_nothing_on
 }
 
 #[test]
+fn a_run_left_on_a_wf_build_older_than_the_migrated_schema_waits_on_the_owner_first_until_up_moves_it()
+ {
+    let db = Db::new();
+    let (first, next) = (os::Build::of(b"first"), os::Build::of(b"next"));
+    let shown = |store: &mut Store| {
+        let shown = status(
+            store,
+            &os::Scripted::new(),
+            at(9),
+            None,
+            &NO_SCOPES,
+            Some(&next),
+        )
+        .unwrap();
+        let json = serde_json::to_value(&shown).unwrap();
+        (
+            json["needs_the_owner"]["stranded_run"].clone(),
+            crate::output::Render::human(&shown),
+        )
+    };
+    let mut store = db.store();
+    let run = up(&mut store, 0);
+    Runs::new(&mut store)
+        .move_to_build(&run, &first, || at(1))
+        .unwrap();
+    let (stranded, text) = shown(&mut store);
+    assert!(
+        stranded.is_null() && text.starts_with("the installed wf build"),
+        "a run on another wf build that understands this schema is healthy: up moves it when the owner likes: {text}"
+    );
+    store
+        .sql()
+        .unwrap()
+        .execute_batch(&format!(
+            "ALTER TABLE run DROP COLUMN build_schema; PRAGMA user_version = {};",
+            store::SCHEMA_VERSION - 1
+        ))
+        .unwrap();
+    drop(store);
+    let mut store = db.store();
+    assert!(store.migrated_on_open());
+    let key = ask(&mut store, "deploy-key", "Which deploy key?", 2);
+    add(&mut store, "deploy staging", std::slice::from_ref(&key), 3);
+    let (stranded, text) = shown(&mut store);
+    assert_eq!(
+        stranded,
+        json!({
+            "run": run.id.0,
+            "build": first.hex(),
+            "build_schema": null,
+            "schema": store::SCHEMA_VERSION,
+        }),
+        "{text}"
+    );
+    assert!(
+        text.starts_with(&format!(
+            "waits on the owner:\n  run {} is stranded on wf build {first}, which understands a schema below {}, while the state database is at schema {}: its keeper's unit, written by a wf build before keepers stopped on a newer schema, restarts that build every few seconds and fails each time, its lanes and lander are down, and sessions still running go unwatched. Run up --dry-run to see what each unit in flight does on this wf build, then up to move the run onto it; sessions are kept\n  q:deploy-key",
+            run.id,
+            store::SCHEMA_VERSION,
+            store::SCHEMA_VERSION
+        )),
+        "a migration from a newer wf build strands the run's keeper on its pinned build, and status says so before anything else:\n{text}"
+    );
+    assert!(
+        !text.contains("lanes and lander still run"),
+        "a stranded run's lanes run nothing: {text}"
+    );
+    store
+        .sql()
+        .unwrap()
+        .execute(
+            "UPDATE run SET build_schema = ?1",
+            [store::SCHEMA_VERSION - 1],
+        )
+        .unwrap();
+    let (stranded, text) = shown(&mut store);
+    assert_eq!(
+        stranded["build_schema"],
+        store::SCHEMA_VERSION - 1,
+        "{text}"
+    );
+    assert!(
+        text.contains(&format!(
+            "which understands schema {}, while the state database is at schema {}: its keeper stopped, its lanes",
+            store::SCHEMA_VERSION - 1,
+            store::SCHEMA_VERSION
+        )),
+        "a keeper unit that stops on a newer schema is not said to restart: {text}"
+    );
+    let run = Runs::new(&mut store).open_run().unwrap().unwrap();
+    let moved = Runs::new(&mut store)
+        .move_to_build(&run, &next, || at(4))
+        .unwrap();
+    let (stranded, text) = shown(&mut store);
+    assert!(
+        stranded.is_null() && !text.contains("stranded"),
+        "once up's keeper moved the run onto the migrating wf build the warning is gone: {text}"
+    );
+    store
+        .sql()
+        .unwrap()
+        .execute(
+            "UPDATE run SET build = ?1, build_schema = ?2",
+            rusqlite::params![first.hex(), store::SCHEMA_VERSION - 1],
+        )
+        .unwrap();
+    let stranded_again = Runs::new(&mut store).get(moved.id).unwrap();
+    assert!(
+        stranded_again
+            .stranded_below(store::SCHEMA_VERSION)
+            .is_some()
+    );
+    assert!(
+        Runs::new(&mut store)
+            .close(&stranded_again, || at(5))
+            .unwrap()
+    );
+    let (stranded, text) = shown(&mut store);
+    assert!(
+        stranded.is_null() && !text.contains("stranded"),
+        "a run that was stopped and closed needs no keeper: {text}"
+    );
+}
+
+#[test]
 fn only_low_disk_asks_the_owner_to_free_space() {
     let db = Db::new();
     let mut store = db.store();
