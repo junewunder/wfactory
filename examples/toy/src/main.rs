@@ -18,6 +18,7 @@ fn main() -> ExitCode {
         .program(toy::GATED_BY_TESTS, solve_gated_by_tests)
         .program(toy::SHARED_CHANGE, change_shared_code)
         .program(toy::WAITS, wait_for_the_owner)
+        .program(toy::ADDS_A_CHECK, add_a_check)
         .program(toy::STARTS, start_a_job_and_wait)
         .program(toy::SESSION_STARTS, a_session_starts_a_job)
         .program("suite", run_the_suite)
@@ -126,6 +127,86 @@ fn wait_for_the_owner(cx: &mut Cx<'_>, unit: &Unit) -> Result<Outcome, Stop> {
             .collect::<Vec<_>>()
             .join("; "),
     })
+}
+
+fn checks_of(names: &[String]) -> Vec<RunCheck> {
+    names
+        .iter()
+        .map(|name| RunCheck {
+            command: vec![String::from("sh"), toy::check_script(name)],
+            ..check(name, "")
+        })
+        .collect()
+}
+
+fn listing_failed(name: &str) -> impl FnOnce(toy::Error) -> Stop {
+    move |error| Stop::ObserveFailed {
+        name: name.to_owned(),
+        why: error.to_string(),
+    }
+}
+
+fn add_a_check(cx: &mut Cx<'_>, unit: &Unit) -> Result<Outcome, Stop> {
+    let toy::AddsACheck {
+        check: name,
+        question,
+        observes,
+    } = unit.payload()?;
+    let workspace = cx.workspace()?;
+    let listed = if observes {
+        cx.observe(&workspace, "checks", |workspace| {
+            toy::checks_in(&workspace.path)
+        })?
+    } else {
+        toy::checks_in(&workspace.path).map_err(listing_failed("checks"))?
+    };
+    let ask = Ask {
+        prompt: format!(
+            "Add the check `{name}`: a shell script at {} that exits 0.",
+            toy::check_script(&name)
+        ),
+        time_limit: SignedDuration::from_mins(10),
+        memory_max: None,
+        memory_needed: None,
+        slots: Vec::new(),
+        may_run: checks_of(&listed),
+        may_start: Vec::new(),
+        read_first: Vec::new(),
+        worker: None,
+        continues: None,
+        silent_after: None,
+    };
+    let candidate = match cx.session_until_settled(&workspace, &ask, 1)? {
+        Said::Done { candidate, .. } => candidate,
+        Said::Cant { why, .. } => return Ok(Outcome::Cant { why }),
+        Said::Needs { question, .. } => return Ok(Outcome::Needs { question }),
+        Said::HandsBack { why, .. } | Said::Waits { report: why, .. } => {
+            return Ok(Outcome::HandedBack { why });
+        }
+        Said::Silent => {
+            return Ok(Outcome::HandedBack {
+                why: String::from("the session ended without submitting"),
+            });
+        }
+        Said::Lost { how } => return Ok(Outcome::HandedBack { why: how }),
+    };
+    let gate_listed = cx.observe(&workspace, "gate", |workspace| {
+        toy::checks_in(&workspace.path)
+    })?;
+    let gate: Vec<Check> = checks_of(&gate_listed)
+        .into_iter()
+        .map(Check::Run)
+        .collect();
+    cx.wait_on(Wait::on([On::Question(QuestionRef::Name(question))]))?;
+    match cx.check(&workspace, &candidate, &gate)? {
+        Verdict::Pass(checked) => Ok(Outcome::HandedOff(cx.hand_off(&workspace, checked, &gate)?)),
+        Verdict::Fail(findings) => Ok(Outcome::Needs {
+            question: failed(&findings),
+        }),
+        Verdict::NoVerdict { check, why } => Ok(Outcome::HandedBack {
+            why: format!("{check} gave no verdict: {why}"),
+        }),
+    }
 }
 
 fn start_a_job_and_wait(cx: &mut Cx<'_>, unit: &Unit) -> Result<Outcome, Stop> {

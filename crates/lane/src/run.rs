@@ -64,6 +64,7 @@ pub fn settle_of(ended: &Result<Outcome, Stop>) -> Settle {
         Err(
             stop @ (Stop::NoProgram { .. }
             | Stop::GatherFailed { .. }
+            | Stop::ObserveFailed { .. }
             | Stop::PrepareFailed { .. }
             | Stop::WaitRefused { .. }
             | Stop::ChildRefused { .. }
@@ -126,6 +127,7 @@ impl Settled {
             Err(Stop::FromAnotherBuild { .. }) => "from_another_build",
             Err(Stop::NoProgram { .. }) => "no_program",
             Err(Stop::GatherFailed { .. }) => "gather_failed",
+            Err(Stop::ObserveFailed { .. }) => "observe_failed",
             Err(Stop::PrepareFailed { .. }) => "prepare_failed",
             Err(Stop::PayloadMisfit(_)) => "payload_misfit",
             Err(Stop::Broken(_)) => "broken",
@@ -597,6 +599,7 @@ mod tests {
                     seq: 1,
                     journal: text("session {}"),
                     program: text("check {}"),
+                    hint: String::new(),
                 }),
                 Settle::Escalate {
                     reason: text(

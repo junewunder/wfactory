@@ -52,6 +52,10 @@ Across 252 Rust threads, 222 both searched for declarations and read line ranges
 
 Chosen by the owner over a program built as a data tree. Each step writes a row before it starts and its result when it ends. After a crash the program runs again from the top: a finished step returns its recorded result, a step in flight is picked up where it was. The cost: no checker can read a program's worst case off its structure, and a program must take the same steps in the same order on every replay. A step whose kind or input differs from the journal stops the run.
 
+### What a program reads from the work tree is journaled, and replay compares every field
+
+A factory that listed its checks from the work tree asked for a session whose `may_run` grew on replay, because the session had added a check script and the tree was rebuilt from the unit's branch. The owner chose to journal the listing (`cx.observe`) over comparing session requests without `may_run`: skipping a field would also hide a genuine change to what a session may run, and a replayed session must never get more than it was given. The gate still lists the candidate's own checks, read after the session. When only `may_run` differs, the divergence names `cx.observe` as the fix.
+
 ### Work with no session is a unit whose program runs commands
 
 wfactory 1 put builds, publishing and nightly scores in a CI subsystem with eight states of its own, under the rule "publishing is CI, not a unit", because publish units starved behind other units. Priority now answers the starving, so such work is an ordinary unit whose program runs commands as steps and finishes without landing. A command run this way gets the journal, memory admission and the log that a check already has, instead of a second set of states. Its result never becomes a `Checked`, so nothing a command did can land.
