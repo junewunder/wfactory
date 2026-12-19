@@ -136,6 +136,9 @@ impl Hand<'_> {
                     if state == crate::UnitState::Done {
                         continue;
                     }
+                    if state == crate::UnitState::Queued {
+                        tracker.name_by_key(id)?;
+                    }
                     if state == crate::UnitState::Queued && !needs.is_empty() {
                         let existing = tracker.needs(id, now)?;
                         for (parent, need) in graph[&n].iter().zip(&needs) {
@@ -153,7 +156,7 @@ impl Hand<'_> {
                         labels.push(wait_label(*p, ids[p]));
                     }
                     tracker
-                        .ensure(
+                        .ensure_outside(
                             &outside.key,
                             &NewUnit {
                                 title: &format!("#{n} {}", issue.title),
@@ -261,6 +264,14 @@ mod tests {
             .find(|u| u.key.as_deref() == Some("github:o/r#1"))
             .unwrap();
         assert_eq!(hand.tracker().needs(child.id, now)?.len(), 1);
+        for unit in hand.tracker().list(None)? {
+            let key = unit.key.unwrap();
+            assert_eq!(
+                tracker::branch_of(hand.store.sql()?, unit.id)?,
+                tracker::branch_from_key(&key),
+                "{key} is named by its key, so every machine pushes its claim to one branch"
+            );
+        }
         let manual = On::Time(now + crate::SignedDuration::from_hours(1));
         hand.tracker().need(child.id, &manual, now)?;
         hand.reconcile(queue, &issues, listing(&[]))?;
@@ -271,6 +282,84 @@ mod tests {
             "release the GitHub wait and preserve the owner's hold"
         );
         assert_eq!(needs[0].on.on(), manual);
+        Ok(())
+    }
+
+    #[test]
+    fn an_issue_unit_imported_under_a_store_name_is_named_by_its_key_unless_it_was_claimed()
+    -> anyhow::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let mut store = store::Store::open(&dir.path().join("state.db"), uuid::Uuid::from_u128(1))?;
+        let now = crate::Timestamp::from_second(1_800_000_000)?;
+        let mut hand = Hand {
+            store: &mut store,
+            state_dir: dir.path(),
+            clock: &|| now,
+            root: None,
+            out: crate::output::Output { json: false },
+        };
+        let queue = IssueQueue {
+            repository: |_| Ok("o/r".into()),
+            label: "ready",
+            kind: "issue",
+            prerequisites: None,
+        };
+        let labels = [String::from("ready")];
+        let mut legacy = |number: u64| -> anyhow::Result<UnitId> {
+            Ok(hand
+                .tracker()
+                .ensure(
+                    &crate::issue_key("o/r", number),
+                    &NewUnit {
+                        title: "task",
+                        kind: "issue",
+                        labels: &labels,
+                        ..Default::default()
+                    },
+                    now,
+                )?
+                .id())
+        };
+        let (blocker, claimed) = (legacy(2)?, legacy(3)?);
+        let mut tracker = hand.tracker();
+        let claim = tracker
+            .take_unit(claimed, "lane", crate::SignedDuration::from_mins(5), now)?
+            .map_err(|not| anyhow::anyhow!("{not:?}"))?;
+        tracker.release(claimed, claim.attempt, "saved work", now)?;
+        let saved_under = tracker::branch_of(hand.store.sql()?, claimed)?;
+        let issues = Issues::new(&Gh::default(), dir.path(), "o/r");
+        let open = (1..=3)
+            .map(|n| {
+                crate::parse_issue(
+                    "test",
+                    &format!(r#"{{"number":{n},"state":"OPEN","title":"task"}}"#),
+                )
+            })
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(anyhow::Error::msg)?;
+        hand.reconcile(
+            queue,
+            &issues,
+            lane::IssueListing {
+                open,
+                graph: BTreeMap::from([
+                    (1, BTreeSet::from([2, 3])),
+                    (2, BTreeSet::new()),
+                    (3, BTreeSet::new()),
+                ]),
+                holds: BTreeMap::new(),
+            },
+        )?;
+        assert_eq!(
+            tracker::branch_of(hand.store.sql()?, blocker)?,
+            "wf/github-o-r-2",
+            "a queued unit never claimed has no live branch, so the import names it by its key"
+        );
+        assert_eq!(
+            tracker::branch_of(hand.store.sql()?, claimed)?,
+            saved_under,
+            "a unit once claimed keeps the branch its saved work is on"
+        );
         Ok(())
     }
 }

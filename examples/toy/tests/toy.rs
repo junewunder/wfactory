@@ -154,6 +154,14 @@ if grep -q 'You are reviewing this work' "$WF_PROMPT_FILE"; then
   fi
   exit 0
 fi
+check=$(grep -o 'Add the check `[a-z_-]*`' "$WF_PROMPT_FILE" | head -1 | cut -d'`' -f2)
+if [ -n "$check" ]; then
+  mkdir -p checks
+  printf 'exit 0\n' > "checks/$check.sh"
+  echo "$check" >> "{added}"
+  eval "$WF_SUBMIT --outcome done --report 'added checks/$check.sh'"
+  exit 0
+fi
 name=$(grep -o 'Implement the function `[a-z_]*`' "$WF_PROMPT_FILE" | head -1 | cut -d'`' -f2)
 inputs=$(grep -o '`\.wf-gathered/[a-z_.]*`' "$WF_PROMPT_FILE" | head -1 | tr -d '`')
 if ! grep -q "class Test" "$inputs"; then
@@ -171,6 +179,7 @@ eval "$WF_SUBMIT --outcome done --report 'wrote $name from $round'"
                 impls = root.join("impls").display(),
                 stray = root.join("stray").display(),
                 reviewed = root.join("reviewed").display(),
+                added = root.join("added").display(),
             ),
         )
         .unwrap();
@@ -1151,6 +1160,87 @@ fn a_unit_waiting_on_a_question_lets_its_lane_work_others_and_finishes_once_answ
         last["note"],
         "finished: q:1 \"Go ahead?\": answered: yes, go"
     );
+}
+
+fn adds_a_check_then_waits(observes: bool) -> Toy {
+    let toy = Toy::unfiled(&RIGHT);
+    toy.json(&[
+        "tracker",
+        "question",
+        "add",
+        "Go ahead?",
+        "--name",
+        "go-ahead",
+    ]);
+    let payload = format!(r#"{{"check":"pairs","question":"go-ahead","observes":{observes}}}"#);
+    toy.json(&[
+        "tracker",
+        "add",
+        "add the pairs check",
+        "--kind",
+        toy::ADDS_A_CHECK,
+        "--payload",
+        &payload,
+    ]);
+    toy.lane();
+    let waiting = toy.json(&["tracker", "show", "1"]);
+    assert_eq!(waiting["unit"]["state"], "waiting", "{waiting}");
+    toy.json(&["tracker", "answer", "go-ahead", "--note", "yes"]);
+    toy.lane();
+    toy
+}
+
+fn sessions_that_added_a_check(toy: &Toy) -> Vec<String> {
+    std::fs::read_to_string(toy.root.join("added"))
+        .unwrap_or_default()
+        .lines()
+        .map(String::from)
+        .collect()
+}
+
+#[test]
+fn a_unit_whose_session_adds_a_check_is_resumed_from_its_wait_and_lands_with_the_new_check_in_its_gate()
+ {
+    let toy = adds_a_check_then_waits(true);
+    toy.lander();
+    let unit = toy.json(&["tracker", "show", "1"]);
+    assert_eq!(
+        (&unit["unit"]["state"], &unit["unit"]["attempt"]),
+        (&"done".into(), &1.into()),
+        "{unit}"
+    );
+    assert_eq!(
+        sessions_that_added_a_check(&toy),
+        ["pairs"],
+        "the session ran once"
+    );
+    let pairs: Vec<String> = toy
+        .logged("check.ended")
+        .iter()
+        .filter(|logged| logged["fields"]["check"] == "pairs")
+        .map(|logged| logged["fields"]["verdict"].as_str().unwrap().to_owned())
+        .collect();
+    assert!(
+        !pairs.is_empty() && pairs.iter().all(|verdict| verdict == "pass"),
+        "the gate and the landing ran the check the session added: {pairs:?}"
+    );
+    git(&toy.origin, &["cat-file", "-e", "main:checks/pairs.sh"]);
+}
+
+#[test]
+fn a_unit_that_lists_its_checks_from_the_live_tree_diverges_on_resume_and_names_observe() {
+    let toy = adds_a_check_then_waits(false);
+    let unit = toy.json(&["tracker", "show", "1"]);
+    assert_eq!(unit["unit"]["state"], "stuck", "{unit}");
+    let note = unit["transitions"].as_array().unwrap().last().unwrap()["note"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert!(
+        note.ends_with(wf::ONLY_MAY_RUN_DIFFERS),
+        "the owner hears the session's may_run alone changed, and the fix: {note}"
+    );
+    assert_eq!(sessions_that_added_a_check(&toy), ["pairs"]);
 }
 
 #[test]

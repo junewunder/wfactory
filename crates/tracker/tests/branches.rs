@@ -147,11 +147,21 @@ fn a_key_taken_again_after_a_drop_names_the_same_branch_and_the_newest_unit_owns
 }
 
 #[test]
-fn a_unit_keeps_the_branch_name_it_was_added_with() {
+fn a_unit_keeps_the_branch_name_it_was_claimed_under() {
     let dir = tempfile::tempdir().unwrap();
     let mut store = store_at(&dir, "state.db");
     let id = Tracker::new(&mut store)
         .add("Plain", "", "unit", at(0))
+        .unwrap();
+    let claim = claimed(
+        Tracker::new(&mut store)
+            .claim("lane-1", TTL, at(1))
+            .unwrap(),
+    );
+    assert_eq!(claim.unit.id, id);
+    assert!(!Tracker::new(&mut store).name_by_key(id).unwrap());
+    Tracker::new(&mut store)
+        .release(id, claim.attempt, "handed back", at(2))
         .unwrap();
     let refused = store
         .sql()
@@ -163,6 +173,85 @@ fn a_unit_keeps_the_branch_name_it_was_added_with() {
         .unwrap_err()
         .to_string();
     assert!(refused.contains("keeps the branch name"), "{refused}");
+}
+
+const ISSUE_UNIT: NewUnit<'static> = NewUnit {
+    title: "Issue",
+    kind: "issue",
+    body: "",
+    needs: &[],
+    starts_from: None,
+    payload: None,
+    labels: &[],
+    priority: 0,
+};
+
+#[test]
+fn a_unit_ensured_for_an_outside_key_is_named_by_the_key_and_a_generic_key_by_the_store() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut store = store_at(&dir, "state.db");
+    let tag = branch_tag(store.sql().unwrap()).unwrap();
+    let mut tracker = Tracker::new(&mut store);
+    let outside = tracker
+        .ensure_outside("github:OWNER/REPO#7", &ISSUE_UNIT, at(0))
+        .unwrap()
+        .id();
+    let again = tracker
+        .ensure_outside("github:OWNER/REPO#7", &ISSUE_UNIT, at(1))
+        .unwrap();
+    assert!(matches!(again, tracker::Ensured::Exists(_)), "{again:?}");
+    let generic = tracker.ensure("nightly", &ISSUE_UNIT, at(2)).unwrap().id();
+    assert_eq!(
+        branch_of(store.sql().unwrap(), outside).unwrap(),
+        "wf/github-owner-repo-7"
+    );
+    assert_eq!(
+        branch_of(store.sql().unwrap(), generic).unwrap(),
+        format!("wf/unit-{tag}-{generic}")
+    );
+}
+
+#[test]
+fn an_unclaimed_unit_named_by_the_store_is_named_by_its_key_on_the_next_import_and_a_claimed_one_keeps_its_name()
+ {
+    let dir = tempfile::tempdir().unwrap();
+    let mut store = store_at(&dir, "state.db");
+    let tag = branch_tag(store.sql().unwrap()).unwrap();
+    let mut tracker = Tracker::new(&mut store);
+    let never_claimed = tracker
+        .ensure("github:OWNER/REPO#8", &ISSUE_UNIT, at(0))
+        .unwrap()
+        .id();
+    let handed_back = tracker
+        .ensure("github:OWNER/REPO#9", &ISSUE_UNIT, at(0))
+        .unwrap()
+        .id();
+    let claim = tracker
+        .take_unit(handed_back, "lane-1", TTL, at(1))
+        .unwrap()
+        .unwrap();
+    tracker
+        .release(
+            handed_back,
+            claim.attempt,
+            "saved work on its branch",
+            at(2),
+        )
+        .unwrap();
+    let renamed = tracker
+        .ensure_outside("github:OWNER/REPO#8", &ISSUE_UNIT, at(3))
+        .unwrap();
+    assert_eq!(renamed.id(), never_claimed);
+    assert!(!tracker.name_by_key(handed_back).unwrap());
+    assert_eq!(
+        branch_of(store.sql().unwrap(), never_claimed).unwrap(),
+        "wf/github-owner-repo-8"
+    );
+    assert_eq!(
+        branch_of(store.sql().unwrap(), handed_back).unwrap(),
+        format!("wf/unit-{tag}-{handed_back}"),
+        "a unit once claimed keeps the name its saved work is under"
+    );
 }
 
 #[test]

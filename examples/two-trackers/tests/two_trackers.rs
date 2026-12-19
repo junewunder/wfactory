@@ -136,6 +136,8 @@ impl World {
             .env_remove("WF_UNIT")
             .env_remove("WF_ATTEMPT")
             .env_remove("WF_EFFECT")
+            .env_remove("T3CODE_THREAD_ID")
+            .env_remove("CLAUDE_CODE_SESSION_ID")
             .env("WF_SERVICE_DIR", runtime_service_dir())
             .env("WF_USAGE_FILE", self.root.join("usage.json"))
             .env("WF_GITHUB_FILE", self.root.join("github.json"))

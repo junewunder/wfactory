@@ -27,6 +27,7 @@ mod land;
 mod lander;
 mod lander_of;
 mod measure;
+mod observe;
 mod old_spelling;
 mod owner;
 mod preview;
@@ -110,7 +111,7 @@ pub use crate::issues::{
     ISSUE_LIST_LIMIT, ISSUE_TAKEN_EVENT, Issue, IssueLabel, IssueRef, Issues, Listing,
     issue_in_output, issue_key, issue_of_key, parse_issue,
 };
-pub use crate::journal::BUILD_NOT_NAMED;
+pub use crate::journal::{BUILD_NOT_NAMED, ONLY_MAY_RUN_DIFFERS};
 pub use crate::keeper::{
     DIES_FAST_WITHIN, FAST_DEATHS_TO_LEAVE_DOWN, FileBuild, KEEPER_ACTOR, Keeper, Kept,
     LANDER_SEAT, Launch, Member, MemberTag, STOPPED_AT_STOP_TIME, unit_scopes_to_land,
@@ -126,14 +127,16 @@ pub use crate::lander::{
 };
 pub use crate::lander_of::LanderOf;
 pub use crate::measure::Measured;
+pub use crate::observe::OBSERVE_STEP;
 pub use crate::owner::OwnerScope;
 pub use crate::preview::{Fate, PREVIEW_CHANGES_NOTHING, PREVIEW_PANICKED, Preview, preview};
 pub use crate::pull_request::{
-    BASE_SYNC_STEP, BaseMoved, CONFLICT_FINDINGS, DEFAULT_GH_LIMIT, FIX_HEADING, FailedCheck, Gh,
-    MergeMethod, Merges, OWNER_PR_PROBE, Opened, PR_ARG_SHAPE, PR_FIELDS, PR_PROBE, PR_REFS,
-    PULL_REQUEST_COMMENT_STEP, PUSH_CONFLICT_FINDINGS, PrSaid, PullRequest, RED_AT_BASE_COMMENT,
-    STALE_HEAD_PAUSE, UNDECIDED_MERGE_TRIES, Viewed, ask_github, base_kept_moving, parse_pr_arg,
-    pr_arg, pr_asker, pr_ref, pr_said, pull_request_probes, still_reports_earlier_head,
+    BASE_SYNC_STEP, BaseMoved, CONFLICT_FINDINGS, CONFLICT_ROUNDS, DEFAULT_GH_LIMIT, FIX_HEADING,
+    FailedCheck, Gh, MergeMethod, Merges, OWNER_PR_PROBE, Opened, PR_ARG_SHAPE, PR_FIELDS,
+    PR_PROBE, PR_REFS, PULL_REQUEST_COMMENT_STEP, PUSH_CONFLICT_FINDINGS, PrSaid, PullRequest,
+    RED_AT_BASE_COMMENT, STALE_HEAD_PAUSE, UNDECIDED_MERGE_TRIES, Viewed, ask_github,
+    base_kept_moving, parse_pr_arg, pr_arg, pr_asker, pr_ref, pr_said, pull_request_probes,
+    still_reports_earlier_head,
 };
 pub use crate::review::{
     DIFF_IN_PROMPT_MAX, NOT_AT_THE_CANDIDATE, REVIEW_DIFF, REVIEW_FOOTER, REVIEW_TOOLS_FOOTER,
@@ -339,12 +342,13 @@ pub enum Stop {
     #[error("the claim on this unit was lost")]
     ClaimLost,
     #[error(
-        "step {seq} diverged from the journal: the journal has {journal}, the program asked for {program}"
+        "step {seq} diverged from the journal: the journal has {journal}, the program asked for {program}{hint}"
     )]
     Diverged {
         seq: u32,
         journal: String,
         program: String,
+        hint: String,
     },
     #[error(
         "step {seq} was begun by {began_by} and does not replay on wf build {build}, so it is handed back without counting: the journal has {journal}, this wf build asks for {program}"
@@ -360,6 +364,8 @@ pub enum Stop {
     Recalled,
     #[error("gathering {name} failed: {why}")]
     GatherFailed { name: String, why: String },
+    #[error("observing {name} failed: {why}")]
+    ObserveFailed { name: String, why: String },
     #[error("preparing the work tree {} failed: {why}", tree.display())]
     PrepareFailed { tree: PathBuf, why: String },
     #[error("no program for kind {kind}")]

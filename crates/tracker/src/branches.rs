@@ -82,6 +82,40 @@ pub(crate) fn record_branch(
     Ok(())
 }
 
+pub(crate) fn name_by_key(conn: &Connection, unit: UnitId) -> Result<bool, Error> {
+    let found: Option<(String, Option<String>, bool)> = conn
+        .query_row(
+            "SELECT branch.name, unit.key,
+                    unit.state = 'queued' AND unit.attempt = 0
+                    AND NOT EXISTS (SELECT 1 FROM fence WHERE fence.unit = unit.id)
+             FROM branch JOIN unit ON unit.id = branch.unit WHERE branch.unit = ?1",
+            [unit.0],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        )
+        .optional()?;
+    let Some((was, Some(key), never_claimed)) = found else {
+        return Ok(false);
+    };
+    let named = branch_from_key(&key);
+    let in_store = format!("{BRANCH_PREFIX}{STORE_UNIT_WORD}");
+    if !never_claimed || was == named || !was.starts_with(&in_store) {
+        return Ok(false);
+    }
+    conn.execute(
+        "UPDATE branch SET name = ?1 WHERE unit = ?2",
+        params![named, unit.0],
+    )?;
+    tracing::info!(
+        name: "unit.branch_named_by_key",
+        id = unit.0,
+        key,
+        was,
+        named,
+        "unit.branch_named_by_key"
+    );
+    Ok(true)
+}
+
 pub fn branch_of(conn: &Connection, unit: UnitId) -> Result<String, Error> {
     conn.query_row("SELECT name FROM branch WHERE unit = ?1", [unit.0], |row| {
         row.get(0)

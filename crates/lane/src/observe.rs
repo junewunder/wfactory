@@ -1,0 +1,79 @@
+use std::fmt::Display;
+
+use serde::de::DeserializeOwned;
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+use crate::workspace::Workspace;
+use crate::{Cx, Error, Stop};
+
+pub const OBSERVE_STEP: &str = "observe";
+
+#[derive(Serialize)]
+struct ObserveInput<'a> {
+    name: &'a str,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "observed", rename_all = "snake_case")]
+enum ObserveRecord {
+    Value { value: Value },
+    Failed { why: String },
+}
+
+impl Cx<'_> {
+    pub fn observe<T, E: Display>(
+        &mut self,
+        workspace: &Workspace,
+        name: &str,
+        observe: impl FnOnce(&Workspace) -> Result<T, E>,
+    ) -> Result<T, Stop>
+    where
+        T: Serialize + DeserializeOwned,
+    {
+        let record: ObserveRecord = self.step(OBSERVE_STEP, &ObserveInput { name }, |cx, _| {
+            let record = match observe(workspace) {
+                Ok(value) => ObserveRecord::Value {
+                    value: serde_json::to_value(value).map_err(Error::from)?,
+                },
+                Err(why) => ObserveRecord::Failed {
+                    why: why.to_string(),
+                },
+            };
+            cx.log_observed(name, &record);
+            Ok(record)
+        })?;
+        match record {
+            ObserveRecord::Value { value } => {
+                serde_json::from_value(value).map_err(|error| Stop::ObserveFailed {
+                    name: name.to_owned(),
+                    why: format!("the journal holds a reading this program cannot read: {error}"),
+                })
+            }
+            ObserveRecord::Failed { why } => Err(Stop::ObserveFailed {
+                name: name.to_owned(),
+                why,
+            }),
+        }
+    }
+
+    fn log_observed(&self, name: &str, record: &ObserveRecord) {
+        match record {
+            ObserveRecord::Value { .. } => tracing::info!(
+                name: "observe.ended",
+                unit = self.unit.id.0,
+                attempt = self.attempt,
+                observed = name,
+                "observe.ended"
+            ),
+            ObserveRecord::Failed { why } => tracing::warn!(
+                name: "observe.failed",
+                unit = self.unit.id.0,
+                attempt = self.attempt,
+                observed = name,
+                why,
+                "observe.failed"
+            ),
+        }
+    }
+}

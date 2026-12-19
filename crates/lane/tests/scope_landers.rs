@@ -1063,7 +1063,12 @@ fn as_if_written_at_version_24(harness: &Harness) {
     harness
         .sql()
         .execute_batch(
-            "ALTER TABLE effect DROP COLUMN session_start;
+            "DROP TRIGGER branch_keeps_its_name_once_claimed;
+             CREATE TRIGGER branch_keeps_its_name BEFORE UPDATE ON branch
+             BEGIN
+               SELECT RAISE(ABORT, 'a unit keeps the branch name it was added with');
+             END;
+             ALTER TABLE effect DROP COLUMN session_start;
              DROP TABLE draft_close;
              DROP TABLE session_check_tree;
              ALTER TABLE probe DROP COLUMN why;

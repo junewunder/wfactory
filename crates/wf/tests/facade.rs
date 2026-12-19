@@ -53,6 +53,7 @@ fn lands_through_its_pull_request(cx: &mut Cx<'_>, unit: &Unit) -> Result<Outcom
                 gate: gate(),
                 rounds: 3,
                 base_moved: wf::BaseMoved::MergesAsChecked,
+                conflict_rounds: wf::CONFLICT_ROUNDS,
             },
         ),
         Verdict::Fail(findings) => Ok(Outcome::HandedBack {

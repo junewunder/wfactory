@@ -148,9 +148,12 @@ pub struct PullRequest {
     pub gate: Vec<Check>,
     pub rounds: u32,
     pub base_moved: BaseMoved,
+    pub conflict_rounds: u32,
 }
 
 pub const BASE_SYNC_STEP: &str = "pull_request_base_sync";
+
+pub const CONFLICT_ROUNDS: u32 = 8;
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -618,6 +621,7 @@ impl Cx<'_> {
         let mut head = opened.head.clone();
         let mut merges = pull_request.merges;
         let mut fixes = 0;
+        let mut conflicts = 0;
         let mut undecided = 0;
         let mut rechecks = 0;
         let method = pull_request.method;
@@ -711,16 +715,28 @@ impl Cx<'_> {
                     said => Fix::Said(said),
                 },
             };
-            if fixes == pull_request.rounds {
-                return Ok(Outcome::Cant {
-                    why: format!(
-                        "pull request {} still needs fixing after {fixes} rounds",
-                        opened.url
-                    ),
-                });
-            }
-            fixes += 1;
             let merge_base_branch = matches!(said, Fix::Said(PrSaid::Conflicts));
+            if merge_base_branch {
+                if conflicts == pull_request.conflict_rounds {
+                    return Ok(Outcome::Cant {
+                        why: format!(
+                            "pull request {} still conflicts with {} after merging it in {conflicts} times: the base branch keeps moving into the same files, so land what conflicts with it first",
+                            opened.url, self.repo.branch
+                        ),
+                    });
+                }
+                conflicts += 1;
+            } else {
+                if fixes == pull_request.rounds {
+                    return Ok(Outcome::Cant {
+                        why: format!(
+                            "pull request {} still needs fixing after {fixes} rounds",
+                            opened.url
+                        ),
+                    });
+                }
+                fixes += 1;
+            }
             let synced: Synced = self.step(
                 "pull_request_sync",
                 &SyncInput {
