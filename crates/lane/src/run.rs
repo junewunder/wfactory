@@ -513,6 +513,7 @@ fn keep_left_work(
 mod tests {
     use super::{Settle, settle_of};
     use crate::{Error, HandedOff, Landed, Outcome, Stop};
+    use tracker::UnitId;
 
     #[test]
     fn every_ending_maps_to_one_tracker_call() {
@@ -597,13 +598,16 @@ mod tests {
             (
                 Err(Stop::Diverged {
                     seq: 1,
+                    unit: UnitId(7),
+                    attempt: 2,
+                    effect: 31,
                     journal: text("session {}"),
                     program: text("check {}"),
                     hint: String::new(),
                 }),
                 Settle::Escalate {
                     reason: text(
-                        "the program diverged from its journal: step 1 diverged from the journal: the journal has session {}, the program asked for check {}",
+                        "the program diverged from its journal: step 1 of unit 7 attempt 2, journaled as effect 31, diverged from the journal: the journal has session {}, the program asked for check {}",
                     ),
                 },
             ),
