@@ -1075,6 +1075,7 @@ fn as_if_written_at_version_24(harness: &Harness) {
              DROP TABLE job_memory;
              ALTER TABLE job DROP COLUMN seen;
              DROP TABLE cache_entry;
+             ALTER TABLE run DROP COLUMN build_schema;
              ALTER TABLE run DROP COLUMN build_at;
              ALTER TABLE run DROP COLUMN build;
              DROP TABLE branch_turn;

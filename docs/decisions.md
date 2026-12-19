@@ -86,6 +86,10 @@ In GBAA's first batch two sessions handed back with the code written, and the ne
 
 ## Sessions and owner questions
 
+### A unit an owner's session takes gets its own work tree
+
+`take` used to switch the session's checkout onto the unit's branch. In a main checkout git refused twice, once because the checkout held commits the branch did not and once because a lane's tree held the branch, and each refusal cost a handoff and one a hand merge. Now the unit's program makes or reuses the unit's work tree under the state directory, as a lane's does, and the session is told to work there. The owner's checkout keeps its branch, index and files; if it is on the unit's branch the take is refused, since freeing the branch would mean switching it. The cost: commits made in the checkout before the take no longer ride under the claim.
+
 ### An owner's session is told only what wf promises, from the binary
 
 The guidance comes in `instructions`, so it matches the installed version and nothing is generated into `AGENTS.md`, which people edit by hand. wf's lines say only what it promises: leave the lanes' work trees, the state directory and `refs/wf/` alone, start a heavy command as a job, and find the factory's commands under `--help`. One line is advice: a refusal while memory is free is a fault to fix then. The factory's `ground_rules` follow. Every session in the repo pays for them, so they stay few. No status and no open questions are pushed: an agent told of every open question brings each one up.

@@ -599,7 +599,8 @@ fn a_keeper_on_another_build_than_the_runs_writes_its_own_and_starts_every_membe
             on_to.build,
             Some(tracker::RunBuild {
                 build: to.clone(),
-                since: moved_at
+                since: moved_at,
+                schema: Some(store::SCHEMA_VERSION)
             }),
             "the keeper on {to} writes its wf build over {from}'s"
         );

@@ -8,7 +8,7 @@ use crate::{Error, OPEN_RETRIED_FOR};
 
 const OPEN_RETRY: Duration = Duration::from_millis(20);
 
-pub const VERSION: i64 = 37;
+pub const VERSION: i64 = 38;
 
 const SCHEMA_REV_KEY: &str = "schema_wfactory_rev";
 
@@ -923,6 +923,11 @@ PRAGMA user_version = 36;
 ";
 
 const VERSION_37: &str = "
+ALTER TABLE run ADD COLUMN build_schema INTEGER CHECK (build_schema IS NULL OR build_schema > 0);
+PRAGMA user_version = 37;
+";
+
+const VERSION_38: &str = "
 DROP TRIGGER branch_keeps_its_name;
 CREATE TRIGGER branch_keeps_its_name_once_claimed BEFORE UPDATE ON branch
   WHEN NEW.unit != OLD.unit
@@ -931,15 +936,15 @@ CREATE TRIGGER branch_keeps_its_name_once_claimed BEFORE UPDATE ON branch
 BEGIN
   SELECT RAISE(ABORT, 'a unit keeps the branch name it was claimed under: every work tree and the remote know it by that name, so only a queued unit never claimed is named again');
 END;
-PRAGMA user_version = 37;
+PRAGMA user_version = 38;
 ";
 
-const AFTER_VERSION_1: [&str; 36] = [
+const AFTER_VERSION_1: [&str; 37] = [
     VERSION_2, VERSION_3, VERSION_4, VERSION_5, VERSION_6, VERSION_7, VERSION_8, VERSION_9,
     VERSION_10, VERSION_11, VERSION_12, VERSION_13, VERSION_14, VERSION_15, VERSION_16, VERSION_17,
     VERSION_18, VERSION_19, VERSION_20, VERSION_21, VERSION_22, VERSION_23, VERSION_24, VERSION_25,
     VERSION_26, VERSION_27, VERSION_28, VERSION_29, VERSION_30, VERSION_31, VERSION_32, VERSION_33,
-    VERSION_34, VERSION_35, VERSION_36, VERSION_37,
+    VERSION_34, VERSION_35, VERSION_36, VERSION_37, VERSION_38,
 ];
 
 fn apply_from(tx: &rusqlite::Transaction<'_>, first: i64) -> Result<(), Error> {

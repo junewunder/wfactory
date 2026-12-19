@@ -436,8 +436,10 @@ fn a_run_moves_to_a_build_once_keeps_its_time_while_on_it_and_up_leaves_its_buil
         moved.build,
         Some(tracker::RunBuild {
             build: first.clone(),
-            since: at(1)
-        })
+            since: at(1),
+            schema: Some(store::SCHEMA_VERSION)
+        }),
+        "the keeper writes the schema its wf build understands beside the build"
     );
     assert!(moved.on_build(&first) && !moved.on_build(&next));
     let again = runs.move_to_build(&moved, &first, || at(2)).unwrap();
@@ -464,7 +466,8 @@ fn a_run_moves_to_a_build_once_keeps_its_time_while_on_it_and_up_leaves_its_buil
         next_moved.build,
         Some(tracker::RunBuild {
             build: next,
-            since: at(4)
+            since: at(4),
+            schema: Some(store::SCHEMA_VERSION)
         })
     );
 }

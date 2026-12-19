@@ -909,7 +909,6 @@ fn take_next(
         too_long,
         repo: &setup.repo,
         git_limit: setup.settings.git_limit,
-        tree: None,
         gh: &gh,
         only_key: None,
         passed_over: Some((&mut setup.watched.passed_over, setup.clock)),

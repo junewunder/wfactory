@@ -53,7 +53,7 @@ pub use crate::run::{call_began, version_on_path};
 pub use crate::scripted::{Call, NOT_SCRIPTED, OnStart, OnStop, Scripted};
 pub use crate::service::{
     InstallError, Installed, LOOK_AGAIN_EXIT, Lingering, RESTART_AFTER_SECS, Service,
-    systemd_unit_text,
+    WAIT_FOR_OWNER_EXIT, systemd_unit_text,
 };
 pub use crate::show::{
     HELD_PROPERTY, SHOWN_PROPERTIES, STOP_TIMEOUT_PROPERTY, parse_held, parse_show,

@@ -1004,6 +1004,61 @@ pub const SESSION_HOLDER: &str = "t3-thread-test";
 pub const SESSION_BRANCH: &str = "t3/session";
 pub const WEEK: SignedDuration = SignedDuration::from_hours(24 * 7);
 
+pub const STAGED: &str = "staged.txt";
+pub const UNSTAGED: &str = "notes.txt";
+pub const UNTRACKED: &str = "scratch.txt";
+
+#[derive(Debug, PartialEq, Eq)]
+pub struct Checkout {
+    path: PathBuf,
+    branch: String,
+    head: String,
+    index: String,
+    status: String,
+    files: Vec<(String, String)>,
+}
+
+impl Checkout {
+    pub fn dirtied(path: &Path) -> Checkout {
+        std::fs::write(path.join(UNSTAGED), "tracked\n").unwrap();
+        git(path, &["add", UNSTAGED]);
+        git(path, &["commit", "-q", "-m", "the owner's own commit"]);
+        std::fs::write(path.join(UNSTAGED), "changed, not staged\n").unwrap();
+        std::fs::write(path.join(STAGED), "staged, not committed\n").unwrap();
+        git(path, &["add", STAGED]);
+        std::fs::write(path.join(UNTRACKED), "never added\n").unwrap();
+        Checkout::of(path)
+    }
+
+    pub fn of(path: &Path) -> Checkout {
+        let files = [GREETING, STAGED, UNSTAGED, UNTRACKED]
+            .iter()
+            .map(|name| {
+                (
+                    (*name).to_owned(),
+                    std::fs::read_to_string(path.join(name)).unwrap_or_default(),
+                )
+            })
+            .collect();
+        Checkout {
+            path: path.to_path_buf(),
+            branch: git(path, &["rev-parse", "--abbrev-ref", "HEAD"]),
+            head: git(path, &["rev-parse", "HEAD"]),
+            index: git(path, &["ls-files", "--stage"]),
+            status: git(path, &["status", "--porcelain"]),
+            files,
+        }
+    }
+
+    pub fn unchanged(&self) {
+        assert_eq!(
+            &Checkout::of(&self.path),
+            self,
+            "the owner's checkout changed"
+        );
+    }
+}
+
 pub enum Answer {
     Writes(&'static str),
     Says(Submitted),
