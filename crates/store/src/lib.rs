@@ -67,7 +67,7 @@ pub fn before_a_moved_store_ends(hook: fn()) {
 impl Moved {
     pub fn log_the_end(self) {
         let why = format!(
-            "{self}; this process ends with status {MOVED_EXIT} and is started again from the installed wf build"
+            "{self}; this process ends with status {MOVED_EXIT}. A run on this wf build stays down until up from the newer wf build moves it there: this build cannot open the database again, and status shows the run first under what waits on the owner"
         );
         tracing::error!(
             name: "store.moved",

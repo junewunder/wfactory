@@ -222,9 +222,13 @@ fn a_store_whose_version_moved_ends_the_process_at_either_door_with_status_75_an
         assert_eq!(store::MOVED_EXIT, os::LOOK_AGAIN_EXIT);
         assert!(
             said.contains(&format!(
-                "{MOVED}; this process ends with status 75 and is started again from the installed wf build"
+                "{MOVED}; this process ends with status 75. A run on this wf build stays down until up from the newer wf build moves it there"
             )),
             "{door}: {said}"
+        );
+        assert!(
+            !said.contains("started again from the installed wf build"),
+            "a keeper's unit names its own pinned wf build, so nothing starts the installed one: {said}"
         );
     }
 }

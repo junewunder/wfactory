@@ -12,8 +12,8 @@ use serde::Serialize;
 use store::Store;
 use strum::IntoEnumIterator;
 use tracker::{
-    Above, Blocker, BrokenAt, Cursor, LandedUnit, NewsItem, NewsKind, Run, Runs, Tier, Tracker,
-    UnitId, WaitGraph, WaitsOn,
+    Above, Blocker, BrokenAt, Cursor, LandedUnit, NewsItem, NewsKind, Run, RunId, Runs, Tier,
+    Tracker, UnitId, WaitGraph, WaitsOn,
 };
 
 use crate::output::Render;
@@ -45,7 +45,44 @@ pub struct StuckLine {
 }
 
 #[derive(Debug, Serialize)]
+pub struct StrandedRun {
+    pub run: RunId,
+    pub build: os::Build,
+    pub build_schema: Option<i64>,
+    pub schema: i64,
+}
+
+impl StrandedRun {
+    fn of(run: &Run, schema: i64) -> Option<StrandedRun> {
+        run.stranded_below(schema).map(|on| StrandedRun {
+            run: run.id,
+            build: on.build.clone(),
+            build_schema: on.schema,
+            schema,
+        })
+    }
+
+    fn line(&self) -> String {
+        let understood = match self.build_schema {
+            Some(understood) => format!("schema {understood}"),
+            None => format!("a schema below {}", self.schema),
+        };
+        let keeper = match self.build_schema {
+            Some(_) => "its keeper stopped",
+            None => {
+                "its keeper's unit, written by a wf build before keepers stopped on a newer schema, restarts that build every few seconds and fails each time"
+            }
+        };
+        format!(
+            "  run {} is stranded on wf build {}, which understands {understood}, while the state database is at schema {}: {keeper}, its lanes and lander are down, and sessions still running go unwatched. Run up --dry-run to see what each unit in flight does on this wf build, then up to move the run onto it; sessions are kept\n",
+            self.run, self.build, self.schema
+        )
+    }
+}
+
+#[derive(Debug, Serialize)]
 pub struct NeedsTheOwner {
+    pub stranded_run: Option<StrandedRun>,
     pub low_disk: bool,
     pub questions: Vec<AskedLine>,
     pub stuck: Vec<StuckLine>,
@@ -342,22 +379,29 @@ impl Render for Status {
             .map(|drift| format!("{}\n", drift.line()))
             .unwrap_or_default();
         text.push_str(&match &self.on_another_build {
-            Some(another) => format!(
+            Some(another) if owner.stranded_run.is_none() => format!(
                 "the installed wf build {} is not the run's: lanes and lander still run wf build {}; up moves them onto it, and sessions keep running\n",
                 another.installed, another.run
             ),
-            None => String::new(),
+            _ => String::new(),
         });
         if let Some(github) = &self.github {
             text.push_str(&github.line());
         }
         text.push_str(
-            if owner.questions.is_empty() && owner.stuck.is_empty() && !owner.low_disk {
+            if owner.stranded_run.is_none()
+                && owner.questions.is_empty()
+                && owner.stuck.is_empty()
+                && !owner.low_disk
+            {
                 "nothing waits on the owner\n"
             } else {
                 "waits on the owner:\n"
             },
         );
+        if let Some(stranded) = &owner.stranded_run {
+            text.push_str(&stranded.line());
+        }
         for asked in &owner.questions {
             text.push_str(&format!(
                 "  {} {:?} is open since {}; {} on it\n",
@@ -600,7 +644,11 @@ impl Render for Status {
     }
 }
 
-fn needs_the_owner(store: &mut Store, low_disk: bool) -> anyhow::Result<NeedsTheOwner> {
+fn needs_the_owner(
+    store: &mut Store,
+    stranded_run: Option<StrandedRun>,
+    low_disk: bool,
+) -> anyhow::Result<NeedsTheOwner> {
     let graph = WaitGraph::read(store.sql()?)?;
     let questions = Tracker::new(store)
         .questions()?
@@ -632,6 +680,7 @@ fn needs_the_owner(store: &mut Store, low_disk: bool) -> anyhow::Result<NeedsThe
         })
         .collect();
     Ok(NeedsTheOwner {
+        stranded_run,
         questions,
         stuck,
         low_disk,
@@ -836,10 +885,13 @@ pub fn status(
     installed: Option<&os::Build>,
 ) -> anyhow::Result<Status> {
     let disk = jobs::DiskSpace::read(store, os);
-    let needs_the_owner = needs_the_owner(store, disk.needs_owner())?;
+    let run = Runs::new(store).open_run()?;
+    let stranded_run = run
+        .as_ref()
+        .and_then(|run| StrandedRun::of(run, store::SCHEMA_VERSION));
+    let needs_the_owner = needs_the_owner(store, stranded_run, disk.needs_owner())?;
     let broken_branch = tracker::broken_branch(store.sql()?)?;
     let waits = waits(store, now)?;
-    let run = Runs::new(store).open_run()?;
     let since = match (since, &run) {
         (Some(since), _) => Some(since),
         (None, Some(run)) => Some(run.started_at),

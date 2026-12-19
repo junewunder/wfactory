@@ -504,6 +504,24 @@ pub fn keeper_exit(kept: &Kept) -> u8 {
     }
 }
 
+pub fn keeper_cannot_open(error: anyhow::Error) -> anyhow::Result<u8> {
+    match error.downcast_ref::<store::Error>() {
+        Some(store::Error::SchemaTooNew {
+            found, supported, ..
+        }) => {
+            tracing::error!(
+                name: "keeper.outgrown",
+                found,
+                supported,
+                exit = os::WAIT_FOR_OWNER_EXIT,
+                "keeper.outgrown: the state database is at schema version {found}, newer than this wf build understands ({supported}), so this keeper ends and is not started again; up from the newer wf build moves the run onto it"
+            );
+            Ok(os::WAIT_FOR_OWNER_EXIT)
+        }
+        _ => Err(error),
+    }
+}
+
 pub fn keep(
     keeper: &mut Keeper<'_>,
     store: &mut Store,
@@ -540,8 +558,8 @@ mod tests {
     use lane::{Fate, Preview};
 
     use super::{
-        InFlight, KeeperService, KeeperStarted, Kept, hand_back_refused, keeper_exit, keeper_name,
-        start_keeper,
+        InFlight, KeeperService, KeeperStarted, Kept, hand_back_refused, keeper_cannot_open,
+        keeper_exit, keeper_name, start_keeper,
     };
     use crate::output::Render;
 
@@ -659,6 +677,46 @@ mod tests {
             hand_back_refused(1).contains("--hand-back"),
             "{}",
             hand_back_refused(1)
+        );
+    }
+
+    #[test]
+    fn a_keeper_that_cannot_open_a_store_a_newer_wf_build_migrated_ends_with_a_status_its_unit_does_not_restart()
+     {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("state.db");
+        let store = store::Store::open(&path, uuid::Uuid::from_u128(1)).unwrap();
+        store
+            .sql()
+            .unwrap()
+            .pragma_update(None, "user_version", store::SCHEMA_VERSION + 1)
+            .unwrap();
+        drop(store);
+        let Err(too_new) = store::Store::open(&path, uuid::Uuid::from_u128(1)) else {
+            panic!("a store at a newer schema opened");
+        };
+        assert_eq!(
+            keeper_cannot_open(too_new.into()).unwrap(),
+            os::WAIT_FOR_OWNER_EXIT
+        );
+        let unit = os::systemd_unit_text(&os::Service {
+            name: os::JobName::new("wf-keeper-1").unwrap(),
+            description: String::from("keeper"),
+            command: vec![String::from("/bin/toy")],
+            dir: std::path::PathBuf::from("/repo"),
+            env: Default::default(),
+            output: std::path::PathBuf::from("/out"),
+        });
+        assert!(
+            unit.contains(&format!(
+                "RestartPreventExitStatus={}\n",
+                os::WAIT_FOR_OWNER_EXIT
+            )),
+            "{unit}"
+        );
+        assert!(
+            keeper_cannot_open(anyhow::anyhow!("the disk is gone")).is_err(),
+            "any other failure is the keeper's ordinary failure, restarted after a pause"
         );
     }
 

@@ -43,6 +43,7 @@ pub enum InstallError {
 
 pub const RESTART_AFTER_SECS: u32 = 5;
 pub const LOOK_AGAIN_EXIT: u8 = 75;
+pub const WAIT_FOR_OWNER_EXIT: u8 = 78;
 
 pub fn systemd_unit_text(service: &Service) -> String {
     let mut text = format!(
@@ -63,7 +64,7 @@ pub fn systemd_unit_text(service: &Service) -> String {
         .collect();
     text.push_str(&format!("ExecStart={}\n", command.join(" ")));
     text.push_str(&format!(
-        "Restart=on-failure\nRestartSec={RESTART_AFTER_SECS}\nRestartForceExitStatus={LOOK_AGAIN_EXIT}\nSuccessExitStatus={LOOK_AGAIN_EXIT}\n"
+        "Restart=on-failure\nRestartSec={RESTART_AFTER_SECS}\nRestartForceExitStatus={LOOK_AGAIN_EXIT}\nSuccessExitStatus={LOOK_AGAIN_EXIT}\nRestartPreventExitStatus={WAIT_FOR_OWNER_EXIT}\n"
     ));
     let output = one_line(&service.output.to_string_lossy());
     text.push_str(&format!(
@@ -128,7 +129,7 @@ mod tests {
         };
         assert_eq!(
             systemd_unit_text(&service),
-            "[Unit]\nDescription=keeper of toy at 100%%\n\n[Service]\nType=simple\nWorkingDirectory=/work dir\nEnvironment=\"K=v $w\"\nExecStart=\"/bin/toy\" \"a \\\"b\\\" $$c\"\nRestart=on-failure\nRestartSec=5\nRestartForceExitStatus=75\nSuccessExitStatus=75\nStandardOutput=append:/out/keeper.out\nStandardError=append:/out/keeper.out\n\n[Install]\nWantedBy=default.target\n"
+            "[Unit]\nDescription=keeper of toy at 100%%\n\n[Service]\nType=simple\nWorkingDirectory=/work dir\nEnvironment=\"K=v $w\"\nExecStart=\"/bin/toy\" \"a \\\"b\\\" $$c\"\nRestart=on-failure\nRestartSec=5\nRestartForceExitStatus=75\nSuccessExitStatus=75\nRestartPreventExitStatus=78\nStandardOutput=append:/out/keeper.out\nStandardError=append:/out/keeper.out\n\n[Install]\nWantedBy=default.target\n"
         );
     }
 }

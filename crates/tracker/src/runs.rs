@@ -30,6 +30,7 @@ pub struct LeftDown {
 pub struct RunBuild {
     pub build: os::Build,
     pub since: Timestamp,
+    pub schema: Option<i64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -85,6 +86,12 @@ impl Run {
 
     pub fn on_build(&self, build: &os::Build) -> bool {
         self.build.as_ref().is_some_and(|run| run.build == *build)
+    }
+
+    pub fn stranded_below(&self, schema: i64) -> Option<&RunBuild> {
+        self.build.as_ref().filter(|run| {
+            self.ended_at.is_none() && run.schema.is_none_or(|understood| understood < schema)
+        })
     }
 
     pub fn past_until(&self, now: Timestamp) -> bool {
@@ -397,9 +404,14 @@ impl<'store> Runs<'store> {
         let change = self.store.change()?;
         let now = stamp();
         let moved = change.sql().execute(
-            "UPDATE run SET build = ?2, build_at = max(?3, started_at)
+            "UPDATE run SET build = ?2, build_at = max(?3, started_at), build_schema = ?4
              WHERE id = ?1 AND ended_at IS NULL AND build IS NOT ?2",
-            params![seen.id.0, build.hex(), now.as_millisecond()],
+            params![
+                seen.id.0,
+                build.hex(),
+                now.as_millisecond(),
+                store::SCHEMA_VERSION
+            ],
         )? == 1;
         let run = load(change.sql(), seen.id)?.ok_or(Error::NoSuchRun(seen.id))?;
         change.commit()?;
@@ -562,7 +574,7 @@ pub fn queued_kinds(conn: &Connection) -> Result<Vec<String>, Error> {
         .collect::<Result<_, _>>()?)
 }
 
-const RUN_COLUMNS: &str = "id, started_at, lanes, only_labels, until, grace_ms, ended_at, upped_at, lane_kinds, build, build_at";
+const RUN_COLUMNS: &str = "id, started_at, lanes, only_labels, until, grace_ms, ended_at, upped_at, lane_kinds, build, build_at, build_schema";
 
 fn open_run(conn: &Connection) -> Result<Option<Run>, Error> {
     let id: Option<i64> = conn
@@ -618,6 +630,7 @@ fn read(row: &Row<'_>) -> rusqlite::Result<Result<Run, Error>> {
     let kinds: String = row.get(8)?;
     let build: Option<String> = row.get(9)?;
     let build_at: Option<i64> = row.get(10)?;
+    let build_schema: Option<i64> = row.get(11)?;
     Ok((|| {
         Ok(Run {
             id,
@@ -650,6 +663,7 @@ fn read(row: &Row<'_>) -> rusqlite::Result<Result<Run, Error>> {
                         value: build.clone(),
                     })?,
                     since: corrupt_time(id, "build_at", since)?,
+                    schema: build_schema,
                 }),
                 _ => None,
             },
