@@ -1097,10 +1097,13 @@ fn a_run_left_on_a_wf_build_older_than_the_migrated_schema_waits_on_the_owner_fi
     store
         .sql()
         .unwrap()
-        .execute_batch(&format!(
-            "ALTER TABLE run DROP COLUMN build_schema; PRAGMA user_version = {};",
-            store::SCHEMA_VERSION - 1
-        ))
+        .execute_batch(
+            "ALTER TABLE run DROP COLUMN build_schema;
+             DROP TRIGGER branch_keeps_its_name_once_claimed;
+             CREATE TRIGGER branch_keeps_its_name BEFORE UPDATE ON branch
+             BEGIN SELECT RAISE(ABORT, 'a unit keeps the branch name it was added with'); END;
+             PRAGMA user_version = 36;",
+        )
         .unwrap();
     drop(store);
     let mut store = db.store();

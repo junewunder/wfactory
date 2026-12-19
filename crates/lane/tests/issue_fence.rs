@@ -13,7 +13,7 @@ use lane::{
 use machines::unit::State;
 use store::Store;
 use support::{GREETING, Harness, SessionPlan, ask, fix_and_gate, greeting_checks};
-use tracker::{Claim, LabelFilter, NewFence, Outside, Tracker, Unit, Wait};
+use tracker::{Claim, LabelFilter, NewFence, Outside, Tracker, Unit, UnitId, Wait};
 use uuid::Uuid;
 
 const REPO: &str = "o/r";
@@ -3238,4 +3238,222 @@ fn retry_and_owner_take_require_fresh_approval_and_completed_blockers() {
         1,
         "release the retry once the blocker is completed"
     );
+}
+
+const READY: &str = "wf-ready";
+
+fn import_blocker_graph(
+    machine: &Machine,
+    now: Timestamp,
+    blocker: u64,
+    dependent: u64,
+) -> (UnitId, UnitId) {
+    let issues = Issues::new(&Gh::default(), &machine.root, REPO);
+    let mut store = machine.store();
+    let mut tracker = Tracker::new(&mut store);
+    let mut import = |number: u64, needs: &[tracker::On], labels: &[String]| {
+        let issue = issue(number);
+        let outside = issues.outside(&issue, ISSUE_KIND);
+        tracker
+            .ensure_outside(
+                &outside.key,
+                &tracker::NewUnit {
+                    title: &format!("#{number} {}", issue.title),
+                    kind: ISSUE_KIND,
+                    body: &issue.body,
+                    payload: outside.payload.as_ref(),
+                    labels,
+                    needs,
+                    ..tracker::NewUnit::default()
+                },
+                now,
+            )
+            .unwrap()
+            .id()
+    };
+    let blocked_by = import(blocker, &[], &[READY.to_owned()]);
+    let waits = import(
+        dependent,
+        &[tracker::On::Unit(blocked_by)],
+        &[
+            READY.to_owned(),
+            format!("issue-wait-{blocker}-{}", blocked_by.0),
+        ],
+    );
+    (blocked_by, waits)
+}
+
+struct DraftPause {
+    paused: PathBuf,
+    resume: PathBuf,
+}
+
+fn pause_the_next_draft(fake: &FakeGh, number: u64) -> DraftPause {
+    let pause = DraftPause {
+        paused: fake.state.join(format!("paused-{number}")),
+        resume: fake.state.join(format!("resume-{number}")),
+    };
+    for fifo in [&pause.paused, &pause.resume] {
+        let made = std::process::Command::new("mkfifo")
+            .arg(fifo)
+            .output()
+            .unwrap();
+        assert!(made.status.success(), "{made:?}");
+    }
+    os::write_program(
+        fake.state.join("before-pr-create"),
+        format!(
+            "#!/bin/sh\necho pushed > '{}'\ncat '{}' > /dev/null\n",
+            pause.paused.display(),
+            pause.resume.display()
+        ),
+    )
+    .unwrap();
+    pause
+}
+
+fn remote_branches(harness: &Harness) -> Vec<String> {
+    support::git(
+        &harness.origin,
+        &[
+            "for-each-ref",
+            "--format=%(refname:short)",
+            "refs/heads/wf/",
+        ],
+    )
+    .lines()
+    .map(str::to_owned)
+    .collect()
+}
+
+fn drafts_closing(fake: &FakeGh, number: u64) -> Vec<u64> {
+    let closes = format!("Closes {REPO}#{number}");
+    fake.pull_requests()
+        .into_iter()
+        .filter(|pr| fake.pr_file(*pr, "body").lines().any(|line| line == closes))
+        .collect()
+}
+
+fn race_before_the_draft(
+    harness: &Harness,
+    fake: &FakeGh,
+    first: &Machine,
+    second: &Machine,
+    number: u64,
+    unrelated: u64,
+) -> Claim {
+    let gh = fake.gh();
+    let pause = pause_the_next_draft(fake, number);
+    let now = harness.clock.now();
+    std::thread::scope(|scope| {
+        let taking = scope.spawn(|| {
+            first
+                .take(&gh, number, now)
+                .map_err(|error| error.to_string())
+        });
+        std::fs::read_to_string(&pause.paused).unwrap();
+        assert!(
+            drafts_closing(fake, number).is_empty(),
+            "the second machine tries before any draft for #{number} is visible"
+        );
+        let settled = second.work(
+            harness,
+            &gh,
+            &[number, unrelated],
+            &just_works(),
+            Mode::Once,
+        );
+        std::fs::write(&pause.resume, "go").unwrap();
+        let claim = taking.join().unwrap().unwrap().unwrap();
+        assert_eq!(settled.len(), 1, "{settled:?}");
+        assert!(
+            matches!(&settled[0].ended, Ok(Outcome::Finished { .. })),
+            "{settled:?}"
+        );
+        assert_eq!(
+            second.unit_under(unrelated).unwrap().state,
+            State::Done,
+            "the loser takes unrelated work"
+        );
+        assert_eq!(
+            second.unit_under(number).unwrap().state,
+            State::Queued,
+            "the loser passes over #{number} as held elsewhere"
+        );
+        claim
+    })
+}
+
+fn assert_one_holder(
+    harness: &Harness,
+    fake: &FakeGh,
+    winner: &Machine,
+    claim: &Claim,
+    number: u64,
+) {
+    let branch = issue_branch(number);
+    assert_eq!(claim.unit.state, State::Claimed);
+    assert_eq!(
+        tracker::branch_of(winner.store().sql().unwrap(), claim.unit.id).unwrap(),
+        branch
+    );
+    let fence = tracker::fence_of(winner.store().sql().unwrap(), claim.unit.id)
+        .unwrap()
+        .unwrap();
+    assert_eq!(remote_tip(harness, &branch), Some(fence.claim));
+    let drafts = drafts_closing(fake, number);
+    assert_eq!(drafts, fake.on_branch(&branch), "one draft, on {branch}");
+    assert_eq!(drafts.len(), 1, "{drafts:?}");
+    assert!(fake.is_draft(drafts[0]));
+    assert_eq!(fence.pull_request.unwrap().number, drafts[0]);
+}
+
+#[test]
+fn two_machines_importing_one_blocker_graph_open_one_draft_per_issue_before_and_after_unblocking() {
+    let harness = Harness::new();
+    let fake = FakeGh::new(&harness);
+    let first = Machine::first(&harness);
+    let second = Machine::another(&harness, "second");
+    let now = harness.clock.now();
+    let mut imported = Vec::new();
+    for machine in [&first, &second] {
+        let ids = import_blocker_graph(machine, now, 70, 71);
+        assert_eq!(
+            import_blocker_graph(machine, now, 70, 71),
+            ids,
+            "importing again finds the units it added"
+        );
+        let store = machine.store();
+        for (id, number) in [(ids.0, 70), (ids.1, 71)] {
+            assert_eq!(
+                tracker::branch_of(store.sql().unwrap(), id).unwrap(),
+                issue_branch(number),
+                "a unit for an issue is named by its key on every machine"
+            );
+        }
+        imported.push(ids);
+    }
+
+    let claim = race_before_the_draft(&harness, &fake, &first, &second, 70, 80);
+    assert_one_holder(&harness, &fake, &first, &claim, 70);
+    let settled = run_as(&first, &harness, &fake, &claim);
+    assert!(
+        matches!(&settled.ended, Ok(Outcome::Finished { .. })),
+        "{settled:?}"
+    );
+    Tracker::new(&mut second.store())
+        .unneed(
+            imported[1].1,
+            &tracker::On::Unit(imported[1].0),
+            harness.clock.now(),
+        )
+        .unwrap();
+
+    let claim = race_before_the_draft(&harness, &fake, &first, &second, 71, 81);
+    assert_one_holder(&harness, &fake, &first, &claim, 71);
+    let per_machine: Vec<String> = remote_branches(&harness)
+        .into_iter()
+        .filter(|branch| branch.starts_with("wf/unit-"))
+        .collect();
+    assert!(per_machine.is_empty(), "{per_machine:?}");
 }

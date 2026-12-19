@@ -3,7 +3,7 @@ use machines::Machine;
 use machines::unit::State;
 use rusqlite::{Connection, OptionalExtension, params};
 
-use crate::branches::{NamedBy, record_branch};
+use crate::branches::{NamedBy, name_by_key, record_branch};
 use crate::needs::insert_need;
 use crate::{
     Ensured, Error, NewUnit, Tracker, UnitId, is_commit_id, is_label_name, load, set_labels,
@@ -25,6 +25,32 @@ impl Tracker<'_> {
         new: &NewUnit<'_>,
         now: Timestamp,
     ) -> Result<Ensured, Error> {
+        self.ensure_named(key, new, now, NamedBy::Store)
+    }
+
+    pub fn ensure_outside(
+        &mut self,
+        key: &str,
+        new: &NewUnit<'_>,
+        now: Timestamp,
+    ) -> Result<Ensured, Error> {
+        self.ensure_named(key, new, now, NamedBy::OutsideKey(key))
+    }
+
+    pub fn name_by_key(&mut self, id: UnitId) -> Result<bool, Error> {
+        let change = self.begin()?;
+        let named = name_by_key(change.sql(), id)?;
+        change.commit()?;
+        Ok(named)
+    }
+
+    fn ensure_named(
+        &mut self,
+        key: &str,
+        new: &NewUnit<'_>,
+        now: Timestamp,
+        named_by: NamedBy<'_>,
+    ) -> Result<Ensured, Error> {
         refuse_unfit(new, Some(key))?;
         let change = self.begin()?;
         let open: Option<i64> = change
@@ -36,6 +62,9 @@ impl Tracker<'_> {
             )
             .optional()?;
         if let Some(id) = open {
+            if let NamedBy::OutsideKey(_) = named_by {
+                name_by_key(change.sql(), UnitId(id))?;
+            }
             let unit = load(change.sql(), UnitId(id))?;
             change.commit()?;
             tracing::info!(
@@ -48,7 +77,7 @@ impl Tracker<'_> {
             );
             return Ok(Ensured::Exists(Box::new(unit)));
         }
-        let id = insert_unit(change.sql(), new, Some(key), NamedBy::Store, now)?;
+        let id = insert_unit(change.sql(), new, Some(key), named_by, now)?;
         change.commit()?;
         log_added(id, new, Some(key));
         Ok(Ensured::Added(id))

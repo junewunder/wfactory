@@ -208,6 +208,10 @@ Whether a unit in flight is handed back depends on what the new build's program 
 
 Designed with the owner, after two machines worked one issue. The store's claim fences one machine's lanes only; GitHub has no lock, but it refuses the second of two pushes that create one branch. One call, `Issues::take_first`, looks for an open pull request that closes the issue (a lane skips it, an owner's session is refused with the pull request and its age), claims the unit with its fence row in one transaction, pushes the unit's branch create-only, and opens a draft pull request with `Closes OWNER/REPO#N`. A hand-run session reads that draft and opens one too, so each side sees the other. Lanes and sessions both go through the call, since the harness keeps the promise, not each program.
 
+### A unit for an issue is named by its key, however it was added
+
+In a two-machine run, every issue a blocker graph imported got two drafts: its units were named by the store, so the create-only push never refused either machine, and the draft came 10–13 s after the claim. So the import names a unit by its key, as a plain take does. A generic key keeps the store's name, since only an outside key promises one branch across machines. An older queued unit never claimed has no live branch or saved work, so the next import renames it; a unit once claimed keeps its name, since its trees and saved work are on that branch, and the store refuses the rename.
+
 ### Lanes share the search for issues and check each claim afresh
 
 Eight idle lanes could spend nineteen searches a minute asking the same question. Keeping one answer for a minute can delay a new issue, so a session asking for a particular issue skips it. A listing only suggests work. The lane still checks the issue before and after claiming it. Each search has its own lock because a refusal during a search needs the machine's GitHub lock. A draft's state takes one REST call from a separate budget. The full probe keeps its GraphQL call because checks, reviews and comments would take several REST calls.
