@@ -108,12 +108,8 @@ impl Cx<'_> {
             starts_from: starts_from.as_deref(),
         };
         let recorded = self.step(WORKSPACE_STEP, &input, |cx, in_flight| {
-            let workspace = match cx.taken_by {
-                Some(taken) => cx.sessions_workspace(taken)?,
-                None => {
-                    cx.make_workspace(in_flight.resuming, start.as_deref(), starts_from.as_deref())?
-                }
-            };
+            let workspace =
+                cx.make_workspace(in_flight.resuming, start.as_deref(), starts_from.as_deref())?;
             cx.prepare(&workspace)?;
             Ok(workspace)
         })?;
@@ -443,10 +439,22 @@ impl Cx<'_> {
         let trees = hold_trees(self.state_dir)?;
         git.run(root, &["worktree", "prune"])?;
         let own_trees = self.state_dir.join(WORK_DIR);
-        for holder in holders(
+        let held = holders(
             &git.run(root, &["worktree", "list", "--porcelain"])?,
             &local,
-        ) {
+        );
+        if let Some(taken) = self.taken_by
+            && held
+                .iter()
+                .any(|holder| crate::taken_by::same_dir(Path::new(holder), &taken.checkout))
+        {
+            return Err(Error::OwnersCheckoutOnTheUnitsBranch {
+                unit: self.unit.id,
+                branch,
+                checkout: taken.checkout.clone(),
+            });
+        }
+        for holder in held {
             let holder = Path::new(&holder);
             if holder.starts_with(&own_trees) {
                 self.keep_work_left_in(&trees, &git, holder)?;

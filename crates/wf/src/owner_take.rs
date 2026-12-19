@@ -1,4 +1,4 @@
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::Arc;
 use std::sync::mpsc::Sender;
 
@@ -29,7 +29,6 @@ pub struct Taking {
     pub no_program: Option<String>,
     pub kinds: Vec<LaneKind>,
     pub repo: Repo,
-    pub tree: PathBuf,
     pub git_limit: std::time::Duration,
     pub gh: Gh,
 }
@@ -410,7 +409,6 @@ impl Server<'_> {
         };
         let kinds = taking.kinds.clone();
         let repo = taking.repo.clone();
-        let tree = taking.tree.clone();
         let gh = taking.gh.impatient();
         let by_key = ByKey {
             key,
@@ -420,7 +418,6 @@ impl Server<'_> {
             max_attempts: taking.max_attempts,
             repo: &repo,
             git_limit: taking.git_limit,
-            tree: Some(&tree),
             gh: &gh,
         };
         match lane::take_by_key(&mut self.store, &kinds, &by_key) {

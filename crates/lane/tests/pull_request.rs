@@ -398,6 +398,19 @@ fn waits_on(harness: &Harness, id: UnitId) -> Vec<String> {
         .unwrap_or_default()
 }
 
+fn on_pull_request(
+    harness: &Harness,
+    id: UnitId,
+    probe: &str,
+    number: u64,
+    head: &str,
+) -> Vec<String> {
+    vec![format!(
+        "probe:{probe}:{}",
+        lane::pr_arg(number, head, id, unit(harness, id).attempt)
+    )]
+}
+
 fn local_branch(harness: &Harness) -> String {
     let listed = std::process::Command::new("git")
         .args(["branch", "--list", &harness.store_branch(1)])
@@ -424,7 +437,7 @@ fn landed_by_the_owner(method: &str) {
     let pushed = gh.head();
     assert_eq!(
         waits_on(&harness, id),
-        vec![format!("probe:{OWNER_PR_PROBE}:1@{pushed}")]
+        on_pull_request(&harness, id, OWNER_PR_PROBE, 1, &pushed)
     );
     let waiting = tracker::wait_of(&harness.sql(), id, harness.clock.now())
         .unwrap()
@@ -599,7 +612,7 @@ fn fix_session_after(
     );
     assert_eq!(
         waits_on(harness, id),
-        vec![format!("probe:{OWNER_PR_PROBE}:1@{fixed}")]
+        on_pull_request(harness, id, OWNER_PR_PROBE, 1, &fixed)
     );
     assert_eq!(gh.pull_requests(), 1);
     let starts = starts_of(harness, "claude");
@@ -689,7 +702,7 @@ fn a_conflict_is_merged_with_the_branch_by_a_session_and_pushed() {
     );
     assert_eq!(
         waits_on(&harness, id),
-        vec![format!("probe:{OWNER_PR_PROBE}:1@{head}")]
+        on_pull_request(&harness, id, OWNER_PR_PROBE, 1, &head)
     );
     let prompt = prompt_of(starts_of(&harness, "claude").last().unwrap());
     assert!(prompt.contains(lane::CONFLICT_FINDINGS), "{prompt}");
@@ -865,7 +878,7 @@ fn a_commit_the_owner_pushed_to_the_branch_survives_the_next_fix() {
     );
     assert_eq!(
         waits_on(&harness, id),
-        vec![format!("probe:{OWNER_PR_PROBE}:1@{head}")]
+        on_pull_request(&harness, id, OWNER_PR_PROBE, 1, &head)
     );
 }
 
@@ -963,7 +976,7 @@ fn a_new_attempt_after_a_closed_pull_request_starts_from_its_own_work_not_the_cl
     assert!(!listed.contains("rejected.txt"), "{listed}");
     assert_eq!(
         waits_on(&harness, id),
-        vec![format!("probe:{OWNER_PR_PROBE}:2@{}", gh.head())]
+        on_pull_request(&harness, id, OWNER_PR_PROBE, 2, &gh.head())
     );
 }
 
@@ -985,6 +998,72 @@ fn a_fix_session_that_changes_nothing_ends_the_unit_instead_of_asking_github_aga
     assert!(why.contains("changed nothing"), "{why}");
     assert_eq!(unit(&harness, id).state, State::Stuck);
     assert_eq!(starts_of(&harness, "claude").len(), 2);
+}
+
+#[test]
+fn a_requeued_attempt_at_the_same_head_asks_github_again_and_lands_once_the_checks_pass() {
+    let harness = Harness::new();
+    let gh = FakeGh::new(&harness);
+    let lane = Lane::new(&harness, &gh);
+    let id = add(&harness, "factory");
+    harness.plan(SessionPlan::done("hello, world"));
+    lane.work(Mode::Once);
+    let head = gh.head();
+    gh.checks_on_head(1, FAILED_TEST);
+    harness.plan(SessionPlan::says(lane::Submitted::Done, "looks fine to me"));
+    harness.clock.advance(EVERY);
+    let settled = lane.work(Mode::UntilEmpty);
+    assert!(
+        matches!(&settled[0].ended, Ok(Outcome::Cant { .. })),
+        "{settled:?}"
+    );
+    assert_eq!(unit(&harness, id).state, State::Stuck);
+    let first_read = lane::pr_arg(1, &head, id, 1);
+    let first_answer = met_detail(&harness, PR_PROBE, &first_read);
+    assert!(
+        first_answer
+            .as_deref()
+            .is_some_and(|said| said.contains("checks_failed")),
+        "{first_answer:?}"
+    );
+    gh.checks_on_head(1, PASSED_TEST);
+    Tracker::new(&mut harness.store())
+        .requeue(id, "the checks pass now", harness.clock.now())
+        .unwrap();
+    let views = gh.called("pr view");
+    harness.plan(SessionPlan::done("hello, world"));
+    let settled = lane.work(Mode::Once);
+    assert!(
+        matches!(settled[0].ended, Err(Stop::Suspended { .. })),
+        "{settled:?}"
+    );
+    assert_eq!(unit(&harness, id).attempt, 2);
+    assert_eq!(gh.head(), head);
+    assert_eq!(
+        waits_on(&harness, id),
+        on_pull_request(&harness, id, PR_PROBE, 1, &head)
+    );
+    harness.clock.advance(EVERY);
+    let settled = lane.work(Mode::UntilEmpty);
+    let Ok(Outcome::Landed(landed)) = &settled.last().unwrap().ended else {
+        panic!("{settled:?}");
+    };
+    assert_eq!(landed.commit(), gh.merge_commit(1));
+    assert_eq!(unit(&harness, id).state, State::Done);
+    assert!(gh.called("pr view") > views, "{:?}", gh.calls());
+    assert_eq!(starts_of(&harness, "claude").len(), 3);
+    assert_eq!(met_detail(&harness, PR_PROBE, &first_read), first_answer);
+}
+
+fn met_detail(harness: &Harness, probe: &str, arg: &str) -> Option<String> {
+    harness
+        .sql()
+        .query_row(
+            "SELECT detail FROM probe WHERE name = ?1 AND arg = ?2 AND met_at IS NOT NULL",
+            [probe, arg],
+            |row| row.get(0),
+        )
+        .ok()
 }
 
 #[test]
@@ -1157,7 +1236,7 @@ fn a_merge_github_queues_is_waited_for_until_github_makes_it() {
     assert!(gh.pr(1).join("queued").exists());
     assert_eq!(
         waits_on(&harness, id),
-        vec![format!("probe:{OWNER_PR_PROBE}:1@{}", gh.head())]
+        on_pull_request(&harness, id, OWNER_PR_PROBE, 1, &gh.head())
     );
     gh.owner_merges(1, "--squash");
     harness.clock.advance(EVERY);
@@ -1198,7 +1277,15 @@ fn an_owners_session_on_another_branch_pushes_the_units_own_name_and_a_lane_land
         "{settled:?}"
     );
     assert_eq!(unit(&harness, id).state, State::Waiting);
-    let session_head = support::git(&taken.checkout, &["rev-parse", "HEAD"]);
+    let session_head = support::git(
+        &lane::work_tree(&harness.state_dir, id, 1),
+        &["rev-parse", "HEAD"],
+    );
+    assert_eq!(
+        support::git(&taken.checkout, &["rev-parse", "--abbrev-ref", "HEAD"]),
+        support::SESSION_BRANCH,
+        "the owner's checkout stays on its own branch"
+    );
     let creates: Vec<String> = gh
         .calls()
         .into_iter()
@@ -1346,7 +1433,7 @@ fn a_unit_waiting_on_its_pull_request_handed_back_by_another_build_keeps_that_pu
     );
     assert_eq!(
         waits_on(&harness, id),
-        vec![format!("probe:{OWNER_PR_PROBE}:1@{pushed}")]
+        on_pull_request(&harness, id, OWNER_PR_PROBE, 1, &pushed)
     );
     gh.owner_merges(1, "--squash");
     harness.clock.advance(EVERY);
@@ -1407,7 +1494,7 @@ fn a_conflict_the_branch_merges_cleanly_is_gated_on_the_head_the_harness_pushed(
     assert_eq!(gated(&harness, NO_BREAKS), vec![head.clone()]);
     assert_eq!(
         waits_on(&harness, id),
-        vec![format!("probe:{PR_PROBE}:1@{head}")]
+        on_pull_request(&harness, id, PR_PROBE, 1, &head)
     );
 }
 
@@ -1429,7 +1516,7 @@ fn github_reporting_the_head_before_the_lanes_sync_push_once_is_asked_again_and_
     assert_ne!(pushed, opened);
     assert_eq!(
         waits_on(&harness, id),
-        vec![format!("probe:{PR_PROBE}:1@{pushed}")]
+        on_pull_request(&harness, id, PR_PROBE, 1, &pushed)
     );
     std::fs::remove_file(gh.pr(1).join("mergeable")).unwrap();
     std::fs::write(gh.pr(1).join("stale_head"), &opened).unwrap();
@@ -1443,7 +1530,7 @@ fn github_reporting_the_head_before_the_lanes_sync_push_once_is_asked_again_and_
             .map(|ran| (ran.arg.clone(), ran.probed.clone()))
             .collect::<Vec<_>>(),
         vec![(
-            format!("1@{pushed}"),
+            lane::pr_arg(1, &pushed, id, 1),
             tracker::Probed::NotYet {
                 checked_at: harness.clock.now(),
                 why: lane::still_reports_earlier_head(1, &opened, &pushed),
@@ -1517,7 +1604,7 @@ fn a_head_the_harness_pushed_that_fails_the_gate_runs_a_fix_session_with_the_fai
     assert_eq!(gated(&harness, NO_BREAKS).last(), Some(&head));
     assert_eq!(
         waits_on(&harness, id),
-        vec![format!("probe:{PR_PROBE}:1@{head}")]
+        on_pull_request(&harness, id, PR_PROBE, 1, &head)
     );
 }
 
@@ -1571,7 +1658,7 @@ fn a_merge_of_commits_pushed_to_the_branch_during_a_fix_is_gated_before_the_unit
     assert_eq!(gated.last(), Some(&head), "the merge was gated");
     assert_eq!(
         waits_on(&harness, id),
-        vec![format!("probe:{PR_PROBE}:1@{head}")]
+        on_pull_request(&harness, id, PR_PROBE, 1, &head)
     );
 }
 

@@ -512,7 +512,6 @@ impl Issues {
             gh: &gh,
             ..take.site()
         };
-        site.same_objects_as_the_factory()?;
         if !crate::draft_close::retry(take.store, &site, Some(key))? {
             return if take.by_key() {
                 Err(format!("wf is still closing its previous draft for {key}. Try again once GitHub answers.").into())
@@ -612,19 +611,16 @@ impl Issues {
         drop(shared);
         let base = match (&existing, &existing_fence) {
             (Some(unit), None) => match site.remote_tip_fetched(&branch)? {
-                Some(tip) => {
-                    site.tree_under(&branch, &tip)?;
-                    tip
-                }
-                None => match (&unit.starts_from, take.tree()) {
-                    (Some(from), None) if !site.has_commit(from)? => {
+                Some(tip) => tip,
+                None => match &unit.starts_from {
+                    Some(from) if !site.has_commit(from)? => {
                         return self.escalate_missing_start(take, candidate, from);
                     }
-                    (Some(from), None) => from.clone(),
-                    _ => site.base(key)?,
+                    Some(from) => from.clone(),
+                    None => site.base()?,
                 },
             },
-            _ => site.base(key)?,
+            _ => site.base()?,
         };
         let fence = NewFence {
             repo: at.repo.clone(),
