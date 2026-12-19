@@ -1325,25 +1325,27 @@ fn status_tells_takeable_waiting_held_and_stale_queued_units_apart_and_why_a_lan
     shown.with_queue(taken);
     assert_eq!(
         shown.lanes[0].idle.as_deref(),
-        Some("nothing to take: 2 held on another machine, 1 waiting on prerequisites, 2 stale")
+        Some("nothing to take: 2 held elsewhere, 1 waiting on prerequisites, 2 stale")
     );
     let text = crate::output::Render::human(&shown);
     assert!(
-        text.contains("  lane-1: running, idle: nothing to take: 2 held on another machine"),
+        text.contains("  lane-1: running, idle: nothing to take: 2 held elsewhere"),
         "{text}"
     );
     assert!(
-        text.contains("queued: 4 units: 0 takeable now, 1 waiting on prerequisites, 1 held on another machine, 2 stale\n"),
+        text.contains("queued: 4 units: 0 takeable now, 1 waiting on prerequisites, 1 held elsewhere, 2 stale\n"),
         "{text}"
     );
     assert!(
         text.contains(&format!(
-            "  held on another machine: unit {held} \"#4 task\": pull request #9 from other/4 closes it (seen by lane-1 at "
+            "  held elsewhere: unit {held} \"#4 task\": pull request #9 from other/4 closes it (seen by lane-1 at "
         )),
         "{text}"
     );
     assert!(
-        text.contains("  held on another machine: github:o/r#5 \"task 5\", no unit here: pull request #11 closes it"),
+        text.contains(
+            "  held elsewhere: github:o/r#5 \"task 5\", no unit here: pull request #11 closes it"
+        ),
         "{text}"
     );
     assert!(

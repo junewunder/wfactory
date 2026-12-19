@@ -144,7 +144,7 @@ impl Queue {
         let mut parts = Vec::new();
         let held = self.queued.held_elsewhere as usize + held_issues;
         if held > 0 {
-            parts.push(format!("{held} held on another machine"));
+            parts.push(format!("{held} held elsewhere"));
         }
         if self.queued.waiting > 0 {
             parts.push(format!("{} waiting on prerequisites", self.queued.waiting));
@@ -177,7 +177,7 @@ impl Queue {
             return;
         }
         text.push_str(&format!(
-            "queued: {}: {} takeable now, {} waiting on prerequisites, {} held on another machine, {} stale\n",
+            "queued: {}: {} takeable now, {} waiting on prerequisites, {} held elsewhere, {} stale\n",
             counted(total as usize, "unit", "units"),
             queued.takeable,
             queued.waiting,
@@ -198,7 +198,7 @@ impl Queue {
                 (None, _, None) => String::from("its branch is held"),
             };
             text.push_str(&format!(
-                "  held on another machine: {who}: {by} (seen by {} at {})\n",
+                "  held elsewhere: {who}: {by} (seen by {} at {})\n",
                 held.by,
                 clock_time(held.seen_at)
             ));
@@ -341,6 +341,7 @@ pub fn queue(store: &mut Store, now: Timestamp, seen: &QueueSeen) -> anyhow::Res
             }
         }
     }
+    shown.stale.sort_by_key(|stale| stale.unit);
     shown.unknown.extend(seen.unknown.iter().cloned());
     Ok(shown)
 }
