@@ -741,6 +741,12 @@ mod tests {
         let mut s = json!({"run":{"id":1},"counts":{"queued":28},"lanes":[{"running":true},{"running":true}],"waits":{"needs":[{"unit":2}]},
             "queue":{"queued":{"takeable":0,"waiting":5,"held_elsewhere":1,"stale":22},"new":[]}});
         assert!(alarms(&s, now).is_empty());
+        s["queue"]["held_back"] =
+            json!([{"key":"github:o/r#8","title":"held","why":"other/x#2 (open)"}]);
+        assert!(
+            alarms(&s, now).is_empty(),
+            "an issue held back by its blockers is nothing a lane can take"
+        );
         s["queue"]["new"] = json!([{"key":"github:o/r#9","title":"new"}]);
         assert!(alarms(&s, now).contains("idle"));
         s["queue"]["new"] = json!([]);

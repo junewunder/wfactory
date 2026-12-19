@@ -1378,3 +1378,107 @@ fn a_full_listing_calls_nothing_stale() {
         queue.unknown
     );
 }
+
+#[test]
+fn an_issue_held_back_by_its_blockers_is_not_called_takeable_and_leaves_a_lane_nothing_to_take() {
+    let db = Db::new();
+    let mut store = db.store();
+    let held_back = issue_unit(&mut store, 3, &[], 1);
+    std::fs::write(
+        store.state_dir().join(crate::issue_needs::ISSUE_WAITS),
+        json!([
+            "o/r#7 waits on other/x#2 (open)",
+            "o/r#3 waits on #5 (cannot verify prerequisite)"
+        ])
+        .to_string(),
+    )
+    .unwrap();
+    let seen = super::QueueSeen {
+        listed: vec![listed_issues(&[3, 7], 8)],
+        ..super::QueueSeen::default()
+    };
+    let queue = super::queue(&mut store, at(9), &seen).unwrap();
+    assert!(
+        queue.new.is_empty(),
+        "reconcile makes no unit for a held-back issue and no lane takes it: {:?}",
+        queue.new
+    );
+    assert_eq!(
+        queue.held_back,
+        [super::queue::HeldBackLine {
+            key: lane::issue_key("o/r", 7),
+            title: String::from("task 7"),
+            why: String::from("other/x#2 (open)"),
+        }]
+    );
+    assert_eq!((queue.queued.takeable, queue.queued.waiting), (0, 1));
+    assert_eq!(queue.waiting, [held_back]);
+    assert_eq!(
+        queue.idle_because(),
+        "nothing to take: 1 waiting on prerequisites, 1 listed issue held back by its blockers"
+    );
+    let mut text = String::new();
+    queue.human(&mut text);
+    assert!(
+        text.contains(
+            "  listed on GitHub, held back with no unit: github:o/r#7 \"task 7\" waits on other/x#2 (open)\n"
+        ),
+        "{text}"
+    );
+}
+
+#[test]
+fn a_unit_made_after_the_listing_was_saved_is_not_stale() {
+    let db = Db::new();
+    let mut store = db.store();
+    let before = issue_unit(&mut store, 1, &[], 5);
+    let after = issue_unit(&mut store, 2, &[], 12);
+    let seen = super::QueueSeen {
+        listed: vec![listed_issues(&[], 10)],
+        ..super::QueueSeen::default()
+    };
+    let queue = super::queue(&mut store, at(13), &seen).unwrap();
+    assert_eq!(
+        queue.stale.iter().map(|line| line.unit).collect::<Vec<_>>(),
+        [before]
+    );
+    assert_eq!(
+        queue
+            .takeable
+            .iter()
+            .map(|line| line.unit)
+            .collect::<Vec<_>>(),
+        [after],
+        "a listing saved before the unit was made cannot show its issue"
+    );
+}
+
+#[test]
+fn a_unit_is_checked_only_against_the_listing_of_its_own_label() {
+    let db = Db::new();
+    let mut store = db.store();
+    let unit = issue_unit(&mut store, 1, &[], 1);
+    let other = super::Listed {
+        label: String::from("other"),
+        ..listed_issues(&[], 8)
+    };
+    let seen = super::QueueSeen {
+        listed: vec![other.clone()],
+        ..super::QueueSeen::default()
+    };
+    let queue = super::queue(&mut store, at(9), &seen).unwrap();
+    assert_eq!(
+        (queue.queued.stale, queue.queued.takeable),
+        (0, 1),
+        "an issue missing from another label's listing is not stale"
+    );
+    let seen = super::QueueSeen {
+        listed: vec![other, listed_issues(&[], 8)],
+        ..super::QueueSeen::default()
+    };
+    let queue = super::queue(&mut store, at(9), &seen).unwrap();
+    assert_eq!(
+        queue.stale.iter().map(|line| line.unit).collect::<Vec<_>>(),
+        [unit]
+    );
+}

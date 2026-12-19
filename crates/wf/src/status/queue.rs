@@ -82,6 +82,13 @@ pub struct NewLine {
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+pub struct HeldBackLine {
+    pub key: String,
+    pub title: String,
+    pub why: String,
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
 pub struct ListedLine {
     pub repo: String,
     pub label: String,
@@ -98,6 +105,7 @@ pub struct Queue {
     pub held_elsewhere: Vec<HeldLine>,
     pub stale: Vec<StaleLine>,
     pub new: Vec<NewLine>,
+    pub held_back: Vec<HeldBackLine>,
     pub listed: Vec<ListedLine>,
     pub unknown: Vec<String>,
 }
@@ -149,6 +157,13 @@ impl Queue {
         if self.queued.waiting > 0 {
             parts.push(format!("{} waiting on prerequisites", self.queued.waiting));
         }
+        if !self.held_back.is_empty() {
+            parts.push(counted(
+                self.held_back.len(),
+                "listed issue held back by its blockers",
+                "listed issues held back by their blockers",
+            ));
+        }
         if self.queued.stale > 0 {
             parts.push(format!("{} stale", self.queued.stale));
         }
@@ -168,7 +183,11 @@ impl Queue {
     pub fn human(&self, text: &mut String) {
         let queued = self.queued;
         let total = queued.takeable + queued.waiting + queued.held_elsewhere + queued.stale;
-        if total == 0 && self.held_elsewhere.is_empty() && self.new.is_empty() {
+        if total == 0
+            && self.held_elsewhere.is_empty()
+            && self.new.is_empty()
+            && self.held_back.is_empty()
+        {
             for unknown in &self.unknown {
                 text.push_str(&format!(
                     "cannot tell which queued units are stale: {unknown}\n"
@@ -233,6 +252,12 @@ impl Queue {
                 new.key, new.title
             ));
         }
+        for held in &self.held_back {
+            text.push_str(&format!(
+                "  listed on GitHub, held back with no unit: {} {:?} waits on {}\n",
+                held.key, held.title, held.why
+            ));
+        }
         for unknown in &self.unknown {
             text.push_str(&format!(
                 "  cannot tell which queued units are stale: {unknown}\n"
@@ -242,6 +267,8 @@ impl Queue {
 }
 
 pub fn queue(store: &mut Store, now: Timestamp, seen: &QueueSeen) -> anyhow::Result<Queue> {
+    let held_back =
+        crate::issue_needs::held_back(&crate::issue_needs::issue_waits(store.state_dir())?);
     let tracker = Tracker::new(store);
     let all = tracker.list(None)?;
     let unmet: BTreeSet<UnitId> = tracker
@@ -255,12 +282,13 @@ pub fn queue(store: &mut Store, now: Timestamp, seen: &QueueSeen) -> anyhow::Res
         .iter()
         .map(|held| (held.key.as_str(), held))
         .collect();
-    let listing_of = |key: Option<&str>, kind: &str| {
-        let at = lane::issue_of_key(key?)?;
-        let listed = seen
-            .listed
-            .iter()
-            .find(|listed| listed.repo == at.repo && listed.kind == kind)?;
+    let listing_of = |unit: &tracker::Unit| {
+        let at = lane::issue_of_key(unit.key.as_deref()?)?;
+        let listed = seen.listed.iter().find(|listed| {
+            listed.repo == at.repo
+                && listed.kind == unit.kind
+                && unit.labels.contains(&listed.label)
+        })?;
         Some((at, listed))
     };
     let held_line = |held: &HeldSeen, unit: Option<UnitId>, title: &str| HeldLine {
@@ -277,8 +305,9 @@ pub fn queue(store: &mut Store, now: Timestamp, seen: &QueueSeen) -> anyhow::Res
     let mut shown = Queue::default();
     for unit in all.iter().filter(|unit| unit.state == State::Queued) {
         let key = unit.key.as_deref();
-        if let Some((at, listed)) = listing_of(key, &unit.kind)
+        if let Some((at, listed)) = listing_of(unit)
             && listed.listing.complete()
+            && unit.created_at < listed.listing.at
             && !listed
                 .listing
                 .issues
@@ -297,7 +326,7 @@ pub fn queue(store: &mut Store, now: Timestamp, seen: &QueueSeen) -> anyhow::Res
             shown
                 .held_elsewhere
                 .push(held_line(held, Some(unit.id), &unit.title));
-        } else if unmet.contains(&unit.id) {
+        } else if unmet.contains(&unit.id) || key.is_some_and(|key| held_back.contains_key(key)) {
             shown.queued.waiting += 1;
             shown.waiting.push(unit.id);
         } else {
@@ -330,11 +359,16 @@ pub fn queue(store: &mut Store, now: Timestamp, seen: &QueueSeen) -> anyhow::Res
             if keys.contains(key.as_str()) {
                 continue;
             }
-            match held.get(key.as_str()) {
-                Some(held) => shown
+            match (held.get(key.as_str()), held_back.get(key.as_str())) {
+                (Some(held), _) => shown
                     .held_elsewhere
                     .push(held_line(held, None, &issue.title)),
-                None => shown.new.push(NewLine {
+                (None, Some(why)) => shown.held_back.push(HeldBackLine {
+                    key,
+                    title: issue.title.clone(),
+                    why: why.clone(),
+                }),
+                (None, None) => shown.new.push(NewLine {
                     key,
                     title: issue.title.clone(),
                 }),

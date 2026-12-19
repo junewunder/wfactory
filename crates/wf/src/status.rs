@@ -722,11 +722,7 @@ fn waits(store: &mut Store, now: Timestamp) -> anyhow::Result<Waits> {
             until: paused.until,
             why: paused.why.clone(),
         });
-    let issues = match std::fs::read(store.state_dir().join(crate::issue_needs::ISSUE_WAITS)) {
-        Ok(data) => serde_json::from_slice(&data)?,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Vec::new(),
-        Err(e) => return Err(e.into()),
-    };
+    let issues = crate::issue_needs::issue_waits(store.state_dir())?;
     Ok(Waits {
         issues,
         needs: needs
