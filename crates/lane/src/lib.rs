@@ -129,11 +129,11 @@ pub use crate::measure::Measured;
 pub use crate::owner::OwnerScope;
 pub use crate::preview::{Fate, PREVIEW_CHANGES_NOTHING, PREVIEW_PANICKED, Preview, preview};
 pub use crate::pull_request::{
-    CONFLICT_FINDINGS, DEFAULT_GH_LIMIT, FIX_HEADING, FailedCheck, Gh, MergeMethod, Merges,
-    OWNER_PR_PROBE, Opened, PR_ARG_SHAPE, PR_FIELDS, PR_PROBE, PR_REFS, PULL_REQUEST_COMMENT_STEP,
-    PUSH_CONFLICT_FINDINGS, PrSaid, PullRequest, RED_AT_BASE_COMMENT, STALE_HEAD_PAUSE,
-    UNDECIDED_MERGE_TRIES, Viewed, ask_github, parse_pr_arg, pr_arg, pr_ref, pr_said,
-    pull_request_probes, still_reports_earlier_head,
+    CONFLICT_FINDINGS, CONFLICT_ROUNDS, DEFAULT_GH_LIMIT, FIX_HEADING, FailedCheck, Gh,
+    MergeMethod, Merges, OWNER_PR_PROBE, Opened, PR_ARG_SHAPE, PR_FIELDS, PR_PROBE, PR_REFS,
+    PULL_REQUEST_COMMENT_STEP, PUSH_CONFLICT_FINDINGS, PrSaid, PullRequest, RED_AT_BASE_COMMENT,
+    STALE_HEAD_PAUSE, UNDECIDED_MERGE_TRIES, Viewed, ask_github, parse_pr_arg, pr_arg, pr_ref,
+    pr_said, pull_request_probes, still_reports_earlier_head,
 };
 pub use crate::review::{
     DIFF_IN_PROMPT_MAX, NOT_AT_THE_CANDIDATE, REVIEW_DIFF, REVIEW_FOOTER, REVIEW_TOOLS_FOOTER,

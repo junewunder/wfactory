@@ -153,8 +153,11 @@ fn pull_request(merges: Merges) -> PullRequest {
         fix: ask("Fix what the pull request needs."),
         gate: greeting_checks(),
         rounds: 3,
+        conflict_rounds: CONFLICT_ROUNDS,
     }
 }
+
+const CONFLICT_ROUNDS: u32 = 4;
 
 fn lands_by_pull_request(cx: &mut Cx<'_>, unit: &Unit, merges: Merges) -> Result<Outcome, Stop> {
     match fix_and_gate(cx, unit)? {
@@ -1038,6 +1041,179 @@ fn a_merge_github_refuses_because_the_base_moved_into_a_conflict_lands_after_one
         support::git(&harness.origin, &["show", &format!("{landed}:{GREETING}")]),
         "hello, world"
     );
+}
+
+fn base_moves_into_a_conflict_at_each_merge(harness: &Harness, gh: &FakeGh, laps: u32) {
+    let elsewhere = harness.origin.with_file_name("elsewhere");
+    if !elsewhere.exists() {
+        support::git(
+            harness.origin.parent().unwrap(),
+            &["clone", "-q", harness.origin.to_str().unwrap(), "elsewhere"],
+        );
+    }
+    let counted = gh.state.join("base-moves");
+    gh.hook_before(
+        "pr-merge",
+        &format!(
+            r#"moved=$(cat '{counted}' 2>/dev/null || echo 0)
+[ "$moved" -ge {laps} ] && exit 0
+moved=$((moved + 1))
+echo "$moved" > '{counted}'
+cd '{elsewhere}'
+git pull -q --rebase
+printf 'moved %s' "$moved" > '{GREETING}'
+git -c user.name=test -c user.email=test@localhost -c commit.gpgsign=false commit -q -am "elsewhere: move $moved"
+git push -q origin main
+cp "$0" "${{0%.ran}}""#,
+            counted = counted.display(),
+            elsewhere = elsewhere.display(),
+        ),
+    );
+}
+
+fn base_moves(gh: &FakeGh) -> u32 {
+    std::fs::read_to_string(gh.state.join("base-moves"))
+        .map(|moved| moved.trim().parse().unwrap())
+        .unwrap_or(0)
+}
+
+#[test]
+fn a_pull_request_the_base_moves_into_a_conflict_after_four_gate_passes_lands_once_the_base_holds_still()
+ {
+    let harness = Harness::new();
+    let gh = FakeGh::new(&harness);
+    let lane = Lane::new(&harness, &gh);
+    let id = add(&harness, "factory");
+    std::fs::write(gh.state.join("checks"), PASSED_TEST).unwrap();
+    harness.plan(SessionPlan::done("hello, world"));
+    let settled = lane.work(Mode::Once);
+    assert!(
+        matches!(settled[0].ended, Err(Stop::Suspended { .. })),
+        "{settled:?}"
+    );
+    support::push_elsewhere(&harness.origin, GREETING, "moved before the probe");
+    base_moves_into_a_conflict_at_each_merge(&harness, &gh, CONFLICT_ROUNDS - 1);
+    for _ in 0..CONFLICT_ROUNDS {
+        harness.plan(SessionPlan::done("hello, world"));
+    }
+    harness.clock.advance(EVERY);
+    let settled = lane.work(Mode::UntilEmpty);
+    landed_alone(&harness, &gh, id, &settled);
+    assert_eq!(base_moves(&gh), CONFLICT_ROUNDS - 1);
+    assert_eq!(
+        gh.called("pr merge"),
+        CONFLICT_ROUNDS as usize,
+        "{:?}",
+        gh.calls()
+    );
+    let sessions = starts_of(&harness, "claude");
+    assert_eq!(sessions.len(), 1 + CONFLICT_ROUNDS as usize);
+    for fix in &sessions[1..] {
+        let prompt = prompt_of(fix);
+        assert!(prompt.contains(lane::CONFLICT_FINDINGS), "{prompt}");
+    }
+    assert_eq!(
+        gated(&harness, "greeting").len(),
+        1 + CONFLICT_ROUNDS as usize
+    );
+    let landed = gh.merge_commit(1);
+    assert_eq!(
+        support::git(&harness.origin, &["show", &format!("{landed}:{GREETING}")]),
+        "hello, world"
+    );
+}
+
+#[test]
+fn a_pull_request_the_base_keeps_moving_into_a_conflict_goes_stuck_after_its_conflict_rounds() {
+    let harness = Harness::new();
+    let gh = FakeGh::new(&harness);
+    let lane = Lane::new(&harness, &gh);
+    let id = add(&harness, "factory");
+    std::fs::write(gh.state.join("checks"), PASSED_TEST).unwrap();
+    base_moves_into_a_conflict_at_each_merge(&harness, &gh, u32::MAX);
+    for _ in 0..=CONFLICT_ROUNDS {
+        harness.plan(SessionPlan::done("hello, world"));
+    }
+    let settled = lane.work(Mode::UntilEmpty);
+    let (last, earlier) = settled.split_last().unwrap();
+    let Ok(Outcome::Cant { why }) = &last.ended else {
+        panic!("{settled:?}");
+    };
+    assert!(
+        why.contains(&format!(
+            "still conflicts with main after merging it in {CONFLICT_ROUNDS} times"
+        )),
+        "{why}"
+    );
+    assert!(
+        earlier
+            .iter()
+            .all(|waited| matches!(waited.ended, Err(Stop::Suspended { .. }))),
+        "{settled:?}"
+    );
+    assert_eq!(unit(&harness, id).state, State::Stuck);
+    assert_eq!(base_moves(&gh), CONFLICT_ROUNDS + 1);
+    assert_eq!(
+        starts_of(&harness, "claude").len(),
+        1 + CONFLICT_ROUNDS as usize
+    );
+}
+
+#[test]
+fn findings_after_a_conflict_still_use_up_the_fix_rounds() {
+    let harness = Harness::new();
+    let gh = FakeGh::new(&harness);
+    let lane = Lane::new(&harness, &gh);
+    let id = add(&harness, "factory");
+    std::fs::write(gh.state.join("checks"), PASSED_TEST).unwrap();
+    base_moves_into_a_conflict_at_each_merge(&harness, &gh, u32::MAX);
+    harness.plan(SessionPlan::done("hello, world"));
+    for round in 1..=3 {
+        harness.plan(SessionPlan::done("merged, but wrong"));
+        harness.plan(SessionPlan::writes("notes.txt", &format!("fix {round}")));
+    }
+    harness.plan(SessionPlan::done("merged, but wrong"));
+    let settled = lane.work(Mode::UntilEmpty);
+    let Ok(Outcome::Cant { why }) = &settled.last().unwrap().ended else {
+        panic!("{settled:?}");
+    };
+    assert!(why.contains("still needs fixing after 3 rounds"), "{why}");
+    assert_eq!(unit(&harness, id).state, State::Stuck);
+    let sessions: Vec<String> = starts_of(&harness, "claude")[1..]
+        .iter()
+        .map(prompt_of)
+        .collect();
+    assert_eq!(sessions.len(), 3 * 2 + 1);
+    let merges = sessions
+        .iter()
+        .filter(|prompt| prompt.contains(lane::CONFLICT_FINDINGS))
+        .count();
+    let fixes = sessions
+        .iter()
+        .filter(|prompt| prompt.contains("The fix fails the check greeting"))
+        .count();
+    assert_eq!((merges, fixes), (CONFLICT_ROUNDS as usize, 3));
+}
+
+#[test]
+fn three_rounds_of_failing_checks_still_leave_the_pull_request_stuck() {
+    let harness = Harness::new();
+    let gh = FakeGh::new(&harness);
+    let lane = Lane::new(&harness, &gh);
+    let id = add(&harness, "factory");
+    std::fs::write(gh.state.join("checks"), FAILED_TEST).unwrap();
+    std::fs::write(gh.state.join("log"), "assertion failed: still shy\n").unwrap();
+    harness.plan(SessionPlan::done("hello, world"));
+    for round in 1..=3 {
+        harness.plan(SessionPlan::writes("notes.txt", &format!("fix {round}")));
+    }
+    let settled = lane.work(Mode::UntilEmpty);
+    let Ok(Outcome::Cant { why }) = &settled.last().unwrap().ended else {
+        panic!("{settled:?}");
+    };
+    assert!(why.contains("still needs fixing after 3 rounds"), "{why}");
+    assert_eq!(unit(&harness, id).state, State::Stuck);
+    assert_eq!(starts_of(&harness, "claude").len(), 4);
 }
 
 #[test]

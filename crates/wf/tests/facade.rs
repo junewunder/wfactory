@@ -52,6 +52,7 @@ fn lands_through_its_pull_request(cx: &mut Cx<'_>, unit: &Unit) -> Result<Outcom
                 fix: ask("Fix what the pull request needs."),
                 gate: gate(),
                 rounds: 3,
+                conflict_rounds: wf::CONFLICT_ROUNDS,
             },
         ),
         Verdict::Fail(findings) => Ok(Outcome::HandedBack {
