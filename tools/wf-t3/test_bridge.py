@@ -1,0 +1,155 @@
+"""Test of bridge.py against fake factories, a fake ssh and a fake systemctl. Makes no model calls and
+touches no real factory or service. Run it beside bridge.py and overseer.md, or from tools/wf-t3 in the repo."""
+import json, pathlib, shutil, subprocess, sys, tempfile, time
+
+HERE = pathlib.Path(__file__).resolve().parent
+GUIDE = HERE/'overseer.md' if (HERE/'overseer.md').exists() else HERE.parent.parent/'docs'/'overseer.md'
+
+FACTORY = """#!/bin/sh
+me=$(basename "$(pwd)")
+case "$1" in
+up) echo "$@" >> starts; touch running;;
+status) if test -f running; then run='{"id":7,"lanes":1}'; else run=null; fi
+  echo '{"run":'"$run"',"needs_the_owner":{},"lanes":[{"lane":"lane-1","unit":5,"running":true}],"counts":{"claimed":1}}';;
+down) echo down >> downs; rm -f running;;
+news) echo "$@" >> news-args
+  case "$*" in *--wait*) ;; *) echo '{"after":null,"cursor":"'$me'-0","woke":false,"items":[]}'; exit 0;; esac
+  case "$(cat mode)" in
+  wake) echo '{"after":"x","cursor":"'$me'-woke","woke":true,"items":[
+    {"tier":"summary","kind":"landed","at":"2026-12-19T00:45:57.487Z","unit":36,"title":"Tidy the parser","says":"landed 4011d75"},
+    {"tier":"wake","kind":"unit_stuck","at":"2026-12-19T01:58:30.493Z","unit":32,"title":"Share a callback","says":"cannot: still needs fixing after 3 rounds"}]}';;
+  sleep) exec sleep 60;;
+  big) printf '{"after":"x","cursor":"'$me'-big","woke":true,"items":['
+    i=0; while [ $i -lt 1500 ]; do printf '{"tier":"summary","kind":"landed","at":"2026-12-19T00:45:57.487Z","unit":%d,"title":"A unit with a fairly long title for padding","says":"landed"},' $i; i=$((i+1)); done
+    printf '{"tier":"wake","kind":"unit_stuck","at":"2026-12-19T01:58:30.493Z","unit":1,"says":"stuck"}]}';;
+  *) sleep 1; echo '{"after":"x","cursor":"'$me'-quiet","woke":false,"items":[]}';;
+  esac;;
+*) exit 1;;
+esac
+"""
+
+SSH = """#!/bin/sh
+for last; do :; done
+for host; do test "$host" = "$last" && break; prev=$host; done
+test "$prev" = downhost && { echo "ssh: connect to host downhost: No route to host" >&2; exit 255; }
+exec sh -c "$last"
+"""
+
+SYSTEMCTL = """#!/bin/sh
+here=$(dirname "$0")/..
+case "$2" in
+is-active) if test -f "$here/watch-active"; then echo active; else echo inactive; exit 3; fi;;
+stop) echo "$3" >> "$here/stopped"; rm -f "$here/watch-active";;
+esac
+"""
+
+
+def program(path, text):
+    path.write_text(text)
+    path.chmod(0o700)
+
+
+with tempfile.TemporaryDirectory() as tmp:
+    root = pathlib.Path(tmp).resolve()
+    shutil.copy(HERE/'bridge.py', root)
+    shutil.copy(GUIDE, root/'overseer.md')
+    (root/'docs').mkdir()
+    (root/'docs'/'overseeing-a-run.md').write_text('Project notes.\n')
+    (root/'other').mkdir()
+    program(root/'factory', FACTORY)
+    program(root/'other'/'factory', FACTORY)
+    (root/'other'/'running').touch()
+    (root/'bin').mkdir()
+    program(root/'bin'/'ssh', SSH)
+    program(root/'bin'/'systemctl', SYSTEMCTL)
+    bridge = [sys.executable, str(root/'bridge.py')]
+    remote = bridge + ['remote', 'fakehost', 'other', './factory']
+    settings = {'path': [str(root/'bin')], 'roots': {str(root): {'factories': {'other': {'command': remote}}}}}
+    (root/'config.json').write_text(json.dumps(settings))
+
+    p = subprocess.Popen(bridge + [str(root), str(root/'factory')], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+
+    def call(name, error=False, **args):
+        print(json.dumps({'jsonrpc': '2.0', 'id': 1, 'method': 'tools/call', 'params': {'name': 'overseer_'+name, 'arguments': args}}), file=p.stdin, flush=True)
+        r = json.loads(p.stdout.readline())['result']
+        assert bool(r.get('isError')) == error, r
+        return r['content'][0]['text'] if error else json.loads(r['content'][0]['text'])
+
+    def cursors():
+        return json.loads(next(root.glob('wf-oversee-*/cursors.json')).read_text())
+
+    def wait(local, other, minutes=1, generation=None):
+        (root/'mode').write_text(local)
+        (root/'other'/'mode').write_text(other)
+        began = time.monotonic()
+        extra = ['--generation', str(generation)] if generation is not None else []
+        done = subprocess.run(bridge + ['wait', str(root), str(root/'factory'), '--minutes', str(minutes), *extra], capture_output=True, text=True, timeout=200)
+        assert done.returncode == 0, done
+        return done.stdout, time.monotonic() - began
+
+    try:
+        error = call('take_over', error=True)
+        assert 'No run is open' in error and 'nothing was started' in error, error
+        assert not (root/'starts').exists()
+
+        started = call('start', lanes=2, only=['ready', 'small'])
+        assert (root/'starts').read_text().splitlines() == ['up --lanes 2 --until 8h --only ready --only small']
+        assert started['guide'] == GUIDE.read_text() and started['project_notes'] == 'Project notes.\n'
+        assert started['wait_command'].split()[-5:] == ['wait', str(root), str(root/'factory'), '--generation', '1'] and str(root/'bridge.py') in started['wait_command']
+        assert 'wait_command' in started['next'] and 'guide' in started['next']
+        assert set(started['machines']) == {'local', 'other'} and started['machines']['other']['machine'] == 'fakehost'
+        assert started['machines']['other']['lanes'][0]['unit'] == 5
+        assert 'retired_watch' not in started
+        assert cursors() == {'local': f'{root.name}-0', 'other': 'other-0'}, 'start marks every machine\'s news at the present'
+
+        assert call('start', lanes=5)['run']['id'] == 7
+        assert (root/'starts').read_text().splitlines() == ['up --lanes 2 --until 8h --only ready --only small'], 'a second start attaches'
+
+        (root/'watch-active').touch()
+        handed = call('take_over')
+        unit = next(root.glob('wf-oversee-*')).name + '-7.service'
+        assert handed['retired_watch'] == unit and (root/'stopped').read_text().split() == [unit]
+        assert handed['guide'] == GUIDE.read_text() and handed['project_notes'] == 'Project notes.\n'
+        assert handed['wait_command'].split()[-1] == '3', 'each start or take-over is a new overseer generation'
+        assert 'retired_watch' not in call('take_over')
+        assert call('status')['machines']['other']['run']['id'] == 7
+
+        out, took = wait('wake', 'sleep')
+        assert took < 30, f'wait returns on the first machine to wake, took {took:.0f}s'
+        assert out.splitlines()[-1] == 'woke: news', out
+        assert out.index('unit_stuck') < out.index('landed'), 'wake items come before the summary'
+        assert 'other (fakehost):' in out and 'cursor stays put' in out, out
+        assert cursors() == {'local': f'{root.name}-woke', 'other': 'other-0'}
+        assert f'--after {root.name}-0' in (root/'news-args').read_text()
+
+        out, _ = wait('quiet', 'quiet')
+        assert out.splitlines()[-1] == 'woke: time', out
+        assert cursors() == {'local': f'{root.name}-quiet', 'other': 'other-quiet'}
+        assert f'--after {root.name}-woke' in (root/'news-args').read_text().splitlines()[-1]
+
+        out, took = wait('big', 'sleep')
+        assert took < 30 and out.splitlines()[-1] == 'woke: news' and 'unit 1499' in out, 'news larger than a pipe still arrives'
+        assert cursors()['local'] == f'{root.name}-big'
+
+        before = cursors()
+        out, took = wait('wake', 'wake', generation=1)
+        assert out.startswith('superseded:') and took < 30, out
+        assert cursors() == before, 'a superseded wait moves no cursor'
+
+        settings['roots'][str(root)]['factories']['far'] = {'command': bridge + ['remote', 'downhost', 'other', './factory']}
+        (root/'config.json').write_text(json.dumps(settings))
+        out, _ = wait('quiet', 'quiet')
+        assert 'far (downhost):\n  unreachable: ssh: connect to host downhost' in out and out.splitlines()[-1] == 'woke: time', out
+        assert 'far' not in cursors()
+
+        stopped = call('stop')
+        assert (root/'downs').read_text().split() == ['down'] and stopped['run'] is None
+    finally:
+        p.stdin.close()
+        p.wait()
+
+    installed = root/'installed'
+    shutil.copy(HERE/'test_bridge.py', root)
+    subprocess.run(bridge + ['install', str(installed)], check=True, capture_output=True)
+    assert {f.name for f in installed.iterdir()} >= {'bridge.py', 'test_bridge.py', 'overseer.md'}
+print('test_bridge: all passed')

@@ -92,3 +92,13 @@ An owner's session should get what a lane's does. Today it does not, in these wa
 - **No limits or pauses.** A lane's session has a time limit, is stopped after long silence, and is held back when the plan's usage runs low. An owner's has none of these.
 
 By design, not a shortfall: an owner's session has no `ask_owner` (the owner is there), works in its own checkout instead of a lane's work tree, and keeps its own permissions and other MCP servers.
+
+## Overseeing a factory from a chat thread
+
+`tools/wf-t3/bridge.py` is an MCP server (`wf-overseer`) that makes a chat thread the overseer of a run. `overseer_start` opens a run with `up` when none is open, `overseer_take_over` attaches to an open one, and both return `docs/overseer.md` (the overseer's guide), the project's `docs/overseeing-a-run.md` if it has one, every machine's status and the wait command. The thread follows the guide and wakes by running `bridge.py wait` in the background: it blocks on `news --wait` across every machine of the run and prints what woke it. Its `--help` says how to install it and configure other machines. To set it up:
+
+1. Run `python3 tools/wf-t3/bridge.py install`. It copies the bridge, its test and the guide to `~/.local/share/wf-t3` and keeps the old bridge as `bridge.py.bak-DATE`.
+2. Register `python3 ~/.local/share/wf-t3/bridge.py ROOT FACTORY-BINARY` as a stdio MCP server for the project.
+3. To oversee other machines' factories too, list them under `roots` in `config.json` with `bridge.py remote HOST DIR PROGRAM` as their command.
+
+`python3 tools/wf-t3/test_bridge.py` runs it against fake factories; `cargo xtask check` runs it too.

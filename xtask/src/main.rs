@@ -52,6 +52,7 @@ fn check(root: &Path) -> anyhow::Result<()> {
     check_branch_names(root)?;
     check_programs(root)?;
     check_docs(root)?;
+    check_bridge(root)?;
     println!("xtask check: machines diagrams");
     machine_diagrams::check(root)?;
     println!("xtask check: all passed");
@@ -109,6 +110,21 @@ fn check_programs(root: &Path) -> anyhow::Result<()> {
         eprintln!("{}:{}", written.path.display(), written.line);
     }
     bail!(program_lint::MESSAGE)
+}
+
+fn check_bridge(root: &Path) -> anyhow::Result<()> {
+    println!("xtask check: wf-t3 bridge test");
+    let status = Command::new("python3")
+        .arg("tools/wf-t3/test_bridge.py")
+        .current_dir(root)
+        .status()
+        .context("cannot run python3 tools/wf-t3/test_bridge.py: install python3")?;
+    if !status.success() {
+        bail!(
+            "tools/wf-t3/test_bridge.py failed: run python3 tools/wf-t3/test_bridge.py to see the failing assertion"
+        );
+    }
+    Ok(())
 }
 
 fn check_docs(root: &Path) -> anyhow::Result<()> {
