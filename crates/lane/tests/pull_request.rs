@@ -10,8 +10,8 @@ use std::time::Duration;
 
 use jiff::SignedDuration;
 use lane::{
-    Between, Clock, Cx, FIX_HEADING, Gh, MergeMethod, Merges, Mode, OWNER_PR_PROBE, Outcome,
-    PR_PROBE, Programs, PullRequest, Settled, Stop,
+    BaseMoved, Between, Clock, Cx, FIX_HEADING, Gh, MergeMethod, Merges, Mode, OWNER_PR_PROBE,
+    Outcome, PR_PROBE, Programs, PullRequest, Settled, Stop,
 };
 use machines::unit::State;
 use store::Store;
@@ -153,7 +153,51 @@ fn pull_request(merges: Merges) -> PullRequest {
         fix: ask("Fix what the pull request needs."),
         gate: greeting_checks(),
         rounds: 3,
+        base_moved: BaseMoved::MergesAsChecked,
         conflict_rounds: CONFLICT_ROUNDS,
+    }
+}
+
+const EXPECTS: &str = "expects";
+const EXPECTED: &str = "expected.txt";
+
+fn expects_check(harness: &Harness) {
+    harness.check_does(EXPECTS, |spec| {
+        let greeting = std::fs::read_to_string(spec.dir.join(GREETING)).unwrap();
+        let expected = std::fs::read_to_string(spec.dir.join(EXPECTED)).ok();
+        let fails = expected
+            .as_ref()
+            .is_some_and(|expected| *expected != greeting);
+        std::fs::write(
+            &spec.output,
+            match &expected {
+                Some(expected) if fails => {
+                    format!("expected the greeting {expected:?}, found {greeting:?}\n")
+                }
+                _ => String::from("ok\n"),
+            },
+        )
+        .unwrap();
+        vec![support::exited(i32::from(fails))]
+    });
+}
+
+const RECHECKS: u32 = 2;
+
+fn factory_rechecks_a_moved_base(cx: &mut Cx<'_>, unit: &Unit) -> Result<Outcome, Stop> {
+    let mut gate = support::greeting_checks();
+    gate.push(support::check(EXPECTS, EXPECTS));
+    match support::fix_and_gate_with(cx, unit, &gate)? {
+        Ok((workspace, checked)) => cx.land_by_pull_request(
+            &workspace,
+            checked,
+            &PullRequest {
+                gate,
+                base_moved: BaseMoved::Rechecks { times: RECHECKS },
+                ..pull_request(Merges::Factory)
+            },
+        ),
+        Err(outcome) => Ok(outcome),
     }
 }
 
@@ -366,6 +410,7 @@ impl<'h> Lane<'h> {
                 .with("owner", self.owner_program)
                 .with("factory", factory_merges)
                 .with("factory-gated", factory_merges_gated_for_breaks)
+                .with("factory-rechecks", factory_rechecks_a_moved_base)
                 .with("red-base", gated_by_a_suite_red_at_the_base)
                 .with("strict", gated_by_a_suite_that_takes_no_red_base),
             mode,
@@ -2057,4 +2102,216 @@ fn a_check_that_does_not_take_a_red_base_fails_the_change_and_runs_nothing_at_th
     };
     assert_eq!(why, "exit 101");
     assert_eq!(suite_runs_at(&harness, &red), 0);
+}
+
+fn merges_called(gh: &FakeGh) -> Vec<String> {
+    gh.calls()
+        .into_iter()
+        .filter(|call| call.starts_with("pr merge"))
+        .collect()
+}
+
+fn effects(harness: &Harness, kind: &str) -> i64 {
+    harness
+        .sql()
+        .query_row(
+            "SELECT count(*) FROM effect WHERE kind = ?1",
+            [kind],
+            |row| row.get(0),
+        )
+        .unwrap()
+}
+
+#[test]
+fn a_green_pull_request_whose_base_gained_a_test_the_combination_fails_is_fixed_before_it_merges() {
+    let harness = Harness::new();
+    let gh = FakeGh::new(&harness);
+    let lane = Lane::new(&harness, &gh);
+    expects_check(&harness);
+    let id = add(&harness, "factory-rechecks");
+    harness.plan(SessionPlan::done("hello, world"));
+    let settled = lane.work(Mode::Once);
+    assert!(
+        matches!(settled[0].ended, Err(Stop::Suspended { .. })),
+        "{settled:?}"
+    );
+    let opened = gh.head();
+    support::push_elsewhere(&harness.origin, EXPECTED, "hello");
+    std::fs::write(gh.state.join("checks"), PASSED_TEST).unwrap();
+    harness.plan(SessionPlan::writes(EXPECTED, "hello, world"));
+    harness.clock.advance(EVERY);
+    lane.work(Mode::Once);
+    assert_eq!(merges_called(&gh), Vec::<String>::new());
+    let prompt = prompt_of(starts_of(&harness, "claude").last().unwrap());
+    assert!(prompt.contains("fails the check expects"), "{prompt}");
+    assert!(
+        prompt.contains(r#"expected the greeting "hello", found "hello, world""#),
+        "{prompt}"
+    );
+    let head = gh.head();
+    let checked = gated(&harness, EXPECTS);
+    assert_eq!(checked.len(), 3, "{checked:?}");
+    assert_ne!(checked[1], opened, "the combined head was gated");
+    assert_eq!(checked[2], head);
+    assert_eq!(
+        waits_on(&harness, id),
+        on_pull_request(&harness, id, PR_PROBE, 1, &head)
+    );
+    let settled = lane.work(Mode::UntilEmpty);
+    let Ok(Outcome::Landed(landed)) = &settled.last().unwrap().ended else {
+        panic!("{settled:?}");
+    };
+    assert_eq!(landed.commit(), gh.merge_commit(1));
+    assert_eq!(
+        merges_called(&gh),
+        vec![format!("pr merge 1 --squash --match-head-commit {head}")]
+    );
+    assert_eq!(
+        gated(&harness, EXPECTS),
+        checked,
+        "a head that holds the base is not gated again"
+    );
+    assert_eq!(support::remote_file(&harness, EXPECTED), "hello, world");
+    assert_eq!(support::remote_file(&harness, GREETING), "hello, world");
+    assert_eq!(unit(&harness, id).state, State::Done);
+}
+
+#[test]
+fn a_green_pull_request_whose_base_moved_merges_once_github_checks_the_combined_head() {
+    let harness = Harness::new();
+    let gh = FakeGh::new(&harness);
+    let lane = Lane::new(&harness, &gh);
+    expects_check(&harness);
+    let id = add(&harness, "factory-rechecks");
+    harness.plan(SessionPlan::done("hello, world"));
+    lane.work(Mode::Once);
+    let opened = gh.head();
+    gh.checks_on_head(1, PASSED_TEST);
+    support::push_elsewhere(&harness.origin, "other.txt", "from main");
+    harness.clock.advance(EVERY);
+    lane.work(Mode::Once);
+    let combined = gh.head();
+    assert_ne!(combined, opened);
+    assert_eq!(
+        support::git(
+            &harness.origin,
+            &["merge-base", "--is-ancestor", "main", &combined]
+        ),
+        ""
+    );
+    assert_eq!(merges_called(&gh), Vec::<String>::new());
+    assert_eq!(gated(&harness, EXPECTS).last(), Some(&combined));
+    assert_eq!(
+        waits_on(&harness, id),
+        on_pull_request(&harness, id, PR_PROBE, 1, &combined)
+    );
+    gh.checks_on_head(1, PASSED_TEST);
+    harness.clock.advance(EVERY);
+    let settled = lane.work(Mode::UntilEmpty);
+    let Ok(Outcome::Landed(_)) = &settled.last().unwrap().ended else {
+        panic!("{settled:?}");
+    };
+    assert_eq!(
+        merges_called(&gh),
+        vec![format!(
+            "pr merge 1 --squash --match-head-commit {combined}"
+        )]
+    );
+    assert_eq!(support::remote_file(&harness, "other.txt"), "from main");
+    assert_eq!(starts_of(&harness, "claude").len(), 1);
+    assert_eq!(unit(&harness, id).state, State::Done);
+}
+
+#[test]
+fn a_base_that_keeps_moving_under_a_green_pull_request_stops_the_unit_saying_so() {
+    let harness = Harness::new();
+    let gh = FakeGh::new(&harness);
+    let lane = Lane::new(&harness, &gh);
+    let origin = harness.origin.clone();
+    let moves = AtomicU32::new(0);
+    harness.check_does(EXPECTS, move |spec| {
+        let moved = moves.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        support::push_elsewhere(&origin, "moving.txt", &moved.to_string());
+        std::fs::write(&spec.output, "ok\n").unwrap();
+        vec![support::exited(0)]
+    });
+    std::fs::write(gh.state.join("checks"), PASSED_TEST).unwrap();
+    let id = add(&harness, "factory-rechecks");
+    harness.plan(SessionPlan::done("hello, world"));
+    let settled = lane.work(Mode::UntilEmpty);
+    let Ok(Outcome::Cant { why }) = &settled.last().unwrap().ended else {
+        panic!("{settled:?}");
+    };
+    assert_eq!(
+        why,
+        &lane::base_kept_moving("https://github.test/o/r/pull/1", "main", RECHECKS)
+    );
+    assert_eq!(merges_called(&gh), Vec::<String>::new());
+    assert_eq!(starts_of(&harness, "claude").len(), 1);
+    assert_eq!(unit(&harness, id).state, State::Stuck);
+}
+
+#[test]
+fn killed_between_any_two_steps_a_recheck_of_a_moved_base_pushes_and_merges_once() {
+    quiet_crashes();
+    let mut at = 0;
+    loop {
+        let harness = Harness::new();
+        let gh = FakeGh::new(&harness);
+        let lane = Lane::new(&harness, &gh);
+        let origin = harness.origin.clone();
+        let moved = std::sync::Mutex::new(false);
+        harness.check_does(EXPECTS, move |spec| {
+            let mut moved = moved.lock().unwrap();
+            if !*moved {
+                support::push_elsewhere(&origin, "other.txt", "from main");
+                *moved = true;
+            }
+            std::fs::write(&spec.output, "ok\n").unwrap();
+            vec![support::exited(0)]
+        });
+        let id = add(&harness, "factory-rechecks");
+        harness.plan(SessionPlan::done("hello, world"));
+        std::fs::write(gh.state.join("checks"), PASSED_TEST).unwrap();
+        let clock = PanicAt {
+            inner: harness.clock.clone(),
+            calls: AtomicU32::new(0),
+            at: Some(at),
+        };
+        let crashed = catch_unwind(AssertUnwindSafe(|| {
+            lane.work_with(Mode::UntilEmpty, &clock, &|_| Between::NothingDue)
+        }))
+        .is_err();
+        if crashed {
+            lane.work(Mode::UntilEmpty);
+        }
+        let unit = unit(&harness, id);
+        assert_eq!(
+            (unit.state, unit.attempt),
+            (State::Done, 1),
+            "killed at clock call {at}"
+        );
+        assert_eq!(gh.pull_requests(), 1, "killed at clock call {at}");
+        assert_eq!(
+            effects(&harness, "pull_request_push"),
+            1,
+            "killed at clock call {at}"
+        );
+        assert_eq!(
+            effects(&harness, lane::BASE_SYNC_STEP),
+            2,
+            "killed at clock call {at}"
+        );
+        assert_eq!(
+            support::git(&harness.origin, &["rev-list", "--count", "main"]),
+            "3",
+            "killed at clock call {at}: {:?}",
+            gh.calls()
+        );
+        if !crashed {
+            break;
+        }
+        at += 1;
+    }
+    assert!(at > 10, "{at}");
 }
