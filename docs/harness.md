@@ -91,7 +91,7 @@ An owner's session should get what a lane's does. Today it does not, in these wa
 - **No waits.** A lane's session can submit `waits` on a job and be continued when it ends. An owner's jobs stop at its submit or its end. A server that replaces one for the same session reaches them, but a `claude -p` inside a thread does not, and neither does a server for a session with no id.
 - **No limits or pauses.** A lane's session has a time limit, is stopped after long silence, and is held back when the plan's usage runs low. An owner's has none of these.
 
-By design, not a shortfall: an owner's session has no `ask_owner` (the owner is there), works in its own checkout instead of a lane's work tree, and keeps its own permissions and other MCP servers.
+By design, not a shortfall: an owner's session has no `ask_owner` (the owner is there) and keeps its own permissions and other MCP servers. A unit it takes is worked in that unit's own work tree under the state directory, as a lane's would be; wf never switches, commits in or cleans the session's own checkout, and refuses the take while that checkout is on the unit's branch.
 
 ## Overseeing a factory from a chat thread
 

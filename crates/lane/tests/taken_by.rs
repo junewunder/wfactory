@@ -4,7 +4,7 @@ mod support;
 
 use lane::{Clock, Handing, Outcome, Settle, Submitted};
 use machines::unit::State;
-use support::{Answer, Harness, SESSION_BRANCH, fix_and_hand_off, git, ref_of};
+use support::{Answer, Checkout, Harness, fix_and_hand_off, git, ref_of};
 use tracker::Tracker;
 
 fn add(harness: &Harness) -> tracker::UnitId {
@@ -19,11 +19,12 @@ fn add(harness: &Harness) -> tracker::UnitId {
 }
 
 #[test]
-fn the_owners_session_works_in_its_own_checkout_and_the_gate_judges_its_commit() {
+fn the_owners_session_works_in_the_units_own_tree_and_the_gate_judges_its_commit() {
     let harness = Harness::new();
     let id = add(&harness);
     let claim = harness.take(id);
     let taken = harness.owners_session();
+    let before = Checkout::dirtied(&taken.checkout);
     harness.session_answers(
         &taken,
         vec![
@@ -39,17 +40,20 @@ fn the_owners_session_works_in_its_own_checkout_and_the_gate_judges_its_commit()
         panic!("{settled:?}");
     };
     assert!(matches!(settled.settle, Settle::HandedOff { .. }));
-    let session_head = git(&taken.checkout, &["rev-parse", "HEAD"]);
+    let session_head = ref_of(&harness, &format!("refs/heads/{}", harness.branch(1))).unwrap();
     assert_eq!(handed.commit(), session_head);
     assert_eq!(
         ref_of(&harness, &lane::candidate_ref(id, 1)).as_deref(),
         Some(session_head.as_str())
     );
     assert_eq!(
-        git(&taken.checkout, &["rev-parse", "--abbrev-ref", "HEAD"]),
-        SESSION_BRANCH
+        git(
+            &harness.root,
+            &["show", &format!("{session_head}:greeting.txt")]
+        ),
+        "hello, world"
     );
-    assert!(ref_of(&harness, &format!("refs/heads/{}", harness.branch(1))).is_none());
+    before.unchanged();
     assert!(!lane::work_tree(&harness.state_dir, id, 1).exists());
     assert_eq!(
         harness
@@ -86,7 +90,7 @@ fn a_session_that_cannot_do_the_unit_leaves_its_tree_alone() {
     let id = add(&harness);
     let claim = harness.take(id);
     let taken = harness.owners_session();
-    std::fs::write(taken.checkout.join("scratch.txt"), "the owner's own").unwrap();
+    let before = Checkout::dirtied(&taken.checkout);
     harness.session_answers(&taken, vec![Answer::Says(Submitted::Cant)]);
     let mut store = harness.store();
     let mut setup = harness.setup(&mut store, &harness.worker);
@@ -97,14 +101,88 @@ fn a_session_that_cannot_do_the_unit_leaves_its_tree_alone() {
         "{settled:?}"
     );
     assert_eq!(harness.unit(&claim).state, State::Stuck);
-    assert_eq!(
-        std::fs::read_to_string(taken.checkout.join("scratch.txt")).unwrap(),
-        "the owner's own"
+    before.unchanged();
+}
+
+fn hands_back_after_its_session(
+    cx: &mut lane::Cx<'_>,
+    unit: &tracker::Unit,
+) -> Result<Outcome, lane::Stop> {
+    let workspace = cx.workspace()?;
+    let said = cx.session(&workspace, &support::ask(&unit.body))?;
+    Ok(Outcome::HandedBack {
+        why: format!("{said:?}"),
+    })
+}
+
+#[test]
+fn a_take_resumed_after_the_server_restarted_keeps_the_saved_work_and_never_touches_the_owners_checkout()
+ {
+    let harness = Harness::new();
+    let id = add(&harness);
+    let claim = harness.take(id);
+    let taken = harness.owners_session();
+    let before = Checkout::dirtied(&taken.checkout);
+    let tree = lane::work_tree(&harness.state_dir, id, 1);
+    {
+        let mut store = harness.store();
+        let mut setup = harness.setup(&mut store, &harness.worker);
+        setup.taken_by = Some(taken.clone());
+        let mut cx = lane::Cx::new(&mut setup, &claim);
+        let workspace = cx.workspace().unwrap();
+        assert_eq!(workspace.path, tree);
+    }
+    std::fs::write(tree.join(support::GREETING), "hello, world").unwrap();
+    git(
+        &tree,
+        &["commit", "-q", "-a", "-m", "saved before the restart"],
     );
-    assert_eq!(
-        git(&taken.checkout, &["status", "--porcelain"]),
-        "?? scratch.txt"
+    let saved = git(&tree, &["rev-parse", "HEAD"]);
+    before.unchanged();
+    let taken = lane::TakenBy {
+        handover: std::sync::Arc::new(lane::Handover::new()),
+        ..taken
+    };
+    harness.session_answers(&taken, vec![Answer::Says(Submitted::Done)]);
+    let mut store = harness.store();
+    let mut setup = harness.setup(&mut store, &harness.worker);
+    setup.taken_by = Some(taken.clone());
+    let settled = lane::run(&mut setup, fix_and_hand_off, &claim);
+    let Ok(Outcome::HandedOff(handed)) = &settled.ended else {
+        panic!("{settled:?}");
+    };
+    assert_eq!(handed.commit(), saved);
+    before.unchanged();
+}
+
+#[test]
+fn a_take_refuses_when_the_owners_checkout_is_on_the_units_branch_and_leaves_it_and_the_claim_be() {
+    let harness = Harness::new();
+    let id = add(&harness);
+    let claim = harness.take(id);
+    let taken = harness.owners_session();
+    git(
+        &harness.root,
+        &["branch", &harness.branch(1), "origin/main"],
     );
+    git(&taken.checkout, &["switch", "-q", &harness.branch(1)]);
+    let before = Checkout::dirtied(&taken.checkout);
+    harness.session_answers(&taken, vec![Answer::Says(Submitted::Done)]);
+    let mut store = harness.store();
+    let mut setup = harness.setup(&mut store, &harness.worker);
+    setup.taken_by = Some(taken.clone());
+    let settled = lane::run(&mut setup, hands_back_after_its_session, &claim);
+    drop(setup);
+    drop(store);
+    let refused = format!("{settled:?}");
+    assert!(
+        refused.contains("which wf never switches it off") && refused.contains("switch --detach"),
+        "{refused}"
+    );
+    before.unchanged();
+    let unit = harness.unit(&claim);
+    assert_ne!(unit.state, State::Claimed, "{unit:?}");
+    assert_eq!(unit.holder, None, "{unit:?}");
 }
 
 fn ended(handover: &lane::Handover, how: &str) {
