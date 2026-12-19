@@ -827,6 +827,7 @@ fn lands_by_pull_request(cx: &mut Cx<'_>, unit: &Unit) -> Result<Outcome, Stop> 
                 fix: ask("Fix what the pull request needs."),
                 gate: greeting_checks(),
                 rounds: 3,
+                conflict_rounds: lane::CONFLICT_ROUNDS,
             },
         ),
         Err(outcome) => Ok(outcome),

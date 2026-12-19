@@ -110,6 +110,7 @@ fn pull_request(title: String, report: String, issue: &Gathered) -> PullRequest 
         ),
         gate: vec![Check::Run(check())],
         rounds: 3,
+        conflict_rounds: wf::CONFLICT_ROUNDS,
     }
 }
 
