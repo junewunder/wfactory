@@ -10,6 +10,7 @@ mod claude;
 mod clock;
 mod codex;
 mod command;
+mod divergence;
 mod draft_close;
 mod entries;
 mod error;
@@ -341,10 +342,13 @@ pub enum Stop {
     #[error("the claim on this unit was lost")]
     ClaimLost,
     #[error(
-        "step {seq} diverged from the journal: the journal has {journal}, the program asked for {program}{hint}"
+        "step {seq} of unit {unit} attempt {attempt}, journaled as effect {effect}, diverged from the journal: the journal has {journal}, the program asked for {program}{hint}"
     )]
     Diverged {
         seq: u32,
+        unit: UnitId,
+        attempt: u32,
+        effect: i64,
         journal: String,
         program: String,
         hint: String,

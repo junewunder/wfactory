@@ -398,6 +398,7 @@ fn a_program_whose_second_step_differs_from_the_journal_diverges_and_is_escalate
         journal,
         program,
         hint,
+        ..
     }) = &settled.ended
     else {
         panic!("{settled:?}");
@@ -405,11 +406,11 @@ fn a_program_whose_second_step_differs_from_the_journal_diverges_and_is_escalate
     assert_eq!(*seq, 1);
     assert_eq!(hint, "", "a changed prompt is not blamed on may_run");
     assert!(
-        journal.starts_with("session {\"prompt\":\"Make the greeting"),
+        journal.starts_with("session with prompt = \"Make the greeting"),
         "{journal}"
     );
     assert!(
-        program.starts_with("session {\"prompt\":\"Something else"),
+        program.starts_with("session with prompt = \"Something else"),
         "{program}"
     );
     let reason = format!(
