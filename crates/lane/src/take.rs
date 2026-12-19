@@ -158,7 +158,6 @@ pub struct Take<'a> {
     pub(crate) too_long: Vec<String>,
     pub(crate) repo: &'a Repo,
     pub(crate) git_limit: Duration,
-    pub(crate) tree: Option<&'a Path>,
     pub(crate) gh: &'a Gh,
     pub(crate) only_key: Option<&'a str>,
     pub(crate) passed_over: Option<(&'a mut PassedOver, &'a dyn crate::Clock)>,
@@ -250,7 +249,6 @@ impl<'a> Take<'a> {
             },
             gh: self.gh,
             repo: self.repo,
-            tree: self.tree,
             now: self.now,
         }
     }
@@ -269,10 +267,6 @@ impl<'a> Take<'a> {
 
     pub fn checkout(&self) -> &Path {
         &self.repo.root
-    }
-
-    pub fn tree(&self) -> Option<&Path> {
-        self.tree
     }
 
     pub fn gh(&self) -> &Gh {
@@ -306,7 +300,6 @@ pub struct ByKey<'a> {
     pub max_attempts: u32,
     pub repo: &'a Repo,
     pub git_limit: Duration,
-    pub tree: Option<&'a Path>,
     pub gh: &'a Gh,
 }
 
@@ -345,7 +338,6 @@ pub fn take_by_key(
             too_long: Vec::new(),
             repo: by_key.repo,
             git_limit: by_key.git_limit,
-            tree: by_key.tree,
             gh: by_key.gh,
             only_key: Some(by_key.key),
             passed_over: None,

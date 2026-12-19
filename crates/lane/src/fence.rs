@@ -279,13 +279,6 @@ impl<'a> CommitObject<'a> {
     }
 }
 
-fn claimed_in<'a>(line: &'a str, prefix: &str) -> Option<&'a str> {
-    let head = line.get(..prefix.len())?;
-    head.eq_ignore_ascii_case(prefix)
-        .then(|| line.get(prefix.len()..))
-        .flatten()
-}
-
 pub(crate) fn holds_at(
     git: &Git,
     dir: &Path,
@@ -351,7 +344,6 @@ impl Drafts {
             },
             gh: &gh,
             repo: &self.repo,
-            tree: None,
             now,
         };
         match site.close_pull_request(&fence_key(&fence), &fence, why) {
@@ -432,7 +424,6 @@ pub(crate) struct Site<'a> {
     pub(crate) git: Git,
     pub(crate) gh: &'a Gh,
     pub(crate) repo: &'a Repo,
-    pub(crate) tree: Option<&'a Path>,
     pub(crate) now: Timestamp,
 }
 
@@ -490,7 +481,7 @@ fn gh_answer(asked: &str, answer: &str, why: impl ToString) -> Error {
 
 impl Site<'_> {
     fn dir(&self) -> &Path {
-        self.tree.unwrap_or(&self.repo.root)
+        &self.repo.root
     }
 
     fn remote(&self) -> &str {
@@ -559,70 +550,11 @@ impl Site<'_> {
         })
     }
 
-    pub(crate) fn same_objects_as_the_factory(&self) -> Result<(), Error> {
-        let Some(tree) = self.tree else {
-            return Ok(());
-        };
-        let objects = |dir: &Path| -> Result<String, Error> {
-            let common = self.git.run(
-                dir,
-                &["rev-parse", "--path-format=absolute", "--git-common-dir"],
-            )?;
-            Ok(std::fs::canonicalize(&common)
-                .map_or(common, |path| path.to_string_lossy().into_owned()))
-        };
-        let (tree_objects, factory_objects) = (objects(tree)?, objects(&self.repo.root)?);
-        if tree_objects != factory_objects {
-            return Err(Error::NotTheFactorysObjects {
-                checkout: tree.to_path_buf(),
-                checkout_objects: tree_objects,
-                factory: self.repo.root.clone(),
-                factory_objects,
-            });
-        }
-        Ok(())
-    }
-
-    pub(crate) fn base(&self, key: &str) -> Result<String, Error> {
+    pub(crate) fn base(&self) -> Result<String, Error> {
         let git = self.git;
         git.run(&self.repo.root, &["fetch", "-q", self.remote()])?;
         let upstream = format!("{}/{}", self.remote(), self.repo.branch);
-        let Some(tree) = self.tree else {
-            return Ok(git.run(&self.repo.root, &["rev-parse", &upstream])?);
-        };
-        let branch = git.run(tree, &["rev-parse", "--abbrev-ref", "HEAD"])?;
-        if branch == self.repo.branch {
-            let ahead = git.run(tree, &["rev-list", "--count", &format!("{upstream}..HEAD")])?;
-            if ahead != "0" {
-                return Err(Error::TreeAheadOfFactory {
-                    tree: tree.to_path_buf(),
-                    branch,
-                    upstream,
-                    ahead,
-                });
-            }
-        }
-        let since = format!("{upstream}..HEAD");
-        let shown = git.run(tree, &["log", "--format=%H%x00%B%x1e", &since])?;
-        let prefix = format!("{CLAIM_TRAILER}: ");
-        for record in shown.split('\u{1e}') {
-            let Some((commit, body)) = record.trim_start().split_once('\0') else {
-                continue;
-            };
-            let other = body
-                .lines()
-                .filter_map(|line| claimed_in(line.trim(), &prefix))
-                .find(|claimed| !claimed.eq_ignore_ascii_case(key));
-            if let Some(other) = other {
-                return Err(Error::TreeHoldsAnotherClaim {
-                    tree: tree.to_path_buf(),
-                    commit: commit.trim().to_owned(),
-                    other: other.to_owned(),
-                    upstream,
-                });
-            }
-        }
-        Ok(git.head(tree)?)
+        Ok(git.run(&self.repo.root, &["rev-parse", &upstream])?)
     }
 
     pub(crate) fn claim_commit(
@@ -969,56 +901,6 @@ impl Site<'_> {
         }))
     }
 
-    pub(crate) fn tree_under(&self, branch: &str, tip: &str) -> Result<(), Error> {
-        let Some(tree) = self.tree else {
-            return Ok(());
-        };
-        let head = self.git.head(tree)?;
-        if head != tip && !is_ancestor(&self.git, tree, &head, tip)? {
-            return Err(Error::TreeNotUnderFence {
-                tree: tree.to_path_buf(),
-                branch: branch.to_owned(),
-                head,
-                tip: tip.to_owned(),
-            });
-        }
-        Ok(())
-    }
-
-    pub(crate) fn switch_tree(&self, fence: &Fence) -> Result<(), Error> {
-        let Some(tree) = self.tree else {
-            return Ok(());
-        };
-        let git = self.git;
-        let branch = &fence.branch;
-        if git.run(tree, &["rev-parse", "--abbrev-ref", "HEAD"])? == *branch {
-            return Ok(());
-        }
-        self.fetch_tip(branch)?;
-        let tip = start_of(&git, tree, self.remote(), fence)?;
-        let head = git.head(tree)?;
-        if head != tip && !is_ancestor(&git, tree, &head, &tip)? {
-            return Err(Error::TreeNotUnderFence {
-                tree: tree.to_path_buf(),
-                branch: branch.clone(),
-                head,
-                tip,
-            });
-        }
-        git.run(tree, &["switch", "-q", "-C", branch, &tip])?;
-        let upstream = format!("{}/{branch}", self.remote());
-        git.run(tree, &["branch", "-q", "--set-upstream-to", &upstream])?;
-        tracing::info!(
-            name: "fence.tree_switched",
-            unit = fence.unit.0,
-            tree = %tree.display(),
-            branch,
-            from = head,
-            "fence.tree_switched"
-        );
-        Ok(())
-    }
-
     fn pull_state(&self, number: u64) -> Result<PullState, Error> {
         let path = format!("repos/{{owner}}/{{repo}}/pulls/{number}");
         let shown = self.gh.run(&self.repo.root, &["api", &path])?;
@@ -1053,7 +935,6 @@ impl Site<'_> {
                     why: draft_closed(&key, recorded, false),
                 });
             }
-            self.switch_tree(&fence)?;
             return Ok(Held::Held);
         }
         let looked = self.look(&fence.repo, fence.issue)?;
@@ -1084,7 +965,6 @@ impl Site<'_> {
             Err(why) => return Ok(Held::Lost { why }),
         };
         Tracker::new(store).fence_opened(unit.id, claim.attempt, &opened)?;
-        self.switch_tree(&fence)?;
         Ok(Held::Held)
     }
 

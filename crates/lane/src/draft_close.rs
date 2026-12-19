@@ -90,11 +90,7 @@ impl DraftClose {
             return Ok(false);
         }
         fence.pull_request = Some(pull);
-        Site {
-            tree: None,
-            ..*site
-        }
-        .close_pull_request(&fence_key(&fence), &fence, &self.note)
+        site.close_pull_request(&fence_key(&fence), &fence, &self.note)
     }
 }
 
@@ -102,7 +98,7 @@ pub(crate) fn tidy(setup: &Setup<'_>, now: Timestamp) -> Result<(), Error> {
     let gh = setup.settings.gh.impatient();
     let site = Site {
         gh: &gh,
-        ..crate::run::fence_site(&setup.settings, &setup.repo, None, now)
+        ..crate::run::fence_site(&setup.settings, &setup.repo, now)
     };
     retry(setup.store, &site, None).map(|_| ())
 }

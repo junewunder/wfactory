@@ -3,7 +3,7 @@ use std::time::Duration;
 
 use jiff::SignedDuration;
 use serde::{Deserialize, Serialize};
-use tracker::{On, PULL_REQUEST_LANDED_STEP, PULL_REQUEST_STEP, Probe, Stands};
+use tracker::{On, PULL_REQUEST_LANDED_STEP, PULL_REQUEST_STEP, Probe, Stands, UnitId};
 
 use crate::check::{Check, Checked, RedAtBase, Verdict};
 use crate::fence::closes_line;
@@ -351,17 +351,25 @@ fn said_of_open(viewed: &Viewed, head: &str, merges: Merges) -> Option<PrSaid> {
     (merges == Merges::Factory && all_passed && mergeable).then_some(PrSaid::ChecksPassed)
 }
 
-pub const PR_ARG_SHAPE: &str =
-    "a pull request probe's argument is <number>@<head commit>, such as 12@0123abc";
+pub const PR_ARG_SHAPE: &str = "a pull request probe's argument is <number>@<head commit>/<asker>, such as 12@0123abc/t7.a2 for unit 7's second attempt, or <number>@<head commit> as written before attempts asked apart";
 
-pub fn pr_arg(number: u64, head: &str) -> String {
-    format!("{number}@{head}")
+pub fn pr_arg(number: u64, head: &str, unit: UnitId, attempt: u32) -> String {
+    format!("{number}@{head}/{}", pr_asker(unit, attempt))
+}
+
+pub fn pr_asker(unit: UnitId, attempt: u32) -> String {
+    format!("t{unit}.a{attempt}")
 }
 
 pub fn parse_pr_arg(arg: &str) -> Result<(u64, &str), String> {
     let (number, head) = arg
         .split_once('@')
         .ok_or_else(|| format!("{arg:?}: {PR_ARG_SHAPE}"))?;
+    let head = match head.split_once('/') {
+        Some((head, asker)) if !asker.is_empty() => head,
+        Some(_) => return Err(format!("{arg:?}: {PR_ARG_SHAPE}")),
+        None => head,
+    };
     let number = number
         .parse()
         .map_err(|_| format!("{arg:?}: {PR_ARG_SHAPE}"))?;
@@ -868,7 +876,7 @@ impl Cx<'_> {
     ) -> Result<PrSaid, Stop> {
         let on = On::Probe {
             name: merges.probe().to_owned(),
-            arg: pr_arg(opened.number, head),
+            arg: pr_arg(opened.number, head, self.unit.id, self.attempt),
         };
         let woke = self.wait_on(Wait::on([on.clone()]))?;
         match woke.of(&on) {
@@ -1602,8 +1610,11 @@ mod tests {
     }
 
     #[test]
-    fn a_probe_argument_is_a_number_and_a_head() {
+    fn a_probe_argument_is_a_number_a_head_and_the_attempt_asking() {
         assert_eq!(parse_pr_arg("12@abc"), Ok((12, "abc")));
+        assert_eq!(parse_pr_arg("12@abc/t7.a2"), Ok((12, "abc")));
+        assert!(parse_pr_arg("12@abc/").is_err());
+        assert!(parse_pr_arg("12@/t7.a2").is_err());
         assert!(parse_pr_arg("12").is_err());
         assert!(parse_pr_arg("x@abc").is_err());
         assert!(parse_pr_arg("12@").is_err());

@@ -169,13 +169,7 @@ impl Machine {
             .find(|unit| unit.key.as_deref() == Some(key(number).as_str()))
     }
 
-    fn take(
-        &self,
-        gh: &Gh,
-        number: u64,
-        now: Timestamp,
-        tree: Option<&Path>,
-    ) -> Result<Option<Claim>, TakeFailed> {
+    fn take(&self, gh: &Gh, number: u64, now: Timestamp) -> Result<Option<Claim>, TakeFailed> {
         let repo = self.repo();
         let key = key(number);
         lane::take_by_key(
@@ -189,7 +183,6 @@ impl Machine {
                 max_attempts: tracker::DEFAULT_MAX_ATTEMPTS,
                 repo: &repo,
                 git_limit: DEFAULT_GIT_LIMIT,
-                tree,
                 gh,
             },
         )
@@ -381,7 +374,7 @@ fn two_machines_taking_one_issue_at_once_leave_exactly_one_holder() {
                     scope.spawn(move || {
                         barrier.wait();
                         machine
-                            .take(&gh, number, now, None)
+                            .take(&gh, number, now)
                             .map_err(|error| error.to_string())
                     })
                 })
@@ -474,7 +467,7 @@ fn an_owners_take_of_an_issue_with_an_open_pull_request_is_refused_naming_it_and
     harness.clock.advance(SignedDuration::from_hours(2));
     let machine = Machine::first(&harness);
     let refused = machine
-        .take(&fake.gh(), 3, harness.clock.now(), None)
+        .take(&fake.gh(), 3, harness.clock.now())
         .unwrap_err()
         .to_string();
     assert!(
@@ -538,7 +531,7 @@ fn a_run_whose_fence_another_machine_took_meanwhile_drops_its_unit_and_does_no_w
     let (claimed, claim) = fenced_claim_without_a_push(&harness, 5);
     let elsewhere = Machine::another(&harness, "second");
     elsewhere
-        .take(&fake.gh(), 5, harness.clock.now(), None)
+        .take(&fake.gh(), 5, harness.clock.now())
         .unwrap()
         .unwrap();
     let machine = Machine::first(&harness);
@@ -626,7 +619,7 @@ fn a_branch_whose_pull_request_was_closed_is_taken_over_by_exactly_one_of_two_ta
     let first_holder = Machine::another(&harness, "first-holder");
     fake.now(harness.clock.now() + SignedDuration::from_secs(20));
     first_holder
-        .take(&gh, 8, harness.clock.now(), None)
+        .take(&gh, 8, harness.clock.now())
         .unwrap()
         .unwrap();
     let old_tip = remote_tip(&harness, &issue_branch(8)).unwrap();
@@ -644,9 +637,7 @@ fn a_branch_whose_pull_request_was_closed_is_taken_over_by_exactly_one_of_two_ta
                 let gh = gh.clone();
                 scope.spawn(move || {
                     barrier.wait();
-                    machine
-                        .take(&gh, 8, now, None)
-                        .map_err(|error| error.to_string())
+                    machine.take(&gh, 8, now).map_err(|error| error.to_string())
                 })
             })
             .collect();
@@ -695,7 +686,7 @@ fn a_young_claim_with_no_pull_request_yet_is_left_alone_and_an_old_one_is_taken_
     harness.clock.advance(SignedDuration::from_mins(3));
     let machine = Machine::first(&harness);
     let refused = machine
-        .take(&fake.gh(), 9, harness.clock.now(), None)
+        .take(&fake.gh(), 9, harness.clock.now())
         .unwrap_err()
         .to_string();
     assert!(refused.contains("has no pull request yet"), "{refused}");
@@ -708,7 +699,7 @@ fn a_young_claim_with_no_pull_request_yet_is_left_alone_and_an_old_one_is_taken_
     harness.clock.advance(YOUNG_CLAIM);
     fake.now(harness.clock.now());
     let claim = machine
-        .take(&fake.gh(), 9, harness.clock.now(), None)
+        .take(&fake.gh(), 9, harness.clock.now())
         .unwrap()
         .unwrap();
     let fence = tracker::fence_of(machine.store().sql().unwrap(), claim.unit.id)
@@ -733,37 +724,75 @@ fn session_tree(harness: &Harness, name: &str, branch: Option<&str>) -> PathBuf 
             &["worktree", "add", "-q", "--detach", path, "origin/main"],
         ),
     };
-    std::fs::write(tree.join("notes.txt"), "work begun before the take\n").unwrap();
-    support::git(&tree, &["add", "notes.txt"]);
-    support::git(&tree, &["commit", "-q", "-m", "work begun before the take"]);
     tree
 }
 
-fn owners_take_keeps_earlier_work_under_the_claim(branch: Option<&str>, number: u64) {
+fn owners_session(tree: &Path) -> lane::TakenBy {
+    lane::TakenBy {
+        holder: String::from("owner-session"),
+        checkout: tree.to_path_buf(),
+        ids: lane::SessionIds {
+            session: Some(String::from("claude-test")),
+            thread: Some(String::from("test")),
+            t3_home: None,
+        },
+        handover: Arc::new(lane::Handover::new()),
+    }
+}
+
+fn writes_in_its_workspace(cx: &mut Cx<'_>, _unit: &Unit) -> Result<Outcome, Stop> {
+    let workspace = cx.workspace()?;
+    std::fs::write(workspace.path.join(GREETING), "hello, world").unwrap();
+    support::git(
+        &workspace.path,
+        &["commit", "-q", "-a", "-m", "the unit's work"],
+    );
+    Ok(Outcome::HandedBack {
+        why: format!("worked in {}", workspace.path.display()),
+    })
+}
+
+fn owners_take_leaves_its_checkout_unchanged(branch: Option<&str>, number: u64) {
     let harness = Harness::new();
     let fake = FakeGh::new(&harness);
     let tree = session_tree(&harness, "session", branch);
-    let earlier = support::git(&tree, &["rev-parse", "HEAD"]);
+    let before = support::Checkout::dirtied(&tree);
     let machine = Machine::first(&harness);
     let claim = machine
-        .take(&fake.gh(), number, harness.clock.now(), Some(&tree))
+        .take(&fake.gh(), number, harness.clock.now())
         .unwrap()
         .unwrap();
+    before.unchanged();
     let fence = tracker::fence_of(machine.store().sql().unwrap(), claim.unit.id)
         .unwrap()
         .unwrap();
     let issue_branch = issue_branch(number);
     assert_eq!(
-        support::git(&tree, &["rev-parse", "--abbrev-ref", "HEAD"]),
-        issue_branch
+        remote_tip(&harness, &issue_branch),
+        Some(fence.claim.clone())
     );
-    assert_eq!(support::git(&tree, &["rev-parse", "HEAD"]), fence.claim);
-    assert_eq!(support::git(&tree, &["rev-parse", "HEAD^"]), earlier);
+    let mut store = machine.store();
+    let mut setup = harness.setup(&mut store, &harness.worker);
+    setup.settings.gh = fake.gh();
+    setup.taken_by = Some(owners_session(&tree));
+    let settled = lane::run(&mut setup, writes_in_its_workspace, &claim);
+    drop(setup);
+    drop(store);
+    let own_tree = lane::work_tree(&harness.state_dir, claim.unit.id, claim.attempt);
+    assert!(
+        matches!(&settled.ended, Ok(Outcome::HandedBack { why }) if *why == format!("worked in {}", own_tree.display())),
+        "{settled:?}"
+    );
+    before.unchanged();
+    let work = support::git(&harness.root, &["rev-parse", &issue_branch]);
     assert_eq!(
-        support::git(&tree, &["rev-parse", "--abbrev-ref", "@{upstream}"]),
-        format!("origin/{issue_branch}")
+        support::git(&harness.root, &["rev-parse", &format!("{work}^")]),
+        fence.claim
     );
-    assert_eq!(remote_tip(&harness, &issue_branch), Some(fence.claim));
+    assert_eq!(
+        support::git(&harness.root, &["show", &format!("{work}:{GREETING}")]),
+        "hello, world"
+    );
     if let Some(branch) = branch {
         assert_eq!(
             remote_tip(&harness, branch),
@@ -774,13 +803,15 @@ fn owners_take_keeps_earlier_work_under_the_claim(branch: Option<&str>, number: 
 }
 
 #[test]
-fn an_owners_session_in_a_detached_tree_is_switched_onto_the_fence_with_its_commit_kept() {
-    owners_take_keeps_earlier_work_under_the_claim(None, 10);
+fn an_owners_take_from_a_detached_checkout_works_in_the_units_own_tree_and_leaves_the_checkout_be()
+{
+    owners_take_leaves_its_checkout_unchanged(None, 10);
 }
 
 #[test]
-fn an_owners_session_on_a_branch_never_pushed_is_switched_onto_the_fence_with_its_commit_kept() {
-    owners_take_keeps_earlier_work_under_the_claim(Some("t3/thread"), 11);
+fn an_owners_take_from_a_checkout_on_its_own_branch_works_in_the_units_own_tree_and_leaves_the_checkout_be()
+ {
+    owners_take_leaves_its_checkout_unchanged(Some("t3/thread"), 11);
 }
 
 fn lands_by_pull_request(cx: &mut Cx<'_>, unit: &Unit) -> Result<Outcome, Stop> {
@@ -901,7 +932,7 @@ fn an_issue_closed_since_it_was_listed_is_not_taken() {
     std::fs::write(fake.state.join("closed_issues"), "14\n").unwrap();
     let machine = Machine::first(&harness);
     let refused = machine
-        .take(&fake.gh(), 14, harness.clock.now(), None)
+        .take(&fake.gh(), 14, harness.clock.now())
         .unwrap_err()
         .to_string();
     assert!(refused.contains("is closed"), "{refused}");
@@ -943,52 +974,28 @@ fn names_its_branch(cx: &mut Cx<'_>, _unit: &Unit) -> Result<Outcome, Stop> {
 }
 
 #[test]
-fn an_owners_session_lets_go_of_the_branch_and_a_lane_works_on_the_same_name() {
+fn an_owners_session_hands_back_and_a_lane_works_the_unit_on_the_same_branch() {
     let harness = Harness::new();
     let fake = FakeGh::new(&harness);
     let tree = session_tree(&harness, "session", Some("t3/thread"));
+    let before = support::Checkout::dirtied(&tree);
     let machine = Machine::first(&harness);
     let claim = machine
-        .take(&fake.gh(), 15, harness.clock.now(), Some(&tree))
+        .take(&fake.gh(), 15, harness.clock.now())
         .unwrap()
         .unwrap();
     let branch = issue_branch(15);
-    assert_eq!(
-        support::git(&tree, &["rev-parse", "--abbrev-ref", "HEAD"]),
-        branch
-    );
-    let head = support::git(&tree, &["rev-parse", "HEAD"]);
-    let taken = lane::TakenBy {
-        holder: String::from("owner-session"),
-        checkout: tree.clone(),
-        ids: lane::SessionIds {
-            session: Some(String::from("claude-test")),
-            thread: Some(String::from("test")),
-            t3_home: None,
-        },
-        handover: Arc::new(lane::Handover::new()),
-    };
     let mut store = machine.store();
     let mut setup = harness.setup(&mut store, &harness.worker);
     setup.settings.gh = fake.gh();
-    setup.taken_by = Some(taken);
+    setup.taken_by = Some(owners_session(&tree));
     let settled = lane::run(&mut setup, looks_then_hands_back, &claim);
     assert!(
         matches!(settled.ended, Ok(Outcome::HandedBack { .. })),
         "{settled:?}"
     );
     drop(store);
-    assert_eq!(
-        support::git(&tree, &["rev-parse", "--abbrev-ref", "HEAD"]),
-        "HEAD",
-        "the owner's tree came off the branch"
-    );
-    assert_eq!(support::git(&tree, &["rev-parse", "HEAD"]), head);
-    assert_eq!(support::git(&tree, &["status", "--porcelain"]), "");
-    assert_eq!(
-        std::fs::read_to_string(tree.join("notes.txt")).unwrap(),
-        "work begun before the take\n"
-    );
+    before.unchanged();
     let settled = machine.work(
         &harness,
         &fake.gh(),
@@ -1005,15 +1012,7 @@ fn an_owners_session_lets_go_of_the_branch_and_a_lane_works_on_the_same_name() {
         matches!(&worked[0].ended, Ok(Outcome::Finished { note }) if *note == format!("worked on {branch}")),
         "{settled:?}"
     );
-    assert_eq!(
-        support::git(&tree, &["rev-parse", "--abbrev-ref", "HEAD"]),
-        "HEAD"
-    );
-    assert_eq!(support::git(&tree, &["rev-parse", "HEAD"]), head);
-    assert_eq!(
-        std::fs::read_to_string(tree.join("notes.txt")).unwrap(),
-        "work begun before the take\n"
-    );
+    before.unchanged();
     assert_eq!(fake.on_branch(&branch).len(), 1);
 }
 
@@ -1024,9 +1023,17 @@ fn a_lane_takes_the_branch_off_a_tree_it_does_not_own_and_leaves_the_tree_be() {
     let tree = session_tree(&harness, "session", None);
     let machine = Machine::first(&harness);
     let claim = machine
-        .take(&fake.gh(), 16, harness.clock.now(), Some(&tree))
+        .take(&fake.gh(), 16, harness.clock.now())
         .unwrap()
         .unwrap();
+    let fence = tracker::fence_of(machine.store().sql().unwrap(), claim.unit.id)
+        .unwrap()
+        .unwrap();
+    support::git(
+        &tree,
+        &["switch", "-q", "-C", &issue_branch(16), &fence.claim],
+    );
+    std::fs::write(tree.join(UNTRACKED_NOTE), "the owner's own\n").unwrap();
     let head = support::git(&tree, &["rev-parse", "HEAD"]);
     Tracker::new(&mut machine.store())
         .release(
@@ -1058,9 +1065,46 @@ fn a_lane_takes_the_branch_off_a_tree_it_does_not_own_and_leaves_the_tree_be() {
     );
     assert_eq!(support::git(&tree, &["rev-parse", "HEAD"]), head);
     assert_eq!(
-        std::fs::read_to_string(tree.join("notes.txt")).unwrap(),
-        "work begun before the take\n"
+        std::fs::read_to_string(tree.join(UNTRACKED_NOTE)).unwrap(),
+        "the owner's own\n"
     );
+}
+
+const UNTRACKED_NOTE: &str = "owners-note.txt";
+
+#[test]
+fn an_owners_take_refuses_when_its_checkout_holds_the_units_branch_and_switches_nothing() {
+    let harness = Harness::new();
+    let fake = FakeGh::new(&harness);
+    let tree = session_tree(&harness, "session", None);
+    let machine = Machine::first(&harness);
+    let claim = machine
+        .take(&fake.gh(), 17, harness.clock.now())
+        .unwrap()
+        .unwrap();
+    let fence = tracker::fence_of(machine.store().sql().unwrap(), claim.unit.id)
+        .unwrap()
+        .unwrap();
+    support::git(
+        &tree,
+        &["switch", "-q", "-C", &issue_branch(17), &fence.claim],
+    );
+    let before = support::Checkout::dirtied(&tree);
+    let mut store = machine.store();
+    let mut setup = harness.setup(&mut store, &harness.worker);
+    setup.settings.gh = fake.gh();
+    setup.taken_by = Some(owners_session(&tree));
+    let settled = lane::run(&mut setup, writes_in_its_workspace, &claim);
+    drop(setup);
+    drop(store);
+    let refused = format!("{settled:?}");
+    assert!(
+        refused.contains("which wf never switches it off"),
+        "{refused}"
+    );
+    before.unchanged();
+    let unit = machine.unit_under(17).unwrap();
+    assert_eq!(unit.holder, None, "{unit:?}");
 }
 
 thread_local! {
@@ -1121,10 +1165,7 @@ fn closed_and_taken_over_during_the_run(
             state_dir,
             db,
         };
-        elsewhere
-            .take(&gh, number, clock.now(), None)
-            .unwrap()
-            .unwrap();
+        elsewhere.take(&gh, number, clock.now()).unwrap().unwrap();
     });
     fake.now(harness.clock.now() + SignedDuration::from_secs(20));
     let settled = machine.work(
@@ -1213,7 +1254,7 @@ fn a_holder_whose_claim_another_claim_sits_on_has_lost_the_branch() {
     let fake = FakeGh::new(&harness);
     let machine = Machine::first(&harness);
     let claim = machine
-        .take(&fake.gh(), 19, harness.clock.now(), None)
+        .take(&fake.gh(), 19, harness.clock.now())
         .unwrap()
         .unwrap();
     let branch = issue_branch(19);
@@ -1274,7 +1315,7 @@ fn a_resume_by_ancestry_racing_a_takeover_ends_with_exactly_one_holder() {
             let theirs = scope.spawn(|| {
                 barrier.wait();
                 elsewhere
-                    .take(&fake.gh(), number, now, None)
+                    .take(&fake.gh(), number, now)
                     .map_err(|error| error.to_string())
             });
             (ours.join().unwrap(), theirs.join().unwrap())
@@ -1435,7 +1476,7 @@ fn a_unit_from_before_fences_takes_its_own_open_pull_request_again_under_a_new_c
     ]);
     let machine = Machine::first(&harness);
     let claim = machine
-        .take(&fake.gh(), 20, harness.clock.now(), None)
+        .take(&fake.gh(), 20, harness.clock.now())
         .unwrap()
         .unwrap();
     assert_eq!(claim.unit.id, handed.unit.id, "no second unit is made");
@@ -1488,7 +1529,7 @@ fn a_unit_from_before_fences_whose_branch_holds_another_pull_request_is_kept_and
     ]);
     let machine = Machine::first(&harness);
     let refused = machine
-        .take(&fake.gh(), 21, harness.clock.now(), None)
+        .take(&fake.gh(), 21, harness.clock.now())
         .unwrap_err()
         .to_string();
     assert!(refused.contains("not this unit's"), "{refused}");
@@ -1522,7 +1563,7 @@ fn a_fenced_units_local_work_not_on_its_new_start_is_kept_on_the_branch() {
     support::git(&harness.root, &["branch", &branch, &local]);
     let machine = Machine::first(&harness);
     let claim = machine
-        .take(&fake.gh(), 23, harness.clock.now(), None)
+        .take(&fake.gh(), 23, harness.clock.now())
         .unwrap()
         .unwrap();
     let settled = run_as(&machine, &harness, &fake, &claim);
@@ -1567,7 +1608,7 @@ fn a_unit_from_before_fences_that_starts_from_a_commit_is_claimed_on_top_of_it()
     };
     let machine = Machine::first(&harness);
     let claim = machine
-        .take(&fake.gh(), 24, harness.clock.now(), None)
+        .take(&fake.gh(), 24, harness.clock.now())
         .unwrap()
         .unwrap();
     assert_eq!(claim.unit.id, id);
@@ -1589,31 +1630,6 @@ fn a_unit_from_before_fences_that_starts_from_a_commit_is_claimed_on_top_of_it()
         from,
         "the claim's parent is the commit the unit starts from"
     );
-}
-
-#[test]
-fn a_second_take_in_a_tree_still_holding_another_units_claim_is_refused() {
-    let harness = Harness::new();
-    let fake = FakeGh::new(&harness);
-    let tree = session_tree(&harness, "session", None);
-    let machine = Machine::first(&harness);
-    machine
-        .take(&fake.gh(), 30, harness.clock.now(), Some(&tree))
-        .unwrap()
-        .unwrap();
-    support::git(&tree, &["switch", "-q", "--detach"]);
-    let refused = machine
-        .take(&fake.gh(), 31, harness.clock.now(), Some(&tree))
-        .unwrap_err()
-        .to_string();
-    assert!(refused.contains(&key(30)), "{refused}");
-    assert!(refused.contains("switch --detach origin/main"), "{refused}");
-    assert!(machine.unit_under(31).is_none());
-    support::git(&tree, &["switch", "-q", "--detach", "origin/main"]);
-    machine
-        .take(&fake.gh(), 31, harness.clock.now(), Some(&tree))
-        .unwrap()
-        .unwrap();
 }
 
 #[test]
@@ -1663,7 +1679,7 @@ fn setting_aside_a_unit_whose_draft_was_closed_logs_the_pull_request_it_forgets(
     let fake = FakeGh::new(&harness);
     let machine = Machine::first(&harness);
     let claim = machine
-        .take(&fake.gh(), 33, harness.clock.now(), None)
+        .take(&fake.gh(), 33, harness.clock.now())
         .unwrap()
         .unwrap();
     fake.run(&["pr", "close", "1"]);
@@ -1682,56 +1698,6 @@ fn setting_aside_a_unit_whose_draft_was_closed_logs_the_pull_request_it_forgets(
 }
 
 #[test]
-fn an_owners_tree_ahead_of_the_factory_branch_is_refused_with_the_fix() {
-    let harness = Harness::new();
-    let fake = FakeGh::new(&harness);
-    std::fs::write(harness.root.join("ahead.txt"), "not pushed\n").unwrap();
-    support::git(&harness.root, &["add", "ahead.txt"]);
-    support::git(&harness.root, &["commit", "-q", "-m", "not pushed"]);
-    let machine = Machine::first(&harness);
-    let refused = machine
-        .take(&fake.gh(), 34, harness.clock.now(), Some(&harness.root))
-        .unwrap_err()
-        .to_string();
-    assert!(refused.contains("1 commits ahead"), "{refused}");
-    assert!(
-        refused.contains(
-            "Push or move them first, or take the issue from a worktree on a branch of its own"
-        ),
-        "{refused}"
-    );
-}
-
-#[test]
-fn an_owners_tree_not_under_the_units_branch_is_refused_with_the_fix() {
-    let harness = Harness::new();
-    let fake = FakeGh::new(&harness);
-    let machine = Machine::first(&harness);
-    let claim = machine
-        .take(&fake.gh(), 35, harness.clock.now(), None)
-        .unwrap()
-        .unwrap();
-    Tracker::new(&mut machine.store())
-        .release(
-            claim.unit.id,
-            claim.attempt,
-            "handed back",
-            harness.clock.now(),
-        )
-        .unwrap();
-    let tree = session_tree(&harness, "session", None);
-    let refused = machine
-        .take(&fake.gh(), 35, harness.clock.now(), Some(&tree))
-        .unwrap_err()
-        .to_string();
-    assert!(refused.contains("cannot be switched onto"), "{refused}");
-    assert!(
-        refused.contains("move them onto it, then take the unit again"),
-        "{refused}"
-    );
-}
-
-#[test]
 fn a_remote_that_refuses_every_push_of_the_claim_is_named_in_the_error() {
     let harness = Harness::new();
     let fake = FakeGh::new(&harness);
@@ -1743,7 +1709,7 @@ fn a_remote_that_refuses_every_push_of_the_claim_is_named_in_the_error() {
     .unwrap();
     let machine = Machine::first(&harness);
     let refused = machine
-        .take(&fake.gh(), 36, harness.clock.now(), None)
+        .take(&fake.gh(), 36, harness.clock.now())
         .unwrap_err()
         .to_string();
     assert!(refused.contains("moved 3 times"), "{refused}");
@@ -1819,7 +1785,7 @@ fn a_unit_set_aside_because_its_issue_closed_closes_its_draft() {
     let fake = FakeGh::new(&harness);
     let machine = Machine::first(&harness);
     let claim = machine
-        .take(&fake.gh(), 50, harness.clock.now(), None)
+        .take(&fake.gh(), 50, harness.clock.now())
         .unwrap()
         .unwrap();
     assert_eq!(fake.pr_file(1, "state"), "OPEN");
@@ -1847,7 +1813,7 @@ fn an_owner_dropping_a_unit_closes_its_draft() {
     let fake = FakeGh::new(&harness);
     let machine = Machine::first(&harness);
     let claim = machine
-        .take(&fake.gh(), 51, harness.clock.now(), None)
+        .take(&fake.gh(), 51, harness.clock.now())
         .unwrap()
         .unwrap();
     Tracker::new(&mut machine.store())
@@ -1982,7 +1948,7 @@ fn a_queued_unit_with_no_fence_whose_branch_is_held_elsewhere_is_not_run() {
     let handed = unfenced_unit_handed_back(&harness, 56);
     let elsewhere = Machine::another(&harness, "elsewhere");
     elsewhere
-        .take(&fake.gh(), 56, harness.clock.now(), None)
+        .take(&fake.gh(), 56, harness.clock.now())
         .unwrap()
         .unwrap();
     let machine = Machine::first(&harness);
@@ -2157,7 +2123,7 @@ fn local_work_that_conflicts_with_the_claims_branch_is_kept_in_history_only() {
     fake.now(harness.clock.now());
     let machine = Machine::first(&harness);
     let claim = machine
-        .take(&fake.gh(), 59, harness.clock.now(), None)
+        .take(&fake.gh(), 59, harness.clock.now())
         .unwrap()
         .unwrap();
     let (settled, capture) = support::captured(|| run_as(&machine, &harness, &fake, &claim));
@@ -2204,7 +2170,7 @@ fn a_fenced_unit_whose_kept_work_conflicted_lands_by_a_push_on_the_first_round()
     fake.now(harness.clock.now());
     let machine = Machine::first(&harness);
     let claim = machine
-        .take(&fake.gh(), 81, harness.clock.now(), None)
+        .take(&fake.gh(), 81, harness.clock.now())
         .unwrap()
         .unwrap();
     let mut store = machine.store();
@@ -2271,7 +2237,7 @@ fn a_start_not_on_the_claims_branch_is_merged_into_the_workspace() {
     fake.now(harness.clock.now());
     let machine = Machine::first(&harness);
     let claim = machine
-        .take(&fake.gh(), 60, harness.clock.now(), None)
+        .take(&fake.gh(), 60, harness.clock.now())
         .unwrap()
         .unwrap();
     let fence = tracker::fence_of(machine.store().sql().unwrap(), id)
@@ -2571,7 +2537,7 @@ fn a_fenced_unit_whose_issue_closed_while_it_waited_in_the_queue_is_set_aside_an
     let fake = FakeGh::new(&harness);
     let machine = Machine::first(&harness);
     let claim = machine
-        .take(&fake.gh(), 67, harness.clock.now(), None)
+        .take(&fake.gh(), 67, harness.clock.now())
         .unwrap()
         .unwrap();
     Tracker::new(&mut machine.store())
@@ -2701,7 +2667,6 @@ fn a_take_by_key_lists_afresh_even_when_lanes_share_an_empty_answer() {
             max_attempts: tracker::DEFAULT_MAX_ATTEMPTS,
             repo: &Repo::new(&harness.root),
             git_limit: DEFAULT_GIT_LIMIT,
-            tree: None,
             gh: &gh,
         },
     )
@@ -2724,7 +2689,7 @@ fn holding_a_claim_and_closing_its_draft_read_only_the_pull_request_state_over_r
     let fake = FakeGh::new(&harness);
     let machine = Machine::first(&harness);
     let claim = machine
-        .take(&fake.shared(), 1, harness.clock.now(), None)
+        .take(&fake.shared(), 1, harness.clock.now())
         .unwrap()
         .unwrap();
     let settled = run_as(&machine, &harness, &fake, &claim);
@@ -2937,7 +2902,7 @@ fn lanes_share_the_five_minute_wait_for_a_queued_issue_with_a_draft_on_the_same_
     let fake = FakeGh::new(&harness);
     unfenced_unit_handed_back(&harness, 1);
     Machine::another(&harness, "elsewhere")
-        .take(&fake.gh(), 1, harness.clock.now(), None)
+        .take(&fake.gh(), 1, harness.clock.now())
         .unwrap()
         .unwrap();
     assert!(fake.is_draft(1));
@@ -2967,7 +2932,7 @@ fn lanes_share_the_five_minute_wait_for_a_queued_issue_with_a_draft_on_the_same_
         "sharing a wait must not extend it"
     );
     let refused = here
-        .take(&fake.shared(), 1, harness.clock.now(), None)
+        .take(&fake.shared(), 1, harness.clock.now())
         .unwrap_err();
     assert!(refused.to_string().contains("not this unit's"), "{refused}");
     assert_eq!(
@@ -3039,7 +3004,7 @@ fn a_refused_close_after_finishing_is_retried_until_github_answers() {
 fn dropped_with_open_draft(harness: &Harness, fake: &FakeGh) -> Machine {
     let machine = Machine::first(harness);
     let now = harness.clock.now();
-    let claim = machine.take(&fake.gh(), 52, now, None).unwrap().unwrap();
+    let claim = machine.take(&fake.gh(), 52, now).unwrap().unwrap();
     let mut store = machine.store();
     let mut tracker = Tracker::new(&mut store);
     tracker
@@ -3064,7 +3029,7 @@ fn a_refused_close_after_drop_is_our_own_to_finish_on_the_next_take() {
     let fake = FakeGh::new(&harness);
     let machine = dropped_with_open_draft(&harness, &fake);
     std::fs::remove_file(fake.state.join("refuse_close")).unwrap();
-    let next = machine.take(&fake.gh(), 52, harness.clock.now(), None);
+    let next = machine.take(&fake.gh(), 52, harness.clock.now());
     assert!(
         matches!(next, Ok(Some(_))),
         "close our old draft before checking who holds the issue: {next:?}"
@@ -3096,13 +3061,13 @@ fn a_refused_close_never_closes_a_draft_after_another_claim_took_over() {
     tidy_drafts(&harness, &fake.gh());
     assert_eq!(fake.pr_file(1, "state"), "OPEN", "respect the newer claim");
     let refused = machine
-        .take(&fake.gh(), 52, harness.clock.now(), None)
+        .take(&fake.gh(), 52, harness.clock.now())
         .unwrap_err()
         .to_string();
     assert!(refused.contains("pull request #1"), "{refused}");
     fake.run(&["pr", "close", "1"]);
     let refused = machine
-        .take(&fake.gh(), 52, harness.clock.now(), None)
+        .take(&fake.gh(), 52, harness.clock.now())
         .unwrap_err()
         .to_string();
     assert!(
@@ -3138,7 +3103,7 @@ fn a_refused_close_keeps_an_unparked_unit_from_adopting_the_draft_being_closed()
     );
     std::fs::remove_file(fake.state.join("refuse_close")).unwrap();
     tidy_drafts(&harness, &fake.gh());
-    let next = machine.take(&fake.gh(), 53, now, None).unwrap().unwrap();
+    let next = machine.take(&fake.gh(), 53, now).unwrap().unwrap();
     assert_eq!(next.unit.id, id);
     assert_eq!(fake.pr_file(1, "state"), "CLOSED");
     assert_eq!(fake.pr_file(2, "state"), "OPEN");
@@ -3253,7 +3218,6 @@ fn retry_and_owner_take_require_fresh_approval_and_completed_blockers() {
                 max_attempts: tracker::DEFAULT_MAX_ATTEMPTS,
                 repo: &Repo::new(&harness.root),
                 git_limit: DEFAULT_GIT_LIMIT,
-                tree: None,
                 gh: &fake.gh(),
             },
         )
