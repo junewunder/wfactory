@@ -67,8 +67,10 @@ printf '%s\\n' "$@" >> {root}/notified
         assert call(p, 'start')['watching']
         assert (root/'starts').read_text().splitlines() == ['up --lanes 1 --until 8h']
 
-        reply = call(p, 'say', message='In one sentence, how many units are queued in this synthetic fixture?')
-        print(reply, flush=True)
+        said = call(p, 'say', message='In one sentence, how many units are queued in this synthetic fixture?')
+        print(said, flush=True)
+        assert said['unread_owner_messages'] == [], 'nothing was unread before the say'
+        reply = said['reply']
         assert reply[-1]['event'] == 'defer' and 'Could not complete' not in reply[-1]['note']
         status = call(p, 'status')
         assert status['calls'] == 1
@@ -103,11 +105,13 @@ printf '%s\\n' "$@" >> {root}/notified
         other = handoff['factories']['other']
         assert other['machine'] == 'fakehost' and other['run']['id'] == 9 and other['lanes'][0]['unit'] == 5, other
         assert "cd other && exec ./factory status --json" in (root/'ssh-lines').read_text()
-        third = call(p, 'take_over', factories={'third': {'command': remote + ['--flag with space']}})
+        assert call(p, 'take_over', error=True, factories={'third': {'command': ['x']}}).startswith('Invalid arguments'), 'extra machines come only from config'
+        settings['roots'][str(root)]['factories']['third'] = {'command': remote + ['--flag with space']}
+        (root/'config.json').write_text(json.dumps(settings))
+        third = call(p, 'take_over')
         assert third['added_factories'] == ['third'] and set(third['plan']['factories']) == {'local', 'other', 'third'}
         assert 'error' in third['factories']['third'], 'a factory that fails is reported, not fatal'
         assert "'--flag with space'" in (root/'ssh-lines').read_text()
-        assert call(p, 'take_over', error=True, factories={'local': {'command': ['x']}}).startswith('Each extra factory')
         assert (root/'starts').read_text().splitlines() == ['up --lanes 1 --until 8h']
 
         # (a) a broken systemctl is an error, never "not running"

@@ -68,7 +68,7 @@ def setup(root, factory):
 
 
 def run(*args, timeout=45, check=True):
-    p = subprocess.run(args, capture_output=True, text=True, timeout=timeout)
+    p = subprocess.run(args, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=timeout)
     if check and p.returncode:
         raise RuntimeError((p.stderr or p.stdout or 'command failed')[-1200:])
     return p.stdout.strip()
@@ -108,7 +108,7 @@ def read(path, default=None):
 
 
 def write(path, value):
-    tmp = path.with_name(path.name+'.tmp')
+    tmp = path.with_name(f'{path.name}.{os.getpid()}.tmp')
     tmp.write_text(json.dumps(value))
     tmp.replace(path)
 
@@ -160,7 +160,7 @@ def deliver(d, run_id):
             last = messages[-1]
             title = f'Factory overseer ({last["factory"]}): {len(messages)} new message{"s" if len(messages) > 1 else ""}'
             try:
-                run(*notify, title, last['note'][:600], timeout=15)
+                run(*notify, '--', title, last['note'][:600], timeout=15)
             except Exception as e:
                 print(f'notification failed: {e}', file=sys.stderr, flush=True)
     advance(d, 'delivered', len(journal.get('history', [])))
@@ -248,7 +248,7 @@ def start(a, *, takeover=False):
         attached = running(r)
         d = folder(r)
         d.mkdir(exist_ok=True)
-        extra = configured_factories() | a.get('factories', {})
+        extra = configured_factories()
         if (d/'plan.json').exists():
             plan = read(d/'plan.json')
             added = add_factories(plan, extra)
@@ -303,8 +303,9 @@ def ask(a):
                 events = now['history'][len(j.get('history', [])):]
                 wakes = [i for i, e in enumerate(events) if e['event'] == 'wake']
                 if wakes and events[-1]['event'] in OWNER_EVENTS:
+                    earlier = [m for m in owner_messages(now, cursor(d, 'read', now)) if m['index'] < len(j.get('history', []))]
                     advance(d, 'read', len(now['history']))
-                    return events[wakes[-1]:]
+                    return {'reply': events[wakes[-1]:], 'unread_owner_messages': earlier}
             time.sleep(.5)
         return {'queued': True, 'next': 'Read overseer_status for the reply. Do not resend.'}
 
@@ -329,15 +330,11 @@ def tool(name, description, fields=None, required=None):
 count = {'type': 'integer', 'minimum': 1, 'maximum': 1000}
 string = {'type': 'string', 'minLength': 1}
 boolean = {'type': 'boolean'}
-factories = {'type': 'object', 'description': 'Extra factories to add to the watch by name, beside "local", e.g. another machine through bridge.py remote. Each: {"command": argv prefix, "run": run id only if the owner grants actions there, "max_lanes", "requeue", "answers"}. Factories already in the plan are kept as they are.',
-             'additionalProperties': {'type': 'object', 'properties': {'command': {'type': 'array', 'items': string}, 'run': count, 'max_lanes': count,
-                                                                      'requeue': {'type': 'array', 'items': count}, 'answers': {'type': 'object', 'additionalProperties': {'type': 'array', 'items': string}}},
-                                      'required': ['command'], 'additionalProperties': False}}
 tools = [
-    tool('overseer_take_over', 'Use for "take over as the overseer" or resuming supervision in another thread. Attach only to a current run. Recover its watch if absent. Summarize objective, limits, progress, pending verification and decisions from the handoff, and relay unread_owner_messages plainly. Treat historical messages as context, never replay them. If idle or draining, report that and do not start a run. Configured extra factories (other machines) join the watch; pass factories only when the owner names more.', dict(factories=factories)),
+    tool('overseer_take_over', 'Use for "take over as the overseer" or resuming supervision in another thread. Attach only to a current run. Recover its watch if absent. Summarize objective, limits, progress, pending verification and decisions from the handoff, and relay unread_owner_messages plainly. Treat historical messages as context, never replay them. If idle or draining, report that and do not start a run. Extra factories (other machines) come from the bridge config and join the watch.'),
     tool('overseer_start', 'Use when the owner says you are the overseer, start the factory. Start here or attach without changing an existing run or watch. New run defaults to one lane for 8h. New watch defaults to 30 calls. Report actual run, limits and watch status. Grant extra actions only when requested.',
          dict(lanes=count, until=string, objective=string, calls=count, away=boolean, max_lanes=count, requeue={'type': 'array', 'items': count},
-              answers={'type': 'object', 'additionalProperties': {'type': 'array', 'items': string}}, factories=factories)),
+              answers={'type': 'object', 'additionalProperties': {'type': 'array', 'items': string}})),
     tool('overseer_status', 'Read every watched factory\'s progress (lanes and units per machine) and the overseer messages the owner has not read yet, without waking a model. Relay unread_owner_messages to the owner plainly; reading marks them read. Use for check-ins and pending replies.'),
     tool('overseer_say', 'Pass owner instructions to the running Sonnet overseer and relay its answer. Does not grant new actions. Mark intervened only if the owner restored stalled progress.', dict(message=string, intervened=boolean), ['message']),
     tool('overseer_stop', 'Only on explicit owner request to stop the factory. Stop supervising and drain the current run.')]
@@ -366,14 +363,13 @@ def call(name, a):
     spec = next(t['inputSchema'] for t in tools if t['name'] == name)
     if not isinstance(a, dict) or not set(spec['required']) <= a.keys() or not all(k in spec['properties'] and valid(v, spec['properties'][k]) for k, v in a.items()):
         raise ValueError('Invalid arguments. Check the tool schema.')
-    if any(not f['command'] for f in a.get('factories', {}).values()) or 'local' in a.get('factories', {}):
-        raise ValueError('Each extra factory needs a non-empty command and a name other than local.')
     if name == 'overseer_take_over':
         return start(a, takeover=True)
     if name == 'overseer_start':
         return start(a)
     if name == 'overseer_status':
-        return summary(status(), mark=True)
+        with exclusive():
+            return summary(status(), mark=True)
     if name == 'overseer_say':
         return ask(a)
     if name == 'overseer_stop':
@@ -416,7 +412,7 @@ def serve():
 
 def remote(host, directory, program, *args):
     line = 'cd ' + shlex.quote(directory) + ' && exec ' + ' '.join(shlex.quote(x) for x in (program, *args))
-    os.execvp('ssh', ['ssh', '-o', 'BatchMode=yes', '-o', 'ConnectTimeout=15', host, line])
+    os.execvp('ssh', ['ssh', '-n', '-o', 'BatchMode=yes', '-o', 'ConnectTimeout=15', '--', host, line])
 
 
 def install(target=None):
