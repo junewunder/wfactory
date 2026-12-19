@@ -44,6 +44,27 @@ pub(crate) fn began_by_in_words(build: Option<&str>) -> String {
 
 pub const BUILD_NOT_NAMED: &str = "a wf build from before steps named the wf build that began them";
 
+pub const ONLY_MAY_RUN_DIFFERS: &str = ". Only the session's may_run differs, as it does when the program lists its checks from a work tree the session has written to since: list them with cx.observe, whose replay answers with the listing it journaled";
+
+fn diverged_hint(journaled: &str, asked: &str, recorded: &Value, input: &Value) -> String {
+    let without_may_run = |value: &Value| {
+        value.as_object().map(|fields| {
+            let mut fields = fields.clone();
+            fields.remove("may_run");
+            fields
+        })
+    };
+    let only_may_run_differs = journaled == "session"
+        && asked == "session"
+        && recorded.get("may_run") != input.get("may_run")
+        && without_may_run(recorded) == without_may_run(input);
+    if only_may_run_differs {
+        String::from(ONLY_MAY_RUN_DIFFERS)
+    } else {
+        String::new()
+    }
+}
+
 #[derive(Debug, Clone)]
 pub(crate) struct HandedBack {
     seq: u32,
@@ -349,6 +370,7 @@ impl Cx<'_> {
             return Err(if this_build {
                 Stop::Diverged {
                     seq,
+                    hint: diverged_hint(&row.kind, kind, &recorded, input),
                     journal,
                     program,
                 }

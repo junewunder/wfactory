@@ -155,6 +155,39 @@ pub struct Waits {
     pub question: String,
 }
 
+pub const ADDS_A_CHECK: &str = "adds-a-check";
+pub const CHECKS_DIR: &str = "checks";
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AddsACheck {
+    pub check: String,
+    pub question: String,
+    pub observes: bool,
+}
+
+pub fn checks_in(tree: &Path) -> Result<Vec<String>, Error> {
+    let dir = tree.join(CHECKS_DIR);
+    if !dir.exists() {
+        return Ok(Vec::new());
+    }
+    let mut names = Vec::new();
+    for entry in std::fs::read_dir(&dir).map_err(|error| format!("{}: {error}", dir.display()))? {
+        let path = entry?.path();
+        if path.extension().is_some_and(|extension| extension == "sh")
+            && let Some(name) = path.file_stem().and_then(|stem| stem.to_str())
+        {
+            names.push(name.to_owned());
+        }
+    }
+    names.sort();
+    Ok(names)
+}
+
+pub fn check_script(name: &str) -> String {
+    format!("{CHECKS_DIR}/{name}.sh")
+}
+
 pub const STARTS: &str = "starts";
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
