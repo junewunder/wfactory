@@ -1,0 +1,402 @@
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::Path;
+
+use jiff::{SignedDuration, Timestamp};
+use machines::unit::State;
+use serde::Serialize;
+use serde_json::Value;
+use store::Store;
+use tracker::{Tracker, UnitId};
+
+use super::clock_time;
+use crate::logging::log_path;
+
+pub const HELD_SEEN_WITHIN: SignedDuration = SignedDuration::from_hours(1);
+pub const LISTING_KEPT_FOR_STATUS: SignedDuration = lane::HELD_ELSEWHERE_RELOOK;
+
+#[derive(Debug, Clone)]
+pub struct Listed {
+    pub repo: String,
+    pub label: String,
+    pub kind: String,
+    pub listing: lane::Listing,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HeldSeen {
+    pub key: String,
+    pub pull_request: Option<u64>,
+    pub url: Option<String>,
+    pub head: Option<String>,
+    pub why: Option<String>,
+    pub by: String,
+    pub at: Timestamp,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct QueueSeen {
+    pub listed: Vec<Listed>,
+    pub unknown: Vec<String>,
+    pub held: Vec<HeldSeen>,
+}
+
+#[derive(Debug, Clone, Copy, Default, Serialize, PartialEq, Eq)]
+pub struct QueuedCounts {
+    pub takeable: u32,
+    pub waiting: u32,
+    pub held_elsewhere: u32,
+    pub stale: u32,
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+pub struct TakeableLine {
+    pub unit: UnitId,
+    pub title: String,
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+pub struct HeldLine {
+    pub key: String,
+    pub unit: Option<UnitId>,
+    pub title: String,
+    pub pull_request: Option<u64>,
+    pub url: Option<String>,
+    pub head: Option<String>,
+    pub why: Option<String>,
+    pub by: String,
+    pub seen_at: Timestamp,
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+pub struct StaleLine {
+    pub unit: UnitId,
+    pub title: String,
+    pub key: String,
+    pub label: String,
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+pub struct NewLine {
+    pub key: String,
+    pub title: String,
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+pub struct ListedLine {
+    pub repo: String,
+    pub label: String,
+    pub at: Timestamp,
+    pub open: usize,
+    pub complete: bool,
+}
+
+#[derive(Debug, Clone, Default, Serialize, PartialEq, Eq)]
+pub struct Queue {
+    pub queued: QueuedCounts,
+    pub takeable: Vec<TakeableLine>,
+    pub waiting: Vec<UnitId>,
+    pub held_elsewhere: Vec<HeldLine>,
+    pub stale: Vec<StaleLine>,
+    pub new: Vec<NewLine>,
+    pub listed: Vec<ListedLine>,
+    pub unknown: Vec<String>,
+}
+
+fn counted(count: usize, one: &str, many: &str) -> String {
+    match count {
+        1 => format!("1 {one}"),
+        n => format!("{n} {many}"),
+    }
+}
+
+impl Queue {
+    pub fn nothing_to_take(&self) -> bool {
+        self.takeable.is_empty() && self.new.is_empty()
+    }
+
+    pub fn idle_because(&self) -> String {
+        let held_issues = self
+            .held_elsewhere
+            .iter()
+            .filter(|held| held.unit.is_none())
+            .count();
+        if !self.nothing_to_take() {
+            let mut take = Vec::new();
+            if !self.takeable.is_empty() {
+                take.push(counted(
+                    self.takeable.len(),
+                    "queued unit is takeable",
+                    "queued units are takeable",
+                ));
+            }
+            if !self.new.is_empty() {
+                take.push(counted(
+                    self.new.len(),
+                    "listed issue has no unit yet",
+                    "listed issues have no unit yet",
+                ));
+            }
+            return format!(
+                "{}: a lane takes one at its next look unless a wait below holds it",
+                take.join(" and ")
+            );
+        }
+        let mut parts = Vec::new();
+        let held = self.queued.held_elsewhere as usize + held_issues;
+        if held > 0 {
+            parts.push(format!("{held} held on another machine"));
+        }
+        if self.queued.waiting > 0 {
+            parts.push(format!("{} waiting on prerequisites", self.queued.waiting));
+        }
+        if self.queued.stale > 0 {
+            parts.push(format!("{} stale", self.queued.stale));
+        }
+        let mut why = if parts.is_empty() {
+            String::from("nothing to take: no queued unit and no listed issue")
+        } else {
+            format!("nothing to take: {}", parts.join(", "))
+        };
+        if !self.unknown.is_empty() {
+            why.push_str(
+                " (GitHub's list was not read, so stale units count as takeable or waiting)",
+            );
+        }
+        why
+    }
+
+    pub fn human(&self, text: &mut String) {
+        let queued = self.queued;
+        let total = queued.takeable + queued.waiting + queued.held_elsewhere + queued.stale;
+        if total == 0 && self.held_elsewhere.is_empty() && self.new.is_empty() {
+            for unknown in &self.unknown {
+                text.push_str(&format!(
+                    "cannot tell which queued units are stale: {unknown}\n"
+                ));
+            }
+            return;
+        }
+        text.push_str(&format!(
+            "queued: {}: {} takeable now, {} waiting on prerequisites, {} held on another machine, {} stale\n",
+            counted(total as usize, "unit", "units"),
+            queued.takeable,
+            queued.waiting,
+            queued.held_elsewhere,
+            queued.stale
+        ));
+        for held in &self.held_elsewhere {
+            let who = match &held.unit {
+                Some(unit) => format!("unit {unit} {:?}", held.title),
+                None => format!("{} {:?}, no unit here", held.key, held.title),
+            };
+            let by = match (held.pull_request, &held.head, &held.why) {
+                (Some(number), Some(head), _) => {
+                    format!("pull request #{number} from {head} closes it")
+                }
+                (Some(number), None, _) => format!("pull request #{number} closes it"),
+                (None, _, Some(why)) => why.clone(),
+                (None, _, None) => String::from("its branch is held"),
+            };
+            text.push_str(&format!(
+                "  held on another machine: {who}: {by} (seen by {} at {})\n",
+                held.by,
+                clock_time(held.seen_at)
+            ));
+        }
+        if !self.stale.is_empty() {
+            let listed: Vec<String> = self
+                .listed
+                .iter()
+                .map(|listed| {
+                    format!(
+                        "{} labelled {} at {}",
+                        listed.repo,
+                        listed.label,
+                        clock_time(listed.at)
+                    )
+                })
+                .collect();
+            text.push_str(&format!(
+                "  stale, closed or no longer labelled as GitHub listed {}: no lane takes them; `tracker park ID` sets one aside, `tracker drop ID` ends it\n",
+                listed.join(", ")
+            ));
+            for stale in &self.stale {
+                text.push_str(&format!(
+                    "    unit {} {:?} ({})\n",
+                    stale.unit, stale.title, stale.key
+                ));
+            }
+        }
+        for new in &self.new {
+            text.push_str(&format!(
+                "  listed on GitHub with no unit yet: {} {:?}\n",
+                new.key, new.title
+            ));
+        }
+        for unknown in &self.unknown {
+            text.push_str(&format!(
+                "  cannot tell which queued units are stale: {unknown}\n"
+            ));
+        }
+    }
+}
+
+pub fn queue(store: &mut Store, now: Timestamp, seen: &QueueSeen) -> anyhow::Result<Queue> {
+    let tracker = Tracker::new(store);
+    let all = tracker.list(None)?;
+    let unmet: BTreeSet<UnitId> = tracker
+        .all_needs(now)?
+        .into_iter()
+        .filter(|need| !need.met)
+        .map(|need| need.unit)
+        .collect();
+    let held: BTreeMap<&str, &HeldSeen> = seen
+        .held
+        .iter()
+        .map(|held| (held.key.as_str(), held))
+        .collect();
+    let listing_of = |key: Option<&str>, kind: &str| {
+        let at = lane::issue_of_key(key?)?;
+        let listed = seen
+            .listed
+            .iter()
+            .find(|listed| listed.repo == at.repo && listed.kind == kind)?;
+        Some((at, listed))
+    };
+    let held_line = |held: &HeldSeen, unit: Option<UnitId>, title: &str| HeldLine {
+        key: held.key.clone(),
+        unit,
+        title: title.to_owned(),
+        pull_request: held.pull_request,
+        url: held.url.clone(),
+        head: held.head.clone(),
+        why: held.why.clone(),
+        by: held.by.clone(),
+        seen_at: held.at,
+    };
+    let mut shown = Queue::default();
+    for unit in all.iter().filter(|unit| unit.state == State::Queued) {
+        let key = unit.key.as_deref();
+        if let Some((at, listed)) = listing_of(key, &unit.kind)
+            && listed.listing.complete()
+            && !listed
+                .listing
+                .issues
+                .iter()
+                .any(|issue| issue.number == at.number)
+        {
+            shown.queued.stale += 1;
+            shown.stale.push(StaleLine {
+                unit: unit.id,
+                title: unit.title.clone(),
+                key: at.key(),
+                label: listed.label.clone(),
+            });
+        } else if let Some(held) = key.and_then(|key| held.get(key)) {
+            shown.queued.held_elsewhere += 1;
+            shown
+                .held_elsewhere
+                .push(held_line(held, Some(unit.id), &unit.title));
+        } else if unmet.contains(&unit.id) {
+            shown.queued.waiting += 1;
+            shown.waiting.push(unit.id);
+        } else {
+            shown.queued.takeable += 1;
+            shown.takeable.push(TakeableLine {
+                unit: unit.id,
+                title: unit.title.clone(),
+            });
+        }
+    }
+    let keys: BTreeSet<&str> = all.iter().filter_map(|unit| unit.key.as_deref()).collect();
+    for listed in &seen.listed {
+        shown.listed.push(ListedLine {
+            repo: listed.repo.clone(),
+            label: listed.label.clone(),
+            at: listed.listing.at,
+            open: listed.listing.issues.len(),
+            complete: listed.listing.complete(),
+        });
+        if !listed.listing.complete() {
+            shown.unknown.push(format!(
+                "GitHub listed {} open issues labelled {} in {}, as many as one listing holds, so an issue missing from it may still be open",
+                listed.listing.issues.len(),
+                listed.label,
+                listed.repo
+            ));
+        }
+        for issue in &listed.listing.issues {
+            let key = lane::issue_key(&listed.repo, issue.number);
+            if keys.contains(key.as_str()) {
+                continue;
+            }
+            match held.get(key.as_str()) {
+                Some(held) => shown
+                    .held_elsewhere
+                    .push(held_line(held, None, &issue.title)),
+                None => shown.new.push(NewLine {
+                    key,
+                    title: issue.title.clone(),
+                }),
+            }
+        }
+    }
+    shown.unknown.extend(seen.unknown.iter().cloned());
+    Ok(shown)
+}
+
+fn text_field(fields: &Value, name: &str) -> Option<String> {
+    fields[name].as_str().map(str::to_owned)
+}
+
+pub fn held_in_log(state_dir: &Path, now: Timestamp) -> Result<Vec<HeldSeen>, String> {
+    let log = log_path(state_dir);
+    if !log.exists() {
+        return Ok(Vec::new());
+    }
+    let unread = |error: logdb::Error| format!("cannot read the log at {}: {error}", log.display());
+    let reader = logdb::Reader::open(&log, None).map_err(unread)?;
+    let since = now.as_microsecond() - HELD_SEEN_WITHIN.as_micros() as i64;
+    let mut events = Vec::new();
+    for name in [
+        lane::HELD_ELSEWHERE_EVENT,
+        lane::BRANCH_HELD_ELSEWHERE_EVENT,
+        lane::ISSUE_TAKEN_EVENT,
+    ] {
+        events.extend(
+            reader
+                .events(&logdb::Filter {
+                    name: Some(name.to_owned()),
+                    since_micros: Some(since),
+                    limit: u32::MAX,
+                    ..logdb::Filter::default()
+                })
+                .map_err(unread)?,
+        );
+    }
+    Ok(held_among(events))
+}
+
+pub fn held_among(mut events: Vec<logdb::EventRow>) -> Vec<HeldSeen> {
+    events.sort_by_key(|event| (event.at_micros, event.id));
+    let mut latest: BTreeMap<String, Option<HeldSeen>> = BTreeMap::new();
+    for event in events {
+        let Some(key) = text_field(&event.fields, "key") else {
+            continue;
+        };
+        let Ok(at) = Timestamp::from_microsecond(event.at_micros) else {
+            continue;
+        };
+        let held = (event.name != lane::ISSUE_TAKEN_EVENT).then(|| HeldSeen {
+            key: key.clone(),
+            pull_request: event.fields["pull_request"].as_u64(),
+            url: text_field(&event.fields, "url"),
+            head: text_field(&event.fields, "head"),
+            why: text_field(&event.fields, "why"),
+            by: text_field(&event.fields, "holder").unwrap_or_default(),
+            at,
+        });
+        latest.insert(key, held);
+    }
+    latest.into_values().flatten().collect()
+}

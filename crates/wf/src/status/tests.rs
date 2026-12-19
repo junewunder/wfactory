@@ -1114,3 +1114,265 @@ fn only_low_disk_asks_the_owner_to_free_space() {
             .contains(&os::Call::Disk(db._dir.path().to_owned()))
     );
 }
+
+fn issue_unit(store: &mut Store, number: u64, needs: &[On], second: i64) -> UnitId {
+    Tracker::new(store)
+        .ensure(
+            &lane::issue_key("o/r", number),
+            &NewUnit {
+                title: &format!("#{number} task"),
+                body: "",
+                kind: "issue",
+                needs,
+                labels: &[String::from("wf")],
+                ..NewUnit::default()
+            },
+            at(second),
+        )
+        .unwrap()
+        .id()
+}
+
+fn listed_issues(numbers: &[u64], second: i64) -> super::Listed {
+    super::Listed {
+        repo: String::from("o/r"),
+        label: String::from("wf"),
+        kind: String::from("issue"),
+        listing: lane::Listing {
+            at: at(second),
+            issues: numbers
+                .iter()
+                .map(|n| {
+                    lane::parse_issue(
+                        "test",
+                        &format!(r#"{{"number":{n},"state":"OPEN","title":"task {n}"}}"#),
+                    )
+                    .unwrap()
+                })
+                .collect(),
+        },
+    }
+}
+
+fn logged(id: i64, second: i64, name: &str, fields: serde_json::Value) -> logdb::EventRow {
+    logdb::EventRow {
+        id,
+        at_micros: at(second).as_microsecond(),
+        level: String::from("INFO"),
+        target: String::from("lane"),
+        name: name.to_owned(),
+        span: None,
+        invocation: String::from("lane"),
+        fields,
+    }
+}
+
+#[test]
+fn the_log_holds_an_issue_elsewhere_until_a_later_look_takes_it() {
+    let held = super::queue::held_among(vec![
+        logged(
+            3,
+            30,
+            lane::ISSUE_TAKEN_EVENT,
+            json!({"key": "github:o/r#1", "holder": "lane-2"}),
+        ),
+        logged(
+            1,
+            10,
+            lane::HELD_ELSEWHERE_EVENT,
+            json!({"key": "github:o/r#1", "pull_request": 7, "holder": "lane-1"}),
+        ),
+        logged(
+            2,
+            20,
+            lane::HELD_ELSEWHERE_EVENT,
+            json!({"key": "github:o/r#4", "pull_request": 9, "url": "https://example.com/9", "head": "other/4", "holder": "lane-1"}),
+        ),
+        logged(
+            4,
+            40,
+            lane::BRANCH_HELD_ELSEWHERE_EVENT,
+            json!({"key": "github:o/r#5", "branch": "wf/5", "why": "wf/5 was claimed elsewhere", "holder": "lane-3"}),
+        ),
+    ]);
+    assert_eq!(
+        held.iter()
+            .map(|held| held.key.as_str())
+            .collect::<Vec<_>>(),
+        ["github:o/r#4", "github:o/r#5"],
+        "a take after the held look lets the issue go"
+    );
+    assert_eq!(
+        (held[0].pull_request, held[0].head.as_deref(), held[0].at),
+        (Some(9), Some("other/4"), at(20))
+    );
+    assert_eq!(held[1].why.as_deref(), Some("wf/5 was claimed elsewhere"));
+}
+
+#[test]
+fn status_tells_takeable_waiting_held_and_stale_queued_units_apart_and_why_a_lane_idles() {
+    let db = Db::new();
+    let mut store = db.store();
+    let takeable = issue_unit(&mut store, 1, &[], 1);
+    let stale = issue_unit(&mut store, 2, &[], 2);
+    let held = issue_unit(&mut store, 4, &[], 3);
+    let waiting = issue_unit(&mut store, 3, &[On::Unit(held)], 4);
+    let stale_waiting = issue_unit(&mut store, 8, &[On::Unit(stale)], 5);
+    let os = os::Scripted::new();
+    let mut shown = status(&mut store, &os, at(9), None, &NO_SCOPES, None).unwrap();
+    assert_eq!(
+        (
+            shown.queue.queued.takeable,
+            shown.queue.queued.waiting,
+            shown.queue.queued.stale
+        ),
+        (3, 2, 0),
+        "with no GitHub listing nothing is called stale or held"
+    );
+    let seen = super::QueueSeen {
+        listed: vec![listed_issues(&[1, 3, 4, 5, 6], 8)],
+        unknown: Vec::new(),
+        held: vec![
+            super::queue::HeldSeen {
+                key: lane::issue_key("o/r", 4),
+                pull_request: Some(9),
+                url: None,
+                head: Some(String::from("other/4")),
+                why: None,
+                by: String::from("lane-1"),
+                at: at(7),
+            },
+            super::queue::HeldSeen {
+                key: lane::issue_key("o/r", 5),
+                pull_request: Some(11),
+                url: None,
+                head: None,
+                why: None,
+                by: String::from("lane-2"),
+                at: at(7),
+            },
+        ],
+    };
+    let queue = super::queue(&mut store, at(9), &seen).unwrap();
+    assert_eq!(
+        queue.queued,
+        super::queue::QueuedCounts {
+            takeable: 1,
+            waiting: 1,
+            held_elsewhere: 1,
+            stale: 2,
+        }
+    );
+    assert_eq!(queue.takeable[0].unit, takeable);
+    assert_eq!(queue.waiting, [waiting]);
+    assert_eq!(
+        queue.stale.iter().map(|line| line.unit).collect::<Vec<_>>(),
+        [stale, stale_waiting],
+        "a unit whose issue is gone from the list is stale even while it waits"
+    );
+    assert_eq!(
+        queue
+            .held_elsewhere
+            .iter()
+            .map(|line| (line.unit, line.pull_request))
+            .collect::<Vec<_>>(),
+        [(Some(held), Some(9)), (None, Some(11))]
+    );
+    assert_eq!(
+        queue
+            .new
+            .iter()
+            .map(|line| line.key.as_str())
+            .collect::<Vec<_>>(),
+        ["github:o/r#6"]
+    );
+    shown.lanes = vec![
+        super::LaneLine {
+            lane: String::from("lane-1"),
+            running: true,
+            job: None,
+            unit: None,
+            attempt: None,
+            step: None,
+            since: None,
+            left_down: None,
+            idle: None,
+        },
+        super::LaneLine {
+            lane: String::from("lane-2"),
+            running: true,
+            job: None,
+            unit: Some(takeable.0),
+            attempt: Some(1),
+            step: None,
+            since: None,
+            left_down: None,
+            idle: None,
+        },
+    ];
+    shown.with_queue(queue.clone());
+    assert_eq!(
+        shown.lanes[0].idle.as_deref(),
+        Some(
+            "1 queued unit is takeable and 1 listed issue has no unit yet: a lane takes one at its next look unless a wait below holds it"
+        )
+    );
+    assert_eq!(shown.lanes[1].idle, None, "a lane with a unit is not idle");
+    let mut taken = queue;
+    taken.takeable.clear();
+    taken.queued.takeable = 0;
+    taken.new.clear();
+    shown.with_queue(taken);
+    assert_eq!(
+        shown.lanes[0].idle.as_deref(),
+        Some("nothing to take: 2 held on another machine, 1 waiting on prerequisites, 2 stale")
+    );
+    let text = crate::output::Render::human(&shown);
+    assert!(
+        text.contains("  lane-1: running, idle: nothing to take: 2 held on another machine"),
+        "{text}"
+    );
+    assert!(
+        text.contains("queued: 4 units: 0 takeable now, 1 waiting on prerequisites, 1 held on another machine, 2 stale\n"),
+        "{text}"
+    );
+    assert!(
+        text.contains(&format!(
+            "  held on another machine: unit {held} \"#4 task\": pull request #9 from other/4 closes it (seen by lane-1 at "
+        )),
+        "{text}"
+    );
+    assert!(
+        text.contains("  held on another machine: github:o/r#5 \"task 5\", no unit here: pull request #11 closes it"),
+        "{text}"
+    );
+    assert!(
+        text.contains(&format!("    unit {stale} \"#2 task\" (github:o/r#2)\n")),
+        "{text}"
+    );
+    let json = serde_json::to_value(&shown).unwrap();
+    assert_eq!(json["counts"]["queued"], json!(5));
+    assert_eq!(json["queue"]["queued"]["stale"], json!(2));
+    assert_eq!(json["lanes"][0]["idle"], json!(shown.lanes[0].idle));
+    assert!(json["lanes"][1].get("idle").is_none());
+}
+
+#[test]
+fn a_full_listing_calls_nothing_stale() {
+    let db = Db::new();
+    let mut store = db.store();
+    issue_unit(&mut store, 500, &[], 1);
+    let full: Vec<u64> = (1..=u64::from(lane::ISSUE_LIST_LIMIT)).collect();
+    let seen = super::QueueSeen {
+        listed: vec![listed_issues(&full, 8)],
+        ..super::QueueSeen::default()
+    };
+    let queue = super::queue(&mut store, at(9), &seen).unwrap();
+    assert_eq!(queue.queued.stale, 0);
+    assert_eq!(queue.queued.takeable, 1);
+    assert!(
+        queue.unknown[0].contains("as many as one listing holds"),
+        "{:?}",
+        queue.unknown
+    );
+}

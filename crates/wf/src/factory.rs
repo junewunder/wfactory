@@ -166,6 +166,63 @@ impl Factory {
         }
     }
 
+    fn queue_seen(&self, state_dir: &std::path::Path, now: Timestamp) -> crate::status::QueueSeen {
+        let mut seen = crate::status::QueueSeen::default();
+        match crate::status::held_in_log(state_dir, now) {
+            Ok(held) => seen.held = held,
+            Err(why) => seen.unknown.push(why),
+        }
+        let queues: Vec<lane::IssueQueue> = self
+            .kinds
+            .iter()
+            .filter_map(lane::LaneKind::issue_queue)
+            .collect();
+        if queues.is_empty() {
+            return seen;
+        }
+        let Some(root) = crate::logging::git_toplevel() else {
+            seen.unknown.push(String::from(
+                "status runs outside the factory's checkout, so it cannot name the repository its issue lanes list",
+            ));
+            return seen;
+        };
+        let mut asked: Vec<(String, &str, &str)> = Vec::new();
+        for queue in queues {
+            let repo = match (queue.repository)(&root) {
+                Ok(repo) => repo,
+                Err(why) => {
+                    seen.unknown.push(format!(
+                        "cannot name the repository of the {} lanes: {why}",
+                        queue.kind
+                    ));
+                    continue;
+                }
+            };
+            if asked
+                .iter()
+                .any(|(r, label, kind)| *r == repo && *label == queue.label && *kind == queue.kind)
+            {
+                continue;
+            }
+            asked.push((repo.clone(), queue.label, queue.kind));
+            match lane::Issues::new(&self.gh, &root, &repo)
+                .listed_within(&queue.search(), crate::status::LISTING_KEPT_FOR_STATUS)
+            {
+                Ok(listing) => seen.listed.push(crate::status::Listed {
+                    repo,
+                    label: queue.label.to_owned(),
+                    kind: queue.kind.to_owned(),
+                    listing,
+                }),
+                Err(error) => seen.unknown.push(format!(
+                    "cannot list the open issues labelled {} in {repo}: {error}",
+                    queue.label
+                )),
+            }
+        }
+        seen
+    }
+
     pub fn issue_lane(mut self, name: &str, queue: lane::IssueQueue) -> Factory {
         self.kinds.push(lane::LaneKind::issues(name, queue));
         self
@@ -517,6 +574,8 @@ impl Factory {
                     shown.mcp_json = self.mcp_json_drift(crate::logging::git_toplevel().as_deref());
                     shown.github =
                         crate::status::github_backing_off(lane::github_file().as_deref(), now);
+                    let seen = self.queue_seen(state_dir, now);
+                    shown.with_queue(crate::status::queue(&mut store, now, &seen)?);
                     out.show(&shown)?;
                     Ok(ExitCode::SUCCESS)
                 })
