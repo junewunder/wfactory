@@ -1165,7 +1165,6 @@ impl Factory {
             kinds: self.lane_kinds(),
             repo: self
                 .repo(crate::logging::main_checkout().unwrap_or_else(|_| scope.checkout.clone())),
-            tree: scope.checkout.clone(),
             git_limit: lane::DEFAULT_GIT_LIMIT,
             gh: self.gh.clone(),
         });

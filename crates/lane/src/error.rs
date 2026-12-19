@@ -151,24 +151,12 @@ pub enum Error {
         made: &'static str,
     },
     #[error(
-        "the session's checkout {} keeps its git objects in {checkout_objects}, not in the factory's {factory_objects}, so the harness could not judge or land its commits: take the unit from a worktree of the factory's checkout {}",
-        checkout.display(), factory.display()
+        "unit {unit} works on {branch} in a work tree of its own, and the owner's checkout {} is on {branch}, which wf never switches it off: switch that checkout to another branch or detach it (git -C {} switch --detach), then take the unit again",
+        checkout.display(), checkout.display()
     )]
-    NotTheFactorysObjects {
-        checkout: PathBuf,
-        checkout_objects: String,
-        factory: PathBuf,
-        factory_objects: String,
-    },
-    #[error(
-        "unit {unit} attempt {attempt} works in {}, the checkout of the session {holder}, and this server for that session runs in {}: start the session's server in the checkout it took the unit in",
-        recorded.display(), checkout.display()
-    )]
-    SessionMovedCheckout {
+    OwnersCheckoutOnTheUnitsBranch {
         unit: tracker::UnitId,
-        attempt: u32,
-        holder: String,
-        recorded: PathBuf,
+        branch: String,
         checkout: PathBuf,
     },
     #[error(
@@ -177,61 +165,9 @@ pub enum Error {
     )]
     WorkUnderTheOldSpelling { checkout: PathBuf, commands: String },
     #[error(
-        "unit {unit} cannot start from {branch} in {}: it is {ahead} commits ahead of {upstream}, and those would ride into the unit's work. Push or move them first, or work the unit on a branch of its own",
-        checkout.display()
-    )]
-    SessionAheadOfFactory {
-        unit: tracker::UnitId,
-        branch: String,
-        upstream: String,
-        ahead: String,
-        checkout: PathBuf,
-    },
-    #[error(
-        "unit {unit} cannot be worked on the branch {branch} of {}: unit {other} worked there and is not done, and a unit's pull request opens from its branch. Switch this checkout to a new branch, or work unit {unit} in a new thread",
-        checkout.display()
-    )]
-    SessionBranchInUse {
-        unit: tracker::UnitId,
-        other: tracker::UnitId,
-        branch: String,
-        checkout: PathBuf,
-    },
-    #[error(
-        "the claim on a GitHub issue cannot start from {branch} in {}: it is {ahead} commits ahead of {upstream}, and those would ride into the issue's pull request. Push or move them first, or take the issue from a worktree on a branch of its own",
-        tree.display()
-    )]
-    TreeAheadOfFactory {
-        tree: PathBuf,
-        branch: String,
-        upstream: String,
-        ahead: String,
-    },
-    #[error(
-        "the work tree {} cannot be switched onto {branch}: its head {head} is not in the history of the branch's tip {tip}, so switching would leave its commits behind. Push them to {branch} or move them onto it, then take the unit again",
-        tree.display()
-    )]
-    TreeNotUnderFence {
-        tree: PathBuf,
-        branch: String,
-        head: String,
-        tip: String,
-    },
-    #[error(
         "the issue's branch {branch} moved {rounds} times while its claim was pushed, or the push kept failing (see fence.push_refused in the log): if the remote refuses pushes, fix that; otherwise the next take tries again"
     )]
     FenceKeptMoving { branch: String, rounds: u32 },
-    #[error(
-        "the work tree {} holds {commit}, another unit's claim on {other}, since {upstream}, and a claim on top of it would carry that unit's work into this one's pull request: put the tree on the factory branch's tip first (git -C {} switch --detach {upstream}), then take the unit again",
-        tree.display(),
-        tree.display()
-    )]
-    TreeHoldsAnotherClaim {
-        tree: PathBuf,
-        commit: String,
-        other: String,
-        upstream: String,
-    },
     #[error("{why}")]
     FenceLost { why: String },
     #[error("{why}")]

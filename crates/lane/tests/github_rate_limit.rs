@@ -156,6 +156,35 @@ fn a_call_still_refused_when_its_patience_is_spent_gives_up_and_names_the_wait()
 }
 
 #[test]
+fn a_refused_call_slower_than_its_wait_spends_the_patience_and_gives_up() {
+    let dir = tempfile::tempdir().unwrap();
+    let github = FakeGithub::new(dir.path());
+    let calls = github.dir.join("calls");
+    os::write_program(
+        github.dir.join("gh"),
+        format!(
+            "#!/bin/sh\necho \"$*\" >> '{}'\nsleep 0.1\nif [ \"$1 $2\" = \"api rate_limit\" ]; then exit 0; fi\necho '{REFUSAL}' >&2\nexit 1\n",
+            calls.display()
+        ),
+    )
+    .unwrap();
+    let refused = github
+        .gh(FIRST_WAIT * 4)
+        .run(dir.path(), &VIEW)
+        .unwrap_err();
+    assert!(
+        matches!(refused, ToolError::RateLimited { .. }),
+        "{refused:?}"
+    );
+    let views = github
+        .calls()
+        .iter()
+        .filter(|call| *call == "pr view 1")
+        .count();
+    assert!((1..=2).contains(&views), "{:?}", github.calls());
+}
+
+#[test]
 fn a_failure_that_is_not_the_rate_limit_is_returned_as_it_is_and_begins_no_back_off() {
     let dir = tempfile::tempdir().unwrap();
     let github = FakeGithub::new(dir.path());

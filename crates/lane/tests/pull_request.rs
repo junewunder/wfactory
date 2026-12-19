@@ -1198,7 +1198,15 @@ fn an_owners_session_on_another_branch_pushes_the_units_own_name_and_a_lane_land
         "{settled:?}"
     );
     assert_eq!(unit(&harness, id).state, State::Waiting);
-    let session_head = support::git(&taken.checkout, &["rev-parse", "HEAD"]);
+    let session_head = support::git(
+        &lane::work_tree(&harness.state_dir, id, 1),
+        &["rev-parse", "HEAD"],
+    );
+    assert_eq!(
+        support::git(&taken.checkout, &["rev-parse", "--abbrev-ref", "HEAD"]),
+        support::SESSION_BRANCH,
+        "the owner's checkout stays on its own branch"
+    );
     let creates: Vec<String> = gh
         .calls()
         .into_iter()

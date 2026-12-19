@@ -336,7 +336,7 @@ impl Backoff {
             std::thread::sleep(wait);
             *waited = waited.saturating_add(wait);
         }
-        needed <= left
+        needed <= left && !left.is_zero()
     }
 }
 
@@ -458,6 +458,8 @@ pub(crate) fn ran(gh: &Gh, dir: &Path, args: &[&str]) -> Result<Ran, ToolError> 
         ) else {
             return Ok(ran);
         };
+        let refused_call = now().duration_since(began).max(SignedDuration::ZERO);
+        waited = waited.saturating_add(refused_call.unsigned_abs());
         if !gh.backoff.waits_out(&refused, &mut waited, args) {
             return Err(rate_limited(gh, dir, args, &refused));
         }

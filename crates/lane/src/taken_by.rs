@@ -11,7 +11,7 @@ use crate::gather::read_first_section;
 use crate::session::{Ask, SaidRecord, SessionRecord};
 use crate::submit::Submitted;
 use crate::tools::{JOB_TOOL, READ_INPUTS_TOOL, RUN_CHECK_TOOL, START_JOB_TOOL};
-use crate::workspace::{DETACHED, REBASE_STEP, Rebase, Workspace};
+use crate::workspace::{REBASE_STEP, Rebase, Workspace};
 use crate::{Cx, Error, Stop, work_tree};
 
 pub const DEFAULT_OWNER_LEASE: SignedDuration = SignedDuration::from_hours(24 * 7);
@@ -356,87 +356,10 @@ impl Cx<'_> {
         }
     }
 
-    pub(crate) fn sessions_workspace(&self, taken: &TakenBy) -> Result<Workspace, Error> {
-        let git = self.git();
-        let root = &self.repo.root;
-        let objects = |dir: &Path| -> Result<String, Error> {
-            let common = git.run(
-                dir,
-                &["rev-parse", "--path-format=absolute", "--git-common-dir"],
-            )?;
-            Ok(std::fs::canonicalize(&common)
-                .map_or(common, |path| path.to_string_lossy().into_owned()))
-        };
-        let (checkout_objects, factory_objects) = (objects(&taken.checkout)?, objects(root)?);
-        if checkout_objects != factory_objects {
-            return Err(Error::NotTheFactorysObjects {
-                checkout: taken.checkout.clone(),
-                checkout_objects,
-                factory: root.clone(),
-                factory_objects,
-            });
-        }
-        git.run(root, &["fetch", "-q", &self.repo.remote])?;
-        let upstream = format!("{}/{}", self.repo.remote, self.repo.branch);
-        let branch = git.run(&taken.checkout, &["rev-parse", "--abbrev-ref", "HEAD"])?;
-        let base = git.run(root, &["rev-parse", &upstream])?;
-        if branch == self.repo.branch {
-            let ahead = git.run(
-                &taken.checkout,
-                &["rev-list", "--count", &format!("{base}..HEAD")],
-            )?;
-            if ahead != "0" {
-                return Err(Error::SessionAheadOfFactory {
-                    unit: self.unit.id,
-                    branch,
-                    upstream,
-                    ahead,
-                    checkout: taken.checkout.clone(),
-                });
-            }
-        }
-        let branch = if branch == DETACHED || branch == self.repo.branch {
-            String::from(DETACHED)
-        } else {
-            branch
-        };
-        if branch != DETACHED
-            && let Some(other) = open_unit_on_branch(self.store, self.unit.id, &branch)?
-        {
-            return Err(Error::SessionBranchInUse {
-                unit: self.unit.id,
-                other,
-                branch,
-                checkout: taken.checkout.clone(),
-            });
-        }
-        Ok(Workspace {
-            base,
-            head: git.head(&taken.checkout)?,
-            path: taken.checkout.clone(),
-            branch,
-            held_by: Some(taken.holder.clone()),
-        })
-    }
-
     pub(crate) fn own_tree(&mut self, recorded: Workspace) -> Result<Workspace, Stop> {
         let Some(holder) = recorded.held_by.clone() else {
             return Ok(recorded);
         };
-        if let Some(taken) = self.taken_by
-            && taken.holder == holder
-        {
-            if !same_dir(&recorded.path, &taken.checkout) {
-                return Err(Stop::Broken(Error::SessionMovedCheckout {
-                    unit: self.unit.id,
-                    attempt: self.attempt,
-                    holder,
-                    recorded: recorded.path,
-                    checkout: taken.checkout.clone(),
-                }));
-            }
-            return Ok(recorded);
-        }
         if self.previewing {
             return Ok(recorded);
         }
@@ -516,22 +439,6 @@ pub fn step_in_flight(store: &Store, unit: UnitId, attempt: u32) -> Result<Optio
             "SELECT kind FROM effect WHERE unit = ?1 AND attempt = ?2 AND result IS NULL ORDER BY seq DESC LIMIT 1",
             rusqlite::params![unit.0, attempt],
             |row| row.get(0),
-        )
-        .optional()?)
-}
-
-fn open_unit_on_branch(store: &Store, unit: UnitId, branch: &str) -> Result<Option<UnitId>, Error> {
-    Ok(store
-        .sql()?
-        .query_row(
-            "SELECT effect.unit FROM effect JOIN unit ON unit.id = effect.unit
-             WHERE effect.kind = 'workspace' AND effect.unit != ?1
-               AND effect.attempt = unit.attempt
-               AND json_extract(effect.result, '$.branch') = ?2
-               AND unit.state NOT IN ('done', 'dropped')
-             ORDER BY effect.unit LIMIT 1",
-            rusqlite::params![unit.0, branch],
-            |row| row.get(0).map(UnitId),
         )
         .optional()?)
 }

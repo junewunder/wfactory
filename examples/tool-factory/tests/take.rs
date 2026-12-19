@@ -252,12 +252,56 @@ fn commit_notes(tree: &Path, text: &str) {
     git(tree, &["commit", "-q", "-am", "notes"]);
 }
 
+fn work_tree_asked(asked: &str) -> PathBuf {
+    let path = asked
+        .split("Work in ")
+        .nth(1)
+        .and_then(|rest| rest.split(": this attempt's work tree").next())
+        .unwrap_or_else(|| panic!("the prompt names no work tree: {asked}"));
+    PathBuf::from(path)
+}
+
+#[derive(Debug, PartialEq, Eq)]
+struct Checkout {
+    branch: String,
+    head: String,
+    index: String,
+    status: String,
+    files: Vec<String>,
+}
+
+const OWNERS_FILES: [&str; 3] = ["notes.txt", "staged.txt", "scratch.txt"];
+
+impl Checkout {
+    fn dirtied(tree: &Path) -> Checkout {
+        std::fs::write(tree.join("notes.txt"), "the owner's own edit\n").unwrap();
+        std::fs::write(tree.join("staged.txt"), "staged, not committed\n").unwrap();
+        git(tree, &["add", "staged.txt"]);
+        std::fs::write(tree.join("scratch.txt"), "never added\n").unwrap();
+        Checkout::of(tree)
+    }
+
+    fn of(tree: &Path) -> Checkout {
+        Checkout {
+            branch: git(tree, &["rev-parse", "--abbrev-ref", "HEAD"]),
+            head: git(tree, &["rev-parse", "HEAD"]),
+            index: git(tree, &["ls-files", "--stage"]),
+            status: git(tree, &["status", "--porcelain"]),
+            files: OWNERS_FILES
+                .iter()
+                .map(|name| std::fs::read_to_string(tree.join(name)).unwrap())
+                .collect(),
+        }
+    }
+}
+
 #[test]
 fn an_owners_session_takes_a_unit_its_program_checks_the_work_and_lands_it() {
     let factory = Factory::new();
     let id = factory.add_notes();
-    let tree = factory.session_checkout("session");
-    let mut mcp = mcp_in(&tree, Some(SESSION));
+    let checkout = factory.session_checkout("session");
+    let before = Checkout::dirtied(&checkout);
+    let mut mcp = mcp_in(&checkout, Some(SESSION));
     assert!(
         mcp.instructions
             .contains("To work one of the factory's units in this session, call take"),
@@ -292,7 +336,9 @@ fn an_owners_session_takes_a_unit_its_program_checks_the_work_and_lands_it() {
         "{asked}"
     );
     assert!(asked.contains("Say it is done."), "{asked}");
-    assert!(!asked.contains("Work in "), "{asked}");
+    let tree = work_tree_asked(&asked);
+    assert!(tree.starts_with(factory.root.join(".wf")), "{asked}");
+    assert_eq!(Checkout::of(&checkout), before);
     let unit = factory.unit(id);
     assert_eq!(unit["state"], "claimed");
     assert_eq!(unit["holder"], format!("claude-session-{SESSION}"));
@@ -348,7 +394,8 @@ fn an_owners_session_takes_a_unit_its_program_checks_the_work_and_lands_it() {
     );
 
     mcp.kill();
-    let mut mcp = mcp_in(&tree, Some(SESSION));
+    let saved = git(&tree, &["rev-parse", "HEAD"]);
+    let mut mcp = mcp_in(&checkout, Some(SESSION));
     assert!(
         mcp.instructions.contains(&format!(
             "This session holds unit {id} (Write done) at attempt 1"
@@ -361,6 +408,8 @@ fn an_owners_session_takes_a_unit_its_program_checks_the_work_and_lands_it() {
         picked_up.contains("The last try did not pass: the check says_done failed"),
         "{picked_up}"
     );
+    assert_eq!(work_tree_asked(&picked_up), tree);
+    assert_eq!(git(&tree, &["rev-parse", "HEAD"]), saved);
 
     commit_notes(&tree, "done\n");
     let head = git(&tree, &["rev-parse", "HEAD"]);
@@ -388,6 +437,7 @@ fn an_owners_session_takes_a_unit_its_program_checks_the_work_and_lands_it() {
         )),
         "{text}"
     );
+    assert_eq!(Checkout::of(&checkout), before);
 }
 
 #[test]
@@ -492,52 +542,54 @@ fn a_second_server_for_the_same_session_leaves_the_units_program_to_the_first() 
 }
 
 #[test]
-fn a_session_in_the_main_checkout_lands_from_main_without_a_branch_of_its_own() {
+fn a_take_from_the_main_checkout_works_in_the_units_own_tree_and_leaves_main_as_it_was() {
     let factory = Factory::new();
     let id = factory.add_notes();
+    commit_notes(&factory.root, "ahead of origin\n");
+    let before = Checkout::dirtied(&factory.root);
     let mut mcp = mcp_in(&factory.root, Some(SESSION));
-    mcp.answered("take", json!({"unit": id, "wait_seconds": 60}));
-    commit_notes(&factory.root, "done\n");
+    let asked = mcp.answered("take", json!({"unit": id, "wait_seconds": 60}));
+    let tree = work_tree_asked(&asked);
+    assert_eq!(Checkout::of(&factory.root), before);
+    commit_notes(&tree, "done\n");
     let ended = mcp.answered(
         "submit",
         json!({"outcome": "done", "report": "wrote done", "wait_seconds": 120}),
     );
     assert!(ended.contains("landed"), "{ended}");
     assert_eq!(factory.origin_notes(), "done");
-    assert_eq!(git(&factory.root, &["branch", "--show-current"]), "main");
+    assert_eq!(Checkout::of(&factory.root), before);
 
     let next = factory.add_notes_titled("Write done again");
-    commit_notes(&factory.root, "done, and more\n");
-    let ended = mcp.answered("take", json!({"unit": next, "wait_seconds": 60}));
-    assert!(
-        ended.contains(&format!(
-            "unit {next} cannot start from main in {}: it is 1 commits ahead of origin/main",
-            factory.root.display()
-        )),
-        "{ended}"
-    );
+    let asked = mcp.answered("take", json!({"unit": next, "wait_seconds": 60}));
+    assert!(asked.contains("Write the word done"), "{asked}");
+    assert_ne!(work_tree_asked(&asked), tree);
+    assert_eq!(Checkout::of(&factory.root), before);
 }
 
 #[test]
-fn a_branch_another_open_unit_worked_on_is_refused_to_the_next() {
+fn a_unit_taken_after_another_was_handed_back_gets_a_work_tree_of_its_own() {
     let factory = Factory::new();
     let first = factory.add_notes();
     let second = factory.add_notes_titled("Write done again");
-    let tree = factory.session_checkout("session");
-    let mut mcp = mcp_in(&tree, Some(SESSION));
-    mcp.answered("take", json!({"unit": first, "wait_seconds": 60}));
+    let checkout = factory.session_checkout("session");
+    let before = Checkout::dirtied(&checkout);
+    let mut mcp = mcp_in(&checkout, Some(SESSION));
+    let asked = mcp.answered("take", json!({"unit": first, "wait_seconds": 60}));
+    let first_tree = work_tree_asked(&asked);
+    commit_notes(&first_tree, "begun\n");
     mcp.answered(
         "submit",
         json!({"outcome": "hands_back", "report": "later", "wait_seconds": 60}),
     );
-    let ended = mcp.answered("take", json!({"unit": second, "wait_seconds": 60}));
-    assert!(
-        ended.contains(&format!(
-            "unit {second} cannot be worked on the branch t3/session of {}: unit {first} worked there and is not done",
-            tree.display()
-        )),
-        "{ended}"
+    let asked = mcp.answered("take", json!({"unit": second, "wait_seconds": 60}));
+    let second_tree = work_tree_asked(&asked);
+    assert_ne!(second_tree, first_tree);
+    assert_eq!(
+        std::fs::read_to_string(second_tree.join("notes.txt")).unwrap(),
+        "not yet\n"
     );
+    assert_eq!(Checkout::of(&checkout), before);
 }
 
 const THREAD: &str = "mcp:7a11f063-fd52-4237-8bf0-630c7ee0f8a9";
@@ -603,9 +655,9 @@ fn a_t3_threads_calls_while_it_held_the_unit_count_in_the_report_under_the_units
         ],
     );
     let before_take = wall_clock();
-    mcp.answered("take", json!({"unit": id, "wait_seconds": 60}));
+    let asked = mcp.answered("take", json!({"unit": id, "wait_seconds": 60}));
     t3_store_recording(&t3_home, before_take, wall_clock());
-    commit_notes(&tree, "done\n");
+    commit_notes(&work_tree_asked(&asked), "done\n");
     let ended = mcp.answered(
         "submit",
         json!({"outcome": "done", "report": "wrote done", "wait_seconds": 120}),
@@ -670,8 +722,8 @@ fn a_t3_thread_with_no_store_to_read_leaves_a_warning_and_its_unit_lands() {
             ("T3CODE_HOME", t3_home.to_str().unwrap()),
         ],
     );
-    mcp.answered("take", json!({"unit": id, "wait_seconds": 60}));
-    commit_notes(&tree, "done\n");
+    let asked = mcp.answered("take", json!({"unit": id, "wait_seconds": 60}));
+    commit_notes(&work_tree_asked(&asked), "done\n");
     let ended = mcp.answered(
         "submit",
         json!({"outcome": "done", "report": "wrote done", "wait_seconds": 120}),
