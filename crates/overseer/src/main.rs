@@ -229,7 +229,14 @@ fn alarms(s: &Value, now: Timestamp) -> BTreeSet<String> {
                 ids.insert(format!("room:{}", room["unit"]));
             }
         }
-        if s["counts"]["queued"].as_u64().unwrap_or(0) > rows(&waits["needs"]).count() as u64
+        let takeable = match s["queue"]["queued"]["takeable"].as_u64() {
+            Some(takeable) => takeable + rows(&s["queue"]["new"]).count() as u64,
+            None => s["counts"]["queued"]
+                .as_u64()
+                .unwrap_or(0)
+                .saturating_sub(rows(&waits["needs"]).count() as u64),
+        };
+        if takeable > 0
             && rows(&s["lanes"]).any(|l| l["running"] == true && l["unit"].is_null())
             && waits["usage"].is_null()
             && s["github"].is_null()
@@ -726,6 +733,25 @@ mod tests {
         s["waits"]["room"] = json!([{"unit":4,"since":now}]);
         assert!(alarms(&s, now).is_empty());
         assert!(alarms(&s, Timestamp::from_second(1800000600).unwrap()).contains("room:4"));
+    }
+
+    #[test]
+    fn idle_lanes_alarm_only_when_the_queue_holds_takeable_work() {
+        let now = Timestamp::from_second(1800000000).unwrap();
+        let mut s = json!({"run":{"id":1},"counts":{"queued":28},"lanes":[{"running":true},{"running":true}],"waits":{"needs":[{"unit":2}]},
+            "queue":{"queued":{"takeable":0,"waiting":5,"held_elsewhere":1,"stale":22},"new":[]}});
+        assert!(alarms(&s, now).is_empty());
+        s["queue"]["held_back"] =
+            json!([{"key":"github:o/r#8","title":"held","why":"other/x#2 (open)"}]);
+        assert!(
+            alarms(&s, now).is_empty(),
+            "an issue held back by its blockers is nothing a lane can take"
+        );
+        s["queue"]["new"] = json!([{"key":"github:o/r#9","title":"new"}]);
+        assert!(alarms(&s, now).contains("idle"));
+        s["queue"]["new"] = json!([]);
+        s["queue"]["queued"]["takeable"] = json!(1);
+        assert!(alarms(&s, now).contains("idle"));
     }
 
     #[test]

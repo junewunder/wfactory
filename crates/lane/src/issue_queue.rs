@@ -80,9 +80,13 @@ impl IssueQueue {
         issue.is_open() && issue.has_label(self.label)
     }
 
+    pub fn search(&self) -> String {
+        format!("label:{} sort:created-asc", self.label)
+    }
+
     pub fn listing(&self, issues: &Issues) -> Result<IssueListing, TakeFailed> {
         let mut numbers: Vec<_> = issues
-            .list(&format!("label:{} sort:created-asc", self.label))?
+            .list(&self.search())?
             .iter()
             .map(|i| i.number)
             .collect();

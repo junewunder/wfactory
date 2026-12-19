@@ -115,6 +115,10 @@ impl LaneKind {
         &self.name
     }
 
+    pub fn issue_queue(&self) -> Option<crate::IssueQueue> {
+        self.issues
+    }
+
     pub fn take(&self, take: &mut Take<'_>) -> Result<Took, TakeFailed> {
         (self.take)(take)
     }

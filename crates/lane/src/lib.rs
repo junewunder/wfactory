@@ -105,8 +105,10 @@ pub use crate::github::{
 pub use crate::hand_off::HandedOff;
 pub use crate::issue_queue::{IssueListing, IssueQueue};
 pub use crate::issues::{
-    Assignee, FRESH_ISSUES_ENV, GITHUB_KEY_PREFIX, ISSUE_COMMAND_LIMIT, ISSUE_FIELDS,
-    ISSUE_LIST_LIMIT, Issue, IssueLabel, IssueRef, Issues, issue_in_output, issue_key, parse_issue,
+    Assignee, BRANCH_HELD_ELSEWHERE_EVENT, FRESH_ISSUES_ENV, GITHUB_KEY_PREFIX,
+    HELD_ELSEWHERE_EVENT, HELD_ELSEWHERE_RELOOK, ISSUE_COMMAND_LIMIT, ISSUE_FIELDS,
+    ISSUE_LIST_LIMIT, ISSUE_TAKEN_EVENT, Issue, IssueLabel, IssueRef, Issues, Listing,
+    issue_in_output, issue_key, issue_of_key, parse_issue,
 };
 pub use crate::journal::BUILD_NOT_NAMED;
 pub use crate::keeper::{

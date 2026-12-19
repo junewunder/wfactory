@@ -19,6 +19,10 @@ use tracker::{
 use crate::output::Render;
 use crate::usage::PausedLine;
 
+mod queue;
+
+pub use queue::{LISTING_KEPT_FOR_STATUS, Listed, Queue, QueueSeen, held_in_log, queue};
+
 pub const NEWS_POLL: SignedDuration = SignedDuration::from_secs(2);
 
 #[derive(Debug, Serialize)]
@@ -57,6 +61,8 @@ pub struct LaneLine {
     pub step: Option<String>,
     pub since: Option<Timestamp>,
     pub left_down: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub idle: Option<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -294,6 +300,17 @@ pub struct Status {
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub worth_caching: Vec<RepeatedCommand>,
     pub counts: BTreeMap<String, u32>,
+    pub queue: Queue,
+}
+
+impl Status {
+    pub fn with_queue(&mut self, queue: Queue) {
+        let idle = queue.idle_because();
+        for lane in &mut self.lanes {
+            lane.idle = (lane.running && lane.unit.is_none()).then(|| idle.clone());
+        }
+        self.queue = queue;
+    }
 }
 
 fn clock_time(at: Timestamp) -> String {
@@ -423,6 +440,9 @@ impl Render for Status {
             if let Some(why) = &line.left_down {
                 text.push_str(&format!(", left down: {why}"));
             }
+            if let Some(why) = &line.idle {
+                text.push_str(&format!(", idle: {why}"));
+            }
             text.push('\n');
         }
         for turn in &self.turns {
@@ -449,6 +469,7 @@ impl Render for Status {
             }
             text.push('\n');
         }
+        self.queue.human(&mut text);
         let waits = &self.waits;
         if !waits.issues.is_empty()
             || !waits.needs.is_empty()
@@ -701,11 +722,7 @@ fn waits(store: &mut Store, now: Timestamp) -> anyhow::Result<Waits> {
             until: paused.until,
             why: paused.why.clone(),
         });
-    let issues = match std::fs::read(store.state_dir().join(crate::issue_needs::ISSUE_WAITS)) {
-        Ok(data) => serde_json::from_slice(&data)?,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Vec::new(),
-        Err(e) => return Err(e.into()),
-    };
+    let issues = crate::issue_needs::issue_waits(store.state_dir())?;
     Ok(Waits {
         issues,
         needs: needs
@@ -891,7 +908,8 @@ pub fn status(
             since: turn.asked_at,
         })
         .collect();
-    Ok(Status {
+    let queue = queue(store, now, &QueueSeen::default())?;
+    let mut shown = Status {
         mcp_json: None,
         on_another_build,
         github: None,
@@ -913,7 +931,10 @@ pub fn status(
         landed,
         worth_caching: worth_caching(store, os, now)?,
         counts,
-    })
+        queue: Queue::default(),
+    };
+    shown.with_queue(queue);
+    Ok(shown)
 }
 
 pub const REPEATS_WORTH_CACHING: usize = 3;
@@ -1071,6 +1092,7 @@ fn running(
             left_down: seat
                 .and_then(|seat| run.left_down.get(&seat))
                 .map(|down| down.why.clone()),
+            idle: None,
         })
     };
     Ok(Running {

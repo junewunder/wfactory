@@ -20,6 +20,9 @@ pub const FRESH_ISSUES_ENV: &str = "WF_FRESH_ISSUES";
 const KEEP_LISTING: SignedDuration = SignedDuration::from_mins(1);
 pub const ISSUE_COMMAND_LIMIT: SignedDuration = SignedDuration::from_secs(120);
 pub const HELD_ELSEWHERE_RELOOK: SignedDuration = SignedDuration::from_mins(5);
+pub const HELD_ELSEWHERE_EVENT: &str = "issue.held_elsewhere";
+pub const BRANCH_HELD_ELSEWHERE_EVENT: &str = "issue.branch_held_elsewhere";
+pub const ISSUE_TAKEN_EVENT: &str = "issue.taken";
 
 pub(crate) type PassedOver = BTreeMap<String, Timestamp>;
 
@@ -272,18 +275,22 @@ pub(crate) fn take_queued_issue(
     issues.take_one(take, &candidate, None)
 }
 
-#[derive(Serialize, Deserialize)]
-struct Listing {
-    at: Timestamp,
-    issues: Vec<Issue>,
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Listing {
+    pub at: Timestamp,
+    pub issues: Vec<Issue>,
 }
 
 impl Listing {
-    fn read(path: &Path, now: Timestamp) -> Option<Vec<Issue>> {
+    fn read(path: &Path, now: Timestamp, kept: SignedDuration) -> Option<Listing> {
         let listing: Listing = serde_json::from_slice(&std::fs::read(path).ok()?).ok()?;
-        (SignedDuration::ZERO..KEEP_LISTING)
+        (SignedDuration::ZERO..kept)
             .contains(&now.duration_since(listing.at))
-            .then_some(listing.issues)
+            .then_some(listing)
+    }
+
+    pub fn complete(&self) -> bool {
+        self.issues.len() < ISSUE_LIST_LIMIT as usize
     }
 }
 
@@ -308,6 +315,10 @@ impl Issues {
     }
 
     pub fn list(&self, search: &str) -> Result<Vec<Issue>, Error> {
+        Ok(self.listed_within(search, KEEP_LISTING)?.issues)
+    }
+
+    pub fn listed_within(&self, search: &str, kept: SignedDuration) -> Result<Listing, Error> {
         let limit = ISSUE_LIST_LIMIT.to_string();
         let args = [
             "issue",
@@ -323,9 +334,13 @@ impl Issues {
             "--json",
             ISSUE_FIELDS,
         ];
-        let ask = || {
+        let ask = || -> Result<Listing, Error> {
+            let at = now();
             let shown = self.gh.impatient().run(&self.dir, &args)?;
-            parse_issues(&format!("issue list --search {search}"), &shown)
+            Ok(Listing {
+                at,
+                issues: parse_issues(&format!("issue list --search {search}"), &shown)?,
+            })
         };
         let Some(file) = self.gh.backoff.file() else {
             return ask();
@@ -347,12 +362,11 @@ impl Issues {
                 return ask();
             }
         };
-        let at = now();
-        if let Some(issues) = Listing::read(&path, at) {
+        if let Some(listing) = Listing::read(&path, now(), kept) {
             tracing::debug!(name: "issues.reused", repo = self.repo, search, "issues.reused");
-            return Ok(issues);
+            return Ok(listing);
         }
-        let listing = Listing { at, issues: ask()? };
+        let listing = ask()?;
         match write_github(&path, &listing) {
             Ok(()) => {
                 tracing::debug!(name: "issues.shared", repo = self.repo, search, "issues.shared")
@@ -361,7 +375,7 @@ impl Issues {
                 tracing::warn!(name: "issues.not_shared", path = %path.display(), why = %error, "issues.not_shared")
             }
         }
-        Ok(listing.issues)
+        Ok(listing)
     }
 
     pub fn view(&self, number: u64) -> Result<Issue, Error> {
@@ -792,7 +806,9 @@ fn parse_issues(asked: &str, shown: &str) -> Result<Vec<Issue>, Error> {
 
 #[cfg(test)]
 mod tests {
-    use super::{Listing, SignedDuration, Timestamp, write_github};
+    use super::{
+        HELD_ELSEWHERE_RELOOK, KEEP_LISTING, Listing, SignedDuration, Timestamp, write_github,
+    };
     use std::os::unix::fs::PermissionsExt;
 
     #[test]
@@ -810,7 +826,10 @@ mod tests {
             0,
             "keep issue bodies private"
         );
-        let read = |seconds| Listing::read(&path, at + SignedDuration::from_secs(seconds));
+        let read = |seconds| {
+            Listing::read(&path, at + SignedDuration::from_secs(seconds), KEEP_LISTING)
+                .map(|listing| listing.issues)
+        };
         assert!(
             read(-1).is_none(),
             "ignore a listing dated ahead of the clock"
@@ -818,6 +837,15 @@ mod tests {
         assert_eq!(read(0), Some(Vec::new()));
         assert_eq!(read(59), Some(Vec::new()));
         assert!(read(60).is_none(), "list again after one minute");
+        assert_eq!(
+            Listing::read(
+                &path,
+                at + SignedDuration::from_secs(299),
+                HELD_ELSEWHERE_RELOOK
+            ),
+            Some(listing.clone()),
+            "status may read an older listing than a lane takes from"
+        );
         std::fs::write(&path, "{").unwrap();
         assert!(read(0).is_none(), "ask again if the file cannot be read");
     }

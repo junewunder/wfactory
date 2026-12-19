@@ -216,5 +216,24 @@
     "recalling": 0,
     "stuck": 1,
     "waiting": 2
+  },
+  "queue": {
+    "queued": {
+      "takeable": 0,
+      "waiting": 2,
+      "held_elsewhere": 0,
+      "stale": 0
+    },
+    "takeable": [],
+    "waiting": [
+      1,
+      3
+    ],
+    "held_elsewhere": [],
+    "stale": [],
+    "new": [],
+    "held_back": [],
+    "listed": [],
+    "unknown": []
   }
 }

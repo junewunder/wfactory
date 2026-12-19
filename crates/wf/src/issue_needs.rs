@@ -1,6 +1,30 @@
 use crate::{Gh, Hand, IssueQueue, Issues, NewUnit, On, UnitId};
 use std::collections::{BTreeMap, BTreeSet};
 pub(crate) const ISSUE_WAITS: &str = "issue-waits.json";
+const WAITS_ON: &str = " waits on ";
+
+fn issue_wait_line(repo: &str, number: u64, reasons: &[String]) -> String {
+    format!("{repo}#{number}{WAITS_ON}{}", reasons.join(", "))
+}
+
+pub(crate) fn held_back(lines: &[String]) -> BTreeMap<String, String> {
+    lines
+        .iter()
+        .filter_map(|line| {
+            let (issue, why) = line.split_once(WAITS_ON)?;
+            let (repo, number) = issue.rsplit_once('#')?;
+            Some((crate::issue_key(repo, number.parse().ok()?), why.to_owned()))
+        })
+        .collect()
+}
+
+pub(crate) fn issue_waits(state_dir: &std::path::Path) -> anyhow::Result<Vec<String>> {
+    match std::fs::read(state_dir.join(ISSUE_WAITS)) {
+        Ok(data) => Ok(serde_json::from_slice(&data)?),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Vec::new()),
+        Err(e) => Err(e.into()),
+    }
+}
 
 fn wait_label(number: u64, id: UnitId) -> String {
     format!("issue-wait-{number}-{}", id.0)
@@ -162,7 +186,7 @@ impl Hand<'_> {
         }
         let messages: Vec<_> = holds
             .into_iter()
-            .map(|(n, reasons)| format!("{}#{n} waits on {}", issues.repo(), reasons.join(", ")))
+            .map(|(n, reasons)| issue_wait_line(issues.repo(), n, &reasons))
             .collect();
         let path = self.state_dir().join(ISSUE_WAITS);
         if messages.is_empty() {
