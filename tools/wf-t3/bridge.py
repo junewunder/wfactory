@@ -21,7 +21,7 @@ Optional DIR/config.json:
 Each factory listed for a root is another machine of its runs: its command is an argv prefix to which
 status and news arguments are appended, often bridge.py remote HOST DIR PROG.
 """
-import datetime as dt
+import datetime as dt, queue, threading
 import argparse, fcntl, hashlib, json, os, pathlib, shlex, shutil, signal, socket, subprocess, sys, time
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
@@ -30,6 +30,8 @@ Path = pathlib.Path
 HERE = Path(__file__).resolve().parent
 NOTES = Path('docs')/'overseeing-a-run.md'
 ROOT = FACTORY = NAME = BASE = None
+SUPERSEDED = ('superseded: another thread has taken over as the overseer. Stop waiting, run nothing more for this run, '
+              'and tell the owner in one line that this thread has handed over.')
 
 
 def config():
@@ -146,8 +148,18 @@ def retire_watch(r):
     return unit
 
 
-def wait_command():
-    return shlex.join([sys.executable, str(Path(__file__).resolve()), 'wait', str(ROOT), FACTORY])
+def new_generation():
+    generation = read(BASE/'overseer.json', {'generation': 0})['generation'] + 1
+    write(BASE/'overseer.json', {'generation': generation})
+    return generation
+
+
+def wait_command(generation):
+    return shlex.join([sys.executable, str(Path(__file__).resolve()), 'wait', str(ROOT), FACTORY, '--generation', str(generation)])
+
+
+def superseded(generation):
+    return generation is not None and read(BASE/'overseer.json', {'generation': 0})['generation'] != generation
 
 
 def guide_path():
@@ -188,7 +200,7 @@ def handoff(s, *, retired):
     notes = ROOT/NOTES
     unreachable = mark_now()
     result = dict(guide=guide(), project_notes=notes.read_text() if notes.exists() else None,
-                  run=s.get('run'), machines=views(s), wait_command=wait_command(),
+                  run=s.get('run'), machines=views(s), wait_command=wait_command(new_generation()),
                   next='Follow the guide as your job: orient from the notes and machines, report once to the owner, '
                        'then run wait_command in the background so its exit wakes you, and handle what it prints.')
     if retired:
@@ -342,12 +354,20 @@ def kill(p):
         pass
 
 
-def wait(minutes):
+def wait(minutes, generation=None):
     """Block on every machine's news at once and print what woke it. Exits 0 whatever happens."""
+    if superseded(generation):
+        print(SUPERSEDED, flush=True)
+        return
     every = machines()
     cursors = read(BASE/'cursors.json')
-    procs, outcome = {}, {}
+    procs, outcome, done = {}, {}, queue.Queue()
     began = time.monotonic()
+
+    def collect(name, p):
+        out, err = p.communicate()
+        done.put((name, p.returncode, out, err))
+
     for name, command in every.items():
         args = [*command, 'news', '--json', '--wait', f'{minutes}m'] + (['--after', cursors[name]] if cursors.get(name) else [])
         try:
@@ -355,30 +375,39 @@ def wait(minutes):
                                            text=True, start_new_session=True)
         except OSError as e:
             outcome[name] = ('unreachable', str(e))
-    deadline = time.monotonic() + minutes*60 + 120
+            continue
+        threading.Thread(target=collect, args=(name, procs[name]), daemon=True).start()
+
+    def stop_children(*_):
+        for p in procs.values():
+            kill(p)
+        sys.exit(0)
+
+    signal.signal(signal.SIGTERM, stop_children)
+    signal.signal(signal.SIGHUP, stop_children)
+    deadline = began + minutes*60 + 120
     woke = False
-    while procs and not woke and time.monotonic() < deadline:
-        for name, p in list(procs.items()):
-            if p.poll() is None:
+    try:
+        while procs and not woke and time.monotonic() < deadline:
+            try:
+                name, code, out, err = done.get(timeout=max(.1, min(5, deadline - time.monotonic())))
+            except queue.Empty:
                 continue
-            out, err = p.communicate()
             del procs[name]
             try:
                 news = json.loads(out)
+                if not isinstance(news, dict):
+                    raise ValueError('news did not print an object')
                 outcome[name] = ('news', news)
                 woke = woke or bool(news.get('woke'))
             except ValueError:
-                outcome[name] = ('unreachable', (err or out or f'exit {p.returncode}').strip()[-400:])
-        time.sleep(.2)
-    for name, p in procs.items():
-        kill(p)
-        p.communicate()
-        outcome[name] = ('stopped', None)
+                outcome[name] = ('unreachable', (err or out or f'exit {code}').strip()[-400:])
+    finally:
+        for name, p in procs.items():
+            kill(p)
+            outcome.setdefault(name, ('stopped', None))
     if all(o[0] == 'unreachable' for o in outcome.values()):
         time.sleep(max(0, began + minutes*60 - time.monotonic()))
-    finished = {name: o[1]['cursor'] for name, o in outcome.items() if o[0] == 'news' and o[1].get('cursor')}
-    if finished:
-        save_cursors(finished)
     lines = []
     for name, command in every.items():
         kind, value = outcome[name]
@@ -389,15 +418,21 @@ def wait(minutes):
             lines.append('  nothing yet (stopped when another machine woke; its cursor stays put)'
                          if woke else '  no answer before the deadline (its cursor stays put)')
         else:
-            items = value.get('items') or []
+            items = [i for i in value.get('items') or [] if isinstance(i, dict)]
             if not items:
                 lines.append('  nothing new')
             for tier, chosen in (('wake', [i for i in items if i.get('tier') == 'wake']), ('summary', [i for i in items if i.get('tier') != 'wake'])):
                 if chosen:
                     lines.append(f'  {tier}:')
                     lines.extend(describe(i) for i in chosen)
+    if superseded(generation):
+        print(SUPERSEDED, flush=True)
+        return
     lines.append('woke: news' if woke else 'woke: time')
     print('\n'.join(lines), flush=True)
+    finished = {name: o[1]['cursor'] for name, o in outcome.items() if o[0] == 'news' and o[1].get('cursor')}
+    if finished:
+        save_cursors(finished)
 
 
 def remote(host, directory, program, *args):
@@ -439,10 +474,11 @@ if __name__ == '__main__':
         parser.add_argument('root')
         parser.add_argument('factory')
         parser.add_argument('--minutes', type=int, default=30)
+        parser.add_argument('--generation', type=int)
         a = parser.parse_args(argv[1:])
         setup(a.root, a.factory)
         try:
-            wait(max(1, a.minutes))
+            wait(max(1, a.minutes), a.generation)
         except Exception as e:
             print(f'wait failed: {e}\nwoke: time', flush=True)
     else:

@@ -19,6 +19,9 @@ news) echo "$@" >> news-args
     {"tier":"summary","kind":"landed","at":"2026-12-19T00:45:57.487Z","unit":36,"title":"Tidy the parser","says":"landed 4011d75"},
     {"tier":"wake","kind":"unit_stuck","at":"2026-12-19T01:58:30.493Z","unit":32,"title":"Share a callback","says":"cannot: still needs fixing after 3 rounds"}]}';;
   sleep) exec sleep 60;;
+  big) printf '{"after":"x","cursor":"'$me'-big","woke":true,"items":['
+    i=0; while [ $i -lt 1500 ]; do printf '{"tier":"summary","kind":"landed","at":"2026-12-19T00:45:57.487Z","unit":%d,"title":"A unit with a fairly long title for padding","says":"landed"},' $i; i=$((i+1)); done
+    printf '{"tier":"wake","kind":"unit_stuck","at":"2026-12-19T01:58:30.493Z","unit":1,"says":"stuck"}]}';;
   *) sleep 1; echo '{"after":"x","cursor":"'$me'-quiet","woke":false,"items":[]}';;
   esac;;
 *) exit 1;;
@@ -75,11 +78,12 @@ with tempfile.TemporaryDirectory() as tmp:
     def cursors():
         return json.loads(next(root.glob('wf-oversee-*/cursors.json')).read_text())
 
-    def wait(local, other, minutes=1):
+    def wait(local, other, minutes=1, generation=None):
         (root/'mode').write_text(local)
         (root/'other'/'mode').write_text(other)
         began = time.monotonic()
-        done = subprocess.run(bridge + ['wait', str(root), str(root/'factory'), '--minutes', str(minutes)], capture_output=True, text=True, timeout=200)
+        extra = ['--generation', str(generation)] if generation is not None else []
+        done = subprocess.run(bridge + ['wait', str(root), str(root/'factory'), '--minutes', str(minutes), *extra], capture_output=True, text=True, timeout=200)
         assert done.returncode == 0, done
         return done.stdout, time.monotonic() - began
 
@@ -91,7 +95,7 @@ with tempfile.TemporaryDirectory() as tmp:
         started = call('start', lanes=2, only=['ready', 'small'])
         assert (root/'starts').read_text().splitlines() == ['up --lanes 2 --until 8h --only ready --only small']
         assert started['guide'] == GUIDE.read_text() and started['project_notes'] == 'Project notes.\n'
-        assert started['wait_command'].split()[-3:] == ['wait', str(root), str(root/'factory')] and str(root/'bridge.py') in started['wait_command']
+        assert started['wait_command'].split()[-5:] == ['wait', str(root), str(root/'factory'), '--generation', '1'] and str(root/'bridge.py') in started['wait_command']
         assert 'wait_command' in started['next'] and 'guide' in started['next']
         assert set(started['machines']) == {'local', 'other'} and started['machines']['other']['machine'] == 'fakehost'
         assert started['machines']['other']['lanes'][0]['unit'] == 5
@@ -105,7 +109,8 @@ with tempfile.TemporaryDirectory() as tmp:
         handed = call('take_over')
         unit = next(root.glob('wf-oversee-*')).name + '-7.service'
         assert handed['retired_watch'] == unit and (root/'stopped').read_text().split() == [unit]
-        assert handed['guide'] == GUIDE.read_text() and handed['project_notes'] == 'Project notes.\n' and handed['wait_command'] == started['wait_command']
+        assert handed['guide'] == GUIDE.read_text() and handed['project_notes'] == 'Project notes.\n'
+        assert handed['wait_command'].split()[-1] == '3', 'each start or take-over is a new overseer generation'
         assert 'retired_watch' not in call('take_over')
         assert call('status')['machines']['other']['run']['id'] == 7
 
@@ -121,6 +126,15 @@ with tempfile.TemporaryDirectory() as tmp:
         assert out.splitlines()[-1] == 'woke: time', out
         assert cursors() == {'local': f'{root.name}-quiet', 'other': 'other-quiet'}
         assert f'--after {root.name}-woke' in (root/'news-args').read_text().splitlines()[-1]
+
+        out, took = wait('big', 'sleep')
+        assert took < 30 and out.splitlines()[-1] == 'woke: news' and 'unit 1499' in out, 'news larger than a pipe still arrives'
+        assert cursors()['local'] == f'{root.name}-big'
+
+        before = cursors()
+        out, took = wait('wake', 'wake', generation=1)
+        assert out.startswith('superseded:') and took < 30, out
+        assert cursors() == before, 'a superseded wait moves no cursor'
 
         settings['roots'][str(root)]['factories']['far'] = {'command': bridge + ['remote', 'downhost', 'other', './factory']}
         (root/'config.json').write_text(json.dumps(settings))
