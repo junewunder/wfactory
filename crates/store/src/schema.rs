@@ -8,7 +8,7 @@ use crate::{Error, OPEN_RETRIED_FOR};
 
 const OPEN_RETRY: Duration = Duration::from_millis(20);
 
-pub const VERSION: i64 = 36;
+pub const VERSION: i64 = 37;
 
 const SCHEMA_REV_KEY: &str = "schema_wfactory_rev";
 
@@ -922,12 +922,24 @@ ALTER TABLE effect ADD COLUMN session_start TEXT CHECK (session_start IS NULL OR
 PRAGMA user_version = 36;
 ";
 
-const AFTER_VERSION_1: [&str; 35] = [
+const VERSION_37: &str = "
+DROP TRIGGER branch_keeps_its_name;
+CREATE TRIGGER branch_keeps_its_name_once_claimed BEFORE UPDATE ON branch
+  WHEN NEW.unit != OLD.unit
+    OR EXISTS (SELECT 1 FROM unit WHERE id = OLD.unit AND (attempt > 0 OR state != 'queued'))
+    OR EXISTS (SELECT 1 FROM fence WHERE unit = OLD.unit)
+BEGIN
+  SELECT RAISE(ABORT, 'a unit keeps the branch name it was claimed under: every work tree and the remote know it by that name, so only a queued unit never claimed is named again');
+END;
+PRAGMA user_version = 37;
+";
+
+const AFTER_VERSION_1: [&str; 36] = [
     VERSION_2, VERSION_3, VERSION_4, VERSION_5, VERSION_6, VERSION_7, VERSION_8, VERSION_9,
     VERSION_10, VERSION_11, VERSION_12, VERSION_13, VERSION_14, VERSION_15, VERSION_16, VERSION_17,
     VERSION_18, VERSION_19, VERSION_20, VERSION_21, VERSION_22, VERSION_23, VERSION_24, VERSION_25,
     VERSION_26, VERSION_27, VERSION_28, VERSION_29, VERSION_30, VERSION_31, VERSION_32, VERSION_33,
-    VERSION_34, VERSION_35, VERSION_36,
+    VERSION_34, VERSION_35, VERSION_36, VERSION_37,
 ];
 
 fn apply_from(tx: &rusqlite::Transaction<'_>, first: i64) -> Result<(), Error> {
@@ -2774,6 +2786,52 @@ mod tests {
             params![key],
         )
         .unwrap();
+    }
+
+    #[test]
+    fn a_file_at_version_36_lets_only_a_queued_unit_never_claimed_take_a_new_branch_name() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("state.db");
+        let old = Connection::open(&path).unwrap();
+        old.execute_batch(VERSION_1).unwrap();
+        for version in &super::AFTER_VERSION_1[..35] {
+            old.execute_batch(version).unwrap();
+        }
+        old.execute(
+            "INSERT INTO meta (key, value) VALUES (?1, ?2)",
+            params![STORE_ID_KEY, Uuid::from_u128(7).to_string()],
+        )
+        .unwrap();
+        old.execute_batch(
+            "INSERT INTO unit (title, state, created_at) VALUES ('never claimed', 'queued', 0);
+             INSERT INTO unit (title, state, created_at, attempt) VALUES ('handed back', 'queued', 0, 1);
+             INSERT INTO unit (title, state, created_at) VALUES ('fenced', 'queued', 0);
+             INSERT INTO unit (title, state, created_at) VALUES ('stuck', 'stuck', 0);
+             INSERT INTO fence (unit, repo, issue, claim, at) VALUES (3, 'o/r', 3, printf('%040d', 1), 0);
+             INSERT INTO branch (unit, name) SELECT id, 'wf/unit-abc-' || id FROM unit;",
+        )
+        .unwrap();
+        drop(old);
+        let (conn, _) = open(&path, Uuid::from_u128(8)).unwrap();
+        conn.execute(
+            "UPDATE branch SET name = 'wf/github-o-r-1' WHERE unit = 1",
+            [],
+        )
+        .unwrap();
+        for unit in 2..=4 {
+            assert!(
+                refused(
+                    &conn,
+                    &format!("UPDATE branch SET name = 'wf/renamed' WHERE unit = {unit}")
+                )
+                .contains("keeps the branch name it was claimed under"),
+                "unit {unit}"
+            );
+        }
+        assert!(
+            refused(&conn, "UPDATE branch SET unit = 2 WHERE unit = 1")
+                .contains("keeps the branch name")
+        );
     }
 
     #[test]
