@@ -165,6 +165,7 @@ fn pull_request(title: String, report: String, issue: &Gathered, repo: &str) -> 
         rounds: 3,
         base_moved: wf::BaseMoved::Rechecks { times: 5 },
         conflict_rounds: wf::CONFLICT_ROUNDS,
+        resolvers: Vec::new(),
     }
 }
 
