@@ -139,13 +139,15 @@ pub fn check(root: &Path) -> anyhow::Result<()> {
 }
 
 fn rustfmt(root: &Path, args: &[&str]) -> anyhow::Result<bool> {
-    let status = Command::new("rustfmt")
-        .args(["--edition", EDITION])
-        .args(args)
-        .args(source_paths(root)?)
-        .current_dir(root)
-        .status()
-        .context("cannot run rustfmt: run rustup component add rustfmt")?;
+    let status = crate::start(
+        Command::new("rustfmt")
+            .args(["--edition", EDITION])
+            .args(args)
+            .args(source_paths(root)?)
+            .current_dir(root),
+        "run rustup component add rustfmt",
+    )?
+    .wait()?;
     Ok(status.success())
 }
 
