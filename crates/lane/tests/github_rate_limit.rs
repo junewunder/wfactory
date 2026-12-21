@@ -55,6 +55,13 @@ impl FakeGithub {
         lane::read_github(&self.file())
     }
 
+    fn ends_the_wait(&self) {
+        let mut known = self.known();
+        let refused = known.last.as_mut().unwrap();
+        refused.until = refused.at;
+        std::fs::write(self.file(), serde_json::to_string(&known).unwrap()).unwrap();
+    }
+
     fn gh(&self, patience: Duration) -> Gh {
         gh_in(&self.dir, patience)
     }
@@ -107,7 +114,9 @@ fn while_the_machine_backs_off_a_call_with_no_patience_is_refused_without_asking
     let dir = tempfile::tempdir().unwrap();
     let github = FakeGithub::new(dir.path());
     github.refuses(1);
-    let impatient = github.gh(Duration::from_secs(30)).impatient();
+    let mut impatient = github.gh(Duration::from_secs(30)).impatient();
+    impatient.backoff.first_wait = lane::FIRST_WAIT;
+    impatient.backoff.longest_wait = lane::LONGEST_WAIT;
     let refused = impatient.run(dir.path(), &VIEW).unwrap_err();
     let ToolError::RateLimited { until, why, .. } = &refused else {
         panic!("{refused:?}");
@@ -125,7 +134,7 @@ fn while_the_machine_backs_off_a_call_with_no_patience_is_refused_without_asking
     );
     assert_eq!(github.calls().len(), 2, "{:?}", github.calls());
     assert!(lane::Error::from(again).is_githubs_rate_limit());
-    std::thread::sleep(FIRST_WAIT + Duration::from_millis(20));
+    github.ends_the_wait();
     assert_eq!(another_process.run(dir.path(), &VIEW).unwrap(), "answered");
     assert_eq!(github.calls().len(), 3);
     assert_eq!(github.known().state, Github::Answering);
