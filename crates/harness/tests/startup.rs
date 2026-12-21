@@ -1,0 +1,105 @@
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
+use std::path::Path;
+use std::process::{Command, Output};
+
+struct Checkout {
+    dir: tempfile::TempDir,
+}
+
+impl Checkout {
+    fn new() -> Checkout {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir(dir.path().join("bin")).unwrap();
+        for args in [
+            &["init", "-q", "-b", "main"][..],
+            &[
+                "-c",
+                "user.name=test",
+                "-c",
+                "user.email=test@localhost",
+                "-c",
+                "commit.gpgsign=false",
+                "commit",
+                "-q",
+                "--allow-empty",
+                "-m",
+                "seed",
+            ],
+        ] {
+            let ran = Command::new("git")
+                .args(args)
+                .current_dir(dir.path())
+                .status()
+                .unwrap();
+            assert!(ran.success(), "git {args:?}");
+        }
+        for tool in ["git", "systemctl", "systemd-run"] {
+            let found = std::env::split_paths(&std::env::var_os("PATH").unwrap())
+                .map(|at| at.join(tool))
+                .find(|at| at.exists());
+            if let Some(found) = found {
+                std::os::unix::fs::symlink(found, dir.path().join("bin").join(tool)).unwrap();
+            }
+        }
+        let checkout = Checkout { dir };
+        checkout.installs("claude");
+        checkout
+    }
+
+    fn at(&self) -> &Path {
+        self.dir.path()
+    }
+
+    fn installs(&self, program: &str) {
+        os::write_program(self.at().join("bin").join(program), "#!/bin/sh\nexit 1\n").unwrap();
+    }
+
+    fn previews_up(&self, env: &[(&str, &str)]) -> Output {
+        Command::new(env!("CARGO_BIN_EXE_wfactory"))
+            .args(["up", "--dry-run"])
+            .current_dir(self.at())
+            .env_remove("WF_STATE_DIR")
+            .env_remove("WFACTORY_CODEX_MODEL")
+            .env_remove("WFACTORY_CODEX_SHARE")
+            .env("PATH", self.at().join("bin"))
+            .env("WF_USAGE_FILE", self.at().join("usage.json"))
+            .env("WF_GITHUB_FILE", self.at().join("github.json"))
+            .envs(env.iter().copied())
+            .output()
+            .unwrap()
+    }
+}
+
+fn refusal(output: &Output) -> String {
+    assert!(!output.status.success(), "{output:?}");
+    String::from_utf8_lossy(&output.stderr).into_owned()
+}
+
+#[test]
+fn codex_is_required_only_once_its_model_is_set() {
+    let checkout = Checkout::new();
+    let alone = checkout.previews_up(&[]);
+    assert!(alone.status.success(), "{alone:?}");
+    let model = [("WFACTORY_CODEX_MODEL", "test-model")];
+    let missing = refusal(&checkout.previews_up(&model));
+    assert!(missing.contains("requires codex"), "{missing}");
+    checkout.installs("codex");
+    let both = checkout.previews_up(&model);
+    assert!(both.status.success(), "{both:?}");
+}
+
+#[test]
+fn a_share_without_a_model_or_outside_a_percentage_is_refused_at_startup() {
+    let checkout = Checkout::new();
+    let without = refusal(&checkout.previews_up(&[("WFACTORY_CODEX_SHARE", "70")]));
+    assert!(without.contains("set WFACTORY_CODEX_MODEL"), "{without}");
+    let outside = refusal(&checkout.previews_up(&[
+        ("WFACTORY_CODEX_MODEL", "test-model"),
+        ("WFACTORY_CODEX_SHARE", "101"),
+    ]));
+    assert!(
+        outside.contains("a whole number from 0 to 100"),
+        "{outside}"
+    );
+}

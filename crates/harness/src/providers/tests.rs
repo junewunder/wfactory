@@ -1,0 +1,406 @@
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
+#[path = "../../../lane/tests/support/mod.rs"]
+mod support;
+
+use std::cell::{Cell, RefCell};
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::time::Duration;
+
+use jiff::{SignedDuration, Timestamp};
+use lane::{Clock, Mode, Plan, Programs, RateLimits, Settled, Submitted, Window};
+use tracker::{NewUnit, Tracker, Unit};
+use wf::{Cx, Gh, IssueRef, Outcome, Stop, json};
+
+use super::{CodexShare, DEFAULT_SHARE, MODEL, Provider, SHARE};
+use support::{Harness, SessionPlan, exited};
+
+const EVERY: SignedDuration = SignedDuration::from_mins(2);
+const MOST_POLLS: u32 = 100;
+const HELD_FOR: SignedDuration = SignedDuration::from_mins(20);
+const GATE: &str = "cargo xtask check";
+const FAILED: &str = r#"[{"__typename":"CheckRun","name":"test","status":"COMPLETED","conclusion":"FAILURE","detailsUrl":"https://github.test/o/r/actions/runs/7/job/99"}]"#;
+const PASSED: &str =
+    r#"[{"__typename":"CheckRun","name":"test","status":"COMPLETED","conclusion":"SUCCESS"}]"#;
+
+thread_local! {
+    static GIVEN: RefCell<Option<(Gh, Option<CodexShare>)>> = const { RefCell::new(None) };
+}
+
+fn maintain(cx: &mut Cx<'_>, unit: &Unit) -> Result<Outcome, Stop> {
+    let (gh, share) = GIVEN.with_borrow(|given| given.clone().unwrap());
+    crate::maintain_with(cx, unit, &gh, share.as_ref())
+}
+
+fn codex_writes(percent: u8) -> Option<CodexShare> {
+    Some(CodexShare {
+        model: String::from("test-model"),
+        percent,
+    })
+}
+
+struct Factory {
+    harness: Harness,
+    gh_state: PathBuf,
+    gh: Gh,
+    usage: PathBuf,
+}
+
+impl Factory {
+    fn new(labels: &[&str], share: Option<CodexShare>) -> Factory {
+        let harness = Harness::new();
+        let root = harness.dir.path();
+        let gh_state = root.join("gh");
+        std::fs::create_dir_all(gh_state.join("pr")).unwrap();
+        std::fs::write(gh_state.join("checks"), PASSED).unwrap();
+        let program = root.join("fake-gh");
+        os::write_program(
+            &program,
+            format!(
+                "#!/bin/sh\nFAKE_GH_STATE='{}' FAKE_GH_ORIGIN='{}' exec bash '{}' \"$@\"\n",
+                gh_state.display(),
+                harness.origin.display(),
+                concat!(env!("CARGO_MANIFEST_DIR"), "/../lane/tests/support/gh.sh")
+            ),
+        )
+        .unwrap();
+        let gh = Gh {
+            program,
+            backoff: lane::Backoff {
+                file: Some(gh_state.join("github.json")),
+                first_wait: Duration::from_millis(20),
+                longest_wait: Duration::from_millis(40),
+                patience: Duration::from_secs(5),
+                spread: Duration::ZERO,
+            },
+            ..Gh::default()
+        };
+        let issue = root.join("issue.json");
+        std::fs::write(&issue, json!({"number": 42, "labels": labels}).to_string()).unwrap();
+        let issue_gh = root.join("issue-gh");
+        os::write_program(&issue_gh, format!("#!/bin/sh\ncat '{}'\n", issue.display())).unwrap();
+        let issue_gh = Gh {
+            program: issue_gh,
+            ..gh.clone()
+        };
+        GIVEN.set(Some((issue_gh, share)));
+        let at = IssueRef {
+            repo: String::from("o/r"),
+            number: 42,
+        };
+        Tracker::new(&mut harness.store())
+            .ensure(
+                "issue-42",
+                &NewUnit {
+                    title: "Say hello",
+                    body: "",
+                    kind: crate::KIND,
+                    needs: &[],
+                    starts_from: None,
+                    payload: Some(&serde_json::to_value(&at).unwrap()),
+                    labels: &[],
+                    priority: 0,
+                },
+                harness.clock.now(),
+            )
+            .unwrap();
+        harness.check_ends(GATE, vec![exited(0)]);
+        harness.check_ends(
+            &crate::post_status(&at.repo).command.join(" "),
+            vec![exited(0)],
+        );
+        let usage = root.join("usage.json");
+        Factory {
+            gh_state,
+            gh,
+            usage,
+            harness,
+        }
+    }
+
+    fn hold(&self, plan: Plan) -> Timestamp {
+        hold(&self.usage, plan, self.harness.clock.now())
+    }
+
+    fn session(&self, plan: SessionPlan) -> &Factory {
+        self.harness.plan(plan);
+        self
+    }
+
+    fn work(&self) -> Vec<Settled> {
+        let harness = &self.harness;
+        let probes = lane::pull_request_probes(&self.gh, &harness.root, EVERY);
+        let clock = harness.clock.clone();
+        let polls = Cell::new(0);
+        let run_probes = |store: &mut store::Store| {
+            polls.set(polls.get() + 1);
+            assert!(polls.get() < MOST_POLLS, "the unit never settles");
+            support::ask_probes(store, &probes, &|| clock.now())
+        };
+        let mut store = harness.store();
+        let mut setup = harness.setup(&mut store, &harness.worker);
+        setup.between_polls = Some(&run_probes);
+        setup.settings.gh = self.gh.clone();
+        setup.settings.probes = probes.iter().map(|probe| probe.name.clone()).collect();
+        setup.settings.poll = EVERY;
+        setup.settings.usage_file = Some(self.usage.clone());
+        setup.settings.tools_command = Some(vec!["wf".into(), "mcp".into()]);
+        setup.named_workers.insert(
+            String::from("codex"),
+            Arc::new(lane::Codex::new("test-model")),
+        );
+        lane::work(
+            &mut setup,
+            &Programs::new().with(crate::KIND, maintain),
+            Mode::UntilEmpty,
+        )
+        .unwrap()
+    }
+
+    fn asked(&self) -> Vec<String> {
+        self.harness
+            .os
+            .starts()
+            .iter()
+            .map(|spec| spec.command[0].clone())
+            .filter(|program| ["claude", "codex"].contains(&program.as_str()))
+            .collect()
+    }
+
+    fn body(&self) -> String {
+        std::fs::read_to_string(self.gh_state.join("pr/1/body")).unwrap()
+    }
+}
+
+fn hold(usage: &std::path::Path, plan: Plan, now: Timestamp) -> Timestamp {
+    let reset = now + HELD_FOR;
+    let full = RateLimits {
+        five_hour: Some(Window {
+            used_percent: 99,
+            resets_at: reset,
+            refused: false,
+        }),
+        seven_day: None,
+    };
+    lane::take_reading(&plan.file(usage), &full, now, now).unwrap();
+    reset
+}
+
+fn wrote() -> SessionPlan {
+    SessionPlan::done("hello, world")
+}
+
+fn passes() -> SessionPlan {
+    SessionPlan::says(Submitted::Pass, "read it all")
+}
+
+fn finds() -> SessionPlan {
+    SessionPlan::says(Submitted::Fix, "say it louder")
+}
+
+fn wrote_repaired_and_fixed(factory: &Factory) -> Vec<String> {
+    let fixed = "hello, world!!";
+    let checks = factory.gh_state.join("checks");
+    std::fs::write(&checks, FAILED).unwrap();
+    factory.harness.check_does(GATE, move |spec| {
+        if std::fs::read_to_string(spec.dir.join(support::GREETING)).unwrap() == fixed {
+            std::fs::write(&checks, PASSED).unwrap();
+        }
+        vec![exited(0)]
+    });
+    factory
+        .session(wrote())
+        .session(finds())
+        .session(SessionPlan::done("hello, world!"))
+        .session(passes())
+        .session(SessionPlan::done(fixed));
+    let settled = factory.work();
+    assert!(
+        matches!(settled.last().unwrap().ended, Ok(Outcome::Landed(_))),
+        "{settled:?}"
+    );
+    factory.asked()
+}
+
+#[test]
+fn the_picked_provider_writes_repairs_and_fixes_and_the_other_reviews() {
+    let asked = |labels: &[&str], percent| {
+        wrote_repaired_and_fixed(&Factory::new(labels, codex_writes(percent)))
+    };
+    let codex_wrote = ["codex", "claude", "codex", "claude", "codex"];
+    let claude_wrote = ["claude", "codex", "claude", "codex", "claude"];
+    assert_eq!(asked(&[], 100), codex_wrote);
+    assert_eq!(asked(&[], 0), claude_wrote);
+    assert_eq!(asked(&["worker-claude"], 100), claude_wrote);
+    assert_eq!(asked(&["worker-codex"], 0), codex_wrote);
+}
+
+#[test]
+fn with_no_codex_model_claude_does_every_step_and_no_plan_is_read() {
+    let factory = Factory::new(&["worker-codex"], None);
+    assert_eq!(wrote_repaired_and_fixed(&factory), ["claude"; 5]);
+    assert_eq!(factory.body().matches("Review").count(), 0);
+    let observed: i64 = factory
+        .harness
+        .sql()
+        .query_row(
+            "SELECT count(*) FROM effect WHERE kind = 'observe'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(observed, 0);
+}
+
+#[test]
+fn a_share_of_fifty_gives_codex_about_half_and_one_issue_always_picks_the_same_way() {
+    let picks = |percent| -> Vec<Provider> {
+        let share = codex_writes(percent).unwrap();
+        (1..=100)
+            .map(|number| share.picks(&format!("github:made/up#{number}")))
+            .collect()
+    };
+    let half = picks(50);
+    let codex = half.iter().filter(|p| **p == Provider::Codex).count();
+    assert!((34..=66).contains(&codex), "{codex} of 100 went to codex");
+    assert_eq!(half, picks(50));
+    assert_eq!(picks(0), [Provider::Claude; 100]);
+    assert_eq!(picks(100), [Provider::Codex; 100]);
+}
+
+#[test]
+fn an_attempt_keeps_its_writer_when_that_plan_is_held_before_the_repair() {
+    let factory = Factory::new(&[], codex_writes(100));
+    let (clock, usage) = (factory.harness.clock.clone(), factory.usage.clone());
+    let held_until = Arc::new(std::sync::Mutex::new(None));
+    let noted = held_until.clone();
+    factory.harness.check_does(GATE, move |_| {
+        let mut noted = noted.lock().unwrap();
+        if noted.is_some() {
+            return vec![exited(0)];
+        }
+        *noted = Some(hold(&usage, Plan::Codex, clock.now()));
+        vec![exited(1)]
+    });
+    factory.session(wrote()).session(wrote()).session(passes());
+    factory.work();
+    assert_eq!(factory.asked(), ["codex", "codex", "claude"]);
+    assert!(
+        factory.harness.clock.now() >= held_until.lock().unwrap().unwrap(),
+        "the repair waits for the plan of the provider that began the attempt"
+    );
+}
+
+#[test]
+fn an_unlabelled_issue_moves_off_a_held_plan_and_a_labelled_one_waits_for_it() {
+    for (picked, plan, percent, other) in [
+        ("codex", Plan::Codex, 100, "claude"),
+        ("claude", Plan::Claude, 0, "codex"),
+    ] {
+        let unlabelled = Factory::new(&[], codex_writes(percent));
+        let reset = unlabelled.hold(plan);
+        unlabelled.session(wrote()).session(passes());
+        unlabelled.work();
+        assert_eq!(unlabelled.asked(), [other, other]);
+        assert!(unlabelled.harness.clock.now() < reset, "nothing waits");
+
+        let label = format!("worker-{picked}");
+        let labelled = Factory::new(&[&label], codex_writes(percent));
+        let reset = labelled.hold(plan);
+        labelled.session(wrote()).session(passes());
+        labelled.work();
+        assert_eq!(labelled.asked(), [picked, other]);
+        assert!(labelled.harness.clock.now() >= reset, "the label waits");
+    }
+}
+
+#[test]
+fn an_unlabelled_issue_keeps_its_pick_while_both_plans_are_held() {
+    let factory = Factory::new(&[], codex_writes(100));
+    factory.hold(Plan::Claude);
+    let reset = factory.hold(Plan::Codex);
+    factory.session(wrote()).session(passes());
+    factory.work();
+    assert_eq!(factory.asked(), ["codex", "claude"]);
+    assert!(factory.harness.clock.now() >= reset);
+}
+
+#[test]
+fn the_writers_provider_reviews_while_the_other_is_held_and_the_pull_request_says_so() {
+    for (percent, held, writer, other) in [
+        (100, Plan::Claude, "codex", "claude"),
+        (0, Plan::Codex, "claude", "codex"),
+    ] {
+        let factory = Factory::new(&[], codex_writes(percent));
+        let reset = factory.hold(held);
+        let clock = factory.harness.clock.clone();
+        let gates = std::sync::atomic::AtomicU32::new(0);
+        factory.harness.check_does(GATE, move |_| {
+            if gates.fetch_add(1, std::sync::atomic::Ordering::SeqCst) == 1 {
+                assert!(clock.now() < reset, "the first review waits for nothing");
+                clock.advance(HELD_FOR);
+            }
+            vec![exited(0)]
+        });
+        factory
+            .session(wrote())
+            .session(finds())
+            .session(SessionPlan::done("hello, world!"))
+            .session(passes());
+        factory.work();
+        assert_eq!(factory.asked(), [writer, writer, writer, other]);
+        let body = factory.body();
+        assert!(
+            body.contains(&format!(
+                "Review 1 was by {writer}, which also wrote the change, because the plan of {other} was held ({other}: "
+            )),
+            "{body}"
+        );
+        assert!(!body.contains("Review 2"), "{body}");
+    }
+}
+
+#[test]
+fn an_issue_labelled_for_both_providers_goes_to_the_owner_with_the_fix() {
+    let factory = Factory::new(&["worker-claude", "worker-codex"], codex_writes(50));
+    let settled = factory.work();
+    let why = settled[0].ended.as_ref().unwrap_err().to_string();
+    assert!(why.contains("remove one"), "{why}");
+    assert!(factory.asked().is_empty());
+}
+
+#[test]
+fn a_share_needs_a_model_and_a_whole_percentage() {
+    let read = |model: Option<&str>, share: Option<&str>| {
+        CodexShare::read(|name| {
+            match name {
+                MODEL => model,
+                SHARE => share,
+                _ => None,
+            }
+            .map(str::to_owned)
+        })
+    };
+    assert_eq!(read(None, None), Ok(None));
+    assert_eq!(
+        read(Some("m"), None).unwrap().unwrap().percent,
+        DEFAULT_SHARE
+    );
+    for (text, percent) in [("0", 0), ("70", 70), ("100", 100)] {
+        assert_eq!(
+            read(Some("m"), Some(text)).unwrap().unwrap().percent,
+            percent
+        );
+    }
+    for wrong in ["101", "300", "-1", "70%", "0.7", ""] {
+        let why = read(Some("m"), Some(wrong)).unwrap_err();
+        assert!(
+            why.contains(SHARE) && why.contains("from 0 to 100"),
+            "{why}"
+        );
+    }
+    let why = read(None, Some("70")).unwrap_err();
+    assert!(why.contains(&format!("set {MODEL}")), "{why}");
+    assert!(read(Some(" "), None).unwrap_err().contains(MODEL));
+}

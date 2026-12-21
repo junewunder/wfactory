@@ -4,8 +4,9 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use crate::usage::Pause;
 use crate::workspace::Workspace;
-use crate::{Cx, Error, Stop};
+use crate::{Cx, Error, Stop, WorkerChoice};
 
 pub const OBSERVE_STEP: &str = "observe";
 
@@ -55,6 +56,19 @@ impl Cx<'_> {
                 why,
             }),
         }
+    }
+
+    pub fn plan_pause(
+        &mut self,
+        workspace: &Workspace,
+        choice: &WorkerChoice,
+    ) -> Result<Option<Pause>, Stop> {
+        let plan = self.resolve(choice)?.plan();
+        let (settings, now) = (self.settings, self.clock.now());
+        let name = format!("plan_pause:{}", choice.name.as_deref().unwrap_or("default"));
+        self.observe(workspace, &name, |_| {
+            Ok::<_, Error>(plan.and_then(|plan| plan.pause(settings, now)))
+        })
     }
 
     fn log_observed(&self, name: &str, record: &ObserveRecord) {

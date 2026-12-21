@@ -1,14 +1,5 @@
 #![deny(clippy::print_stdout, clippy::print_stderr)]
 
-pub mod draft_close;
-pub mod entry;
-pub mod github;
-pub mod job;
-pub mod landing;
-pub mod overseer;
-pub mod room_wait;
-pub mod unit;
-
 use std::fmt::{Debug, Display};
 
 use strum::IntoEnumIterator;
@@ -76,17 +67,29 @@ pub fn mermaid<M: Machine>() -> String {
     diagram
 }
 
-pub fn diagrams() -> Vec<(&'static str, String)> {
-    vec![
-        (unit::State::NAME, mermaid::<unit::State>()),
-        (job::State::NAME, mermaid::<job::State>()),
-        (entry::State::NAME, mermaid::<entry::State>()),
-        (landing::State::NAME, mermaid::<landing::State>()),
-        (overseer::State::NAME, mermaid::<overseer::State>()),
-        (room_wait::State::NAME, mermaid::<room_wait::State>()),
-        (github::State::NAME, mermaid::<github::State>()),
-        (draft_close::State::NAME, mermaid::<draft_close::State>()),
-    ]
+macro_rules! machines {
+    ($(pub mod $machine:ident;)+) => {
+        $(pub mod $machine;)+
+
+        pub fn diagrams() -> Vec<(&'static str, String)> {
+            vec![$(($machine::State::NAME, mermaid::<$machine::State>())),+]
+        }
+
+        #[cfg(test)]
+        const SOUNDNESS_OF_EVERY_MACHINE: &[fn()] =
+            &[$(tests::assert_the_table_is_sound::<$machine::State>),+];
+    };
+}
+
+machines! {
+    pub mod unit;
+    pub mod job;
+    pub mod entry;
+    pub mod landing;
+    pub mod overseer;
+    pub mod room_wait;
+    pub mod github;
+    pub mod draft_close;
 }
 
 #[cfg(test)]
@@ -94,12 +97,40 @@ mod tests {
     use std::collections::BTreeSet;
     use std::str::FromStr;
 
-    use super::{
-        Illegal, Machine, diagrams, draft_close, entry, github, job, landing, mermaid, overseer,
-        room_wait, step, unit,
-    };
+    use strum::{Display, EnumIter, EnumString};
 
-    fn assert_the_table_is_sound<M: Machine + FromStr>() {
+    use super::{Illegal, Machine, SOUNDNESS_OF_EVERY_MACHINE, entry, job, mermaid, step, unit};
+
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Display, EnumString, EnumIter)]
+    #[strum(serialize_all = "snake_case")]
+    enum Unsound {
+        Start,
+        Stranded,
+    }
+
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Display, EnumIter)]
+    #[strum(serialize_all = "snake_case")]
+    enum UnsoundEvent {
+        Stay,
+    }
+
+    impl Machine for Unsound {
+        type Event = UnsoundEvent;
+        const NAME: &'static str = "unsound";
+        const INITIAL: Self = Self::Start;
+        const TABLE: &'static [(Self, UnsoundEvent, Self)] = &[
+            (Self::Start, UnsoundEvent::Stay, Self::Start),
+            (Self::Stranded, UnsoundEvent::Stay, Self::Start),
+        ];
+    }
+
+    fn assert_every_table_is_sound(tables: &[fn()]) {
+        for assert_sound in tables {
+            assert_sound();
+        }
+    }
+
+    pub(super) fn assert_the_table_is_sound<M: Machine + FromStr>() {
         let mut pairs = BTreeSet::new();
         for (from, event, _) in M::TABLE {
             assert!(
@@ -136,14 +167,15 @@ mod tests {
 
     #[test]
     fn every_machine_has_one_row_per_pair_and_reaches_every_state() {
-        assert_the_table_is_sound::<unit::State>();
-        assert_the_table_is_sound::<job::State>();
-        assert_the_table_is_sound::<entry::State>();
-        assert_the_table_is_sound::<landing::State>();
-        assert_the_table_is_sound::<overseer::State>();
-        assert_the_table_is_sound::<room_wait::State>();
-        assert_the_table_is_sound::<github::State>();
-        assert_the_table_is_sound::<draft_close::State>();
+        assert_every_table_is_sound(SOUNDNESS_OF_EVERY_MACHINE);
+    }
+
+    #[test]
+    #[should_panic(expected = "unsound: stranded cannot be reached from start")]
+    fn the_walk_over_every_machine_fails_on_one_with_an_unreachable_state() {
+        let mut tables = SOUNDNESS_OF_EVERY_MACHINE.to_vec();
+        tables.push(assert_the_table_is_sound::<Unsound>);
+        assert_every_table_is_sound(&tables);
     }
 
     #[test]
@@ -198,23 +230,5 @@ mod tests {
         assert!(!job::State::Stopping.is_final());
         assert!(unit::State::Done.is_final());
         assert!(!unit::State::Stuck.is_final());
-    }
-
-    #[test]
-    fn diagrams_lists_every_machine_by_name() {
-        let names: Vec<&str> = diagrams().into_iter().map(|(name, _)| name).collect();
-        assert_eq!(
-            names,
-            vec![
-                unit::State::NAME,
-                job::State::NAME,
-                entry::State::NAME,
-                landing::State::NAME,
-                overseer::State::NAME,
-                room_wait::State::NAME,
-                github::State::NAME,
-                draft_close::State::NAME
-            ]
-        );
     }
 }
