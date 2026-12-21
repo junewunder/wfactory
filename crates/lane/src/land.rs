@@ -4,7 +4,6 @@ use serde::{Deserialize, Serialize};
 use tracker::{BranchTurns, CandidateId, TurnAsked, TurnId, UnitId};
 
 use crate::check::{Check, Checked, Findings, Judging, Verdict};
-use crate::fence::Spliced;
 use crate::git::failed;
 use crate::lander_of::{LanderOf, lander_seems_gone};
 use crate::session::Candidate;
@@ -516,37 +515,14 @@ impl Cx<'_> {
         let onto = git.run(path, &["rev-parse", &upstream])?;
         let dropped = self.dropped_under(path, from, &onto)?;
         self.log_rewound(&dropped, &onto);
-        let head = match tracker::fence_of(self.store.sql()?, self.unit.id)? {
-            Some(fence) if dropped.is_empty() => {
-                let key = crate::fence::fence_key(&fence);
-                let spliced = crate::fence::splice(&git, path, &key, &onto, from)?;
-                let Spliced::Onto {
-                    tip,
-                    claims_dropped,
-                } = spliced
-                else {
-                    return Ok(Rebased::Conflict { onto });
-                };
-                if tip != from {
-                    git.run(path, &["reset", "-q", "--hard", &tip])?;
-                }
-                if claims_dropped > 0 {
-                    tracing::info!(
-                        name: "land.claim_dropped",
-                        unit = self.unit.id.0,
-                        attempt = self.attempt,
-                        claim = fence.claim,
-                        from,
-                        head = tip,
-                        "land.claim_dropped"
-                    );
-                }
-                tip
-            }
-            _ => match git.rebase(path, &onto, &dropped)? {
-                Some(head) => head,
-                None => return Ok(Rebased::Conflict { onto }),
-            },
+        let fence = tracker::fence_of(self.store.sql()?, self.unit.id)?;
+        let head = if fence.is_none() && dropped.is_empty() {
+            git.rebase(path, &onto)?
+        } else {
+            self.splice_onto(path, fence.as_ref(), from, &onto, &dropped)?
+        };
+        let Some(head) = head else {
+            return Ok(Rebased::Conflict { onto });
         };
         let tree_of = |commit: &str| git.run(path, &["rev-parse", &format!("{commit}^{{tree}}")]);
         let since = match since {

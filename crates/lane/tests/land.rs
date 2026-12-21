@@ -40,13 +40,17 @@ fn a_branch_rewound_while_the_session_runs_gets_the_unit_without_the_dropped_com
     let rewind = Rewind::of_a_bad_landing(&harness);
     let claim = harness.claim("fix the greeting");
     harness.plan(SessionPlan {
-        git_first: vec![rewind.args()],
+        git_first: vec![EMPTY_COMMIT.map(String::from).to_vec(), rewind.args()],
         ..SessionPlan::done("hello, world")
     });
     let (ended, capture) = captured(|| ends(&harness, &claim, fix_and_land));
     assert!(matches!(ended, Ok(Outcome::Landed(_))), "{ended:?}");
     rewind.assert_landed_without_it(&harness, &capture);
+    let landed = support::git(&harness.origin, &["log", "--format=%s", "main"]);
+    assert!(landed.contains(EMPTY_COMMIT[4]), "{landed}");
 }
+
+const EMPTY_COMMIT: [&str; 5] = ["commit", "-q", "--allow-empty", "-m", "empty on purpose"];
 
 #[test]
 fn a_later_attempt_on_the_branch_an_earlier_one_cut_before_the_rewind_lands_without_the_drop() {
@@ -124,6 +128,7 @@ fn a_claim_that_died_before_its_rebase_ran_still_leaves_a_dropped_commit_behind(
     let mut cx = Cx::new(&mut setup, &claim);
     let workspace = cx.workspace().unwrap();
     let path = &workspace.path;
+    support::git(path, &EMPTY_COMMIT);
     std::fs::write(path.join(GREETING), "our greeting").unwrap();
     support::git(path, &["commit", "-qam", "our work"]);
     let before = support::git(path, &["rev-parse", "HEAD"]);
@@ -133,7 +138,9 @@ fn a_claim_that_died_before_its_rebase_ran_still_leaves_a_dropped_commit_behind(
     let (rebased, capture) = captured(|| replay_rebase(&harness, &claim));
     let head = support::git(path, &["rev-parse", "HEAD"]);
     let onto = rewind.onto.clone();
-    assert_eq!(support::git(path, &["rev-parse", "HEAD^"]), onto);
+    assert_eq!(support::git(path, &["rev-parse", "HEAD~2"]), onto);
+    let first = support::git(path, &["log", "-1", "--format=%s", "HEAD^"]);
+    assert_eq!(first, EMPTY_COMMIT[4]);
     assert_eq!(rebased, lane::Rebase::Onto { head, onto });
     assert!(!path.join(support::DROPPED).exists());
     let rewound = capture.named("base.rewound");

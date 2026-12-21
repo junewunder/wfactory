@@ -1,6 +1,7 @@
 use std::collections::BTreeSet;
 use std::path::Path;
 
+use crate::fence::{Spliced, fence_key, splice};
 use crate::pull_request::is_ancestor;
 use crate::{Cx, Error};
 
@@ -41,6 +42,41 @@ impl Cx<'_> {
             }
         }
         Ok(dropped)
+    }
+
+    pub(crate) fn splice_onto(
+        &self,
+        dir: &Path,
+        fence: Option<&tracker::Fence>,
+        from: &str,
+        onto: &str,
+        dropped: &[String],
+    ) -> Result<Option<String>, Error> {
+        let git = self.git();
+        let key = fence.map(fence_key);
+        let spliced = splice(&git, dir, key.as_deref(), onto, dropped, from)?;
+        let Spliced::Onto {
+            tip,
+            claims_dropped,
+        } = spliced
+        else {
+            return Ok(None);
+        };
+        if tip != from {
+            git.run(dir, &["reset", "-q", "--hard", &tip])?;
+        }
+        if claims_dropped > 0 {
+            tracing::info!(
+                name: "land.claim_dropped",
+                unit = self.unit.id.0,
+                attempt = self.attempt,
+                claim = fence.map(|fence| fence.claim.as_str()),
+                from,
+                head = tip,
+                "land.claim_dropped"
+            );
+        }
+        Ok(Some(tip))
     }
 
     pub(crate) fn log_rewound(&self, dropped: &[String], onto: &str) {

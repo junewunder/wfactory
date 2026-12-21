@@ -2493,14 +2493,32 @@ fn a_queued_issue_unit_whose_issue_closed_is_set_aside_not_looked_at_again() {
     );
 }
 
+const MADE_IN_THE_MERGE: &str = "merged.txt";
+
 #[test]
 fn a_fenced_unit_cut_before_the_branch_was_rewound_lands_without_the_drop_or_its_claim() {
     let harness = Harness::new();
     let fake = FakeGh::new(&harness);
     harness.check_ends("suite", vec![support::exited(0)]);
     let rewind = support::Rewind::of_a_bad_landing(&harness);
+    let commit = |message| vec!["commit", "-q", "--allow-empty", "-m", message];
+    let built_by_a_merge = [
+        vec!["branch", "side"],
+        commit("one side"),
+        vec!["switch", "-q", "side"],
+        commit("the other side"),
+        vec!["switch", "-q", "-"],
+        vec!["merge", "-q", "--no-ff", "--no-commit", "side"],
+        vec!["mv", GREETING, MADE_IN_THE_MERGE],
+        vec!["checkout", "-q", "HEAD", "--", GREETING],
+        commit("both sides"),
+    ];
     harness.plan(SessionPlan {
-        git_first: vec![rewind.args()],
+        git_first: built_by_a_merge
+            .iter()
+            .map(|args| args.iter().map(|arg| String::from(*arg)).collect())
+            .chain([rewind.args()])
+            .collect(),
         ..SessionPlan::done("hello, world")
     });
     let machine = Machine::first(&harness);
@@ -2510,8 +2528,12 @@ fn a_fenced_unit_cut_before_the_branch_was_rewound_lands_without_the_drop_or_its
     let ended = &settled[0].ended;
     assert!(matches!(ended, Ok(Outcome::Landed(_))), "{ended:?}");
     rewind.assert_landed_without_it(&harness, &capture);
+    assert_eq!(support::remote_file(&harness, MADE_IN_THE_MERGE), "hello");
     let landed = support::git(&harness.origin, &["log", "--format=%B", "main"]);
     assert!(!landed.contains(lane::CLAIM_TRAILER), "{landed}");
+    for kept in ["one side", "the other side", "both sides"] {
+        assert!(landed.contains(kept), "{landed}");
+    }
 }
 
 #[test]

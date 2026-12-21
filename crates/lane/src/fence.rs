@@ -97,20 +97,24 @@ pub(crate) enum Spliced {
 pub(crate) fn splice(
     git: &Git,
     dir: &Path,
-    key: &str,
+    key: Option<&str>,
     onto: &str,
+    dropped: &[String],
     head: &str,
 ) -> Result<Spliced, Error> {
-    let range = format!("{onto}..{head}");
-    let listed = git.run(dir, &["rev-list", "--reverse", "--topo-order", &range])?;
+    let mut own = vec!["rev-list", "--reverse", "--topo-order", head, "--not", onto];
+    own.extend(dropped.iter().map(String::as_str));
+    let listed = git.run(dir, &own)?;
     let in_range: std::collections::BTreeSet<&str> = listed.lines().collect();
-    let attach = if is_ancestor(git, dir, onto, head)? {
+    let attach = if !dropped.is_empty() || is_ancestor(git, dir, onto, head)? {
         None
     } else {
+        let range = format!("{onto}..{head}");
         let chain = git.run(dir, &["rev-list", "--first-parent", "--parents", &range])?;
         attach_point(&chain, &in_range)
     };
-    let trailer = format!("{CLAIM_TRAILER}: {key}");
+    let merges_with = joined(git, dir, onto, dropped)?;
+    let trailer = key.map(|key| format!("{CLAIM_TRAILER}: {key}"));
     let tree_of = |commit: &str| git.run(dir, &["rev-parse", &format!("{commit}^{{tree}}")]);
     let mut rewritten: std::collections::BTreeMap<&str, String> = std::collections::BTreeMap::new();
     let mut holding_onto: std::collections::BTreeSet<String> =
@@ -119,11 +123,9 @@ pub(crate) fn splice(
     for commit in listed.lines() {
         let raw = git.bytes(dir, &["cat-file", "commit", commit], None)?;
         let object = CommitObject::parse(&raw);
-        let parents: Vec<String> = object
-            .parents
-            .iter()
-            .enumerate()
-            .map(|(at, parent)| match rewritten.get(parent.as_str()) {
+        let mut parents: Vec<String> = Vec::new();
+        for (at, parent) in object.parents.iter().enumerate() {
+            let now = match rewritten.get(parent.as_str()) {
                 _ if attach
                     .as_ref()
                     .is_some_and(|(attached, index)| attached == commit && *index == at) =>
@@ -131,12 +133,20 @@ pub(crate) fn splice(
                     onto.to_owned()
                 }
                 Some(made) => made.clone(),
+                None if !dropped.is_empty() && !is_ancestor(git, dir, parent, onto)? => {
+                    onto.to_owned()
+                }
                 None => parent.clone(),
-            })
-            .collect();
-        let claims = String::from_utf8_lossy(object.message)
-            .lines()
-            .any(|line| line.trim().eq_ignore_ascii_case(&trailer));
+            };
+            if !parents.contains(&now) {
+                parents.push(now);
+            }
+        }
+        let claims = trailer.as_ref().is_some_and(|trailer| {
+            String::from_utf8_lossy(object.message)
+                .lines()
+                .any(|line| line.trim().eq_ignore_ascii_case(trailer))
+        });
         let made = match (object.parents.first(), parents.first()) {
             (Some(was), Some(now))
                 if claims && object.parents.len() == 1 && tree_of(was)? == object.tree =>
@@ -148,7 +158,7 @@ pub(crate) fn splice(
             _ => {
                 let holds_onto = parents.iter().any(|parent| holding_onto.contains(parent));
                 let tree = if holds_onto {
-                    merged_tree(git, dir, onto, commit)?
+                    merged_tree(git, dir, &merges_with, commit)?
                 } else {
                     Some(object.tree.clone())
                 };
@@ -186,6 +196,19 @@ pub(crate) fn splice(
         tip,
         claims_dropped,
     })
+}
+
+fn joined(git: &Git, dir: &Path, onto: &str, dropped: &[String]) -> Result<String, Error> {
+    if dropped.is_empty() {
+        return Ok(onto.to_owned());
+    }
+    let tree = format!("{onto}^{{tree}}");
+    let mut args = AUTHOR.to_vec();
+    args.extend(["commit-tree", &tree, "-m", "dropped", "-p", onto]);
+    for cut in dropped {
+        args.extend(["-p", cut]);
+    }
+    Ok(git.run(dir, &args)?)
 }
 
 fn attach_point(
@@ -1045,7 +1068,7 @@ mod tests {
         let Spliced::Onto {
             tip,
             claims_dropped,
-        } = splice(&GIT, dir, "k", &base, &work).unwrap()
+        } = splice(&GIT, dir, Some("k"), &base, &[], &work).unwrap()
         else {
             panic!("no conflict to be had");
         };
@@ -1133,7 +1156,11 @@ mod tests {
     }
 
     fn spliced(dir: &Path, onto: &str, head: &str) -> (String, usize) {
-        match splice(&GIT, dir, "k", onto, head).unwrap() {
+        spliced_without(dir, onto, &[], head)
+    }
+
+    fn spliced_without(dir: &Path, onto: &str, dropped: &[String], head: &str) -> (String, usize) {
+        match splice(&GIT, dir, Some("k"), onto, dropped, head).unwrap() {
             Spliced::Onto {
                 tip,
                 claims_dropped,
@@ -1224,6 +1251,66 @@ mod tests {
         assert_eq!(file_at(dir, &tip, "shared"), "pushed");
         assert_eq!(file_at(dir, &tip, "work"), "done");
         assert_eq!(file_at(dir, &tip, "other"), "moved");
+    }
+
+    #[test]
+    fn kept_work_that_conflicted_rides_along_when_the_commit_it_was_cut_from_is_dropped() {
+        let dir = repo();
+        let dir = dir.path();
+        let bad = ("bad", "landing");
+        let start = commit(dir, &[("shared", "start")], &[], "start");
+        let dropped = commit(dir, &[bad, ("shared", "start")], &[&start], "dropped");
+        let claim = commit(
+            dir,
+            &[bad, ("shared", "start")],
+            &[&dropped],
+            &format!("claim\n\n{CLAIM_TRAILER}: k"),
+        );
+        let pushed = commit(dir, &[bad, ("shared", "pushed")], &[&claim], "pushed");
+        let local = commit(dir, &[bad, ("shared", "local")], &[&dropped], "local");
+        let kept = commit(
+            dir,
+            &[bad, ("shared", "pushed")],
+            &[&pushed, &local],
+            "kept",
+        );
+        let moved = commit(
+            dir,
+            &[("other", "moved"), ("shared", "start")],
+            &[&start],
+            "moved",
+        );
+        for onto in [&start, &moved] {
+            let (tip, claims) = spliced_without(dir, onto, std::slice::from_ref(&dropped), &kept);
+            assert_eq!(claims, 1);
+            assert!(contains(dir, &tip, onto));
+            assert!(!contains(dir, &tip, &dropped));
+            assert_eq!(file_at(dir, &tip, "shared"), "pushed");
+            assert_eq!(file_at(dir, &format!("{tip}^2"), "shared"), "local");
+            let changed = ["diff", "--name-only", onto, &tip];
+            assert_eq!(GIT.run(dir, &changed).unwrap(), "shared");
+        }
+    }
+
+    #[test]
+    fn a_merge_of_a_tip_dropped_later_keeps_the_units_side_and_leaves_the_drop() {
+        let dir = repo();
+        let dir = dir.path();
+        let bad = ("bad", "landing");
+        let start = commit(dir, &[("f", "start")], &[], "start");
+        let work = commit(dir, &[("f", "work")], &[&start], "work");
+        let dropped = commit(dir, &[bad, ("f", "start")], &[&start], "dropped");
+        let merged = commit(
+            dir,
+            &[bad, ("f", "work"), ("made", "in the merge")],
+            &[&work, &dropped],
+            "merge the factory branch",
+        );
+        let (tip, _) = spliced_without(dir, &start, std::slice::from_ref(&dropped), &merged);
+        assert!(contains(dir, &tip, &work));
+        assert!(!contains(dir, &tip, &dropped));
+        let changed = ["diff", "--name-only", &start, &tip];
+        assert_eq!(GIT.run(dir, &changed).unwrap(), "f\nmade");
     }
 
     #[test]

@@ -185,7 +185,12 @@ impl Cx<'_> {
                 return Err(Error::NotReadyToRebase { path: path.clone() }.into());
             }
             cx.log_rewound(&dropped, &onto);
-            let rebased = git.rebase(path, &onto, &dropped).map_err(Error::from)?;
+            let rebased = if dropped.is_empty() {
+                git.rebase(path, &onto).map_err(Error::from)?
+            } else {
+                let fence = tracker::fence_of(cx.store.sql()?, cx.unit.id).map_err(Error::from)?;
+                cx.splice_onto(path, fence.as_ref(), &head, &onto, &dropped)?
+            };
             Ok(match rebased {
                 Some(head) => Rebase::Onto { head, onto },
                 None => Rebase::Conflict { onto },
