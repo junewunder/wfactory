@@ -758,6 +758,140 @@ fn a_conflict_is_merged_with_the_branch_by_a_session_and_pushed() {
 }
 
 #[test]
+fn a_conflict_session_is_told_the_base_commits_that_changed_the_file_and_no_others() {
+    let harness = Harness::new();
+    let gh = FakeGh::new(&harness);
+    let lane = Lane::new(&harness, &gh);
+    add(&harness, "owner");
+    harness.plan(SessionPlan::done("hello, world"));
+    lane.work(Mode::UntilEmpty);
+    let own = support::git(&harness.origin, &["log", "-1", "--format=%s", &gh.head()]);
+    support::push_elsewhere(&harness.origin, "other.txt", "from main");
+    support::push_elsewhere(&harness.origin, GREETING, "hi");
+    harness.plan(SessionPlan::done("hello, world"));
+    harness.clock.advance(EVERY);
+    lane.work(Mode::UntilEmpty);
+    let sessions = starts_of(&harness, "claude");
+    assert_eq!(sessions.len(), 2);
+    let prompt = prompt_of(&sessions[1]);
+    assert!(
+        prompt.contains(&format!("elsewhere: {GREETING}")),
+        "{prompt}"
+    );
+    assert!(!prompt.contains("elsewhere: other.txt"), "{prompt}");
+    assert!(!own.is_empty());
+    assert!(!prompt.contains(&own), "{prompt}");
+    assert!(!prompt.contains("seed"), "{prompt}");
+    assert!(!prompt.contains("left out"), "{prompt}");
+}
+
+#[test]
+fn a_conflict_session_is_told_the_newest_base_commits_up_to_the_bound_and_how_many_were_left_out() {
+    const PUSHED: usize = 30;
+    let harness = Harness::new();
+    let gh = FakeGh::new(&harness);
+    let lane = Lane::new(&harness, &gh);
+    add(&harness, "owner");
+    harness.plan(SessionPlan::done("hello, world"));
+    lane.work(Mode::UntilEmpty);
+    support::push_elsewhere(&harness.origin, "other.txt", "from main");
+    let elsewhere = harness.origin.with_file_name("elsewhere");
+    for n in 1..=PUSHED {
+        std::fs::write(elsewhere.join(GREETING), format!("hi {n}")).unwrap();
+        let subject = format!("greet in way {n}.");
+        let body = format!("because of reason {n}.");
+        support::git(
+            &elsewhere,
+            &["commit", "-q", "-a", "-m", &subject, "-m", &body],
+        );
+    }
+    support::git(&elsewhere, &["push", "-q", "origin", "main"]);
+    harness.plan(SessionPlan::done("hello, world"));
+    harness.clock.advance(EVERY);
+    lane.work(Mode::UntilEmpty);
+    let prompt = prompt_of(starts_of(&harness, "claude").last().unwrap());
+    let told = |start: &str| -> Vec<usize> {
+        prompt
+            .lines()
+            .filter_map(|line| line.split_once(start)?.1.strip_suffix('.')?.parse().ok())
+            .collect()
+    };
+    let newest: Vec<usize> = (1..=PUSHED)
+        .rev()
+        .take(lane::BASE_COMMITS_PER_FILE)
+        .collect();
+    assert_eq!(told("greet in way "), newest, "{prompt}");
+    assert_eq!(told("because of reason "), newest, "{prompt}");
+    let left_out = PUSHED - lane::BASE_COMMITS_PER_FILE;
+    assert!(
+        prompt.contains(&format!("older commits left out: {left_out}")),
+        "{prompt}"
+    );
+}
+
+fn session_inputs(harness: &Harness) -> Vec<String> {
+    harness
+        .sql()
+        .prepare("SELECT input FROM effect WHERE kind = 'session' ORDER BY id")
+        .unwrap()
+        .query_map([], |row| row.get(0))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap()
+}
+
+#[test]
+fn killed_after_a_conflict_session_began_a_base_that_moved_again_leaves_its_input_as_it_was() {
+    quiet_crashes();
+    let mut at = 0;
+    let mut killed_after_it_began = 0;
+    loop {
+        let harness = Harness::new();
+        let gh = FakeGh::new(&harness);
+        let lane = Lane::new(&harness, &gh);
+        let id = add(&harness, "owner");
+        harness.plan(SessionPlan::done("hello, world"));
+        lane.work(Mode::UntilEmpty);
+        support::push_elsewhere(&harness.origin, GREETING, "hi");
+        harness.plan(SessionPlan::done("hello, world"));
+        harness.clock.advance(EVERY);
+        let clock = PanicAt {
+            inner: harness.clock.clone(),
+            calls: AtomicU32::new(0),
+            at: Some(at),
+        };
+        let crashed = catch_unwind(AssertUnwindSafe(|| {
+            lane.work_with(Mode::UntilEmpty, &clock, &|_| Between::NothingDue)
+        }))
+        .is_err();
+        if !crashed {
+            break;
+        }
+        let began = session_inputs(&harness);
+        if began.len() == 2 {
+            killed_after_it_began += 1;
+            assert!(began[1].contains(&format!("elsewhere: {GREETING}")));
+            support::push_elsewhere(&harness.origin, GREETING, "hi again");
+            harness.plan(SessionPlan::done("hello, world"));
+            for settled in lane.work(Mode::Once) {
+                assert!(
+                    matches!(settled.ended, Err(Stop::Suspended { .. })),
+                    "killed at clock call {at}: {settled:?}"
+                );
+            }
+            assert_eq!(
+                session_inputs(&harness)[..2],
+                began,
+                "killed at clock call {at}"
+            );
+            assert_eq!(unit(&harness, id).attempt, 1, "killed at clock call {at}");
+        }
+        at += 1;
+    }
+    assert!(killed_after_it_began > 3, "{killed_after_it_began} of {at}");
+}
+
+#[test]
 fn a_pull_request_closed_without_merging_parks_its_unit_with_the_closing_comment() {
     let harness = Harness::new();
     let gh = FakeGh::new(&harness);
