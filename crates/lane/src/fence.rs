@@ -57,13 +57,14 @@ pub(crate) fn newest_claim(
 pub(crate) fn branch_tips_claims_were_cut_from(
     git: &Git,
     dir: &Path,
-    fence: &Fence,
-    head: &str,
+    key: &str,
+    [head, claim]: [&str; 2],
     onto: &str,
 ) -> Result<Vec<String>, Error> {
-    let grep = format!("--grep={CLAIM_TRAILER}: {}", fence_key(fence));
+    let trailer = format!("{CLAIM_TRAILER}: {key}");
+    let grep = format!("--grep={trailer}");
     let format =
-        format!("--format=%P %(trailers:key={CLAIM_CUT_FROM_TRAILER},valueonly,separator=%x20)");
+        format!("--format=%H %(trailers:key={CLAIM_CUT_FROM_TRAILER},valueonly,separator=%x20)");
     let shown = git.run(
         dir,
         &[
@@ -74,18 +75,25 @@ pub(crate) fn branch_tips_claims_were_cut_from(
             &grep,
             &format,
             head,
-            &fence.claim,
+            claim,
             "--not",
             onto,
         ],
     )?;
-    Ok(shown
-        .lines()
-        .filter_map(|line| {
-            let (parent, cut_from) = line.split_once(' ')?;
-            (parent == cut_from.trim()).then(|| parent.to_owned())
-        })
-        .collect())
+    let mut tips = Vec::new();
+    for line in shown.lines() {
+        let Some((commit, cut_from)) = line.split_once(' ') else {
+            continue;
+        };
+        let raw = git.bytes(dir, &["cat-file", "commit", commit], None)?;
+        let object = CommitObject::parse(&raw);
+        if object.parents.first().map(String::as_str) == Some(cut_from.trim())
+            && object.is_empty_claim(git, dir, &trailer)?
+        {
+            tips.extend(object.parents);
+        }
+    }
+    Ok(tips)
 }
 
 fn first_claim_in_walk(
@@ -150,7 +158,6 @@ pub(crate) fn splice(
     };
     let merges_with = joined(git, dir, onto, dropped)?;
     let trailer = key.map(|key| format!("{CLAIM_TRAILER}: {key}"));
-    let tree_of = |commit: &str| git.run(dir, &["rev-parse", &format!("{commit}^{{tree}}")]);
     let mut rewritten: std::collections::BTreeMap<&str, String> = std::collections::BTreeMap::new();
     let mut holding_onto: std::collections::BTreeSet<String> =
         std::collections::BTreeSet::from([onto.to_owned()]);
@@ -177,15 +184,12 @@ pub(crate) fn splice(
                 parents.push(now);
             }
         }
-        let claims = trailer.as_ref().is_some_and(|trailer| {
-            String::from_utf8_lossy(object.message)
-                .lines()
-                .any(|line| line.trim().eq_ignore_ascii_case(trailer))
-        });
-        let made = match (object.parents.first(), parents.first()) {
-            (Some(was), Some(now))
-                if claims && object.parents.len() == 1 && tree_of(was)? == object.tree =>
-            {
+        let claims = match &trailer {
+            Some(trailer) => object.is_empty_claim(git, dir, trailer)?,
+            None => false,
+        };
+        let made = match parents.first() {
+            Some(now) if claims => {
                 claims_dropped += 1;
                 now.clone()
             }
@@ -320,6 +324,16 @@ impl<'a> CommitObject<'a> {
             kept_headers,
             message,
         }
+    }
+
+    fn is_empty_claim(&self, git: &Git, dir: &Path, trailer: &str) -> Result<bool, Error> {
+        let claims = String::from_utf8_lossy(self.message)
+            .lines()
+            .any(|line| line.trim().eq_ignore_ascii_case(trailer));
+        let [parent] = self.parents.as_slice() else {
+            return Ok(false);
+        };
+        Ok(claims && git.run(dir, &["rev-parse", &format!("{parent}^{{tree}}")])? == self.tree)
     }
 
     fn with(&self, tree: &str, parents: &[String]) -> Vec<u8> {
@@ -1065,7 +1079,10 @@ mod tests {
     use std::path::Path;
     use std::time::Duration;
 
-    use super::{CLAIM_TRAILER, Spliced, age_in_words, splice};
+    use super::{
+        CLAIM_CUT_FROM_TRAILER, CLAIM_TRAILER, Spliced, age_in_words,
+        branch_tips_claims_were_cut_from, splice,
+    };
     use crate::git::Git;
 
     const GIT: Git = Git {
@@ -1222,6 +1239,28 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         GIT.run(dir.path(), &["init", "-q"]).unwrap();
         dir
+    }
+
+    #[test]
+    fn only_an_empty_claim_on_the_exact_key_names_the_tip_it_was_cut_from() {
+        let dir = repo();
+        let dir = dir.path();
+        let start = commit(dir, &[("f", "start")], &[], "start");
+        let work = commit(dir, &[("f", "work")], &[&start], "work");
+        let other = commit(dir, &[("f", "other")], &[&start], "other");
+        let tips = |key: &str, content: &str, parents: &[&str]| {
+            let message =
+                format!("claim\n\n{CLAIM_TRAILER}: {key}\n{CLAIM_CUT_FROM_TRAILER}: {work}");
+            let claim = commit(dir, &[("f", content)], parents, &message);
+            branch_tips_claims_were_cut_from(&GIT, dir, "o/r#37", [&claim, &claim], &start).unwrap()
+        };
+        let none: Vec<String> = Vec::new();
+        assert_eq!(tips("o/r#37", "work", &[&work]), [work.as_str()]);
+        assert_eq!(tips("O/R#37", "work", &[&work]), [work.as_str()]);
+        assert_eq!(tips("o/r#370", "work", &[&work]), none);
+        assert_eq!(tips("o/r#37", "more work", &[&work]), none);
+        assert_eq!(tips("o/r#37", "work", &[&work, &other]), none);
+        assert_eq!(tips("o/r#37", "other", &[&other]), none);
     }
 
     #[test]

@@ -2534,15 +2534,10 @@ fn a_fenced_unit_cut_before_the_branch_was_rewound_lands_without_the_drop_or_its
     }
 }
 
-fn keep_no_reflog(harness: &Harness) {
-    support::git(&harness.root, &["config", "core.logAllRefUpdates", "false"]);
-    std::fs::remove_dir_all(harness.root.join(".git/logs")).unwrap();
-}
-
 #[test]
 fn a_branch_rewound_between_the_claim_and_its_work_tree_stays_rewound_without_a_reflog() {
     let harness = Harness::new();
-    keep_no_reflog(&harness);
+    support::keep_no_reflog(&harness);
     let fake = FakeGh::new(&harness);
     harness.check_ends("suite", vec![support::exited(0)]);
     let rewind = support::Rewind::of_a_bad_landing(&harness);
@@ -2564,7 +2559,7 @@ fn a_branch_rewound_between_the_claim_and_its_work_tree_stays_rewound_without_a_
 #[test]
 fn a_claim_on_work_already_on_the_issues_branch_lands_that_work_too() {
     let harness = Harness::new();
-    keep_no_reflog(&harness);
+    support::keep_no_reflog(&harness);
     let fake = FakeGh::new(&harness);
     harness.check_ends("suite", vec![support::exited(0)]);
     unfenced_unit_handed_back(&harness, 69);
@@ -2581,6 +2576,38 @@ fn a_claim_on_work_already_on_the_issues_branch_lands_that_work_too() {
     let ended = &settled.ended;
     assert!(matches!(ended, Ok(Outcome::Landed(_))), "{ended:?}");
     assert_eq!(support::remote_file(&harness, "earlier.txt"), "earlier.txt");
+}
+
+#[test]
+fn work_whose_message_claims_an_issue_with_a_longer_number_lands_with_the_work_below_it() {
+    let harness = Harness::new();
+    let fake = FakeGh::new(&harness);
+    harness.check_ends("suite", vec![support::exited(0)]);
+    let machine = Machine::first(&harness);
+    let claim = machine
+        .take(&fake.gh(), 37, harness.clock.now())
+        .unwrap()
+        .unwrap();
+    let branch = issue_branch(37);
+    let fence = remote_tip(&harness, &branch).unwrap();
+    let below = commit_on(&harness.root, &fence, "below.txt", "work below");
+    let message = format!(
+        "work above\n\n{}: {}\n{}: {below}",
+        lane::CLAIM_TRAILER,
+        key(370),
+        lane::CLAIM_CUT_FROM_TRAILER
+    );
+    let above = commit_on(&harness.root, &below, "above.txt", &message);
+    support::git(&harness.root, &["branch", "-f", &branch, &above]);
+    harness.plan(SessionPlan::done("hello, world"));
+    let (settled, capture) = support::captured(|| {
+        run_program_as(&machine, &harness, &fake, &claim, support::fix_and_land)
+    });
+    let ended = &settled.ended;
+    assert!(matches!(ended, Ok(Outcome::Landed(_))), "{ended:?}");
+    assert_eq!(support::remote_file(&harness, "below.txt"), "below.txt");
+    assert_eq!(support::remote_file(&harness, "above.txt"), "above.txt");
+    assert!(capture.named("base.rewound").is_empty());
 }
 
 #[test]

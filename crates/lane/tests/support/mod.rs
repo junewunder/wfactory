@@ -812,6 +812,11 @@ pub fn built_by_a_merge() -> Vec<Vec<String>> {
 
 pub const DROPPED: &str = "dropped.txt";
 
+pub fn keep_no_reflog(harness: &Harness) {
+    git(&harness.root, &["config", "core.logAllRefUpdates", "false"]);
+    std::fs::remove_dir_all(harness.root.join(".git/logs")).unwrap();
+}
+
 pub struct Rewind {
     origin: PathBuf,
     pub dropped: String,

@@ -196,6 +196,26 @@ fn a_claim_that_died_before_its_rebase_ran_still_leaves_a_dropped_commit_behind(
     assert_eq!(rewound[0]["cut_from"], rewind.dropped);
 }
 
+#[test]
+fn an_attempt_after_one_that_died_with_its_rebase_unrecorded_lands_without_the_dropped_tip() {
+    let harness = Harness::new();
+    support::keep_no_reflog(&harness);
+    harness.check_ends("suite", vec![exited(0)]);
+    let first = harness.claim("fix the greeting");
+    let (workspace, rewind) =
+        interrupt_rebase_after(&harness, &first, || Rewind::of_a_bad_landing(&harness));
+    let rebased_onto = support::git(&workspace.path, &["rev-parse", "HEAD^"]);
+    assert_eq!(rebased_onto, rewind.dropped);
+    rewind.now();
+    harness.clock.advance(SignedDuration::from_mins(31));
+    let second = harness.claim_next("lane");
+    assert_eq!(second.attempt, 2);
+    harness.plan(SessionPlan::done("hello, world"));
+    let (ended, capture) = captured(|| ends(&harness, &second, fix_and_land));
+    assert!(matches!(ended, Ok(Outcome::Landed(_))), "{ended:?}");
+    rewind.assert_landed_without_it(&harness, &capture);
+}
+
 const LOST_BEFORE_THE_REBASE_IS_RECORDED: &str =
     "CREATE TEMP TRIGGER interrupt BEFORE UPDATE OF result ON effect
      WHEN NEW.kind = 'rebase_onto_tip'
@@ -553,6 +573,17 @@ fn files_a_check_writes_are_cleared_so_the_next_step_finds_the_candidate() {
 }
 
 fn interrupt_rebase(harness: &Harness, claim: &tracker::Claim, file: &str) -> lane::Workspace {
+    interrupt_rebase_after(harness, claim, || {
+        push_elsewhere(&harness.origin, file, "their change");
+    })
+    .0
+}
+
+fn interrupt_rebase_after<T>(
+    harness: &Harness,
+    claim: &tracker::Claim,
+    moves: impl FnOnce() -> T,
+) -> (lane::Workspace, T) {
     let mut store = harness.store();
     store
         .sql()
@@ -564,11 +595,11 @@ fn interrupt_rebase(harness: &Harness, claim: &tracker::Claim, file: &str) -> la
     let workspace = cx.workspace().unwrap();
     std::fs::write(workspace.path.join(GREETING), "our greeting").unwrap();
     support::git(&workspace.path, &["commit", "-qam", "our work"]);
-    push_elsewhere(&harness.origin, file, "their change");
+    let moved = moves();
     let stop = cx.rebase_onto_tip(&workspace).unwrap_err();
     assert!(stop.to_string().contains("lost before recording"), "{stop}");
     assert!(!effects(harness).last().unwrap().3);
-    workspace
+    (workspace, moved)
 }
 
 fn replay_rebase(harness: &Harness, claim: &tracker::Claim) -> lane::Rebase {

@@ -10,7 +10,7 @@ SELECT json_extract(result, '$.base') AS tip FROM effect
  WHERE unit = ?1 AND kind IN ('workspace', 'workspace_at_tip') AND tip IS NOT NULL
 UNION
 SELECT json_extract(result, '$.onto') AS tip FROM effect
- WHERE unit = ?1 AND kind IN ('rebase', 'rebase_onto_tip') AND tip IS NOT NULL";
+ WHERE unit = ?1 AND kind IN ('rebase', 'rebase_start', 'rebase_onto_tip') AND tip IS NOT NULL";
 
 const THE_BRANCH_WAS_REWOUND_UNDER_THE_UNIT: &str = "
 SELECT EXISTS (
@@ -46,7 +46,11 @@ impl Cx<'_> {
         tips.insert(onto.to_owned());
         if let Some(fence) = tracker::fence_of(self.store.sql()?, self.unit.id)? {
             tips.extend(branch_tips_claims_were_cut_from(
-                &git, dir, &fence, head, onto,
+                &git,
+                dir,
+                &fence_key(&fence),
+                [head, &fence.claim],
+                onto,
             )?);
         }
         let mut present = vec!["rev-list", "--no-walk", "--ignore-missing"];
