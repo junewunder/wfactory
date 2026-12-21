@@ -189,11 +189,12 @@ impl Cx<'_> {
         let mut row: Option<LaneWaitId> = None;
         let mut waited = std::time::Duration::ZERO;
         let launched = loop {
-            if let Some(plan) = plan
-                && let Err(stop) = self.wait_for_plan(plan)
-            {
-                wait.leave(&stop.to_string(), self.clock.now());
-                break Err(stop);
+            if let Some(plan) = plan {
+                if let Err(stop) = self.wait_for_plan(plan) {
+                    wait.leave(&stop.to_string(), self.clock.now());
+                    break Err(stop);
+                }
+                self.end_pause_the_unit_was_resumed_under();
             }
             if let Some(gh) = github
                 && let Err(error) = gh.before_job(&request, &mut waited)
@@ -230,6 +231,15 @@ impl Cx<'_> {
             }
         }
         launched
+    }
+
+    fn end_pause_the_unit_was_resumed_under(&mut self) {
+        let clock = self.clock;
+        if let Err(error) =
+            LaneWaits::new(self.store).end(&self.settings.holder, WaitsOn::Usage, || clock.now())
+        {
+            tracing::warn!(name: "lane.pause_not_ended", holder = self.settings.holder, why = %error, "lane.pause_not_ended");
+        }
     }
 
     fn record_room_wait(&mut self, row: &mut Option<LaneWaitId>, no_room: &NoRoom) {

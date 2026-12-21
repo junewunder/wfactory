@@ -691,24 +691,17 @@ pub fn work(setup: &mut Setup<'_>, programs: &Programs, mode: Mode) -> Result<Ve
             );
             return Ok(settled);
         }
-        if let Some(pause) = usage_pause(setup, now)
-            && Tracker::new(setup.store)
-                .held_by(&setup.settings.holder)?
-                .is_empty()
-        {
-            record_pause(setup, Some(&pause));
-            let wake = pause
-                .until
-                .duration_since(now)
-                .min(USAGE_RECHECK)
-                .max(SignedDuration::from_secs(1));
-            setup.clock.sleep(wake);
-            match mode {
-                Mode::Forever { .. } => continue,
-                Mode::Once | Mode::UntilEmpty => return Ok(settled),
+        let pause = match usage_pause(setup, now) {
+            Some(pause)
+                if Tracker::new(setup.store)
+                    .held_by(&setup.settings.holder)?
+                    .is_empty() =>
+            {
+                Some(pause)
             }
-        }
-        record_pause(setup, None);
+            _ => None,
+        };
+        record_pause(setup, pause.as_ref());
         let resumed = Tracker::new(setup.store)
             .with_labels(setup.settings.labels.clone())
             .resume(&setup.settings.holder, setup.settings.lease_ttl, now)?;
@@ -735,6 +728,18 @@ pub fn work(setup: &mut Setup<'_>, programs: &Programs, mode: Mode) -> Result<Ve
                 "lane.ready_under_other_labels"
             ),
             Resume::NoneReady => {}
+        }
+        if let Some(pause) = pause {
+            let wake = pause
+                .until
+                .duration_since(now)
+                .min(USAGE_RECHECK)
+                .max(SignedDuration::from_secs(1));
+            poll_after(setup, wake);
+            match mode {
+                Mode::Forever { .. } => continue,
+                Mode::Once | Mode::UntilEmpty => return Ok(settled),
+            }
         }
         let too_long = match &run {
             Some(run) => too_long_kinds(setup, programs, run, now)?,

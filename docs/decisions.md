@@ -108,7 +108,7 @@ A session held open for a day would hold a lane all that time and lose its place
 
 ### Lanes pause on the 5-hour window only, from one reading per provider on a machine
 
-A provider charges the same plan across aliases and factories. Its refusal says nothing about another provider. A mixed factory only knows which plan it needs after claiming a unit, so it waits at launch and leaves other lanes free. Each provider has its own file so an older factory still sees only Claude readings. The owner wants the week spent, which is why wfactory 1 removed its weekly floor and pacing line (lessons 39 and 40). Only an actual refusal stops work for the week.
+A provider charges the same plan across aliases and factories. Its refusal says nothing about another provider. A mixed factory only knows which plan it needs after claiming a unit, so it waits at launch and leaves other lanes free. A paused lane still resumes a unit whose wait is over, because its next step, such as merging a green pull request, may need no session. Each provider has its own file so an older factory still sees only Claude readings. The owner wants the week spent, which is why wfactory 1 removed its weekly floor and pacing line (lessons 39 and 40). Only an actual refusal stops work for the week.
 
 ### Why a gate can tolerate an existing failure while the lander waits
 
