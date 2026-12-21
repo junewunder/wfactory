@@ -111,6 +111,7 @@ fn pull_request(title: String, report: String, issue: &Gathered) -> PullRequest 
         ),
         gate: vec![Check::Run(check())],
         rounds: 3,
+        base_moved: wf::BaseMoved::MergesAsChecked,
         conflict_rounds: wf::CONFLICT_ROUNDS,
     }
 }

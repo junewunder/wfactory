@@ -128,6 +128,16 @@ impl MergeMethod {
     }
 }
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "base_moved", rename_all = "snake_case")]
+pub enum BaseMoved {
+    #[default]
+    MergesAsChecked,
+    Rechecks {
+        times: u32,
+    },
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PullRequest {
     pub title: String,
@@ -137,8 +147,11 @@ pub struct PullRequest {
     pub fix: Ask,
     pub gate: Vec<Check>,
     pub rounds: u32,
+    pub base_moved: BaseMoved,
     pub conflict_rounds: u32,
 }
+
+pub const BASE_SYNC_STEP: &str = "pull_request_base_sync";
 
 pub const CONFLICT_ROUNDS: u32 = 8;
 
@@ -610,6 +623,8 @@ impl Cx<'_> {
         let mut fixes = 0;
         let mut conflicts = 0;
         let mut undecided = 0;
+        let mut rechecks = 0;
+        let method = pull_request.method;
         let mut findings: Option<String> = opened
             .redo
             .as_ref()
@@ -641,8 +656,28 @@ impl Cx<'_> {
                         head = moved;
                         continue;
                     }
-                    PrSaid::ChecksPassed => {
-                        match self.merge(&opened, &head, pull_request.method)? {
+                    PrSaid::ChecksPassed => match self.base_before_merge(
+                        workspace,
+                        &opened,
+                        &head,
+                        pull_request.base_moved,
+                    )? {
+                        BaseSeen::Conflicts => Fix::Said(PrSaid::Conflicts),
+                        BaseSeen::MergedIn { merged } => {
+                            if let BaseMoved::Rechecks { times } = pull_request.base_moved
+                                && rechecks == times
+                            {
+                                return Ok(Outcome::Cant {
+                                    why: base_kept_moving(&opened.url, &self.repo.branch, rechecks),
+                                });
+                            }
+                            rechecks += 1;
+                            head = self.push_fix(workspace, &opened, &merged, &mut findings)?;
+                            ungated = Some(head.clone());
+                            merges = pull_request.merges;
+                            continue;
+                        }
+                        BaseSeen::Contained => match self.merge(&opened, &head, method)? {
                             MergeEnded::Merged { commit } => {
                                 return self.landed(&opened, &commit);
                             }
@@ -675,8 +710,8 @@ impl Cx<'_> {
                                     ),
                                 });
                             }
-                        }
-                    }
+                        },
+                    },
                     said => Fix::Said(said),
                 },
             };
@@ -1183,6 +1218,46 @@ impl Cx<'_> {
         })
     }
 
+    fn base_before_merge(
+        &mut self,
+        workspace: &Workspace,
+        opened: &Opened,
+        head: &str,
+        base_moved: BaseMoved,
+    ) -> Result<BaseSeen, Stop> {
+        let BaseMoved::Rechecks { .. } = base_moved else {
+            return Ok(BaseSeen::Contained);
+        };
+        let synced: Synced = self.step(
+            BASE_SYNC_STEP,
+            &SyncInput {
+                number: opened.number,
+                head,
+                merge_base_branch: true,
+            },
+            |cx, _| Ok(cx.sync(workspace, true)?),
+        )?;
+        let seen = if !synced.conflicted.is_empty() {
+            BaseSeen::Conflicts
+        } else if synced.head == head {
+            BaseSeen::Contained
+        } else {
+            BaseSeen::MergedIn {
+                merged: synced.head,
+            }
+        };
+        tracing::info!(
+            name: "pull_request.base_seen",
+            unit = self.unit.id.0,
+            attempt = self.attempt,
+            number = opened.number,
+            head,
+            seen = seen.name(),
+            "pull_request.base_seen"
+        );
+        Ok(seen)
+    }
+
     fn findings(
         &self,
         workspace: &Workspace,
@@ -1250,6 +1325,28 @@ impl Cx<'_> {
 enum Fix {
     Said(PrSaid),
     Findings(String),
+}
+
+enum BaseSeen {
+    Contained,
+    MergedIn { merged: String },
+    Conflicts,
+}
+
+impl BaseSeen {
+    fn name(&self) -> &'static str {
+        match self {
+            BaseSeen::Contained => "contained",
+            BaseSeen::MergedIn { .. } => "merged_in",
+            BaseSeen::Conflicts => "conflicts",
+        }
+    }
+}
+
+pub fn base_kept_moving(url: &str, base: &str, rechecks: u32) -> String {
+    format!(
+        "{base} moved again before pull request {url} could merge, after the harness merged it in and gated the result {rechecks} times; requeue the unit once {base} is quieter, or raise the times in the factory's BaseMoved::Rechecks"
+    )
 }
 
 #[derive(Deserialize)]
