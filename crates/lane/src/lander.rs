@@ -303,9 +303,7 @@ impl BranchWatch {
 }
 
 fn tip(setup: &Setup<'_>) -> Option<String> {
-    let git = Git {
-        limit: setup.settings.git_limit,
-    };
+    let git = Git::limited_to(setup.settings.git_limit);
     let root = &setup.repo.root;
     if let Err(error) = git.run(root, &["fetch", "-q", &setup.repo.remote]) {
         tracing::warn!(name: "lander.fetch_failed", why = %error, "lander.fetch_failed");
@@ -585,9 +583,7 @@ fn limit_ended_words(kind: &str, result: &str) -> Option<String> {
 }
 
 fn clear_away(setup: &Setup<'_>, settled: &LanderSettled) {
-    let git = Git {
-        limit: setup.settings.git_limit,
-    };
+    let git = Git::limited_to(setup.settings.git_limit);
     let root = &setup.repo.root;
     let path = landing_tree(&setup.state_dir, settled.unit, settled.attempt);
     let base = base_tree(&setup.state_dir, settled.unit, settled.attempt);

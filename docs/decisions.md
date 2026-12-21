@@ -88,6 +88,14 @@ wfactory 1 had groups for selection, host pins, capabilities and `--only`/`--uni
 
 In GBAA's first batch two sessions handed back with the code written, and the next attempts started from nothing, because the harness removed their work trees. A session that ends any way but done has its tree committed to the unit's branch, as does a tree that tidy or a new attempt removes after its claim ended, once no job of that attempt runs in it. The next attempt starts from that branch when there is no earlier candidate, and `cx.previous_attempt` tells the program how the last one ended. The cost: the landed history keeps those commits.
 
+### A git lock's age is its file's time against the wall clock
+
+Git writes nothing in a lock file that names its holder, so in the shared repository only age tells a killed git's lock from a live one. A row for each lock wf saw would start counting only when a lane ran into it. Time the machine slept counts toward the age, which is safe enough because a lock is judged only after a command was refused by it eight times. Lanes take turns checking and removing, by a kernel lock on the git directory: otherwise one could check an old lock, wait while another removes it and its git makes a new one, and then remove the new one.
+
+### A git lock where an owner's session worked is left to the owner
+
+An owner's session is not a job, so no running job does not mean its git has ended, and a slow commit hook of the owner's can outlast the limit wf puts on its own git. So neither rule for stale locks is safe in a tree a session held. `tidy` skips a tree whose lock is held instead of failing, because every lane and lander runs it on each turn and one lock would stop them all. The cost: a lock that a killed git of the session left stays until someone deletes it.
+
 ## Sessions and owner questions
 
 ### A unit an owner's session takes gets its own work tree
@@ -119,6 +127,10 @@ The lander still protects the branch. A later pass clears the warning even on a 
 ### An issue's writer is picked once, and a review never waits for a plan
 
 A review by the model that wrote the change shares its blind spots. So `WFACTORY_CODEX_MODEL` adds Codex, `WFACTORY_CODEX_SHARE` says how many issues it writes, and the other provider reviews. The pick is journaled and kept for the attempt, because a writer that changed halfway would leave no provider that had not written part of the change to review it. An unlabelled issue moves off a held plan at the pick, while a label is the owner's word and waits. A second look can be weaker, but a finished change held for hours by a spent plan costs more, so the writer's provider reviews and the pull request says it did.
+
+### This factory pins its Claude model
+
+An alias such as `opus` lets the provider change the model between two sessions of one unit, with no commit to show for it. A quality or usage change then has no cause anyone can find. So the harness names a full model id, and a new model comes in by a pull request. The cost: a better model waits until someone writes it down. wf's own default stays an alias, since a factory that names no worker has asked for no particular model.
 
 ## Jobs, memory and systemd
 
