@@ -1,4 +1,5 @@
 mod lists;
+mod lock;
 mod providers;
 mod worker;
 
@@ -7,7 +8,8 @@ use std::process::{Command, ExitCode};
 
 use wf::{
     Ask, Check, Cx, Factory, Gathered, Gh, IssueQueue, IssueRef, MergeMethod, Merges, Outcome,
-    PullRequest, ReviewAsk, Reviewed, Run, RunCheck, Said, SignedDuration, Stop, Unit, Verdict,
+    PullRequest, Resolver, ReviewAsk, Reviewed, Run, RunCheck, Said, SignedDuration, Stop, Unit,
+    Verdict,
 };
 
 use crate::providers::{Attempt, CodexShare};
@@ -174,8 +176,12 @@ fn pull_request(
         rounds: 3,
         base_moved: wf::BaseMoved::Rechecks { times: 5 },
         conflict_rounds: wf::CONFLICT_ROUNDS,
-        resolvers: vec![lists::resolver()?],
+        resolvers: resolvers()?,
     })
+}
+
+fn resolvers() -> Result<Vec<Resolver>, Stop> {
+    Ok(vec![lists::resolver()?, lock::resolver()?])
 }
 
 fn ask(prompt: &str, issue: &Gathered) -> Ask {
