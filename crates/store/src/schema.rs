@@ -1351,19 +1351,34 @@ mod tests {
     }
 
     fn misnumbered(migrations: &[Migration]) -> Vec<String> {
-        const NOT_SET: i64 = -1;
+        use rusqlite::hooks::{AuthAction, AuthContext, Authorization};
+
         let mut conn = Connection::open_in_memory().unwrap();
+        let (record, writes) = std::sync::mpsc::channel();
+        conn.authorizer(Some(move |ctx: AuthContext<'_>| {
+            if let AuthAction::Pragma {
+                pragma_name,
+                pragma_value: Some(value),
+            } = ctx.action
+                && pragma_name.eq_ignore_ascii_case("user_version")
+            {
+                record.send(value.to_owned()).unwrap();
+            }
+            Authorization::Allow
+        }))
+        .unwrap();
         let tx = conn.transaction().unwrap();
         let mut found = Vec::new();
         for (version, migration) in (1..).zip(migrations) {
-            tx.pragma_update(None, "user_version", NOT_SET).unwrap();
+            writes.try_iter().for_each(drop);
             migration.apply(&tx, Uuid::nil()).unwrap();
             let set = user_version(&tx);
             let name = migration.name;
             if version > LANDED_WITH_A_NUMBER as i64 {
-                if set != NOT_SET {
+                for set in writes.try_iter() {
                     found.push(format!("the migration {name} sets user_version to {set}: take that out of its entry. The runner numbers an entry by its place in MIGRATIONS, and another branch's entry may land before it"));
                 }
+                tx.pragma_update(None, "user_version", version).unwrap();
             } else if set != version {
                 found.push(format!("the migration {name} is at place {version} of MIGRATIONS and sets user_version to {set}: the first {LANDED_WITH_A_NUMBER} entries keep their SQL and places, so add a new entry at the end of the list"));
             }
@@ -1415,6 +1430,18 @@ mod tests {
             "{found:?}"
         );
         assert!(misnumbered(&landed_and(&[GADGET, GADGET_SIZE])).is_empty());
+    }
+
+    #[test]
+    fn setting_user_version_to_minus_one_does_not_hide_a_write() {
+        let resets = Migration {
+            sql: "PRAGMA main.user_version = 39; PRAGMA user_version = -1;",
+            ..GADGET
+        };
+        let found = misnumbered(&landed_and(&[resets]));
+        assert_eq!(found.len(), 2, "{found:?}");
+        assert!(found[0].contains("sets user_version to 39"));
+        assert!(found[1].contains("sets user_version to -1"));
     }
 
     #[test]
