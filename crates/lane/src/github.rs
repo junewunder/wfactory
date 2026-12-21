@@ -50,6 +50,8 @@ impl Default for Backoff {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Refused {
+    #[serde(default)]
+    pub first_at: Option<Timestamp>,
     pub at: Timestamp,
     pub until: Timestamp,
     pub refusals: u32,
@@ -140,7 +142,13 @@ impl GithubCalls {
         let until = resets_at()
             .map_or(waited_out, |reset| reset.max(waited_out))
             .min(after(LONGEST_RESET));
+        let first_at = self
+            .last
+            .as_ref()
+            .filter(|_| self.state == State::BackingOff && refusals > 1)
+            .map_or(now, |last| last.first_at.unwrap_or(last.at));
         let refused = Refused {
+            first_at: Some(first_at),
             at: now,
             until,
             refusals,
@@ -624,6 +632,11 @@ mod tests {
             .refused(&backoff, "rate limit", soon, || None)
             .unwrap();
         assert_eq!(again.refusals, 7);
+        assert_eq!(
+            again.first_at,
+            Some(soon),
+            "an answer ends the refusal streak even while the wait still doubles"
+        );
         let later = now
             .checked_add(REFUSALS_FORGOTTEN_AFTER)
             .unwrap()

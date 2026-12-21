@@ -1079,6 +1079,13 @@ fn a_run_left_on_a_wf_build_older_than_the_migrated_schema_waits_on_the_owner_fi
         )
         .unwrap();
         let json = serde_json::to_value(&shown).unwrap();
+        assert_eq!(
+            shown
+                .faults
+                .iter()
+                .any(|fault| fault.key.starts_with("stranded:")),
+            shown.needs_the_owner.stranded_run.is_some()
+        );
         (
             json["needs_the_owner"]["stranded_run"].clone(),
             crate::output::Render::human(&shown),
@@ -1609,4 +1616,213 @@ fn a_unit_is_checked_only_against_the_listing_of_its_own_label() {
         queue.stale.iter().map(|line| line.unit).collect::<Vec<_>>(),
         [unit]
     );
+}
+
+fn running_lanes(store: &mut Store, second: i64) -> super::Status {
+    let mut shown = status(
+        store,
+        &os::Scripted::new(),
+        at(second),
+        None,
+        &NO_SCOPES,
+        None,
+    )
+    .unwrap();
+    for lane in &mut shown.lanes {
+        lane.running = true;
+    }
+    shown.with_queue(shown.queue.clone());
+    shown
+}
+
+#[test]
+fn idle_with_work_needs_ten_quiet_minutes_and_one_unexplained_lane() {
+    let db = Db::new();
+    let mut store = db.store();
+    let unit = add(&mut store, "Repair parser", &[], 0);
+    Runs::new(&mut store)
+        .up(
+            &Up {
+                lanes: Some(2),
+                ..Up::default()
+            },
+            at(1),
+        )
+        .unwrap();
+    assert!(running_lanes(&mut store, 301).faults.is_empty());
+    let mut shown = running_lanes(&mut store, 661);
+    assert_eq!(shown.lanes.len(), 2);
+    assert_eq!(shown.faults.len(), 1);
+    let fault = &shown.faults[0];
+    assert_eq!(fault.key, "idle_with_work");
+    assert_eq!(fault.since, at(1));
+    assert!(
+        fault
+            .reason
+            .contains(&format!("\"Repair parser\" (unit {unit})"))
+    );
+    assert!(crate::output::Render::human(&shown).contains(&format!(
+        "{} since {}: {}",
+        fault.key, fault.since, fault.reason
+    )));
+    assert_eq!(shown.faults, running_lanes(&mut store, 700).faults);
+    let listed = super::QueueSeen {
+        listed: vec![listed_issues(&[42], 660)],
+        ..Default::default()
+    };
+    let mut queue = super::queue(&mut store, at(661), &listed).unwrap();
+    queue.takeable.clear();
+    shown.with_queue(queue);
+    assert!(shown.faults[0].reason.contains("github:o/r#42"));
+    shown.run.as_mut().unwrap().until = Some(at(661));
+    shown.with_queue(shown.queue.clone());
+    assert!(shown.faults.is_empty());
+
+    LaneWaits::new(&mut store)
+        .paused_for_usage("lane-1", at(900), "limit", || at(701))
+        .unwrap();
+    assert!(running_lanes(&mut store, 702).faults.is_empty());
+    LaneWaits::new(&mut store)
+        .end("lane-1", tracker::WaitsOn::Usage, || at(900))
+        .unwrap();
+    assert!(running_lanes(&mut store, 1499).faults.is_empty());
+    assert_eq!(running_lanes(&mut store, 1500).faults[0].since, at(900));
+    Tracker::new(&mut store)
+        .park(unit, "later", at(1501))
+        .unwrap();
+    Tracker::new(&mut store)
+        .unpark(unit, "ready", at(1502))
+        .unwrap();
+    assert!(running_lanes(&mut store, 2101).faults.is_empty());
+    assert_eq!(running_lanes(&mut store, 2102).faults[0].since, at(1502));
+}
+
+#[test]
+fn only_held_and_waiting_units_leave_idle_lanes_without_a_fault() {
+    let db = Db::new();
+    let mut store = db.store();
+    let held = issue_unit(&mut store, 1, &[], 0);
+    issue_unit(&mut store, 2, &[On::Unit(held)], 1);
+    up(&mut store, 2);
+    let mut shown = running_lanes(&mut store, 700);
+    let seen = super::QueueSeen {
+        held: vec![super::queue::HeldSeen {
+            key: "github:o/r#1".into(),
+            pull_request: Some(3),
+            url: None,
+            head: None,
+            why: None,
+            by: "lane-1".into(),
+            at: at(699),
+        }],
+        ..Default::default()
+    };
+    shown.with_queue(super::queue(&mut store, at(700), &seen).unwrap());
+    assert_eq!(shown.queue.queued.held_elsewhere, 1);
+    assert_eq!(shown.queue.queued.waiting, 1);
+    assert!(
+        shown.faults.is_empty(),
+        "only takeable units or new issues explain idle work"
+    );
+}
+
+#[test]
+fn room_and_github_faults_start_at_the_first_wait_and_refusal() {
+    let db = Db::new();
+    let mut store = db.store();
+    up(&mut store, 0);
+    let unit = add(&mut store, "Build", &[], 1);
+    LaneWaits::new(&mut store)
+        .waits_for_room(
+            "lane-1",
+            &RoomWait {
+                unit,
+                attempt: 1,
+                memory: None,
+                slots: vec!["heavy".into()],
+                why: "busy".into(),
+            },
+            || at(10),
+        )
+        .unwrap();
+    assert!(running_lanes(&mut store, 609).faults.is_empty());
+    let shown = running_lanes(&mut store, 610);
+    assert_eq!(shown.faults.len(), 1);
+    assert_eq!(shown.faults[0].key, "room:lane-1");
+    assert_eq!(shown.faults[0].since, at(10));
+    LaneWaits::new(&mut store)
+        .end_all("lane-1", || at(611))
+        .unwrap();
+    LaneWaits::new(&mut store)
+        .waits_for_build(
+            "lane-1",
+            &BuildWait {
+                unit,
+                attempt: 1,
+                why: "building".into(),
+            },
+            || at(612),
+        )
+        .unwrap();
+    assert!(running_lanes(&mut store, 1300).faults.is_empty());
+    LaneWaits::new(&mut store)
+        .end_all("lane-1", || at(1301))
+        .unwrap();
+    let file = store.state_dir().join("github.json");
+    let mut calls = lane::GithubCalls::default();
+    for second in [0, 3500] {
+        calls
+            .refused(&lane::Backoff::default(), "limit", at(second), || {
+                Some(at(second + 3500))
+            })
+            .unwrap();
+    }
+    std::fs::write(&file, serde_json::to_string(&calls).unwrap()).unwrap();
+    let mut show = |second| {
+        let mut shown = running_lanes(&mut store, second);
+        shown.github = super::github_backing_off(Some(&file), at(second));
+        shown.with_queue(shown.queue.clone());
+        shown.faults
+    };
+    assert!(show(3599).is_empty());
+    let faults = show(3600);
+    assert_eq!(faults.len(), 1);
+    assert_eq!(faults[0].key, "github");
+    assert_eq!(faults[0].since, at(0));
+}
+
+#[test]
+fn low_disk_keeps_its_first_observation_until_recovery_independently_of_a_lane_left_down() {
+    use tracing_subscriber::prelude::*;
+    let _outer_subscriber = tracing_subscriber::registry().set_default();
+    let db = Db::new();
+    let mut store = db.store();
+    let run = up(&mut store, 0);
+    Runs::new(&mut store)
+        .leave_down(run.id, 1, "failed", || at(1))
+        .unwrap();
+    let os = os::Scripted::new();
+    let mut show = |second, free| {
+        os.set_disk(Ok(os::Disk { free, total: 100 }));
+        let (layer, _guard) = logdb::open(
+            &crate::logging::log_path(store.state_dir()),
+            "status".into(),
+            |error| panic!("{error}"),
+        )
+        .unwrap();
+        tracing::subscriber::with_default(tracing_subscriber::registry().with(layer), || {
+            status(&mut store, &os, at(second), None, &NO_SCOPES, None)
+                .unwrap()
+                .faults
+        })
+    };
+    let faults = show(2, 1);
+    assert_eq!(faults.len(), 2);
+    assert_eq!(faults[0].key, "low_disk");
+    assert_eq!(faults[0].since, at(2));
+    assert_eq!(faults[1].key, "left_down:lane-1");
+    assert_eq!(faults[1].since, at(1));
+    assert_eq!(show(3, 2), faults);
+    assert_eq!(show(4, 50), faults[1..]);
+    assert_eq!(show(5, 1)[0].since, at(5));
 }

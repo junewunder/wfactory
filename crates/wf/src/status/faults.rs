@@ -1,0 +1,212 @@
+use jiff::{SignedDuration, Timestamp};
+use serde::{Deserialize, Serialize};
+use store::Store;
+use tracker::Run;
+
+use super::{GithubLine, NeedsTheOwner, RoomLine, Status};
+
+const IDLE_LIMIT: SignedDuration = SignedDuration::from_mins(10);
+const ROOM_LIMIT: SignedDuration = SignedDuration::from_mins(10);
+const GITHUB_LIMIT: SignedDuration = SignedDuration::from_hours(1);
+
+#[derive(Debug, Serialize, PartialEq, Eq)]
+pub struct Fault {
+    pub key: String,
+    pub since: Timestamp,
+    pub reason: String,
+}
+
+#[derive(Debug)]
+pub(super) struct Evidence {
+    now: Timestamp,
+    quiet_since: Option<Timestamp>,
+    low_since: Option<Timestamp>,
+    stranded_since: Option<Timestamp>,
+    left_down: Vec<(lane::Member, tracker::LeftDown)>,
+}
+
+impl Evidence {
+    pub(super) fn read(
+        store: &mut Store,
+        now: Timestamp,
+        run: Option<&Run>,
+        owner: &NeedsTheOwner,
+    ) -> anyhow::Result<Self> {
+        let mut left_down = Vec::new();
+        let mut quiet_since = None;
+        if let Some(run) = run {
+            for (&seat, down) in &run.left_down {
+                let member = lane::Member::in_seat(store, seat)?;
+                left_down.push((member, down.clone()));
+            }
+            let latest: Option<i64> = store.sql()?.query_row(
+                "SELECT max(at) FROM (SELECT max(at) AS at FROM transition WHERE machine = 'unit'
+                 UNION ALL SELECT max(ended_at) FROM lane_wait)",
+                [],
+                |row| row.get(0),
+            )?;
+            quiet_since =
+                Some(run.upped_at).max(latest.map(Timestamp::from_millisecond).transpose()?);
+        }
+        let stranded = owner.stranded_run.as_ref().map(|s| s.run.0);
+        let previous = if owner.low_disk || stranded.is_some() {
+            last_observation(store).unwrap_or_default()
+        } else {
+            Observation::default()
+        };
+        let low_since = owner.low_disk.then_some(previous.low_since.unwrap_or(now));
+        let stranded_since = stranded.map(|id| {
+            previous
+                .stranded_since
+                .filter(|_| previous.stranded == Some(id))
+                .unwrap_or(now)
+        });
+        tracing::info!(
+            name: "status.observed",
+            low_since = low_since.map(|at| at.to_string()),
+            stranded,
+            stranded_since = stranded_since.map(|at| at.to_string()),
+            "status.observed"
+        );
+        Ok(Self {
+            now,
+            quiet_since,
+            low_since,
+            stranded_since,
+            left_down,
+        })
+    }
+}
+
+#[derive(Default, Deserialize)]
+struct Observation {
+    low_since: Option<Timestamp>,
+    stranded: Option<i64>,
+    stranded_since: Option<Timestamp>,
+}
+
+fn last_observation(store: &Store) -> Option<Observation> {
+    let log = crate::logging::log_path(store.state_dir());
+    let reader = logdb::Reader::open(&log, None).ok()?;
+    let event = reader
+        .events(&logdb::Filter {
+            name: Some("status.observed".to_owned()),
+            limit: 1,
+            ..Default::default()
+        })
+        .ok()?
+        .pop()?;
+    Observation::deserialize(&event.fields).ok()
+}
+
+pub(super) fn standing(status: &Status) -> Vec<Fault> {
+    let evidence = &status.evidence;
+    let mut faults = Vec::new();
+    faults.extend(idle_with_work(status));
+    faults.extend(
+        status
+            .waits
+            .room
+            .iter()
+            .filter_map(|wait| room(wait, evidence.now)),
+    );
+    faults.extend(
+        status
+            .github
+            .as_ref()
+            .and_then(|line| github(line, evidence.now)),
+    );
+    faults.extend(evidence.low_since.map(low_disk));
+    faults.extend(evidence.left_down.iter().map(left_down));
+    faults.extend(stranded(status));
+    faults
+}
+
+fn idle_with_work(status: &Status) -> Option<Fault> {
+    let now = status.evidence.now;
+    let since = status.evidence.quiet_since?;
+    let run = status.run.as_ref()?;
+    if run.ended_at.is_some()
+        || run.past_until(now)
+        || now.duration_since(since) < IDLE_LIMIT
+        || status.github.is_some()
+        || status
+            .waits
+            .usage
+            .as_ref()
+            .is_some_and(|pause| pause.until > now)
+        || !status.lanes.iter().any(|lane| {
+            lane.running
+                && lane.unit.is_none()
+                && !status.waits.room.iter().any(|wait| wait.lane == lane.lane)
+                && !status
+                    .waits
+                    .builds
+                    .iter()
+                    .any(|wait| wait.lane == lane.lane)
+        })
+    {
+        return None;
+    }
+    let work = if let Some(unit) = status.queue.takeable.first() {
+        format!("{:?} (unit {}) is takeable", unit.title, unit.unit)
+    } else {
+        let issue = status.queue.new.first()?;
+        format!("{:?} ({}) has no unit yet", issue.title, issue.key)
+    };
+    Some(Fault {
+        key: "idle_with_work".into(),
+        since,
+        reason: format!("A running lane is idle while {work}."),
+    })
+}
+
+fn room(wait: &RoomLine, now: Timestamp) -> Option<Fault> {
+    (now.duration_since(wait.since) >= ROOM_LIMIT).then(|| Fault {
+        key: format!("room:{}", wait.lane),
+        since: wait.since,
+        reason: format!(
+            "{} is waiting for {} to start {:?} (unit {}).",
+            wait.lane,
+            wait.on(),
+            wait.title,
+            wait.unit
+        ),
+    })
+}
+
+fn github(line: &GithubLine, now: Timestamp) -> Option<Fault> {
+    (now.duration_since(line.first_at) >= GITHUB_LIMIT).then(|| Fault {
+        key: "github".into(),
+        since: line.first_at,
+        reason: "GitHub is refusing calls because of its rate limit.".into(),
+    })
+}
+
+fn low_disk(since: Timestamp) -> Fault {
+    Fault {
+        key: "low_disk".into(),
+        since,
+        reason: "Free space is below the disk warning floor.".into(),
+    }
+}
+
+fn left_down((member, down): &(lane::Member, tracker::LeftDown)) -> Fault {
+    Fault {
+        key: format!("left_down:{member}"),
+        since: down.at,
+        reason: format!("{member} was left down because {:?}.", down.why),
+    }
+}
+
+fn stranded(status: &Status) -> Option<Fault> {
+    let run = status.needs_the_owner.stranded_run.as_ref()?;
+    Some(Fault {
+        key: format!("stranded:{}", run.run),
+        since: status.evidence.stranded_since?,
+        reason: format!(
+            "Run {} is stranded because its build cannot read schema {}.",
+            run.run, run.schema
+        ),
+    })
+}

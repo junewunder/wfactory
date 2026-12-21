@@ -19,7 +19,10 @@ use tracker::{
 use crate::output::Render;
 use crate::usage::PausedLine;
 
+mod faults;
 mod queue;
+
+pub use faults::Fault;
 
 pub use queue::{LISTING_KEPT_FOR_STATUS, Listed, Queue, QueueSeen, held_in_log, queue};
 
@@ -284,6 +287,8 @@ pub struct OnAnotherBuild {
 
 #[derive(Debug, Serialize)]
 pub struct GithubLine {
+    #[serde(skip)]
+    first_at: Timestamp,
     pub refused_at: Timestamp,
     pub until: Timestamp,
     pub refusals: u32,
@@ -308,6 +313,7 @@ impl GithubLine {
 pub fn github_backing_off(file: Option<&std::path::Path>, now: Timestamp) -> Option<GithubLine> {
     let calls = lane::read_github(file?);
     calls.backing_off(now).map(|refused| GithubLine {
+        first_at: refused.first_at.unwrap_or(refused.at),
         refused_at: refused.at,
         until: refused.until,
         refusals: refused.refusals,
@@ -338,6 +344,9 @@ pub struct Status {
     pub worth_caching: Vec<RepeatedCommand>,
     pub counts: BTreeMap<String, u32>,
     pub queue: Queue,
+    pub faults: Vec<Fault>,
+    #[serde(skip)]
+    evidence: faults::Evidence,
 }
 
 impl Status {
@@ -347,6 +356,7 @@ impl Status {
             lane.idle = (lane.running && lane.unit.is_none()).then(|| idle.clone());
         }
         self.queue = queue;
+        self.faults = faults::standing(self);
     }
 }
 
@@ -428,6 +438,15 @@ impl Render for Status {
         }
         let indent = if owner.low_disk { "  " } else { "" };
         text.push_str(&format!("{indent}{}\n", self.disk));
+        if !self.faults.is_empty() {
+            text.push_str("faults:\n");
+            for fault in &self.faults {
+                text.push_str(&format!(
+                    "  {} since {}: {}\n",
+                    fault.key, fault.since, fault.reason
+                ));
+            }
+        }
         match self.broken_branch.first() {
             None => text.push_str("the branch is not known to be broken\n"),
             Some(first) => {
@@ -962,6 +981,8 @@ pub fn status(
         .collect();
     let queue = queue(store, now, &QueueSeen::default())?;
     let mut shown = Status {
+        faults: Vec::new(),
+        evidence: faults::Evidence::read(store, now, run.as_ref(), &needs_the_owner)?,
         mcp_json: None,
         on_another_build,
         github: None,
