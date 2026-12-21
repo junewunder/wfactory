@@ -4,14 +4,16 @@ use std::path::Path;
 use std::process::{Command, ExitCode};
 
 use wf::{
-    Ask, Check, Cx, Factory, Gathered, Gh, IssueQueue, IssueRef, MergeMethod, Merges, Outcome,
-    PullRequest, ReviewAsk, Reviewed, Run, RunCheck, Said, SignedDuration, Stop, Unit, Verdict,
+    Ask, Check, ClaudeCode, Cx, Factory, Gathered, Gh, IssueQueue, IssueRef, MergeMethod, Merges,
+    Outcome, PullRequest, ReviewAsk, Reviewed, Run, RunCheck, Said, SignedDuration, Stop, Unit,
+    Verdict,
 };
 
 use crate::providers::{Attempt, CodexShare};
 
 const READY: &str = "wf-ready";
 const KIND: &str = "issue";
+const CLAUDE_MODEL: &str = "claude-opus-5-6";
 const RULES: &str = "Read AGENTS.md before editing. For a new stateful component, generate the diagram with cargo xtask machines and make a separate intermediate commit of the Machine and diagram before implementation. Use the shell to explore. For focused tests, builds and Clippy, pass the listed name to start_job and its returned id to job. Let wf wait for room. Format Rust changes with cargo fmt --all before the gate. Run xtask_check at every commit with run_check inside a claim or start_job outside one. Leave pushes, PR updates and merging to wf.";
 
 fn main() -> ExitCode {
@@ -25,6 +27,7 @@ fn main() -> ExitCode {
     let mut factory = Factory::new("wfactory")
         .built_from("crates/harness/Cargo.toml", env!("CARGO_BIN_NAME"))
         .requires("claude")
+        .worker(ClaudeCode::new(CLAUDE_MODEL))
         .ground_rules(RULES)
         .owner_job(Run::from(&check()))
         .issue_lane("issues", QUEUE)
@@ -414,6 +417,32 @@ mod tests {
         Ok(())
     }
 
+    fn names_one_model(id: &str) -> bool {
+        let parts: Vec<&str> = id.split('-').collect();
+        matches!(parts[..], ["claude", family, .., version]
+            if family.starts_with(|first: char| first.is_ascii_lowercase())
+                && !version.is_empty()
+                && version.chars().all(|digit| digit.is_ascii_digit()))
+    }
+
+    #[test]
+    fn the_worker_is_pinned_to_one_model() {
+        assert!(
+            names_one_model(CLAUDE_MODEL),
+            "CLAUDE_MODEL is {CLAUDE_MODEL:?}, an alias the provider can point at another model between two sessions of one unit: write a full model id, such as claude-opus-5-6"
+        );
+        for alias in [
+            "opus",
+            "sonnet",
+            "default",
+            "claude-opus",
+            "claude-opus-latest",
+        ] {
+            assert!(!names_one_model(alias), "{alias} pins nothing");
+        }
+        assert!(names_one_model("claude-haiku-5-5-20260901"));
+    }
+
     #[test]
     fn success_is_posted_only_for_the_head_pushed_to_the_claimed_repo() -> wf::anyhow::Result<()> {
         let dir = tempfile::tempdir()?;
@@ -489,6 +518,11 @@ mod tests {
         assert_eq!(initial.read_first, [issue]);
         assert_eq!(reviewer.read_first, initial.read_first);
         assert_eq!(pr.fix.read_first, initial.read_first);
+        assert_eq!(
+            [&initial.worker, &reviewer.worker, &pr.fix.worker],
+            [&None, &None, &None],
+            "Leave worker unset so every session gets the model CLAUDE_MODEL pins"
+        );
         assert_eq!(pr.fix.may_start, initial.may_start);
         assert!(initial.may_start.iter().any(|job| job.name == "build"));
         assert_eq!(
