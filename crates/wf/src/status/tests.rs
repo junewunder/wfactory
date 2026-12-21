@@ -1632,6 +1632,66 @@ fn running_lanes(store: &mut Store, second: i64) -> super::Status {
 }
 
 #[test]
+fn idle_with_work_names_only_work_the_run_can_take() {
+    let db = Db::new();
+    let mut store = db.store();
+    add(&mut store, "Repair parser", &[], 0);
+    Runs::new(&mut store)
+        .up(
+            &Up {
+                lanes: Some(2),
+                only: Only::Labels(vec!["docs".into()]),
+                ..Up::default()
+            },
+            at(1),
+        )
+        .unwrap();
+    let mut shown = running_lanes(&mut store, 661);
+    assert!(
+        shown.faults.is_empty(),
+        "ignore unlabelled work under --only docs"
+    );
+
+    let mut seen = super::QueueSeen {
+        listed: vec![listed_issues(&[41], 660)],
+        ..Default::default()
+    };
+    shown.with_queue(super::queue(&mut store, at(661), &seen).unwrap());
+    assert!(
+        shown.faults.is_empty(),
+        "ignore issues listed under other labels"
+    );
+    seen.listed.push(super::Listed {
+        label: "docs".into(),
+        ..listed_issues(&[42], 660)
+    });
+    shown.with_queue(super::queue(&mut store, at(661), &seen).unwrap());
+    assert_eq!(shown.faults.len(), 1);
+    assert!(shown.faults[0].reason.contains("github:o/r#42"));
+
+    let docs = Tracker::new(&mut store)
+        .add_unit(
+            &NewUnit {
+                title: "Update guide",
+                kind: "unit",
+                labels: &["docs".into()],
+                ..NewUnit::default()
+            },
+            at(662),
+        )
+        .unwrap();
+    let shown = running_lanes(&mut store, 1322);
+    assert_eq!(shown.faults.len(), 1);
+    assert_eq!(shown.faults[0].key, "idle_with_work");
+    assert!(
+        shown.faults[0]
+            .reason
+            .contains(&format!(r#""Update guide" (unit {docs})"#)),
+        "name the first unit matching --only docs"
+    );
+}
+
+#[test]
 fn idle_with_work_needs_ten_quiet_minutes_and_one_unexplained_lane() {
     let db = Db::new();
     let mut store = db.store();

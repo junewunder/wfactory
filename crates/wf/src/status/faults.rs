@@ -150,10 +150,20 @@ fn idle_with_work(status: &Status) -> Option<Fault> {
     {
         return None;
     }
-    let work = if let Some(unit) = status.queue.takeable.first() {
+    let filter = tracker::LabelFilter::only(&run.only);
+    let work = if let Some(unit) = status
+        .queue
+        .takeable
+        .iter()
+        .find(|unit| filter.takes(&unit.labels))
+    {
         format!("{:?} (unit {}) is takeable", unit.title, unit.unit)
     } else {
-        let issue = status.queue.new.first()?;
+        let issue = status
+            .queue
+            .new
+            .iter()
+            .find(|issue| filter.takes(std::slice::from_ref(&issue.label)))?;
         format!("{:?} ({}) has no unit yet", issue.title, issue.key)
     };
     Some(Fault {

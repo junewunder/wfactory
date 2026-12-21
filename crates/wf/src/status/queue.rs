@@ -52,6 +52,8 @@ pub struct QueuedCounts {
 pub struct TakeableLine {
     pub unit: UnitId,
     pub title: String,
+    #[serde(skip)]
+    pub(super) labels: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
@@ -79,6 +81,8 @@ pub struct StaleLine {
 pub struct NewLine {
     pub key: String,
     pub title: String,
+    #[serde(skip)]
+    pub(super) label: String,
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
@@ -334,6 +338,7 @@ pub fn queue(store: &mut Store, now: Timestamp, seen: &QueueSeen) -> anyhow::Res
             shown.takeable.push(TakeableLine {
                 unit: unit.id,
                 title: unit.title.clone(),
+                labels: unit.labels.clone(),
             });
         }
     }
@@ -371,6 +376,7 @@ pub fn queue(store: &mut Store, now: Timestamp, seen: &QueueSeen) -> anyhow::Res
                 (None, None) => shown.new.push(NewLine {
                     key,
                     title: issue.title.clone(),
+                    label: listed.label.clone(),
                 }),
             }
         }
