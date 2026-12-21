@@ -1065,7 +1065,15 @@ impl Cx<'_> {
                     ],
                 )
                 .map_err(Error::from)?;
-                let open = open_for(gh, dir, &branch)?.ok_or_else(|| Error::GhAnswer {
+                let mut listed = open_for(gh, dir, &branch)?;
+                for _ in 0..2 {
+                    if listed.is_some() {
+                        break;
+                    }
+                    self.clock.sleep(SignedDuration::from_secs(1));
+                    listed = open_for(gh, dir, &branch)?;
+                }
+                let open = listed.ok_or_else(|| Error::GhAnswer {
                     asked: format!("pr list --head {branch}"),
                     answer: String::from("[]"),
                     why: String::from("no open pull request right after gh pr create made one"),
