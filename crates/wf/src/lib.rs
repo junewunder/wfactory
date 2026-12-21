@@ -47,7 +47,7 @@ pub use lane::{
     Ask, BaseMoved, Build, Built, BuiltEntry, CONFLICT_ROUNDS, Candidate, Check, Checked,
     ClaudeCode, Codex, Cx, FailureNames, Findings, GITHUB_KEY_PREFIX, Gathered, Gh, HandedOff,
     HowItRan, Issue, IssueQueue, IssueRef, Issues, Judged, KEPT_DIR, Keeps, Keyed, Landed, Lander,
-    LaneKind, MayChange, Measured, MergeMethod, Merges, ONLY_MAY_RUN_DIFFERS, Outcome,
+    LaneKind, MayChange, Measured, MergeMethod, Merges, ONLY_MAY_RUN_DIFFERS, Outcome, Pause,
     PermissionMode, Placed, Plan, Prepare, PrepareTree, PreviousAttempt, PreviousRefusal, Program,
     PullRequest, QUEUE_KIND, Ran, Rebase, RedAtBase, Refusal, ResolveFn, Resolver, ReviewAsk,
     Reviewed, Run, RunCheck, SHARED_SCOPE, Said, Scope, ScopeOf, Scopes, Script, SessionEnv,
