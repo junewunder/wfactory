@@ -1,4 +1,6 @@
-use wf::{ClaudeCode, DEFAULT_MODEL, json};
+use wf::{ClaudeCode, json};
+
+use crate::CLAUDE_MODEL;
 
 const LEFT_TO_WF: [&str; 10] = [
     "git push",
@@ -16,7 +18,7 @@ const LEFT_TO_WF: [&str; 10] = [
 pub fn claude() -> ClaudeCode {
     let deny = LEFT_TO_WF.map(|prefix| format!("Bash({prefix}:*)"));
     let settings = json!({ "permissions": { "deny": deny } });
-    ClaudeCode::new(DEFAULT_MODEL).settings(&settings.to_string())
+    ClaudeCode::new(CLAUDE_MODEL).settings(&settings.to_string())
 }
 
 #[cfg(test)]
@@ -63,6 +65,16 @@ mod tests {
     fn a_work_session_is_denied_every_command_left_to_wf() -> wf::anyhow::Result<()> {
         assert_eq!(denied_prefixes()?, LEFT_TO_WF);
         Ok(())
+    }
+
+    #[test]
+    fn a_work_session_runs_the_pinned_model() {
+        let argv = command_line(WorkerChoice::default());
+        assert!(
+            argv.windows(2)
+                .any(|pair| pair == ["--model", CLAUDE_MODEL]),
+            "Build the worker with CLAUDE_MODEL: {argv:?}"
+        );
     }
 
     #[test]
