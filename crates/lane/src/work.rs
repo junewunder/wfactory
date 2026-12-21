@@ -1056,13 +1056,25 @@ fn hand_back_held_outside_labels(setup: &mut Setup<'_>) -> Result<(), Error> {
 
 #[derive(Debug)]
 pub struct NameGuard {
-    _file: File,
+    file: File,
     path: PathBuf,
 }
 
 impl NameGuard {
     pub fn path(&self) -> &Path {
         &self.path
+    }
+}
+
+impl Drop for NameGuard {
+    fn drop(&mut self) {
+        unlock(&self.file, &self.path);
+    }
+}
+
+fn unlock(file: &File, path: &Path) {
+    if let Err(error) = file.unlock() {
+        tracing::warn!(name: "lane.unlock_failed", path = %path.display(), why = %error, "lane.unlock_failed");
     }
 }
 
@@ -1117,7 +1129,7 @@ fn lock_free(path: PathBuf) -> Result<bool, Error> {
     };
     match file.try_lock_shared() {
         Ok(()) => {
-            drop(file);
+            unlock(&file, &path);
             Ok(true)
         }
         Err(TryLockError::WouldBlock) => Ok(false),
@@ -1200,7 +1212,7 @@ pub(crate) fn hold(state_dir: &Path, under: &str, holder: &str) -> Result<NameGu
     let mut tries = 1;
     loop {
         match file.try_lock() {
-            Ok(()) => return Ok(NameGuard { _file: file, path }),
+            Ok(()) => return Ok(NameGuard { file, path }),
             Err(TryLockError::WouldBlock) if tries < HOLD_TRIES => {
                 tries += 1;
                 std::thread::sleep(HOLD_RETRY_AFTER);
@@ -1227,7 +1239,21 @@ mod tests {
     use machines::unit::State;
     use tracker::{Unit, UnitId};
 
-    use super::{CheckRunTag, SessionJobTag, StepTag, being_landed, live, work_tree_of};
+    use super::{
+        CheckRunTag, SessionJobTag, StepTag, being_landed, hold_name, holder_gone, live,
+        work_tree_of,
+    };
+
+    #[test]
+    fn a_dropped_name_is_free_though_a_child_being_forked_still_has_its_file_open() {
+        let dir = tempfile::tempdir().unwrap();
+        let held = hold_name(dir.path(), "night").unwrap();
+        let inherited = held.file.try_clone().unwrap();
+        assert!(!holder_gone(dir.path(), "night").unwrap());
+        drop(held);
+        assert!(holder_gone(dir.path(), "night").unwrap());
+        drop(inherited);
+    }
 
     #[test]
     fn a_job_under_any_tag_of_an_attempt_holds_its_unit_back_while_it_is_not_final() {
