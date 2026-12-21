@@ -272,7 +272,11 @@ impl StopAndWait<'_> {
     }
 }
 
-fn jobs_of_attempt(store: &store::Store, unit: UnitId, attempt: u32) -> Result<Vec<JobId>, Error> {
+pub(crate) fn jobs_of_attempt(
+    store: &store::Store,
+    unit: UnitId,
+    attempt: u32,
+) -> Result<Vec<JobId>, Error> {
     let live: Vec<(i64, String)> = store
         .sql()?
         .prepare("SELECT id, tag FROM job WHERE ended_at IS NULL AND tag IS NOT NULL ORDER BY id")?

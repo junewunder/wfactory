@@ -374,9 +374,7 @@ pub fn tidy(setup: &mut Setup<'_>) -> Result<Tidied, Error> {
         );
         tidied.removed.push(path);
     }
-    let git = Git {
-        limit: setup.settings.git_limit,
-    };
+    let git = Git::limited_to(setup.settings.git_limit);
     let trees = hold_trees(&setup.state_dir)?;
     let mut stale = Vec::new();
     for (dir, in_work_dir) in [(WORK_DIR, true), (LANDING_DIR, false), (BASE_DIR, false)] {
@@ -403,6 +401,7 @@ pub fn tidy(setup: &mut Setup<'_>) -> Result<Tidied, Error> {
             );
             continue;
         }
+        let git = git.in_trees_of(setup.store, unit, attempt);
         let found = units.iter().find(|found| found.id == unit);
         let unfinished_unit =
             found.is_some_and(|found| !matches!(found.state, State::Done | State::Dropped));
@@ -413,7 +412,20 @@ pub fn tidy(setup: &mut Setup<'_>) -> Result<Tidied, Error> {
         {
             let title = found.map_or("", |found| found.title.as_str());
             let message = left_work_message(unit, title, attempt, "whose claim ended");
-            git.commit_all(&path, &message)?;
+            match git.commit_all(&path, &message) {
+                Err(error) if error.is_a_lock_another_git_holds() => {
+                    tracing::warn!(
+                        name: "tidy.left_for_later",
+                        unit = unit.0,
+                        attempt,
+                        path = %path.display(),
+                        why = %error,
+                        "tidy.left_for_later"
+                    );
+                    continue;
+                }
+                committed => committed?,
+            };
             tracing::info!(
                 name: "tidy.kept_left_work",
                 unit = unit.0,
