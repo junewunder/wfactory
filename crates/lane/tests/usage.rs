@@ -15,7 +15,7 @@ use support::{
     Harness, SessionPlan, ask, captured, check, exited, outcome_of, outcome_of_land, prompt_of,
     starts_of,
 };
-use tracker::{Tracker, Unit, UnitId};
+use tracker::{On, Tracker, Unit, UnitId};
 
 fn usage_path(harness: &Harness) -> PathBuf {
     harness.dir.path().join("machine-state").join("usage.json")
@@ -479,6 +479,241 @@ fn a_paused_lane_with_nothing_queued_comes_back_at_once_so_its_caller_runs_the_r
         harness.clock.now() <= started + SignedDuration::from_mins(2),
         "each call waited at most a minute, not until the reset: {}",
         harness.clock.now()
+    );
+}
+
+const MERGED: &str = "merged";
+const WAITS: &str = "waits, then finishes";
+const WAITS_THEN_ASKS: &str = "waits, then runs a session";
+const WAITS_THEN_CHECKS_AND_ASKS: &str = "waits, then runs a command and a session";
+
+fn always_merged(_: &str) -> Result<Option<String>, String> {
+    Ok(Some(String::from("merged as abc")))
+}
+
+fn waits_by_title(cx: &mut Cx<'_>, unit: &Unit) -> Result<Outcome, Stop> {
+    let waits = [WAITS, WAITS_THEN_ASKS, WAITS_THEN_CHECKS_AND_ASKS];
+    if waits.contains(&unit.title.as_str()) {
+        cx.wait_on(lane::Wait::on([On::Probe {
+            name: String::from(MERGED),
+            arg: String::from("1"),
+        }]))?;
+    }
+    if unit.title == WAITS_THEN_CHECKS_AND_ASKS {
+        let workspace = cx.workspace()?;
+        cx.run(
+            &workspace,
+            lane::Run {
+                name: String::from("suite"),
+                command: vec![String::from("suite")],
+                time_limit: SignedDuration::from_mins(5),
+                memory_max: None,
+                memory_needed: None,
+                slots: Vec::new(),
+            },
+        )?;
+    }
+    if unit.title == WAITS {
+        return Ok(Outcome::Finished {
+            note: String::from("merged"),
+        });
+    }
+    session_only(cx, unit)
+}
+
+struct PausedWhileAUnitWaited {
+    harness: Harness,
+    waited: UnitId,
+    queued: UnitId,
+    reset: Timestamp,
+}
+
+fn paused_while_a_unit_waited(title: &str) -> PausedWhileAUnitWaited {
+    let harness = Harness::new();
+    let waited = add(&harness, title);
+    let settled = work_with_the_probe(&harness, Mode::Once);
+    assert!(
+        matches!(settled[0].ended, Err(Stop::Suspended { .. })),
+        "{settled:?}"
+    );
+    let queued = add(&harness, "queued");
+    let (now, reset) = (harness.clock.now(), reset_of(&harness));
+    lane::take_reading(&usage_path(&harness), &five_hour(95, reset), now, now).unwrap();
+    PausedWhileAUnitWaited {
+        harness,
+        waited,
+        queued,
+        reset,
+    }
+}
+
+fn work_with_the_probe(harness: &Harness, mode: Mode) -> Vec<lane::Settled> {
+    let probes = [tracker::Probe::new(
+        MERGED,
+        SignedDuration::from_mins(1),
+        always_merged,
+    )];
+    let clock = harness.clock.clone();
+    let run_probes =
+        |store: &mut store::Store| support::ask_probes(store, &probes, &|| clock.now());
+    let mut store = harness.store();
+    let mut setup = harness.setup(&mut store, &harness.worker);
+    setup.settings.usage_file = Some(usage_path(harness));
+    setup.settings.probes = vec![String::from(MERGED)];
+    setup.between_polls = Some(&run_probes);
+    let programs = Programs::new().with("unit", waits_by_title);
+    if mode == Mode::Once {
+        return lane::work(&mut setup, &programs, mode).unwrap();
+    }
+    let mut settled = Vec::new();
+    for _ in 0..1000 {
+        settled.extend(lane::work(&mut setup, &programs, mode).unwrap());
+        if lane::nothing_on_its_way(setup.store, setup.clock.now()).unwrap() {
+            return settled;
+        }
+    }
+    panic!("the queue never emptied: {settled:?}");
+}
+
+fn done_at(harness: &Harness, unit: UnitId) -> Timestamp {
+    let (found, transitions) = Tracker::new(&mut harness.store()).show(unit).unwrap();
+    assert_eq!((found.state, found.attempt), (State::Done, 1));
+    transitions.last().unwrap().at
+}
+
+fn sessions_launched_at(harness: &Harness, unit: UnitId) -> Vec<Timestamp> {
+    harness
+        .sql()
+        .prepare(
+            "SELECT job.launched_at FROM effect JOIN job
+             ON job.tag = 't' || effect.unit || '.a' || effect.attempt || '.s' || effect.seq
+             WHERE effect.unit = ?1 AND effect.kind = 'session' ORDER BY job.id",
+        )
+        .unwrap()
+        .query_map([unit.0], |row| row.get::<_, i64>(0))
+        .unwrap()
+        .map(|at| Timestamp::from_millisecond(at.unwrap()).unwrap())
+        .collect()
+}
+
+fn the_one_pause(harness: &Harness) -> (Timestamp, Timestamp) {
+    let pauses: Vec<(i64, i64)> = harness
+        .sql()
+        .prepare("SELECT started_at, ended_at FROM lane_wait WHERE waits_on = 'usage'")
+        .unwrap()
+        .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap();
+    assert_eq!(pauses.len(), 1, "one row for the whole pause: {pauses:?}");
+    let told = tracker::news(
+        &harness.sql(),
+        tracker::Cursor::START,
+        harness.clock.now() + SignedDuration::from_mins(1),
+        lane::USAGE_LIMIT_ENDED,
+    )
+    .unwrap();
+    assert_eq!(
+        told.items
+            .iter()
+            .filter(|item| item.kind == tracker::NewsKind::UsagePause)
+            .count(),
+        1,
+        "one news item for the whole pause: {:?}",
+        told.items
+    );
+    (
+        Timestamp::from_millisecond(pauses[0].0).unwrap(),
+        Timestamp::from_millisecond(pauses[0].1).unwrap(),
+    )
+}
+
+#[test]
+fn a_paused_lane_finishes_a_unit_whose_wait_ended_and_claims_nothing_until_the_reset() {
+    let PausedWhileAUnitWaited {
+        harness,
+        waited,
+        queued,
+        reset,
+    } = paused_while_a_unit_waited(WAITS);
+    let paused_at = harness.clock.now();
+    harness.plan(SessionPlan::done("hello, world"));
+    work_with_the_probe(&harness, Mode::UntilEmpty);
+    let finished = done_at(&harness, waited);
+    assert!(
+        finished < paused_at + SignedDuration::from_mins(5),
+        "finished at {finished}, the window resets at {reset}"
+    );
+    let claimed = claimed_at(&harness, queued);
+    assert_eq!(claimed.len(), 1, "{claimed:?}");
+    assert!(
+        claimed[0] >= reset,
+        "the queued unit was claimed at {}, before the window reset at {reset}",
+        claimed[0]
+    );
+    let (started, ended) = the_one_pause(&harness);
+    assert!(
+        started < finished && ended >= reset,
+        "the pause ran from {started} to {ended}, over the unit finished at {finished}"
+    );
+}
+
+#[test]
+fn a_unit_resumed_in_a_pause_starts_its_session_only_after_the_reset_on_the_same_attempt() {
+    let PausedWhileAUnitWaited {
+        harness,
+        waited,
+        queued,
+        reset,
+    } = paused_while_a_unit_waited(WAITS_THEN_ASKS);
+    harness.plan(SessionPlan::done("hello, world"));
+    harness.plan(SessionPlan::done("hello, world"));
+    let (_, logs) = captured(|| work_with_the_probe(&harness, Mode::UntilEmpty));
+    done_at(&harness, waited);
+    let launched = sessions_launched_at(&harness, waited);
+    assert_eq!(launched.len(), 1, "{launched:?}");
+    assert!(
+        launched[0] >= reset,
+        "launched at {}, the window resets at {reset}",
+        launched[0]
+    );
+    assert!(claimed_at(&harness, queued)[0] >= reset);
+    assert_eq!(logs.named("lane.paused_for_usage").len(), 1);
+    the_one_pause(&harness);
+}
+
+#[test]
+fn a_pause_that_ends_while_a_resumed_unit_works_is_over_before_its_next_session_starts() {
+    let PausedWhileAUnitWaited {
+        harness,
+        waited,
+        reset,
+        ..
+    } = paused_while_a_unit_waited(WAITS_THEN_CHECKS_AND_ASKS);
+    let (path, clock) = (usage_path(&harness), harness.clock.clone());
+    harness.check_does("suite", move |_| {
+        lane::take_reading(&path, &five_hour(30, reset), clock.now(), clock.now()).unwrap();
+        vec![exited(0)]
+    });
+    harness.plan(SessionPlan {
+        then: vec![
+            os::Observed::Running {
+                pid: 7,
+                memory_in_use: None,
+            },
+            exited(0),
+        ],
+        ..SessionPlan::done("hello, world")
+    });
+    harness.plan(SessionPlan::done("hello, world"));
+    work_with_the_probe(&harness, Mode::UntilEmpty);
+    let finished = done_at(&harness, waited);
+    let launched = sessions_launched_at(&harness, waited);
+    let (_, ended) = the_one_pause(&harness);
+    assert!(
+        launched[0] < finished && ended <= launched[0],
+        "the pause ended at {ended}, the session ran from {} to {finished}",
+        launched[0]
     );
 }
 
