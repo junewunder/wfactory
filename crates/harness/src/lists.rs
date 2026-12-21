@@ -184,7 +184,17 @@ mod tests {
             .collect();
         assert_eq!(handed, [list, modules, edited]);
         let untouched = [edited, outside].map(|file| fs::read(tree.join(file)));
+        let children = [
+            ("xtask/src/apple.rs", "<<<<<<< HEAD\nfn apple() {}\n"),
+            ("xtask/src/zebra.rs", "fn   zebra( ) {}\n"),
+        ];
+        for (child, content) in children {
+            fs::write(tree.join(child), content)?;
+        }
         resolve(tree, &handed).map_err(io::Error::other)?;
+        for (child, content) in children {
+            assert_eq!(fs::read_to_string(tree.join(child))?, content);
+        }
         assert_eq!(
             run(&["show", ":Cargo.toml"])?,
             "[dependencies]\noriginal = \"1\"\nzebra = \"1\"\napple = \"1\"\n"
