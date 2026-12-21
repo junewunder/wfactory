@@ -5,6 +5,7 @@ use jiff::SignedDuration;
 use serde::{Deserialize, Serialize};
 use tracker::{On, PULL_REQUEST_LANDED_STEP, PULL_REQUEST_STEP, Probe, Stands, UnitId};
 
+use crate::base_commits::{BaseCommits, listed_under_each_file, of_the_merge_under_way};
 use crate::check::{Check, Checked, RedAtBase, Verdict};
 use crate::fence::closes_line;
 use crate::git::{AUTHOR, Ran, ToolError, failed_running, ran_with_limit};
@@ -548,6 +549,8 @@ struct Synced {
     head: String,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     conflicted: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    base_commits: Vec<BaseCommits>,
 }
 
 #[derive(Serialize)]
@@ -764,12 +767,7 @@ impl Cx<'_> {
                 }
                 Fix::Said(PrSaid::Conflicts) => format!(
                     "{CONFLICT_FINDINGS}\n{}",
-                    synced
-                        .conflicted
-                        .iter()
-                        .map(|file| format!("- {file}"))
-                        .collect::<Vec<_>>()
-                        .join("\n")
+                    listed_under_each_file(&synced.conflicted, &synced.base_commits)
                 ),
                 Fix::Said(said) => self.step(
                     "pull_request_findings",
@@ -1128,6 +1126,7 @@ impl Cx<'_> {
             return Ok(Synced {
                 head,
                 conflicted: Vec::new(),
+                base_commits: Vec::new(),
             });
         }
         git.run(path, &["fetch", "-q", remote])?;
@@ -1139,17 +1138,24 @@ impl Cx<'_> {
             return Ok(Synced {
                 head: git.head(path)?,
                 conflicted: Vec::new(),
+                base_commits: Vec::new(),
             });
         }
         let conflicted: Vec<String> = git
-            .run(path, &["diff", "--name-only", "--diff-filter=U"])?
-            .lines()
+            .run(path, &["diff", "-z", "--name-only", "--diff-filter=U"])?
+            .split('\0')
+            .filter(|file| !file.is_empty())
             .map(str::to_owned)
             .collect();
         if conflicted.is_empty() {
             return Err(crate::git::failed(path, &args, &ran).into());
         }
-        Ok(Synced { head, conflicted })
+        let base_commits = of_the_merge_under_way(&git, path, &conflicted)?;
+        Ok(Synced {
+            head,
+            conflicted,
+            base_commits,
+        })
     }
 
     fn merge(

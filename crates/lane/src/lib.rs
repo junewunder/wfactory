@@ -2,6 +2,7 @@
 
 mod add_unit;
 mod ask_owner;
+mod base_commits;
 mod blame;
 mod build;
 mod cache_entry;
@@ -67,6 +68,9 @@ pub use crate::add_unit::LANDING_FILES_NO_UNITS;
 pub use crate::ask_owner::{
     ANSWERS_HEARD, NEEDS_WITHOUT_WORDS, OwnerQuestion, answer_in_words, ask_owner, past_answers,
     with_answers,
+};
+pub use crate::base_commits::{
+    BASE_COMMIT_BODY_CHARS, BASE_COMMIT_SUBJECT_CHARS, BASE_COMMITS_IN_ALL, BASE_COMMITS_PER_FILE,
 };
 pub use crate::build::{
     BUILD_STEP, BUILDER_LOST, Build, Built, BuiltEntry, CAME_BACK_UNDER_ANOTHER_KEY, Keeps,
