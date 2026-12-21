@@ -8,8 +8,20 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
 wf.workspace = true
 
 [dev-dependencies]
-serde_json.workspace = true
+jiff.workspace = true
+jobs.workspace = true
+lane.workspace = true
+os.workspace = true
+rusqlite.workspace = true
+store.workspace = true
 tempfile.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+tracker.workspace = true
+uuid.workspace = true

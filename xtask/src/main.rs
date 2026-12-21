@@ -3,6 +3,7 @@ mod comment_lint;
 mod docs_lint;
 mod files;
 mod machine_diagrams;
+mod machine_list;
 mod program_lint;
 
 use std::path::{Path, PathBuf};
@@ -12,7 +13,7 @@ use anyhow::{Context, bail};
 
 const VERBS: &[Verb] = &[
     Verb::new("check", check),
-    Verb::new("machines", machine_diagrams::write),
+    Verb::new("machines", write_machines),
 ];
 
 struct Verb {
@@ -46,6 +47,12 @@ fn usage(verbs: &[Verb]) -> String {
     format!("usage: {}", commands.join(" | "))
 }
 
+fn write_machines(root: &Path) -> anyhow::Result<()> {
+    machine_list::format(root)?;
+    machine_list::check(root)?;
+    machine_diagrams::write(root)
+}
+
 fn workspace_root() -> anyhow::Result<PathBuf> {
     Path::new(env!("CARGO_MANIFEST_DIR"))
         .parent()
@@ -59,6 +66,10 @@ fn check(root: &Path) -> anyhow::Result<()> {
         &["fmt", "--all", "--check"],
         "cargo fmt found unformatted code: run cargo fmt --all",
     )?;
+    println!("xtask check: machine files format");
+    machine_list::check_format(root)?;
+    println!("xtask check: machines list");
+    machine_list::check(root)?;
     run_cargo(
         root,
         &[
