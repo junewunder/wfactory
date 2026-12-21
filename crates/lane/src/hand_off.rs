@@ -71,7 +71,8 @@ impl Cx<'_> {
         }
         .started_jobs_of(self.unit.id, self.attempt)?;
         let pinned = candidate_ref(self.unit.id, self.attempt);
-        git.run(&self.repo.root, &["update-ref", &pinned, checked.commit()])
+        self.git()
+            .run(&self.repo.root, &["update-ref", &pinned, checked.commit()])
             .map_err(Error::from)?;
         let hand_off = HandOff {
             commit: checked.commit().to_owned(),
