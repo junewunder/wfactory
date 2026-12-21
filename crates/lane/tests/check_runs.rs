@@ -237,6 +237,15 @@ fn a_long_check_answers_still_running_and_the_next_call_waits_for_that_same_run(
         "the second call started a second run"
     );
     let job = runs(&harness)[0].clone();
+    let where_to_read = format!(
+        "Full output for job {} is in {}",
+        job.id,
+        job.spec.output.display()
+    );
+    assert!(
+        words.contains(&where_to_read),
+        "Show the running check's own log so the session can read earlier output: {words}"
+    );
     std::fs::write(&job.spec.output, "test result: FAILED\n").unwrap();
     harness.os.set(&job.name, exited(101));
     let third = run(
@@ -253,6 +262,10 @@ fn a_long_check_answers_still_running_and_the_next_call_waits_for_that_same_run(
             .starts_with("the check tests failed: exit 101. It ran 10m. This run is advisory"),
         "{}",
         third.in_words()
+    );
+    assert!(
+        third.in_words().contains(&where_to_read),
+        "Keep the same job and log in the final verdict"
     );
     assert_eq!(harness.os.starts().len(), 1);
 }

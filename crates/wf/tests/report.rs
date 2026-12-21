@@ -482,6 +482,11 @@ fn kind_and_since_narrow_the_report() {
 fn the_json_names_every_section_and_the_text_reads_as_a_report() {
     let temp = fixture();
     let fix = kind(&report(temp.path(), &[]), "fix").clone();
+    assert_eq!(
+        fix["requests"],
+        json!([]),
+        "Return an empty list when no check or job requests recur"
+    );
     let keys: Vec<&String> = fix.as_object().unwrap().keys().collect();
     assert_eq!(
         keys,
@@ -493,6 +498,7 @@ fn the_json_names_every_section_and_the_text_reads_as_a_report() {
             "calls_per_session",
             "by_tool",
             "before_first_edit",
+            "requests",
             "commands",
             "inline_scripts",
             "reads"
@@ -510,6 +516,10 @@ fn the_json_names_every_section_and_the_text_reads_as_a_report() {
     );
     assert!(
         text.contains("calls before the first edit: median 3 (67% of the session), p90 4 (100%); sessions without an edit: 1"),
+        "{text}"
+    );
+    assert!(
+        text.contains("recurring check and job requests: none recur"),
         "{text}"
     );
     assert!(text.contains("python: import json"), "{text}");
@@ -622,5 +632,59 @@ fn a_log_with_no_tool_calls_says_so() {
     assert_eq!(
         String::from_utf8(output.stdout).unwrap(),
         "no session logged a tool call\n"
+    );
+}
+
+#[test]
+fn requests_count_names_across_sessions_and_keep_waits_distinct_from_job_starts() {
+    let temp = tempfile::tempdir().unwrap();
+    let state = temp.path();
+    wf::add_unit(state, "one", "", "fix").unwrap();
+    let session = |job, calls| Session {
+        unit: 1,
+        attempt: 1,
+        job,
+        submit: WF_SUBMIT,
+        workspace: "/w/t1",
+        calls,
+    };
+    let check = ("mcp__wf__run_check", json!({"check":"tests"}));
+    let start = ("mcp__wf__start_job", json!({"name":"tests"}));
+    log_sessions(
+        state,
+        &[
+            session(
+                1,
+                vec![
+                    check.clone(),
+                    (
+                        "mcp__wf__run_check",
+                        json!({"check":"tests","wait_seconds":0}),
+                    ),
+                    (
+                        "mcp__wf__run_check",
+                        json!({"check":"tests","restart":true}),
+                    ),
+                    start.clone(),
+                    ("mcp__wf__job", json!({"id":1})),
+                    ("mcp__wf__start_job", json!({"job":"tests"})),
+                ],
+            ),
+            session(2, vec![start, ("mcp__other__run_check", check.1)]),
+        ],
+    );
+    let all = report(state, &["--since", "7d"]);
+    assert_eq!(
+        shapes(&kind(&all, "fix")["requests"]),
+        [
+            ("start_job tests".into(), 2, 2),
+            ("run_check tests".into(), 1, 3),
+        ],
+        "Rank distinct sessions ahead of repeat calls and count only wf requests with a name"
+    );
+    let top = report(state, &["--top", "1"]);
+    assert_eq!(
+        shapes(&kind(&top, "fix")["requests"]),
+        [("start_job tests".into(), 2, 2)]
     );
 }

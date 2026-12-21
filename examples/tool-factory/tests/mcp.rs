@@ -290,6 +290,10 @@ fn the_tools_listed_are_submit_the_sessions_checks_its_inputs_and_the_factorys_o
         described.contains("call run_check again with the same check"),
         "{described}"
     );
+    assert!(
+        described.contains("whether the gate can reuse the pass"),
+        "Leave reuse to the individual check result, since a keyed check runs in its own tree: {described}"
+    );
     assert_eq!(mcp.request("ping", json!({}))["result"], json!({}));
 }
 

@@ -110,6 +110,7 @@ pub struct KindReport {
     pub by_tool: Vec<ToolShare>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub before_first_edit: Option<BeforeFirstEdit>,
+    pub requests: Vec<Recurring>,
     pub commands: Vec<Recurring>,
     pub inline_scripts: Vec<Recurring>,
     pub reads: Vec<Recurring>,
@@ -269,6 +270,9 @@ fn kind_report(
     let mut before_calls = Vec::new();
     let mut before_shares = Vec::new();
     let mut without_edit = 0;
+    let mut requests = Tallies::default();
+    let check_tool = lane::served_name(lane::RUN_CHECK_TOOL);
+    let job_tool = lane::served_name(lane::START_JOB_TOOL);
     let mut commands = Tallies::default();
     let mut scripts = Tallies::default();
     let mut reads = Tallies::default();
@@ -309,6 +313,18 @@ fn kind_report(
         });
         for call in session_calls {
             *tools.entry(call.tool.as_str()).or_default() += 1;
+            if call.tool == check_tool || call.tool == job_tool {
+                let (tool, field) = if call.tool == check_tool {
+                    (lane::RUN_CHECK_TOOL, "check")
+                } else {
+                    (lane::START_JOB_TOOL, "name")
+                };
+                if let Ok(args) = serde_json::from_str::<Value>(&call.input)
+                    && let Some(name) = args[field].as_str()
+                {
+                    requests.count(format!("{tool} {name}"), *session, name);
+                }
+            }
             if call.tool == READ_TOOL
                 && let Some(path) = read_path(&call.input)
             {
@@ -389,6 +405,7 @@ fn kind_report(
             share: spread(before_shares),
             sessions_without_an_edit: without_edit,
         }),
+        requests: requests.ranked(top),
         commands: commands.ranked(top),
         inline_scripts: scripts.ranked(top),
         reads: reads.ranked(top),
@@ -609,6 +626,12 @@ impl KindReport {
         }
         sections.extend([
             table(&tools),
+            recurring_table(
+                "recurring check and job requests",
+                "TOOL AND NAME",
+                &self.requests,
+                false,
+            ),
             recurring_table("recurring commands", "SHAPE", &self.commands, true),
             recurring_table(
                 "recurring inline scripts",

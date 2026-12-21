@@ -359,6 +359,10 @@ fn an_owners_session_takes_a_unit_its_program_checks_the_work_and_lands_it() {
         "{counted}"
     );
     let started = mcp.answered("start_job", json!({"name": "count_note_lines"}));
+    assert!(
+        started.contains("when you submit the unit") && !started.contains("submit waits"),
+        "An owner follows a unit job with job and cannot submit waits: {started}"
+    );
     let job = started
         .split("as job ")
         .nth(1)
@@ -376,6 +380,10 @@ fn an_owners_session_takes_a_unit_its_program_checks_the_work_and_lands_it() {
         json!({"check": "says_done", "wait_seconds": 60}),
     );
     assert!(checked.contains("failed"), "{checked}");
+    assert!(
+        checked.contains("Full output for job"),
+        "Show the owner where to read this check's output: {checked}"
+    );
 
     std::fs::write(tree.join("notes.txt"), "done\n").unwrap();
     let (refused, text) = mcp.call("submit", json!({"outcome": "done", "report": "wrote it"}));

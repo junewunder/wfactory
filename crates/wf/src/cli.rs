@@ -800,18 +800,18 @@ impl QuestionCommand {
 #[derive(Debug, Subcommand)]
 pub enum ReportCommand {
     #[command(
-        about = "Per kind of unit: tool calls per session, calls by tool, calls before the first edit, and the commands, inline scripts and files that recur",
-        after_help = "Reads the session.tool and review.tool events in log.db and each unit's kind from state.db. A session counts once it logged a tool call. A review step's reviewer counts as a session of its own, listed apart as the reviews of its unit's kind, with no line on edits, since a reviewer only reads. A T3 Code thread that took a unit has its calls copied from T3 Code's store when it submits, so it counts as a lane's session does. The session's own submit, the command its prompt told it to end with or a call to the submit tool (mcp__wf__submit), counts in the totals by tool but not as a recurring command or a call before the first edit. An edit is a call to Edit, Write, MultiEdit or NotebookEdit, or a Bash call that writes a file in the work tree: a redirect with > or >> to a path other than /dev/null, tee, sed -i, perl -i, cp, mv or rm into it, git apply, patch, or an inline script that opens a file for writing (best effort). A command's shape is its program, its first plain word and its flags, with paths, numbers, quoted strings and other arguments as placeholders; commands joined by && or ; are counted apart, a pipeline as one. An inline script is code given to python, node, ruby, perl or php with -c or -e, or on stdin from a heredoc; it is grouped by its code with whitespace, comments and literals left out. Reads are the Read tool and cat, head, tail and sed -n on a file, relative to the session's work tree. A list shows only what was called more than once, most sessions first, then most calls: one session looping can call a thing many times, many sessions calling it is what a tool would save."
+        about = "Per kind of unit: tool calls per session, calls by tool, calls before the first edit, and recurring checks, jobs, commands, inline scripts and files",
+        after_help = "Reads the session.tool and review.tool events in log.db and each unit's kind from state.db. A session counts once it logged a tool call. A review step's reviewer counts as a session of its own, listed apart as the reviews of its unit's kind, with no line on edits, since a reviewer only reads. A T3 Code thread that took a unit has its calls copied from T3 Code's store when it submits, so it counts as a lane's session does. The session's own submit, the command its prompt told it to end with or a call to the submit tool (mcp__wf__submit), counts in the totals by tool but not as a recurring command or a call before the first edit. An edit is a call to Edit, Write, MultiEdit or NotebookEdit, or a Bash call that writes a file in the work tree: a redirect with > or >> to a path other than /dev/null, tee, sed -i, perl -i, cp, mv or rm into it, git apply, patch, or an inline script that opens a file for writing (best effort). A command's shape is its program, its first plain word and its flags, with paths, numbers, quoted strings and other arguments as placeholders; commands joined by && or ; are counted apart, a pipeline as one. An inline script is code given to python, node, ruby, perl or php with -c or -e, or on stdin from a heredoc; it is grouped by its code with whitespace, comments and literals left out. Reads are the Read tool and cat, head, tail and sed -n on a file, relative to the session's work tree. Check and job requests count run_check and start_job calls by name, including calls to keep waiting or restart. They count requests, even if refused. A list shows only what was called more than once, most sessions first, then most calls: one session looping can call a thing many times, many sessions calling it is what a tool would save."
     )]
     Tools {
         #[arg(long, help = "Only units of this kind, such as unit or review")]
         kind: Option<String>,
-        #[arg(long, value_parser = parse_duration, help = "Only tool calls logged this recently, such as 2h or 7d")]
+        #[arg(long, value_parser = parse_report_window, help = "Only tool calls logged this recently, such as 2h or 7d (each day is 24 hours)")]
         since: Option<SignedDuration>,
         #[arg(
             long,
             default_value_t = 10,
-            help = "Show at most this many recurring commands, inline scripts and reads per kind"
+            help = "Show at most this many entries in each list of recurring requests, commands, inline scripts and reads per kind"
         )]
         top: usize,
     },
@@ -1016,6 +1016,16 @@ pub fn parse_room_poll(text: &str) -> Result<SignedDuration, String> {
     Ok(poll)
 }
 
+fn parse_report_window(text: &str) -> Result<SignedDuration, String> {
+    if let Some(days) = text.strip_suffix('d')
+        && let Ok(days) = days.parse::<u32>()
+        && days > 0
+    {
+        return Ok(SignedDuration::from_hours(i64::from(days) * 24));
+    }
+    parse_duration(text)
+}
+
 pub fn parse_duration(text: &str) -> Result<SignedDuration, String> {
     let ttl = SignedDuration::from_str(text)
         .map_err(|error| format!("{text:?} is not a duration such as 90s, 30m or 2h: {error}"))?;
@@ -1038,6 +1048,20 @@ mod tests {
         assert_eq!(parse_duration("2h"), Ok(SignedDuration::from_hours(2)));
         assert!(parse_duration("0s").is_err());
         assert!(parse_duration("soon").is_err());
+    }
+
+    #[test]
+    fn the_week_in_report_help_is_seven_full_days() {
+        assert_eq!(
+            super::parse_report_window("7d"),
+            Ok(SignedDuration::from_hours(168))
+        );
+        for invalid in ["0d", "-1d", "9999999999999999999999d"] {
+            assert!(
+                super::parse_report_window(invalid).is_err(),
+                "Reject invalid report window {invalid}"
+            );
+        }
     }
 
     #[test]

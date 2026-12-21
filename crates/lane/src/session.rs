@@ -539,7 +539,7 @@ When you are finished, end the session by running exactly one of these commands,
 - `{submit} --outcome needs --report \"<the question>\"` if the owner must decide something first.
 - `{submit} --outcome hands-back --report \"<why>\"` if it should be tried again later.
 Submitting ends the session: once you have submitted, do nothing more and stop. A session still running after it submitted is stopped.
-Do not commit: the harness commits the work tree.";
+Only make an intermediate commit if the factory asks for one. Leave the final commit to the harness.";
 
 pub const TOOLS_FOOTER: &str = "
 
@@ -550,7 +550,7 @@ When you are finished, end the session by calling the `submit` tool ({submit_too
 - `needs` if the owner must decide something first; `report` is the question.
 - `hands_back` if it should be tried again later; `report` says why.
 {waits}Submitting ends the session: once you have submitted, do nothing more and stop. A session still running after it submitted is stopped.
-{ask}{checks}{jobs}{inputs}Do not commit: the harness commits the work tree.";
+{ask}{checks}{jobs}{inputs}Only make an intermediate commit if the factory asks for one. Leave the final commit to the harness.";
 
 pub fn shell_join(words: &[String]) -> String {
     words
@@ -1302,7 +1302,7 @@ mod tests {
         let bare = prompt_with_tools_footer("Fix it.", &ask);
         assert!(!bare.contains("run_check"), "{bare}");
         assert!(!bare.contains("read_inputs"), "{bare}");
-        assert!(bare.ends_with("Do not commit: the harness commits the work tree."));
+        assert!(bare.ends_with("Only make an intermediate commit if the factory asks for one. Leave the final commit to the harness."));
     }
 
     #[test]
@@ -1322,7 +1322,7 @@ mod tests {
             !prompt.contains("ask_owner"),
             "no tool to ask with: {prompt}"
         );
-        assert!(prompt.contains("Do not commit: the harness commits the work tree."));
+        assert!(prompt.contains("Only make an intermediate commit if the factory asks for one. Leave the final commit to the harness."));
         assert!(!prompt.contains("{submit}"));
     }
 

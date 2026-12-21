@@ -619,6 +619,7 @@ impl SessionScope {
                     since: job.launched_at,
                     ran,
                     time_limit: build.time_limit,
+                    output: job.spec.output.clone(),
                     output_tail: output_tail(&job.spec.output)?,
                 }));
             }
@@ -650,6 +651,7 @@ fn build_ended(
         ran: job.ended_at.map_or(SignedDuration::ZERO, |at| {
             at.duration_since(job.launched_at)
         }),
+        output: job.spec.output.clone(),
         output_tail: output_tail(&job.spec.output)?,
         gate_takes_it: false,
     })

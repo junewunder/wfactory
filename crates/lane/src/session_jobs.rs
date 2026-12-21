@@ -55,6 +55,14 @@ impl JobStart {
     }
 
     pub fn in_owner_words(&self) -> String {
+        self.owner_words("when this session ends")
+    }
+
+    pub fn in_taken_unit_words(&self) -> String {
+        self.owner_words("when you submit the unit")
+    }
+
+    fn owner_words(&self, stop: &str) -> String {
         match self {
             JobStart::Started {
                 name,
@@ -68,7 +76,7 @@ impl JobStart {
                     }
                 };
                 format!(
-                    "{started}. It runs on its own, under its time limit, and is stopped when this session ends. Call `job` with id {job} to see how it is going; do not poll it with sleep in Bash."
+                    "{started}. It runs on its own, under its time limit, and is stopped {stop}. Call `job` with id {job} to see how it is going; do not poll it with sleep in Bash."
                 )
             }
             JobStart::WaitingForRoom { .. } => self.in_words(),
@@ -127,6 +135,14 @@ impl JobNow {
     }
 
     pub fn in_owner_words(&self) -> String {
+        self.owner_words("when this session ends")
+    }
+
+    pub fn in_taken_unit_words(&self) -> String {
+        self.owner_words("when you submit the unit")
+    }
+
+    fn owner_words(&self, stop: &str) -> String {
         match self {
             JobNow::Ended { .. } => self.in_words(),
             JobNow::Running {
@@ -138,7 +154,7 @@ impl JobNow {
                 output,
                 output_tail,
             } => format!(
-                "the job {name} (job {job}) is still running: it started at {since}, {:#} ago, and is stopped at its limit of {time_limit:#}, or when this session ends. Its output is in {}. Call `job` again to keep waiting; do not poll it with sleep in Bash. Its output so far ends:\n{output_tail}",
+                "the job {name} (job {job}) is still running: it started at {since}, {:#} ago, and is stopped at its limit of {time_limit:#}, or {stop}. Its output is in {}. Call `job` again to keep waiting; do not poll it with sleep in Bash. Its output so far ends:\n{output_tail}",
                 whole_seconds(*ran),
                 output.display()
             ),

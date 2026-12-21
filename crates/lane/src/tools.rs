@@ -54,7 +54,7 @@ pub const MAX_CHECK_WAIT: SignedDuration = SignedDuration::from_secs(1200);
 pub const RESTARTED: &str = "the session asked for a fresh run";
 pub const SESSION_ENDED: &str = "the session that started it has ended";
 pub const SESSION_SUBMITTED: &str = "the session that started it submitted";
-pub const GATE_TAKES_THIS_PASS: &str = "The gate takes this pass instead of running it again if no file changed while it ran and none changes before you submit.";
+pub const GATE_TAKES_THIS_PASS: &str = "The gate can reuse this pass for the same check and command on this tree if its limits are no stricter.";
 
 pub fn served_name(tool: &str) -> String {
     format!("mcp__{TOOLS_SERVER}__{tool}")
@@ -328,6 +328,7 @@ pub enum CheckRun {
         job: JobId,
         judged: Judged,
         ran: SignedDuration,
+        output: PathBuf,
         output_tail: String,
         gate_takes_it: bool,
     },
@@ -337,6 +338,7 @@ pub enum CheckRun {
         since: Timestamp,
         ran: SignedDuration,
         time_limit: SignedDuration,
+        output: PathBuf,
         output_tail: String,
     },
     WaitingForRoom {
@@ -355,6 +357,7 @@ pub enum CheckRun {
         since: Timestamp,
         ran: SignedDuration,
         time_limit: SignedDuration,
+        output: PathBuf,
         output_tail: String,
     },
     WaitingForBuild {
@@ -379,9 +382,10 @@ impl CheckRun {
                 check,
                 judged,
                 ran,
+                job,
+                output,
                 output_tail,
                 gate_takes_it,
-                ..
             } => {
                 let verdict = match judged {
                     Judged::Pass => String::from("passed"),
@@ -391,11 +395,12 @@ impl CheckRun {
                 let after = if *gate_takes_it {
                     GATE_TAKES_THIS_PASS
                 } else {
-                    "This run is advisory: the gate runs it again after you submit."
+                    "This run is advisory. If this check needs a fresh pass, the gate runs it again after you submit."
                 };
                 format!(
-                    "the check {check} {verdict}. It ran {:#}. {after}\n{output_tail}",
-                    whole_seconds(*ran)
+                    "the check {check} {verdict}. It ran {:#}. {after} Full output for job {job} is in {}.\n{output_tail}",
+                    whole_seconds(*ran),
+                    output.display()
                 )
             }
             CheckRun::Running {
@@ -403,11 +408,13 @@ impl CheckRun {
                 since,
                 ran,
                 time_limit,
+                job,
+                output,
                 output_tail,
-                ..
             } => format!(
-                "the check {check} is still running: it started at {since}, {:#} ago, and is stopped at its limit of {time_limit:#}. Call run_check with the same check to keep waiting for this run; do not poll it with sleep in Bash. Its output so far ends:\n{output_tail}",
-                whole_seconds(*ran)
+                "the check {check} is still running: it started at {since}, {:#} ago, and is stopped at its limit of {time_limit:#}. Call run_check with the same check to keep waiting for this run; do not poll it with sleep in Bash. Full output for job {job} is in {}. Its output so far ends:\n{output_tail}",
+                whole_seconds(*ran),
+                output.display()
             ),
             CheckRun::WaitingForRoom { check, no_room } => format!(
                 "the check {check} has not started: it waits for memory, {no_room}. Call run_check with the same check to keep waiting. A check that is also in the gate is run there after you submit, where waiting costs this session nothing."
@@ -422,11 +429,13 @@ impl CheckRun {
                 since,
                 ran,
                 time_limit,
+                job,
+                output,
                 output_tail,
-                ..
             } => format!(
-                "the check {check} has not started: the build {build} it uses is still running: it started at {since}, {:#} ago, and is stopped at its limit of {time_limit:#}. Call run_check with the same check to keep waiting for the build {build}; do not poll it with sleep in Bash. Its output so far ends:\n{output_tail}",
-                whole_seconds(*ran)
+                "the check {check} has not started: the build {build} it uses is still running: it started at {since}, {:#} ago, and is stopped at its limit of {time_limit:#}. Call run_check with the same check to keep waiting for the build {build}; do not poll it with sleep in Bash. Full output for job {job} is in {}. Its output so far ends:\n{output_tail}",
+                whole_seconds(*ran),
+                output.display()
             ),
             CheckRun::WaitingForBuild { check, build, by } => format!(
                 "the check {check} has not started: the build {build} it uses is being built by {by} for another step, and one key is built once. Call run_check with the same check to keep waiting."
@@ -691,6 +700,7 @@ impl SessionScope {
             job,
             judged: Judged::Pass,
             ran,
+            output,
             output_tail,
             gate_takes_it: false,
         } = answer
@@ -715,6 +725,7 @@ impl SessionScope {
             job,
             judged: Judged::Pass,
             ran,
+            output,
             output_tail,
             gate_takes_it,
         })
@@ -937,6 +948,7 @@ fn running(
         since: job.launched_at,
         ran,
         time_limit: check.time_limit,
+        output: job.spec.output.clone(),
         output_tail: output_tail(&job.spec.output)?,
     })
 }
@@ -1014,6 +1026,7 @@ fn ended(runner: &mut CheckRunner<'_>, check: &RunCheck, job: &Job) -> Result<Ch
         ran: job.ended_at.map_or(SignedDuration::ZERO, |at| {
             at.duration_since(job.launched_at)
         }),
+        output: job.spec.output.clone(),
         output_tail: output_tail(&job.spec.output)?,
         gate_takes_it: false,
     })

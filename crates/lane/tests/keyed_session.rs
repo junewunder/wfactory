@@ -738,8 +738,14 @@ fn a_sessions_build_still_running_when_the_call_ends_is_answered_as_running_and_
             .in_words()
             .contains("the build out it uses is still running")
     );
-    let job = starts_of(&harness, MAKE)[0].name.clone();
-    harness.os.set(&job, exited(0));
+    let building = &starts_of(&harness, MAKE)[0];
+    assert!(
+        answer
+            .in_words()
+            .contains(&building.output.display().to_string()),
+        "Point to the running build's log while the check is waiting"
+    );
+    harness.os.set(&building.name, exited(0));
     let answer = run(&harness, &session, &Asked::of("uses out"), &mut unanswered);
     assert!(passed(&answer), "{answer:?}");
     assert_eq!(starts_of(&harness, MAKE).len(), 1);

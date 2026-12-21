@@ -465,33 +465,7 @@ impl Server<'_> {
         let mut tools = vec![
             take_tool(),
             owners_submit_tool(),
-            json!({
-                "name": RUN_CHECK_TOOL,
-                "description": "Run one of the checks the program of the unit this session took will check the work with, exactly as it runs them: in the work tree, as a job of its own, under its time limit. The prompt names the checks. Waits for it up to wait_seconds, then answers: passed or failed with the end of its output, still running, or waiting for room to start. When it is still running, call run_check again with the same check: that waits for the same run rather than starting another. Never run a check in the background in Bash or poll it with sleep.",
-                "inputSchema": {
-                    "type": "object",
-                    "properties": {
-                        "check": {
-                            "type": "string",
-                            "description": "Which check to run, by the name the prompt gives it"
-                        },
-                        "wait_seconds": {
-                            "type": "integer",
-                            "minimum": 0,
-                            "maximum": MAX_CHECK_WAIT.as_secs(),
-                            "default": DEFAULT_CHECK_WAIT.as_secs(),
-                            "description": "How long to wait for the check before answering; 0 starts it and answers at once"
-                        },
-                        "restart": {
-                            "type": "boolean",
-                            "default": false,
-                            "description": "Stop the run of this check in flight, if any, and start a fresh one"
-                        }
-                    },
-                    "required": ["check"],
-                    "additionalProperties": false
-                }
-            }),
+            run_check_tool("Use the check name from the prompt after take.", None),
             json!({
                 "name": READ_INPUTS_TOOL,
                 "description": "Return every input the program gathered for the unit this session took, in one call, when its prompt names inputs to read.",
@@ -501,7 +475,7 @@ impl Server<'_> {
             json!({
                 "name": START_JOB_TOOL,
                 "description": format!(
-                    "Start a job by name, as a job of its own under its time limit, so it waits for memory and slots: one the prompt of the unit this session took names, in the work tree, or one of this session's own, in this checkout. Answers with its id once it has started, or what it still waits for. Refuses at once if the state directory has too little disk space. A job of that name still running is not started again: you get its id. A unit's job is stopped when submit is called, and this session's own when the session ends.{own_jobs}"
+                    "Start a job by name, as a job of its own under its time limit. Names listed in the taken unit's prompt run in its work tree, even if also listed here. Other names run in the owner's checkout. Answers with its id once it has started, or what it still waits for. Refuses at once if the state directory has too little disk space. A job of that name still running is not started again: you get its id. A unit's job is stopped when submit is called, and this session's own when the session ends.{own_jobs}"
                 ),
                 "inputSchema": {
                     "type": "object",
@@ -551,37 +525,10 @@ impl Server<'_> {
                     )
                 })
                 .collect();
-            tools.push(json!({
-                "name": RUN_CHECK_TOOL,
-                "description": format!(
-                    "Run one of the checks the harness will check this work with, exactly as the harness runs it: in the work tree, as a job of its own, under its time limit. Waits for it up to wait_seconds, then answers: passed or failed with the end of its output, still running, or waiting for room to start. When it is still running, call run_check again with the same check: that waits for the same run rather than starting another. Never run a check in the background in Bash or poll it with sleep. Advisory: the harness runs its checks again after submit. Checks: {}.",
-                    listed.join("; ")
-                ),
-                "inputSchema": {
-                    "type": "object",
-                    "properties": {
-                        "check": {
-                            "type": "string",
-                            "enum": scope.check_names(),
-                            "description": "Which check to run"
-                        },
-                        "wait_seconds": {
-                            "type": "integer",
-                            "minimum": 0,
-                            "maximum": MAX_CHECK_WAIT.as_secs(),
-                            "default": DEFAULT_CHECK_WAIT.as_secs(),
-                            "description": "How long to wait for the check before answering; 0 starts it and answers at once"
-                        },
-                        "restart": {
-                            "type": "boolean",
-                            "default": false,
-                            "description": "Stop the run of this check in flight, if any, and start a fresh one"
-                        }
-                    },
-                    "required": ["check"],
-                    "additionalProperties": false
-                }
-            }));
+            tools.push(run_check_tool(
+                &format!("Checks: {}.", listed.join("; ")),
+                Some(scope.check_names()),
+            ));
         }
         if !scope.ask.read_first.is_empty() {
             let names: Vec<String> = scope
@@ -660,7 +607,7 @@ impl Server<'_> {
         match scope.submitter {
             Submitter::Session if offers_jobs(scope) => json!({
                 "name": SUBMIT_TOOL,
-                "description": "End this session: record how it ended, then stop. Call it once, as your last action: once it is called the session is over, and a session that keeps running after it is stopped. The harness commits the work tree after a done, so do not commit.",
+                "description": "End this session: record how it ended, then stop. Call it once, as your last action: once it is called the session is over, and a session that keeps running after it is stopped. Leave the final commit to the harness after done.",
                 "inputSchema": {
                     "type": "object",
                     "properties": {
@@ -684,7 +631,7 @@ impl Server<'_> {
             }),
             Submitter::Session => json!({
                 "name": SUBMIT_TOOL,
-                "description": "End this session: record how it ended, then stop. Call it once, as your last action: once it is called the session is over, and a session that keeps running after it is stopped. The harness commits the work tree after a done, so do not commit.",
+                "description": "End this session: record how it ended, then stop. Call it once, as your last action: once it is called the session is over, and a session that keeps running after it is stopped. Leave the final commit to the harness after done.",
                 "inputSchema": {
                     "type": "object",
                     "properties": {
@@ -999,7 +946,7 @@ impl Server<'_> {
         };
         if let Some(held) = held.filter(|held| held.job_names().contains(&args.name.as_str())) {
             return match held.start_job(&mut self.runner(), &args.name, DEFAULT_CHECK_WAIT) {
-                Ok(started) => Answer::ok(started.in_words()),
+                Ok(started) => Answer::ok(started.in_taken_unit_words()),
                 Err(error) => Answer::refused(error.to_string()),
             };
         }
@@ -1074,7 +1021,7 @@ impl Server<'_> {
                 answered => {
                     self.unanswered = unanswered;
                     return match answered {
-                        Ok(now) => Answer::ok(now.in_words()),
+                        Ok(now) => Answer::ok(now.in_taken_unit_words()),
                         Err(error) => Answer::refused(error.to_string()),
                     };
                 }
@@ -1481,6 +1428,37 @@ fn past_answers_tool() -> Value {
                     "description": "Another name for words"
                 }
             },
+            "additionalProperties": false
+        }
+    })
+}
+
+fn run_check_tool(checks: &str, names: Option<Vec<&str>>) -> Value {
+    let mut check = json!({"type": "string", "description": "Which check to run"});
+    if let Some(names) = names {
+        check["enum"] = json!(names);
+    }
+    json!({
+        "name": RUN_CHECK_TOOL,
+        "description": format!("Run a named check for the unit. {checks} If still running, call run_check again with the same check to keep waiting. After a verdict, another call starts a new run. Use the returned job's output path for earlier diagnostics. The answer says whether the gate can reuse the pass. Never poll with sleep in Bash."),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "check": check,
+                "wait_seconds": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": MAX_CHECK_WAIT.as_secs(),
+                    "default": DEFAULT_CHECK_WAIT.as_secs(),
+                    "description": "How long to wait for the check before answering; 0 starts it and answers at once"
+                },
+                "restart": {
+                    "type": "boolean",
+                    "default": false,
+                    "description": "Stop an in-flight check and start over, for example after editing while it ran. Leave false to keep waiting"
+                }
+            },
+            "required": ["check"],
             "additionalProperties": false
         }
     })
