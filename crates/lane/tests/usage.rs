@@ -2,17 +2,18 @@
 
 mod support;
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use jiff::{SignedDuration, Timestamp};
-use lane::{Clock, Cx, Mode, Outcome, Programs, RateLimits, Said, Stop, Window};
+use lane::{
+    Clock, Cx, Mode, Outcome, Programs, RateLimits, ReviewAsk, Reviewed, Said, Stop, Window,
+};
 use machines::unit::State;
-use support::{Harness, SessionPlan, ask, captured, exited, outcome_of};
+use support::{
+    Harness, LIMIT_TEXT_ONLY, SessionPlan, ask, captured, claimed_at, ended_by_the_limit, exited,
+    outcome_of, usage_path,
+};
 use tracker::{Tracker, Unit, UnitId};
-
-fn usage_path(harness: &Harness) -> PathBuf {
-    harness.dir.path().join("machine-state").join("usage.json")
-}
 
 fn five_hour(used_percent: u32, resets_at: Timestamp) -> RateLimits {
     RateLimits {
@@ -34,17 +35,6 @@ fn add(harness: &Harness, title: &str) -> UnitId {
             harness.clock.now(),
         )
         .unwrap()
-}
-
-fn claimed_at(harness: &Harness, unit: UnitId) -> Vec<Timestamp> {
-    harness
-        .sql()
-        .prepare("SELECT at FROM transition WHERE machine = 'unit' AND subject = ?1 AND event = 'claim' ORDER BY id")
-        .unwrap()
-        .query_map([unit.0], |row| row.get::<_, i64>(0))
-        .unwrap()
-        .map(|at| Timestamp::from_millisecond(at.unwrap()).unwrap())
-        .collect()
 }
 
 fn work(
@@ -100,18 +90,6 @@ fn limit_hit_output(resets_at: Timestamp) -> String {
 "#,
         reset + 400_000
     )
-}
-
-const LIMIT_TEXT_ONLY: &str = r#"{"type":"system","subtype":"init","session_id":"s"}
-{"type":"result","subtype":"success","is_error":true,"duration_ms":380,"num_turns":1,"result":"You've hit your limit · resets 3pm","session_id":"s"}
-"#;
-
-fn ended_by_the_limit(writes: &str, output: &str) -> SessionPlan {
-    SessionPlan {
-        writes: vec![(String::from("draft.txt"), writes.to_owned())],
-        output: Some(output.to_owned()),
-        ..SessionPlan::ends(vec![exited(1)])
-    }
 }
 
 #[test]
@@ -257,6 +235,106 @@ fn a_session_the_limit_ended_is_lost_with_its_work_on_the_branch_and_does_not_co
             .unwrap()
             .starts_with(lane::USAGE_LIMIT_ENDED),
         "{record}"
+    );
+}
+
+fn session_then_review(cx: &mut Cx<'_>, unit: &Unit) -> Result<Outcome, Stop> {
+    let workspace = cx.workspace()?;
+    let candidate = match outcome_of(cx.session(&workspace, &ask(&unit.body))?) {
+        Ok(outcome) => return Ok(outcome),
+        Err(Said::Done { candidate, .. }) => candidate,
+        Err(other) => unreachable!("{other:?}"),
+    };
+    let review = ReviewAsk {
+        prompt: String::from("Review the greeting change against its unit."),
+        read_first: Vec::new(),
+        time_limit: SignedDuration::from_mins(10),
+        worker: None,
+    };
+    Ok(match cx.review(&workspace, &candidate, &review)? {
+        Reviewed::Pass { report } => Outcome::Finished { note: report },
+        Reviewed::Fix { findings } => Outcome::Cant { why: findings },
+        Reviewed::NoVerdict { why } => Outcome::Cant { why },
+    })
+}
+
+fn result_of(harness: &Harness, unit: UnitId, attempt: u32, kind: &str) -> serde_json::Value {
+    let result: String = harness
+        .sql()
+        .query_row(
+            "SELECT result FROM effect WHERE unit = ?1 AND attempt = ?2 AND kind = ?3",
+            rusqlite::params![unit.0, attempt, kind],
+            |row| row.get(0),
+        )
+        .unwrap();
+    serde_json::from_str(&result).unwrap()
+}
+
+#[test]
+fn a_reviewer_the_limit_ended_costs_no_attempt_and_the_next_one_starts_from_its_candidate() {
+    let harness = Harness::new();
+    let usage = usage_path(&harness);
+    let reset = reset_of(&harness);
+    let unit = add(&harness, "greet");
+    harness.plan(SessionPlan::done("hello, world"));
+    harness.plan(SessionPlan {
+        output: Some(limit_hit_output(reset)),
+        ..SessionPlan::ends(vec![exited(1)])
+    });
+    let mut store = harness.store();
+    let mut setup = harness.setup(&mut store, &harness.worker);
+    setup.settings.usage_file = Some(usage.clone());
+    setup.settings.max_attempts = 1;
+    let settled = lane::work(
+        &mut setup,
+        &Programs::new().with("unit", session_then_review),
+        Mode::Once,
+    )
+    .unwrap();
+    drop(store);
+    assert!(
+        matches!(&settled[0].ended, Err(Stop::CalledOff { why }) if why.starts_with(lane::USAGE_LIMIT_ENDED)),
+        "{:?}",
+        settled[0].ended
+    );
+    let reviewed: Reviewed =
+        serde_json::from_value(result_of(&harness, unit, 1, "review")).unwrap();
+    let Reviewed::NoVerdict { why } = reviewed else {
+        panic!("{reviewed:?}");
+    };
+    assert!(
+        why.starts_with(lane::USAGE_LIMIT_ENDED) && why.contains("You've hit your limit"),
+        "{why}"
+    );
+    let (found, _) = Tracker::new(&mut harness.store()).show(unit).unwrap();
+    assert_eq!((found.state, found.attempt), (State::Queued, 1));
+    assert_eq!(
+        tracker::counted_attempts(harness.store().sql().unwrap(), unit, 1).unwrap(),
+        0
+    );
+    let said = result_of(&harness, unit, 1, "session");
+    let candidate = said["commit"].as_str().unwrap();
+    assert_eq!(
+        support::git(&harness.root, &["rev-parse", &harness.branch(1)]),
+        candidate,
+        "the reviewed commit is on the unit's branch"
+    );
+    harness.plan(SessionPlan::says(lane::Submitted::Done, "already right"));
+    harness.plan(SessionPlan::says(lane::Submitted::Pass, "right"));
+    work(&harness, Some(&usage), 1, session_then_review);
+    assert_eq!(
+        result_of(&harness, unit, 2, "workspace")["head"],
+        candidate,
+        "the next attempt's work tree starts from the reviewed commit"
+    );
+    let (found, _) = Tracker::new(&mut harness.store()).show(unit).unwrap();
+    assert_eq!((found.state, found.attempt), (State::Done, 2));
+    let claimed = claimed_at(&harness, unit);
+    assert_eq!(claimed.len(), 2, "{claimed:?}");
+    assert!(
+        claimed[1] >= reset && claimed[1] < reset + SignedDuration::from_mins(2),
+        "claimed again at {}, the window resets at {reset}",
+        claimed[1]
     );
 }
 
