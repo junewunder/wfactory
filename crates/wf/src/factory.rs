@@ -21,6 +21,7 @@ use crate::hand::Hand;
 use crate::mcp::{OwnerSession, Served, Server, SessionTool, check_tool_names};
 use crate::output::{self, Output, Render};
 use crate::schedule::{CommandFn, EveryFn, LaneRun, OwnCommand, RunLine, Runs, Scheduled};
+use crate::up::Upped;
 use tracker::Tracker;
 
 pub const DEFAULT_MODEL: &str = "opus";
@@ -1316,11 +1317,38 @@ impl Factory {
         if let Some(refused) = self.unrunnable_requirements() {
             anyhow::bail!(refused);
         }
+        let os = crate::up::systemd();
+        match self.up_on(&os, &root, &exe, args, state_dir, clock)? {
+            Upped::Opened(line) => out.show(&*line)?,
+            Upped::Previewed(line) => out.show(&line)?,
+            Upped::HeldUp(line) => {
+                out.show(&line)?;
+                anyhow::bail!(crate::up::hand_back_refused(
+                    line.hands_back + line.cannot_tell
+                ));
+            }
+        }
+        Ok(ExitCode::SUCCESS)
+    }
+
+    fn up_on(
+        &self,
+        os: &dyn Os,
+        root: &Path,
+        exe: &Path,
+        args: &UpArgs,
+        state_dir: &Path,
+        clock: &dyn Fn() -> Timestamp,
+    ) -> anyhow::Result<Upped> {
+        if let Some(refused) = crate::up::no_manager(os) {
+            anyhow::bail!(refused);
+        }
+        let lingering = os.lingering();
         std::fs::create_dir_all(state_dir)?;
         let state_dir = std::path::absolute(state_dir)?;
         let now = clock();
         let build = os::Build::running()?;
-        let in_flight = match self.in_flight(&state_dir, &root, &build, args.dry_run) {
+        let in_flight = match self.in_flight(&state_dir, root, &build, args.dry_run) {
             Ok(in_flight) => in_flight,
             Err(error) if args.hand_back => {
                 tracing::warn!(name: "up.in_flight_unknown", why = %error, "up.in_flight_unknown");
@@ -1332,13 +1360,10 @@ impl Factory {
             Err(error) => return Err(error.context(crate::up::PREVIEW_FAILED)),
         };
         if args.dry_run {
-            out.show(&in_flight.line(build, now))?;
-            return Ok(ExitCode::SUCCESS);
+            return Ok(Upped::Previewed(in_flight.line(build, lingering, now)));
         }
         if in_flight.moves(&build) && in_flight.holds_up() > 0 && !args.hand_back {
-            let held_up = in_flight.holds_up();
-            out.show(&in_flight.line(build, now))?;
-            anyhow::bail!(crate::up::hand_back_refused(held_up));
+            return Ok(Upped::HeldUp(in_flight.line(build, lingering, now)));
         }
         let mut store = open_store(&state_dir, now)?;
         if store.migrated_on_open() {
@@ -1357,7 +1382,7 @@ impl Factory {
             kinds.extend((0..*lanes).map(|_| kind.name().to_owned()));
         }
         let by_kind = !args.kind.is_empty();
-        let mut image = crate::run_image::copy(&state_dir, &build, &exe)?;
+        let mut image = crate::run_image::copy(&state_dir, &build, exe)?;
         let opened = tracker::Runs::new(&mut store).up(
             &tracker::Up {
                 lanes: if by_kind {
@@ -1372,20 +1397,18 @@ impl Factory {
             },
             now,
         )?;
-        let os = crate::up::systemd();
         let name = crate::up::keeper_name(&store)?;
         let keeper = crate::up::KeeperService {
             factory: &self.name,
             exe: &image.publish()?.to_string_lossy(),
             state_dir: &state_dir,
-            root: &root,
+            root,
             env: self.passed_env(),
         };
         let started =
-            crate::up::start_keeper(&os, &keeper.service(name.clone()), &opened.run, &build)?;
+            crate::up::start_keeper(os, &keeper.service(name.clone()), &opened.run, &build)?;
         drop(image);
-        let lingering = crate::up::lingering(&os);
-        out.show(&crate::up::UpLine {
+        Ok(Upped::Opened(Box::new(crate::up::UpLine {
             moves: !opened.new && !opened.run.on_build(&build),
             run: opened.run,
             new: opened.new,
@@ -1396,8 +1419,7 @@ impl Factory {
             unit_scopes: self.unit_scopes(),
             in_flight: in_flight.units,
             now,
-        })?;
-        Ok(ExitCode::SUCCESS)
+        })))
     }
 
     fn in_flight(
@@ -1691,7 +1713,103 @@ impl Render for SettledLine {
 
 #[cfg(test)]
 mod tests {
+    use std::path::Path;
+
+    use clap::Parser;
+    use os::{Lingering, Scripted};
+
     use super::{Factory, member_arguments};
+    use crate::cli::{FactoryCli, FactoryCommand};
+    use crate::output::Render;
+    use crate::up::Upped;
+
+    fn up_said(os: &Scripted, dir: &Path, words: &[&str]) -> Result<String, String> {
+        let cli = FactoryCli::try_parse_from(["f", "up"].iter().chain(words)).unwrap();
+        let FactoryCommand::Up(args) = cli.command else {
+            panic!("up parses as up");
+        };
+        let upped = Factory::new("f").up_on(
+            os,
+            dir,
+            Path::new("/bin/f"),
+            &args,
+            &dir.join("state"),
+            &|| jiff::Timestamp::UNIX_EPOCH,
+        );
+        match upped {
+            Ok(Upped::Opened(line)) => Ok(line.human()),
+            Ok(Upped::Previewed(line) | Upped::HeldUp(line)) => Ok(line.human()),
+            Err(error) => Err(format!("{error:#}")),
+        }
+    }
+
+    fn open_run(dir: &Path) -> Option<tracker::Run> {
+        let mut store =
+            crate::commands::open_store(&dir.join("state"), jiff::Timestamp::UNIX_EPOCH).unwrap();
+        tracker::Runs::new(&mut store).open_run().unwrap()
+    }
+
+    #[test]
+    fn up_and_its_dry_run_name_the_logout_a_run_does_not_outlive_only_while_lingering_is_not_on() {
+        let dir = tempfile::tempdir().unwrap();
+        let os = Scripted::new();
+        for words in [&["--dry-run"][..], &["--lanes", "1"], &["--dry-run"]] {
+            os.set_lingering(Lingering::Off);
+            let off = up_said(&os, dir.path(), words).unwrap();
+            assert!(
+                off.contains("the run ends at your last logout")
+                    && off.contains("reboot")
+                    && off.contains("loginctl enable-linger"),
+                "{words:?}: {off}"
+            );
+            os.set_lingering(Lingering::Unknown {
+                why: String::from("permission denied"),
+            });
+            let unknown = up_said(&os, dir.path(), words).unwrap();
+            assert!(
+                unknown.contains("unknown") && unknown.contains("permission denied"),
+                "{words:?}: {unknown}"
+            );
+            os.set_lingering(Lingering::On);
+            let on = up_said(&os, dir.path(), words).unwrap();
+            assert!(
+                !on.contains("logout") && !on.contains("linger"),
+                "{words:?}: {on}"
+            );
+        }
+        assert_eq!(open_run(dir.path()).unwrap().lanes, 1);
+    }
+
+    #[test]
+    fn up_and_its_dry_run_refuse_while_no_service_manager_answers_and_open_or_move_no_run() {
+        let dir = tempfile::tempdir().unwrap();
+        let os = Scripted::new();
+        let refuse = |words: &[&str]| {
+            os.unreachable("Failed to connect to bus: No medium found");
+            let refused = up_said(&os, dir.path(), words).unwrap_err();
+            for part in [
+                "No medium found",
+                "ssh or a console",
+                "loginctl enable-linger",
+                "XDG_RUNTIME_DIR",
+            ] {
+                assert!(refused.contains(part), "{words:?}: {refused}");
+            }
+            os.reachable();
+        };
+        refuse(&["--dry-run"]);
+        refuse(&["--lanes", "1"]);
+        std::fs::create_dir_all(dir.path().join("state")).unwrap();
+        assert_eq!(open_run(dir.path()), None, "a refused up opens no run");
+        up_said(&os, dir.path(), &["--lanes", "1"]).unwrap();
+        refuse(&["--dry-run"]);
+        refuse(&["--lanes", "2"]);
+        assert_eq!(
+            open_run(dir.path()).unwrap().lanes,
+            1,
+            "a refused up leaves the open run as it was"
+        );
+    }
 
     #[test]
     #[should_panic(expected = "nonblank name")]

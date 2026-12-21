@@ -342,6 +342,7 @@ fn status_json_keeps_its_documented_shape() {
     let landing = ready_to_land(&mut store, "land the release", None, 9);
     ask_turn(&mut store, None, landing, 9);
     let os = os::Scripted::new();
+    os.set_lingering(os::Lingering::On);
     os.set_disk(Ok(os::Disk {
         free: 14 << 30,
         total: 900 << 30,
@@ -385,6 +386,37 @@ fn status_json_keeps_its_documented_shape() {
     assert_eq!(shown.needs_the_owner.questions[0].waiting, 2);
     assert_eq!(shown.broken_branch[0].failing, ["tests"]);
     snapshot("status", &serde_json::to_value(&shown).unwrap());
+}
+
+#[test]
+fn status_repeats_while_a_run_is_open_that_it_ends_at_the_last_logout_unless_lingering_is_on() {
+    let db = Db::new();
+    let mut store = db.store();
+    let os = os::Scripted::new();
+    os.set_lingering(os::Lingering::Off);
+    let show = |store: &mut Store| {
+        let shown = status(store, &os, at(1), None, &NO_SCOPES, None).unwrap();
+        crate::output::Render::human(&shown)
+    };
+    let closed = show(&mut store);
+    assert!(!closed.contains("linger"), "no run is open: {closed}");
+    up(&mut store, 0);
+    let off = show(&mut store);
+    assert!(
+        off.contains("the run ends at your last logout") && off.contains("loginctl enable-linger"),
+        "{off}"
+    );
+    os.set_lingering(os::Lingering::Unknown {
+        why: String::from("permission denied"),
+    });
+    let unknown = show(&mut store);
+    assert!(
+        unknown.contains("unknown") && unknown.contains("permission denied"),
+        "{unknown}"
+    );
+    os.set_lingering(os::Lingering::On);
+    let on = show(&mut store);
+    assert!(!on.contains("logout") && !on.contains("linger"), "{on}");
 }
 
 fn scope_named_by_title(unit: &tracker::Unit) -> String {

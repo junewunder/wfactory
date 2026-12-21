@@ -60,6 +60,12 @@ fn a_hanging_systemctl_is_unknown_within_the_limit_and_never_absent() {
         "forget waits out the job's own stop timeout, not just the call limit: {took:?}"
     );
     assert!(os.names("wf-test-limits-").is_err());
+    let (answered, took) = timed(|| os.manager_answers());
+    assert!(
+        matches!(&answered, Err(error) if error.why.contains("no answer")),
+        "{answered:?}"
+    );
+    assert!(took < Duration::from_secs(3), "{took:?}");
     let (held, took) = timed(|| os.memory_held(&name()));
     assert!(matches!(held, Memory::Unknown { .. }), "{held:?}");
     assert!(took < Duration::from_secs(3), "{took:?}");
@@ -121,6 +127,7 @@ fn garbage_or_a_failing_systemctl_is_unknown() {
         let os = Systemd::new().with_systemctl(&program).with_limit(LIMIT);
         let seen = os.observe(&name());
         assert!(matches!(seen, Observed::Unknown { .. }), "{file}: {seen:?}");
+        assert!(os.manager_answers().is_err(), "{file}");
     }
 }
 
@@ -128,6 +135,7 @@ fn a_missing_systemctl_is_unknown() {
     let os = Systemd::new().with_systemctl("/nonexistent/systemctl");
     assert!(matches!(os.observe(&name()), Observed::Unknown { .. }));
     assert!(os.names("wf-").is_err());
+    assert!(os.manager_answers().is_err());
 }
 
 #[test]
@@ -137,6 +145,35 @@ fn every_call_has_a_time_limit_and_a_bad_answer_is_never_absent() {
     garbage_or_a_failing_systemctl_is_unknown();
     a_missing_systemctl_is_unknown();
     a_meminfo_that_never_answers_is_unknown_within_the_limit();
+}
+
+#[test]
+fn asking_whether_the_manager_answers_is_one_read_that_keeps_systemctls_words_when_it_fails() {
+    let dir = tempfile::tempdir().unwrap();
+    let calls = dir.path().join("calls");
+    let answers = script(
+        dir.path(),
+        "answers",
+        &format!("echo \"$*\" >> {}\necho Version=259", calls.display()),
+    );
+    assert_eq!(
+        Systemd::new().with_systemctl(&answers).manager_answers(),
+        Ok(())
+    );
+    assert_eq!(
+        std::fs::read_to_string(&calls).unwrap(),
+        "--user show --property Version\n"
+    );
+    let no_bus = script(
+        dir.path(),
+        "no-bus",
+        "echo 'Failed to connect to bus: No medium found' >&2; exit 1",
+    );
+    let refused = Systemd::new()
+        .with_systemctl(&no_bus)
+        .manager_answers()
+        .unwrap_err();
+    assert!(refused.why.contains("No medium found"), "{refused}");
 }
 
 fn service(command: &str, dir: &Path) -> Service {
