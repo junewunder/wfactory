@@ -56,6 +56,8 @@ pub const OOM_SCORE_ADJUST: &str = "OOMScoreAdjust=500";
 
 pub const LINGER_DIR: &str = "/var/lib/systemd/linger";
 
+const MANAGER_VERSION: &str = "Version";
+
 impl Default for Systemd {
     fn default() -> Systemd {
         Systemd {
@@ -505,6 +507,26 @@ impl Os for Systemd {
             Err(Unreachable {
                 why: refusal(&format!("systemctl {verb} {unit}"), &ran),
             })
+        }
+    }
+
+    fn manager_answers(&self) -> Result<(), Unreachable> {
+        let ran = self.systemctl(&["show", "--property"], MANAGER_VERSION)?;
+        if !ran.succeeded() {
+            return Err(Unreachable {
+                why: refusal("systemctl --user show", &ran),
+            });
+        }
+        let version = ran
+            .stdout
+            .trim()
+            .strip_prefix(MANAGER_VERSION)
+            .and_then(|rest| rest.strip_prefix('='));
+        match version {
+            Some(version) if !version.is_empty() => Ok(()),
+            _ => Err(Unreachable {
+                why: format!("systemctl --user show gave no {MANAGER_VERSION}"),
+            }),
         }
     }
 

@@ -87,6 +87,9 @@
       "schema": 38
     }
   },
+  "lingering": {
+    "state": "on"
+  },
   "unit_scopes": [],
   "lanes": [
     {

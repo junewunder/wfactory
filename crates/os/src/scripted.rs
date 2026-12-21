@@ -23,6 +23,7 @@ pub enum Call {
     MemoryHeld(JobName),
     InstallService(Service),
     StartService { name: JobName, restart: bool },
+    ManagerAnswers,
     Lingering,
     Promised,
     Admission,
@@ -330,6 +331,10 @@ impl Os for Scripted {
             restart,
         })?);
         Ok(())
+    }
+
+    fn manager_answers(&self) -> Result<(), Unreachable> {
+        self.record(Call::ManagerAnswers).map(drop)
     }
 
     fn lingering(&self) -> Lingering {

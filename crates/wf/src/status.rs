@@ -325,6 +325,8 @@ pub struct Status {
     pub disk: jobs::DiskSpace,
     pub broken_branch: Vec<BrokenAt>,
     pub run: Option<Run>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub lingering: Option<os::Lingering>,
     pub unit_scopes: Vec<String>,
     pub lanes: Vec<LaneLine>,
     pub lander: Option<LaneLine>,
@@ -463,6 +465,9 @@ impl Render for Status {
                 crate::up::describe(run, &self.unit_scopes)
             )),
             None => text.push_str("no run is open\n"),
+        }
+        if let Some(warning) = self.lingering.as_ref().and_then(crate::up::logout_warning) {
+            text.push_str(&format!("  {warning}\n"));
         }
         for line in self
             .lanes
@@ -968,6 +973,7 @@ pub fn status(
         needs_the_owner,
         disk,
         broken_branch,
+        lingering: run.as_ref().map(|_| os.lingering()),
         run,
         unit_scopes: landers
             .scopes
