@@ -1,0 +1,226 @@
+use std::path::Path;
+
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+use wf::{Codex, Cx, Factory, Gathered, Pause, Stop, WorkerChoice, Workspace};
+
+pub const MODEL: &str = "WFACTORY_CODEX_MODEL";
+pub const SHARE: &str = "WFACTORY_CODEX_SHARE";
+pub const DEFAULT_SHARE: u8 = 50;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Provider {
+    Claude,
+    Codex,
+}
+
+impl Provider {
+    const ALL: [Provider; 2] = [Provider::Claude, Provider::Codex];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Provider::Claude => "claude",
+            Provider::Codex => "codex",
+        }
+    }
+
+    pub fn label(self) -> String {
+        format!("worker-{}", self.name())
+    }
+
+    fn other(self) -> Provider {
+        match self {
+            Provider::Claude => Provider::Codex,
+            Provider::Codex => Provider::Claude,
+        }
+    }
+
+    fn worker(self) -> Option<WorkerChoice> {
+        match self {
+            Provider::Claude => None,
+            Provider::Codex => Some(WorkerChoice::named(self.name())),
+        }
+    }
+
+    fn held(self, cx: &mut Cx<'_>, workspace: &Workspace) -> Result<Option<Pause>, Stop> {
+        cx.plan_pause(workspace, &self.worker().unwrap_or_default())
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CodexShare {
+    pub model: String,
+    pub percent: u8,
+}
+
+impl CodexShare {
+    pub fn from_env() -> Result<Option<CodexShare>, String> {
+        CodexShare::read(|name| {
+            std::env::var_os(name).map(|value| value.to_string_lossy().into_owned())
+        })
+    }
+
+    pub fn read(var: impl Fn(&str) -> Option<String>) -> Result<Option<CodexShare>, String> {
+        let share = var(SHARE);
+        let Some(model) = var(MODEL) else {
+            return match share {
+                None => Ok(None),
+                Some(_) => Err(format!(
+                    "{SHARE} is set without {MODEL}: set {MODEL} to the model Codex runs, or unset {SHARE}"
+                )),
+            };
+        };
+        if model.trim().is_empty() {
+            return Err(format!(
+                "{MODEL} is empty: set it to the model Codex runs, or unset it to use Claude alone"
+            ));
+        }
+        let percent = match share {
+            None => DEFAULT_SHARE,
+            Some(share) => share
+                .parse()
+                .ok()
+                .filter(|percent| *percent <= 100)
+                .ok_or_else(|| {
+                    format!(
+                        "{SHARE} is {share:?}: set it to a whole number from 0 to 100, the percentage of unlabelled issues Codex writes"
+                    )
+                })?,
+        };
+        Ok(Some(CodexShare { model, percent }))
+    }
+
+    pub fn register(&self, factory: Factory) -> Factory {
+        factory
+            .named_worker(Provider::Codex.name(), Codex::new(&self.model))
+            .requires("codex")
+            .env(MODEL, &self.model)
+            .env(SHARE, &self.percent.to_string())
+    }
+
+    pub fn picks(&self, issue_key: &str) -> Provider {
+        let place = Sha256::digest(issue_key.as_bytes())
+            .iter()
+            .fold(0u16, |rest, byte| {
+                (rest * 256 % 100 + u16::from(*byte)) % 100
+            });
+        if place < u16::from(self.percent) {
+            Provider::Codex
+        } else {
+            Provider::Claude
+        }
+    }
+}
+
+fn labelled(issue: &Path) -> Result<Option<Provider>, String> {
+    #[derive(Deserialize)]
+    struct Labelled {
+        labels: Vec<String>,
+    }
+    let text = std::fs::read_to_string(issue)
+        .map_err(|error| format!("cannot read {}: {error}", issue.display()))?;
+    let Labelled { labels } = serde_json::from_str(&text)
+        .map_err(|error| format!("cannot read the labels in {}: {error}", issue.display()))?;
+    let named: Vec<Provider> = Provider::ALL
+        .into_iter()
+        .filter(|provider| labels.contains(&provider.label()))
+        .collect();
+    match named[..] {
+        [] => Ok(None),
+        [provider] => Ok(Some(provider)),
+        _ => Err(format!(
+            "the issue is labelled both {} and {}: remove one, then requeue the unit",
+            Provider::Claude.label(),
+            Provider::Codex.label()
+        )),
+    }
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+struct Pick {
+    provider: Provider,
+    labelled: bool,
+}
+
+pub struct Attempt {
+    writer: Option<Provider>,
+    reviews: u32,
+    stand_ins: Vec<String>,
+}
+
+impl Attempt {
+    pub fn begin(
+        cx: &mut Cx<'_>,
+        workspace: &Workspace,
+        issue: &Gathered,
+        issue_key: &str,
+        share: Option<&CodexShare>,
+    ) -> Result<Attempt, Stop> {
+        let writer = match share {
+            None => None,
+            Some(share) => Some(writer(cx, workspace, issue, issue_key, share)?),
+        };
+        Ok(Attempt {
+            writer,
+            reviews: 0,
+            stand_ins: Vec::new(),
+        })
+    }
+
+    pub fn writer(&self) -> Option<WorkerChoice> {
+        self.writer.and_then(Provider::worker)
+    }
+
+    pub fn next_reviewer(
+        &mut self,
+        cx: &mut Cx<'_>,
+        workspace: &Workspace,
+    ) -> Result<Option<WorkerChoice>, Stop> {
+        self.reviews += 1;
+        let Some(writer) = self.writer else {
+            return Ok(None);
+        };
+        let other = writer.other();
+        let Some(pause) = other.held(cx, workspace)? else {
+            return Ok(other.worker());
+        };
+        self.stand_ins.push(format!(
+            "Review {} was by {}, which also wrote the change, because the plan of {} was held ({pause}).",
+            self.reviews,
+            writer.name(),
+            other.name()
+        ));
+        Ok(writer.worker())
+    }
+
+    pub fn body(&self, report: String) -> String {
+        std::iter::once(report)
+            .chain(self.stand_ins.iter().cloned())
+            .collect::<Vec<_>>()
+            .join("\n\n")
+    }
+}
+
+fn writer(
+    cx: &mut Cx<'_>,
+    workspace: &Workspace,
+    issue: &Gathered,
+    issue_key: &str,
+    share: &CodexShare,
+) -> Result<Provider, Stop> {
+    let pick = cx.observe(workspace, "writer", |tree| {
+        labelled(&tree.path.join(issue.relative_path())).map(|label| Pick {
+            provider: label.unwrap_or_else(|| share.picks(issue_key)),
+            labelled: label.is_some(),
+        })
+    })?;
+    let picked = pick.provider;
+    let moves = !pick.labelled
+        && picked.held(cx, workspace)?.is_some()
+        && picked.other().held(cx, workspace)?.is_none();
+    Ok(if moves { picked.other() } else { picked })
+}
+
+#[cfg(test)]
+mod tests;
