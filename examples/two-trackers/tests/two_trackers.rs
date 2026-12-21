@@ -614,6 +614,70 @@ fn up_runs_lanes_of_each_kind_the_run_names() {
     });
 }
 
+const MADE_UP_TOKEN: &str = "gho_made-up-token-of-a-fake-gh";
+
+fn holds(dir: &Path, text: &str) -> bool {
+    std::fs::read_dir(dir).unwrap().any(|entry| {
+        let path = entry.unwrap().path();
+        path.is_file()
+            && std::fs::read(&path)
+                .unwrap()
+                .windows(text.len())
+                .any(|window| window == text.as_bytes())
+    })
+}
+
+fn says(output: &Output, text: &str) -> bool {
+    [&output.stdout, &output.stderr]
+        .iter()
+        .any(|stream| String::from_utf8_lossy(stream).contains(text))
+}
+
+#[test]
+fn up_refuses_while_gh_holds_no_sign_in_for_the_checkouts_host() {
+    let world = World::new(&[issue(1, &["lane"])]);
+    let gh = world.root.join("gh");
+    std::fs::write(gh.join("signed_out"), "").unwrap();
+    std::fs::write(gh.join("token"), MADE_UP_TOKEN).unwrap();
+    let elsewhere = "https://git.example.test/o/r";
+    git(&world.repo, &["remote", "set-url", "origin", elsewhere]);
+    for args in [&["up", "--dry-run"][..], &["up", "--lanes", "1"]] {
+        let output = world.factory(args).output().unwrap();
+        assert!(!output.status.success(), "{args:?}: {output:?}");
+        assert!(
+            says(&output, "gh auth login --hostname git.example.test"),
+            "{args:?}: {output:?}"
+        );
+        assert!(!says(&output, MADE_UP_TOKEN), "{args:?}: {output:?}");
+    }
+    assert!(world.json(&["status"])["run"].is_null());
+    let state = world.repo.join(".wf");
+    assert!(
+        holds(&state, "auth token --hostname git.example.test"),
+        "the log names the call"
+    );
+    assert!(!holds(&state, MADE_UP_TOKEN));
+}
+
+#[test]
+fn up_starts_signed_in_while_github_is_unreachable_and_keeps_the_token_to_itself() {
+    let mut world = World::new(&[]);
+    let gh = world.root.join("gh");
+    std::fs::write(gh.join("unreachable"), "").unwrap();
+    std::fs::write(gh.join("token"), MADE_UP_TOKEN).unwrap();
+    world.own_the_keeper();
+    for args in [&["up", "--dry-run"][..], &["up", "--kind", "issues=1"]] {
+        let output = world.ran(args);
+        assert!(!says(&output, MADE_UP_TOKEN), "{args:?}: {output:?}");
+    }
+    assert!(!world.json(&["status"])["run"].is_null());
+    world.json(&["down", "--now"]);
+    until("the run closes", || {
+        world.json(&["status"])["run"].is_null()
+    });
+    assert!(!holds(&world.repo.join(".wf"), MADE_UP_TOKEN));
+}
+
 #[test]
 fn a_sessions_github_reads_share_the_machine_wait_with_lanes() {
     use std::io::{BufRead, BufReader, Write};

@@ -188,6 +188,11 @@ pub trait Os {
             why: String::from(SERVICES_UNSUPPORTED),
         })
     }
+    fn environment(&self) -> Result<BTreeMap<String, String>, Unreachable> {
+        Err(Unreachable {
+            why: String::from(SERVICES_UNSUPPORTED),
+        })
+    }
     fn install_service(&self, service: &Service) -> Result<Installed, InstallError> {
         Err(InstallError::Unreachable(Unreachable {
             why: format!("{SERVICES_UNSUPPORTED}: cannot install {}", service.name),

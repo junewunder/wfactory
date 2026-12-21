@@ -168,6 +168,43 @@ pub const SESSION_OUTPUT: &str = r#"{"type":"assistant","message":{"content":[{"
 {"type":"result","subtype":"success","duration_ms":1500,"num_turns":3,"total_cost_usd":0.25}
 "#;
 
+pub const LIMIT_TEXT_ONLY: &str = r#"{"type":"system","subtype":"init","session_id":"s"}
+{"type":"result","subtype":"success","is_error":true,"duration_ms":380,"num_turns":1,"result":"You've hit your limit · resets 3pm","session_id":"s"}
+"#;
+
+pub fn ended_by_the_limit(writes: &str, output: &str) -> SessionPlan {
+    SessionPlan {
+        writes: vec![(String::from("draft.txt"), writes.to_owned())],
+        output: Some(output.to_owned()),
+        ..SessionPlan::ends(vec![exited(1)])
+    }
+}
+
+pub fn usage_path(harness: &Harness) -> PathBuf {
+    harness.dir.path().join("machine-state").join("usage.json")
+}
+
+pub fn times_of(
+    harness: &Harness,
+    unit: tracker::UnitId,
+    event: impl std::fmt::Display,
+) -> Vec<Timestamp> {
+    harness
+        .sql()
+        .prepare("SELECT at FROM transition WHERE machine = 'unit' AND subject = ?1 AND event = ?2 ORDER BY id")
+        .unwrap()
+        .query_map(rusqlite::params![unit.0, event.to_string()], |row| {
+            row.get::<_, i64>(0)
+        })
+        .unwrap()
+        .map(|at| Timestamp::from_millisecond(at.unwrap()).unwrap())
+        .collect()
+}
+
+pub fn claimed_at(harness: &Harness, unit: tracker::UnitId) -> Vec<Timestamp> {
+    times_of(harness, unit, "claim")
+}
+
 pub struct Harness {
     pub dir: tempfile::TempDir,
     pub origin: PathBuf,

@@ -38,6 +38,10 @@ SQLite's own busy handler backs off to sleeping 100 ms between tries, so when ma
 
 A release whose error is the store's lock (busy or locked) says nothing about the work, so, like a hand-back for another build's journal, it does not count toward a unit's attempts. A full disk or a missing file still counts, so a fault that lasts makes the unit stuck rather than loop.
 
+### A unit's sessions have a ceiling of their own
+
+An attempt that does not count can repeat forever: a limit misread from a session's output could run the same long session all week. Counting such attempts would make units stuck for faults that say nothing about their work. So a factory may bound a unit's sessions and reviews over every attempt, counted or not. A landing at the ceiling goes stuck too, since putting it back would only meet the ceiling again. Requeueing starts the count again, because the owner has then seen the unit and wants it tried further.
+
 ### Logging is `tracing`, stored in SQLite
 
 `tracing` over `log`, `slog` and `fastrace`: spans nest (lane, run, effect, tool call), so every line carries the ids of the work it belongs to without each call site passing them. The sink is our own layer writing to `log.db`. The one published SQLite sink is abandoned, and SQL can answer "what happened to unit 12" and join the log to the state. The log is a separate file from the state, so a log write never waits on a state transaction and the log can be deleted. The log is for reading. Nothing reads state back from it.
@@ -116,7 +120,7 @@ A session held open for a day would hold a lane all that time and lose its place
 
 ### Lanes pause on the 5-hour window only, from one reading per provider on a machine
 
-A provider charges the same plan across aliases and factories. Its refusal says nothing about another provider. A mixed factory only knows which plan it needs after claiming a unit, so it waits at launch and leaves other lanes free. Each provider has its own file so an older factory still sees only Claude readings. The owner wants the week spent, which is why wfactory 1 removed its weekly floor and pacing line (lessons 39 and 40). Only an actual refusal stops work for the week.
+A provider charges the same plan across aliases and factories. Its refusal says nothing about another provider. A mixed factory only knows which plan it needs after claiming a unit, so it waits at launch and leaves other lanes free. A paused lane still resumes a unit whose wait is over, because its next step, such as merging a green pull request, may need no session. Each provider has its own file so an older factory still sees only Claude readings. The owner wants the week spent, which is why wfactory 1 removed its weekly floor and pacing line (lessons 39 and 40). Only an actual refusal stops work for the week.
 
 ### Why a gate can tolerate an existing failure while the lander waits
 

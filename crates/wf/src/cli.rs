@@ -93,7 +93,7 @@ pub enum FactoryCommand {
     News(NewsArgs),
     #[command(
         about = "Show each provider's last reported usage and when its pause ends",
-        after_help = "Factories on this machine share one reading per provider. Claude uses ~/.local/state/wf/usage.json (WF_USAGE_FILE sets another). Codex appends .codex to that path. Usage stays unknown until reported. A factory using one plan pauses before claiming or landing when less of its 5-hour window is left than pause_below (8% unless set). A mixed factory waits before launching a worker on the affected plan. A new reading can end the wait before the reset. The week is shown, never acted on, unless the plan refuses sessions for it. A session the usage limit ended does not count as an attempt: its work is kept on the unit's branch and the unit goes back to the queue. When no reading says when the limit resets, lanes wait 30 minutes."
+        after_help = "Factories on this machine share one reading per provider. Claude uses ~/.local/state/wf/usage.json (WF_USAGE_FILE sets another). Codex appends .codex to that path. Usage stays unknown until reported. A factory using one plan pauses before claiming or landing when less of its 5-hour window is left than pause_below (8% unless set). While it pauses, a lane still works a unit whose wait is over, up to its next session. A mixed factory waits before launching a worker on the affected plan. A new reading can end the wait before the reset. The week is shown, never acted on, unless the plan refuses sessions for it. A session the usage limit ended does not count as an attempt: its work is kept on the unit's branch and the unit goes back to the queue. When no reading says when the limit resets, lanes wait 30 minutes."
     )]
     Usage,
     #[command(hide = true)]
@@ -1180,6 +1180,39 @@ mod tests {
             scoped.command,
             FactoryCommand::Lander(super::LanderArgs { scope: Some(ref scope), .. }) if scope == "zelda"
         ));
+    }
+
+    fn sentences_run_together(help: &str) -> Vec<&str> {
+        help.split_whitespace()
+            .filter(|word| {
+                word.as_bytes().windows(3).any(|three| {
+                    (three[0].is_ascii_lowercase() || three[0] == b')')
+                        && three[1] == b'.'
+                        && three[2].is_ascii_uppercase()
+                })
+            })
+            .collect()
+    }
+
+    #[test]
+    fn every_command_help_has_a_space_between_sentences() {
+        use clap::CommandFactory;
+
+        assert_eq!(
+            sentences_run_together("up to its next session.A mixed factory waits."),
+            ["session.A"]
+        );
+        let mut commands = vec![super::Cli::command(), super::FactoryCli::command()];
+        while let Some(mut command) = commands.pop() {
+            let help = command.render_long_help().to_string();
+            let joined = sentences_run_together(&help);
+            assert!(
+                joined.is_empty(),
+                "Put a space after the full stop in the help of {}: {joined:?}",
+                command.get_name()
+            );
+            commands.extend(command.get_subcommands().cloned());
+        }
     }
 
     #[test]

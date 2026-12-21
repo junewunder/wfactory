@@ -627,6 +627,27 @@ fn up_refuses_a_required_worker_the_keepers_path_cannot_run_and_leaves_an_open_r
 }
 
 #[test]
+fn a_factory_that_never_asks_github_starts_with_no_gh_on_its_path() {
+    let kept = Kept::new(&["slugify"]);
+    let bin = kept.root.join("no-gh");
+    std::fs::create_dir_all(&bin).unwrap();
+    let inherited = std::env::var_os("PATH").unwrap();
+    for tool in ["bash", "env", "git", "sh", "systemctl", "systemd-run"] {
+        let found = std::env::split_paths(&inherited)
+            .map(|dir| dir.join(tool))
+            .find(|path| path.exists())
+            .unwrap();
+        std::os::unix::fs::symlink(found, bin.join(tool)).unwrap();
+    }
+    for args in [&["up", "--dry-run"][..], &["up", "--lanes", "1"]] {
+        let output = kept.toy(args).env("PATH", &bin).output().unwrap();
+        assert!(output.status.success(), "{args:?}: {output:?}");
+    }
+    kept.json(&["down", "--now"]);
+    until(&kept, "the run closes", || kept.closed());
+}
+
+#[test]
 fn a_keeper_service_is_installed_once_and_left_alone_when_its_text_is_the_same() {
     let kept = Kept::new(&["slugify"]);
     let first = kept.json(&["up", "--lanes", "1"]);

@@ -15,6 +15,7 @@ fn main() -> ExitCode {
     let mut factory = Factory::new("two-trackers")
         .built_from("examples/two-trackers/Cargo.toml", env!("CARGO_BIN_NAME"))
         .gh(gh())
+        .needs_github_sign_in()
         .lane(QUEUE_LANE, |take| {
             take.queued(&LabelFilter::not([GITHUB_LABEL]))
         })
