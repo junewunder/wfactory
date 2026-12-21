@@ -234,9 +234,13 @@ Waiting for GitHub would hold up the lander or the owner's drop. Forgetting the 
 
 ### A pull request's conflict is merged, not rebased
 
-The branch is shared with the owner, who may push to it. A rebase needs a force push that can drop their commit; merging the branch it lands on keeps every push a fast-forward, as a landing's is, and a squash merge flattens the history anyway. A merge that conflicts is left in the tree with its markers for a session to resolve, unless the factory's resolvers settle every file first.
+The branch is shared with the owner, who may push to it. A rebase needs a force push that can drop their commit; merging the branch it lands on keeps every push a fast-forward, as a landing's is, and a squash merge flattens the history anyway. A merge that conflicts is left in the tree with its markers for a session to resolve.
 
-A resolver is a function because a factory is Rust already and can run a command from it. wf takes from a resolver only what it staged for the files it was handed, without markers: its word alone could push a half-made merge.
+The markers show the other side's lines but not their purpose, and a wrong guess removes landed work. So the session is told which commits there changed each file. The list is bounded over all files too, because a worker takes its prompt as one argument and Linux limits an argument's length.
+
+### A factory's resolver is not taken at its word
+
+A conflict goes to a session only for the files the factory's resolvers did not settle first. A resolver is a function because a factory is Rust already and can run a command from it. wf takes from a resolver only what it staged for the files it was handed, without markers: its word alone could push a half-made merge.
 
 ### A gh call GitHub refuses for its rate limit waits, and the machine waits with it
 

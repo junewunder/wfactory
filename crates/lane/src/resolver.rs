@@ -2,6 +2,7 @@ use std::path::Path;
 
 use serde::Serialize;
 
+use crate::base_commits::of_the_merge_under_way;
 use crate::check::Globs;
 use crate::git::{AUTHOR, Git, ToolError};
 use crate::pull_request::{Synced, merging, unmerged};
@@ -131,7 +132,7 @@ impl Cx<'_> {
         message: &str,
     ) -> Result<Synced, Error> {
         if let Some(head) = merge.committed()? {
-            return Ok(merge.synced(head, Vec::new()));
+            return Ok(merge.settled_as(head));
         }
         let mut settled: Vec<Settled> = Vec::new();
         let mut conflicted = merge.start_with(&settled)?;
@@ -177,22 +178,33 @@ impl Cx<'_> {
             conflicted = merge.start_with(&settled)?;
         }
         if !conflicted.is_empty() {
-            return Ok(merge.synced(merge.head.to_owned(), conflicted));
+            return Ok(merge.left_to_a_session(conflicted)?);
         }
         let mut commit: Vec<&str> = AUTHOR.to_vec();
         commit.extend(["commit", "-q", "-m", message]);
         merge.git.run(merge.path, &commit)?;
-        Ok(merge.synced(merge.git.head(merge.path)?, Vec::new()))
+        Ok(merge.settled_as(merge.git.head(merge.path)?))
     }
 }
 
 impl Merge<'_> {
-    fn synced(&self, head: String, conflicted: Vec<String>) -> Synced {
+    fn settled_as(&self, head: String) -> Synced {
         Synced {
             head,
+            conflicted: Vec::new(),
+            base: Some(self.base.to_owned()),
+            base_commits: Vec::new(),
+        }
+    }
+
+    fn left_to_a_session(&self, conflicted: Vec<String>) -> Result<Synced, ToolError> {
+        let base_commits = of_the_merge_under_way(&self.git, self.path, &conflicted)?;
+        Ok(Synced {
+            head: self.head.to_owned(),
             conflicted,
             base: Some(self.base.to_owned()),
-        }
+            base_commits,
+        })
     }
 
     fn committed(&self) -> Result<Option<String>, ToolError> {
