@@ -111,6 +111,7 @@
     "left_down": null
   },
   "scope_landers": [],
+  "may_sleep": [],
   "branch": "main",
   "turns": [
     {

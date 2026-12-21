@@ -1610,3 +1610,130 @@ fn a_unit_is_checked_only_against_the_listing_of_its_own_label() {
         [unit]
     );
 }
+
+const HOUR: i64 = 3600;
+
+fn start_member(
+    store: &mut Store,
+    os: &os::Scripted,
+    run: tracker::RunId,
+    (seat, start): (u32, u32),
+    second: i64,
+) -> os::JobName {
+    let output = tempfile::tempdir().unwrap();
+    let mut request = job_request("toy lane", "/work", output.path());
+    request.tag = Some(lane::MemberTag { run, seat, start }.to_string());
+    let job = jobs::Jobs::new(store, os)
+        .launch(&request, "keeper", at(second))
+        .unwrap();
+    os.set(
+        &job.name,
+        os::Observed::Running {
+            pid: 1,
+            memory_in_use: None,
+        },
+    );
+    job.name
+}
+
+fn asked_to_stay_awake(
+    db: &Db,
+    job: &os::JobName,
+    asked: &std::io::Result<os::Awake>,
+    second: i64,
+) {
+    use tracing_subscriber::layer::SubscriberExt;
+    let log = crate::logging::log_path(db.path.parent().unwrap());
+    let (layer, guard) = logdb::open(&log, job.to_string(), |error| panic!("{error}")).unwrap();
+    tracing::subscriber::with_default(tracing_subscriber::registry().with(layer), || {
+        crate::awake::log_asked(asked, "it is working", Some(job));
+    });
+    drop(guard);
+    let logged = rusqlite::Connection::open(&log)
+        .unwrap()
+        .execute(
+            "UPDATE event SET at = ?1 WHERE invocation = ?2",
+            rusqlite::params![at(second).as_microsecond(), job.as_str()],
+        )
+        .unwrap();
+    assert_eq!(logged, 1);
+}
+
+fn status_with_sleep(db: &Db, store: &mut Store, os: &os::Scripted, masked: bool) -> super::Status {
+    let mut shown = status(store, os, at(HOUR + 1), None, &NO_SCOPES, None).unwrap();
+    shown.may_sleep =
+        crate::awake::may_sleep(db.path.parent().unwrap(), shown.members(), || masked).unwrap();
+    shown
+}
+
+#[test]
+fn status_names_each_running_member_whose_latest_start_could_not_keep_the_machine_awake() {
+    let refused = || Err(std::io::Error::other("the login manager refused"));
+    let db = Db::new();
+    let mut store = db.store();
+    let os = os::Scripted::new();
+    let run = up(&mut store, 0).id;
+    let lane = start_member(&mut store, &os, run, (1, 1), 0);
+    let lander = start_member(&mut store, &os, run, (tracker::LANDER_SEAT, 1), 0);
+    assert_eq!(
+        status_with_sleep(&db, &mut store, &os, false).may_sleep,
+        [],
+        "no log yet"
+    );
+
+    asked_to_stay_awake(&db, &lander, &Ok(os::Awake::CannotSleep), 1);
+    assert_eq!(
+        status_with_sleep(&db, &mut store, &os, false).may_sleep,
+        [],
+        "a machine that cannot sleep needs no inhibitor"
+    );
+
+    asked_to_stay_awake(&db, &lane, &refused(), 1);
+    let shown = status_with_sleep(&db, &mut store, &os, false);
+    assert_eq!(shown.may_sleep.len(), 1, "{:?}", shown.may_sleep);
+    assert_eq!(shown.may_sleep[0].lane, "lane-1");
+    assert_eq!(shown.may_sleep[0].why, "the login manager refused");
+    let text = crate::output::Render::human(&shown);
+    assert!(
+        text.contains("the machine may sleep under lane-1, which could not keep it awake: the login manager refused\n")
+            && text.contains("log in at the desktop")
+            && text.contains("systemctl mask sleep.target"),
+        "{text}"
+    );
+    assert_eq!(
+        status_with_sleep(&db, &mut store, &os, true).may_sleep,
+        [],
+        "masking the sleep target fixes it without a new start"
+    );
+
+    os.set(
+        &lane,
+        os::Observed::Ended(os::End {
+            how: os::How::Exited { code: 1 },
+            ended_at: Some(at(HOUR)),
+            memory_peak: None,
+            cpu_ns: None,
+            timed_out: false,
+        }),
+    );
+    assert_eq!(
+        status_with_sleep(&db, &mut store, &os, false).may_sleep,
+        [],
+        "a lane that ended is not at work"
+    );
+    start_member(&mut store, &os, run, (1, 2), HOUR);
+    let shown = status_with_sleep(&db, &mut store, &os, false);
+    assert!(shown.lanes[0].running);
+    assert_eq!(
+        shown.may_sleep,
+        [],
+        "the start the refusal came from was replaced"
+    );
+
+    let lander = start_member(&mut store, &os, run, (tracker::LANDER_SEAT, 2), HOUR);
+    asked_to_stay_awake(&db, &lander, &refused(), HOUR);
+    assert_eq!(
+        status_with_sleep(&db, &mut store, &os, false).may_sleep[0].lane,
+        "lander"
+    );
+}
