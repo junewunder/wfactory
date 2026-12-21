@@ -1114,6 +1114,21 @@ fn fenced(tx: &Connection, id: UnitId, attempt: u32) -> Result<(Unit, String), E
     }
 }
 
+pub fn holders_of_attempt(
+    conn: &Connection,
+    id: UnitId,
+    attempt: u32,
+) -> Result<Vec<String>, Error> {
+    let mut query = conn.prepare(
+        "SELECT DISTINCT actor FROM transition WHERE machine = 'unit' AND subject = ?1
+         AND event IN ('claim', 'resume') AND json_extract(detail, '$.attempt') = ?2",
+    )?;
+    let holders = query
+        .query_map(params![id.0, attempt], |row| row.get(0))?
+        .collect::<Result<_, _>>()?;
+    Ok(holders)
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LapsedLease {
     pub attempt: u32,
