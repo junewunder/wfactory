@@ -9,7 +9,7 @@ mod program_lint;
 mod workspace_members;
 
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Child, Command, ExitCode};
 
 use anyhow::{Context, bail};
 
@@ -29,7 +29,44 @@ impl Verb {
     }
 }
 
-fn main() -> anyhow::Result<()> {
+#[derive(Debug)]
+struct CouldNotStart {
+    program: std::ffi::OsString,
+    remedy: &'static str,
+}
+
+impl std::fmt::Display for CouldNotStart {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "cannot run {}: {}", self.program.display(), self.remedy)
+    }
+}
+
+fn start(command: &mut Command, remedy: &'static str) -> anyhow::Result<Child> {
+    command.spawn().with_context(|| CouldNotStart {
+        program: command.get_program().to_owned(),
+        remedy,
+    })
+}
+
+fn error_exit(error: &anyhow::Error) -> ExitCode {
+    if error.is::<CouldNotStart>() {
+        ExitCode::from(75)
+    } else {
+        ExitCode::FAILURE
+    }
+}
+
+fn main() -> ExitCode {
+    match run() {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(error) => {
+            eprintln!("Error: {error:?}");
+            error_exit(&error)
+        }
+    }
+}
+
+fn run() -> anyhow::Result<()> {
     let root = workspace_root()?;
     let asked = std::env::args().nth(1);
     let Some(verb) = VERBS
@@ -89,7 +126,7 @@ fn check(root: &Path) -> anyhow::Result<()> {
     check_branch_names(root)?;
     check_programs(root)?;
     check_docs(root)?;
-    check_bridge(root)?;
+    check_bridge(root, &mut Command::new("python3"))?;
     println!("xtask check: machines diagrams");
     machine_diagrams::check(root)?;
     println!("xtask check: all passed");
@@ -99,11 +136,11 @@ fn check(root: &Path) -> anyhow::Result<()> {
 fn run_cargo(root: &Path, args: &[&str], failure: &str) -> anyhow::Result<()> {
     let cargo = std::env::var("CARGO").unwrap_or_else(|_| String::from("cargo"));
     println!("xtask check: cargo {}", args.join(" "));
-    let status = Command::new(cargo)
-        .args(args)
-        .current_dir(root)
-        .status()
-        .with_context(|| format!("cannot run cargo {}", args.join(" ")))?;
+    let status = start(
+        Command::new(cargo).args(args).current_dir(root),
+        "install cargo or set CARGO to its executable",
+    )?
+    .wait()?;
     if !status.success() {
         bail!("{failure}");
     }
@@ -149,13 +186,13 @@ fn check_programs(root: &Path) -> anyhow::Result<()> {
     bail!(program_lint::MESSAGE)
 }
 
-fn check_bridge(root: &Path) -> anyhow::Result<()> {
+fn check_bridge(root: &Path, python: &mut Command) -> anyhow::Result<()> {
     println!("xtask check: wf-t3 bridge test");
-    let status = Command::new("python3")
-        .arg("tools/wf-t3/test_bridge.py")
-        .current_dir(root)
-        .status()
-        .context("cannot run python3 tools/wf-t3/test_bridge.py: install python3")?;
+    let status = start(
+        python.arg("tools/wf-t3/test_bridge.py").current_dir(root),
+        "install python3",
+    )?
+    .wait()?;
     if !status.success() {
         bail!(
             "tools/wf-t3/test_bridge.py failed: run python3 tools/wf-t3/test_bridge.py to see the failing assertion"
@@ -189,4 +226,68 @@ fn check_docs(root: &Path) -> anyhow::Result<()> {
         return Ok(());
     }
     bail!("{}", too_long.join("\n"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn missing_python_gives_no_verdict_but_a_failed_bridge_does() -> anyhow::Result<()> {
+        let bin = tempfile::tempdir()?;
+        let bridge = || {
+            check_bridge(bin.path(), Command::new("python3").env("PATH", bin.path()))
+                .err()
+                .context("the synthetic bridge must not pass")
+        };
+        let missing = bridge()?;
+        assert!(
+            missing.is::<CouldNotStart>(),
+            "classify a missing interpreter at spawn"
+        );
+        assert_eq!(error_exit(&missing), ExitCode::from(75));
+        assert!(missing.to_string().contains("install python3"));
+
+        os::write_program(
+            bin.path().join("python3"),
+            "#!/bin/sh\necho 'cannot run python3' >&2\nexit 1\n",
+        )?;
+        let failed = bridge()?;
+        assert_eq!(
+            error_exit(&failed),
+            ExitCode::FAILURE,
+            "a started interpreter can report a failed test"
+        );
+        assert_eq!(
+            error_exit(&failed.context("cannot run python3")),
+            ExitCode::FAILURE,
+            "classify errors by type even when the diagnostic says cannot run"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn a_lint_finding_fails_the_gate() -> anyhow::Result<()> {
+        let repo = tempfile::tempdir()?;
+        let root = repo.path();
+        anyhow::ensure!(
+            Command::new("git")
+                .args(["init", "-q"])
+                .current_dir(root)
+                .status()?
+                .success(),
+            "initialize the lint fixture"
+        );
+        std::fs::write(root.join("example.rs"), "// cannot run\n")?;
+        let error = check_comments(root)
+            .err()
+            .context("reject the fixture comment")?;
+        assert_eq!(error.to_string(), comment_lint::MESSAGE);
+        assert_eq!(
+            error_exit(&error),
+            ExitCode::FAILURE,
+            "report lint findings as failures"
+        );
+        Ok(())
+    }
 }
