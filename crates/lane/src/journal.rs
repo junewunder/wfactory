@@ -6,6 +6,7 @@ use serde_json::Value;
 
 use machines::unit::State;
 
+use crate::divergence::{Divergence, bounded, divergence};
 use crate::{Cx, Error, Stop};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -365,11 +366,13 @@ impl Cx<'_> {
         let build = self.settings.build.build().map_err(Error::from)?;
         let this_build = row.build.as_deref() == Some(build.hex());
         if row.kind != kind || &recorded != input {
-            let journal = format!("{} {}", row.kind, row.input);
-            let program = format!("{kind} {input}");
+            let Divergence { journal, program } = divergence(&row.kind, &recorded, kind, input);
             return Err(if this_build {
                 Stop::Diverged {
                     seq,
+                    unit: self.unit.id,
+                    attempt: self.attempt,
+                    effect: row.id,
                     hint: diverged_hint(&row.kind, kind, &recorded, input),
                     journal,
                     program,
@@ -392,7 +395,12 @@ impl Cx<'_> {
                 .into());
             }
             Err(error) => {
-                let journal = format!("{} {} with the result {result}", row.kind, row.input);
+                let journal = format!(
+                    "{} {} with the result {}",
+                    row.kind,
+                    bounded(&recorded),
+                    bounded(&Value::from(result))
+                );
                 let program = format!("a result it can read: {error}");
                 return Err(self.handed_back_by_another_build(seq, &row, build, journal, program));
             }

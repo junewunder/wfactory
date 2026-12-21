@@ -158,6 +158,110 @@ fn a_replay_that_lists_checks_from_the_tree_the_session_wrote_diverges_and_names
     assert_eq!(starts_of(&harness, "claude").len(), 1, "no second session");
 }
 
+fn long_shared_prompt() -> String {
+    "Make the greeting say hello, wörld 🦀. ".repeat(500)
+}
+
+fn long_prompt_with(
+    cx: &mut Cx<'_>,
+    workspace: &lane::Workspace,
+    may_run: Vec<RunCheck>,
+) -> Result<Outcome, Stop> {
+    let mut asked = ask(&long_shared_prompt());
+    asked.may_run = may_run;
+    cx.session(workspace, &asked)?;
+    Ok(Outcome::Finished {
+        note: String::from("the session ran"),
+    })
+}
+
+fn long_prompt_live_checks(cx: &mut Cx<'_>, _unit: &Unit) -> Result<Outcome, Stop> {
+    let workspace = cx.workspace()?;
+    let listed = checks_in(&workspace).map_err(|error| Stop::ObserveFailed {
+        name: String::from("checks"),
+        why: error.to_string(),
+    })?;
+    long_prompt_with(cx, &workspace, checks_named(&listed))
+}
+
+fn long_prompt_as_first_asked(cx: &mut Cx<'_>, _unit: &Unit) -> Result<Outcome, Stop> {
+    let workspace = cx.workspace()?;
+    long_prompt_with(cx, &workspace, Vec::new())
+}
+
+#[test]
+fn a_check_added_under_a_long_prompt_is_named_in_an_escalation_under_two_kib() {
+    let harness = Harness::new();
+    let claim = harness.claim("add a check");
+    harness.plan(adds_a_check());
+    let mut store = harness.store();
+    let first = {
+        let mut setup = harness.setup(&mut store, &harness.worker);
+        let mut cx = Cx::new(&mut setup, &claim);
+        long_prompt_live_checks(&mut cx, &claim.unit)
+    };
+    assert!(first.is_ok(), "{first:?}");
+    let equal = {
+        let mut setup = harness.setup(&mut store, &harness.worker);
+        let mut cx = Cx::new(&mut setup, &claim);
+        long_prompt_as_first_asked(&mut cx, &claim.unit)
+    };
+    assert!(equal.is_ok(), "{equal:?}");
+    assert_eq!(
+        starts_of(&harness, "claude").len(),
+        1,
+        "an equal replay reuses the recorded session"
+    );
+    let replayed = lane::run(
+        &mut harness.setup(&mut store, &harness.worker),
+        long_prompt_live_checks,
+        &claim,
+    );
+    let Err(Stop::Diverged { seq, hint, .. }) = &replayed.ended else {
+        panic!("{replayed:?}");
+    };
+    assert_eq!(*seq, 1);
+    assert_eq!(hint, lane::ONLY_MAY_RUN_DIFFERS);
+    let Settle::Escalate { reason } = &replayed.settle else {
+        panic!("{:?}", replayed.settle);
+    };
+    assert!(reason.len() < 2048, "{} bytes: {reason}", reason.len());
+    assert!(
+        reason.contains("the journal has session with may_run[0] absent"),
+        "{reason}"
+    );
+    assert!(
+        reason.contains("the program asked for session with may_run[0] = {")
+            && reason.contains("new.sh"),
+        "{reason}"
+    );
+    assert!(
+        reason.contains(&format!("unit {} attempt {}", claim.unit.id, claim.attempt)),
+        "{reason}"
+    );
+    let (_, transitions) = tracker::Tracker::new(&mut harness.store())
+        .show(claim.unit.id)
+        .unwrap();
+    assert_eq!(&transitions.last().unwrap().note, reason);
+    let journaled: String = harness
+        .sql()
+        .query_row(
+            "SELECT input FROM effect WHERE kind = 'session'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    let journaled: serde_json::Value = serde_json::from_str(&journaled).unwrap();
+    assert!(
+        journaled["prompt"]
+            .as_str()
+            .unwrap()
+            .contains(&long_shared_prompt()),
+        "the journal keeps the whole prompt"
+    );
+    assert_eq!(starts_of(&harness, "claude").len(), 1, "no second session");
+}
+
 fn observes_nothing(cx: &mut Cx<'_>, _unit: &Unit) -> Result<Outcome, Stop> {
     let workspace = cx.workspace()?;
     let listed: Vec<String> = cx.observe(&workspace, "checks", |_| {
