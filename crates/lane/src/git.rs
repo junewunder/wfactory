@@ -138,9 +138,32 @@ impl Git {
         }
     }
 
-    pub fn rebase(&self, dir: &Path, onto: &str) -> Result<Option<String>, ToolError> {
+    fn joined(&self, dir: &Path, onto: &str, dropped: &[String]) -> Result<String, ToolError> {
+        if dropped.is_empty() {
+            return Ok(onto.to_owned());
+        }
+        let tree = format!("{onto}^{{tree}}");
         let mut args = AUTHOR.to_vec();
-        args.extend(["rebase", "-q", "--no-update-refs", onto]);
+        args.extend(["commit-tree", &tree, "-m", "not replayed", "-p", onto]);
+        for cut in dropped {
+            args.extend(["-p", cut]);
+        }
+        self.run(dir, &args)
+    }
+
+    pub fn rebase(
+        &self,
+        dir: &Path,
+        onto: &str,
+        dropped: &[String],
+    ) -> Result<Option<String>, ToolError> {
+        let not_replayed = self.joined(dir, onto, dropped)?;
+        let mut args = AUTHOR.to_vec();
+        args.extend(["rebase", "-q", "--no-update-refs"]);
+        if !dropped.is_empty() {
+            args.extend(["--no-keep-empty", "--onto", onto]);
+        }
+        args.push(&not_replayed);
         let ran = self.ran(dir, &args);
         if matches!(&ran, Ok(ran) if ran.code == Some(0)) {
             return self.head(dir).map(Some);

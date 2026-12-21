@@ -173,7 +173,9 @@ impl Cx<'_> {
             }
             let onto = start.onto.clone();
             let head = git.head(path).map_err(Error::from)?;
+            let dropped = cx.dropped_under(path, &head, &onto)?;
             if in_flight.resuming
+                && dropped.is_empty()
                 && crate::pull_request::is_ancestor(&git, path, &onto, &head)
                     .map_err(Error::from)?
             {
@@ -182,7 +184,9 @@ impl Cx<'_> {
             if head != start.from || !git.is_clean(path).map_err(Error::from)? {
                 return Err(Error::NotReadyToRebase { path: path.clone() }.into());
             }
-            Ok(match git.rebase(path, &onto).map_err(Error::from)? {
+            cx.log_rewound(&dropped, &onto);
+            let rebased = git.rebase(path, &onto, &dropped).map_err(Error::from)?;
+            Ok(match rebased {
                 Some(head) => Rebase::Onto { head, onto },
                 None => Rebase::Conflict { onto },
             })

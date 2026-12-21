@@ -88,6 +88,10 @@ wfactory 1 had groups for selection, host pins, capabilities and `--only`/`--uni
 
 In GBAA's first batch two sessions handed back with the code written, and the next attempts started from nothing, because the harness removed their work trees. A session that ends any way but done has its tree committed to the unit's branch, as does a tree that tidy or a new attempt removes after its claim ended, once no job of that attempt runs in it. The next attempt starts from that branch when there is no earlier candidate, and `cx.previous_attempt` tells the program how the last one ended. The cost: the landed history keeps those commits.
 
+### A commit taken off the default branch is not landed again by a unit cut from it
+
+Moving the branch back leaves its new tip inside every branch cut from the old one, so to git a landing looks like a fast-forward and puts the dropped commit back. A unit's own commits start after the newest tip its branch holds. One recorded base cannot say which: a later attempt keeps the old branch but records the new tip, and a session may rebase by hand. So the tips come from every step of the unit that recorded one and from the reflog of the remote branch. A push names the tip it was rebased onto, because a rewind after the rebase looks like a fast-forward too.
+
 ## Sessions and owner questions
 
 ### A unit an owner's session takes gets its own work tree

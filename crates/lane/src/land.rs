@@ -454,12 +454,13 @@ impl Cx<'_> {
 
     fn push_round(&mut self, workspace: &Workspace, rounds: &mut Rounds) -> Result<Next, Stop> {
         let head = rounds.head.clone();
+        let onto = rounds.onto.clone();
         let input = PushInput {
             commit: &head,
-            onto: &rounds.onto,
+            onto: &onto,
         };
         let pushed: Pushed = self.step("push", &input, |cx, in_flight| {
-            cx.push(workspace, &head, in_flight.resuming)
+            cx.push(workspace, &head, &onto, in_flight.resuming)
         })?;
         Ok(match pushed {
             Pushed::Landed { .. } => Next::Ends(Event::Pushed, Ok(Landed { commit: head })),
@@ -513,8 +514,10 @@ impl Cx<'_> {
         git.run(path, &["fetch", "-q", &self.repo.remote])?;
         let upstream = format!("{}/{}", self.repo.remote, self.repo.branch);
         let onto = git.run(path, &["rev-parse", &upstream])?;
+        let dropped = self.dropped_under(path, from, &onto)?;
+        self.log_rewound(&dropped, &onto);
         let head = match tracker::fence_of(self.store.sql()?, self.unit.id)? {
-            Some(fence) => {
+            Some(fence) if dropped.is_empty() => {
                 let key = crate::fence::fence_key(&fence);
                 let spliced = crate::fence::splice(&git, path, &key, &onto, from)?;
                 let Spliced::Onto {
@@ -540,7 +543,7 @@ impl Cx<'_> {
                 }
                 tip
             }
-            None => match git.rebase(path, &onto)? {
+            _ => match git.rebase(path, &onto, &dropped)? {
                 Some(head) => head,
                 None => return Ok(Rebased::Conflict { onto }),
             },
@@ -549,9 +552,10 @@ impl Cx<'_> {
         let since = match since {
             None => None,
             Some(CameInSince::LastTip(tip)) => Some(tip.clone()),
-            Some(CameInSince::WhereItMeetsTheBranch) => {
-                Some(git.run(path, &["merge-base", from, &onto])?)
-            }
+            Some(CameInSince::WhereItMeetsTheBranch) => Some(match dropped.first() {
+                Some(cut) => cut.clone(),
+                None => git.run(path, &["merge-base", from, &onto])?,
+            }),
         };
         let came_in = match since {
             None => None,
@@ -573,8 +577,14 @@ impl Cx<'_> {
         })
     }
 
-    fn push(&self, workspace: &Workspace, commit: &str, resuming: bool) -> Result<Pushed, Stop> {
-        let pushed = self.push_unless_recalled(workspace, commit, resuming)?;
+    fn push(
+        &self,
+        workspace: &Workspace,
+        commit: &str,
+        onto: &str,
+        resuming: bool,
+    ) -> Result<Pushed, Stop> {
+        let pushed = self.push_unless_recalled(workspace, commit, onto, resuming)?;
         pushed.ok_or(Stop::Recalled)
     }
 
@@ -582,6 +592,7 @@ impl Cx<'_> {
         &self,
         workspace: &Workspace,
         commit: &str,
+        onto: &str,
         resuming: bool,
     ) -> Result<Option<Pushed>, Error> {
         let git = self.git();
@@ -597,8 +608,12 @@ impl Cx<'_> {
             Some(1) => {}
             _ => return Err(failed(path, &contains, &ran).into()),
         }
+        if git.run(path, &["rev-parse", &upstream])? != onto {
+            return Ok(Some(Pushed::Moved));
+        }
         let refspec = format!("{commit}:refs/heads/{}", self.repo.branch);
-        let mut push = vec!["push", "-q"];
+        let only_from_onto = format!("--force-with-lease=refs/heads/{}:{onto}", self.repo.branch);
+        let mut push = vec!["push", "-q", &only_from_onto];
         let fence = tracker::fence_of(self.store.sql()?, self.unit.id)?;
         let (lease, kept) = match &fence {
             Some(fence) => {

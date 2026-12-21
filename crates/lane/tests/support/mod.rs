@@ -790,6 +790,57 @@ pub fn remote_file(harness: &Harness, file: &str) -> String {
     git(&harness.origin, &["show", &format!("main:{file}")])
 }
 
+pub const DROPPED: &str = "dropped.txt";
+
+pub struct Rewind {
+    origin: PathBuf,
+    pub dropped: String,
+    pub onto: String,
+}
+
+impl Rewind {
+    pub fn of_a_bad_landing(harness: &Harness) -> Rewind {
+        let onto = remote_head(harness);
+        push_elsewhere(&harness.origin, DROPPED, "a bad landing");
+        Rewind {
+            origin: harness.origin.clone(),
+            dropped: remote_head(harness),
+            onto,
+        }
+    }
+
+    pub fn args(&self) -> Vec<String> {
+        [
+            "--git-dir",
+            self.origin.to_str().unwrap(),
+            "update-ref",
+            "refs/heads/main",
+            &self.onto,
+            &self.dropped,
+        ]
+        .map(String::from)
+        .to_vec()
+    }
+
+    pub fn now(&self) {
+        let args = self.args();
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        git(&self.origin, &args);
+    }
+
+    pub fn assert_landed_without_it(&self, harness: &Harness, capture: &Capture) {
+        assert_eq!(remote_file(harness, GREETING), "hello, world");
+        let files = git(&self.origin, &["ls-tree", "--name-only", "main"]);
+        assert!(!files.lines().any(|file| file == DROPPED), "{files}");
+        let history = git(&self.origin, &["rev-list", "main"]);
+        assert!(!history.contains(&self.dropped), "{history}");
+        let rewound = capture.named("base.rewound");
+        assert_eq!(rewound.len(), 1, "{rewound:?}");
+        assert_eq!(rewound[0]["cut_from"], self.dropped);
+        assert_eq!(rewound[0]["onto"], self.onto);
+    }
+}
+
 pub fn push_elsewhere(origin: &Path, file: &str, content: &str) {
     let other = origin.with_file_name("elsewhere");
     if other.exists() {

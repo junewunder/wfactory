@@ -37,6 +37,7 @@ mod pull_request;
 mod red_at_base;
 mod resolver;
 mod review;
+mod rewound;
 mod run;
 mod scope;
 mod script;

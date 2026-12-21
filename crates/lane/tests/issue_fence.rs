@@ -2494,6 +2494,27 @@ fn a_queued_issue_unit_whose_issue_closed_is_set_aside_not_looked_at_again() {
 }
 
 #[test]
+fn a_fenced_unit_cut_before_the_branch_was_rewound_lands_without_the_drop_or_its_claim() {
+    let harness = Harness::new();
+    let fake = FakeGh::new(&harness);
+    harness.check_ends("suite", vec![support::exited(0)]);
+    let rewind = support::Rewind::of_a_bad_landing(&harness);
+    harness.plan(SessionPlan {
+        git_first: vec![rewind.args()],
+        ..SessionPlan::done("hello, world")
+    });
+    let machine = Machine::first(&harness);
+    let programs = Programs::new().with(ISSUE_KIND, support::fix_and_land);
+    let (settled, capture) =
+        support::captured(|| machine.work(&harness, &fake.gh(), &[67], &programs, Mode::Once));
+    let ended = &settled[0].ended;
+    assert!(matches!(ended, Ok(Outcome::Landed(_))), "{ended:?}");
+    rewind.assert_landed_without_it(&harness, &capture);
+    let landed = support::git(&harness.origin, &["log", "--format=%B", "main"]);
+    assert!(!landed.contains(lane::CLAIM_TRAILER), "{landed}");
+}
+
+#[test]
 fn a_push_landing_carries_no_claim_commit_onto_the_factory_branch() {
     let harness = Harness::new();
     let fake = FakeGh::new(&harness);

@@ -9,10 +9,22 @@ use lane::{Clock, LanderSettled, Mode, Programs, Refusal, Settings, candidate_re
 use machines::unit::{Event, State};
 use os::Observed;
 use support::{
-    GREETING, Harness, SessionPlan, captured, effects, exited, fix_and_hand_off, push_elsewhere,
-    ref_of, remote_file, remote_head, starts_of,
+    GREETING, Harness, Rewind, SessionPlan, captured, effects, exited, fix_and_hand_off,
+    push_elsewhere, ref_of, remote_file, remote_head, starts_of,
 };
 use tracker::{Tracker, Unit, UnitId};
+
+#[test]
+fn a_candidate_handed_off_before_the_branch_was_rewound_lands_without_the_dropped_commit() {
+    let harness = Harness::new();
+    harness.check_ends("suite", vec![exited(0)]);
+    let rewind = Rewind::of_a_bad_landing(&harness);
+    hand_off(&harness, SessionPlan::done("hello, world"));
+    rewind.now();
+    let (settled, capture) = captured(|| land(&harness, Mode::UntilEmpty));
+    assert_eq!(settled[0].outcome_name(), "landed", "{settled:?}");
+    rewind.assert_landed_without_it(&harness, &capture);
+}
 
 fn add(harness: &Harness, title: &str) -> UnitId {
     Tracker::new(&mut harness.store())
