@@ -581,6 +581,81 @@ fn a_lane_stops_asking_once_a_function_comes_round_again() {
     );
 }
 
+fn report_merge_on_pr_branch_only(harness: &Harness, gh: &FakeGh, lane: &Lane<'_>) -> UnitId {
+    let id = add(harness, "owner");
+    harness.plan(SessionPlan::done("hello, world"));
+    lane.work(Mode::Once);
+    let commit = gh.head();
+    assert_ne!(commit, support::remote_head(harness));
+    assert_eq!(
+        support::git(
+            &harness.root,
+            &["rev-parse", &format!("{commit}^{{commit}}")]
+        ),
+        commit
+    );
+    std::fs::write(gh.pr(1).join("state"), "MERGED").unwrap();
+    std::fs::write(gh.pr(1).join("merge_commit"), commit).unwrap();
+    harness.clock.advance(EVERY);
+    lane.ask_github();
+    id
+}
+
+#[test]
+fn a_merge_on_the_pull_request_branch_alone_never_lands() {
+    let harness = Harness::new();
+    let gh = FakeGh::new(&harness);
+    let lane = Lane::new(&harness, &gh);
+    let id = report_merge_on_pr_branch_only(&harness, &gh, &lane);
+    let before = harness.clock.now();
+    let settled = lane.work(Mode::Once);
+    let Err(Stop::Broken(error)) = &settled[0].ended else {
+        panic!("require the merge commit on main before landing: {settled:?}");
+    };
+    let why = error.to_string();
+    assert!(
+        why.contains("#1") && why.contains(&gh.head()) && why.contains("main"),
+        "{why}"
+    );
+    assert_eq!(
+        harness.clock.now().duration_since(before),
+        SignedDuration::from_secs(10)
+    );
+    assert_ne!(unit(&harness, id).state, State::Done);
+    assert_eq!(tracker::landed_commit(&harness.sql(), id).unwrap(), None);
+}
+
+#[test]
+fn a_delayed_merge_lands_once_even_when_the_base_has_advanced_past_it() {
+    let harness = Harness::new();
+    let gh = FakeGh::new(&harness);
+    let lane = Lane::new(&harness, &gh);
+    let id = report_merge_on_pr_branch_only(&harness, &gh, &lane);
+    let origin = harness.origin.clone();
+    let commit = gh.head();
+    harness.clock.on_sleep(move |_| {
+        support::git(&origin, &["update-ref", "refs/heads/main", &commit]);
+        support::push_elsewhere(&origin, "later", "later");
+    });
+    let settled = lane.work(Mode::Once);
+    harness.clock.clear_on_sleep();
+    assert_eq!(
+        support::git(&harness.origin, &["rev-parse", "main^"]),
+        gh.head(),
+        "wait for the base to contain the reported merge"
+    );
+    assert!(
+        matches!(&settled[..], [Settled { ended: Ok(Outcome::Landed(landed)), .. }] if landed.commit() == gh.head()),
+        "{settled:?}"
+    );
+    assert_eq!(unit(&harness, id).state, State::Done);
+    assert_eq!(
+        tracker::landed_commit(&harness.sql(), id).unwrap(),
+        Some(gh.head())
+    );
+    assert!(lane.work(Mode::Once).is_empty());
+}
+
 #[test]
 fn a_merge_commit_the_owner_made_ends_the_unit_landed_with_that_commit() {
     landed_by_the_owner("--merge");
@@ -1544,6 +1619,50 @@ fn landed_alone(harness: &Harness, gh: &FakeGh, id: UnitId, settled: &[Settled])
     assert_eq!(
         tracker::not_counted(&harness.sql(), id, unit.attempt).unwrap(),
         None
+    );
+}
+
+#[test]
+fn an_empty_list_after_create_is_read_again_and_the_same_attempt_lands() {
+    let harness = Harness::new();
+    let gh = FakeGh::new(&harness);
+    let lane = Lane::new(&harness, &gh);
+    let id = add(&harness, "factory");
+    std::fs::write(gh.state.join("checks"), PASSED_TEST).unwrap();
+    gh.hook_before("pr-create", r#": > "$FAKE_GH_STATE/empty-lists""#);
+    let hidden = gh.state.join("empty-lists");
+    harness.clock.on_sleep(move |_| {
+        if hidden.exists() {
+            std::fs::remove_file(&hidden).unwrap();
+        }
+    });
+    harness.plan(SessionPlan::done("hello, world"));
+    let settled = lane.work(Mode::UntilEmpty);
+    assert_eq!(gh.called("pr create"), 1);
+    assert_eq!(gh.pull_requests(), 1);
+    assert_eq!(gh.called("pr list"), 3);
+    landed_alone(&harness, &gh, id, &settled);
+}
+
+#[test]
+fn three_empty_lists_after_create_end_the_attempt_without_another_create() {
+    let harness = Harness::new();
+    let gh = FakeGh::new(&harness);
+    let lane = Lane::new(&harness, &gh);
+    add(&harness, "factory");
+    gh.hook_before("pr-create", r#": > "$FAKE_GH_STATE/empty-lists""#);
+    harness.plan(SessionPlan::done("hello, world"));
+    let settled = lane.work(Mode::Once);
+    assert_eq!(gh.called("pr create"), 1);
+    assert_eq!(gh.called("pr list"), 4);
+    let Err(Stop::Broken(error)) = &settled[0].ended else {
+        panic!("{settled:?}");
+    };
+    assert!(
+        error
+            .to_string()
+            .contains("no open pull request right after gh pr create made one"),
+        "{error}"
     );
 }
 

@@ -41,6 +41,10 @@ draft_of() { if [ -f "$S/pr/$1/draft" ]; then echo true; else echo false; fi; }
 
 case "$command" in
 "pr list")
+    if [ -f "$S/empty-lists" ]; then
+        echo '[]'
+        exit 0
+    fi
     branch=$(head_flag "$@")
     out=""
     for dir in "$S"/pr/*/; do
