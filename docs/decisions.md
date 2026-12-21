@@ -128,6 +128,14 @@ The lander still protects the branch. A later pass clears the warning even on a 
 
 A review by the model that wrote the change shares its blind spots. So `WFACTORY_CODEX_MODEL` adds Codex, `WFACTORY_CODEX_SHARE` says how many issues it writes, and the other provider reviews. The pick is journaled and kept for the attempt, because a writer that changed halfway would leave no provider that had not written part of the change to review it. An unlabelled issue moves off a held plan at the pick, while a label is the owner's word and waits. A second look can be weaker, but a finished change held for hours by a spent plan costs more, so the writer's provider reviews and the pull request says it did.
 
+### Leaving Codex out is chosen per attempt
+
+An owner may want none of Codex's plan spent. Unsetting its model would do that, but every attempt in flight has journaled a pick and would start over. So `WFACTORY_CODEX_REVIEWS=off` is journaled with the pick and holds for new attempts only. With a share of 0 as well, an issue waits for Claude's plan, because an owner who gave Codex neither job did not mean it as a spare.
+
+### This factory pins its Claude model
+
+An alias such as `opus` lets the provider change the model between two sessions of one unit, with no commit to show for it. A quality or usage change then has no cause anyone can find. So the harness names a full model id, and a new model comes in by a pull request. The cost: a better model waits until someone writes it down. wf's own default stays an alias, since a factory that names no worker has asked for no particular model.
+
 ## Jobs, memory and systemd
 
 ### A unit of work has jobs; systemd's unit is a service
