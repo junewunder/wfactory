@@ -361,6 +361,7 @@ pub fn log_review_ended(ended: &ReviewEnded<'_>) {
         submit = reviewer.map(|reviewer| shell_join(reviewer.submit_command)),
         cost_micro_usd = transcript.and_then(|transcript| transcript.cost_micro_usd),
         input_tokens = transcript.and_then(|t| t.input_tokens),
+        cached_input_tokens = transcript.and_then(|t| t.cached_input_tokens),
         output_tokens = transcript.and_then(|t| t.output_tokens),
         turns = transcript.and_then(|transcript| transcript.turns),
         duration_ms = transcript.and_then(|transcript| transcript.duration_ms),

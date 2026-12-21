@@ -436,6 +436,7 @@ pub struct ToolCall {
 pub struct Transcript {
     pub native_id: Option<String>,
     pub input_tokens: Option<u64>,
+    pub cached_input_tokens: Option<u64>,
     pub output_tokens: Option<u64>,
     pub failure: Option<String>,
     pub provider: String,
@@ -452,6 +453,7 @@ pub struct Transcript {
 pub struct SessionEnded<'a> {
     pub unit: tracker::UnitId,
     pub attempt: u32,
+    pub effect: i64,
     pub job: jobs::JobId,
     pub workspace: &'a Path,
     pub submit_command: &'a [String],
@@ -467,6 +469,7 @@ pub fn log_session_ended(ended: &SessionEnded<'_>) {
         worker = transcript.worker.as_deref().unwrap_or("default"),
         unit = ended.unit.0,
         attempt = ended.attempt,
+        effect = ended.effect,
         said = ended.said.name(),
         session = ended.said.session().map(SessionRef::id),
         job = ended.job.0,
@@ -474,6 +477,7 @@ pub fn log_session_ended(ended: &SessionEnded<'_>) {
         submit = shell_join(ended.submit_command),
         cost_micro_usd = transcript.cost_micro_usd,
         input_tokens = transcript.input_tokens,
+        cached_input_tokens = transcript.cached_input_tokens,
         output_tokens = transcript.output_tokens,
         turns = transcript.turns,
         duration_ms = transcript.duration_ms,
@@ -834,7 +838,7 @@ impl<'a> Cx<'a> {
             thread: None,
             owner: worked.session.owner,
         };
-        self.log_session(&record, &waited.job, &worked.transcript);
+        self.log_session(&record, in_flight.effect, &waited.job, &worked.transcript);
         Ok(record)
     }
 
@@ -1206,10 +1210,17 @@ impl<'a> Cx<'a> {
         })
     }
 
-    fn log_session(&self, record: &SessionRecord, job: &jobs::Job, transcript: &Transcript) {
+    fn log_session(
+        &self,
+        record: &SessionRecord,
+        effect: i64,
+        job: &jobs::Job,
+        transcript: &Transcript,
+    ) {
         log_session_ended(&SessionEnded {
             unit: self.unit.id,
             attempt: self.attempt,
+            effect,
             job: job.id,
             workspace: &job.spec.dir,
             submit_command: &self.settings.submit_command,
