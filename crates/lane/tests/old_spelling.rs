@@ -25,7 +25,12 @@ fn workspace_head(harness: &Harness, attempt: u32) -> String {
 }
 
 fn store_and_checkout_from_before_the_rename(harness: &Harness) -> String {
-    store::create_before_the_unit_rename(&harness.db, Uuid::from_u128(support::STORE_ID)).unwrap();
+    store::create_as_of(
+        &harness.db,
+        Uuid::from_u128(support::STORE_ID),
+        "candidate_broken_base",
+    )
+    .unwrap();
     harness
         .sql()
         .execute_batch(

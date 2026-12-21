@@ -1094,18 +1094,8 @@ fn a_run_left_on_a_wf_build_older_than_the_migrated_schema_waits_on_the_owner_fi
         stranded.is_null() && text.starts_with("the installed wf build"),
         "a run on another wf build that understands this schema is healthy: up moves it when the owner likes: {text}"
     );
-    store
-        .sql()
-        .unwrap()
-        .execute_batch(
-            "ALTER TABLE run DROP COLUMN build_schema;
-             DROP TRIGGER branch_keeps_its_name_once_claimed;
-             CREATE TRIGGER branch_keeps_its_name BEFORE UPDATE ON branch
-             BEGIN SELECT RAISE(ABORT, 'a unit keeps the branch name it was added with'); END;
-             PRAGMA user_version = 36;",
-        )
-        .unwrap();
     drop(store);
+    store::rewrite_as_of(&db.path, "effect_session_start").unwrap();
     let mut store = db.store();
     assert!(store.migrated_on_open());
     let key = ask(&mut store, "deploy-key", "Which deploy key?", 2);

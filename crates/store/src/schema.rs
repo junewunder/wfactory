@@ -1,14 +1,16 @@
 use std::path::Path;
 use std::time::Duration;
 
-use rusqlite::{Connection, ErrorCode, OptionalExtension, TransactionBehavior, params};
+use rusqlite::{
+    Connection, ErrorCode, OptionalExtension, Transaction, TransactionBehavior, params,
+};
 use uuid::Uuid;
 
 use crate::{Error, OPEN_RETRIED_FOR};
 
 const OPEN_RETRY: Duration = Duration::from_millis(20);
 
-pub const VERSION: i64 = 38;
+pub const VERSION: i64 = version_after(MIGRATIONS);
 
 const SCHEMA_REV_KEY: &str = "schema_wfactory_rev";
 
@@ -873,17 +875,70 @@ CREATE TABLE draft_close (
 PRAGMA user_version = 35;
 ";
 
-#[cfg(feature = "stores-before-the-unit-rename")]
-pub fn create_before_the_unit_rename(path: &Path, id: Uuid) -> Result<(), Error> {
+#[cfg(any(test, feature = "older-stores"))]
+fn up_to(last: &str) -> Result<&'static [Migration], Error> {
+    let at = MIGRATIONS
+        .iter()
+        .position(|migration| migration.name == last)
+        .ok_or_else(|| {
+            rusqlite::Error::InvalidParameterName(format!(
+                "{last}: name an entry of MIGRATIONS in crates/store/src/schema.rs"
+            ))
+        })?;
+    Ok(&MIGRATIONS[..=at])
+}
+
+#[cfg(any(test, feature = "older-stores"))]
+pub fn create_as_of(path: &Path, id: Uuid, last: &str) -> Result<(), Error> {
     let mut conn = Connection::open(path)?;
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-    tx.execute_batch(VERSION_1)?;
-    tx.execute(
-        "INSERT INTO meta (key, value) VALUES (?1, ?2)",
-        params![STORE_ID_KEY, id.to_string()],
-    )?;
-    for sql in &AFTER_VERSION_1[..10] {
-        tx.execute_batch(sql)?;
+    apply_after(&tx, 0, up_to(last)?, id)?;
+    tx.commit()?;
+    Ok(())
+}
+
+#[cfg(any(test, feature = "older-stores"))]
+pub fn rewrite_as_of(path: &Path, last: &str) -> Result<(), Error> {
+    let migrations = up_to(last)?;
+    let copies = path.with_extension(format!("before-{last}-{}", Uuid::now_v7()));
+    let mut conn = Connection::open(path)?;
+    conn.pragma_update(None, "foreign_keys", false)?;
+    conn.execute("VACUUM INTO ?1", [copies.to_string_lossy()])?;
+    conn.execute("ATTACH ?1 AS newer", [copies.to_string_lossy()])?;
+    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let read = |sql: &str| -> Result<Vec<String>, rusqlite::Error> {
+        tx.prepare(sql)?.query_map([], |row| row.get(0))?.collect()
+    };
+    for drop in read(
+        "SELECT 'DROP ' || type || ' main.' || name FROM main.sqlite_schema
+         WHERE type IN ('view', 'trigger', 'table') AND name NOT LIKE 'sqlite_%'
+         ORDER BY type = 'table', type = 'view'",
+    )? {
+        tx.execute_batch(&drop)?;
+    }
+    apply_after(&tx, 0, migrations, Uuid::nil())?;
+    let triggers = read("SELECT sql FROM main.sqlite_schema WHERE type = 'trigger'")?;
+    for drop in
+        read("SELECT 'DROP TRIGGER main.' || name FROM main.sqlite_schema WHERE type = 'trigger'")?
+    {
+        tx.execute_batch(&drop)?;
+    }
+    for copy in read(
+        "SELECT 'INSERT OR REPLACE INTO main.' || name || ' (' || columns || ') SELECT ' || columns || ' FROM newer.' || name
+         FROM (
+           SELECT older.name, (
+             SELECT group_concat(name, ', ') FROM pragma_table_info(older.name, 'main')
+             WHERE name IN (SELECT name FROM pragma_table_info(older.name, 'newer'))
+           ) AS columns
+           FROM main.sqlite_schema AS older
+           JOIN newer.sqlite_schema AS kept ON kept.type = 'table' AND kept.name = older.name
+           WHERE older.type = 'table' AND older.name NOT LIKE 'sqlite_%'
+         )",
+    )? {
+        tx.execute_batch(&copy)?;
+    }
+    for trigger in triggers {
+        tx.execute_batch(&trigger)?;
     }
     tx.commit()?;
     Ok(())
@@ -912,7 +967,7 @@ fn open_once(path: &Path, id_if_new: Uuid) -> Result<(Connection, Uuid, bool), E
     conn.busy_handler(Some(os::retry_while_busy))?;
     conn.pragma_update_and_check(None, "journal_mode", "WAL", |row| row.get::<_, String>(0))?;
     conn.pragma_update(None, "foreign_keys", true)?;
-    let (id, migrated) = migrate(&mut conn, id_if_new)?;
+    let (id, migrated) = migrate(&mut conn, id_if_new, MIGRATIONS)?;
     conn.execute_batch(RUNNING_BUILD)?;
     Ok((conn, id, migrated))
 }
@@ -939,33 +994,253 @@ END;
 PRAGMA user_version = 38;
 ";
 
-const AFTER_VERSION_1: [&str; 37] = [
-    VERSION_2, VERSION_3, VERSION_4, VERSION_5, VERSION_6, VERSION_7, VERSION_8, VERSION_9,
-    VERSION_10, VERSION_11, VERSION_12, VERSION_13, VERSION_14, VERSION_15, VERSION_16, VERSION_17,
-    VERSION_18, VERSION_19, VERSION_20, VERSION_21, VERSION_22, VERSION_23, VERSION_24, VERSION_25,
-    VERSION_26, VERSION_27, VERSION_28, VERSION_29, VERSION_30, VERSION_31, VERSION_32, VERSION_33,
-    VERSION_34, VERSION_35, VERSION_36, VERSION_37, VERSION_38,
+type Step = fn(&Transaction<'_>, Uuid) -> Result<(), Error>;
+
+#[derive(Clone, Copy)]
+struct Migration {
+    name: &'static str,
+    sql: &'static str,
+    then: Option<Step>,
+}
+
+const MIGRATIONS: &[Migration] = &[
+    Migration {
+        name: "first_tables",
+        sql: VERSION_1,
+        then: Some(keep_the_store_id),
+    },
+    Migration {
+        name: "candidate",
+        sql: VERSION_2,
+        then: None,
+    },
+    Migration {
+        name: "effect_ends_once",
+        sql: VERSION_3,
+        then: None,
+    },
+    Migration {
+        name: "gates_and_needs",
+        sql: VERSION_4,
+        then: None,
+    },
+    Migration {
+        name: "where_a_unit_starts",
+        sql: VERSION_5,
+        then: None,
+    },
+    Migration {
+        name: "payload_key_priority_and_labels",
+        sql: VERSION_6,
+        then: None,
+    },
+    Migration {
+        name: "questions_replace_gates",
+        sql: VERSION_7,
+        then: None,
+    },
+    Migration {
+        name: "schedule",
+        sql: VERSION_8,
+        then: None,
+    },
+    Migration {
+        name: "runs",
+        sql: VERSION_9,
+        then: None,
+    },
+    Migration {
+        name: "check_run_view",
+        sql: VERSION_10,
+        then: None,
+    },
+    Migration {
+        name: "candidate_broken_base",
+        sql: VERSION_11,
+        then: None,
+    },
+    Migration {
+        name: "tasks_become_units",
+        sql: VERSION_12,
+        then: Some(give_the_unit_kind_its_new_default),
+    },
+    Migration {
+        name: "child_view",
+        sql: VERSION_13,
+        then: None,
+    },
+    Migration {
+        name: "needs_on_probes_and_times",
+        sql: VERSION_14,
+        then: None,
+    },
+    Migration {
+        name: "asked",
+        sql: VERSION_15,
+        then: None,
+    },
+    Migration {
+        name: "submission_job",
+        sql: VERSION_16,
+        then: None,
+    },
+    Migration {
+        name: "run_lane_kinds",
+        sql: VERSION_17,
+        then: None,
+    },
+    Migration {
+        name: "fence",
+        sql: VERSION_18,
+        then: None,
+    },
+    Migration {
+        name: "branch_names",
+        sql: VERSION_19,
+        then: Some(give_the_store_its_branch_tag),
+    },
+    Migration {
+        name: "submission_acted_on",
+        sql: VERSION_20,
+        then: None,
+    },
+    Migration {
+        name: "fence_claim_kept_once_it_has_a_pull_request",
+        sql: VERSION_21,
+        then: None,
+    },
+    Migration {
+        name: "lane_wait",
+        sql: VERSION_22,
+        then: None,
+    },
+    Migration {
+        name: "check_run_key_and_reuse",
+        sql: VERSION_23,
+        then: None,
+    },
+    Migration {
+        name: "step_build",
+        sql: VERSION_24,
+        then: None,
+    },
+    Migration {
+        name: "candidate_scope",
+        sql: VERSION_25,
+        then: None,
+    },
+    Migration {
+        name: "branch_turns_and_scope_seats",
+        sql: VERSION_26,
+        then: None,
+    },
+    Migration {
+        name: "run_build",
+        sql: VERSION_27,
+        then: None,
+    },
+    Migration {
+        name: "build_entry",
+        sql: VERSION_28,
+        then: None,
+    },
+    Migration {
+        name: "lane_wait_for_a_build",
+        sql: VERSION_29,
+        then: None,
+    },
+    Migration {
+        name: "job_memory",
+        sql: VERSION_30,
+        then: None,
+    },
+    Migration {
+        name: "probe_why",
+        sql: VERSION_31,
+        then: None,
+    },
+    Migration {
+        name: "build_entry_writer_and_inputs",
+        sql: VERSION_32,
+        then: None,
+    },
+    Migration {
+        name: "cache_entry",
+        sql: VERSION_33,
+        then: None,
+    },
+    Migration {
+        name: "session_check_tree",
+        sql: VERSION_34,
+        then: None,
+    },
+    Migration {
+        name: "draft_close",
+        sql: VERSION_35,
+        then: None,
+    },
+    Migration {
+        name: "effect_session_start",
+        sql: VERSION_36,
+        then: None,
+    },
+    Migration {
+        name: "run_build_schema",
+        sql: VERSION_37,
+        then: None,
+    },
+    Migration {
+        name: "branch_renamed_until_claimed",
+        sql: VERSION_38,
+        then: None,
+    },
 ];
 
-fn apply_from(tx: &rusqlite::Transaction<'_>, first: i64) -> Result<(), Error> {
-    for (version, sql) in (2..).zip(AFTER_VERSION_1) {
-        if version >= first {
-            tx.execute_batch(sql)?;
-            if version == 12 {
-                give_the_unit_kind_its_new_default(tx)?;
-            }
-            if version == 19 {
-                tx.execute(
-                    "INSERT INTO meta (key, value) VALUES (?1, lower(hex(randomblob(?2))))",
-                    params![BRANCH_TAG_KEY, BRANCH_TAG_BYTES],
-                )?;
-            }
+const fn version_after(migrations: &[Migration]) -> i64 {
+    migrations.len() as i64
+}
+
+impl Migration {
+    fn apply(&self, tx: &Transaction<'_>, id_if_new: Uuid) -> Result<(), Error> {
+        tx.execute_batch(self.sql)?;
+        self.then.map_or(Ok(()), |step| step(tx, id_if_new))
+    }
+}
+
+fn apply_after(
+    tx: &Transaction<'_>,
+    found: i64,
+    migrations: &[Migration],
+    id_if_new: Uuid,
+) -> Result<Vec<&'static str>, Error> {
+    let mut applied = Vec::new();
+    for (version, migration) in (1..).zip(migrations) {
+        if version > found {
+            migration.apply(tx, id_if_new)?;
+            tx.pragma_update(None, "user_version", version)?;
+            applied.push(migration.name);
         }
     }
+    Ok(applied)
+}
+
+fn keep_the_store_id(tx: &Transaction<'_>, id_if_new: Uuid) -> Result<(), Error> {
+    tx.execute(
+        "INSERT INTO meta (key, value) VALUES (?1, ?2)",
+        params![STORE_ID_KEY, id_if_new.to_string()],
+    )?;
     Ok(())
 }
 
-fn give_the_unit_kind_its_new_default(tx: &rusqlite::Transaction<'_>) -> Result<(), Error> {
+fn give_the_store_its_branch_tag(tx: &Transaction<'_>, _: Uuid) -> Result<(), Error> {
+    tx.execute(
+        "INSERT INTO meta (key, value) VALUES (?1, lower(hex(randomblob(?2))))",
+        params![BRANCH_TAG_KEY, BRANCH_TAG_BYTES],
+    )?;
+    Ok(())
+}
+
+fn give_the_unit_kind_its_new_default(tx: &Transaction<'_>, _: Uuid) -> Result<(), Error> {
     let schema_version: i64 = tx.pragma_query_value(None, "schema_version", |row| row.get(0))?;
     tx.pragma_update(None, "writable_schema", true)?;
     tx.execute(
@@ -977,43 +1252,42 @@ fn give_the_unit_kind_its_new_default(tx: &rusqlite::Transaction<'_>) -> Result<
     Ok(())
 }
 
-fn migrate(conn: &mut Connection, id_if_new: Uuid) -> Result<(Uuid, bool), Error> {
+fn migrate(
+    conn: &mut Connection,
+    id_if_new: Uuid,
+    migrations: &[Migration],
+) -> Result<(Uuid, bool), Error> {
+    let supported = version_after(migrations);
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
     let found: i64 = tx.pragma_query_value(None, "user_version", |row| row.get(0))?;
-    match found {
-        0 => {
-            tx.execute_batch(VERSION_1)?;
-            tx.execute(
-                "INSERT INTO meta (key, value) VALUES (?1, ?2)",
-                params![STORE_ID_KEY, id_if_new.to_string()],
-            )?;
-            apply_from(&tx, 2)?;
-        }
-        found @ 1..VERSION => apply_from(&tx, found + 1)?,
-        VERSION => {}
-        found if found > VERSION => {
-            let recorded = tx
-                .query_row(
-                    "SELECT value FROM meta WHERE key = ?1",
-                    [SCHEMA_REV_KEY],
-                    |row| row.get::<_, String>(0),
-                )
-                .unwrap_or_default();
-            let revision = recorded
-                .strip_prefix(&format!("{found}:"))
-                .unwrap_or_default();
-            return Err(Error::SchemaTooNew {
-                found,
-                supported: VERSION,
-                install: crate::install_wf(revision),
-            });
-        }
-        found => return Err(Error::SchemaUnknown { found }),
+    if found < 0 {
+        return Err(Error::SchemaUnknown { found });
     }
-    if found != VERSION {
+    if found > supported {
+        let recorded = tx
+            .query_row(
+                "SELECT value FROM meta WHERE key = ?1",
+                [SCHEMA_REV_KEY],
+                |row| row.get::<_, String>(0),
+            )
+            .unwrap_or_default();
+        let revision = recorded
+            .strip_prefix(&format!("{found}:"))
+            .unwrap_or_default();
+        return Err(Error::SchemaTooNew {
+            found,
+            supported,
+            install: crate::install_wf(revision),
+        });
+    }
+    let applied = apply_after(&tx, found, migrations, id_if_new)?;
+    if !applied.is_empty() {
         tx.execute(
             "INSERT OR REPLACE INTO meta (key, value) VALUES (?1, ?2)",
-            params![SCHEMA_REV_KEY, format!("{VERSION}:{}", crate::WFACTORY_REV)],
+            params![
+                SCHEMA_REV_KEY,
+                format!("{supported}:{}", crate::WFACTORY_REV)
+            ],
         )?;
     }
     let stored: Option<String> = tx
@@ -1033,9 +1307,9 @@ fn migrate(conn: &mut Connection, id_if_new: Uuid) -> Result<(Uuid, bool), Error
         })?,
     };
     tx.commit()?;
-    let migrated = (1..VERSION).contains(&found);
+    let migrated = found > 0 && !applied.is_empty();
     if migrated {
-        tracing::info!(name: "store.migrated", from = found, to = VERSION, revision = crate::WFACTORY_REV, "store.migrated");
+        tracing::info!(name: "store.migrated", from = found, to = supported, applied = applied.join(", "), revision = crate::WFACTORY_REV, "store.migrated");
     }
     Ok((id, migrated))
 }
@@ -1046,25 +1320,259 @@ mod tests {
     use uuid::Uuid;
 
     use super::{
-        STORE_ID_KEY, VERSION, VERSION_1, VERSION_2, VERSION_3, VERSION_4, VERSION_5, VERSION_6,
-        VERSION_7, VERSION_8, VERSION_9, VERSION_10, VERSION_11, VERSION_12, VERSION_13,
+        MIGRATIONS, Migration, VERSION, create_as_of, migrate, rewrite_as_of, version_after,
     };
+
+    const LANDED_WITH_A_NUMBER: usize = 38;
 
     fn open(path: &std::path::Path, id: Uuid) -> Result<(Connection, Uuid), crate::Error> {
         super::open(path, id).map(|(conn, id, _)| (conn, id))
+    }
+
+    fn file_as_of(path: &std::path::Path, last: &str) -> Connection {
+        create_as_of(path, Uuid::from_u128(7), last).unwrap();
+        Connection::open(path).unwrap()
+    }
+
+    fn user_version(conn: &Connection) -> i64 {
+        conn.pragma_query_value(None, "user_version", |row| row.get(0))
+            .unwrap()
+    }
+
+    fn schema(conn: &Connection) -> Vec<(String, String, String, Option<String>)> {
+        conn.prepare("SELECT type, name, tbl_name, sql FROM sqlite_schema ORDER BY type, name")
+            .unwrap()
+            .query_map([], |row| {
+                Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
+            })
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap()
+    }
+
+    fn misnumbered(migrations: &[Migration]) -> Vec<String> {
+        const NOT_SET: i64 = -1;
+        let mut conn = Connection::open_in_memory().unwrap();
+        let tx = conn.transaction().unwrap();
+        let mut found = Vec::new();
+        for (version, migration) in (1..).zip(migrations) {
+            tx.pragma_update(None, "user_version", NOT_SET).unwrap();
+            migration.apply(&tx, Uuid::nil()).unwrap();
+            let set = user_version(&tx);
+            let name = migration.name;
+            if version > LANDED_WITH_A_NUMBER as i64 {
+                if set != NOT_SET {
+                    found.push(format!("the migration {name} sets user_version to {set}: take that out of its entry. The runner numbers an entry by its place in MIGRATIONS, and another branch's entry may land before it"));
+                }
+            } else if set != version {
+                found.push(format!("the migration {name} is at place {version} of MIGRATIONS and sets user_version to {set}: the first {LANDED_WITH_A_NUMBER} entries keep their SQL and places, so add a new entry at the end of the list"));
+            }
+        }
+        found
+    }
+
+    fn landed_and(added: &[Migration]) -> Vec<Migration> {
+        [&MIGRATIONS[..LANDED_WITH_A_NUMBER], added].concat()
+    }
+
+    const GADGET: Migration = Migration {
+        name: "gadget",
+        sql: "CREATE TABLE gadget (id INTEGER PRIMARY KEY) STRICT;",
+        then: None,
+    };
+
+    const GADGET_SIZE: Migration = Migration {
+        name: "gadget_size",
+        sql: "ALTER TABLE gadget ADD COLUMN size INTEGER;",
+        then: None,
+    };
+
+    #[test]
+    fn only_the_landed_migrations_set_their_own_number() {
+        assert_eq!(misnumbered(MIGRATIONS), Vec::<String>::new());
+    }
+
+    #[test]
+    fn a_new_migration_that_sets_user_version_is_refused_with_the_fix() {
+        let numbered = Migration {
+            sql: "CREATE TABLE gadget (id INTEGER PRIMARY KEY) STRICT; pragma USER_VERSION=39;",
+            ..GADGET
+        };
+        let numbered_in_rust = Migration {
+            then: Some(|tx, _| Ok(tx.pragma_update(None, "user_version", 40)?)),
+            ..GADGET_SIZE
+        };
+        let found = misnumbered(&landed_and(&[numbered, numbered_in_rust]));
+        assert_eq!(found.len(), 2, "{found:?}");
+        assert!(
+            found[0].starts_with(
+                "the migration gadget sets user_version to 39: take that out of its entry"
+            ),
+            "{found:?}"
+        );
+        assert!(
+            found[1].starts_with("the migration gadget_size sets user_version to 40"),
+            "{found:?}"
+        );
+        assert!(misnumbered(&landed_and(&[GADGET, GADGET_SIZE])).is_empty());
+    }
+
+    #[test]
+    fn a_migration_put_among_the_landed_ones_is_refused_with_the_fix() {
+        let mut migrations = MIGRATIONS[..LANDED_WITH_A_NUMBER].to_vec();
+        migrations.insert(37, GADGET);
+        let found = misnumbered(&migrations);
+        assert_eq!(found.len(), 2, "{found:?}");
+        assert!(
+            found[0].contains("add a new entry at the end of the list"),
+            "{found:?}"
+        );
+    }
+
+    #[test]
+    fn every_migration_has_a_name_of_its_own() {
+        let names: std::collections::BTreeSet<&str> =
+            MIGRATIONS.iter().map(|migration| migration.name).collect();
+        assert_eq!(
+            names.len(),
+            MIGRATIONS.len(),
+            "two entries of MIGRATIONS share a name: tests build an older file by it, so rename the newer one"
+        );
+    }
+
+    #[test]
+    fn a_file_as_of_any_landed_migration_gets_the_schema_of_a_new_file_and_keeps_its_rows() {
+        let dir = tempfile::tempdir().unwrap();
+        let (new, _) = open(&dir.path().join("new.db"), Uuid::from_u128(8)).unwrap();
+        let expected = schema(&new);
+        for (version, migration) in (1..).zip(&MIGRATIONS[..LANDED_WITH_A_NUMBER]) {
+            let last = migration.name;
+            let path = dir.path().join(format!("{last}.db"));
+            let old = file_as_of(&path, last);
+            assert_eq!(user_version(&old), version, "{last}");
+            let unit = if version < 12 { "task" } else { "unit" };
+            old.execute_batch(&format!(
+                "INSERT INTO {unit} (title, state, created_at) VALUES ('kept', 'queued', 3);
+                 INSERT INTO effect ({unit}, attempt, seq, kind, input, started_at) VALUES (1, 1, 0, 'session', '[4]', 0);
+                 INSERT INTO submission (effect, outcome, report, at) VALUES (1, 'done', 'reported', 0);
+                 INSERT INTO job (name, state, spec, launched_at) VALUES ('job-1', 'running', '{{}}', 0);
+                 INSERT INTO transition (machine, subject, at, from_state, event, to_state, actor) VALUES ('{unit}', 1, 0, 'queued', 'claim', 'claimed', 'lane');"
+            ))
+            .unwrap();
+            drop(old);
+            let (conn, id) = open(&path, Uuid::from_u128(8)).unwrap();
+            assert_eq!(id, Uuid::from_u128(7), "{last}");
+            assert_eq!(user_version(&conn), VERSION, "{last}");
+            assert_eq!(schema(&conn), expected, "{last}");
+            let kept: Vec<String> = conn
+                .prepare(
+                    "SELECT title || ' ' || kind || ' ' || created_at FROM unit
+                     UNION ALL SELECT unit || ' ' || kind || ' ' || input FROM effect
+                     UNION ALL SELECT effect || ' ' || outcome || ' ' || report FROM submission
+                     UNION ALL SELECT name || ' ' || state FROM job
+                     UNION ALL SELECT machine || ' ' || subject || ' ' || to_state FROM transition",
+                )
+                .unwrap()
+                .query_map([], |row| row.get(0))
+                .unwrap()
+                .collect::<Result<_, _>>()
+                .unwrap();
+            assert_eq!(
+                kept,
+                [
+                    "kept unit 3",
+                    "1 session [4]",
+                    "1 done reported",
+                    "job-1 running",
+                    "unit 1 claimed"
+                ],
+                "{last}"
+            );
+        }
+    }
+
+    #[test]
+    fn an_entry_added_to_the_list_is_the_next_version_and_two_apply_in_list_order() {
+        let dir = tempfile::tempdir().unwrap();
+        let one = landed_and(&[GADGET]);
+        let two = landed_and(&[GADGET, GADGET_SIZE]);
+        assert_eq!((version_after(&one), version_after(&two)), (39, 40));
+        let id = Uuid::from_u128(8);
+        let columns = |conn: &Connection| -> Option<String> {
+            conn.query_row(
+                "SELECT group_concat(name) FROM pragma_table_info('gadget')",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap()
+        };
+        let landed = "branch_renamed_until_claimed";
+        let mut conn = file_as_of(&dir.path().join("one.db"), landed);
+        assert_eq!((user_version(&conn), columns(&conn)), (38, None));
+        assert!(migrate(&mut conn, id, &one).unwrap().1);
+        assert_eq!(
+            (user_version(&conn), columns(&conn).as_deref()),
+            (39, Some("id"))
+        );
+        assert!(migrate(&mut conn, id, &two).unwrap().1);
+        assert_eq!(
+            (user_version(&conn), columns(&conn).as_deref()),
+            (40, Some("id,size"))
+        );
+        assert!(!migrate(&mut conn, id, &two).unwrap().1);
+        let mut conn = file_as_of(&dir.path().join("two.db"), landed);
+        assert!(migrate(&mut conn, id, &two).unwrap().1);
+        assert_eq!(
+            (user_version(&conn), columns(&conn).as_deref()),
+            (40, Some("id,size"))
+        );
+    }
+
+    #[test]
+    fn a_file_rewritten_as_of_an_older_migration_has_its_schema_and_keeps_the_rows_it_can_hold() {
+        let (dir, conn) = fresh();
+        conn.execute_batch(
+            "INSERT INTO effect (unit, attempt, seq, kind, input, started_at) VALUES (1, 1, 0, 'session', '{}', 0);
+             UPDATE effect SET result = '1', ended_at = 2, session_start = '{}';",
+        )
+        .unwrap();
+        drop(conn);
+        let path = dir.path().join("state.db");
+        rewrite_as_of(&path, "step_build").unwrap();
+        let rewritten = Connection::open(&path).unwrap();
+        let older = file_as_of(&dir.path().join("older.db"), "step_build");
+        let without_sqlites_own = |conn: &Connection| {
+            let mut found = schema(conn);
+            found.retain(|(_, name, _, _)| name != "sqlite_sequence");
+            found
+        };
+        assert_eq!(user_version(&rewritten), 24);
+        assert_eq!(without_sqlites_own(&rewritten), schema(&older));
+        drop(rewritten);
+        let (conn, id) = open(&path, Uuid::from_u128(9)).unwrap();
+        assert_eq!(id, Uuid::from_u128(8));
+        let kept: (i64, String, Option<String>) = conn
+            .query_row(
+                "SELECT (SELECT count(*) FROM unit), result, session_start FROM effect",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            )
+            .unwrap();
+        assert_eq!(kept, (2, String::from("1"), None));
+        let unknown = create_as_of(&dir.path().join("x.db"), id, "no_such").unwrap_err();
+        assert!(
+            unknown
+                .to_string()
+                .contains("no_such: name an entry of MIGRATIONS"),
+            "{unknown}"
+        );
     }
 
     #[test]
     fn a_file_at_version_1_gains_the_candidate_table_and_keeps_its_units() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("state.db");
-        let old = Connection::open(&path).unwrap();
-        old.execute_batch(VERSION_1).unwrap();
-        old.execute(
-            "INSERT INTO meta (key, value) VALUES (?1, ?2)",
-            params![STORE_ID_KEY, Uuid::from_u128(7).to_string()],
-        )
-        .unwrap();
+        let old = file_as_of(&path, "first_tables");
         old.execute(
             "INSERT INTO task (title, state, attempt, holder, lease_until, created_at) VALUES ('held', 'claimed', 2, 'lane', 9, 0)",
             [],
@@ -1114,14 +1622,7 @@ mod tests {
     fn a_file_at_version_2_gains_the_rule_that_a_step_ends_once() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("state.db");
-        let old = Connection::open(&path).unwrap();
-        old.execute_batch(VERSION_1).unwrap();
-        old.execute_batch(VERSION_2).unwrap();
-        old.execute(
-            "INSERT INTO meta (key, value) VALUES (?1, ?2)",
-            params![STORE_ID_KEY, Uuid::from_u128(7).to_string()],
-        )
-        .unwrap();
+        let old = file_as_of(&path, "candidate");
         old.execute(
             "INSERT INTO task (title, state, created_at) VALUES ('t', 'queued', 0)",
             [],
@@ -1333,15 +1834,7 @@ mod tests {
     fn a_file_at_version_3_gains_needs_and_questions_and_keeps_its_units() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("state.db");
-        let old = Connection::open(&path).unwrap();
-        old.execute_batch(VERSION_1).unwrap();
-        old.execute_batch(VERSION_2).unwrap();
-        old.execute_batch(VERSION_3).unwrap();
-        old.execute(
-            "INSERT INTO meta (key, value) VALUES (?1, ?2)",
-            params![STORE_ID_KEY, Uuid::from_u128(7).to_string()],
-        )
-        .unwrap();
+        let old = file_as_of(&path, "effect_ends_once");
         old.execute(
             "INSERT INTO task (title, state, created_at) VALUES ('kept', 'queued', 0)",
             [],
@@ -1371,15 +1864,7 @@ mod tests {
     fn a_file_at_version_4_gains_where_a_unit_starts_and_its_units_start_from_nothing_given() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("state.db");
-        let old = Connection::open(&path).unwrap();
-        for version in [VERSION_1, VERSION_2, VERSION_3, VERSION_4] {
-            old.execute_batch(version).unwrap();
-        }
-        old.execute(
-            "INSERT INTO meta (key, value) VALUES (?1, ?2)",
-            params![STORE_ID_KEY, Uuid::from_u128(7).to_string()],
-        )
-        .unwrap();
+        let old = file_as_of(&path, "gates_and_needs");
         old.execute(
             "INSERT INTO task (title, state, created_at) VALUES ('kept', 'queued', 0)",
             [],
@@ -1431,15 +1916,7 @@ mod tests {
     fn a_file_at_version_5_gains_payload_key_labels_and_priority_with_defaults() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("state.db");
-        let old = Connection::open(&path).unwrap();
-        for version in [VERSION_1, VERSION_2, VERSION_3, VERSION_4, VERSION_5] {
-            old.execute_batch(version).unwrap();
-        }
-        old.execute(
-            "INSERT INTO meta (key, value) VALUES (?1, ?2)",
-            params![STORE_ID_KEY, Uuid::from_u128(7).to_string()],
-        )
-        .unwrap();
+        let old = file_as_of(&path, "where_a_unit_starts");
         old.execute(
             "INSERT INTO task (title, state, created_at) VALUES ('kept', 'queued', 0)",
             [],
@@ -1510,17 +1987,7 @@ mod tests {
     fn a_file_at_version_6_moves_its_gates_into_questions_with_their_needs_intact() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("state.db");
-        let old = Connection::open(&path).unwrap();
-        for version in [
-            VERSION_1, VERSION_2, VERSION_3, VERSION_4, VERSION_5, VERSION_6,
-        ] {
-            old.execute_batch(version).unwrap();
-        }
-        old.execute(
-            "INSERT INTO meta (key, value) VALUES (?1, ?2)",
-            params![STORE_ID_KEY, Uuid::from_u128(7).to_string()],
-        )
-        .unwrap();
+        let old = file_as_of(&path, "payload_key_priority_and_labels");
         old.execute_batch(
             "INSERT INTO task (title, state, created_at) VALUES ('first', 'queued', 0), ('second', 'queued', 0), ('third', 'queued', 0);
              INSERT INTO gate (name, title, created_at) VALUES ('api-review', 'The API is reviewed', 10), ('go', 'Go ahead', 20), ('2026', 'The year is planned', 25), ('-x', 'Dashed', 26);
@@ -1632,17 +2099,7 @@ mod tests {
     fn a_file_at_version_7_gains_the_schedule_table_and_keeps_its_units() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("state.db");
-        let old = Connection::open(&path).unwrap();
-        for version in [
-            VERSION_1, VERSION_2, VERSION_3, VERSION_4, VERSION_5, VERSION_6, VERSION_7,
-        ] {
-            old.execute_batch(version).unwrap();
-        }
-        old.execute(
-            "INSERT INTO meta (key, value) VALUES (?1, ?2)",
-            params![STORE_ID_KEY, Uuid::from_u128(7).to_string()],
-        )
-        .unwrap();
+        let old = file_as_of(&path, "questions_replace_gates");
         old.execute(
             "INSERT INTO task (title, state, created_at) VALUES ('kept', 'queued', 0)",
             [],
@@ -1695,17 +2152,7 @@ mod tests {
     fn a_file_at_version_8_gains_the_run_tables_and_keeps_its_units() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("state.db");
-        let old = Connection::open(&path).unwrap();
-        for version in [
-            VERSION_1, VERSION_2, VERSION_3, VERSION_4, VERSION_5, VERSION_6, VERSION_7, VERSION_8,
-        ] {
-            old.execute_batch(version).unwrap();
-        }
-        old.execute(
-            "INSERT INTO meta (key, value) VALUES (?1, ?2)",
-            params![STORE_ID_KEY, Uuid::from_u128(7).to_string()],
-        )
-        .unwrap();
+        let old = file_as_of(&path, "schedule");
         old.execute(
             "INSERT INTO task (title, state, created_at) VALUES ('kept', 'queued', 0)",
             [],
@@ -1768,18 +2215,7 @@ mod tests {
     fn a_file_at_version_9_gains_the_check_run_view_over_its_check_steps() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("state.db");
-        let old = Connection::open(&path).unwrap();
-        for version in [
-            VERSION_1, VERSION_2, VERSION_3, VERSION_4, VERSION_5, VERSION_6, VERSION_7, VERSION_8,
-            VERSION_9,
-        ] {
-            old.execute_batch(version).unwrap();
-        }
-        old.execute(
-            "INSERT INTO meta (key, value) VALUES (?1, ?2)",
-            params![STORE_ID_KEY, Uuid::from_u128(7).to_string()],
-        )
-        .unwrap();
+        let old = file_as_of(&path, "runs");
         old.execute(
             "INSERT INTO task (title, state, created_at) VALUES ('kept', 'queued', 0)",
             [],
@@ -1864,18 +2300,7 @@ mod tests {
     fn a_file_at_version_10_gains_an_empty_broken_base_on_each_candidate() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("state.db");
-        let old = Connection::open(&path).unwrap();
-        for version in [
-            VERSION_1, VERSION_2, VERSION_3, VERSION_4, VERSION_5, VERSION_6, VERSION_7, VERSION_8,
-            VERSION_9, VERSION_10,
-        ] {
-            old.execute_batch(version).unwrap();
-        }
-        old.execute(
-            "INSERT INTO meta (key, value) VALUES (?1, ?2)",
-            params![STORE_ID_KEY, Uuid::from_u128(7).to_string()],
-        )
-        .unwrap();
+        let old = file_as_of(&path, "check_run_view");
         old.execute(
             "INSERT INTO task (title, state, created_at) VALUES ('kept', 'queued', 0)",
             [],
@@ -1905,18 +2330,7 @@ mod tests {
     fn a_file_at_version_11_calls_its_tasks_units_and_keeps_every_row_and_rule() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("state.db");
-        let old = Connection::open(&path).unwrap();
-        for version in [
-            VERSION_1, VERSION_2, VERSION_3, VERSION_4, VERSION_5, VERSION_6, VERSION_7, VERSION_8,
-            VERSION_9, VERSION_10, VERSION_11,
-        ] {
-            old.execute_batch(version).unwrap();
-        }
-        old.execute(
-            "INSERT INTO meta (key, value) VALUES (?1, ?2)",
-            params![STORE_ID_KEY, Uuid::from_u128(7).to_string()],
-        )
-        .unwrap();
+        let old = file_as_of(&path, "candidate_broken_base");
         old.execute_batch(
             "INSERT INTO task (title, kind, state, created_at, key) VALUES ('first', 'task', 'queued', 0, 'k1'), ('second', 'review', 'queued', 0, NULL);
              INSERT INTO question (title, asked_by_task, asked_by_attempt, created_at) VALUES ('which?', 1, 1, 0);
@@ -2002,18 +2416,7 @@ mod tests {
     fn a_file_at_version_12_reads_which_unit_filed_which_from_its_step_rows() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("state.db");
-        let old = Connection::open(&path).unwrap();
-        for version in [
-            VERSION_1, VERSION_2, VERSION_3, VERSION_4, VERSION_5, VERSION_6, VERSION_7, VERSION_8,
-            VERSION_9, VERSION_10, VERSION_11, VERSION_12,
-        ] {
-            old.execute_batch(version).unwrap();
-        }
-        old.execute(
-            "INSERT INTO meta (key, value) VALUES (?1, ?2)",
-            params![STORE_ID_KEY, Uuid::from_u128(7).to_string()],
-        )
-        .unwrap();
+        let old = file_as_of(&path, "tasks_become_units");
         old.execute_batch(
             "INSERT INTO unit (title, state, created_at) VALUES ('whole', 'queued', 0), ('part', 'queued', 0);
              INSERT INTO effect (unit, attempt, seq, kind, input, started_at) VALUES
@@ -2046,18 +2449,7 @@ mod tests {
     fn a_file_at_version_13_keeps_its_needs_and_gains_needs_on_probes_and_times() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("state.db");
-        let old = Connection::open(&path).unwrap();
-        for version in [
-            VERSION_1, VERSION_2, VERSION_3, VERSION_4, VERSION_5, VERSION_6, VERSION_7, VERSION_8,
-            VERSION_9, VERSION_10, VERSION_11, VERSION_12, VERSION_13,
-        ] {
-            old.execute_batch(version).unwrap();
-        }
-        old.execute(
-            "INSERT INTO meta (key, value) VALUES (?1, ?2)",
-            params![STORE_ID_KEY, Uuid::from_u128(7).to_string()],
-        )
-        .unwrap();
+        let old = file_as_of(&path, "child_view");
         old.execute_batch(
             "INSERT INTO unit (title, state, created_at) VALUES ('first', 'queued', 0), ('second', 'queued', 0);
              INSERT INTO question (title, created_at) VALUES ('which?', 0);
@@ -2114,16 +2506,7 @@ mod tests {
     fn a_file_at_version_18_names_its_units_branches_as_before_and_gains_a_branch_tag() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("state.db");
-        let old = Connection::open(&path).unwrap();
-        old.execute_batch(VERSION_1).unwrap();
-        for version in &super::AFTER_VERSION_1[..17] {
-            old.execute_batch(version).unwrap();
-        }
-        old.execute(
-            "INSERT INTO meta (key, value) VALUES (?1, ?2)",
-            params![STORE_ID_KEY, Uuid::from_u128(7).to_string()],
-        )
-        .unwrap();
+        let old = file_as_of(&path, "fence");
         old.execute_batch(
             "INSERT INTO unit (title, state, created_at) VALUES ('first', 'queued', 0);
              INSERT INTO unit (title, state, created_at, key) VALUES ('keyed', 'queued', 0, 'github:o/r#4');",
@@ -2159,16 +2542,7 @@ mod tests {
     fn a_file_at_version_22_shows_the_key_and_the_reused_step_of_each_check_run() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("state.db");
-        let old = Connection::open(&path).unwrap();
-        old.execute_batch(VERSION_1).unwrap();
-        for version in &super::AFTER_VERSION_1[..21] {
-            old.execute_batch(version).unwrap();
-        }
-        old.execute(
-            "INSERT INTO meta (key, value) VALUES (?1, ?2)",
-            params![STORE_ID_KEY, Uuid::from_u128(7).to_string()],
-        )
-        .unwrap();
+        let old = file_as_of(&path, "lane_wait");
         old.execute_batch(
             "INSERT INTO unit (title, state, created_at) VALUES ('first', 'queued', 0), ('second', 'queued', 0);
              INSERT INTO effect (unit, attempt, seq, kind, input, started_at) VALUES
@@ -2210,16 +2584,7 @@ mod tests {
     {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("state.db");
-        let old = Connection::open(&path).unwrap();
-        old.execute_batch(VERSION_1).unwrap();
-        for version in &super::AFTER_VERSION_1[..22] {
-            old.execute_batch(version).unwrap();
-        }
-        old.execute(
-            "INSERT INTO meta (key, value) VALUES (?1, ?2)",
-            params![STORE_ID_KEY, Uuid::from_u128(7).to_string()],
-        )
-        .unwrap();
+        let old = file_as_of(&path, "check_run_key_and_reuse");
         old.execute_batch(
             "INSERT INTO unit (title, state, created_at) VALUES ('first', 'queued', 0);
              INSERT INTO effect (unit, attempt, seq, kind, input, started_at) VALUES (1, 1, 0, 'workspace', '{}', 0);",
@@ -2291,16 +2656,7 @@ mod tests {
     fn a_file_at_version_24_keeps_its_candidates_with_no_scope_and_a_scope_once_written_stays() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("state.db");
-        let old = Connection::open(&path).unwrap();
-        old.execute_batch(VERSION_1).unwrap();
-        for version in &super::AFTER_VERSION_1[..23] {
-            old.execute_batch(version).unwrap();
-        }
-        old.execute(
-            "INSERT INTO meta (key, value) VALUES (?1, ?2)",
-            params![STORE_ID_KEY, Uuid::from_u128(7).to_string()],
-        )
-        .unwrap();
+        let old = file_as_of(&path, "step_build");
         old.execute_batch(
             "INSERT INTO unit (title, state, created_at) VALUES ('first', 'queued', 0), ('second', 'queued', 0);
              INSERT INTO candidate (unit, attempt, commit_sha, base, handed_at, checked, checks)
@@ -2343,16 +2699,7 @@ mod tests {
      {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("state.db");
-        let old = Connection::open(&path).unwrap();
-        old.execute_batch(VERSION_1).unwrap();
-        for version in &super::AFTER_VERSION_1[..24] {
-            old.execute_batch(version).unwrap();
-        }
-        old.execute(
-            "INSERT INTO meta (key, value) VALUES (?1, ?2)",
-            params![STORE_ID_KEY, Uuid::from_u128(7).to_string()],
-        )
-        .unwrap();
+        let old = file_as_of(&path, "candidate_scope");
         old.execute_batch(
             "INSERT INTO unit (title, state, created_at) VALUES ('first', 'queued', 0), ('second', 'queued', 0);
              INSERT INTO candidate (unit, attempt, commit_sha, base, handed_at, checked, checks, scope)
@@ -2432,16 +2779,7 @@ mod tests {
     fn a_file_at_version_26_keeps_its_run_with_no_build_and_a_run_names_a_build_with_its_time() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("state.db");
-        let old = Connection::open(&path).unwrap();
-        old.execute_batch(VERSION_1).unwrap();
-        for version in &super::AFTER_VERSION_1[..25] {
-            old.execute_batch(version).unwrap();
-        }
-        old.execute(
-            "INSERT INTO meta (key, value) VALUES (?1, ?2)",
-            params![STORE_ID_KEY, Uuid::from_u128(7).to_string()],
-        )
-        .unwrap();
+        let old = file_as_of(&path, "branch_turns_and_scope_seats");
         old.execute(
             "INSERT INTO run (started_at, upped_at, lanes, grace_ms) VALUES (10, 10, 2, 0)",
             [],
@@ -2490,16 +2828,7 @@ mod tests {
     fn a_file_at_version_30_keeps_its_probes_and_gains_why_one_is_not_met_yet() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("state.db");
-        let old = Connection::open(&path).unwrap();
-        old.execute_batch(VERSION_1).unwrap();
-        for version in &super::AFTER_VERSION_1[..29] {
-            old.execute_batch(version).unwrap();
-        }
-        old.execute(
-            "INSERT INTO meta (key, value) VALUES (?1, ?2)",
-            params![STORE_ID_KEY, Uuid::from_u128(7).to_string()],
-        )
-        .unwrap();
+        let old = file_as_of(&path, "job_memory");
         old.execute_batch(
             "INSERT INTO probe (name, arg, checked_at) VALUES ('pr', '3@abc', 5);
              INSERT INTO probe (name, arg, checked_at, met_at, detail) VALUES ('pr', '4@def', 6, 6, 'merged');",
@@ -2540,16 +2869,7 @@ mod tests {
     {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("state.db");
-        let old = Connection::open(&path).unwrap();
-        old.execute_batch(VERSION_1).unwrap();
-        for version in &super::AFTER_VERSION_1[..27] {
-            old.execute_batch(version).unwrap();
-        }
-        old.execute(
-            "INSERT INTO meta (key, value) VALUES (?1, ?2)",
-            params![STORE_ID_KEY, Uuid::from_u128(7).to_string()],
-        )
-        .unwrap();
+        let old = file_as_of(&path, "build_entry");
         old.execute_batch(
             "INSERT INTO unit (title, state, created_at) VALUES ('first', 'queued', 0);
              INSERT INTO lane_wait (holder, waits_on, unit, attempt, memory, why, started_at)
@@ -2586,16 +2906,7 @@ mod tests {
     fn a_file_at_version_27_gains_one_build_entry_per_key_that_is_absent_until_built() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("state.db");
-        let old = Connection::open(&path).unwrap();
-        old.execute_batch(VERSION_1).unwrap();
-        for version in &super::AFTER_VERSION_1[..26] {
-            old.execute_batch(version).unwrap();
-        }
-        old.execute(
-            "INSERT INTO meta (key, value) VALUES (?1, ?2)",
-            params![STORE_ID_KEY, Uuid::from_u128(7).to_string()],
-        )
-        .unwrap();
+        let old = file_as_of(&path, "run_build");
         old.execute_batch(
             "INSERT INTO unit (title, state, created_at) VALUES ('first', 'queued', 0);
              INSERT INTO effect (unit, attempt, seq, kind, input, started_at) VALUES (1, 1, 0, 'build', '{}', 0);",
@@ -2653,16 +2964,7 @@ mod tests {
     fn a_file_at_version_32_keeps_its_build_entries_as_cache_entries() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("state.db");
-        let old = Connection::open(&path).unwrap();
-        old.execute_batch(VERSION_1).unwrap();
-        for version in &super::AFTER_VERSION_1[..31] {
-            old.execute_batch(version).unwrap();
-        }
-        old.execute(
-            "INSERT INTO meta (key, value) VALUES (?1, ?2)",
-            params![STORE_ID_KEY, Uuid::from_u128(7).to_string()],
-        )
-        .unwrap();
+        let old = file_as_of(&path, "build_entry_writer_and_inputs");
         old.execute(
             "INSERT INTO build_entry (key, state, used_at, writer, name, inputs) VALUES (?1, 'published', 5, '{\"pid\":1}', 'summary', '{\"inputs\":[]}')",
             params!["a".repeat(64)],
@@ -2726,16 +3028,7 @@ mod tests {
      {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("state.db");
-        let old = Connection::open(&path).unwrap();
-        old.execute_batch(VERSION_1).unwrap();
-        for version in &super::AFTER_VERSION_1[..30] {
-            old.execute_batch(version).unwrap();
-        }
-        old.execute(
-            "INSERT INTO meta (key, value) VALUES (?1, ?2)",
-            params![STORE_ID_KEY, Uuid::from_u128(7).to_string()],
-        )
-        .unwrap();
+        let old = file_as_of(&path, "probe_why");
         old.execute_batch(&format!(
             "INSERT INTO unit (title, state, created_at) VALUES ('first', 'queued', 0);
              INSERT INTO effect (unit, attempt, seq, kind, input, started_at) VALUES (1, 1, 0, 'build', '{{}}', 0);
@@ -2797,16 +3090,7 @@ mod tests {
     fn a_file_at_version_36_lets_only_a_queued_unit_never_claimed_take_a_new_branch_name() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("state.db");
-        let old = Connection::open(&path).unwrap();
-        old.execute_batch(VERSION_1).unwrap();
-        for version in &super::AFTER_VERSION_1[..35] {
-            old.execute_batch(version).unwrap();
-        }
-        old.execute(
-            "INSERT INTO meta (key, value) VALUES (?1, ?2)",
-            params![STORE_ID_KEY, Uuid::from_u128(7).to_string()],
-        )
-        .unwrap();
+        let old = file_as_of(&path, "effect_session_start");
         old.execute_batch(
             "INSERT INTO unit (title, state, created_at) VALUES ('never claimed', 'queued', 0);
              INSERT INTO unit (title, state, created_at, attempt) VALUES ('handed back', 'queued', 0, 1);
@@ -2843,16 +3127,7 @@ mod tests {
     fn a_file_at_version_34_keeps_its_fences_without_guessing_which_drafts_to_close() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("state.db");
-        let old = Connection::open(&path).unwrap();
-        old.execute_batch(VERSION_1).unwrap();
-        for version in &super::AFTER_VERSION_1[..33] {
-            old.execute_batch(version).unwrap();
-        }
-        old.execute(
-            "INSERT INTO meta (key, value) VALUES (?1, ?2)",
-            params![STORE_ID_KEY, Uuid::from_u128(7).to_string()],
-        )
-        .unwrap();
+        let old = file_as_of(&path, "session_check_tree");
         old.execute_batch(
             "INSERT INTO unit (title, state, created_at) VALUES ('first', 'dropped', 0);
              INSERT INTO fence (unit, repo, issue, claim, pull_request, url, at)
