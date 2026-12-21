@@ -207,6 +207,7 @@ pub struct CheckState {
 enum Standing {
     Pending,
     Passed,
+    Skipped,
     Failed,
 }
 
@@ -224,7 +225,8 @@ impl CheckState {
             return Standing::Pending;
         }
         match word(&self.conclusion).as_str() {
-            "SUCCESS" | "NEUTRAL" | "SKIPPED" => Standing::Passed,
+            "SUCCESS" => Standing::Passed,
+            "NEUTRAL" | "SKIPPED" => Standing::Skipped,
             "CANCELLED" | "STALE" => Standing::Pending,
             _ => Standing::Failed,
         }
@@ -359,10 +361,10 @@ fn said_of_open(viewed: &Viewed, head: &str, merges: Merges) -> Option<PrSaid> {
             reviews: asked_for_changes,
         });
     }
-    let all_passed = !standings.is_empty()
+    let all_passed = standings.contains(&Standing::Passed)
         && standings
             .iter()
-            .all(|standing| *standing == Standing::Passed);
+            .all(|standing| matches!(standing, Standing::Passed | Standing::Skipped));
     let mergeable = viewed.mergeable.eq_ignore_ascii_case("MERGEABLE");
     (merges == Merges::Factory && all_passed && mergeable).then_some(PrSaid::ChecksPassed)
 }
@@ -447,6 +449,21 @@ fn not_yet(viewed: &Viewed, number: u64, merges: Merges) -> String {
     if viewed.status_check_rollup.is_empty() {
         return format!(
             "no check has reported on pull request #{number}; the factory merges once one passes"
+        );
+    }
+    if viewed
+        .status_check_rollup
+        .iter()
+        .all(|check| check.standing() == Standing::Skipped)
+    {
+        let skipped: Vec<_> = viewed
+            .status_check_rollup
+            .iter()
+            .map(CheckState::named)
+            .collect();
+        return format!(
+            "all checks on pull request #{number} were skipped or neutral: {}; the factory needs at least one passing check",
+            skipped.join(", ")
         );
     }
     let not_passed: Vec<String> = viewed
@@ -1613,6 +1630,51 @@ mod tests {
     #[test]
     fn a_pull_request_no_check_has_reported_on_yet_is_not_merged() {
         assert_eq!(said(&open("abc"), Merges::Factory), None);
+    }
+
+    #[test]
+    fn skipped_and_neutral_checks_cannot_supply_the_pass_for_a_merge() {
+        for conclusion in ["SKIPPED", "NEUTRAL"] {
+            let mut viewed = Viewed {
+                status_check_rollup: vec![run(Some(conclusion))],
+                ..open("abc")
+            };
+            assert_eq!(
+                said(&viewed, Merges::Factory),
+                None,
+                "{conclusion} needs another check to pass"
+            );
+            let why = super::not_yet(&viewed, viewed.number, Merges::Factory);
+            assert!(
+                why.contains("skipped") && why.contains("test"),
+                "name the skipped check in the wait reason: {why}"
+            );
+
+            viewed.status_check_rollup.push(status("SUCCESS"));
+            assert_eq!(
+                said(&viewed, Merges::Factory),
+                Some(PrSaid::ChecksPassed),
+                "{conclusion} must allow a passing check to count"
+            );
+            viewed.status_check_rollup.push(status("PENDING"));
+            assert_eq!(
+                said(&viewed, Merges::Factory),
+                None,
+                "wait for pending checks"
+            );
+        }
+    }
+
+    #[test]
+    fn skipped_checks_leave_only_the_failure_to_fix() {
+        let viewed = Viewed {
+            status_check_rollup: vec![run(Some("SKIPPED")), status("FAILURE")],
+            ..open("abc")
+        };
+        assert!(
+            matches!(said(&viewed, Merges::Factory), Some(PrSaid::ChecksFailed { checks }) if checks.len() == 1 && checks[0].name == "ci/legacy"),
+            "report only the failed check"
+        );
     }
 
     #[test]
