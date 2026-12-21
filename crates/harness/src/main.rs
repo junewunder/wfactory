@@ -33,13 +33,19 @@ fn main() -> ExitCode {
         })
         .program(KIND, maintain)
         .pull_requests(SignedDuration::from_mins(2));
-    for job in cargo_jobs() {
-        factory = factory.owner_job(job);
-    }
     if let Some(share) = share {
         factory = share.register(factory);
     }
-    factory.main()
+    parts(factory).main()
+}
+
+fn parts(mut factory: Factory) -> Factory {
+    factory = focused_jobs(factory);
+    factory
+}
+
+fn focused_jobs(factory: Factory) -> Factory {
+    cargo_jobs().into_iter().fold(factory, Factory::owner_job)
 }
 
 fn cargo_jobs() -> Vec<Run> {
