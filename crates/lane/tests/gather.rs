@@ -2,15 +2,16 @@
 
 mod support;
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 
 use lane::{Check, Cx, GATHER_NAME_RULE, Outcome, Said, Settle, Stop, Verdict};
 use machines::unit::State;
-use support::{GREETING, Harness, SessionPlan, ask, captured, exited};
+use support::{GREETING, Harness, Reading, Readings, SessionPlan, ask, captured, exited};
 use tracker::Unit;
 
 const SEEN: &str = "seen.txt";
 const INPUTS: &str = ".wf-gathered/inputs.md";
+const ISSUE: &str = ".wf-gathered/issue.json";
 
 fn copies_what_it_was_given() -> SessionPlan {
     SessionPlan {
@@ -194,4 +195,162 @@ fn a_name_that_is_not_one_plain_file_name_is_refused_before_any_step() {
         );
     }
     assert_eq!(support::effects(&harness).len(), 1);
+}
+
+#[derive(Default)]
+struct IssueSource {
+    now: String,
+    fetched: Vec<String>,
+}
+
+thread_local! {
+    static ISSUE_SOURCE: RefCell<IssueSource> = RefCell::default();
+}
+
+fn issue_becomes(issue: &str) {
+    ISSUE_SOURCE.with_borrow_mut(|source| source.now = issue.to_owned());
+}
+
+fn fetches() -> Vec<String> {
+    ISSUE_SOURCE.with_borrow(|source| source.fetched.clone())
+}
+
+fn gather_issue(cx: &mut Cx<'_>, workspace: &lane::Workspace) -> Result<lane::Gathered, Stop> {
+    cx.gather(workspace, "issue.json", |_| {
+        ISSUE_SOURCE.with_borrow_mut(|source| {
+            source.fetched.push(source.now.clone());
+            Ok::<_, String>(source.now.clone())
+        })
+    })
+}
+
+fn works_from_the_issue_and_hands_back_its_diff(
+    cx: &mut Cx<'_>,
+    _unit: &Unit,
+) -> Result<Outcome, Stop> {
+    let workspace = cx.workspace()?;
+    let mut asked = ask("Write the greeting the issue settles on.");
+    asked.read_first = vec![gather_issue(cx, &workspace)?];
+    let Said::Done { candidate, .. } = cx.session(&workspace, &asked)? else {
+        panic!("the session did not finish");
+    };
+    Ok(Outcome::HandedBack {
+        why: format!("{}..{}", workspace.base, candidate.commit()),
+    })
+}
+
+fn issue_with_an_unresolved_choice() -> serde_json::Value {
+    serde_json::json!({
+        "number": 7,
+        "title": "Choose the greeting",
+        "body": "Greet the world or greet the reader? Not settled yet.",
+        "comments": [],
+        "blockedBy": [{ "number": 6, "state": "OPEN" }],
+    })
+}
+
+fn same_issue_with_a_scope_comment_and_its_blocker_closed() -> serde_json::Value {
+    let mut issue = issue_with_an_unresolved_choice();
+    issue["comments"] = serde_json::json!([{ "body": "Scope: greet the reader only." }]);
+    issue["blockedBy"][0]["state"] = "CLOSED".into();
+    issue
+}
+
+fn gathers_recorded(harness: &Harness) -> Vec<(u32, String)> {
+    harness
+        .sql()
+        .prepare("SELECT attempt, result FROM effect WHERE kind = 'gather' ORDER BY id")
+        .unwrap()
+        .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
+        .unwrap()
+        .map(|row| {
+            let (attempt, result): (u32, String) = row.unwrap();
+            let record: serde_json::Value = serde_json::from_str(&result).unwrap();
+            (attempt, record["content"].as_str().unwrap().to_owned())
+        })
+        .collect()
+}
+
+fn reads_the_issue_then_greets(greeting: &str, readings: &Readings) -> SessionPlan {
+    SessionPlan {
+        reads_what_its_prompt_names: Some(Readings::clone(readings)),
+        ..SessionPlan::done(greeting)
+    }
+}
+
+fn files_in_the_diff_of(harness: &Harness, claim: &tracker::Claim) -> String {
+    let settled = lane::run(
+        &mut harness.setup(&mut harness.store(), &harness.worker),
+        works_from_the_issue_and_hands_back_its_diff,
+        claim,
+    );
+    let Ok(Outcome::HandedBack { why: range }) = &settled.ended else {
+        panic!("{settled:?}");
+    };
+    support::git(&harness.root, &["diff", "--name-only", range])
+}
+
+#[test]
+fn each_attempts_session_reads_the_issue_as_that_attempt_first_gathered_it() {
+    let unresolved = issue_with_an_unresolved_choice().to_string();
+    let answered = same_issue_with_a_scope_comment_and_its_blocker_closed().to_string();
+    let harness = Harness::new();
+    let readings = Readings::default();
+    let reading = |attempt, content: &str| Reading {
+        unit: 1,
+        attempt,
+        path: ISSUE.to_owned(),
+        content: content.to_owned(),
+    };
+
+    let first = harness.claim("choose the greeting");
+    issue_becomes(&unresolved);
+    {
+        let mut store = harness.store();
+        let mut setup = harness.setup(&mut store, &harness.worker);
+        let mut cx = Cx::new(&mut setup, &first);
+        let workspace = cx.workspace().unwrap();
+        gather_issue(&mut cx, &workspace).unwrap();
+    }
+    let tree = lane::work_tree(&harness.state_dir, first.unit.id, first.attempt);
+    std::fs::remove_dir_all(lane::gathered_dir(&tree)).unwrap();
+    issue_becomes(&answered);
+
+    harness.plan(reads_the_issue_then_greets("hello, someone", &readings));
+    let first_diff = files_in_the_diff_of(&harness, &first);
+    assert_eq!(
+        *readings.lock().unwrap(),
+        [reading(1, &unresolved)],
+        "after a replay the first attempt's session reads the issue as first gathered"
+    );
+    assert_eq!(
+        fetches(),
+        [unresolved.as_str()],
+        "the replay fetches nothing"
+    );
+
+    let second = harness.claim_next("lane");
+    assert_eq!((second.unit.id, second.attempt), (first.unit.id, 2));
+    harness.plan(reads_the_issue_then_greets("hello, reader", &readings));
+    let second_diff = files_in_the_diff_of(&harness, &second);
+    assert_eq!(
+        *readings.lock().unwrap(),
+        [reading(1, &unresolved), reading(2, &answered)],
+        "the second attempt's session reads the scope comment and the closed blocker"
+    );
+    assert_eq!(
+        fetches(),
+        [unresolved.as_str(), answered.as_str()],
+        "the second attempt fetches the changed issue once"
+    );
+    assert_eq!(
+        gathers_recorded(&harness),
+        [(1, unresolved), (2, answered)],
+        "the second attempt leaves the first attempt's record as it was"
+    );
+    assert_eq!(
+        [first_diff.as_str(), second_diff.as_str()],
+        [GREETING, GREETING],
+        "neither submitted diff holds a gathered input"
+    );
 }
