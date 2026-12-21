@@ -2,12 +2,16 @@
 
 mod support;
 
-use jiff::SignedDuration;
+use std::path::Path;
+
+use jiff::{SignedDuration, Timestamp};
 use lane::{
     ANSWERS_HEARD, Clock, Cx, Mode, Outcome, OwnerQuestion, Programs, Said, Stop, Submitted,
 };
 use machines::unit::State;
-use support::{Harness, SessionPlan, exited, prompt_of, starts_of};
+use os::JobSpec;
+use store::Store;
+use support::{Harness, STORE_ID, SessionPlan, exited, prompt_of, starts_of};
 use tracker::{
     AskedBy, NewQuestion, NewUnit, QuestionOption, QuestionRef, Settled, Tracker, UnitId,
 };
@@ -282,4 +286,150 @@ fn a_session_that_keeps_asking_ends_with_its_needs_after_the_rounds_the_program_
         "two rounds of waiting, then the third needs ends the program"
     );
     assert_eq!(starts_of(&harness, "claude").len(), 3);
+}
+
+const PRIMER: &str = "primer.txt";
+const PAINT: &str = "paint.txt";
+const DEFAULT_COLOUR: &str = "green";
+
+struct OwnersChoice {
+    key: &'static str,
+    note: &'static str,
+    delivered: &'static str,
+}
+
+const RED: OwnersChoice = OwnersChoice {
+    key: "red",
+    note: "visitors must find it from the road",
+    delivered: "- q:1 \"Which colour?\": the owner chose red (Red), which changes this: the shed stands out. The owner's note: visitors must find it from the road",
+};
+
+const GREEN: OwnersChoice = OwnersChoice {
+    key: "green",
+    note: "keep it quiet beside the hedge",
+    delivered: "- q:1 \"Which colour?\": the owner chose green (Green), which changes this: the shed matches the door. The owner's note: keep it quiet beside the hedge",
+};
+
+#[derive(Clone, Copy)]
+enum Painter {
+    FollowsTheDeliveredAnswer,
+    FollowsTheDefault,
+}
+
+impl Painter {
+    fn colour(self, prompt: &str) -> &str {
+        match self {
+            Painter::FollowsTheDeliveredAnswer => prompt
+                .split_once("the owner chose ")
+                .and_then(|(_, rest)| rest.split_once(" ("))
+                .map_or(DEFAULT_COLOUR, |(key, _)| key),
+            Painter::FollowsTheDefault => DEFAULT_COLOUR,
+        }
+    }
+
+    fn paints(self, spec: &JobSpec, db: &Path, owner: &OwnersChoice, now: Timestamp) {
+        let prompt = prompt_of(spec);
+        assert!(
+            prompt.lines().any(|line| line == owner.delivered),
+            "the resumed session's prompt must carry the owner's {} answer: {prompt}",
+            owner.key
+        );
+        assert_eq!(
+            std::fs::read_to_string(spec.dir.join(PRIMER)).unwrap(),
+            "primed",
+            "the resumed session finds the preparation done"
+        );
+        std::fs::write(spec.dir.join(PAINT), self.colour(&prompt)).unwrap();
+        lane::submit(
+            &mut Store::open(db, uuid::Uuid::from_u128(STORE_ID)).unwrap(),
+            UnitId(spec.env["WF_UNIT"].parse().unwrap()),
+            spec.env["WF_ATTEMPT"].parse().unwrap(),
+            spec.env["WF_EFFECT"].parse().unwrap(),
+            Submitted::Done,
+            "painted the shed",
+            now,
+        )
+        .unwrap();
+    }
+}
+
+fn rehearse(owner: &'static OwnersChoice, recorded_key: &str, resumed: Painter) {
+    let harness = Harness::new();
+    let painter = add(&harness, "paint the shed", "asker");
+    harness.plan(asks(colour(), "primed"));
+
+    work(&harness);
+    assert_eq!(state(&harness, painter), State::Waiting);
+    let (question, _) = Tracker::new(&mut harness.store())
+        .question(&QuestionRef::Id(tracker::QuestionId(1)))
+        .unwrap();
+    assert_eq!(question.title, "Which colour?");
+    assert_eq!(question.detail, "The shed has no colour named.");
+    assert_eq!(question.options, colour().options);
+    assert_eq!(question.default.as_deref(), Some(DEFAULT_COLOUR));
+    assert_eq!(
+        question.asked_by,
+        Some(AskedBy {
+            unit: painter,
+            attempt: 1
+        })
+    );
+    let branch = harness.branch(painter.0);
+    let tree = starts_of(&harness, "claude")[0].dir.clone();
+    assert_eq!(
+        std::fs::read_to_string(tree.join(PRIMER)).unwrap(),
+        "primed",
+        "the preparation survives the wait"
+    );
+    assert!(!tree.join(PAINT).exists(), "no colour before the answer");
+    let waiting = support::git(&harness.root, &["ls-tree", "--name-only", &branch]);
+    assert!(waiting.lines().any(|file| file == PRIMER), "{waiting}");
+    assert!(!waiting.lines().any(|file| file == PAINT), "{waiting}");
+
+    answer(&harness, 1, Some(recorded_key), owner.note);
+    let db = harness.db.clone();
+    let clock = harness.clock.clone();
+    harness.os.on_start(move |spec| {
+        resumed.paints(spec, &db, owner, clock.now());
+        vec![exited(0)]
+    });
+    work(&harness);
+    assert_eq!(state(&harness, painter), State::Done);
+    assert_eq!(
+        support::git(&harness.root, &["show", &format!("{branch}:{PAINT}")]),
+        owner.key,
+        "the branch must hold the colour the owner chose"
+    );
+
+    work(&harness);
+    let sessions = starts_of(&harness, "claude");
+    assert_eq!(sessions.len(), 2, "one session asks and one resumes");
+    assert_eq!(sessions[1].dir, tree, "one work tree for both");
+    assert_eq!(questions(&harness), 1, "the owner is asked once");
+    for file in [PRIMER, PAINT] {
+        let commits = support::git(&harness.root, &["log", "--format=%H", &branch, "--", file]);
+        assert_eq!(commits.lines().count(), 1, "{file} is committed once");
+    }
+}
+
+#[test]
+fn the_owners_non_default_answer_reaches_the_resumed_session_and_decides_its_branch() {
+    rehearse(&RED, "red", Painter::FollowsTheDeliveredAnswer);
+}
+
+#[test]
+fn the_owners_answer_that_matches_the_default_reaches_the_resumed_session_too() {
+    rehearse(&GREEN, "green", Painter::FollowsTheDeliveredAnswer);
+}
+
+#[test]
+#[should_panic(expected = "the resumed session's prompt must carry the owner's red answer")]
+fn the_rehearsal_fails_when_the_default_is_delivered_in_place_of_the_owners_answer() {
+    rehearse(&RED, DEFAULT_COLOUR, Painter::FollowsTheDeliveredAnswer);
+}
+
+#[test]
+#[should_panic(expected = "the branch must hold the colour the owner chose")]
+fn the_rehearsal_fails_when_the_resumed_session_reads_the_answer_and_follows_the_default() {
+    rehearse(&RED, "red", Painter::FollowsTheDefault);
 }
