@@ -45,6 +45,12 @@ pub enum ToolError {
     },
 }
 
+impl ToolError {
+    pub(crate) fn is_a_lock_another_git_holds(&self) -> bool {
+        matches!(self, ToolError::Failed { stderr, .. } if held_by_another_git(stderr))
+    }
+}
+
 pub struct Ran {
     pub code: Option<i32>,
     pub stdout: String,

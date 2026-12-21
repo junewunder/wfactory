@@ -9,7 +9,7 @@ use tracker::UnitId;
 use crate::git::Git;
 use crate::start::jobs_of_attempt;
 use crate::work::work_tree_of;
-use crate::{BASE_DIR, DEFAULT_GIT_LIMIT, LANDING_DIR, WORK_DIR};
+use crate::{BASE_DIR, DEFAULT_GIT_LIMIT, Error, LANDING_DIR, WORK_DIR, held_by_a_session};
 
 const LINKED_TREES: &str = "worktrees";
 const INDEX_LOCK: &str = "index.lock";
@@ -43,7 +43,7 @@ impl StaleOnce {
     fn why(self) -> String {
         match self {
             StaleOnce::Found => String::from(
-                "it is in the work tree of an attempt none of whose jobs is running, so no git holds it",
+                "it is in the work tree of an attempt only lanes held and none of whose jobs is running, so no git holds it",
             ),
             StaleOnce::OlderThan(limit) => {
                 format!("it is older than {limit:?}, the longest a git that wf started can run")
@@ -59,7 +59,8 @@ struct GitDirs {
 
 impl Git {
     pub(crate) fn in_trees_of(self, store: &Store, unit: UnitId, attempt: u32) -> Git {
-        let idle = jobs_of_attempt(store, unit, attempt).is_ok_and(|running| running.is_empty());
+        let idle = only_lanes_held(store, unit, attempt).is_ok_and(|only_lanes| only_lanes)
+            && jobs_of_attempt(store, unit, attempt).is_ok_and(|running| running.is_empty());
         Git {
             idle: idle.then_some(IdleAttempt { unit, attempt }),
             ..self
@@ -132,6 +133,11 @@ impl Git {
         (within.starts_with(&dirs.common) && !index_of_the_main_checkout)
             .then(|| StaleOnce::OlderThan(self.limit.max(DEFAULT_GIT_LIMIT)))
     }
+}
+
+fn only_lanes_held(store: &Store, unit: UnitId, attempt: u32) -> Result<bool, Error> {
+    let holders = tracker::holders_of_attempt(store.sql()?, unit, attempt)?;
+    Ok(!holders.iter().any(|holder| held_by_a_session(holder)))
 }
 
 fn remove_if_stale(common: &Path, lock: &Path, stale: StaleOnce) -> std::io::Result<bool> {

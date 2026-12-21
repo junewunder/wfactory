@@ -412,7 +412,20 @@ pub fn tidy(setup: &mut Setup<'_>) -> Result<Tidied, Error> {
         {
             let title = found.map_or("", |found| found.title.as_str());
             let message = left_work_message(unit, title, attempt, "whose claim ended");
-            git.commit_all(&path, &message)?;
+            match git.commit_all(&path, &message) {
+                Err(error) if error.is_a_lock_another_git_holds() => {
+                    tracing::warn!(
+                        name: "tidy.left_for_later",
+                        unit = unit.0,
+                        attempt,
+                        path = %path.display(),
+                        why = %error,
+                        "tidy.left_for_later"
+                    );
+                    continue;
+                }
+                committed => committed?,
+            };
             tracing::info!(
                 name: "tidy.kept_left_work",
                 unit = unit.0,

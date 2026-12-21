@@ -6,14 +6,17 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use jiff::SignedDuration;
-use lane::{Cx, DEFAULT_GIT_LIMIT, Outcome, Stop, Workspace};
+use lane::{
+    Clock, Cx, DEFAULT_GIT_LIMIT, LEFT_WORK_NOT_COMMITTED, Outcome, Settle, Stop, Submitted,
+    Workspace,
+};
 use machines::unit::State;
 use os::Observed;
 use support::{
-    Capture, GREETING, Harness, SessionPlan, ask, captured, exited, fix_and_land, push_elsewhere,
-    remote_file, remote_head,
+    Answer, Capture, GREETING, Harness, SessionPlan, ask, captured, exited, fix_and_land, git,
+    push_elsewhere, remote_file, remote_head,
 };
-use tracker::Claim;
+use tracker::{Claim, Tracker, Unit};
 
 fn index_lock_of_the_first_attempt(harness: &Harness) -> PathBuf {
     harness.root.join(".git/worktrees/unit-1-a1/index.lock")
@@ -138,6 +141,70 @@ fn work_a_lapsed_attempt_left_behind_an_index_lock_is_kept_by_the_next_attempt()
         "worktrees/unit-1-a1/index.lock",
         "none of whose jobs is running",
     );
+}
+
+fn hands_back_while_the_sessions_git_holds_the_index(
+    cx: &mut Cx<'_>,
+    unit: &Unit,
+) -> Result<Outcome, Stop> {
+    let workspace = cx.workspace()?;
+    std::fs::write(workspace.path.join("half.txt"), "half").unwrap();
+    let git_dir = git(&workspace.path, &["rev-parse", "--absolute-git-dir"]);
+    std::fs::write(Path::new(&git_dir).join("index.lock"), "").unwrap();
+    let said = cx.session(&workspace, &ask(&unit.body))?;
+    Ok(Outcome::HandedBack {
+        why: format!("{said:?}"),
+    })
+}
+
+#[test]
+fn an_index_lock_an_owners_session_may_hold_is_left_alone_and_its_tree_kept_until_it_is_gone() {
+    let harness = Harness::new();
+    let id = Tracker::new(&mut harness.store())
+        .add(
+            "fix the greeting",
+            "Make the greeting say hello, world.",
+            "unit",
+            harness.clock.now(),
+        )
+        .unwrap();
+    let claim = harness.take(id);
+    let taken = harness.owners_session();
+    harness.session_answers(&taken, vec![Answer::Says(Submitted::HandsBack)]);
+    let lock = index_lock_of_the_first_attempt(&harness);
+    let tree = lane::work_tree(&harness.state_dir, id, 1);
+    let mut store = harness.store();
+    let mut setup = harness.setup(&mut store, &harness.worker);
+    setup.taken_by = Some(taken);
+    let (settled, capture) = captured(|| {
+        lane::run(
+            &mut setup,
+            hands_back_while_the_sessions_git_holds_the_index,
+            &claim,
+        )
+    });
+    let Settle::Release { reason } = &settled.settle else {
+        panic!("{settled:?}");
+    };
+    assert!(
+        reason.contains(LEFT_WORK_NOT_COMMITTED) && reason.contains("index.lock"),
+        "{reason}"
+    );
+    assert_left_alone(&capture, &lock);
+    assert!(tree.join("half.txt").exists());
+    assert_eq!(harness.unit(&claim).state, State::Queued);
+
+    setup.taken_by = None;
+    let (tidied, capture) = captured(|| lane::tidy(&mut setup).unwrap());
+    assert!(!tidied.removed.contains(&tree), "{tidied:?}");
+    assert_left_alone(&capture, &lock);
+    assert!(tree.join("half.txt").exists());
+
+    std::fs::remove_file(&lock).unwrap();
+    let tidied = lane::tidy(&mut setup).unwrap();
+    assert!(tidied.removed.contains(&tree), "{tidied:?}");
+    let kept = format!("{}:half.txt", harness.branch(1));
+    assert_eq!(git(&harness.root, &["show", &kept]), "half");
 }
 
 #[test]
