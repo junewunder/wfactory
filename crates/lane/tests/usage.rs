@@ -279,6 +279,162 @@ fn three_sessions_the_limit_ended_within_a_second_do_not_make_a_unit_stuck() {
     );
 }
 
+fn work_up_to(harness: &Harness, ceiling: u32, program: lane::Program) -> Vec<lane::Settled> {
+    let mut store = harness.store();
+    let mut setup = harness.setup(&mut store, &harness.worker);
+    setup.settings.max_sessions = Some(ceiling);
+    lane::work(
+        &mut setup,
+        &Programs::new().with("unit", program),
+        Mode::UntilEmpty,
+    )
+    .unwrap()
+}
+
+fn why_stuck(harness: &Harness, unit: UnitId) -> String {
+    let stuck = tracker::stuck_units(harness.store().sql().unwrap()).unwrap();
+    stuck
+        .into_iter()
+        .find(|stuck| stuck.unit == unit)
+        .unwrap()
+        .why
+}
+
+fn plan_limit_endings(harness: &Harness, sessions: u32) {
+    for n in 0..sessions {
+        harness.plan(ended_by_the_limit(&format!("draft {n}"), LIMIT_TEXT_ONLY));
+    }
+}
+
+fn session_and_review(cx: &mut Cx<'_>, unit: &Unit) -> Result<Outcome, Stop> {
+    let workspace = cx.workspace()?;
+    let Said::Done { candidate, .. } = cx.session(&workspace, &ask(&unit.body))? else {
+        unreachable!("the session is planned to end done")
+    };
+    let review = lane::ReviewAsk {
+        prompt: String::from("Review it."),
+        read_first: Vec::new(),
+        time_limit: SignedDuration::from_mins(10),
+        worker: None,
+    };
+    match cx.review(&workspace, &candidate, &review)? {
+        lane::Reviewed::Pass { report } => Ok(Outcome::Finished { note: report }),
+        other => unreachable!("{other:?}"),
+    }
+}
+
+#[test]
+fn sessions_the_limit_keeps_ending_make_a_unit_stuck_at_the_ceiling_and_a_requeue_allows_as_many_again()
+ {
+    let harness = Harness::new();
+    let unit = add(&harness, "draft");
+    for (round, attempt) in [(1, 5), (2, 10)] {
+        plan_limit_endings(&harness, 4);
+        let settled = work_up_to(&harness, 4, session_only);
+        assert_eq!(settled.len(), 5, "round {round}: {settled:?}");
+        assert_eq!(settled[4].outcome_name(), "sessions_used_up");
+        assert_eq!(harness.os.starts().len(), 4 * round, "round {round}");
+        let (found, _) = Tracker::new(&mut harness.store()).show(unit).unwrap();
+        assert_eq!((found.state, found.attempt), (State::Stuck, attempt));
+        assert_eq!(
+            why_stuck(&harness, unit),
+            "the unit has used 4 sessions and reviews since it was added or last requeued, and its factory allows 4: split the issue into smaller ones, or requeue the unit to allow 4 more"
+        );
+        Tracker::new(&mut harness.store())
+            .requeue(unit, "try again", harness.clock.now())
+            .unwrap();
+    }
+}
+
+#[test]
+fn a_review_counts_and_an_attempt_at_the_ceiling_replays_what_its_journal_holds() {
+    let harness = Harness::new();
+    let claim = harness.claim("greet");
+    harness.plan(SessionPlan::done("hello, world"));
+    harness.plan(SessionPlan::says(lane::Submitted::Pass, "reads well"));
+    let mut store = harness.store();
+    let mut setup = harness.setup(&mut store, &harness.worker);
+    setup.settings.max_sessions = Some(2);
+    for _ in 0..2 {
+        let mut cx = Cx::new(&mut setup, &claim);
+        assert_eq!(
+            session_and_review(&mut cx, &claim.unit).unwrap(),
+            Outcome::Finished {
+                note: String::from("reads well")
+            }
+        );
+        assert_eq!(harness.os.starts().len(), 2);
+    }
+    let mut cx = Cx::new(&mut setup, &claim);
+    session_and_review(&mut cx, &claim.unit).unwrap();
+    let workspace = cx.workspace().unwrap();
+    assert!(matches!(
+        cx.session(&workspace, &ask("once more")),
+        Err(Stop::SessionsUsedUp(lane::SessionsUsedUp {
+            started: 2,
+            ceiling: 2
+        }))
+    ));
+    assert_eq!(harness.os.starts().len(), 2);
+}
+
+fn finishes_whatever_its_session_says(cx: &mut Cx<'_>, unit: &Unit) -> Result<Outcome, Stop> {
+    let workspace = cx.workspace()?;
+    for _ in 0..2 {
+        let _ = cx.session(&workspace, &ask(&unit.body));
+    }
+    Ok(Outcome::Finished {
+        note: String::from("no matter"),
+    })
+}
+
+#[test]
+fn a_program_that_ignores_the_ceiling_still_leaves_its_unit_stuck() {
+    let harness = Harness::new();
+    let unit = add(&harness, "greet");
+    harness.plan(SessionPlan::done("hello, world"));
+    work_up_to(&harness, 1, finishes_whatever_its_session_says);
+    let (found, _) = Tracker::new(&mut harness.store()).show(unit).unwrap();
+    assert_eq!(found.state, State::Stuck);
+}
+
+#[test]
+fn a_landing_at_the_ceiling_makes_its_unit_stuck_rather_than_put_back_again() {
+    let harness = Harness::new();
+    let unit = handed_off(&harness);
+    plan_limit_endings(&harness, 1);
+    let mut store = harness.store();
+    let mut setup = harness.setup(&mut store, &harness.worker);
+    setup.settings.holder = String::from(lane::LANDER_HOLDER);
+    setup.settings.max_sessions = Some(2);
+    let mut land_once = || {
+        lane::land_queue(
+            &mut setup,
+            |desk, entries| {
+                entries
+                    .iter()
+                    .map(|entry| {
+                        desk.land(entry, |cx| {
+                            looks_then_refuses(cx)?;
+                            looks_then_refuses(cx).map(Err)
+                        })
+                    })
+                    .collect()
+            },
+            &lane::LanderOf::Branch,
+            Mode::Once,
+        )
+        .unwrap()
+    };
+    let settled = land_once();
+    assert_eq!(settled[0].outcome_name(), "sessions_used_up", "{settled:?}");
+    drop(store);
+    let (found, _) = Tracker::new(&mut harness.store()).show(unit).unwrap();
+    assert_eq!(found.state, State::Stuck);
+    let why = why_stuck(&harness, unit);
+    assert!(why.contains("requeue the unit to allow 2 more"), "{why}");
+}
+
 #[test]
 fn three_real_failures_still_make_a_unit_stuck() {
     let harness = Harness::new();

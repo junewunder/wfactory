@@ -38,6 +38,10 @@ SQLite's own busy handler backs off to sleeping 100 ms between tries, so when ma
 
 A release whose error is the store's lock (busy or locked) says nothing about the work, so, like a hand-back for another build's journal, it does not count toward a unit's attempts. A full disk or a missing file still counts, so a fault that lasts makes the unit stuck rather than loop.
 
+### A unit's sessions have a ceiling of their own
+
+An attempt that does not count can repeat forever: a limit misread from a session's output could run the same long session all week. Counting such attempts would make units stuck for faults that say nothing about their work. So a factory may bound a unit's sessions and reviews over every attempt, counted or not. A landing at the ceiling goes stuck too, since putting it back would only meet the ceiling again. Requeueing starts the count again, because the owner has then seen the unit and wants it tried further.
+
 ### Logging is `tracing`, stored in SQLite
 
 `tracing` over `log`, `slog` and `fastrace`: spans nest (lane, run, effect, tool call), so every line carries the ids of the work it belongs to without each call site passing them. The sink is our own layer writing to `log.db`. The one published SQLite sink is abandoned, and SQL can answer "what happened to unit 12" and join the log to the state. The log is a separate file from the state, so a log write never waits on a state transaction and the log can be deleted. The log is for reading. Nothing reads state back from it.

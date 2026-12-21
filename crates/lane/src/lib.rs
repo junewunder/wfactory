@@ -118,7 +118,7 @@ pub use crate::issues::{
     ISSUE_LIST_LIMIT, ISSUE_TAKEN_EVENT, Issue, IssueLabel, IssueRef, Issues, Listing,
     issue_in_output, issue_key, issue_of_key, parse_issue,
 };
-pub use crate::journal::{BUILD_NOT_NAMED, ONLY_MAY_RUN_DIFFERS};
+pub use crate::journal::{BUILD_NOT_NAMED, ONLY_MAY_RUN_DIFFERS, SessionsUsedUp};
 pub use crate::keeper::{
     DIES_FAST_WITHIN, FAST_DEATHS_TO_LEAVE_DOWN, FileBuild, KEEPER_ACTOR, Keeper, Kept,
     LANDER_SEAT, Launch, Member, MemberTag, STOPPED_AT_STOP_TIME, unit_scopes_to_land,
@@ -238,6 +238,7 @@ pub struct Settings {
     pub stop_timeout: Duration,
     pub git_limit: Duration,
     pub max_attempts: u32,
+    pub max_sessions: Option<u32>,
     pub max_refusals: u32,
     pub max_put_backs: u32,
     pub queue_cap: u32,
@@ -271,6 +272,7 @@ impl Settings {
             stop_timeout: DEFAULT_STOP_TIMEOUT,
             git_limit: DEFAULT_GIT_LIMIT,
             max_attempts: tracker::DEFAULT_MAX_ATTEMPTS,
+            max_sessions: None,
             max_refusals: tracker::DEFAULT_MAX_REFUSALS,
             max_put_backs: tracker::DEFAULT_MAX_PUT_BACKS,
             queue_cap: tracker::DEFAULT_QUEUE_CAP,
@@ -385,6 +387,8 @@ pub enum Stop {
     PayloadMisfit(#[from] tracker::PayloadMisfit),
     #[error("this attempt was called off and does not count: {why}")]
     CalledOff { why: String },
+    #[error(transparent)]
+    SessionsUsedUp(SessionsUsedUp),
     #[error("the unit {on}: its lane let it go, and a lane resumes it when the wait is over")]
     Suspended { on: String },
     #[error("the wait was refused: {why}")]
@@ -467,6 +471,7 @@ pub struct Cx<'a> {
     fence: Fence,
     suspended: Option<String>,
     handed_back: Option<crate::journal::HandedBack>,
+    sessions_used_up: Option<SessionsUsedUp>,
     started_gh: BTreeMap<jobs::JobId, Gh>,
     previewing: bool,
     previewed: Option<crate::preview::Reached>,
@@ -496,6 +501,7 @@ impl<'a> Cx<'a> {
             fence: Fence::Claim,
             suspended: None,
             handed_back: None,
+            sessions_used_up: None,
             started_gh: BTreeMap::new(),
             previewing: false,
             previewed: None,
@@ -533,6 +539,7 @@ impl<'a> Cx<'a> {
             fence: Fence::Candidate(entry.candidate),
             suspended: None,
             handed_back: None,
+            sessions_used_up: None,
             started_gh: BTreeMap::new(),
             previewing: false,
             previewed: None,

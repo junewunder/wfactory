@@ -72,7 +72,7 @@ pub use crate::questions::{
 pub use crate::runs::{
     DEFAULT_GRACE, LANE_HOLDER_PREFIX, LeftDown, Only, Opened, Run, RunBuild, RunId, Runs,
     StopTime, StopsClaiming, Up, counted_attempts, handed_back_by, lane_holder, lane_of_holder,
-    median_finished_attempt, not_counted, queued_kinds,
+    median_finished_attempt, not_counted, queued_kinds, sessions_since_requeue,
 };
 pub use crate::schedule::{
     Every, SCHEDULE_NAME_RULE, Schedule, ScheduleRow, TakenRun, is_schedule_name,
@@ -736,6 +736,37 @@ impl<'store> Tracker<'store> {
             &mut change,
             id,
             event,
+            LANDER_ACTOR,
+            note,
+            now,
+            Keeps::Nothing,
+        )?;
+        change.commit()?;
+        Ok(unit)
+    }
+
+    pub fn escalate_landing(
+        &mut self,
+        id: UnitId,
+        candidate: CandidateId,
+        why: &Value,
+        note: &str,
+        now: Timestamp,
+    ) -> Result<Unit, Error> {
+        let mut change = self.begin()?;
+        let unit = fence_candidate(change.sql(), id, candidate)?;
+        if let Some(stopped) = stop_if_recalled(&mut change, &unit, note, now)? {
+            change.commit()?;
+            return Ok(stopped);
+        }
+        change.sql().execute(
+            "UPDATE candidate SET refusal = ?1 WHERE id = ?2",
+            params![why.to_string(), candidate.0],
+        )?;
+        let unit = apply(
+            &mut change,
+            id,
+            Event::Escalate,
             LANDER_ACTOR,
             note,
             now,

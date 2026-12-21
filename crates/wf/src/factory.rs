@@ -54,6 +54,7 @@ pub struct Factory {
     remote: String,
     branch: String,
     max_attempts: u32,
+    max_sessions: Option<u32>,
     max_refusals: u32,
     queue_cap: u32,
     lease: SignedDuration,
@@ -94,6 +95,7 @@ impl Factory {
             remote: String::from("origin"),
             branch: String::from("main"),
             max_attempts: tracker::DEFAULT_MAX_ATTEMPTS,
+            max_sessions: None,
             max_refusals: tracker::DEFAULT_MAX_REFUSALS,
             queue_cap: tracker::DEFAULT_QUEUE_CAP,
             lease: DEFAULT_LEASE_TTL,
@@ -405,6 +407,11 @@ impl Factory {
 
     pub fn max_attempts(mut self, n: u32) -> Factory {
         self.max_attempts = n;
+        self
+    }
+
+    pub fn max_sessions(mut self, n: u32) -> Factory {
+        self.max_sessions = Some(n);
         self
     }
 
@@ -1216,6 +1223,7 @@ impl Factory {
             expects: self.expects.clone(),
             lease_ttl: self.lease,
             max_attempts: self.max_attempts,
+            max_sessions: self.max_sessions,
             max_refusals: self.max_refusals,
             queue_cap: self.queue_cap,
             memory_reserve: self.memory_reserve,

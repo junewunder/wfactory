@@ -28,6 +28,7 @@ fn main() -> ExitCode {
         .built_from("crates/harness/Cargo.toml", env!("CARGO_BIN_NAME"))
         .requires("claude")
         .worker(worker::claude())
+        .max_sessions(40)
         .ground_rules(RULES)
         .owner_job(Run::from(&check()))
         .issue_lane("issues", QUEUE)
