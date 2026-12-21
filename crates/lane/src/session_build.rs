@@ -176,9 +176,7 @@ impl SessionScope {
             });
         }
         let selected = place.select_as_it_stands(
-            &Unreplaced(Git {
-                limit: DEFAULT_GIT_LIMIT,
-            }),
+            &Unreplaced(Git::limited_to(DEFAULT_GIT_LIMIT)),
             &self.workspace,
             &build.keyed,
         )?;
@@ -422,9 +420,7 @@ impl SessionScope {
         }
         self.settle_own_builds(runner, building.wanted, Some(key))?;
         let found = &building.wanted[&build.name];
-        let git = Git {
-            limit: DEFAULT_GIT_LIMIT,
-        };
+        let git = Git::limited_to(DEFAULT_GIT_LIMIT);
         let sandbox = crate::keyed::sandbox_of(
             &build.keyed,
             &Walls {
@@ -520,9 +516,7 @@ impl SessionScope {
         let Some(prepare) = runner.prepare else {
             return Ok(());
         };
-        let git = Git {
-            limit: DEFAULT_GIT_LIMIT,
-        };
+        let git = Git::limited_to(DEFAULT_GIT_LIMIT);
         let common = git.run(
             &self.workspace,
             &["rev-parse", "--path-format=absolute", "--git-common-dir"],
