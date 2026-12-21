@@ -84,6 +84,7 @@ pub struct Factory {
     scoped: Option<lane::Scopes>,
     built_from: Option<(String, String)>,
     requires: Vec<String>,
+    needs_github_sign_in: bool,
 }
 
 impl Factory {
@@ -125,6 +126,7 @@ impl Factory {
             scoped: None,
             built_from: None,
             requires: Vec::new(),
+            needs_github_sign_in: false,
         }
     }
 
@@ -140,12 +142,40 @@ impl Factory {
     fn unrunnable_requirements(&self) -> Option<String> {
         let env = self.passed_env();
         let path = env.get("PATH").map(String::as_str);
+        let gh = self.gh.program.to_string_lossy();
+        let asks_gh = self.needs_github_sign_in && !self.requires.iter().any(|named| *named == gh);
         let refusals: Vec<String> = self
             .requires
             .iter()
+            .map(String::as_str)
+            .chain(asks_gh.then_some(&*gh))
             .filter_map(|command| crate::up::unrunnable_requirement(command, path))
             .collect();
         (!refusals.is_empty()).then(|| refusals.join("\n"))
+    }
+
+    pub fn needs_github_sign_in(mut self) -> Factory {
+        self.needs_github_sign_in = true;
+        self
+    }
+
+    fn missing_github_sign_in(
+        &self,
+        root: &Path,
+        services_env: impl FnOnce() -> BTreeMap<String, String>,
+    ) -> anyhow::Result<Option<String>> {
+        if !self.needs_github_sign_in {
+            return Ok(None);
+        }
+        let mut lanes_env = services_env();
+        lanes_env.retain(|name, _| lane::SIGN_IN_ENV.contains(&name.as_str()));
+        lanes_env.extend(self.passed_env());
+        let host = self.gh.host_of(root, &self.remote)?;
+        let signed_in = self
+            .gh
+            .holds_sign_in(root, &host, &lanes_env)
+            .context("up started nothing: it could not ask gh whether it holds a sign-in")?;
+        Ok((!signed_in).then(|| crate::up::missing_github_sign_in(&host)))
     }
 
     pub fn built_from(mut self, manifest: &str, bin: &str) -> Factory {
@@ -250,7 +280,7 @@ impl Factory {
 
     pub fn issue_lane(mut self, name: &str, queue: lane::IssueQueue) -> Factory {
         self.kinds.push(lane::LaneKind::issues(name, queue));
-        self
+        self.needs_github_sign_in()
     }
 
     pub fn lane(
@@ -313,7 +343,7 @@ impl Factory {
 
     pub fn pull_requests(mut self, every: SignedDuration) -> Factory {
         self.pull_requests_every = Some(every);
-        self
+        self.needs_github_sign_in()
     }
 
     pub fn gh(mut self, gh: lane::Gh) -> Factory {
@@ -1351,6 +1381,10 @@ impl Factory {
         if let Some(refused) = crate::up::no_manager(os) {
             anyhow::bail!(refused);
         }
+        let services_env = || os.environment().unwrap_or_default();
+        if let Some(refused) = self.missing_github_sign_in(root, services_env)? {
+            anyhow::bail!(refused);
+        }
         let lingering = os.lingering();
         std::fs::create_dir_all(state_dir)?;
         let state_dir = std::path::absolute(state_dir)?;
@@ -1831,6 +1865,52 @@ mod tests {
         Factory::new("f")
             .named_worker("edit", lane::Codex::new("example"))
             .named_worker("edit", lane::ClaudeCode::new("example"));
+    }
+
+    #[test]
+    fn an_issue_lane_or_pull_request_landing_needs_the_sign_in_the_lanes_will_have() {
+        let dir = tempfile::tempdir().unwrap();
+        let git = std::process::Command::new("git")
+            .args(["init", "-q"])
+            .current_dir(dir.path())
+            .status()
+            .unwrap();
+        assert!(git.success());
+        let program = dir.path().join("gh");
+        os::write_program(&program, "#!/bin/sh\ntest -n \"$GH_TOKEN\"\n").unwrap();
+        let plain = || {
+            Factory::new("f").gh(lane::Gh {
+                program: program.clone(),
+                ..lane::Gh::default()
+            })
+        };
+        let missing = |factory: &Factory, token: Option<&str>| {
+            let services = token.map(|token| (String::from("GH_TOKEN"), token.to_owned()));
+            factory
+                .missing_github_sign_in(dir.path(), || services.into_iter().collect())
+                .unwrap()
+        };
+        assert_eq!(missing(&plain(), None), None);
+        let queue = lane::IssueQueue {
+            kind: "k",
+            label: "l",
+            repository: |_| Ok(String::from("o/r")),
+            prerequisites: None,
+        };
+        for factory in [
+            plain().issue_lane("issues", queue),
+            plain().pull_requests(jiff::SignedDuration::from_mins(1)),
+            plain().needs_github_sign_in(),
+        ] {
+            let refused = missing(&factory, None).unwrap();
+            assert!(
+                refused.contains("gh auth login --hostname github.com"),
+                "{refused}"
+            );
+            assert_eq!(missing(&factory, Some("from-the-services")), None);
+            let given = factory.env("GH_TOKEN", "from-the-factory");
+            assert_eq!(missing(&given, None), None);
+        }
     }
 
     #[test]

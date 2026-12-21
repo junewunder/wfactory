@@ -44,6 +44,7 @@ impl Checkout {
         }
         let checkout = Checkout { dir };
         checkout.installs("claude");
+        checkout.installs_answering("gh", 0);
         checkout
     }
 
@@ -52,7 +53,12 @@ impl Checkout {
     }
 
     fn installs(&self, program: &str) {
-        os::write_program(self.at().join("bin").join(program), "#!/bin/sh\nexit 1\n").unwrap();
+        self.installs_answering(program, 1);
+    }
+
+    fn installs_answering(&self, program: &str, code: i32) {
+        let script = format!("#!/bin/sh\nexit {code}\n");
+        os::write_program(self.at().join("bin").join(program), script).unwrap();
     }
 
     fn previews_up(&self, env: &[(&str, &str)]) -> Output {
@@ -88,6 +94,17 @@ fn codex_is_required_only_once_its_model_is_set() {
     checkout.installs("codex");
     let both = checkout.previews_up(&model);
     assert!(both.status.success(), "{both:?}");
+}
+
+#[test]
+fn a_missing_or_signed_out_gh_is_refused_at_startup() {
+    let checkout = Checkout::new();
+    checkout.installs_answering("gh", 1);
+    let signed_out = refusal(&checkout.previews_up(&[]));
+    assert!(signed_out.contains("gh auth login"), "{signed_out}");
+    std::fs::remove_file(checkout.at().join("bin/gh")).unwrap();
+    let missing = refusal(&checkout.previews_up(&[]));
+    assert!(missing.contains("requires gh"), "{missing}");
 }
 
 #[test]

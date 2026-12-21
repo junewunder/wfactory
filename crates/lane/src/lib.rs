@@ -44,6 +44,7 @@ mod session;
 mod session_build;
 mod session_jobs;
 mod settle;
+mod sign_in;
 mod stale_lock;
 mod start;
 mod submit;
@@ -165,6 +166,7 @@ pub use crate::session::{
 pub use crate::session_build::WrittenBy;
 pub use crate::session_jobs::{JobNow, JobStart, ran_in_words};
 pub use crate::settle::{JOB_ENDED, with_jobs_ended};
+pub use crate::sign_in::{GITHUB_HOST, SIGN_IN_ENV};
 pub use crate::start::{
     A_STARTED_JOB_RUNS_BESIDE_ITS_LANE, PROGRAM_ENDED, START_STEP, STOPPED_WITH_ITS_RUN, Started,
 };

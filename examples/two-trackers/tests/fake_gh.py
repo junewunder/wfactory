@@ -71,6 +71,15 @@ with open(os.path.join(state, "lock"), "w") as lock:
     if os.path.exists(prs_path):
         with open(prs_path) as file:
             prs = json.load(file)
+    if args[:2] == ["auth", "token"]:
+        token_path = os.path.join(state, "token")
+        if os.path.exists(token_path):
+            with open(token_path) as file:
+                print(file.read())
+        if os.path.exists(os.path.join(state, "signed_out")):
+            print("no oauth token found for " + flag("--hostname"), file=sys.stderr)
+            sys.exit(1)
+        sys.exit(0)
     if os.path.exists(os.path.join(state, "unreachable")):
         print("error connecting to api.github.com", file=sys.stderr)
         sys.exit(1)
