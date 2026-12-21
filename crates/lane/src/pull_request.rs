@@ -21,6 +21,8 @@ pub const OWNER_PR_PROBE: &str = "owner-pr";
 pub const DEFAULT_GH_LIMIT: Duration = Duration::from_secs(60);
 pub const PUSH_ROUNDS: u32 = 3;
 pub const UNDECIDED_MERGE_TRIES: u32 = 3;
+const MERGE_BASE_LOOKS: u32 = 3;
+const MERGE_BASE_PAUSE: SignedDuration = SignedDuration::from_secs(5);
 pub const STALE_HEAD_PAUSE: SignedDuration = SignedDuration::from_secs(10);
 pub const LOG_TAIL_CHARS: usize = 8 * 1024;
 pub const PR_FIELDS: &str =
@@ -951,12 +953,49 @@ impl Cx<'_> {
         }
     }
 
+    fn require_merge_on_base(&self, number: u64, commit: &str) -> Result<(), Error> {
+        let git = self.git();
+        let root = &self.repo.root;
+        let base = &self.repo.branch;
+        let mirror = format!("refs/remotes/{}/{base}", self.repo.remote);
+        for look in 1..=MERGE_BASE_LOOKS {
+            if let Some(tip) = fetch_branch(&git, root, &self.repo.remote, base, &mirror)? {
+                let resolved = git.ran(
+                    root,
+                    &[
+                        "rev-parse",
+                        "--verify",
+                        "--quiet",
+                        "--end-of-options",
+                        &format!("{commit}^{{commit}}"),
+                    ],
+                )?;
+                if resolved.code == Some(0)
+                    && resolved.stdout.trim() == commit
+                    && is_ancestor(&git, root, commit, &tip)?
+                {
+                    return Ok(());
+                }
+            }
+            if look < MERGE_BASE_LOOKS {
+                self.clock.sleep(MERGE_BASE_PAUSE);
+            }
+        }
+        Err(Error::MergeMissingFromBase {
+            number,
+            commit: commit.to_owned(),
+            base: base.clone(),
+            looks: MERGE_BASE_LOOKS,
+        })
+    }
+
     fn landed(&mut self, opened: &Opened, commit: &str) -> Result<Outcome, Stop> {
         let input = LandedInput {
             number: opened.number,
             commit,
         };
-        let commit: String = self.step(PULL_REQUEST_LANDED_STEP, &input, |_, _| {
+        let commit: String = self.step(PULL_REQUEST_LANDED_STEP, &input, |cx, _| {
+            cx.require_merge_on_base(opened.number, commit)?;
             Ok(commit.to_owned())
         })?;
         tracing::info!(
