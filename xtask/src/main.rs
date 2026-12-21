@@ -5,6 +5,8 @@ mod files;
 mod machine_diagrams;
 mod machine_list;
 mod program_lint;
+#[cfg(test)]
+mod workspace_members;
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
