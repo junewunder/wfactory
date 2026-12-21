@@ -1068,8 +1068,14 @@ fn hand_back_held_outside_labels(setup: &mut Setup<'_>) -> Result<(), Error> {
 
 #[derive(Debug)]
 pub struct NameGuard {
-    _file: File,
+    file: File,
     path: PathBuf,
+}
+
+impl Drop for NameGuard {
+    fn drop(&mut self) {
+        let _ = self.file.unlock();
+    }
 }
 
 impl NameGuard {
@@ -1212,7 +1218,7 @@ pub(crate) fn hold(state_dir: &Path, under: &str, holder: &str) -> Result<NameGu
     let mut tries = 1;
     loop {
         match file.try_lock() {
-            Ok(()) => return Ok(NameGuard { _file: file, path }),
+            Ok(()) => return Ok(NameGuard { file, path }),
             Err(TryLockError::WouldBlock) if tries < HOLD_TRIES => {
                 tries += 1;
                 std::thread::sleep(HOLD_RETRY_AFTER);
@@ -1240,6 +1246,19 @@ mod tests {
     use tracker::{Unit, UnitId};
 
     use super::{CheckRunTag, SessionJobTag, StepTag, being_landed, live, work_tree_of};
+
+    #[test]
+    fn dropping_a_name_guard_releases_the_lock_even_with_an_inherited_descriptor() {
+        let dir = tempfile::tempdir().unwrap();
+        let held = super::hold_name(dir.path(), "night").unwrap();
+        let inherited = held.file.try_clone().unwrap();
+        drop(held);
+        assert!(
+            super::holder_gone(dir.path(), "night").unwrap(),
+            "unlock the name when the guard drops even if a child still has the file open"
+        );
+        drop(inherited);
+    }
 
     #[test]
     fn a_job_under_any_tag_of_an_attempt_holds_its_unit_back_while_it_is_not_final() {
