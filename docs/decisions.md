@@ -238,6 +238,10 @@ The branch is shared with the owner, who may push to it. A rebase needs a force 
 
 The markers show the other side's lines but not their purpose, and a wrong guess removes landed work. So the session is told which commits there changed each file. The list is bounded over all files too, because a worker takes its prompt as one argument and Linux limits an argument's length.
 
+### A factory's resolver is not taken at its word
+
+A conflict goes to a session only for the files the factory's resolvers did not settle first. A resolver is a function because a factory is Rust already and can run a command from it. wf takes from a resolver only what it staged for the files it was handed, without markers: its word alone could push a half-made merge.
+
 ### A gh call GitHub refuses for its rate limit waits, and the machine waits with it
 
 GitHub refused calls with most of the hourly budget left. Each refusal ended an attempt, and units went stuck, one with its pull request merged. A refusal says nothing about the work, so every gh call wf makes goes through one function that knows a refusal by its words and records it in a file the machine's factories share. No call is made until the wait ends: a minute, doubling to 8, or a spent hourly limit's reset. A take, a probe and a draft's closing skip theirs. A unit's program waits in place up to 15 minutes, and an attempt the limit still ended is not counted. The cost: a limit that never clears shows only in status.
