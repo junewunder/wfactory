@@ -3,6 +3,7 @@ mod comment_lint;
 mod docs_lint;
 mod files;
 mod machine_diagrams;
+mod machine_list;
 mod program_lint;
 #[cfg(test)]
 mod workspace_members;
@@ -19,7 +20,11 @@ fn main() -> anyhow::Result<()> {
     let command = std::env::args().nth(1);
     match command.as_deref() {
         Some("check") => check(&root),
-        Some("machines") => machine_diagrams::write(&root),
+        Some("machines") => {
+            machine_list::format(&root)?;
+            machine_list::check(&root)?;
+            machine_diagrams::write(&root)
+        }
         _ => bail!(USAGE),
     }
 }
@@ -37,6 +42,10 @@ fn check(root: &Path) -> anyhow::Result<()> {
         &["fmt", "--all", "--check"],
         "cargo fmt found unformatted code: run cargo fmt --all",
     )?;
+    println!("xtask check: machine files format");
+    machine_list::check_format(root)?;
+    println!("xtask check: machines list");
+    machine_list::check(root)?;
     run_cargo(
         root,
         &[
