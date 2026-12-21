@@ -113,7 +113,7 @@ pub struct Usage {
     pub limit_hit: Option<LimitHit>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Pause {
     pub until: Timestamp,
     pub why: String,
