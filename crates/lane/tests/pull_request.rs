@@ -16,8 +16,8 @@ use lane::{
 use machines::unit::State;
 use store::Store;
 use support::{
-    GREETING, Harness, PanicAt, SessionPlan, ask, fix_and_gate, greeting_checks, prompt_of,
-    quiet_crashes, starts_of,
+    GREETING, Harness, LIMIT_TEXT_ONLY, PanicAt, SessionPlan, ask, claimed_at, ended_by_the_limit,
+    fix_and_gate, greeting_checks, prompt_of, quiet_crashes, starts_of, usage_path,
 };
 use tracker::{Probe, Probes, Tracker, Unit, UnitId};
 
@@ -353,6 +353,7 @@ struct Lane<'h> {
     gh: &'h FakeGh,
     probes: Vec<Probe>,
     queue_cap: Option<u32>,
+    usage_file: Option<PathBuf>,
     build: os::Build,
     owner_program: lane::Program,
 }
@@ -364,6 +365,7 @@ impl<'h> Lane<'h> {
             gh,
             probes: lane::pull_request_probes(&gh.gh(), &harness.root, EVERY),
             queue_cap: None,
+            usage_file: None,
             build: support::first_build(),
             owner_program: owner_merges,
         }
@@ -400,6 +402,7 @@ impl<'h> Lane<'h> {
         setup.settings.gh = self.gh.gh();
         setup.settings.probes = self.probes.iter().map(|probe| probe.name.clone()).collect();
         setup.settings.poll = EVERY;
+        setup.settings.usage_file = self.usage_file.clone();
         if let Some(cap) = self.queue_cap {
             setup.settings.queue_cap = cap;
         }
@@ -776,6 +779,76 @@ fn failed_checks_run_a_fix_session_with_the_failing_log_and_the_unit_waits_on_th
     );
     lane.work(Mode::UntilEmpty);
     assert_eq!(support::ref_of(&harness, "refs/wf/pr/t1"), None);
+}
+
+#[test]
+fn a_fix_session_the_limit_ended_keeps_its_half_fix_off_the_pull_request_and_costs_no_attempt() {
+    let harness = Harness::new();
+    let gh = FakeGh::new(&harness);
+    let usage = usage_path(&harness);
+    let mut lane = Lane::new(&harness, &gh);
+    lane.usage_file = Some(usage.clone());
+    let id = add(&harness, "owner");
+    harness.plan(SessionPlan::done("hello, world"));
+    lane.work(Mode::UntilEmpty);
+    let opened_at = gh.head();
+    gh.checks_on_head(1, FAILED_TEST);
+    harness.plan(ended_by_the_limit("half a fix", LIMIT_TEXT_ONLY));
+    harness.clock.advance(EVERY);
+    lane.ask_github();
+    let settled = lane.work(Mode::Once);
+    assert!(
+        matches!(&settled[0].ended, Err(Stop::CalledOff { why }) if why.starts_with(lane::USAGE_LIMIT_ENDED)),
+        "{settled:?}"
+    );
+    let starts = starts_of(&harness, "claude");
+    assert_eq!(starts.len(), 2);
+    assert!(prompt_of(&starts[1]).contains(FIX_HEADING));
+    let found = unit(&harness, id);
+    assert_eq!((found.state, found.attempt), (State::Queued, 1));
+    assert_eq!(tracker::counted_attempts(&harness.sql(), id, 1).unwrap(), 0);
+    let half_fix = support::git(&harness.root, &["rev-parse", &harness.branch(1)]);
+    assert_eq!(
+        support::git(&harness.root, &["show", &format!("{half_fix}:draft.txt")]),
+        "half a fix",
+        "the session's work is on the unit's branch"
+    );
+    assert_eq!(
+        gh.head(),
+        opened_at,
+        "the half fix was pushed to the pull request"
+    );
+    let hit = lane::read_usage(&usage).limit_hit.unwrap();
+    harness.plan(SessionPlan::writes("notes.txt", "fixed"));
+    let settled = (0..100)
+        .map(|_| lane.work(Mode::UntilEmpty))
+        .find(|settled| !settled.is_empty())
+        .expect("the lane claims again once the limit hit's pause ends");
+    assert!(
+        matches!(settled.last().unwrap().ended, Err(Stop::Suspended { .. })),
+        "{settled:?}"
+    );
+    let resumes = hit.at + lane::LIMIT_WAIT;
+    let claimed = *claimed_at(&harness, id).last().unwrap();
+    assert!(
+        claimed >= resumes && claimed < resumes + EVERY,
+        "claimed again at {claimed}, the limit hit holds claims until {resumes}"
+    );
+    assert_eq!(unit(&harness, id).attempt, 2);
+    let fixed = gh.head();
+    support::git(
+        &gh.origin,
+        &["merge-base", "--is-ancestor", &half_fix, &fixed],
+    );
+    assert_eq!(
+        support::git(&gh.origin, &["show", &format!("{fixed}:notes.txt")]),
+        "fixed"
+    );
+    assert_eq!(
+        waits_on(&harness, id),
+        on_pull_request(&harness, id, OWNER_PR_PROBE, 1, &fixed)
+    );
+    assert_eq!(gh.called("pr create"), 1, "{:?}", gh.calls());
 }
 
 #[test]
