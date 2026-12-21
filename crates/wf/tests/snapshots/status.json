@@ -238,5 +238,12 @@
     "held_back": [],
     "listed": [],
     "unknown": []
-  }
+  },
+  "faults": [
+    {
+      "key": "low_disk",
+      "since": "2027-01-15T08:00:09Z",
+      "reason": "Free space is below the disk warning floor."
+    }
+  ]
 }
