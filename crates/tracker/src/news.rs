@@ -383,10 +383,12 @@ fn usage_limited(conn: &Connection, usage_limit_ended: &str) -> Result<Vec<i64>,
         .prepare(&format!(
             "SELECT id FROM transition
              WHERE machine = ?1 AND event IN ('release', 'put_back', 'expire', 'escalate')
-               AND substr(note, 1, length(?2)) = ?2
+               AND (json_extract(detail,'$.cause') = 'provider_limit'
+                 OR (json_type(detail,'$.cause') IS NULL AND substr(note, 1, length(?2)) = ?2))
              UNION
              SELECT min(transition.id) FROM transition
              WHERE transition.machine = ?1 AND transition.event IN ('release', 'put_back', 'expire', 'escalate')
+               AND json_type(transition.detail,'$.cause') IS NULL
                AND EXISTS (SELECT 1 FROM attempt_not_counted
                  WHERE attempt_not_counted.unit = transition.subject
                    AND attempt_not_counted.attempt = {ATTEMPT_OF_TRANSITION}

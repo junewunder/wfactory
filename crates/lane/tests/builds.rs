@@ -879,6 +879,16 @@ fn two_rollouts_in_a_row_each_hand_a_waiting_unit_back_and_neither_escalates() {
     }
     assert_eq!(second.attempt, 2);
     assert_eq!(
+        Tracker::new(&mut harness.store())
+            .show(second.unit)
+            .unwrap()
+            .1
+            .last()
+            .unwrap()
+            .cause,
+        tracker::Cause::AnotherBuild
+    );
+    assert_eq!(
         tracker::handed_back_by(&harness.sql(), second.unit, 2)
             .unwrap()
             .as_deref(),

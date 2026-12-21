@@ -81,7 +81,7 @@ pub use crate::schedule::{
 pub use crate::scope_seats::{SCOPE_SEATS_FROM, SHARED_SCOPE, ScopeSeats, lander_holder};
 pub use crate::take_unit::NotTaken;
 pub use crate::types::{
-    Answer, AskedBy, Asking, Candidate, CandidateId, Claim, EVERY_LABEL, Ensured, HandOff,
+    Answer, AskedBy, Asking, Candidate, CandidateId, Cause, Claim, EVERY_LABEL, Ensured, HandOff,
     JOB_PREFIX, LABEL_NAME_RULE, LabelChange, LabelFilter, Need, Needed, NewQuestion, NewUnit,
     OPTION_KEY_RULE, On, PROBE_NAME_RULE, PROBE_PREFIX, PayloadMisfit, Probed, QUESTION_NAME_RULE,
     QUESTION_PREFIX, Question, QuestionId, QuestionOption, QuestionRef, Reply, Resolution,
@@ -122,6 +122,7 @@ struct Hold {
 }
 
 enum Keeps {
+    Cause(Cause),
     Nothing,
     Lease(Hold),
     Candidate(CandidateId),
@@ -267,7 +268,7 @@ impl<'store> Tracker<'store> {
                 TRACKER_ACTOR,
                 LEASE_EXPIRED,
                 now,
-                Keeps::Nothing,
+                Keeps::Cause(Cause::Harness),
             )?;
             let lapsed_leases = lapsed_in_a_row(change.sql(), id, attempt)?;
             if unit.state == State::Queued && lapsed_leases.len() >= MAX_LAPSED_IN_A_ROW {
@@ -398,7 +399,14 @@ impl<'store> Tracker<'store> {
         note: &str,
         now: Timestamp,
     ) -> Result<Unit, Error> {
-        self.hand_back(id, attempt, |_, _| Ok(Event::Finish), note, now)
+        self.hand_back(
+            id,
+            attempt,
+            |_, _| Ok(Event::Finish),
+            note,
+            Cause::Unclassified,
+            now,
+        )
     }
 
     pub fn release(
@@ -406,6 +414,17 @@ impl<'store> Tracker<'store> {
         id: UnitId,
         attempt: u32,
         reason: &str,
+        now: Timestamp,
+    ) -> Result<Unit, Error> {
+        self.release_with_cause(id, attempt, reason, Cause::Unclassified, now)
+    }
+
+    pub fn release_with_cause(
+        &mut self,
+        id: UnitId,
+        attempt: u32,
+        reason: &str,
+        cause: Cause,
         now: Timestamp,
     ) -> Result<Unit, Error> {
         let max_attempts = self.max_attempts;
@@ -419,6 +438,7 @@ impl<'store> Tracker<'store> {
                 ))
             },
             reason,
+            cause,
             now,
         )
     }
@@ -430,7 +450,14 @@ impl<'store> Tracker<'store> {
         reason: &str,
         now: Timestamp,
     ) -> Result<Unit, Error> {
-        self.hand_back(id, attempt, |_, _| Ok(Event::Release), reason, now)
+        self.hand_back(
+            id,
+            attempt,
+            |_, _| Ok(Event::Release),
+            reason,
+            Cause::Unclassified,
+            now,
+        )
     }
 
     pub fn escalate(
@@ -440,7 +467,18 @@ impl<'store> Tracker<'store> {
         reason: &str,
         now: Timestamp,
     ) -> Result<Unit, Error> {
-        self.hand_back(id, attempt, |_, _| Ok(Event::Escalate), reason, now)
+        self.escalate_with_cause(id, attempt, reason, Cause::Unclassified, now)
+    }
+
+    pub fn escalate_with_cause(
+        &mut self,
+        id: UnitId,
+        attempt: u32,
+        reason: &str,
+        cause: Cause,
+        now: Timestamp,
+    ) -> Result<Unit, Error> {
+        self.hand_back(id, attempt, |_, _| Ok(Event::Escalate), reason, cause, now)
     }
 
     pub fn set_aside(
@@ -482,6 +520,7 @@ impl<'store> Tracker<'store> {
         attempt: u32,
         pick: impl FnOnce(&Connection, &Unit) -> Result<Event, Error>,
         note: &str,
+        cause: Cause,
         now: Timestamp,
     ) -> Result<Unit, Error> {
         let mut change = self.begin()?;
@@ -494,7 +533,7 @@ impl<'store> Tracker<'store> {
             &holder,
             note,
             now,
-            Keeps::Nothing,
+            Keeps::Cause(cause),
         )?;
         change.commit()?;
         Ok(unit)
@@ -684,6 +723,17 @@ impl<'store> Tracker<'store> {
         note: &str,
         now: Timestamp,
     ) -> Result<Unit, Error> {
+        self.put_back_not_counted_with_cause(id, candidate, note, Cause::Unclassified, now)
+    }
+
+    pub fn put_back_not_counted_with_cause(
+        &mut self,
+        id: UnitId,
+        candidate: CandidateId,
+        note: &str,
+        cause: Cause,
+        now: Timestamp,
+    ) -> Result<Unit, Error> {
         let mut change = self.begin()?;
         let unit = fence_candidate(change.sql(), id, candidate)?;
         let unit = match stop_if_recalled(&mut change, &unit, note, now)? {
@@ -695,7 +745,7 @@ impl<'store> Tracker<'store> {
                 LANDER_ACTOR,
                 note,
                 now,
-                Keeps::Nothing,
+                Keeps::Cause(cause),
             )?,
         };
         change.commit()?;
@@ -708,6 +758,18 @@ impl<'store> Tracker<'store> {
         candidate: CandidateId,
         why: &Value,
         note: &str,
+        now: Timestamp,
+    ) -> Result<Unit, Error> {
+        self.put_back_with_cause(id, candidate, why, note, Cause::Unclassified, now)
+    }
+
+    pub fn put_back_with_cause(
+        &mut self,
+        id: UnitId,
+        candidate: CandidateId,
+        why: &Value,
+        note: &str,
+        cause: Cause,
         now: Timestamp,
     ) -> Result<Unit, Error> {
         let max_put_backs = self.max_put_backs;
@@ -740,7 +802,7 @@ impl<'store> Tracker<'store> {
             LANDER_ACTOR,
             note,
             now,
-            Keeps::Nothing,
+            Keeps::Cause(cause),
         )?;
         change.commit()?;
         Ok(unit)
@@ -1228,6 +1290,10 @@ fn apply(
         _ => before.attempt,
     };
     let to = machines::step(before.state, event).map_err(Error::Illegal)?;
+    let cause = match &keeps {
+        Keeps::Cause(cause) => *cause,
+        _ => Cause::Unclassified,
+    };
     let (holder, lease_until, candidate) = match (to, keeps) {
         (State::Claimed, Keeps::Lease(hold)) => (Some(hold.holder), Some(hold.until), None),
         (State::Claimed, _) => return Err(Error::ClaimWithoutLease { id, event }),
@@ -1245,6 +1311,18 @@ fn apply(
         _ => (None, None, None),
     };
     let mut detail = json!({ ATTEMPT: attempt });
+    let pending =
+        if before.state == State::Claimed && !matches!(to, State::Claimed | State::Waiting) {
+            runs::take_cause(change.sql(), id, attempt)?
+        } else {
+            None
+        };
+    if matches!(
+        event,
+        Event::Release | Event::Escalate | Event::Expire | Event::Refuse | Event::PutBack
+    ) {
+        detail["cause"] = json!(pending.unwrap_or(cause));
+    }
     if let Some(shown) = candidate.or(before.candidate) {
         detail[CANDIDATE] = json!(shown.0);
     }
@@ -1454,6 +1532,12 @@ fn typed_transition(unit: UnitId, row: store::Transition) -> Result<Transition, 
             value: row.detail.to_string(),
         })?;
     Ok(Transition {
+        cause: row
+            .detail
+            .get("cause")
+            .map(|value| serde_json::from_value(value.clone()))
+            .transpose()?
+            .unwrap_or_default(),
         id: row.id,
         unit,
         at: row.at,
@@ -1488,4 +1572,25 @@ fn timestamp(id: UnitId, column: &'static str, ms: i64) -> Result<Timestamp, Err
         column,
         value: ms.to_string(),
     })
+}
+
+#[test]
+fn a_release_before_causes_is_unclassified() -> Result<(), Error> {
+    let transition = typed_transition(
+        UnitId(1),
+        store::Transition {
+            id: 1,
+            machine: "unit".into(),
+            subject: 1,
+            at: Timestamp::UNIX_EPOCH,
+            from: "claimed".into(),
+            event: "release".into(),
+            to: "queued".into(),
+            actor: "lane".into(),
+            note: "database is locked".into(),
+            detail: json!({"attempt":1}),
+        },
+    )?;
+    assert_eq!(transition.cause, Cause::Unclassified);
+    Ok(())
 }

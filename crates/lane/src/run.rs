@@ -218,6 +218,13 @@ pub fn run(setup: &mut Setup<'_>, program: Program, claim: &Claim) -> Settled {
         Ok(()) => keep_left_work(setup, claim, &ended),
         Err(_) => Ok(()),
     };
+    let cause = match (&ended, &kept) {
+        (Err(stop @ Stop::FromAnotherBuild { .. }), _) => stop.cause(),
+        (Err(Stop::Broken(error)), _) if error.says_nothing_about_the_work() => error.cause(),
+        (_, Err(error)) => error.cause(),
+        (Err(stop), _) => stop.cause(),
+        _ => tracker::Cause::Unclassified,
+    };
     let settle = match &kept {
         Ok(()) => settle_of(&ended),
         Err(error) => Settle::Release {
@@ -234,7 +241,7 @@ pub fn run(setup: &mut Setup<'_>, program: Program, claim: &Claim) -> Settled {
         (Err(Stop::Broken(error)), Settle::Release { reason })
             if error.says_nothing_about_the_work() =>
         {
-            hand_back_not_counted(setup, claim, reason)
+            hand_back_not_counted(setup, claim, reason, cause)
         }
         (_, Settle::Escalate { reason }) => {
             let not_counted = setup
@@ -259,10 +266,10 @@ pub fn run(setup: &mut Setup<'_>, program: Program, claim: &Claim) -> Settled {
     let wrote = match &settle {
         Settle::Finish { note } => tracker.finish(unit.id, claim.attempt, note, now).map(Some),
         Settle::Release { reason } => tracker
-            .release(unit.id, claim.attempt, reason, now)
+            .release_with_cause(unit.id, claim.attempt, reason, cause, now)
             .map(Some),
         Settle::Escalate { reason } => tracker
-            .escalate(unit.id, claim.attempt, reason, now)
+            .escalate_with_cause(unit.id, claim.attempt, reason, cause, now)
             .map(Some),
         Settle::SetAside { note } => tracker
             .set_aside(unit.id, claim.attempt, note, now)
@@ -389,10 +396,20 @@ fn hand_back_for_another_build(
     Settle::Release { reason }
 }
 
-fn hand_back_not_counted(setup: &mut Setup<'_>, claim: &Claim, reason: String) -> Settle {
+fn hand_back_not_counted(
+    setup: &mut Setup<'_>,
+    claim: &Claim,
+    reason: String,
+    cause: tracker::Cause,
+) -> Settle {
     let (unit, attempt) = (claim.unit.id, claim.attempt);
-    let marked =
-        tracker::Runs::new(setup.store).do_not_count(unit, attempt, &reason, setup.clock.now());
+    let marked = tracker::Runs::new(setup.store).do_not_count_with_cause(
+        unit,
+        attempt,
+        &reason,
+        cause,
+        setup.clock.now(),
+    );
     if let Err(error) = marked {
         tracing::warn!(
             name: "run.not_marked_not_counted",
@@ -585,6 +602,7 @@ mod tests {
                 Err(Stop::GatherFailed {
                     name: text("inputs.md"),
                     why: text("no such reference table"),
+                    cause: tracker::Cause::Unclassified,
                 }),
                 Settle::Escalate {
                     reason: text("gathering inputs.md failed: no such reference table"),

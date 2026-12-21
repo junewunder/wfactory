@@ -194,8 +194,25 @@ pub struct Taken {
     pub candidate: Candidate,
 }
 
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Cause {
+    StoreLock,
+    GithubRateLimit,
+    AnotherBuild,
+    ProviderLimit,
+    ProviderUnreachable,
+    StopTime,
+    Disk,
+    Network,
+    Harness,
+    #[default]
+    Unclassified,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Transition {
+    pub cause: Cause,
     pub id: i64,
     pub unit: UnitId,
     pub at: Timestamp,

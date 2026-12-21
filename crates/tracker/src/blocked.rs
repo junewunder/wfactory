@@ -157,6 +157,7 @@ impl WaitGraph {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct StuckUnit {
+    pub cause: crate::Cause,
     pub unit: UnitId,
     pub title: String,
     pub why: String,
@@ -171,11 +172,11 @@ pub fn stuck_units(conn: &Connection) -> Result<Vec<StuckUnit>, Error> {
     let mut stuck = Vec::new();
     for (id, title) in ids {
         let unit = UnitId(id);
-        let (why, at): (String, i64) = conn
+        let (why, at, cause): (String, i64, Option<String>) = conn
             .query_row(
-                "SELECT note, at FROM transition WHERE machine = ?1 AND subject = ?2 ORDER BY id DESC LIMIT 1",
+                "SELECT note, at, detail -> '$.cause' FROM transition WHERE machine = ?1 AND subject = ?2 ORDER BY id DESC LIMIT 1",
                 params![State::NAME, id],
-                |row| Ok((row.get(0)?, row.get(1)?)),
+                |row| Ok((row.get(0)?, row.get(1)?,row.get(2)?)),
             )
             .optional()?
             .unwrap_or_default();
@@ -185,6 +186,11 @@ pub fn stuck_units(conn: &Connection) -> Result<Vec<StuckUnit>, Error> {
             value: at.to_string(),
         })?;
         stuck.push(StuckUnit {
+            cause: cause
+                .as_deref()
+                .map(serde_json::from_str)
+                .transpose()?
+                .unwrap_or_default(),
             unit,
             title,
             why,

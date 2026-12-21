@@ -440,15 +440,21 @@ fn settle_after_stopping(
         .with_max_put_backs(setup.settings.max_put_backs);
     let wrote = match (&ended, &limit_ended) {
         (Err(stop @ Stop::FromAnotherBuild { .. }), _) => tracker
-            .put_back_not_counted(unit, candidate, &stop.to_string(), now)
+            .put_back_not_counted_with_cause(unit, candidate, &stop.to_string(), stop.cause(), now)
             .map(Some)
             .map_err(Error::from),
         (Err(stop @ Stop::Broken(error)), _) if error.says_nothing_about_the_work() => tracker
-            .put_back_not_counted(unit, candidate, &stop.to_string(), now)
+            .put_back_not_counted_with_cause(unit, candidate, &stop.to_string(), stop.cause(), now)
             .map(Some)
             .map_err(Error::from),
         (_, Some(words)) => tracker
-            .put_back_not_counted(unit, candidate, &not_counted_for_usage(words), now)
+            .put_back_not_counted_with_cause(
+                unit,
+                candidate,
+                &not_counted_for_usage(words),
+                tracker::Cause::ProviderLimit,
+                now,
+            )
             .map(Some)
             .map_err(Error::from),
         (ended, None) => match ended {
@@ -487,7 +493,14 @@ fn settle_after_stopping(
                     .map_err(Error::from)
                     .and_then(|recorded| {
                         tracker
-                            .put_back(unit, candidate, &recorded, &refusal.describe(), now)
+                            .put_back_with_cause(
+                                unit,
+                                candidate,
+                                &recorded,
+                                &refusal.describe(),
+                                stop.cause(),
+                                now,
+                            )
                             .map(Some)
                             .map_err(Error::from)
                     })

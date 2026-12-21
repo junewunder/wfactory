@@ -270,6 +270,10 @@ fn a_candidate_outside_its_scope_is_handed_back_naming_the_files_the_scope_and_t
         "changed files outside the scope greet: notes.txt, src.rs. The scope greet may change only greeting.txt. A change to src.rs belongs in a unit of the shared scope: undo it here, and if this unit really needs it, say so with `submit --outcome needs`, naming the shared change. notes.txt belongs to the scope notes: undo it here, since a change to another scope's files belongs in a unit of that scope"
     );
     assert_eq!(settled.outcome_name(), "outside_scope");
+    let transitions = Tracker::new(&mut store).show(claim.unit.id).unwrap().1;
+    let release = transitions.last().unwrap();
+    assert_eq!(release.event, machines::unit::Event::Release);
+    assert_eq!(release.cause, tracker::Cause::Unclassified);
     assert_eq!(
         settled.settle,
         Settle::Release {

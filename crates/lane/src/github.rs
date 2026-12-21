@@ -1,4 +1,3 @@
-use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::io::{BufRead, BufReader, Write};
 use std::os::unix::fs::OpenOptionsExt;
@@ -348,31 +347,6 @@ fn said<T>(changed: Result<T, Illegal>) -> Option<T> {
         .ok()
 }
 
-thread_local! {
-    static GATHER_REFUSALS: RefCell<Option<Vec<ToolError>>> = const { RefCell::new(None) };
-}
-
-pub(crate) struct Refusals(Option<Vec<ToolError>>);
-
-impl Refusals {
-    pub(crate) fn during_gather() -> Self {
-        Self(GATHER_REFUSALS.replace(Some(Vec::new())))
-    }
-
-    pub(crate) fn in_error(&self, why: &str) -> Option<ToolError> {
-        GATHER_REFUSALS
-            .take()?
-            .into_iter()
-            .find(|error| why.contains(&error.to_string()))
-    }
-}
-
-impl Drop for Refusals {
-    fn drop(&mut self) {
-        GATHER_REFUSALS.replace(self.0.take());
-    }
-}
-
 fn rate_limited(gh: &Gh, dir: &Path, args: &[&str], refused: &Refused) -> ToolError {
     let error = || ToolError::RateLimited {
         program: gh.program.display().to_string(),
@@ -381,12 +355,7 @@ fn rate_limited(gh: &Gh, dir: &Path, args: &[&str], refused: &Refused) -> ToolEr
         until: refused.until,
         why: refused.why.clone(),
     };
-    GATHER_REFUSALS.with_borrow_mut(|refusals| {
-        if let Some(errors) = refusals {
-            errors.push(error());
-        }
-    });
-    error()
+    crate::gather::tool_failure(error)
 }
 
 fn wait_before(

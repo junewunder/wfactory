@@ -293,7 +293,7 @@ pub fn failed(dir: &Path, args: &[&str], ran: &Ran) -> ToolError {
 }
 
 pub fn failed_running(program: &str, dir: &Path, args: &[&str], ran: &Ran) -> ToolError {
-    ToolError::Failed {
+    crate::gather::tool_failure(|| ToolError::Failed {
         program: program.to_owned(),
         args: args.join(" "),
         dir: dir.to_path_buf(),
@@ -302,7 +302,7 @@ pub fn failed_running(program: &str, dir: &Path, args: &[&str], ran: &Ran) -> To
             |code| format!("exit code {code}"),
         ),
         stderr: ran.stderr.trim().to_owned(),
-    }
+    })
 }
 
 pub fn ran_with_limit(
