@@ -68,6 +68,7 @@ pub fn settle_of(ended: &Result<Outcome, Stop>) -> Settle {
             | Stop::PrepareFailed { .. }
             | Stop::WaitRefused { .. }
             | Stop::ChildRefused { .. }
+            | Stop::SessionsUsedUp(_)
             | Stop::PayloadMisfit(_)
             | Stop::Previewed { .. }),
         ) => Settle::Escalate {
@@ -132,6 +133,7 @@ impl Settled {
             Err(Stop::PayloadMisfit(_)) => "payload_misfit",
             Err(Stop::Broken(_)) => "broken",
             Err(Stop::CalledOff { .. }) => "called_off",
+            Err(Stop::SessionsUsedUp(_)) => "sessions_used_up",
             Err(Stop::Suspended { .. }) => "suspended",
             Err(Stop::WaitRefused { .. }) => "wait_refused",
             Err(Stop::ChildRefused { .. }) => "child_refused",
@@ -158,6 +160,10 @@ pub fn run(setup: &mut Setup<'_>, program: Program, claim: &Claim) -> Settled {
         Ok(Held::Held) => {
             let mut cx = Cx::new(setup, claim);
             let ended = program(&mut cx, unit);
+            let ended = match cx.sessions_used_up {
+                Some(used_up) => Err(Stop::SessionsUsedUp(used_up)),
+                None => ended,
+            };
             match (cx.handed_back.take(), cx.suspended.take(), ended) {
                 (Some(back), _, _) => Err(back.stop()),
                 (None, Some(on), _) => Err(Stop::Suspended { on }),

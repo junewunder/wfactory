@@ -572,6 +572,18 @@ pub fn counted_attempts(conn: &Connection, unit: UnitId, attempt: u32) -> Result
     Ok(attempt.saturating_sub(u32::try_from(not).unwrap_or(u32::MAX)))
 }
 
+pub fn sessions_since_requeue(conn: &Connection, unit: UnitId) -> Result<u32, Error> {
+    let started: i64 = conn.query_row(
+        "SELECT count(*) FROM effect WHERE unit = ?1 AND kind IN ('session', 'review') AND attempt > (
+           SELECT coalesce(max(json_extract(detail, '$.attempt')), 0) FROM transition
+           WHERE machine = 'unit' AND subject = ?1 AND event = 'requeue'
+         )",
+        params![unit.0],
+        |row| row.get(0),
+    )?;
+    Ok(u32::try_from(started).unwrap_or(u32::MAX))
+}
+
 pub fn median_finished_attempt(
     conn: &Connection,
     kind: &str,
