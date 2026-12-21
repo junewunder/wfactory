@@ -202,6 +202,100 @@ fn a_name_outside_the_rule_is_refused_naming_the_rule() {
     );
 }
 
+fn every_thirty_seconds(name: &str) -> Every<'_> {
+    Every {
+        name,
+        interval: SignedDuration::from_secs(30),
+    }
+}
+
+const HOUR: i64 = 3600;
+
+#[test]
+fn a_run_dated_an_hour_ahead_is_due_now_and_one_ten_seconds_ago_or_a_second_ahead_waits() {
+    for (started, ended, due) in [
+        (HOUR, HOUR, true),
+        (-60, HOUR, true),
+        (HOUR, -60, true),
+        (-10, -10, false),
+        (1, 1, false),
+    ] {
+        let db = Db::new();
+        let mut store = db.store();
+        let mut schedule = Schedule::new(&mut store);
+        let every = every_thirty_seconds("file-unwritten");
+        let before = schedule.take_now(every, "lane-a", at(started)).unwrap();
+        schedule.end(&before, None, at(ended)).unwrap();
+        let taken = schedule.take_due(&[every], "lane-b", at(0)).unwrap();
+        assert_eq!(
+            taken.is_some(),
+            due,
+            "started {started}s and ended {ended}s from now"
+        );
+    }
+}
+
+#[test]
+fn a_run_dated_a_second_ahead_is_due_once_its_interval_passes() {
+    let db = Db::new();
+    let mut store = db.store();
+    let mut schedule = Schedule::new(&mut store);
+    let every = every_thirty_seconds("file-unwritten");
+    let before = schedule.take_now(every, "lane-a", at(1)).unwrap();
+    schedule.end(&before, None, at(1)).unwrap();
+    assert_eq!(schedule.take_due(&[every], "lane-b", at(30)).unwrap(), None);
+    assert!(
+        schedule
+            .take_due(&[every], "lane-b", at(31))
+            .unwrap()
+            .is_some()
+    );
+}
+
+#[test]
+fn a_function_taken_after_the_clock_was_set_back_is_not_taken_again_while_it_runs() {
+    let db = Db::new();
+    let mut store = db.store();
+    let mut schedule = Schedule::new(&mut store);
+    let every = every_thirty_seconds("file-unwritten");
+    let before = schedule.take_now(every, "lane-a", at(HOUR)).unwrap();
+    schedule.end(&before, None, at(HOUR)).unwrap();
+    assert!(
+        schedule
+            .take_due(&[every], "lane-a", at(0))
+            .unwrap()
+            .is_some()
+    );
+    assert_eq!(
+        schedule.take_due(&[every], "lane-b", at(1)).unwrap(),
+        None,
+        "the end still on the row is the run before's"
+    );
+    assert!(matches!(
+        schedule.take_now(every, "owner", at(1)),
+        Err(Error::ScheduleRunning { .. })
+    ));
+}
+
+#[test]
+fn a_function_dated_ahead_goes_before_one_that_is_always_due() {
+    let db = Db::new();
+    let mut store = db.store();
+    let mut schedule = Schedule::new(&mut store);
+    for (name, second) in [("busy", -100), ("quiet", HOUR)] {
+        let taken = schedule
+            .take_now(every_thirty_seconds(name), "lane-a", at(second))
+            .unwrap();
+        schedule.end(&taken, None, at(second)).unwrap();
+    }
+    let functions = [every_thirty_seconds("busy"), every_thirty_seconds("quiet")];
+    let taken = schedule
+        .take_due(&functions, "lane-a", at(0))
+        .unwrap()
+        .unwrap();
+    assert_eq!(taken.name, "quiet");
+}
+
 #[test]
 fn a_run_that_ended_late_is_due_again_an_interval_after_it_ended() {
     let db = Db::new();

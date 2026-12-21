@@ -222,7 +222,7 @@ pub struct UpLine {
     pub new: bool,
     pub keeper: String,
     pub installed: &'static str,
-    pub lingering: Option<bool>,
+    pub lingering: Lingering,
     pub build: os::Build,
     pub moves: bool,
     pub unit_scopes: Vec<String>,
@@ -239,6 +239,7 @@ pub struct InFlightLine {
     pub hands_back: usize,
     pub cannot_tell: usize,
     pub in_flight: Vec<Preview>,
+    pub lingering: Lingering,
     #[serde(skip)]
     pub now: Timestamp,
 }
@@ -267,7 +268,7 @@ impl InFlight {
             .count()
     }
 
-    pub fn line(self, build: os::Build, now: Timestamp) -> InFlightLine {
+    pub fn line(self, build: os::Build, lingering: Lingering, now: Timestamp) -> InFlightLine {
         InFlightLine {
             moves: self.moves(&build),
             hands_back: self.hands_back(),
@@ -278,9 +279,16 @@ impl InFlight {
                 .and_then(|run| run.build.as_ref().map(|run| run.build.clone())),
             build,
             in_flight: self.units,
+            lingering,
             now,
         }
     }
+}
+
+pub enum Upped {
+    Opened(Box<UpLine>),
+    Previewed(InFlightLine),
+    HeldUp(InFlightLine),
 }
 
 pub fn hand_back_refused(held_up: usize) -> String {
@@ -353,6 +361,9 @@ impl Render for InFlightLine {
         if self.moves {
             text.push_str(&in_flight_lines(&self.in_flight, self.now));
         }
+        if let Some(warning) = logout_warning(&self.lingering) {
+            text.push_str(&format!("\n{warning}"));
+        }
         text
     }
 }
@@ -424,8 +435,8 @@ impl Render for UpLine {
             ));
         }
         text.push_str(&in_flight_lines(&self.in_flight, self.now));
-        if self.lingering == Some(false) {
-            text.push_str("\nwarning: lingering is off for this user, so after a reboot nothing starts until you log in: loginctl enable-linger turns it on");
+        if let Some(warning) = logout_warning(&self.lingering) {
+            text.push_str(&format!("\n{warning}"));
         }
         text
     }
@@ -501,15 +512,23 @@ pub fn installed_name(installed: Installed) -> &'static str {
     }
 }
 
-pub fn lingering(os: &dyn Os) -> Option<bool> {
-    match os.lingering() {
-        Lingering::On => Some(true),
-        Lingering::Off => Some(false),
-        Lingering::Unknown { why } => {
-            tracing::warn!(name: "up.lingering_unknown", why, "up.lingering_unknown");
-            None
-        }
+pub fn logout_warning(lingering: &Lingering) -> Option<String> {
+    match lingering {
+        Lingering::On => None,
+        Lingering::Off => Some(String::from(
+            "warning: lingering is off for this user, so the run ends at your last logout, and after a logout or a reboot nothing starts until you log in again: loginctl enable-linger turns it on",
+        )),
+        Lingering::Unknown { why } => Some(format!(
+            "warning: whether the run outlives your last logout is unknown, since wf cannot read whether lingering is on ({why}): if it is off, loginctl enable-linger turns it on"
+        )),
     }
+}
+
+pub fn no_manager(os: &dyn Os) -> Option<String> {
+    let os::Unreachable { why } = os.manager_answers().err()?;
+    Some(format!(
+        "up started nothing: the user service manager that would keep the run did not answer ({why}). A shell from su or cron has none: log in as this user through ssh or a console and run up there, or run loginctl enable-linger for this user and set XDG_RUNTIME_DIR=/run/user/$(id -u)"
+    ))
 }
 
 #[derive(Debug, Serialize)]
@@ -697,7 +716,7 @@ mod tests {
                 }),
             ],
         }
-        .line(os::Build::of(b"next"), now);
+        .line(os::Build::of(b"next"), os::Lingering::On, now);
         assert_eq!(line.hands_back, 1);
         let text = line.human();
         let lines: Vec<&str> = text.lines().collect();

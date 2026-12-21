@@ -32,3 +32,4 @@ wait-timeout.workspace = true
 
 [dev-dependencies]
 rusqlite.workspace = true
+store = { workspace = true, features = ["older-stores"] }

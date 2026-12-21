@@ -1,4 +1,3 @@
-use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::io::{BufRead, BufReader, Write};
 use std::os::unix::fs::OpenOptionsExt;
@@ -50,6 +49,8 @@ impl Default for Backoff {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Refused {
+    #[serde(default)]
+    pub first_at: Option<Timestamp>,
     pub at: Timestamp,
     pub until: Timestamp,
     pub refusals: u32,
@@ -86,21 +87,22 @@ fn state_named<'de, D: Deserializer<'de>>(deserializer: D) -> Result<State, D::E
 
 impl GithubCalls {
     pub fn backing_off(&self, now: Timestamp) -> Option<&Refused> {
-        let refused = self.last.as_ref()?;
-        let ahead = refused.at > now.saturating_add(REFUSAL_AHEAD).unwrap_or(now);
-        (self.state == State::BackingOff && !ahead && refused.until > now).then_some(refused)
+        self.unanswered_refusal(now).filter(|last| last.until > now)
     }
 
-    fn refusals_in_a_row(&self, now: Timestamp) -> u32 {
-        self.last
-            .as_ref()
-            .filter(|last| {
-                last.until
-                    .saturating_add(REFUSALS_FORGOTTEN_AFTER)
-                    .unwrap_or(last.until)
-                    >= now
-            })
-            .map_or(0, |last| last.refusals)
+    pub fn unanswered_refusal(&self, now: Timestamp) -> Option<&Refused> {
+        let refused = self.recent_refusal(now)?;
+        let ahead = refused.at > now.saturating_add(REFUSAL_AHEAD).unwrap_or(now);
+        (self.state == State::BackingOff && !ahead).then_some(refused)
+    }
+
+    fn recent_refusal(&self, now: Timestamp) -> Option<&Refused> {
+        self.last.as_ref().filter(|last| {
+            last.until
+                .saturating_add(REFUSALS_FORGOTTEN_AFTER)
+                .unwrap_or(last.until)
+                >= now
+        })
     }
 
     fn moved(&mut self, event: Event, last: Option<Refused>) -> Result<(), Illegal> {
@@ -130,7 +132,10 @@ impl GithubCalls {
         if let Some(already) = self.backing_off(now) {
             return Ok(already.clone());
         }
-        let refusals = self.refusals_in_a_row(now).saturating_add(1);
+        let refusals = self
+            .recent_refusal(now)
+            .map_or(0, |last| last.refusals)
+            .saturating_add(1);
         let wait = backoff
             .first_wait
             .saturating_mul(1u32 << (refusals - 1).min(16))
@@ -140,7 +145,11 @@ impl GithubCalls {
         let until = resets_at()
             .map_or(waited_out, |reset| reset.max(waited_out))
             .min(after(LONGEST_RESET));
+        let first_at = self
+            .unanswered_refusal(now)
+            .map_or(now, |last| last.first_at.unwrap_or(last.at));
         let refused = Refused {
+            first_at: Some(first_at),
             at: now,
             until,
             refusals,
@@ -348,31 +357,6 @@ fn said<T>(changed: Result<T, Illegal>) -> Option<T> {
         .ok()
 }
 
-thread_local! {
-    static GATHER_REFUSALS: RefCell<Option<Vec<ToolError>>> = const { RefCell::new(None) };
-}
-
-pub(crate) struct Refusals(Option<Vec<ToolError>>);
-
-impl Refusals {
-    pub(crate) fn during_gather() -> Self {
-        Self(GATHER_REFUSALS.replace(Some(Vec::new())))
-    }
-
-    pub(crate) fn in_error(&self, why: &str) -> Option<ToolError> {
-        GATHER_REFUSALS
-            .take()?
-            .into_iter()
-            .find(|error| why.contains(&error.to_string()))
-    }
-}
-
-impl Drop for Refusals {
-    fn drop(&mut self) {
-        GATHER_REFUSALS.replace(self.0.take());
-    }
-}
-
 fn rate_limited(gh: &Gh, dir: &Path, args: &[&str], refused: &Refused) -> ToolError {
     let error = || ToolError::RateLimited {
         program: gh.program.display().to_string(),
@@ -381,12 +365,7 @@ fn rate_limited(gh: &Gh, dir: &Path, args: &[&str], refused: &Refused) -> ToolEr
         until: refused.until,
         why: refused.why.clone(),
     };
-    GATHER_REFUSALS.with_borrow_mut(|refusals| {
-        if let Some(errors) = refusals {
-            errors.push(error());
-        }
-    });
-    error()
+    crate::gather::tool_failure(error)
 }
 
 fn wait_before(
@@ -624,6 +603,11 @@ mod tests {
             .refused(&backoff, "rate limit", soon, || None)
             .unwrap();
         assert_eq!(again.refusals, 7);
+        assert_eq!(
+            again.first_at,
+            Some(soon),
+            "an answer ends the refusal streak even while the wait still doubles"
+        );
         let later = now
             .checked_add(REFUSALS_FORGOTTEN_AFTER)
             .unwrap()

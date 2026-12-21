@@ -396,7 +396,13 @@ impl<'a> Keeper<'a> {
         now: Timestamp,
     ) -> Result<(), Error> {
         for &(unit, attempt) in held.values().flatten() {
-            Runs::new(self.store).do_not_count(unit, attempt, STOPPED_AT_STOP_TIME, now)?;
+            Runs::new(self.store).do_not_count_with_cause(
+                unit,
+                attempt,
+                STOPPED_AT_STOP_TIME,
+                tracker::Cause::StopTime,
+                now,
+            )?;
             let mut jobs = Jobs::new(self.store, self.os);
             for job in jobs.list(None)? {
                 if job.state.is_final() || job.state == machines::job::State::Stopping {

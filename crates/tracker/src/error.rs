@@ -8,6 +8,8 @@ use crate::{
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
+    #[error("cannot encode or decode an attempt cause: {0}")]
+    Cause(#[from] serde_json::Error),
     #[error(
         "resize needs the same open run and lane count, before its stop time, with at least one lane and no explicit lane kinds. Check status and use up --kind for mixed runs"
     )]

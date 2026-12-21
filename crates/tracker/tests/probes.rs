@@ -310,6 +310,67 @@ fn a_probe_being_asked_says_so_and_the_least_recently_asked_goes_first() {
     );
 }
 
+fn not_yet(_: &str) -> Result<Option<String>, String> {
+    Ok(None)
+}
+
+fn always_met(_: &str) -> Result<Option<String>, String> {
+    Ok(Some(String::from("released")))
+}
+
+#[test]
+fn a_probe_checked_an_hour_ahead_is_due_now_and_one_checked_a_second_ahead_waits() {
+    for check in [not_yet as ProbeFn, unreachable] {
+        for (checked, asked) in [(3600, 1), (1, 0), (-10, 0)] {
+            let db = Db::new();
+            let probes = registered("released", check);
+            add(&db, "ship it", &[probe("released", "v2")]);
+            assert_eq!(run_at(&db, &probes, at(checked)).len(), 1);
+            assert_eq!(
+                run_at(&db, &probes, at(0)).len(),
+                asked,
+                "checked {checked}s from now"
+            );
+            assert!(
+                run_at(&db, &probes, at(2)).is_empty(),
+                "asked once, it waits its interval again"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_probe_met_an_hour_ahead_stays_met() {
+    let db = Db::new();
+    add(&db, "ship it", &[probe("released", "v2")]);
+    run_at(&db, &registered("released", always_met), at(3600));
+    let later = add(&db, "announce it", &[probe("released", "v2")]);
+    assert!(run_at(&db, &registered("released", not_yet), at(0)).is_empty());
+    assert!(Tracker::new(&mut db.store()).needs(later, at(0)).unwrap()[0].met);
+}
+
+#[test]
+fn a_probe_checked_an_hour_ahead_is_asked_before_one_checked_long_ago() {
+    let db = Db::new();
+    let probes = registered("released", not_yet);
+    add(&db, "ship a", &[probe("released", "a")]);
+    run_at(&db, &probes, at(-3600));
+    Tracker::new(&mut db.store())
+        .unneed(UnitId(1), &probe("released", "a"), at(-3600))
+        .unwrap();
+    let ahead = add(&db, "ship b", &[probe("released", "b")]);
+    run_at(&db, &probes, at(3600));
+    Tracker::new(&mut db.store())
+        .need(UnitId(1), &probe("released", "a"), at(0))
+        .unwrap();
+    assert_eq!(ahead, UnitId(2));
+    let asked: Vec<String> = run_at(&db, &probes, at(0))
+        .into_iter()
+        .map(|ran| ran.arg)
+        .collect();
+    assert_eq!(asked, ["b", "a"]);
+}
+
 static REASONED_ASKED: AtomicU32 = AtomicU32::new(0);
 
 fn says_why_then_met(_: &str) -> Result<tracker::Probing, String> {

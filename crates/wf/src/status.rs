@@ -19,7 +19,10 @@ use tracker::{
 use crate::output::Render;
 use crate::usage::PausedLine;
 
+mod faults;
 mod queue;
+
+pub use faults::Fault;
 
 pub use queue::{LISTING_KEPT_FOR_STATUS, Listed, Queue, QueueSeen, held_in_log, queue};
 
@@ -36,6 +39,7 @@ pub struct AskedLine {
 
 #[derive(Debug, Serialize)]
 pub struct StuckLine {
+    pub cause: tracker::Cause,
     pub unit: UnitId,
     pub title: String,
     pub why: String,
@@ -305,16 +309,6 @@ impl GithubLine {
     }
 }
 
-pub fn github_backing_off(file: Option<&std::path::Path>, now: Timestamp) -> Option<GithubLine> {
-    let calls = lane::read_github(file?);
-    calls.backing_off(now).map(|refused| GithubLine {
-        refused_at: refused.at,
-        until: refused.until,
-        refusals: refused.refusals,
-        why: refused.why.clone(),
-    })
-}
-
 #[derive(Debug, Serialize)]
 pub struct Status {
     pub mcp_json: Option<crate::install::McpJsonDrift>,
@@ -325,6 +319,8 @@ pub struct Status {
     pub disk: jobs::DiskSpace,
     pub broken_branch: Vec<BrokenAt>,
     pub run: Option<Run>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub lingering: Option<os::Lingering>,
     pub unit_scopes: Vec<String>,
     pub lanes: Vec<LaneLine>,
     pub lander: Option<LaneLine>,
@@ -338,15 +334,34 @@ pub struct Status {
     pub worth_caching: Vec<RepeatedCommand>,
     pub counts: BTreeMap<String, u32>,
     pub queue: Queue,
+    pub faults: Vec<Fault>,
+    #[serde(skip)]
+    evidence: faults::Evidence,
 }
 
 impl Status {
+    pub fn with_github(&mut self, file: Option<&std::path::Path>) {
+        let calls = file.map(lane::read_github).unwrap_or_default();
+        let now = self.evidence.now;
+        self.evidence.github_since = calls
+            .unanswered_refusal(now)
+            .map(|last| last.first_at.unwrap_or(last.at));
+        self.github = calls.backing_off(now).map(|refused| GithubLine {
+            refused_at: refused.at,
+            until: refused.until,
+            refusals: refused.refusals,
+            why: refused.why.clone(),
+        });
+        self.faults = faults::standing(self);
+    }
+
     pub fn with_queue(&mut self, queue: Queue) {
         let idle = queue.idle_because();
         for lane in &mut self.lanes {
             lane.idle = (lane.running && lane.unit.is_none()).then(|| idle.clone());
         }
         self.queue = queue;
+        self.faults = faults::standing(self);
     }
 }
 
@@ -428,6 +443,15 @@ impl Render for Status {
         }
         let indent = if owner.low_disk { "  " } else { "" };
         text.push_str(&format!("{indent}{}\n", self.disk));
+        if !self.faults.is_empty() {
+            text.push_str("faults:\n");
+            for fault in &self.faults {
+                text.push_str(&format!(
+                    "  {} since {}: {}\n",
+                    fault.key, fault.since, fault.reason
+                ));
+            }
+        }
         match self.broken_branch.first() {
             None => text.push_str("the branch is not known to be broken\n"),
             Some(first) => {
@@ -463,6 +487,9 @@ impl Render for Status {
                 crate::up::describe(run, &self.unit_scopes)
             )),
             None => text.push_str("no run is open\n"),
+        }
+        if let Some(warning) = self.lingering.as_ref().and_then(crate::up::logout_warning) {
+            text.push_str(&format!("  {warning}\n"));
         }
         for line in self
             .lanes
@@ -673,6 +700,7 @@ fn needs_the_owner(
                 unit: stuck.unit,
                 title: stuck.title,
                 why: stuck.why,
+                cause: stuck.cause,
                 since: stuck.since,
                 waiting: graph.count_above(blocker),
                 above: graph.above(blocker),
@@ -962,12 +990,15 @@ pub fn status(
         .collect();
     let queue = queue(store, now, &QueueSeen::default())?;
     let mut shown = Status {
+        faults: Vec::new(),
+        evidence: faults::Evidence::read(store, now, run.as_ref(), &needs_the_owner)?,
         mcp_json: None,
         on_another_build,
         github: None,
         needs_the_owner,
         disk,
         broken_branch,
+        lingering: run.as_ref().map(|_| os.lingering()),
         run,
         unit_scopes: landers
             .scopes

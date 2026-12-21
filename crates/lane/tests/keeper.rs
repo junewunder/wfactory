@@ -282,7 +282,15 @@ fn stopped_at_grace_end(program: lane::Program) {
         "stopped at {settled_at}, the grace ran out at {}",
         until + grace
     );
-    let (found, _) = Tracker::new(&mut harness.store()).show(unit).unwrap();
+    let (found, transitions) = Tracker::new(&mut harness.store()).show(unit).unwrap();
+    assert_eq!(
+        transitions
+            .iter()
+            .find(|t| t.event == machines::unit::Event::Release)
+            .unwrap()
+            .cause,
+        tracker::Cause::StopTime
+    );
     assert_eq!(
         (found.state, found.attempt),
         (State::Queued, 1),

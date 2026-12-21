@@ -32,6 +32,7 @@
     ],
     "stuck": [
       {
+        "cause": "unclassified",
         "unit": 2,
         "title": "fix the parser",
         "why": "the grammar is ambiguous",
@@ -86,6 +87,9 @@
       "since": "2027-01-15T08:00:00Z",
       "schema": 38
     }
+  },
+  "lingering": {
+    "state": "on"
   },
   "unit_scopes": [],
   "lanes": [
@@ -237,5 +241,12 @@
     "held_back": [],
     "listed": [],
     "unknown": []
-  }
+  },
+  "faults": [
+    {
+      "key": "low_disk",
+      "since": "2027-01-15T08:00:09Z",
+      "reason": "Free space is below the disk warning floor."
+    }
+  ]
 }

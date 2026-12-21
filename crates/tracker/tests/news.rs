@@ -375,7 +375,13 @@ fn every_kind_of_news_is_read_from_the_state_in_its_tier() {
         .refuse(refused, candidates[1], &json!({}), "the tests fail", at(7))
         .unwrap();
     Runs::new(&mut store)
-        .do_not_count(waits, claimed.attempt, &format!("{USAGE}: 429"), at(2001))
+        .do_not_count_with_cause(
+            waits,
+            claimed.attempt,
+            "429",
+            tracker::Cause::ProviderLimit,
+            at(2001),
+        )
         .unwrap();
     Tracker::new(&mut store)
         .release(waits, claimed.attempt, "the session ended", at(2001))
@@ -536,7 +542,7 @@ fn an_ordinary_put_back_is_not_a_break_and_does_not_hide_a_later_one() {
         .unwrap()
         .unwrap();
     tracker
-        .put_back_not_counted(id, candidate, &format!("{USAGE} while it landed"), at(1))
+        .put_back_not_counted_with_cause(id, candidate, "429", tracker::Cause::ProviderLimit, at(1))
         .unwrap();
     let first = news(store.sql().unwrap(), Cursor::START, at(20), USAGE).unwrap();
     assert_eq!(

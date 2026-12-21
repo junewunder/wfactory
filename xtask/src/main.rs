@@ -4,6 +4,7 @@ mod docs_lint;
 mod files;
 mod machine_diagrams;
 mod machine_list;
+mod migration_lint;
 mod program_lint;
 #[cfg(test)]
 mod workspace_members;
@@ -125,6 +126,7 @@ fn check(root: &Path) -> anyhow::Result<()> {
     check_comments(root)?;
     check_branch_names(root)?;
     check_programs(root)?;
+    check_migrations(root)?;
     check_docs(root)?;
     check_bridge(root, &mut Command::new("python3"))?;
     println!("xtask check: machines diagrams");
@@ -184,6 +186,26 @@ fn check_programs(root: &Path) -> anyhow::Result<()> {
         eprintln!("{}:{}", written.path.display(), written.line);
     }
     bail!(program_lint::MESSAGE)
+}
+
+fn check_migrations(root: &Path) -> anyhow::Result<()> {
+    println!("xtask check: store migration lint");
+    let found = migration_lint::scan(root)?;
+    if found.is_empty() {
+        return Ok(());
+    }
+    for problem in &found {
+        eprintln!(
+            "{}:{}: {}",
+            migration_lint::LISTED_IN,
+            problem.line,
+            problem.why
+        );
+    }
+    bail!(
+        "{} problem(s) in the store's list of migrations",
+        found.len()
+    )
 }
 
 fn check_bridge(root: &Path, python: &mut Command) -> anyhow::Result<()> {

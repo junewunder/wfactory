@@ -48,6 +48,7 @@ fn log_sessions(state_dir: &Path, sessions: &[Session]) {
             lane::log_session_ended(&lane::SessionEnded {
                 unit: tracker::UnitId(session.unit),
                 attempt: session.attempt,
+                effect: session.job,
                 job: jobs::JobId(session.job),
                 workspace: Path::new(session.workspace),
                 submit_command: &session

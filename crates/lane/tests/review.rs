@@ -532,6 +532,86 @@ fn a_reviewers_tool_calls_are_logged_like_a_sessions_under_the_review_step() {
     );
 }
 
+const TOKEN_FIELDS: [&str; 3] = ["input_tokens", "cached_input_tokens", "output_tokens"];
+
+fn output_with_usage(input: u64, written: u64, cached: u64, output: u64) -> Option<String> {
+    Some(format!(
+        "{}\n",
+        serde_json::json!({"type": "result", "subtype": "success", "usage": {
+            "input_tokens": input,
+            "cache_creation_input_tokens": written,
+            "cache_read_input_tokens": cached,
+            "output_tokens": output,
+        }})
+    ))
+}
+
+#[test]
+fn a_session_and_its_review_log_their_tokens_with_the_effect_that_ran_them() {
+    let harness = Harness::new();
+    let claim = harness.claim("fix the greeting");
+    harness.plan(SessionPlan {
+        output: output_with_usage(20, 30, 100, 12),
+        ..SessionPlan::done("hello, world")
+    });
+    harness.plan(SessionPlan {
+        output: output_with_usage(1, 2, 40, 5),
+        ..SessionPlan::says(Submitted::Pass, "right")
+    });
+    let mut store = harness.store();
+    let mut setup = harness.setup(&mut store, &harness.worker);
+    let mut cx = Cx::new(&mut setup, &claim);
+    let (_, capture) = captured(|| {
+        let workspace = cx.workspace().unwrap();
+        let Said::Done { candidate, .. } = cx.session(&workspace, &ask("fix it")).unwrap() else {
+            panic!("not done");
+        };
+        cx.review(&workspace, &candidate, &review_ask()).unwrap()
+    });
+    for (event, kind, tokens) in [
+        ("session.ended", "session", ["50", "100", "12"]),
+        ("review.ended", "review", ["3", "40", "5"]),
+    ] {
+        let effect: i64 = harness
+            .sql()
+            .query_row("SELECT id FROM effect WHERE kind = ?1", [kind], |row| {
+                row.get(0)
+            })
+            .unwrap();
+        let ended = capture.named(event);
+        assert_eq!(ended.len(), 1, "{event}");
+        assert_eq!(TOKEN_FIELDS.map(|name| ended[0][name].as_str()), tokens);
+        assert_eq!(ended[0]["unit"], "1");
+        assert_eq!(ended[0]["attempt"], "1");
+        assert_eq!(ended[0]["effect"], effect.to_string(), "{event}");
+    }
+}
+
+#[test]
+fn a_session_stopped_before_its_result_line_logs_no_token_fields() {
+    let harness = Harness::new();
+    let claim = harness.claim("fix the greeting");
+    harness.plan(SessionPlan {
+        output: Some(String::from(
+            r#"{"type":"assistant","message":{"content":[],"usage":{"input_tokens":2,"cache_creation_input_tokens":3,"cache_read_input_tokens":4,"output_tokens":1}}}
+"#,
+        )),
+        ..SessionPlan::ends(vec![support::exited(1)])
+    });
+    let mut store = harness.store();
+    let mut setup = harness.setup(&mut store, &harness.worker);
+    let mut cx = Cx::new(&mut setup, &claim);
+    let (_, capture) = captured(|| {
+        let workspace = cx.workspace().unwrap();
+        cx.session(&workspace, &ask("fix it")).unwrap()
+    });
+    let ended = capture.named("session.ended");
+    assert_eq!(ended.len(), 1);
+    for name in TOKEN_FIELDS {
+        assert!(!ended[0].contains_key(name), "{name}: {:?}", ended[0]);
+    }
+}
+
 #[test]
 fn a_named_codex_review_cannot_write_or_resume_and_a_missing_worker_never_launches() {
     let h = Harness::new();
