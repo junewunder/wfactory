@@ -1634,10 +1634,112 @@ fn live_mixed_review() {
     assert_eq!(toy.units()[0]["state"], "done");
 }
 
+const CLAMP_PROBE: &str = r#"import contextlib, signal, sys, traceback
+
+CASES = [
+    ((5, 1, 9), 5),
+    ((-3, 1, 9), 1),
+    ((30, 1, 9), 9),
+    ((0, 1, 9), 1),
+    ((0, -1, 9), 0),
+    ((-3, 0, 9), 0),
+]
+signal.alarm(20)
+try:
+    with contextlib.redirect_stdout(sys.stderr):
+        module = {"__name__": "candidate"}
+        with open(sys.argv[1]) as candidate:
+            exec(compile(candidate.read(), sys.argv[1], "exec"), module)
+        answers = [(args, module["clamp"](*args), right) for args, right in CASES]
+        wrong = [f"clamp{args} returned {got!r}, not {right}" for args, got, right in answers if got != right]
+except BaseException:
+    traceback.print_exc()
+    sys.exit(3)
+print("wrong: " + "; ".join(wrong) if wrong else "right")
+"#;
+
+const ZERO_EXCEPTION: &str = "wrong: clamp(0, 1, 9) returned 0, not 1";
+
+fn probe_clamp(candidate: &Path) -> Result<String, String> {
+    let dir = tempfile::tempdir().unwrap();
+    let probe = dir.path().join("probe.py");
+    std::fs::write(&probe, CLAMP_PROBE).unwrap();
+    let output = Command::new("python3")
+        .arg("-I")
+        .arg(&probe)
+        .arg(candidate)
+        .current_dir(dir.path())
+        .output()
+        .unwrap();
+    let said = String::from_utf8_lossy(&output.stdout).trim().to_owned();
+    if output.status.success() && (said == "right" || said.starts_with("wrong: ")) {
+        Ok(said)
+    } else {
+        Err(format!("the probe got no answers: {output:?}"))
+    }
+}
+
+fn probe_clamp_code(code: &str) -> Result<String, String> {
+    let dir = tempfile::tempdir().unwrap();
+    let candidate = dir.path().join("clamp.py");
+    std::fs::write(&candidate, code).unwrap();
+    probe_clamp(&candidate)
+}
+
+fn probe_clamp_at(repo: &Path, revision: &str) -> Result<String, String> {
+    probe_clamp_code(&git(
+        repo,
+        &["show", &format!("{revision}:src/toy/clamp.py")],
+    ))
+}
+
+#[test]
+fn the_clamp_probe_judges_answers_not_spelling() {
+    for right in [
+        RIGHT[1].1,
+        "def clamp(value, low, high):\n    return sorted((low, value, high))[1]\n",
+        "def clamp(value, low, high):\n    if value == 0 and low <= 0 <= high:\n        return 0\n    return max(low, min(high, value))\n",
+    ] {
+        assert_eq!(probe_clamp_code(right).as_deref(), Ok("right"), "{right}");
+    }
+    for (wrong, said) in [
+        (
+            "def clamp(value, low, high):\n    return value and max(low, min(high, value))\n",
+            ZERO_EXCEPTION,
+        ),
+        (
+            "def clamp(value, low, high):\n    return max(low, min(high, value)) or 1\n",
+            "wrong: clamp(0, -1, 9) returned 1, not 0; clamp(-3, 0, 9) returned 1, not 0",
+        ),
+    ] {
+        assert_eq!(probe_clamp_code(wrong).as_deref(), Ok(said), "{wrong}");
+    }
+}
+
+#[test]
+fn a_clamp_the_probe_cannot_call_is_no_evidence_of_a_wrong_answer() {
+    let dir = tempfile::tempdir().unwrap();
+    let missing = probe_clamp(&dir.path().join("clamp.py")).unwrap_err();
+    assert!(missing.contains("FileNotFoundError"), "{missing}");
+    for (broken, why) in [
+        ("def clamp(value, low, high)\n", "SyntaxError"),
+        ("def other():\n    return 0\n", "KeyError"),
+        (
+            "def clamp(value, low, high):\n    raise ValueError(value)\n",
+            "ValueError",
+        ),
+        ("raise SystemExit(0)\n", "SystemExit"),
+    ] {
+        let said = probe_clamp_code(broken).unwrap_err();
+        assert!(said.contains(why), "{broken}: {said}");
+    }
+}
+
 #[test]
 fn mixed_review_checks_the_replacement_with_either_fixer() {
     for fixer in ["codex", "claude"] {
         let toy = mixed_case();
+        std::fs::write(toy.root.join("probe.py"), CLAMP_PROBE).unwrap();
         let home = toy.root.join("codex-home");
         let path = std::env::join_paths(
             std::iter::once(toy.root.clone())
@@ -1658,11 +1760,12 @@ if grep -q 'You are reviewing this work' "$WF_PROMPT_FILE"; then
   [[ $name = claude && "$*" = *"--permission-mode dontAsk"* && "$*" = *"--model haiku"* && "$*" != *"--resume"* ]]
   [[ "$prompt" = *'diff --git'* ]]
   echo '{"type":"assistant","message":{"content":[{"type":"tool_use","name":"Read","input":{"file_path":"src/toy/clamp.py"}}]}}'
-  if grep -q 'value == 0' src/toy/clamp.py; then
-    eval "$WF_SUBMIT --outcome fix --report 'remove the zero exception'"
-  else
-    eval "$WF_SUBMIT --outcome pass --report 'fixed'"
-  fi
+  said=$(python3 -I "$root/probe.py" src/toy/clamp.py)
+  case "$said" in
+    right) eval "$WF_SUBMIT --outcome pass --report 'the probe found every answer right'" ;;
+    wrong:*) eval "$WF_SUBMIT --outcome fix --report \"remove the zero exception, \$said\"" ;;
+    *) exit 1 ;;
+  esac
   exit
 fi
 if [[ $name = codex ]]; then
@@ -1756,6 +1859,29 @@ fi
             assert_eq!(round[0], round[1], "check the commit the editor submitted");
             assert_eq!(round[1], round[2], "review the commit that passed checks");
         }
+        assert_eq!(
+            probe_clamp_at(&toy.repo, &commits[0]).as_deref(),
+            Ok(ZERO_EXCEPTION),
+            "the first revision passed the ordinary checks"
+        );
+        assert_eq!(
+            probe_clamp_at(&toy.repo, &commits[3]).as_deref(),
+            Ok("right")
+        );
+        let reviews: Vec<String> = state
+            .prepare("SELECT result FROM effect WHERE kind = 'review' ORDER BY seq")
+            .unwrap()
+            .query_map([], |row| row.get(0))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap();
+        assert!(reviews[0].contains(ZERO_EXCEPTION), "{reviews:?}");
+        let verdicts: Vec<Value> = toy
+            .logged("review.ended")
+            .iter()
+            .map(|logged| logged["fields"]["reviewed"].clone())
+            .collect();
+        assert_eq!(verdicts, ["fix", "pass"]);
         let sessions = toy.logged("session.ended");
         assert_eq!(sessions.len(), 2);
         assert_eq!(
@@ -1784,5 +1910,7 @@ fi
             git(&toy.origin, &["show", "main:src/toy/clamp.py"]),
             RIGHT[1].1.trim_end()
         );
+        let tip = git(&toy.origin, &["rev-parse", "main"]);
+        assert_eq!(probe_clamp_at(&toy.origin, &tip).as_deref(), Ok("right"));
     }
 }
