@@ -152,8 +152,8 @@ impl Cx<'_> {
             branch: &self.repo.branch,
         };
         let path = &workspace.path;
-        let git = self.git();
         let start = self.step("rebase_start", &input, |cx, _| {
+            let git = cx.git();
             if git.rebasing(path).map_err(Error::from)?
                 || !git.is_clean(path).map_err(Error::from)?
             {
@@ -175,6 +175,7 @@ impl Cx<'_> {
         })?;
         self.step(REBASE_STEP, &start, |cx, in_flight| {
             let _trees = cx.hold_tree_while_claimed()?;
+            let git = cx.git();
             if in_flight.resuming && git.rebasing(path).map_err(Error::from)? {
                 git.run(path, &["rebase", "--abort"]).map_err(Error::from)?;
             }
