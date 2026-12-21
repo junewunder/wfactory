@@ -40,11 +40,21 @@ fn history(root: &Path, id: &str, depth: u8) -> Option<PathBuf> {
     None
 }
 
+const SERVER_ENV: [&str; 6] = [
+    "WF_STATE_DIR",
+    "WF_UNIT",
+    "WF_ATTEMPT",
+    "WF_EFFECT",
+    "XDG_RUNTIME_DIR",
+    "DBUS_SESSION_BUS_ADDRESS",
+];
+
 fn server(command: &[String]) -> String {
+    let env = Value::from(SERVER_ENV.to_vec());
     let program = Value::from(command.first().cloned().unwrap_or_default());
     let args = Value::from(command.get(1..).unwrap_or_default().to_vec());
     format!(
-        r#"mcp_servers={{wf={{command={program},args={args},required=true,default_tools_approval_mode="approve",env_vars=["WF_STATE_DIR","WF_UNIT","WF_ATTEMPT","WF_EFFECT"]}}}}"#
+        r#"mcp_servers={{wf={{command={program},args={args},required=true,default_tools_approval_mode="approve",env_vars={env}}}}}"#
     )
 }
 
@@ -305,6 +315,35 @@ mod tests {
         }
         env.choice.permission_mode = Some(PermissionMode::Auto);
         assert!(worker.validate(&env).is_err());
+    }
+
+    #[test]
+    fn the_tool_server_is_handed_the_unit_it_serves_and_the_way_to_systemd() {
+        let config = server(&["/run/factory".into(), "mcp".into()]);
+        let named = config
+            .split_once("env_vars=[")
+            .and_then(|(_, rest)| rest.split_once(']'))
+            .map(|(names, _)| names)
+            .unwrap_or_default();
+        for (variable, without_it) in [
+            ("WF_STATE_DIR", "it cannot find the factory's state"),
+            ("WF_UNIT", "it does not know which unit it serves"),
+            ("WF_ATTEMPT", "it does not know which attempt it serves"),
+            ("WF_EFFECT", "it does not know which step it serves"),
+            (
+                "XDG_RUNTIME_DIR",
+                "run_check and start_job cannot reach the systemd user manager",
+            ),
+            (
+                "DBUS_SESSION_BUS_ADDRESS",
+                "run_check and start_job cannot reach the systemd user manager",
+            ),
+        ] {
+            assert!(
+                named.split(',').any(|name| name == format!("{variable:?}")),
+                "Codex starts the tool server with only the variables SERVER_ENV names, and without {variable} {without_it}: {config}"
+            );
+        }
     }
 
     #[test]
