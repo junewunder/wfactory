@@ -128,7 +128,30 @@ pub struct Keeper<'a> {
     build: os::Build,
     file_build: FileBuild<'a>,
     scopes: Option<&'a Scopes>,
-    grace: Option<(RunId, Timestamp, Stopwatch)>,
+    grace: GraceWatch,
+}
+
+#[derive(Debug, Default)]
+pub(crate) struct GraceWatch {
+    since_stop_time: Option<(RunId, Timestamp, Stopwatch)>,
+}
+
+impl GraceWatch {
+    pub(crate) fn past(&mut self, run: &Run, clock: &dyn Clock) -> bool {
+        let Some(until) = run.until.filter(|_| run.past_until(clock.now())) else {
+            self.since_stop_time = None;
+            return false;
+        };
+        let watch = match self.since_stop_time {
+            Some((id, since, watch)) if id == run.id && since == until => watch,
+            _ => {
+                let watch = Stopwatch::since(clock, until);
+                self.since_stop_time = Some((run.id, until, watch));
+                watch
+            }
+        };
+        watch.elapsed(clock) >= run.grace
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -206,7 +229,7 @@ impl<'a> Keeper<'a> {
             build,
             file_build,
             scopes: None,
-            grace: None,
+            grace: GraceWatch::default(),
         }
     }
 
@@ -219,25 +242,6 @@ impl<'a> Keeper<'a> {
         self.clock
     }
 
-    fn past_grace(&mut self, run: &Run) -> bool {
-        let Some(until) = run.until else {
-            self.grace = None;
-            return false;
-        };
-        if !run.past_until(self.clock.now()) {
-            self.grace = None;
-            return false;
-        }
-        let watch = match self.grace {
-            Some((id, since, watch)) if id == run.id && since == until => watch,
-            _ => {
-                let watch = Stopwatch::since(self.clock, until);
-                self.grace = Some((run.id, until, watch));
-                watch
-            }
-        };
-        watch.elapsed(self.clock) >= run.grace
-    }
     pub fn keep(&mut self, on_down: &mut dyn FnMut() -> Result<(), String>) -> Result<Kept, Error> {
         let Some(run) = Runs::new(self.store).open_run()? else {
             return Ok(Kept::NoRun);
@@ -259,10 +263,15 @@ impl<'a> Keeper<'a> {
             }
         }
         let held = self.held_by_lanes()?;
-        let past_grace = self.past_grace(&run);
+        let past_grace = self.grace.past(&run, self.clock);
         if past_grace {
             self.stop_overrunning(&held, now)?;
         }
+        let finisher = if run.past_until(now) && !past_grace {
+            self.lane_to_finish_waits(&run, &held, &seen)?
+        } else {
+            None
+        };
         let mut lanes: Vec<u32> = (1..=run.lanes).collect();
         lanes.extend(held.keys().copied());
         lanes.sort_unstable();
@@ -270,7 +279,9 @@ impl<'a> Keeper<'a> {
         for lane in lanes {
             let member = Member::Lane(lane);
             let wanted = !run.left_down.contains_key(&lane)
-                && (held.contains_key(&lane) || (!run.past_until(now) && lane <= run.lanes));
+                && (held.contains_key(&lane)
+                    || (!run.past_until(now) && lane <= run.lanes)
+                    || finisher == Some(lane));
             if let ControlFlow::Break(ended) =
                 self.bring_up(&run, member, wanted, &mut seen, now)?
             {
@@ -307,6 +318,32 @@ impl<'a> Keeper<'a> {
             }
         }
         Ok(Kept::Keeping(run.id))
+    }
+
+    fn lane_to_finish_waits(
+        &mut self,
+        run: &Run,
+        held: &BTreeMap<u32, Vec<(tracker::UnitId, u32)>>,
+        seen: &BTreeMap<Member, Seen>,
+    ) -> Result<Option<u32>, Error> {
+        let labels = tracker::LabelFilter {
+            only: run.only.clone(),
+            not: Vec::new(),
+        };
+        let tracker = Tracker::new(self.store).with_labels(labels);
+        if !tracker.any_waiting()? {
+            return Ok(None);
+        }
+        let free: Vec<u32> = (1..=run.lanes)
+            .filter(|lane| !held.contains_key(lane))
+            .collect();
+        let alive = |lane: &u32| seen.get(&Member::Lane(*lane)).is_some_and(Seen::alive);
+        if free.iter().any(alive) {
+            return Ok(None);
+        }
+        Ok(free
+            .into_iter()
+            .find(|lane| !run.left_down.contains_key(lane)))
     }
 
     fn keep_scope_landers(
