@@ -5,12 +5,14 @@ mod support;
 use std::collections::BTreeMap;
 
 use jiff::SignedDuration;
-use lane::{Clock, Cx, Mode, Outcome, Programs, Stop, Wait};
+use lane::{Clock, Cx, Mode, Outcome, OwnerQuestion, Programs, Said, Stop, Submitted, Wait};
 use machines::unit::State;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use support::{Harness, captured};
-use tracker::{Ensured, NewUnit, On, Tracker, UnitId};
+use support::{Harness, SessionPlan, captured, exited, starts_of};
+use tracker::{
+    AskedBy, Ensured, NewUnit, On, QuestionId, QuestionOption, QuestionRef, Stands, Tracker, UnitId,
+};
 
 #[derive(Debug, Default, Serialize, Deserialize)]
 struct Family {
@@ -23,6 +25,8 @@ struct Family {
     payload_by_attempt: bool,
     #[serde(default)]
     kind_by_attempt: bool,
+    #[serde(default)]
+    finishes_on_the_first_result: bool,
 }
 
 #[derive(Debug, Default, Serialize, Deserialize)]
@@ -88,7 +92,11 @@ fn parent(cx: &mut Cx<'_>, unit: &tracker::Unit) -> Result<Outcome, Stop> {
             why: String::from("once more, from the top"),
         });
     }
-    let all = cx.wait_for_all(order)?;
+    let all = if family.finishes_on_the_first_result {
+        woke.ended().cloned().collect()
+    } else {
+        cx.wait_for_all(order)?
+    };
     Ok(Outcome::Finished {
         note: json!({ "woke": woke, "all": all, "filed": filed }).to_string(),
     })
@@ -113,12 +121,38 @@ fn flaky(cx: &mut Cx<'_>, unit: &tracker::Unit) -> Result<Outcome, Stop> {
     finisher(cx, unit)
 }
 
+fn painter(cx: &mut Cx<'_>, unit: &tracker::Unit) -> Result<Outcome, Stop> {
+    let workspace = cx.workspace()?;
+    let asked = match cx.session(&workspace, &support::ask("Paint the shed."))? {
+        Said::Needs { asked, .. } => asked,
+        other => return Ok(support::outcome_of(other).unwrap()),
+    };
+    let questions = asked
+        .into_iter()
+        .map(|id| On::Question(QuestionRef::Id(id)));
+    let heard = cx.wait_for_all(questions)?;
+    let [answer] = heard.as_slice() else {
+        panic!("one question was asked: {heard:?}");
+    };
+    let Stands::Answered {
+        option: Some(colour),
+        note,
+    } = &answer.stands
+    else {
+        panic!("the owner chose a colour: {answer:?}");
+    };
+    Ok(Outcome::Finished {
+        note: format!("painted {} {}: {note}", unit.title, colour.key),
+    })
+}
+
 fn programs() -> Programs {
     Programs::new()
         .with("parent", parent)
         .with("finisher", finisher)
         .with("sticker", sticker)
         .with("flaky", flaky)
+        .with("painter", painter)
 }
 
 fn add_parent(harness: &Harness, family: &Family) -> UnitId {
@@ -491,6 +525,188 @@ fn a_planners_ensure_under_a_childs_key_adds_its_own_unit() {
         )
         .unwrap();
     assert_eq!(ensured, Ensured::Added(UnitId(3)));
+}
+
+const WHOLE: UnitId = UnitId(1);
+const SHED: UnitId = UnitId(2);
+const YARD: UnitId = UnitId(3);
+const COLOUR: QuestionId = QuestionId(1);
+
+fn work_a_split_until_only_the_owner_can_move_it(finishes_on_the_first_result: bool) -> Harness {
+    let harness = Harness::new();
+    let whole = add_parent(
+        &harness,
+        &Family {
+            children: vec![kid("shed", "painter"), kid("yard", "finisher")],
+            finishes_on_the_first_result,
+            ..Family::default()
+        },
+    );
+    assert_eq!(whole, WHOLE);
+    let option = |key: &str, label: &str| QuestionOption {
+        key: key.to_owned(),
+        label: label.to_owned(),
+        changes: format!("the shed is {key}"),
+    };
+    harness.plan(SessionPlan {
+        asks: vec![OwnerQuestion {
+            question: String::from("Which colour?"),
+            detail: String::from("The shed has no colour named."),
+            options: vec![option("green", "Green"), option("red", "Red")],
+            default: Some(String::from("green")),
+        }],
+        submits: vec![(Submitted::Needs, String::from("Which colour?"))],
+        then: vec![exited(0)],
+        ..SessionPlan::default()
+    });
+    work(&harness, Mode::UntilEmpty);
+    harness
+}
+
+fn happened(expected: &[(UnitId, &str)]) -> Vec<(i64, String)> {
+    expected
+        .iter()
+        .map(|(unit, event)| (unit.0, (*event).to_owned()))
+        .collect()
+}
+
+fn results_received(harness: &Harness) -> Vec<(UnitId, String)> {
+    finished(harness, WHOLE)["all"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|thing| {
+            assert_eq!(thing["stands"], "done", "{thing}");
+            (
+                UnitId(thing["on"]["unit"].as_i64().unwrap()),
+                thing["note"].as_str().unwrap().to_owned(),
+            )
+        })
+        .collect()
+}
+
+fn the_colour_is_still_open(harness: &Harness) {
+    let questions = Tracker::new(&mut harness.store()).questions().unwrap();
+    let [question] = questions.as_slice() else {
+        panic!("one question is asked: {questions:?}");
+    };
+    assert_eq!(question.id, COLOUR);
+    assert_eq!(
+        question.asked_by,
+        Some(AskedBy {
+            unit: SHED,
+            attempt: 1
+        })
+    );
+    assert_eq!(question.resolution, None);
+    assert_eq!(state(harness, SHED), (State::Waiting, 1));
+}
+
+#[test]
+fn a_parent_gathers_one_childs_result_while_its_sibling_waits_on_the_owner_and_both_once_answered()
+{
+    let harness = work_a_split_until_only_the_owner_can_move_it(false);
+    let before_the_answer = [
+        (WHOLE, "claim"),
+        (WHOLE, "suspend"),
+        (SHED, "claim"),
+        (SHED, "suspend"),
+        (YARD, "claim"),
+        (YARD, "finish"),
+        (WHOLE, "resume"),
+        (WHOLE, "suspend"),
+    ];
+    assert_eq!(
+        events(&harness),
+        happened(&before_the_answer),
+        "the shed reaches its question first, then the yard finishes without the owner"
+    );
+    the_colour_is_still_open(&harness);
+    assert_eq!(state(&harness, YARD), (State::Done, 1));
+    assert_eq!(last_note(&harness, YARD), "finished: wrote part yard");
+    assert_eq!(
+        state(&harness, WHOLE),
+        (State::Waiting, 1),
+        "one result of two does not complete the parent"
+    );
+    let left: Vec<On> = Tracker::new(&mut harness.store())
+        .wait_of(WHOLE, harness.clock.now())
+        .unwrap()
+        .unwrap()
+        .things
+        .into_iter()
+        .map(|thing| thing.on)
+        .collect();
+    assert_eq!(left, [On::Unit(SHED)], "the parent already has the yard");
+    let filed = child_rows(&harness);
+    assert_eq!(
+        filed,
+        [
+            (WHOLE.0, SHED.0, String::from("shed"), 1),
+            (WHOLE.0, YARD.0, String::from("yard"), 1),
+        ]
+    );
+
+    Tracker::new(&mut harness.store())
+        .answer(
+            &QuestionRef::Id(COLOUR),
+            Some("red"),
+            "it should stand out",
+            harness.clock.now(),
+        )
+        .unwrap();
+    work(&harness, Mode::UntilEmpty);
+
+    let after_the_answer = [
+        (SHED, "resume"),
+        (SHED, "finish"),
+        (WHOLE, "resume"),
+        (WHOLE, "finish"),
+    ];
+    assert_eq!(
+        events(&harness),
+        happened(&[before_the_answer.as_slice(), &after_the_answer].concat()),
+        "the answer moves only the shed and the parent: the yard ran once"
+    );
+    assert_eq!(
+        results_received(&harness),
+        [
+            (YARD, String::from("finished: wrote part yard")),
+            (
+                SHED,
+                String::from("finished: painted part shed red: it should stand out")
+            ),
+        ]
+    );
+    assert_eq!(
+        finished(&harness, WHOLE)["filed"],
+        json!({ "shed": SHED, "yard": YARD })
+    );
+    assert_eq!(child_rows(&harness), filed, "the same children throughout");
+    assert_eq!(units(&harness), 3);
+    let questions = Tracker::new(&mut harness.store()).questions().unwrap();
+    assert_eq!(questions.len(), 1, "the resumed shed did not ask again");
+    assert_eq!(
+        starts_of(&harness, "claude").len(),
+        1,
+        "the session that asked was not run again"
+    );
+}
+
+#[test]
+fn a_parent_that_finishes_on_the_first_result_ends_without_the_child_that_waits_on_the_owner() {
+    let harness = work_a_split_until_only_the_owner_can_move_it(true);
+    the_colour_is_still_open(&harness);
+    assert_eq!(
+        state(&harness, WHOLE),
+        (State::Done, 1),
+        "nothing holds a parent that does not wait for every child"
+    );
+    assert_eq!(
+        results_received(&harness),
+        [(YARD, String::from("finished: wrote part yard"))],
+        "the shed is missing from what the parent reports"
+    );
 }
 
 #[test]
