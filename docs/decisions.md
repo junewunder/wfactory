@@ -202,6 +202,10 @@ Since steps named the binary that began them and lanes began keeping builds, "bu
 
 Whether a unit in flight is handed back depends on what the new build's program asks at each step, so only running it can tell, and a second copy of the rule would drift. So `up` runs each claimed or waiting unit's program through the steps a lane replays, on a copy of the state, with an OS that starts nothing, and stops at the first step that would do work; code between steps that would change a tree, the cache or the branch ends it there. An owner's session keeps its own build, so its units are left out. A hand-back loses a session's work, so `up` moves nothing while one would happen unless told `--hand-back`.
 
+### Nobody moves a long run onto a newer wf build while the owner is away
+
+Chosen by the owner on 2026-12-21. A factory that lands fixes to its own harness does not run them until `up` moves the run, and that move is the risky part: `up` from a new build can hand back every unit in flight, and a build with a store migration cannot be taken back. With nobody watching, a week of inactive fixes costs less than a run that moved itself onto a build that breaks it. So the run keeps its build and the owner moves it on return. Reopen once `up --when-quiet` is settled and a soak has shown that a bad build is survived.
+
 ## GitHub issues and pull requests
 
 ### A GitHub issue is claimed by creating its branch, and the draft pull request is the sign
