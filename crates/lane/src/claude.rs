@@ -381,6 +381,13 @@ pub fn parse_stream_json(text: &str) -> Transcript {
                     .as_u64()
                     .and_then(|turns| u32::try_from(turns).ok());
                 transcript.duration_ms = value["duration_ms"].as_u64();
+                let usage = &value["usage"];
+                transcript.input_tokens = usage["input_tokens"]
+                    .as_u64()
+                    .zip(usage["cache_creation_input_tokens"].as_u64())
+                    .and_then(|(plain, written)| plain.checked_add(written));
+                transcript.cached_input_tokens = usage["cache_read_input_tokens"].as_u64();
+                transcript.output_tokens = usage["output_tokens"].as_u64();
             }
             _ => {}
         }
@@ -436,6 +443,41 @@ mod tests {
                 input: String::from("echo hi"),
             }]
         );
+    }
+
+    #[test]
+    fn input_written_to_the_cache_counts_as_input_and_input_read_from_it_as_cached() {
+        let transcript = parse_stream_json(
+            r#"{"type":"assistant","message":{"content":[],"usage":{"input_tokens":7,"cache_creation_input_tokens":7,"cache_read_input_tokens":7,"output_tokens":7}}}
+{"type":"result","subtype":"success","usage":{"input_tokens":20,"cache_creation_input_tokens":30,"cache_read_input_tokens":100,"output_tokens":12}}"#,
+        );
+        assert_eq!(
+            (
+                transcript.input_tokens,
+                transcript.cached_input_tokens,
+                transcript.output_tokens
+            ),
+            (Some(50), Some(100), Some(12))
+        );
+    }
+
+    #[test]
+    fn a_session_without_a_reported_total_has_no_token_counts() {
+        for text in [
+            r#"{"type":"assistant","message":{"content":[],"usage":{"input_tokens":2,"cache_creation_input_tokens":3,"cache_read_input_tokens":4,"output_tokens":1}}}"#,
+            r#"{"type":"result","subtype":"success","num_turns":2}"#,
+        ] {
+            let transcript = parse_stream_json(text);
+            assert_eq!(
+                (
+                    transcript.input_tokens,
+                    transcript.cached_input_tokens,
+                    transcript.output_tokens
+                ),
+                (None, None, None),
+                "{text}"
+            );
+        }
     }
 
     #[test]

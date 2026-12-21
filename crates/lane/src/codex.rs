@@ -201,8 +201,13 @@ impl Worker for Codex {
                 }
                 Some("turn.started" | "turn.completed") => {
                     if event["type"] == "turn.completed" {
-                        transcript.input_tokens = event["usage"]["input_tokens"].as_u64();
-                        transcript.output_tokens = event["usage"]["output_tokens"].as_u64();
+                        let usage = &event["usage"];
+                        transcript.cached_input_tokens = usage["cached_input_tokens"].as_u64();
+                        transcript.input_tokens = usage["input_tokens"]
+                            .as_u64()
+                            .zip(transcript.cached_input_tokens)
+                            .and_then(|(all, cached)| all.checked_sub(cached));
+                        transcript.output_tokens = usage["output_tokens"].as_u64();
                     }
                     transcript.limit_ended = None;
                     transcript.failure = None;
@@ -356,7 +361,7 @@ mod tests {
 {"type":"item.completed","item":{"id":"1","type":"command_execution","command":"ls","aggregated_output":"rate limit"}}
 {"type":"item.completed","item":{"id":"2","type":"mcp_tool_call","server":"wf","tool":"run_check","status":"failed"}}
 {"type":"item.completed","item":{"id":"3","type":"web_search","query":"test"}}
-{"type":"turn.completed","usage":{"input_tokens":150,"output_tokens":12}}
+{"type":"turn.completed","usage":{"input_tokens":150,"cached_input_tokens":100,"output_tokens":12}}
 {"type":"turn.failed","error":{"message":"transport failure"}}
 {"type":"partial"#;
         std::fs::write(file.path(), events)?;
@@ -370,8 +375,13 @@ mod tests {
             ["Bash", "mcp__wf__run_check", "WebSearch"]
         );
         assert_eq!(
-            (result.input_tokens, result.output_tokens),
-            (Some(150), Some(12))
+            (
+                result.input_tokens,
+                result.cached_input_tokens,
+                result.output_tokens
+            ),
+            (Some(50), Some(100), Some(12)),
+            "Codex counts cached input inside input_tokens, so it is taken out"
         );
         assert!(result.limit_ended.is_none() && result.cost_micro_usd.is_none());
         let mut open = BTreeSet::new();
