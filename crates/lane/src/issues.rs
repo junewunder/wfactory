@@ -677,7 +677,13 @@ impl Issues {
             }
             Err(error) => {
                 let why = format!("taking {key} failed before any work: {error}");
-                tracker::Runs::new(take.store).do_not_count(id, attempt, &why, now)?;
+                tracker::Runs::new(take.store).do_not_count_with_cause(
+                    id,
+                    attempt,
+                    &why,
+                    error.cause(),
+                    now,
+                )?;
                 Tracker::new(take.store).let_go(id, attempt, &why, now)?;
                 Err(error.into())
             }

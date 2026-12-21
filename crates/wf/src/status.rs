@@ -36,6 +36,7 @@ pub struct AskedLine {
 
 #[derive(Debug, Serialize)]
 pub struct StuckLine {
+    pub cause: tracker::Cause,
     pub unit: UnitId,
     pub title: String,
     pub why: String,
@@ -673,6 +674,7 @@ fn needs_the_owner(
                 unit: stuck.unit,
                 title: stuck.title,
                 why: stuck.why,
+                cause: stuck.cause,
                 since: stuck.since,
                 waiting: graph.count_above(blocker),
                 above: graph.above(blocker),

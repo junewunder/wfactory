@@ -253,7 +253,15 @@ fn attempts_githubs_rate_limit_ended_are_released_without_counting_so_the_unit_i
             "{released:?}"
         );
     }
-    let (found, _) = Tracker::new(&mut harness.store()).show(unit).unwrap();
+    let (found, transitions) = Tracker::new(&mut harness.store()).show(unit).unwrap();
+    assert_eq!(
+        transitions
+            .iter()
+            .find(|t| t.event == machines::unit::Event::Release)
+            .unwrap()
+            .cause,
+        tracker::Cause::GithubRateLimit
+    );
     assert_eq!(found.state, State::Done);
     let attempts = u32::try_from(settled.len()).unwrap();
     assert_eq!(found.attempt, attempts);

@@ -980,10 +980,11 @@ impl<'a> Cx<'a> {
             return Ok(());
         }
         tracker::Runs::new(self.store)
-            .do_not_count(
+            .do_not_count_with_cause(
                 self.unit.id,
                 self.attempt,
                 &format!("{USAGE_LIMIT_ENDED}: {words}"),
+                tracker::Cause::ProviderLimit,
                 at,
             )
             .map_err(Error::from)?;

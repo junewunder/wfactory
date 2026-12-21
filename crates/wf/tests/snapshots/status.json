@@ -32,6 +32,7 @@
     ],
     "stuck": [
       {
+        "cause": "unclassified",
         "unit": 2,
         "title": "fix the parser",
         "why": "the grammar is ambiguous",

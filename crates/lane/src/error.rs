@@ -1,6 +1,39 @@
 use std::path::PathBuf;
 
 use crate::git::ToolError;
+use tracker::Cause;
+
+fn network_failure(stderr: &str) -> bool {
+    let words = stderr.to_ascii_lowercase();
+    [
+        "could not resolve host",
+        "could not resolve hostname",
+        "temporary failure in name resolution",
+        "no such host",
+        "failed to connect to",
+        "error connecting to",
+        "connection timed out",
+        "connection refused",
+        "connection reset",
+        "network is unreachable",
+        "no route to host",
+        "i/o timeout",
+        "tls handshake timeout",
+    ]
+    .iter()
+    .any(|phrase| words.contains(phrase))
+}
+
+impl crate::Stop {
+    pub(crate) fn cause(&self) -> Cause {
+        match self {
+            Self::Broken(error) => error.cause(),
+            Self::FromAnotherBuild { .. } => Cause::AnotherBuild,
+            Self::CalledOff { .. } => Cause::Unclassified,
+            _ => Cause::Harness,
+        }
+    }
+}
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
@@ -275,6 +308,44 @@ impl Error {
     }
 
     pub fn is_the_stores_own_trouble(&self) -> bool {
+        self.sqlite_code()
+            .is_some_and(|code| THE_STORES_OWN_TROUBLE.contains(&code))
+    }
+
+    pub(crate) fn cause(&self) -> Cause {
+        if self.is_the_stores_own_trouble() {
+            return Cause::StoreLock;
+        }
+        if self.is_githubs_rate_limit() {
+            return Cause::GithubRateLimit;
+        }
+        if self.sqlite_code() == Some(rusqlite::ErrorCode::DiskFull) {
+            return Cause::Disk;
+        }
+        match self {
+            Self::StepFromAnotherBuild { .. } => Cause::AnotherBuild,
+            Self::Jobs(jobs::Error::NoRoom(room)) if room.room.disk.refuses() => Cause::Disk,
+            Self::Io { source, .. } | Self::Tool(ToolError::Spawn { source, .. })
+                if matches!(
+                    source.kind(),
+                    std::io::ErrorKind::StorageFull | std::io::ErrorKind::QuotaExceeded
+                ) =>
+            {
+                Cause::Disk
+            }
+            Self::Tool(ToolError::Failed { stderr, .. }) if network_failure(stderr) => {
+                Cause::Network
+            }
+            Self::Tool(ToolError::Failed { stderr, .. })
+                if stderr.contains("No space left on device") =>
+            {
+                Cause::Disk
+            }
+            _ => Cause::Harness,
+        }
+    }
+
+    fn sqlite_code(&self) -> Option<rusqlite::ErrorCode> {
         let mut at: Option<&(dyn std::error::Error + 'static)> = Some(self);
         while let Some(error) = at {
             let code = error
@@ -285,11 +356,11 @@ impl Error {
                         .downcast_ref::<rusqlite::ffi::Error>()
                         .map(|failure| failure.code)
                 });
-            if code.is_some_and(|code| THE_STORES_OWN_TROUBLE.contains(&code)) {
-                return true;
+            if code.is_some() {
+                return code;
             }
             at = error.source();
         }
-        false
+        None
     }
 }

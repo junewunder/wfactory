@@ -427,6 +427,16 @@ impl<'store> Runs<'store> {
         Ok(run)
     }
 
+    pub fn do_not_count_with_cause(
+        &mut self,
+        unit: UnitId,
+        attempt: u32,
+        why: &str,
+        cause: crate::Cause,
+        now: Timestamp,
+    ) -> Result<bool, Error> {
+        self.not_counted_for(unit, attempt, why, None, cause, now)
+    }
     pub fn do_not_count(
         &mut self,
         unit: UnitId,
@@ -434,7 +444,7 @@ impl<'store> Runs<'store> {
         why: &str,
         now: Timestamp,
     ) -> Result<bool, Error> {
-        self.not_counted_for(unit, attempt, why, None, now)
+        self.not_counted_for(unit, attempt, why, None, crate::Cause::Unclassified, now)
     }
 
     pub fn hand_back_for_another_build(
@@ -445,7 +455,14 @@ impl<'store> Runs<'store> {
         build: &str,
         now: Timestamp,
     ) -> Result<bool, Error> {
-        self.not_counted_for(unit, attempt, why, Some(build), now)
+        self.not_counted_for(
+            unit,
+            attempt,
+            why,
+            Some(build),
+            crate::Cause::AnotherBuild,
+            now,
+        )
     }
 
     fn not_counted_for(
@@ -454,16 +471,42 @@ impl<'store> Runs<'store> {
         attempt: u32,
         why: &str,
         build: Option<&str>,
+        cause: crate::Cause,
         now: Timestamp,
     ) -> Result<bool, Error> {
         let change = self.store.change()?;
         let written = mark_not_counted(change.sql(), unit, attempt, why, build, now)?;
+        if written && cause != crate::Cause::Unclassified {
+            change.sql().execute(
+                "INSERT INTO meta(key,value) VALUES (?1,?2)",
+                params![cause_key(unit, attempt), serde_json::to_string(&cause)?],
+            )?;
+        }
         change.commit()?;
         if written {
             log_not_counted(unit, attempt, why);
         }
         Ok(written)
     }
+}
+
+fn cause_key(unit: UnitId, attempt: u32) -> String {
+    format!("pending_cause/{unit}/{attempt}")
+}
+
+pub(crate) fn take_cause(
+    conn: &Connection,
+    unit: UnitId,
+    attempt: u32,
+) -> Result<Option<crate::Cause>, Error> {
+    let saved: Option<String> = conn
+        .query_row(
+            "DELETE FROM meta WHERE key = ?1 RETURNING value",
+            [cause_key(unit, attempt)],
+            |row| row.get(0),
+        )
+        .optional()?;
+    Ok(saved.as_deref().map(serde_json::from_str).transpose()?)
 }
 
 pub fn handed_back_by(
