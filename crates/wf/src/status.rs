@@ -16,6 +16,7 @@ use tracker::{
     Tracker, UnitId, WaitGraph, WaitsOn,
 };
 
+use crate::awake::MaySleep;
 use crate::output::Render;
 use crate::usage::PausedLine;
 
@@ -325,6 +326,7 @@ pub struct Status {
     pub lanes: Vec<LaneLine>,
     pub lander: Option<LaneLine>,
     pub scope_landers: Vec<LaneLine>,
+    pub may_sleep: Vec<MaySleep>,
     pub branch: String,
     pub turns: Vec<TurnLine>,
     pub owner_sessions: Vec<OwnersLine>,
@@ -353,6 +355,13 @@ impl Status {
             why: refused.why.clone(),
         });
         self.faults = faults::standing(self);
+    }
+
+    pub fn members(&self) -> impl Iterator<Item = &LaneLine> {
+        self.lanes
+            .iter()
+            .chain(&self.lander)
+            .chain(&self.scope_landers)
     }
 
     pub fn with_queue(&mut self, queue: Queue) {
@@ -491,12 +500,7 @@ impl Render for Status {
         if let Some(warning) = self.lingering.as_ref().and_then(crate::up::logout_warning) {
             text.push_str(&format!("  {warning}\n"));
         }
-        for line in self
-            .lanes
-            .iter()
-            .chain(&self.lander)
-            .chain(&self.scope_landers)
-        {
+        for line in self.members() {
             let state = if line.running { "running" } else { "down" };
             text.push_str(&format!("  {}: {state}", line.lane));
             if let (Some(unit), Some(attempt)) = (line.unit, line.attempt) {
@@ -516,6 +520,7 @@ impl Render for Status {
             }
             text.push('\n');
         }
+        crate::awake::human(&self.may_sleep, &mut text);
         for turn in &self.turns {
             text.push_str(&turn.human(&self.branch));
         }
@@ -1007,6 +1012,7 @@ pub fn status(
         lanes: running.lanes,
         lander: running.lander,
         scope_landers: running.scope_landers,
+        may_sleep: Vec::new(),
         branch: landers.branch.to_owned(),
         turns,
         owner_sessions,

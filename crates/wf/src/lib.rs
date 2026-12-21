@@ -1,5 +1,6 @@
 #![deny(clippy::print_stdout, clippy::print_stderr)]
 
+mod awake;
 mod cache_view;
 mod checks;
 mod cli;

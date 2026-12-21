@@ -633,6 +633,16 @@ impl Factory {
                         crate::status::keys_written(&mut store, &os, state_dir, now)?;
                     shown.mcp_json = self.mcp_json_drift(crate::logging::git_toplevel().as_deref());
                     shown.with_github(lane::github_file().as_deref());
+                    match crate::awake::may_sleep(state_dir, shown.members(), || {
+                        os::sleep_is_masked().unwrap_or(false)
+                    }) {
+                        Ok(affected) => shown.may_sleep = affected,
+                        Err(why) => tracing::warn!(
+                            name: "status.may_sleep_unknown",
+                            why,
+                            "status.may_sleep_unknown"
+                        ),
+                    }
                     let seen = self.queue_seen(state_dir, now);
                     shown.with_queue(crate::status::queue(&mut store, now, &seen)?);
                     out.show(&shown)?;
@@ -734,7 +744,7 @@ impl Factory {
         out: Output,
     ) -> anyhow::Result<ExitCode> {
         let _name = lane::hold_name(state_dir, &args.name)?;
-        let _awake = awake(&format!("lane {} is working", args.name));
+        let _awake = crate::awake::stay_awake(&format!("lane {} is working", args.name));
         let root = crate::logging::main_checkout().context(
             "a lane works the main git checkout of the directory it runs in, even from one of its worktrees",
         )?;
@@ -1270,7 +1280,7 @@ impl Factory {
     fn land(&self, args: &LanderArgs, state_dir: &Path, out: Output) -> anyhow::Result<ExitCode> {
         let of = lane::LanderOf::chosen(self.scoped.as_ref(), args.scope.as_deref())?;
         let _lander = lane::hold_lander(state_dir, &self.branch, of.scope())?;
-        let _awake = awake(&match of.scope() {
+        let _awake = crate::awake::stay_awake(&match of.scope() {
             None => format!("the lander of {} is landing", self.branch),
             Some(scope) => format!("the lander of scope {scope} on {} is landing", self.branch),
         });
@@ -1637,28 +1647,6 @@ fn member_arguments(member: lane::Member, scoped: bool, run: &tracker::Run) -> V
 fn ended_for_a_moved_store(moved: store::Moved) -> ExitCode {
     moved.log_the_end();
     ExitCode::from(store::MOVED_EXIT)
-}
-
-fn awake(why: &str) -> Option<os::Awake> {
-    os::stay_awake(why)
-        .inspect(|awake| {
-            if matches!(awake, os::Awake::CannotSleep) {
-                tracing::info!(
-                    name: "awake.not_needed",
-                    why,
-                    "awake.not_needed: {} is masked, so this machine cannot sleep",
-                    os::SLEEP_TARGET
-                );
-            }
-        })
-        .inspect_err(|error| {
-            tracing::warn!(
-                name: "awake.not_held",
-                why,
-                "awake.not_held: the machine may sleep. {error}"
-            );
-        })
-        .ok()
 }
 
 #[derive(Debug, Serialize)]
