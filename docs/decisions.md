@@ -116,6 +116,10 @@ An unrelated failure once bounced a unit three times. The owner merged by hand, 
 
 The lander still protects the branch. A later pass clears the warning even on a candidate because wf seldom checks the branch itself and usually sees the fix first on its candidate.
 
+### An issue's writer is picked once, and a review never waits for a plan
+
+A review by the model that wrote the change shares its blind spots. So `WFACTORY_CODEX_MODEL` adds Codex, `WFACTORY_CODEX_SHARE` says how many issues it writes, and the other provider reviews. The pick is journaled and kept for the attempt, because a writer that changed halfway would leave no provider that had not written part of the change to review it. An unlabelled issue moves off a held plan at the pick, while a label is the owner's word and waits. A second look can be weaker, but a finished change held for hours by a spent plan costs more, so the writer's provider reviews and the pull request says it did.
+
 ## Jobs, memory and systemd
 
 ### A unit of work has jobs; systemd's unit is a service
@@ -231,6 +235,8 @@ Waiting for GitHub would hold up the lander or the owner's drop. Forgetting the 
 ### A pull request's conflict is merged, not rebased
 
 The branch is shared with the owner, who may push to it. A rebase needs a force push that can drop their commit; merging the branch it lands on keeps every push a fast-forward, as a landing's is, and a squash merge flattens the history anyway. A merge that conflicts is left in the tree with its markers for a session to resolve.
+
+The markers show the other side's lines but not their purpose, and a wrong guess removes landed work. So the session is told which commits there changed each file. The list is bounded over all files too, because a worker takes its prompt as one argument and Linux limits an argument's length.
 
 ### A gh call GitHub refuses for its rate limit waits, and the machine waits with it
 

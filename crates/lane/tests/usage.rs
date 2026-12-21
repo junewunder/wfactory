@@ -838,3 +838,38 @@ fn codex_quota_only_exempts_a_failed_turn_without_submission() {
         );
     }
 }
+
+#[test]
+fn a_program_reads_a_hold_by_the_rule_the_wait_uses_and_a_replay_answers_the_same() {
+    use lane::WorkerChoice;
+    let h = Harness::new();
+    let claim = h.claim("pause");
+    let path = usage_path(&h);
+    let now = h.clock.now();
+    let reset = now + SignedDuration::from_mins(4);
+    lane::take_reading(
+        &lane::Plan::Codex.file(&path),
+        &five_hour(97, reset),
+        now,
+        now,
+    )
+    .unwrap();
+    let read = || {
+        let mut store = h.store();
+        let mut setup = h.setup(&mut store, &h.worker);
+        setup.settings.usage_file = Some(path.clone());
+        setup.named_workers.insert(
+            "editor".into(),
+            std::sync::Arc::new(lane::Codex::new("test")),
+        );
+        let mut cx = Cx::new(&mut setup, &claim);
+        let tree = cx.workspace().unwrap();
+        [WorkerChoice::default(), WorkerChoice::named("editor")]
+            .map(|choice| cx.plan_pause(&tree, &choice).unwrap())
+    };
+    let [default, editor] = read();
+    assert_eq!(default, None);
+    assert_eq!(editor.as_ref().unwrap().until, reset);
+    h.clock.advance(SignedDuration::from_mins(5));
+    assert_eq!(read(), [default, editor]);
+}
