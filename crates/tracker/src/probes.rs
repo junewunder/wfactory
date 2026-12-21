@@ -7,6 +7,7 @@ use rusqlite::{Connection, OptionalExtension, Row, params};
 use serde::Serialize;
 use store::Store;
 
+use crate::ahead::ahead_of;
 use crate::wait_input::{WaitRow, open_waits};
 use crate::{Error, On, Probed};
 
@@ -177,9 +178,12 @@ fn due(probed: &Probed, every: SignedDuration, now: Timestamp) -> bool {
     match probed {
         Probed::Met { .. } => false,
         Probed::NotYetChecked => true,
-        Probed::NotYet { checked_at, .. } | Probed::CouldNotTell { checked_at, .. } => checked_at
-            .checked_add(every)
-            .is_ok_and(|due_at| due_at <= now),
+        Probed::NotYet { checked_at, .. } | Probed::CouldNotTell { checked_at, .. } => {
+            ahead_of(*checked_at, now)
+                || checked_at
+                    .checked_add(every)
+                    .is_ok_and(|due_at| due_at <= now)
+        }
     }
 }
 
@@ -283,16 +287,28 @@ impl<'store> Probes<'store> {
         let mut wanted = Vec::new();
         for (name, arg) in self.wanted()? {
             let before = probed(self.store.sql()?, &name, &arg)?;
-            wanted.push((last_asked(&before), name, arg, before));
+            let asked = last_asked(&before).filter(|at| !ahead_of(*at, clock()));
+            wanted.push((asked, name, arg, before));
         }
         wanted.sort_by(|one, other| (one.0, &one.1, &one.2).cmp(&(other.0, &other.1, &other.2)));
         for (_, name, arg, before) in wanted {
             let registered = probes.iter().find(|probe| probe.name == name);
+            let now = clock();
             let said = match registered {
-                Some(probe) if due(&before, probe.every, clock()) => {
+                Some(probe) if due(&before, probe.every, now) => {
                     let change = self.store.change()?;
-                    mark_asking(change.sql(), &name, &arg, clock())?;
+                    mark_asking(change.sql(), &name, &arg, now)?;
                     change.commit()?;
+                    if let Some(dated) = last_asked(&before).filter(|at| ahead_of(*at, now)) {
+                        tracing::warn!(
+                            name: "probe.dated_ahead",
+                            probe = name,
+                            arg,
+                            %dated,
+                            %now,
+                            "probe.dated_ahead: the last check was dated ahead of the clock, so the probe counted as due"
+                        );
+                    }
                     let span = tracing::info_span!("probe", probe = name, arg);
                     span.in_scope(|| {
                         catch_unwind(AssertUnwindSafe(|| (probe.check)(&arg)))
