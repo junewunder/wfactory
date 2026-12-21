@@ -238,6 +238,14 @@ pub enum Error {
     )]
     NotReadyToRebase { path: PathBuf },
     #[error(
+        "cannot land {commit}: it does not hold {onto}, the tip of {branch}, so pushing it would take commits off the branch. Rebase or merge the work onto {onto}, then land it again"
+    )]
+    WouldRewindTheBranch {
+        commit: String,
+        onto: String,
+        branch: String,
+    },
+    #[error(
         "cannot land from {}: the work tree must be clean and at {checked}, and it is at {head}{}",
         path.display(),
         if *clean { "" } else { " with changes" }

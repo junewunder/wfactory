@@ -592,6 +592,13 @@ impl Cx<'_> {
         if git.run(path, &["rev-parse", &upstream])? != onto {
             return Ok(Some(Pushed::Moved));
         }
+        if !crate::pull_request::is_ancestor(&git, path, onto, commit)? {
+            return Err(Error::WouldRewindTheBranch {
+                commit: commit.to_owned(),
+                onto: onto.to_owned(),
+                branch: self.repo.branch.clone(),
+            });
+        }
         let refspec = format!("{commit}:refs/heads/{}", self.repo.branch);
         let only_from_onto = format!("--force-with-lease=refs/heads/{}:{onto}", self.repo.branch);
         let mut push = vec!["push", "-q", &only_from_onto];

@@ -90,9 +90,11 @@ In GBAA's first batch two sessions handed back with the code written, and the ne
 
 ### A commit taken off the default branch is not landed again by a unit cut from it
 
-After a rewind, landing a branch cut from the old tip looks like a fast-forward and puts the dropped commit back. A unit's own commits start after the newest tip its branch holds. One recorded base cannot say which: a later attempt keeps the old branch but records the new tip, and a session may rebase by hand. So every tip the unit's steps recorded counts, and the remote branch's reflog. A push names the tip it was rebased onto, since the branch may be rewound after the rebase.
+Landing a branch cut from the old tip would put the dropped commit back. One recorded base cannot say where a unit's own commits start: a later attempt keeps the old branch, and a session may rebase by hand. So every tip its steps recorded counts, with the reflog and the tip its claim commit names. A claim on existing work names none, or that work would be dropped.
 
-`git rebase` flattens merges and loses what only the merge commit holds. So once a unit was rewound, each rebase rewrites its commits one for one, without the dropped content.
+A push names the tip it was rebased onto, since the branch may be rewound after. That lets it overwrite the tip, so a commit without it is refused.
+
+`git rebase` loses what only a merge commit holds, so a rewound unit's commits are rewritten one for one.
 
 ## Sessions and owner questions
 

@@ -1242,12 +1242,22 @@ fn a_run_whose_draft_was_closed_and_branch_taken_over_lands_nothing_by_a_push() 
 }
 
 fn run_as(machine: &Machine, harness: &Harness, fake: &FakeGh, claim: &Claim) -> Settled {
+    run_program_as(machine, harness, fake, claim, works)
+}
+
+fn run_program_as(
+    machine: &Machine,
+    harness: &Harness,
+    fake: &FakeGh,
+    claim: &Claim,
+    program: lane::Program,
+) -> Settled {
     let mut store = machine.store();
     let mut setup = harness.setup(&mut store, &harness.worker);
     setup.repo = machine.repo();
     setup.state_dir = machine.state_dir.clone();
     setup.settings.gh = fake.gh();
-    lane::run(&mut setup, works, claim)
+    lane::run(&mut setup, program, claim)
 }
 
 #[test]
@@ -2522,6 +2532,104 @@ fn a_fenced_unit_cut_before_the_branch_was_rewound_lands_without_the_drop_or_its
     for kept in ["one side", "the other side", "both sides"] {
         assert!(landed.contains(kept), "{landed}");
     }
+}
+
+fn keep_no_reflog(harness: &Harness) {
+    support::git(&harness.root, &["config", "core.logAllRefUpdates", "false"]);
+    std::fs::remove_dir_all(harness.root.join(".git/logs")).unwrap();
+}
+
+#[test]
+fn a_branch_rewound_between_the_claim_and_its_work_tree_stays_rewound_without_a_reflog() {
+    let harness = Harness::new();
+    keep_no_reflog(&harness);
+    let fake = FakeGh::new(&harness);
+    harness.check_ends("suite", vec![support::exited(0)]);
+    let rewind = support::Rewind::of_a_bad_landing(&harness);
+    let machine = Machine::first(&harness);
+    let claim = machine
+        .take(&fake.gh(), 68, harness.clock.now())
+        .unwrap()
+        .unwrap();
+    rewind.now();
+    harness.plan(SessionPlan::done("hello, world"));
+    let (settled, capture) = support::captured(|| {
+        run_program_as(&machine, &harness, &fake, &claim, support::fix_and_land)
+    });
+    let ended = &settled.ended;
+    assert!(matches!(ended, Ok(Outcome::Landed(_))), "{ended:?}");
+    rewind.assert_landed_without_it(&harness, &capture);
+}
+
+#[test]
+fn a_claim_on_work_already_on_the_issues_branch_lands_that_work_too() {
+    let harness = Harness::new();
+    keep_no_reflog(&harness);
+    let fake = FakeGh::new(&harness);
+    harness.check_ends("suite", vec![support::exited(0)]);
+    unfenced_unit_handed_back(&harness, 69);
+    let earlier = commit_on(&harness.root, "origin/main", "earlier.txt", "earlier work");
+    let refspec = format!("{earlier}:refs/heads/{}", issue_branch(69));
+    support::git(&harness.root, &["push", "-q", "origin", &refspec]);
+    let machine = Machine::first(&harness);
+    let claim = machine
+        .take(&fake.gh(), 69, harness.clock.now())
+        .unwrap()
+        .unwrap();
+    harness.plan(SessionPlan::done("hello, world"));
+    let settled = run_program_as(&machine, &harness, &fake, &claim, support::fix_and_land);
+    let ended = &settled.ended;
+    assert!(matches!(ended, Ok(Outcome::Landed(_))), "{ended:?}");
+    assert_eq!(support::remote_file(&harness, "earlier.txt"), "earlier.txt");
+}
+
+#[test]
+fn a_merge_whose_first_parent_is_an_unrelated_root_takes_no_landing_off_the_branch() {
+    let harness = Harness::new();
+    let fake = FakeGh::new(&harness);
+    harness.check_ends("suite", vec![support::exited(0)]);
+    let landing = support::Rewind::of_a_bad_landing(&harness);
+    landing.now();
+    let branch = issue_branch(70);
+    let lands_meanwhile = [
+        "--git-dir",
+        harness.origin.to_str().unwrap(),
+        "update-ref",
+        "refs/heads/main",
+        &landing.dropped,
+    ];
+    let session: [&[&str]; 8] = [
+        &["commit", "-q", "--allow-empty", "-m", "the unit's work"],
+        &["branch", "work"],
+        &["checkout", "-q", "--orphan", "root"],
+        &["commit", "-q", "-m", "an unrelated root"],
+        &[
+            "merge",
+            "-q",
+            "--no-edit",
+            "--allow-unrelated-histories",
+            "work",
+        ],
+        &["branch", "-f", &branch, "root"],
+        &["switch", "-q", &branch],
+        &lands_meanwhile,
+    ];
+    harness.plan(SessionPlan {
+        git_first: session
+            .iter()
+            .map(|args| args.iter().map(|arg| String::from(*arg)).collect())
+            .collect(),
+        ..SessionPlan::done("hello, world")
+    });
+    let machine = Machine::first(&harness);
+    let programs = Programs::new().with(ISSUE_KIND, support::fix_and_land);
+    let settled = machine.work(&harness, &fake.gh(), &[70], &programs, Mode::Once);
+    assert_eq!(support::remote_head(&harness), landing.dropped);
+    let Err(Stop::Broken(lane::Error::WouldRewindTheBranch { onto, .. })) = &settled[0].ended
+    else {
+        panic!("{settled:?}");
+    };
+    assert_eq!(*onto, landing.dropped);
 }
 
 #[test]

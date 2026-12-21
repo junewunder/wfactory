@@ -13,6 +13,7 @@ pub const YOUNG_CLAIM: SignedDuration = SignedDuration::from_mins(15);
 pub const FENCE_ROUNDS: u32 = 3;
 pub const CLAIM_TRAILER: &str = "Wf-Claim";
 pub const CLAIM_BY_TRAILER: &str = "Wf-Claimed-By";
+pub const CLAIM_CUT_FROM_TRAILER: &str = "Wf-Claim-Cut-From";
 
 pub(crate) fn start_of(
     git: &Git,
@@ -51,6 +52,40 @@ pub(crate) fn newest_claim(
         }
     }
     Ok(None)
+}
+
+pub(crate) fn branch_tips_claims_were_cut_from(
+    git: &Git,
+    dir: &Path,
+    fence: &Fence,
+    head: &str,
+    onto: &str,
+) -> Result<Vec<String>, Error> {
+    let grep = format!("--grep={CLAIM_TRAILER}: {}", fence_key(fence));
+    let format =
+        format!("--format=%P %(trailers:key={CLAIM_CUT_FROM_TRAILER},valueonly,separator=%x20)");
+    let shown = git.run(
+        dir,
+        &[
+            "log",
+            "--ignore-missing",
+            "--fixed-strings",
+            "--regexp-ignore-case",
+            &grep,
+            &format,
+            head,
+            &fence.claim,
+            "--not",
+            onto,
+        ],
+    )?;
+    Ok(shown
+        .lines()
+        .filter_map(|line| {
+            let (parent, cut_from) = line.split_once(' ')?;
+            (parent == cut_from.trim()).then(|| parent.to_owned())
+        })
+        .collect())
 }
 
 fn first_claim_in_walk(
@@ -442,6 +477,12 @@ fn young_claim(key: &str, branch: &str, age: SignedDuration) -> String {
     )
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum CutFrom {
+    BranchTip(String),
+    ExistingWork(String),
+}
+
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct Site<'a> {
     pub(crate) git: Git,
@@ -584,10 +625,14 @@ impl Site<'_> {
         &self,
         key: &str,
         holder: &str,
-        base: &str,
+        cut_from: &CutFrom,
     ) -> Result<String, Error> {
+        let (base, recorded) = match cut_from {
+            CutFrom::BranchTip(tip) => (tip, format!("\n{CLAIM_CUT_FROM_TRAILER}: {tip}")),
+            CutFrom::ExistingWork(commit) => (commit, String::new()),
+        };
         let message = format!(
-            "Take {}\n\nThis empty commit is wf's claim on the issue: the branch whose history holds it holds the issue, and the draft pull request from that branch says so.\n\n{CLAIM_TRAILER}: {key}\n{CLAIM_BY_TRAILER}: {holder} {}",
+            "Take {}\n\nThis empty commit is wf's claim on the issue: the branch whose history holds it holds the issue, and the draft pull request from that branch says so.\n\n{CLAIM_TRAILER}: {key}\n{CLAIM_BY_TRAILER}: {holder} {}{recorded}",
             key.trim_start_matches(crate::GITHUB_KEY_PREFIX),
             uuid::Uuid::now_v7().simple()
         );

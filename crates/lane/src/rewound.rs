@@ -1,7 +1,7 @@
 use std::collections::BTreeSet;
 use std::path::Path;
 
-use crate::fence::{Spliced, fence_key, splice};
+use crate::fence::{Spliced, branch_tips_claims_were_cut_from, fence_key, splice};
 use crate::pull_request::is_ancestor;
 use crate::{Cx, Error};
 
@@ -44,6 +44,11 @@ impl Cx<'_> {
             .collect::<Result<BTreeSet<String>, _>>()?;
         tips.extend(seen.lines().map(str::to_owned));
         tips.insert(onto.to_owned());
+        if let Some(fence) = tracker::fence_of(self.store.sql()?, self.unit.id)? {
+            tips.extend(branch_tips_claims_were_cut_from(
+                &git, dir, &fence, head, onto,
+            )?);
+        }
         let mut present = vec!["rev-list", "--no-walk", "--ignore-missing"];
         present.extend(tips.iter().map(String::as_str));
         let present = git.run(dir, &present)?;
