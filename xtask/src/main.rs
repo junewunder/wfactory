@@ -13,20 +13,46 @@ use std::process::Command;
 
 use anyhow::{Context, bail};
 
-const USAGE: &str = "usage: cargo xtask check | cargo xtask machines";
+const VERBS: &[Verb] = &[
+    Verb::new("check", check),
+    Verb::new("machines", write_machines),
+];
+
+struct Verb {
+    name: &'static str,
+    run: fn(&Path) -> anyhow::Result<()>,
+}
+
+impl Verb {
+    const fn new(name: &'static str, run: fn(&Path) -> anyhow::Result<()>) -> Verb {
+        Verb { name, run }
+    }
+}
 
 fn main() -> anyhow::Result<()> {
     let root = workspace_root()?;
-    let command = std::env::args().nth(1);
-    match command.as_deref() {
-        Some("check") => check(&root),
-        Some("machines") => {
-            machine_list::format(&root)?;
-            machine_list::check(&root)?;
-            machine_diagrams::write(&root)
-        }
-        _ => bail!(USAGE),
-    }
+    let asked = std::env::args().nth(1);
+    let Some(verb) = VERBS
+        .iter()
+        .find(|verb| asked.as_deref() == Some(verb.name))
+    else {
+        bail!(usage(VERBS));
+    };
+    (verb.run)(&root)
+}
+
+fn usage(verbs: &[Verb]) -> String {
+    let commands: Vec<String> = verbs
+        .iter()
+        .map(|verb| format!("cargo xtask {}", verb.name))
+        .collect();
+    format!("usage: {}", commands.join(" | "))
+}
+
+fn write_machines(root: &Path) -> anyhow::Result<()> {
+    machine_list::format(root)?;
+    machine_list::check(root)?;
+    machine_diagrams::write(root)
 }
 
 fn workspace_root() -> anyhow::Result<PathBuf> {
