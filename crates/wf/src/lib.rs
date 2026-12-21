@@ -49,10 +49,11 @@ pub use lane::{
     HowItRan, Issue, IssueQueue, IssueRef, Issues, Judged, KEPT_DIR, Keeps, Keyed, Landed, Lander,
     LaneKind, MayChange, Measured, MergeMethod, Merges, ONLY_MAY_RUN_DIFFERS, Outcome, Pause,
     PermissionMode, Placed, Plan, Prepare, PrepareTree, PreviousAttempt, PreviousRefusal, Program,
-    PullRequest, QUEUE_KIND, Ran, Rebase, RedAtBase, Refusal, ReviewAsk, Reviewed, Run, RunCheck,
-    SHARED_SCOPE, Said, Scope, ScopeOf, Scopes, Script, SessionEnv, SessionRef, SessionStart,
-    Standing, Stands, Started, Stop, Take, TakeFailed, Took, ToolCall, Transcript, Verdict, Wait,
-    WhenRedAtBase, Woke, Worker, WorkerChoice, Workspace, issue_in_output, issue_key, parse_issue,
+    PullRequest, QUEUE_KIND, Ran, Rebase, RedAtBase, Refusal, ResolveFn, Resolver, ReviewAsk,
+    Reviewed, Run, RunCheck, SHARED_SCOPE, Said, Scope, ScopeOf, Scopes, Script, SessionEnv,
+    SessionRef, SessionStart, Standing, Stands, Started, Stop, Take, TakeFailed, Took, ToolCall,
+    Transcript, Verdict, Wait, WhenRedAtBase, Woke, Worker, WorkerChoice, Workspace,
+    issue_in_output, issue_key, parse_issue,
 };
 pub use machines::unit::State as UnitState;
 pub use os::executable;

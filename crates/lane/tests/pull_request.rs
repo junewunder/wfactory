@@ -11,7 +11,7 @@ use std::time::Duration;
 use jiff::SignedDuration;
 use lane::{
     BaseMoved, Between, Clock, Cx, FIX_HEADING, Gh, MergeMethod, Merges, Mode, OWNER_PR_PROBE,
-    Outcome, PR_PROBE, Programs, PullRequest, Settled, Stop,
+    Outcome, PR_PROBE, Programs, PullRequest, Resolver, Settled, Stop,
 };
 use machines::unit::State;
 use store::Store;
@@ -155,6 +155,7 @@ fn pull_request(merges: Merges) -> PullRequest {
         rounds: 3,
         base_moved: BaseMoved::MergesAsChecked,
         conflict_rounds: CONFLICT_ROUNDS,
+        resolvers: Vec::new(),
     }
 }
 
@@ -411,6 +412,8 @@ impl<'h> Lane<'h> {
                 .with("factory", factory_merges)
                 .with("factory-gated", factory_merges_gated_for_breaks)
                 .with("factory-rechecks", factory_rechecks_a_moved_base)
+                .with("factory-resolves", factory_resolves)
+                .with("falls-short", factory_with_resolvers_that_fall_short)
                 .with("red-base", gated_by_a_suite_red_at_the_base)
                 .with("strict", gated_by_a_suite_that_takes_no_red_base),
             mode,
@@ -755,6 +758,140 @@ fn a_conflict_is_merged_with_the_branch_by_a_session_and_pushed() {
     let prompt = prompt_of(starts_of(&harness, "claude").last().unwrap());
     assert!(prompt.contains(lane::CONFLICT_FINDINGS), "{prompt}");
     assert!(prompt.contains(&format!("- {GREETING}")), "{prompt}");
+}
+
+#[test]
+fn a_conflict_session_is_told_the_base_commits_that_changed_the_file_and_no_others() {
+    let harness = Harness::new();
+    let gh = FakeGh::new(&harness);
+    let lane = Lane::new(&harness, &gh);
+    add(&harness, "owner");
+    harness.plan(SessionPlan::done("hello, world"));
+    lane.work(Mode::UntilEmpty);
+    let own = support::git(&harness.origin, &["log", "-1", "--format=%s", &gh.head()]);
+    support::push_elsewhere(&harness.origin, "other.txt", "from main");
+    support::push_elsewhere(&harness.origin, GREETING, "hi");
+    harness.plan(SessionPlan::done("hello, world"));
+    harness.clock.advance(EVERY);
+    lane.work(Mode::UntilEmpty);
+    let sessions = starts_of(&harness, "claude");
+    assert_eq!(sessions.len(), 2);
+    let prompt = prompt_of(&sessions[1]);
+    assert!(
+        prompt.contains(&format!("elsewhere: {GREETING}")),
+        "{prompt}"
+    );
+    assert!(!prompt.contains("elsewhere: other.txt"), "{prompt}");
+    assert!(!own.is_empty());
+    assert!(!prompt.contains(&own), "{prompt}");
+    assert!(!prompt.contains("seed"), "{prompt}");
+    assert!(!prompt.contains("left out"), "{prompt}");
+}
+
+#[test]
+fn a_conflict_session_is_told_the_newest_base_commits_up_to_the_bound_and_how_many_were_left_out() {
+    const PUSHED: usize = 30;
+    let harness = Harness::new();
+    let gh = FakeGh::new(&harness);
+    let lane = Lane::new(&harness, &gh);
+    add(&harness, "owner");
+    harness.plan(SessionPlan::done("hello, world"));
+    lane.work(Mode::UntilEmpty);
+    support::push_elsewhere(&harness.origin, "other.txt", "from main");
+    let elsewhere = harness.origin.with_file_name("elsewhere");
+    for n in 1..=PUSHED {
+        std::fs::write(elsewhere.join(GREETING), format!("hi {n}")).unwrap();
+        let subject = format!("greet in way {n}.");
+        let body = format!("because of reason {n}.");
+        support::git(
+            &elsewhere,
+            &["commit", "-q", "-a", "-m", &subject, "-m", &body],
+        );
+    }
+    support::git(&elsewhere, &["push", "-q", "origin", "main"]);
+    harness.plan(SessionPlan::done("hello, world"));
+    harness.clock.advance(EVERY);
+    lane.work(Mode::UntilEmpty);
+    let prompt = prompt_of(starts_of(&harness, "claude").last().unwrap());
+    let told = |start: &str| -> Vec<usize> {
+        prompt
+            .lines()
+            .filter_map(|line| line.split_once(start)?.1.strip_suffix('.')?.parse().ok())
+            .collect()
+    };
+    let newest: Vec<usize> = (1..=PUSHED)
+        .rev()
+        .take(lane::BASE_COMMITS_PER_FILE)
+        .collect();
+    assert_eq!(told("greet in way "), newest, "{prompt}");
+    assert_eq!(told("because of reason "), newest, "{prompt}");
+    let left_out = PUSHED - lane::BASE_COMMITS_PER_FILE;
+    assert!(
+        prompt.contains(&format!("older commits left out: {left_out}")),
+        "{prompt}"
+    );
+}
+
+fn session_inputs(harness: &Harness) -> Vec<String> {
+    harness
+        .sql()
+        .prepare("SELECT input FROM effect WHERE kind = 'session' ORDER BY id")
+        .unwrap()
+        .query_map([], |row| row.get(0))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap()
+}
+
+#[test]
+fn killed_after_a_conflict_session_began_a_base_that_moved_again_leaves_its_input_as_it_was() {
+    quiet_crashes();
+    let mut at = 0;
+    let mut killed_after_it_began = 0;
+    loop {
+        let harness = Harness::new();
+        let gh = FakeGh::new(&harness);
+        let lane = Lane::new(&harness, &gh);
+        let id = add(&harness, "owner");
+        harness.plan(SessionPlan::done("hello, world"));
+        lane.work(Mode::UntilEmpty);
+        support::push_elsewhere(&harness.origin, GREETING, "hi");
+        harness.plan(SessionPlan::done("hello, world"));
+        harness.clock.advance(EVERY);
+        let clock = PanicAt {
+            inner: harness.clock.clone(),
+            calls: AtomicU32::new(0),
+            at: Some(at),
+        };
+        let crashed = catch_unwind(AssertUnwindSafe(|| {
+            lane.work_with(Mode::UntilEmpty, &clock, &|_| Between::NothingDue)
+        }))
+        .is_err();
+        if !crashed {
+            break;
+        }
+        let began = session_inputs(&harness);
+        if began.len() == 2 {
+            killed_after_it_began += 1;
+            assert!(began[1].contains(&format!("elsewhere: {GREETING}")));
+            support::push_elsewhere(&harness.origin, GREETING, "hi again");
+            harness.plan(SessionPlan::done("hello, world"));
+            for settled in lane.work(Mode::Once) {
+                assert!(
+                    matches!(settled.ended, Err(Stop::Suspended { .. })),
+                    "killed at clock call {at}: {settled:?}"
+                );
+            }
+            assert_eq!(
+                session_inputs(&harness)[..2],
+                began,
+                "killed at clock call {at}"
+            );
+            assert_eq!(unit(&harness, id).attempt, 1, "killed at clock call {at}");
+        }
+        at += 1;
+    }
+    assert!(killed_after_it_began > 3, "{killed_after_it_began} of {at}");
 }
 
 #[test]
@@ -1168,6 +1305,10 @@ fn a_merge_github_refuses_because_the_base_moved_into_a_conflict_lands_after_one
 }
 
 fn base_moves_into_a_conflict_at_each_merge(harness: &Harness, gh: &FakeGh, laps: u32) {
+    base_moves_into_a_conflict_in(harness, gh, GREETING, laps);
+}
+
+fn base_moves_into_a_conflict_in(harness: &Harness, gh: &FakeGh, file: &str, laps: u32) {
     let elsewhere = harness.origin.with_file_name("elsewhere");
     if !elsewhere.exists() {
         support::git(
@@ -1185,7 +1326,8 @@ moved=$((moved + 1))
 echo "$moved" > '{counted}'
 cd '{elsewhere}'
 git pull -q --rebase
-printf 'moved %s' "$moved" > '{GREETING}'
+printf 'moved %s' "$moved" > '{file}'
+git add '{file}'
 git -c user.name=test -c user.email=test@localhost -c commit.gpgsign=false commit -q -am "elsewhere: move $moved"
 git push -q origin main
 cp "$0" "${{0%.ran}}""#,
@@ -2249,6 +2391,278 @@ fn a_base_that_keeps_moving_under_a_green_pull_request_stops_the_unit_saying_so(
     assert_eq!(merges_called(&gh), Vec::<String>::new());
     assert_eq!(starts_of(&harness, "claude").len(), 1);
     assert_eq!(unit(&harness, id).state, State::Stuck);
+}
+
+const LIST: &str = "list.txt";
+
+thread_local! {
+    static RESOLVED: std::cell::RefCell<Vec<Vec<String>>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+fn resolver_runs() -> Vec<Vec<String>> {
+    RESOLVED.with_borrow(Clone::clone)
+}
+
+fn stages(dir: &Path, files: &[String], content: &str) -> Result<(), String> {
+    for file in files {
+        std::fs::write(dir.join(file), content).map_err(|error| error.to_string())?;
+        support::git(dir, &["add", "--", file]);
+    }
+    Ok(())
+}
+
+fn settles(dir: &Path, files: &[String]) -> Result<(), String> {
+    RESOLVED.with_borrow_mut(|runs| runs.push(files.to_vec()));
+    stages(dir, &[String::from("stray.txt")], "not asked for")?;
+    stages(dir, files, "settled")
+}
+
+fn stages_the_markers(dir: &Path, files: &[String]) -> Result<(), String> {
+    for file in files {
+        support::git(dir, &["add", "--", file]);
+    }
+    Ok(())
+}
+
+fn leaves_it_unmerged(dir: &Path, files: &[String]) -> Result<(), String> {
+    for file in files {
+        std::fs::write(dir.join(file), "half done").map_err(|error| error.to_string())?;
+    }
+    Ok(())
+}
+
+fn gives_up(dir: &Path, files: &[String]) -> Result<(), String> {
+    stages(dir, files, "half done")?;
+    Err(String::from("cannot settle it"))
+}
+
+fn aborts_the_merge(dir: &Path, _: &[String]) -> Result<(), String> {
+    support::git(dir, &["merge", "--abort"]);
+    Ok(())
+}
+
+fn lands_with_resolvers(
+    cx: &mut Cx<'_>,
+    unit: &Unit,
+    resolvers: Vec<Resolver>,
+) -> Result<Outcome, Stop> {
+    match fix_and_gate(cx, unit)? {
+        Ok((workspace, checked)) => cx.land_by_pull_request(
+            &workspace,
+            checked,
+            &PullRequest {
+                gate: vec![support::check(NO_BREAKS, NO_BREAKS)],
+                resolvers,
+                ..pull_request(Merges::Factory)
+            },
+        ),
+        Err(outcome) => Ok(outcome),
+    }
+}
+
+fn factory_resolves(cx: &mut Cx<'_>, unit: &Unit) -> Result<Outcome, Stop> {
+    lands_with_resolvers(cx, unit, vec![Resolver::new("list", [LIST], settles)?])
+}
+
+fn factory_with_resolvers_that_fall_short(cx: &mut Cx<'_>, unit: &Unit) -> Result<Outcome, Stop> {
+    let resolvers = vec![
+        Resolver::new("markers", ["*.txt"], stages_the_markers)?,
+        Resolver::new("unmerged", ["*.txt"], leaves_it_unmerged)?,
+        Resolver::new("gives-up", ["*.txt"], gives_up)?,
+        Resolver::new("aborts", ["*.txt"], aborts_the_merge)?,
+    ];
+    lands_with_resolvers(cx, unit, resolvers)
+}
+
+fn writes_the_list() -> SessionPlan {
+    SessionPlan {
+        greeting: Some(String::from("hello, world")),
+        ..SessionPlan::writes(LIST, "ours")
+    }
+}
+
+fn origin_file(harness: &Harness, commit: &str, file: &str) -> String {
+    support::git(&harness.origin, &["show", &format!("{commit}:{file}")])
+}
+
+#[test]
+fn a_conflict_in_a_file_a_resolver_settles_is_pushed_gated_and_merged_with_no_session() {
+    let harness = Harness::new();
+    let gh = FakeGh::new(&harness);
+    let lane = Lane::new(&harness, &gh);
+    no_breaks_check(&harness, &gh);
+    let id = add(&harness, "factory-resolves");
+    harness.plan(writes_the_list());
+    lane.work(Mode::Once);
+    let opened = gh.head();
+    support::push_elsewhere(&harness.origin, "other.txt", "from main");
+    support::push_elsewhere(&harness.origin, LIST, "theirs");
+    std::fs::write(gh.state.join("checks"), PASSED_TEST).unwrap();
+    harness.clock.advance(EVERY);
+    let settled = lane.work(Mode::UntilEmpty);
+    landed_alone(&harness, &gh, id, &settled);
+    assert_eq!(starts_of(&harness, "claude").len(), 1);
+    assert_eq!(resolver_runs(), vec![vec![String::from(LIST)]]);
+    let head = gh.head();
+    assert_eq!(gated(&harness, NO_BREAKS), vec![head.clone()]);
+    assert_eq!(
+        support::git(&harness.origin, &["rev-parse", &format!("{head}^1")]),
+        opened
+    );
+    assert_eq!(origin_file(&harness, &head, LIST), "settled");
+    assert_eq!(origin_file(&harness, &head, GREETING), "hello, world");
+    assert_eq!(origin_file(&harness, &head, "other.txt"), "from main");
+    let listed = support::git(&harness.origin, &["ls-tree", "--name-only", &head]);
+    assert!(
+        !listed.contains("stray.txt"),
+        "a resolver changes only the files it was handed: {listed}"
+    );
+}
+
+#[test]
+fn a_base_that_keeps_moving_into_a_conflict_a_resolver_settles_still_uses_up_the_conflict_rounds() {
+    let harness = Harness::new();
+    let gh = FakeGh::new(&harness);
+    let lane = Lane::new(&harness, &gh);
+    no_breaks_check(&harness, &gh);
+    let id = add(&harness, "factory-resolves");
+    std::fs::write(gh.state.join("checks"), PASSED_TEST).unwrap();
+    base_moves_into_a_conflict_in(&harness, &gh, LIST, u32::MAX);
+    harness.plan(writes_the_list());
+    let settled = lane.work(Mode::UntilEmpty);
+    let Ok(Outcome::Cant { why }) = &settled.last().unwrap().ended else {
+        panic!("{settled:?}");
+    };
+    assert!(
+        why.contains(&format!(
+            "still conflicts with main after merging it in {CONFLICT_ROUNDS} times"
+        )),
+        "{why}"
+    );
+    assert_eq!(unit(&harness, id).state, State::Stuck);
+    assert_eq!(resolver_runs().len(), CONFLICT_ROUNDS as usize);
+    assert_eq!(gated(&harness, NO_BREAKS).len(), CONFLICT_ROUNDS as usize);
+    assert_eq!(starts_of(&harness, "claude").len(), 1);
+}
+
+#[test]
+fn of_two_conflicted_files_the_session_is_told_only_the_one_no_resolver_settled() {
+    let harness = Harness::new();
+    let gh = FakeGh::new(&harness);
+    let lane = Lane::new(&harness, &gh);
+    no_breaks_check(&harness, &gh);
+    add(&harness, "factory-resolves");
+    harness.plan(writes_the_list());
+    lane.work(Mode::Once);
+    support::push_elsewhere(&harness.origin, LIST, "theirs");
+    support::push_elsewhere(&harness.origin, GREETING, "hi");
+    harness.plan(SessionPlan::done("hello, world"));
+    harness.clock.advance(EVERY);
+    lane.work(Mode::Once);
+    let sessions = starts_of(&harness, "claude");
+    assert_eq!(sessions.len(), 2);
+    let prompt = prompt_of(&sessions[1]);
+    assert!(prompt.contains(lane::CONFLICT_FINDINGS), "{prompt}");
+    assert!(prompt.contains(&format!("- {GREETING}")), "{prompt}");
+    assert!(
+        prompt.contains(&format!("elsewhere: {GREETING}")),
+        "{prompt}"
+    );
+    assert!(!prompt.contains(LIST), "{prompt}");
+    let head = gh.head();
+    assert_eq!(origin_file(&harness, &head, LIST), "settled");
+    assert_eq!(origin_file(&harness, &head, GREETING), "hello, world");
+    support::git(
+        &harness.origin,
+        &["merge-base", "--is-ancestor", "main", &head],
+    );
+}
+
+#[test]
+fn a_file_no_resolver_truly_settled_goes_to_the_session_as_the_merge_left_it() {
+    let harness = Harness::new();
+    let gh = FakeGh::new(&harness);
+    let lane = Lane::new(&harness, &gh);
+    no_breaks_check(&harness, &gh);
+    add(&harness, "falls-short");
+    harness.plan(writes_the_list());
+    lane.work(Mode::Once);
+    support::push_elsewhere(&harness.origin, LIST, "theirs");
+    harness.plan(SessionPlan {
+        copies: vec![(String::from(LIST), String::from("seen.txt"))],
+        ..SessionPlan::writes("notes.txt", "looked")
+    });
+    harness.clock.advance(EVERY);
+    lane.work(Mode::Once);
+    let sessions = starts_of(&harness, "claude");
+    assert_eq!(sessions.len(), 2, "no resolver settled the file");
+    let prompt = prompt_of(&sessions[1]);
+    assert!(prompt.contains(&format!("- {LIST}")), "{prompt}");
+    let seen = origin_file(&harness, &gh.head(), "seen.txt");
+    for part in ["<<<<<<< ", "ours", "theirs", ">>>>>>> "] {
+        assert!(seen.contains(part), "{seen}");
+    }
+}
+
+#[test]
+fn killed_between_any_two_steps_a_settled_conflict_is_resolved_merged_and_pushed_once() {
+    quiet_crashes();
+    let mut at = 0;
+    loop {
+        RESOLVED.take();
+        let harness = Harness::new();
+        let gh = FakeGh::new(&harness);
+        let lane = Lane::new(&harness, &gh);
+        no_breaks_check(&harness, &gh);
+        let id = add(&harness, "factory-resolves");
+        harness.plan(writes_the_list());
+        lane.work(Mode::Once);
+        let opened = gh.head();
+        support::push_elsewhere(&harness.origin, LIST, "theirs");
+        std::fs::write(gh.state.join("checks"), PASSED_TEST).unwrap();
+        harness.clock.advance(EVERY);
+        let clock = PanicAt {
+            inner: harness.clock.clone(),
+            calls: AtomicU32::new(0),
+            at: Some(at),
+        };
+        let crashed = catch_unwind(AssertUnwindSafe(|| {
+            lane.work_with(Mode::UntilEmpty, &clock, &|_| Between::NothingDue)
+        }))
+        .is_err();
+        if crashed {
+            lane.work(Mode::UntilEmpty);
+        }
+        let unit = unit(&harness, id);
+        assert_eq!(
+            (unit.state, unit.attempt),
+            (State::Done, 1),
+            "killed at clock call {at}"
+        );
+        assert_eq!(resolver_runs().len(), 1, "killed at clock call {at}");
+        for step in [lane::RESOLVE_STEP, "pull_request_push"] {
+            assert_eq!(
+                effects(&harness, step),
+                1,
+                "{step} killed at clock call {at}"
+            );
+        }
+        let head = gh.head();
+        assert_eq!(
+            support::git(
+                &harness.origin,
+                &["rev-list", "--merges", &format!("{opened}..{head}")],
+            ),
+            head,
+            "killed at clock call {at}"
+        );
+        assert_eq!(starts_of(&harness, "claude").len(), 1);
+        if !crashed {
+            break;
+        }
+        at += 1;
+    }
+    assert!(at > 10, "{at}");
 }
 
 #[test]

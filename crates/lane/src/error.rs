@@ -63,6 +63,14 @@ pub enum Error {
         "the pattern {pattern:?} that names a check's failures does not parse: {why}. Give a regular expression matched against each line of the check's output, whose first group, or else whole match, names one failure"
     )]
     BadFailuresPattern { pattern: String, why: String },
+    #[error(
+        "the pattern {pattern:?} of the files the resolver {resolver} settles does not parse: {why}"
+    )]
+    BadResolverPattern {
+        resolver: String,
+        pattern: String,
+        why: String,
+    },
     #[error("the pattern {pattern:?} of what a check reads does not parse: {why}")]
     BadReadPattern { pattern: String, why: String },
     #[error(

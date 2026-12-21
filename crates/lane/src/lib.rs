@@ -2,6 +2,7 @@
 
 mod add_unit;
 mod ask_owner;
+mod base_commits;
 mod blame;
 mod build;
 mod cache_entry;
@@ -34,6 +35,7 @@ mod owner;
 mod preview;
 mod pull_request;
 mod red_at_base;
+mod resolver;
 mod review;
 mod run;
 mod scope;
@@ -68,6 +70,9 @@ pub use crate::add_unit::LANDING_FILES_NO_UNITS;
 pub use crate::ask_owner::{
     ANSWERS_HEARD, NEEDS_WITHOUT_WORDS, OwnerQuestion, answer_in_words, ask_owner, past_answers,
     with_answers,
+};
+pub use crate::base_commits::{
+    BASE_COMMIT_BODY_CHARS, BASE_COMMIT_SUBJECT_CHARS, BASE_COMMITS_IN_ALL, BASE_COMMITS_PER_FILE,
 };
 pub use crate::build::{
     BUILD_STEP, BUILDER_LOST, Build, Built, BuiltEntry, CAME_BACK_UNDER_ANOTHER_KEY, Keeps,
@@ -140,6 +145,7 @@ pub use crate::pull_request::{
     base_kept_moving, parse_pr_arg, pr_arg, pr_asker, pr_ref, pr_said, pull_request_probes,
     still_reports_earlier_head,
 };
+pub use crate::resolver::{RESOLVE_STEP, ResolveFn, Resolver};
 pub use crate::review::{
     DIFF_IN_PROMPT_MAX, NOT_AT_THE_CANDIDATE, REVIEW_DIFF, REVIEW_FOOTER, REVIEW_TOOLS_FOOTER,
     REVIEWS_DIR, ReviewAsk, ReviewEnded, Reviewed, Reviewer, change_section, log_review_ended,

@@ -5,10 +5,12 @@ use jiff::SignedDuration;
 use serde::{Deserialize, Serialize};
 use tracker::{On, PULL_REQUEST_LANDED_STEP, PULL_REQUEST_STEP, Probe, Stands, UnitId};
 
+use crate::base_commits::{BaseCommits, listed_under_each_file, of_the_merge_under_way};
 use crate::check::{Check, Checked, RedAtBase, Verdict};
 use crate::fence::closes_line;
 use crate::git::{AUTHOR, Ran, ToolError, failed_running, ran_with_limit};
 use crate::github::Backoff;
+use crate::resolver::Resolver;
 use crate::session::{Ask, Said};
 use crate::wait_on::Wait;
 use crate::workspace::Workspace;
@@ -149,6 +151,7 @@ pub struct PullRequest {
     pub rounds: u32,
     pub base_moved: BaseMoved,
     pub conflict_rounds: u32,
+    pub resolvers: Vec<Resolver>,
 }
 
 pub const BASE_SYNC_STEP: &str = "pull_request_base_sync";
@@ -544,10 +547,14 @@ struct SyncInput<'a> {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-struct Synced {
-    head: String,
+pub(crate) struct Synced {
+    pub(crate) head: String,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    conflicted: Vec<String>,
+    pub(crate) conflicted: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) base: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(crate) base_commits: Vec<BaseCommits>,
 }
 
 #[derive(Serialize)]
@@ -746,6 +753,8 @@ impl Cx<'_> {
                 },
                 |cx, _| Ok(cx.sync(workspace, merge_base_branch)?),
             )?;
+            let synced =
+                self.resolve_conflicts(workspace, opened.number, synced, &pull_request.resolvers)?;
             let found = match said {
                 Fix::Findings(found) => found,
                 Fix::Said(PrSaid::Conflicts) if synced.conflicted.is_empty() => {
@@ -764,12 +773,7 @@ impl Cx<'_> {
                 }
                 Fix::Said(PrSaid::Conflicts) => format!(
                     "{CONFLICT_FINDINGS}\n{}",
-                    synced
-                        .conflicted
-                        .iter()
-                        .map(|file| format!("- {file}"))
-                        .collect::<Vec<_>>()
-                        .join("\n")
+                    listed_under_each_file(&synced.conflicted, &synced.base_commits)
                 ),
                 Fix::Said(said) => self.step(
                     "pull_request_findings",
@@ -1128,6 +1132,8 @@ impl Cx<'_> {
             return Ok(Synced {
                 head,
                 conflicted: Vec::new(),
+                base: None,
+                base_commits: Vec::new(),
             });
         }
         git.run(path, &["fetch", "-q", remote])?;
@@ -1139,17 +1145,21 @@ impl Cx<'_> {
             return Ok(Synced {
                 head: git.head(path)?,
                 conflicted: Vec::new(),
+                base: None,
+                base_commits: Vec::new(),
             });
         }
-        let conflicted: Vec<String> = git
-            .run(path, &["diff", "--name-only", "--diff-filter=U"])?
-            .lines()
-            .map(str::to_owned)
-            .collect();
+        let conflicted = unmerged(&git, path)?;
         if conflicted.is_empty() {
             return Err(crate::git::failed(path, &args, &ran).into());
         }
-        Ok(Synced { head, conflicted })
+        let base_commits = of_the_merge_under_way(&git, path, &conflicted)?;
+        Ok(Synced {
+            head,
+            conflicted,
+            base: Some(git.run(path, &["rev-parse", "MERGE_HEAD"])?),
+            base_commits,
+        })
     }
 
     fn merge(
@@ -1457,7 +1467,15 @@ fn closed_note(opened: &Opened, comment: &str) -> String {
     }
 }
 
-fn merging(git: &crate::git::Git, path: &Path) -> Result<bool, ToolError> {
+pub(crate) fn unmerged(git: &crate::git::Git, path: &Path) -> Result<Vec<String>, ToolError> {
+    Ok(git
+        .run(path, &["diff", "--name-only", "--diff-filter=U", "-z"])?
+        .split_terminator('\0')
+        .map(str::to_owned)
+        .collect())
+}
+
+pub(crate) fn merging(git: &crate::git::Git, path: &Path) -> Result<bool, ToolError> {
     let merge_head = PathBuf::from(git.run(path, &["rev-parse", "--git-path", "MERGE_HEAD"])?);
     Ok(path.join(merge_head).exists())
 }
