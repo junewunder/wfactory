@@ -5,9 +5,16 @@ mod support;
 use std::path::{Path, PathBuf};
 
 use jiff::{SignedDuration, Timestamp};
-use lane::{Clock, Cx, Mode, Outcome, Programs, RateLimits, Said, Stop, Window};
-use machines::unit::State;
-use support::{Harness, SessionPlan, ask, captured, exited, outcome_of};
+use lane::{
+    Clock, Cx, Mode, Outcome, Programs, RateLimits, ReviewAsk, Reviewed, Said, Stop, Submitted,
+    Verdict, Window,
+};
+use machines::unit::{Event, State};
+use os::Observed;
+use support::{
+    Harness, SessionPlan, ask, captured, check, exited, outcome_of, outcome_of_land, prompt_of,
+    starts_of,
+};
 use tracker::{Tracker, Unit, UnitId};
 
 fn usage_path(harness: &Harness) -> PathBuf {
@@ -36,15 +43,63 @@ fn add(harness: &Harness, title: &str) -> UnitId {
         .unwrap()
 }
 
-fn claimed_at(harness: &Harness, unit: UnitId) -> Vec<Timestamp> {
+fn times_of(harness: &Harness, unit: UnitId, event: Event) -> Vec<Timestamp> {
     harness
         .sql()
-        .prepare("SELECT at FROM transition WHERE machine = 'unit' AND subject = ?1 AND event = 'claim' ORDER BY id")
+        .prepare("SELECT at FROM transition WHERE machine = 'unit' AND subject = ?1 AND event = ?2 ORDER BY id")
         .unwrap()
-        .query_map([unit.0], |row| row.get::<_, i64>(0))
+        .query_map(rusqlite::params![unit.0, event.to_string()], |row| {
+            row.get::<_, i64>(0)
+        })
         .unwrap()
         .map(|at| Timestamp::from_millisecond(at.unwrap()).unwrap())
         .collect()
+}
+
+fn claimed_at(harness: &Harness, unit: UnitId) -> Vec<Timestamp> {
+    times_of(harness, unit, Event::Claim)
+}
+
+fn assert_just_after_reset(what: &str, at: Timestamp, reset: Timestamp) {
+    assert!(
+        at >= reset && at < reset + SignedDuration::from_mins(2),
+        "{what} at {at}, the window resets at {reset}"
+    );
+}
+
+fn assert_one_pause(harness: &Harness, holder: &str, reset: Timestamp, resumed: Timestamp) {
+    let pauses: Vec<(String, i64, Option<i64>)> = harness
+        .sql()
+        .prepare("SELECT holder, until, ended_at FROM lane_wait WHERE waits_on = 'usage'")
+        .unwrap()
+        .query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap();
+    assert_eq!(pauses.len(), 1, "one row for the whole pause: {pauses:?}");
+    assert_eq!(pauses[0].0, holder);
+    assert_eq!(pauses[0].1, reset.as_millisecond());
+    assert!(
+        pauses[0].2.is_some_and(
+            |ended| ended >= reset.as_millisecond() && ended <= resumed.as_millisecond()
+        ),
+        "the pause ends between the reset and the work it held up: {pauses:?}"
+    );
+}
+
+fn a_reading_arrives_while_the_suite_runs(harness: &Harness, usage: &Path, reset: Timestamp) {
+    let (path, clock) = (usage.to_path_buf(), harness.clock.clone());
+    harness.check_does("suite", move |_| {
+        let now = clock.now();
+        lane::take_reading(&path, &five_hour(95, reset), now, now).unwrap();
+        vec![
+            Observed::Running {
+                pid: 9,
+                memory_in_use: None,
+            },
+            exited(0),
+        ]
+    });
 }
 
 fn work(
@@ -132,11 +187,7 @@ fn a_reading_under_the_share_left_pauses_the_claim_until_the_reset() {
     assert_eq!(settled.len(), 1);
     let claimed = claimed_at(&harness, unit);
     assert_eq!(claimed.len(), 1);
-    assert!(
-        claimed[0] >= reset && claimed[0] < reset + SignedDuration::from_mins(2),
-        "claimed at {}, the window resets at {reset}",
-        claimed[0]
-    );
+    assert_just_after_reset("claimed", claimed[0], reset);
     let paused = logs.named("lane.paused_for_usage");
     assert_eq!(
         paused.len(),
@@ -145,29 +196,69 @@ fn a_reading_under_the_share_left_pauses_the_claim_until_the_reset() {
     );
     assert_eq!(paused[0]["until"], reset.to_string());
     assert_eq!(logs.named("lane.resumed_after_usage").len(), 1);
-    let pauses: Vec<(String, i64, i64, Option<i64>)> = harness
-        .store()
-        .sql()
-        .unwrap()
-        .prepare(
-            "SELECT holder, until, started_at, ended_at FROM lane_wait WHERE waits_on = 'usage'",
-        )
-        .unwrap()
-        .query_map([], |row| {
-            Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
-        })
-        .unwrap()
-        .collect::<Result<_, _>>()
-        .unwrap();
-    assert_eq!(pauses.len(), 1, "one row for the whole pause: {pauses:?}");
-    assert_eq!(pauses[0].0, "lane");
-    assert_eq!(pauses[0].1, reset.as_millisecond());
-    assert!(
-        pauses[0].3.is_some_and(
-            |ended| ended >= reset.as_millisecond() && ended <= claimed[0].as_millisecond()
-        ),
-        "the pause ends when the lane claims again: {pauses:?}"
+    assert_one_pause(&harness, "lane", reset, claimed[0]);
+}
+
+fn check_review_and_land(cx: &mut Cx<'_>, unit: &Unit) -> Result<Outcome, Stop> {
+    let workspace = cx.workspace()?;
+    let candidate = match outcome_of(cx.session(&workspace, &ask(&unit.body))?) {
+        Ok(outcome) => return Ok(outcome),
+        Err(Said::Done { candidate, .. }) => candidate,
+        Err(other) => unreachable!("{other:?}"),
+    };
+    let checked = match cx.check(&workspace, &candidate, &[check("suite", "suite")])? {
+        Verdict::Pass(checked) => checked,
+        other => unreachable!("{other:?}"),
+    };
+    let review = ReviewAsk {
+        prompt: String::from("Review the greeting change against its unit."),
+        read_first: Vec::new(),
+        time_limit: SignedDuration::from_mins(10),
+        worker: None,
+    };
+    match cx.review(&workspace, &candidate, &review)? {
+        Reviewed::Pass { .. } => Ok(outcome_of_land(cx.land(&workspace, checked, &[])?)),
+        other => unreachable!("{other:?}"),
+    }
+}
+
+#[test]
+fn a_pause_before_a_units_review_keeps_its_claim_its_candidate_and_its_gate_pass() {
+    let harness = Harness::new();
+    let usage = usage_path(&harness);
+    let reset = reset_of(&harness);
+    a_reading_arrives_while_the_suite_runs(&harness, &usage, reset);
+    let unit = add(&harness, "greet");
+    for _attempt_even_one_too_many in 0..2 {
+        harness.plan(SessionPlan::done("hello, world"));
+        harness.plan_review(SessionPlan::says(Submitted::Pass, "the greeting is right"));
+    }
+    work(&harness, Some(&usage), 3, check_review_and_land);
+    let (found, _) = Tracker::new(&mut harness.store()).show(unit).unwrap();
+    assert_eq!(found.state, State::Done);
+    let suites = starts_of(&harness, "suite");
+    assert_eq!(
+        (claimed_at(&harness, unit).len(), suites.len()),
+        (1, 1),
+        "the claims of the unit and the starts of its check"
     );
+    assert_eq!(found.attempt, 1);
+    let sessions = starts_of(&harness, "claude");
+    assert_eq!(sessions.len(), 2, "a session and its review: {sessions:?}");
+    assert!(sessions[0].launched_at < reset && suites[0].launched_at < reset);
+    let review = &sessions[1];
+    assert_just_after_reset("reviewed", review.launched_at, reset);
+    let made: String = harness
+        .sql()
+        .query_row(
+            "SELECT json_extract(result, '$.commit') FROM effect WHERE unit = ?1 AND kind = 'session'",
+            [unit.0],
+            |row| row.get(0),
+        )
+        .unwrap();
+    let prompt = prompt_of(review);
+    assert!(prompt.contains(&format!("Commit {made}")), "{prompt}");
+    assert_one_pause(&harness, "lane", reset, review.launched_at);
 }
 
 #[test]
@@ -362,8 +453,12 @@ fn a_paused_lane_with_nothing_queued_comes_back_at_once_so_its_caller_runs_the_r
 
 fn handed_off(harness: &Harness) -> UnitId {
     harness.check_ends("suite", vec![exited(0)]);
+    handed_off_after(harness, SessionPlan::done("hello, world"))
+}
+
+fn handed_off_after(harness: &Harness, plan: SessionPlan) -> UnitId {
     let unit = add(harness, "greet");
-    harness.plan(SessionPlan::done("hello, world"));
+    harness.plan(plan);
     let mut store = harness.store();
     let settled = lane::work(
         &mut harness.setup(&mut store, &harness.worker),
@@ -391,11 +486,20 @@ fn looking_lander(desk: &mut lane::Desk<'_, '_>, entries: &[lane::Entry]) -> Vec
 }
 
 fn land(harness: &Harness, usage: &Path, mode: Mode) -> Vec<lane::LanderSettled> {
+    land_by(looking_lander, harness, usage, mode)
+}
+
+fn land_by(
+    lander: lane::Lander,
+    harness: &Harness,
+    usage: &Path,
+    mode: Mode,
+) -> Vec<lane::LanderSettled> {
     let mut store = harness.store();
     let mut setup = harness.setup(&mut store, &harness.worker);
     setup.settings.holder = String::from(lane::LANDER_HOLDER);
     setup.settings.usage_file = Some(usage.to_path_buf());
-    lane::land_queue(&mut setup, looking_lander, &lane::LanderOf::Branch, mode).unwrap()
+    lane::land_queue(&mut setup, lander, &lane::LanderOf::Branch, mode).unwrap()
 }
 
 fn assert_put_back_with_nothing_counted(
@@ -494,6 +598,40 @@ fn a_lander_under_the_share_left_takes_nothing_until_the_reset() {
             .state,
         State::ReadyToLand
     );
+}
+
+#[test]
+fn a_lander_paused_while_it_lands_finishes_that_landing_and_takes_the_next_after_the_reset() {
+    let harness = Harness::new();
+    let usage = usage_path(&harness);
+    let first = handed_off_after(&harness, support::fixes_and_writes("a.txt"));
+    let second = handed_off_after(&harness, support::fixes_and_writes("b.txt"));
+    let reset = reset_of(&harness);
+    a_reading_arrives_while_the_suite_runs(&harness, &usage, reset);
+    let mut settled = Vec::new();
+    for _ in 0..1000 {
+        settled.extend(land_by(lane::serial, &harness, &usage, Mode::UntilEmpty));
+        if lane::nothing_to_land(&harness.store()).unwrap() {
+            break;
+        }
+    }
+    let ended: Vec<_> = settled
+        .iter()
+        .map(|settled| (settled.unit, settled.outcome_name()))
+        .collect();
+    assert_eq!(ended, [(first, "landed"), (second, "landed")]);
+    for unit in [first, second] {
+        assert_eq!(times_of(&harness, unit, Event::Take).len(), 1);
+        assert_eq!(claimed_at(&harness, unit).len(), 1);
+    }
+    let landed = times_of(&harness, first, Event::Land)[0];
+    assert!(
+        landed < reset,
+        "the landing it had taken ended at {landed}, the window resets at {reset}"
+    );
+    let taken = times_of(&harness, second, Event::Take)[0];
+    assert_just_after_reset("taken", taken, reset);
+    assert_one_pause(&harness, lane::LANDER_HOLDER, reset, taken);
 }
 
 #[test]

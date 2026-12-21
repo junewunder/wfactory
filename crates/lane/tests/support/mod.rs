@@ -178,6 +178,7 @@ pub struct Harness {
     pub clock: Arc<VirtualClock>,
     pub worker: ClaudeCode,
     pub sessions: Arc<Mutex<VecDeque<SessionPlan>>>,
+    pub reviews: Arc<Mutex<VecDeque<SessionPlan>>>,
     pub checks: Arc<Mutex<BTreeMap<String, CheckBehaviour>>>,
     pub check_answers: Arc<Mutex<Vec<lane::CheckRun>>>,
 }
@@ -215,6 +216,7 @@ impl Harness {
                 ..ClaudeCode::new("haiku")
             },
             sessions: Arc::new(Mutex::new(VecDeque::new())),
+            reviews: Arc::new(Mutex::new(VecDeque::new())),
             checks: Arc::new(Mutex::new(BTreeMap::new())),
             check_answers: Arc::new(Mutex::new(Vec::new())),
         };
@@ -308,6 +310,10 @@ impl Harness {
         self.sessions.lock().unwrap().push_back(plan);
     }
 
+    pub fn plan_review(&self, plan: SessionPlan) {
+        self.reviews.lock().unwrap().push_back(plan);
+    }
+
     pub fn check_ends(&self, command: &str, then: Vec<Observed>) {
         self.check_does(command, move |_| then.clone());
     }
@@ -348,6 +354,7 @@ impl Harness {
 
     fn behave(&self) {
         let sessions = self.sessions.clone();
+        let reviews = self.reviews.clone();
         let checks = self.checks.clone();
         let answers = self.check_answers.clone();
         let clock = self.clock.clone();
@@ -361,10 +368,13 @@ impl Harness {
                 Some("claude" | "codex")
             ) {
                 keep_transcript(&projects, spec);
-                let plan = sessions
-                    .lock()
-                    .unwrap()
-                    .pop_front()
+                let planned_review = if is_review(&db, spec) {
+                    reviews.lock().unwrap().pop_front()
+                } else {
+                    None
+                };
+                let plan = planned_review
+                    .or_else(|| sessions.lock().unwrap().pop_front())
                     .unwrap_or_else(|| panic!("no session planned for {:?}", spec.name));
                 let os = os.upgrade().unwrap();
                 act(
@@ -384,6 +394,18 @@ impl Harness {
             }
         });
     }
+}
+
+fn is_review(db: &Path, spec: &JobSpec) -> bool {
+    let effect: i64 = spec.env["WF_EFFECT"].parse().unwrap();
+    rusqlite::Connection::open(db)
+        .unwrap()
+        .query_row(
+            "SELECT kind = 'review' FROM effect WHERE id = ?1",
+            [effect],
+            |row| row.get(0),
+        )
+        .unwrap()
 }
 
 fn keep_transcript(projects: &Path, spec: &JobSpec) {
