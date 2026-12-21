@@ -3,20 +3,25 @@ use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use anyhow::{Context, bail};
+use anyhow::bail;
 
 pub fn with_extension(root: &Path, extension: &str) -> anyhow::Result<Vec<PathBuf>> {
-    let output = Command::new("git")
-        .args([
-            "ls-files",
-            "--cached",
-            "--others",
-            "--exclude-standard",
-            "-z",
-        ])
-        .current_dir(root)
-        .output()
-        .context("cannot run git ls-files: the lints read the files git tracks or would track")?;
+    let output = crate::start(
+        Command::new("git")
+            .args([
+                "ls-files",
+                "--cached",
+                "--others",
+                "--exclude-standard",
+                "-z",
+            ])
+            .current_dir(root)
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped()),
+        "install git",
+    )?
+    .wait_with_output()?;
     if !output.status.success() {
         bail!(
             "git ls-files failed in {}, and the lints read the files it lists, so run them in a git checkout: {}",
