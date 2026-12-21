@@ -1623,6 +1623,50 @@ fn landed_alone(harness: &Harness, gh: &FakeGh, id: UnitId, settled: &[Settled])
 }
 
 #[test]
+fn an_empty_list_after_create_is_read_again_and_the_same_attempt_lands() {
+    let harness = Harness::new();
+    let gh = FakeGh::new(&harness);
+    let lane = Lane::new(&harness, &gh);
+    let id = add(&harness, "factory");
+    std::fs::write(gh.state.join("checks"), PASSED_TEST).unwrap();
+    gh.hook_before("pr-create", r#": > "$FAKE_GH_STATE/empty-lists""#);
+    let hidden = gh.state.join("empty-lists");
+    harness.clock.on_sleep(move |_| {
+        if hidden.exists() {
+            std::fs::remove_file(&hidden).unwrap();
+        }
+    });
+    harness.plan(SessionPlan::done("hello, world"));
+    let settled = lane.work(Mode::UntilEmpty);
+    assert_eq!(gh.called("pr create"), 1);
+    assert_eq!(gh.pull_requests(), 1);
+    assert_eq!(gh.called("pr list"), 3);
+    landed_alone(&harness, &gh, id, &settled);
+}
+
+#[test]
+fn three_empty_lists_after_create_end_the_attempt_without_another_create() {
+    let harness = Harness::new();
+    let gh = FakeGh::new(&harness);
+    let lane = Lane::new(&harness, &gh);
+    add(&harness, "factory");
+    gh.hook_before("pr-create", r#": > "$FAKE_GH_STATE/empty-lists""#);
+    harness.plan(SessionPlan::done("hello, world"));
+    let settled = lane.work(Mode::Once);
+    assert_eq!(gh.called("pr create"), 1);
+    assert_eq!(gh.called("pr list"), 4);
+    let Err(Stop::Broken(error)) = &settled[0].ended else {
+        panic!("{settled:?}");
+    };
+    assert!(
+        error
+            .to_string()
+            .contains("no open pull request right after gh pr create made one"),
+        "{error}"
+    );
+}
+
+#[test]
 fn a_merge_refused_for_githubs_rate_limit_is_made_again_and_is_not_taken_for_a_refusal_to_merge() {
     let harness = Harness::new();
     let gh = FakeGh::new(&harness);

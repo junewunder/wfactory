@@ -37,6 +37,14 @@ fn codex_writes(percent: u8) -> Option<CodexShare> {
     Some(CodexShare {
         model: String::from("test-model"),
         percent,
+        reviews: true,
+    })
+}
+
+fn codex_never_reviews(percent: u8) -> Option<CodexShare> {
+    codex_writes(percent).map(|share| CodexShare {
+        reviews: false,
+        ..share
     })
 }
 
@@ -234,6 +242,50 @@ fn the_picked_provider_writes_repairs_and_fixes_and_the_other_reviews() {
     assert_eq!(asked(&[], 0), claude_wrote);
     assert_eq!(asked(&["worker-claude"], 100), claude_wrote);
     assert_eq!(asked(&["worker-codex"], 0), codex_wrote);
+}
+
+#[test]
+fn with_reviews_off_claude_reviews_whoever_wrote() {
+    let factory = Factory::new(&[], codex_never_reviews(0));
+    assert_eq!(wrote_repaired_and_fixed(&factory), ["claude"; 5]);
+    assert!(!factory.body().contains("was held"), "{}", factory.body());
+    assert_eq!(
+        wrote_repaired_and_fixed(&Factory::new(&[], codex_never_reviews(100))),
+        ["codex", "claude", "codex", "claude", "codex"]
+    );
+}
+
+#[test]
+fn an_attempt_keeps_the_reviewer_it_began_with_when_reviews_are_turned_off_under_it() {
+    let factory = Factory::new(&[], codex_writes(0));
+    let status = crate::post_status("o/r").command.join(" ");
+    factory.harness.check_does(&status, |_| {
+        GIVEN.with_borrow_mut(|given| given.as_mut().unwrap().1 = codex_never_reviews(0));
+        vec![exited(0)]
+    });
+    assert_eq!(
+        wrote_repaired_and_fixed(&factory),
+        ["claude", "codex", "claude", "codex", "claude"],
+        "the lane replays the attempt after its wait, so a reviewer read afresh diverges from the journal"
+    );
+}
+
+#[test]
+fn a_pick_journaled_before_reviews_were_a_choice_reads_as_it_was_meant() {
+    let pick: super::Pick =
+        serde_json::from_value(json!({"provider": "claude", "labelled": false})).unwrap();
+    assert!(pick.codex_reviews);
+    assert!(!pick.never_codex);
+}
+
+#[test]
+fn with_reviews_off_and_no_share_an_issue_waits_for_claude_and_never_moves_to_codex() {
+    let factory = Factory::new(&[], codex_never_reviews(0));
+    let reset = factory.hold(Plan::Claude);
+    factory.session(wrote()).session(passes());
+    factory.work();
+    assert_eq!(factory.asked(), ["claude", "claude"]);
+    assert!(factory.harness.clock.now() >= reset, "the issue waits");
 }
 
 #[test]
