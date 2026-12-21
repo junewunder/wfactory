@@ -244,9 +244,7 @@ impl<'a> Take<'a> {
 
     pub(crate) fn site(&self) -> Site<'a> {
         Site {
-            git: Git {
-                limit: self.git_limit,
-            },
+            git: Git::limited_to(self.git_limit),
             gh: self.gh,
             repo: self.repo,
             now: self.now,

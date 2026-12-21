@@ -804,9 +804,7 @@ impl SessionScope {
         placed: &[(String, String)],
         made_for: &str,
     ) -> Result<Result<OwnTree, String>, Error> {
-        let git = Git {
-            limit: DEFAULT_GIT_LIMIT,
-        };
+        let git = Git::limited_to(DEFAULT_GIT_LIMIT);
         let kept = resolve(place.kept().to_path_buf())?;
         let tree = resolve(place.tree())?;
         let sandbox = sandbox_of(
@@ -1033,9 +1031,7 @@ fn ended(runner: &mut CheckRunner<'_>, check: &RunCheck, job: &Job) -> Result<Ch
 }
 
 pub(crate) fn tree_as_it_stands(work_tree: &Path, run: &str) -> Result<String, Error> {
-    let git = Git {
-        limit: DEFAULT_GIT_LIMIT,
-    };
+    let git = Git::limited_to(DEFAULT_GIT_LIMIT);
     let real = PathBuf::from(git.run(
         work_tree,
         &["rev-parse", "--path-format=absolute", "--git-path", "index"],

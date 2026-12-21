@@ -6,6 +6,8 @@ use std::time::Duration;
 
 use wait_timeout::ChildExt;
 
+use crate::stale_lock::TreesOf;
+
 #[derive(Debug, thiserror::Error)]
 pub enum ToolError {
     #[error("cannot run {program} {args} in {}: {source}", dir.display())]
@@ -43,15 +45,22 @@ pub enum ToolError {
     },
 }
 
+impl ToolError {
+    pub(crate) fn is_a_lock_another_git_holds(&self) -> bool {
+        matches!(self, ToolError::Failed { stderr, .. } if held_by_another_git(stderr))
+    }
+}
+
 pub struct Ran {
     pub code: Option<i32>,
     pub stdout: String,
     pub stderr: String,
 }
 
-#[derive(Debug, Clone, Copy)]
-pub struct Git {
+#[derive(Clone, Copy)]
+pub struct Git<'s> {
     pub limit: Duration,
+    pub(crate) trees_of: Option<TreesOf<'s>>,
 }
 
 pub const AUTHOR: [&str; 6] = [
@@ -63,12 +72,27 @@ pub const AUTHOR: [&str; 6] = [
     "commit.gpgsign=false",
 ];
 
-impl Git {
+impl Git<'static> {
+    pub const fn limited_to(limit: Duration) -> Git<'static> {
+        Git {
+            limit,
+            trees_of: None,
+        }
+    }
+}
+
+impl Git<'_> {
     pub fn ran(&self, dir: &Path, args: &[&str]) -> Result<Ran, ToolError> {
         let mut tries = 1;
         loop {
             let ran = self.ran_once(dir, args)?;
-            if ran.code == Some(0) || !held_by_another_git(&ran.stderr) || tries == LOCK_TRIES {
+            if ran.code == Some(0) || !held_by_another_git(&ran.stderr) {
+                return Ok(ran);
+            }
+            if tries == LOCK_TRIES {
+                if self.removed_a_stale_lock(dir, args, &ran.stderr) {
+                    return self.ran_once(dir, args);
+                }
                 return Ok(ran);
             }
             tracing::debug!(name: "git.locked", args = args.join(" "), tries, "git.locked");

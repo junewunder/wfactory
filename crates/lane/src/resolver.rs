@@ -66,7 +66,7 @@ struct ResolveInput<'a> {
 }
 
 struct Merge<'a> {
-    git: Git,
+    git: Git<'a>,
     path: &'a Path,
     head: &'a str,
     base: &'a str,

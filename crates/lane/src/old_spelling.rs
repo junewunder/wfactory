@@ -9,9 +9,7 @@ const OLD_WORD: &str = "task";
 const OLD_BRANCHES: &str = "refs/heads/wf/task-";
 
 pub(crate) fn refuse_work_under_the_old_spelling(setup: &Setup<'_>) -> Result<(), Error> {
-    let git = Git {
-        limit: setup.settings.git_limit,
-    };
+    let git = Git::limited_to(setup.settings.git_limit);
     let mut commands = Vec::new();
     for dir in [WORK_DIR, LANDING_DIR, BASE_DIR] {
         for (old, new) in old_trees_in(&setup.state_dir.join(dir))? {
