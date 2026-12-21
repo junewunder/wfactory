@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -151,6 +152,23 @@ impl Systemd {
     pub fn with_limit(mut self, limit: Duration) -> Systemd {
         self.limit = limit;
         self
+    }
+
+    pub fn environment(&self) -> Result<BTreeMap<String, String>, Unreachable> {
+        let args = ["--user", "show-environment"].map(OsString::from);
+        let ran = run(&self.systemctl, &args, self.limit)
+            .map_err(|error| Unreachable { why: error.why() })?;
+        if !ran.succeeded() {
+            return Err(Unreachable {
+                why: refusal("systemctl show-environment", &ran),
+            });
+        }
+        Ok(ran
+            .stdout
+            .lines()
+            .filter_map(|line| line.split_once('='))
+            .map(|(name, value)| (name.to_owned(), value.to_owned()))
+            .collect())
     }
 
     fn systemctl(&self, args: &[&str], unit: &str) -> Result<Ran, Unreachable> {

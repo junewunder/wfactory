@@ -330,6 +330,12 @@ pub fn unrunnable_requirement(command: &str, path: Option<&str>) -> Option<Strin
     })
 }
 
+pub fn missing_github_sign_in(host: &str) -> String {
+    format!(
+        "up started nothing: the factory's lanes work with GitHub, and gh holds no sign-in for {host} that they can use. Run gh auth login --hostname {host}, then up again. A GH_TOKEN set only in this shell does not reach the lanes"
+    )
+}
+
 pub const PREVIEW_FAILED: &str = "up could not replay the units in flight to say which this wf build would hand back, so it moved nothing; run up again with --hand-back to move without knowing";
 
 impl Render for InFlightLine {
