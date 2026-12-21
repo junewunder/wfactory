@@ -1,4 +1,5 @@
 mod providers;
+mod worker;
 
 use std::path::Path;
 use std::process::{Command, ExitCode};
@@ -25,6 +26,7 @@ fn main() -> ExitCode {
     let mut factory = Factory::new("wfactory")
         .built_from("crates/harness/Cargo.toml", env!("CARGO_BIN_NAME"))
         .requires("claude")
+        .worker(worker::claude())
         .ground_rules(RULES)
         .owner_job(Run::from(&check()))
         .issue_lane("issues", QUEUE)
