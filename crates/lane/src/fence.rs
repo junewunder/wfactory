@@ -339,9 +339,7 @@ impl Drafts {
         };
         let gh = self.gh.impatient();
         let site = Site {
-            git: Git {
-                limit: self.git_limit,
-            },
+            git: Git::limited_to(self.git_limit),
             gh: &gh,
             repo: &self.repo,
             now,
@@ -1000,9 +998,7 @@ mod tests {
     use super::{CLAIM_TRAILER, Spliced, age_in_words, splice};
     use crate::git::Git;
 
-    const GIT: Git = Git {
-        limit: Duration::from_secs(30),
-    };
+    const GIT: Git = Git::limited_to(Duration::from_secs(30));
 
     fn object(dir: &Path, raw: &[u8]) -> String {
         let out = GIT

@@ -1294,9 +1294,7 @@ mod tests {
     }
 
     fn unreplaced() -> Unreplaced {
-        Unreplaced(Git {
-            limit: DEFAULT_GIT_LIMIT,
-        })
+        Unreplaced(Git::limited_to(DEFAULT_GIT_LIMIT))
     }
 
     #[test]
@@ -1432,9 +1430,7 @@ mod tests {
     }
 
     fn git_limit() -> Git {
-        Git {
-            limit: DEFAULT_GIT_LIMIT,
-        }
+        Git::limited_to(DEFAULT_GIT_LIMIT)
     }
 
     #[test]

@@ -88,6 +88,10 @@ wfactory 1 had groups for selection, host pins, capabilities and `--only`/`--uni
 
 In GBAA's first batch two sessions handed back with the code written, and the next attempts started from nothing, because the harness removed their work trees. A session that ends any way but done has its tree committed to the unit's branch, as does a tree that tidy or a new attempt removes after its claim ended, once no job of that attempt runs in it. The next attempt starts from that branch when there is no earlier candidate, and `cx.previous_attempt` tells the program how the last one ended. The cost: the landed history keeps those commits.
 
+### A git lock's age is its file's time against the wall clock
+
+Git writes nothing in a lock file that names its holder, so in the shared repository only age tells a killed git's lock from a live one. A row for each lock wf saw would start counting only when a lane ran into it. Time the machine slept counts toward the age, which is safe enough because a lock is judged only after a command was refused by it eight times. Lanes take turns checking and removing, by a kernel lock on the git directory: otherwise one could check an old lock, wait while another removes it and its git makes a new one, and then remove the new one.
+
 ## Sessions and owner questions
 
 ### A unit an owner's session takes gets its own work tree

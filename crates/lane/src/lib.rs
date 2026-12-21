@@ -42,6 +42,7 @@ mod session;
 mod session_build;
 mod session_jobs;
 mod settle;
+mod stale_lock;
 mod start;
 mod submit;
 mod t3;
@@ -561,9 +562,11 @@ impl<'a> Cx<'a> {
     }
 
     fn git(&self) -> git::Git {
-        git::Git {
-            limit: self.settings.git_limit,
-        }
+        git::Git::limited_to(self.settings.git_limit).in_trees_of(
+            self.store,
+            self.unit.id,
+            self.attempt,
+        )
     }
 
     fn tag(&self, seq: u32) -> String {

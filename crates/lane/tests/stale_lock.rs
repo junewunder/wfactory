@@ -1,0 +1,166 @@
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
+mod support;
+
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+use jiff::SignedDuration;
+use lane::{Cx, DEFAULT_GIT_LIMIT, Outcome, Stop, Workspace};
+use machines::unit::State;
+use os::Observed;
+use support::{
+    Capture, GREETING, Harness, SessionPlan, ask, captured, exited, fix_and_land, push_elsewhere,
+    remote_file, remote_head,
+};
+use tracker::Claim;
+
+fn index_lock_of_the_first_attempt(harness: &Harness) -> PathBuf {
+    harness.root.join(".git/worktrees/unit-1-a1/index.lock")
+}
+
+fn lock_of_the_remote_branch(harness: &Harness) -> PathBuf {
+    harness.root.join(".git/refs/remotes/origin/main.lock")
+}
+
+fn plant_older_than_the_limit(lock: &Path) {
+    std::fs::write(lock, "").unwrap();
+    let file = std::fs::File::options().write(true).open(lock).unwrap();
+    let written = file.metadata().unwrap().modified().unwrap();
+    file.set_modified(written - DEFAULT_GIT_LIMIT - Duration::from_secs(1))
+        .unwrap();
+}
+
+fn session_leaves(lock: &Path) -> SessionPlan {
+    SessionPlan {
+        writes: vec![(lock.to_str().unwrap().to_owned(), String::new())],
+        ..SessionPlan::done("hello, world")
+    }
+}
+
+fn workspace(harness: &Harness, claim: &Claim) -> (Result<Workspace, Stop>, Capture) {
+    let mut store = harness.store();
+    let mut setup = harness.setup(&mut store, &harness.worker);
+    captured(|| Cx::new(&mut setup, claim).workspace())
+}
+
+fn assert_removed_once(capture: &Capture, lock: &str, why: &str) {
+    let logged = capture.named("git.stale_lock_removed");
+    assert_eq!(logged.len(), 1, "{logged:?}");
+    assert!(logged[0]["path"].ends_with(lock), "{logged:?}");
+    assert!(logged[0]["why"].contains(why), "{logged:?}");
+}
+
+fn assert_left_alone(capture: &Capture, lock: &Path) {
+    assert!(lock.exists());
+    assert_eq!(capture.named("git.stale_lock_removed").len(), 0);
+}
+
+#[test]
+fn a_unit_whose_session_left_an_index_lock_in_its_tree_lands_at_its_first_attempt() {
+    let harness = Harness::new();
+    harness.check_ends("suite", vec![exited(0)]);
+    let claim = harness.claim("fix the greeting");
+    harness.plan(session_leaves(&index_lock_of_the_first_attempt(&harness)));
+    let mut store = harness.store();
+    let (settled, capture) = captured(|| {
+        lane::run(
+            &mut harness.setup(&mut store, &harness.worker),
+            fix_and_land,
+            &claim,
+        )
+    });
+    assert!(
+        matches!(settled.ended, Ok(Outcome::Landed(_))),
+        "{settled:?}"
+    );
+    let unit = harness.unit(&claim);
+    assert_eq!((unit.state, unit.attempt), (State::Done, 1));
+    assert_eq!(remote_file(&harness, GREETING), "hello, world");
+    assert_removed_once(
+        &capture,
+        "worktrees/unit-1-a1/index.lock",
+        "none of whose jobs is running",
+    );
+}
+
+#[test]
+fn an_index_lock_a_running_job_of_the_attempt_could_hold_is_left_alone() {
+    let harness = Harness::new();
+    harness.check_ends(
+        "server",
+        vec![Observed::Running {
+            pid: 9,
+            memory_in_use: None,
+        }],
+    );
+    let claim = harness.claim("fix the greeting");
+    let lock = index_lock_of_the_first_attempt(&harness);
+    harness.plan(session_leaves(&lock));
+    let mut store = harness.store();
+    let mut setup = harness.setup(&mut store, &harness.worker);
+    let mut cx = Cx::new(&mut setup, &claim);
+    let workspace = cx.workspace().unwrap();
+    cx.start(
+        &workspace,
+        lane::Run {
+            name: String::from("server"),
+            command: vec![String::from("server")],
+            time_limit: SignedDuration::from_mins(30),
+            memory_max: None,
+            memory_needed: None,
+            slots: Vec::new(),
+        },
+    )
+    .unwrap();
+    let (said, capture) = captured(|| cx.session(&workspace, &ask("say hello")));
+    assert!(said.unwrap_err().to_string().contains("index.lock"));
+    assert_left_alone(&capture, &lock);
+}
+
+#[test]
+fn work_a_lapsed_attempt_left_behind_an_index_lock_is_kept_by_the_next_attempt() {
+    let harness = Harness::new();
+    let lapsed = harness.claim("fix the greeting");
+    let old_tree = workspace(&harness, &lapsed).0.unwrap().path;
+    std::fs::write(old_tree.join("half.txt"), "half").unwrap();
+    std::fs::write(index_lock_of_the_first_attempt(&harness), "").unwrap();
+    harness.clock.advance(SignedDuration::from_mins(31));
+    let next = harness.claim_next("new");
+    let (made, capture) = workspace(&harness, &next);
+    let new_tree = made.unwrap().path;
+    assert_eq!(
+        std::fs::read_to_string(new_tree.join("half.txt")).unwrap(),
+        "half"
+    );
+    assert_removed_once(
+        &capture,
+        "worktrees/unit-1-a1/index.lock",
+        "none of whose jobs is running",
+    );
+}
+
+#[test]
+fn a_fresh_lock_in_the_shared_repository_is_left_alone_and_the_fetch_fails() {
+    let harness = Harness::new();
+    let claim = harness.claim("fix the greeting");
+    push_elsewhere(&harness.origin, "other.txt", "from elsewhere");
+    let lock = lock_of_the_remote_branch(&harness);
+    std::fs::write(&lock, "").unwrap();
+    let (made, capture) = workspace(&harness, &claim);
+    assert!(made.unwrap_err().to_string().contains("main.lock"));
+    assert_left_alone(&capture, &lock);
+}
+
+#[test]
+fn a_lock_in_the_shared_repository_older_than_the_git_limit_is_removed_and_the_fetch_succeeds() {
+    let harness = Harness::new();
+    let claim = harness.claim("fix the greeting");
+    push_elsewhere(&harness.origin, "other.txt", "from elsewhere");
+    let lock = lock_of_the_remote_branch(&harness);
+    plant_older_than_the_limit(&lock);
+    let (made, capture) = workspace(&harness, &claim);
+    assert_eq!(made.unwrap().base, remote_head(&harness));
+    assert!(!lock.exists());
+    assert_removed_once(&capture, "refs/remotes/origin/main.lock", "older than 120s");
+}

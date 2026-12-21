@@ -317,19 +317,22 @@ impl Cx<'_> {
         if !is_work_tree_root(git, tree) || git.is_clean(tree)? {
             return Ok(());
         }
-        let left_by = tree
+        let made_for = tree
             .file_name()
             .and_then(|name| name.to_str())
-            .and_then(work_tree_of)
-            .map_or_else(
-                || format!("in {}", tree.display()),
-                |(_, attempt)| format!("by attempt {attempt}"),
-            );
+            .and_then(work_tree_of);
+        let left_by = made_for.map_or_else(
+            || format!("in {}", tree.display()),
+            |(_, attempt)| format!("by attempt {attempt}"),
+        );
         let message = format!(
             "{}\n\nWork left {left_by}, kept when attempt {} took the branch.",
             self.commit_subject(),
             self.attempt
         );
+        let git = made_for.map_or(*git, |(unit, attempt)| {
+            git.in_trees_of(self.store, unit, attempt)
+        });
         git.commit_all(tree, &message)?;
         Ok(())
     }
