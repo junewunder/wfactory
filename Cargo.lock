@@ -1323,8 +1323,20 @@ dependencies = [
 name = "wfactory"
 version = "0.1.0"
 dependencies = [
+ "jiff",
+ "jobs",
+ "lane",
+ "os",
+ "rusqlite",
+ "serde",
  "serde_json",
+ "sha2",
+ "store",
  "tempfile",
+ "tracing",
+ "tracing-subscriber",
+ "tracker",
+ "uuid",
  "wf",
 ]
 
