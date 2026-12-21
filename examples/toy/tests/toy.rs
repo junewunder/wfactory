@@ -51,9 +51,10 @@ fn up_warns_about_an_older_wf_on_the_path_only_when_it_migrates_the_store() {
     let wf = toy.root.join("wf");
     let prepare = |response: &str| {
         let state = tempfile::tempdir().unwrap();
-        store::create_before_the_unit_rename(
+        store::create_as_of(
             &state.path().join("state.db"),
             uuid::Uuid::from_u128(1),
+            "candidate_broken_base",
         )
         .unwrap();
         os::write_program(

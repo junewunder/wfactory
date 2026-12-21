@@ -16,11 +16,11 @@ use serde_json::Value;
 use uuid::Uuid;
 
 pub use crate::error::{Error, install_wf};
-#[cfg(feature = "stores-before-the-unit-rename")]
-pub use crate::schema::create_before_the_unit_rename;
 pub use crate::schema::{
     BRANCH_TAG_BYTES, BRANCH_TAG_KEY, STORE_ID_KEY, VERSION as SCHEMA_VERSION,
 };
+#[cfg(feature = "older-stores")]
+pub use crate::schema::{create_as_of, rewrite_as_of};
 
 pub const WFACTORY_REV: &str = env!("WFACTORY_REV");
 
