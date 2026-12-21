@@ -147,9 +147,7 @@ mod tests {
     };
     use crate::git::{AUTHOR, Git};
 
-    const GIT: Git = Git {
-        limit: Duration::from_secs(60),
-    };
+    const GIT: Git = Git::limited_to(Duration::from_secs(60));
     const TEN_LINES: &str = "1\n2\n3\n4\n5\n6\n7\n8\n9\n10\n";
 
     fn git(dir: &Path, args: &[&str]) {

@@ -296,9 +296,7 @@ pub fn run(setup: &mut Setup<'_>, program: Program, claim: &Claim) -> Settled {
         && settled.wrote.is_ok()
         && !matches!(settled.settle, Settle::Suspended { .. })
     {
-        let git = Git {
-            limit: setup.settings.git_limit,
-        };
+        let git = Git::limited_to(setup.settings.git_limit);
         let path = work_tree(&setup.state_dir, unit.id, claim.attempt);
         let removed = hold_trees(&setup.state_dir)
             .and_then(|trees| remove_work_tree(&trees, &git, &setup.repo.root, &path));
@@ -425,9 +423,7 @@ pub(crate) fn fence_site<'a>(
     now: jiff::Timestamp,
 ) -> Site<'a> {
     Site {
-        git: Git {
-            limit: settings.git_limit,
-        },
+        git: Git::limited_to(settings.git_limit),
         gh: &settings.gh,
         repo,
         now,
@@ -482,10 +478,9 @@ fn keep_left_work(
         Settle::SetAside { note } | Settle::Drop { note } => note,
         Settle::Suspended { .. } | Settle::Nothing => return Ok(()),
     };
-    let git = Git {
-        limit: setup.settings.git_limit,
-    };
     let unit = &claim.unit;
+    let git =
+        Git::limited_to(setup.settings.git_limit).in_trees_of(setup.store, unit.id, claim.attempt);
     let path = work_tree(&setup.state_dir, unit.id, claim.attempt);
     let _trees = hold_trees(&setup.state_dir)?;
     if !is_work_tree_root(&git, &path) {
