@@ -39,10 +39,10 @@ const EXECUTABLE: &str = "100755";
 pub const SHARED_TEMPORARY: [&str; 2] = ["/tmp", "/var/tmp"];
 pub const NO_REPLACE_OBJECTS: (&str, &str) = ("GIT_NO_REPLACE_OBJECTS", "1");
 
-#[derive(Debug, Clone, Copy)]
-pub(crate) struct Unreplaced(pub(crate) Git);
+#[derive(Clone, Copy)]
+pub(crate) struct Unreplaced<'s>(pub(crate) Git<'s>);
 
-impl Unreplaced {
+impl Unreplaced<'_> {
     fn bytes(
         &self,
         dir: &Path,
@@ -1293,10 +1293,8 @@ mod tests {
         }
     }
 
-    fn unreplaced() -> Unreplaced {
-        Unreplaced(Git {
-            limit: DEFAULT_GIT_LIMIT,
-        })
+    fn unreplaced() -> Unreplaced<'static> {
+        Unreplaced(Git::limited_to(DEFAULT_GIT_LIMIT))
     }
 
     #[test]
@@ -1431,10 +1429,8 @@ mod tests {
         std::path::PathBuf::from(std::env::var_os("HOME").unwrap())
     }
 
-    fn git_limit() -> Git {
-        Git {
-            limit: DEFAULT_GIT_LIMIT,
-        }
+    fn git_limit() -> Git<'static> {
+        Git::limited_to(DEFAULT_GIT_LIMIT)
     }
 
     #[test]

@@ -407,7 +407,7 @@ pub fn ask_github(
     let viewed = gh.view(dir, number).map_err(|error| error.to_string())?;
     match pr_said(&viewed, head, merges)? {
         Some(PrSaid::Moved { head: reported })
-            if behind(&crate::git::Git { limit: gh.limit }, dir, &reported, head) =>
+            if behind(&crate::git::Git::limited_to(gh.limit), dir, &reported, head) =>
         {
             Ok(tracker::Probing::NotYet {
                 why: still_reports_earlier_head(number, &reported, head),
