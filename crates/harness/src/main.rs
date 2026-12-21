@@ -1,3 +1,4 @@
+mod lists;
 mod providers;
 
 use std::path::Path;
@@ -151,8 +152,13 @@ fn review(at: &IssueRef, issue: &Gathered) -> ReviewAsk {
     }
 }
 
-fn pull_request(title: String, report: String, issue: &Gathered, repo: &str) -> PullRequest {
-    PullRequest {
+fn pull_request(
+    title: String,
+    report: String,
+    issue: &Gathered,
+    repo: &str,
+) -> Result<PullRequest, Stop> {
+    Ok(PullRequest {
         title,
         body: report,
         merges: Merges::Factory,
@@ -165,8 +171,8 @@ fn pull_request(title: String, report: String, issue: &Gathered, repo: &str) -> 
         rounds: 3,
         base_moved: wf::BaseMoved::Rechecks { times: 5 },
         conflict_rounds: wf::CONFLICT_ROUNDS,
-        resolvers: Vec::new(),
-    }
+        resolvers: vec![lists::resolver()?],
+    })
 }
 
 fn ask(prompt: &str, issue: &Gathered) -> Ask {
@@ -270,7 +276,7 @@ fn maintain_with(
             }
             Reviewed::NoVerdict { why } => return Ok(Outcome::HandedBack { why }),
         }
-        let mut pr = pull_request(unit.title.clone(), attempt.body(report), &issue, &at.repo);
+        let mut pr = pull_request(unit.title.clone(), attempt.body(report), &issue, &at.repo)?;
         pr.fix.worker = attempt.writer();
         match cx.check(&workspace, &candidate, &[Check::Run(post_status(&at.repo))])? {
             Verdict::Pass(_) => return cx.land_by_pull_request(&workspace, checked, &pr),
@@ -482,7 +488,7 @@ mod tests {
             repo: "fork/repo".into(),
             number: 42,
         };
-        let pr = pull_request("change".into(), "report".into(), &issue, &at.repo);
+        let pr = pull_request("change".into(), "report".into(), &issue, &at.repo)?;
         let reviewer = review(&at, &issue);
         assert!(reviewer.prompt.contains(&at.key()));
         let initial = ask("issue", &issue);
