@@ -67,22 +67,40 @@ fn assert_just_after_reset(what: &str, at: Timestamp, reset: Timestamp) {
     );
 }
 
-fn assert_one_pause(harness: &Harness, holder: &str, reset: Timestamp, resumed: Timestamp) {
-    let pauses: Vec<(String, i64, Option<i64>)> = harness
+struct PauseSpan {
+    began: Timestamp,
+    reset: Timestamp,
+    resumed: Timestamp,
+}
+
+fn assert_one_pause(harness: &Harness, holder: &str, span: &PauseSpan) {
+    let pauses: Vec<(String, i64, i64, Option<i64>)> = harness
         .sql()
-        .prepare("SELECT holder, until, ended_at FROM lane_wait WHERE waits_on = 'usage'")
+        .prepare(
+            "SELECT holder, until, started_at, ended_at FROM lane_wait WHERE waits_on = 'usage'",
+        )
         .unwrap()
-        .query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))
+        .query_map([], |row| {
+            Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
+        })
         .unwrap()
         .collect::<Result<_, _>>()
         .unwrap();
     assert_eq!(pauses.len(), 1, "one row for the whole pause: {pauses:?}");
-    assert_eq!(pauses[0].0, holder);
-    assert_eq!(pauses[0].1, reset.as_millisecond());
+    let (paused, until, started, ended) = &pauses[0];
+    assert_eq!(paused, holder);
+    assert_eq!(*until, span.reset.as_millisecond());
+    let began = span.began.as_millisecond();
+    let latest = (span.began + SignedDuration::from_mins(2)).as_millisecond();
     assert!(
-        pauses[0].2.is_some_and(
-            |ended| ended >= reset.as_millisecond() && ended <= resumed.as_millisecond()
-        ),
+        (began..latest).contains(started),
+        "the pause starts when the wait does, at {}: {pauses:?}",
+        span.began
+    );
+    assert!(
+        ended.is_some_and(|ended| {
+            ended >= span.reset.as_millisecond() && ended <= span.resumed.as_millisecond()
+        }),
         "the pause ends between the reset and the work it held up: {pauses:?}"
     );
 }
@@ -173,14 +191,9 @@ fn ended_by_the_limit(writes: &str, output: &str) -> SessionPlan {
 fn a_reading_under_the_share_left_pauses_the_claim_until_the_reset() {
     let harness = Harness::new();
     let usage = usage_path(&harness);
+    let began = harness.clock.now();
     let reset = reset_of(&harness);
-    lane::take_reading(
-        &usage,
-        &five_hour(93, reset),
-        harness.clock.now(),
-        harness.clock.now(),
-    )
-    .unwrap();
+    lane::take_reading(&usage, &five_hour(93, reset), began, began).unwrap();
     let unit = add(&harness, "greet");
     harness.plan(SessionPlan::done("hello, world"));
     let (settled, logs) = captured(|| work(&harness, Some(&usage), 3, session_only));
@@ -196,7 +209,12 @@ fn a_reading_under_the_share_left_pauses_the_claim_until_the_reset() {
     );
     assert_eq!(paused[0]["until"], reset.to_string());
     assert_eq!(logs.named("lane.resumed_after_usage").len(), 1);
-    assert_one_pause(&harness, "lane", reset, claimed[0]);
+    let span = PauseSpan {
+        began,
+        reset,
+        resumed: claimed[0],
+    };
+    assert_one_pause(&harness, "lane", &span);
 }
 
 fn check_review_and_land(cx: &mut Cx<'_>, unit: &Unit) -> Result<Outcome, Stop> {
@@ -258,7 +276,20 @@ fn a_pause_before_a_units_review_keeps_its_claim_its_candidate_and_its_gate_pass
         .unwrap();
     let prompt = prompt_of(review);
     assert!(prompt.contains(&format!("Commit {made}")), "{prompt}");
-    assert_one_pause(&harness, "lane", reset, review.launched_at);
+    let suite_ended: i64 = harness
+        .sql()
+        .query_row(
+            "SELECT ended_at FROM effect WHERE unit = ?1 AND kind = 'check'",
+            [unit.0],
+            |row| row.get(0),
+        )
+        .unwrap();
+    let span = PauseSpan {
+        began: Timestamp::from_millisecond(suite_ended).unwrap(),
+        reset,
+        resumed: review.launched_at,
+    };
+    assert_one_pause(&harness, "lane", &span);
 }
 
 #[test]
@@ -631,7 +662,12 @@ fn a_lander_paused_while_it_lands_finishes_that_landing_and_takes_the_next_after
     );
     let taken = times_of(&harness, second, Event::Take)[0];
     assert_just_after_reset("taken", taken, reset);
-    assert_one_pause(&harness, lane::LANDER_HOLDER, reset, taken);
+    let span = PauseSpan {
+        began: landed,
+        reset,
+        resumed: taken,
+    };
+    assert_one_pause(&harness, lane::LANDER_HOLDER, &span);
 }
 
 #[test]
