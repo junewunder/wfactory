@@ -1011,8 +1011,13 @@ fn status_names_a_long_command_run_again_and_again_with_one_command_line_as_wort
 fn status_says_while_github_refuses_calls_until_when_none_is_made_and_nothing_once_it_is_over() {
     let dir = tempfile::tempdir().unwrap();
     let file = dir.path().join("github.json");
-    assert!(super::github_backing_off(Some(&file), at(0)).is_none());
-    assert!(super::github_backing_off(None, at(0)).is_none());
+    let db = Db::new();
+    let mut store = db.store();
+    let mut shown = running_lanes(&mut store, 30);
+    shown.with_github(Some(&file));
+    assert!(shown.github.is_none());
+    shown.with_github(None);
+    assert!(shown.github.is_none());
     let mut calls = lane::GithubCalls::default();
     calls
         .refused(
@@ -1023,22 +1028,6 @@ fn status_says_while_github_refuses_calls_until_when_none_is_made_and_nothing_on
         )
         .unwrap();
     std::fs::write(&file, serde_json::to_string(&calls).unwrap()).unwrap();
-    let line = super::github_backing_off(Some(&file), at(30)).unwrap();
-    assert_eq!(
-        (line.refused_at, line.until, line.refusals),
-        (at(0), at(60), 1)
-    );
-    let db = Db::new();
-    let mut store = db.store();
-    let mut shown = status(
-        &mut store,
-        &os::Scripted::new(),
-        at(30),
-        None,
-        &NO_SCOPES,
-        None,
-    )
-    .unwrap();
     assert!(!crate::output::Render::human(&shown).contains("GitHub"));
     assert!(
         serde_json::to_value(&shown)
@@ -1046,7 +1035,12 @@ fn status_says_while_github_refuses_calls_until_when_none_is_made_and_nothing_on
             .get("github")
             .is_none()
     );
-    shown.github = Some(line);
+    shown.with_github(Some(&file));
+    let line = shown.github.as_ref().unwrap();
+    assert_eq!(
+        (line.refused_at, line.until, line.refusals),
+        (at(0), at(60), 1)
+    );
     let text = crate::output::Render::human(&shown);
     let said = text.lines().next().unwrap();
     assert!(
@@ -1060,7 +1054,9 @@ fn status_says_while_github_refuses_calls_until_when_none_is_made_and_nothing_on
         serde_json::to_value(&shown).unwrap()["github"]["refusals"],
         json!(1)
     );
-    assert!(super::github_backing_off(Some(&file), at(60)).is_none());
+    let mut later = running_lanes(&mut store, 60);
+    later.with_github(Some(&file));
+    assert!(later.github.is_none());
 }
 
 #[test]
@@ -1679,9 +1675,25 @@ fn idle_with_work_needs_ten_quiet_minutes_and_one_unexplained_lane() {
     assert!(shown.faults.is_empty());
 
     LaneWaits::new(&mut store)
-        .paused_for_usage("lane-1", at(900), "limit", || at(701))
+        .paused_for_usage("lane-1", at(890), "limit", || at(701))
         .unwrap();
     assert!(running_lanes(&mut store, 702).faults.is_empty());
+    let mut waking = running_lanes(&mut store, 891);
+    assert!(
+        waking.faults.is_empty(),
+        "keep excluding an open usage wait until the running lane ends it"
+    );
+    waking
+        .lanes
+        .iter_mut()
+        .find(|lane| lane.lane == "lane-1")
+        .unwrap()
+        .running = false;
+    waking.with_queue(waking.queue.clone());
+    assert_eq!(
+        waking.faults[0].key, "idle_with_work",
+        "ignore an expired wait left by a stopped lane"
+    );
     LaneWaits::new(&mut store)
         .end("lane-1", tracker::WaitsOn::Usage, || at(900))
         .unwrap();
@@ -1780,7 +1792,7 @@ fn room_and_github_faults_start_at_the_first_wait_and_refusal() {
     std::fs::write(&file, serde_json::to_string(&calls).unwrap()).unwrap();
     let mut show = |second| {
         let mut shown = running_lanes(&mut store, second);
-        shown.github = super::github_backing_off(Some(&file), at(second));
+        shown.with_github(Some(&file));
         shown.with_queue(shown.queue.clone());
         shown.faults
     };
@@ -1789,6 +1801,23 @@ fn room_and_github_faults_start_at_the_first_wait_and_refusal() {
     assert_eq!(faults.len(), 1);
     assert_eq!(faults[0].key, "github");
     assert_eq!(faults[0].since, at(0));
+    assert_eq!(
+        show(7001),
+        faults,
+        "keep the GitHub fault between retries and exclude idle work"
+    );
+    assert_eq!(
+        show(7601)[0].key,
+        "idle_with_work",
+        "forget an abandoned refusal"
+    );
+    assert!(calls.answered(at(7001)).unwrap());
+    std::fs::write(&file, serde_json::to_string(&calls).unwrap()).unwrap();
+    assert_eq!(
+        show(7002)[0].key,
+        "idle_with_work",
+        "an answer ends the refusal immediately"
+    );
 }
 
 #[test]

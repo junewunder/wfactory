@@ -3,7 +3,7 @@ use serde::{Deserialize, Serialize};
 use store::Store;
 use tracker::Run;
 
-use super::{GithubLine, NeedsTheOwner, RoomLine, Status};
+use super::{NeedsTheOwner, RoomLine, Status};
 
 const IDLE_LIMIT: SignedDuration = SignedDuration::from_mins(10);
 const ROOM_LIMIT: SignedDuration = SignedDuration::from_mins(10);
@@ -18,7 +18,8 @@ pub struct Fault {
 
 #[derive(Debug)]
 pub(super) struct Evidence {
-    now: Timestamp,
+    pub(super) now: Timestamp,
+    pub(super) github_since: Option<Timestamp>,
     quiet_since: Option<Timestamp>,
     low_since: Option<Timestamp>,
     stranded_since: Option<Timestamp>,
@@ -50,7 +51,10 @@ impl Evidence {
         }
         let stranded = owner.stranded_run.as_ref().map(|s| s.run.0);
         let previous = if owner.low_disk || stranded.is_some() {
-            last_observation(store).unwrap_or_default()
+            last_observation(store).unwrap_or_else(|error| {
+                tracing::warn!(name: "status.observation_unread", why = %error, "status.observation_unread");
+                Observation::default()
+            })
         } else {
             Observation::default()
         };
@@ -70,6 +74,7 @@ impl Evidence {
         );
         Ok(Self {
             now,
+            github_since: None,
             quiet_since,
             low_since,
             stranded_since,
@@ -85,18 +90,18 @@ struct Observation {
     stranded_since: Option<Timestamp>,
 }
 
-fn last_observation(store: &Store) -> Option<Observation> {
+fn last_observation(store: &Store) -> anyhow::Result<Observation> {
     let log = crate::logging::log_path(store.state_dir());
-    let reader = logdb::Reader::open(&log, None).ok()?;
-    let event = reader
-        .events(&logdb::Filter {
-            name: Some("status.observed".to_owned()),
-            limit: 1,
-            ..Default::default()
-        })
-        .ok()?
-        .pop()?;
-    Observation::deserialize(&event.fields).ok()
+    let reader = logdb::Reader::open(&log, None)?;
+    let mut events = reader.events(&logdb::Filter {
+        name: Some("status.observed".to_owned()),
+        limit: 1,
+        ..Default::default()
+    })?;
+    match events.pop() {
+        Some(event) => Ok(Observation::deserialize(&event.fields)?),
+        None => Ok(Observation::default()),
+    }
 }
 
 pub(super) fn standing(status: &Status) -> Vec<Fault> {
@@ -110,12 +115,7 @@ pub(super) fn standing(status: &Status) -> Vec<Fault> {
             .iter()
             .filter_map(|wait| room(wait, evidence.now)),
     );
-    faults.extend(
-        status
-            .github
-            .as_ref()
-            .and_then(|line| github(line, evidence.now)),
-    );
+    faults.extend(github(evidence));
     faults.extend(evidence.low_since.map(low_disk));
     faults.extend(evidence.left_down.iter().map(left_down));
     faults.extend(stranded(status));
@@ -129,12 +129,14 @@ fn idle_with_work(status: &Status) -> Option<Fault> {
     if run.ended_at.is_some()
         || run.past_until(now)
         || now.duration_since(since) < IDLE_LIMIT
-        || status.github.is_some()
-        || status
-            .waits
-            .usage
-            .as_ref()
-            .is_some_and(|pause| pause.until > now)
+        || status.evidence.github_since.is_some()
+        || status.waits.paused.iter().any(|pause| {
+            pause.until > now
+                || status
+                    .lanes
+                    .iter()
+                    .any(|lane| lane.running && lane.lane == pause.lane)
+        })
         || !status.lanes.iter().any(|lane| {
             lane.running
                 && lane.unit.is_none()
@@ -175,10 +177,11 @@ fn room(wait: &RoomLine, now: Timestamp) -> Option<Fault> {
     })
 }
 
-fn github(line: &GithubLine, now: Timestamp) -> Option<Fault> {
-    (now.duration_since(line.first_at) >= GITHUB_LIMIT).then(|| Fault {
+fn github(evidence: &Evidence) -> Option<Fault> {
+    let since = evidence.github_since?;
+    (evidence.now.duration_since(since) >= GITHUB_LIMIT).then(|| Fault {
         key: "github".into(),
-        since: line.first_at,
+        since,
         reason: "GitHub is refusing calls because of its rate limit.".into(),
     })
 }

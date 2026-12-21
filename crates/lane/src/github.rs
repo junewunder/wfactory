@@ -88,21 +88,22 @@ fn state_named<'de, D: Deserializer<'de>>(deserializer: D) -> Result<State, D::E
 
 impl GithubCalls {
     pub fn backing_off(&self, now: Timestamp) -> Option<&Refused> {
-        let refused = self.last.as_ref()?;
-        let ahead = refused.at > now.saturating_add(REFUSAL_AHEAD).unwrap_or(now);
-        (self.state == State::BackingOff && !ahead && refused.until > now).then_some(refused)
+        self.unanswered_refusal(now).filter(|last| last.until > now)
     }
 
-    fn refusals_in_a_row(&self, now: Timestamp) -> u32 {
-        self.last
-            .as_ref()
-            .filter(|last| {
-                last.until
-                    .saturating_add(REFUSALS_FORGOTTEN_AFTER)
-                    .unwrap_or(last.until)
-                    >= now
-            })
-            .map_or(0, |last| last.refusals)
+    pub fn unanswered_refusal(&self, now: Timestamp) -> Option<&Refused> {
+        let refused = self.recent_refusal(now)?;
+        let ahead = refused.at > now.saturating_add(REFUSAL_AHEAD).unwrap_or(now);
+        (self.state == State::BackingOff && !ahead).then_some(refused)
+    }
+
+    fn recent_refusal(&self, now: Timestamp) -> Option<&Refused> {
+        self.last.as_ref().filter(|last| {
+            last.until
+                .saturating_add(REFUSALS_FORGOTTEN_AFTER)
+                .unwrap_or(last.until)
+                >= now
+        })
     }
 
     fn moved(&mut self, event: Event, last: Option<Refused>) -> Result<(), Illegal> {
@@ -132,7 +133,10 @@ impl GithubCalls {
         if let Some(already) = self.backing_off(now) {
             return Ok(already.clone());
         }
-        let refusals = self.refusals_in_a_row(now).saturating_add(1);
+        let refusals = self
+            .recent_refusal(now)
+            .map_or(0, |last| last.refusals)
+            .saturating_add(1);
         let wait = backoff
             .first_wait
             .saturating_mul(1u32 << (refusals - 1).min(16))
@@ -143,9 +147,7 @@ impl GithubCalls {
             .map_or(waited_out, |reset| reset.max(waited_out))
             .min(after(LONGEST_RESET));
         let first_at = self
-            .last
-            .as_ref()
-            .filter(|_| self.state == State::BackingOff && refusals > 1)
+            .unanswered_refusal(now)
             .map_or(now, |last| last.first_at.unwrap_or(last.at));
         let refused = Refused {
             first_at: Some(first_at),

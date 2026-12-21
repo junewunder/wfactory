@@ -287,8 +287,6 @@ pub struct OnAnotherBuild {
 
 #[derive(Debug, Serialize)]
 pub struct GithubLine {
-    #[serde(skip)]
-    first_at: Timestamp,
     pub refused_at: Timestamp,
     pub until: Timestamp,
     pub refusals: u32,
@@ -308,17 +306,6 @@ impl GithubLine {
             }
         )
     }
-}
-
-pub fn github_backing_off(file: Option<&std::path::Path>, now: Timestamp) -> Option<GithubLine> {
-    let calls = lane::read_github(file?);
-    calls.backing_off(now).map(|refused| GithubLine {
-        first_at: refused.first_at.unwrap_or(refused.at),
-        refused_at: refused.at,
-        until: refused.until,
-        refusals: refused.refusals,
-        why: refused.why.clone(),
-    })
 }
 
 #[derive(Debug, Serialize)]
@@ -350,6 +337,21 @@ pub struct Status {
 }
 
 impl Status {
+    pub fn with_github(&mut self, file: Option<&std::path::Path>) {
+        let calls = file.map(lane::read_github).unwrap_or_default();
+        let now = self.evidence.now;
+        self.evidence.github_since = calls
+            .unanswered_refusal(now)
+            .map(|last| last.first_at.unwrap_or(last.at));
+        self.github = calls.backing_off(now).map(|refused| GithubLine {
+            refused_at: refused.at,
+            until: refused.until,
+            refusals: refused.refusals,
+            why: refused.why.clone(),
+        });
+        self.faults = faults::standing(self);
+    }
+
     pub fn with_queue(&mut self, queue: Queue) {
         let idle = queue.idle_because();
         for lane in &mut self.lanes {

@@ -594,8 +594,7 @@ impl Factory {
                     shown.waits.keys =
                         crate::status::keys_written(&mut store, &os, state_dir, now)?;
                     shown.mcp_json = self.mcp_json_drift(crate::logging::git_toplevel().as_deref());
-                    shown.github =
-                        crate::status::github_backing_off(lane::github_file().as_deref(), now);
+                    shown.with_github(lane::github_file().as_deref());
                     let seen = self.queue_seen(state_dir, now);
                     shown.with_queue(crate::status::queue(&mut store, now, &seen)?);
                     out.show(&shown)?;
