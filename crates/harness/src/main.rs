@@ -1,12 +1,12 @@
 mod providers;
+mod worker;
 
 use std::path::Path;
 use std::process::{Command, ExitCode};
 
 use wf::{
-    Ask, Check, ClaudeCode, Cx, Factory, Gathered, Gh, IssueQueue, IssueRef, MergeMethod, Merges,
-    Outcome, PullRequest, ReviewAsk, Reviewed, Run, RunCheck, Said, SignedDuration, Stop, Unit,
-    Verdict,
+    Ask, Check, Cx, Factory, Gathered, Gh, IssueQueue, IssueRef, MergeMethod, Merges, Outcome,
+    PullRequest, ReviewAsk, Reviewed, Run, RunCheck, Said, SignedDuration, Stop, Unit, Verdict,
 };
 
 use crate::providers::{Attempt, CodexShare};
@@ -27,7 +27,7 @@ fn main() -> ExitCode {
     let mut factory = Factory::new("wfactory")
         .built_from("crates/harness/Cargo.toml", env!("CARGO_BIN_NAME"))
         .requires("claude")
-        .worker(ClaudeCode::new(CLAUDE_MODEL))
+        .worker(worker::claude())
         .ground_rules(RULES)
         .owner_job(Run::from(&check()))
         .issue_lane("issues", QUEUE)
