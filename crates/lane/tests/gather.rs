@@ -154,7 +154,12 @@ fn a_failed_gather_stops_the_program_before_any_session_and_the_owner_hears_why(
             &claim,
         )
     });
-    let Err(Stop::GatherFailed { name, why }) = &settled.ended else {
+    let Err(Stop::GatherFailed {
+        name,
+        why,
+        cause: tracker::Cause::Unclassified,
+    }) = &settled.ended
+    else {
         panic!("{settled:?}");
     };
     assert_eq!(name, "inputs.md");

@@ -374,7 +374,11 @@ pub enum Stop {
     #[error("the owner recalled this unit before it was pushed")]
     Recalled,
     #[error("gathering {name} failed: {why}")]
-    GatherFailed { name: String, why: String },
+    GatherFailed {
+        name: String,
+        why: String,
+        cause: tracker::Cause,
+    },
     #[error("observing {name} failed: {why}")]
     ObserveFailed { name: String, why: String },
     #[error("preparing the work tree {} failed: {why}", tree.display())]

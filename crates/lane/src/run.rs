@@ -602,6 +602,7 @@ mod tests {
                 Err(Stop::GatherFailed {
                     name: text("inputs.md"),
                     why: text("no such reference table"),
+                    cause: tracker::Cause::Unclassified,
                 }),
                 Settle::Escalate {
                     reason: text("gathering inputs.md failed: no such reference table"),

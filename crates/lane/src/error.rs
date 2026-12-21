@@ -3,7 +3,7 @@ use std::path::PathBuf;
 use crate::git::ToolError;
 use tracker::Cause;
 
-fn network_failure(stderr: &str) -> bool {
+pub(crate) fn network_failure(stderr: &str) -> bool {
     let words = stderr.to_ascii_lowercase();
     [
         "could not resolve host",
@@ -29,8 +29,21 @@ impl crate::Stop {
         match self {
             Self::Broken(error) => error.cause(),
             Self::FromAnotherBuild { .. } => Cause::AnotherBuild,
-            Self::CalledOff { .. } => Cause::Unclassified,
-            _ => Cause::Harness,
+            Self::GatherFailed { cause, .. } => *cause,
+            Self::Diverged { .. } | Self::Previewed { .. } => Cause::Harness,
+            Self::ClaimLost
+            | Self::Recalled
+            | Self::ObserveFailed { .. }
+            | Self::PrepareFailed { .. }
+            | Self::NoProgram { .. }
+            | Self::PayloadMisfit(_)
+            | Self::CalledOff { .. }
+            | Self::Suspended { .. }
+            | Self::WaitRefused { .. }
+            | Self::ChildRefused { .. }
+            | Self::FenceLost { .. }
+            | Self::FenceLetGo { .. }
+            | Self::OutsideScope { .. } => Cause::Unclassified,
         }
     }
 }

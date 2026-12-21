@@ -1,10 +1,12 @@
+use std::cell::RefCell;
 use std::fmt::Display;
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
 use crate::workspace::Workspace;
-use crate::{Cx, Error, Stop};
+use crate::{Cx, Error, Stop, ToolError};
+use tracker::Cause;
 
 pub const GATHERED_DIR: &str = ".wf-gathered";
 pub const IGNORES_ITSELF_AND_ALL_IT_HOLDS: &str = "*\n";
@@ -38,8 +40,14 @@ struct GatherInput<'a> {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "gathered", rename_all = "snake_case")]
 enum GatherRecord {
-    Content { content: String },
-    Failed { why: String },
+    Content {
+        content: String,
+    },
+    Failed {
+        why: String,
+        #[serde(default)]
+        cause: Cause,
+    },
 }
 
 pub fn gathered_dir(work_tree: &Path) -> PathBuf {
@@ -71,6 +79,47 @@ fn is_plain_file_name(name: &str) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_'))
 }
 
+thread_local! {
+    static GATHER_FAILURES: RefCell<Option<Vec<ToolError>>> = const { RefCell::new(None) };
+}
+
+struct ToolFailures(Option<Vec<ToolError>>);
+
+impl ToolFailures {
+    fn during_gather() -> Self {
+        Self(GATHER_FAILURES.replace(Some(Vec::new())))
+    }
+
+    fn in_error(&self, why: &str) -> Option<ToolError> {
+        GATHER_FAILURES
+            .take()?
+            .into_iter()
+            .find(|error| why.contains(&error.to_string()))
+    }
+}
+
+impl Drop for ToolFailures {
+    fn drop(&mut self) {
+        GATHER_FAILURES.replace(self.0.take());
+    }
+}
+
+pub(crate) fn tool_failure(error: impl Fn() -> ToolError) -> ToolError {
+    GATHER_FAILURES.with_borrow_mut(|failures| {
+        if let Some(errors) = failures {
+            let failure = error();
+            match &failure {
+                ToolError::RateLimited { .. } => errors.insert(0, failure),
+                ToolError::Failed { stderr, .. } if crate::error::network_failure(stderr) => {
+                    errors.push(failure)
+                }
+                _ => {}
+            }
+        }
+    });
+    error()
+}
+
 impl Cx<'_> {
     pub fn gather<E: Display>(
         &mut self,
@@ -82,18 +131,23 @@ impl Cx<'_> {
             return Err(Stop::GatherFailed {
                 name: name.to_owned(),
                 why: String::from(GATHER_NAME_RULE),
+                cause: Cause::Unclassified,
             });
         }
         let record: GatherRecord = self.step("gather", &GatherInput { name }, |cx, _| {
-            let refusals = crate::github::Refusals::during_gather();
+            let failures = ToolFailures::during_gather();
             let record = match gather(workspace) {
                 Ok(content) => GatherRecord::Content { content },
                 Err(why) => {
                     let why = why.to_string();
-                    if let Some(refusal) = refusals.in_error(&why) {
-                        return Err(Error::from(refusal).into());
-                    }
-                    GatherRecord::Failed { why }
+                    let cause = match failures.in_error(&why) {
+                        Some(refusal @ ToolError::RateLimited { .. }) => {
+                            return Err(Error::from(refusal).into());
+                        }
+                        Some(_) => Cause::Network,
+                        None => Cause::Unclassified,
+                    };
+                    GatherRecord::Failed { why, cause }
                 }
             };
             cx.log_gathered(name, &record);
@@ -109,7 +163,8 @@ impl Cx<'_> {
                     bytes: content.len(),
                 })
             }
-            GatherRecord::Failed { why } => Err(Stop::GatherFailed {
+            GatherRecord::Failed { why, cause } => Err(Stop::GatherFailed {
+                cause,
                 name: name.to_owned(),
                 why,
             }),
@@ -126,7 +181,7 @@ impl Cx<'_> {
                 bytes = content.len(),
                 "gather.ended"
             ),
-            GatherRecord::Failed { why } => tracing::warn!(
+            GatherRecord::Failed { why, .. } => tracing::warn!(
                 name: "gather.failed",
                 unit = self.unit.id.0,
                 attempt = self.attempt,
@@ -155,6 +210,20 @@ pub(crate) fn write_gathered(work_tree: &Path, name: &str, content: &str) -> Res
 #[cfg(test)]
 mod tests {
     use super::{Gathered, is_plain_file_name, read_first_section};
+
+    #[test]
+    fn a_gather_failure_recorded_before_causes_is_unclassified() {
+        let record = serde_json::from_str::<super::GatherRecord>(
+            r#"{"gathered":"failed","why":"Could not resolve host"}"#,
+        );
+        assert!(matches!(
+            record,
+            Ok(super::GatherRecord::Failed {
+                cause: tracker::Cause::Unclassified,
+                ..
+            })
+        ));
+    }
 
     #[test]
     fn a_name_is_one_plain_file_name() {

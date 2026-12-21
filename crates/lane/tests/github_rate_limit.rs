@@ -35,6 +35,17 @@ impl FakeGithub {
         FakeGithub { dir }
     }
 
+    fn offline(dir: &Path) -> Self {
+        let github = Self::new(dir);
+        let program = github.dir.join("gh");
+        os::write_program(
+            &program,
+            "#!/bin/sh\necho 'error connecting to api.github.com' >&2\nexit 1\n",
+        )
+        .unwrap();
+        github
+    }
+
     fn refuses(&self, calls: u32) {
         std::fs::write(self.dir.join("refuse"), calls.to_string()).unwrap();
     }
@@ -403,6 +414,57 @@ fn gather_from_github(cx: &mut Cx<'_>, unit: &Unit) -> Result<Outcome, Stop> {
     Ok(Outcome::Finished {
         note: String::from("gathered"),
     })
+}
+
+#[test]
+fn a_handled_network_error_does_not_classify_the_closures_own_words() {
+    let harness = Harness::new();
+    let github = FakeGithub::offline(harness.dir.path());
+    add(&harness, &github);
+    let claim = harness.claim_next("lane");
+    let mut store = harness.store();
+    let mut setup = harness.setup(&mut store, &harness.worker);
+    let mut cx = Cx::new(&mut setup, &claim);
+    let workspace = cx.workspace().unwrap();
+    let unrelated = cx.gather(&workspace, "local", |tree| {
+        github
+            .gh(Duration::ZERO)
+            .run(&tree.path, &VIEW)
+            .unwrap_err();
+        Err("error connecting to api.github.com")
+    });
+    assert!(matches!(
+        unrelated,
+        Err(Stop::GatherFailed {
+            cause: tracker::Cause::Unclassified,
+            ..
+        })
+    ));
+}
+
+#[test]
+fn a_network_failure_in_gather_still_explains_the_escalation_on_replay() {
+    let harness = Harness::new();
+    let github = FakeGithub::offline(harness.dir.path());
+    add(&harness, &github);
+    let claim = harness.claim_next("lane");
+    let mut store = harness.store();
+    let mut setup = harness.setup(&mut store, &harness.worker);
+    let error = gather_from_github(&mut Cx::new(&mut setup, &claim), &claim.unit).unwrap_err();
+    assert!(matches!(
+        error,
+        Stop::GatherFailed {
+            cause: tracker::Cause::Network,
+            ..
+        }
+    ));
+    let reason = error.to_string();
+    assert!(reason.starts_with("gathering pr failed: reading the pull request: "));
+    std::fs::remove_file(github.dir.join("gh")).unwrap();
+    let settled = lane::run(&mut setup, gather_from_github, &claim);
+    assert_eq!(settled.settle, lane::Settle::Escalate { reason });
+    let stuck = tracker::stuck_units(store.sql().unwrap()).unwrap();
+    assert_eq!(stuck[0].cause, tracker::Cause::Network);
 }
 
 #[test]

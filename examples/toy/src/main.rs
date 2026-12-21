@@ -549,6 +549,7 @@ fn shared_part(
     }
     let changed = toy::changed_between(&workspace.path, &workspace.base, candidate.commit())
         .map_err(|error| Stop::GatherFailed {
+            cause: Default::default(),
             name: String::from("the files the candidate changed"),
             why: error.to_string(),
         })?;
@@ -760,6 +761,7 @@ fn write_every_function(cx: &mut Cx<'_>, unit: &Unit) -> Result<Outcome, Stop> {
     })?;
     let listed = start.path.join(unwritten.relative_path());
     let listed = std::fs::read_to_string(&listed).map_err(|error| Stop::GatherFailed {
+        cause: Default::default(),
         name: unwritten.name().to_owned(),
         why: format!("{}: {error}", listed.display()),
     })?;
