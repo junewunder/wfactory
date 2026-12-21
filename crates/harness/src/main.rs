@@ -11,7 +11,7 @@ const KIND: &str = "issue";
 const RULES: &str = "Read AGENTS.md before editing. For a new stateful component, generate the diagram with cargo xtask machines and make a separate intermediate commit of the Machine and diagram before implementation. Use the shell to explore. For focused tests, builds and Clippy, pass the listed name to start_job and its returned id to job. Let wf wait for room. Format Rust changes with cargo fmt --all before the gate. Run xtask_check at every commit with run_check inside a claim or start_job outside one. Leave pushes, PR updates and merging to wf.";
 
 fn main() -> ExitCode {
-    let mut factory = Factory::new("wfactory")
+    let factory = Factory::new("wfactory")
         .built_from("crates/harness/Cargo.toml", env!("CARGO_BIN_NAME"))
         .requires("claude")
         .ground_rules(RULES)
@@ -22,10 +22,16 @@ fn main() -> ExitCode {
         })
         .program(KIND, maintain)
         .pull_requests(SignedDuration::from_mins(2));
-    for job in cargo_jobs() {
-        factory = factory.owner_job(job);
-    }
-    factory.main()
+    parts(factory).main()
+}
+
+fn parts(mut factory: Factory) -> Factory {
+    factory = focused_jobs(factory);
+    factory
+}
+
+fn focused_jobs(factory: Factory) -> Factory {
+    cargo_jobs().into_iter().fold(factory, Factory::owner_job)
 }
 
 fn cargo_jobs() -> Vec<Run> {
