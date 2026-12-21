@@ -278,6 +278,8 @@ pub fn landing_test_modules_among(tree: &Path, among: &[String]) -> Result<Vec<S
 pub const LANDING_TESTS_BIN: &str = "toy-landing-tests";
 
 pub const SCOPES_ENV: &str = "TOY_SCOPES";
+pub const REQUIRES_ENV: &str = "TOY_REQUIRES";
+pub const KEEPER_PATH_ENV: &str = "TOY_KEEPER_PATH";
 pub const SHARED_CHANGE: &str = "shared-change";
 pub const GATED_BY_TESTS: &str = "gated-by-tests";
 pub const SHARED_PATTERNS: [&str; 4] = [

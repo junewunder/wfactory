@@ -44,6 +44,16 @@ fn main() -> ExitCode {
     } else {
         factory
     };
+    let factory = if let Ok(command) = std::env::var(toy::REQUIRES_ENV) {
+        factory.requires(&command).env(toy::REQUIRES_ENV, &command)
+    } else {
+        factory
+    };
+    let factory = if let Ok(path) = std::env::var(toy::KEEPER_PATH_ENV) {
+        factory.env("PATH", &path).env(toy::KEEPER_PATH_ENV, &path)
+    } else {
+        factory
+    };
     let factory = if let Ok(worker) = std::env::var("TOY_FIX_WITH") {
         factory.env("TOY_FIX_WITH", &worker)
     } else {

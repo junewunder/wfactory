@@ -227,7 +227,9 @@ eval "$WF_SUBMIT --outcome done --report 'wrote $name'"
             .env("WF_SERVICE_DIR", runtime_service_dir())
             .env("WF_USAGE_FILE", self.root.join("usage.json"))
             .env("WF_GITHUB_FILE", self.root.join("github.json"))
-            .env("TOY_WORKER", self.root.join("worker.sh"));
+            .env("TOY_WORKER", self.root.join("worker.sh"))
+            .env_remove(toy::REQUIRES_ENV)
+            .env_remove(toy::KEEPER_PATH_ENV);
         if self.scoped {
             command.env(toy::SCOPES_ENV, "1");
         } else {
@@ -509,6 +511,97 @@ fn a_refused_first_up_leaves_no_copy_for_a_keeper_that_never_starts() {
         !dir.exists() || std::fs::read_dir(dir).unwrap().next().is_none(),
         "a refused up must discard its copy"
     );
+}
+
+#[test]
+fn up_refuses_a_required_worker_the_keepers_path_cannot_run_and_leaves_an_open_run_as_it_was() {
+    let kept = Kept::new(&["slugify"]);
+    let bin = kept.root.join("fake-bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    let fake = bin.join("fake-worker");
+    let ran = kept.root.join("fake-worker-ran");
+    os::write_program_with_mode(
+        &fake,
+        format!("#!/bin/sh\ntouch {}\n", ran.display()),
+        0o644,
+    )
+    .unwrap();
+    let inherited = std::env::var("PATH").unwrap();
+    let with_bin = format!("{}:{inherited}", bin.display());
+    let requiring = |path: &str, keeper_path: Option<&str>, args: &[&str]| {
+        let mut command = kept.toy(args);
+        command
+            .env(toy::REQUIRES_ENV, "fake-worker")
+            .env("PATH", path);
+        if let Some(keeper_path) = keeper_path {
+            command.env(toy::KEEPER_PATH_ENV, keeper_path);
+        }
+        command.output().unwrap()
+    };
+    let refused = |path: &str, args: &[&str]| {
+        let output = requiring(path, None, args);
+        assert!(!output.status.success(), "{output:?}");
+        String::from_utf8_lossy(&output.stderr).into_owned()
+    };
+    let service_files = || {
+        std::fs::read_dir(runtime_service_dir())
+            .map(|entries| {
+                entries
+                    .filter(|entry| {
+                        entry
+                            .as_ref()
+                            .unwrap()
+                            .file_name()
+                            .to_string_lossy()
+                            .contains(&kept.store_tail())
+                    })
+                    .count()
+            })
+            .unwrap_or(0)
+    };
+
+    for args in [&["up", "--dry-run"][..], &["up", "--lanes", "1"]] {
+        let missing = refused(&inherited, args);
+        assert!(
+            missing.contains("requires fake-worker") && missing.contains(".env(\"PATH\""),
+            "{args:?}: {missing}"
+        );
+        let unexecutable = refused(&with_bin, args);
+        assert!(
+            unexecutable.contains(&format!("chmod +x {}", fake.display())),
+            "{args:?}: {unexecutable}"
+        );
+    }
+    assert!(kept.closed(), "a refused up opens no run");
+    assert_eq!(service_files(), 0, "a refused up installs no keeper");
+    assert_eq!(
+        kept.unit(1)["state"],
+        "queued",
+        "a refused up claims no unit"
+    );
+
+    os::write_program(&fake, std::fs::read(&fake).unwrap()).unwrap();
+    let previewed = requiring(&with_bin, None, &["--json", "up", "--dry-run"]);
+    assert!(previewed.status.success(), "{previewed:?}");
+    let overridden = requiring(
+        &inherited,
+        Some(&with_bin),
+        &["--json", "up", "--lanes", "1"],
+    );
+    assert!(overridden.status.success(), "{overridden:?}");
+    let opened: Value = serde_json::from_slice(&overridden.stdout).unwrap();
+    assert!(!ran.exists(), "checking a requirement never runs it");
+
+    let moved = refused(&inherited, &["up", "--lanes", "2"]);
+    assert!(moved.contains("requires fake-worker"), "{moved}");
+    let run = kept.status()["run"].clone();
+    assert_eq!(
+        (&run["id"], &run["lanes"]),
+        (&opened["run"]["id"], &1.into()),
+        "a refused up leaves the open run as it was"
+    );
+    kept.json(&["down", "--now"]);
+    until(&kept, "the run closes", || kept.closed());
 }
 
 #[test]
