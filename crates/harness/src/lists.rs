@@ -59,11 +59,17 @@ fn settle(tree: &Path, file: &str) -> io::Result<()> {
     let Some(joined) = additions(&content, count) else {
         return Ok(());
     };
+    let newline_style = match joined.split_inclusive('\n').next() {
+        Some(first) if first.ends_with("\r\n") => "Windows",
+        _ => "Unix",
+    };
     fs::write(path, joined)?;
     if file.ends_with(".rs")
         && !Command::new("rustfmt")
             .current_dir(tree)
-            .args(["--edition", "2024", "--config", "skip_children=true", file])
+            .args(["--edition", "2024", "--config"])
+            .arg(format!("skip_children=true,newline_style={newline_style}"))
+            .arg(file)
             .status()?
             .success()
     {
@@ -80,24 +86,30 @@ fn settle(tree: &Path, file: &str) -> io::Result<()> {
     Ok(())
 }
 
+fn is_marker(line: &str, marker: &str) -> bool {
+    line.strip_suffix("\r\n")
+        .or_else(|| line.strip_suffix('\n'))
+        == Some(marker)
+}
+
 fn additions(content: &str, mut count: i32) -> Option<String> {
     let mut joined = String::new();
     let mut lines = content.split_inclusive('\n');
     while let Some(line) = lines.next() {
-        if line == "<<<<<<< base\n" {
+        if is_marker(line, "<<<<<<< base") {
             count -= 1;
             for entry in lines.by_ref() {
-                if entry == "||||||| ancestor\n" {
+                if is_marker(entry, "||||||| ancestor") {
                     break;
                 }
                 joined.push_str(entry);
             }
-            if lines.next()? != "=======\n" {
+            if !is_marker(lines.next()?, "=======") {
                 return None;
             }
             loop {
                 let entry = lines.next()?;
-                if entry == ">>>>>>> pr\n" {
+                if is_marker(entry, ">>>>>>> pr") {
                     break;
                 }
                 joined.push_str(entry);
@@ -115,6 +127,16 @@ mod tests {
 
     #[test]
     fn only_list_insertions_are_staged_base_first_then_formatted() -> wf::anyhow::Result<()> {
+        settles_only_insertions_in_files_ending_lines_with("\n")
+    }
+
+    #[test]
+    fn crlf_list_insertions_are_staged_base_first_and_stay_crlf() -> wf::anyhow::Result<()> {
+        settles_only_insertions_in_files_ending_lines_with("\r\n")
+    }
+
+    fn settles_only_insertions_in_files_ending_lines_with(ending: &str) -> wf::anyhow::Result<()> {
+        let with_ending = |text: &str| text.replace('\n', ending);
         let dir = tempfile::tempdir()?;
         let tree = dir.path();
         let git = |args: &[&str]| {
@@ -151,19 +173,20 @@ mod tests {
                 for file in [list, outside] {
                     fs::write(
                         tree.join(file),
-                        format!("[dependencies]\noriginal = \"1\"\n{dependency}"),
+                        with_ending(&format!("[dependencies]\noriginal = \"1\"\n{dependency}")),
                     )?;
                 }
                 fs::write(
                     tree.join(modules),
-                    format!("mod first;\nmod original;\n{module}"),
+                    with_ending(&format!("mod first;\nmod original;\n{module}")),
                 )?;
-                fs::write(tree.join(edited), entries)?;
+                fs::write(tree.join(edited), with_ending(entries))?;
                 run(&["add", "."])?;
                 run(&["commit", "-qm", name])?;
                 Ok(())
             };
         run(&["init", "-q", "-b", "base"])?;
+        run(&["config", "core.autocrlf", "false"])?;
         commit("original", "", "", "old = 1\n")?;
         run(&["switch", "-qc", "pr"])?;
         commit(
@@ -197,11 +220,11 @@ mod tests {
         }
         assert_eq!(
             run(&["show", ":Cargo.toml"])?,
-            "[dependencies]\noriginal = \"1\"\nzebra = \"1\"\napple = \"1\"\n"
+            with_ending("[dependencies]\noriginal = \"1\"\nzebra = \"1\"\napple = \"1\"\n")
         );
         assert_eq!(
             run(&["show", ":xtask/src/main.rs"])?,
-            "mod apple;\nmod first;\nmod original;\nmod zebra;\n"
+            with_ending("mod apple;\nmod first;\nmod original;\nmod zebra;\n")
         );
         for (file, before) in [edited, outside].into_iter().zip(untouched) {
             assert_eq!(fs::read(tree.join(file))?, before?);
