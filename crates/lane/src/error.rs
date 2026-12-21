@@ -190,6 +190,15 @@ pub enum Error {
         "the pull request's branch {branch} moved {rounds} times while it was pushed: whoever else pushes to it, let them finish first"
     )]
     PullRequestBranchKeptMoving { branch: String, rounds: u32 },
+    #[error(
+        "pull request #{number} reports merge commit {commit} missing from {base} after {looks} checks. Check where the pull request merged before retrying"
+    )]
+    MergeMissingFromBase {
+        number: u64,
+        commit: String,
+        base: String,
+        looks: u32,
+    },
     #[error("a lander for branch {branch} is already running here")]
     LanderTaken { branch: String },
     #[error("a lander for scope {scope} on branch {branch} is already running here")]
