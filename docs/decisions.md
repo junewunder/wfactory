@@ -92,7 +92,7 @@ In GBAA's first batch two sessions handed back with the code written, and the ne
 
 After a rewind, landing a branch cut from the old tip looks like a fast-forward and puts the dropped commit back. A unit's own commits start after the newest tip its branch holds. One recorded base cannot say which: a later attempt keeps the old branch but records the new tip, and a session may rebase by hand. So every tip the unit's steps recorded counts, and the remote branch's reflog. A push names the tip it was rebased onto, since the branch may be rewound after the rebase.
 
-`git rebase` flattens merges and loses what only the merge commit holds. So after a rewind the unit's commits are rewritten one for one, without the dropped content.
+`git rebase` flattens merges and loses what only the merge commit holds. So once a unit was rewound, each rebase rewrites its commits one for one, without the dropped content.
 
 ## Sessions and owner questions
 

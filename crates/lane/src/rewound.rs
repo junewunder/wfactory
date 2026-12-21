@@ -12,7 +12,21 @@ UNION
 SELECT json_extract(result, '$.onto') AS tip FROM effect
  WHERE unit = ?1 AND kind IN ('rebase', 'rebase_onto_tip') AND tip IS NOT NULL";
 
+const THE_BRANCH_WAS_REWOUND_UNDER_THE_UNIT: &str = "
+SELECT EXISTS (
+  SELECT 1 FROM effect
+   WHERE unit = ?1 AND kind IN ('rebase', 'rebase_start')
+     AND json_extract(result, '$.rewound'))";
+
 impl Cx<'_> {
+    pub(crate) fn was_rewound(&self) -> Result<bool, Error> {
+        Ok(self.store.sql()?.query_row(
+            THE_BRANCH_WAS_REWOUND_UNDER_THE_UNIT,
+            [self.unit.id.0],
+            |row| row.get(0),
+        )?)
+    }
+
     pub(crate) fn dropped_under(
         &self,
         dir: &Path,

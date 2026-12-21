@@ -91,6 +91,8 @@ enum Rebased {
         head: String,
         onto: String,
         changed: bool,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        rewound: bool,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         came_in: Option<Vec<String>>,
     },
@@ -380,6 +382,7 @@ impl Cx<'_> {
                 onto,
                 changed,
                 came_in,
+                rewound: _,
             } => (head, onto, changed, came_in),
         };
         let touched = came_in
@@ -516,7 +519,8 @@ impl Cx<'_> {
         let dropped = self.dropped_under(path, from, &onto)?;
         self.log_rewound(&dropped, &onto);
         let fence = tracker::fence_of(self.store.sql()?, self.unit.id)?;
-        let head = if fence.is_none() && dropped.is_empty() {
+        let rewound = !dropped.is_empty();
+        let head = if fence.is_none() && !rewound && !self.was_rewound()? {
             git.rebase(path, &onto)?
         } else {
             self.splice_onto(path, fence.as_ref(), from, &onto, &dropped)?
@@ -525,20 +529,20 @@ impl Cx<'_> {
             return Ok(Rebased::Conflict { onto });
         };
         let tree_of = |commit: &str| git.run(path, &["rev-parse", &format!("{commit}^{{tree}}")]);
-        let since = match since {
+        let span = match since {
             None => None,
-            Some(CameInSince::LastTip(tip)) => Some(tip.clone()),
-            Some(CameInSince::WhereItMeetsTheBranch) => Some(match dropped.first() {
-                Some(cut) => cut.clone(),
-                None => git.run(path, &["merge-base", from, &onto])?,
-            }),
+            Some(_) if rewound => Some((from.to_owned(), &head)),
+            Some(CameInSince::LastTip(tip)) => Some((tip.clone(), &onto)),
+            Some(CameInSince::WhereItMeetsTheBranch) => {
+                Some((git.run(path, &["merge-base", from, &onto])?, &onto))
+            }
         };
-        let came_in = match since {
+        let came_in = match span {
             None => None,
-            Some(since) => Some(
+            Some((before, after)) => Some(
                 git.run(
                     path,
-                    &["diff", "--name-only", "--no-renames", &since, &onto],
+                    &["diff", "--name-only", "--no-renames", &before, after],
                 )?
                 .lines()
                 .map(String::from)
@@ -549,6 +553,7 @@ impl Cx<'_> {
             changed: tree_of(&head)? != tree_of(from)?,
             head,
             onto,
+            rewound,
             came_in,
         })
     }

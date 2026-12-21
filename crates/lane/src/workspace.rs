@@ -35,6 +35,8 @@ pub(crate) const REBASE_STEP: &str = "rebase_onto_tip";
 struct RebaseStart {
     from: String,
     onto: String,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    rewound: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -151,7 +153,7 @@ impl Cx<'_> {
         };
         let path = &workspace.path;
         let git = self.git();
-        let start = self.step("rebase_start", &input, |_, _| {
+        let start = self.step("rebase_start", &input, |cx, _| {
             if git.rebasing(path).map_err(Error::from)?
                 || !git.is_clean(path).map_err(Error::from)?
             {
@@ -164,7 +166,12 @@ impl Cx<'_> {
             let onto = git
                 .run(path, &["rev-parse", "--verify", &upstream])
                 .map_err(Error::from)?;
-            Ok(RebaseStart { from, onto })
+            let rewound = !cx.dropped_under(path, &from, &onto)?.is_empty();
+            Ok(RebaseStart {
+                from,
+                onto,
+                rewound,
+            })
         })?;
         self.step(REBASE_STEP, &start, |cx, in_flight| {
             let _trees = cx.hold_tree_while_claimed()?;
@@ -185,7 +192,7 @@ impl Cx<'_> {
                 return Err(Error::NotReadyToRebase { path: path.clone() }.into());
             }
             cx.log_rewound(&dropped, &onto);
-            let rebased = if dropped.is_empty() {
+            let rebased = if dropped.is_empty() && !cx.was_rewound()? {
                 git.rebase(path, &onto).map_err(Error::from)?
             } else {
                 let fence = tracker::fence_of(cx.store.sql()?, cx.unit.id).map_err(Error::from)?;

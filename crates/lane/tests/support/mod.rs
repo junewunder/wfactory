@@ -790,6 +790,26 @@ pub fn remote_file(harness: &Harness, file: &str) -> String {
     git(&harness.origin, &["show", &format!("main:{file}")])
 }
 
+pub const MADE_IN_THE_MERGE: &str = "merged.txt";
+
+pub fn built_by_a_merge() -> Vec<Vec<String>> {
+    let commit = |message| vec!["commit", "-q", "--allow-empty", "-m", message];
+    [
+        vec!["branch", "side"],
+        commit("one side"),
+        vec!["switch", "-q", "side"],
+        commit("the other side"),
+        vec!["switch", "-q", "-"],
+        vec!["merge", "-q", "--no-ff", "--no-commit", "side"],
+        vec!["mv", GREETING, MADE_IN_THE_MERGE],
+        vec!["checkout", "-q", "HEAD", "--", GREETING],
+        commit("both sides"),
+    ]
+    .iter()
+    .map(|args| args.iter().map(|arg| String::from(*arg)).collect())
+    .collect()
+}
+
 pub const DROPPED: &str = "dropped.txt";
 
 pub struct Rewind {

@@ -89,6 +89,55 @@ fn a_branch_rewound_between_the_rebase_and_the_push_is_landed_on_in_a_second_rou
 }
 
 #[test]
+fn a_merge_kept_through_a_rewind_is_kept_when_the_branch_moves_again_before_the_push() {
+    let harness = Harness::new();
+    let rewind = Rewind::of_a_bad_landing(&harness);
+    let (moved, origin) = (AtomicBool::new(false), harness.origin.clone());
+    harness.check_does("suite", move |_| {
+        if !moved.swap(true, Ordering::SeqCst) {
+            push_elsewhere(&origin, "other.txt", "raced");
+        }
+        vec![exited(0)]
+    });
+    let claim = harness.claim("fix the greeting");
+    harness.plan(SessionPlan {
+        git_first: support::built_by_a_merge()
+            .into_iter()
+            .chain([rewind.args()])
+            .collect(),
+        ..SessionPlan::done("hello, world")
+    });
+    let (ended, capture) = captured(|| ends(&harness, &claim, fix_and_land));
+    assert!(matches!(ended, Ok(Outcome::Landed(_))), "{ended:?}");
+    assert_eq!(capture.named("land.ended")[0]["rounds"], "2");
+    rewind.assert_landed_without_it(&harness, &capture);
+    assert_eq!(remote_file(&harness, support::MADE_IN_THE_MERGE), "hello");
+    assert_eq!(remote_file(&harness, "other.txt"), "raced");
+}
+
+#[test]
+fn a_merge_kept_when_a_program_rebased_after_a_rewind_is_kept_by_its_next_rebase() {
+    let harness = Harness::new();
+    let rewind = Rewind::of_a_bad_landing(&harness);
+    let claim = harness.claim("fix the greeting");
+    let mut store = harness.store();
+    let mut setup = harness.setup(&mut store, &harness.worker);
+    let mut cx = Cx::new(&mut setup, &claim);
+    let workspace = cx.workspace().unwrap();
+    for args in support::built_by_a_merge() {
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        support::git(&workspace.path, &args);
+    }
+    rewind.now();
+    cx.rebase_onto_tip(&workspace).unwrap();
+    push_elsewhere(&harness.origin, "other.txt", "moved");
+    cx.rebase_onto_tip(&workspace).unwrap();
+    assert!(workspace.path.join(support::MADE_IN_THE_MERGE).exists());
+    assert!(workspace.path.join("other.txt").exists());
+    assert!(!workspace.path.join(support::DROPPED).exists());
+}
+
+#[test]
 fn work_a_session_rebased_by_hand_onto_a_tip_dropped_later_lands_without_it() {
     let harness = Harness::new();
     harness.check_ends("suite", vec![exited(0)]);
