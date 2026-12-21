@@ -34,6 +34,7 @@ mod owner;
 mod preview;
 mod pull_request;
 mod red_at_base;
+mod resolver;
 mod review;
 mod run;
 mod scope;
@@ -139,6 +140,7 @@ pub use crate::pull_request::{
     base_kept_moving, parse_pr_arg, pr_arg, pr_asker, pr_ref, pr_said, pull_request_probes,
     still_reports_earlier_head,
 };
+pub use crate::resolver::{RESOLVE_STEP, ResolveFn, Resolver};
 pub use crate::review::{
     DIFF_IN_PROMPT_MAX, NOT_AT_THE_CANDIDATE, REVIEW_DIFF, REVIEW_FOOTER, REVIEW_TOOLS_FOOTER,
     REVIEWS_DIR, ReviewAsk, ReviewEnded, Reviewed, Reviewer, change_section, log_review_ended,
