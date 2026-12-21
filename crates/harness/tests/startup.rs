@@ -62,6 +62,7 @@ impl Checkout {
             .env_remove("WF_STATE_DIR")
             .env_remove("WFACTORY_CODEX_MODEL")
             .env_remove("WFACTORY_CODEX_SHARE")
+            .env_remove("WFACTORY_CODEX_REVIEWS")
             .env("PATH", self.at().join("bin"))
             .env("WF_USAGE_FILE", self.at().join("usage.json"))
             .env("WF_GITHUB_FILE", self.at().join("github.json"))
@@ -102,4 +103,17 @@ fn a_share_without_a_model_or_outside_a_percentage_is_refused_at_startup() {
         outside.contains("a whole number from 0 to 100"),
         "{outside}"
     );
+}
+
+#[test]
+fn reviews_are_on_or_off_and_need_a_model() {
+    let checkout = Checkout::new();
+    checkout.installs("codex");
+    let without = refusal(&checkout.previews_up(&[("WFACTORY_CODEX_REVIEWS", "off")]));
+    assert!(without.contains("set WFACTORY_CODEX_MODEL"), "{without}");
+    let model = ("WFACTORY_CODEX_MODEL", "test-model");
+    let other = refusal(&checkout.previews_up(&[model, ("WFACTORY_CODEX_REVIEWS", "no")]));
+    assert!(other.contains("set it to on"), "{other}");
+    let off = checkout.previews_up(&[model, ("WFACTORY_CODEX_REVIEWS", "off")]);
+    assert!(off.status.success(), "{off:?}");
 }

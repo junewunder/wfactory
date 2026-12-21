@@ -13,4 +13,5 @@ machines.workspace = true
 ra-ap-rustc_lexer.workspace = true
 
 [dev-dependencies]
+os.workspace = true
 tempfile.workspace = true
