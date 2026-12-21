@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use wait_timeout::ChildExt;
 
-use crate::stale_lock::IdleAttempt;
+use crate::stale_lock::TreesOf;
 
 #[derive(Debug, thiserror::Error)]
 pub enum ToolError {
@@ -57,10 +57,10 @@ pub struct Ran {
     pub stderr: String,
 }
 
-#[derive(Debug, Clone, Copy)]
-pub struct Git {
+#[derive(Clone, Copy)]
+pub struct Git<'s> {
     pub limit: Duration,
-    pub(crate) idle: Option<IdleAttempt>,
+    pub(crate) trees_of: Option<TreesOf<'s>>,
 }
 
 pub const AUTHOR: [&str; 6] = [
@@ -72,11 +72,16 @@ pub const AUTHOR: [&str; 6] = [
     "commit.gpgsign=false",
 ];
 
-impl Git {
-    pub const fn limited_to(limit: Duration) -> Git {
-        Git { limit, idle: None }
+impl Git<'static> {
+    pub const fn limited_to(limit: Duration) -> Git<'static> {
+        Git {
+            limit,
+            trees_of: None,
+        }
     }
+}
 
+impl Git<'_> {
     pub fn ran(&self, dir: &Path, args: &[&str]) -> Result<Ran, ToolError> {
         let mut tries = 1;
         loop {

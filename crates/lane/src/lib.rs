@@ -561,7 +561,7 @@ impl<'a> Cx<'a> {
             .map_err(|error| Stop::Broken(Error::Tracker(error)))
     }
 
-    fn git(&self) -> git::Git {
+    fn git(&self) -> git::Git<'_> {
         git::Git::limited_to(self.settings.git_limit).in_trees_of(
             self.store,
             self.unit.id,

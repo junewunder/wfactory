@@ -14,14 +14,21 @@ use crate::{BASE_DIR, DEFAULT_GIT_LIMIT, Error, LANDING_DIR, WORK_DIR, held_by_a
 const LINKED_TREES: &str = "worktrees";
 const INDEX_LOCK: &str = "index.lock";
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct IdleAttempt {
+#[derive(Clone, Copy)]
+pub struct TreesOf<'s> {
+    store: &'s Store,
     unit: UnitId,
     attempt: u32,
 }
 
-impl IdleAttempt {
-    fn made(self, tree: &Path) -> bool {
+impl TreesOf<'_> {
+    fn idle_now(self) -> bool {
+        only_lanes_held(self.store, self.unit, self.attempt).is_ok_and(|only_lanes| only_lanes)
+            && jobs_of_attempt(self.store, self.unit, self.attempt)
+                .is_ok_and(|running| running.is_empty())
+    }
+
+    fn include(self, tree: &Path) -> bool {
         let name = |path: Option<&Path>| {
             path.and_then(Path::file_name)
                 .and_then(|name| name.to_str())
@@ -57,13 +64,15 @@ struct GitDirs {
     common: PathBuf,
 }
 
-impl Git {
-    pub(crate) fn in_trees_of(self, store: &Store, unit: UnitId, attempt: u32) -> Git {
-        let idle = only_lanes_held(store, unit, attempt).is_ok_and(|only_lanes| only_lanes)
-            && jobs_of_attempt(store, unit, attempt).is_ok_and(|running| running.is_empty());
+impl Git<'_> {
+    pub(crate) fn in_trees_of<'s>(self, store: &'s Store, unit: UnitId, attempt: u32) -> Git<'s> {
         Git {
-            idle: idle.then_some(IdleAttempt { unit, attempt }),
-            ..self
+            limit: self.limit,
+            trees_of: Some(TreesOf {
+                store,
+                unit,
+                attempt,
+            }),
         }
     }
 
@@ -125,7 +134,9 @@ impl Git {
         if within.starts_with(dirs.common.join(LINKED_TREES)) {
             let of_an_idle_attempt = dirs.own != dirs.common
                 && within.starts_with(&dirs.own)
-                && self.idle.is_some_and(|idle| idle.made(dir));
+                && self
+                    .trees_of
+                    .is_some_and(|trees| trees.include(dir) && trees.idle_now());
             return of_an_idle_attempt.then_some(StaleOnce::Found);
         }
         let index_of_the_main_checkout =

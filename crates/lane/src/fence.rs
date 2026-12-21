@@ -417,9 +417,9 @@ fn young_claim(key: &str, branch: &str, age: SignedDuration) -> String {
     )
 }
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Clone, Copy)]
 pub(crate) struct Site<'a> {
-    pub(crate) git: Git,
+    pub(crate) git: Git<'static>,
     pub(crate) gh: &'a Gh,
     pub(crate) repo: &'a Repo,
     pub(crate) now: Timestamp,

@@ -2,19 +2,20 @@
 
 mod support;
 
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use jiff::SignedDuration;
 use lane::{
-    Clock, Cx, DEFAULT_GIT_LIMIT, LEFT_WORK_NOT_COMMITTED, Outcome, Settle, Stop, Submitted,
-    Workspace,
+    Clock, Cx, DEFAULT_GIT_LIMIT, LEFT_WORK_NOT_COMMITTED, Outcome, ReviewAsk, Reviewed, Said,
+    Settle, Stop, Submitted, Workspace,
 };
 use machines::unit::State;
 use os::Observed;
 use support::{
     Answer, Capture, GREETING, Harness, SessionPlan, ask, captured, exited, fix_and_land, git,
-    push_elsewhere, remote_file, remote_head,
+    push_elsewhere, remote_file, remote_head, starts_of,
 };
 use tracker::{Claim, Tracker, Unit};
 
@@ -119,6 +120,72 @@ fn an_index_lock_a_running_job_of_the_attempt_could_hold_is_left_alone() {
     let (said, capture) = captured(|| cx.session(&workspace, &ask("say hello")));
     assert!(said.unwrap_err().to_string().contains("index.lock"));
     assert_left_alone(&capture, &lock);
+}
+
+fn work_then_review(cx: &mut Cx<'_>, before_the_review: impl FnOnce()) -> (Workspace, Reviewed) {
+    let workspace = cx.workspace().unwrap();
+    let Said::Done { candidate, .. } = cx.session(&workspace, &ask("say hello")).unwrap() else {
+        panic!("not done");
+    };
+    before_the_review();
+    let review = ReviewAsk {
+        prompt: String::from("Review the greeting."),
+        read_first: Vec::new(),
+        time_limit: SignedDuration::from_mins(10),
+        worker: None,
+    };
+    let reviewed = cx.review(&workspace, &candidate, &review).unwrap();
+    (workspace, reviewed)
+}
+
+#[test]
+fn a_review_resumed_after_its_reviewer_left_an_index_lock_still_undoes_the_reviewers_changes() {
+    support::quiet_crashes();
+    let harness = Harness::new();
+    let claim = harness.claim("fix the greeting");
+    let lock = index_lock_of_the_first_attempt(&harness);
+    harness.plan(SessionPlan::done("hello, world"));
+    harness.plan(SessionPlan {
+        writes: vec![
+            (String::from("notes.txt"), String::from("I fixed it")),
+            (lock.to_str().unwrap().to_owned(), String::new()),
+        ],
+        then: vec![Observed::Running {
+            pid: 5,
+            memory_in_use: None,
+        }],
+        ..SessionPlan::says(Submitted::Pass, "fixed it for you")
+    });
+    let crashed = catch_unwind(AssertUnwindSafe(|| {
+        let mut store = harness.store();
+        let mut setup = harness.setup(&mut store, &harness.worker);
+        work_then_review(&mut Cx::new(&mut setup, &claim), || {
+            harness
+                .clock
+                .on_sleep(|_| std::panic::panic_any(support::CRASH));
+        });
+    }));
+    assert!(crashed.is_err(), "the lane was meant to die in the review");
+    harness.clock.clear_on_sleep();
+    assert!(lock.exists());
+    let reviewer = starts_of(&harness, "claude")[1].name.clone();
+    harness.os.set(&reviewer, exited(0));
+
+    let mut store = harness.store();
+    let mut setup = harness.setup(&mut store, &harness.worker);
+    let ((workspace, reviewed), capture) =
+        captured(|| work_then_review(&mut Cx::new(&mut setup, &claim), || {}));
+    let Reviewed::NoVerdict { why } = reviewed else {
+        panic!("{reviewed:?}");
+    };
+    assert!(why.contains("notes.txt"), "{why}");
+    assert_eq!(starts_of(&harness, "claude").len(), 2);
+    assert_eq!(git(&workspace.path, &["status", "--porcelain"]), "");
+    assert_removed_once(
+        &capture,
+        "worktrees/unit-1-a1/index.lock",
+        "none of whose jobs is running",
+    );
 }
 
 #[test]
