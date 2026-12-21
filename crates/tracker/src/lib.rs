@@ -1,6 +1,7 @@
 #![deny(clippy::print_stdout, clippy::print_stderr)]
 
 mod added;
+mod ahead;
 mod blocked;
 mod branch_turns;
 mod branches;

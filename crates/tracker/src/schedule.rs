@@ -4,6 +4,7 @@ use serde::Serialize;
 use store::Store;
 
 use crate::Error;
+use crate::ahead::ahead_of;
 
 pub const SCHEDULE_NAME_RULE: &str = "a scheduled function's name is lowercase letters, digits and dashes, starting with a letter or digit, such as file-unwritten";
 
@@ -29,10 +30,23 @@ impl ScheduleRow {
         self.ended_run != Some(self.run)
     }
 
+    fn this_run_ended_at(&self) -> Option<Timestamp> {
+        self.ended_at.filter(|_| !self.running())
+    }
+
+    fn dated_ahead(&self, now: Timestamp) -> Option<Timestamp> {
+        [Some(self.started_at), self.this_run_ended_at()]
+            .into_iter()
+            .flatten()
+            .filter(|at| ahead_of(*at, now))
+            .max()
+    }
+
     pub fn due(&self, interval: SignedDuration, now: Timestamp) -> bool {
         let passed_since =
             |at: Timestamp| at.checked_add(interval).is_ok_and(|due_at| due_at <= now);
-        passed_since(self.started_at) && self.ended_at.is_none_or(passed_since)
+        self.dated_ahead(now).is_some()
+            || (passed_since(self.started_at) && self.this_run_ended_at().is_none_or(passed_since))
     }
 }
 
@@ -58,22 +72,25 @@ impl<'store> Schedule<'store> {
         now: Timestamp,
     ) -> Result<Option<TakenRun>, Error> {
         let change = self.store.change()?;
-        let mut due: Vec<(Option<Timestamp>, &str)> = Vec::new();
+        let mut due: Vec<(Option<Timestamp>, &str, Option<Timestamp>)> = Vec::new();
         for every in functions {
             match row(change.sql(), every.name)? {
-                None => due.push((None, every.name)),
+                None => due.push((None, every.name, None)),
                 Some(found) if found.due(every.interval, now) => {
-                    due.push((Some(found.started_at), every.name));
+                    let ahead = found.dated_ahead(now);
+                    let waiting_since = ahead.is_none().then_some(found.started_at);
+                    due.push((waiting_since, every.name, ahead));
                 }
                 Some(_) => {}
             }
         }
         due.sort();
-        let Some(&(_, name)) = due.first() else {
+        let Some(&(_, name, ahead)) = due.first() else {
             return Ok(None);
         };
         let taken = start(change.sql(), name, holder, now)?;
         change.commit()?;
+        log_ahead(&taken, ahead, now);
         log_taken(&taken, holder);
         Ok(Some(taken))
     }
@@ -85,7 +102,9 @@ impl<'store> Schedule<'store> {
         now: Timestamp,
     ) -> Result<TakenRun, Error> {
         let change = self.store.change()?;
-        if let Some(found) = row(change.sql(), every.name)?
+        let found = row(change.sql(), every.name)?;
+        let ahead = found.as_ref().and_then(|found| found.dated_ahead(now));
+        if let Some(found) = found
             && found.running()
             && !found.due(every.interval, now)
         {
@@ -97,6 +116,7 @@ impl<'store> Schedule<'store> {
         }
         let taken = start(change.sql(), every.name, holder, now)?;
         change.commit()?;
+        log_ahead(&taken, ahead, now);
         log_taken(&taken, holder);
         Ok(taken)
     }
@@ -186,6 +206,19 @@ fn start(conn: &Connection, name: &str, holder: &str, now: Timestamp) -> Result<
         name: name.to_owned(),
         run: corrupt_count(name, "run", run)?,
     })
+}
+
+fn log_ahead(taken: &TakenRun, ahead: Option<Timestamp>, now: Timestamp) {
+    if let Some(dated) = ahead {
+        tracing::warn!(
+            name: "schedule.dated_ahead",
+            function = taken.name,
+            run = taken.run,
+            %dated,
+            %now,
+            "schedule.dated_ahead: the run before was dated ahead of the clock, so the function counted as due"
+        );
+    }
 }
 
 fn log_taken(taken: &TakenRun, holder: &str) {

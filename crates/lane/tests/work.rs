@@ -698,6 +698,16 @@ fn a_lane_started_again_after_its_lease_lapsed_resumes_its_claim_if_nobody_expir
     );
 }
 
+fn gone_once_forked_children_let_go(state_dir: &std::path::Path, holder: &str) -> bool {
+    (0..lane::HOLD_TRIES).any(|_| {
+        let gone = lane::holder_gone(state_dir, holder).unwrap();
+        if !gone {
+            std::thread::sleep(lane::HOLD_RETRY_AFTER);
+        }
+        gone
+    })
+}
+
 #[test]
 fn a_lane_is_alive_exactly_while_it_holds_its_name() {
     let harness = Harness::new();
@@ -708,15 +718,20 @@ fn a_lane_is_alive_exactly_while_it_holds_its_name() {
     assert!(lane::holder_gone(state_dir, "day").unwrap());
     drop(held);
     assert!(state_dir.join("lanes/night.lock").exists());
-    assert!(lane::holder_gone(state_dir, "night").unwrap());
+    assert!(
+        gone_once_forked_children_let_go(state_dir, "night"),
+        "the name is still held after its guard was dropped"
+    );
     drop(lane::hold_name(state_dir, "night").unwrap());
 }
 
 #[test]
 fn a_probe_that_holds_the_lock_for_a_moment_does_not_stop_a_lane_from_starting() {
     let harness = Harness::new();
-    drop(lane::hold_name(&harness.state_dir, "night").unwrap());
-    let probing = std::fs::File::open(harness.state_dir.join("lanes/night.lock")).unwrap();
+    let lanes = harness.state_dir.join(lane::LANES_DIR);
+    std::fs::create_dir_all(&lanes).unwrap();
+    let never_held_before = lanes.join("night.lock");
+    let probing = std::fs::File::create(never_held_before).unwrap();
     probing.try_lock_shared().unwrap();
     let released = std::thread::spawn(move || {
         std::thread::sleep(lane::HOLD_RETRY_AFTER * 2);
