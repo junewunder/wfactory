@@ -332,7 +332,29 @@ eval "$WF_SUBMIT --outcome done --report 'wrote $name'"
     }
 }
 
-fn kill(job: &str) {
+fn has_a_process(job: &str) -> bool {
+    let shown = Command::new("systemctl")
+        .args([
+            "--user",
+            "show",
+            "-p",
+            "ActiveState,MainPID",
+            &format!("{job}.service"),
+        ])
+        .output()
+        .unwrap();
+    assert!(shown.status.success(), "{shown:?}");
+    let shown = String::from_utf8(shown.stdout).unwrap();
+    shown.lines().any(|line| line == "ActiveState=active")
+        && !shown.lines().any(|line| line == "MainPID=0")
+}
+
+fn kill(kept: &Kept, job: &str) {
+    until(
+        kept,
+        &format!("{job} has a process, as a kill before that signals nothing"),
+        || has_a_process(job),
+    );
     let killed = Command::new("systemctl")
         .args(["--user", "kill", "--signal=KILL", &format!("{job}.service")])
         .output()
@@ -372,7 +394,7 @@ fn a_killed_lane_is_started_again_and_resumes_its_claim() {
     until(&kept, "the session starts", || kept.started("slugify"));
     let first = kept.lane("lane-1");
     assert_eq!(first["unit"], 1, "{first}");
-    kill(&job_of(&first));
+    kill(&kept, &job_of(&first));
     until(&kept, "lane-1 is started again", || {
         let line = kept.lane("lane-1");
         running(&line) && job_of(&line) != job_of(&first)
@@ -408,7 +430,7 @@ fn a_lane_killed_twice_quickly_stays_down_and_the_run_says_why() {
             running(&line) && !seen.contains(&job_of(&line))
         });
         let job = job_of(&kept.lane("lane-1"));
-        kill(&job);
+        kill(&kept, &job);
         seen.push(job);
     }
     until(&kept, "lane-1 is left down", || {
@@ -789,9 +811,9 @@ fn rebuilding_in_the_checkout_moves_neither_a_restarted_keeper_nor_the_members_i
         running(&kept.status()["lander"])
     });
     let lander = job_of(&kept.status()["lander"]);
-    kill(keeper);
-    kill(&job_of(&held));
-    kill(&lander);
+    kill(&kept, keeper);
+    kill(&kept, &job_of(&held));
+    kill(&kept, &lander);
     until(
         &kept,
         "the new keeper starts the lane and lander again",
