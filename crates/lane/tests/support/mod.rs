@@ -92,6 +92,16 @@ pub fn exited(code: i32) -> Observed {
 
 pub type Scoped = Arc<Mutex<Vec<Result<PathBuf, String>>>>;
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Reading {
+    pub unit: i64,
+    pub attempt: u32,
+    pub path: String,
+    pub content: String,
+}
+
+pub type Readings = Arc<Mutex<Vec<Reading>>>;
+
 #[derive(Debug, Clone, Default)]
 pub struct SessionPlan {
     pub git_first: Vec<Vec<String>>,
@@ -110,6 +120,7 @@ pub struct SessionPlan {
     pub output: Option<String>,
     pub recall_first: bool,
     pub scoped: Option<Scoped>,
+    pub reads_what_its_prompt_names: Option<Readings>,
 }
 
 impl SessionPlan {
@@ -395,6 +406,14 @@ pub fn prompt_of(spec: &JobSpec) -> String {
     std::fs::read_to_string(&spec.env["WF_PROMPT_FILE"]).unwrap()
 }
 
+fn gathered_files_named_in(prompt: &str) -> impl Iterator<Item = &str> {
+    prompt
+        .lines()
+        .filter_map(|line| line.strip_prefix("- `")?.split_once('`'))
+        .map(|(path, _)| path)
+        .filter(|path| Path::new(path).starts_with(lane::GATHERED_DIR))
+}
+
 struct Acting<'a> {
     db: &'a Path,
     os: &'a Scripted,
@@ -529,6 +548,16 @@ fn act(plan: &SessionPlan, spec: &JobSpec, acting: &Acting<'_>) {
         var("WF_ATTEMPT").parse().unwrap(),
         var("WF_EFFECT").parse().unwrap(),
     );
+    if let Some(readings) = &plan.reads_what_its_prompt_names {
+        for path in gathered_files_named_in(&prompt_of(spec)) {
+            readings.lock().unwrap().push(Reading {
+                unit: session.0.0,
+                attempt: session.1,
+                path: path.to_owned(),
+                content: std::fs::read_to_string(spec.dir.join(path)).unwrap(),
+            });
+        }
+    }
     if plan.recall_first {
         let mut store = Store::open(db, Uuid::from_u128(STORE_ID)).unwrap();
         tracker::Tracker::new(&mut store)
