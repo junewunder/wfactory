@@ -1,3 +1,5 @@
+mod providers;
+
 use std::path::Path;
 use std::process::{Command, ExitCode};
 
@@ -6,11 +8,20 @@ use wf::{
     PullRequest, ReviewAsk, Reviewed, Run, RunCheck, Said, SignedDuration, Stop, Unit, Verdict,
 };
 
+use crate::providers::{Attempt, CodexShare};
+
 const READY: &str = "wf-ready";
 const KIND: &str = "issue";
 const RULES: &str = "Read AGENTS.md before editing. For a new stateful component, generate the diagram with cargo xtask machines and make a separate intermediate commit of the Machine and diagram before implementation. Use the shell to explore. For focused tests, builds and Clippy, pass the listed name to start_job and its returned id to job. Let wf wait for room. Format Rust changes with cargo fmt --all before the gate. Run xtask_check at every commit with run_check inside a claim or start_job outside one. Leave pushes, PR updates and merging to wf.";
 
 fn main() -> ExitCode {
+    let share = match CodexShare::from_env() {
+        Ok(share) => share,
+        Err(why) => {
+            eprintln!("error: {why}");
+            return ExitCode::FAILURE;
+        }
+    };
     let mut factory = Factory::new("wfactory")
         .built_from("crates/harness/Cargo.toml", env!("CARGO_BIN_NAME"))
         .requires("claude")
@@ -24,6 +35,9 @@ fn main() -> ExitCode {
         .pull_requests(SignedDuration::from_mins(2));
     for job in cargo_jobs() {
         factory = factory.owner_job(job);
+    }
+    if let Some(share) = share {
+        factory = share.register(factory);
     }
     factory.main()
 }
@@ -180,20 +194,36 @@ fn check() -> RunCheck {
 }
 
 fn maintain(cx: &mut Cx<'_>, unit: &Unit) -> Result<Outcome, Stop> {
+    match CodexShare::from_env() {
+        Ok(share) => maintain_with(cx, unit, &Gh::default(), share.as_ref()),
+        Err(why) => Ok(Outcome::HandedBack { why }),
+    }
+}
+
+fn maintain_with(
+    cx: &mut Cx<'_>,
+    unit: &Unit,
+    gh: &Gh,
+    share: Option<&CodexShare>,
+) -> Result<Outcome, Stop> {
     let workspace = cx.workspace()?;
     let at: IssueRef = unit.payload()?;
     let issue = cx.gather(&workspace, "issue.json", |tree| {
-        assignment(&Gh::default(), &tree.path, &at)
+        assignment(gh, &tree.path, &at)
     })?;
+    let mut attempt = Attempt::begin(cx, &workspace, &issue, &at.key(), share)?;
     let mut feedback = String::new();
     for _ in 0..3 {
-        let ask = ask(
-            &format!(
-                "Resolve {}. For a bug fix, add a regression test. Report the changes and tests for the PR.\n{feedback}",
-                at.key()
-            ),
-            &issue,
-        );
+        let ask = Ask {
+            worker: attempt.writer(),
+            ..ask(
+                &format!(
+                    "Resolve {}. For a bug fix, add a regression test. Report the changes and tests for the PR.\n{feedback}",
+                    at.key()
+                ),
+                &issue,
+            )
+        };
         let (candidate, report) = match cx.session_until_settled(&workspace, &ask, 2)? {
             Said::Done {
                 candidate, report, ..
@@ -221,7 +251,11 @@ fn maintain(cx: &mut Cx<'_>, unit: &Unit) -> Result<Outcome, Stop> {
             }
             Verdict::NoVerdict { why, .. } => return Ok(Outcome::HandedBack { why }),
         };
-        match cx.review(&workspace, &candidate, &review(&at, &issue))? {
+        let reviewer = ReviewAsk {
+            worker: attempt.next_reviewer(cx, &workspace)?,
+            ..review(&at, &issue)
+        };
+        match cx.review(&workspace, &candidate, &reviewer)? {
             Reviewed::Pass { .. } => {}
             Reviewed::Fix { findings } => {
                 feedback = format!("Address these review findings and rerun the gate:\n{findings}");
@@ -229,7 +263,8 @@ fn maintain(cx: &mut Cx<'_>, unit: &Unit) -> Result<Outcome, Stop> {
             }
             Reviewed::NoVerdict { why } => return Ok(Outcome::HandedBack { why }),
         }
-        let pr = pull_request(unit.title.clone(), report, &issue, &at.repo);
+        let mut pr = pull_request(unit.title.clone(), attempt.body(report), &issue, &at.repo);
+        pr.fix.worker = attempt.writer();
         match cx.check(&workspace, &candidate, &[Check::Run(post_status(&at.repo))])? {
             Verdict::Pass(_) => return cx.land_by_pull_request(&workspace, checked, &pr),
             Verdict::Fail(failure) => {
