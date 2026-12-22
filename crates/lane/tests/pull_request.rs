@@ -140,6 +140,27 @@ fn suite_gate() -> Vec<lane::Check> {
 }
 
 fn gated_by_a_suite_that_takes_no_red_base(cx: &mut Cx<'_>, unit: &Unit) -> Result<Outcome, Stop> {
+    ends_with_the_verdict_of(cx, unit, &[support::check(SUITE, SUITE)])
+}
+
+fn gated_by_a_suite_compared_by_exit(cx: &mut Cx<'_>, unit: &Unit) -> Result<Outcome, Stop> {
+    let by_exit = lane::Check::Run(lane::RunCheck {
+        red_at_base: Some(lane::WhenRedAtBase::SameExit),
+        ..support::run_check(SUITE, SUITE)
+    });
+    ends_with_the_verdict_of(cx, unit, &[by_exit])
+}
+
+fn killed_once_its_gate_is_judged(cx: &mut Cx<'_>, unit: &Unit) -> Result<Outcome, Stop> {
+    ends_with_the_verdict_of(cx, unit, &suite_gate())?;
+    panic!("{}", support::CRASH);
+}
+
+fn ends_with_the_verdict_of(
+    cx: &mut Cx<'_>,
+    unit: &Unit,
+    gate: &[lane::Check],
+) -> Result<Outcome, Stop> {
     let workspace = cx.workspace()?;
     let said = cx.session(&workspace, &ask(&unit.body))?;
     let candidate = match support::outcome_of(said) {
@@ -147,8 +168,7 @@ fn gated_by_a_suite_that_takes_no_red_base(cx: &mut Cx<'_>, unit: &Unit) -> Resu
         Err(lane::Said::Done { candidate, .. }) => candidate,
         Err(other) => unreachable!("{other:?}"),
     };
-    let gate = [support::check(SUITE, SUITE)];
-    Ok(match cx.check(&workspace, &candidate, &gate)? {
+    Ok(match cx.check(&workspace, &candidate, gate)? {
         lane::Verdict::Pass(_) => Outcome::Cant {
             why: String::from("passed"),
         },
@@ -193,6 +213,13 @@ fn suite_fails_the_tests_named_in_failing(harness: &Harness) {
         } else {
             101
         })]
+    });
+}
+
+fn suite_fails_naming_nothing(harness: &Harness) {
+    harness.check_does(SUITE, |spec| {
+        std::fs::write(&spec.output, "error: this does not compile\n").unwrap();
+        vec![support::exited(101)]
     });
 }
 
@@ -310,6 +337,7 @@ impl<'h> Lane<'h> {
                 .with("factory-resolves", factory_resolves)
                 .with("falls-short", factory_with_resolvers_that_fall_short)
                 .with("red-base", gated_by_a_suite_red_at_the_base)
+                .with("red-base-by-exit", gated_by_a_suite_compared_by_exit)
                 .with("strict", gated_by_a_suite_that_takes_no_red_base),
             mode,
         )
@@ -2583,6 +2611,130 @@ fn a_check_that_does_not_take_a_red_base_fails_the_change_and_runs_nothing_at_th
     };
     assert_eq!(why, "exit 101");
     assert_eq!(suite_runs_at(&harness, &red), 0);
+}
+
+fn why_it_cannot(settled: &[Settled]) -> &str {
+    let Ok(Outcome::Cant { why }) = &settled[0].ended else {
+        panic!("{settled:?}");
+    };
+    why
+}
+
+#[test]
+fn a_failure_that_names_nothing_fails_the_change_and_runs_nothing_at_the_base() {
+    let harness = Harness::new();
+    let gh = FakeGh::new(&harness);
+    let lane = Lane::new(&harness, &gh);
+    suite_fails_naming_nothing(&harness);
+    let base = support::remote_head(&harness);
+    add(&harness, "red-base");
+    harness.plan(SessionPlan::done("hello, world"));
+    let settled = lane.work(Mode::Once);
+    assert_eq!(why_it_cannot(&settled), "exit 101");
+    assert_eq!(suite_runs_at(&harness, &base), 0);
+    assert_eq!(starts_of(&harness, SUITE).len(), 1);
+}
+
+#[test]
+fn a_failure_that_names_nothing_still_says_the_base_fails_when_a_run_there_is_on_record() {
+    let harness = Harness::new();
+    let gh = FakeGh::new(&harness);
+    let lane = Lane::new(&harness, &gh);
+    suite_fails_the_tests_named_in_failing(&harness);
+    support::push_elsewhere(&harness.origin, FAILING, "trivia_quiz\n");
+    let base = support::remote_head(&harness);
+    add(&harness, "red-base");
+    harness.plan(SessionPlan {
+        greeting: Some(String::from("hello, world")),
+        ..SessionPlan::writes(FAILING, "new_break\n")
+    });
+    let settled = lane.work(Mode::Once);
+    assert!(why_it_cannot(&settled).contains("adds the failures new_break"));
+    assert_eq!(suite_runs_at(&harness, &base), 1);
+    suite_fails_naming_nothing(&harness);
+    add(&harness, "red-base");
+    harness.plan(SessionPlan::done("hello, world"));
+    let settled = lane.work(Mode::Once);
+    let why = why_it_cannot(&settled);
+    assert!(
+        why.contains(&format!("it fails at the base {base} too"))
+            && why.contains("names no failure"),
+        "{why}"
+    );
+    assert_eq!(suite_runs_at(&harness, &base), 1);
+}
+
+#[test]
+fn a_check_compared_by_exit_code_runs_at_the_base_though_its_failure_names_nothing() {
+    let harness = Harness::new();
+    let gh = FakeGh::new(&harness);
+    let lane = Lane::new(&harness, &gh);
+    suite_fails_naming_nothing(&harness);
+    let base = support::remote_head(&harness);
+    add(&harness, "red-base-by-exit");
+    harness.plan(SessionPlan::done("hello, world"));
+    let settled = lane.work(Mode::Once);
+    assert_eq!(why_it_cannot(&settled), "passed");
+    assert_eq!(suite_runs_at(&harness, &base), 1);
+}
+
+fn as_a_build_that_always_ran_the_base_journaled_it(harness: &Harness) {
+    let sql = harness.sql();
+    let ends_once: String = sql
+        .query_row(
+            "SELECT sql FROM sqlite_schema WHERE name = 'effect_ends_once'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    sql.execute_batch("DROP TRIGGER effect_ends_once").unwrap();
+    let changed = sql
+        .execute(
+            "UPDATE effect SET result = json_remove(result, '$.names_nothing')
+             WHERE kind = ?1 AND json_extract(result, '$.names_nothing')",
+            [tracker::GATE_BASE_STEP],
+        )
+        .unwrap();
+    assert_eq!(changed, 1);
+    sql.execute_batch(&ends_once).unwrap();
+}
+
+#[test]
+fn an_attempt_whose_older_build_ran_the_base_for_a_failure_that_names_nothing_replays_it() {
+    support::quiet_crashes();
+    let harness = Harness::new();
+    let gh = FakeGh::new(&harness);
+    suite_fails_naming_nothing(&harness);
+    let base = support::remote_head(&harness);
+    let id = add(&harness, "owner");
+    harness.plan(SessionPlan::done("hello, world"));
+    let killed = Lane {
+        owner_program: killed_once_its_gate_is_judged,
+        ..Lane::new(&harness, &gh)
+    };
+    let is_killed = || {
+        assert!(catch_unwind(AssertUnwindSafe(|| killed.work(Mode::Once))).is_err());
+    };
+    is_killed();
+    assert_eq!(suite_runs_at(&harness, &base), 0);
+    as_a_build_that_always_ran_the_base_journaled_it(&harness);
+    is_killed();
+    assert_eq!(suite_runs_at(&harness, &base), 1);
+    let journaled = steps(&harness);
+    let settled = Lane {
+        build: support::next_build(),
+        owner_program: gated_by_a_suite_red_at_the_base,
+        ..Lane::new(&harness, &gh)
+    }
+    .work(Mode::Once);
+    let why = why_it_cannot(&settled);
+    assert!(
+        why.contains(&format!("it fails at the base {base} too")),
+        "{why}"
+    );
+    assert_eq!(unit(&harness, id).attempt, 1);
+    assert_eq!(steps(&harness), journaled);
+    assert_eq!(suite_runs_at(&harness, &base), 1);
 }
 
 fn merges_called(gh: &FakeGh) -> Vec<String> {

@@ -150,7 +150,7 @@ The lander still protects the branch. A later pass clears the warning even on a 
 
 ### Only a complete list of failed tests is compared with the merge base
 
-`WFACTORY_RED_BASE=compare` passes a change whose failed tests all fail at its merge base too. That is honest only if nothing else can hide behind them. So the gate runs its tests last, and it writes `failed test: FILE: NAME` only when such lines are the whole list. A lint, a build error, a crash or a failed doc test names nothing, and stays strict: lints are quick to fix, and a crash hides the tests after it. A flaky test that passed alone is not listed. The gate of a stack stays strict, so a change passed this way lands once the branch is mended.
+`WFACTORY_RED_BASE=compare` passes a change whose failed tests all fail at its merge base too. That is honest only if nothing else can hide behind them. So the gate runs its tests last, and it writes `failed test: FILE: NAME` only when such lines are the whole list. A lint, a build error, a crash or a failed doc test names nothing, and stays strict: lints are quick to fix, and a crash hides the tests after it. No base run could change that, so none is made. A flaky test that passed alone is not listed. The gate of a stack stays strict, so a change passed this way lands once the branch is mended.
 
 ### A red tip holds new issues, and the factory fetches only to see it move
 

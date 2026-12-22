@@ -29,6 +29,8 @@ struct GateBase {
     base: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     known: Option<CheckRecord>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    names_nothing: bool,
 }
 
 impl Cx<'_> {
@@ -53,7 +55,11 @@ impl Cx<'_> {
         let gate_base: GateBase = self.step(GATE_BASE_STEP, &input, |cx, _| {
             let base = cx.own_changes_start(&workspace.base, candidate.commit())?;
             let known = cx.record_at_base(run, &base)?;
-            Ok(GateBase { base, known })
+            Ok(GateBase {
+                base,
+                known,
+                names_nothing: names_nothing(run, failed),
+            })
         })?;
         let base = gate_base.base;
         if base == candidate.commit() {
@@ -61,6 +67,18 @@ impl Cx<'_> {
         }
         let at_base = match gate_base.known {
             Some(known) => known,
+            None if gate_base.names_nothing => {
+                tracing::info!(
+                    name: "check.base_skipped",
+                    unit = self.unit.id.0,
+                    attempt = self.attempt,
+                    check = run.name,
+                    commit = candidate.commit(),
+                    base,
+                    "check.base_skipped"
+                );
+                return Ok(Err(findings));
+            }
             None => self.run_at_base(run, &base)?,
         };
         let judged = judge(run, failed, &at_base, &base, findings);
@@ -139,6 +157,10 @@ impl Cx<'_> {
     }
 }
 
+fn names_nothing(run: &RunCheck, failed: &CheckRecord) -> bool {
+    run.failure_names().is_some() && failed.failures.as_ref().is_none_or(Vec::is_empty)
+}
+
 fn judge(
     run: &RunCheck,
     failed: &CheckRecord,
@@ -166,7 +188,16 @@ fn judge(
             ..findings
         });
     }
-    if run.failure_names().is_some() && !ours.is_empty() {
+    if names_nothing(run, failed) {
+        return Err(Findings {
+            why: format!(
+                "{}; it fails at the base {base} too, but its failures pattern names no failure in this change's output, so the change's failures cannot be told from the base's",
+                findings.why
+            ),
+            ..findings
+        });
+    }
+    if run.failure_names().is_some() {
         let added: Vec<&str> = ours
             .iter()
             .filter(|name| !theirs.contains(name))
@@ -180,15 +211,6 @@ fn judge(
                 "{}; it fails at the base {base} too, but this change adds the failures {}",
                 findings.why,
                 added.join(", ")
-            ),
-            ..findings
-        });
-    }
-    if run.failure_names().is_some() {
-        return Err(Findings {
-            why: format!(
-                "{}; it fails at the base {base} too, but its failures pattern names no failure in this change's output, so the change's failures cannot be told from the base's",
-                findings.why
             ),
             ..findings
         });
