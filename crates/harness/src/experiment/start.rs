@@ -6,7 +6,7 @@ use wf::clap::{self, Args};
 #[derive(Args)]
 #[command(
     about = "Start an open experiment once its record states its baseline, its one change, its session budget and its stop rule",
-    long_about = "Start an open experiment once its record states its baseline, its one change, its session budget and its stop rule. Each flag writes its field to the record, over what the file says; a field the file already states needs no flag. A refused start writes nothing."
+    long_about = "Start an open experiment once its record states its baseline, its one change, its session budget and its stop rule. Each flag writes its field to the record, over what the file says; a field the file already states needs no flag. The start also writes a fingerprint of the design to the record: while it is running or closed, a change to its question, baseline, change, friction, cases, session budget, stop rule or arms is refused. A refused start writes nothing."
 )]
 pub struct Start {
     #[arg(help = "The experiment's id, such as E-001")]

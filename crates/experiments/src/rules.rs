@@ -2,6 +2,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use machines::experiment::State;
 
+use crate::fingerprint;
 use crate::record::folded;
 use crate::{Id, Problem, Record, Records};
 
@@ -18,6 +19,7 @@ impl Tree<'_> {
         problems.extend(self.missing_parents());
         problems.extend(self.parent_loops());
         problems.extend(self.conclusions());
+        problems.extend(self.changed_designs());
         problems
     }
 
@@ -117,6 +119,30 @@ impl Tree<'_> {
                         status,
                         found,
                     })
+                }
+            })
+            .collect()
+    }
+
+    fn changed_designs(&self) -> Vec<Problem> {
+        self.records
+            .iter()
+            .filter_map(|(&id, record)| {
+                let path = self.at.path(id);
+                let title = record.title();
+                match (record.status, &record.design_fingerprint) {
+                    (State::Open, _) | (State::Closed, None) => None,
+                    (State::Running, None) => Some(Problem::NoFingerprint { path, id, title }),
+                    (status @ (State::Running | State::Closed), Some(started_with)) => {
+                        (*started_with != fingerprint::of_design(record)).then_some(
+                            Problem::DesignChanged {
+                                path,
+                                id,
+                                title,
+                                status,
+                            },
+                        )
+                    }
                 }
             })
             .collect()

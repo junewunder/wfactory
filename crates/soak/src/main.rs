@@ -3,7 +3,8 @@ use std::time::Instant;
 
 use anyhow::Context;
 use clap::Parser;
-use soak::{Options, Programs};
+use jiff::Timestamp;
+use soak::{Clock, Options, Programs};
 
 #[expect(clippy::print_stderr, reason = "the command says why it could not run")]
 fn main() -> ExitCode {
@@ -18,7 +19,7 @@ fn main() -> ExitCode {
 
 #[expect(
     clippy::disallowed_methods,
-    reason = "the edge: the rig measures its bound on the clock given to it"
+    reason = "the edge: the rig measures its bound and reads leases on the clock given to it"
 )]
 fn run() -> anyhow::Result<ExitCode> {
     let options = Options::parse();
@@ -29,7 +30,10 @@ fn run() -> anyhow::Result<ExitCode> {
     soak::run(
         &Programs::beside(built_in),
         &options,
-        &Instant::now,
+        Clock {
+            elapsing: &Instant::now,
+            wall: &Timestamp::now,
+        },
         &mut std::io::stdout(),
     )
 }

@@ -14,7 +14,7 @@ const FACTORY: &str = r#"#!/bin/sh
 at=$(dirname "$0")
 case "$*" in
   *'tracker add'*) echo '{"id": 1}' ;;
-  *'tracker show'*) exec cat "$at/shown-$(wc -l < "$at/lanes" | tr -d ' ').json" ;;
+  *'tracker show'*) exec cat "$at/shown-$(cat "$at/lanes" 2>/dev/null | wc -l | tr -d ' ').json" ;;
   lane*) echo ran >> "$at/lanes" ;;
   *) echo "unexpected: $*" >&2; exit 1 ;;
 esac
@@ -83,8 +83,10 @@ fn trial_shown_after_each_lane(shows: impl FnOnce(&str) -> Vec<Value>) -> (Trial
     let base = git(&repository, &["rev-parse", "HEAD"]);
     std::fs::write(at("frozen.json"), r#"{"title": "Greet the world"}"#).unwrap();
     os::write_program(at("factory"), FACTORY).unwrap();
-    for (index, show) in shows(&base).iter().enumerate() {
-        std::fs::write(at(&format!("shown-{}.json", index + 1)), show.to_string()).unwrap();
+    let mut added = shown(UnitState::Queued, "", None);
+    added["unit"]["attempt"] = json!(0);
+    for (index, show) in std::iter::once(added).chain(shows(&base)).enumerate() {
+        std::fs::write(at(&format!("shown-{index}.json")), show.to_string()).unwrap();
     }
     let ended = Trial {
         factory: &at("factory"),
@@ -95,7 +97,7 @@ fn trial_shown_after_each_lane(shows: impl FnOnce(&str) -> Vec<Value>) -> (Trial
         world: &at("world"),
         caller_env: BTreeMap::from([("PATH".into(), std::env::var_os("PATH").unwrap())]),
     }
-    .run()
+    .run(Timestamp::UNIX_EPOCH)
     .unwrap();
     let lanes = std::fs::read_to_string(at("lanes")).unwrap();
     (ended, lanes.lines().count())

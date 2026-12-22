@@ -1,3 +1,4 @@
+pub mod checkout;
 pub mod decisions;
 pub mod shell;
 
@@ -234,6 +235,8 @@ pub struct KindReport {
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct ToolsReport {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub checkout: Option<checkout::CheckoutFolders>,
     pub kinds: Vec<KindReport>,
 }
 
@@ -363,6 +366,7 @@ pub fn tools_report(sources: &Sources, kind: Option<&str>, top: usize) -> ToolsR
             .push((session, calls));
     }
     ToolsReport {
+        checkout: None,
         kinds: by_kind
             .into_iter()
             .map(|((kind, step), sessions)| kind_report(kind, step, &sessions, sources, top))
@@ -641,9 +645,18 @@ pub fn load(
     })
 }
 
-pub fn load_transcripts(transcripts: &Path, since_micros: Option<i64>) -> std::io::Result<Sources> {
+pub fn load_transcripts(
+    folders: &[PathBuf],
+    since_micros: Option<i64>,
+) -> std::io::Result<Sources> {
+    let mut files = BTreeSet::new();
+    for folder in folders {
+        for file in lane::transcript_files(folder)? {
+            files.insert(file.canonicalize().unwrap_or(file));
+        }
+    }
     let mut calls = Vec::new();
-    for (file, path) in lane::transcript_files(transcripts)?.iter().enumerate() {
+    for (file, path) in files.iter().enumerate() {
         let bytes = std::fs::read(path).map_err(|error| {
             std::io::Error::new(
                 error.kind(),
@@ -730,14 +743,16 @@ fn recurring_table(title: &str, what: &str, recurring: &[Recurring], example: bo
 
 impl Render for ToolsReport {
     fn human(&self) -> String {
-        if self.kinds.is_empty() {
-            return String::from("no session logged a tool call");
-        }
-        self.kinds
+        let mut sections: Vec<String> = self
+            .checkout
             .iter()
-            .map(KindReport::human)
-            .collect::<Vec<_>>()
-            .join("\n\n")
+            .map(checkout::CheckoutFolders::human)
+            .collect();
+        if self.kinds.is_empty() {
+            sections.push(String::from("no session logged a tool call"));
+        }
+        sections.extend(self.kinds.iter().map(KindReport::human));
+        sections.join("\n\n")
     }
 }
 

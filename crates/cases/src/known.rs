@@ -4,11 +4,12 @@ use anyhow::bail;
 
 use crate::manifest::Manifest;
 use crate::materialize::CASES_DIR;
+use crate::split::Use;
 
-pub fn refuse_unknown(root: &Path, id: &str) -> anyhow::Result<()> {
-    let known = Manifest::read_all(root)?;
-    if known.contains_key(id) {
-        return Ok(());
+pub fn known_title(root: &Path, id: &str) -> anyhow::Result<String> {
+    let mut known = Manifest::read_all(root)?;
+    if let Some(manifest) = known.remove(id) {
+        return Ok(manifest.title);
     }
     if known.is_empty() {
         bail!(
@@ -23,4 +24,8 @@ pub fn refuse_unknown(root: &Path, id: &str) -> anyhow::Result<()> {
         "there is no case {id:?}: name one of these by the id in brackets: {}",
         listed.join(", ")
     )
+}
+
+pub fn refuse_held_out(root: &Path, id: &str, purpose: Use) -> anyhow::Result<()> {
+    Manifest::open(root, id, purpose).map(drop)
 }
