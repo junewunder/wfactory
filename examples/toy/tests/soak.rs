@@ -108,7 +108,7 @@ fn a_held_worker_is_reported_not_done_beside_two_landed_units_one_of_them_stalle
          Write chunks (unit 3): done, attempts 1\n  \
          Write clamp (unit 2): queued, attempts 1: status gives no reason\n  \
          Write slugify (unit 1): done, attempts 1\n\
-         every unit had one holder at a time, and every state change is in the log\n\
+         every unit had one holder at a time, every state change is in the log, and only checked work landed\n\
          run this plan again: cargo xtask soak --for 2m --lanes 3 --seed 7 --function slugify --function clamp --function chunks --hold clamp --faults stalled-worker\n"
     );
     let (_, rerun) = report.trim_end().rsplit_once("cargo xtask ").unwrap();
