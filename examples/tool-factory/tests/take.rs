@@ -114,6 +114,18 @@ impl Factory {
         git(&self.origin, &["show", "main:notes.txt"])
     }
 
+    fn answered_question_of(&self, unit: i64) {
+        rusqlite::Connection::open(self.root.join(".wf").join("state.db"))
+            .unwrap()
+            .execute(
+                "INSERT INTO question (title, asked_by_unit, asked_by_attempt, created_at) VALUES ('Which ending?', ?1, 1, 0)",
+                [unit],
+            )
+            .unwrap();
+        let answered = self.factory(&["tracker", "answer", "q:1", "--note", "a full stop"]);
+        assert!(answered.status.success(), "{answered:?}");
+    }
+
     fn not_counted(&self, id: i64) -> Vec<(i64, String)> {
         let db = rusqlite::Connection::open(self.root.join(".wf").join("state.db")).unwrap();
         db.prepare("SELECT attempt, why FROM attempt_not_counted WHERE unit = ?1 ORDER BY attempt")
@@ -331,7 +343,23 @@ fn an_owners_session_takes_a_unit_its_program_checks_the_work_and_lands_it() {
         "{text}"
     );
 
+    factory.answered_question_of(id);
+    let past = mcp.answered("past_answers", json!({"words": "ending"}));
+    assert!(
+        past.ends_with(&format!(
+            "answer given to Write done (unit {id}); this session holds no unit"
+        )),
+        "{past}"
+    );
+
     let asked = mcp.answered("take", json!({"unit": id.to_string(), "wait_seconds": 60}));
+    let past = mcp.answered("past_answers", json!({"words": "ending"}));
+    assert!(
+        past.ends_with(&format!(
+            "answer given to this unit, Write done (unit {id})"
+        )),
+        "{past}"
+    );
     assert!(
         asked.contains("Write the word done into notes.txt."),
         "{asked}"
@@ -340,6 +368,12 @@ fn an_owners_session_takes_a_unit_its_program_checks_the_work_and_lands_it() {
     let tree = work_tree_asked(&asked);
     assert!(tree.starts_with(factory.root.join(".wf")), "{asked}");
     assert_eq!(Checkout::of(&checkout), before);
+    let (refused, text) = mcp.call("run_check", json!({"check": "has_notes"}));
+    assert!(refused, "{text}");
+    assert!(
+        text.ends_with("run_check's check is one of: says_done"),
+        "a session holding a unit keeps that unit's checks: {text}"
+    );
     let unit = factory.unit(id);
     assert_eq!(unit["state"], "claimed");
     assert_eq!(unit["holder"], format!("claude-session-{SESSION}"));

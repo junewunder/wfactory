@@ -86,6 +86,10 @@ impl Session {
     }
 
     fn open_step_starting(&self, seq: i64, may_start: Vec<Run>) {
+        self.open_step_of(1, seq, may_start);
+    }
+
+    fn open_step_of(&self, unit: i64, seq: i64, may_start: Vec<Run>) {
         let ask = Ask {
             prompt: String::from("Count the words."),
             time_limit: SignedDuration::from_mins(10),
@@ -116,8 +120,8 @@ impl Session {
         input["read_first"] = json!([{"name": "inputs.md", "bytes": 13}]);
         self.sql()
             .execute(
-                "INSERT INTO effect (unit, attempt, seq, kind, input, started_at) VALUES (1, 1, ?1, 'session', ?2, 0)",
-                rusqlite::params![seq, input.to_string()],
+                "INSERT INTO effect (unit, attempt, seq, kind, input, started_at) VALUES (?1, 1, ?2, 'session', ?3, 0)",
+                rusqlite::params![unit, seq, input.to_string()],
             )
             .unwrap();
     }
@@ -170,15 +174,19 @@ impl Session {
     }
 
     fn mcp(&self, effect: i64) -> Mcp {
-        self.mcp_with(effect, &[])
+        self.mcp_of(1, effect)
     }
 
-    fn mcp_with(&self, effect: i64, vars: &[(&str, &OsStr)]) -> Mcp {
+    fn mcp_of(&self, unit: i64, effect: i64) -> Mcp {
+        self.mcp_with(unit, effect, &[])
+    }
+
+    fn mcp_with(&self, unit: i64, effect: i64, vars: &[(&str, &OsStr)]) -> Mcp {
         let mut child = Command::new(FACTORY)
             .arg("mcp")
             .envs(vars.iter().copied())
             .env("WF_STATE_DIR", &self.state_dir)
-            .env("WF_UNIT", "1")
+            .env("WF_UNIT", unit.to_string())
             .env("WF_ATTEMPT", "1")
             .env("WF_EFFECT", effect.to_string())
             .stdin(Stdio::piped())
@@ -707,6 +715,7 @@ fn github_read_keeps_the_end_of_a_failed_log_and_the_beginning_of_an_issue() {
     let github_file = bin.join("github.json");
     let mut mcp = session.mcp_with(
         1,
+        1,
         &[("PATH", &path), ("WF_GITHUB_FILE", github_file.as_os_str())],
     );
     let (refused, log) = mcp.call("github_read", json!({"kind": "job", "number": 7}));
@@ -875,7 +884,8 @@ fn a_session_finds_a_past_answer_by_a_word_in_its_note_and_asks_an_open_question
     assert!(!refused, "{text}");
     assert!(
         text.starts_with("q:1 \"Count hyphenated words as one?\": answered at ")
-            && text.ends_with(": yes: dictionaries list them as one entry"),
+            && text
+                .ends_with(": yes: dictionaries list them as one entry\n  asked outside any unit"),
         "{text}"
     );
     let (refused, by_query) = mcp.call("past_answers", json!({"query": "dictionaries"}));
@@ -934,6 +944,40 @@ fn a_session_finds_a_past_answer_by_a_word_in_its_note_and_asks_an_open_question
         text,
         "recorded needs for unit 1 at attempt 1, asking the owner q:3 \"Count numbers as words?\", q:2 \"Which locale for dates?\": the session is over, so stop now"
     );
+}
+
+#[test]
+fn a_past_answer_names_the_unit_it_was_given_to_and_says_whether_that_unit_is_searching() {
+    let session = Session::new();
+    let owner = |args: &[&str]| {
+        let done = factory(&session.state_dir, args);
+        assert!(done.status.success(), "{done:?}");
+    };
+    owner(&["tracker", "add", "sort the words"]);
+    owner(&["tracker", "claim", "--holder", "another lane"]);
+    session.open_step_of(2, 1, Vec::new());
+    let mut asking = session.mcp_of(1, 1);
+    for question in ["Count numbers as words?", "Count symbols as words?"] {
+        let (refused, text) = asking.call("ask_owner", json!({"question": question}));
+        assert!(!refused, "{text}");
+    }
+    owner(&["tracker", "answer", "q:1", "--note", "skip them"]);
+    owner(&["tracker", "withdraw", "q:2", "--note", "moot"]);
+
+    let mut other = session.mcp_of(2, 3);
+    for (mcp, whose) in [(&mut asking, "this unit"), (&mut other, "another unit")] {
+        for (word, resolved) in [
+            ("numbers", "answer given to"),
+            ("symbols", "question withdrawn for"),
+        ] {
+            let (refused, text) = mcp.call("past_answers", json!({"words": word}));
+            assert!(!refused, "{text}");
+            assert!(
+                text.ends_with(&format!("\n  {resolved} {whose}, count the words (unit 1)")),
+                "a past answer should name the asking unit by title and say whose it is: {text}"
+            );
+        }
+    }
 }
 
 #[test]

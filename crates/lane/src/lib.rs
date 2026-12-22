@@ -33,6 +33,7 @@ mod measure;
 mod observe;
 mod old_spelling;
 mod owner;
+mod owner_check;
 mod preview;
 mod pull_request;
 mod red_at_base;
@@ -145,6 +146,7 @@ pub use crate::lander_of::LanderOf;
 pub use crate::measure::Measured;
 pub use crate::observe::OBSERVE_STEP;
 pub use crate::owner::OwnerScope;
+pub use crate::owner_check::{EarlierPass, OwnerCheckRun, OwnerChecks, PassReuse};
 pub use crate::preview::{Fate, PREVIEW_CHANGES_NOTHING, PREVIEW_PANICKED, Preview, preview};
 pub use crate::pull_request::{
     BASE_SYNC_STEP, BaseMoved, CONFLICT_FINDINGS, CONFLICT_ROUNDS, DEFAULT_GH_LIMIT, FIX_HEADING,
