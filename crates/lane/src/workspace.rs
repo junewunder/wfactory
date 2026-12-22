@@ -10,7 +10,7 @@ use crate::{
     Cx, Error, Fence, PrepareTree, Stop, TREES_LOCK, WORK_DIR, base_tree, kept_dir, landing_tree,
     unit_branch, work_tree,
 };
-use tracker::UnitId;
+use tracker::{Cause, UnitId};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Workspace {
@@ -93,9 +93,13 @@ impl Cx<'_> {
             .map_err(Error::from)?;
         let owner_may_have_cleaned = previous
             .as_ref()
-            .and_then(|candidate| candidate.refusal.clone())
-            .and_then(|refusal| serde_json::from_value(refusal).ok())
-            .is_some_and(|refusal| matches!(refusal, Refusal::BringsBack { .. }));
+            .map(|candidate| {
+                let (sql, cause) = (self.store.sql()?, Cause::brings_back());
+                tracker::was_stuck_for_since(sql, self.unit.id, candidate.attempt, &cause)
+                    .map_err(Error::from)
+            })
+            .transpose()?
+            .unwrap_or(false);
         let from_candidate = previous.map(|candidate| FromCandidate {
             id: candidate.id.0,
             attempt: candidate.attempt,

@@ -2,7 +2,7 @@
 
 mod support;
 
-use lane::{Clock, Cx, LanderOf, Mode, Outcome, Program, Programs, Stop};
+use lane::{Clock, Cx, LanderOf, Mode, Outcome, Program, Programs, Rebase, Said, Stop, Verdict};
 use machines::unit::State;
 use support::{
     DROPPED, GREETING, Harness, KEEPS_ITS_OWN, LETS_THROUGH, SessionPlan, exited, fix_and_hand_off,
@@ -93,6 +93,68 @@ fn the_lander_stops_a_candidate_that_would_bring_a_commit_back_and_lands_the_cle
     works(&harness, fix_and_hand_off);
     assert_eq!(lander_lands(&harness), "landed");
     done(&harness, id, false);
+}
+
+const SECOND_ATTEMPT: &str = "second-attempt.txt";
+
+fn rebases_then_hands_off(cx: &mut Cx<'_>, unit: &Unit) -> Result<Outcome, Stop> {
+    let mut workspace = cx.workspace()?;
+    if cx.attempt() == 2 {
+        let write = ["commit", "-q", "-m", "the second attempt's work"];
+        std::fs::write(workspace.path.join(SECOND_ATTEMPT), "more work").unwrap();
+        support::git(&workspace.path, &["add", "-A"]);
+        support::git(&workspace.path, &write);
+    }
+    match cx.rebase_onto_tip(&workspace)? {
+        Rebase::Onto { head, onto } => (workspace.head, workspace.base) = (head, onto),
+        Rebase::Conflict { onto } => panic!("conflicts with {onto}"),
+    }
+    let said = cx.session(&workspace, &support::ask(&unit.body))?;
+    let Err(Said::Done { candidate, .. }) = support::outcome_of(said) else {
+        panic!("the session did not finish");
+    };
+    let checks = support::greeting_checks();
+    let Verdict::Pass(checked) = cx.check(&workspace, &candidate, &checks)? else {
+        panic!("the gate did not pass");
+    };
+    let checks = support::landing_checks();
+    Ok(Outcome::HandedOff(
+        cx.hand_off(&workspace, checked, &checks)?,
+    ))
+}
+
+fn stopped_in_the_lane_after_a_refused_candidate(harness: &Harness) -> (UnitId, String) {
+    let dropped = lands_what_will_be_dropped(harness);
+    let id = add(harness, None);
+    works(harness, fix_and_hand_off);
+    harness.check_fails_on_the_work_only("suite", 1);
+    assert_eq!(lander_lands(harness), "refused");
+    harness.check_ends("suite", vec![exited(0)]);
+    moves_the_branch_back(&harness.origin);
+    works(harness, rebases_then_hands_off);
+    (id, stuck_for(harness, id, &dropped))
+}
+
+#[test]
+fn a_lane_stopped_after_a_refused_candidate_keeps_the_cleaned_branch_and_not_the_candidate() {
+    let harness = Harness::new();
+    let (id, why) = stopped_in_the_lane_after_a_refused_candidate(&harness);
+    owner_runs_and_requeues(&harness, id, &why, KEEPS_ITS_OWN);
+    works(&harness, rebases_then_hands_off);
+    assert_eq!(lander_lands(&harness), "landed");
+    done(&harness, id, false);
+    assert!(remote_holds(&harness, SECOND_ATTEMPT));
+}
+
+#[test]
+fn letting_a_lane_through_after_a_refused_candidate_keeps_the_stopped_attempts_work() {
+    let harness = Harness::new();
+    let (id, why) = stopped_in_the_lane_after_a_refused_candidate(&harness);
+    owner_runs_and_requeues(&harness, id, &why, LETS_THROUGH);
+    works(&harness, rebases_then_hands_off);
+    assert_eq!(lander_lands(&harness), "landed");
+    done(&harness, id, true);
+    assert!(remote_holds(&harness, SECOND_ATTEMPT));
 }
 
 #[test]

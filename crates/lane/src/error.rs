@@ -365,9 +365,7 @@ impl Error {
         }
         match self {
             Self::StepFromAnotherBuild { .. } => Cause::AnotherBuild,
-            Self::BringsBack { .. } => {
-                Cause::Named(String::from("would bring back a dropped commit"))
-            }
+            Self::BringsBack { .. } => Cause::brings_back(),
             Self::Jobs(jobs::Error::NoRoom(room)) if room.room.disk.refuses() => Cause::Disk,
             Self::Io { source, .. } | Self::Tool(ToolError::Spawn { source, .. })
                 if matches!(

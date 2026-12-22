@@ -1262,6 +1262,17 @@ pub fn previous_candidate(
     .transpose()
 }
 
+pub fn was_stuck_for_since(
+    conn: &Connection,
+    id: UnitId,
+    attempt: u32,
+    cause: &Cause,
+) -> Result<bool, Error> {
+    Ok(transitions_of(conn, id)?.iter().any(|moved| {
+        moved.event == Event::Escalate && moved.attempt >= attempt && moved.cause == *cause
+    }))
+}
+
 fn fenced(tx: &Connection, id: UnitId, attempt: u32) -> Result<(Unit, String), Error> {
     let unit = load(tx, id)?;
     match (&unit.holder, unit.state) {
