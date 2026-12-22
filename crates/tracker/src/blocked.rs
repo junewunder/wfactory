@@ -1,14 +1,15 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use jiff::Timestamp;
-use machines::Machine;
-use machines::unit::State;
-use rusqlite::{Connection, OptionalExtension, params};
+use machines::unit::Event;
+use rusqlite::{Connection, params};
 use serde::Serialize;
 
+use crate::incidents::{Incident, incidents};
 use crate::questions::load_question;
+use crate::types::as_text;
 use crate::wait_input::{WaitRow, open_waits};
-use crate::{Error, On, QuestionId, UnitId};
+use crate::{Cause, Error, On, QuestionId, Transition, UnitId, transitions_of};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize)]
 #[serde(tag = "on", content = "id", rename_all = "snake_case")]
@@ -157,11 +158,34 @@ impl WaitGraph {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct StuckUnit {
-    pub cause: crate::Cause,
+    pub incident: Option<i64>,
+    pub cause: Cause,
     pub unit: UnitId,
     pub title: String,
     pub why: String,
     pub since: Timestamp,
+    pub in_a_row: u32,
+    pub tried: Vec<Tried>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Tried {
+    #[serde(serialize_with = "as_text")]
+    pub event: Event,
+    pub actor: String,
+    pub at: Timestamp,
+    pub note: String,
+}
+
+impl From<Transition> for Tried {
+    fn from(moved: Transition) -> Tried {
+        Tried {
+            event: moved.event,
+            actor: moved.actor,
+            at: moved.at,
+            note: moved.note,
+        }
+    }
 }
 
 pub fn stuck_units(conn: &Connection) -> Result<Vec<StuckUnit>, Error> {
@@ -169,33 +193,51 @@ pub fn stuck_units(conn: &Connection) -> Result<Vec<StuckUnit>, Error> {
         .prepare("SELECT id, title FROM unit WHERE state = 'stuck' ORDER BY id")?
         .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
         .collect::<Result<_, _>>()?;
-    let mut stuck = Vec::new();
-    for (id, title) in ids {
-        let unit = UnitId(id);
-        let (why, at, cause): (String, i64, Option<String>) = conn
-            .query_row(
-                "SELECT note, at, detail -> '$.cause' FROM transition WHERE machine = ?1 AND subject = ?2 ORDER BY id DESC LIMIT 1",
-                params![State::NAME, id],
-                |row| Ok((row.get(0)?, row.get(1)?,row.get(2)?)),
-            )
-            .optional()?
-            .unwrap_or_default();
-        let since = Timestamp::from_millisecond(at).map_err(|_| Error::Corrupt {
-            id: unit,
-            column: "transition.at",
-            value: at.to_string(),
-        })?;
-        stuck.push(StuckUnit {
-            cause: cause
-                .as_deref()
-                .map(serde_json::from_str)
-                .transpose()?
-                .unwrap_or_default(),
-            unit,
-            title,
-            why,
-            since,
-        });
+    let incidents = incidents(conn)?;
+    ids.into_iter()
+        .map(|(id, title)| stuck_unit(conn, &incidents, UnitId(id), title))
+        .collect()
+}
+
+fn stuck_unit(
+    conn: &Connection,
+    incidents: &[Incident],
+    unit: UnitId,
+    title: String,
+) -> Result<StuckUnit, Error> {
+    let mut stuck = StuckUnit {
+        incident: None,
+        cause: Cause::default(),
+        unit,
+        title,
+        why: String::new(),
+        since: Timestamp::UNIX_EPOCH,
+        in_a_row: 0,
+        tried: Vec::new(),
+    };
+    let mut after_this_stick = Vec::new();
+    for moved in transitions_of(conn, unit)?.into_iter().rev() {
+        match moved.event {
+            Event::Escalate => {
+                if stuck.in_a_row == 0 {
+                    stuck.incident = incidents
+                        .iter()
+                        .find(|incident| incident.holds(moved.id))
+                        .map(|incident| incident.id);
+                    stuck.cause = moved.cause;
+                    stuck.why = moved.note;
+                    stuck.since = moved.at;
+                } else if moved.cause != stuck.cause {
+                    break;
+                }
+                stuck.in_a_row = stuck.in_a_row.saturating_add(1);
+                stuck.tried.append(&mut after_this_stick);
+            }
+            Event::Requeue | Event::Note => after_this_stick.push(Tried::from(moved)),
+            Event::HandOff | Event::Finish | Event::Land => break,
+            _ => {}
+        }
     }
+    stuck.tried.reverse();
     Ok(stuck)
 }

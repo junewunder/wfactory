@@ -307,7 +307,7 @@ pub fn wait_of(conn: &Connection, id: UnitId, now: Timestamp) -> Result<Option<W
 fn last_note(conn: &Connection, id: UnitId) -> Result<String, Error> {
     Ok(conn
         .query_row(
-            "SELECT note FROM transition WHERE machine = ?1 AND subject = ?2 ORDER BY id DESC LIMIT 1",
+            "SELECT note FROM transition WHERE machine = ?1 AND subject = ?2 AND event != 'note' ORDER BY id DESC LIMIT 1",
             params![State::NAME, id.0],
             |row| row.get(0),
         )
@@ -735,6 +735,15 @@ impl Tracker<'_> {
             return Ok(None);
         }
         wait_of(self.store.sql()?, id, now)
+    }
+
+    pub fn any_waiting(&self) -> Result<bool, Error> {
+        let (only, not) = label_params(&self.labels);
+        Ok(self.store.sql()?.query_row(
+            &format!("SELECT EXISTS (SELECT 1 FROM unit WHERE state = 'waiting' AND {TAKEN})"),
+            named_params! {":only": only, ":not": not},
+            |row| row.get(0),
+        )?)
     }
 
     pub fn waits(&self, now: Timestamp) -> Result<Vec<Waiting>, Error> {

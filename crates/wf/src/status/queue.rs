@@ -6,12 +6,14 @@ use machines::unit::State;
 use serde::Serialize;
 use serde_json::Value;
 use store::Store;
-use tracker::{Tracker, UnitId};
+use tracker::{LabelFilter, Tracker, UnitId};
 
 use super::clock_time;
 use crate::logging::log_path;
 
+const NEXT_SHOWN: usize = 10;
 pub const HELD_SEEN_WITHIN: SignedDuration = SignedDuration::from_hours(1);
+pub const CLAIMS_COUNTED_OVER: SignedDuration = SignedDuration::from_hours(6);
 pub const LISTING_KEPT_FOR_STATUS: SignedDuration = lane::HELD_ELSEWHERE_RELOOK;
 
 #[derive(Debug, Clone)]
@@ -35,9 +37,11 @@ pub struct HeldSeen {
 
 #[derive(Debug, Clone, Default)]
 pub struct QueueSeen {
+    pub lists_all_work: bool,
     pub listed: Vec<Listed>,
     pub unknown: Vec<String>,
     pub held: Vec<HeldSeen>,
+    pub issue_kinds: Vec<String>,
 }
 
 #[derive(Debug, Clone, Copy, Default, Serialize, PartialEq, Eq)]
@@ -101,10 +105,105 @@ pub struct ListedLine {
     pub complete: bool,
 }
 
-#[derive(Debug, Clone, Default, Serialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct LaneClaims {
+    pub(super) claims: u32,
+    pub(super) over: SignedDuration,
+}
+
+impl LaneClaims {
+    pub(super) fn in_run(
+        store: &Store,
+        run: &tracker::Run,
+        now: Timestamp,
+    ) -> anyhow::Result<LaneClaims> {
+        let since = run.started_at.max(now - CLAIMS_COUNTED_OVER);
+        Ok(LaneClaims {
+            claims: tracker::lane_claims_since(store.sql()?, since)?,
+            over: now.duration_since(since),
+        })
+    }
+}
+
+#[derive(Debug, Clone, Copy, Serialize, PartialEq)]
+pub struct RunsDry {
+    pub takeable: usize,
+    pub claimed_an_hour: f64,
+    pub at: Option<Timestamp>,
+}
+
+impl RunsDry {
+    pub(super) fn at_the_rate_of(lanes: LaneClaims, takeable: usize, now: Timestamp) -> RunsDry {
+        let hours = lanes.over.as_secs_f64() / 3600.0;
+        let claimed_an_hour = if hours > 0.0 {
+            f64::from(lanes.claims) / hours
+        } else {
+            0.0
+        };
+        let lasts = SignedDuration::try_from_secs_f64(takeable as f64 / claimed_an_hour * 3600.0);
+        RunsDry {
+            takeable,
+            claimed_an_hour,
+            at: lasts
+                .ok()
+                .filter(|_| claimed_an_hour > 0.0)
+                .and_then(|lasts| now.checked_add(lasts).ok()),
+        }
+    }
+
+    pub(super) fn before(&self, stop: Timestamp) -> bool {
+        self.takeable == 0 || self.at.is_some_and(|at| at < stop)
+    }
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+pub struct NextIssue {
+    pub number: u64,
+    pub unit: Option<UnitId>,
+    pub priority: i64,
+    pub title: String,
+    #[serde(skip)]
+    pub(super) labels: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+pub struct IssuesInOrder {
+    pub repo: String,
+    pub label: String,
+    pub issues: Vec<NextIssue>,
+}
+
+impl IssuesInOrder {
+    fn line(&self) -> String {
+        let mut shown: Vec<String> = self
+            .issues
+            .iter()
+            .take(NEXT_SHOWN)
+            .map(|issue| match (issue.unit, issue.priority) {
+                (None, _) => format!("#{}", issue.number),
+                (Some(unit), 0) => format!("#{} (unit {unit})", issue.number),
+                (Some(unit), priority) => {
+                    format!("#{} (unit {unit}, priority {priority})", issue.number)
+                }
+            })
+            .collect();
+        if self.issues.len() > NEXT_SHOWN {
+            shown.push(format!("{} more", self.issues.len() - NEXT_SHOWN));
+        }
+        format!(
+            "  lanes take {} issues labelled {} in this order: {}\n",
+            self.repo,
+            self.label,
+            shown.join(", ")
+        )
+    }
+}
+
+#[derive(Debug, Clone, Default, Serialize, PartialEq)]
 pub struct Queue {
     pub queued: QueuedCounts,
     pub takeable: Vec<TakeableLine>,
+    pub next: Vec<IssuesInOrder>,
     pub waiting: Vec<UnitId>,
     pub held_elsewhere: Vec<HeldLine>,
     pub stale: Vec<StaleLine>,
@@ -112,6 +211,10 @@ pub struct Queue {
     pub held_back: Vec<HeldBackLine>,
     pub listed: Vec<ListedLine>,
     pub unknown: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub runs_dry: Option<RunsDry>,
+    #[serde(skip)]
+    pub(super) lists_all_work: bool,
 }
 
 fn counted(count: usize, one: &str, many: &str) -> String {
@@ -121,29 +224,60 @@ fn counted(count: usize, one: &str, many: &str) -> String {
     }
 }
 
+#[derive(Debug, Clone, Copy)]
+pub(super) struct Takeable {
+    units: usize,
+    issues: usize,
+}
+
+impl Takeable {
+    pub(super) fn total(self) -> usize {
+        self.units + self.issues
+    }
+}
+
 impl Queue {
-    pub fn nothing_to_take(&self) -> bool {
-        self.takeable.is_empty() && self.new.is_empty()
+    pub(super) fn order_only(&mut self, labels: &LabelFilter) {
+        for next in &mut self.next {
+            next.issues.retain(|issue| labels.takes(&issue.labels));
+        }
+        self.next.retain(|next| !next.issues.is_empty());
     }
 
-    pub fn idle_because(&self) -> String {
+    pub(super) fn under(&self, labels: &LabelFilter) -> Takeable {
+        Takeable {
+            units: self
+                .takeable
+                .iter()
+                .filter(|unit| labels.takes(&unit.labels))
+                .count(),
+            issues: self
+                .new
+                .iter()
+                .filter(|issue| labels.takes(std::slice::from_ref(&issue.label)))
+                .count(),
+        }
+    }
+
+    pub fn idle_because(&self, labels: &LabelFilter) -> String {
+        let Takeable { units, issues } = self.under(labels);
         let held_issues = self
             .held_elsewhere
             .iter()
             .filter(|held| held.unit.is_none())
             .count();
-        if !self.nothing_to_take() {
+        if units + issues > 0 {
             let mut take = Vec::new();
-            if !self.takeable.is_empty() {
+            if units > 0 {
                 take.push(counted(
-                    self.takeable.len(),
+                    units,
                     "queued unit is takeable",
                     "queued units are takeable",
                 ));
             }
-            if !self.new.is_empty() {
+            if issues > 0 {
                 take.push(counted(
-                    self.new.len(),
+                    issues,
                     "listed issue has no unit yet",
                     "listed issues have no unit yet",
                 ));
@@ -154,6 +288,17 @@ impl Queue {
             );
         }
         let mut parts = Vec::new();
+        for (count, one, many) in [
+            (self.takeable.len(), "queued unit", "queued units"),
+            (self.new.len(), "listed issue", "listed issues"),
+        ] {
+            if count > 0 {
+                parts.push(format!(
+                    "{} under labels this run does not take ({labels})",
+                    counted(count, one, many)
+                ));
+            }
+        }
         let held = self.queued.held_elsewhere as usize + held_issues;
         if held > 0 {
             parts.push(format!("{held} held elsewhere"));
@@ -164,8 +309,8 @@ impl Queue {
         if !self.held_back.is_empty() {
             parts.push(counted(
                 self.held_back.len(),
-                "listed issue held back by its blockers",
-                "listed issues held back by their blockers",
+                "listed issue held back",
+                "listed issues held back",
             ));
         }
         if self.queued.stale > 0 {
@@ -207,6 +352,9 @@ impl Queue {
             queued.held_elsewhere,
             queued.stale
         ));
+        for next in &self.next {
+            text.push_str(&next.line());
+        }
         for held in &self.held_elsewhere {
             let who = match &held.unit {
                 Some(unit) => format!("unit {unit} {:?}", held.title),
@@ -274,7 +422,7 @@ pub fn queue(store: &mut Store, now: Timestamp, seen: &QueueSeen) -> anyhow::Res
     let held_back =
         crate::issue_needs::held_back(&crate::issue_needs::issue_waits(store.state_dir())?);
     let tracker = Tracker::new(store);
-    let all = tracker.list(None)?;
+    let all = lane::in_lane_order(tracker.list(None)?, &seen.issue_kinds);
     let unmet: BTreeSet<UnitId> = tracker
         .all_needs(now)?
         .into_iter()
@@ -306,6 +454,7 @@ pub fn queue(store: &mut Store, now: Timestamp, seen: &QueueSeen) -> anyhow::Res
         by: held.by.clone(),
         seen_at: held.at,
     };
+    let mut takeable_issues = Vec::new();
     let mut shown = Queue::default();
     for unit in all.iter().filter(|unit| unit.state == State::Queued) {
         let key = unit.key.as_deref();
@@ -334,6 +483,7 @@ pub fn queue(store: &mut Store, now: Timestamp, seen: &QueueSeen) -> anyhow::Res
             shown.queued.waiting += 1;
             shown.waiting.push(unit.id);
         } else {
+            takeable_issues.extend(key.and_then(lane::issue_of_key).map(|at| (at, unit)));
             shown.queued.takeable += 1;
             shown.takeable.push(TakeableLine {
                 unit: unit.id,
@@ -359,6 +509,25 @@ pub fn queue(store: &mut Store, now: Timestamp, seen: &QueueSeen) -> anyhow::Res
                 listed.repo
             ));
         }
+        let mut next: Vec<NextIssue> = takeable_issues
+            .iter()
+            .filter(|(at, unit)| {
+                at.repo == listed.repo
+                    && (unit.labels.contains(&listed.label)
+                        || listed
+                            .listing
+                            .issues
+                            .iter()
+                            .any(|issue| issue.number == at.number))
+            })
+            .map(|(at, unit)| NextIssue {
+                number: at.number,
+                unit: Some(unit.id),
+                priority: unit.priority,
+                title: unit.title.clone(),
+                labels: unit.labels.clone(),
+            })
+            .collect();
         for issue in &listed.listing.issues {
             let key = lane::issue_key(&listed.repo, issue.number);
             if keys.contains(key.as_str()) {
@@ -373,16 +542,34 @@ pub fn queue(store: &mut Store, now: Timestamp, seen: &QueueSeen) -> anyhow::Res
                     title: issue.title.clone(),
                     why: why.clone(),
                 }),
-                (None, None) => shown.new.push(NewLine {
-                    key,
-                    title: issue.title.clone(),
-                    label: listed.label.clone(),
-                }),
+                (None, None) => {
+                    next.push(NextIssue {
+                        number: issue.number,
+                        unit: None,
+                        priority: 0,
+                        title: issue.title.clone(),
+                        labels: vec![listed.label.clone()],
+                    });
+                    shown.new.push(NewLine {
+                        key,
+                        title: issue.title.clone(),
+                        label: listed.label.clone(),
+                    });
+                }
             }
+        }
+        if !next.is_empty() {
+            next.sort_by_key(|issue| lane::issue_order(issue.priority, issue.number));
+            shown.next.push(IssuesInOrder {
+                repo: listed.repo.clone(),
+                label: listed.label.clone(),
+                issues: next,
+            });
         }
     }
     shown.stale.sort_by_key(|stale| stale.unit);
     shown.unknown.extend(seen.unknown.iter().cloned());
+    shown.lists_all_work = seen.lists_all_work && shown.unknown.is_empty();
     Ok(shown)
 }
 

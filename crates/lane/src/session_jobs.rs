@@ -49,7 +49,7 @@ impl JobStart {
                 "not started again: the job {name} is still running as job {job}. Call `job` with id {job} to see how it is going, or submit waits with job {job}."
             ),
             JobStart::WaitingForRoom { name, no_room } => format!(
-                "the job {name} has not started: it waits for memory, {no_room}. Call start_job with the same name to try again."
+                "the job {name} has not started: it waits for memory, {no_room}. Make the same start_job call to try again."
             ),
         }
     }
@@ -321,6 +321,16 @@ impl SessionScope {
         name: &str,
         wait_for_room: SignedDuration,
     ) -> Result<JobStart, Error> {
+        self.start_job_with(runner, name, &[], wait_for_room)
+    }
+
+    pub fn start_job_with(
+        &self,
+        runner: &mut CheckRunner<'_>,
+        name: &str,
+        more_args: &[String],
+        wait_for_room: SignedDuration,
+    ) -> Result<JobStart, Error> {
         let Some((offered, run)) = self
             .ask
             .may_start
@@ -333,6 +343,7 @@ impl SessionScope {
                 names: self.job_names().join(", "),
             });
         };
+        let run = run.with_args(more_args);
         let span = tracing::info_span!(
             "start_job",
             unit = self.unit.id.0,
@@ -350,6 +361,9 @@ impl SessionScope {
                 continue;
             };
             last_run = last_run.max(tag.run);
+            if job.spec.command != run.command {
+                continue;
+            }
             let now = runner.clock.now();
             let job = Jobs::new(runner.store, runner.os).observe(job.id, now)?;
             if !job.state.is_final() && job.state != State::Stopping {
@@ -369,7 +383,7 @@ impl SessionScope {
         };
         let budget = Budget::start(runner.clock, wait_for_room);
         Ok(
-            match self.start_run(runner, run, tag.to_string(), budget, None)? {
+            match self.start_run(runner, &run, tag.to_string(), budget, None)? {
                 Ok(job) => {
                     tracing::info!(
                         name: "job.started_by_session",
@@ -424,7 +438,7 @@ impl SessionScope {
         };
         let answer = follow_job(
             runner,
-            run,
+            &run.as_started(&found.spec.command),
             id,
             Budget::start(runner.clock, wait),
             unanswered,

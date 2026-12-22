@@ -7,7 +7,7 @@ use support::{
     Harness, SessionPlan, exited, fix_and_gate_with, gate_within_greeting, landing_checks,
     push_elsewhere, remote_head, run_check,
 };
-use tracker::{CheckVerdict, Tracker, UnitId};
+use tracker::{CheckVerdict, CommitTree, Tracker, UnitId};
 
 type Row = (String, String, Option<String>, String, i64);
 
@@ -189,10 +189,16 @@ fn the_latest_verdict_of_a_check_falls_back_to_the_newest_ancestor_that_has_one(
     let (_, landed) = land_one(&harness);
     push_elsewhere(&harness.origin, "later.txt", "later");
     let tip = remote_head(&harness);
-    let ancestry = support::git(&harness.origin, &["rev-list", &tip]);
+    let ancestry = support::git(
+        &harness.origin,
+        &["rev-list", "--no-commit-header", "--format=%H %T", &tip],
+    );
     let mut store = harness.store();
     let latest = Tracker::new(&mut store)
-        .latest_checks(ancestry.lines())
+        .latest_checks(ancestry.lines().map(|line| {
+            let (commit, tree) = line.split_once(' ').unwrap();
+            CommitTree { commit, tree }
+        }))
         .unwrap();
     let found: Vec<(&str, CheckVerdict, &str, u32, UnitId)> = latest
         .iter()

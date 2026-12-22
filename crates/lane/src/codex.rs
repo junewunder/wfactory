@@ -49,6 +49,8 @@ const SERVER_ENV: [&str; 6] = [
     "DBUS_SESSION_BUS_ADDRESS",
 ];
 
+const NO_WEB_SEARCH: &str = r#"web_search="disabled""#;
+
 fn server(command: &[String]) -> String {
     let env = Value::from(SERVER_ENV.to_vec());
     let program = Value::from(command.first().cloned().unwrap_or_default());
@@ -121,6 +123,8 @@ impl Worker for Codex {
             "multi_agent_v2",
             "-c",
             r#"approval_policy="never""#,
+            "-c",
+            NO_WEB_SEARCH,
             "--sandbox",
             sandbox,
             "--model",
@@ -302,6 +306,15 @@ mod tests {
         let args = worker.command("--trust", &env);
         assert_eq!(&args[args.len() - 2..], ["--", "--trust"]);
         assert!(args.iter().any(|a| a == "--ignore-user-config"));
+        for mode in [PermissionMode::AcceptEdits, PermissionMode::ReadOnly] {
+            env.choice.permission_mode = Some(mode);
+            let args = worker.command("task", &env);
+            assert!(
+                args.windows(2)
+                    .any(|pair| pair == ["-c", r#"web_search="disabled""#]),
+                "Codex searches the web unless told not to, which brings in text by anyone: {args:?}"
+            );
+        }
         let config = args
             .iter()
             .find(|a| a.starts_with("mcp_servers="))

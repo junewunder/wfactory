@@ -111,7 +111,7 @@ Then, once, from a checkout of the repo:
 
 ```bash
 cargo run --release --manifest-path harness/Cargo.toml -- install
-myfactory mcp --install   # writes the wf server into .mcp.json; commit it
+myfactory mcp --install   # writes .mcp.json and the launcher it starts; commit both
 ```
 
 `install` puts a shim at `~/.local/bin/myfactory` that builds and runs
@@ -144,7 +144,7 @@ per-server tool approval settings.
 
 ```bash
 cargo build
-cargo xtask check   # the gate: fmt, clippy, the tests, and the repo's own lints
+cargo xtask check   # the gate: fmt, the repo's own lints, clippy and the tests
 ```
 
 The gate passes at every commit. It takes two to three minutes.

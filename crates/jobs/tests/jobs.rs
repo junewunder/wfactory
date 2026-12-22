@@ -793,6 +793,148 @@ fn a_crash_between_the_commit_and_the_start_leaves_a_row_that_times_out_as_lost(
     assert_eq!(fixture.os.forgets(), vec![lost.name]);
 }
 
+type Meanwhile<'a> = Box<dyn FnOnce(&Scripted) + 'a>;
+
+struct AnotherLooksFirst<'a> {
+    os: &'a Scripted,
+    meanwhile: Mutex<Option<Meanwhile<'a>>>,
+    answers_from_before: bool,
+}
+
+impl<'a> AnotherLooksFirst<'a> {
+    fn before(os: &'a Scripted, meanwhile: impl FnOnce(&Scripted) + 'a) -> Self {
+        AnotherLooksFirst {
+            os,
+            meanwhile: Mutex::new(Some(Box::new(meanwhile))),
+            answers_from_before: false,
+        }
+    }
+
+    fn after(os: &'a Scripted, meanwhile: impl FnOnce(&Scripted) + 'a) -> Self {
+        AnotherLooksFirst {
+            answers_from_before: true,
+            ..AnotherLooksFirst::before(os, meanwhile)
+        }
+    }
+
+    fn the_other_process_acts(&self) {
+        if let Some(meanwhile) = self.meanwhile.lock().unwrap().take() {
+            meanwhile(self.os);
+        }
+    }
+}
+
+impl Os for AnotherLooksFirst<'_> {
+    fn start(&self, spec: &JobSpec) -> Result<(), StartError> {
+        self.os.start(spec)
+    }
+
+    fn observe(&self, name: &JobName) -> Observed {
+        if self.answers_from_before {
+            let seen = self.os.observe(name);
+            self.the_other_process_acts();
+            return seen;
+        }
+        self.the_other_process_acts();
+        self.os.observe(name)
+    }
+
+    fn stop(&self, name: &JobName) -> Result<(), Unreachable> {
+        self.os.stop(name)
+    }
+
+    fn forget(&self, name: &JobName, stop_timeout: Option<Duration>) -> Result<(), ForgetError> {
+        self.os.forget(name, stop_timeout)
+    }
+
+    fn names(&self, prefix: &str) -> Result<Vec<JobName>, Unreachable> {
+        self.os.names(prefix)
+    }
+
+    fn memory_available(&self) -> Memory {
+        self.os.memory_available()
+    }
+
+    fn cores(&self) -> Cores {
+        self.os.cores()
+    }
+
+    fn memory_held(&self, name: &JobName) -> Memory {
+        self.os.memory_held(name)
+    }
+
+    fn promised(&self) -> Result<Vec<Promised>, Unreachable> {
+        self.os.promised()
+    }
+
+    fn admission(&self) -> Result<Admission, Unreachable> {
+        self.os.admission()
+    }
+}
+
+#[test]
+fn a_job_another_process_saw_end_keeps_that_ending_for_whoever_was_looking_at_the_same_moment() {
+    for answers_from_before in [false, true] {
+        let fixture = Fixture::new();
+        let mut store = fixture.store();
+        let id = {
+            let mut jobs = Jobs::new(&mut store, &fixture.os);
+            let job = jobs.launch(&fixture.request(), "owner", at(0)).unwrap();
+            fixture.os.set(&job.name, running_using(None));
+            jobs.observe(job.id, at(1)).unwrap();
+            fixture.os.set(&job.name, ended(How::Exited { code: 0 }, 5));
+            job.id
+        };
+        let mut other_store = fixture.store();
+        let keeper = |os: &Scripted| {
+            let seen = Jobs::new(&mut other_store, os).observe(id, at(6)).unwrap();
+            assert_eq!(seen.state, State::Exited);
+        };
+        let os = if answers_from_before {
+            AnotherLooksFirst::after(&fixture.os, keeper)
+        } else {
+            AnotherLooksFirst::before(&fixture.os, keeper)
+        };
+        let mut jobs = Jobs::new(&mut store, &os);
+        let seen = jobs.observe(id, at(7)).unwrap();
+        assert_eq!(
+            (seen.state, seen.ending.unwrap().ended, seen.ended_at),
+            (State::Exited, Ended::Exited { code: 0 }, Some(at(5))),
+            "an ended job stays ended, whatever a slower look saw"
+        );
+        assert_eq!(
+            steps(&jobs, id),
+            [
+                step("launching", "started", "running", "running as pid 42"),
+                step("running", "exited", "exited", "exit code 0"),
+            ],
+            "one ending is recorded once"
+        );
+        assert_eq!(fixture.os.forgets().len(), 1);
+    }
+}
+
+#[test]
+fn a_stop_asked_while_another_process_looks_at_the_job_is_not_undone_by_what_it_saw() {
+    let fixture = Fixture::new();
+    let mut store = fixture.store();
+    let id = Jobs::new(&mut store, &fixture.os)
+        .launch(&fixture.request(), "owner", at(0))
+        .unwrap()
+        .id;
+    let mut other_store = fixture.store();
+    let os = AnotherLooksFirst::before(&fixture.os, |os: &Scripted| {
+        let mut jobs = Jobs::new(&mut other_store, os);
+        let stopping = jobs.stop(id, "owner", "not needed", at(1)).unwrap();
+        os.set(&stopping.name, running_using(None));
+    });
+    let mut jobs = Jobs::new(&mut store, &os);
+    assert_eq!(jobs.observe(id, at(1)).unwrap().state, State::Stopping);
+    let name = jobs.show(id).unwrap().0.name;
+    fixture.os.set(&name, Observed::Absent);
+    assert_eq!(jobs.observe(id, at(2)).unwrap().state, State::Stopped);
+}
+
 #[test]
 fn reaching_a_final_state_logs_one_job_ended_with_its_numbers() {
     let fixture = Fixture::new();

@@ -90,6 +90,7 @@ machines! {
     pub mod room_wait;
     pub mod github;
     pub mod draft_close;
+    pub mod seat;
 }
 
 #[cfg(test)]

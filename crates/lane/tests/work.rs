@@ -11,7 +11,7 @@ use jiff::SignedDuration;
 use jobs::{Jobs, Request};
 use lane::{Clock, Cx, Error, Mode, Outcome, Programs, Stop, Verdict};
 use machines::Machine;
-use machines::unit::State;
+use machines::unit::{Event, State};
 use os::Observed;
 use support::{Harness, SessionPlan, ask, check, exited, outcome_of, outcome_of_land, starts_of};
 use tracker::{Tracker, Unit};
@@ -278,6 +278,48 @@ fn tidy_waits_for_whoever_holds_the_trees_lock_before_it_touches_a_tree() {
 }
 
 #[test]
+fn no_lane_can_remove_the_last_work_tree_between_tidys_prune_and_its_list() {
+    let harness = Harness::new();
+    add(&harness, "a", "unit");
+    add(&harness, "b", "unit");
+    let mut store = harness.store();
+    let lapsed = harness.claim_next("lane");
+    let live = harness.claim_next("other");
+    let [stale, last] = [&lapsed, &live].map(|claim| {
+        let mut setup = harness.setup(&mut store, &harness.worker);
+        Cx::new(&mut setup, claim).workspace().unwrap().path
+    });
+    Tracker::new(&mut store)
+        .release(lapsed.unit.id, lapsed.attempt, "", harness.clock.now())
+        .unwrap();
+    let lock = harness.state_dir.join(lane::TREES_LOCK);
+    let root = harness.root.clone();
+    let removed = last.clone();
+    let asked = std::sync::Arc::new(AtomicBool::new(false));
+    let asks = asked.clone();
+    let tidied = support::after_each_command(
+        move |command| {
+            if !command.starts_with("for-each-ref") {
+                return;
+            }
+            asks.store(true, Ordering::SeqCst);
+            let other_lane = std::fs::File::open(&lock).unwrap();
+            if other_lane.try_lock().is_ok() {
+                let last = removed.to_str().unwrap();
+                support::git(&root, &["worktree", "remove", "--force", last]);
+            }
+        },
+        || lane::tidy(&mut harness.setup(&mut store, &harness.worker)).unwrap(),
+    );
+    assert_eq!(tidied.removed, [stale]);
+    assert!(asked.load(Ordering::SeqCst));
+    assert!(
+        last.exists(),
+        "hold the trees lock until tidy has listed the work trees: git fails to list them while the last one is being removed"
+    );
+}
+
+#[test]
 fn tidy_leaves_a_job_it_already_asked_to_stop_alone_until_it_is_gone() {
     let harness = Harness::new();
     harness.check_ends(
@@ -359,6 +401,7 @@ fn the_next_attempt_starts_from_the_work_a_handed_back_attempt_left_and_is_told_
     );
     assert_eq!(support::remote_file(&harness, "whole.txt"), "half");
     let left = support::git(&harness.origin, &["rev-parse", "main~1"]);
+    let ended_at = support::times_of(&harness, settled[0].unit, "release");
     let told = TOLD.lock().unwrap().clone();
     assert_eq!(
         told,
@@ -369,6 +412,13 @@ fn the_next_attempt_starts_from_the_work_a_handed_back_attempt_left_and_is_told_
                 said: "hands_back",
                 text: String::from("ran out of road"),
                 kept: Some(left),
+                ended: vec![tracker::EndedAttempt {
+                    attempt: 1,
+                    event: Event::Release,
+                    at: ended_at[0],
+                    why: String::from("ran out of road"),
+                }],
+                owner_said: Vec::new(),
             })
         ]
     );
@@ -861,6 +911,28 @@ fn tidy_keeps_a_landing_tree_while_a_job_of_its_attempt_runs() {
     harness.os.set(&job.name, exited(0));
     let tidied = lane::tidy(&mut harness.setup(&mut store, &harness.worker)).unwrap();
     assert_eq!(tidied.removed, vec![tree.clone()]);
+}
+
+#[test]
+fn an_attempt_after_one_that_recorded_no_session_is_still_told_how_it_ended() {
+    let harness = Harness::new();
+    let first = harness.claim("a");
+    let mut store = harness.store();
+    let mut setup = harness.setup(&mut store, &harness.worker);
+    assert_eq!(
+        Cx::new(&mut setup, &first).previous_attempt().unwrap(),
+        None
+    );
+    harness.clock.advance(SignedDuration::from_mins(31));
+    harness.expire();
+    let second = harness.claim_next("lane");
+    let told = Cx::new(&mut setup, &second)
+        .previous_attempt()
+        .unwrap()
+        .expect("attempt 1 lapsed");
+    assert_eq!((told.attempt, told.said), (1, "no_session"));
+    let ended: Vec<_> = told.ended.iter().map(|ended| ended.event).collect();
+    assert_eq!(ended, [Event::Expire]);
 }
 
 fn hand_back_once(cx: &mut Cx<'_>, unit: &Unit) -> Result<Outcome, Stop> {

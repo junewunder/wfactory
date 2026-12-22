@@ -315,6 +315,37 @@ fn requeue_returns_a_stuck_unit_and_drop_works_from_queued_and_stuck() {
 }
 
 #[test]
+fn a_requeue_says_whether_the_factory_or_the_owner_made_it() {
+    let db = Db::new();
+    let mut store = db.store();
+    let mut tracker = Tracker::new(&mut store);
+    let id = tracker.add("stuck", "", "unit", at(0)).unwrap();
+    let refused = tracker.requeue_by_factory(id, "", at(0)).unwrap_err();
+    assert_eq!(refused.to_string(), "unit: cannot requeue while queued");
+    claimed(tracker.claim("lane", TTL, at(1)).unwrap());
+    tracker.escalate(id, 1, "", at(1)).unwrap();
+    tracker.requeue_by_factory(id, "passed", at(2)).unwrap();
+    claimed(tracker.claim("lane", TTL, at(3)).unwrap());
+    tracker.escalate(id, 2, "", at(3)).unwrap();
+    tracker.requeue(id, "looked", at(4)).unwrap();
+    let requeues: Vec<(String, String)> = tracker
+        .show(id)
+        .unwrap()
+        .1
+        .into_iter()
+        .filter(|moved| moved.event == Event::Requeue)
+        .map(|moved| (moved.actor, moved.note))
+        .collect();
+    assert_eq!(
+        requeues,
+        [
+            (tracker::FACTORY_ACTOR.to_owned(), "passed".to_owned()),
+            (tracker::OWNER_ACTOR.to_owned(), "looked".to_owned()),
+        ]
+    );
+}
+
+#[test]
 fn illegal_owner_verbs_leave_no_trace() {
     let db = Db::new();
     let mut store = db.store();
@@ -334,6 +365,8 @@ fn illegal_owner_verbs_leave_no_trace() {
     let drop_claimed = tracker.drop_unit(busy, "", at(1)).unwrap_err();
     assert_eq!(drop_claimed.to_string(), "unit: cannot drop while claimed");
     let requeue_claimed = tracker.requeue(busy, "", at(1)).unwrap_err();
+    let note_claimed = tracker.note(busy, "looked at it", at(1)).unwrap_err();
+    assert_eq!(note_claimed.to_string(), "unit: cannot note while claimed");
     for refused in [requeue_queued, drop_claimed, requeue_claimed] {
         assert!(matches!(refused, Error::Illegal(_)), "{refused:?}");
     }

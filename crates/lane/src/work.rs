@@ -447,7 +447,6 @@ pub fn tidy(setup: &mut Setup<'_>) -> Result<Tidied, Error> {
     if !tidied.removed.is_empty() {
         git.run(&setup.repo.root, &["worktree", "prune"])?;
     }
-    drop(trees);
     let root = &setup.repo.root;
     let branches = format!("refs/heads/{}", tracker::BRANCH_PREFIX);
     let listed = git.run(
@@ -463,6 +462,7 @@ pub fn tidy(setup: &mut Setup<'_>) -> Result<Tidied, Error> {
     )?;
     let owners = tracker::branch_owners(setup.store.sql()?)?;
     let porcelain = git.run(root, &["worktree", "list", "--porcelain"])?;
+    drop(trees);
     for name in listed.lines() {
         let owner = match name.strip_prefix("refs/heads/") {
             Some(branch) => owners.get(branch).copied(),
@@ -652,12 +652,13 @@ pub struct Watched {
     pub(crate) started: BTreeMap<JobId, crate::Stopwatch>,
     passed_over: PassedOver,
     quiet: Option<Quiet>,
+    grace: crate::keeper::GraceWatch,
 }
 
 #[derive(Debug)]
 struct Quiet {
     until: Timestamp,
-    queued: Vec<i64>,
+    queued: Vec<(i64, i64)>,
     kind: String,
     labels: tracker::LabelFilter,
 }
@@ -691,8 +692,15 @@ pub fn work(setup: &mut Setup<'_>, programs: &Programs, mode: Mode) -> Result<Ve
             Some(id) => Some(tracker::Runs::new(setup.store).get(id)?),
             None => None,
         };
-        if let Some(run) = &run
-            && let Some(why) = stops_claiming(&setup.settings.holder, run, now)
+        let stops = run
+            .as_ref()
+            .and_then(|run| Some((run, stops_claiming(&setup.settings.holder, run, now)?)));
+        let only_finishes_waits = match stops {
+            Some((run, _)) => finishes_waits(setup, run)?,
+            None => false,
+        };
+        if let Some((run, why)) = stops
+            && !only_finishes_waits
         {
             tracing::info!(
                 name: "lane.stops_claiming",
@@ -705,9 +713,10 @@ pub fn work(setup: &mut Setup<'_>, programs: &Programs, mode: Mode) -> Result<Ve
         }
         let pause = match usage_pause(setup, now) {
             Some(pause)
-                if Tracker::new(setup.store)
-                    .held_by(&setup.settings.holder)?
-                    .is_empty() =>
+                if !only_finishes_waits
+                    && Tracker::new(setup.store)
+                        .held_by(&setup.settings.holder)?
+                        .is_empty() =>
             {
                 Some(pause)
             }
@@ -740,6 +749,19 @@ pub fn work(setup: &mut Setup<'_>, programs: &Programs, mode: Mode) -> Result<Ve
                 "lane.ready_under_other_labels"
             ),
             Resume::NoneReady => {}
+        }
+        if only_finishes_waits {
+            tracing::info!(
+                name: "lane.finishes_waits",
+                holder = setup.settings.holder,
+                "lane.finishes_waits: the stop time passed, so it claims nothing and only resumes units whose wait ends within the grace period"
+            );
+            match mode {
+                Mode::Once => return Ok(settled),
+                Mode::Forever { idle } => poll_after(setup, idle),
+                Mode::UntilEmpty => poll_after(setup, setup.settings.poll),
+            }
+            continue;
         }
         if let Some(pause) = pause {
             let wake = pause
@@ -866,7 +888,7 @@ pub fn work(setup: &mut Setup<'_>, programs: &Programs, mode: Mode) -> Result<Ve
                     queued,
                     "lane.only_other_labels"
                 );
-                setup.clock.sleep(idle);
+                poll_after(setup, idle);
             }
             (Err(wait @ Wait::Waiting { moving: 0, .. }), Mode::Once | Mode::UntilEmpty) => {
                 tracing::info!(
@@ -1008,6 +1030,15 @@ pub fn stops_claiming(
     run.stops_claiming(lane, now)
 }
 
+pub fn finishes_waits(setup: &mut Setup<'_>, run: &tracker::Run) -> Result<bool, Error> {
+    let why = stops_claiming(&setup.settings.holder, run, setup.clock.now());
+    Ok(why == Some(tracker::StopsClaiming::StopTime)
+        && !setup.watched.grace.past(run, setup.clock)
+        && Tracker::new(setup.store)
+            .with_labels(setup.settings.labels.clone())
+            .any_waiting()?)
+}
+
 pub fn expected_length(setup: &Setup<'_>, kind: &str) -> Result<SignedDuration, Error> {
     if let Some(expected) = setup.settings.expects.get(kind) {
         return Ok(*expected);
@@ -1138,9 +1169,13 @@ fn lock_free(path: PathBuf) -> Result<bool, Error> {
             });
         }
     };
+    unheld(file, path)
+}
+
+fn unheld(file: File, path: PathBuf) -> Result<bool, Error> {
     match file.try_lock_shared() {
         Ok(()) => {
-            drop(file);
+            drop(NameGuard { file, path });
             Ok(true)
         }
         Err(TryLockError::WouldBlock) => Ok(false),
@@ -1173,6 +1208,16 @@ pub const KEEPERS_DIR: &str = "keepers";
 
 pub fn hold_keeper(state_dir: &Path) -> Result<NameGuard, Error> {
     hold(state_dir, KEEPERS_DIR, "keeper")
+}
+
+pub fn hold_stack_lander(state_dir: &Path, branch: &str) -> Result<NameGuard, Error> {
+    let under = crate::stack_lander::STACK_LANDER_DIR;
+    hold(state_dir, under, &branch.replace('/', "%2F")).map_err(|error| match error {
+        Error::NameTaken { .. } => Error::StackLanderTaken {
+            branch: branch.to_owned(),
+        },
+        other => other,
+    })
 }
 
 fn lander_lock(branch: &str, scope: Option<&str>) -> (String, String) {
@@ -1262,6 +1307,20 @@ mod tests {
             super::holder_gone(dir.path(), "night").unwrap(),
             "unlock the name when the guard drops even if a child still has the file open"
         );
+        drop(inherited);
+    }
+
+    #[test]
+    fn a_probe_of_a_name_releases_the_lock_even_with_an_inherited_descriptor() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("night.lock");
+        let probed = std::fs::File::create(&path).unwrap();
+        let inherited = probed.try_clone().unwrap();
+        assert!(super::unheld(probed, path.clone()).unwrap());
+        std::fs::File::open(&path)
+            .unwrap()
+            .try_lock()
+            .expect("unlock the name when the probe ends even if a child still has the file open");
         drop(inherited);
     }
 

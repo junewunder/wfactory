@@ -3,6 +3,7 @@ stateDiagram-v2
     queued --> claimed: claim
     queued --> parked: park
     queued --> dropped: drop
+    queued --> queued: note
     claimed --> claimed: renew
     claimed --> done: finish
     claimed --> queued: release
@@ -13,6 +14,7 @@ stateDiagram-v2
     waiting --> claimed: resume
     waiting --> parked: park
     waiting --> dropped: drop
+    waiting --> waiting: note
     ready_to_land --> landing: take
     ready_to_land --> parked: park
     ready_to_land --> dropped: drop
@@ -26,7 +28,9 @@ stateDiagram-v2
     stuck --> queued: requeue
     stuck --> parked: park
     stuck --> dropped: drop
+    stuck --> stuck: note
     parked --> queued: unpark
     parked --> dropped: drop
+    parked --> parked: note
     done --> [*]
     dropped --> [*]
