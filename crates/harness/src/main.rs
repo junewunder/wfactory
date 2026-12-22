@@ -8,6 +8,7 @@ mod lists;
 mod lock;
 mod observed;
 mod offered;
+mod overlap;
 mod passing_faults;
 mod providers;
 mod red_base;
@@ -119,6 +120,7 @@ fn parts(mut factory: Factory) -> Factory {
     factory = cost::register(factory);
     factory = factory.command_with_exit_code(proof::command(), PROOF_NO_VERDICT, prove);
     factory = flaky_tests::register(factory);
+    factory = overlap::register(factory);
     factory
 }
 
