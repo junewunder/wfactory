@@ -351,7 +351,10 @@ def describe(item):
     if item.get('waiting'):
         parts.append(f'{item["waiting"]} waiting on it')
     lines = ['  - ' + ' · '.join(p for p in parts if p)]
-    lines.extend(f'      - {titled(u)}: {u.get("why", "")}' for u in item.get('units') or [])
+    for u in item.get('units') or []:
+        again = u.get('stuck_again')
+        mark = f' stuck again after {again["actor"]} requeued it at {again["at"]}' if again else ''
+        lines.append(f'      - {titled(u)}{mark}: {u.get("why", "")}')
     return '\n'.join(lines)
 
 

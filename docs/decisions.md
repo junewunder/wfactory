@@ -354,6 +354,10 @@ Chosen by the owner on 2026-12-19. The bridge used to start a hidden watch, a mo
 
 A dropped network or a full disk makes every lane's unit stuck within minutes, and an overseer woken once per unit handles one fault six times. Only causes the whole machine shares are grouped: units whose own work failed need a look each, however close together they fail. The gap is measured from the escalation before, so a long outage stays one incident and the same fault hours later is a new one. A requeued unit that gets stuck again is told again, because otherwise the overseer would take the requeue to have worked.
 
+### A requeue has worked at the unit's first hand-off, not at its claim
+
+A lane claims a requeued unit within seconds whether or not the fault has passed, so a claim says nothing about the repair. A hand-off, finish or landing means an attempt got through. One that gets stuck first did not, so parking and unparking it later does not make that requeue a success.
+
 ### A session's server may run an older build than the checkout
 
 A client waits about 30 seconds for its MCP server, and building the factory after a merge takes longer, so most sessions got no tools. A server a few commits behind can do nearly everything the current one can, and it says in its instructions that its code differs, so the session can judge. The checkout's own release build comes first, however old, so that building it is always the way to current tools: cargo leaves the file time of an up-to-date build alone, so picking the newest file would pass it over. A build older than the state's schema cannot open it, so the launcher tries each before it starts one.
