@@ -14,7 +14,7 @@ use os::Os;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use store::Store;
-use tracker::{QuestionOption, Unit};
+use tracker::{Question, QuestionOption, Resolution, Tracker, Unit, UnitId};
 
 use crate::output::Render;
 use crate::owner_take::{Taking, owners_submit_tool, take_tool};
@@ -1208,7 +1208,7 @@ impl Server<'_> {
         }
     }
 
-    fn past_answers(&self, arguments: Value) -> Answer {
+    fn past_answers(&mut self, arguments: Value) -> Answer {
         let args: PastAnswersArgs = match serde_json::from_value(arguments) {
             Ok(args) => args,
             Err(error) => {
@@ -1216,6 +1216,10 @@ impl Server<'_> {
                     "past_answers takes exactly one of words or query: {error}"
                 ));
             }
+        };
+        let searching = match self.unit_held() {
+            Ok(unit) => unit,
+            Err(text) => return Answer::refused(text),
         };
         let found = match lane::past_answers(&self.store, &args.words) {
             Ok(found) => found,
@@ -1227,7 +1231,7 @@ impl Server<'_> {
                 args.words
             ));
         }
-        let shown: Vec<String> = found
+        let shown: Result<Vec<String>, String> = found
             .iter()
             .take(PAST_ANSWERS_SHOWN)
             .map(|question| {
@@ -1243,9 +1247,14 @@ impl Server<'_> {
                 if !question.detail.is_empty() {
                     text.push_str(&format!("\n  asked with: {}", question.detail));
                 }
-                text
+                text.push_str(&format!("\n  {}", self.asked_for(question, searching)?));
+                Ok(text)
             })
             .collect();
+        let shown = match shown {
+            Ok(shown) => shown,
+            Err(text) => return Answer::refused(text),
+        };
         let more = found.len().saturating_sub(PAST_ANSWERS_SHOWN);
         let mut text = shown.join("\n");
         if more > 0 {
@@ -1254,6 +1263,46 @@ impl Server<'_> {
             ));
         }
         Answer::ok(text)
+    }
+
+    fn unit_held(&mut self) -> Result<Option<UnitId>, String> {
+        let holder = match &self.session {
+            Served::Lane(scope) => return Ok(Some(scope.unit.id)),
+            Served::Owner(owner) => owner
+                .taking
+                .as_ref()
+                .and_then(|taking| taking.holder.clone()),
+        };
+        let Some(holder) = holder else {
+            return Ok(None);
+        };
+        let held = Tracker::new(&mut self.store)
+            .held_by(&holder)
+            .map_err(|error| error.to_string())?;
+        Ok(held.first().map(|claim| claim.unit.id))
+    }
+
+    fn asked_for(
+        &mut self,
+        question: &Question,
+        searching: Option<UnitId>,
+    ) -> Result<String, String> {
+        let Some(asked) = question.asked_by else {
+            return Ok(String::from("asked outside any unit"));
+        };
+        let (unit, _) = Tracker::new(&mut self.store)
+            .show(asked.unit)
+            .map_err(|error| error.to_string())?;
+        let resolved = match &question.resolution {
+            Some(Resolution::Withdrawn { .. }) => "question withdrawn for",
+            Some(Resolution::Answered { .. }) | None => "answer given to",
+        };
+        let named = format!("{} (unit {})", unit.title, unit.id);
+        Ok(match searching {
+            Some(searching) if searching == unit.id => format!("{resolved} this unit, {named}"),
+            Some(_) => format!("{resolved} another unit, {named}"),
+            None => format!("{resolved} {named}; this session holds no unit"),
+        })
     }
 
     fn read_inputs(&mut self) -> Answer {
@@ -1513,7 +1562,7 @@ fn factory_tool_json(tool: &SessionTool) -> Value {
 fn past_answers_tool() -> Value {
     json!({
         "name": PAST_ANSWERS_TOOL,
-        "description": "Search the questions the owner has already answered or withdrawn, by words in their title, detail and the owner's note. Give the search terms as either words or query. Look here before asking the owner. The answer may already be given.",
+        "description": "Search the questions the owner has already answered or withdrawn, by words in their title, detail and the owner's note. Give the search terms as either words or query. Look here before asking the owner. The answer may already be given. Each hit names the unit that asked and says whether it is this session's: an answer given to another unit was about that unit's work.",
         "inputSchema": {
             "type": "object",
             "properties": {
