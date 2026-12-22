@@ -22,7 +22,7 @@ use crate::mcp::{JobTarget, OwnerSession, Served, Server, SessionTool, check_too
 use crate::output::{self, Output, Render};
 use crate::schedule::{CommandFn, EveryFn, LaneRun, OwnCommand, RunLine, Runs, Scheduled};
 use crate::up::Upped;
-use tracker::Tracker;
+use tracker::{Acting, Tracker};
 
 pub const DEFAULT_MODEL: &str = "opus";
 const DEFAULT_IDLE: SignedDuration = SignedDuration::from_secs(5);
@@ -48,6 +48,24 @@ fn hold_session_lock(state_dir: &Path, holder: &str) -> Result<lane::NameGuard, 
     }
 }
 
+fn resize(
+    run: i64,
+    (from, to): (u32, u32),
+    acting: &Acting,
+    state_dir: &Path,
+    clock: &dyn Fn() -> Timestamp,
+    out: Output,
+) -> anyhow::Result<ExitCode> {
+    let now = clock();
+    let mut store = open_store(state_dir, now)?;
+    let resized =
+        tracker::Runs::new(&mut store)
+            .acting(acting)
+            .resize(tracker::RunId(run), from, to, now)?;
+    out.show(&crate::up::Resized(resized))?;
+    Ok(ExitCode::SUCCESS)
+}
+
 pub struct Factory {
     name: String,
     programs: Programs,
@@ -66,6 +84,7 @@ pub struct Factory {
     tools: Vec<SessionTool>,
     ground_rules: Vec<String>,
     owner_jobs: Vec<lane::Run>,
+    owner_checks: Vec<lane::RunCheck>,
     job_targets: Vec<JobTarget>,
     env: Vec<(String, String)>,
     prepare: Option<Prepare>,
@@ -112,6 +131,7 @@ impl Factory {
             tools: Vec::new(),
             ground_rules: Vec::new(),
             owner_jobs: Vec::new(),
+            owner_checks: Vec::new(),
             job_targets: Vec::new(),
             env: Vec::new(),
             prepare: None,
@@ -440,6 +460,36 @@ impl Factory {
         self
     }
 
+    pub fn owner_check(mut self, check: lane::RunCheck) -> Factory {
+        self.owner_checks.push(check);
+        self
+    }
+
+    fn refused_owner_checks(&self) -> Result<(), String> {
+        for (n, check) in self.owner_checks.iter().enumerate() {
+            let name = &check.name;
+            if check.keyed.is_some() {
+                return Err(format!(
+                    "the owner's check {name:?} sets keyed, and an owner's check runs in the session's checkout, not in a tree of its own: set keyed to None in the check given to owner_check"
+                ));
+            }
+            if check.red_at_base.is_some() {
+                return Err(format!(
+                    "the owner's check {name:?} sets red_at_base, and a session with no unit has no base to compare with: set red_at_base to None in the check given to owner_check"
+                ));
+            }
+            if self.owner_checks[..n]
+                .iter()
+                .any(|earlier| earlier.name == *name)
+            {
+                return Err(format!(
+                    "two of the owner's checks are named {name:?}: rename one"
+                ));
+            }
+        }
+        Ok(())
+    }
+
     pub fn job_target(mut self, target: JobTarget) -> Factory {
         self.job_targets.push(target);
         self
@@ -543,6 +593,10 @@ impl Factory {
                 return ExitCode::FAILURE;
             }
         }
+        if let Err(refused) = self.refused_owner_checks() {
+            output::error(&anyhow::anyhow!(refused));
+            return ExitCode::FAILURE;
+        }
         self.probes = self.all_probes();
         self.pull_requests_every = None;
         if let Err(clash) = crate::schedule::check_probes(&self.probes, &self.scheduled) {
@@ -565,6 +619,9 @@ impl Factory {
                 Ok(global) => global,
                 Err(error) => error.exit(),
             };
+            if let Err(refused) = global.acting(None) {
+                return crate::exit_code(Err(refused));
+            }
             return crate::exit_code(crate::run(&global, "factory", |state_dir, clock, out| {
                 self.own_command(own, sub, state_dir, clock, out)
             }));
@@ -572,6 +629,10 @@ impl Factory {
         let cli = match FactoryCli::from_arg_matches(&matches) {
             Ok(cli) => cli,
             Err(error) => error.exit(),
+        };
+        let acting = match cli.acting() {
+            Ok(acting) => acting,
+            Err(refused) => return crate::exit_code(Err(refused)),
         };
         let ran = match &cli.command {
             FactoryCommand::Wf(command) => {
@@ -595,6 +656,7 @@ impl Factory {
                             drafts: drafts.as_ref(),
                             issue_kinds: &self.issue_kinds(),
                         },
+                        &acting,
                         out,
                     )
                 })
@@ -642,25 +704,16 @@ impl Factory {
                 })
             }
             FactoryCommand::Up(args) => crate::run(&cli.global, "up", |state_dir, clock, out| {
-                self.up(args, state_dir, clock, out)
+                self.up(args, &acting, state_dir, clock, out)
             }),
-            FactoryCommand::Resize { run, from, to } => {
+            FactoryCommand::Resize { run, from, to, .. } => {
                 crate::run(&cli.global, "resize", |state_dir, clock, out| {
-                    let now = clock();
-                    let mut store = open_store(state_dir, now)?;
-                    let resized = tracker::Runs::new(&mut store).resize(
-                        tracker::RunId(*run),
-                        *from,
-                        *to,
-                        now,
-                    )?;
-                    out.show(&crate::up::Resized(resized))?;
-                    Ok(ExitCode::SUCCESS)
+                    resize(*run, (*from, *to), &acting, state_dir, clock, out)
                 })
             }
             FactoryCommand::Down(args) => {
                 crate::run(&cli.global, "down", |state_dir, clock, out| {
-                    self.down(args, state_dir, clock, out)
+                    self.down(&crate::up::systemd(), args, &acting, state_dir, clock, out)
                 })
             }
             FactoryCommand::Status(args) => {
@@ -1284,13 +1337,15 @@ impl Factory {
             checkout,
             self.owner_jobs.clone(),
             holder.clone().filter(|_| holds_the_lock),
-        );
+        )
+        .with_checks(self.owner_checks.clone());
         let has_programs = self.programs.kinds().next().is_some();
         let instructions = crate::mcp::owner_instructions(&crate::mcp::OwnerRules {
             factory: &self.name,
             state_dir,
             command: &command,
             jobs: &self.owner_jobs,
+            checks: &self.owner_checks,
             ground_rules: &self.ground_rules,
             takes: match (has_programs, &holder) {
                 (false, _) => crate::mcp::Takes::NoPrograms,
@@ -1317,6 +1372,7 @@ impl Factory {
             instructions,
             taking,
             started: Vec::new(),
+            checks: lane::OwnerChecks::new(),
             session_lock,
         })
     }
@@ -1501,6 +1557,7 @@ impl Factory {
     fn up(
         &self,
         args: &UpArgs,
+        acting: &Acting,
         state_dir: &Path,
         clock: &dyn Fn() -> Timestamp,
         out: Output,
@@ -1523,7 +1580,7 @@ impl Factory {
             anyhow::bail!(refused);
         }
         let os = crate::up::systemd();
-        match self.up_on(&os, &root, &exe, args, state_dir, clock)? {
+        match self.up_on(&os, (&root, &exe), args, acting, state_dir, clock)? {
             Upped::Opened(line) => out.show(&*line)?,
             Upped::Previewed(line) => out.show(&line)?,
             Upped::HeldUp(line) => {
@@ -1539,9 +1596,9 @@ impl Factory {
     fn up_on(
         &self,
         os: &dyn Os,
-        root: &Path,
-        exe: &Path,
+        (root, exe): (&Path, &Path),
         args: &UpArgs,
+        acting: &Acting,
         state_dir: &Path,
         clock: &dyn Fn() -> Timestamp,
     ) -> anyhow::Result<Upped> {
@@ -1595,7 +1652,7 @@ impl Factory {
         }
         let by_kind = !args.kind.is_empty();
         let mut image = crate::run_image::copy(&state_dir, &build, exe)?;
-        let opened = tracker::Runs::new(&mut store).up(
+        let opened = tracker::Runs::new(&mut store).acting(acting).up(
             &tracker::Up {
                 lanes: if by_kind {
                     Some(u32::try_from(kinds.len())?)
@@ -1694,15 +1751,18 @@ impl Factory {
 
     fn down(
         &self,
+        os: &dyn Os,
         args: &DownArgs,
+        acting: &Acting,
         state_dir: &Path,
         clock: &dyn Fn() -> Timestamp,
         out: Output,
     ) -> anyhow::Result<ExitCode> {
         std::fs::create_dir_all(state_dir)?;
         let mut store = open_store(state_dir, clock())?;
-        let run = tracker::Runs::new(&mut store).down(args.now, clock())?;
-        let os = crate::up::systemd();
+        let run = tracker::Runs::new(&mut store)
+            .acting(acting)
+            .down(args.now, clock())?;
         let name = crate::up::keeper_name(&store)?;
         if let Err(error) = os.start_service(&name, false) {
             tracing::warn!(name: "down.keeper_not_started", why = %error, "down.keeper_not_started");
@@ -1913,6 +1973,9 @@ impl Render for SettledLine {
 mod words_tests;
 
 #[cfg(test)]
+mod owner_act_tests;
+
+#[cfg(test)]
 mod tests {
     use std::path::Path;
 
@@ -1940,9 +2003,9 @@ mod tests {
         };
         let upped = factory.up_on(
             os,
-            dir,
-            Path::new("/bin/f"),
+            (dir, Path::new("/bin/f")),
             &args,
+            &tracker::Acting::default(),
             &dir.join("state"),
             &|| jiff::Timestamp::UNIX_EPOCH,
         );
@@ -2362,5 +2425,42 @@ mod tests {
             .find(|pair| pair[0] == "--model")
             .map(|pair| pair[1].as_str());
         assert_eq!(model, Some("opus"), "{command:?}");
+    }
+
+    #[test]
+    fn an_owners_check_that_needs_a_unit_or_a_taken_name_is_refused_with_its_fix() {
+        let plain = lane::RunCheck {
+            name: String::from("gate"),
+            command: vec![String::from("true")],
+            time_limit: jiff::SignedDuration::from_mins(1),
+            memory_max: None,
+            memory_needed: None,
+            slots: Vec::new(),
+            keyed: None,
+            red_at_base: None,
+        };
+        let keyed = lane::RunCheck {
+            keyed: lane::Keyed::reads(["src/**"]).ok(),
+            ..plain.clone()
+        };
+        let red_at_base = lane::RunCheck {
+            red_at_base: Some(lane::WhenRedAtBase::SameExit),
+            ..plain.clone()
+        };
+        let refused = |checks: Vec<lane::RunCheck>| {
+            checks
+                .into_iter()
+                .fold(Factory::new("f"), Factory::owner_check)
+                .refused_owner_checks()
+        };
+        assert_eq!(refused(vec![plain.clone()]), Ok(()));
+        for (checks, fix) in [
+            (vec![keyed], "set keyed to None"),
+            (vec![red_at_base], "set red_at_base to None"),
+            (vec![plain.clone(), plain], "rename one"),
+        ] {
+            let why = refused(checks).err().unwrap_or_default();
+            assert!(why.contains("\"gate\"") && why.contains(fix), "{why}");
+        }
     }
 }

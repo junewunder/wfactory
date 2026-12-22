@@ -16,7 +16,7 @@ use tracker::{NewUnit, Tracker, Unit};
 use wf::{Cx, Gh, IssueRef, Outcome, Stop, json};
 
 use super::{CodexShare, DEFAULT_SHARE, MODEL, Provider, SHARE};
-use crate::intake::tests::raw_answer;
+use crate::intake::tests::{WHY_IT_WAS_ASKED, parent_answer, raw_answer};
 use crate::red_base::RedBase;
 use support::{Harness, Reading, Readings, SessionPlan, exited};
 
@@ -111,8 +111,19 @@ impl Factory {
         };
         let issue = root.join("issue.json");
         std::fs::write(&issue, raw_answer(labels).to_string()).unwrap();
+        let parent = root.join("parent.json");
+        std::fs::write(&parent, parent_answer().to_string()).unwrap();
         let issue_gh = root.join("issue-gh");
-        os::write_program(&issue_gh, format!("#!/bin/sh\ncat '{}'\n", issue.display())).unwrap();
+        os::write_program(
+            &issue_gh,
+            format!(
+                "#!/bin/sh\ncase \"$1\" in api) exec '{}' \"$@\" ;; esac\ncase \"$3\" in */issues/40) cat '{}' ;; *) cat '{}' ;; esac\n",
+                gh.program.display(),
+                parent.display(),
+                issue.display()
+            ),
+        )
+        .unwrap();
         let issue_gh = Gh {
             program: issue_gh,
             ..gh.clone()
@@ -240,6 +251,10 @@ fn finds() -> SessionPlan {
 }
 
 fn wrote_repaired_and_fixed(factory: &Factory) -> Vec<String> {
+    wrote_repaired_and_fixed_reading(factory, None)
+}
+
+fn wrote_repaired_and_fixed_reading(factory: &Factory, readings: Option<&Readings>) -> Vec<String> {
     let fixed = "hello, world!!";
     let checks = factory.gh_state.join("checks");
     std::fs::write(&checks, FAILED).unwrap();
@@ -249,13 +264,19 @@ fn wrote_repaired_and_fixed(factory: &Factory) -> Vec<String> {
         }
         vec![exited(0)]
     });
-    factory
-        .session(wrote())
-        .session(finds())
-        .session(SessionPlan::done("hello, world!"))
-        .session(passes())
-        .session(SessionPlan::done(fixed))
-        .session(passes());
+    for plan in [
+        wrote(),
+        finds(),
+        SessionPlan::done("hello, world!"),
+        passes(),
+        SessionPlan::done(fixed),
+        passes(),
+    ] {
+        factory.session(SessionPlan {
+            reads_what_its_prompt_names: readings.cloned(),
+            ..plan
+        });
+    }
     let settled = factory.work();
     assert!(
         matches!(settled.last().unwrap().ended, Ok(Outcome::Landed(_))),
@@ -307,6 +328,24 @@ fn a_fix_the_reviewer_refuses_is_neither_posted_as_passed_nor_landed_and_the_nex
     let starts = support::starts_of(&factory.harness, "claude");
     let next = support::prompt_of(&starts[4]);
     assert!(next.contains("say it louder"), "{next}");
+}
+
+#[test]
+fn the_worker_the_reviewer_and_the_repair_session_read_one_record_with_the_parents_reason() {
+    let readings = Readings::default();
+    let asked = wrote_repaired_and_fixed_reading(&Factory::new(&[], None), Some(&readings));
+    let read = readings.lock().unwrap().clone();
+    let records: Vec<&str> = read
+        .iter()
+        .filter(|one| one.path.ends_with(crate::ASSIGNMENT))
+        .map(|one| one.content.as_str())
+        .collect();
+    assert_eq!(records.len(), asked.len(), "{read:?}");
+    assert!(records[0].contains(WHY_IT_WAS_ASKED), "{}", records[0]);
+    assert!(
+        records.iter().all(|record| *record == records[0]),
+        "{records:?}"
+    );
 }
 
 #[test]
@@ -568,6 +607,10 @@ fn the_writers_provider_reviews_while_the_other_is_held_and_the_pull_request_say
             "{body}"
         );
         assert!(!body.contains("Review 2"), "{body}");
+        assert!(
+            crate::intake::marked_by(&body).is_some(),
+            "Mark what the factory posts: {body}"
+        );
     }
 }
 

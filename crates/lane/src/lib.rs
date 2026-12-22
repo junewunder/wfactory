@@ -33,6 +33,7 @@ mod measure;
 mod observe;
 mod old_spelling;
 mod owner;
+mod owner_check;
 mod preview;
 mod pull_request;
 mod red_at_base;
@@ -145,6 +146,7 @@ pub use crate::lander_of::LanderOf;
 pub use crate::measure::Measured;
 pub use crate::observe::OBSERVE_STEP;
 pub use crate::owner::OwnerScope;
+pub use crate::owner_check::{EarlierPass, OwnerCheckRun, OwnerChecks, PassReuse};
 pub use crate::preview::{Fate, PREVIEW_CHANGES_NOTHING, PREVIEW_PANICKED, Preview, preview};
 pub use crate::pull_request::{
     BASE_SYNC_STEP, BaseMoved, CONFLICT_FINDINGS, CONFLICT_ROUNDS, DEFAULT_GH_LIMIT, FIX_HEADING,
@@ -212,9 +214,10 @@ pub use crate::words::{
 pub use crate::work::{
     CLAIM_NOT_LIVE, CheckRunTag, HOLD_RETRY_AFTER, HOLD_TRIES, KEEPERS_DIR, LANDERS_DIR, LANES_DIR,
     Mode, NameGuard, Programs, SESSIONS_DIR, SessionJobTag, StepTag, Tidied, Watched,
-    end_waits_left_open, expected_length, expire_claims_of_gone_holders, expire_lapsed,
-    finishes_waits, hold_keeper, hold_lander, hold_name, hold_session, hold_stack_lander,
-    holder_gone, lander_gone, stops_claiming, tidy, usage_pause, work, work_one, work_tree_of,
+    attempt_of_job, end_waits_left_open, ended_by_its_silence_limit, expected_length,
+    expire_claims_of_gone_holders, expire_lapsed, finishes_waits, hold_keeper, hold_lander,
+    hold_name, hold_session, hold_stack_lander, holder_gone, lander_gone, stops_claiming, tidy,
+    usage_pause, work, work_one, work_tree_of,
 };
 pub use crate::workspace::{PreviousRefusal, Rebase, Workspace};
 pub use cache::{entry_of, state_of};
@@ -474,6 +477,12 @@ impl Stop {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct GaveUp {
+    outcome: Outcome,
+    cause: tracker::Cause,
+}
+
 pub struct Cx<'a> {
     store: &'a mut Store,
     os: &'a dyn Os,
@@ -495,6 +504,8 @@ pub struct Cx<'a> {
     fence: Fence,
     suspended: Option<String>,
     handed_back: Option<crate::journal::HandedBack>,
+    gave_up: Option<GaveUp>,
+    named_cause: Option<String>,
     sessions_used_up: Option<SessionsUsedUp>,
     started_gh: BTreeMap<jobs::JobId, Gh>,
     previewing: bool,
@@ -525,6 +536,8 @@ impl<'a> Cx<'a> {
             fence: Fence::Claim,
             suspended: None,
             handed_back: None,
+            gave_up: None,
+            named_cause: None,
             sessions_used_up: None,
             started_gh: BTreeMap::new(),
             previewing: false,
@@ -563,6 +576,8 @@ impl<'a> Cx<'a> {
             fence: Fence::Candidate(entry.candidate),
             suspended: None,
             handed_back: None,
+            gave_up: None,
+            named_cause: None,
             sessions_used_up: None,
             started_gh: BTreeMap::new(),
             previewing: false,
@@ -591,6 +606,19 @@ impl<'a> Cx<'a> {
 
     pub fn attempt(&self) -> u32 {
         self.attempt
+    }
+
+    pub fn name_cause(&mut self, name: impl Into<String>) {
+        self.named_cause = Some(name.into());
+    }
+
+    fn give_up(&mut self, cause: tracker::Cause, why: String) -> Outcome {
+        let outcome = Outcome::Cant { why };
+        self.gave_up = Some(GaveUp {
+            outcome: outcome.clone(),
+            cause,
+        });
+        outcome
     }
 
     pub fn answers(&self) -> Result<Vec<tracker::Answer>, Stop> {
