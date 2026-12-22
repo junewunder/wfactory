@@ -188,6 +188,7 @@ fn pull_request(
     report: String,
     issue: &Gathered,
     repo: &str,
+    review: ReviewAsk,
 ) -> Result<PullRequest, Stop> {
     Ok(PullRequest {
         title,
@@ -198,7 +199,9 @@ fn pull_request(
             "Address the PR feedback and failing checks. Preserve the separate machine commit.",
             issue,
         ),
-        gate: vec![Check::Run(check()), Check::Run(post_status(repo))],
+        review: Some(review),
+        gate: vec![Check::Run(check())],
+        after_review: vec![Check::Run(post_status(repo))],
         rounds: 3,
         base_moved: wf::BaseMoved::MergesAsChecked,
         conflict_rounds: wf::CONFLICT_ROUNDS,
@@ -338,7 +341,13 @@ fn maintain_with(
             }
             Reviewed::NoVerdict { why } => return Ok(Outcome::HandedBack { why }),
         }
-        let mut pr = pull_request(unit.title.clone(), attempt.body(report), &issue, &at.repo)?;
+        let mut pr = pull_request(
+            unit.title.clone(),
+            attempt.body(report),
+            &issue,
+            &at.repo,
+            reviewer,
+        )?;
         pr.fix.worker = attempt.writer();
         match cx.check(&workspace, &candidate, &[Check::Run(post_status(&at.repo))])? {
             Verdict::Pass(_) => return cx.land_by_pull_request(&workspace, checked, &pr),
@@ -500,14 +509,26 @@ mod tests {
     }
 
     #[test]
-    fn the_factory_merges_reviewed_issues_and_posts_the_gate_on_fixes() -> wf::anyhow::Result<()> {
+    fn the_factory_lands_reviewed_issues_and_posts_the_gate_on_reviewed_fixes()
+    -> wf::anyhow::Result<()> {
         let issue: Gathered = serde_json::from_value(wf::json!({"name":ASSIGNMENT,"bytes":100}))?;
         let at = IssueRef {
             repo: "fork/repo".into(),
             number: 42,
         };
-        let pr = pull_request("change".into(), "report".into(), &issue, &at.repo)?;
         let reviewer = review(&at, &issue);
+        let pr = pull_request(
+            "change".into(),
+            "report".into(),
+            &issue,
+            &at.repo,
+            reviewer.clone(),
+        )?;
+        assert_eq!(
+            pr.review.as_ref(),
+            Some(&reviewer),
+            "Set review, or a fix no reviewer read lands"
+        );
         assert!(reviewer.prompt.contains(&at.key()));
         let initial = ask("issue", &issue);
         assert_eq!(initial.read_first, [issue]);
@@ -545,9 +566,12 @@ mod tests {
             "Post the status the stack lander looks for, or it lands nothing"
         );
         assert_eq!(
-            pr.gate,
-            [Check::Run(check()), Check::Run(post_status(&at.repo))],
-            "Run xtask before reporting success on each repaired head"
+            (pr.gate, pr.after_review),
+            (
+                vec![Check::Run(check())],
+                vec![Check::Run(post_status(&at.repo))]
+            ),
+            "Post success in after_review, not in gate: the stack lander trusts that status, and a fix the reviewer refuses must not get it"
         );
         assert_eq!(pr.fix.may_run, [check()]);
         assert_eq!(initial.may_run, [check()]);

@@ -31,6 +31,8 @@ pub(crate) struct ReviewStep {
     pub commit: String,
 }
 
+pub(crate) const REVIEW_STEP: &str = "review";
+
 impl ReviewStep {
     pub fn as_ask(&self) -> Ask {
         Ask {
@@ -134,7 +136,7 @@ impl Cx<'_> {
         };
         let worker = self.resolve(&step.choice())?;
         let selected = self.selected(step, worker)?;
-        let record: ReviewRecord = self.step("review", &selected, |cx, in_flight| {
+        let record: ReviewRecord = self.step(REVIEW_STEP, &selected, |cx, in_flight| {
             cx.run_review(workspace, &selected.input, worker, in_flight)
         })?;
         self.unless_called_off()?;

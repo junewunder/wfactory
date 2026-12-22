@@ -237,13 +237,57 @@ fn wrote_repaired_and_fixed(factory: &Factory) -> Vec<String> {
         .session(finds())
         .session(SessionPlan::done("hello, world!"))
         .session(passes())
-        .session(SessionPlan::done(fixed));
+        .session(SessionPlan::done(fixed))
+        .session(passes());
     let settled = factory.work();
     assert!(
         matches!(settled.last().unwrap().ended, Ok(Outcome::Landed(_))),
         "{settled:?}"
     );
     factory.asked()
+}
+
+#[test]
+fn a_fix_the_reviewer_refuses_is_neither_posted_as_passed_nor_landed_and_the_next_session_hears_why()
+ {
+    let factory = Factory::new(&[], None);
+    let checks = factory.gh_state.join("checks");
+    std::fs::write(&checks, FAILED).unwrap();
+    let greeting =
+        |spec: &os::JobSpec| std::fs::read_to_string(spec.dir.join(support::GREETING)).unwrap();
+    factory.harness.check_does(GATE, move |spec| {
+        if greeting(spec) != "hello, world" {
+            std::fs::write(&checks, PASSED).unwrap();
+        }
+        vec![exited(0)]
+    });
+    let posted = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let posts = posted.clone();
+    let status = crate::post_status("o/r").command.join(" ");
+    factory.harness.check_does(&status, move |spec| {
+        posts.lock().unwrap().push(greeting(spec));
+        vec![exited(0)]
+    });
+    factory
+        .session(wrote())
+        .session(passes())
+        .session(SessionPlan::done("refused"))
+        .session(finds())
+        .session(SessionPlan::done("corrected"))
+        .session(passes());
+    let settled = factory.work();
+    assert!(
+        matches!(settled.last().unwrap().ended, Ok(Outcome::Landed(_))),
+        "{settled:?}"
+    );
+    assert_eq!(*posted.lock().unwrap(), ["hello, world", "corrected"]);
+    assert_eq!(
+        support::remote_file(&factory.harness, support::GREETING),
+        "corrected"
+    );
+    let starts = support::starts_of(&factory.harness, "claude");
+    let next = support::prompt_of(&starts[4]);
+    assert!(next.contains("say it louder"), "{next}");
 }
 
 #[test]
@@ -331,8 +375,8 @@ fn the_picked_provider_writes_repairs_and_fixes_and_the_other_reviews() {
     let asked = |labels: &[&str], percent| {
         wrote_repaired_and_fixed(&Factory::new(labels, codex_writes(percent)))
     };
-    let codex_wrote = ["codex", "claude", "codex", "claude", "codex"];
-    let claude_wrote = ["claude", "codex", "claude", "codex", "claude"];
+    let codex_wrote = ["codex", "claude", "codex", "claude", "codex", "claude"];
+    let claude_wrote = ["claude", "codex", "claude", "codex", "claude", "codex"];
     assert_eq!(asked(&[], 100), codex_wrote);
     assert_eq!(asked(&[], 0), claude_wrote);
     assert_eq!(asked(&["worker-claude"], 100), claude_wrote);
@@ -342,11 +386,11 @@ fn the_picked_provider_writes_repairs_and_fixes_and_the_other_reviews() {
 #[test]
 fn with_reviews_off_claude_reviews_whoever_wrote() {
     let factory = Factory::new(&[], codex_never_reviews(0));
-    assert_eq!(wrote_repaired_and_fixed(&factory), ["claude"; 5]);
+    assert_eq!(wrote_repaired_and_fixed(&factory), ["claude"; 6]);
     assert!(!factory.body().contains("was held"), "{}", factory.body());
     assert_eq!(
         wrote_repaired_and_fixed(&Factory::new(&[], codex_never_reviews(100))),
-        ["codex", "claude", "codex", "claude", "codex"]
+        ["codex", "claude", "codex", "claude", "codex", "claude"]
     );
 }
 
@@ -360,7 +404,7 @@ fn an_attempt_keeps_the_reviewer_it_began_with_when_reviews_are_turned_off_under
     });
     assert_eq!(
         wrote_repaired_and_fixed(&factory),
-        ["claude", "codex", "claude", "codex", "claude"],
+        ["claude", "codex", "claude", "codex", "claude", "codex"],
         "the lane replays the attempt after its wait, so a reviewer read afresh diverges from the journal"
     );
 }
@@ -386,7 +430,7 @@ fn with_reviews_off_and_no_share_an_issue_waits_for_claude_and_never_moves_to_co
 #[test]
 fn with_no_codex_model_claude_does_every_step_and_no_plan_is_read() {
     let factory = Factory::new(&["worker-codex"], None);
-    assert_eq!(wrote_repaired_and_fixed(&factory), ["claude"; 5]);
+    assert_eq!(wrote_repaired_and_fixed(&factory), ["claude"; 6]);
     assert_eq!(factory.body().matches("Review").count(), 0);
     let observed: i64 = factory
         .harness
