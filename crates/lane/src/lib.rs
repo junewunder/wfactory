@@ -10,6 +10,7 @@ mod build;
 mod cache_entry;
 mod check;
 mod claude;
+mod claude_calls;
 mod clock;
 mod codex;
 mod command;

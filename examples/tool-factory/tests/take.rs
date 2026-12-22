@@ -179,6 +179,7 @@ fn mcp_with(dir: &Path, vars: &[(&str, &str)]) -> Mcp {
         .env_remove("T3CODE_THREAD_ID")
         .env_remove("CLAUDE_CODE_SESSION_ID")
         .env_remove("T3CODE_HOME")
+        .env("CLAUDE_CONFIG_DIR", dir.join("no-claude"))
         .env_remove(HOLDS_TAKES.0)
         .envs(vars.iter().copied())
         .stdin(Stdio::piped())
@@ -1015,6 +1016,167 @@ fn a_t3_thread_with_no_store_to_read_leaves_a_warning_and_its_unit_lands() {
     let tools = factory.factory(&["--json", "report", "tools"]);
     let tools: Value = serde_json::from_slice(&tools.stdout).unwrap();
     assert_eq!(tools["kinds"], json!([]), "{tools}");
+}
+
+fn claude_transcript(config: &Path, checkout: &Path, calls: &[(&str, Value, jiff::Timestamp)]) {
+    let mut worker = wf::ClaudeCode::new("a-model");
+    worker.projects_dir = Some(config.join("projects"));
+    let path = worker
+        .transcript(SESSION, &checkout.join("src/deep"))
+        .unwrap();
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    let lines: Vec<String> = calls
+        .iter()
+        .map(|(tool, input, at)| {
+            json!({
+                "type": "assistant",
+                "isSidechain": false,
+                "sessionId": SESSION,
+                "timestamp": at.strftime("%Y-%m-%dT%H:%M:%S%.3fZ").to_string(),
+                "message": {"content": [{"type": "tool_use", "name": tool, "input": input}]}
+            })
+            .to_string()
+        })
+        .collect();
+    std::fs::write(path, format!("{}\n", lines.join("\n"))).unwrap();
+}
+
+fn take_and_land_notes(
+    factory: &Factory,
+    vars: &[(&str, &str)],
+    checkout: &Path,
+    record: impl FnOnce(jiff::Timestamp, jiff::Timestamp),
+) -> i64 {
+    let id = factory.add_notes();
+    let mut mcp = mcp_with(checkout, vars);
+    let before_take = wall_clock();
+    let asked = mcp.answered("take", json!({"unit": id, "wait_seconds": 60}));
+    record(before_take, wall_clock());
+    commit_notes(&work_tree_asked(&asked), "done\n");
+    let ended = mcp.answered(
+        "submit",
+        json!({"outcome": "done", "report": "wrote done", "wait_seconds": 120}),
+    );
+    assert!(ended.contains("landed"), "{ended}");
+    drop(mcp);
+    assert_eq!(factory.unit(id)["state"], "done");
+    id
+}
+
+fn logged(factory: &Factory, sql: &str) -> Value {
+    let logged = factory.factory(&["log", "--json", "--sql", sql]);
+    assert!(logged.status.success(), "{logged:?}");
+    serde_json::from_slice(&logged.stdout).unwrap()
+}
+
+#[test]
+fn a_claude_code_sessions_calls_while_it_held_the_unit_count_in_the_report_under_the_units_kind() {
+    let factory = Factory::new();
+    let checkout = factory.session_checkout("session");
+    let config = factory.root.parent().unwrap().join("claude");
+    take_and_land_notes(
+        &factory,
+        &[
+            ("CLAUDE_CODE_SESSION_ID", SESSION),
+            ("CLAUDE_CONFIG_DIR", config.to_str().unwrap()),
+        ],
+        &checkout,
+        |before_take, after_take| {
+            claude_transcript(
+                &config,
+                &checkout,
+                &[
+                    ("Bash", json!({"command": "git log"}), before_take),
+                    ("mcp__wf__take", json!({}), before_take),
+                    ("Bash", json!({"command": "cat notes.txt"}), after_take),
+                    ("Edit", json!({"file_path": "notes.txt"}), after_take),
+                    ("mcp__wf__submit", json!({"outcome": "done"}), after_take),
+                ],
+            );
+        },
+    );
+
+    let report = factory.factory(&["--json", "report", "tools"]);
+    assert!(report.status.success(), "{report:?}");
+    let report: Value = serde_json::from_slice(&report.stdout).unwrap();
+    let kinds = report["kinds"].as_array().unwrap();
+    assert_eq!(kinds.len(), 1, "{report}");
+    assert_eq!(kinds[0]["kind"], "notes", "{report}");
+    assert_eq!(kinds[0]["sessions"], 1, "{report}");
+    assert_eq!(kinds[0]["calls"], 3, "{report}");
+    assert_eq!(
+        logged(
+            &factory,
+            "SELECT json_extract(fields, '$.tool') AS tool, json_extract(fields, '$.session') AS session FROM event WHERE name = 'session.tool' ORDER BY json_extract(fields, '$.n')",
+        ),
+        json!([
+            {"tool": "Bash", "session": SESSION},
+            {"tool": "Edit", "session": SESSION},
+            {"tool": "mcp__wf__submit", "session": SESSION},
+        ])
+    );
+}
+
+#[test]
+fn a_claude_code_session_with_no_transcript_leaves_a_warning_and_its_unit_lands() {
+    let factory = Factory::new();
+    let checkout = factory.session_checkout("session");
+    let config = factory.root.parent().unwrap().join("claude");
+    std::fs::create_dir_all(config.join("projects")).unwrap();
+    let id = take_and_land_notes(
+        &factory,
+        &[
+            ("CLAUDE_CODE_SESSION_ID", SESSION),
+            ("CLAUDE_CONFIG_DIR", config.to_str().unwrap()),
+        ],
+        &checkout,
+        |_, _| {},
+    );
+    let warned = logged(
+        &factory,
+        "SELECT json_extract(fields, '$.unit') AS unit, json_extract(fields, '$.session') AS session, json_extract(fields, '$.why') AS why FROM event WHERE name = 'session.calls_not_copied'",
+    );
+    let warned = warned.as_array().unwrap();
+    assert_eq!(warned.len(), 1, "{warned:?}");
+    assert_eq!(warned[0]["unit"], id);
+    assert_eq!(warned[0]["session"], SESSION);
+    let why = warned[0]["why"].as_str().unwrap();
+    assert!(
+        why.contains(&format!("has the transcript {SESSION}.jsonl")),
+        "{why}"
+    );
+}
+
+#[test]
+fn a_t3_thread_with_a_claude_code_session_id_too_has_its_calls_read_from_t3s_store() {
+    let factory = Factory::new();
+    let checkout = factory.session_checkout("thread");
+    let home = factory.root.parent().unwrap().join("home");
+    take_and_land_notes(
+        &factory,
+        &[
+            ("T3CODE_THREAD_ID", THREAD),
+            ("T3CODE_HOME", home.to_str().unwrap()),
+            ("CLAUDE_CODE_SESSION_ID", SESSION),
+            ("CLAUDE_CONFIG_DIR", home.to_str().unwrap()),
+        ],
+        &checkout,
+        |before_take, after_take| {
+            t3_store_recording(&home, before_take, after_take);
+            claude_transcript(
+                &home,
+                &checkout,
+                &[("mcp__wf__submit", json!({}), after_take)],
+            );
+        },
+    );
+    assert_eq!(
+        logged(
+            &factory,
+            "SELECT COUNT(*) AS calls, COUNT(json_extract(fields, '$.thread')) AS from_the_thread FROM event WHERE name = 'session.tool'",
+        ),
+        json!([{"calls": 4, "from_the_thread": 4}])
+    );
 }
 
 #[test]

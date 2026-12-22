@@ -1289,6 +1289,7 @@ impl Harness {
                 session: Some(String::from("claude-test")),
                 thread: Some(String::from("test")),
                 t3_home: None,
+                claude_projects: None,
             },
             handover: Arc::new(lane::Handover::new()),
         }
