@@ -1,14 +1,15 @@
 use std::collections::BTreeMap;
 use std::io::ErrorKind;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use anyhow::{Context, ensure};
 use jiff::SignedDuration;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
 use crate::materialize::CASES_DIR;
 use crate::named_results::NamedResults;
 use crate::split::{Split, Use};
+use crate::test_paths::TestPaths;
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -20,17 +21,69 @@ pub(crate) struct Manifest {
     pub(crate) base: String,
     pub(crate) landed: String,
     pub(crate) split: Split,
+    pub(crate) test_paths: Option<TestPaths>,
     pub(crate) sealed_check: Option<SealedCheck>,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct SealedCheck {
     pub(crate) command: Vec<String>,
+    #[serde(serialize_with = "jiff::fmt::serde::duration::friendly::compact::required")]
     pub(crate) time_limit: SignedDuration,
     pub(crate) files: Vec<String>,
     pub(crate) revision: Option<String>,
     pub(crate) results: Option<NamedResults>,
+}
+
+#[derive(Serialize)]
+struct Sealing<'a> {
+    sealed_check: &'a SealedCheck,
+}
+
+pub(crate) struct Written {
+    path: PathBuf,
+    text: String,
+}
+
+impl Written {
+    pub(crate) fn add_sealed_check(&self, check: &SealedCheck) -> anyhow::Result<()> {
+        let path = self.path.display();
+        let table = toml::to_string_pretty(&Sealing {
+            sealed_check: check,
+        })
+        .context("cannot write the sealed check as TOML")?;
+        let gap = match self.text.ends_with('\n') {
+            true => "\n",
+            false => "\n\n",
+        };
+        let sealed = format!("{}{gap}{table}", self.text);
+        toml::from_str::<Manifest>(&sealed).with_context(|| {
+            format!("{path} would not describe a case with the sealed check at its end")
+        })?;
+        let now = std::fs::read_to_string(&self.path)
+            .with_context(|| format!("cannot read {path} again"))?;
+        ensure!(
+            now == self.text,
+            "{path} changed while the check ran, so it is left as it is: seal the case again"
+        );
+        let directory = self
+            .path
+            .parent()
+            .with_context(|| format!("{path} is in no directory"))?;
+        let cannot = || format!("cannot write {path}");
+        let permissions = std::fs::metadata(&self.path)
+            .with_context(cannot)?
+            .permissions();
+        let partial = tempfile::NamedTempFile::new_in(directory).with_context(cannot)?;
+        std::fs::write(partial.path(), sealed).with_context(cannot)?;
+        partial
+            .as_file()
+            .set_permissions(permissions)
+            .with_context(cannot)?;
+        partial.persist(&self.path).with_context(cannot)?;
+        Ok(())
+    }
 }
 
 impl Manifest {
@@ -75,6 +128,10 @@ impl Manifest {
     }
 
     fn read(root: &Path, id: &str) -> anyhow::Result<Manifest> {
+        Manifest::as_written(root, id).map(|(manifest, _)| manifest)
+    }
+
+    pub(crate) fn as_written(root: &Path, id: &str) -> anyhow::Result<(Manifest, Written)> {
         ensure!(
             is_case_id(id),
             "{id:?} is not a case id: use lowercase letters, digits and dashes, starting with a letter or digit"
@@ -90,7 +147,7 @@ impl Manifest {
             manifest.title,
             manifest.goal
         );
-        Ok(manifest)
+        Ok((manifest, Written { path, text }))
     }
 
     pub(crate) fn refuse_short_revisions(&self) -> anyhow::Result<()> {
