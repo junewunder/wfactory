@@ -253,7 +253,7 @@ impl Up {
 
 impl Settings {
     fn grants_needed(&self, open: &Run) -> Vec<Grantable> {
-        needed_to_change(open, self.until, &self.only, &self.kinds)
+        needed_to_change(open, self.until, &self.only, &self.kinds, self.lanes)
     }
 }
 

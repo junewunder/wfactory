@@ -142,7 +142,7 @@ pub enum FactoryCommand {
     },
     #[command(
         about = "Owner: let whoever acts for you with --by do, in one run, what is otherwise yours alone, or list the grants",
-        after_help = "Without a grant, --by with any name but owner may not drop a unit (drop), move the open run's stop time later or clear it (later-stop), or change its --only or --kind (wider-run). A grant holds until its run ends, and the next run starts with none. The owner.acted event of a command that used one names it. Refused under --by."
+        after_help = "Without a grant, --by with any name but owner may not drop a unit (drop), move the open run's stop time later or clear it (later-stop), or change its --only or --kind or add lanes past the ones its --kind named (wider-run). A grant holds until its run ends, and the next run starts with none. The owner.acted event of a command that used one names it. Refused under --by."
     )]
     Grant(GrantArgs),
     #[command(

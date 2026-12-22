@@ -154,6 +154,47 @@ fn an_up_for_the_owner_needs_a_grant_only_for_a_later_stop_or_other_work() {
 }
 
 #[test]
+fn lanes_past_the_ones_the_owner_gave_a_kind_need_the_wider_run_grant() {
+    let lanes = |lanes| Up {
+        lanes: Some(lanes),
+        ..Up::default()
+    };
+    for (named, opened, asked, refused) in [
+        (1, 1, 2, true),
+        (2, 1, 3, true),
+        (1, 2, 3, true),
+        (2, 1, 2, false),
+        (2, 2, 1, false),
+        (1, 3, 2, false),
+        (1, 2, 2, false),
+        (0, 1, 2, false),
+    ] {
+        let case = format!("{named} named, {opened} open, {asked} asked");
+        let (_dir, mut store) = store();
+        let mut runs = Runs::new(&mut store);
+        let by_kind = Up {
+            kinds: Some(vec![String::from("review"); named]),
+            ..lanes(opened)
+        };
+        let before = runs.up(&by_kind, at(0)).unwrap().run;
+        if refused {
+            let mut runs = Runs::new(&mut store).acting(&overseer());
+            let error = runs.up(&lanes(asked), at(10)).unwrap_err();
+            assert_eq!(missing(error), [Grantable::WiderRun], "{case}");
+            let mut runs = Runs::new(&mut store);
+            assert_eq!(runs.get(before.id).unwrap(), before, "{case}");
+            runs.grant(before.id, Grantable::WiderRun, "the owner agrees", at(5))
+                .unwrap();
+        }
+        let mut runs = Runs::new(&mut store).acting(&overseer());
+        let after = runs
+            .up(&lanes(asked), at(10))
+            .unwrap_or_else(|error| panic!("{case}: {error}"));
+        assert_eq!(after.run.lanes, asked, "{case}");
+    }
+}
+
+#[test]
 fn a_run_with_no_stop_time_may_be_given_one_without_a_grant() {
     let (_dir, mut store) = store();
     let up = Up {
