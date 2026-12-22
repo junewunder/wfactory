@@ -5,5 +5,6 @@ pub const ISSUE_KIND: &str = "issue";
 pub const GITHUB_LABEL: &str = "github";
 pub const LANE_SEARCH: &str = "label:lane";
 pub const REPO_VAR: &str = "TWO_TRACKERS_REPO";
+pub const POLL_MS_VAR: &str = "TWO_TRACKERS_POLL_MS";
 pub const GH_VAR: &str = "TWO_TRACKERS_GH";
 pub const WORK_VAR: &str = "TWO_TRACKERS_WORK";

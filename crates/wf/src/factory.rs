@@ -68,6 +68,7 @@ pub struct Factory {
     env: Vec<(String, String)>,
     prepare: Option<Prepare>,
     memory_reserve: u64,
+    poll: SignedDuration,
     commands: Vec<OwnCommand>,
     scheduled: Vec<Scheduled>,
     probes: Vec<tracker::Probe>,
@@ -111,6 +112,7 @@ impl Factory {
             env: Vec::new(),
             prepare: None,
             memory_reserve: jobs::DEFAULT_MEMORY_RESERVE,
+            poll: lane::DEFAULT_POLL,
             commands: Vec::new(),
             scheduled: Vec::new(),
             probes: Vec::new(),
@@ -379,6 +381,11 @@ impl Factory {
 
     pub fn memory_reserve(mut self, bytes: u64) -> Factory {
         self.memory_reserve = bytes;
+        self
+    }
+
+    pub fn looks_at_jobs_every(mut self, poll: SignedDuration) -> Factory {
+        self.poll = poll;
         self
     }
 
@@ -1280,6 +1287,7 @@ impl Factory {
             max_refusals: self.max_refusals,
             queue_cap: self.queue_cap,
             memory_reserve: self.memory_reserve,
+            poll: self.poll,
             machine_file: Some(jobs::machine_file()),
             usage_file: lane::usage_file(),
             pause_below: self.pause_below,
