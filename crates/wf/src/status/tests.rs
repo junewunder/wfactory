@@ -2288,7 +2288,7 @@ fn status_says_until_when_the_lanes_wait_out_an_outage_and_calls_a_long_one_a_fa
     assert!(
         said.starts_with("GitHub could not be reached or answered with a server error at ")
             && said.contains("(HTTP 502: Bad Gateway)")
-            && said.contains("takes work until ")
+            && said.contains("no lander of wf's own queue lands until ")
             && said.contains("2 failures in a row"),
         "{text}"
     );

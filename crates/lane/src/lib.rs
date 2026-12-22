@@ -117,7 +117,8 @@ pub use crate::gather::{
 pub use crate::git::ToolError;
 pub use crate::github::{
     Backoff, FIRST_WAIT, GITHUB_FILE, GITHUB_FILE_ENV, GithubCalls, LONGEST_WAIT, PATIENCE,
-    Refused, github_file, read_github, refused_for_rate_limit, share_github_file,
+    REFUSALS_FORGOTTEN_AFTER, Refused, github_file, read_github, refused_for_rate_limit,
+    share_github_file,
 };
 pub use crate::hand_off::HandedOff;
 pub use crate::issue_queue::{

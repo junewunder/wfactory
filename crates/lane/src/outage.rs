@@ -33,6 +33,7 @@ const SERVER_ERROR: &str = "internal server error";
 const REMOTE_REJECTED: &str = "[remote rejected]";
 const REMOTES_WORDS: &str = "remote:";
 const ASKS_A_REMOTE: [&str; 5] = ["push", "fetch", "ls-remote", "pull", "clone"];
+const ONLY_READS_THE_CONFIG: &str = "--get-url";
 
 fn answers_with_a_server_error(line: &str) -> bool {
     line.contains(SERVER_ERROR)
@@ -69,16 +70,22 @@ pub fn unanswered_in(said: &str) -> Option<String> {
         .map(str::to_owned)
 }
 
-pub(crate) fn asks_a_remote(git_args: &str) -> bool {
-    let mut words = git_args.split(' ');
+pub(crate) fn verb_of(args: &str) -> &str {
+    let mut words = args.split(' ');
     while let Some(word) = words.next() {
-        if word == "-c" {
-            words.next();
-            continue;
+        if word != "-c" {
+            return word;
         }
-        return ASKS_A_REMOTE.contains(&word);
+        words.next();
     }
-    false
+    ""
+}
+
+pub(crate) fn asks_a_remote(git_args: &str) -> bool {
+    ASKS_A_REMOTE.contains(&verb_of(git_args))
+        && !git_args
+            .split(' ')
+            .any(|word| word == ONLY_READS_THE_CONFIG)
 }
 
 pub fn outage_file(github_file: &Path) -> PathBuf {
@@ -93,11 +100,11 @@ fn backoff(setup: &Setup<'_>) -> Backoff {
     }
 }
 
-pub(crate) fn began(setup: &mut Setup<'_>, said: &str) {
+pub(crate) fn began(setup: &mut Setup<'_>, said: &str, attempt_began: Timestamp) {
     let now = setup.clock.now();
     let backoff = backoff(setup);
     let waits = backoff.change(&mut setup.watched.outage, |calls| {
-        calls.refused(&backoff, said, now, || None)
+        calls.refused_what_began(attempt_began, &backoff, said, now, || None)
     });
     if let Some(Refused {
         until, refusals, ..
@@ -114,9 +121,9 @@ pub(crate) fn began(setup: &mut Setup<'_>, said: &str) {
     }
 }
 
-pub(crate) fn began_if_unanswered(setup: &mut Setup<'_>, error: &Error) {
+pub(crate) fn began_if_unanswered(setup: &mut Setup<'_>, error: &Error, attempt_began: Timestamp) {
     if let Some(said) = error.unanswered() {
-        began(setup, &said);
+        began(setup, &said, attempt_began);
     }
 }
 
@@ -185,5 +192,6 @@ mod tests {
         assert!(asks_a_remote("-c user.name=wf fetch -q"));
         assert!(!asks_a_remote("-c user.name=wf commit -m push"));
         assert!(!asks_a_remote("worktree add fetch"));
+        assert!(!asks_a_remote("ls-remote --get-url origin"));
     }
 }

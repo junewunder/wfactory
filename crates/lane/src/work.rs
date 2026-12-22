@@ -1009,7 +1009,8 @@ fn take_next(
                 error = why,
                 "lane.take_failed"
             );
-            crate::outage::began(setup, &said);
+            let now = setup.clock.now();
+            crate::outage::began(setup, &said, now);
             return Ok((Err(Wait::Empty), None));
         }
         Err(TakeFailed::Tracker(error)) => {

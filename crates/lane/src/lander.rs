@@ -380,11 +380,15 @@ fn land_batch(
                 continue;
             }
         };
+        let began = setup.clock.now();
         let landings = lander(
             &mut Desk { setup, lander: of },
             std::slice::from_ref(&entry),
         );
         for landing in landings.into_iter().take(1) {
+            if let Err(Stop::Broken(error)) = &landing {
+                crate::outage::began_if_unanswered(setup, error, began);
+            }
             let ended = settle(
                 setup,
                 entry.unit.id,
@@ -430,9 +434,6 @@ fn settle_after_stopping(
     ended: Landing,
     stopped: Result<(), String>,
 ) -> LanderSettled {
-    if let Err(Stop::Broken(error)) = &ended {
-        crate::outage::began_if_unanswered(setup, error);
-    }
     let now = setup.clock.now();
     let unserved = match &ended {
         Ok(Ok(_) | Err(Refusal::BranchBroken { .. }))

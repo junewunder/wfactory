@@ -4,9 +4,13 @@ mod support;
 
 use std::io::{Read, Write};
 use std::net::TcpListener;
+use std::sync::{Arc, OnceLock};
+use std::time::Duration;
 
 use jiff::SignedDuration;
-use lane::{Clock, Cx, Gh, Issue, Issues, LaneKind, Mode, Outcome, Programs, Stop, Took};
+use lane::{
+    Clock, Cx, Gh, Issue, Issues, LaneKind, Mode, Outcome, Programs, Stop, Took, VirtualClock,
+};
 use machines::unit::State;
 use support::Harness;
 use support::fake_gh::FakeGh;
@@ -90,10 +94,20 @@ fn works(cx: &mut Cx<'_>, _unit: &Unit) -> Result<Outcome, Stop> {
 }
 
 fn lane_works_once(harness: &Harness, gh: &Gh, holder: &str) -> Vec<lane::Settled> {
+    lane_works_once_within(harness, gh, holder, lane::DEFAULT_GIT_LIMIT)
+}
+
+fn lane_works_once_within(
+    harness: &Harness,
+    gh: &Gh,
+    holder: &str,
+    git_limit: Duration,
+) -> Vec<lane::Settled> {
     let mut store = harness.store();
     let mut setup = harness.setup(&mut store, &harness.worker);
     setup.settings.holder = holder.to_owned();
     setup.settings.gh = gh.clone();
+    setup.settings.git_limit = git_limit;
     setup.kind = Some(listed_issues(gh));
     lane::work(&mut setup, &Programs::new().with(KIND, works), Mode::Once).unwrap()
 }
@@ -164,6 +178,60 @@ fn an_attempt_that_cannot_make_its_pull_request_ends_as_network_and_does_not_cou
     assert_eq!((unit.attempt, counted(&harness, unit)), (2, 0));
 }
 
+static SLOW_WORK: OnceLock<Arc<VirtualClock>> = OnceLock::new();
+const SLOW: SignedDuration = SignedDuration::from_mins(15);
+
+fn works_long_then_opens_a_pull_request(cx: &mut Cx<'_>, _unit: &Unit) -> Result<Outcome, Stop> {
+    let workspace = cx.workspace()?;
+    SLOW_WORK.get().unwrap().advance(SLOW);
+    cx.gh()
+        .run(&workspace.path, &["pr", "create"])
+        .map_err(lane::Error::from)?;
+    Ok(Outcome::Finished {
+        note: String::from("opened"),
+    })
+}
+
+#[test]
+fn the_wait_doubles_even_when_each_attempt_outlasts_the_time_a_refusal_is_remembered() {
+    assert!(SLOW > lane::REFUSALS_FORGOTTEN_AFTER);
+    let harness = Harness::new();
+    let fake = github(&harness, 0);
+    let gh = gh_that_creates_no_pull_request(&harness, &fake);
+    assert!(SLOW_WORK.set(harness.clock.clone()).is_ok());
+    Tracker::new(&mut harness.store())
+        .add("slow", "", "slow", harness.clock.now())
+        .unwrap();
+    let file = lane::outage_file(gh.backoff.file.as_ref().unwrap());
+    let mut waits = Vec::new();
+    let mut first_failed = None;
+    for _ in 0..5 {
+        let mut store = harness.store();
+        let mut setup = harness.setup(&mut store, &harness.worker);
+        setup.settings.gh = gh.clone();
+        let programs = Programs::new().with("slow", works_long_then_opens_a_pull_request);
+        let settled = lane::work(&mut setup, &programs, Mode::Once).unwrap();
+        assert!(
+            matches!(&settled[0].ended, Err(Stop::Broken(error)) if error.unanswered().is_some()),
+            "{settled:?}"
+        );
+        let last = lane::read_github(&file).last.unwrap();
+        first_failed.get_or_insert(last.at);
+        assert_eq!(last.first_at, first_failed);
+        waits.push(last.until.duration_since(last.at).as_mins());
+    }
+    assert_eq!(waits, [1, 2, 4, 8, 8]);
+    let unit = &units(&harness)[0];
+    assert_eq!((unit.state, counted(&harness, unit)), (State::Queued, 0));
+}
+
+fn a_server_that_never_answers() -> String {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let at = listener.local_addr().unwrap();
+    std::thread::spawn(move || listener.incoming().collect::<Vec<_>>());
+    format!("http://{at}/o/r.git")
+}
+
 fn a_server_that_is_down() -> String {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let at = listener.local_addr().unwrap();
@@ -189,9 +257,14 @@ fn nothing_listens() -> String {
 
 #[test]
 fn a_push_of_the_claim_that_reaches_no_working_server_ends_as_network_and_does_not_count() {
-    for (url, says) in [
-        (a_server_that_is_down(), "503"),
-        (nothing_listens(), "connect to"),
+    for (url, says, git_limit) in [
+        (a_server_that_is_down(), "503", lane::DEFAULT_GIT_LIMIT),
+        (nothing_listens(), "connect to", lane::DEFAULT_GIT_LIMIT),
+        (
+            a_server_that_never_answers(),
+            "gave no answer within",
+            Duration::from_secs(4),
+        ),
     ] {
         let harness = Harness::new();
         let fake = github(&harness, 1);
@@ -200,8 +273,8 @@ fn a_push_of_the_claim_that_reaches_no_working_server_ends_as_network_and_does_n
             &harness.root,
             &["remote", "set-url", "--push", "origin", &url],
         );
-        lane_works_once(&harness, &gh, "lane-1");
-        let settled = lane_works_once(&harness, &gh, "lane-1");
+        lane_works_once_within(&harness, &gh, "lane-1", git_limit);
+        let settled = lane_works_once_within(&harness, &gh, "lane-1", git_limit);
         let Err(Stop::Broken(error)) = &settled[0].ended else {
             panic!("{settled:?}");
         };

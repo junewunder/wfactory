@@ -91,7 +91,11 @@ impl GithubCalls {
     }
 
     pub fn unanswered_refusal(&self, now: Timestamp) -> Option<&Refused> {
-        let refused = self.recent_refusal(now)?;
+        self.refusal_unanswered_when(now, now)
+    }
+
+    fn refusal_unanswered_when(&self, began: Timestamp, now: Timestamp) -> Option<&Refused> {
+        let refused = self.recent_refusal(began)?;
         let ahead = refused.at > now.saturating_add(REFUSAL_AHEAD).unwrap_or(now);
         (self.state == State::BackingOff && !ahead).then_some(refused)
     }
@@ -129,11 +133,22 @@ impl GithubCalls {
         now: Timestamp,
         resets_at: impl FnOnce() -> Option<Timestamp>,
     ) -> Result<Refused, Illegal> {
+        self.refused_what_began(now, backoff, why, now, resets_at)
+    }
+
+    pub(crate) fn refused_what_began(
+        &mut self,
+        began: Timestamp,
+        backoff: &Backoff,
+        why: &str,
+        now: Timestamp,
+        resets_at: impl FnOnce() -> Option<Timestamp>,
+    ) -> Result<Refused, Illegal> {
         if let Some(already) = self.backing_off(now) {
             return Ok(already.clone());
         }
         let refusals = self
-            .recent_refusal(now)
+            .recent_refusal(began)
             .map_or(0, |last| last.refusals)
             .saturating_add(1);
         let wait = backoff
@@ -146,7 +161,7 @@ impl GithubCalls {
             .map_or(waited_out, |reset| reset.max(waited_out))
             .min(after(LONGEST_RESET));
         let first_at = self
-            .unanswered_refusal(now)
+            .refusal_unanswered_when(began, now)
             .map_or(now, |last| last.first_at.unwrap_or(last.at));
         let refused = Refused {
             first_at: Some(first_at),

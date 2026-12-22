@@ -394,7 +394,7 @@ GitHub refused calls with most of the hourly budget left. Each refusal ended an 
 
 ### An outage of GitHub stops claims, not calls
 
-GitHub can answer listings while it fails every push, so a lane that took the next unit at once spent the whole queue in seconds. A call that works therefore does not end the wait: only an attempt that began after it and got through does. The calls themselves go on, since work in flight may need only the part that still answers. A push the remote refuses in its own words still counts, because a hook or a branch rule does not pass by itself, and a hook may print any words, so only the reason git gives for the refusal is read.
+GitHub can answer listings while it fails every push, so a lane that waited for nothing spent the whole queue. Only an attempt that began after the wait and got through ends it. Work in flight goes on, since it may need only what still answers. An attempt can outlast a wait, so a failure is the next in a row by when its attempt began. Ten minutes in which none begins forget the outage, or an idle factory would report one for good. A call past its time limit counts, because a dropped connection looks like a slow one. A hook may print any words, so only git's own reason for a refused push is read.
 
 ### A provider that cannot serve pauses its lanes
 

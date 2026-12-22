@@ -484,6 +484,42 @@ fn a_gather_github_leaves_unanswered_is_neither_journaled_as_a_failure_nor_count
     }
 }
 
+fn gather_from_a_silent_github(cx: &mut Cx<'_>, unit: &Unit) -> Result<Outcome, Stop> {
+    let workspace = cx.workspace()?;
+    let gh = Gh {
+        limit: Duration::from_millis(200),
+        ..gh_in(Path::new(&unit.body), Duration::ZERO)
+    };
+    cx.gather(&workspace, "pr", |tree| gh.run(&tree.path, &VIEW))?;
+    Ok(Outcome::Finished {
+        note: String::from("gathered"),
+    })
+}
+
+#[test]
+fn a_gather_whose_gh_call_hangs_is_not_counted() {
+    let harness = Harness::new();
+    let github = FakeGithub::new(harness.dir.path());
+    os::write_program(github.dir.join("gh"), "#!/bin/sh\nexec sleep 60\n").unwrap();
+    let id = add(&harness, &github);
+    let claim = harness.claim_next("lane");
+    let mut store = harness.store();
+    let mut setup = harness.setup(&mut store, &harness.worker);
+    setup.settings.max_attempts = 1;
+    let settled = lane::run(&mut setup, gather_from_a_silent_github, &claim);
+    assert!(
+        matches!(&settled.ended, Err(Stop::Broken(error)) if error.unanswered().is_some()),
+        "{settled:?}"
+    );
+    assert_eq!(harness.unit(&claim).state, State::Queued);
+    let (_, transitions) = Tracker::new(&mut store).show(id).unwrap();
+    assert_eq!(transitions.last().unwrap().cause, tracker::Cause::Network);
+    assert_eq!(
+        tracker::counted_attempts(store.sql().unwrap(), id, 1).unwrap(),
+        0
+    );
+}
+
 #[test]
 fn a_refused_gather_is_neither_journaled_as_a_failure_nor_counted() {
     let harness = Harness::new();

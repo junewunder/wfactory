@@ -1804,7 +1804,7 @@ impl Cx<'_> {
                     let log = match read {
                         Ok(log) => log,
                         Err(error)
-                            if error.is_githubs_rate_limit()
+                            if error.says_nothing_about_the_work()
                                 || matches!(error, Error::SignedInUnknown { .. }) =>
                         {
                             return Err(error);
@@ -1827,7 +1827,7 @@ impl Cx<'_> {
                 let inline = match comments_on_lines(gh, dir, opened.number, head) {
                     Ok(inline) => inline,
                     Err(error)
-                        if error.is_githubs_rate_limit()
+                        if error.says_nothing_about_the_work()
                             || matches!(error, Error::SignedInUnknown { .. }) =>
                     {
                         return Err(error.into());

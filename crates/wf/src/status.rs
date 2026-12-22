@@ -428,7 +428,7 @@ impl GithubLine {
 
     fn outage(&self) -> String {
         format!(
-            "GitHub could not be reached or answered with a server error at {} ({}): no lane or lander on this machine takes work until {}, and the attempts it ended do not count ({})\n",
+            "GitHub could not be reached or answered with a server error at {} ({}): no lane on this machine takes work and no lander of wf's own queue lands until {}, and the attempts it ended do not count ({})\n",
             clock_time(self.refused_at),
             self.why,
             clock_time(self.until),

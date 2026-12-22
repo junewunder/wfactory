@@ -2494,7 +2494,13 @@ fn a_factory_merged_pull_request_no_check_reported_on_says_so_beside_its_wait() 
 
 #[test]
 fn a_refused_log_or_inline_comment_read_releases_the_attempt_before_a_fix_session() {
-    for read in ["log", "inline"] {
+    let outage = "HTTP 502: Bad Gateway (https://api.github.com/repos/o/r)";
+    for (read, said) in [
+        ("log", RATE_LIMITED),
+        ("inline", RATE_LIMITED),
+        ("log", outage),
+        ("inline", outage),
+    ] {
         let harness = Harness::new();
         let mut gh = FakeGh::new(&harness);
         gh.patience = Duration::ZERO;
@@ -2510,7 +2516,7 @@ fn a_refused_log_or_inline_comment_read_releases_the_attempt_before_a_fix_sessio
                 serde_json::json!([{"author":{"login":"reviewer"},"body":"add notes","state":"CHANGES_REQUESTED","commit":{"oid":gh.head()}}]).to_string(),
             ).unwrap();
         }
-        std::fs::write(gh.state.join(format!("refuse-{read}")), RATE_LIMITED).unwrap();
+        std::fs::write(gh.state.join(format!("refuse-{read}")), said).unwrap();
         harness.plan(SessionPlan::writes("notes.txt", "fixed"));
         harness.clock.advance(EVERY);
         let settled = lane.work(Mode::Once);
@@ -2520,14 +2526,17 @@ fn a_refused_log_or_inline_comment_read_releases_the_attempt_before_a_fix_sessio
             "do not spend a fix round without the {read}: {settled:?}"
         );
         assert!(
-            matches!(&settled[0].ended, Err(Stop::Broken(error)) if error.is_githubs_rate_limit()),
+            matches!(&settled[0].ended, Err(Stop::Broken(error)) if error.is_githubs_rate_limit() == (said == RATE_LIMITED) && error.says_nothing_about_the_work()),
             "{settled:?}"
         );
         assert_eq!(
             tracker::counted_attempts(harness.store().sql().unwrap(), id, 1).unwrap(),
             0
         );
-        assert_eq!(gh.called("api rate_limit"), 1);
+        assert_eq!(
+            gh.called("api rate_limit"),
+            usize::from(said == RATE_LIMITED)
+        );
     }
 }
 
