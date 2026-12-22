@@ -352,7 +352,7 @@ fn low_disk(since: Timestamp) -> Fault {
     Fault {
         key: "low_disk".into(),
         since,
-        reason: "Free space is below the disk warning floor.".into(),
+        reason: "Free space is below the disk warning floor. status --disk measures what the factory keeps.".into(),
     }
 }
 

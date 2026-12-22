@@ -100,6 +100,11 @@ fn a_parent_in_another_repo_is_not_the_issue_with_its_number_here() {
     assert_eq!(numbers(&goals), [(3, vec![9]), (3, vec![3])]);
     let far = &goals.goals[0];
     assert_eq!((far.title.as_deref(), &far.reason), (Some("Far"), &None));
+    assert_eq!(
+        far.view, None,
+        "Views are kept by number for this repo only"
+    );
+    assert_eq!(goals.goals[1].view.as_deref(), Some("not_seen"));
     let human = goals.human();
     assert!(
         human.contains(&format!("Far ({})", url("o/other", 3))) && human.contains("Near (#3)"),
@@ -163,4 +168,26 @@ fn an_answer_without_parents_is_refused_and_a_broken_copy_names_the_command() {
         format!("{broken:#}").contains("goals refresh"),
         "{broken:#}"
     );
+}
+
+#[test]
+fn a_goal_in_another_repo_takes_no_view_under_the_number_it_shares() {
+    let dir = tempfile::tempdir().unwrap();
+    let issues = json!([
+        issue(9, "Child", "", parent("o/other", 3, "Far")),
+        issue(8, "Child", "", parent("o/other", 4, "Farther")),
+        issue(3, "Near", "", Value::Null),
+    ]);
+    let everyone = WordsFrom::Everyone;
+    let listing = listed(dir.path(), issues, json!([]), everyone, 10).unwrap();
+    let refused = goals::see(dir.path(), &listing, &[4].into(), at()).unwrap_err();
+    assert!(refused.to_string().contains("another repo"), "{refused}");
+    goals::see(dir.path(), &listing, &[3].into(), at()).unwrap();
+    let goals = Goals::of(&listing, &Work::read(dir.path()).unwrap());
+    let views: Vec<Option<&str>> = goals
+        .goals
+        .iter()
+        .map(|goal| goal.view.as_deref())
+        .collect();
+    assert_eq!(views, [None, Some("seen"), None]);
 }

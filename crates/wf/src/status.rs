@@ -439,6 +439,8 @@ pub struct Status {
     pub github: Option<GithubLine>,
     pub needs_the_owner: NeedsTheOwner,
     pub disk: jobs::DiskSpace,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub disk_usage: Option<crate::disk_usage::DiskUsage>,
     pub broken_branch: Vec<BrokenAt>,
     pub run: Option<Run>,
     pub attended: Option<AttendedLine>,
@@ -707,6 +709,9 @@ impl Render for Status {
         stuck_lines(&mut text, &owner.stuck);
         let indent = if owner.low_disk { "  " } else { "" };
         text.push_str(&format!("{indent}{}\n", self.disk));
+        if let Some(usage) = &self.disk_usage {
+            text.push_str(&usage.human());
+        }
         if !self.faults.is_empty() {
             text.push_str("faults:\n");
             for fault in &self.faults {
@@ -1274,6 +1279,7 @@ pub fn status(
         github: None,
         needs_the_owner,
         disk,
+        disk_usage: None,
         broken_branch,
         attended: match &run {
             Some(run) => tracker::attended(store.sql()?, run.id)?

@@ -1,16 +1,8 @@
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 
 use anyhow::{Context, bail};
-
-const POINTS_GIT_ELSEWHERE: [&str; 6] = [
-    "GIT_DIR",
-    "GIT_WORK_TREE",
-    "GIT_COMMON_DIR",
-    "GIT_INDEX_FILE",
-    "GIT_OBJECT_DIRECTORY",
-    "GIT_ALTERNATE_OBJECT_DIRECTORIES",
-];
+use proof::POINTS_GIT_ELSEWHERE;
 
 const BRANCH: &str = "main";
 
@@ -28,12 +20,18 @@ fn ran(dir: &Path, args: &[&str]) -> anyhow::Result<Output> {
         .with_context(|| format!("cannot run git {} in {}", args.join(" "), dir.display()))
 }
 
-fn answer(dir: &Path, args: &[&str]) -> anyhow::Result<String> {
+fn bytes(dir: &Path, args: &[&str]) -> anyhow::Result<Vec<u8>> {
     let output = ran(dir, args)?;
     if !output.status.success() {
         return Err(failed(dir, args, &output));
     }
-    Ok(String::from_utf8_lossy(&output.stdout).trim().to_owned())
+    Ok(output.stdout)
+}
+
+fn answer(dir: &Path, args: &[&str]) -> anyhow::Result<String> {
+    Ok(String::from_utf8_lossy(&bytes(dir, args)?)
+        .trim()
+        .to_owned())
 }
 
 fn holds(dir: &Path, args: &[&str]) -> anyhow::Result<bool> {
@@ -113,6 +111,59 @@ pub(crate) fn refuse_missing(root: &Path, what: &str, commit: &str) -> anyhow::R
         bail!("its {what} {commit} is a {kind}, not a commit");
     }
     Ok(())
+}
+
+pub(crate) struct FileAt {
+    pub(crate) content: Vec<u8>,
+    pub(crate) executable: bool,
+}
+
+pub(crate) fn file_at(root: &Path, commit: &str, path: &str) -> anyhow::Result<FileAt> {
+    let listed = answer(
+        root,
+        &[
+            "--literal-pathspecs",
+            "ls-tree",
+            "-z",
+            "--full-tree",
+            commit,
+            "--",
+            path,
+        ],
+    )?;
+    let entry = listed.split('\0').find_map(|entry| {
+        let (what, at) = entry.split_once('\t')?;
+        (at == path).then_some(what)
+    });
+    let Some(entry) = entry else {
+        bail!("{commit} has no file {path}: write its path from the top of the repository");
+    };
+    let mut fields = entry.split(' ');
+    let executable = match fields.next() {
+        Some("100644") => false,
+        Some("100755") => true,
+        _ => bail!("{path} at {commit} is a directory, symbolic link or submodule, not a file"),
+    };
+    let object = fields
+        .nth(1)
+        .with_context(|| format!("git gave no object for {path} at {commit}"))?;
+    Ok(FileAt {
+        content: bytes(root, &["cat-file", "blob", object])?,
+        executable,
+    })
+}
+
+pub(crate) fn directories_of(repo: &Path) -> anyhow::Result<Vec<PathBuf>> {
+    let shown =
+        |what| answer(repo, &["rev-parse", "--path-format=absolute", what]).map(PathBuf::from);
+    let shared = shown("--git-common-dir")?;
+    let holder = match shared.parent() {
+        Some(parent) if shared.ends_with(".git") => parent.to_path_buf(),
+        _ => shared,
+    };
+    Ok(std::iter::once(holder)
+        .chain(shown("--show-toplevel").ok())
+        .collect())
 }
 
 pub(crate) fn adds_no_work(root: &Path, base: &str, head: &str) -> anyhow::Result<bool> {

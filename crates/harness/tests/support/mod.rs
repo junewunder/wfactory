@@ -1,5 +1,7 @@
 #![allow(dead_code)]
 
+pub mod github;
+
 use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
@@ -55,6 +57,23 @@ pub fn git(dir: &Path, args: &[&str]) -> String {
     String::from_utf8(output.stdout).unwrap().trim().to_owned()
 }
 
+fn issue() -> Value {
+    let none = json!({"nodes": [], "totalCount": 0});
+    json!({
+        "number": 42,
+        "title": "Say hello",
+        "body": "Greet the reader.",
+        "state": "OPEN",
+        "url": "https://github.test/o/r/issues/42",
+        "labels": [],
+        "parent": null,
+        "subIssues": none,
+        "blockedBy": none,
+        "blocking": none,
+        "comments": [],
+    })
+}
+
 pub struct World {
     dir: tempfile::TempDir,
 }
@@ -76,13 +95,7 @@ impl World {
             &["commit", "-q", "--allow-empty", "-m", "seed"],
         );
         git(&world.repo(), &["push", "-q", "-u", "origin", "main"]);
-        world.installs(
-            "gh",
-            &format!(
-                "echo \"$*\" >> '{}'\nexit 1",
-                world.at("gh-calls").display()
-            ),
-        );
+        world.installs("gh", &format!("{}\nexit 1", world.records("gh $*")));
         world.gate_needs_lines(1);
         world.installs("cargo", &world.gate());
         world.installs("worker", &world.worker());
@@ -105,14 +118,21 @@ impl World {
         .unwrap();
     }
 
+    fn records(&self, call: &str) -> String {
+        format!(
+            r#"printf '%s\n' "$(printf '%s' "{call}" | tr '\n' ' ')" >> '{}'"#,
+            self.at("calls").display()
+        )
+    }
+
     fn gate(&self) -> String {
         format!(
-            r#"echo "$*" >> '{calls}'
+            r#"{records}
 if [ "$(wc -l < {EDITED})" -lt "$(cat '{needs}')" ]; then
   echo '{GATE_FINDING}'
   exit 1
 fi"#,
-            calls = self.at("cargo-calls").display(),
+            records = self.records("cargo $*"),
             needs = self.at("gate-needs").display(),
         )
     }
@@ -121,21 +141,38 @@ fi"#,
         format!(
             r#"if grep -q 'You are reviewing this work' "$WF_PROMPT_FILE"; then
   role=review
+  tool=Read
   outcome=pass
+  report='scripted review'
+  if [ -f '{findings}' ]; then
+    outcome=fix
+    report=$(cat '{findings}')
+    rm '{findings}'
+  fi
 else
   role=work
+  tool=Edit
   outcome=done
+  report='scripted work'
   echo hello >> {EDITED}
 fi
 count=$(ls '{prompts}' | wc -l)
 cp "$WF_PROMPT_FILE" "{prompts}/$((count + 1))-$role"
-eval "$WF_SUBMIT --outcome $outcome --report 'scripted $role'""#,
+{records}
+echo '{{"type":"assistant","message":{{"content":[{{"type":"tool_use","name":"'"$tool"'","input":{{}}}}]}}}}'
+eval "$WF_SUBMIT --outcome $outcome --report \"\$report\"""#,
+            findings = self.at("findings").display(),
             prompts = self.at("prompts").display(),
+            records = self.records("session $role"),
         )
     }
 
     pub fn gate_needs_lines(&self, lines: usize) {
         std::fs::write(self.at("gate-needs"), lines.to_string()).unwrap();
+    }
+
+    pub fn next_review_finds(&self, findings: &str) {
+        std::fs::write(self.at("findings"), findings).unwrap();
     }
 
     pub fn prompts(&self) -> Vec<(String, String)> {
@@ -154,20 +191,32 @@ eval "$WF_SUBMIT --outcome $outcome --report 'scripted $role'""#,
             .collect()
     }
 
-    fn calls(&self, file: &str) -> Vec<String> {
-        std::fs::read_to_string(self.at(file))
+    pub fn calls(&self) -> Vec<String> {
+        self.lines("calls")
+    }
+
+    fn lines(&self, name: &str) -> Vec<String> {
+        std::fs::read_to_string(self.at(name))
             .unwrap_or_default()
             .lines()
             .map(String::from)
             .collect()
     }
 
+    fn calls_of(&self, program: &str) -> Vec<String> {
+        self.calls()
+            .iter()
+            .filter_map(|call| call.strip_prefix(program)?.strip_prefix(' '))
+            .map(String::from)
+            .collect()
+    }
+
     pub fn gh_calls(&self) -> Vec<String> {
-        self.calls("gh-calls")
+        self.calls_of("gh")
     }
 
     pub fn cargo_calls(&self) -> Vec<String> {
-        self.calls("cargo-calls")
+        self.calls_of("cargo")
     }
 
     pub fn runs_a_trial(&self, base: &str, assignment: &Path, world: &Path) -> cases::TrialEnded {
@@ -208,11 +257,11 @@ eval "$WF_SUBMIT --outcome $outcome --report 'scripted $role'""#,
     }
 
     pub fn factory_env(&self) -> Vec<String> {
-        self.calls("factory-env")
+        self.lines("factory-env")
     }
 
     pub fn saw(&self) -> Vec<String> {
-        self.calls("saw")
+        self.lines("saw")
     }
 
     pub fn worker_first(&self, script: &str) {
@@ -239,22 +288,8 @@ eval "$WF_SUBMIT --outcome $outcome --report 'scripted $role'""#,
     }
 
     pub fn freezes_an_issue(&self) -> PathBuf {
-        let none = json!({"nodes": [], "totalCount": 0});
-        let issue = json!({
-            "number": 42,
-            "title": "Say hello",
-            "body": "Greet the reader.",
-            "state": "OPEN",
-            "url": "https://github.test/o/r/issues/42",
-            "labels": [],
-            "parent": null,
-            "subIssues": none,
-            "blockedBy": none,
-            "blocking": none,
-            "comments": [],
-        });
         let path = self.at("frozen.json");
-        std::fs::write(&path, issue.to_string()).unwrap();
+        std::fs::write(&path, issue().to_string()).unwrap();
         path
     }
 

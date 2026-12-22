@@ -1,0 +1,282 @@
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
+use std::path::PathBuf;
+
+use experiments::{Arm, Ending, Event, Id, New, Records, Trial, Trials, Usage, Verdict, Worker};
+use serde_json::{Map, Value, json};
+
+type Change = fn(&mut Trial);
+
+struct World {
+    dir: tempfile::TempDir,
+    records: Records,
+    trials: Trials,
+}
+
+impl World {
+    fn new() -> World {
+        let dir = tempfile::tempdir().unwrap();
+        World {
+            records: Records::of_checkout(&dir.path().join("checkout")),
+            trials: Trials::of_state_dir(&dir.path().join("state")),
+            dir,
+        }
+    }
+
+    fn experiment(&self, events: &[Event]) -> Id {
+        let new = New {
+            name: String::from("Made-up reminder"),
+            question: String::from("Does it help?"),
+            goal: "#12".parse().unwrap(),
+        };
+        let mut record = self.records.create(&new).unwrap();
+        for event in events {
+            record = self.records.transition(record, *event).unwrap();
+        }
+        record.id()
+    }
+
+    fn appends(&self, trial: &Trial) -> PathBuf {
+        self.trials.append(trial, &self.records).unwrap()
+    }
+
+    fn refuses(&self, trial: &Trial) -> String {
+        let before = self.files();
+        let refused = self.trials.append(trial, &self.records).unwrap_err();
+        assert_eq!(self.files(), before, "{refused}");
+        refused.to_string()
+    }
+
+    fn files(&self) -> Vec<PathBuf> {
+        let mut found = Vec::new();
+        let mut folders = vec![self.dir.path().join("state")];
+        while let Some(folder) = folders.pop() {
+            for entry in std::fs::read_dir(folder).into_iter().flatten() {
+                let path = entry.unwrap().path();
+                if path.is_dir() {
+                    folders.push(path.clone());
+                }
+                found.push(path);
+            }
+        }
+        found.sort();
+        found
+    }
+}
+
+fn map(value: Value) -> Map<String, Value> {
+    value.as_object().unwrap().clone()
+}
+
+fn trial(experiment: Option<Id>, repeat: u32) -> Trial {
+    Trial {
+        experiment,
+        case: String::from("made-up-case"),
+        case_fingerprint: Some(String::from("case-print")),
+        arm: Arm {
+            name: String::from("current"),
+            fingerprint: String::from("arm-print"),
+        },
+        repeat: repeat.try_into().unwrap(),
+        worker: Worker {
+            name: String::from("made-up-worker"),
+            model: Some(String::from("made-up-model")),
+            settings: map(json!({"effort": "high"})),
+        },
+        factory_build: String::from("made-up-build"),
+        sessions: vec![String::from("one"), String::from("two")],
+        started: "2026-01-01T10:00:00.123456789Z".parse().unwrap(),
+        ended: "2026-01-01T10:30:00Z".parse().unwrap(),
+        ending: Ending {
+            how: String::from("cant"),
+            why: Some(String::from("made-up reason")),
+        },
+        verdict: Verdict::Fail,
+        usage: Usage {
+            input_tokens: Some(1200),
+            cached_input_tokens: None,
+            output_tokens: Some(90),
+        },
+        evidence: String::from("/made-up/evidence"),
+        facts: map(json!({
+            "reviews": 2,
+            "imprecise unless floats round-trip": 25.566_724_764_472_546,
+            "asked": false,
+            "touched": ["a", null],
+        })),
+    }
+}
+
+#[test]
+fn trials_read_back_equal_in_the_order_they_were_appended() {
+    let world = World::new();
+    let id = world.experiment(&[Event::Start]);
+    let mut second = trial(Some(id), 2);
+    second.case_fingerprint = None;
+    second.verdict = Verdict::NoVerdict {
+        reason: String::from("the check could not start"),
+    };
+    second.facts = Map::new();
+    let mut third = trial(Some(id), 3);
+    third.verdict = Verdict::Pass;
+    let all = [trial(Some(id), 1), second, third];
+    let paths: Vec<PathBuf> = all.iter().map(|trial| world.appends(trial)).collect();
+    assert_eq!(world.trials.of_experiment(id).unwrap(), all);
+    assert_eq!(world.trials.outside_any_experiment().unwrap(), []);
+    assert!(paths.iter().all(|path| path.is_file()) && paths[0] != paths[1]);
+}
+
+#[test]
+fn a_trial_outside_any_experiment_names_none_and_may_be_repeated() {
+    let world = World::new();
+    let outside = trial(None, 1);
+    world.appends(&outside);
+    world.appends(&outside);
+    assert_eq!(
+        world.trials.outside_any_experiment().unwrap(),
+        [outside.clone(), outside]
+    );
+}
+
+#[test]
+fn usage_not_reported_reads_back_unlike_a_reported_zero() {
+    let world = World::new();
+    let mut unreported = trial(None, 1);
+    unreported.usage = Usage::UNREPORTED;
+    let mut zero = trial(None, 1);
+    zero.usage = Usage {
+        input_tokens: Some(0),
+        cached_input_tokens: Some(0),
+        output_tokens: Some(0),
+    };
+    world.appends(&unreported);
+    world.appends(&zero);
+    let read = world.trials.outside_any_experiment().unwrap();
+    assert!(read[0].usage.is_unreported());
+    assert_eq!(read[0].usage.input_tokens, None);
+    assert!(!read[1].usage.is_unreported());
+    assert_eq!(read[1].usage.input_tokens, Some(0));
+}
+
+#[test]
+fn an_experiment_that_is_unknown_or_not_running_takes_no_trial() {
+    let world = World::new();
+    let unknown: Id = "E-009".parse().unwrap();
+    let refused = world.refuses(&trial(Some(unknown), 1));
+    for part in ["E-009", "does not have", "experiment start"] {
+        assert!(refused.contains(part), "{part}: {refused}");
+    }
+    let open = world.experiment(&[]);
+    assert_eq!(
+        world.refuses(&trial(Some(open), 1)),
+        "Made-up reminder (E-001) is open, and only a running experiment takes trials: run experiment start E-001, then add the trial again"
+    );
+    let closed = world.experiment(&[Event::Start, Event::Close]);
+    let refused = world.refuses(&trial(Some(closed), 1));
+    assert!(
+        refused.contains("is closed") && refused.contains("reopen it, run experiment start E-002"),
+        "{refused}"
+    );
+}
+
+#[test]
+fn a_repeat_already_recorded_is_refused_naming_the_next_free_one() {
+    let world = World::new();
+    let id = world.experiment(&[Event::Start]);
+    for repeat in [1, 2, 4] {
+        world.appends(&trial(Some(id), repeat));
+    }
+    for (asked, free) in [(1, 3), (2, 3), (4, 5)] {
+        let refused = world.refuses(&trial(Some(id), asked));
+        assert!(
+            refused.ends_with(&format!("the next free repeat is {free}")),
+            "{refused}"
+        );
+    }
+}
+
+#[test]
+fn another_case_arm_fingerprint_or_experiment_has_repeats_of_its_own() {
+    let world = World::new();
+    let id = world.experiment(&[Event::Start]);
+    let first = trial(Some(id), 1);
+    let changes: [Change; 3] = [
+        |trial| trial.case.push('2'),
+        |trial| trial.arm.name.push('2'),
+        |trial| trial.arm.fingerprint.push('2'),
+    ];
+    world.appends(&first);
+    for change in changes {
+        let mut other = first.clone();
+        change(&mut other);
+        world.appends(&other);
+    }
+    world.appends(&trial(Some(world.experiment(&[Event::Start])), 1));
+    assert_eq!(world.trials.of_experiment(id).unwrap().len(), 4);
+}
+
+#[test]
+fn of_the_same_repeat_appended_at_once_only_one_is_recorded() {
+    let world = World::new();
+    let id = world.experiment(&[Event::Start]);
+    let recorded = std::thread::scope(|scope| {
+        let appends: Vec<_> = (0..8)
+            .map(|_| scope.spawn(|| world.trials.append(&trial(Some(id), 1), &world.records)))
+            .collect();
+        appends
+            .into_iter()
+            .map(|append| append.join().unwrap())
+            .filter(Result::is_ok)
+            .count()
+    });
+    assert_eq!(recorded, 1);
+    assert_eq!(world.trials.of_experiment(id).unwrap().len(), 1);
+}
+
+#[test]
+fn a_blank_field_a_no_verdict_without_a_reason_and_times_out_of_order_are_refused() {
+    let world = World::new();
+    let changes: [(Change, &str); 6] = [
+        (|trial| trial.case.clear(), "case is blank"),
+        (
+            |trial| trial.arm.fingerprint.clear(),
+            "arm's fingerprint is blank",
+        ),
+        (|trial| trial.sessions[1].clear(), "session id is blank"),
+        (
+            |trial| trial.evidence = String::from(" "),
+            "evidence is blank",
+        ),
+        (
+            |trial| {
+                trial.verdict = Verdict::NoVerdict {
+                    reason: String::from(" "),
+                }
+            },
+            "gives no reason",
+        ),
+        (
+            |trial| std::mem::swap(&mut trial.started, &mut trial.ended),
+            "before it started",
+        ),
+    ];
+    for (change, says) in changes {
+        let mut wrong = trial(None, 1);
+        change(&mut wrong);
+        let refused = world.refuses(&wrong);
+        assert!(refused.contains(says), "{says}: {refused}");
+    }
+}
+
+#[test]
+fn a_file_that_is_no_trial_record_is_named() {
+    let world = World::new();
+    let path = world.appends(&trial(None, 1));
+    std::fs::write(&path, "{}").unwrap();
+    let refused = world
+        .trials
+        .outside_any_experiment()
+        .unwrap_err()
+        .to_string();
+    assert!(refused.contains(path.to_str().unwrap()), "{refused}");
+}

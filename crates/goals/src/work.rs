@@ -5,11 +5,14 @@ use serde::Serialize;
 use store::Store;
 use wf::{Tracker, UnitId, anyhow, issue_key};
 
+use crate::owner_view::OwnerViews;
+
 const DATABASE_FILE: &str = "state.db";
 
 #[derive(Debug, Default)]
 pub struct Work {
     by_key: BTreeMap<String, Vec<UnitWork>>,
+    pub(crate) owner_views: OwnerViews,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -27,12 +30,22 @@ pub struct PullRequest {
     pub url: String,
 }
 
+pub(crate) fn opened(state_dir: &Path) -> Result<Store, store::Error> {
+    Store::open(&state_dir.join(DATABASE_FILE), uuid::Uuid::nil())
+}
+
 impl Work {
     pub fn read(state_dir: &Path) -> anyhow::Result<Work> {
-        let mut store = Store::open(&state_dir.join(DATABASE_FILE), uuid::Uuid::nil())?;
-        let mut units = Tracker::new(&mut store).list(None)?;
+        Work::of(&mut opened(state_dir)?)
+    }
+
+    pub(crate) fn of(store: &mut Store) -> anyhow::Result<Work> {
+        let mut units = Tracker::new(store).list(None)?;
         units.sort_by_key(|unit| unit.id);
-        let mut work = Work::default();
+        let mut work = Work {
+            by_key: BTreeMap::new(),
+            owner_views: OwnerViews::read(store.sql()?)?,
+        };
         for unit in units {
             let Some(key) = unit.key else {
                 continue;
