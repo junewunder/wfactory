@@ -73,7 +73,8 @@ pub use crate::flaky_tests::{FlakyTest, PassingOutput, TOLD_AGAIN_AFTER};
 pub use crate::incidents::{INCIDENT_GAP, IncidentUnit};
 pub use crate::lander_takes::{LanderTakes, scopes_to_land};
 pub use crate::lane_waits::{
-    BuildWait, LaneWait, LaneWaitId, LaneWaits, RoomWait, WaitsOn, open_lane_waits, pauses_started,
+    BuildWait, LaneWait, LaneWaitId, LaneWaits, PROGRAM_MISSING_ENDED, RoomWait, WaitsOn,
+    open_lane_waits, pauses_started,
 };
 pub use crate::left_running::LeftRunning;
 pub use crate::news::{
@@ -1259,6 +1260,17 @@ pub fn previous_candidate(
     .optional()?
     .map(CandidateRow::into_candidate)
     .transpose()
+}
+
+pub fn was_stuck_for_since(
+    conn: &Connection,
+    id: UnitId,
+    attempt: u32,
+    cause: &Cause,
+) -> Result<bool, Error> {
+    Ok(transitions_of(conn, id)?.iter().any(|moved| {
+        moved.event == Event::Escalate && moved.attempt >= attempt && moved.cause == *cause
+    }))
 }
 
 fn fenced(tx: &Connection, id: UnitId, attempt: u32) -> Result<(Unit, String), Error> {

@@ -89,7 +89,7 @@ fn usual_factory() -> Factory {
         .worker(worker::claude())
         .max_sessions(MAX_SESSIONS)
         .ground_rules(rules::text())
-        .owner_job(Run::from(&check()))
+        .owner_check(check())
         .issue_lane("issues", QUEUE)
         .every("issue-needs", SignedDuration::from_mins(1), |hand| {
             hand.issue_needs(QUEUE)
@@ -142,9 +142,7 @@ fn offered_to_sessions(factory: Factory) -> Factory {
 }
 
 fn owner_job_names() -> Vec<String> {
-    std::iter::once(check().name)
-        .chain(cargo_jobs().into_iter().map(|job| job.name))
-        .collect()
+    cargo_jobs().into_iter().map(|job| job.name).collect()
 }
 
 fn cargo_jobs() -> Vec<Run> {

@@ -166,7 +166,7 @@ impl Stacks {
             .calls()
             .iter()
             .filter(|call| {
-                call.contains("/statuses/")
+                call.starts_with("api repos/{owner}/{repo}/statuses/")
                     && call.contains(&format!("context={STACK_LANDER_STATUS}"))
             })
             .count()
@@ -900,4 +900,84 @@ fn a_review_by_an_account_the_factory_does_not_read_keeps_no_pull_request_from_l
         .unwrap();
         assert_eq!(!stacks.round().landed.is_empty(), lands, "{words_from:?}");
     }
+}
+
+#[test]
+fn a_pull_request_that_holds_a_dropped_commit_is_told_so_once_and_lands_when_let_through() {
+    let stacks = Stacks::new();
+    let dropped = stacks.pushes("main", "origin/main", "dropped.txt", "a bad landing");
+    let number = stacks.finishes("one.txt");
+    support::moves_the_branch_back(&stacks.harness.origin);
+    std::fs::write(stacks.gh.state.join("moved_back_from"), &dropped).unwrap();
+    let before = stacks.tip();
+    let mut lander = stacks.lander();
+    assert_eq!(stacks.round_of(&mut lander).sent_back, [number]);
+    assert!(stacks.round_of(&mut lander).did_nothing());
+    assert!(stacks.round().did_nothing());
+    assert_eq!((stacks.gates(), stacks.failures_posted()), (0, 1));
+    assert_eq!(stacks.tip(), before);
+    let comments = stacks.comments();
+    assert_eq!(comments.len(), 1);
+    assert!(comments[0].contains(&dropped), "{}", comments[0]);
+    let (_, push) = comments[0].split_once("```sh\ngit ").unwrap();
+    let push = push.split(" &&").next().unwrap();
+    let args: Vec<&str> = push.split(' ').collect();
+    support::git(&stacks.writer, &args);
+    let head = support::git(&stacks.writer, &["rev-parse", "wf/one.txt"]);
+    stacks.gh.status(&head, STACK_LANDER_STATUS, "success");
+    stacks.round_of(&mut lander);
+    stacks.assert_merged(number);
+}
+
+#[test]
+fn a_dropped_tip_that_could_not_be_fetched_holds_the_round_and_is_asked_for_again() {
+    let stacks = Stacks::new();
+    let older = stacks.pushes("main", "origin/main", "older.txt", "a bad landing");
+    let number = stacks.finishes("one.txt");
+    let newer = stacks.pushes("main", "origin/main", "newer.txt", "another");
+    support::moves_the_branch_back(&stacks.harness.origin);
+    support::moves_the_branch_back(&stacks.harness.origin);
+    std::fs::write(stacks.gh.state.join("moved_back_from"), &newer).unwrap();
+    let before = stacks.tip();
+    let scratch = stacks.harness.dir.path();
+    let upload_pack = scratch.join("drops-the-second-connection.sh");
+    std::fs::write(
+        &upload_pack,
+        format!(
+            "cd {} || exit 1\nif mkdir first 2>/dev/null; then exec git-upload-pack \"$@\"; fi\nif mkdir second 2>/dev/null; then echo 'the connection dropped' >&2; exit 1; fi\nexec git-upload-pack \"$@\"\n",
+            scratch.display()
+        ),
+    )
+    .unwrap();
+    let root = &stacks.harness.root;
+    let runs = format!("sh {}", upload_pack.display());
+    support::git(root, &["config", "remote.origin.uploadpack", &runs]);
+    let mut lander = stacks.lander();
+    let failed = lander
+        .round(&mut |asked: &ToGate<'_>| Ok::<_, lane::Error>(stacks.gate(asked)))
+        .unwrap_err()
+        .to_string();
+    assert!(failed.contains("the connection dropped"), "{failed}");
+    assert!(failed.contains(&newer), "{failed}");
+    assert_eq!((stacks.gates(), stacks.comments().len()), (0, 0));
+    assert_eq!(stacks.round_of(&mut lander).sent_back, [number]);
+    assert_eq!((stacks.gates(), stacks.tip()), (0, before));
+    stacks.assert_left(number);
+    let comments = stacks.comments();
+    assert_eq!(comments.len(), 1);
+    assert!(comments[0].contains(&older), "{}", comments[0]);
+}
+
+#[test]
+fn a_dropped_tip_the_remote_no_longer_has_keeps_no_pull_request_from_landing() {
+    let stacks = Stacks::new();
+    let gone = stacks.pushes("main", "origin/main", "gone.txt", "a bad landing");
+    let origin = &stacks.harness.origin;
+    support::moves_the_branch_back(origin);
+    support::git(origin, &["prune", "--expire=now"]);
+    support::git(&stacks.writer, &["fetch", "-q", "origin"]);
+    let number = stacks.finishes("one.txt");
+    std::fs::write(stacks.gh.state.join("moved_back_from"), &gone).unwrap();
+    assert_eq!(stacks.round().landed.len(), 1);
+    stacks.assert_merged(number);
 }

@@ -6,6 +6,7 @@ use wf::report::shell::{Pipeline, SubmitCommand, pipelines};
 use wf::report::{BASH_TOOL, LoggedCall, LoggedEnd, SessionKey, Sources, Step};
 
 use crate::looks::LookedInOn;
+use crate::owners::OwnerSessions;
 
 pub struct StateLog {
     pub(crate) reader: logdb::Reader,
@@ -43,6 +44,7 @@ pub struct Calls {
     pub owner_jobs: Vec<String>,
     pub jobs_dir: Option<PathBuf>,
     pub looked_in_on_while_running: Vec<LookedInOn>,
+    pub owner_sessions: OwnerSessions,
 }
 
 impl StateLog {
@@ -74,6 +76,7 @@ impl StateLog {
             owner_jobs: owner_jobs.to_vec(),
             jobs_dir: Some(std::path::absolute(self.state_dir.join(lane::JOBS_DIR))?),
             looked_in_on_while_running: self.looked_in_on_while_running(since_micros)?,
+            owner_sessions: self.owner_sessions(since_micros, owner_jobs)?,
         })
     }
 

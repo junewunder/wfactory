@@ -3,6 +3,7 @@
 mod fault;
 mod injector;
 mod plan;
+mod promises;
 mod random;
 mod report;
 mod rig;
@@ -20,6 +21,7 @@ use clap::builder::PossibleValuesParser;
 use jiff::SignedDuration;
 
 pub use plan::Plan;
+pub use promises::breaches;
 pub use report::{Ended, Report};
 pub use rig::scripted_worker;
 pub use solutions::functions;
@@ -32,7 +34,7 @@ use rig::Rig;
 #[command(
     bin_name = "cargo xtask soak",
     about = "Run the toy factory with scripted workers for a bounded time and report what became of every unit",
-    after_help = "Starts a real run under the systemd user session, in a repository, state directory and services of its own, and stops all of it at the end. Lists every unit by title then id with its state, its attempts and, when it is not done, the reason status gives. With --faults, prints the fault plan first and each fault as it is injected and undone. Ends with the command that runs the same plan again. Exits non-zero when a unit is neither done nor explained."
+    after_help = "Starts a real run under the systemd user session, in a repository, state directory and services of its own, and stops all of it at the end. Lists every unit by title then id with its state, its attempts and, when it is not done, the reason status gives. With --faults, prints the fault plan first and each fault as it is injected and undone. After the run, reads state.db and log.db, changing neither, and names each unit that two holders had at once, that had jobs of two attempts alive at once or whose transitions do not follow on, and each state change that only one of the two records. Exits non-zero on any of those, or when a unit is neither done nor explained. The last line printed is the command that runs the same plan again."
 )]
 pub struct Options {
     #[arg(
@@ -186,7 +188,7 @@ pub fn run(
     };
     write!(out, "{report}")?;
     writeln!(out, "run this plan again: {rerun}")?;
-    Ok(if report.unexplained() == 0 {
+    Ok(if report.passes() {
         ExitCode::SUCCESS
     } else {
         ExitCode::FAILURE

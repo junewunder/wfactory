@@ -11,6 +11,7 @@ use crate::judged::{
     Coverage, Findings, UnjudgedSession, of_the_list, session_in_words, unjudged_in_words,
 };
 use crate::looks::{LookedInOn, looks_in_words};
+use crate::owners::OwnerSessions;
 use crate::sleep_poll;
 
 pub const MAX_EXAMPLES: usize = 5;
@@ -87,6 +88,7 @@ pub struct FrictionList {
     pub friction: Vec<Friction>,
     pub unjudged: Vec<UnjudgedSession>,
     pub looked_in_on_while_running: Vec<LookedInOn>,
+    pub owner_sessions: OwnerSessions,
 }
 
 pub fn friction(calls: &Calls) -> FrictionList {
@@ -125,6 +127,7 @@ pub fn friction(calls: &Calls) -> FrictionList {
         friction,
         unjudged,
         looked_in_on_while_running: calls.looked_in_on_while_running.clone(),
+        owner_sessions: calls.owner_sessions.clone(),
     }
 }
 
@@ -286,13 +289,21 @@ impl FrictionList {
     }
 
     pub fn human(&self) -> String {
-        if self.coverage.sessions_examined == 0 {
-            return String::from("no sessions in this period");
-        }
-        let mut sections = vec![self.coverage.human(), self.table()];
-        sections.extend(unjudged_in_words(&self.unjudged));
-        sections.extend(looks_in_words(&self.looked_in_on_while_running));
-        sections.join("\n")
+        let owners = self.owner_sessions.human();
+        let recurring = match (self.coverage.sessions_examined, &owners) {
+            (0, None) => String::from("no sessions in this period"),
+            (0, Some(_)) => String::from("no lane or reviewer sessions in this period"),
+            _ => {
+                let mut sections = vec![self.coverage.human(), self.table()];
+                sections.extend(unjudged_in_words(&self.unjudged));
+                sections.extend(looks_in_words(&self.looked_in_on_while_running));
+                sections.join("\n")
+            }
+        };
+        std::iter::once(recurring)
+            .chain(owners)
+            .collect::<Vec<_>>()
+            .join("\n\n")
     }
 
     fn table(&self) -> String {

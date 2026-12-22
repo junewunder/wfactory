@@ -4,6 +4,7 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use crate::missing_program::{NamedWorker, pause_of_worker};
 use crate::usage::Pause;
 use crate::workspace::Workspace;
 use crate::{Cx, Error, Stop, WorkerChoice};
@@ -63,11 +64,19 @@ impl Cx<'_> {
         workspace: &Workspace,
         choice: &WorkerChoice,
     ) -> Result<Option<Pause>, Stop> {
-        let plan = self.resolve(choice)?.plan();
+        let worker = NamedWorker::of(choice.name.as_deref(), self.resolve(choice)?);
+        let missing = pause_of_worker(self.state_dir, worker, self.clock.now());
         let (settings, now) = (self.settings, self.clock.now());
         let name = format!("plan_pause:{}", choice.name.as_deref().unwrap_or("default"));
         self.observe(workspace, &name, |_| {
-            Ok::<_, Error>(plan.and_then(|plan| plan.pause(settings, now)))
+            Ok::<_, Error>(
+                worker
+                    .plan
+                    .and_then(|plan| plan.pause(settings, now))
+                    .into_iter()
+                    .chain(missing)
+                    .max_by_key(|pause| pause.until),
+            )
         })
     }
 

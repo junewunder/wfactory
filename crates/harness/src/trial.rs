@@ -1,7 +1,7 @@
 use std::path::{Path, PathBuf};
 
 use serde::Deserialize;
-use wf::{Cause, Cx, Factory, Gh, Outcome, Run, Script, Stop, Unit};
+use wf::{Cause, Cx, Factory, Gh, Outcome, Script, Stop, Unit};
 
 use crate::arm;
 use crate::intake::Assignment;
@@ -60,7 +60,7 @@ impl Trial {
             .gh(refusing())
             .max_sessions(MAX_SESSIONS)
             .ground_rules(rules::text())
-            .owner_job(Run::from(&check()))
+            .owner_check(check())
             .program(KIND, work);
         offered_to_sessions(match self.worker {
             Some(program) => factory.env(TRIAL_WORKER, &program).worker(Script {

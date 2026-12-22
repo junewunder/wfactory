@@ -76,7 +76,7 @@ fn old_trees_in(dir: &Path) -> Result<Vec<(PathBuf, PathBuf)>, Error> {
     Ok(found)
 }
 
-fn shell_word(word: &str) -> String {
+pub(crate) fn shell_word(word: &str) -> String {
     if !word.is_empty()
         && word
             .chars()

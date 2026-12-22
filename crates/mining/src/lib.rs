@@ -7,6 +7,7 @@ mod friction;
 mod judged;
 mod looks;
 mod offers;
+mod owners;
 mod sleep_poll;
 
 pub use crate::calls::{Call, Calls, Session, SessionCalls, StateLog};
@@ -18,3 +19,4 @@ pub use crate::friction::{
 pub use crate::judged::{Coverage, NotJudged, Reason, UnjudgedSession};
 pub use crate::looks::{LookedInOn, LookedWith};
 pub use crate::offers::{LoggedSession, NamedCommand, Offer, Offered};
+pub use crate::owners::{OwnerJobUse, OwnerSessions, OwnerToolUse};
