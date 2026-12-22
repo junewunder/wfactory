@@ -4,6 +4,8 @@ mod given;
 mod journal;
 mod manifest;
 mod materialize;
+mod named_results;
+mod relay;
 mod show;
 mod split;
 mod trial;

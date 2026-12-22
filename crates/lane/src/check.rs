@@ -12,6 +12,7 @@ use serde_json::Value;
 use crate::build::{Build, Built};
 use crate::journal::InFlight;
 use crate::keyed::{KeyOf, Keyed};
+use crate::name_pattern::{BadNamePattern, NamePattern};
 use crate::session::{Candidate, WF_ATTEMPT, WF_STATE_DIR, WF_UNIT};
 use crate::wait::{Launch, Waited, run_ms};
 use crate::workspace::Workspace;
@@ -60,19 +61,9 @@ pub enum WhenRedAtBase {
     NoNewFailures(FailureNames),
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(try_from = "String", into = "String")]
-pub struct FailureNames {
-    regex: std::sync::Arc<regex::Regex>,
-}
-
-impl PartialEq for FailureNames {
-    fn eq(&self, other: &FailureNames) -> bool {
-        self.regex.as_str() == other.regex.as_str()
-    }
-}
-
-impl Eq for FailureNames {}
+pub struct FailureNames(NamePattern);
 
 impl TryFrom<String> for FailureNames {
     type Error = Error;
@@ -84,37 +75,23 @@ impl TryFrom<String> for FailureNames {
 
 impl From<FailureNames> for String {
     fn from(names: FailureNames) -> String {
-        names.regex.as_str().to_owned()
+        names.pattern().to_owned()
     }
 }
 
 impl FailureNames {
     pub fn new(pattern: &str) -> Result<FailureNames, Error> {
-        let regex = regex::Regex::new(pattern).map_err(|error| Error::BadFailuresPattern {
-            pattern: pattern.to_owned(),
-            why: error.to_string(),
-        })?;
-        Ok(FailureNames {
-            regex: std::sync::Arc::new(regex),
-        })
+        NamePattern::try_from(pattern.to_owned())
+            .map(FailureNames)
+            .map_err(|BadNamePattern { pattern, why }| Error::BadFailuresPattern { pattern, why })
     }
 
     pub fn pattern(&self) -> &str {
-        self.regex.as_str()
+        self.0.pattern()
     }
 
     pub fn named_in(&self, output: impl std::io::BufRead) -> std::io::Result<Vec<String>> {
-        let mut names = std::collections::BTreeSet::new();
-        for line in output.split(b'\n') {
-            let line = line?;
-            let line = String::from_utf8_lossy(&line);
-            for found in self.regex.captures_iter(line.trim_end_matches('\r')) {
-                if let Some(name) = found.get(1).or_else(|| found.get(0)) {
-                    names.insert(name.as_str().to_owned());
-                }
-            }
-        }
-        Ok(names.into_iter().collect())
+        Ok(self.0.named_in(output)?.into_iter().collect())
     }
 }
 
