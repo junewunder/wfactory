@@ -1,4 +1,4 @@
-use super::markdown::with_code_masked;
+use super::markdown::{phrase_starts, with_code_masked};
 
 pub struct Phrases {
     pub acceptance_titles: &'static [&'static str],
@@ -68,11 +68,8 @@ pub fn says_any(text: &str, phrases: &[&str]) -> bool {
         .collect::<Vec<&str>>()
         .join(" ");
     phrases.iter().any(|phrase| {
-        words.match_indices(phrase).any(|(at, _)| {
-            let after = &words[at + phrase.len()..];
-            !words[..at].ends_with(char::is_alphanumeric)
-                && !after.starts_with(char::is_alphanumeric)
-                && !after.starts_with("'s")
-        })
+        phrase_starts(&words, phrase)
+            .into_iter()
+            .any(|at| !words[at + phrase.len()..].starts_with("'s"))
     })
 }

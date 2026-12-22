@@ -15,6 +15,7 @@ use crate::check::RunCheck;
 use crate::clock::{Clock, Stopwatch};
 use crate::command::Run;
 use crate::give_back::give_back_builds_for_room;
+use crate::missing_program::pause_of_program;
 use crate::session::{ProviderLink, Worker};
 use crate::session_jobs::{live_session_jobs, stop_session_jobs};
 use crate::tools::{SESSION_ENDED, SESSION_SUBMITTED, live_check_runs, past_its_limit};
@@ -210,7 +211,7 @@ impl Cx<'_> {
         launch: Launch<'_>,
         time_limit: Option<SignedDuration>,
         github: Option<&crate::Gh>,
-        plan: Option<crate::Plan>,
+        worker: Option<&dyn Worker>,
     ) -> Result<Job, Stop> {
         let output_dir = self.state_dir.join(JOBS_DIR);
         std::fs::create_dir_all(&output_dir).map_err(|source| Error::Io {
@@ -237,8 +238,9 @@ impl Cx<'_> {
         let mut row: Option<LaneWaitId> = None;
         let mut waited = std::time::Duration::ZERO;
         let launched = loop {
-            if let Some(plan) = plan {
-                if let Err(stop) = self.wait_for_plan(plan) {
+            if let Some(worker) = worker {
+                let program = request.command.first().map_or("", String::as_str);
+                if let Err(stop) = self.wait_until_served(worker.plan(), program) {
                     wait.leave(&stop.to_string(), self.clock.now());
                     break Err(stop);
                 }
@@ -444,7 +446,7 @@ impl Cx<'_> {
         }
     }
 
-    fn wait_for_plan(&mut self, plan: crate::Plan) -> Result<(), Stop> {
+    fn wait_until_served(&mut self, plan: Option<crate::Plan>, program: &str) -> Result<(), Stop> {
         let clock = self.clock;
         let holder = &self.settings.holder;
         let mut paused = false;
@@ -460,7 +462,12 @@ impl Cx<'_> {
             }) {
                 break Err(stop);
             }
-            let Some(pause) = plan.pause(self.settings, now) else {
+            let pause = plan
+                .and_then(|plan| plan.pause(self.settings, now))
+                .into_iter()
+                .chain(pause_of_program(self.state_dir, program, now))
+                .max_by_key(|pause| pause.until);
+            let Some(pause) = pause else {
                 break Ok(());
             };
             paused = true;

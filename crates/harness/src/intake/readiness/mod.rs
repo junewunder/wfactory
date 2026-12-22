@@ -1,4 +1,5 @@
 mod general;
+mod house;
 mod markdown;
 mod phrases;
 mod places;
@@ -14,6 +15,7 @@ use std::fmt;
 use super::Assignment;
 
 pub use general::GENERAL;
+pub use house::HOUSE;
 
 #[derive(Debug, Clone, Copy)]
 pub struct Question {
@@ -72,8 +74,8 @@ pub fn review(record: &Assignment, sets: &[&[Question]]) -> Result<Review, KeyAs
     Ok(Review { answered })
 }
 
-pub fn log(record: &Assignment) {
-    match review(record, &[GENERAL]) {
+pub fn log(record: &Assignment, sets: &[&[Question]]) {
+    match review(record, sets) {
         Ok(review) => tracing::info!(
             name: "readiness.reviewed",
             issue = %record.url,
