@@ -485,7 +485,7 @@ impl<'a> Jobs<'a> {
         note: &str,
         words: &str,
         now: Timestamp,
-    ) -> Result<Job, Error> {
+    ) -> Result<AfterStop, Error> {
         self.stop_noting(id, actor, note, json!({ PROVIDER_UNREACHABLE: words }), now)
     }
 
