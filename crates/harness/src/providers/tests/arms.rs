@@ -5,6 +5,7 @@ use wf::{Outcome, Value, json};
 
 use super::{Factory, support, wrote_repaired_and_fixed};
 use crate::arm;
+use crate::arm::tests::standing::one_candidate_per_kind_of_change;
 
 pub(super) fn given_while(work: impl FnOnce()) -> Vec<Value> {
     let dir = tempfile::tempdir().unwrap();
@@ -82,8 +83,8 @@ fn a_payload_naming_an_unknown_arm_cannot_be_worked_and_is_told_the_arms() {
         panic!("{settled:?}");
     };
     assert!(why.contains("\"curent\""), "{why}");
-    for arm in arm::arms() {
-        assert!(why.contains(arm.name), "{why}");
+    for arm in arm::bases() {
+        assert!(why.contains(&arm.name), "{why}");
     }
     assert!(factory.asked().is_empty());
 }
@@ -99,4 +100,58 @@ fn a_payload_may_name_the_arm_it_gets_without_one() {
         first_asked(json!({"repo": "o/r", "number": 42, "arm": arm::CURRENT})),
         first_asked(json!({"repo": "o/r", "number": 42})),
     );
+}
+
+#[test]
+fn every_arm_is_reviewed_checked_and_landed_the_same_way() {
+    let steps_under = |arm: &str| {
+        let payload = json!({"repo": "o/r", "number": 42, "arm": arm});
+        let factory = Factory::with_payload(&[], None, &payload);
+        wrote_repaired_and_fixed(&factory);
+        let starts = support::starts_of(&factory.harness, "claude");
+        let reviews: Vec<String> = [1, 3, 5]
+            .map(|at| support::prompt_of(&starts[at]))
+            .into_iter()
+            .map(without_commits)
+            .collect();
+        let settings: Vec<Option<String>> = starts
+            .iter()
+            .map(|start| {
+                let at = start.command.iter().position(|word| word == "--settings")?;
+                start.command.get(at + 1).cloned()
+            })
+            .collect();
+        let gates = factory
+            .harness
+            .os
+            .starts()
+            .iter()
+            .filter(|start| !start.command.iter().any(|word| word == "claude"))
+            .map(|start| start.command.clone())
+            .collect::<Vec<_>>();
+        (reviews, settings, gates)
+    };
+    let current = steps_under(arm::CURRENT);
+    assert!(
+        current.0[0].contains("Review the change for"),
+        "{current:?}"
+    );
+    for name in [arm::MINIMAL]
+        .into_iter()
+        .chain(one_candidate_per_kind_of_change())
+    {
+        assert_eq!(steps_under(name), current, "{name}");
+    }
+}
+
+fn without_commits(text: String) -> String {
+    text.split_inclusive(|it: char| !it.is_ascii_alphanumeric())
+        .map(|word| {
+            let is_commit = word.len() > 30
+                && word
+                    .chars()
+                    .all(|it| it.is_ascii_hexdigit() || !it.is_alphanumeric());
+            if is_commit { "COMMIT " } else { word }
+        })
+        .collect()
 }

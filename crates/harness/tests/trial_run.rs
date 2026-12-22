@@ -315,6 +315,25 @@ fn the_sealed_check_and_not_the_gate_or_the_worker_decides_a_trials_verdict() {
 }
 
 #[test]
+fn a_trial_is_recorded_under_the_arm_whose_name_spells_a_change() {
+    let case = Case::new("development");
+    case.github.world.worker_first(GREETS_THE_WORLD);
+    let arm = "current+no-job-build";
+    let shown = answers(case.command(&["--json", "trial", "run", "--case", "greet", "--arm", arm]));
+    let trial = &shown["trial"];
+    assert_eq!(trial["verdict"], json!({"is": "pass"}), "{trial:#}");
+    let given = logged(trial, "arm.given");
+    assert_eq!(
+        given[0]["jobs"],
+        "test,clippy,land_fifty,land_ten,land_thirty"
+    );
+    assert_eq!(
+        trial["arm"],
+        json!({"name": arm, "fingerprint": given[0]["fingerprint"]})
+    );
+}
+
+#[test]
 fn a_trial_that_hands_nothing_in_fails_only_if_the_worker_or_its_rounds_gave_up() {
     let case = Case::new("development");
     let world = &case.github.world;
@@ -378,7 +397,7 @@ fn an_unknown_case_or_arm_is_refused_with_the_known_ones_before_any_repository_i
     );
     case.refuses(
         asks("greet", "curent"),
-        &["\"curent\"", "its arms: current"],
+        &["\"curent\"", "Its arms: current, minimal"],
     );
     case.refuses(
         case.runs(&["--experiment", "E-001"]),

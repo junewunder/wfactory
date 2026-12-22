@@ -6,6 +6,21 @@ use std::path::Path;
 use super::*;
 use crate::intake::tests::{from_raw, raw_answer};
 
+pub fn all_called_for() -> Vec<CalledFor> {
+    GUIDES
+        .iter()
+        .map(|guide| CalledFor {
+            guide,
+            file: serde_json::from_value(wf::json!({"name": guide.file_name(), "bytes": 9}))
+                .unwrap(),
+        })
+        .collect()
+}
+
+pub fn names() -> impl Iterator<Item = &'static str> {
+    GUIDES.iter().map(|guide| guide.name)
+}
+
 fn stated() -> Guide {
     Guide {
         name: "greet",

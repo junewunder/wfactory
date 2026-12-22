@@ -49,7 +49,7 @@ struct Run {
         help = "The case's id: the name of its file in cases/ without .toml"
     )]
     case: String,
-    #[arg(long, help = "The arm its sessions run under")]
+    #[arg(long, help = format!("The arm its sessions run under: {}", arm::how_to_name()))]
     arm: String,
     #[arg(
         long,
@@ -296,16 +296,7 @@ impl Run {
     }
 
     fn slot(&self) -> Result<Slot> {
-        let arm = arm::arms()
-            .into_iter()
-            .find(|arm| arm.name == self.arm)
-            .with_context(|| {
-                format!(
-                    "this factory has no arm {:?}: name one of its arms: {}",
-                    self.arm,
-                    arm::known()
-                )
-            })?;
+        let arm = arm::named(Some(self.arm.clone())).map_err(wf::anyhow::Error::msg)?;
         Ok(Slot {
             case: self.case.clone(),
             arm: Arm {
