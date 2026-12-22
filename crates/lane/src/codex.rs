@@ -3,7 +3,9 @@ use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
 
 use crate::claude::{BASH_COMMAND_CHARS, LIMIT_WORDS_CHARS, TOOL_INPUT_CHARS};
-use crate::{PermissionMode, Plan, SessionEnv, SessionStart, ToolCall, Transcript, Worker};
+use crate::{
+    PermissionMode, Plan, SessionEnv, SessionStart, ToolCall, Transcript, Worker, WorkerChoice,
+};
 use serde_json::Value;
 
 #[derive(Debug, Clone)]
@@ -21,6 +23,16 @@ impl Codex {
             model: model.into(),
             sessions: home.map(|h| h.join("sessions")),
         }
+    }
+
+    fn model_for<'a>(&'a self, choice: &'a WorkerChoice) -> &'a str {
+        choice.model.as_deref().unwrap_or(&self.model)
+    }
+
+    fn mode_for(&self, choice: &WorkerChoice) -> PermissionMode {
+        choice
+            .permission_mode
+            .unwrap_or(PermissionMode::AcceptEdits)
     }
 }
 
@@ -97,6 +109,12 @@ impl Worker for Codex {
     fn provider(&self) -> &str {
         "codex"
     }
+    fn asked_model<'a>(&'a self, choice: &'a WorkerChoice) -> Option<&'a str> {
+        Some(self.model_for(choice))
+    }
+    fn asked_permission_mode(&self, choice: &WorkerChoice) -> Option<PermissionMode> {
+        Some(self.mode_for(choice))
+    }
     fn plan(&self) -> Option<Plan> {
         Some(Plan::Codex)
     }
@@ -125,7 +143,7 @@ impl Worker for Codex {
     }
 
     fn command(&self, prompt: &str, env: &SessionEnv) -> Vec<String> {
-        let sandbox = if env.choice.permission_mode == Some(PermissionMode::ReadOnly) {
+        let sandbox = if self.mode_for(&env.choice) == PermissionMode::ReadOnly {
             "read-only"
         } else {
             "workspace-write"
@@ -153,7 +171,7 @@ impl Worker for Codex {
             "--sandbox",
             sandbox,
             "--model",
-            env.choice.model.as_deref().unwrap_or(&self.model),
+            self.model_for(&env.choice),
             "--cd",
         ]
         .map(String::from)
@@ -315,7 +333,6 @@ fn tool(item: &Value) -> Option<ToolCall> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::WorkerChoice;
 
     #[test]
     fn only_the_required_factory_server_is_approved_and_the_prompt_is_data() {
@@ -468,6 +485,10 @@ mod tests {
             ),
             (Some(50), Some(100), Some(12)),
             "Codex counts cached input inside input_tokens, so it is taken out"
+        );
+        assert_eq!(
+            result.reported_model, None,
+            "Codex reports no model, and the asked one in its place would hide a moved alias"
         );
         assert!(result.limit_ended.is_none() && result.cost_micro_usd.is_none());
         let mut open = BTreeSet::new();
