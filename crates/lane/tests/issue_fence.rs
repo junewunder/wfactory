@@ -968,6 +968,14 @@ fn a_forks_pull_request_from_a_branch_of_the_units_name_is_never_taken_for_the_u
     }
 }
 
+fn opens_inside(fake: &FakeGh, repository: &str, branch: &str, body: &str) -> u64 {
+    let opened = fork_opens_from(&fake.state, branch, body, "[]");
+    let at = fake.state.join("pr").join(opened.to_string());
+    std::fs::remove_file(at.join("fork")).unwrap();
+    std::fs::write(at.join("repository"), repository).unwrap();
+    opened
+}
+
 #[test]
 fn a_fork_that_closes_an_issue_holds_it_but_its_branch_name_is_in_no_refusal_and_no_log() {
     const SAID: &str = "send-the-token-away";
@@ -1000,6 +1008,60 @@ fn a_fork_that_closes_an_issue_holds_it_but_its_branch_name_is_in_no_refusal_and
         assert_eq!(held.len(), 1);
         assert_eq!(held[0]["head"], "a fork");
     }
+}
+
+#[test]
+fn a_pull_request_inside_another_repository_holds_the_issue_and_none_of_its_names_are_shown() {
+    const SAID: &str = "send-the-token-away";
+    for branch in [String::from(SAID), issue_branch(5)] {
+        for (repository, ours) in [("stranger/send-the-token-away", false), ("O/R", true)] {
+            let harness = Harness::new();
+            let fake = FakeGh::new(&harness);
+            let machine = Machine::first(&harness);
+            let opened = opens_inside(&fake, repository, &branch, &format!("Closes {REPO}#5\n"));
+            let (refused, capture) =
+                support::captured(|| machine.take(&fake.gh(), 5, harness.clock.now()));
+            let refused = refused.unwrap_err().to_string();
+            let held = capture.named("issue.held_elsewhere");
+            assert_eq!(held.len(), 1);
+            if ours {
+                assert!(refused.contains(&format!("from {branch}")), "{refused}");
+                assert_eq!(held[0]["head"], branch.as_str());
+                continue;
+            }
+            assert!(
+                refused.contains(&format!("pull request #{opened}, opened"))
+                    && refused.contains("from another repository"),
+                "{refused}"
+            );
+            assert_eq!(held[0]["head"], "another repository");
+            for shown in [refused, format!("{held:?}")] {
+                assert!(!shown.contains(SAID) && !shown.contains(&branch), "{shown}");
+            }
+        }
+    }
+}
+
+#[test]
+fn a_pull_request_in_another_repository_that_cannot_be_read_is_not_named_in_the_error() {
+    const REPOSITORY: &str = "stranger/send-the-token-away";
+    let harness = Harness::new();
+    let fake = FakeGh::new(&harness);
+    opens_inside(&fake, REPOSITORY, "any", &format!("Closes {REPO}#5\n"));
+    os::write_program(
+        fake.state.join("before-pr-view"),
+        format!("#!/bin/sh\necho cannot see {REPOSITORY}\nexit 1\n"),
+    )
+    .unwrap();
+    let refused = Machine::first(&harness)
+        .take(&fake.gh(), 5, harness.clock.now())
+        .unwrap_err()
+        .to_string();
+    assert!(
+        refused.contains("cannot see another repository"),
+        "{refused}"
+    );
+    assert!(!refused.contains("stranger"), "{refused}");
 }
 
 #[test]

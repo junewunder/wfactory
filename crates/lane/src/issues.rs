@@ -603,7 +603,7 @@ impl Issues {
                 name: "issue.held_elsewhere",
                 key,
                 pull_request = closing.number,
-                url = closing.url,
+                url = closing.shown_url(),
                 head = closing.shown_head(),
                 holder = take.holder,
                 relook = ?relook,
