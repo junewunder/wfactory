@@ -28,6 +28,20 @@ const UNREACHED: [&str; 19] = [
     "unexpected eof",
     "\": eof",
 ];
+const DROPPED: [&str; 11] = [
+    "closed by remote host",
+    "timeout, server ",
+    "send disconnect: broken pipe",
+    "send failure: broken pipe",
+    "the remote end hung up unexpectedly",
+    "unexpected disconnect while reading sideband packet",
+    "empty reply from server",
+    "ssl_error_syscall",
+    "ssl connection timeout",
+    "the tls connection was non-properly terminated",
+    "was not closed cleanly",
+];
+const REMOTES_REASONS: [&str; 2] = ["remote: fatal:", "remote: error:"];
 const STATUS_FOLLOWS: [&str; 3] = ["http ", "returned error: ", "status code: "];
 const SERVER_ERROR: &str = "internal server error";
 const REMOTE_REJECTED: &str = "[remote rejected]";
@@ -55,6 +69,13 @@ pub(crate) fn unreached(line: &str) -> bool {
 
 pub fn unanswered_in(said: &str) -> Option<String> {
     let rejected = said.contains(REMOTE_REJECTED);
+    let gave_a_reason = said.lines().any(|line| {
+        let line = line.trim().to_ascii_lowercase();
+        REMOTES_REASONS
+            .iter()
+            .any(|reason| line.starts_with(reason))
+    });
+    let dropped = |line: &str| !gave_a_reason && DROPPED.iter().any(|words| line.contains(words));
     said.lines()
         .map(str::trim)
         .find(|line| {
@@ -65,7 +86,7 @@ pub fn unanswered_in(said: &str) -> Option<String> {
             if lower.starts_with(REMOTES_WORDS) {
                 return lower.contains(SERVER_ERROR);
             }
-            unreached(&lower) || answers_with_a_server_error(&lower)
+            unreached(&lower) || dropped(&lower) || answers_with_a_server_error(&lower)
         })
         .map(str::to_owned)
 }
@@ -170,6 +191,15 @@ mod tests {
             "error: RPC failed; HTTP 504 curl 22 The requested URL returned error: 504",
             "ssh: connect to host github.com port 22: Connection timed out",
             " ! [remote rejected] wf/1 -> wf/1 (Internal Server Error)",
+            "Connection to github.com closed by remote host.",
+            "Timeout, server github.com not responding.",
+            "client_loop: send disconnect: Broken pipe",
+            "fatal: the remote end hung up unexpectedly",
+            "send-pack: unexpected disconnect while reading sideband packet",
+            "fatal: unable to access 'https://github.com/o/r/': Empty reply from server",
+            "fatal: unable to access 'https://github.com/o/r/': OpenSSL SSL_connect: SSL_ERROR_SYSCALL in connection to github.com:443",
+            "fatal: unable to access 'https://github.com/o/r/': SSL connection timeout",
+            "error: RPC failed; curl 92 HTTP/2 stream 5 was not closed cleanly: CANCEL (err 8)",
         ] {
             assert_eq!(unanswered_in(said).as_deref(), Some(said.trim()));
         }
@@ -181,6 +211,9 @@ mod tests {
             "remote: error: GH013: Repository rule violations found\n ! [remote rejected] wf/1 -> wf/1 (push declined due to repository rule violations)",
             "remote: the build server said HTTP 502 and connection refused\n ! [remote rejected] wf/1 -> wf/1 (pre-receive hook declined)",
             "remote: the build server said HTTP 502",
+            "remote: the remote end hung up unexpectedly",
+            "remote: fatal: pack exceeds maximum allowed size\nfatal: the remote end hung up unexpectedly",
+            "git@github.com: Permission denied (publickey).\nfatal: Could not read from remote repository.",
         ] {
             assert_eq!(unanswered_in(said), None, "{said}");
         }

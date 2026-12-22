@@ -1210,7 +1210,13 @@ impl Cx<'_> {
                 "pull_request.after_review_failed"
             );
             if tries == AFTER_REVIEW_TRIES {
-                if let Some(why) = crate::outage::unanswered_in(&failed.output_tail) {
+                let unanswered = crate::outage::unanswered_in(&failed.output_tail).or_else(|| {
+                    checks
+                        .iter()
+                        .any(|check| check.ran_past_its_limit(&failed))
+                        .then(|| failed.why.clone())
+                });
+                if let Some(why) = unanswered {
                     return Err(Error::Unanswered {
                         asked: format!("the check {}", failed.check),
                         why,

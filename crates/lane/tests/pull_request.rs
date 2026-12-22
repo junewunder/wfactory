@@ -17,6 +17,7 @@ use lane::{
     Stop, Submitted, ToGate, WordsFrom,
 };
 use machines::unit::State;
+use os::Observed;
 use store::Store;
 use support::crash_points::{Swept, at_no_point_and_then_every_point};
 use support::fake_gh::FakeGh;
@@ -3353,19 +3354,32 @@ fn a_status_posted_after_the_review_never_says_a_refused_fix_passed() {
 }
 
 const POST_FAULT: &str = "could not reach the status host";
+const NEVER_ENDS: Observed = Observed::Running {
+    pid: 7,
+    memory_in_use: None,
+};
 
 fn posting_fails_the_first(harness: &Harness, failures: u32) -> Arc<AtomicU32> {
     posting_says(harness, failures, POST_FAULT)
 }
 
 fn posting_says(harness: &Harness, failures: u32, said: &'static str) -> Arc<AtomicU32> {
+    posting_ends(harness, failures, said, support::exited(1))
+}
+
+fn posting_ends(
+    harness: &Harness,
+    failures: u32,
+    said: &'static str,
+    ended: Observed,
+) -> Arc<AtomicU32> {
     let posts = Arc::new(AtomicU32::new(0));
     let counted = posts.clone();
     harness.check_does(POSTS_STATUS, move |spec| {
         let before = counted.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         if before < failures {
             std::fs::write(&spec.output, said).unwrap();
-            vec![support::exited(1)]
+            vec![ended.clone()]
         } else {
             vec![support::exited(0)]
         }
@@ -3439,33 +3453,42 @@ fn a_status_that_keeps_failing_to_post_hands_the_unit_back_with_its_output_and_k
 
 #[test]
 fn a_status_github_leaves_unanswered_every_time_ends_the_attempt_without_counting_it() {
-    let harness = Harness::new();
-    let gh = FakeGh::new(&harness);
-    let posts = posting_says(&harness, u32::MAX, "gh: Bad Gateway (HTTP 502)");
-    let lane = Lane {
-        owner_program: posts_after_the_review,
-        ..Lane::new(&harness, &gh)
-    };
-    let id = add(&harness, "owner");
-    opened_with_failing_checks(&harness, &gh, &lane);
-    harness.plan(SessionPlan::writes("notes.txt", "fixed"));
-    harness.plan(SessionPlan::says(Submitted::Pass, "the reason is there"));
-    lane.ask_github();
-    let settled = lane.work(Mode::Once);
-    assert!(
-        matches!(&settled[0].ended, Err(Stop::Broken(error)) if error.unanswered().is_some()),
-        "{settled:?}"
-    );
-    assert_eq!(
-        posts.load(std::sync::atomic::Ordering::SeqCst),
-        lane::AFTER_REVIEW_TRIES
-    );
-    let found = unit(&harness, id);
-    assert_eq!(found.state, State::Queued);
-    assert_eq!(
-        tracker::counted_attempts(harness.store().sql().unwrap(), id, found.attempt).unwrap(),
-        0
-    );
+    for (said, ended) in [
+        ("gh: Bad Gateway (HTTP 502)", support::exited(1)),
+        ("", NEVER_ENDS),
+    ] {
+        let harness = Harness::new();
+        let gh = FakeGh::new(&harness);
+        harness.os.on_stop(|_| Some(Observed::Absent));
+        let posts = posting_ends(&harness, u32::MAX, said, ended);
+        let lane = Lane {
+            owner_program: posts_after_the_review,
+            ..Lane::new(&harness, &gh)
+        };
+        let id = add(&harness, "owner");
+        opened_with_failing_checks(&harness, &gh, &lane);
+        harness.plan(SessionPlan::writes("notes.txt", "fixed"));
+        harness.plan(SessionPlan::says(Submitted::Pass, "the reason is there"));
+        lane.ask_github();
+        let (settled, log) = support::captured(|| lane.work(Mode::Once));
+        assert!(
+            matches!(&settled[0].ended, Err(Stop::Broken(error)) if error.unanswered().is_some()),
+            "{settled:?}"
+        );
+        assert_eq!(
+            posts.load(std::sync::atomic::Ordering::SeqCst),
+            lane::AFTER_REVIEW_TRIES
+        );
+        let found = unit(&harness, id);
+        assert_eq!(found.state, State::Queued);
+        let (_, transitions) = Tracker::new(&mut harness.store()).show(id).unwrap();
+        assert_eq!(transitions.last().unwrap().cause, Cause::Network);
+        assert_eq!(
+            tracker::counted_attempts(harness.store().sql().unwrap(), id, found.attempt).unwrap(),
+            0
+        );
+        assert_eq!(log.named("github.unanswered").len(), 1, "a wait begins");
+    }
 }
 
 #[test]
