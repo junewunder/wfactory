@@ -13,6 +13,7 @@ mod overlap;
 mod passing_faults;
 mod propose;
 mod providers;
+mod readiness_command;
 mod red_base;
 mod red_tip;
 mod rules;
@@ -127,6 +128,7 @@ fn parts(mut factory: Factory) -> Factory {
     factory = flaky_tests::register(factory);
     factory = overlap::register(factory);
     factory = propose::register(factory);
+    factory = readiness_command::register(factory);
     factory
 }
 
@@ -176,41 +178,47 @@ fn github() -> Gh {
 }
 
 fn assignment(gh: &Gh, root: &Path, at: &IssueRef, red_base: &RedBase) -> Result<String, String> {
-    gh.run(
-        root,
-        &[
-            "issue",
-            "view",
-            &at.number.to_string(),
-            "--repo",
-            &at.repo,
-            "--json",
-            RAW_FIELDS,
-        ],
+    read_issue(gh, root, at)
+        .and_then(|read| {
+            let gathered = Assignment {
+                red_base: red_base.clone(),
+                ..read
+            };
+            readiness::log(&gathered, READINESS);
+            gathered.to_json()
+        })
+        .map_err(|why| format!("Cannot gather {} for the session: {why}", at.key()))
+}
+
+fn read_issue(gh: &Gh, root: &Path, at: &IssueRef) -> Result<Assignment, String> {
+    let answer = gh
+        .run(
+            root,
+            &[
+                "issue",
+                "view",
+                &at.number.to_string(),
+                "--repo",
+                &at.repo,
+                "--json",
+                RAW_FIELDS,
+            ],
+        )
+        .map_err(|error| error.to_string())?;
+    Assignment::from_raw(
+        &answer,
+        at.number,
+        |parent| read_parent(gh, root, parent),
+        |ids| gh.trusted(root, ids).map_err(|error| error.to_string()),
+        |id| {
+            let id = format!("id={id}");
+            gh.run(
+                root,
+                &["api", "graphql", "-f", ASSOCIATION_QUERY, "-f", &id],
+            )
+            .map_err(|error| error.to_string())
+        },
     )
-    .map_err(|error| error.to_string())
-    .and_then(|answer| {
-        let gathered = Assignment {
-            red_base: red_base.clone(),
-            ..Assignment::from_raw(
-                &answer,
-                at.number,
-                |parent| read_parent(gh, root, parent),
-                |ids| gh.trusted(root, ids).map_err(|error| error.to_string()),
-                |id| {
-                    let id = format!("id={id}");
-                    gh.run(
-                        root,
-                        &["api", "graphql", "-f", ASSOCIATION_QUERY, "-f", &id],
-                    )
-                    .map_err(|error| error.to_string())
-                },
-            )?
-        };
-        readiness::log(&gathered, READINESS);
-        gathered.to_json()
-    })
-    .map_err(|why| format!("Cannot gather {} for the session: {why}", at.key()))
 }
 
 fn read_parent(gh: &Gh, root: &Path, parent: &LinkedIssue) -> Result<ParentAnswer, String> {
