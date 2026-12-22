@@ -1,4 +1,6 @@
 use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::time::SystemTime;
 
 use anyhow::Context;
 use serde::Serialize;
@@ -9,6 +11,8 @@ use crate::output::Render;
 pub const MCP_JSON: &str = ".mcp.json";
 pub const MCP_SERVER: &str = "wf";
 pub const SHIM_MARK: &str = "# a wf factory's shim, written by its install command:";
+pub const LAUNCHER: &str = "mcp.sh";
+pub const LAUNCHER_MARK: &str = "# a wf factory's MCP launcher, written by its mcp --install:";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Install {
@@ -121,21 +125,79 @@ impl Install {
         })
     }
 
+    pub fn launcher_path(&self) -> PathBuf {
+        Path::new(&self.manifest).with_file_name(LAUNCHER)
+    }
+
+    pub fn launcher(&self) -> String {
+        let Install {
+            name,
+            manifest,
+            bin,
+        } = self;
+        let mut releases = vec![format!("target/release/{bin}")];
+        if let Some(crate_dir) = Path::new(manifest)
+            .parent()
+            .filter(|dir| !dir.as_os_str().is_empty())
+        {
+            releases.push(format!("{}/target/release/{bin}", crate_dir.display()));
+        }
+        let of_main = releases
+            .iter()
+            .map(|release| format!("\"$main\"/{release}"))
+            .collect::<Vec<_>>()
+            .join(" ");
+        let of_this = releases.join(" ");
+        format!(
+            "#!/bin/sh\n\
+             {LAUNCHER_MARK} {name}\n\
+             # Starts the newest wf build here that can open the state, because a client gives up on\n\
+             # its server sooner than cargo builds one. With none, it builds: the build goes on when\n\
+             # the client gives up, so the next session finds it.\n\
+             main=$(git rev-parse --path-format=absolute --git-common-dir)/..\n\
+             IFS='\n'\n\
+             for built in $(ls -t \"$main\"/.wf/run/*/{bin} {of_main} {of_this} 2>/dev/null); do\n  \
+             \"$built\" job list </dev/null >/dev/null 2>&1 && exec \"$built\" mcp\n\
+             done\n\
+             cargo build -q --release --manifest-path {manifest} --bin {bin} </dev/null >&2\n\
+             exec {} mcp\n",
+            self.cargo_run()
+        )
+    }
+
+    pub fn cargo_run(&self) -> String {
+        format!(
+            "cargo run -q --release --manifest-path {} --bin {} --",
+            self.manifest, self.bin
+        )
+    }
+
     pub fn mcp_entry(&self) -> Value {
-        json!({
-            "command": "cargo",
-            "args": [
-                "run",
-                "-q",
-                "--release",
-                "--manifest-path",
-                self.manifest,
-                "--bin",
-                self.bin,
-                "--",
-                "mcp"
-            ]
-        })
+        json!({ "command": "sh", "args": [self.launcher_path()] })
+    }
+
+    fn write_launcher(&self, top: &Path) -> anyhow::Result<bool> {
+        let path = top.join(self.launcher_path());
+        let launcher = self.launcher();
+        match std::fs::read(&path) {
+            Ok(bytes) if bytes == launcher.as_bytes() => return Ok(false),
+            Ok(bytes) => {
+                let mark = format!("{LAUNCHER_MARK} {}", self.name);
+                if String::from_utf8_lossy(&bytes).lines().nth(1) != Some(&mark) {
+                    anyhow::bail!(
+                        "{} is there and is not {}'s launcher (its second line is not {mark:?}), so mcp --install leaves it: move it away, then run it again",
+                        path.display(),
+                        self.name
+                    );
+                }
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => {
+                return Err(error).with_context(|| format!("cannot read {}", path.display()));
+            }
+        }
+        replace(&path, &launcher, true)?;
+        Ok(true)
     }
 
     fn checks_repo(&self, top: &Path) -> anyhow::Result<()> {
@@ -154,7 +216,7 @@ impl Install {
         self.checks_repo(top)?;
         let path = top.join(MCP_JSON);
         let entry = self.mcp_entry();
-        let (mut file, done) = match std::fs::read_to_string(&path) {
+        let (mut file, mut done) = match std::fs::read_to_string(&path) {
             Ok(text) => {
                 let file: Value = serde_json::from_str(&text).with_context(|| {
                     format!(
@@ -200,7 +262,14 @@ impl Install {
             text.push('\n');
             replace(&path.canonicalize().unwrap_or(path.clone()), &text, false)?;
         }
-        Ok(McpInstalled { path, done })
+        if self.write_launcher(top)? && done == Written::Unchanged {
+            done = Written::Updated;
+        }
+        Ok(McpInstalled {
+            path,
+            done,
+            launcher: self.launcher_path(),
+        })
     }
 
     pub fn mcp_json_drift(&self, top: &Path) -> Option<McpJsonDrift> {
@@ -215,7 +284,14 @@ impl Install {
                     .and_then(|servers| servers.get(MCP_SERVER))
                 {
                     None => Found::NoEntry,
-                    Some(entry) if *entry == self.mcp_entry() => return None,
+                    Some(entry) if *entry == self.mcp_entry() => {
+                        if std::fs::read(top.join(self.launcher_path()))
+                            .is_ok_and(|held| held == self.launcher().as_bytes())
+                        {
+                            return None;
+                        }
+                        Found::OtherLauncher
+                    }
                     Some(_) => Found::Differs,
                 },
             },
@@ -225,6 +301,55 @@ impl Install {
             run: format!("{} mcp --install", self.name),
         })
     }
+}
+
+const BUILT_OF: [&str; 3] = ["*.rs", "*.toml", "Cargo.lock"];
+
+impl Install {
+    pub fn other_code_than(
+        &self,
+        checkout: &Path,
+        revision: &str,
+        built_at: Option<SystemTime>,
+    ) -> Option<String> {
+        let compared = Command::new("git")
+            .args(["diff", "--quiet", revision, "--"])
+            .args(BUILT_OF)
+            .current_dir(checkout)
+            .stderr(Stdio::null())
+            .status()
+            .ok()
+            .and_then(|status| status.code());
+        let what = match compared {
+            Some(0) => return None,
+            Some(1) => format!(
+                "This server was built from commit {}, and the code in this checkout differs from it",
+                revision.get(..12).unwrap_or(revision)
+            ),
+            _ if code_changed_at(checkout) > built_at => {
+                String::from("Code in this checkout was written after this server was built")
+            }
+            _ => return None,
+        };
+        Some(format!(
+            "{what}, so its tools and commands may lack what changed. A session started after `cargo build --release --manifest-path {} --bin {}` gets this checkout's.",
+            self.manifest, self.bin
+        ))
+    }
+}
+
+fn code_changed_at(checkout: &Path) -> Option<SystemTime> {
+    let listed = Command::new("git")
+        .args(["ls-files", "-z", "--"])
+        .args(BUILT_OF)
+        .current_dir(checkout)
+        .stderr(Stdio::null())
+        .output()
+        .ok()?;
+    String::from_utf8_lossy(&listed.stdout)
+        .split_terminator('\0')
+        .filter_map(|file| checkout.join(file).metadata().ok()?.modified().ok())
+        .max()
 }
 
 pub const BUILT_FROM_ENV: &str = "WF_BUILT_FROM";
@@ -326,17 +451,19 @@ pub enum Written {
 pub struct McpInstalled {
     pub path: PathBuf,
     pub done: Written,
+    pub launcher: PathBuf,
 }
 
 impl Render for McpInstalled {
     fn human(&self) -> String {
         let path = self.path.display();
+        let launcher = self.launcher.display();
         match self.done {
             Written::Added => format!(
-                "added the {MCP_SERVER} server to {path}: a session started in the repo from now on gets wf's tools; commit the file\n"
+                "added the {MCP_SERVER} server to {path}, started by {launcher}: a session started in the repo from now on gets wf's tools; commit both files\n"
             ),
             Written::Updated => format!(
-                "updated the {MCP_SERVER} server in {path}: a session started in the repo from now on gets the new one; commit the file\n"
+                "updated the {MCP_SERVER} server in {path}, started by {launcher}: a session started in the repo from now on gets the new one; commit both files\n"
             ),
             Written::Unchanged => {
                 format!("{path} already has this {MCP_SERVER} server: nothing changed\n")
@@ -353,6 +480,7 @@ pub enum Found {
     Unreadable,
     NoEntry,
     Differs,
+    OtherLauncher,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -370,6 +498,9 @@ impl McpJsonDrift {
             Found::NoEntry => format!("the repo's {MCP_JSON} has no {MCP_SERVER} server"),
             Found::Differs => format!(
                 "the repo's {MCP_JSON} has a {MCP_SERVER} server other than the one install writes"
+            ),
+            Found::OtherLauncher => format!(
+                "the {LAUNCHER} the repo's {MCP_JSON} starts is missing or is not the one install writes"
             ),
         };
         format!(

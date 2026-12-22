@@ -1283,6 +1283,7 @@ pub struct OwnerRules<'a> {
     pub jobs: &'a [lane::Run],
     pub ground_rules: &'a [String],
     pub takes: Takes,
+    pub other_code: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1336,6 +1337,9 @@ pub fn owner_instructions(rules: &OwnerRules<'_>) -> String {
             rules.command
         ),
     ];
+    if let Some(other_code) = &rules.other_code {
+        lines.insert(1, other_code.clone());
+    }
     match rules.takes {
         Takes::NoPrograms => {}
         Takes::NoSessionId => lines.push(String::from(
@@ -1570,6 +1574,7 @@ mod tests {
             jobs: &[],
             ground_rules: &[],
             takes: super::Takes::NoPrograms,
+            other_code: None,
         });
         assert_eq!(
             said.lines().collect::<Vec<_>>(),
