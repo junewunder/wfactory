@@ -4,6 +4,7 @@ use std::process::Command;
 use serde_json::{Value, json};
 
 use super::{Found, Install, MCP_JSON, Written, a_worktrees_build};
+use crate::output::Render;
 
 fn gbaa() -> Install {
     Install::new("gbaa", "harness/Cargo.toml", "gbaa-factory").unwrap()
@@ -95,6 +96,100 @@ fn the_shim_outside_a_checkout_of_the_repo_says_so() {
         "{said}"
     );
     assert!(said.contains("has no harness/Cargo.toml"), "{said}");
+}
+
+fn a_path_with_git_and_no_cargo(dir: &Path) -> std::path::PathBuf {
+    let git = std::env::split_paths(&std::env::var_os("PATH").unwrap())
+        .map(|entry| entry.join("git"))
+        .find(|git| git.is_file())
+        .unwrap();
+    let only_git = dir.join("only-git");
+    std::fs::create_dir_all(&only_git).unwrap();
+    std::os::unix::fs::symlink(git, only_git.join("git")).unwrap();
+    only_git
+}
+
+#[test]
+fn the_shim_with_no_cargo_on_the_path_says_how_to_get_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let bin = dir.path().join("bin");
+    gbaa().install_shim(&bin, None).unwrap();
+    let checkout = dir.path().join("checkout");
+    std::fs::create_dir_all(&checkout).unwrap();
+    repo_with_manifest(&checkout);
+    let ran = Command::new(bin.join("gbaa"))
+        .arg("status")
+        .current_dir(&checkout)
+        .env("PATH", a_path_with_git_and_no_cargo(dir.path()))
+        .output()
+        .unwrap();
+    assert_eq!(ran.status.code(), Some(127));
+    assert_eq!(String::from_utf8(ran.stdout).unwrap(), "");
+    let said = String::from_utf8(ran.stderr).unwrap();
+    assert_eq!(said.lines().count(), 1, "{said}");
+    assert!(said.starts_with("gbaa: "), "{said}");
+    assert!(said.contains("rustup"), "{said}");
+    assert!(said.contains("~/.cargo/bin"), "{said}");
+    assert!(!said.contains("not found"), "{said}");
+}
+
+#[test]
+fn the_shim_outside_a_checkout_says_so_before_it_looks_for_cargo() {
+    let dir = tempfile::tempdir().unwrap();
+    let bin = dir.path().join("bin");
+    gbaa().install_shim(&bin, None).unwrap();
+    let path = a_path_with_git_and_no_cargo(dir.path());
+    let says = |at: &Path| {
+        let ran = Command::new(bin.join("gbaa"))
+            .arg("status")
+            .current_dir(at)
+            .env("PATH", &path)
+            .env("GIT_CEILING_DIRECTORIES", dir.path())
+            .output()
+            .unwrap();
+        assert_eq!(ran.status.code(), Some(1));
+        let said = String::from_utf8(ran.stderr).unwrap();
+        assert!(!said.contains("cargo on the PATH"), "{said}");
+        said
+    };
+    let no_repo = dir.path().join("no-repo");
+    std::fs::create_dir_all(&no_repo).unwrap();
+    let said = says(&no_repo);
+    assert!(said.contains("not in a git checkout"), "{said}");
+    let other = dir.path().join("other");
+    std::fs::create_dir_all(&other).unwrap();
+    repo_with_manifest(&other);
+    std::fs::remove_file(other.join("harness/Cargo.toml")).unwrap();
+    let said = says(&other);
+    assert!(said.contains("has no harness/Cargo.toml"), "{said}");
+}
+
+#[test]
+fn install_replaces_a_shim_written_before_it_looked_for_cargo_and_says_so() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("gbaa");
+    os::write_program(
+        &path,
+        r#"#!/bin/sh
+# a wf factory's shim, written by its install command: gbaa
+top=$(git rev-parse --show-toplevel 2>/dev/null) || {
+  echo "gbaa: run it inside a checkout of the factory's repo, main or a worktree: this directory is not in a git checkout" >&2
+  exit 1
+}
+[ -f "$top/harness/Cargo.toml" ] || {
+  echo "gbaa: run it inside a checkout of the factory's repo, main or a worktree: $top has no harness/Cargo.toml" >&2
+  exit 1
+}
+export WF_BUILT_FROM="$top"
+exec cargo run -q --release --manifest-path "$top/harness/Cargo.toml" --bin gbaa-factory -- "$@"
+"#,
+    )
+    .unwrap();
+    let installed = gbaa().install_shim(dir.path(), None).unwrap();
+    assert!(installed.changed);
+    let said = installed.human();
+    assert!(said.starts_with("wrote "), "{said}");
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), gbaa().shim());
 }
 
 #[test]
