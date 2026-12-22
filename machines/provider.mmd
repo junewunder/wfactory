@@ -1,5 +1,10 @@
 stateDiagram-v2
     [*] --> serving
     serving --> out: failed
+    serving --> signed_out: sign_in_refused
     out --> out: failed
+    out --> signed_out: sign_in_refused
     out --> serving: served
+    signed_out --> signed_out: failed
+    signed_out --> signed_out: sign_in_refused
+    signed_out --> serving: served

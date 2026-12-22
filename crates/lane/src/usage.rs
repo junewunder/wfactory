@@ -7,7 +7,7 @@ use machines::{Illegal, Machine, step};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use strum::{EnumIter, IntoEnumIterator};
-use tracker::{Cause, PROGRAM_MISSING_ENDED};
+use tracker::{Cause, PROGRAM_MISSING_ENDED, SIGN_IN_REFUSED};
 
 use crate::Error;
 
@@ -21,12 +21,14 @@ pub const FIRST_OUTAGE_WAIT: SignedDuration = SignedDuration::from_mins(1);
 pub const LONGEST_OUTAGE_WAIT: SignedDuration = SignedDuration::from_mins(30);
 pub const USAGE_LIMIT_ENDED: &str = "the plan's usage limit ended its session";
 pub const PROVIDER_OUTAGE_ENDED: &str = "the provider could not serve its session";
+pub const SIGN_IN_REFUSED_ENDED: &str = "the provider refused the sign-in of its session";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Unserved {
     Limit(String),
     Outage(String),
     ProgramMissing(String),
+    SignIn(String),
 }
 
 impl Unserved {
@@ -35,6 +37,7 @@ impl Unserved {
             Unserved::Limit(words) => (USAGE_LIMIT_ENDED, words),
             Unserved::Outage(words) => (PROVIDER_OUTAGE_ENDED, words),
             Unserved::ProgramMissing(program) => (PROGRAM_MISSING_ENDED, program),
+            Unserved::SignIn(words) => (SIGN_IN_REFUSED_ENDED, words),
         }
     }
 
@@ -42,6 +45,7 @@ impl Unserved {
         match self {
             Unserved::Limit(_) => Cause::ProviderLimit,
             Unserved::Outage(_) | Unserved::ProgramMissing(_) => Cause::ProviderUnreachable,
+            Unserved::SignIn(_) => Cause::ProviderSignIn,
         }
     }
 
@@ -59,6 +63,7 @@ impl Unserved {
             .map(Unserved::Limit)
             .or_else(|| words(PROVIDER_OUTAGE_ENDED).map(Unserved::Outage))
             .or_else(|| words(PROGRAM_MISSING_ENDED).map(Unserved::ProgramMissing))
+            .or_else(|| words(SIGN_IN_REFUSED_ENDED).map(Unserved::SignIn))
     }
 }
 
@@ -173,6 +178,20 @@ pub struct Outage {
     pub doubles_after: Timestamp,
     pub in_a_row: u32,
     pub why: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sign_in: Option<SignInRefused>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SignInRefused {
+    pub since: Timestamp,
+    pub why: String,
+}
+
+impl Display for SignInRefused {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{SIGN_IN_REFUSED} since {} ({})", self.since, self.why)
+    }
 }
 
 impl Outage {
@@ -263,7 +282,8 @@ impl Usage {
     }
 
     pub fn provider(&self) -> State {
-        match self.outage {
+        match &self.outage {
+            Some(outage) if outage.sign_in.is_some() => State::SignedOut,
             Some(_) => State::Out,
             None => State::INITIAL,
         }
@@ -283,15 +303,31 @@ impl Usage {
             why = outage.as_ref().map(|outage| outage.why.as_str()),
             "provider.moved"
         );
-        self.outage = match to {
-            State::Serving => None,
-            State::Out => outage,
-        };
+        self.outage = outage.filter(|_| to != State::Serving);
         Ok(())
     }
 
     pub fn failed_to_serve(
         &mut self,
+        why: &str,
+        ran: SessionRan,
+        now: Timestamp,
+    ) -> Result<bool, Illegal> {
+        self.not_served(Event::Failed, why, ran, now)
+    }
+
+    pub fn refused_the_sign_in(
+        &mut self,
+        why: &str,
+        ran: SessionRan,
+        now: Timestamp,
+    ) -> Result<bool, Illegal> {
+        self.not_served(Event::SignInRefused, why, ran, now)
+    }
+
+    fn not_served(
+        &mut self,
+        event: Event,
         why: &str,
         ran: SessionRan,
         now: Timestamp,
@@ -318,14 +354,23 @@ impl Usage {
         };
         let at = ran.ended_at;
         let until = at.saturating_add(outage_wait(in_a_row)).unwrap_or(at);
+        let stood = self.outage.as_ref().and_then(|last| last.sign_in.clone());
+        let sign_in = match event {
+            Event::SignInRefused => Some(SignInRefused {
+                since: stood.map_or(at, |stood| stood.since.min(at)),
+                why: why.to_owned(),
+            }),
+            Event::Failed | Event::Served => stood,
+        };
         let outage = Outage {
             at,
             until,
             doubles_after: same_row_from.unwrap_or(until),
             in_a_row,
             why: why.to_owned(),
+            sign_in,
         };
-        self.provider_moved(Event::Failed, Some(outage))?;
+        self.provider_moved(event, Some(outage))?;
         Ok(true)
     }
 
@@ -401,7 +446,10 @@ impl Usage {
             };
             pauses.push(Pause {
                 until: outage.until,
-                why: format!("the provider could not serve {sessions} ({})", outage.why),
+                why: match &outage.sign_in {
+                    Some(refused) => refused.to_string(),
+                    None => format!("the provider could not serve {sessions} ({})", outage.why),
+                },
             });
         }
         pauses.into_iter().max_by_key(|pause| pause.until)
@@ -427,6 +475,14 @@ impl Plan {
         }
     }
 
+    pub fn how_to_sign_in(self) -> String {
+        let command = match self {
+            Self::Claude => "claude auth login",
+            Self::Codex => "codex login",
+        };
+        format!("run `{command}` as the user the lanes run as")
+    }
+
     pub fn file(self, base: &Path) -> PathBuf {
         match self {
             Self::Claude => base.to_owned(),
@@ -442,6 +498,12 @@ impl Plan {
         let file = self.file(settings.usage_file.as_ref()?);
         let mut pause = read_usage(&file).pause(now, settings.pause_below)?;
         pause.why = self.names_itself_in(&pause.why);
+        if pause
+            .why
+            .starts_with(&self.names_itself_in(SIGN_IN_REFUSED))
+        {
+            pause.why = format!("{}: {}", pause.why, self.how_to_sign_in());
+        }
         Some(pause)
     }
 
@@ -584,6 +646,17 @@ pub fn take_outage(path: &Path, why: &str, ran: SessionRan, now: Timestamp) -> R
     change_usage(path, |usage| legal(usage.failed_to_serve(why, ran, now)))
 }
 
+pub fn take_sign_in_refused(
+    path: &Path,
+    why: &str,
+    ran: SessionRan,
+    now: Timestamp,
+) -> Result<(), Error> {
+    change_usage(path, |usage| {
+        legal(usage.refused_the_sign_in(why, ran, now))
+    })
+}
+
 pub fn take_served(path: &Path, since: Timestamp, now: Timestamp) -> Result<(), Error> {
     if read_usage(path).provider() == State::Serving {
         return Ok(());
@@ -595,6 +668,7 @@ pub fn take_served(path: &Path, since: Timestamp, now: Timestamp) -> Result<(), 
 mod tests {
     use jiff::{SignedDuration, Timestamp};
 
+    use machines::provider::State;
     use strum::IntoEnumIterator;
 
     use super::{
@@ -757,6 +831,37 @@ mod tests {
             usage.pause(now, 8).unwrap().until,
             now + SignedDuration::from_mins(1)
         );
+    }
+
+    #[test]
+    fn a_refused_sign_in_stands_since_its_first_refusal_through_other_failures_until_one_is_served()
+    {
+        let mut usage = Usage::default();
+        assert!(failed_at_once(&mut usage, at(0)));
+        assert_eq!(usage.provider(), State::Out);
+        let mut now = at(1);
+        for minutes in [2, 4, 8] {
+            let ran = SessionRan {
+                launched_at: now,
+                ended_at: now,
+                was_served: false,
+            };
+            assert!(usage.refused_the_sign_in("no token", ran, now).unwrap());
+            let pause = usage.pause(now, 8).unwrap();
+            assert_eq!(pause.until, now + SignedDuration::from_mins(minutes));
+            assert_eq!(
+                pause.why,
+                format!("{} since {} (no token)", tracker::SIGN_IN_REFUSED, at(1))
+            );
+            now = pause.until;
+        }
+        assert!(failed_at_once(&mut usage, now));
+        assert_eq!(usage.provider(), State::SignedOut);
+        let refused = usage.outage.as_ref().unwrap().sign_in.clone().unwrap();
+        assert_eq!((refused.since, refused.why.as_str()), (at(1), "no token"));
+        now = usage.pause(now, 8).unwrap().until;
+        assert!(usage.served(now, now).unwrap());
+        assert_eq!(usage.provider(), State::Serving);
     }
 
     #[test]

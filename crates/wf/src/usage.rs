@@ -112,6 +112,9 @@ impl Render for UsageShown {
                 hit.why
             ));
         }
+        if let Some(refused) = self.outage.as_ref().and_then(|out| out.sign_in.as_ref()) {
+            text.push_str(&format!("{refused}: {}\n", provider.how_to_sign_in()));
+        }
         if let Some(outage) = &self.outage {
             text.push_str(&format!(
                 "last session the provider could not serve: {}, {} in a row, waited out until {} ({})\n",

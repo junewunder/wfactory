@@ -5,9 +5,11 @@ use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use crate::git::ran_with_limit;
 use crate::session::{
     SessionEnv, SessionStart, ToolCall, Transcript, Worker, WorkerChoice, shell_join,
 };
+use crate::sign_in::WorkerSignIn;
 use crate::tools::{TOOLS_SERVER, all_served_tools};
 use crate::usage::{RateLimits, Window, WindowName, used_percent};
 
@@ -26,6 +28,18 @@ pub const LIMIT_PHRASES: [&str; 5] = [
     "rate_limit",
     "hit your limit",
 ];
+pub const AUTHENTICATION_FAILED: &str = "authentication_failed";
+pub const CLAUDE_SIGN_IN_ENV: [&str; 8] = [
+    "ANTHROPIC_API_KEY",
+    "ANTHROPIC_AUTH_TOKEN",
+    "ANTHROPIC_BASE_URL",
+    "CLAUDE_CODE_OAUTH_TOKEN",
+    "CLAUDE_CODE_USE_BEDROCK",
+    "CLAUDE_CODE_USE_FOUNDRY",
+    "CLAUDE_CODE_USE_VERTEX",
+    CONFIG_DIR_VAR,
+];
+const SIGN_IN_ANSWER_LIMIT: std::time::Duration = std::time::Duration::from_secs(20);
 pub const OUTAGE_OPENINGS: [&str; 21] = [
     "overloaded",
     "repeated 529",
@@ -148,6 +162,16 @@ pub(crate) fn legacy_claude_command(command: &[String]) -> bool {
             .is_some_and(|flags| flags == ["--output-format", "stream-json"])
 }
 
+fn sign_in_answered(stdout: &str) -> Option<WorkerSignIn> {
+    let answer: Value = serde_json::from_str(stdout).ok()?;
+    Some(WorkerSignIn {
+        signed_in: answer["loggedIn"].as_bool()?,
+        ends_at: answer["loginExpiresAt"]
+            .as_str()
+            .and_then(|at| at.parse().ok()),
+    })
+}
+
 impl Worker for ClaudeCode {
     fn accepts_legacy_step(&self, command: Option<&[String]>, _finished: bool) -> bool {
         command.is_none_or(legacy_claude_command)
@@ -155,6 +179,32 @@ impl Worker for ClaudeCode {
 
     fn plan(&self) -> Option<crate::Plan> {
         Some(crate::Plan::Claude)
+    }
+    fn sign_in(&self, dir: &Path, lanes_env: &BTreeMap<String, String>) -> Option<WorkerSignIn> {
+        let mut args: Vec<&str> = CLAUDE_SIGN_IN_ENV
+            .into_iter()
+            .filter(|name| !lanes_env.contains_key(*name))
+            .flat_map(|name| ["-u", name])
+            .collect();
+        args.extend(["claude", "auth", "status", "--json"]);
+        let env: Vec<(&str, &str)> = lanes_env
+            .iter()
+            .map(|(name, value)| (name.as_str(), value.as_str()))
+            .collect();
+        let ran = ran_with_limit(Path::new("env"), dir, &args, SIGN_IN_ANSWER_LIMIT, &env);
+        let sign_in = ran
+            .as_ref()
+            .ok()
+            .and_then(|ran| sign_in_answered(&ran.stdout));
+        if sign_in.is_none() {
+            tracing::warn!(
+                name: "claude.sign_in_unread",
+                code = ran.as_ref().ok().and_then(|ran| ran.code),
+                why = ran.as_ref().err().map(ToString::to_string),
+                "claude.sign_in_unread"
+            );
+        }
+        sign_in
     }
     fn provider(&self) -> &str {
         "claude"
@@ -404,6 +454,20 @@ pub fn outage_ended_by(value: &Value) -> Option<String> {
     }
 }
 
+pub fn sign_in_refused_by(result: &Value, last_error: Option<&str>) -> Option<String> {
+    if result["type"] != "result"
+        || result["is_error"] != true
+        || last_error != Some(AUTHENTICATION_FAILED)
+    {
+        return None;
+    }
+    let text = result["result"].as_str().unwrap_or_default();
+    Some(match text.trim() {
+        "" => String::from(AUTHENTICATION_FAILED),
+        said => limit_words(said),
+    })
+}
+
 pub fn mcp_config(tools_command: &[String]) -> Value {
     let command = tools_command.first().cloned().unwrap_or_default();
     let args = tools_command.get(1..).unwrap_or_default();
@@ -554,6 +618,7 @@ pub fn transcript_files(top: &Path) -> std::io::Result<Vec<PathBuf>> {
 pub fn parse_stream_json(text: &str) -> Transcript {
     let mut transcript = Transcript::default();
     let mut session_total = None;
+    let mut last_error: Option<String> = None;
     let mut by_message = BTreeMap::new();
     for line in text.lines() {
         let Ok(value) = serde_json::from_str::<Value>(line) else {
@@ -578,6 +643,10 @@ pub fn parse_stream_json(text: &str) -> Transcript {
         }
         if matches!(value["type"].as_str(), Some("assistant" | "result")) {
             transcript.outage_ended = outage_ended_by(&value);
+            transcript.sign_in_refused = sign_in_refused_by(&value, last_error.as_deref());
+        }
+        if value["type"] == "assistant" {
+            last_error = value["error"].as_str().map(str::to_owned);
         }
         match value["type"].as_str() {
             Some("assistant") => {
@@ -1098,6 +1167,58 @@ mod tests {
 "#,
         );
         assert_eq!(about_limits.limit_ended, None);
+    }
+
+    #[test]
+    fn a_sign_in_is_refused_only_by_the_clis_own_error_field_and_its_failed_result() {
+        let said = "Failed to authenticate. API Error: 403 Attention Required! | Cloudflare";
+        let failed = serde_json::json!({
+            "type": "assistant", "error": "authentication_failed",
+            "message": {"content": [{"type": "text", "text": said}]},
+        });
+        let printed = serde_json::json!({
+            "type": "user",
+            "message": {"content": [{"type": "tool_result", "content": failed.to_string()}]},
+        });
+        let went_on = serde_json::json!({
+            "type": "assistant", "message": {"content": [{"type": "text", "text": said}]},
+        });
+        let ended = |is_error: bool, text: &str| serde_json::json!({"type": "result", "is_error": is_error, "result": text});
+        let refused = |lines: &[&serde_json::Value]| {
+            let text: Vec<String> = lines.iter().map(ToString::to_string).collect();
+            parse_stream_json(&text.join("\n")).sign_in_refused
+        };
+        assert_eq!(
+            refused(&[&failed, &ended(true, said)]).as_deref(),
+            Some(said)
+        );
+        assert_eq!(
+            refused(&[&failed, &ended(true, "")]).as_deref(),
+            Some("authentication_failed")
+        );
+        for lines in [
+            [&printed, &ended(true, said)].as_slice(),
+            &[&failed, &went_on, &ended(true, said)],
+            &[&failed, &ended(false, said)],
+            &[&failed],
+            &[&failed, &ended(true, said), &went_on],
+        ] {
+            assert_eq!(refused(lines), None, "{lines:?}");
+        }
+    }
+
+    #[test]
+    fn the_sign_in_and_its_end_are_read_from_what_the_cli_answers() {
+        let read = |answer: &str| super::sign_in_answered(answer);
+        let until = read(r#"{"loggedIn":true,"loginExpiresAt":"2030-01-02T03:04:05.678Z"}"#);
+        assert_eq!(
+            until.map(|sign_in| (sign_in.signed_in, sign_in.ends_at)),
+            Some((true, Some("2030-01-02T03:04:05.678Z".parse().unwrap())))
+        );
+        let by_key = read(r#"{"loggedIn":true,"loginExpiresAt":null}"#).unwrap();
+        assert_eq!((by_key.signed_in, by_key.ends_at), (true, None));
+        assert!(!read(r#"{"loggedIn":false}"#).unwrap().signed_in);
+        assert_eq!(read("Logged in"), None);
     }
 
     fn outage_in(result: &serde_json::Value) -> Option<String> {

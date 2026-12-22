@@ -670,6 +670,7 @@ mod tests {
             Unserved::Limit(String::from("You've hit your limit")),
             Unserved::Outage(String::from("API Error: Overloaded")),
             Unserved::ProgramMissing(String::from("claude")),
+            Unserved::SignIn(String::from("Failed to authenticate")),
         ] {
             let why = unserved.to_string();
             let review = json!({"reviewed": "no_verdict", "why": why, "job": 4}).to_string();

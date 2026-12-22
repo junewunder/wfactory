@@ -50,12 +50,20 @@ pub struct FactoryCli {
 
 impl Cli {
     pub fn acting(&self) -> anyhow::Result<Acting> {
+        if self.command.by_picks_what_is_listed() {
+            return Ok(Acting::default());
+        }
         self.global.acting(self.command.owner_act())
     }
 }
 
 impl FactoryCli {
     pub fn acting(&self) -> anyhow::Result<Acting> {
+        if let FactoryCommand::Wf(command) = &self.command
+            && command.by_picks_what_is_listed()
+        {
+            return Ok(Acting::default());
+        }
         self.global.acting(self.command.owner_act())
     }
 }
@@ -423,10 +431,9 @@ pub struct Global {
         long,
         global = true,
         value_name = "NAME",
-        default_value = OWNER_ACTOR,
-        help = "Who runs an owner's command: the log names them, and anyone but owner must say why with --note"
+        help = "Who runs an owner's command, owner when left out: the log names them, and anyone but owner must say why with --note"
     )]
-    pub by: String,
+    pub by: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -437,12 +444,12 @@ pub struct OwnerAct<'a> {
 
 impl Global {
     pub fn acting(&self, act: Option<OwnerAct<'_>>) -> anyhow::Result<Acting> {
+        let by = self.by.as_deref().unwrap_or(OWNER_ACTOR);
         match act {
-            Some(act) => Ok(Acting::new(&self.by, act.note)?),
-            None if self.by == OWNER_ACTOR => Ok(Acting::default()),
+            Some(act) => Ok(Acting::new(by, act.note)?),
+            None if by == OWNER_ACTOR => Ok(Acting::default()),
             None => anyhow::bail!(
-                "this command does not record who runs it, so it takes no --by {}: run it without --by, which is for {}",
-                self.by,
+                "this command does not record who runs it, so it takes no --by {by}: run it without --by, which is for {}",
                 OwnerAction::iter()
                     .map(|action| action.to_string())
                     .collect::<Vec<_>>()
@@ -550,6 +557,10 @@ pub enum Command {
 }
 
 impl Command {
+    pub fn by_picks_what_is_listed(&self) -> bool {
+        matches!(self, Command::Report(ReportCommand::Decisions(_)))
+    }
+
     pub fn owner_act(&self) -> Option<OwnerAct<'_>> {
         match self {
             Command::Tracker(tracker) => tracker.owner_act(),
@@ -1005,6 +1016,29 @@ pub enum ReportCommand {
         after_help = "Reads the session.tool and review.tool events in log.db and each unit's kind from state.db. A session counts once it logged a tool call. A review step's reviewer counts as a session of its own, listed apart as the reviews of its unit's kind, with no line on edits, since a reviewer only reads. A T3 Code thread that took a unit has its calls copied from T3 Code's store when it submits, so it counts as a lane's session does. The session's own submit, the command its prompt told it to end with or a call to the submit tool (mcp__wf__submit), counts in the totals by tool but not as a recurring command or a call before the first edit. An edit is a call to Edit, Write, MultiEdit or NotebookEdit, or a Bash call that writes a file in the work tree: a redirect with > or >> to a path other than /dev/null, tee, sed -i, perl -i, cp, mv or rm into it, git apply, patch, or an inline script that opens a file for writing (best effort). A command's shape is its program, its first plain word and its flags, with paths, numbers, quoted strings and other arguments as placeholders; commands joined by && or ; are counted apart, a pipeline as one. An inline script is code given to python, node, ruby, perl or php with -c or -e, or on stdin from a heredoc; it is grouped by its code with whitespace, comments and literals left out. Reads are the Read tool and cat, head, tail and sed -n on a file, relative to the session's work tree. Check and job requests count run_check and start_job calls by name, including calls to keep waiting or restart. They count requests, even if refused. A list shows only what was called more than once, most sessions first, then most calls: one session looping can call a thing many times, many sessions calling it is what a tool would save.\n\nWith --transcripts the same report comes from Claude Code's transcript files, and log.db and state.db are not read. Each file is one session, in no unit, so two files never count as one session. They are listed under the kind transcript. A subagent's file, one whose every tool call is on a line marked isSidechain, is a session of its own and is listed apart under the kind subagent. Reads are relative to the directory on the call's own line (cwd), which can change within a session. A line that is not JSON, such as the last one of a session still running, is skipped, and a file with no tool call is not counted."
     )]
     Tools(ToolsAsked),
+    #[command(
+        about = "List what others than the owner decided for the owner in a run, oldest first: when, who, the action, on what, and why",
+        after_help = "Reads the owner.acted events in log.db, which every owner's command logs, and the runs in state.db. A run's list goes on until the next run starts, so what was decided after it ended is in it. What was decided before the first run is in no list. Titles are as they stood when the decision was made. --json gives each event whole, with what stood at the time: a unit's state and latest note, or a run's lanes and stop time before and after. For an owner's commands in every run, see log --name owner.acted."
+    )]
+    Decisions(DecisionsAsked),
+}
+
+#[derive(Debug, clap::Args)]
+pub struct DecisionsAsked {
+    #[arg(
+        long,
+        value_name = "N",
+        help = "The run to list, by its id; the open run, or the last one when none is open, unless given"
+    )]
+    pub run: Option<i64>,
+    #[arg(
+        long,
+        value_name = "NAME",
+        help = "Only what this one decided, such as overseer-2, or owner for the owner's own"
+    )]
+    pub by: Option<String>,
+    #[arg(long, help = "Include what the owner decided")]
+    pub all: bool,
 }
 
 #[derive(Debug, clap::Args)]
@@ -1034,6 +1068,7 @@ impl ReportCommand {
     pub fn name(&self) -> &'static str {
         match self {
             ReportCommand::Tools(_) => "report tools",
+            ReportCommand::Decisions(_) => "report decisions",
         }
     }
 }

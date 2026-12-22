@@ -254,6 +254,10 @@ A job that will not stop may still write in its attempt's work tree, so the next
 
 A server cannot tell a dead session from a quiet one, and a `claude -p` inside a thread has the thread's ids, so only the lock says whose jobs are whose: one server per session holds it, the thread's server takes it at start and keeps it, and a `claude -p` beside it is refused. The holder takes over the session's live jobs; a server without it reaches only its own. The cost: the lock is taken only at start, so a `claude -p` whose server starts between the thread's server ending and its replacement starting holds the thread's jobs, and stops them when it ends.
 
+### Whoever waits for disk space frees it
+
+Under the refusal floor every lane can be stuck waiting to start a job, so `tidy` alone would never run, and the gate that would land the finished units waits too. So each wait for disk space gives their build output back itself. The work tree lock and a second look at the unit's state keep it out of a unit that just resumed. A resumed unit takes that lock before its program runs. A note in the work tree's git directory tells it to run `prepare` again; it goes with the tree and needs no migration. Files from a `place` step are kept, because a replay does not place them again.
+
 ## Cache keys and files
 
 ### The cache is a crate of its own, below the lanes
@@ -415,6 +419,10 @@ Chosen by the owner over requeueing the units: at seconds a session, a short out
 ### A worker's missing program pauses this factory's lanes, not the machine's
 
 A program updated during a run is gone for seconds, and each launch in that time used to cost an attempt. It is now a worker that could not be served, with the same growing wait. The record is in the factory's state directory, by program, because another factory's PATH may still have it. Only a session's or review's own program counts. A check that cannot start is a fault in the factory or the work, and waiting would hide it. systemd's exit 203 with no output counts too: a file still being written can be found and yet not executed. A worker that exits so itself cannot be told apart.
+
+### A refused sign-in is an outage that names itself
+
+A sign-in that had ended made 60 units stuck in 82 seconds. The same refusal can also pass by itself, as a proxy's 403 did after half an hour, so the lanes keep trying instead of waiting for the owner. It is known only by the CLI's `error` field together with a failed result, since a command can print the same words. Other failures leave it standing, because a lost network says nothing about the sign-in. `up` only warns of a sign-in that will end, because the owner may renew it during the run. It asks the CLI for the date, so wf never reads a credential.
 
 ### A refused gh job hands the attempt back
 

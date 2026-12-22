@@ -25,7 +25,9 @@ fn makes_a_tree(cx: &mut Cx<'_>, _: &Unit) -> Result<Outcome, Stop> {
 }
 
 fn plain() -> Factory {
-    Factory::new("toy").program("unit", makes_a_tree)
+    Factory::new("toy")
+        .env("PATH", "/no-worker-here")
+        .program("unit", makes_a_tree)
 }
 
 fn with_model(model: &str) -> Factory {

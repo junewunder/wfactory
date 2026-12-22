@@ -2187,3 +2187,60 @@ fn a_draft_that_failed_to_close_later_leaves_its_unit_claimable_as_of_then() {
         );
     }
 }
+
+#[test]
+fn a_refused_sign_in_is_told_once_however_many_lanes_units_and_tries_it_holds() {
+    let db = Db::new();
+    let mut store = db.store();
+    let refused = |since: i64, words: &str| {
+        format!(
+            "claude: {} since {} ({words})",
+            tracker::SIGN_IN_REFUSED,
+            at(since)
+        )
+    };
+    let mut pause = |lane: &str, until: i64, why: &str, second: i64| {
+        tracker::LaneWaits::new(&mut store)
+            .paused_for_usage(lane, at(until), why, || at(second))
+            .unwrap();
+    };
+    pause("lane-1", 70, &refused(5, "no token"), 10);
+    pause("lane-2", 70, &refused(5, "no token"), 11);
+    pause("lane-1", 200, &refused(5, "403 (Cloudflare)"), 71);
+    pause("lane-2", 200, &refused(5, "403 (Cloudflare)"), 72);
+    pause("lane-1", 1060, &refused(1000, "no token"), 1001);
+    let mut tracker = Tracker::new(&mut store);
+    for title in ["one", "two"] {
+        let unit = add(&mut tracker, title, &[], 12);
+        let claimed = claim(&mut tracker, 13);
+        assert_eq!(claimed.unit.id, unit);
+        tracker
+            .release_with_cause(
+                unit,
+                claimed.attempt,
+                "the sign-in",
+                Cause::ProviderSignIn,
+                at(14),
+            )
+            .unwrap();
+        tracker.park(unit, "out of the way", at(15)).unwrap();
+    }
+    let told = |after: Cursor, second: i64| {
+        let news = news(store.sql().unwrap(), after, at(second), USAGE).unwrap();
+        let said: Vec<(NewsKind, String)> = news
+            .items
+            .into_iter()
+            .filter(|item| item.kind != NewsKind::AllWaitOnTheOwner)
+            .map(|item| (item.kind, item.says))
+            .collect();
+        (said, news.cursor)
+    };
+    let first = (NewsKind::SignInRefused, refused(5, "no token"));
+    let (seen, cursor) = told(Cursor::START, 30);
+    assert_eq!(seen, std::slice::from_ref(&first));
+    let (seen, cursor) = told(cursor, 500);
+    assert_eq!(seen, [], "the same refusal is not told at each try");
+    let second = (NewsKind::SignInRefused, refused(1000, "no token"));
+    assert_eq!(told(cursor, 2000).0, std::slice::from_ref(&second));
+    assert_eq!(told(Cursor::START, 2000).0, [first, second]);
+}
