@@ -43,6 +43,7 @@ use crate::tell_owner::Told;
 use crate::trial::Trial;
 
 const READY: &str = "wf-ready";
+const READINESS: &[&[readiness::Question]] = &[readiness::GENERAL, readiness::HOUSE];
 const WORDS_FROM: WordsFrom = WordsFrom::SignedInAccount;
 const KIND: &str = "issue";
 const PREVIOUS: &str = "previous.json";
@@ -207,7 +208,7 @@ fn assignment(gh: &Gh, root: &Path, at: &IssueRef, red_base: &RedBase) -> Result
                 },
             )?
         };
-        readiness::log(&gathered);
+        readiness::log(&gathered, READINESS);
         gathered.to_json()
     })
     .map_err(|why| format!("Cannot gather {} for the session: {why}", at.key()))
