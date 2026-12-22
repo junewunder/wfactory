@@ -447,7 +447,6 @@ pub fn tidy(setup: &mut Setup<'_>) -> Result<Tidied, Error> {
     if !tidied.removed.is_empty() {
         git.run(&setup.repo.root, &["worktree", "prune"])?;
     }
-    drop(trees);
     let root = &setup.repo.root;
     let branches = format!("refs/heads/{}", tracker::BRANCH_PREFIX);
     let listed = git.run(
@@ -463,6 +462,7 @@ pub fn tidy(setup: &mut Setup<'_>) -> Result<Tidied, Error> {
     )?;
     let owners = tracker::branch_owners(setup.store.sql()?)?;
     let porcelain = git.run(root, &["worktree", "list", "--porcelain"])?;
+    drop(trees);
     for name in listed.lines() {
         let owner = match name.strip_prefix("refs/heads/") {
             Some(branch) => owners.get(branch).copied(),
@@ -658,7 +658,7 @@ pub struct Watched {
 #[derive(Debug)]
 struct Quiet {
     until: Timestamp,
-    queued: Vec<i64>,
+    queued: Vec<(i64, i64)>,
     kind: String,
     labels: tracker::LabelFilter,
 }
@@ -888,7 +888,7 @@ pub fn work(setup: &mut Setup<'_>, programs: &Programs, mode: Mode) -> Result<Ve
                     queued,
                     "lane.only_other_labels"
                 );
-                setup.clock.sleep(idle);
+                poll_after(setup, idle);
             }
             (Err(wait @ Wait::Waiting { moving: 0, .. }), Mode::Once | Mode::UntilEmpty) => {
                 tracing::info!(
@@ -1169,9 +1169,13 @@ fn lock_free(path: PathBuf) -> Result<bool, Error> {
             });
         }
     };
+    unheld(file, path)
+}
+
+fn unheld(file: File, path: PathBuf) -> Result<bool, Error> {
     match file.try_lock_shared() {
         Ok(()) => {
-            drop(file);
+            drop(NameGuard { file, path });
             Ok(true)
         }
         Err(TryLockError::WouldBlock) => Ok(false),
@@ -1303,6 +1307,20 @@ mod tests {
             super::holder_gone(dir.path(), "night").unwrap(),
             "unlock the name when the guard drops even if a child still has the file open"
         );
+        drop(inherited);
+    }
+
+    #[test]
+    fn a_probe_of_a_name_releases_the_lock_even_with_an_inherited_descriptor() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("night.lock");
+        let probed = std::fs::File::create(&path).unwrap();
+        let inherited = probed.try_clone().unwrap();
+        assert!(super::unheld(probed, path.clone()).unwrap());
+        std::fs::File::open(&path)
+            .unwrap()
+            .try_lock()
+            .expect("unlock the name when the probe ends even if a child still has the file open");
         drop(inherited);
     }
 

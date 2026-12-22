@@ -232,7 +232,7 @@ pub struct UpLine {
     pub now: Timestamp,
 }
 
-pub const NO_STACK_LANDER: &str = "this run keeps no stack lander: finished pull requests land only while one machine's run keeps it, so unless another machine's does, run up --stack-lander here";
+pub const NO_STACK_LANDER: &str = "this run keeps no stack lander: finished pull requests land only while one runs, so unless another machine's run keeps it or it was started by hand, run up --stack-lander here";
 
 #[derive(Debug, Serialize)]
 pub struct InFlightLine {

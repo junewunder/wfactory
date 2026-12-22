@@ -267,6 +267,21 @@ fn ask_turn(
         .unwrap();
 }
 
+fn loses_the_network(store: &mut Store, title: &str, second: i64) {
+    let id = add(store, title, &[], second);
+    let claimed = claim(store, second);
+    assert_eq!(claimed.unit.id, id);
+    Tracker::new(store)
+        .escalate_with_cause(
+            id,
+            claimed.attempt,
+            "no route to host",
+            tracker::Cause::Network,
+            at(second),
+        )
+        .unwrap();
+}
+
 fn holds_a_claim(store: &mut Store, second: i64) {
     add(store, "keep a lane busy", &[], second);
     claim(store, second);
@@ -337,6 +352,8 @@ fn status_json_keeps_its_documented_shape() {
             .unwrap();
     }
     let landing = ready_to_land(&mut store, "land the release", None, 9);
+    loses_the_network(&mut store, "fetch the parser", 9);
+    loses_the_network(&mut store, "fetch the lexer", 9);
     ask_turn(&mut store, None, landing, 9);
     let os = os::Scripted::new();
     os.set_lingering(os::Lingering::On);
@@ -378,6 +395,18 @@ fn status_json_keeps_its_documented_shape() {
     assert!(
         text.contains("  lander holds main for unit 9 \"land the release\", alone, since"),
         "{text}"
+    );
+    let listed: Vec<&str> = text
+        .lines()
+        .skip_while(|line| !line.starts_with("  incident "))
+        .take(3)
+        .collect();
+    assert!(
+        listed.len() == 3
+            && listed[0].contains(", network: 2 units stuck since")
+            && listed[1].starts_with("    unit 10 \"fetch the parser\" is stuck since")
+            && listed[2].starts_with("    unit 11 \"fetch the lexer\" is stuck since"),
+        "stuck units are listed under their incident: {text}"
     );
     assert_eq!(shown.needs_the_owner.stuck[0].waiting, 2);
     assert_eq!(shown.needs_the_owner.questions[0].waiting, 2);
@@ -901,8 +930,15 @@ fn news_json_keeps_its_documented_shape() {
             )
             .unwrap();
     }
+    loses_the_network(&mut store, "fetch the parser", 8);
+    loses_the_network(&mut store, "fetch the lexer", 9);
     let shown = read_news(&store, Cursor::START, at(200), &BTreeMap::new()).unwrap();
     assert!(shown.woke);
+    let text = crate::output::Render::human(&shown);
+    assert!(
+        text.contains(": 2 units are stuck for one machine-wide cause, network\n    unit 5 \"fetch the parser\": no route to host\n    unit 6 \"fetch the lexer\": no route to host\n"),
+        "{text}"
+    );
     snapshot("news", &serde_json::to_value(&shown).unwrap());
 }
 
@@ -1497,6 +1533,7 @@ fn status_tells_takeable_waiting_held_and_stale_queued_units_apart_and_why_a_lan
                 at: at(7),
             },
         ],
+        issue_kinds: Vec::new(),
     };
     let queue = super::queue(&mut store, at(9), &seen).unwrap();
     assert_eq!(
@@ -1607,6 +1644,68 @@ fn status_tells_takeable_waiting_held_and_stale_queued_units_apart_and_why_a_lan
 }
 
 #[test]
+fn status_shows_issues_in_the_order_lanes_take_them() {
+    let db = Db::new();
+    let mut store = db.store();
+    let third = issue_unit(&mut store, 3, &[], 1);
+    let second = issue_unit(&mut store, 2, &[], 2);
+    let ninth = issue_unit(&mut store, 9, &[], 3);
+    let first = issue_unit(&mut store, 1, &[], 4);
+    let mut tracker = Tracker::new(&mut store);
+    tracker.prioritize(ninth, 10).unwrap();
+    tracker.prioritize(first, -1).unwrap();
+    let seen = super::QueueSeen {
+        listed: vec![listed_issues(&[1, 2, 3, 4, 9], 8)],
+        issue_kinds: vec![String::from("issue")],
+        ..super::QueueSeen::default()
+    };
+    let queue = super::queue(&mut store, at(9), &seen).unwrap();
+    assert_eq!(
+        queue
+            .takeable
+            .iter()
+            .map(|line| line.unit)
+            .collect::<Vec<_>>(),
+        [ninth, second, third, first]
+    );
+    let mut text = String::new();
+    queue.human(&mut text);
+    let order = format!(
+        "  lanes take o/r issues labelled wf in this order: #9 (unit {ninth}, priority 10), #2 (unit {second}), #3 (unit {third}), #4, #1 (unit {first}, priority -1)\n"
+    );
+    assert!(text.contains(&order), "{text}");
+}
+
+#[test]
+fn tracker_list_orders_a_factorys_issue_units_by_number_and_leaves_the_rest_in_place() {
+    let db = Db::new();
+    let mut store = db.store();
+    let third = issue_unit(&mut store, 3, &[], 1);
+    let plain = Tracker::new(&mut store)
+        .add("plain", "", "chore", at(2))
+        .unwrap();
+    let second = issue_unit(&mut store, 2, &[], 3);
+    let ninth = issue_unit(&mut store, 9, &[], 4);
+    Tracker::new(&mut store).prioritize(ninth, 10).unwrap();
+    let mut listed = |issue_kinds: &[String]| -> Vec<UnitId> {
+        let units = Tracker::new(&mut store).list(None).unwrap();
+        lane::in_lane_order(units, issue_kinds)
+            .into_iter()
+            .map(|unit| unit.id)
+            .collect()
+    };
+    assert_eq!(
+        listed(&[String::from("issue")]),
+        [ninth, second, plain, third]
+    );
+    assert_eq!(
+        listed(&[]),
+        [ninth, third, plain, second],
+        "without an issue lane the queue goes by age"
+    );
+}
+
+#[test]
 fn a_full_listing_calls_nothing_stale() {
     let db = Db::new();
     let mut store = db.store();
@@ -1661,7 +1760,7 @@ fn an_issue_held_back_by_its_blockers_is_not_called_takeable_and_leaves_a_lane_n
     assert_eq!((queue.queued.takeable, queue.queued.waiting), (0, 1));
     assert_eq!(queue.waiting, [held_back]);
     assert_eq!(
-        queue.idle_because(),
+        queue.idle_because(&tracker::LabelFilter::default()),
         "nothing to take: 1 waiting on prerequisites, 1 listed issue held back"
     );
     let mut text = String::new();
@@ -1777,6 +1876,17 @@ fn idle_with_work_names_only_work_the_run_can_take() {
         shown.faults.is_empty(),
         "ignore issues listed under other labels"
     );
+    assert_eq!(
+        shown.lanes[0].idle.as_deref(),
+        Some(
+            "nothing to take: 1 queued unit under labels this run does not take (+docs), 1 listed issue under labels this run does not take (+docs)"
+        ),
+        "say that the run's labels leave the lane idle"
+    );
+    assert!(
+        shown.queue.next.is_empty(),
+        "lanes take none of the issues under other labels"
+    );
     seen.listed.push(super::Listed {
         label: "docs".into(),
         ..listed_issues(&[42], 660)
@@ -1784,6 +1894,24 @@ fn idle_with_work_names_only_work_the_run_can_take() {
     shown.with_queue(super::queue(&mut store, at(661), &seen).unwrap());
     assert_eq!(shown.faults.len(), 1);
     assert!(shown.faults[0].reason.contains("github:o/r#42"));
+    assert_eq!(
+        shown.lanes[0].idle.as_deref(),
+        Some(
+            "1 listed issue has no unit yet: a lane takes one at its next look unless a wait below holds it"
+        ),
+        "count only the issue the run takes"
+    );
+    assert_eq!(
+        shown
+            .queue
+            .next
+            .iter()
+            .flat_map(|next| &next.issues)
+            .map(|issue| issue.number)
+            .collect::<Vec<_>>(),
+        [42],
+        "order only the issues the run takes"
+    );
 
     let docs = Tracker::new(&mut store)
         .add_unit(
