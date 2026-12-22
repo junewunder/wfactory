@@ -667,8 +667,12 @@ pub fn news(
         item.run = Some(RunId(run));
         items.push(item);
     }
-    if (cursor.transition > after.transition || cursor.question > after.question)
-        && let Some(item) = all_wait_on_the_owner(conn, cursor, now)?
+    let moved_to = Cursor {
+        transition: last_move(conn, cursor)?,
+        ..cursor
+    };
+    if (moved_to.transition > after.transition || moved_to.question > after.question)
+        && let Some(item) = all_wait_on_the_owner(conn, moved_to, now)?
     {
         items.push(item);
     }
@@ -727,7 +731,7 @@ fn long_waits(conn: &Connection, after: Cursor, cursor: Cursor) -> Result<Vec<Ne
                AND suspended.at + ?3 > ?4 AND suspended.at + ?3 <= ?5
                AND NOT EXISTS (SELECT 1 FROM transition AS next
                  WHERE next.machine = ?1 AND next.subject = suspended.subject AND next.id > suspended.id
-                   AND next.at < suspended.at + ?3)
+                   AND next.event != 'note' AND next.at < suspended.at + ?3)
              ORDER BY suspended.id",
         )?
         .query_map(
@@ -770,6 +774,18 @@ fn long_waits(conn: &Connection, after: Cursor, cursor: Cursor) -> Result<Vec<Ne
             Ok(NewsItem::new(NewsKind::LongWait, long_at, says).of_unit(UnitId(unit), title))
         })
         .collect()
+}
+
+fn last_move(conn: &Connection, cursor: Cursor) -> Result<i64, Error> {
+    Ok(conn
+        .query_row(
+            "SELECT id FROM transition WHERE id <= ?1 AND NOT (machine = ?2 AND event = 'note')
+             ORDER BY id DESC LIMIT 1",
+            params![cursor.transition, State::NAME],
+            |row| row.get(0),
+        )
+        .optional()?
+        .unwrap_or(0))
 }
 
 fn all_wait_on_the_owner(

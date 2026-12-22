@@ -37,6 +37,15 @@
         "title": "fix the parser",
         "why": "the grammar is ambiguous",
         "since": "2027-01-15T08:00:03Z",
+        "in_a_row": 1,
+        "tried": [
+          {
+            "event": "note",
+            "actor": "owner",
+            "at": "2027-01-15T08:00:09Z",
+            "note": "read the grammar"
+          }
+        ],
         "waiting": 2,
         "above": [
           {

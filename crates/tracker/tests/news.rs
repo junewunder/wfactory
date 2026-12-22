@@ -1,12 +1,13 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 use jiff::{SignedDuration, Timestamp};
+use machines::unit::Event;
 use serde_json::json;
 use store::Store;
 use tracker::{
-    Above, Blocker, Claim, Cursor, Error, HandOff, LanderTakes, NewQuestion, NewUnit, NewsKind, On,
-    Only, QuestionRef, Runs, StopTime, Tier, Tracker, UnitId, Up, WaitGraph, WaitInput, WaitsBy,
-    news, stuck_units,
+    Above, Blocker, Cause, Claim, Cursor, Error, HandOff, LanderTakes, NewQuestion, NewUnit,
+    NewsKind, OWNER_ACTOR, On, Only, QuestionRef, Runs, Stands, StopTime, StuckUnit, Tier, Tracker,
+    Tried, UnitId, Up, WaitGraph, WaitInput, WaitsBy, news, stuck_units,
 };
 use uuid::Uuid;
 
@@ -454,6 +455,112 @@ fn every_unit_left_waiting_on_the_owner_is_told_once_something_moved() {
         kinds(&store, after, 7).is_empty(),
         "with nothing new it is not told again"
     );
+    Tracker::new(&mut store)
+        .note(UnitId(1), "asked again", at(8))
+        .unwrap();
+    assert!(
+        kinds(&store, after, 9).is_empty(),
+        "a note moves nothing, so it tells nothing"
+    );
+}
+
+fn stick(tracker: &mut Tracker<'_>, cause: Cause, why: &str, second: i64) {
+    let claimed = claim(tracker, second);
+    tracker
+        .escalate_with_cause(claimed.unit.id, claimed.attempt, why, cause, at(second))
+        .unwrap();
+}
+
+fn tried(event: Event, note: &str, second: i64) -> Tried {
+    Tried {
+        event,
+        actor: OWNER_ACTOR.to_owned(),
+        at: at(second),
+        note: note.to_owned(),
+    }
+}
+
+#[test]
+fn a_unit_stuck_again_for_one_cause_shows_how_often_and_what_was_tried_until_it_hands_off() {
+    let db = Db::new();
+    let mut store = db.store();
+    let mut tracker = Tracker::new(&mut store);
+    let id = add(&mut tracker, "fetch the crates", &[], 0);
+    stick(&mut tracker, Cause::Disk, "the disk is full", 1);
+    tracker.requeue(id, "freed the disk", at(3)).unwrap();
+    stick(&mut tracker, Cause::Network, "no route", 4);
+    tracker.requeue(id, "the network is back", at(6)).unwrap();
+    stick(&mut tracker, Cause::Network, "no route again", 7);
+    tracker.note(id, "restarted the proxy", at(9)).unwrap();
+    let found = stuck_units(store.sql().unwrap()).unwrap();
+    assert_eq!(
+        found,
+        [StuckUnit {
+            cause: Cause::Network,
+            unit: id,
+            title: String::from("fetch the crates"),
+            why: String::from("no route again"),
+            since: at(7),
+            in_a_row: 2,
+            tried: vec![
+                tried(Event::Requeue, "the network is back", 6),
+                tried(Event::Note, "restarted the proxy", 9),
+            ],
+        }],
+        "the note is something tried, never the reason, and the disk stick is another cause"
+    );
+
+    let mut tracker = Tracker::new(&mut store);
+    tracker.requeue(id, "try the new proxy", at(10)).unwrap();
+    let claimed = claim(&mut tracker, 11);
+    let (_, candidate) = tracker
+        .hand_off(id, claimed.attempt, &hand_off_of("c1"), at(12))
+        .unwrap();
+    tracker
+        .take(at(13), None, &LanderTakes::Every)
+        .unwrap()
+        .unwrap();
+    tracker
+        .escalate_landing(
+            id,
+            candidate,
+            &json!({}),
+            "no route to push",
+            Cause::Network,
+            at(14),
+        )
+        .unwrap();
+    let found = stuck_units(store.sql().unwrap()).unwrap();
+    assert_eq!((found[0].in_a_row, found[0].since), (1, at(14)));
+    assert!(found[0].tried.is_empty(), "{:?}", found[0].tried);
+}
+
+#[test]
+fn a_note_hides_neither_why_a_needed_unit_is_stuck_nor_a_long_wait() {
+    let db = Db::new();
+    let mut store = db.store();
+    let mut tracker = Tracker::new(&mut store);
+    let stuck = add(&mut tracker, "fetch the crates", &[], 0);
+    stick(&mut tracker, Cause::Network, "no route", 1);
+    let waiter = add(&mut tracker, "build the crates", &[], 3);
+    let claimed = claim(&mut tracker, 3);
+    wait_in_session(&mut store, &claimed, vec![On::Unit(stuck)], 4);
+    let before = Cursor::now(store.sql().unwrap(), Cursor::START, at(5)).unwrap();
+    let mut tracker = Tracker::new(&mut store);
+    for id in [stuck, waiter] {
+        tracker.note(id, "restarted the proxy", at(6)).unwrap();
+    }
+    let waiting = tracker::wait_of(store.sql().unwrap(), waiter, at(7))
+        .unwrap()
+        .unwrap();
+    assert!(
+        matches!(&waiting.things[0].stands, Stands::Stalled { note, .. } if note == "no route"),
+        "{:?}",
+        waiting.things
+    );
+    assert!(kinds(&store, before, 8).is_empty());
+    let later = 4 + tracker::LONG_WAIT.as_secs() + tracker::SETTLED_AFTER.as_secs() + 1;
+    assert_eq!(kinds(&store, before, later), [NewsKind::LongWait]);
 }
 
 fn handed(tracker: &mut Tracker<'_>, title: &str, second: i64) -> (UnitId, tracker::CandidateId) {

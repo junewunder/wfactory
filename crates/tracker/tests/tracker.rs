@@ -334,6 +334,8 @@ fn illegal_owner_verbs_leave_no_trace() {
     let drop_claimed = tracker.drop_unit(busy, "", at(1)).unwrap_err();
     assert_eq!(drop_claimed.to_string(), "unit: cannot drop while claimed");
     let requeue_claimed = tracker.requeue(busy, "", at(1)).unwrap_err();
+    let note_claimed = tracker.note(busy, "looked at it", at(1)).unwrap_err();
+    assert_eq!(note_claimed.to_string(), "unit: cannot note while claimed");
     for refused in [requeue_queued, drop_claimed, requeue_claimed] {
         assert!(matches!(refused, Error::Illegal(_)), "{refused:?}");
     }

@@ -315,6 +315,9 @@ fn status_json_keeps_its_documented_shape() {
     let building = add(&mut store, "build the release", &[], 9);
     let claimed = claim(&mut store, 9);
     assert_eq!(claimed.unit.id, building);
+    Tracker::new(&mut store)
+        .note(stuck, "read the grammar", at(9))
+        .unwrap();
     let mut waits = LaneWaits::new(&mut store);
     waits
         .waits_for_room(
@@ -382,6 +385,11 @@ fn status_json_keeps_its_documented_shape() {
         text.contains("  lander holds main for unit 9 \"land the release\", alone, since"),
         "{text}"
     );
+    let noted = format!(
+        ": the grammar is ambiguous; 2 units wait on it\n    cause unclassified\n    tried: note by owner at {}: read the grammar\n",
+        at(9)
+    );
+    assert!(text.contains(&noted), "{text}");
     assert_eq!(shown.needs_the_owner.stuck[0].waiting, 2);
     assert_eq!(shown.needs_the_owner.questions[0].waiting, 2);
     assert_eq!(shown.broken_branch[0].failing, ["tests"]);
@@ -1786,6 +1794,9 @@ fn idle_with_work_needs_ten_quiet_minutes_and_one_unexplained_lane() {
         .unwrap();
     Tracker::new(&mut store)
         .unpark(unit, "ready", at(1502))
+        .unwrap();
+    Tracker::new(&mut store)
+        .note(unit, "a note does not end the quiet", at(1600))
         .unwrap();
     assert!(running_lanes(&mut store, 2101).faults.is_empty());
     assert_eq!(running_lanes(&mut store, 2102).faults[0].since, at(1502));
