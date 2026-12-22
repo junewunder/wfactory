@@ -2,10 +2,10 @@ use std::path::Path;
 
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
-use wf::Timestamp;
+use wf::{NOT_THE_FACTORYS_WORDS, Timestamp, Trusted};
 
 pub const RAW_FIELDS: &str =
-    "number,title,body,state,url,labels,comments,parent,subIssues,blockedBy,blocking";
+    "id,number,title,body,state,url,labels,comments,parent,subIssues,blockedBy,blocking";
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -21,6 +21,10 @@ pub struct Assignment {
     pub blocked_by: LinkedIssues,
     pub blocking: LinkedIssues,
     pub comments: Vec<Comment>,
+    #[serde(default)]
+    pub comments_left_out: usize,
+    #[serde(default)]
+    pub linked_issues_left_out: usize,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -53,6 +57,7 @@ pub struct LinkedIssues {
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct RawIssue {
+    id: String,
     number: u64,
     title: String,
     body: String,
@@ -75,6 +80,7 @@ struct RawLabel {
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct RawComment {
+    id: String,
     #[serde(deserialize_with = "Option::deserialize")]
     author: Option<RawAuthor>,
     author_association: String,
@@ -90,8 +96,11 @@ struct RawAuthor {
 }
 
 impl Assignment {
-    pub fn from_raw(answer: &str) -> Result<Assignment, String> {
-        let raw: RawIssue = parse(answer)
+    pub fn from_raw(
+        answer: &str,
+        trusted: impl FnOnce(&[&str]) -> Result<Trusted, String>,
+    ) -> Result<Assignment, String> {
+        let mut raw: RawIssue = parse(answer)
             .map_err(|error| format!("gh's answer is not a complete issue: {error}"))?;
         for (field, linked) in [
             ("subIssues", &raw.sub_issues),
@@ -106,6 +115,11 @@ impl Assignment {
                 ));
             }
         }
+        let trusted = trusted(&raw.ids())?;
+        if !trusted.text(&raw.id) {
+            return Err(NOT_THE_FACTORYS_WORDS.to_owned());
+        }
+        let (comments_left_out, linked_issues_left_out) = raw.leave_out_others(&trusted);
         Ok(Assignment {
             number: raw.number,
             title: raw.title,
@@ -118,6 +132,8 @@ impl Assignment {
             blocked_by: raw.blocked_by,
             blocking: raw.blocking,
             comments: raw.comments.into_iter().map(Comment::from).collect(),
+            comments_left_out,
+            linked_issues_left_out,
         })
     }
 
@@ -134,6 +150,40 @@ impl Assignment {
 
     pub fn to_json(&self) -> Result<String, String> {
         serde_json::to_string(self).map_err(|error| error.to_string())
+    }
+}
+
+impl RawIssue {
+    fn ids(&self) -> Vec<&str> {
+        let linked = [&self.sub_issues, &self.blocked_by, &self.blocking];
+        std::iter::once(&self.id)
+            .chain(self.parent.iter().map(|parent| &parent.id))
+            .chain(
+                linked
+                    .into_iter()
+                    .flat_map(|list| &list.nodes)
+                    .map(|issue| &issue.id),
+            )
+            .chain(self.comments.iter().map(|comment| &comment.id))
+            .map(String::as_str)
+            .collect()
+    }
+
+    fn leave_out_others(&mut self, trusted: &Trusted) -> (usize, usize) {
+        let comments = self.comments.len();
+        self.comments.retain(|comment| trusted.comment(&comment.id));
+        let mut linked = usize::from(self.parent.take_if(|it| !trusted.text(&it.id)).is_some());
+        for list in [
+            &mut self.sub_issues,
+            &mut self.blocked_by,
+            &mut self.blocking,
+        ] {
+            let all = list.nodes.len();
+            list.nodes.retain(|issue| trusted.text(&issue.id));
+            list.total_count = list.nodes.len();
+            linked += all - list.nodes.len();
+        }
+        (comments - self.comments.len(), linked)
     }
 }
 

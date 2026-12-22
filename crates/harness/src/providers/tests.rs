@@ -2,6 +2,7 @@
 
 #[path = "../../../lane/tests/support/mod.rs"]
 mod support;
+mod words;
 
 use std::cell::{Cell, RefCell};
 use std::path::PathBuf;

@@ -13,6 +13,7 @@ use crate::github::Backoff;
 use crate::resolver::Resolver;
 use crate::session::{Ask, Said};
 use crate::wait_on::Wait;
+use crate::words::WordsFrom;
 use crate::workspace::Workspace;
 use crate::{Cx, Error, Landed, Outcome, Stop, unit_branch};
 
@@ -34,6 +35,7 @@ pub struct Gh {
     pub program: PathBuf,
     pub limit: Duration,
     pub backoff: Backoff,
+    pub words_from: WordsFrom,
 }
 
 impl Default for Gh {
@@ -42,6 +44,7 @@ impl Default for Gh {
             program: PathBuf::from("gh"),
             limit: DEFAULT_GH_LIMIT,
             backoff: Backoff::default(),
+            words_from: WordsFrom::default(),
         }
     }
 }
@@ -90,11 +93,19 @@ impl Gh {
     pub fn view(&self, dir: &Path, number: u64) -> Result<Viewed, Error> {
         let number = number.to_string();
         let shown = self.run(dir, &["pr", "view", &number, "--json", PR_FIELDS])?;
-        serde_json::from_str(&shown).map_err(|error| Error::GhAnswer {
+        let mut viewed: Viewed = serde_json::from_str(&shown).map_err(|error| Error::GhAnswer {
             asked: format!("pr view {number}"),
-            answer: shown,
+            answer: self.answer_in_an_error(&shown),
             why: error.to_string(),
-        })
+        })?;
+        let reviews = viewed.reviews.iter().map(|review| review.id.as_str());
+        let comments = viewed.comments.iter().map(|comment| comment.id.as_str());
+        let trusted = self.trusted(dir, &reviews.chain(comments).collect::<Vec<_>>())?;
+        viewed.reviews.retain(|review| trusted.comment(&review.id));
+        viewed
+            .comments
+            .retain(|comment| trusted.comment(&comment.id));
+        Ok(viewed)
     }
 }
 
@@ -264,6 +275,8 @@ impl CheckState {
 #[serde(rename_all = "camelCase")]
 pub struct Review {
     #[serde(default)]
+    pub id: String,
+    #[serde(default)]
     pub author: Option<Author>,
     #[serde(default)]
     pub body: String,
@@ -279,6 +292,8 @@ pub struct Author {
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
 pub struct Comment {
+    #[serde(default)]
+    pub id: String,
     #[serde(default)]
     pub author: Option<Author>,
     #[serde(default)]
@@ -1468,18 +1483,19 @@ impl Cx<'_> {
                 .map(|check| {
                     let link = check.link.as_deref();
                     let read = if let Some(job) = link.and_then(job_of_link) {
-                        gh.run(dir, &["run", "view", "--job", job, "--log-failed"])
-                            .map(|log| tail(&log, LOG_TAIL_CHARS))
+                        gh.job_log(dir, job).map(|log| tail(&log, LOG_TAIL_CHARS))
                     } else if let Some(comment) = link.and_then(comment_of_link) {
-                        let path = format!("repos/{{owner}}/{{repo}}/issues/comments/{comment}");
-                        gh.run(dir, &["api", &path, "--jq", ".body"])
+                        linked_comment(gh, dir, comment)
                     } else {
                         Ok(String::from("no log GitHub Actions can show"))
                     };
                     let log = match read {
                         Ok(log) => log,
-                        Err(error @ ToolError::RateLimited { .. }) => {
-                            return Err(Error::from(error));
+                        Err(error)
+                            if error.is_githubs_rate_limit()
+                                || matches!(error, Error::SignedInUnknown { .. }) =>
+                        {
+                            return Err(error);
                         }
                         Err(error) => format!("its log could not be read: {error}"),
                     };
@@ -1496,14 +1512,13 @@ impl Cx<'_> {
                 .collect::<Result<Vec<_>, Error>>()?
                 .join("\n\n"),
             PrSaid::ChangesRequested { reviews } => {
-                let path = format!("repos/{{owner}}/{{repo}}/pulls/{}/comments", opened.number);
-                let filter = format!(
-                    ".[] | select(.commit_id == \"{head}\") | \"- \\(.path):\\(.line // .original_line // 0): \\(.body)\""
-                );
-                let inline = match gh.run(dir, &["api", &path, "--jq", &filter]) {
+                let inline = match comments_on_lines(gh, dir, opened.number, head) {
                     Ok(inline) => inline,
-                    Err(error @ ToolError::RateLimited { .. }) => {
-                        return Err(Error::from(error).into());
+                    Err(error)
+                        if error.is_githubs_rate_limit()
+                            || matches!(error, Error::SignedInUnknown { .. }) =>
+                    {
+                        return Err(error.into());
                     }
                     Err(error) => format!("the comments on lines could not be read: {error}"),
                 };
@@ -1520,6 +1535,43 @@ impl Cx<'_> {
             other => format!("{other:?}"),
         })
     }
+}
+
+#[derive(Deserialize)]
+struct Remark {
+    id: String,
+    text: String,
+}
+
+fn linked_comment(gh: &Gh, dir: &Path, comment: &str) -> Result<String, Error> {
+    let path = format!("repos/{{owner}}/{{repo}}/issues/comments/{comment}");
+    let shown = gh.run(dir, &["api", &path, "--jq", "{id: .node_id, text: .body}"])?;
+    let said: Remark = serde_json::from_str(&shown)?;
+    if !gh.trusted(dir, &[&said.id])?.text(&said.id) {
+        return Ok(String::from(
+            "the comment it links to is left out: another account wrote or edited it",
+        ));
+    }
+    Ok(said.text.trim_end().to_owned())
+}
+
+fn comments_on_lines(gh: &Gh, dir: &Path, number: u64, head: &str) -> Result<String, Error> {
+    let path = format!("repos/{{owner}}/{{repo}}/pulls/{number}/comments");
+    let filter = format!(
+        ".[] | select(.commit_id == \"{head}\") | {{id: .node_id, text: \"- \\(.path):\\(.line // .original_line // 0): \\(.body)\"}}"
+    );
+    let shown = gh.run(dir, &["api", &path, "--paginate", "--jq", &filter])?;
+    let remarks: Vec<Remark> = serde_json::Deserializer::from_str(&shown)
+        .into_iter()
+        .collect::<Result<_, _>>()?;
+    let ids: Vec<&str> = remarks.iter().map(|remark| remark.id.as_str()).collect();
+    let trusted = gh.trusted(dir, &ids)?;
+    Ok(remarks
+        .iter()
+        .filter(|remark| trusted.comment(&remark.id))
+        .map(|remark| remark.text.as_str())
+        .collect::<Vec<_>>()
+        .join("\n"))
 }
 
 enum Fix {
@@ -1558,7 +1610,10 @@ pub(crate) struct Listed {
     pub(crate) url: String,
     #[serde(default)]
     pub(crate) is_draft: bool,
+    is_cross_repository: bool,
 }
+
+pub(crate) const LISTED_FOR_A_BRANCH: &str = "100";
 
 pub(crate) fn open_for(gh: &Gh, dir: &Path, branch: &str) -> Result<Option<Listed>, Error> {
     let listed = gh.run(
@@ -1570,8 +1625,10 @@ pub(crate) fn open_for(gh: &Gh, dir: &Path, branch: &str) -> Result<Option<Liste
             branch,
             "--state",
             "open",
+            "--limit",
+            LISTED_FOR_A_BRANCH,
             "--json",
-            "number,url,isDraft",
+            "number,url,isDraft,isCrossRepository",
         ],
     )?;
     let found: Vec<Listed> = serde_json::from_str(&listed).map_err(|error| Error::GhAnswer {
@@ -1579,7 +1636,7 @@ pub(crate) fn open_for(gh: &Gh, dir: &Path, branch: &str) -> Result<Option<Liste
         answer: listed.clone(),
         why: error.to_string(),
     })?;
-    Ok(found.into_iter().next())
+    Ok(found.into_iter().find(|listed| !listed.is_cross_repository))
 }
 
 pub const PR_REFS: &str = "refs/wf/pr/";
@@ -1907,6 +1964,7 @@ mod tests {
             commit: Some(Oid {
                 oid: commit.to_owned(),
             }),
+            ..Review::default()
         };
         let viewed = Viewed {
             reviews: vec![review("old")],

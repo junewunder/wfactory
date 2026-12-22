@@ -6,7 +6,7 @@ use std::cell::{Cell, RefCell};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use lane::{Gated, Repo, STACK_LANDER_STATUS, StackLander, StackRound, ToGate};
+use lane::{Gated, Repo, STACK_LANDER_STATUS, StackLander, StackRound, ToGate, WordsFrom};
 use support::Harness;
 use support::fake_gh::FakeGh;
 
@@ -627,4 +627,31 @@ fn killed_after_any_command_and_started_again_the_lander_lands_each_pull_request
         }
     }
     assert!(at > 32, "{at}");
+}
+
+#[test]
+fn a_review_by_an_account_the_factory_does_not_read_keeps_no_pull_request_from_landing() {
+    for (words_from, lands) in [
+        (WordsFrom::Everyone, false),
+        (WordsFrom::SignedInAccountAnd(&["Reviewer"]), false),
+        (WordsFrom::SignedInAccount, true),
+        (WordsFrom::Nobody, true),
+    ] {
+        let mut stacks = Stacks::new();
+        stacks.gh.words_from = words_from;
+        let number = stacks.finishes("part-1.txt");
+        let head = support::git(&stacks.writer, &["rev-parse", "HEAD"]);
+        stacks.gh.written(
+            "PRR_1",
+            r#""author":{"login":"reviewer","__typename":"User"},"editor":null,"lastEditedAt":null"#,
+        );
+        std::fs::write(
+            stacks.gh.pr(number).join("reviews"),
+            format!(
+                r#"[{{"id":"PRR_1","author":{{"login":"reviewer"}},"body":"wait","state":"CHANGES_REQUESTED","commit":{{"oid":"{head}"}}}}]"#
+            ),
+        )
+        .unwrap();
+        assert_eq!(!stacks.round().landed.is_empty(), lands, "{words_from:?}");
+    }
 }
