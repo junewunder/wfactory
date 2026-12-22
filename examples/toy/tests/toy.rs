@@ -25,6 +25,58 @@ fn job_room_and_status_show_free_disk_on_the_state_directory_filesystem() {
 }
 
 #[test]
+fn status_shows_the_disk_the_factory_keeps_only_as_last_measured_even_while_a_cache_key_is_held() {
+    let toy = Toy::new(&RIGHT);
+    let state = toy.repo.join(".wf");
+    let unit = &toy.units()[0];
+    let id = unit["id"].as_i64().unwrap();
+    let title = unit["title"].as_str().unwrap();
+    let tree = format!("work/unit-{id}-a1");
+    std::fs::create_dir_all(state.join(&tree)).unwrap();
+    std::fs::write(state.join(&tree).join("build"), vec![1; 3 << 20]).unwrap();
+    assert_eq!(
+        toy.json(&["status"])["disk_usage"],
+        serde_json::json!({"reading": "not_measured"})
+    );
+
+    let mut cache = wf::Cache::open(&state).unwrap();
+    let key = cache
+        .key("summary")
+        .unwrap()
+        .value("input", "a")
+        .build()
+        .unwrap();
+    let wf::Entry::Miss(writer) = cache.entry(&key).unwrap() else {
+        panic!("a cold key is a miss");
+    };
+    let scratch = writer.scratch_dir().unwrap();
+    std::fs::write(scratch.join("summary"), vec![3; 2 << 20]).unwrap();
+    let held = toy.json(&["status", "--disk"])["disk_usage"].take();
+    assert_eq!(held["reading"], "measured");
+    let largest = &held["work_trees"]["largest"][0];
+    assert_eq!(
+        (&largest["unit"], &largest["name"], &largest["path"]),
+        (&Value::from(id), &Value::from(title), &Value::from(tree))
+    );
+    assert!(largest["bytes"].as_u64().unwrap() >= 3 << 20, "{held}");
+    assert_eq!(held["cache_entries"]["count"], 0);
+    assert_eq!(held["unfinished_cache_entries"]["count"], 1);
+    writer.commit(&scratch).unwrap();
+
+    let mut last = toy.json(&["status"])["disk_usage"].take();
+    last["age_seconds"] = held["age_seconds"].clone();
+    assert_eq!(last, held);
+    let human = String::from_utf8(toy.toy(&["status", "--disk"]).output().unwrap().stdout).unwrap();
+    for words in [title, "units' work trees", "cache entries", "job output"] {
+        assert!(human.contains(words), "{human}");
+    }
+    let done = toy.json(&["status"])["disk_usage"].take();
+    let entry = &done["cache_entries"]["largest"][0];
+    assert_eq!(entry["name"], "summary");
+    assert!(entry["bytes"].as_u64().unwrap() >= 2 << 20, "{done}");
+}
+
+#[test]
 fn a_run_command_by_another_name_without_a_reason_is_refused_and_leaves_no_state() {
     let toy = Toy::unfiled(&RIGHT);
     for words in [
