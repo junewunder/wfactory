@@ -1,3 +1,4 @@
+mod goal_commands;
 mod intake;
 mod lists;
 mod lock;
@@ -73,6 +74,7 @@ fn main() -> ExitCode {
 
 fn parts(mut factory: Factory) -> Factory {
     factory = focused_jobs(factory);
+    factory = goal_commands::register(factory);
     factory
 }
 
