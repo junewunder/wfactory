@@ -309,14 +309,20 @@ pub fn when_quiet(
     build: &os::Build,
     give_up_at: Timestamp,
     clock: &dyn lane::Clock,
-) -> anyhow::Result<InFlight> {
+) -> anyhow::Result<(InFlight, tracker::Waited)> {
+    let mut waited = tracker::Waited::default();
+    let mut looked_at = clock.now();
     let mut seen = look()?;
     let mut said = String::new();
     loop {
+        waited.saw(seen.run.as_ref(), looked_at);
         let now = clock.now();
         let left = give_up_at.duration_since(now);
-        if !seen.held_up(build) || left <= SignedDuration::ZERO {
-            return Ok(seen);
+        if waited.stopped(seen.run.as_ref(), now).is_some()
+            || !seen.held_up(build)
+            || left <= SignedDuration::ZERO
+        {
+            return Ok((seen, waited));
         }
         let in_the_way = seen
             .units
@@ -335,8 +341,9 @@ pub fn when_quiet(
             said = in_the_way;
         }
         clock.sleep(left.min(LOOKS_FOR_QUIET_EVERY));
+        let looking_at = clock.now();
         match look() {
-            Ok(looked) => seen = looked,
+            Ok(looked) => (seen, looked_at) = (looked, looking_at),
             Err(error) if clock.now() < give_up_at => {
                 tracing::warn!(name: "up.look_failed", why = %format!("{error:#}"), "up.look_failed");
             }

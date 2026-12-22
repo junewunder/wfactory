@@ -292,7 +292,7 @@ Whether a unit in flight is handed back depends on what the new build's program 
 
 ### `up --when-quiet` takes a length, and a unit waiting for the owner blocks it
 
-Chosen by the owner on 2026-12-22. Lanes may never all be quiet at once, so the wait needs a limit, and naming it each time leaves wf no limit to pick. A unit that waits for the owner's answer may outlast any limit, but moving past it would lose its session's work without `--hand-back`, so it is waited for and named.
+Chosen by the overseer on 2026-12-22, acting for the owner, who has not ruled on it. Lanes may never all be quiet at once, so the wait needs a limit, and naming it each time leaves wf no limit to pick. A unit that waits for the owner's answer may outlast any limit, but moving past it would lose its session's work without `--hand-back`, so it is waited for and named. An `up` typed after `down` takes the down back, but one typed before a stop and still waiting was never meant to, so a run that stops during the wait stays stopped.
 
 ### A landing that a move puts back is listed, and blocks only when it began a session
 

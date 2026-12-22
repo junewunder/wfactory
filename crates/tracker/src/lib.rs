@@ -93,8 +93,9 @@ pub use crate::questions::{
 pub use crate::requeues::Requeued;
 pub use crate::runs::{
     DEFAULT_GRACE, LANE_HOLDER_PREFIX, LeftDown, Only, Opened, Run, RunBuild, RunId, Runs,
-    StopTime, StopsClaiming, Up, counted_attempts, handed_back_by, lane_claims_since, lane_holder,
-    lane_of_holder, median_finished_attempt, not_counted, queued_kinds, sessions_since_requeue,
+    StopTime, StopsClaiming, Up, Waited, counted_attempts, handed_back_by, lane_claims_since,
+    lane_holder, lane_of_holder, median_finished_attempt, not_counted, queued_kinds,
+    sessions_since_requeue,
 };
 pub use crate::schedule::{
     Every, SCHEDULE_NAME_RULE, Schedule, ScheduleRow, TakenRun, is_schedule_name,

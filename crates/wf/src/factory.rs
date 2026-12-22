@@ -1712,7 +1712,7 @@ impl Factory {
         let build = os::Build::running()?;
         let look = || self.in_flight(&state_dir, root, &build, args.dry_run);
         let looked = match args.when_quiet {
-            None => look(),
+            None => look().map(|in_flight| (in_flight, None)),
             Some(limit) => {
                 let limit_ends = asked_at.saturating_add(limit)?;
                 let give_up_at = match until {
@@ -1720,25 +1720,33 @@ impl Factory {
                     tracker::StopTime::Clear | tracker::StopTime::Keep => limit_ends,
                 };
                 crate::up::when_quiet(&look, &build, give_up_at, clock)
+                    .map(|(in_flight, waited)| (in_flight, Some(waited)))
             }
         };
         let now = clock.now();
-        let in_flight = match looked {
-            Ok(in_flight) => in_flight,
+        let (in_flight, waited) = match looked {
+            Ok(looked) => looked,
             Err(error) if args.hand_back => {
                 tracing::warn!(name: "up.in_flight_unknown", why = %error, "up.in_flight_unknown");
-                crate::up::InFlight {
+                let unknown = crate::up::InFlight {
                     run: None,
                     units: Vec::new(),
-                }
+                };
+                (unknown, None)
             }
             Err(error) => return Err(error.context(crate::up::PREVIEW_FAILED)),
         };
         if args.dry_run {
             return Ok(Upped::Previewed(in_flight.line(build, lingering, now)));
         }
+        if let Some(run) = waited.and_then(|waited| waited.stopped(in_flight.run.as_ref(), now)) {
+            return Err(tracker::Error::RunStoppedInTheWait(run).into());
+        }
         if in_flight.held_up(&build) && !args.hand_back {
             return Ok(Upped::HeldUp(in_flight.line(build, lingering, now)));
+        }
+        if let Some(until) = waited.and_then(|_| until.passed(now)) {
+            return Err(tracker::Error::StopTimePassedInTheWait(until).into());
         }
         let mut store = open_store(&state_dir, now)?;
         if store.migrated_on_open() {
@@ -1752,21 +1760,23 @@ impl Factory {
         }
         let by_kind = !args.kind.is_empty();
         let mut image = crate::run_image::copy(&state_dir, &build, exe)?;
-        let opened = tracker::Runs::new(&mut store).acting(acting).up(
-            &tracker::Up {
-                lanes: if by_kind {
-                    Some(u32::try_from(kinds.len())?)
-                } else {
-                    args.lanes
-                },
-                kinds: by_kind.then_some(kinds),
-                until,
-                only,
-                grace: args.grace,
-                stack_lander: args.stack_lander,
+        let up = tracker::Up {
+            lanes: if by_kind {
+                Some(u32::try_from(kinds.len())?)
+            } else {
+                args.lanes
             },
-            now,
-        )?;
+            kinds: by_kind.then_some(kinds),
+            until,
+            only,
+            grace: args.grace,
+            stack_lander: args.stack_lander,
+        };
+        let mut runs = tracker::Runs::new(&mut store).acting(acting);
+        let opened = match waited {
+            None => runs.up(&up, now),
+            Some(waited) => runs.up_after_a_wait(&up, waited, || clock.now()),
+        }?;
         let name = crate::up::keeper_name(&store)?;
         let keeper = crate::up::KeeperService {
             factory: &self.name,
@@ -2263,11 +2273,7 @@ mod tests {
                 assert_eq!(open_run(dir.path()), None, "nothing moves while it waits");
                 sleeps.set(sleeps.get() + 1);
                 if sleeps.get() == 3 {
-                    let mut store =
-                        crate::commands::open_store(&dir.path().join("state"), now).unwrap();
-                    tracker::Tracker::new(&mut store)
-                        .finish(claim.unit.id, claim.attempt, "", now)
-                        .unwrap();
+                    finish(dir.path(), &claim, now);
                 }
             },
         )
@@ -2298,6 +2304,142 @@ mod tests {
         }
     }
 
+    fn finish(dir: &Path, claim: &tracker::Claim, now: jiff::Timestamp) {
+        let mut store = crate::commands::open_store(&dir.join("state"), now).unwrap();
+        tracker::Tracker::new(&mut store)
+            .finish(claim.unit.id, claim.attempt, "", now)
+            .unwrap();
+    }
+
+    fn on_the_runs(dir: &Path, act: impl FnOnce(&mut tracker::Runs<'_>)) {
+        let mut store =
+            crate::commands::open_store(&dir.join("state"), jiff::Timestamp::UNIX_EPOCH).unwrap();
+        act(&mut tracker::Runs::new(&mut store));
+    }
+
+    fn opens_a_run_on_an_earlier_build(dir: &Path, until: tracker::StopTime) {
+        let at = jiff::Timestamp::UNIX_EPOCH;
+        on_the_runs(dir, |runs| {
+            let up = tracker::Up {
+                lanes: Some(2),
+                until,
+                ..tracker::Up::default()
+            };
+            let run = runs.up(&up, at).unwrap().run;
+            runs.move_to_build(&run, &os::Build::of(b"earlier"), || at)
+                .unwrap();
+        });
+    }
+
+    #[test]
+    fn up_when_quiet_leaves_a_run_stopped_that_stopped_while_it_waited() {
+        let stop = jiff::Timestamp::from_second(60).unwrap();
+        for (by_down, closed, still_in_the_way) in [
+            (false, false, false),
+            (true, false, false),
+            (true, true, false),
+            (true, false, true),
+        ] {
+            for more in [&[][..], &["--lanes", "1"], &["--until", "none"]] {
+                let case = format!("{by_down} {closed} {still_in_the_way} {more:?}");
+                let dir = tempfile::tempdir().unwrap();
+                let claim = holds_up_a_move(dir.path());
+                opens_a_run_on_an_earlier_build(
+                    dir.path(),
+                    if by_down {
+                        tracker::StopTime::Clear
+                    } else {
+                        tracker::StopTime::At(stop)
+                    },
+                );
+                let factory = Factory::new("f").program("unit", works_in_a_tree);
+                let os = Scripted::new();
+                let said = up_sleeping(
+                    &factory,
+                    &os,
+                    dir.path(),
+                    &[&["--when-quiet", "8h"], more].concat(),
+                    &|now| {
+                        assert!(now <= stop, "{case}: it waits on for a stopped run");
+                        if now < stop {
+                            return;
+                        }
+                        on_the_runs(dir.path(), |runs| {
+                            if by_down {
+                                runs.down(false, now).unwrap();
+                            }
+                            if closed {
+                                let run = runs.open_run().unwrap().unwrap();
+                                assert!(runs.close(&run, || now).unwrap());
+                            }
+                        });
+                        if !still_in_the_way {
+                            finish(dir.path(), &claim, now);
+                        }
+                    },
+                )
+                .unwrap_err();
+                assert!(
+                    said.contains("run 1 stopped while up waited"),
+                    "{case}: {said}"
+                );
+                on_the_runs(dir.path(), |runs| {
+                    let run = runs.get(tracker::RunId(1)).unwrap();
+                    assert_eq!((run.until, run.lanes), (Some(stop), 2), "{case}");
+                    assert_eq!(runs.open_run().unwrap().is_none(), closed, "{case}");
+                });
+                assert!(
+                    !os.calls()
+                        .iter()
+                        .any(|call| matches!(call, os::Call::StartService { .. })),
+                    "{case}: no keeper starts"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn up_when_quiet_asked_after_down_takes_the_down_back() {
+        let dir = tempfile::tempdir().unwrap();
+        let claim = holds_up_a_move(dir.path());
+        opens_a_run_on_an_earlier_build(dir.path(), tracker::StopTime::Clear);
+        on_the_runs(dir.path(), |runs| {
+            runs.down(false, jiff::Timestamp::UNIX_EPOCH).unwrap();
+        });
+        let factory = Factory::new("f").program("unit", works_in_a_tree);
+        let said = up_sleeping(
+            &factory,
+            &Scripted::new(),
+            dir.path(),
+            &["--when-quiet", "2h"],
+            &|now| finish(dir.path(), &claim, now),
+        )
+        .unwrap();
+        assert!(said.starts_with("changed run 1"), "{said}");
+        assert_eq!(open_run(dir.path()).unwrap().until, None);
+    }
+
+    #[test]
+    fn up_when_quiet_moves_nothing_when_the_way_clears_only_at_the_stop_time() {
+        let dir = tempfile::tempdir().unwrap();
+        let claim = holds_up_a_move(dir.path());
+        let factory = Factory::new("f").program("unit", works_in_a_tree);
+        let said = up_sleeping(
+            &factory,
+            &Scripted::new(),
+            dir.path(),
+            &["--lanes", "1", "--when-quiet", "2h", "--until", "40s"],
+            &|now| {
+                if now.as_second() == 40 {
+                    finish(dir.path(), &claim, now);
+                }
+            },
+        )
+        .unwrap_err();
+        assert!(said.contains("passed before up could move"), "{said}");
+        assert_eq!(open_run(dir.path()), None);
+    }
+
     #[test]
     fn up_when_quiet_looks_again_after_a_look_that_failed_but_not_after_the_first() {
         let at = jiff::Timestamp::UNIX_EPOCH;
@@ -2322,7 +2464,7 @@ mod tests {
             }
         };
         let give_up_at = at + jiff::SignedDuration::from_hours(1);
-        let quiet = crate::up::when_quiet(&look, &build, give_up_at, &clock).unwrap();
+        let (quiet, _) = crate::up::when_quiet(&look, &build, give_up_at, &clock).unwrap();
         assert!(quiet.units.is_empty());
         assert_eq!(looks.get(), 3);
         looks.set(1);

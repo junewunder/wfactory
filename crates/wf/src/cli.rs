@@ -222,7 +222,7 @@ pub struct UpArgs {
         value_name = "LENGTH",
         value_parser = crate::up::parse_when_quiet,
         conflicts_with_all = ["dry_run", "hand_back"],
-        help = "Wait up to this long, such as 2h, until this wf build hands no unit in flight back, then move the lanes onto it; when the time or --until runs out first, up moves nothing and lists the units still in the way. A unit that waits for your answer is waited for too"
+        help = "Wait up to this long, such as 2h, until this wf build hands no unit in flight back, then move the lanes onto it; when the time or --until runs out first, up moves nothing and lists the units still in the way. A run that stops claiming during the wait, at its stop time or by down, stays stopped, and up moves nothing. A unit that waits for your answer is waited for too"
     )]
     pub when_quiet: Option<SignedDuration>,
     #[arg(
