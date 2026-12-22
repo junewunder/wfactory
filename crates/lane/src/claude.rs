@@ -1,10 +1,12 @@
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::session::{SessionEnv, SessionStart, ToolCall, Transcript, Worker, shell_join};
+use crate::session::{
+    SessionEnv, SessionStart, ToolCall, Transcript, Worker, WorkerChoice, shell_join,
+};
 use crate::tools::{TOOLS_SERVER, all_served_tools};
 use crate::usage::{RateLimits, Window, WindowName, used_percent};
 
@@ -56,6 +58,14 @@ pub enum PermissionMode {
 }
 
 impl PermissionMode {
+    pub fn name(self) -> &'static str {
+        match self {
+            PermissionMode::AcceptEdits => "accept_edits",
+            PermissionMode::Auto => "auto",
+            PermissionMode::ReadOnly => "read_only",
+        }
+    }
+
     pub fn flag(self) -> &'static str {
         match self {
             PermissionMode::AcceptEdits => "acceptEdits",
@@ -111,6 +121,14 @@ impl ClaudeCode {
         self
     }
 
+    fn model_for<'a>(&'a self, choice: &'a WorkerChoice) -> &'a str {
+        choice.model.as_deref().unwrap_or(&self.model)
+    }
+
+    fn mode_for(&self, choice: &WorkerChoice) -> PermissionMode {
+        choice.permission_mode.unwrap_or(self.permission_mode)
+    }
+
     pub fn transcript(&self, id: &str, workspace: &Path) -> Option<PathBuf> {
         self.projects_dir.as_ref().map(|dir| {
             dir.join(project_dir_name(workspace))
@@ -139,9 +157,15 @@ impl Worker for ClaudeCode {
     fn provider(&self) -> &str {
         "claude"
     }
+    fn asked_model<'a>(&'a self, choice: &'a WorkerChoice) -> Option<&'a str> {
+        Some(self.model_for(choice))
+    }
+    fn asked_permission_mode(&self, choice: &WorkerChoice) -> Option<PermissionMode> {
+        Some(self.mode_for(choice))
+    }
     fn command(&self, prompt: &str, env: &SessionEnv) -> Vec<String> {
-        let model = env.choice.model.as_deref().unwrap_or(&self.model);
-        let mode = env.choice.permission_mode.unwrap_or(self.permission_mode);
+        let model = self.model_for(&env.choice);
+        let mode = self.mode_for(&env.choice);
         let read_only = mode == PermissionMode::ReadOnly;
         let mut argv: Vec<String> = [
             "claude",
@@ -392,8 +416,44 @@ pub fn mcp_config(tools_command: &[String]) -> Value {
     })
 }
 
+#[derive(Debug, Clone, Copy, Default)]
+struct Tokens {
+    input: Option<u64>,
+    cached_input: Option<u64>,
+    output: Option<u64>,
+}
+
+impl Tokens {
+    fn reported(usage: &Value) -> Option<Self> {
+        let tokens = Tokens {
+            input: usage["input_tokens"]
+                .as_u64()
+                .zip(usage["cache_creation_input_tokens"].as_u64())
+                .and_then(|(plain, written)| plain.checked_add(written)),
+            cached_input: usage["cache_read_input_tokens"].as_u64(),
+            output: usage["output_tokens"].as_u64(),
+        };
+        (tokens.input.is_some() || tokens.cached_input.is_some() || tokens.output.is_some())
+            .then_some(tokens)
+    }
+
+    fn plus(self, other: Self) -> Self {
+        let sum = |one: Option<u64>, two: Option<u64>| match (one, two) {
+            (Some(one), Some(two)) => Some(one.saturating_add(two)),
+            (one, two) => one.or(two),
+        };
+        Tokens {
+            input: sum(self.input, other.input),
+            cached_input: sum(self.cached_input, other.cached_input),
+            output: sum(self.output, other.output),
+        }
+    }
+}
+
 pub fn parse_stream_json(text: &str) -> Transcript {
     let mut transcript = Transcript::default();
+    let mut session_total = None;
+    let mut by_message = BTreeMap::new();
     for line in text.lines() {
         let Ok(value) = serde_json::from_str::<Value>(line) else {
             continue;
@@ -402,6 +462,12 @@ pub fn parse_stream_json(text: &str) -> Transcript {
             && let Some(id) = value["session_id"].as_str()
         {
             transcript.native_id = Some(id.to_owned());
+        }
+        if value["type"] == "system"
+            && value["subtype"] == "init"
+            && let Some(model) = value["model"].as_str()
+        {
+            transcript.reported_model = Some(model.to_owned());
         }
         transcript.rate_limits.update(rate_limits_of(&value));
         if let Some(words) = limit_ended_by(&value) {
@@ -414,6 +480,12 @@ pub fn parse_stream_json(text: &str) -> Transcript {
         }
         match value["type"].as_str() {
             Some("assistant") => {
+                let message = &value["message"];
+                if let Some(id) = message["id"].as_str()
+                    && let Some(tokens) = Tokens::reported(&message["usage"])
+                {
+                    by_message.insert(id.to_owned(), tokens);
+                }
                 let blocks = value["message"]["content"].as_array().into_iter().flatten();
                 for block in blocks.filter(|block| block["type"] == "tool_use") {
                     let name = block["name"].as_str().unwrap_or_default().to_owned();
@@ -439,16 +511,17 @@ pub fn parse_stream_json(text: &str) -> Transcript {
                     .as_u64()
                     .and_then(|turns| u32::try_from(turns).ok());
                 transcript.duration_ms = value["duration_ms"].as_u64();
-                let usage = &value["usage"];
-                transcript.input_tokens = usage["input_tokens"]
-                    .as_u64()
-                    .zip(usage["cache_creation_input_tokens"].as_u64())
-                    .and_then(|(plain, written)| plain.checked_add(written));
-                transcript.cached_input_tokens = usage["cache_read_input_tokens"].as_u64();
-                transcript.output_tokens = usage["output_tokens"].as_u64();
+                session_total = Tokens::reported(&value["usage"]).or(session_total);
             }
             _ => {}
         }
+    }
+    let messages_total = by_message.into_values().reduce(Tokens::plus);
+    transcript.tokens_are_partial = session_total.is_none() && messages_total.is_some();
+    if let Some(tokens) = session_total.or(messages_total) {
+        transcript.input_tokens = tokens.input;
+        transcript.cached_input_tokens = tokens.cached_input;
+        transcript.output_tokens = tokens.output;
     }
     transcript
 }
@@ -491,6 +564,10 @@ mod tests {
     #[test]
     fn a_real_session_reads_as_its_cost_turns_duration_and_tool_calls() {
         let transcript = parse_stream_json(ECHO_HI);
+        assert_eq!(
+            transcript.reported_model.as_deref(),
+            Some("claude-haiku-5-5")
+        );
         assert_eq!(transcript.cost_micro_usd, Some(7553));
         assert_eq!(transcript.turns, Some(2));
         assert_eq!(transcript.duration_ms, Some(2528));
@@ -506,7 +583,7 @@ mod tests {
     #[test]
     fn input_written_to_the_cache_counts_as_input_and_input_read_from_it_as_cached() {
         let transcript = parse_stream_json(
-            r#"{"type":"assistant","message":{"content":[],"usage":{"input_tokens":7,"cache_creation_input_tokens":7,"cache_read_input_tokens":7,"output_tokens":7}}}
+            r#"{"type":"assistant","message":{"id":"msg_0","content":[],"usage":{"input_tokens":7,"cache_creation_input_tokens":7,"cache_read_input_tokens":7,"output_tokens":7}}}
 {"type":"result","subtype":"success","usage":{"input_tokens":20,"cache_creation_input_tokens":30,"cache_read_input_tokens":100,"output_tokens":12}}"#,
         );
         assert_eq!(
@@ -517,12 +594,56 @@ mod tests {
             ),
             (Some(50), Some(100), Some(12))
         );
+        assert!(!transcript.tokens_are_partial);
+    }
+
+    const CUT_OFF: &str = r#"{"type":"assistant","message":{"id":"msg_0","content":[],"usage":{"input_tokens":2,"cache_creation_input_tokens":30,"cache_read_input_tokens":100,"output_tokens":1}}}
+{"type":"assistant","message":{"id":"msg_0","content":[],"usage":{"input_tokens":2,"cache_creation_input_tokens":30,"cache_read_input_tokens":100,"output_tokens":5}}}
+{"type":"assistant","message":{"id":"msg_0","content":[],"usage":{"input_tokens":2,"cache_creation_input_tokens":30,"cache_read_input_tokens":100,"output_tokens":20}}}
+{"type":"assistant","message":{"id":"msg_1","content":[],"usage":{"input_tokens":3,"cache_creation_input_tokens":10,"cache_read_input_tokens":130,"output_tokens":7}}}
+{"type":"assistant","message":{"id":"msg_2","content":[],"usage":{"input_tokens":1,"cache_creation_input_tokens":4,"cache_read_input_tokens":140,"output_tokens":9}}}
+{"type":"assistant","message":{"id":"msg_3","conte"#;
+
+    #[test]
+    fn a_stream_cut_off_counts_each_message_once_by_its_last_line_and_is_partial() {
+        let without_usage = r#"{"type":"result","subtype":"error_during_execution"}"#;
+        for text in [
+            String::from(CUT_OFF),
+            format!("{CUT_OFF}\n{without_usage}\n"),
+        ] {
+            let transcript = parse_stream_json(&text);
+            assert_eq!(
+                (
+                    transcript.input_tokens,
+                    transcript.cached_input_tokens,
+                    transcript.output_tokens
+                ),
+                (Some(50), Some(370), Some(36)),
+                "{text}"
+            );
+            assert!(transcript.tokens_are_partial, "{text}");
+        }
     }
 
     #[test]
-    fn a_session_without_a_reported_total_has_no_token_counts() {
+    fn a_result_line_with_usage_wins_over_what_the_messages_add_up_to() {
+        let result = r#"{"type":"result","subtype":"success","usage":{"input_tokens":1,"cache_creation_input_tokens":2,"cache_read_input_tokens":40,"output_tokens":5}}"#;
+        let transcript = parse_stream_json(&format!("{CUT_OFF}\n{result}\n"));
+        assert_eq!(
+            (
+                transcript.input_tokens,
+                transcript.cached_input_tokens,
+                transcript.output_tokens
+            ),
+            (Some(3), Some(40), Some(5))
+        );
+        assert!(!transcript.tokens_are_partial);
+    }
+
+    #[test]
+    fn a_session_with_no_usage_on_any_line_has_no_token_counts() {
         for text in [
-            r#"{"type":"assistant","message":{"content":[],"usage":{"input_tokens":2,"cache_creation_input_tokens":3,"cache_read_input_tokens":4,"output_tokens":1}}}"#,
+            r#"{"type":"assistant","message":{"id":"msg_0","content":[]}}"#,
             r#"{"type":"result","subtype":"success","num_turns":2}"#,
         ] {
             let transcript = parse_stream_json(text);
@@ -535,6 +656,7 @@ mod tests {
                 (None, None, None),
                 "{text}"
             );
+            assert!(!transcript.tokens_are_partial, "{text}");
         }
     }
 

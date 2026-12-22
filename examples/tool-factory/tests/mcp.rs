@@ -137,6 +137,36 @@ impl Session {
             .unwrap()
     }
 
+    fn open_review(&self, seq: i64) {
+        let review = ReviewAsk {
+            prompt: String::from("Review the word count."),
+            read_first: Vec::new(),
+            time_limit: SignedDuration::from_mins(10),
+            worker: None,
+        };
+        let mut input = serde_json::to_value(&review).unwrap();
+        input["commit"] = json!("0123abcd");
+        self.sql()
+            .execute(
+                "INSERT INTO effect (unit, attempt, seq, kind, input, started_at) VALUES (1, 1, ?1, 'review', ?2, 0)",
+                rusqlite::params![seq, input.to_string()],
+            )
+            .unwrap();
+    }
+
+    fn offered(&self) -> Vec<Value> {
+        let logged = factory(
+            &self.state_dir,
+            &["--json", "log", "--name", "tools.offered"],
+        );
+        assert!(logged.status.success(), "{logged:?}");
+        serde_json::from_slice::<Vec<Value>>(&logged.stdout)
+            .unwrap()
+            .into_iter()
+            .map(|event| event["fields"].clone())
+            .collect()
+    }
+
     fn mcp(&self, effect: i64) -> Mcp {
         let mut child = Command::new(FACTORY)
             .arg("mcp")
@@ -153,9 +183,10 @@ impl Session {
         let stdout = BufReader::new(child.stdout.take().unwrap());
         let mut mcp = Mcp {
             child,
-            stdin,
+            stdin: Some(stdin),
             stdout,
             next_id: 0,
+            instructions: String::new(),
         };
         let initialized = mcp.request(
             "initialize",
@@ -163,6 +194,10 @@ impl Session {
         );
         assert_eq!(initialized["result"]["protocolVersion"], "2025-06-18");
         assert_eq!(initialized["result"]["serverInfo"]["name"], "tool-factory");
+        mcp.instructions = initialized["result"]["instructions"]
+            .as_str()
+            .unwrap()
+            .to_owned();
         mcp.send(&json!({"jsonrpc": "2.0", "method": "notifications/initialized"}));
         mcp
     }
@@ -193,18 +228,24 @@ fn jobs(state_dir: &Path) -> Vec<Value> {
 
 struct Mcp {
     child: Child,
-    stdin: ChildStdin,
+    stdin: Option<ChildStdin>,
     stdout: BufReader<ChildStdout>,
     next_id: i64,
+    instructions: String,
 }
 
 impl Mcp {
     fn send(&mut self, message: &Value) {
-        writeln!(self.stdin, "{message}").unwrap();
-        self.stdin.flush().unwrap();
+        let stdin = self.stdin.as_mut().unwrap();
+        writeln!(stdin, "{message}").unwrap();
+        stdin.flush().unwrap();
     }
 
     fn request(&mut self, method: &str, params: Value) -> Value {
+        self.request_as_sent(method, params).0
+    }
+
+    fn request_as_sent(&mut self, method: &str, params: Value) -> (Value, String) {
         self.next_id += 1;
         let id = self.next_id;
         self.send(&json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params}));
@@ -212,7 +253,7 @@ impl Mcp {
         self.stdout.read_line(&mut line).unwrap();
         let reply: Value = serde_json::from_str(&line).unwrap_or_else(|_| panic!("{line:?}"));
         assert_eq!(reply["id"], id, "{reply}");
-        reply
+        (reply, line)
     }
 
     fn call(&mut self, tool: &str, arguments: Value) -> (bool, String) {
@@ -222,6 +263,12 @@ impl Mcp {
             result["isError"].as_bool().unwrap(),
             result["content"][0]["text"].as_str().unwrap().to_owned(),
         )
+    }
+
+    fn end_session(mut self) {
+        drop(self.stdin.take());
+        let status = self.child.wait().unwrap();
+        assert!(status.success(), "{status:?}");
     }
 }
 
@@ -295,6 +342,52 @@ fn the_tools_listed_are_submit_the_sessions_checks_its_inputs_and_the_factorys_o
         "Leave reuse to the individual check result, since a keyed check runs in its own tree: {described}"
     );
     assert_eq!(mcp.request("ping", json!({}))["result"], json!({}));
+}
+
+#[test]
+fn each_list_of_tools_answered_is_logged_with_its_names_and_its_size_as_sent() {
+    let session = Session::new();
+    session.open_step_starting(
+        3,
+        vec![shell_job("build", "true", SignedDuration::from_mins(1))],
+    );
+    session.open_review(4);
+    let build = os::Build::of_file(Path::new(FACTORY)).unwrap();
+    let mut answered = Vec::new();
+    for (effect, kind) in [(1, "session"), (3, "session"), (4, "review")] {
+        let mut mcp = session.mcp(effect);
+        let (reply, line) = mcp.request_as_sent("tools/list", json!({}));
+        let tools = &reply["result"]["tools"];
+        let sent = tools.to_string();
+        assert!(line.contains(&sent), "the bytes counted are those sent");
+        let names: Vec<&Value> = tools
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|tool| &tool["name"])
+            .collect();
+        answered.push(json!({
+            "unit": 1,
+            "attempt": 1,
+            "effect": effect,
+            "kind": kind,
+            "tools": json!(names).to_string(),
+            "tool_bytes": sent.len(),
+            "instruction_bytes": mcp.instructions.len(),
+            "build": build.hex(),
+        }));
+        mcp.end_session();
+    }
+    let offered = session.offered();
+    assert_eq!(offered, answered);
+    let names: Vec<Vec<String>> = offered
+        .iter()
+        .map(|fields| serde_json::from_str(fields["tools"].as_str().unwrap()).unwrap())
+        .collect();
+    let has = |row: usize, tool: &str| names[row].iter().any(|name| name == tool);
+    assert!(!has(0, "start_job") && !has(0, "job"), "{names:?}");
+    assert!(has(1, "start_job") && has(1, "job"), "{names:?}");
+    assert!(has(2, "submit") && !has(2, "ask_owner"), "{names:?}");
 }
 
 #[test]
@@ -574,8 +667,9 @@ fn an_unknown_tool_or_method_and_a_line_that_is_not_json_are_protocol_errors() {
     );
     let method = mcp.request("resources/list", json!({}));
     assert_eq!(method["error"]["code"], -32601);
-    writeln!(mcp.stdin, "not json").unwrap();
-    mcp.stdin.flush().unwrap();
+    let stdin = mcp.stdin.as_mut().unwrap();
+    writeln!(stdin, "not json").unwrap();
+    stdin.flush().unwrap();
     let mut line = String::new();
     mcp.stdout.read_line(&mut line).unwrap();
     let reply: Value = serde_json::from_str(&line).unwrap();
@@ -783,21 +877,7 @@ fn a_needs_submitted_from_the_command_line_files_its_report_as_a_question() {
 #[test]
 fn a_reviews_server_offers_a_submit_of_pass_or_fix_only() {
     let session = Session::new();
-    let review = ReviewAsk {
-        prompt: String::from("Review the word count."),
-        read_first: Vec::new(),
-        time_limit: SignedDuration::from_mins(10),
-        worker: None,
-    };
-    let mut input = serde_json::to_value(&review).unwrap();
-    input["commit"] = json!("0123abcd");
-    session
-        .sql()
-        .execute(
-            "INSERT INTO effect (unit, attempt, seq, kind, input, started_at) VALUES (1, 1, 3, 'review', ?1, 0)",
-            [input.to_string()],
-        )
-        .unwrap();
+    session.open_review(3);
     let mut mcp = session.mcp(3);
     let tools = mcp.request("tools/list", json!({}))["result"]["tools"].clone();
     let names: Vec<&str> = tools

@@ -1,7 +1,8 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
+mod support;
+
 use std::path::Path;
-use std::process::Command;
 
 use jiff::{SignedDuration, Timestamp};
 use store::Store;
@@ -36,17 +37,10 @@ fn sticks_on_network(state_dir: &Path, unit: UnitId, minutes: i64) {
 }
 
 fn state_after_a_run(state_dir: &Path, unit: UnitId) -> UnitState {
-    let ran = Command::new(env!("CARGO_BIN_EXE_wfactory"))
+    let ran = support::wfactory()
         .args(["schedule", "run", "requeue-passing-faults"])
         .current_dir(state_dir)
         .env("WF_STATE_DIR", state_dir)
-        .env_remove("WF_UNIT")
-        .env_remove("WF_ATTEMPT")
-        .env_remove("WF_EFFECT")
-        .env_remove("WFACTORY_CODEX_MODEL")
-        .env_remove("WFACTORY_CODEX_SHARE")
-        .env_remove("WFACTORY_CODEX_REVIEWS")
-        .env_remove("WFACTORY_RED_BASE")
         .output()
         .unwrap();
     assert!(ran.status.success(), "{ran:?}");
