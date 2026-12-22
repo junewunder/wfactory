@@ -246,6 +246,10 @@ Since steps named the binary that began them and lanes began keeping builds, "bu
 
 Whether a unit in flight is handed back depends on what the new build's program asks at each step, so only running it can tell, and a second copy of the rule would drift. So `up` runs each claimed or waiting unit's program through the steps a lane replays, on a copy of the state, with an OS that starts nothing, and stops at the first step that would do work; code between steps that would change a tree, the cache or the branch ends it there. An owner's session keeps its own build, so its units are left out. A hand-back loses a session's work, so `up` moves nothing while one would happen unless told `--hand-back`.
 
+### The keeper tries a seat it left down again, after a growing pause
+
+Chosen by the owner on 2026-12-21. A seat that dies fast twice is left down so a broken build does not spin. But a fault from outside, such as a full disk or a stale lock, looks the same, and with nobody there every lane stayed down after it had passed. Trying again only for causes outside the factory would need a list that is never complete. A pause that doubles up to two hours bounds the spinning instead, at about a dozen tries a day, and there is no last try because the cause may outlast any count. A binary the keeper cannot read is not tried: only an install mends that.
+
 ### Nobody moves a long run onto a newer wf build while the owner is away
 
 Chosen by the owner on 2026-12-21. A factory that lands fixes to its own harness does not run them until `up` moves the run, and that move is the risky part: `up` from a new build can hand back every unit in flight, and a build with a store migration cannot be taken back. With nobody watching, a week of inactive fixes costs less than a run that moved itself onto a build that breaks it. So the run keeps its build and the owner moves it on return. Reopen once `up --when-quiet` is settled and a soak has shown that a bad build is survived.

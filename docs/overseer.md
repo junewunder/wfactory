@@ -22,7 +22,7 @@ Each wake item is one *incident*. Get the evidence, act, then verify the effect 
   - The issue itself is wrong or under-specified: fix the issue text if the answer is in the project's docs or earlier decisions. Otherwise it becomes a question for the owner.
   - Units waiting on it are why it matters. Work first on the stuck unit that blocks the most.
 - **A question was asked.** If it is technical and settled by code, docs, earlier decisions or a cheap experiment, answer it (`tracker answer`) and say so in your next line. If it is a decision the owner keeps for themselves (scope, priority, a design choice with real tradeoffs, spending, anything public), put it to them with options, what each changes, and your recommendation. Leave the unit waiting, and keep everything else moving.
-- **A lane or the lander was left down.** Read status for why. Bring it back with `up` from the run's own build, which restarts nothing else. If it goes down again for the same cause, fix the cause or tell the owner.
+- **A lane or the lander was left down.** Read status for why and for its next try: the keeper tries a seat that died fast again by itself. Once the cause is gone, `up` from the run's own build brings it back without the wait and restarts nothing else. A seat with no next try needs `up`. If it goes down again for the same cause, fix the cause or tell the owner.
 - **The branch is broken.** Find the commit that broke it and what fails. Get a fix landed through the normal path. Lanes can't land on a red branch.
 - **Lanes are idle.** Read status's queue breakdown and each idle lane's reason first.
   - Lanes waiting on prerequisites in progress, or on work held by another machine, are fine: leave them.
