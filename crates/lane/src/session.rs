@@ -123,6 +123,7 @@ impl Ask {
     }
 }
 
+pub(crate) const SESSION_STEP: &str = "session";
 pub const DEFAULT_SILENT_AFTER: SignedDuration = SignedDuration::from_mins(30);
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -734,11 +735,11 @@ impl<'a> Cx<'a> {
         if self.taken_by.is_some() {
             selected.provider = None;
         }
-        let begun = self.begun_under_another_input("session", &selected, |begun| {
+        let begun = self.begun_under_another_input(SESSION_STEP, &selected, |begun| {
             begun.provider == selected.provider && begun.input.same_but_for_its_words(ask)
         })?;
         let selected = begun.as_ref().unwrap_or(&selected);
-        let record: SessionRecord = self.step("session", selected, |cx, in_flight| {
+        let record: SessionRecord = self.step(SESSION_STEP, selected, |cx, in_flight| {
             cx.run_session(workspace, &selected.input, worker, choice, in_flight)
         })?;
         self.unless_called_off()?;
