@@ -19,6 +19,7 @@ mod rules;
 mod tell_owner;
 mod test_target;
 mod trial;
+mod trial_run;
 mod worker;
 
 use std::path::Path;
@@ -121,6 +122,7 @@ fn parts(mut factory: Factory) -> Factory {
     factory = goal_commands::register(factory);
     factory = mining::register(factory, &owner_job_names());
     factory = experiment::register(factory);
+    factory = trial_run::register(factory);
     factory = cost::register(factory);
     factory = factory.command_with_exit_code(proof::command(), PROOF_NO_VERDICT, prove);
     factory = flaky_tests::register(factory);
