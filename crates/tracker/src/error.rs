@@ -14,6 +14,14 @@ pub enum Error {
         "resize needs the same open run and lane count, before its stop time, with at least one lane and no explicit lane kinds. Check status and use up --kind for mixed runs"
     )]
     Resize,
+    #[error(
+        "{0:?} cannot act for the owner: --by takes a name with no spaces that is not a lane's, the lander's or another part of wf's, such as overseer-2"
+    )]
+    BadActingName(String),
+    #[error(
+        "{0} acts for the owner, so say why: give --note a reason that is not empty. Nothing was changed"
+    )]
+    ActingWithoutReason(String),
     #[error("unit {0}: no such unit")]
     NoSuchUnit(UnitId),
     #[error("{table}.{column} holds {value}, which is not a time")]
@@ -92,6 +100,10 @@ pub enum Error {
     NoSuchRun(crate::RunId),
     #[error("no run is open: start one with up --lanes N")]
     NoOpenRun,
+    #[error(
+        "nobody attends run {run} yet, and a wait never makes an overseer: run `attend {name}` first, then wait again"
+    )]
+    NobodyAttends { run: crate::RunId, name: String },
     #[error("no run is open, so up needs --lanes N to start one")]
     FirstUpNeedsLanes,
     #[error("run {id}: column {column} holds {value:?}, which is not a valid value")]

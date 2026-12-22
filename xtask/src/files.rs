@@ -1,36 +1,48 @@
 use std::ffi::OsStr;
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Output, Stdio};
 
 use anyhow::bail;
 
-pub fn with_extension(root: &Path, extension: &str) -> anyhow::Result<Vec<PathBuf>> {
-    let output = crate::start(
+pub fn git(root: &Path, args: &[&str]) -> anyhow::Result<Output> {
+    Ok(crate::start(
         Command::new("git")
-            .args([
-                "ls-files",
-                "--cached",
-                "--others",
-                "--exclude-standard",
-                "-z",
-            ])
+            .args(args)
             .current_dir(root)
-            .stdin(std::process::Stdio::null())
-            .stdout(std::process::Stdio::piped())
-            .stderr(std::process::Stdio::piped()),
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped()),
         "install git",
     )?
-    .wait_with_output()?;
+    .wait_with_output()?)
+}
+
+pub fn read_git(root: &Path, args: &[&str]) -> anyhow::Result<Vec<u8>> {
+    let output = git(root, args)?;
     if !output.status.success() {
         bail!(
-            "git ls-files failed in {}, and the lints read the files it lists, so run them in a git checkout: {}",
+            "git {} failed in {}, and the lints read what it lists, so run them in a git checkout: {}",
+            args.join(" "),
             root.display(),
             String::from_utf8_lossy(&output.stderr).trim()
         );
     }
-    let mut files: Vec<PathBuf> = output
-        .stdout
+    Ok(output.stdout)
+}
+
+pub fn with_extension(root: &Path, extension: &str) -> anyhow::Result<Vec<PathBuf>> {
+    let listed = read_git(
+        root,
+        &[
+            "ls-files",
+            "--cached",
+            "--others",
+            "--exclude-standard",
+            "-z",
+        ],
+    )?;
+    let mut files: Vec<PathBuf> = listed
         .split(|byte| *byte == 0)
         .filter(|relative| !relative.is_empty())
         .map(|relative| root.join(OsStr::from_bytes(relative)))
@@ -42,15 +54,27 @@ pub fn with_extension(root: &Path, extension: &str) -> anyhow::Result<Vec<PathBu
     Ok(files)
 }
 
+pub fn is_source(relative: &Path) -> bool {
+    let mut parts = relative.components().map(|part| part.as_os_str());
+    matches!(
+        (
+            parts.next().and_then(|top| top.to_str()),
+            parts.next(),
+            parts.next().and_then(|dir| dir.to_str())
+        ),
+        (Some("crates" | "examples"), Some(_), Some("src"))
+    )
+}
+
 #[cfg(test)]
-mod tests {
+pub mod tests {
     use std::fs;
     use std::path::{Path, PathBuf};
     use std::process::Command;
 
-    use super::with_extension;
+    use super::{is_source, with_extension};
 
-    fn git(root: &Path, args: &[&str]) -> anyhow::Result<()> {
+    pub fn git(root: &Path, args: &[&str]) -> anyhow::Result<()> {
         let status = Command::new("git")
             .args(args)
             .current_dir(root)
@@ -96,5 +120,13 @@ mod tests {
             ]
         );
         Ok(())
+    }
+
+    #[test]
+    fn only_crate_and_example_sources_are_read() {
+        assert!(is_source(Path::new("crates/lane/src/run.rs")));
+        assert!(is_source(Path::new("examples/toy/src/lib.rs")));
+        assert!(!is_source(Path::new("crates/lane/tests/run.rs")));
+        assert!(!is_source(Path::new("xtask/src/branch_lint.rs")));
     }
 }

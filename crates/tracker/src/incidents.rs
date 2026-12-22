@@ -4,7 +4,7 @@ use machines::unit::{Event, State};
 use rusqlite::{Connection, params};
 use serde::Serialize;
 
-use crate::{Cause, Error, UnitId};
+use crate::{Cause, Error, Requeued, UnitId};
 
 pub const INCIDENT_GAP: SignedDuration = SignedDuration::from_mins(30);
 
@@ -13,6 +13,8 @@ pub struct IncidentUnit {
     pub unit: UnitId,
     pub title: String,
     pub why: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub stuck_again: Option<Requeued>,
 }
 
 #[derive(Debug, Clone)]
@@ -82,6 +84,7 @@ pub(crate) fn incidents(conn: &Connection) -> Result<Vec<Incident>, Error> {
                 unit: UnitId(unit),
                 title,
                 why,
+                stuck_again: None,
             },
         };
         match found

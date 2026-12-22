@@ -836,7 +836,7 @@ fn lands_by_pull_request(cx: &mut Cx<'_>, unit: &Unit) -> Result<Outcome, Stop> 
             checked,
             &PullRequest {
                 title: String::from("fix the greeting"),
-                body: String::from("Make the greeting say hello, world."),
+                body: String::from(QUOTES_ITS_CLOSING_LINE),
                 merges: Merges::Owner,
                 method: MergeMethod::Squash,
                 fix: ask("Fix what the pull request needs."),
@@ -852,6 +852,9 @@ fn lands_by_pull_request(cx: &mut Cx<'_>, unit: &Unit) -> Result<Outcome, Stop> 
         Err(outcome) => Ok(outcome),
     }
 }
+
+const QUOTES_ITS_CLOSING_LINE: &str =
+    "Make the greeting say hello, world.\n\n```text\nit has no line Closes o/r#12\n```";
 
 fn work_with_probes(harness: &Harness, fake: &FakeGh, programs: &Programs) -> Vec<Settled> {
     let probes = lane::pull_request_probes(&fake.gh(), &harness.root, EVERY);
@@ -888,11 +891,11 @@ fn an_issue_unit_lands_through_the_draft_its_take_opened() {
         "landing marks the draft ready for review"
     );
     let body = fake.pr_file(1, "body");
-    assert!(
-        body.starts_with("Make the greeting say hello, world."),
-        "{body}"
+    assert_eq!(
+        body.trim_end(),
+        format!("{QUOTES_ITS_CLOSING_LINE}\n\nCloses o/r#12"),
+        "GitHub closes no issue named only inside quoted text"
     );
-    assert!(body.lines().any(|line| line == "Closes o/r#12"), "{body}");
     fake.run(&["pr", "merge", "1", "--squash"]);
     harness.clock.advance(EVERY);
     let settled = work_with_probes(&harness, &fake, &programs);

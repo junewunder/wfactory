@@ -1,7 +1,9 @@
 #![deny(clippy::print_stdout, clippy::print_stderr)]
 
+mod acting;
 mod added;
 mod ahead;
+mod attendance;
 mod before_attempt;
 mod blocked;
 mod branch_turns;
@@ -21,6 +23,7 @@ mod news;
 mod outside;
 mod probes;
 mod questions;
+mod requeues;
 mod runs;
 mod schedule;
 mod scope_seats;
@@ -39,11 +42,16 @@ use rusqlite::{Connection, OptionalExtension, Row, named_params, params};
 use serde_json::{Value, json};
 use store::{Change, Store};
 
+use crate::acting::{Stood, UnitStood, log_owner_action};
 use crate::labels::set_labels;
 use crate::lander_takes::TAKES;
 use crate::needs::{CLAIMABLE, WAITING_ON_BROKEN_BASE};
 use crate::waits::{moving_without_the_owner, waiting_taken};
 
+pub use crate::acting::{Acting, NO_STOP_TIME, OwnerAction};
+pub use crate::attendance::{
+    Attendance, Attended, Attends, OverseerWait, UNATTENDED_AFTER, attended, superseded_by,
+};
 pub use crate::before_attempt::{BeforeAttempt, EndedAttempt, before_attempt};
 pub use crate::blocked::{Above, Blocker, StuckUnit, Tried, WaitGraph, WaitsBy, stuck_units};
 pub use crate::branch_turns::{BranchTurns, Turn, TurnAsked, TurnId};
@@ -51,7 +59,7 @@ pub use crate::branches::{
     BRANCH_PREFIX, KEY_CLASHING_WITH_STORE_UNITS, STORE_UNIT_WORD, branch_from_key,
     branch_in_store, branch_of, branch_owners, branch_tag,
 };
-pub use crate::checks::{CheckVerdict, CommitTree, LatestCheck, VerdictRun};
+pub use crate::checks::{CheckVerdict, CommitTree, LatestCheck, VerdictRun, verdict_at_commit};
 pub use crate::children::{
     ADD_UNIT_STEP, AddUnitInput, Child, Filed, Parent, children, file_child, parent_of,
 };
@@ -76,6 +84,7 @@ pub use crate::questions::{
     Asked, answers, ask_in_session, asked_in, insert_question, load_question, log_question_added,
     past_answers, same_question,
 };
+pub use crate::requeues::Requeued;
 pub use crate::runs::{
     DEFAULT_GRACE, LANE_HOLDER_PREFIX, LeftDown, Only, Opened, Run, RunBuild, RunId, Runs,
     StopTime, StopsClaiming, Up, counted_attempts, handed_back_by, lane_claims_since, lane_holder,
@@ -93,9 +102,9 @@ pub use crate::types::{
     Answer, AskedBy, Asking, Candidate, CandidateId, Cause, Claim, EVERY_LABEL, Ensured, HandOff,
     JOB_PREFIX, LABEL_NAME_RULE, LabelChange, LabelFilter, Need, Needed, NewQuestion, NewUnit,
     OPTION_KEY_RULE, On, PROBE_NAME_RULE, PROBE_PREFIX, PayloadMisfit, Probed, QUESTION_NAME_RULE,
-    QUESTION_PREFIX, Question, QuestionId, QuestionOption, QuestionRef, Reply, Resolution,
-    Resolved, Settled, TIME_PREFIX, Taken, Transition, Unit, UnitId, Wait, is_commit_id,
-    is_label_name, is_option_key, is_probe_name, is_question_name,
+    QUESTION_PREFIX, Question, QuestionId, QuestionOption, QuestionRef, QueueHeld, Reply,
+    Resolution, Resolved, Settled, TIME_PREFIX, Taken, Transition, Unit, UnitId, Wait,
+    is_commit_id, is_label_name, is_option_key, is_probe_name, is_question_name,
 };
 pub use crate::waits::{
     Resume, StalledIn, Standing, Stands, UNREAD_WAIT, WAIT_STEP, WaitInput, Waiting, Woke,
@@ -126,6 +135,7 @@ pub struct Tracker<'store> {
     labels: LabelFilter,
     too_long: Vec<String>,
     fenced_keys: Option<String>,
+    acting: Acting,
 }
 
 struct Hold {
@@ -151,7 +161,13 @@ impl<'store> Tracker<'store> {
             labels: LabelFilter::default(),
             too_long: Vec::new(),
             fenced_keys: None,
+            acting: Acting::default(),
         }
+    }
+
+    pub fn acting(mut self, acting: &Acting) -> Tracker<'store> {
+        self.acting = acting.clone();
+        self
     }
 
     pub fn with_fenced_keys(mut self, prefix: &str) -> Tracker<'store> {
@@ -350,7 +366,7 @@ impl<'store> Tracker<'store> {
                 queued: u32::try_from(wont_fit).unwrap_or(u32::MAX),
             }),
             None => Err(blocked_or_empty(change.sql(), &only, &not, now)?),
-            Some(_) if waiting.len() >= usize::try_from(queue_cap).unwrap_or(usize::MAX) => {
+            Some(_) if waiting.held_by.fills(queue_cap) => {
                 Err(queue_full(change.sql(), &waiting, now)?)
             }
             Some(id) => {
@@ -934,7 +950,7 @@ impl<'store> Tracker<'store> {
     }
 
     pub fn requeue(&mut self, id: UnitId, note: &str, now: Timestamp) -> Result<Unit, Error> {
-        self.owner(id, Event::Requeue, note, now)
+        self.owner(id, OwnerAction::Requeue, Event::Requeue, note, now)
     }
 
     pub fn requeue_by_factory(
@@ -947,33 +963,41 @@ impl<'store> Tracker<'store> {
     }
 
     pub fn recall(&mut self, id: UnitId, note: &str, now: Timestamp) -> Result<Unit, Error> {
-        self.owner(id, Event::Recall, note, now)
+        self.owner(id, OwnerAction::Recall, Event::Recall, note, now)
     }
 
     pub fn park(&mut self, id: UnitId, note: &str, now: Timestamp) -> Result<Unit, Error> {
-        self.owner(id, Event::Park, note, now)
+        self.owner(id, OwnerAction::Park, Event::Park, note, now)
     }
 
     pub fn unpark(&mut self, id: UnitId, note: &str, now: Timestamp) -> Result<Unit, Error> {
-        self.owner(id, Event::Unpark, note, now)
+        self.owner(id, OwnerAction::Unpark, Event::Unpark, note, now)
     }
 
     pub fn drop_unit(&mut self, id: UnitId, note: &str, now: Timestamp) -> Result<Unit, Error> {
-        self.owner(id, Event::Drop, note, now)
+        self.owner(id, OwnerAction::Drop, Event::Drop, note, now)
     }
 
     pub fn note(&mut self, id: UnitId, text: &str, now: Timestamp) -> Result<Unit, Error> {
-        self.owner(id, Event::Note, text, now)
+        let actor = self.acting.name().to_owned();
+        self.move_as(&actor, id, Event::Note, text, now)
     }
 
     fn owner(
         &mut self,
         id: UnitId,
+        action: OwnerAction,
         event: Event,
         note: &str,
         now: Timestamp,
     ) -> Result<Unit, Error> {
-        self.move_as(OWNER_ACTOR, id, event, note, now)
+        let actor = self.acting.name().to_owned();
+        let mut change = self.begin()?;
+        let stood = UnitStood::read(change.sql(), id)?;
+        let unit = apply(&mut change, id, event, &actor, note, now, Keeps::Nothing)?;
+        change.commit()?;
+        log_owner_action(&actor, action, note, &Stood::Unit(&stood));
+        Ok(unit)
     }
 
     fn move_as(
@@ -1065,25 +1089,44 @@ pub const AT_BASE_STEP: &str = "at_base";
 pub const GATE_BASE_STEP: &str = "gate_base";
 pub const PULL_REQUEST_LANDED_STEP: &str = "pull_request_landed";
 
-fn waiting_to_land(conn: &Connection) -> Result<Vec<UnitId>, Error> {
-    Ok(conn
+struct WaitingToLand {
+    units: Vec<UnitId>,
+    held_by: QueueHeld,
+}
+
+fn waiting_to_land(conn: &Connection) -> Result<WaitingToLand, Error> {
+    let rows: Vec<(UnitId, bool)> = conn
         .prepare(&format!(
-            "SELECT id FROM unit WHERE (state IN ('ready_to_land', 'landing', 'recalling') AND NOT {WAITING_ON_BROKEN_BASE})
+            "SELECT id, state IN ('claimed', 'waiting') FROM unit WHERE (state IN ('ready_to_land', 'landing', 'recalling') AND NOT {WAITING_ON_BROKEN_BASE})
                OR (state IN ('claimed', 'waiting') AND EXISTS (SELECT 1 FROM effect WHERE effect.unit = unit.id
                    AND effect.attempt = unit.attempt AND effect.kind = ?1 AND effect.result IS NOT NULL))
              ORDER BY id"
         ))?
-        .query_map(params![PULL_REQUEST_STEP], |row| row.get(0).map(UnitId))?
-        .collect::<Result<_, _>>()?)
+        .query_map(params![PULL_REQUEST_STEP], |row| {
+            Ok((UnitId(row.get(0)?), row.get(1)?))
+        })?
+        .collect::<Result<_, _>>()?;
+    let count = |by_pull_request: bool| {
+        let units = rows.iter().filter(|(_, by)| *by == by_pull_request).count();
+        u32::try_from(units).unwrap_or(u32::MAX)
+    };
+    Ok(WaitingToLand {
+        held_by: QueueHeld {
+            open_pull_requests: count(true),
+            lander_candidates: count(false),
+        },
+        units: rows.iter().map(|(unit, _)| *unit).collect(),
+    })
 }
 
-fn queue_full(conn: &Connection, waiting: &[UnitId], now: Timestamp) -> Result<Wait, Error> {
+fn queue_full(conn: &Connection, waiting: &WaitingToLand, now: Timestamp) -> Result<Wait, Error> {
+    let held_by = waiting.held_by;
     let moving = moving_without_the_owner(conn, now)?;
-    if waiting.iter().any(|unit| moving.contains(unit)) {
-        return Ok(Wait::QueueFull);
+    if waiting.units.iter().any(|unit| moving.contains(unit)) {
+        return Ok(Wait::QueueFull { held_by });
     }
     let mut on_the_owner = Vec::new();
-    for unit in waiting {
+    for unit in &waiting.units {
         if let Some(waits) = waits::wait_of(conn, *unit, now)? {
             on_the_owner.extend(
                 waits
@@ -1094,7 +1137,10 @@ fn queue_full(conn: &Connection, waiting: &[UnitId], now: Timestamp) -> Result<W
             );
         }
     }
-    Ok(Wait::QueueFullOnTheOwner { on_the_owner })
+    Ok(Wait::QueueFullOnTheOwner {
+        held_by,
+        on_the_owner,
+    })
 }
 
 fn blocked_or_empty(
@@ -1346,7 +1392,7 @@ fn apply(
     };
     let to = machines::step(before.state, event).map_err(Error::Illegal)?;
     let cause = match &keeps {
-        Keeps::Cause(cause) => *cause,
+        Keeps::Cause(cause) => cause.clone(),
         _ => Cause::Unclassified,
     };
     let (holder, lease_until, candidate) = match (to, keeps) {

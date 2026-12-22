@@ -4,7 +4,7 @@ use rusqlite::Connection;
 use serde::Serialize;
 
 use crate::types::as_text;
-use crate::{Error, OWNER_ACTOR, Tried, UnitId, transitions_of};
+use crate::{Error, OWNER_ACTOR, Transition, Tried, UnitId, transitions_of};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct EndedAttempt {
@@ -19,6 +19,14 @@ pub struct EndedAttempt {
 pub struct BeforeAttempt {
     pub ended: Vec<EndedAttempt>,
     pub owner_said: Vec<Tried>,
+}
+
+fn is_for_the_owner(moved: &Transition) -> bool {
+    moved.actor == OWNER_ACTOR
+        || (matches!(
+            moved.event,
+            Event::Requeue | Event::Park | Event::Unpark | Event::Recall | Event::Note
+        ) && !crate::acting::is_part_of_wf(&moved.actor))
 }
 
 pub fn before_attempt(
@@ -42,7 +50,7 @@ pub fn before_attempt(
                     why: moved.note,
                 });
             }
-            _ if moved.actor == OWNER_ACTOR && !moved.note.is_empty() => {
+            _ if is_for_the_owner(&moved) && !moved.note.is_empty() => {
                 before.owner_said.push(Tried::from(moved));
             }
             _ => {}

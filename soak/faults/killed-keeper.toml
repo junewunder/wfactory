@@ -1,0 +1,8 @@
+fault = "The keeper of a run is killed"
+promises = ["a-run-keeps-its-build", "a-crash-loses-nothing"]
+recovers = "alone"
+why = "systemd starts the keeper again from the run's own copy of the factory, and it brings its lanes and landers back."
+
+[[tests]]
+file = "examples/toy/tests/up.rs"
+function = "rebuilding_in_the_checkout_moves_neither_a_restarted_keeper_nor_the_members_it_restarts"

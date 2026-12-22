@@ -575,6 +575,42 @@ impl<'a> Jobs<'a> {
         rows.into_iter().map(JobRow::into_job).collect()
     }
 
+    pub fn lengths_of_good_runs_before(&self, job: &Job) -> Result<Vec<SignedDuration>, Error> {
+        let Some(program) = job.spec.command.first() else {
+            return Ok(Vec::new());
+        };
+        let conn = self.store.sql()?;
+        let mut statement = conn.prepare(
+            "SELECT json_extract(spec, '$.command'), ended_at - launched_at FROM job
+             WHERE ended_at <= ?1
+               AND json_extract(ending, '$.how') = 'exited'
+               AND json_extract(ending, '$.code') = 0
+               AND json_extract(spec, '$.command[0]') = ?2
+               AND json_array_length(spec, '$.command') = ?3
+             ORDER BY ended_at DESC, id DESC",
+        )?;
+        let rows = statement.query_map(
+            params![
+                job.launched_at.as_millisecond(),
+                program,
+                i64::try_from(job.spec.command.len()).unwrap_or(i64::MAX)
+            ],
+            |row| Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?)),
+        )?;
+        let mut lengths = Vec::new();
+        for row in rows {
+            let (argv, ran_ms) = row?;
+            if serde_json::from_str::<Vec<String>>(&argv).is_ok_and(|argv| argv == job.spec.command)
+            {
+                lengths.push(SignedDuration::from_millis(ran_ms));
+                if lengths.len() == EARLIER_RUNS {
+                    break;
+                }
+            }
+        }
+        Ok(lengths)
+    }
+
     pub fn by_name(&self, name: &os::JobName) -> Result<Option<Job>, Error> {
         self.store
             .sql()?

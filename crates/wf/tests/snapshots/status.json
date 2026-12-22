@@ -123,6 +123,7 @@
       "schema": 39
     }
   },
+  "attended": null,
   "lingering": {
     "state": "on"
   },
@@ -205,10 +206,13 @@
         ]
       }
     ],
-    "usage": {
-      "until": "2027-01-15T08:10:00Z",
-      "why": "5% of the 5-hour window is left, under the 8% the lanes keep"
-    },
+    "usage": [
+      {
+        "provider": "claude",
+        "until": "2027-01-15T08:10:00Z",
+        "why": "claude: 5% of the 5-hour window is left, under the 8% the lanes keep"
+      }
+    ],
     "room": [
       {
         "lane": "lane-1",
@@ -226,14 +230,20 @@
     "paused": [
       {
         "lane": "lane-2",
+        "provider": "claude",
+        "unit": null,
+        "title": null,
         "until": "2027-01-15T08:10:00Z",
-        "why": "5% of the 5-hour window is left, under the 8% the lanes keep",
+        "why": "claude: 5% of the 5-hour window is left, under the 8% the lanes keep",
         "since": "2027-01-15T08:00:09Z"
       },
       {
         "lane": "lander",
+        "provider": "claude",
+        "unit": null,
+        "title": null,
         "until": "2027-01-15T08:10:00Z",
-        "why": "5% of the 5-hour window is left, under the 8% the lanes keep",
+        "why": "claude: 5% of the 5-hour window is left, under the 8% the lanes keep",
         "since": "2027-01-15T08:00:09Z"
       }
     ]

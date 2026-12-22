@@ -152,3 +152,93 @@ fn the_last_attempts_network_failure_is_why_the_unit_is_stuck() {
     let stuck = tracker::stuck_units(store.sql().unwrap()).unwrap();
     assert_eq!(stuck[0].cause, tracker::Cause::Network);
 }
+
+fn causes_of(harness: &Harness, unit: UnitId) -> Vec<tracker::Cause> {
+    use machines::unit::Event;
+    Tracker::new(&mut harness.store())
+        .show(unit)
+        .unwrap()
+        .1
+        .into_iter()
+        .filter(|moved| matches!(moved.event, Event::Release | Event::Escalate))
+        .map(|moved| moved.cause)
+        .collect()
+}
+
+fn works(harness: &Harness, program: lane::Program, attempts: u32) -> UnitId {
+    let unit = add(harness);
+    let mut store = harness.store();
+    let mut setup = harness.setup(&mut store, &harness.worker);
+    let programs = Programs::new().with("unit", program);
+    for _ in 0..attempts {
+        lane::work(&mut setup, &programs, Mode::Once).unwrap();
+    }
+    unit
+}
+
+#[test]
+fn a_cause_a_program_named_gives_way_to_the_stores_and_is_gone_at_the_next_attempt() {
+    let harness = Harness::new();
+    let unit = works(
+        &harness,
+        |cx, _| {
+            if cx.attempt() == 1 {
+                cx.name_cause("gate failed");
+                return Err(Stop::Broken(lane::Error::Sqlite(a_busy_store())));
+            }
+            Ok(Outcome::Cant {
+                why: String::from("no way on"),
+            })
+        },
+        2,
+    );
+    assert_eq!(
+        causes_of(&harness, unit),
+        [tracker::Cause::StoreLock, tracker::Cause::Unclassified]
+    );
+}
+
+#[test]
+fn a_program_names_the_cause_of_what_it_hands_back_and_of_what_it_cannot_do() {
+    let harness = Harness::new();
+    let unit = works(
+        &harness,
+        |cx, _| {
+            let why = String::from("the words stay as they are");
+            if cx.attempt() == 1 {
+                cx.name_cause("session ended");
+                return Ok(Outcome::HandedBack { why });
+            }
+            cx.name_cause("store lock");
+            Ok(Outcome::Cant { why })
+        },
+        2,
+    );
+    let named = |name: &str| tracker::Cause::Named(name.to_owned());
+    assert_eq!(
+        causes_of(&harness, unit),
+        [named("session ended"), named("store lock")],
+        "a name spelled as one of wf's own causes stays the program's"
+    );
+    let store = harness.store();
+    let stuck = tracker::stuck_units(store.sql().unwrap()).unwrap();
+    assert_eq!(stuck[0].cause.to_string(), "store lock");
+    assert_eq!(stuck[0].incident, None);
+    assert_eq!(stuck[0].why, "can't: the words stay as they are");
+}
+
+#[test]
+fn a_unit_with_a_question_needs_the_owner_whatever_its_program_named() {
+    let harness = Harness::new();
+    let unit = works(
+        &harness,
+        |cx, _| {
+            cx.name_cause("gate failed");
+            Ok(Outcome::Needs {
+                question: String::from("which greeting?"),
+            })
+        },
+        1,
+    );
+    assert_eq!(causes_of(&harness, unit), [tracker::Cause::NeedsOwner]);
+}

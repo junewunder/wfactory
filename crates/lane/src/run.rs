@@ -5,7 +5,7 @@ use crate::git::Git;
 use crate::session::left_work_message;
 use crate::start::StopAndWait;
 use crate::workspace::{hold_trees, is_work_tree_root, remove_work_tree};
-use crate::{Cx, Error, Outcome, Program, Setup, Stop, unit_branch, work_tree};
+use crate::{Cx, Error, GaveUp, Outcome, Program, Setup, Stop, unit_branch, work_tree};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Settle {
@@ -95,6 +95,25 @@ pub fn settle_of(ended: &Result<Outcome, Stop>) -> Settle {
     }
 }
 
+fn cause_of(
+    outcome: &Outcome,
+    gave_up: Option<GaveUp>,
+    named_cause: Option<String>,
+) -> tracker::Cause {
+    match outcome {
+        Outcome::Needs { .. } => tracker::Cause::NeedsOwner,
+        Outcome::Cant { .. } | Outcome::HandedBack { .. } => gave_up
+            .filter(|gave_up| gave_up.outcome == *outcome)
+            .map(|gave_up| gave_up.cause)
+            .or(named_cause.map(tracker::Cause::Named))
+            .unwrap_or_default(),
+        Outcome::Landed(_)
+        | Outcome::HandedOff(_)
+        | Outcome::Finished { .. }
+        | Outcome::SetAside { .. } => tracker::Cause::Unclassified,
+    }
+}
+
 #[derive(Debug)]
 pub struct Settled {
     pub unit: UnitId,
@@ -156,10 +175,13 @@ pub fn run(setup: &mut Setup<'_>, program: Program, claim: &Claim) -> Settled {
     );
     let _entered = span.enter();
     let started = setup.clock.now();
+    let (mut gave_up, mut named_cause) = (None, None);
     let ended = match hold_fence(setup, claim) {
         Ok(Held::Held) => {
             let mut cx = Cx::new(setup, claim);
             let ended = program(&mut cx, unit);
+            gave_up = cx.gave_up.take();
+            named_cause = cx.named_cause.take();
             let ended = match cx.sessions_used_up {
                 Some(used_up) => Err(Stop::SessionsUsedUp(used_up)),
                 None => ended,
@@ -229,7 +251,7 @@ pub fn run(setup: &mut Setup<'_>, program: Program, claim: &Claim) -> Settled {
         (Err(Stop::Broken(error)), _) if error.says_nothing_about_the_work() => error.cause(),
         (_, Err(error)) => error.cause(),
         (Err(stop), _) => stop.cause(),
-        _ => tracker::Cause::Unclassified,
+        (Ok(outcome), _) => cause_of(outcome, gave_up, named_cause),
     };
     let settle = match &kept {
         Ok(()) => settle_of(&ended),
@@ -247,7 +269,7 @@ pub fn run(setup: &mut Setup<'_>, program: Program, claim: &Claim) -> Settled {
         (Err(Stop::Broken(error)), Settle::Release { reason })
             if error.says_nothing_about_the_work() =>
         {
-            hand_back_not_counted(setup, claim, reason, cause)
+            hand_back_not_counted(setup, claim, reason, cause.clone())
         }
         (_, Settle::Escalate { reason }) => {
             let not_counted = setup
@@ -529,9 +551,33 @@ fn keep_left_work(
 
 #[cfg(test)]
 mod tests {
-    use super::{Settle, settle_of};
-    use crate::{Error, HandedOff, Landed, Outcome, Stop};
-    use tracker::UnitId;
+    use super::{Settle, cause_of, settle_of};
+    use crate::{Error, GaveUp, HandedOff, Landed, Outcome, Stop};
+    use tracker::{Cause, UnitId};
+
+    #[test]
+    fn wfs_own_cause_goes_with_the_outcome_wf_gave_and_no_other() {
+        let cant = |why: &str| Outcome::Cant { why: why.into() };
+        let gave_up = || {
+            Some(GaveUp {
+                outcome: cant("out of rounds"),
+                cause: Cause::FixRounds,
+            })
+        };
+        let name = || Some(String::from("gate failed"));
+        assert_eq!(
+            cause_of(&cant("out of rounds"), gave_up(), name()),
+            Cause::FixRounds
+        );
+        assert_eq!(
+            cause_of(&cant("tried another way"), gave_up(), name()),
+            Cause::Named(String::from("gate failed"))
+        );
+        assert_eq!(
+            cause_of(&cant("tried another way"), gave_up(), None),
+            Cause::Unclassified
+        );
+    }
 
     #[test]
     fn every_ending_maps_to_one_tracker_call() {
@@ -540,6 +586,7 @@ mod tests {
             (
                 Ok(Outcome::Landed(Landed {
                     commit: text("abc"),
+                    merged_files: None,
                 })),
                 Settle::Finish {
                     note: text("landed abc"),

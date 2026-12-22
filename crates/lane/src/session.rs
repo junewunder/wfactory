@@ -123,6 +123,7 @@ impl Ask {
     }
 }
 
+pub(crate) const SESSION_STEP: &str = "session";
 pub const DEFAULT_SILENT_AFTER: SignedDuration = SignedDuration::from_mins(30);
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -451,9 +452,11 @@ pub struct ToolCall {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Transcript {
     pub native_id: Option<String>,
+    pub reported_model: Option<String>,
     pub input_tokens: Option<u64>,
     pub cached_input_tokens: Option<u64>,
     pub output_tokens: Option<u64>,
+    pub tokens_are_partial: bool,
     pub failure: Option<String>,
     pub provider: String,
     pub worker: Option<String>,
@@ -491,6 +494,7 @@ pub fn log_session_ended(ended: &SessionEnded<'_>) {
         name: "session.ended",
         provider = transcript.provider,
         worker = transcript.worker.as_deref().unwrap_or("default"),
+        reported_model = transcript.reported_model,
         unit = ended.unit.0,
         attempt = ended.attempt,
         effect = ended.effect,
@@ -503,6 +507,7 @@ pub fn log_session_ended(ended: &SessionEnded<'_>) {
         input_tokens = transcript.input_tokens,
         cached_input_tokens = transcript.cached_input_tokens,
         output_tokens = transcript.output_tokens,
+        tokens_are_partial = transcript.tokens_are_partial.then_some(true),
         turns = transcript.turns,
         duration_ms = transcript.duration_ms,
         tool_calls = transcript.tools.len(),
@@ -538,6 +543,12 @@ pub trait Worker {
     }
     fn provider(&self) -> &str {
         std::any::type_name::<Self>()
+    }
+    fn asked_model<'a>(&'a self, _choice: &'a WorkerChoice) -> Option<&'a str> {
+        None
+    }
+    fn asked_permission_mode(&self, _choice: &WorkerChoice) -> Option<PermissionMode> {
+        None
     }
 
     fn command(&self, prompt: &str, env: &SessionEnv) -> Vec<String>;
@@ -724,11 +735,11 @@ impl<'a> Cx<'a> {
         if self.taken_by.is_some() {
             selected.provider = None;
         }
-        let begun = self.begun_under_another_input("session", &selected, |begun| {
+        let begun = self.begun_under_another_input(SESSION_STEP, &selected, |begun| {
             begun.provider == selected.provider && begun.input.same_but_for_its_words(ask)
         })?;
         let selected = begun.as_ref().unwrap_or(&selected);
-        let record: SessionRecord = self.step("session", selected, |cx, in_flight| {
+        let record: SessionRecord = self.step(SESSION_STEP, selected, |cx, in_flight| {
             cx.run_session(workspace, &selected.input, worker, choice, in_flight)
         })?;
         self.unless_called_off()?;
@@ -887,8 +898,8 @@ impl<'a> Cx<'a> {
         let found = self.found_by_tag(in_flight.seq)?;
         let pinned = self.pinned_start(dir, ask, in_flight.effect, found.is_some())?;
         let resumed = found.is_some();
-        let job = match found {
-            Some(job) => job,
+        let (job, prompt_bytes) = match found {
+            Some(job) => (job, None),
             None => {
                 let tools_command = self
                     .settings
@@ -926,7 +937,7 @@ impl<'a> Cx<'a> {
                         shell_join(&self.settings.submit_command),
                     ),
                 ]);
-                self.launch_within(
+                let job = self.launch_within(
                     in_flight.seq,
                     Launch {
                         sandbox: None,
@@ -940,16 +951,22 @@ impl<'a> Cx<'a> {
                     None,
                     None,
                     worker.plan(),
-                )?
+                )?;
+                (job, Some(prompt.len()))
             }
         };
         tracing::info!(
-            name = "worker.selected",
+            name: "worker.selected",
             unit = self.unit.id.0,
             attempt = self.attempt,
             job = job.id.0,
             worker = ask.choice.name.as_deref().unwrap_or("default"),
             provider = worker.provider(),
+            model = worker.asked_model(&ask.choice),
+            permission_mode = worker
+                .asked_permission_mode(&ask.choice)
+                .map(PermissionMode::name),
+            prompt_bytes,
             "worker.selected"
         );
         let waited = self.wait(

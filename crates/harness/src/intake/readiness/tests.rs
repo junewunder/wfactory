@@ -2,11 +2,11 @@
 
 use std::collections::BTreeSet;
 
-use wf::{Trusted, Value, json};
+use wf::{Value, json};
 
 use super::{Answer, GENERAL, KeyAskedTwice, Question, Quote, Reading, review};
 use crate::intake::Assignment;
-use crate::intake::tests::raw_answer;
+use crate::intake::tests::{from_raw, raw_answer};
 
 const ISSUE: &str = "https://github.test/o/r/issues/42";
 
@@ -19,7 +19,7 @@ fn issue(body: &str) -> Assignment {
 }
 
 fn shaped(answer: &Value) -> Assignment {
-    Assignment::from_raw(&answer.to_string(), |_| Ok(Trusted::everything())).unwrap()
+    from_raw(answer).unwrap()
 }
 
 fn reading(record: &Assignment, key: &str) -> Reading {
@@ -372,7 +372,7 @@ fn a_second_set_adds_its_questions_and_leaves_the_general_answers_alone() {
 
 #[test]
 fn two_questions_with_one_key_are_refused_by_the_key() {
-    let record = issue("");
+    let record = issue("Greet the reader.");
     let within = review(&record, &[&[POLITE, POLITE]]);
     let across = review(&record, &[GENERAL, &[POLITE], &[POLITE]]);
     assert_eq!(within, Err(KeyAskedTwice("polite")));

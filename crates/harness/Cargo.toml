@@ -8,6 +8,14 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
+cases.workspace = true
+follow-ups.workspace = true
+goals.workspace = true
+lane.workspace = true
+logdb.workspace = true
+mining.workspace = true
+experiments.workspace = true
+cost.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 serde_path_to_error.workspace = true
@@ -18,8 +26,6 @@ wf.workspace = true
 [dev-dependencies]
 jiff.workspace = true
 jobs.workspace = true
-lane.workspace = true
-logdb.workspace = true
 os.workspace = true
 rusqlite.workspace = true
 store.workspace = true

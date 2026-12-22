@@ -1,0 +1,7 @@
+stateDiagram-v2
+    [*] --> no_overseer
+    no_overseer --> attended: attend
+    attended --> attended: attend
+    attended --> waiting_for_news: wait
+    waiting_for_news --> waiting_for_news: wait
+    waiting_for_news --> attended: attend

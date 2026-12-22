@@ -87,12 +87,19 @@ fn a_crash_while_the_job_runs_waits_on_that_job_and_starts_none() {
             os.set(&name, exited(0));
         }
     });
-    let settled = resume(&harness, &claim);
+    let (settled, capture) = support::captured(|| resume(&harness, &claim));
     assert!(
         matches!(settled.ended, Ok(Outcome::Landed { .. })),
         "{settled:?}"
     );
     assert_eq!(starts_of(&harness, "claude"), vec![session]);
+    let selected = capture.named("worker.selected");
+    assert_eq!(selected.len(), 1);
+    assert!(selected[0].contains_key("model"), "{selected:?}");
+    assert!(
+        !selected[0].contains_key("prompt_bytes"),
+        "the resumed lane handed the worker no prompt: {selected:?}"
+    );
 }
 
 #[test]

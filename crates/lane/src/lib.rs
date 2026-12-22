@@ -16,6 +16,7 @@ mod divergence;
 mod draft_close;
 mod entries;
 mod error;
+mod failed_at;
 mod fence;
 mod gather;
 mod git;
@@ -33,6 +34,7 @@ mod measure;
 mod observe;
 mod old_spelling;
 mod owner;
+mod owner_check;
 mod preview;
 mod pull_request;
 mod red_at_base;
@@ -102,6 +104,7 @@ pub use crate::entries::{
     FILES_DIR, KeptFile, LOCKS_DIR, MANIFEST, Manifest, Pruned, SCRATCH_DIR, Taken, take_entry,
 };
 pub use crate::error::Error;
+pub use crate::failed_at::{FailedAt, failed_at};
 pub use crate::fence::{
     CLAIM_BY_TRAILER, CLAIM_TRAILER, Closing, ClosingFrom, Drafts, FENCE_ROUNDS, Held, Looked,
     YOUNG_CLAIM, age_in_words, closes_line, held_elsewhere,
@@ -145,15 +148,16 @@ pub use crate::lander_of::LanderOf;
 pub use crate::measure::Measured;
 pub use crate::observe::OBSERVE_STEP;
 pub use crate::owner::OwnerScope;
+pub use crate::owner_check::{EarlierPass, OwnerCheckRun, OwnerChecks, PassReuse};
 pub use crate::preview::{Fate, PREVIEW_CHANGES_NOTHING, PREVIEW_PANICKED, Preview, preview};
 pub use crate::pull_request::{
     BASE_SYNC_STEP, BaseMoved, CONFLICT_FINDINGS, CONFLICT_ROUNDS, DEFAULT_GH_LIMIT, FIX_HEADING,
-    FailedCheck, Gh, MergeMethod, Merges, OWNER_PR_PROBE, Opened, PR_ARG_SHAPE, PR_FIELDS,
-    PR_PROBE, PR_REFS, PULL_REQUEST_COMMENT_STEP, PULL_REQUEST_PUSH_STEP, PULL_REQUEST_SYNC_STEP,
-    PUSH_CONFLICT_FINDINGS, PrSaid, PullRequest, RED_AT_BASE_COMMENT, REFUSED_FIX_FINDINGS,
-    STACK_FINDINGS, STACK_LANDER_PR_PROBE, STALE_HEAD_PAUSE, UNDECIDED_MERGE_TRIES, Viewed,
-    ask_github, base_kept_moving, parse_pr_arg, pr_arg, pr_asker, pr_ref, pr_said,
-    pull_request_probes, still_reports_earlier_head,
+    FailedCheck, Gh, MergeMethod, MergedFiles, Merges, OWNER_PR_PROBE, Opened, PR_ARG_SHAPE,
+    PR_FIELDS, PR_PROBE, PR_REFS, PULL_REQUEST_COMMENT_STEP, PULL_REQUEST_PUSH_STEP,
+    PULL_REQUEST_SYNC_STEP, PUSH_CONFLICT_FINDINGS, PrSaid, PullRequest, RED_AT_BASE_COMMENT,
+    REFUSED_FIX_FINDINGS, STACK_FINDINGS, STACK_LANDER_PR_PROBE, STALE_HEAD_PAUSE,
+    UNDECIDED_MERGE_TRIES, Viewed, ask_github, base_kept_moving, parse_pr_arg, pr_arg, pr_asker,
+    pr_ref, pr_said, pull_request_probes, still_reports_earlier_head,
 };
 pub use crate::resolver::{RESOLVE_STEP, ResolveFn, Resolver};
 pub use crate::review::{
@@ -178,7 +182,7 @@ pub use crate::settle::{JOB_ENDED, with_jobs_ended};
 pub use crate::sign_in::{GITHUB_HOST, SIGN_IN_ENV};
 pub use crate::stack_lander::{
     DEFAULT_MOST_STACKED, Gated, STACK_LANDER_DIR, STACK_LANDER_STATUS, StackLanded, StackLander,
-    StackRound, ToGate,
+    StackRound, ToGate, fence_around,
 };
 pub use crate::start::{
     A_STARTED_JOB_RUNS_BESIDE_ITS_LANE, PROGRAM_ENDED, START_STEP, STOPPED_WITH_ITS_RUN, Started,
@@ -212,9 +216,10 @@ pub use crate::words::{
 pub use crate::work::{
     CLAIM_NOT_LIVE, CheckRunTag, HOLD_RETRY_AFTER, HOLD_TRIES, KEEPERS_DIR, LANDERS_DIR, LANES_DIR,
     Mode, NameGuard, Programs, SESSIONS_DIR, SessionJobTag, StepTag, Tidied, Watched,
-    end_waits_left_open, expected_length, expire_claims_of_gone_holders, expire_lapsed,
-    finishes_waits, hold_keeper, hold_lander, hold_name, hold_session, hold_stack_lander,
-    holder_gone, lander_gone, stops_claiming, tidy, usage_pause, work, work_one, work_tree_of,
+    attempt_of_job, end_waits_left_open, ended_by_its_silence_limit, expected_length,
+    expire_claims_of_gone_holders, expire_lapsed, finishes_waits, hold_keeper, hold_lander,
+    hold_name, hold_session, hold_stack_lander, holder_gone, lander_gone, stops_claiming, tidy,
+    usage_pause, work, work_one, work_tree_of,
 };
 pub use crate::workspace::{PreviousRefusal, Rebase, Workspace};
 pub use cache::{entry_of, state_of};
@@ -474,6 +479,12 @@ impl Stop {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct GaveUp {
+    outcome: Outcome,
+    cause: tracker::Cause,
+}
+
 pub struct Cx<'a> {
     store: &'a mut Store,
     os: &'a dyn Os,
@@ -495,6 +506,8 @@ pub struct Cx<'a> {
     fence: Fence,
     suspended: Option<String>,
     handed_back: Option<crate::journal::HandedBack>,
+    gave_up: Option<GaveUp>,
+    named_cause: Option<String>,
     sessions_used_up: Option<SessionsUsedUp>,
     started_gh: BTreeMap<jobs::JobId, Gh>,
     previewing: bool,
@@ -525,6 +538,8 @@ impl<'a> Cx<'a> {
             fence: Fence::Claim,
             suspended: None,
             handed_back: None,
+            gave_up: None,
+            named_cause: None,
             sessions_used_up: None,
             started_gh: BTreeMap::new(),
             previewing: false,
@@ -563,6 +578,8 @@ impl<'a> Cx<'a> {
             fence: Fence::Candidate(entry.candidate),
             suspended: None,
             handed_back: None,
+            gave_up: None,
+            named_cause: None,
             sessions_used_up: None,
             started_gh: BTreeMap::new(),
             previewing: false,
@@ -591,6 +608,19 @@ impl<'a> Cx<'a> {
 
     pub fn attempt(&self) -> u32 {
         self.attempt
+    }
+
+    pub fn name_cause(&mut self, name: impl Into<String>) {
+        self.named_cause = Some(name.into());
+    }
+
+    fn give_up(&mut self, cause: tracker::Cause, why: String) -> Outcome {
+        let outcome = Outcome::Cant { why };
+        self.gave_up = Some(GaveUp {
+            outcome: outcome.clone(),
+            cause,
+        });
+        outcome
     }
 
     pub fn answers(&self) -> Result<Vec<tracker::Answer>, Stop> {
