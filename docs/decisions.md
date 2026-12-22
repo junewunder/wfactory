@@ -82,6 +82,10 @@ A trial points at sessions and evidence that exist only on the machine that ran 
 
 Across 252 Rust threads, 222 both searched for declarations and read line ranges. That tells us how agents explore unfamiliar code. It gives us no reason to expect a wrapper around grep to help. An issue discussion and the memory other builds need are different. The factory knows the assignment and shares a scheduler across sessions, so it can spare agents those lookups. We rank by distinct sessions first because a loop in one session can dominate raw call counts. Judge a change by the work the next session can skip.
 
+### Mining declares what it reads, and a test reads what the writers do
+
+A renamed event or a dropped field makes a count zero, and a zero reads as a detour that went away. Fixtures keep passing, since they write what the reader expects. So the test calls a writer that is public and reads the source of one that is private: making those functions public, or sharing names as constants, would shape the harness for a report that only watches it.
+
 ### A typed message is told from an injected one by what Claude Code marks
 
 Claude Code writes a person's message, a tool's result and a program's notice all as `user` lines. A message counts as typed unless a mark says otherwise: `isMeta`, an `origin` that is not a person, a headless entrypoint, or a known opening such as T3 Code's. So a program that marks nothing passes for a person. A message sent while the agent works is an attachment, and the reason given with a refusal is inside a tool result, so both are read too. After an interruption Claude Code often writes a reply of its own, which is no turn. The records hold a person's words, so the log gets only counts, and no error quotes a line.
