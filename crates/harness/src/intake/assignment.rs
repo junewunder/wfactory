@@ -101,10 +101,22 @@ struct RawAuthor {
 impl Assignment {
     pub fn from_raw(
         answer: &str,
+        claimed: u64,
         trusted: impl FnOnce(&[&str]) -> Result<Trusted, String>,
     ) -> Result<Assignment, String> {
         let mut raw: RawIssue = parse(answer)
             .map_err(|error| format!("gh's answer is not a complete issue: {error}"))?;
+        if raw.number != claimed {
+            return Err(format!(
+                "gh answered with issue {} when issue {claimed} was claimed. Requeue the unit once `gh issue view {claimed} --json number` answers {claimed}",
+                raw.number
+            ));
+        }
+        if raw.title.trim().is_empty() {
+            return Err(
+                "its title is empty. Give the issue a title, then requeue the unit".to_owned(),
+            );
+        }
         for (field, linked) in [
             ("subIssues", &raw.sub_issues),
             ("blockedBy", &raw.blocked_by),
@@ -123,6 +135,11 @@ impl Assignment {
             return Err(NOT_THE_FACTORYS_WORDS.to_owned());
         }
         let (comments_left_out, linked_issues_left_out) = raw.leave_out_others(&trusted);
+        if raw.says_nothing() {
+            return Err(format!(
+                "its body is empty and no comment the factory reads says anything ({comments_left_out} left out). Write the work in the issue's body, then requeue the unit"
+            ));
+        }
         Ok(Assignment {
             number: raw.number,
             title: raw.title,
@@ -173,6 +190,12 @@ impl RawIssue {
             .collect()
     }
 
+    fn says_nothing(&self) -> bool {
+        std::iter::once(&self.body)
+            .chain(self.comments.iter().map(|comment| &comment.body))
+            .all(|text| text.trim().is_empty())
+    }
+
     fn leave_out_others(&mut self, trusted: &Trusted) -> (usize, usize) {
         let comments = self.comments.len();
         self.comments.retain(|comment| trusted.comment(&comment.id));
@@ -205,8 +228,19 @@ impl From<RawComment> for Comment {
 }
 
 fn parse<T: DeserializeOwned>(text: &str) -> Result<T, String> {
+    if text.trim().is_empty() {
+        return Err("the text is empty".to_owned());
+    }
     let mut json = serde_json::Deserializer::from_str(text);
-    let parsed = serde_path_to_error::deserialize(&mut json).map_err(|error| error.to_string())?;
+    let parsed = serde_path_to_error::deserialize(&mut json).map_err(
+        |error: serde_path_to_error::Error<serde_json::Error>| {
+            if error.inner().is_eof() {
+                format!("the text is cut short: {error}")
+            } else {
+                error.to_string()
+            }
+        },
+    )?;
     json.end().map_err(|error| error.to_string())?;
     Ok(parsed)
 }

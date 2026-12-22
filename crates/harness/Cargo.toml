@@ -8,11 +8,13 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
+cases.workspace = true
 mining.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 serde_path_to_error.workspace = true
 sha2.workspace = true
+tracing.workspace = true
 wf.workspace = true
 
 [dev-dependencies]
@@ -24,7 +26,6 @@ os.workspace = true
 rusqlite.workspace = true
 store.workspace = true
 tempfile.workspace = true
-tracing.workspace = true
 tracing-subscriber.workspace = true
 tracker.workspace = true
 uuid.workspace = true
