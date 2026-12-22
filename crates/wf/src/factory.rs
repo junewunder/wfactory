@@ -1677,9 +1677,7 @@ impl Factory {
             Upped::Previewed(line) => out.show(&line)?,
             Upped::HeldUp(line) => {
                 out.show(&line)?;
-                anyhow::bail!(crate::up::hand_back_refused(
-                    line.hands_back + line.cannot_tell
-                ));
+                anyhow::bail!(crate::up::hand_back_refused(line.held_up()));
             }
         }
         Ok(ExitCode::SUCCESS)
@@ -1709,21 +1707,38 @@ impl Factory {
         let state_dir = std::path::absolute(state_dir)?;
         let now = clock();
         let build = os::Build::running()?;
-        let in_flight = match self.in_flight(&state_dir, root, &build, args.dry_run) {
-            Ok(in_flight) => in_flight,
+        let copy = crate::up::StateCopy::of(&state_dir)?;
+        let settings = match &copy {
+            Some(copy) => copy.setting_changes(os, &self.passed_env())?,
+            None => Vec::new(),
+        };
+        let unnamed = crate::up::unnamed_changes(&settings, &args.change_setting);
+        if !args.dry_run && !unnamed.is_empty() {
+            anyhow::bail!(crate::up::settings_refused(&self.name, &unnamed));
+        }
+        let replays = args.dry_run || !settings.is_empty();
+        let in_flight = match self.in_flight(copy, &state_dir, root, &build, replays) {
+            Ok(in_flight) => crate::up::InFlight {
+                settings,
+                ..in_flight
+            },
             Err(error) if args.hand_back => {
                 tracing::warn!(name: "up.in_flight_unknown", why = %error, "up.in_flight_unknown");
                 crate::up::InFlight {
-                    run: None,
-                    units: Vec::new(),
+                    settings,
+                    ..crate::up::InFlight::default()
                 }
             }
             Err(error) => return Err(error.context(crate::up::PREVIEW_FAILED)),
         };
         if args.dry_run {
-            return Ok(Upped::Previewed(in_flight.line(build, lingering, now)));
+            return Ok(Upped::Previewed(
+                in_flight
+                    .line(build, lingering, now)
+                    .telling_how_to_settle(&self.name, &args.change_setting),
+            ));
         }
-        if in_flight.moves(&build) && in_flight.holds_up() > 0 && !args.hand_back {
+        if in_flight.holds_up() > 0 && !args.hand_back {
             return Ok(Upped::HeldUp(in_flight.line(build, lingering, now)));
         }
         let mut store = open_store(&state_dir, now)?;
@@ -1780,6 +1795,7 @@ impl Factory {
             lingering,
             build,
             unit_scopes: self.unit_scopes(),
+            settings: in_flight.settings,
             in_flight: in_flight.units,
             now,
         })))
@@ -1787,38 +1803,26 @@ impl Factory {
 
     fn in_flight(
         &self,
+        copy: Option<crate::up::StateCopy>,
         state_dir: &Path,
         root: &Path,
         build: &os::Build,
         always: bool,
     ) -> anyhow::Result<crate::up::InFlight> {
-        let nothing = crate::up::InFlight {
-            run: None,
-            units: Vec::new(),
+        let Some(mut copy) = copy else {
+            return Ok(crate::up::InFlight::default());
         };
-        let live = state_dir.join(crate::commands::DATABASE_FILE);
-        if !live.exists() {
-            return Ok(nothing);
-        }
-        let dir = tempfile::Builder::new()
-            .prefix(crate::up::PREVIEW_DIR_PREFIX)
-            .tempdir_in(state_dir)?;
-        let mut store =
-            store::Store::read_a_copy(&live, &dir.path().join(crate::commands::DATABASE_FILE))
-                .with_context(|| {
-                    format!("cannot read a copy of the state at {}", live.display())
-                })?;
-        let run = tracker::Runs::new(&mut store).open_run()?;
+        let run = copy.run.take();
         if !always && run.as_ref().is_some_and(|run| run.on_build(build)) {
             return Ok(crate::up::InFlight {
                 run,
-                units: Vec::new(),
+                ..crate::up::InFlight::default()
             });
         }
         let os = Systemd::new();
         let clock = SystemClock;
         let mut setup = Setup {
-            store: &mut store,
+            store: &mut copy.store,
             os: &os,
             clock: &clock,
             worker: &*self.worker,
@@ -1838,7 +1842,11 @@ impl Factory {
             scopes: self.scoped.clone(),
         };
         let units = lane::preview(&mut setup, &self.programs)?;
-        Ok(crate::up::InFlight { run, units })
+        Ok(crate::up::InFlight {
+            run,
+            units,
+            ..crate::up::InFlight::default()
+        })
     }
 
     fn down(
@@ -2066,6 +2074,9 @@ mod words_tests;
 
 #[cfg(test)]
 mod owner_act_tests;
+
+#[cfg(test)]
+mod settings_tests;
 
 #[cfg(test)]
 mod tests {

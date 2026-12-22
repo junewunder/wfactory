@@ -107,7 +107,7 @@ pub enum FactoryCommand {
     Schedule(ScheduleCommand),
     #[command(
         about = "Start a run, or move it onto the installed wf build: lanes and a lander kept running by a service of their own until a stop time",
-        after_help = "Opens the run and starts the factory's keeper, a user service that starts lane-1 to lane-N and the lander, starts again any that die, and comes back after a reboot. The keeper, lanes and landers start from a copy of this factory in the state directory. Rebuilding in the checkout leaves the run on its wf build until you run up again. A lane or lander that dies twice within ten minutes of starting is left down, and the keeper tries it again after ten minutes, then after twice as long each time up to two hours, until the stop time; status says why it is down and when the next try is. One whose file could not be read stays down until up. Lanes stop claiming at the stop time, and claim no unit they are not expected to finish by it. Sessions still running then get the grace period, after which the keeper stops them: their work is kept on the unit's branch and the attempt does not count. While a unit waits, a lane stays up through the grace period and works it if its wait ends. On a run already open, up changes its lanes, stop time, labels or grace in place, keeps what it is not given, and brings back lanes left down. Once the open run's stop time has passed, as after down, up takes it back: the stop time goes and the grace is 20m again, unless --until or --grace says otherwise. Run from a newly installed wf build, up moves the fleet onto it: the keeper starts again on that wf build, and stops and starts each lane and the lander from it; sessions keep running, and the lane that comes back picks its sessions up. A stack lander the run keeps is not stopped for a move: it ends itself once the gate it runs is through and what passed is pushed, and is then started from the new wf build. It waits for one started by hand on this machine to end. From the run's own wf build it restarts nothing. Run it inside the factory's git checkout."
+        after_help = "Opens the run and starts the factory's keeper, a user service that starts lane-1 to lane-N and the lander, starts again any that die, and comes back after a reboot. The keeper, lanes and landers start from a copy of this factory in the state directory. Rebuilding in the checkout leaves the run on its wf build until you run up again. A lane or lander that dies twice within ten minutes of starting is left down, and the keeper tries it again after ten minutes, then after twice as long each time up to two hours, until the stop time; status says why it is down and when the next try is. One whose file could not be read stays down until up. Lanes stop claiming at the stop time, and claim no unit they are not expected to finish by it. Sessions still running then get the grace period, after which the keeper stops them: their work is kept on the unit's branch and the attempt does not count. While a unit waits, a lane stays up through the grace period and works it if its wait ends. On a run already open, up changes its lanes, stop time, labels or grace in place, keeps what it is not given, and brings back lanes left down. Once the open run's stop time has passed, as after down, up takes it back: the stop time goes and the grace is 20m again, unless --until or --grace says otherwise. Run from a newly installed wf build, up moves the fleet onto it: the keeper starts again on that wf build, and stops and starts each lane and the lander from it; sessions keep running, and the lane that comes back picks its sessions up. A stack lander the run keeps is not stopped for a move: it ends itself once the gate it runs is through and what passed is pushed, and is then started from the new wf build. It waits for one started by hand on this machine to end. From the run's own wf build it restarts nothing. The settings of a run are the environment variables the factory passes to its lanes, kept in the keeper's service. On an open run, up refuses when one would change or go, unless --change-setting names it; the keeper then starts again, and each lane takes the change once it next starts. Run it inside the factory's git checkout."
     )]
     Up(UpArgs),
     #[command(
@@ -208,15 +208,21 @@ pub struct UpArgs {
     pub grace: Option<SignedDuration>,
     #[arg(
         long,
-        help = "Change nothing: list each unit in flight and what this wf build does with it once the lanes move onto it, whether it carries on, keeps its session, or is handed back to start over"
+        help = "Change nothing: list the settings that would change, then each unit in flight and what this wf build does with it once the lanes move onto it, whether it carries on, keeps its session, or is handed back to start over"
     )]
     pub dry_run: bool,
     #[arg(
         long,
         conflicts_with = "dry_run",
-        help = "Move the lanes onto this wf build even when it hands units in flight back to start over, losing their sessions' work; without it, up stops and lists them"
+        help = "Go on even when this wf build or a changed setting hands units in flight back to start over or makes them diverge and go stuck, losing their sessions' work; without it, up stops and lists them"
     )]
     pub hand_back: bool,
+    #[arg(
+        long,
+        value_name = "NAME",
+        help = "Let this environment variable, which the factory passes to its lanes, change or go in the open run; repeat for more. Without it, up refuses when one would, and names it. PATH and HOME need none"
+    )]
+    pub change_setting: Vec<String>,
     #[arg(
         long,
         value_name = "true|false",

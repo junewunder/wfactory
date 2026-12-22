@@ -1,7 +1,8 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::str::FromStr;
 
+use anyhow::Context;
 use jiff::civil::{DateTime, Time};
 use jiff::tz::TimeZone;
 use jiff::{SignedDuration, Timestamp};
@@ -188,6 +189,134 @@ impl KeeperService<'_> {
     }
 }
 
+pub const NOT_SETTINGS: [&str; 3] = ["PATH", "HOME", SERVICE_DIR_ENV];
+const HIDDEN: &str = "(hidden)";
+const SECRET_ENDINGS: [&str; 4] = ["TOKEN", "KEY", "SECRET", "PASSWORD"];
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct SettingChange {
+    pub name: String,
+    pub was: Option<String>,
+    pub now: Option<String>,
+}
+
+pub fn setting_changes(
+    was: &BTreeMap<String, String>,
+    now: &BTreeMap<String, String>,
+) -> Vec<SettingChange> {
+    let names: BTreeSet<&String> = was.keys().chain(now.keys()).collect();
+    names
+        .into_iter()
+        .filter(|name| !NOT_SETTINGS.contains(&name.as_str()) && was.get(*name) != now.get(*name))
+        .map(|name| {
+            let secret = SECRET_ENDINGS.iter().any(|ending| name.ends_with(ending));
+            let shown = |value: &String| {
+                if secret {
+                    HIDDEN.to_owned()
+                } else {
+                    value.clone()
+                }
+            };
+            SettingChange {
+                name: name.clone(),
+                was: was.get(name).map(shown),
+                now: now.get(name).map(shown),
+            }
+        })
+        .collect()
+}
+
+fn setting_lines(changes: &[SettingChange]) -> String {
+    let shown = |value: &Option<String>| match value {
+        Some(value) if value == HIDDEN => value.clone(),
+        Some(value) => format!("{value:?}"),
+        None => String::from("unset"),
+    };
+    changes
+        .iter()
+        .map(|change| {
+            format!(
+                "\n  {}: {} in the run, {} now",
+                change.name,
+                shown(&change.was),
+                shown(&change.now)
+            )
+        })
+        .collect()
+}
+
+pub fn unnamed_changes(changes: &[SettingChange], named: &[String]) -> Vec<SettingChange> {
+    changes
+        .iter()
+        .filter(|change| change.was.is_some() && !named.contains(&change.name))
+        .cloned()
+        .collect()
+}
+
+fn how_to_settle(factory: &str, unnamed: &[SettingChange]) -> String {
+    let mut keep = vec![String::from("env")];
+    let mut change = Vec::new();
+    for setting in unnamed {
+        let was = setting.was.as_deref().unwrap_or_default();
+        keep.push(format!("{}={was}", setting.name));
+        change.extend([String::from("--change-setting"), setting.name.clone()]);
+    }
+    keep.extend([factory.to_owned(), String::from("up")]);
+    format!(
+        "To keep what the run has, run up with it set, as in: {}\nTo change it on purpose, or when the factory's own code now sets it otherwise, add: {}",
+        lane::shell_join(&keep),
+        lane::shell_join(&change)
+    )
+}
+
+pub fn settings_refused(factory: &str, unnamed: &[SettingChange]) -> String {
+    format!(
+        "up changed nothing: the open run has settings that this up would change:{}\n{}",
+        setting_lines(unnamed),
+        how_to_settle(factory, unnamed)
+    )
+}
+
+pub struct StateCopy {
+    pub store: Store,
+    pub run: Option<Run>,
+    _dir: tempfile::TempDir,
+}
+
+impl StateCopy {
+    pub fn of(state_dir: &Path) -> anyhow::Result<Option<StateCopy>> {
+        let live = state_dir.join(crate::commands::DATABASE_FILE);
+        if !live.exists() {
+            return Ok(None);
+        }
+        let dir = tempfile::Builder::new()
+            .prefix(PREVIEW_DIR_PREFIX)
+            .tempdir_in(state_dir)?;
+        let mut store = Store::read_a_copy(&live, &dir.path().join(crate::commands::DATABASE_FILE))
+            .with_context(|| format!("cannot read a copy of the state at {}", live.display()))?;
+        let run = tracker::Runs::new(&mut store).open_run()?;
+        Ok(Some(StateCopy {
+            store,
+            run,
+            _dir: dir,
+        }))
+    }
+
+    pub fn setting_changes(
+        &self,
+        os: &dyn Os,
+        now: &BTreeMap<String, String>,
+    ) -> anyhow::Result<Vec<SettingChange>> {
+        if self.run.is_none() {
+            return Ok(Vec::new());
+        }
+        let was = os
+            .service_env(&keeper_name(&self.store)?)
+            .context("up changed nothing: it could not read the settings the open run has")?;
+        Ok(was.map_or_else(Vec::new, |was| setting_changes(&was, now)))
+    }
+}
+
 pub fn systemd() -> os::Systemd {
     match std::env::var_os(SERVICE_DIR_ENV) {
         Some(dir) => os::Systemd::new().with_runtime_systemd_unit_dir(PathBuf::from(dir)),
@@ -227,6 +356,7 @@ pub struct UpLine {
     pub moves: bool,
     pub unit_scopes: Vec<String>,
     pub no_stack_lander: bool,
+    pub settings: Vec<SettingChange>,
     pub in_flight: Vec<Preview>,
     #[serde(skip)]
     pub now: Timestamp,
@@ -239,7 +369,11 @@ pub struct InFlightLine {
     pub build: os::Build,
     pub run_build: Option<os::Build>,
     pub moves: bool,
+    pub settings: Vec<SettingChange>,
+    #[serde(skip)]
+    pub how_to_settle: Option<String>,
     pub hands_back: usize,
+    pub diverges: usize,
     pub cannot_tell: usize,
     pub in_flight: Vec<Preview>,
     pub lingering: Lingering,
@@ -247,9 +381,23 @@ pub struct InFlightLine {
     pub now: Timestamp,
 }
 
+#[derive(Default)]
 pub struct InFlight {
     pub run: Option<Run>,
+    pub settings: Vec<SettingChange>,
     pub units: Vec<Preview>,
+}
+
+impl InFlightLine {
+    pub fn held_up(&self) -> usize {
+        self.hands_back + self.diverges + self.cannot_tell
+    }
+
+    pub fn telling_how_to_settle(mut self, factory: &str, named: &[String]) -> InFlightLine {
+        let unnamed = unnamed_changes(&self.settings, named);
+        self.how_to_settle = (!unnamed.is_empty()).then(|| how_to_settle(factory, &unnamed));
+        self
+    }
 }
 
 impl InFlight {
@@ -264,6 +412,13 @@ impl InFlight {
             .count()
     }
 
+    pub fn diverges(&self) -> usize {
+        self.units
+            .iter()
+            .filter(|unit| unit.fate.diverges())
+            .count()
+    }
+
     pub fn holds_up(&self) -> usize {
         self.units
             .iter()
@@ -275,12 +430,15 @@ impl InFlight {
         InFlightLine {
             moves: self.moves(&build),
             hands_back: self.hands_back(),
-            cannot_tell: self.holds_up() - self.hands_back(),
+            diverges: self.diverges(),
+            cannot_tell: self.holds_up() - self.hands_back() - self.diverges(),
+            how_to_settle: None,
             run_build: self
                 .run
                 .as_ref()
                 .and_then(|run| run.build.as_ref().map(|run| run.build.clone())),
             build,
+            settings: self.settings,
             in_flight: self.units,
             lingering,
             now,
@@ -300,7 +458,7 @@ pub fn hand_back_refused(held_up: usize) -> String {
         n => format!("{n} units in flight"),
     };
     format!(
-        "up moved nothing: on this wf build {units} would be handed back and start over, losing its session's work, or cannot be told apart from one that would, as listed above. Run up again with --hand-back to move anyway, or wait until up --dry-run shows none"
+        "up changed nothing: on this wf build with these settings {units} would be handed back and start over, or diverge and go stuck, losing its session's work, or cannot be told apart from one that would, as listed above. Run up again with --hand-back to go on anyway, or wait until up --dry-run shows none"
     )
 }
 
@@ -351,7 +509,17 @@ pub const PREVIEW_FAILED: &str = "up could not replay the units in flight to say
 
 impl Render for InFlightLine {
     fn human(&self) -> String {
-        let mut text = if !self.moves {
+        let mut text = if !self.moves && !self.settings.is_empty() {
+            let fare = if self.in_flight.is_empty() {
+                "no unit is in flight"
+            } else {
+                "the units in flight then fare so:"
+            };
+            format!(
+                "the run is on wf build {} already, so up moves no lane. Each lane takes the changed settings once it next starts, and {fare}",
+                self.build
+            )
+        } else if !self.moves {
             format!(
                 "the run is on wf build {} already, so up moves no lane and every unit in flight carries on",
                 self.build
@@ -367,8 +535,17 @@ impl Render for InFlightLine {
                 self.build
             )
         };
-        if self.moves {
+        if self.moves || !self.settings.is_empty() {
             text.push_str(&in_flight_lines(&self.in_flight, self.now));
+        }
+        if !self.settings.is_empty() {
+            text.push_str(&format!(
+                "\nthe run's settings that change:{}",
+                setting_lines(&self.settings)
+            ));
+        }
+        if let Some(how) = &self.how_to_settle {
+            text.push_str(&format!("\nup refuses this as it was run. {how}"));
         }
         if let Some(warning) = logout_warning(&self.lingering) {
             text.push_str(&format!("\n{warning}"));
@@ -385,6 +562,13 @@ fn in_flight_lines(units: &[Preview], now: Timestamp) -> String {
 }
 
 fn in_flight_line(unit: &Preview, now: Timestamp) -> String {
+    let session = || match unit.session_since {
+        Some(since) => format!(
+            "its session has run {}",
+            lane::age_in_words(now.duration_since(since))
+        ),
+        None => String::from("no session of it is running"),
+    };
     let fate = match &unit.fate {
         Fate::CarriesOn {
             step: Some(step),
@@ -405,16 +589,14 @@ fn in_flight_line(unit: &Preview, now: Timestamp) -> String {
         Fate::KeepsItsSession { step } => format!(
             "keeps its session at step {step} under the words it began with; its next session gets the new prompt"
         ),
-        Fate::HandedBack { step, why } => {
-            let session = match unit.session_since {
-                Some(since) => format!(
-                    "its session has run {}",
-                    lane::age_in_words(now.duration_since(since))
-                ),
-                None => String::from("no session of it is running"),
-            };
-            format!("is handed back at step {step} and starts over, uncounted; {session}: {why}")
-        }
+        Fate::HandedBack { step, why } => format!(
+            "is handed back at step {step} and starts over, uncounted; {}: {why}",
+            session()
+        ),
+        Fate::Diverges { step, why } => format!(
+            "diverges at step {step} and goes stuck; {}: {why}",
+            session()
+        ),
         Fate::CannotTell { step, step_kind } => format!(
             "cannot be told: its program does {step_kind} before step {step}, which the journal holds, and a preview does not, so it may be handed back"
         ),
@@ -445,6 +627,12 @@ impl Render for UpLine {
         }
         if self.no_stack_lander {
             text.push_str(&format!("\n{NO_STACK_LANDER}"));
+        }
+        if !self.settings.is_empty() {
+            text.push_str(&format!(
+                "\nthese settings of the run changed, and each lane takes them once it next starts:{}",
+                setting_lines(&self.settings)
+            ));
         }
         text.push_str(&in_flight_lines(&self.in_flight, self.now));
         if let Some(warning) = logout_warning(&self.lingering) {
@@ -723,6 +911,7 @@ mod tests {
         let now = jiff::Timestamp::from_second(1_800_000_000 + 57 * 60).unwrap();
         let line = InFlight {
             run: None,
+            settings: Vec::new(),
             units: vec![
                 in_flight(Fate::CarriesOn {
                     step: Some(4),
