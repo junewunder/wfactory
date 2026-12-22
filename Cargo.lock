@@ -1341,6 +1341,7 @@ dependencies = [
  "jiff",
  "jobs",
  "lane",
+ "logdb",
  "os",
  "rusqlite",
  "serde",
