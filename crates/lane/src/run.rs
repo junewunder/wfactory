@@ -79,7 +79,8 @@ pub fn settle_of(ended: &Result<Outcome, Stop>) -> Settle {
                 Error::StartMissing { .. }
                 | Error::TreesMixed { .. }
                 | Error::UnknownScope { .. }
-                | Error::LandsThroughItsScope { .. },
+                | Error::LandsThroughItsScope { .. }
+                | Error::BringsBack { .. },
             ),
         ) => Settle::Escalate {
             reason: stop.to_string(),

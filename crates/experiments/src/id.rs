@@ -27,6 +27,10 @@ impl Id {
     pub fn previous(self) -> Option<Id> {
         self.0.checked_sub(1).map(Id).filter(|id| *id >= Id::FIRST)
     }
+
+    pub fn seed(self) -> u64 {
+        self.0.into()
+    }
 }
 
 impl Display for Id {

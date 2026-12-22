@@ -639,6 +639,242 @@ fn a_landing_from_another_build_is_put_back_uncounted_and_lands_on_the_next_take
     assert!(landing_steps[1].1 > landing_steps[0].1, "{landing_steps:?}");
 }
 
+fn preview_of_the_landing(harness: &Harness, build: Build, lander: lane::Lander) -> lane::Preview {
+    let dir = tempfile::tempdir().unwrap();
+    let live = harness.state_dir.join("state.db");
+    let mut store = store::Store::read_a_copy(&live, &dir.path().join("state.db")).unwrap();
+    let (rows, calls) = (effects(harness), harness.os.calls().len());
+    let mut setup = harness.setup(&mut store, &harness.worker);
+    setup.settings.build = build.into();
+    let previews = lane::preview(&mut setup, &lane::Programs::new(), lander).unwrap();
+    drop(setup);
+    assert_eq!(effects(harness), rows, "a preview writes no step");
+    assert_eq!(
+        harness.os.calls().len(),
+        calls,
+        "a preview asks the OS nothing"
+    );
+    let [preview] = <[lane::Preview; 1]>::try_from(previews).unwrap();
+    preview
+}
+
+#[test]
+fn a_preview_says_a_landing_carries_on_with_the_step_after_those_it_replays() {
+    let harness = Harness::new();
+    let claim = hand_off_then_crash_while_landing(&harness);
+    let preview = preview_of_the_landing(&harness, next_build(), lane::serial);
+    assert_eq!(preview.unit, claim.unit.id);
+    assert_eq!(preview.attempt, claim.attempt);
+    assert_eq!(preview.state, State::Landing);
+    assert!(
+        matches!(
+            &preview.fate,
+            lane::Fate::CarriesOn { step: Some(_), step_kind: Some(kind), begun: false } if kind == "rebase"
+        ),
+        "{preview:?}"
+    );
+    assert!(
+        !preview.session_begun,
+        "the session came before the landing"
+    );
+}
+
+#[test]
+fn a_preview_says_a_landing_is_put_back_as_the_lander_then_does_and_it_holds_up_no_move() {
+    let harness = Harness::new();
+    let claim = hand_off_then_crash_while_landing(&harness);
+    let seq = ask_otherwise_at_the_landing_workspace(&harness, &claim);
+    let preview = preview_of_the_landing(&harness, next_build(), lane::serial);
+    let lane::Fate::HandedBack { step, why } = &preview.fate else {
+        panic!("{preview:?}");
+    };
+    assert_eq!(i64::from(*step), seq);
+    assert!(!preview.holds_up_a_move());
+    let swallowed =
+        preview_of_the_landing(&harness, next_build(), swallows_the_hand_back_while_landing);
+    assert_eq!(swallowed.fate, preview.fate);
+    let mut store = harness.store();
+    let mut setup = harness.setup(&mut store, &harness.worker);
+    setup.settings.build = next_build().into();
+    let of = lane::LanderOf::Branch;
+    let settled = lane::land_queue(&mut setup, lane::serial, &of, Mode::Once).unwrap();
+    assert_eq!(&settled[0].note(), why);
+}
+
+#[test]
+fn a_preview_on_the_build_that_began_a_landing_says_it_diverges_as_the_lander_then_does() {
+    let harness = Harness::new();
+    let claim = hand_off_then_crash_while_landing(&harness);
+    let seq = ask_otherwise_at_the_landing_workspace(&harness, &claim);
+    let preview = preview_of_the_landing(&harness, first_build(), lane::serial);
+    let lane::Fate::Diverges { step, why } = &preview.fate else {
+        panic!("{preview:?}");
+    };
+    assert_eq!(i64::from(*step), seq);
+    assert!(!preview.holds_up_a_move());
+    let mut store = harness.store();
+    let mut setup = harness.setup(&mut store, &harness.worker);
+    let of = lane::LanderOf::Branch;
+    let settled = lane::land_queue(&mut setup, lane::serial, &of, Mode::Once).unwrap();
+    assert_eq!(settled[0].outcome_name(), "put_back");
+    let Err(stop @ Stop::Diverged { .. }) = &settled[0].ended else {
+        panic!("{settled:?}");
+    };
+    assert_eq!(&stop.to_string(), why);
+    drop(setup);
+    let put_backs: i64 = harness
+        .sql()
+        .query_row("SELECT put_backs FROM candidate", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(put_backs, 1, "a landing that diverges is put back, counted");
+}
+
+fn leave_one_put_back(harness: &Harness) {
+    harness
+        .sql()
+        .execute(
+            "UPDATE candidate SET put_backs = ?1",
+            [tracker::DEFAULT_MAX_PUT_BACKS - 1],
+        )
+        .unwrap();
+}
+
+fn opens_the_cache_then_lands(
+    desk: &mut lane::Desk<'_, '_>,
+    entries: &[lane::Entry],
+) -> Vec<lane::Landing> {
+    entries
+        .iter()
+        .map(|entry| {
+            desk.land(entry, |cx| {
+                let _cache = cx.cache()?;
+                cx.workspace_to_land()?;
+                Ok(Err(lane::Refusal::Conflict {
+                    onto: String::from("a step that should have diverged"),
+                }))
+            })
+        })
+        .collect()
+}
+
+fn gets_stuck_on_the_build_that_began_it(harness: &Harness, claim: &Claim, lander: lane::Lander) {
+    let mut store = harness.store();
+    let mut setup = harness.setup(&mut store, &harness.worker);
+    let of = lane::LanderOf::Branch;
+    let settled = lane::land_queue(&mut setup, lander, &of, Mode::Once).unwrap();
+    assert!(
+        matches!(settled[0].ended, Err(Stop::Diverged { .. })),
+        "{settled:?}"
+    );
+    drop(setup);
+    assert_eq!(harness.unit(claim).state, State::Stuck);
+}
+
+#[test]
+fn a_landing_that_diverges_at_its_last_put_back_holds_up_a_move_and_then_gets_stuck() {
+    let harness = Harness::new();
+    let claim = hand_off_then_crash_while_landing(&harness);
+    ask_otherwise_at_the_landing_workspace(&harness, &claim);
+    leave_one_put_back(&harness);
+    let elsewhere = preview_of_the_landing(&harness, next_build(), lane::serial);
+    assert_eq!(elsewhere.put_back, Some(lane::PutBack::Uncounted));
+    assert!(!elsewhere.holds_up_a_move());
+    let preview = preview_of_the_landing(&harness, first_build(), lane::serial);
+    assert!(preview.fate.diverges(), "{preview:?}");
+    assert!(!preview.session_begun);
+    assert_eq!(preview.put_back, Some(lane::PutBack::GetsStuck));
+    assert!(preview.holds_up_a_move());
+    gets_stuck_on_the_build_that_began_it(&harness, &claim, lane::serial);
+}
+
+#[test]
+fn a_landing_that_cannot_be_told_holds_up_a_move_when_its_put_back_would_be_counted_as_the_last() {
+    let harness = Harness::new();
+    let claim = hand_off_then_crash_while_landing(&harness);
+    ask_otherwise_at_the_landing_workspace(&harness, &claim);
+    let seen_on = |build| {
+        let preview = preview_of_the_landing(&harness, build, opens_the_cache_then_lands);
+        assert!(
+            matches!(preview.fate, lane::Fate::CannotTell { .. }),
+            "{preview:?}"
+        );
+        (preview.put_back, preview.holds_up_a_move())
+    };
+    assert_eq!(
+        seen_on(first_build()),
+        (Some(lane::PutBack::Counted), false)
+    );
+    leave_one_put_back(&harness);
+    assert_eq!(
+        seen_on(next_build()),
+        (Some(lane::PutBack::Uncounted), false)
+    );
+    assert_eq!(
+        seen_on(first_build()),
+        (Some(lane::PutBack::GetsStuck), true)
+    );
+    gets_stuck_on_the_build_that_began_it(&harness, &claim, opens_the_cache_then_lands);
+}
+
+#[test]
+fn a_recalled_landing_that_diverges_parks_and_holds_up_no_move_even_at_its_last_put_back() {
+    let harness = Harness::new();
+    let claim = hand_off_then_crash_while_landing(&harness);
+    ask_otherwise_at_the_landing_workspace(&harness, &claim);
+    leave_one_put_back(&harness);
+    harness
+        .sql()
+        .execute("UPDATE unit SET state = 'recalling'", [])
+        .unwrap();
+    let preview = preview_of_the_landing(&harness, first_build(), lane::serial);
+    assert!(preview.fate.diverges(), "{preview:?}");
+    assert_eq!(preview.put_back, None);
+    assert!(!preview.holds_up_a_move());
+}
+
+#[test]
+fn a_landing_put_back_after_its_lander_began_a_session_holds_up_a_move() {
+    a_landing_put_back_after_it_began_holds_up_a_move("session");
+}
+
+#[test]
+fn a_landing_put_back_after_its_lander_began_a_review_holds_up_a_move() {
+    a_landing_put_back_after_it_began_holds_up_a_move("review");
+}
+
+fn a_landing_put_back_after_it_began_holds_up_a_move(kind: &str) {
+    let harness = Harness::new();
+    let claim = hand_off_then_crash_while_landing(&harness);
+    let seq = ask_otherwise_at_the_landing_workspace(&harness, &claim);
+    harness
+        .sql()
+        .execute(
+            "INSERT INTO effect (unit, attempt, seq, kind, input, started_at, build) VALUES (?1, ?2, ?3, ?4, '{}', 0, ?5)",
+            rusqlite::params![claim.unit.id.0, claim.attempt, seq + 1, kind, first_build().hex()],
+        )
+        .unwrap();
+    let preview = preview_of_the_landing(&harness, next_build(), lane::serial);
+    assert!(preview.fate.hands_back(), "{preview:?}");
+    assert!(preview.session_begun);
+    assert!(preview.holds_up_a_move());
+}
+
+#[test]
+fn a_lander_that_panics_in_a_preview_stops_there_and_moves_nothing() {
+    fn panics(_: &mut lane::Desk<'_, '_>, _: &[lane::Entry]) -> Vec<lane::Landing> {
+        std::panic::panic_any(CRASH)
+    }
+    let harness = Harness::new();
+    hand_off_then_crash_while_landing(&harness);
+    let preview = preview_of_the_landing(&harness, next_build(), panics);
+    assert_eq!(
+        preview.fate,
+        lane::Fate::Stops {
+            why: String::from(lane::LANDING_PREVIEW_PANICKED)
+        }
+    );
+}
+
 #[test]
 fn a_check_running_in_a_landing_from_another_build_is_stopped_before_the_landing_tree_goes() {
     let harness = Harness::new();

@@ -33,6 +33,7 @@ pub enum Call {
 pub const NOT_SCRIPTED: &str = "the scripted OS was not told";
 
 pub type OnStart = Arc<dyn Fn(&JobSpec) -> Vec<Observed> + Send + Sync>;
+pub type RefusesStart = Arc<dyn Fn(&JobSpec) -> Option<StartError> + Send + Sync>;
 pub type OnDisk = Arc<dyn Fn() -> Result<Disk, String> + Send + Sync>;
 pub type OnStop = Arc<dyn Fn(&JobName) -> Option<Observed> + Send + Sync>;
 
@@ -40,6 +41,7 @@ pub type OnStop = Arc<dyn Fn(&JobName) -> Option<Observed> + Send + Sync>;
 struct Hooks {
     on_start: Option<OnStart>,
     on_stop: Option<OnStop>,
+    refuses_start: Option<RefusesStart>,
     on_disk: Option<OnDisk>,
 }
 
@@ -48,6 +50,7 @@ impl Debug for Hooks {
         f.debug_struct("Hooks")
             .field("on_start", &self.on_start.is_some())
             .field("on_stop", &self.on_stop.is_some())
+            .field("refuses_start", &self.refuses_start.is_some())
             .field("on_disk", &self.on_disk.is_some())
             .finish()
     }
@@ -92,6 +95,7 @@ impl Default for Script {
             hooks: Hooks {
                 on_start: None,
                 on_stop: None,
+                refuses_start: None,
                 on_disk: None,
             },
         }
@@ -121,6 +125,13 @@ impl Scripted {
 
     pub fn on_start(&self, behave: impl Fn(&JobSpec) -> Vec<Observed> + Send + Sync + 'static) {
         self.script().hooks.on_start = Some(Arc::new(behave));
+    }
+
+    pub fn refuse_start(
+        &self,
+        refuses: impl Fn(&JobSpec) -> Option<StartError> + Send + Sync + 'static,
+    ) {
+        self.script().hooks.refuses_start = Some(Arc::new(refuses));
     }
 
     pub fn on_stop(&self, behave: impl Fn(&JobName) -> Option<Observed> + Send + Sync + 'static) {
@@ -223,6 +234,14 @@ impl Os for Scripted {
         }
         if let Some(error) = &script.start_error {
             return Err(error.clone());
+        }
+        if let Some(error) = script
+            .hooks
+            .refuses_start
+            .as_ref()
+            .and_then(|refuses| refuses(spec))
+        {
+            return Err(error);
         }
         if spec.sandbox.is_some()
             && let Some(why) = script

@@ -3,6 +3,7 @@
 mod fault;
 mod injector;
 mod plan;
+mod promises;
 mod random;
 mod report;
 mod rig;
@@ -21,6 +22,7 @@ use clap::builder::PossibleValuesParser;
 use jiff::{SignedDuration, Timestamp};
 
 pub use plan::Plan;
+pub use promises::breaches;
 pub use report::{Ended, Report};
 pub use rig::scripted_worker;
 pub use solutions::functions;
@@ -33,7 +35,7 @@ use rig::Rig;
 #[command(
     bin_name = "cargo xtask soak",
     about = "Run the toy factory with scripted workers for a bounded time and report what became of every unit",
-    after_help = "Starts a real run under the systemd user session, in a repository, state directory and services of its own, and stops all of it at the end. Once --for has passed or the queue drains, undoes every fault and, unless the queue drained, waits for the run to settle; then judges every unit before the run stops, changing nothing. A unit is done with its function on the default branch, or still moving, or needs a person, each with its reason, or neither done nor explained: its holder has no live service and its lease has lapsed, a lane could take it and sat idle, work its session committed is on no branch, or the store holds no unit for a function the run was seeded with. Lists the units of each by title then id, with a lane left down under what needs a person. With --faults, prints the fault plan first and each fault as it is injected and undone. Ends with the command that runs the same plan again. Exits non-zero when a unit is neither done nor explained."
+    after_help = "Starts a real run under the systemd user session, in a repository, state directory and services of its own, and stops all of it at the end. Once --for has passed or the queue drains, undoes every fault and, unless the queue drained, waits for the run to settle; then judges every unit before the run stops, changing nothing. A unit is done with its function on the default branch, or still moving, or needs a person, each with its reason, or neither done nor explained: its holder has no live service and its lease has lapsed, a lane could take it and sat idle, work its session committed is on no branch, or the store holds no unit for a function the run was seeded with. Lists the units of each by title then id, with a lane left down under what needs a person. With --faults, prints the fault plan first and each fault as it is injected and undone. After the run has stopped, reads state.db and log.db, changing neither, and names each unit that two holders had at once, that had jobs of two attempts alive at once or whose transitions do not follow on, and each state change that only one of the two records. Exits non-zero on any of those, or when a unit is neither done nor explained. The last line printed is the command that runs the same plan again."
 )]
 pub struct Options {
     #[arg(
@@ -221,7 +223,7 @@ fn soak(
     undone?;
     let verdict = rig.judged_once_settled(chosen);
     rig.down()?;
-    Ok(Report::new(ended, verdict?))
+    Ok(Report::new(ended, verdict?, rig.breaches()?))
 }
 
 #[cfg(test)]

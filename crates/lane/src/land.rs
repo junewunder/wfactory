@@ -42,6 +42,7 @@ pub enum Refusal {
     KeptMoving { rounds: u32 },
     Broken { why: String },
     BranchBroken { base: String, findings: Findings },
+    BringsBack { why: String },
 }
 
 impl Refusal {
@@ -63,6 +64,7 @@ impl Refusal {
             Refusal::KeptMoving { rounds } => {
                 format!("the branch moved {rounds} times while it landed")
             }
+            Refusal::BringsBack { why } => why.clone(),
             Refusal::Broken { why } => format!("the lander could not finish: {why}"),
             Refusal::BranchBroken { base, findings } => format!(
                 "the landing check {} fails at the branch's tip {base} too, so the branch is broken, not the work",
@@ -79,6 +81,7 @@ impl Refusal {
             Refusal::KeptMoving { .. } => "kept_moving",
             Refusal::Broken { .. } => "broken",
             Refusal::BranchBroken { .. } => "branch_broken",
+            Refusal::BringsBack { .. } => "brings_back",
         }
     }
 }
@@ -144,6 +147,7 @@ struct LandingWalk {
     unit: UnitId,
     attempt: u32,
     candidate: Option<CandidateId>,
+    previewing: bool,
 }
 
 impl LandingWalk {
@@ -153,16 +157,18 @@ impl LandingWalk {
 
     fn on(&mut self, event: Event) -> Result<(), Error> {
         let to = machines::step(self.state, event).map_err(Error::LandingIllegal)?;
-        tracing::info!(
-            name: "landing.moved",
-            unit = self.unit.0,
-            attempt = self.attempt,
-            candidate = self.candidate.map(|candidate| candidate.0),
-            from = %self.state,
-            event = %event,
-            to = %to,
-            "landing.moved"
-        );
+        if !self.previewing {
+            tracing::info!(
+                name: "landing.moved",
+                unit = self.unit.0,
+                attempt = self.attempt,
+                candidate = self.candidate.map(|candidate| candidate.0),
+                from = %self.state,
+                event = %event,
+                to = %to,
+                "landing.moved"
+            );
+        }
         self.state = to;
         Ok(())
     }
@@ -182,7 +188,9 @@ fn event_of_refusal(refusal: &Refusal) -> Event {
         Refusal::Failed(_) => Event::Failed,
         Refusal::BranchBroken { .. } => Event::FailsAtTheTipToo,
         Refusal::KeptMoving { .. } => Event::KeptMoving,
-        Refusal::NoVerdict { .. } | Refusal::Broken { .. } => Event::NoVerdict,
+        Refusal::NoVerdict { .. } | Refusal::Broken { .. } | Refusal::BringsBack { .. } => {
+            Event::NoVerdict
+        }
     }
 }
 
@@ -221,6 +229,9 @@ impl Cx<'_> {
             self.give_back_the_branch(turn);
         }
         let ended = walked?;
+        if self.previewing {
+            return Ok(ended);
+        }
         let (commit, refusal) = match &ended {
             Ok(landed) => (Some(landed.commit.as_str()), None),
             Err(refusal) => (None, Some(refusal.name())),
@@ -254,6 +265,7 @@ impl Cx<'_> {
                 crate::Fence::Candidate(candidate) => Some(candidate),
                 crate::Fence::Claim => None,
             },
+            previewing: self.previewing,
         };
         loop {
             let (event, ended) =
@@ -299,6 +311,9 @@ impl Cx<'_> {
     }
 
     fn wait_for_the_branch(&mut self, turn: &mut Option<TurnId>) -> Result<(), Stop> {
+        if self.previewing {
+            return Ok(());
+        }
         let (Some(lander), crate::Fence::Candidate(candidate)) = (self.lander.clone(), self.fence)
         else {
             return Ok(());
@@ -397,7 +412,7 @@ impl Cx<'_> {
         let nothing_left_to_check =
             rounds.checks_passed_at.is_some() || nothing_to_check_in_a_scope;
         let event = after_rebase(touched, nothing_left_to_check);
-        if event == Event::RebasedAroundWhatItsChecksRead {
+        if event == Event::RebasedAroundWhatItsChecksRead && !self.previewing {
             tracing::info!(
                 name: "land.checks_kept",
                 unit = self.unit.id.0,
@@ -527,6 +542,7 @@ impl Cx<'_> {
         git.run(path, &["fetch", "-q", &self.repo.remote])?;
         let upstream = format!("{}/{}", self.repo.remote, self.repo.branch);
         let onto = git.run(path, &["rev-parse", &upstream])?;
+        self.refuse_to_bring_back(path, from)?;
         let head = match tracker::fence_of(self.store.sql()?, self.unit.id)? {
             Some(fence) => {
                 let key = crate::fence::fence_key(&fence);
@@ -611,6 +627,7 @@ impl Cx<'_> {
             Some(1) => {}
             _ => return Err(failed(path, &contains, &ran).into()),
         }
+        self.refuse_to_bring_back(path, commit)?;
         let refspec = format!("{commit}:refs/heads/{}", self.repo.branch);
         let mut push = vec!["push", "-q"];
         let fence = tracker::fence_of(self.store.sql()?, self.unit.id)?;

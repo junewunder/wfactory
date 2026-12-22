@@ -5,6 +5,8 @@ use anyhow::Context;
 use wf::report::shell::{Pipeline, SubmitCommand, pipelines};
 use wf::report::{BASH_TOOL, LoggedCall, LoggedEnd, SessionKey, Sources, Step};
 
+use crate::owners::OwnerSessions;
+
 pub struct StateLog {
     pub(crate) reader: logdb::Reader,
     state_dir: PathBuf,
@@ -39,6 +41,7 @@ pub struct Calls {
     pub workspaces: HashMap<SessionKey, PathBuf>,
     pub unit_titles: HashMap<i64, String>,
     pub owner_jobs: Vec<String>,
+    pub owner_sessions: OwnerSessions,
 }
 
 impl StateLog {
@@ -68,6 +71,7 @@ impl StateLog {
             workspaces: sources.workspaces,
             unit_titles: self.unit_titles()?,
             owner_jobs: owner_jobs.to_vec(),
+            owner_sessions: self.owner_sessions(since_micros, owner_jobs)?,
         })
     }
 

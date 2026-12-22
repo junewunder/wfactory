@@ -90,6 +90,10 @@ A negative or abandoned experiment teaches as much as one that worked, and is th
 
 A trial points at sessions and evidence that exist only on the machine that ran it, and trials pile up by the dozen, so they would bury an experiment's own diff. What they taught belongs in the experiment's tracked record. An arm is its name and fingerprint together: an arm changed under the same name is another arm, so its repeats count from one again.
 
+### An experiment's trials run in rounds, in an order drawn from its id
+
+Usage windows and the machine's load drift during a run, so the two arms of a case run back to back and a coin per pair says which goes first. Every case runs once before any is repeated, so an experiment its stop rule ends early has still tried its cases about equally often. Each draw is a hash of the seed, the repeat and the case, not a step of a generator: a program that replays gets the same order from any build, and raising the repeats or adding a case leaves the other pairs in the order they had.
+
 ### Logging is `tracing`, stored in SQLite
 
 `tracing` over `log`, `slog` and `fastrace`: spans nest (lane, run, effect, tool call), so every line carries the ids of the work it belongs to without each call site passing them. The sink is our own layer writing to `log.db`. The one published SQLite sink is abandoned, and SQL can answer "what happened to unit 12" and join the log to the state. The log is a separate file from the state, so a log write never waits on a state transaction and the log can be deleted. The log is for reading. Nothing reads state back from it.
@@ -101,6 +105,10 @@ Across 252 Rust threads, 222 both searched for declarations and read line ranges
 ### A typed message is told from an injected one by what Claude Code marks
 
 Claude Code writes a person's message, a tool's result and a program's notice all as `user` lines. A message counts as typed unless a mark says otherwise: `isMeta`, an `origin` that is not a person, a headless entrypoint, or a known opening such as T3 Code's. So a program that marks nothing passes for a person. A message sent while the agent works is an attachment, and the reason given with a refusal is inside a tool result, so both are read too. After an interruption Claude Code often writes a reply of its own, which is no turn. The records hold a person's words, so the log gets only counts, and no error quotes a line.
+
+### A soak judges its run from what the run recorded
+
+A job belongs to the attempt its tag names, read by the function the lanes use, so a session's checks and jobs count with its steps. A second claim is told as two holders only, since the break in the unit's states is the same fault. The store and the log share no row id, so rows are matched on everything both hold and identical ones, such as renewals, are counted. Losing one renewal while an identical one is logged twice therefore goes unseen. Times are not compared: the two clocks are read at different moments. Experiment records are left out: they live in files, not in the store.
 
 ## Programs, units and claims
 
@@ -334,6 +342,14 @@ Since steps named the binary that began them and lanes began keeping builds, "bu
 
 Whether a unit in flight is handed back depends on what the new build's program asks at each step, so only running it can tell, and a second copy of the rule would drift. So `up` runs each claimed or waiting unit's program through the steps a lane replays, on a copy of the state, with an OS that starts nothing, and stops at the first step that would do work; code between steps that would change a tree, the cache or the branch ends it there. An owner's session keeps its own build, so its units are left out. A hand-back loses a session's work, so `up` moves nothing while one would happen unless told `--hand-back`.
 
+### `up --when-quiet` takes a length, and a unit waiting for the owner blocks it
+
+Chosen by the overseer on 2026-12-22, acting for the owner, who has not ruled on it. Lanes may never all be quiet at once, so the wait needs a limit, and naming it each time leaves wf no limit to pick. A unit that waits for the owner's answer may outlast any limit, but moving past it would lose its session's work without `--hand-back`, so it is waited for and named. An `up` typed after `down` takes the down back, but one typed before a stop and still waiting was never meant to, so a run that stops during the wait stays stopped.
+
+### A landing that a move puts back is listed, and blocks only when it loses work or gets stuck
+
+`up` replays a landing through the factory's lander, as it does a unit's program. Put back, the landing runs its checks again, which costs time but no work of a session or review, so waiting for it would hold the lanes for little. A factory's own lander may run a session or a review, and then the move would lose that work as a hand-back does. A landing that diverges is put back counted, and at its last put-back it goes stuck and needs the owner, so that one blocks too.
+
 ### `up` refuses to change an open run's settings unless told which
 
 Settings come from the shell that runs `up`, so one that lacks them would change the run without anyone meaning to, and units in flight would diverge. Keeping the old value in silence would hide a change someone did mean. So `up` refuses and names each, and `--change-setting` takes names, so agreeing to one change agrees to no other. A variable the run never had cannot be lost by the wrong shell, so it needs no name; it is still previewed, because it can make a unit diverge too.
@@ -408,7 +424,11 @@ A failure goes back as a comment and a commit status, because the unit may live 
 
 A plain push refuses a branch that moved forward but takes one that moved back, so a commit the owner took off the branch during a gate came back with the stack. So the push names the tip it expects, and a move either way costs that gate.
 
-This does not cover a pull request whose own history holds the dropped commit. It still lands and brings the commit back, because its head and the tip look the same as when the commit is simply its own work. Telling them apart takes a record of what the branch once held. A unit's own landing needs the same, so that belongs in one rule for every way to land.
+This covers only a move during the gate. A pull request whose own history holds the dropped commit is stopped by the rule below.
+
+### A commit taken off the branch is stopped, not removed
+
+Chosen by the owner. Leaving dropped commits out by itself took 1,300 lines and kept losing work. The owner moves a branch back rarely and on purpose, so wf stops and says what to run. A stack lander may never have fetched the dropped tip, so it asks GitHub's record of force pushes; a base carried in the pull request would miss a commit merged in later. The owner's leave is a ref on the remote, which every machine can read. Its name holds the branch and the tip, so it covers nothing dropped later. A claim is known by who took it as well, because removing the commits below a claim rewrites it.
 
 ### The stack lander asks twice before it believes a lone failure
 
@@ -435,6 +455,10 @@ GitHub refused calls with most of the hourly budget left. Each refusal ended an 
 ### A provider that cannot serve pauses its lanes
 
 Chosen by the owner over requeueing the units: at seconds a session, a short outage could use up every attempt in the queue. The failure is known by how the worker's own final error begins, from a closed list, because a command's output can hold the same words. A failure missing from it costs an attempt, cheaper than pausing every lane. Codex without a network never fails, so five minutes of only its reconnect events count too. It tries about once a minute, so a two-minute gap means it got through. Only a session launched after the last failure's wait doubles the next, so lanes that fail together count once. An older one repeats the same wait.
+
+### A worker's missing program pauses this factory's lanes, not the machine's
+
+A program updated during a run is gone for seconds, and each launch in that time used to cost an attempt. It is now a worker that could not be served, with the same growing wait. The record is in the factory's state directory, by program, because another factory's PATH may still have it. Only a session's or review's own program counts. A check that cannot start is a fault in the factory or the work, and waiting would hide it. systemd's exit 203 with no output counts too: a file still being written can be found and yet not executed. A worker that exits so itself cannot be told apart.
 
 ### A refused sign-in is an outage that names itself
 

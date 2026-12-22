@@ -11,6 +11,7 @@ use serde::Deserialize;
 use serde::de::{DeserializeOwned, IgnoredAny};
 use test_services::{OwnedServices, own_services};
 
+use crate::promises;
 use crate::report::Ended;
 use crate::settled::{SETTLE, Verdict, Watch, World};
 use crate::solutions::SOLUTIONS;
@@ -142,6 +143,10 @@ impl<'a> Rig<'a> {
         })?;
         watch.judge(&mut world, (self.clock.wall)())
     }
+
+    pub fn breaches(&self) -> anyhow::Result<Vec<String>> {
+        promises::breaches(&self.toy.state_dir())
+    }
 }
 
 impl Toy {
@@ -179,8 +184,12 @@ impl Toy {
         self.json(&["status"])
     }
 
+    fn state_dir(&self) -> PathBuf {
+        self.repo.join(".wf")
+    }
+
     fn database(&self) -> PathBuf {
-        self.repo.join(".wf").join("state.db")
+        self.state_dir().join("state.db")
     }
 
     fn store(&self) -> anyhow::Result<store::Store> {

@@ -15,11 +15,16 @@ type Wanted = fn(&Stands) -> bool;
 pub struct Report {
     ended: Ended,
     verdict: Verdict,
+    breaches: Vec<String>,
 }
 
 impl Report {
-    pub fn new(ended: Ended, verdict: Verdict) -> Report {
-        Report { ended, verdict }
+    pub fn new(ended: Ended, verdict: Verdict, breaches: Vec<String>) -> Report {
+        Report {
+            ended,
+            verdict,
+            breaches,
+        }
     }
 
     pub fn unexplained(&self) -> usize {
@@ -29,7 +34,7 @@ impl Report {
     }
 
     pub fn exit(&self) -> ExitCode {
-        if self.unexplained() == 0 {
+        if self.unexplained() == 0 && self.breaches.is_empty() {
             ExitCode::SUCCESS
         } else {
             ExitCode::FAILURE
@@ -101,6 +106,17 @@ impl fmt::Display for Report {
                 writeln!(f, "{title}:\n  {}", lines.join("\n  "))?;
             }
         }
+        if self.breaches.is_empty() {
+            writeln!(
+                f,
+                "every unit had one holder at a time, and every state change is in the log"
+            )?;
+        } else {
+            writeln!(f, "{} breaches of what wf promises", self.breaches.len())?;
+            for breach in &self.breaches {
+                writeln!(f, "  {breach}")?;
+            }
+        }
         Ok(())
     }
 }
@@ -153,7 +169,7 @@ mod tests {
             vanished: vec![why("e: no unit carries it")],
             left_down: vec![why("lane-2 was left down: died twice")],
         };
-        let report = Report::new(Ended::TimeUp, verdict);
+        let report = Report::new(Ended::TimeUp, verdict, Vec::new());
         assert_eq!(
             report.to_string(),
             "1 of 5 units done, 2 neither done nor explained; stopped when --for had passed\n\
@@ -166,9 +182,33 @@ mod tests {
              lane-2 was left down: died twice\n\
              neither done nor explained:\n  \
              Write d (unit 2): queued, attempts 0: lane-1 sat idle\n  \
-             e: no unit carries it\n"
+             e: no unit carries it\n\
+             every unit had one holder at a time, and every state change is in the log\n"
         );
         assert_eq!(report.exit(), ExitCode::FAILURE);
+    }
+
+    #[test]
+    fn a_breach_fails_a_run_whose_units_are_all_done_and_is_printed() {
+        let ended = |breaches| {
+            let verdict = Verdict {
+                units: vec![unit(9, "Write a", State::Done, 2, Stands::Done)],
+                vanished: Vec::new(),
+                left_down: Vec::new(),
+            };
+            Report::new(Ended::Drained, verdict, breaches)
+        };
+        assert_eq!(ended(Vec::new()).exit(), ExitCode::SUCCESS);
+        let broken = ended(vec![String::from("Write a (unit 9) had two holders")]);
+        assert_eq!(broken.exit(), ExitCode::FAILURE);
+        assert_eq!(
+            broken.to_string(),
+            "1 of 1 units done, 0 neither done nor explained; the queue drained\n\
+             done:\n  \
+             Write a (unit 9): done, attempts 2\n\
+             1 breaches of what wf promises\n  \
+             Write a (unit 9) had two holders\n"
+        );
     }
 
     #[test]
@@ -182,14 +222,15 @@ mod tests {
             vanished: Vec::new(),
             left_down: Vec::new(),
         };
-        let report = Report::new(Ended::Drained, verdict);
+        let report = Report::new(Ended::Drained, verdict, Vec::new());
         assert_eq!(
             report.to_string(),
             "1 of 2 units done, 0 neither done nor explained; the queue drained\n\
              done:\n  \
              Write a (unit 1): done, attempts 1\n\
              needs a person:\n  \
-             Write b (unit 2): stuck, attempts 3: no route to host\n"
+             Write b (unit 2): stuck, attempts 3: no route to host\n\
+             every unit had one holder at a time, and every state change is in the log\n"
         );
         assert_eq!(report.exit(), ExitCode::SUCCESS);
     }

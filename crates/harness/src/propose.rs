@@ -12,7 +12,7 @@ use wf::clap::{self, ArgMatches, Args, Command, FromArgMatches};
 use wf::{Factory, Gh, Hand, Issue, Timestamp, json};
 
 const NAME: &str = "propose";
-const PROPOSED: &str = "proposed";
+pub const PROPOSED: &str = "proposed";
 const SOURCE_LINE: &str = "Proposed by wfactory from the source key: ";
 const LOCK_FILE: &str = "propose.lock";
 const MOST_ISSUES: usize = 5000;

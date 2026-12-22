@@ -230,3 +230,45 @@ fn news_tells_a_pause_once_as_summary_news_with_every_lane_paused_alike() {
         "ending a pause does not change how it is told"
     );
 }
+
+#[test]
+fn news_tells_a_missing_program_once_however_often_it_is_tried_and_again_when_it_goes_missing_anew()
+{
+    let (_dir, mut store) = store();
+    let missing = |since: &str| {
+        format!(
+            "{}: agent, missing since {since}",
+            tracker::PROGRAM_MISSING_ENDED
+        )
+    };
+    let pause = |store: &mut Store, lane: &str, until: i64, why: &str, now: i64| {
+        LaneWaits::new(store)
+            .paused_for_usage(lane, at(until), why, || at(now))
+            .unwrap();
+    };
+    let pauses = |store: &Store, after: Cursor, now: i64| {
+        let told = news(store.sql().unwrap(), after, at(now), USAGE).unwrap();
+        let pauses: Vec<_> = told
+            .items
+            .into_iter()
+            .filter(|item| item.kind == NewsKind::UsagePause)
+            .collect();
+        (pauses, told.cursor)
+    };
+    let first = missing("noon");
+    pause(&mut store, "lane-1", 70, &first, 10);
+    let (told, cursor) = pauses(&store, Cursor::START, 20);
+    assert_eq!(told.len(), 1);
+    pause(&mut store, "lane-2", 200, &first, 80);
+    pause(&mut store, "lane-1", 200, &first, 80);
+    assert!(pauses(&store, cursor, 90).0.is_empty());
+    let (whole, _) = pauses(&store, Cursor::START, 90);
+    assert_eq!(whole.len(), 1, "{whole:?}");
+    assert_eq!(whole[0].until, Some(at(200)));
+    assert_eq!(
+        whole[0].lanes.as_deref(),
+        Some(&["lane-1", "lane-2"].map(String::from)[..])
+    );
+    pause(&mut store, "lane-1", 400, &missing("one"), 300);
+    assert_eq!(pauses(&store, cursor, 310).0.len(), 1);
+}
