@@ -4,7 +4,7 @@ use rusqlite::Connection;
 use serde::Serialize;
 
 use crate::types::as_text;
-use crate::{Cause, Error, OWNER_ACTOR, Tried, UnitId, transitions_of};
+use crate::{Error, OWNER_ACTOR, Tried, UnitId, transitions_of};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct EndedAttempt {
@@ -35,17 +35,12 @@ pub fn before_attempt(
         match moved.event {
             Event::HandOff | Event::Finish | Event::Land => break,
             Event::Release | Event::Expire | Event::Escalate | Event::Refuse | Event::Stop => {
-                let judged_the_work =
-                    moved.event == Event::Escalate && moved.cause == Cause::Unclassified;
                 before.ended.push(EndedAttempt {
                     attempt: moved.attempt,
                     event: moved.event,
                     at: moved.at,
                     why: moved.note,
                 });
-                if judged_the_work {
-                    break;
-                }
             }
             _ if moved.actor == OWNER_ACTOR && !moved.note.is_empty() => {
                 before.owner_said.push(Tried::from(moved));

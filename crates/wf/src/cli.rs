@@ -716,7 +716,7 @@ pub enum TrackerCommand {
     },
     #[command(
         about = "Owner: record what was tried on a queued, waiting, stuck or parked unit without moving it",
-        after_help = "While the unit is stuck, status lists its notes and requeues since it first stuck for the same cause with no hand-off, finish or landing between. News tells nothing for a note."
+        after_help = "While the unit is stuck, status lists its notes and requeues since it first stuck for the same cause with no hand-off, finish or landing between. News tells nothing for a note. Cx::previous_attempt gives it to the next attempt's program with the notes of requeue, park, unpark and recall, as what the owner said."
     )]
     Note {
         #[arg(help = "The unit's id")]
@@ -733,7 +733,11 @@ pub enum TrackerCommand {
     Park {
         #[arg(help = "The unit's id")]
         id: i64,
-        #[arg(long, default_value = "", help = "Why it waits")]
+        #[arg(
+            long,
+            default_value = "",
+            help = "Why it waits: Cx::previous_attempt gives it to the next attempt's program"
+        )]
         note: String,
     },
     #[command(
@@ -743,7 +747,11 @@ pub enum TrackerCommand {
     Recall {
         #[arg(help = "The unit's id")]
         id: i64,
-        #[arg(long, default_value = "", help = "Why it is recalled")]
+        #[arg(
+            long,
+            default_value = "",
+            help = "Why it is recalled: Cx::previous_attempt gives it to the next attempt's program"
+        )]
         note: String,
     },
     #[command(about = "Owner: put a parked unit back in the queue")]

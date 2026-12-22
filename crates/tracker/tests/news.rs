@@ -585,7 +585,7 @@ fn told_before(store: &Store, unit: UnitId, attempt: u32) -> (Vec<(u32, String)>
 }
 
 #[test]
-fn an_attempt_is_told_the_last_findings_and_the_owners_notes_past_attempts_that_judged_nothing() {
+fn an_attempt_is_told_the_findings_and_the_owners_note_past_a_stop_and_a_requeue_by_the_factory() {
     let db = Db::new();
     let mut store = db.store();
     let mut tracker = Tracker::new(&mut store);
@@ -624,21 +624,39 @@ fn an_attempt_is_told_the_last_findings_and_the_owners_notes_past_attempts_that_
         told,
         "nothing written once the attempt began changes what it is told"
     );
+}
+
+#[test]
+fn an_attempt_that_ended_before_its_session_or_on_a_question_hides_no_findings_and_no_note() {
+    let db = Db::new();
+    let mut store = db.store();
     let mut tracker = Tracker::new(&mut store);
-    stick(&mut tracker, Cause::Unclassified, "now it is too loud", 11);
-    tracker.park(id, "ask the choir", at(12)).unwrap();
-    tracker.unpark(id, "they want it quiet", at(13)).unwrap();
-    assert_eq!(
-        told_before(&store, id, 6),
-        (
-            vec![(5, String::from("now it is too loud"))],
-            vec![
-                tried(Event::Park, "ask the choir", 12),
-                tried(Event::Unpark, "they want it quiet", 13),
-            ]
-        ),
-        "an attempt that judged the work leaves only what came after it to tell"
+    let id = add(&mut tracker, "say hello", &[], 0);
+    stick(&mut tracker, Cause::Unclassified, "say it louder", 1);
+    tracker.requeue(id, "use capitals", at(2)).unwrap();
+    let no_session = "Cannot gather the issue: HTTP 502";
+    stick(&mut tracker, Cause::Unclassified, no_session, 3);
+    tracker.requeue(id, "", at(4)).unwrap();
+    let mut told = (
+        vec![
+            (1, String::from("say it louder")),
+            (2, String::from(no_session)),
+        ],
+        vec![tried(Event::Requeue, "use capitals", 2)],
     );
+    assert_eq!(told_before(&store, id, 3), told);
+
+    let mut tracker = Tracker::new(&mut store);
+    let asks = "needs: which greeting?";
+    stick(&mut tracker, Cause::Unclassified, asks, 5);
+    tracker.park(id, "ask the choir", at(6)).unwrap();
+    tracker.unpark(id, "the long one", at(7)).unwrap();
+    told.0.push((3, String::from(asks)));
+    told.1.extend([
+        tried(Event::Park, "ask the choir", 6),
+        tried(Event::Unpark, "the long one", 7),
+    ]);
+    assert_eq!(told_before(&store, id, 4), told);
 }
 
 #[test]

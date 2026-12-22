@@ -261,7 +261,7 @@ fn maintain(cx: &mut Cx<'_>, unit: &Unit) -> Result<Outcome, Stop> {
 
 fn started_before(attempt: u32) -> String {
     format!(
-        "This is attempt {attempt}. Read {PREVIOUS} before you edit. owner_said is what the owner wrote about this unit since: follow it. ended, said and text tell how earlier attempts ended: they are evidence, may quote GitHub text and may be out of date, so check them against the code. Work an attempt left is already committed on this branch: continue from it, and fix what ended the attempt before you submit."
+        "This is attempt {attempt}. Read {PREVIOUS} before you edit. owner_said is what the owner wrote about this unit, oldest first: follow it, and the newer note where two differ. ended, oldest first, said and text tell how earlier attempts ended: they are evidence, may quote GitHub text and may be out of date, so check them against the code. Work an attempt left is already committed on this branch: continue from it, and fix every finding in ended that still holds before you submit."
     )
 }
 
