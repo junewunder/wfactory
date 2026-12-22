@@ -50,6 +50,10 @@ An attempt that does not count can repeat forever: a limit misread from a sessio
 
 Requeueing a unit after a network failure took a model's wake and no judgement. When a fault has passed is a guess that differs by repo, so the rule is this factory's and wf only records who requeued. The count is read from the unit's transitions, since each run of a scheduled function is a new process. It runs from the last requeue by anyone else, not over sticks in a row: a unit that gets further between two failures would otherwise loop all week. Each such requeue also starts the session ceiling's count again, which the bound of three keeps finite.
 
+### An experiment is a tracked file, not a row in the store
+
+What an experiment asked and found must outlast the state directory and reach every clone, and a change to it belongs in a diff someone reads. So a record is found from the checkout a command runs in: one started in a work tree lands with that branch and is unseen elsewhere until then. The cost: two branches can both write the next id, and the second to land has to renumber.
+
 ### Logging is `tracing`, stored in SQLite
 
 `tracing` over `log`, `slog` and `fastrace`: spans nest (lane, run, effect, tool call), so every line carries the ids of the work it belongs to without each call site passing them. The sink is our own layer writing to `log.db`. The one published SQLite sink is abandoned, and SQL can answer "what happened to unit 12" and join the log to the state. The log is a separate file from the state, so a log write never waits on a state transaction and the log can be deleted. The log is for reading. Nothing reads state back from it.
@@ -151,6 +155,10 @@ The lander still protects the branch. A later pass clears the warning even on a 
 ### An attempt keeps the red-base mode it began with
 
 The owner turns `WFACTORY_RED_BASE=compare` on when the branch is already red and units are repairing it. Their journals hold a repair where the new mode would ask for the merge base, so reading the setting on each replay would stop exactly those attempts. The mode is kept with the issue gathered at an attempt's start, and `strict` is written as nothing, so an attempt begun before the setting existed replays as strict. A step of its own would have made every such attempt diverge. The cost: a unit already repairing goes on until its next attempt.
+
+### A sub-issue's parent is read by a second call, and a failed read is written down
+
+A sub-issue keeps the limit of a larger request and can lose its need, so a session gets the parent's own words with it. One combined query would mean writing GraphQL that pages the comments and links `gh issue view` already gathers, to save a call only sub-issues make. A parent that cannot be read does not stop the work, which its own issue still describes. A rate limit does stop the gather: it clears by itself, and a record made during one would lack the reason for the whole attempt.
 
 ### A status that may stand on a red commit says so
 

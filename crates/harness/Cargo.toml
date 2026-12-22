@@ -12,6 +12,7 @@ cases.workspace = true
 follow-ups.workspace = true
 goals.workspace = true
 mining.workspace = true
+experiments.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 serde_path_to_error.workspace = true
