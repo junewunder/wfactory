@@ -8,7 +8,7 @@ use serde_json::json;
 use store::Store;
 use tracker::{
     BranchTurns, BuildWait, Cursor, HandOff, LaneWaits, NewQuestion, NewUnit, NewsKind, On, Only,
-    QuestionRef, RoomWait, Runs, StopTime, Tier, Tracker, TurnAsked, UnitId, Up, WaitInput,
+    QuestionRef, RoomWait, Runs, Tier, Tracker, TurnAsked, UnitId, Up, WaitInput,
 };
 use uuid::Uuid;
 
@@ -91,10 +91,7 @@ fn up(store: &mut Store, second: i64) -> tracker::Run {
         .up(
             &Up {
                 lanes: Some(1),
-                until: StopTime::Keep,
-                only: Only::Keep,
-                kinds: None,
-                grace: None,
+                ..Up::default()
             },
             at(second),
         )

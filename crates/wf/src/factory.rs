@@ -1503,6 +1503,7 @@ impl Factory {
                 until,
                 only,
                 grace: args.grace,
+                stack_lander: None,
             },
             now,
         )?;
