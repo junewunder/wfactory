@@ -146,7 +146,7 @@ An alias such as `opus` lets the provider change the model between two sessions 
 
 ### This factory's sessions get the whole shell
 
-Chosen by the owner. In a live run about 30% of shell calls were refused, edit scripts among them, and the gate then ran on files without the edit. A list of allowed prefixes still refused a heredoc. What stays denied is what wf does itself: pushes, GitHub writes and whole-suite runs, which wf makes wait for room. A denied prefix guards against a slip and is no boundary, since a script gets around it with the owner's signed-in `git` and `gh`. What protects the default branch is wf's lander, which pushes only a commit its own gate passed, and against any other push only a branch rule on GitHub, which wf does not set. Reviewers stay read-only.
+Chosen by the owner. In a live run about 30% of shell calls were refused, edit scripts among them, and the gate then ran on files without the edit. A list of prefixes still refused heredocs. What wf does itself is denied in its usual spellings: pushes, `gh pr` and `gh issue` writes, and whole-suite runs, which wf makes wait for room. That guards against a slip and is no boundary: another spelling, `gh api` or a script gets around it with the owner's sign-in. What protects the default branch is wf's lander, which pushes only a commit its own gate passed, and against other pushes only a branch rule on GitHub, which wf does not set. Reviewers stay read-only.
 
 ### A test job takes a target, not one job per test file
 

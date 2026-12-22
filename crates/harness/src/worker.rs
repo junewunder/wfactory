@@ -2,33 +2,51 @@ use wf::{ClaudeCode, json};
 
 use crate::CLAUDE_MODEL;
 
-const LEFT_TO_WF: [&str; 10] = [
-    "git push",
-    "gh pr create",
-    "gh pr new",
-    "gh pr edit",
-    "gh pr merge",
-    "gh pr close",
-    "gh issue create",
-    "gh issue new",
-    "gh issue edit",
-    "gh issue close",
+const PUSHES: [&str; 3] = [
+    "Bash(git push:*)",
+    "Bash(git -* push)",
+    "Bash(git -* push *)",
 ];
 
-const WHOLE_SUITE_IN_THE_SHELL: [&str; 5] = [
+const PULL_REQUEST_WRITES: [&str; 13] = [
+    "create",
+    "new",
+    "edit",
+    "merge",
+    "close",
+    "reopen",
+    "comment",
+    "review",
+    "ready",
+    "revert",
+    "update-branch",
+    "lock",
+    "unlock",
+];
+
+const ISSUE_WRITES: [&str; 13] = [
+    "create", "new", "edit", "close", "reopen", "comment", "delete", "develop", "transfer", "pin",
+    "unpin", "lock", "unlock",
+];
+
+const WHOLE_SUITE_IN_THE_SHELL: [&str; 7] = [
     "Bash(cargo xtask check:*)",
+    "Bash(cargo --locked xtask check:*)",
     "Bash(cargo test)",
+    "Bash(cargo test --locked)",
     "Bash(cargo test *--workspace*)",
     "Bash(cargo test *--all)",
     "Bash(cargo test *--all *)",
 ];
 
 pub fn claude() -> ClaudeCode {
-    let mut denied: Vec<String> = LEFT_TO_WF
-        .iter()
-        .map(|prefix| format!("Bash({prefix}:*)"))
+    let denied: Vec<String> = PUSHES
+        .into_iter()
+        .chain(WHOLE_SUITE_IN_THE_SHELL)
+        .map(String::from)
+        .chain(PULL_REQUEST_WRITES.map(|write| format!("Bash(gh pr {write}:*)")))
+        .chain(ISSUE_WRITES.map(|write| format!("Bash(gh issue {write}:*)")))
         .collect();
-    denied.extend(WHOLE_SUITE_IN_THE_SHELL.map(String::from));
     let settings = json!({ "permissions": { "allow": ["Bash"], "deny": denied } });
     ClaudeCode::new(CLAUDE_MODEL).settings(&settings.to_string())
 }
@@ -121,17 +139,40 @@ mod tests {
         for (command, is_denied) in [
             ("git push", true),
             ("git push origin HEAD", true),
+            ("git -C . push", true),
+            ("git -C /work push origin HEAD", true),
+            ("git -c a.b=c push", true),
+            ("git --no-pager push --force", true),
             ("gh pr create", true),
             ("gh pr new", true),
             ("gh pr edit 12 --title new", true),
             ("gh pr merge 12", true),
             ("gh pr close 12", true),
+            ("gh pr reopen 12", true),
+            ("gh pr comment 12 --body done", true),
+            ("gh pr review 12 --approve", true),
+            ("gh pr ready 12", true),
+            ("gh pr revert 12", true),
+            ("gh pr update-branch 12", true),
+            ("gh pr lock 12", true),
+            ("gh pr unlock 12", true),
             ("gh issue create", true),
             ("gh issue new", true),
             ("gh issue edit 3 --add-label bug", true),
             ("gh issue close 3", true),
+            ("gh issue reopen 3", true),
+            ("gh issue comment 3 --body done", true),
+            ("gh issue delete 3", true),
+            ("gh issue develop 3", true),
+            ("gh issue transfer 3 owner/other", true),
+            ("gh issue pin 3", true),
+            ("gh issue unpin 3", true),
+            ("gh issue lock 3", true),
+            ("gh issue unlock 3", true),
             ("cargo xtask check", true),
+            ("cargo --locked xtask check", true),
             ("cargo test", true),
+            ("cargo test --locked", true),
             ("cargo test --workspace", true),
             ("cargo test -q --workspace --no-fail-fast", true),
             ("cargo test --all", true),
@@ -139,11 +180,19 @@ mod tests {
             ("cargo test -q --all", true),
             ("git fetch", false),
             ("git log origin/main", false),
-            ("gh pr view 12", false),
+            ("git -C . log --oneline", false),
+            ("git -C . status", false),
+            ("git -C . log origin/pushes", false),
+            ("git stash push", false),
+            ("gh pr view 12 --comments", false),
+            ("gh pr diff 12", false),
+            ("gh pr checks 12", false),
             ("gh issue list", false),
+            ("gh issue view 3 --comments", false),
             ("cargo xtask machines", false),
             ("cargo fmt --all", false),
             ("cargo test -p lane --test check_runs", false),
+            ("cargo test --locked -p lane one_test", false),
             ("cargo test -p lane --all-targets", false),
             ("cargo test --all-features -p lane one_test", false),
         ] {
