@@ -1,7 +1,9 @@
 mod branch_lint;
+mod code_words;
 mod comment_lint;
 mod docs_lint;
 mod files;
+mod ledger;
 mod machine_diagrams;
 mod machine_first;
 mod machine_list;
@@ -21,6 +23,7 @@ const VERBS: &[Verb] = &[
     Verb::new("check", check),
     Verb::new("machines", write_machines),
     Verb::new("soak", soak),
+    Verb::new("ledger", print_ledger),
 ];
 
 const STEPS: &[Step] = &[
@@ -33,6 +36,9 @@ const STEPS: &[Step] = &[
     Step::reads("fake program lint", check_programs),
     Step::reads("store migration lint", check_migrations),
     Step::reads("docs lint", check_docs),
+    Step::reads("fault records", |root| {
+        ledger::check(root, ledger::PROMISES)
+    }),
     Step::reads("machines diagrams", machine_diagrams::check),
     Step::reads("machine first", machine_first::check),
     Step::reads("wf-t3 bridge test", |root| {
@@ -159,6 +165,11 @@ fn soak(root: &Path) -> anyhow::Result<()> {
             "the soak run could not finish, or left a unit neither done nor explained, as shown above"
         );
     }
+    Ok(())
+}
+
+fn print_ledger(root: &Path) -> anyhow::Result<()> {
+    print!("{}", ledger::text(root, ledger::PROMISES)?);
     Ok(())
 }
 
