@@ -1608,7 +1608,10 @@ pub(crate) struct Listed {
     pub(crate) url: String,
     #[serde(default)]
     pub(crate) is_draft: bool,
+    is_cross_repository: bool,
 }
+
+pub(crate) const LISTED_FOR_A_BRANCH: &str = "100";
 
 pub(crate) fn open_for(gh: &Gh, dir: &Path, branch: &str) -> Result<Option<Listed>, Error> {
     let listed = gh.run(
@@ -1620,8 +1623,10 @@ pub(crate) fn open_for(gh: &Gh, dir: &Path, branch: &str) -> Result<Option<Liste
             branch,
             "--state",
             "open",
+            "--limit",
+            LISTED_FOR_A_BRANCH,
             "--json",
-            "number,url,isDraft",
+            "number,url,isDraft,isCrossRepository",
         ],
     )?;
     let found: Vec<Listed> = serde_json::from_str(&listed).map_err(|error| Error::GhAnswer {
@@ -1629,7 +1634,7 @@ pub(crate) fn open_for(gh: &Gh, dir: &Path, branch: &str) -> Result<Option<Liste
         answer: listed.clone(),
         why: error.to_string(),
     })?;
-    Ok(found.into_iter().next())
+    Ok(found.into_iter().find(|listed| !listed.is_cross_repository))
 }
 
 pub const PR_REFS: &str = "refs/wf/pr/";

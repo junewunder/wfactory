@@ -2,7 +2,7 @@ use std::collections::BTreeSet;
 use std::path::Path;
 
 use serde::Deserialize;
-use serde_json::Value;
+use serde_json::{Value, json};
 
 use crate::{Error, Gh};
 
@@ -27,8 +27,24 @@ pub enum WordsFrom {
 #[derive(Debug, Deserialize)]
 struct Account {
     login: String,
-    #[serde(rename = "__typename")]
+    #[serde(rename = "__typename", alias = "type")]
     kind: String,
+}
+
+#[derive(Deserialize)]
+struct WorkflowRun {
+    #[serde(deserialize_with = "Option::deserialize")]
+    actor: Option<Account>,
+    #[serde(deserialize_with = "Option::deserialize")]
+    triggering_actor: Option<Account>,
+    #[serde(deserialize_with = "Option::deserialize")]
+    head_repository: Option<Repository>,
+    repository: Repository,
+}
+
+#[derive(PartialEq, Eq, Deserialize)]
+struct Repository {
+    full_name: String,
 }
 
 impl Account {
@@ -180,18 +196,17 @@ impl Gh {
         let job = format!("repos/{{owner}}/{{repo}}/actions/jobs/{job}");
         let run = self.run(dir, &["api", &job, "--jq", ".run_id"])?;
         let run = format!("repos/{{owner}}/{{repo}}/actions/runs/{run}");
-        let started_by =
-            "[.actor, .triggering_actor] | map(if . then {login, __typename: .type} else null end)";
-        let started_by: Vec<Option<Account>> =
-            serde_json::from_str(&self.run(dir, &["api", &run, "--jq", started_by])?)?;
+        let run: WorkflowRun = serde_json::from_str(&self.run(dir, &["api", &run])?)?;
+        if run.head_repository.as_ref() != Some(&run.repository) {
+            return Ok(false);
+        }
         let query = format!("query={{{VIEWER_FIELD}}}");
         let answer: Value =
             serde_json::from_str(&self.run(dir, &["api", "graphql", "-f", &query])?)?;
         let judge = self.words_from.judge(&answer["data"]["viewer"])?;
-        Ok(!started_by.is_empty()
-            && started_by
-                .iter()
-                .all(|account| judge.trusts_account(account.as_ref())))
+        Ok([run.actor, run.triggering_actor]
+            .iter()
+            .all(|account| judge.trusts_account(account.as_ref())))
     }
 
     pub(crate) fn answer_in_an_error(&self, answer: &str) -> String {
@@ -215,6 +230,7 @@ pub enum GithubRead {
 
 const SAFE_IN_ANYONES: [&str; 3] = ["number", "state", "url"];
 const DISCUSSION: [&str; 2] = ["comments", "reviews"];
+const ASSIGNEES: &str = "assignees";
 
 pub fn github_read(gh: &Gh, dir: &Path, kind: GithubRead, number: u64) -> Result<String, Error> {
     let number = number.to_string();
@@ -253,6 +269,11 @@ pub fn github_read(gh: &Gh, dir: &Path, kind: GithubRead, number: u64) -> Result
             String::from("titleAndBody"),
             Value::from(NOT_THE_FACTORYS_WORDS),
         );
+    }
+    if let Some(assignees) = kept.get_mut(ASSIGNEES).and_then(Value::as_array_mut) {
+        for assignee in assignees {
+            *assignee = json!({ "login": assignee["login"] });
+        }
     }
     for list in DISCUSSION {
         if !kept.contains_key(list) {

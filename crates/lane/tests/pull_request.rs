@@ -3106,30 +3106,40 @@ fn a_status_linking_to_another_accounts_comment_tells_the_session_only_that_it_w
 }
 
 #[test]
-fn the_log_of_a_run_another_account_started_is_left_out() {
-    for (started_by, shown) in [
+fn the_log_of_a_run_another_account_started_or_wrote_is_left_out() {
+    let keeper = || serde_json::json!({"login": "Keeper", "type": "User"});
+    let stranger = || serde_json::json!({"login": "stranger", "type": "User"});
+    let home = || serde_json::json!({"full_name": "o/r"});
+    let null = || serde_json::Value::Null;
+    for (actor, again_by, head, shown) in [
+        (keeper(), keeper(), home(), true),
+        (stranger(), keeper(), home(), false),
+        (keeper(), stranger(), home(), false),
+        (keeper(), null(), home(), false),
         (
-            r#"[{"login":"Keeper","__typename":"User"},{"login":"keeper","__typename":"User"}]"#,
-            true,
-        ),
-        (
-            r#"[{"login":"stranger","__typename":"User"},{"login":"keeper","__typename":"User"}]"#,
+            keeper(),
+            keeper(),
+            serde_json::json!({"full_name": "stranger/r"}),
             false,
         ),
-        (r#"[{"login":"keeper","__typename":"User"},null]"#, false),
+        (keeper(), keeper(), null(), false),
     ] {
         let harness = Harness::new();
         let gh = FakeGh {
             words_from: WordsFrom::SignedInAccount,
             ..FakeGh::new(&harness)
         };
-        std::fs::write(gh.state.join("started_by"), started_by).unwrap();
+        let run = serde_json::json!({
+            "actor": actor, "triggering_actor": again_by,
+            "repository": home(), "head_repository": head,
+        });
+        std::fs::write(gh.state.join("run"), run.to_string()).unwrap();
         std::fs::write(gh.state.join("log"), "the failing test\n").unwrap();
         let read = lane::github_read(&gh.gh(), &harness.root, lane::GithubRead::Job, 99);
         assert_eq!(
             read.is_ok_and(|log| log == "the failing test"),
             shown,
-            "{started_by}"
+            "{run}"
         );
         assert_eq!(gh.called("run view"), usize::from(shown));
         let lane = Lane::new(&harness, &gh);
@@ -3172,7 +3182,7 @@ fn an_unknown_signed_in_account_wakes_no_session_and_says_why() {
     ] {
         let harness = Harness::new();
         let gh = FakeGh {
-            words_from: WordsFrom::SignedInAccountAnd(&["june"]),
+            words_from: WordsFrom::SignedInAccountAnd(&["partner"]),
             ..FakeGh::new(&harness)
         };
         let lane = Lane::new(&harness, &gh);
@@ -3180,10 +3190,10 @@ fn an_unknown_signed_in_account_wakes_no_session_and_says_why() {
         harness.plan(SessionPlan::done("hello, world"));
         lane.work(Mode::UntilEmpty);
         std::fs::write(gh.state.join("viewer"), viewer).unwrap();
-        gh.written("PRR_1", &BY_STRANGER.replace("stranger", "june"));
+        gh.written("PRR_1", &BY_STRANGER.replace("stranger", "partner"));
         std::fs::write(
             gh.pr(1).join("reviews"),
-            serde_json::json!([{"id":"PRR_1","author":{"login":"june"},"body":"add notes","state":"CHANGES_REQUESTED","commit":{"oid":gh.head()}}]).to_string(),
+            serde_json::json!([{"id":"PRR_1","author":{"login":"partner"},"body":"add notes","state":"CHANGES_REQUESTED","commit":{"oid":gh.head()}}]).to_string(),
         )
         .unwrap();
         harness.clock.advance(EVERY);

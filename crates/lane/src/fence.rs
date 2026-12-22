@@ -6,7 +6,7 @@ use store::Store;
 use tracker::{Claim, Fence, FencePullRequest, Tracker};
 
 use crate::git::{AUTHOR, Git};
-use crate::pull_request::{is_ancestor, open_for};
+use crate::pull_request::{LISTED_FOR_A_BRANCH, is_ancestor, open_for};
 use crate::{Error, Gh, Repo};
 
 pub const YOUNG_CLAIM: SignedDuration = SignedDuration::from_mins(15);
@@ -381,12 +381,20 @@ impl Closing {
             self.number,
             self.url,
             age_in_words(now.duration_since(self.opened)),
-            if self.from_a_fork {
-                "a fork"
-            } else {
-                &self.head
-            }
+            self.shown_head()
         )
+    }
+
+    pub(crate) fn shown_head(&self) -> &str {
+        if self.from_a_fork {
+            "a fork"
+        } else {
+            &self.head
+        }
+    }
+
+    pub(crate) fn is_from(&self, branch: &str) -> bool {
+        !self.from_a_fork && self.head == branch
     }
 }
 
@@ -461,6 +469,7 @@ enum PullState {
 #[serde(rename_all = "camelCase")]
 struct ClosedListed {
     number: i64,
+    is_cross_repository: bool,
     created_at: String,
 }
 
@@ -471,7 +480,6 @@ struct ClosingViewed {
     url: String,
     state: String,
     head_ref_name: String,
-    #[serde(default)]
     is_cross_repository: bool,
     created_at: String,
 }
@@ -699,13 +707,18 @@ impl Site<'_> {
                 branch,
                 "--state",
                 "closed",
+                "--limit",
+                LISTED_FOR_A_BRANCH,
                 "--json",
-                "number,createdAt",
+                "number,createdAt,isCrossRepository",
             ],
         )?;
         let closed: Vec<ClosedListed> =
             serde_json::from_str(&shown).map_err(|error| gh_answer(&asked, &shown, error))?;
-        for listed in closed {
+        for listed in closed
+            .into_iter()
+            .filter(|listed| !listed.is_cross_repository)
+        {
             let opened = listed
                 .created_at
                 .parse::<Timestamp>()
@@ -955,7 +968,7 @@ impl Site<'_> {
         if let Some(closing) = looked
             .closing
             .iter()
-            .find(|closing| closing.head != fence.branch)
+            .find(|closing| !closing.is_from(&fence.branch))
         {
             return Ok(Held::Lost {
                 why: held_elsewhere(&key, closing, self.now),

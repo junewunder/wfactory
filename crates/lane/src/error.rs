@@ -244,7 +244,7 @@ pub enum Error {
     #[error("{key} is held back: {}", crate::words::NOT_THE_FACTORYS_WORDS)]
     IssueByOthers { key: String },
     #[error(
-        "the log of job {job} is left out: another account started its run, so its output may hold their words"
+        "the log of job {job} is left out: another account started its run or its code came from a fork, so its output may hold their words"
     )]
     LogLeftOut { job: String },
     #[error(

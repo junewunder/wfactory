@@ -589,13 +589,13 @@ impl Issues {
             looked
                 .closing
                 .iter()
-                .find(|closing| closing.head == branch)
+                .find(|closing| closing.is_from(&branch))
                 .map(|closing| closing.number)
         });
         let elsewhere = looked
             .closing
             .into_iter()
-            .find(|closing| existing.is_none() || closing.head != branch);
+            .find(|closing| existing.is_none() || !closing.is_from(&branch));
         if let Some(closing) = elsewhere {
             let why = held_elsewhere(key, &closing, take.now);
             let relook = take.passed_over_as_held_elsewhere(key, shared.as_ref());
@@ -604,7 +604,7 @@ impl Issues {
                 key,
                 pull_request = closing.number,
                 url = closing.url,
-                head = closing.head,
+                head = closing.shown_head(),
                 holder = take.holder,
                 relook = ?relook,
                 "issue.held_elsewhere"

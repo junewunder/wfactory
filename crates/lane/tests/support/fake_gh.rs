@@ -14,6 +14,26 @@ pub struct FakeGh {
     pub words_from: WordsFrom,
 }
 
+pub fn fork_opens_from(gh_state: &Path, branch: &str, body: &str, checks: &str) -> u64 {
+    let opened = gh_state.join("pr");
+    let number = std::fs::read_dir(&opened).unwrap().count() as u64 + 1;
+    let head = "f".repeat(40);
+    let at = opened.join(number.to_string());
+    std::fs::create_dir_all(&at).unwrap();
+    for (file, text) in [
+        ("branch", branch),
+        ("state", "OPEN"),
+        ("merge_commit", ""),
+        ("title", "from a fork"),
+        ("body", body),
+        ("fork", &head),
+        (&format!("checks.{head}"), checks),
+    ] {
+        std::fs::write(at.join(file), text).unwrap();
+    }
+    number
+}
+
 impl FakeGh {
     pub fn new(harness: &Harness) -> FakeGh {
         let state = harness.dir.path().join("gh");

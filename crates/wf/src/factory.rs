@@ -262,9 +262,8 @@ impl Factory {
                 continue;
             }
             asked.push((repo.clone(), queue.label, queue.kind));
-            match lane::Issues::new(&self.gh, &root, &repo)
-                .listed_within(&queue.search(), crate::status::LISTING_KEPT_FOR_STATUS)
-            {
+            let issues = lane::Issues::new(&self.gh, &root, &repo);
+            match queue.listed_to_show(&issues, crate::status::LISTING_KEPT_FOR_STATUS) {
                 Ok(listing) => seen.listed.push(crate::status::Listed {
                     repo,
                     label: queue.label.to_owned(),
@@ -1801,6 +1800,9 @@ impl Render for SettledLine {
         )
     }
 }
+
+#[cfg(test)]
+mod words_tests;
 
 #[cfg(test)]
 mod tests {

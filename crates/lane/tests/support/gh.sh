@@ -14,7 +14,7 @@ shift 2
 
 url() { echo "https://github.test/o/r/pull/$1"; }
 branch_of() { cat "$S/pr/$1/branch"; }
-head_of() { git --git-dir="$O" rev-parse --verify --quiet "refs/heads/$(branch_of "$1")" || true; }
+head_of() { if [ -s "$S/pr/$1/fork" ]; then cat "$S/pr/$1/fork"; return; fi; git --git-dir="$O" rev-parse --verify --quiet "refs/heads/$(branch_of "$1")" || true; }
 mergeable_of() {
     if [ -f "$S/pr/$1/mergeable" ]; then cat "$S/pr/$1/mergeable"; return; fi
     if [ -f "$S/pr/$1/undecided" ]; then rm "$S/pr/$1/undecided"; echo UNKNOWN; return; fi
@@ -100,8 +100,7 @@ case "$command" in
         exit 0
     fi
     out=""
-    for dir in "$S"/pr/*/; do
-        [ -d "$dir" ] || continue
+    for dir in $(ls -d "$S"/pr/*/ 2>/dev/null | sort -rV); do
         n=$(basename "$dir")
         if [ "$(cat "$dir/branch")" != "$branch" ]; then continue; fi
         state=$(cat "$dir/state")
@@ -109,7 +108,7 @@ case "$command" in
         if [ "${wanted:-open}" = open ] && [ "$state" != OPEN ]; then continue; fi
         if [ "$wanted" = closed ] && [ "$state" = OPEN ]; then continue; fi
         [ -n "$out" ] && out="$out,"
-        out="$out{\"number\":$n,\"url\":\"$(url "$n")\",\"isDraft\":$(draft_of "$n"),\"createdAt\":\"$(cat "$dir/created" 2>/dev/null || now_iso)\"}"
+        out="$out{\"number\":$n,\"url\":\"$(url "$n")\",\"isDraft\":$(draft_of "$n"),\"isCrossRepository\":$(fork_of "$n"),\"createdAt\":\"$(cat "$dir/created" 2>/dev/null || now_iso)\"}"
     done
     echo "[$out]"
     ;;
@@ -121,7 +120,7 @@ case "$command" in
     }
     for dir in "$S"/pr/*/; do
         [ -d "$dir" ] || continue
-        if [ "$(cat "$dir/branch")" = "$branch" ] && [ "$(cat "$dir/state")" = OPEN ]; then
+        if [ "$(cat "$dir/branch")" = "$branch" ] && [ "$(cat "$dir/state")" = OPEN ] && [ ! -f "$dir/fork" ]; then
             echo "a pull request for branch \"$branch\" already exists" >&2
             exit 1
         fi
@@ -308,7 +307,8 @@ case "$command" in
     echo 7
     ;;
 "api repos/{owner}/{repo}/actions/runs/"*)
-    if [ -f "$S/started_by" ]; then cat "$S/started_by"; else echo "[$(viewer),$(viewer)]"; fi
+    if [ -f "$S/run" ]; then cat "$S/run"; exit 0; fi
+    echo "{\"actor\":$(viewer),\"triggering_actor\":$(viewer),\"repository\":{\"full_name\":\"o/r\"},\"head_repository\":{\"full_name\":\"o/r\"}}"
     ;;
 "api rate_limit")
     echo '{}'
