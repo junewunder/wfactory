@@ -628,6 +628,43 @@ fn up_to_the_closing_paren(text: &str) -> Option<&str> {
     None
 }
 
+const SHORT_SEARCH_FLAGS_TAKING_A_NUMBER: [char; 7] = ['A', 'B', 'C', 'm', 'j', 'M', 'd'];
+const LONG_SEARCH_FLAGS_TAKING_A_NUMBER: [&str; 9] = [
+    "--after-context",
+    "--before-context",
+    "--context",
+    "--max-count",
+    "--threads",
+    "--max-columns",
+    "--max-depth",
+    "--maxdepth",
+    "--depth",
+];
+
+fn is_flag(word: &Word) -> bool {
+    !word.quoted && word.text.starts_with('-') && word.text.len() > 1
+}
+
+fn takes_the_next_number(flag: &Word) -> bool {
+    if !is_flag(flag) {
+        return false;
+    }
+    if flag.text.starts_with("--") {
+        return LONG_SEARCH_FLAGS_TAKING_A_NUMBER.contains(&flag.text.as_str());
+    }
+    flag.text
+        .ends_with(SHORT_SEARCH_FLAGS_TAKING_A_NUMBER.as_slice())
+}
+
+fn search_pattern(args: &[Word]) -> Option<&Word> {
+    let mut before: Option<&Word> = None;
+    args.iter().find(|word| {
+        let is_a_flag_value = is_number(&word.text) && before.is_some_and(takes_the_next_number);
+        before = Some(word);
+        !is_flag(word) && !is_a_flag_value
+    })
+}
+
 impl Simple {
     fn after_keywords(&self) -> &[Word] {
         let words = self.command_words();
@@ -646,9 +683,8 @@ impl Simple {
         if matches!(program.as_str(), "echo" | "printf") {
             return Vec::new();
         }
-        let (flags, mut operands): (Vec<&Word>, Vec<&Word>) = args
-            .iter()
-            .partition(|word| !word.quoted && word.text.starts_with('-') && word.text.len() > 1);
+        let (flags, mut operands): (Vec<&Word>, Vec<&Word>) =
+            args.iter().partition(|word| is_flag(word));
         let takes_a_pattern = matches!(
             program.as_str(),
             "grep" | "egrep" | "fgrep" | "zgrep" | "rg" | "ag"
@@ -662,9 +698,9 @@ impl Simple {
         });
         if takes_a_pattern
             && !pattern_in_a_flag
-            && let Some(pattern) = operands.iter().position(|word| !is_number(&word.text))
+            && let Some(pattern) = search_pattern(args)
         {
-            operands.remove(pattern);
+            operands.retain(|word| !std::ptr::eq(*word, pattern));
         }
         flags
             .iter()
@@ -686,11 +722,14 @@ impl Simple {
     }
 
     pub fn shell_variables_set(&self) -> Vec<(String, String)> {
-        if !self.command_words().is_empty() {
-            return Vec::new();
-        }
-        self.words
+        let assigned = match self.after_keywords().split_first() {
+            None => self.words.as_slice(),
+            Some((program, args)) if program.text == "export" => args,
+            Some(_) => return Vec::new(),
+        };
+        assigned
             .iter()
+            .filter(|word| is_assignment(word))
             .filter_map(|word| word.text.split_once('='))
             .map(|(name, value)| (name.to_owned(), value.to_owned()))
             .collect()
@@ -1123,6 +1162,11 @@ mod tests {
         assert_eq!(named("ls -t out"), ["out"]);
         assert_eq!(named("tool --in=out x"), ["out", "x"]);
         assert_eq!(named("grep -rn -A 3 FAILED out"), ["3", "out"]);
+        assert_eq!(named("grep -rn 463 out"), ["out"]);
+        assert_eq!(named("grep -rl \"65\" out"), ["out"]);
+        assert_eq!(named("grep -rnA 3 463 out"), ["3", "out"]);
+        assert_eq!(named("grep -rn -A3 463 out"), ["out"]);
+        assert_eq!(named("rg --max-depth 1 101 out"), ["1", "out"]);
         assert_eq!(named("grep -rne FAILED out"), ["FAILED", "out"]);
         assert_eq!(named("rg out"), Vec::<String>::new());
         assert_eq!(named("echo out"), Vec::<String>::new());
