@@ -3,8 +3,8 @@
 mod support;
 
 use jiff::SignedDuration;
-use lane::{Cx, Said, SessionRef, Submitted};
-use os::{How, Observed};
+use lane::{Clock, Cx, Said, SessionRef, Submitted};
+use os::{AnotherLooksFirst, How, Observed};
 use support::{Harness, SessionPlan, ask, ended, exited, starts_of};
 
 fn said(plan: SessionPlan) -> (Said, Harness) {
@@ -277,6 +277,61 @@ fn a_session_that_submitted_and_keeps_running_is_stopped_after_the_grace_and_say
         at,
         (support::start() + SignedDuration::from_mins(1)).as_millisecond()
     );
+}
+
+#[test]
+fn a_submitted_session_another_process_saw_end_or_stopped_just_before_its_lane_stops_it_is_done() {
+    for (other_stops_it, ends_as) in [(false, "exited"), (true, "stopped")] {
+        let harness = Harness::new();
+        let claim = harness.claim("fix the greeting");
+        harness.plan(SessionPlan {
+            then: vec![Observed::Running {
+                pid: 4,
+                memory_in_use: None,
+            }],
+            ..SessionPlan::done("hello, world")
+        });
+        harness.os.on_stop(|_| Some(Observed::Absent));
+        let grace = SignedDuration::from_secs(60);
+        let grace_ends = support::start() + grace;
+        let mut other_store = harness.store();
+        let os = AnotherLooksFirst::after(&harness.os, |os| {
+            let mut jobs = jobs::Jobs::new(&mut other_store, os);
+            let session = jobs.list(None).unwrap().remove(0);
+            assert_eq!(session.state, machines::job::State::Running);
+            if other_stops_it {
+                jobs.stop(session.id, "another lane", "", grace_ends)
+                    .unwrap();
+            } else {
+                os.set(&session.name, exited(0));
+                jobs.observe(session.id, grace_ends).unwrap();
+            }
+        })
+        .once(|_| harness.clock.now() >= grace_ends);
+        let mut store = harness.store();
+        let mut setup = lane::Setup {
+            os: &os,
+            ..harness.setup(&mut store, &harness.worker)
+        };
+        setup.settings.poll = SignedDuration::from_secs(20);
+        setup.settings.submit_grace = grace;
+        let mut cx = Cx::new(&mut setup, &claim);
+        let workspace = cx.workspace().unwrap();
+        let mut asked = ask("fix it");
+        asked.time_limit = SignedDuration::from_mins(30);
+        let said = cx.session(&workspace, &asked).unwrap();
+        assert!(os.has_acted());
+        assert!(
+            matches!(&said, Said::Done { report, .. } if report == "wrote hello, world"),
+            "{said:?}"
+        );
+        assert_eq!(harness.os.stops().len(), usize::from(other_stops_it));
+        let state: String = harness
+            .sql()
+            .query_row("SELECT state FROM job", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(state, ends_as);
+    }
 }
 
 #[test]
