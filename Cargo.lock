@@ -767,6 +767,7 @@ dependencies = [
  "anyhow",
  "clap",
  "os",
+ "ra-ap-rustc_lexer",
  "rustix",
  "signal-hook",
  "tempfile",
