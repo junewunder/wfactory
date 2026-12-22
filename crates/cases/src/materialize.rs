@@ -26,7 +26,7 @@ pub struct Materialized {
 pub(crate) fn command() -> Command {
     Command::new("materialize")
         .about("Write a case under the state directory: the files its worker was given, what its session was offered and a repository at its base revision")
-        .long_about("Write the case cases/<id>.toml names to cases/<id>/ under the state directory: assignment/ holds each file the attempt gathered, as the journal has it, given.json says what its first session was given, and repo/ is a git repository of its own at the base revision, without the landed one. In given.json a field the journal does not hold is unknown, with the reason. It refuses, writing nothing, when the journal or git cannot give exactly that.\n\nThe file has title, unit (the unit's key), goal (the key of the issue's parent, or the unit's own key when the issue has none), attempt, base and landed (full commit ids), split (development or held-out) and, for case check, a table sealed_check. Cases of one goal share a split.")
+        .long_about("Write the case cases/<id>.toml names to cases/<id>/ under the state directory: assignment/ holds each file the attempt gathered, as the journal has it, given.json says what its first session was given, and repo/ is a git repository of its own at the base revision, without the landed one. In given.json a field the journal does not hold is unknown, with the reason. It refuses, writing nothing, when the journal or git cannot give exactly that.\n\nThe file has title, unit (the unit's key), goal (the key of the issue's parent, or the unit's own key when the issue has none), attempt, base and landed (full commit ids), split (development or held-out) and, for case check, a table sealed_check, which case seal can write from the landed tests. Cases of one goal share a split.")
         .arg(id())
         .arg(Use::arg())
 }
@@ -59,6 +59,17 @@ pub fn materialize(
     id: &str,
     purpose: Use,
 ) -> anyhow::Result<Materialized> {
+    let at = state_dir.join(CASES_DIR).join(id);
+    materialize_at(root, state_dir, &at, id, purpose)
+}
+
+pub fn materialize_at(
+    root: &Path,
+    state_dir: &Path,
+    at: &Path,
+    id: &str,
+    purpose: Use,
+) -> anyhow::Result<Materialized> {
     let manifest = Manifest::open(root, id, purpose)?;
     let span = tracing::info_span!(
         "case",
@@ -67,7 +78,7 @@ pub fn materialize(
         attempt = manifest.attempt
     );
     let _entered = span.enter();
-    let made = write_whole(root, state_dir, id, &manifest)
+    let made = write_whole(root, state_dir, at, &manifest)
         .with_context(|| format!("cannot materialize {} ({id})", manifest.title))?;
     tracing::info!(
         name: "case.materialized",
@@ -83,12 +94,13 @@ pub fn materialize(
 fn write_whole(
     root: &Path,
     state_dir: &Path,
-    id: &str,
+    at: &Path,
     manifest: &Manifest,
 ) -> anyhow::Result<Materialized> {
     manifest.refuse_short_revisions()?;
-    let cases = state_dir.join(CASES_DIR);
-    let at = cases.join(id);
+    let parent = at
+        .parent()
+        .with_context(|| format!("{} is no place for a case", at.display()))?;
     ensure!(
         at.symlink_metadata().is_err(),
         "{} already exists: remove it to materialize the case again",
@@ -107,7 +119,7 @@ fn write_whole(
         .prefix(".case-")
         .tempdir_in(state_dir)
         .with_context(|| format!("cannot write in {}", state_dir.display()))?;
-    let whole = scratch.path().join(id);
+    let whole = scratch.path().join("case");
     let given = whole.join(ASSIGNMENT_DIR);
     std::fs::create_dir_all(&given)
         .with_context(|| format!("cannot create {}", given.display()))?;
@@ -124,11 +136,11 @@ fn write_whole(
         "its landed revision {} is in the history of its base, so a repository at the base gives the answer away: correct the revisions in its file",
         manifest.landed
     );
-    std::fs::create_dir_all(&cases)
-        .with_context(|| format!("cannot create {}", cases.display()))?;
-    std::fs::rename(&whole, &at).with_context(|| format!("cannot move it to {}", at.display()))?;
+    std::fs::create_dir_all(parent)
+        .with_context(|| format!("cannot create {}", parent.display()))?;
+    std::fs::rename(&whole, at).with_context(|| format!("cannot move it to {}", at.display()))?;
     Ok(Materialized {
-        at,
+        at: at.to_path_buf(),
         title: manifest.title.clone(),
         split: manifest.split.name(),
         files: assignment.files.into_keys().collect(),

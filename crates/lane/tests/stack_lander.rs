@@ -7,12 +7,16 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use lane::{Gated, Repo, STACK_LANDER_STATUS, StackLander, StackRound, ToGate, WordsFrom};
+use lane::{
+    Gated, Repo, ResolveFn, Resolver, STACK_LANDER_STATUS, StackLander, StackRound, ToGate,
+    WordsFrom,
+};
 use support::Harness;
 use support::fake_gh::FakeGh;
 
 const GATE: &str = "gate/passes";
 const BAD: &str = "bad.txt";
+const LIST: &str = "list.txt";
 const GATE_SAYS: &str = "assertion failed: the files do not fit together";
 
 struct Stacks {
@@ -73,6 +77,26 @@ impl Stacks {
         let (number, head) = self.opens(&format!("wf/{file}"), file, content);
         self.gh.status(&head, GATE, "success");
         number
+    }
+
+    fn starts_a_list(&self) {
+        support::push_elsewhere(&self.harness.origin, LIST, "first\n");
+        support::git(&self.writer, &["fetch", "-q", "origin"]);
+    }
+
+    fn finishes_adding(&self, line: &str) -> (u64, String) {
+        let (number, head) = self.opens(&format!("wf/{line}"), LIST, &format!("first\n{line}\n"));
+        self.gh.status(&head, GATE, "success");
+        (number, head)
+    }
+
+    fn lander_with(&self, resolve: ResolveFn) -> StackLander {
+        self.lander()
+            .resolve_with(vec![Resolver::new("list", [LIST], resolve).unwrap()])
+    }
+
+    fn landed_file(&self, file: &str) -> String {
+        support::git(&self.harness.origin, &["show", &format!("main:{file}")])
     }
 
     fn finishes_eight(&self, bad: Option<u64>) {
@@ -373,6 +397,114 @@ fn one_that_conflicts_with_those_under_it_is_left_out_and_the_rest_land() {
     assert_eq!(round.conflicts[&2], ["same.txt"]);
     assert!(round.sent_back.is_empty());
     stacks.assert_left(second);
+}
+
+fn puts_the_base_branchs_line_first(tree: &Path, files: &[String]) -> Result<(), String> {
+    for file in files {
+        let lines_of = |stage: u8| support::git(tree, &["show", &format!(":{stage}:{file}")]);
+        let [ancestor, pull_request, base] = [1, 2, 3].map(lines_of);
+        let added = pull_request.strip_prefix(&ancestor).unwrap().trim();
+        std::fs::write(tree.join(file), format!("{base}\n{added}\n")).unwrap();
+        support::git(tree, &["add", "--", file]);
+    }
+    Ok(())
+}
+
+fn stages_the_markers(tree: &Path, files: &[String]) -> Result<(), String> {
+    for file in files {
+        support::git(tree, &["add", "--", file]);
+    }
+    Ok(())
+}
+
+fn aborts_the_merge(tree: &Path, _: &[String]) -> Result<(), String> {
+    support::git(tree, &["merge", "--abort"]);
+    Ok(())
+}
+
+fn gives_up(tree: &Path, files: &[String]) -> Result<(), String> {
+    stages_the_markers(tree, files)?;
+    Err(String::from("cannot settle it"))
+}
+
+#[test]
+fn two_that_each_add_a_line_to_one_list_land_in_one_stack_with_the_base_branchs_line_first() {
+    let stacks = Stacks::new();
+    stacks.starts_a_list();
+    let base = stacks.tip();
+    let added = ["zebra", "apple"].map(|line| stacks.finishes_adding(line));
+    let mut lander = stacks.lander_with(puts_the_base_branchs_line_first);
+    let round = stacks.round_of(&mut lander);
+    assert_eq!(round.landed.len(), 1, "{round:?}");
+    assert_eq!(round.landed[0].pull_requests, [1, 2]);
+    assert!(round.conflicts.is_empty(), "{round:?}");
+    assert_eq!(*stacks.gated.borrow(), [stacks.tip()]);
+    assert_eq!(stacks.landed_file(LIST), "first\nzebra\napple");
+    for (number, head) in &added {
+        stacks.assert_merged(*number);
+        assert_eq!(
+            &stacks.gh.head_of(*number),
+            head,
+            "the lander pushes to no pull request's branch"
+        );
+    }
+    let of_main = |commit: &str| support::git(&stacks.harness.origin, &["rev-parse", commit]);
+    assert_eq!(of_main("main^2"), added[1].1);
+    assert_eq!(of_main("main^1^2"), added[0].1);
+    assert_eq!(of_main("main^1^1"), base);
+}
+
+#[test]
+fn one_whose_conflict_no_resolver_settles_whole_is_left_out_and_the_rest_land() {
+    for resolve in [stages_the_markers, aborts_the_merge, gives_up] {
+        let stacks = Stacks::new();
+        stacks.starts_a_list();
+        stacks.finishes_adding("zebra");
+        stacks.finishes_adding("apple");
+        stacks.finishes("third.txt");
+        let round = stacks.round_of(&mut stacks.lander_with(resolve));
+        assert_eq!(round.landed[0].pull_requests, [1, 3], "{round:?}");
+        assert_eq!(round.conflicts[&2], [LIST]);
+        assert_eq!(stacks.landed_file(LIST), "first\nzebra");
+        assert_eq!(stacks.gates(), 1);
+        stacks.assert_left(2);
+    }
+}
+
+#[test]
+fn one_with_a_conflicted_file_no_resolver_names_is_left_out_and_the_rest_land() {
+    let stacks = Stacks::new();
+    stacks.starts_a_list();
+    for (branch, line) in [("wf/one", "zebra"), ("wf/two", "apple")] {
+        stacks.pushes(branch, "origin/main", "same.txt", line);
+        let head = stacks.pushes(branch, branch, LIST, &format!("first\n{line}\n"));
+        stacks.gh.run(&[
+            "pr", "create", "--base", "main", "--head", branch, "--title", line, "--body", "",
+        ]);
+        stacks.gh.status(&head, GATE, "success");
+    }
+    stacks.finishes("third.txt");
+    let round = stacks.round_of(&mut stacks.lander_with(puts_the_base_branchs_line_first));
+    assert_eq!(round.landed[0].pull_requests, [1, 3], "{round:?}");
+    assert_eq!(round.conflicts[&2], [LIST, "same.txt"]);
+    assert_eq!(stacks.landed_file(LIST), "first\nzebra");
+    stacks.assert_left(2);
+}
+
+#[test]
+fn one_settled_onto_what_an_earlier_stack_of_the_round_landed_lands_though_github_says_it_conflicts()
+ {
+    let stacks = Stacks::new();
+    stacks.starts_a_list();
+    stacks.finishes_adding("zebra");
+    stacks.finishes(BAD);
+    stacks.finishes_adding("apple");
+    let round = stacks.round_of(&mut stacks.lander_with(puts_the_base_branchs_line_first));
+    assert!(!round.started_over, "{round:?}");
+    assert_eq!(round.sent_back, [2], "{round:?}");
+    stacks.assert_merged(1);
+    stacks.assert_merged(3);
+    assert_eq!(stacks.landed_file(LIST), "first\nzebra\napple");
 }
 
 #[test]

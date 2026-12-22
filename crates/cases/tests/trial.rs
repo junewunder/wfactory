@@ -39,7 +39,7 @@ fn git(repo: &Path, args: &[&str]) -> String {
 
 fn shown(state: UnitState, note: &str, waiting: Option<&Waiting>) -> Value {
     let mut shown = json!({
-        "unit": {"state": state.to_string()},
+        "unit": {"state": state.to_string(), "attempt": 1},
         "transitions": [{"note": note}],
     });
     if let Some(waiting) = waiting {
@@ -91,6 +91,7 @@ fn trial_shown_after_each_lane(shows: impl FnOnce(&str) -> Vec<Value>) -> (Trial
         repository: &repository,
         base: &base,
         assignment: &at("frozen.json"),
+        arm: None,
         world: &at("world"),
         caller_env: BTreeMap::from([("PATH".into(), std::env::var_os("PATH").unwrap())]),
     }
@@ -129,4 +130,28 @@ fn a_unit_waiting_on_the_owners_answer_is_how_the_trial_ended() {
     assert_eq!(ended.state, UnitState::Waiting, "{ended:?}");
     assert_eq!(ended.handed_in, None);
     assert_eq!(lanes, 1);
+}
+
+#[test]
+fn a_unit_handed_back_ends_the_trial_and_is_not_attempted_again() {
+    let why = "the session ended without submitting";
+    let (ended, lanes) = trial_shown_after_each_lane(|_| vec![shown(UnitState::Queued, why, None)]);
+    assert_eq!(ended.state, UnitState::Queued, "{ended:?}");
+    assert_eq!(ended.note, why);
+    assert_eq!(ended.handed_in, None);
+    assert_eq!(lanes, 1);
+}
+
+#[test]
+fn a_unit_no_lane_has_taken_yet_is_offered_again() {
+    let (ended, lanes) = trial_shown_after_each_lane(|_| {
+        let mut untaken = shown(UnitState::Queued, "", None);
+        untaken["unit"]["attempt"] = json!(0);
+        vec![
+            untaken,
+            shown(UnitState::Stuck, "can't: nobody to greet", None),
+        ]
+    });
+    assert_eq!(ended.state, UnitState::Stuck, "{ended:?}");
+    assert_eq!(lanes, 2);
 }
