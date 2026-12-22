@@ -11,7 +11,7 @@ use std::time::Duration;
 use jiff::SignedDuration;
 use lane::{
     BaseMoved, Between, Clock, Cx, FIX_HEADING, Gh, MergeMethod, Merges, Mode, OWNER_PR_PROBE,
-    Outcome, PR_PROBE, Programs, PullRequest, Resolver, Settled, Stop,
+    Outcome, PR_PROBE, Programs, PullRequest, Resolver, ReviewAsk, Settled, Stop, Submitted,
 };
 use machines::unit::State;
 use store::Store;
@@ -151,6 +151,7 @@ fn pull_request(merges: Merges) -> PullRequest {
         merges,
         method: MergeMethod::Squash,
         fix: ask("Fix what the pull request needs."),
+        review: None,
         gate: greeting_checks(),
         rounds: 3,
         base_moved: BaseMoved::MergesAsChecked,
@@ -413,6 +414,7 @@ impl<'h> Lane<'h> {
             &Programs::new()
                 .with("owner", self.owner_program)
                 .with("factory", factory_merges)
+                .with("factory-reviews", factory_reviews_fixes)
                 .with("factory-gated", factory_merges_gated_for_breaks)
                 .with("factory-rechecks", factory_rechecks_a_moved_base)
                 .with("factory-resolves", factory_resolves)
@@ -2583,6 +2585,376 @@ fn a_base_that_keeps_moving_under_a_green_pull_request_stops_the_unit_saying_so(
     assert_eq!(merges_called(&gh), Vec::<String>::new());
     assert_eq!(starts_of(&harness, "claude").len(), 1);
     assert_eq!(unit(&harness, id).state, State::Stuck);
+}
+
+const REFUSAL: &str = "notes.txt drops the reason the greeting changed";
+
+fn factory_lands_with(
+    cx: &mut Cx<'_>,
+    unit: &Unit,
+    review: Option<ReviewAsk>,
+) -> Result<Outcome, Stop> {
+    match fix_and_gate(cx, unit)? {
+        Ok((workspace, checked)) => cx.land_by_pull_request(
+            &workspace,
+            checked,
+            &PullRequest {
+                review,
+                base_moved: BaseMoved::Rechecks { times: RECHECKS },
+                ..pull_request(Merges::Factory)
+            },
+        ),
+        Err(outcome) => Ok(outcome),
+    }
+}
+
+fn factory_reviews_fixes(cx: &mut Cx<'_>, unit: &Unit) -> Result<Outcome, Stop> {
+    let review = ReviewAsk {
+        prompt: String::from("Review the fix against its unit."),
+        read_first: Vec::new(),
+        time_limit: SignedDuration::from_mins(10),
+        worker: None,
+    };
+    factory_lands_with(cx, unit, Some(review))
+}
+
+fn factory_reviews_no_fix(cx: &mut Cx<'_>, unit: &Unit) -> Result<Outcome, Stop> {
+    factory_lands_with(cx, unit, None)
+}
+
+fn records_pushed_heads(harness: &Harness, gh: &FakeGh) -> PathBuf {
+    let pushed = gh.state.join("pushed-heads");
+    std::fs::write(&pushed, "").unwrap();
+    let hooks = harness.origin.join("hooks");
+    std::fs::create_dir_all(&hooks).unwrap();
+    os::write_program(
+        hooks.join("update"),
+        format!(
+            "#!/bin/sh\n[ \"$1\" = 'refs/heads/{}' ] && echo \"$3\" >> '{}'\nexit 0\n",
+            gh.branch,
+            pushed.display()
+        ),
+    )
+    .unwrap();
+    pushed
+}
+
+fn heads_in(pushed: &Path) -> Vec<String> {
+    std::fs::read_to_string(pushed)
+        .unwrap()
+        .lines()
+        .map(str::to_owned)
+        .collect()
+}
+
+fn reviewed_commits(harness: &Harness) -> Vec<String> {
+    harness
+        .sql()
+        .prepare("SELECT input FROM effect WHERE kind = 'review' ORDER BY id")
+        .unwrap()
+        .query_map([], |row| row.get::<_, String>(0))
+        .unwrap()
+        .map(|input| serde_json::from_str::<serde_json::Value>(&input.unwrap()).unwrap())
+        .map(|input| input["commit"].as_str().unwrap().to_owned())
+        .collect()
+}
+
+fn steps(harness: &Harness) -> Vec<String> {
+    harness
+        .sql()
+        .prepare("SELECT kind FROM effect ORDER BY id")
+        .unwrap()
+        .query_map([], |row| row.get(0))
+        .unwrap()
+        .map(Result::unwrap)
+        .collect()
+}
+
+fn opened_with_failing_checks(harness: &Harness, gh: &FakeGh, lane: &Lane<'_>) -> String {
+    harness.plan(SessionPlan::done("hello, world"));
+    let settled = lane.work(Mode::Once);
+    assert!(
+        matches!(settled[0].ended, Err(Stop::Suspended { .. })),
+        "{settled:?}"
+    );
+    gh.checks_on_head(1, FAILED_TEST);
+    std::fs::write(gh.state.join("checks"), PASSED_TEST).unwrap();
+    harness.clock.advance(EVERY);
+    gh.head()
+}
+
+#[test]
+fn a_fix_the_reviewer_refuses_is_never_pushed_and_the_next_session_gets_the_reviewers_words() {
+    let harness = Harness::new();
+    let gh = FakeGh::new(&harness);
+    let lane = Lane::new(&harness, &gh);
+    let pushed = records_pushed_heads(&harness, &gh);
+    let id = add(&harness, "factory-reviews");
+    let opened = opened_with_failing_checks(&harness, &gh, &lane);
+    harness.plan(SessionPlan::writes("notes.txt", "refused"));
+    harness.plan(SessionPlan::says(Submitted::Fix, REFUSAL));
+    harness.plan(SessionPlan::writes("notes.txt", "corrected"));
+    harness.plan(SessionPlan::says(Submitted::Pass, "the reason is there"));
+    let settled = lane.work(Mode::UntilEmpty);
+    landed_alone(&harness, &gh, id, &settled);
+    let reviewed = reviewed_commits(&harness);
+    let [refused, passed] = &reviewed[..] else {
+        panic!("{reviewed:?}");
+    };
+    assert_ne!(refused, passed);
+    assert_eq!(
+        heads_in(&pushed),
+        [opened, passed.clone()],
+        "review a fix before pushing it: the refused commit is {refused}"
+    );
+    assert_eq!(
+        merges_called(&gh),
+        vec![format!("pr merge 1 --squash --match-head-commit {passed}")]
+    );
+    let sessions = starts_of(&harness, "claude");
+    assert_eq!(sessions.len(), 5);
+    let next = prompt_of(&sessions[3]);
+    assert!(next.contains(lane::REFUSED_FIX_FINDINGS), "{next}");
+    assert!(next.contains(REFUSAL), "{next}");
+    assert_eq!(support::remote_file(&harness, "notes.txt"), "corrected");
+}
+
+#[test]
+fn a_refused_conflict_resolution_is_corrected_in_the_tree_that_holds_the_merge() {
+    let harness = Harness::new();
+    let gh = FakeGh::new(&harness);
+    let lane = Lane::new(&harness, &gh);
+    let pushed = records_pushed_heads(&harness, &gh);
+    let id = add(&harness, "factory-reviews");
+    std::fs::write(gh.state.join("checks"), PASSED_TEST).unwrap();
+    harness.plan(SessionPlan::done("hello, world"));
+    lane.work(Mode::Once);
+    let opened = gh.head();
+    support::push_elsewhere(&harness.origin, GREETING, "hi");
+    harness.plan(SessionPlan::done("hello, world"));
+    harness.plan(SessionPlan::says(Submitted::Fix, REFUSAL));
+    harness.plan(SessionPlan::writes("notes.txt", "the reason"));
+    harness.plan(SessionPlan::says(Submitted::Pass, "both sides are kept"));
+    harness.clock.advance(EVERY);
+    let settled = lane.work(Mode::UntilEmpty);
+    landed_alone(&harness, &gh, id, &settled);
+    let reviewed = reviewed_commits(&harness);
+    assert_eq!(reviewed.len(), 2);
+    assert_eq!(heads_in(&pushed), [opened, reviewed[1].clone()]);
+    assert_eq!(effects(&harness, "pull_request_sync"), 1);
+    assert_eq!(support::remote_file(&harness, GREETING), "hello, world");
+    assert_eq!(support::remote_file(&harness, "notes.txt"), "the reason");
+}
+
+#[test]
+fn a_correction_that_fails_the_gate_goes_back_with_the_reviewers_words_still_there() {
+    let harness = Harness::new();
+    let gh = FakeGh::new(&harness);
+    let lane = Lane::new(&harness, &gh);
+    let pushed = records_pushed_heads(&harness, &gh);
+    let id = add(&harness, "factory-reviews");
+    let opened = opened_with_failing_checks(&harness, &gh, &lane);
+    harness.plan(SessionPlan::writes("notes.txt", "refused"));
+    harness.plan(SessionPlan::says(Submitted::Fix, REFUSAL));
+    harness.plan(SessionPlan::done("not the greeting"));
+    harness.plan(SessionPlan {
+        writes: vec![(String::from("notes.txt"), String::from("corrected"))],
+        ..SessionPlan::done("hello, world")
+    });
+    harness.plan(SessionPlan::says(Submitted::Pass, "the reason is there"));
+    let settled = lane.work(Mode::UntilEmpty);
+    landed_alone(&harness, &gh, id, &settled);
+    let reviewed = reviewed_commits(&harness);
+    assert_eq!(reviewed.len(), 2, "a fix the gate fails is not reviewed");
+    assert_eq!(heads_in(&pushed), [opened, reviewed[1].clone()]);
+    let last_fix = prompt_of(&starts_of(&harness, "claude")[4]);
+    assert!(
+        last_fix.contains("The fix fails the check greeting"),
+        "{last_fix}"
+    );
+    assert!(last_fix.contains(REFUSAL), "{last_fix}");
+}
+
+#[test]
+fn each_refused_fix_uses_a_round_and_the_last_refusal_is_told_to_the_owner() {
+    let harness = Harness::new();
+    let gh = FakeGh::new(&harness);
+    let lane = Lane::new(&harness, &gh);
+    let id = add(&harness, "factory-reviews");
+    let opened = opened_with_failing_checks(&harness, &gh, &lane);
+    for round in 1..=3 {
+        harness.plan(SessionPlan::writes("notes.txt", &format!("fix {round}")));
+        harness.plan(SessionPlan::says(Submitted::Fix, REFUSAL));
+    }
+    let settled = lane.work(Mode::UntilEmpty);
+    let Ok(Outcome::Cant { why }) = &settled.last().unwrap().ended else {
+        panic!("{settled:?}");
+    };
+    assert!(why.contains("still needs fixing after 3 rounds"), "{why}");
+    assert!(why.contains(REFUSAL), "{why}");
+    assert_eq!(gh.head(), opened);
+    assert_eq!(unit(&harness, id).state, State::Stuck);
+}
+
+#[test]
+fn a_correction_that_changes_nothing_ends_the_unit_with_the_refusal_and_no_second_review() {
+    let harness = Harness::new();
+    let gh = FakeGh::new(&harness);
+    let lane = Lane::new(&harness, &gh);
+    add(&harness, "factory-reviews");
+    let opened = opened_with_failing_checks(&harness, &gh, &lane);
+    harness.plan(SessionPlan::writes("notes.txt", "refused"));
+    harness.plan(SessionPlan::says(Submitted::Fix, REFUSAL));
+    harness.plan(SessionPlan::says(Submitted::Done, "it was right"));
+    let settled = lane.work(Mode::UntilEmpty);
+    let Ok(Outcome::Cant { why }) = &settled.last().unwrap().ended else {
+        panic!("{settled:?}");
+    };
+    assert!(why.contains("changed nothing"), "{why}");
+    assert!(why.contains(REFUSAL), "{why}");
+    assert_eq!(reviewed_commits(&harness).len(), 1);
+    assert_eq!(gh.head(), opened);
+}
+
+#[test]
+fn a_review_of_a_fix_that_gives_no_verdict_hands_the_unit_back_with_nothing_pushed() {
+    let harness = Harness::new();
+    let gh = FakeGh::new(&harness);
+    let lane = Lane::new(&harness, &gh);
+    add(&harness, "factory-reviews");
+    let opened = opened_with_failing_checks(&harness, &gh, &lane);
+    harness.plan(SessionPlan::writes("notes.txt", "fixed"));
+    harness.plan(SessionPlan::ends(vec![support::exited(0)]));
+    lane.ask_github();
+    let settled = lane.work(Mode::Once);
+    let Ok(Outcome::HandedBack { why }) = &settled[0].ended else {
+        panic!("{settled:?}");
+    };
+    assert!(why.contains("gave no verdict"), "{why}");
+    assert_eq!(gh.head(), opened);
+}
+
+#[test]
+fn a_base_merge_without_a_conflict_starts_no_review() {
+    let harness = Harness::new();
+    let gh = FakeGh::new(&harness);
+    let lane = Lane::new(&harness, &gh);
+    let id = add(&harness, "factory-reviews");
+    std::fs::write(gh.state.join("checks"), PASSED_TEST).unwrap();
+    harness.plan(SessionPlan::done("hello, world"));
+    lane.work(Mode::Once);
+    let opened = gh.head();
+    support::push_elsewhere(&harness.origin, "other.txt", "from main");
+    harness.clock.advance(EVERY);
+    let settled = lane.work(Mode::UntilEmpty);
+    landed_alone(&harness, &gh, id, &settled);
+    assert_ne!(gh.head(), opened, "the base was merged in");
+    assert_eq!(effects(&harness, "review"), 0);
+    assert_eq!(starts_of(&harness, "claude").len(), 1);
+}
+
+#[test]
+fn a_fix_pushed_before_fixes_were_reviewed_replays_and_lands_in_the_same_attempt() {
+    let harness = Harness::new();
+    let gh = FakeGh::new(&harness);
+    let before = Lane {
+        owner_program: factory_reviews_no_fix,
+        ..Lane::new(&harness, &gh)
+    };
+    let id = add(&harness, "owner");
+    harness.plan(SessionPlan::done("hello, world"));
+    before.work(Mode::Once);
+    let opened = gh.head();
+    gh.checks_on_head(1, FAILED_TEST);
+    harness.clock.advance(EVERY);
+    harness.plan(SessionPlan::writes("notes.txt", "fixed"));
+    before.ask_github();
+    let settled = before.work(Mode::Once);
+    assert!(
+        matches!(settled[0].ended, Err(Stop::Suspended { .. })),
+        "{settled:?}"
+    );
+    assert_ne!(gh.head(), opened);
+    let journaled = steps(&harness);
+    let sync = journaled
+        .iter()
+        .position(|step| step == "pull_request_sync")
+        .unwrap();
+    assert_eq!(
+        journaled[sync..sync + 5],
+        [
+            "pull_request_sync",
+            "pull_request_findings",
+            "session",
+            "check",
+            "pull_request_push"
+        ],
+        "a landing with no review named journals what it did before reviews could be named"
+    );
+    gh.checks_on_head(1, PASSED_TEST);
+    harness.clock.advance(EVERY);
+    let after = Lane {
+        build: support::next_build(),
+        owner_program: factory_reviews_fixes,
+        ..Lane::new(&harness, &gh)
+    };
+    let settled = after.work(Mode::UntilEmpty);
+    landed_alone(&harness, &gh, id, &settled);
+    assert_eq!(unit(&harness, id).attempt, 1);
+    assert_eq!(effects(&harness, "review"), 0);
+}
+
+#[test]
+fn killed_between_any_two_steps_a_refused_fix_is_corrected_reviewed_and_pushed_once() {
+    quiet_crashes();
+    let mut at = 0;
+    loop {
+        let harness = Harness::new();
+        let gh = FakeGh::new(&harness);
+        let lane = Lane::new(&harness, &gh);
+        let pushed = records_pushed_heads(&harness, &gh);
+        let id = add(&harness, "factory-reviews");
+        let opened = opened_with_failing_checks(&harness, &gh, &lane);
+        harness.plan(SessionPlan::writes("notes.txt", "refused"));
+        harness.plan(SessionPlan::says(Submitted::Fix, REFUSAL));
+        harness.plan(SessionPlan::writes("notes.txt", "corrected"));
+        harness.plan(SessionPlan::says(Submitted::Pass, "the reason is there"));
+        let clock = PanicAt {
+            inner: harness.clock.clone(),
+            calls: AtomicU32::new(0),
+            at: Some(at),
+        };
+        let crashed = catch_unwind(AssertUnwindSafe(|| {
+            lane.work_with(Mode::UntilEmpty, &clock, &|_| Between::NothingDue)
+        }))
+        .is_err();
+        if crashed {
+            lane.work(Mode::UntilEmpty);
+        }
+        let unit = unit(&harness, id);
+        assert_eq!(
+            (unit.state, unit.attempt),
+            (State::Done, 1),
+            "killed at clock call {at}"
+        );
+        let reviewed = reviewed_commits(&harness);
+        assert_eq!(reviewed.len(), 2, "killed at clock call {at}");
+        assert_eq!(
+            heads_in(&pushed),
+            [opened, reviewed[1].clone()],
+            "killed at clock call {at}"
+        );
+        assert_eq!(
+            starts_of(&harness, "claude").len(),
+            5,
+            "killed at clock call {at}"
+        );
+        if !crashed {
+            break;
+        }
+        at += 1;
+    }
+    assert!(at > 10, "{at}");
 }
 
 const LIST: &str = "list.txt";

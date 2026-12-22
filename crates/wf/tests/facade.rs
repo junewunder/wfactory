@@ -50,6 +50,7 @@ fn lands_through_its_pull_request(cx: &mut Cx<'_>, unit: &Unit) -> Result<Outcom
                 merges: Merges::Factory,
                 method: MergeMethod::Squash,
                 fix: ask("Fix what the pull request needs."),
+                review: None,
                 gate: gate(),
                 rounds: 3,
                 base_moved: wf::BaseMoved::MergesAsChecked,

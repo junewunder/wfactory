@@ -825,6 +825,7 @@ fn lands_by_pull_request(cx: &mut Cx<'_>, unit: &Unit) -> Result<Outcome, Stop> 
                 merges: Merges::Owner,
                 method: MergeMethod::Squash,
                 fix: ask("Fix what the pull request needs."),
+                review: None,
                 gate: greeting_checks(),
                 rounds: 3,
                 base_moved: lane::BaseMoved::MergesAsChecked,

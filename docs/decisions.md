@@ -262,6 +262,10 @@ The branch is shared with the owner, who may push to it. A rebase needs a force 
 
 The markers show the other side's lines but not their purpose, and a wrong guess removes landed work. So the session is told which commits there changed each file. The list is bounded over all files too, because a worker takes its prompt as one argument and Linux limits an argument's length.
 
+### A fix is reviewed before it is pushed, and a refused one stays in the tree
+
+The owner chose a review of every fix. After the push would be too late, because GitHub's checks could pass there and the factory would merge what the reviewer refused. The next session corrects the refused fix instead of starting from the pushed head, since the findings are about that fix, and a conflict's resolution would otherwise have to be made again. The cost: the refused commit stays in the branch's history below its correction, as a refused first candidate does. The reviewer is chosen once per landing, so a fix's review can wait for a held plan where the first review would have moved to the other provider.
+
 ### A factory's resolver is not taken at its word
 
 A conflict goes to a session only for the files the factory's resolvers did not settle first. A resolver is a function because a factory is Rust already and can run a command from it. wf takes from a resolver only what it staged for the files it was handed, without markers: its word alone could push a half-made merge.

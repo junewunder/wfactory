@@ -11,7 +11,8 @@ use crate::fence::closes_line;
 use crate::git::{AUTHOR, Ran, ToolError, failed_running, ran_with_limit};
 use crate::github::Backoff;
 use crate::resolver::Resolver;
-use crate::session::{Ask, Said};
+use crate::review::{ReviewAsk, Reviewed};
+use crate::session::{Ask, Candidate, Said};
 use crate::wait_on::Wait;
 use crate::workspace::Workspace;
 use crate::{Cx, Error, Landed, Outcome, Stop, unit_branch};
@@ -149,6 +150,7 @@ pub struct PullRequest {
     pub merges: Merges,
     pub method: MergeMethod,
     pub fix: Ask,
+    pub review: Option<ReviewAsk>,
     pub gate: Vec<Check>,
     pub rounds: u32,
     pub base_moved: BaseMoved,
@@ -156,6 +158,7 @@ pub struct PullRequest {
     pub resolvers: Vec<Resolver>,
 }
 
+const PUSH_STEP: &str = "pull_request_push";
 pub const BASE_SYNC_STEP: &str = "pull_request_base_sync";
 
 pub const CONFLICT_ROUNDS: u32 = 8;
@@ -576,6 +579,17 @@ pub(crate) struct Synced {
     pub(crate) base_commits: Vec<BaseCommits>,
 }
 
+impl Synced {
+    fn at(head: String) -> Synced {
+        Synced {
+            head,
+            conflicted: Vec::new(),
+            base: None,
+            base_commits: Vec::new(),
+        }
+    }
+}
+
 #[derive(Serialize)]
 struct RedAtBaseInput<'a> {
     number: u64,
@@ -608,6 +622,7 @@ const BASE_BRANCH_WAS_MODIFIED: &str = "Base branch was modified";
 pub const FIX_HEADING: &str = "## What the pull request needs";
 pub const CONFLICT_FINDINGS: &str = "The pull request's branch conflicts with the branch it lands on. The harness started merging that branch in, and these files hold conflict markers: resolve each one, keeping what both sides meant.";
 pub const PUSH_CONFLICT_FINDINGS: &str = "While the last fix was made, commits were pushed to the pull request's branch that conflict with it. The work tree now holds the branch as pushed; make the fix again on top of it. The fix that conflicted is commit";
+pub const REFUSED_FIX_FINDINGS: &str = "A review refused an earlier fix, so the harness has not pushed it. The work tree holds that fix and every change made to it since: correct it there. The review's findings:";
 
 impl Cx<'_> {
     pub fn land_by_pull_request(
@@ -650,6 +665,7 @@ impl Cx<'_> {
         let mut conflicts = 0;
         let mut undecided = 0;
         let mut rechecks = 0;
+        let mut refused: Option<RefusedFix> = None;
         let method = pull_request.method;
         let mut findings: Option<String> = opened
             .redo
@@ -756,24 +772,37 @@ impl Cx<'_> {
                 if fixes == pull_request.rounds {
                     return Ok(Outcome::Cant {
                         why: format!(
-                            "pull request {} still needs fixing after {fixes} rounds",
-                            opened.url
+                            "pull request {} still needs fixing after {fixes} rounds{}",
+                            opened.url,
+                            refused
+                                .as_ref()
+                                .map(RefusedFix::left_unpushed)
+                                .unwrap_or_default()
                         ),
                     });
                 }
                 fixes += 1;
             }
-            let synced: Synced = self.step(
-                "pull_request_sync",
-                &SyncInput {
-                    number: opened.number,
-                    head: &head,
-                    merge_base_branch,
-                },
-                |cx, _| Ok(cx.sync(workspace, merge_base_branch)?),
-            )?;
-            let synced =
-                self.resolve_conflicts(workspace, opened.number, synced, &pull_request.resolvers)?;
+            let synced = match &refused {
+                Some(refused) => Synced::at(refused.tree_at.clone()),
+                None => {
+                    let synced: Synced = self.step(
+                        "pull_request_sync",
+                        &SyncInput {
+                            number: opened.number,
+                            head: &head,
+                            merge_base_branch,
+                        },
+                        |cx, _| Ok(cx.sync(workspace, merge_base_branch)?),
+                    )?;
+                    self.resolve_conflicts(
+                        workspace,
+                        opened.number,
+                        synced,
+                        &pull_request.resolvers,
+                    )?
+                }
+            };
             let found = match said {
                 Fix::Findings(found) => found,
                 Fix::Said(PrSaid::Conflicts) if synced.conflicted.is_empty() => {
@@ -823,10 +852,15 @@ impl Cx<'_> {
             let checked = match self.check(workspace, &candidate, &pull_request.gate)? {
                 Verdict::Pass(checked) => checked,
                 Verdict::Fail(failed) => {
-                    findings = Some(format!(
+                    let mut found = format!(
                         "The fix fails the check {} ({}):\n{}",
                         failed.check, failed.why, failed.output_tail
-                    ));
+                    );
+                    if let Some(refused) = &mut refused {
+                        refused.tree_at = candidate.commit().to_owned();
+                        found = format!("{found}\n\n{}", refused.findings());
+                    }
+                    findings = Some(found);
                     continue;
                 }
                 Verdict::NoVerdict { check, why } => {
@@ -837,12 +871,44 @@ impl Cx<'_> {
             };
             if checked.commit() == synced.head {
                 return Ok(Outcome::Cant {
-                    why: format!(
-                        "the fix session for pull request {} changed nothing, so GitHub would say the same again",
-                        opened.url
-                    ),
+                    why: match &refused {
+                        Some(refused) => format!(
+                            "the fix session for pull request {} changed nothing{}",
+                            opened.url,
+                            refused.left_unpushed()
+                        ),
+                        None => format!(
+                            "the fix session for pull request {} changed nothing, so GitHub would say the same again",
+                            opened.url
+                        ),
+                    },
                 });
             }
+            if let Some(review) = &pull_request.review
+                && !self.pushed_before_fixes_were_reviewed(&opened, checked.commit())?
+            {
+                match self.review(workspace, &candidate, review)? {
+                    Reviewed::Pass { .. } => {}
+                    Reviewed::Fix { findings: asked } => {
+                        let fix = RefusedFix {
+                            tree_at: candidate.commit().to_owned(),
+                            asked,
+                        };
+                        findings = Some(fix.findings());
+                        refused = Some(fix);
+                        continue;
+                    }
+                    Reviewed::NoVerdict { why } => {
+                        return Ok(Outcome::HandedBack {
+                            why: format!(
+                                "the review of the fix for pull request {} gave no verdict: {why}",
+                                opened.url
+                            ),
+                        });
+                    }
+                }
+            }
+            refused = None;
             head = self.push_fix(workspace, &opened, checked.commit(), &mut findings)?;
             if head == checked.commit() {
                 self.say_red_at_base(workspace, &opened, &head, checked.red_at_base())?;
@@ -850,6 +916,18 @@ impl Cx<'_> {
             ungated = (head != checked.commit()).then(|| head.clone());
             merges = pull_request.merges;
         }
+    }
+
+    fn pushed_before_fixes_were_reviewed(
+        &self,
+        opened: &Opened,
+        commit: &str,
+    ) -> Result<bool, Stop> {
+        let push = NumberedInput {
+            number: opened.number,
+            head: commit,
+        };
+        Ok(self.next_step_is(PUSH_STEP, &push)? == Some(true))
     }
 
     fn say_red_at_base(
@@ -911,7 +989,7 @@ impl Cx<'_> {
             head = pushed,
             "pull_request.gating_pushed_head"
         );
-        let candidate = crate::session::Candidate::of(pushed.to_owned());
+        let candidate = Candidate::of(pushed.to_owned());
         Ok(match self.check(workspace, &candidate, gate)? {
             Verdict::Pass(checked) => Ok(checked.red_at_base().to_vec()),
             Verdict::Fail(failed) => Err(Gated::Fails(format!(
@@ -1020,7 +1098,7 @@ impl Cx<'_> {
             number: opened.number,
             head: commit,
         };
-        let pushed: Pushed = self.step("pull_request_push", &input, |cx, in_flight| {
+        let pushed: Pushed = self.step(PUSH_STEP, &input, |cx, in_flight| {
             Ok(cx.push_branch(workspace, in_flight.resuming, true)?)
         })?;
         match pushed {
@@ -1193,12 +1271,7 @@ impl Cx<'_> {
         git.run(path, &["clean", "-q", "-f", "-d"])?;
         let head = git.head(path)?;
         if !merge_base_branch {
-            return Ok(Synced {
-                head,
-                conflicted: Vec::new(),
-                base: None,
-                base_commits: Vec::new(),
-            });
+            return Ok(Synced::at(head));
         }
         git.run(path, &["fetch", "-q", remote])?;
         let upstream = format!("{remote}/{}", self.repo.branch);
@@ -1206,12 +1279,7 @@ impl Cx<'_> {
         args.extend(["merge", "-q", "--no-edit", &upstream]);
         let ran = git.ran(path, &args)?;
         if ran.code == Some(0) {
-            return Ok(Synced {
-                head: git.head(path)?,
-                conflicted: Vec::new(),
-                base: None,
-                base_commits: Vec::new(),
-            });
+            return Ok(Synced::at(git.head(path)?));
         }
         let conflicted = unmerged(&git, path)?;
         if conflicted.is_empty() {
@@ -1399,6 +1467,24 @@ impl Cx<'_> {
 enum Fix {
     Said(PrSaid),
     Findings(String),
+}
+
+struct RefusedFix {
+    tree_at: String,
+    asked: String,
+}
+
+impl RefusedFix {
+    fn findings(&self) -> String {
+        format!("{REFUSED_FIX_FINDINGS}\n\n{}", self.asked)
+    }
+
+    fn left_unpushed(&self) -> String {
+        format!(
+            "; its last fix was not pushed, because a review refused it: {}",
+            self.asked
+        )
+    }
 }
 
 enum BaseSeen {
