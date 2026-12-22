@@ -54,6 +54,7 @@ mod t3;
 mod take;
 mod taken_by;
 mod tools;
+mod unlanded;
 mod usage;
 mod wait;
 mod wait_on;
@@ -148,10 +149,11 @@ pub use crate::preview::{Fate, PREVIEW_CHANGES_NOTHING, PREVIEW_PANICKED, Previe
 pub use crate::pull_request::{
     BASE_SYNC_STEP, BaseMoved, CONFLICT_FINDINGS, CONFLICT_ROUNDS, DEFAULT_GH_LIMIT, FIX_HEADING,
     FailedCheck, Gh, MergeMethod, Merges, OWNER_PR_PROBE, Opened, PR_ARG_SHAPE, PR_FIELDS,
-    PR_PROBE, PR_REFS, PULL_REQUEST_COMMENT_STEP, PUSH_CONFLICT_FINDINGS, PrSaid, PullRequest,
-    RED_AT_BASE_COMMENT, STACK_FINDINGS, STACK_LANDER_PR_PROBE, STALE_HEAD_PAUSE,
-    UNDECIDED_MERGE_TRIES, Viewed, ask_github, base_kept_moving, parse_pr_arg, pr_arg, pr_asker,
-    pr_ref, pr_said, pull_request_probes, still_reports_earlier_head,
+    PR_PROBE, PR_REFS, PULL_REQUEST_COMMENT_STEP, PULL_REQUEST_PUSH_STEP, PULL_REQUEST_SYNC_STEP,
+    PUSH_CONFLICT_FINDINGS, PrSaid, PullRequest, RED_AT_BASE_COMMENT, STACK_FINDINGS,
+    STACK_LANDER_PR_PROBE, STALE_HEAD_PAUSE, UNDECIDED_MERGE_TRIES, Viewed, ask_github,
+    base_kept_moving, parse_pr_arg, pr_arg, pr_asker, pr_ref, pr_said, pull_request_probes,
+    still_reports_earlier_head,
 };
 pub use crate::resolver::{RESOLVE_STEP, ResolveFn, Resolver};
 pub use crate::review::{
@@ -196,6 +198,7 @@ pub use crate::tools::{
     START_JOB_TOOL, SUBMIT_TOOL, SessionScope, TOOLS_SERVER, Unanswered, all_served_tools,
     no_room_within, past_its_limit, served_name, session_scope,
 };
+pub use crate::unlanded::{Unlanded, unlanded};
 pub use crate::usage::{
     DEFAULT_PAUSE_BELOW, LIMIT_WAIT, LimitHit, Pause, Plan, RateLimits, Reading, USAGE_FILE,
     USAGE_FILE_ENV, USAGE_LIMIT_ENDED, USAGE_RECHECK, Usage, Window, WindowName, read_usage,

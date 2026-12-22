@@ -25,7 +25,7 @@ mod queue;
 
 pub use faults::Fault;
 
-pub use queue::{LISTING_KEPT_FOR_STATUS, Listed, Queue, QueueSeen, held_in_log, queue};
+pub use queue::{LISTING_KEPT_FOR_STATUS, Listed, Queue, QueueSeen, RunsDry, held_in_log, queue};
 
 pub const NEWS_POLL: SignedDuration = SignedDuration::from_secs(2);
 
@@ -370,12 +370,41 @@ impl Status {
             .chain(&self.stack_lander)
     }
 
+    fn work_for_lanes(&self) -> Option<WorkForLanes> {
+        let run = self.run.as_ref()?;
+        let lanes = self
+            .lanes
+            .iter()
+            .filter(|lane| lane.running)
+            .filter_map(|lane| tracker::lane_of_holder(&lane.lane))
+            .filter(|lane| run.stops_claiming(*lane, self.evidence.now).is_none())
+            .count();
+        let dry = self.queue.runs_dry.filter(|_| lanes > 0)?;
+        Some(WorkForLanes {
+            dry,
+            lanes,
+            labels: run.labels(),
+        })
+    }
+
+    fn runs_dry(&self, queue: &Queue, labels: &tracker::LabelFilter) -> Option<RunsDry> {
+        let now = self.evidence.now;
+        let run = self.run.as_ref()?;
+        let claims_no_more = run.ended_at.is_some() || run.past_until(now);
+        let takeable = queue.under(labels).total();
+        self.evidence
+            .lane_claims
+            .filter(|_| queue.lists_all_work && !claims_no_more)
+            .map(|claims| RunsDry::at_the_rate_of(claims, takeable, now))
+    }
+
     pub fn with_queue(&mut self, mut queue: Queue) {
         let labels = self
             .run
             .as_ref()
             .map(|run| tracker::LabelFilter::only(&run.only))
             .unwrap_or_default();
+        queue.runs_dry = self.runs_dry(&queue, &labels);
         let idle = queue.idle_because(&labels);
         queue.order_only(&labels);
         for lane in &mut self.lanes {
@@ -383,6 +412,46 @@ impl Status {
         }
         self.queue = queue;
         self.faults = faults::standing(self);
+    }
+}
+
+struct WorkForLanes {
+    dry: RunsDry,
+    lanes: usize,
+    labels: tracker::LabelFilter,
+}
+
+impl WorkForLanes {
+    fn units_and_issues(&self) -> String {
+        let work = match self.dry.takeable {
+            0 => String::from("no takeable unit or issue"),
+            1 => String::from("1 takeable unit or issue"),
+            n => format!("{n} takeable units and issues"),
+        };
+        if self.labels.is_everything() {
+            work
+        } else {
+            format!("{work} under the labels this run takes ({})", self.labels)
+        }
+    }
+
+    fn running_lanes(&self) -> String {
+        match self.lanes {
+            1 => String::from("1 running lane"),
+            n => format!("{n} running lanes"),
+        }
+    }
+
+    fn lasts(&self) -> String {
+        let rate = self.dry.claimed_an_hour;
+        match self.dry.at {
+            Some(at) if self.dry.takeable > 0 => format!(
+                "; at {rate:.1} claimed an hour the last goes at {}",
+                at.to_zoned_datetime(TimeZone::system())
+                    .strftime("%Y-%m-%d %H:%M")
+            ),
+            _ => String::new(),
+        }
     }
 }
 
@@ -594,6 +663,14 @@ impl Render for Status {
                 ));
             }
             text.push('\n');
+        }
+        if let Some(work) = self.work_for_lanes() {
+            text.push_str(&format!(
+                "work for the lanes: {} for {}{}\n",
+                work.units_and_issues(),
+                work.running_lanes(),
+                work.lasts()
+            ));
         }
         self.queue.human(&mut text);
         let waits = &self.waits;

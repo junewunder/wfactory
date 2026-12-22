@@ -625,6 +625,23 @@ pub fn median_finished_attempt(
     Ok(Some(SignedDuration::from_millis(median.max(0))))
 }
 
+pub fn lane_claims_since(conn: &Connection, since: Timestamp) -> Result<u32, Error> {
+    let claims: Vec<(String, u32)> = conn
+        .prepare(
+            "SELECT actor, count(*) FROM transition
+             WHERE machine = 'unit' AND event = 'claim' AND at >= ?1 GROUP BY actor",
+        )?
+        .query_map(params![since.as_millisecond()], |row| {
+            Ok((row.get(0)?, row.get(1)?))
+        })?
+        .collect::<Result<_, _>>()?;
+    Ok(claims
+        .iter()
+        .filter(|(actor, _)| lane_of_holder(actor).is_some())
+        .map(|(_, count)| count)
+        .sum())
+}
+
 pub fn queued_kinds(conn: &Connection) -> Result<Vec<String>, Error> {
     Ok(conn
         .prepare("SELECT DISTINCT kind FROM unit WHERE state = 'queued' ORDER BY kind")?

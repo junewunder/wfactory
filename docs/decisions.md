@@ -306,6 +306,10 @@ A keeper that stopped the stack lander for a new build could not see whether a g
 
 One machine holds one stack lander by a file lock. Across machines there is no lock: a lease needs clocks, and a dead holder would block all landing. Two landers waste gates but cannot land ungated work, since each pushes only what its own gate passed and the slower push is refused.
 
+### Finished work is late by its age, not by a silence in landings
+
+On a live run the pile of finished pull requests grew for hours while no gap between landings reached 45 minutes, so a rule on silence would never have fired. Age from the first pass of the gate also catches a stack lander that never started, died or is stuck, without wf knowing one exists. A recheck or a fix does not restart it, because a pull request sent round and round is the case to see. It is measured to when GitHub was last asked, since a lander can land work while no lane is free to ask. A failed ask counts: while GitHub cannot be asked little lands either, and stuck work must not drop out of sight.
+
 ### A factory's resolver is not taken at its word
 
 A conflict goes to a session only for the files the factory's resolvers did not settle first. A resolver is a function because a factory is Rust already and can run a command from it. wf takes from a resolver only what it staged for the files it was handed, without markers: its word alone could push a half-made merge.
