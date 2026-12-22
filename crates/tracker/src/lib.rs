@@ -11,6 +11,7 @@ mod checks;
 mod children;
 mod error;
 mod fences;
+mod flaky_tests;
 mod incidents;
 mod labels;
 mod lander_takes;
@@ -61,6 +62,7 @@ pub use crate::children::{
 };
 pub use crate::error::Error;
 pub use crate::fences::{Fence, FencePullRequest, NewFence, fence_of};
+pub use crate::flaky_tests::{FlakyTest, PassingOutput, TOLD_AGAIN_AFTER};
 pub use crate::incidents::{INCIDENT_GAP, IncidentUnit};
 pub use crate::lander_takes::{LanderTakes, scopes_to_land};
 pub use crate::lane_waits::{

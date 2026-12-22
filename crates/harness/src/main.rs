@@ -1,5 +1,6 @@
 mod arm;
 mod experiment;
+mod flaky_tests;
 mod goal_commands;
 mod intake;
 mod lists;
@@ -107,6 +108,7 @@ fn parts(mut factory: Factory) -> Factory {
     factory = goal_commands::register(factory);
     factory = mining::register(factory, &owner_job_names());
     factory = experiment::register(factory);
+    factory = flaky_tests::register(factory);
     factory
 }
 

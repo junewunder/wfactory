@@ -3,12 +3,14 @@ use std::fmt::Display;
 use std::str::FromStr;
 
 use jiff::{SignedDuration, Timestamp};
+use jobs::JobId;
 use machines::Machine;
 use machines::unit::{Event, State};
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Serialize, Serializer};
 
 use crate::blocked::{Blocker, WaitGraph};
+use crate::flaky_tests::told_flaky;
 use crate::incidents::{Incident, IncidentUnit, incidents};
 use crate::lane_waits::pauses_started;
 use crate::questions::load_question;
@@ -40,6 +42,7 @@ pub enum NewsKind {
     LongWait,
     UsagePause,
     RequeueWorked,
+    FlakyTest,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize)]
@@ -50,7 +53,7 @@ pub enum Tier {
 }
 
 impl NewsKind {
-    pub const ALL: [NewsKind; 16] = [
+    pub const ALL: [NewsKind; 17] = [
         NewsKind::QuestionAsked,
         NewsKind::UnitStuck,
         NewsKind::StuckAgain,
@@ -67,6 +70,7 @@ impl NewsKind {
         NewsKind::LongWait,
         NewsKind::UsagePause,
         NewsKind::RequeueWorked,
+        NewsKind::FlakyTest,
     ];
 
     pub fn tier(self) -> Tier {
@@ -86,7 +90,8 @@ impl NewsKind {
             | NewsKind::UsageLimit
             | NewsKind::LongWait
             | NewsKind::UsagePause
-            | NewsKind::RequeueWorked => Tier::Summary,
+            | NewsKind::RequeueWorked
+            | NewsKind::FlakyTest => Tier::Summary,
         }
     }
 
@@ -108,6 +113,7 @@ impl NewsKind {
             NewsKind::LongWait => "long_wait",
             NewsKind::UsagePause => "usage_pause",
             NewsKind::RequeueWorked => "requeue_worked",
+            NewsKind::FlakyTest => "flaky_test",
         }
     }
 }
@@ -227,6 +233,10 @@ pub struct NewsItem {
     pub held_before: Option<u32>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub requeued: Option<Requeued>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub test: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub job: Option<JobId>,
     pub says: String,
 }
 
@@ -249,6 +259,8 @@ impl NewsItem {
             units: None,
             held_before: None,
             requeued: None,
+            test: None,
+            job: None,
             says,
         }
     }
@@ -703,6 +715,7 @@ pub fn news(
         items.push(item);
     }
     items.extend(usage_pauses(conn, after, cursor)?);
+    items.extend(flaky_tests(conn, after, cursor)?);
     let ended: Vec<(i64, i64)> = conn
         .prepare("SELECT id, ended_at FROM run WHERE ended_at > ?1 AND ended_at <= ?2")?
         .query_map(params![after.at, cursor.at], |row| {
@@ -856,6 +869,29 @@ fn usage_pauses(conn: &Connection, after: Cursor, cursor: Cursor) -> Result<Vec<
             );
             item.lanes = Some(lanes);
             item.until = Some(until);
+            item
+        })
+        .collect())
+}
+
+fn flaky_tests(conn: &Connection, after: Cursor, cursor: Cursor) -> Result<Vec<NewsItem>, Error> {
+    Ok(told_flaky(conn)?
+        .into_iter()
+        .filter(|flaky| {
+            let at = flaky.at.as_millisecond();
+            at > after.at && at <= cursor.at
+        })
+        .map(|flaky| {
+            let says = format!(
+                "{} failed and then passed when run again alone, in the passing gate of job {}",
+                flaky.test, flaky.job
+            );
+            let mut item = NewsItem::new(NewsKind::FlakyTest, flaky.at, says);
+            if let Some((unit, title)) = flaky.unit {
+                item = item.of_unit(unit, title);
+            }
+            item.test = Some(flaky.test);
+            item.job = Some(flaky.job);
             item
         })
         .collect())
