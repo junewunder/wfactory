@@ -277,9 +277,8 @@ impl Factory {
                 continue;
             }
             asked.push((repo.clone(), queue.label, queue.kind));
-            match lane::Issues::new(&self.gh, &root, &repo)
-                .listed_within(&queue.search(), crate::status::LISTING_KEPT_FOR_STATUS)
-            {
+            let issues = lane::Issues::new(&self.gh, &root, &repo);
+            match queue.listed_to_show(&issues, crate::status::LISTING_KEPT_FOR_STATUS) {
                 Ok(listing) => seen.listed.push(crate::status::Listed {
                     repo,
                     label: queue.label.to_owned(),
@@ -911,6 +910,7 @@ impl Factory {
             state_dir,
             clock,
             root: crate::logging::git_toplevel(),
+            gh: self.gh.clone(),
             out,
         };
         (own.run)(matches, &mut hand)?;
@@ -935,10 +935,11 @@ impl Factory {
                 let every = crate::schedule::find(&self.scheduled, name)?;
                 let by_hand = crate::schedule::take_by_hand(&mut store, every, *taken, clock())?;
                 let (sent, finished) = std::sync::mpsc::channel();
-                let (function, state, root) = (
+                let (function, state, root, gh) = (
                     every.run.clone(),
                     state_dir.to_path_buf(),
                     crate::logging::git_toplevel(),
+                    self.gh.clone(),
                 );
                 let run = by_hand.taken.clone();
                 let span = tracing::info_span!("schedule", function = run.name, run = run.run);
@@ -950,6 +951,7 @@ impl Factory {
                             state_dir: &state,
                             clock: &crate::now,
                             root,
+                            gh,
                             out,
                         };
                         match &function {
@@ -1682,6 +1684,7 @@ impl Factory {
                 state_dir,
                 clock: &crate::now,
                 root: Some(root.clone()),
+                gh: self.gh.clone(),
                 out,
             };
             hook(&mut hand)
@@ -1824,6 +1827,9 @@ impl Render for SettledLine {
         )
     }
 }
+
+#[cfg(test)]
+mod words_tests;
 
 #[cfg(test)]
 mod tests {
